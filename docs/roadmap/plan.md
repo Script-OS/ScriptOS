@@ -80,6 +80,15 @@ binding、后续故障证据和 C7 旧路径删除；**不表示 C1/C2 phase 被
 P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。任何新增 `ACTIVE`
 任务必须进入这个同一 batch，或先在本节原子重定义唯一边界。
 
+本 batch 内第三个可运行 root 不能绕过依赖顺序：先固定完整 Native IPC wire（已完成），再由
+BootGeneration 建立唯一 generation-local Process/Buffer/Endpoint/Invocation/Reply/Wait owner 与
+fault-safe current-AddressSpace uaccess gate；随后把 SYSTEM MM 的 Endpoint provider、root-pinned
+MemoryControl 与该 owner 在同一 lifecycle publication 中激活；最后 block driver 才能通过 MM
+Endpoint取得虚拟布局并使用 exact DeviceHandle 完成真实初始化后报告 Ready。只会 Ready 的 driver、
+synthetic Endpoint、零容量 object arena、boot-only layout handle、legacy PID bridge或第二套 dispatcher
+都不能作为阶段桥。这个次序只是 C3 production binding 的内部前置门，不重新打开已 phase-exit 的
+C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
+
 验证按风险分层：
 
 | Tier | 证据 |
@@ -632,7 +641,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
     伪 Borrow handle。
   - **Progress（2026-08-27，Native Receive delivery contract）**：审计发现 internal
     `ReceiveResult` 已含 caller/CallContext/request/attachment，但 formal Native adapter 只返回
-    ReplyHandle，因而任何真实 provider 都无法读取请求。v3 现已固定唯一
+    ReplyHandle，因而任何真实 provider 都无法读取请求。v4 现已固定唯一
     `Endpoint operation=0 + Receive + inline(local_va,capacity)` shape；输出是最大
     384-byte、little-endian `ReceivedInvocationEnvelope v1`，包含 interface/operation、
     CallId/deadline/audit trace、kernel-sealed origin/current sender、immutable words 和已发布
@@ -643,17 +652,30 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
     不可失败 copyout permit，然后与 Reply/attachment publication 同门提交；映射/
     容量失败保持队头不变。该 production uaccess sink 尚未接入，在此之前
     不得以旧的“只返回 ReplyHandle”adapter 声称 IPC-1 可用。
+  - **Progress（2026-08-27，Native IPC client/provider wire closure）**：在不新增 syscall、
+    Buffer 类型或专用同步对象的前提下，ABI v4 与 `runtime-native` 已固定 Endpoint Start/Send、
+    Invocation Cancel/TakeResult、Reply Commit 的唯一 typed shape。TakeResult 使用 current caller
+    AddressSpace 的 bounded immediate copyout，并由最大112-byte
+    `InvocationResultEnvelope v1` 同时保留 immutable transport/provider/inline/result-count fact与
+    独立 delivery status/delivered handles；Pending 返回WouldBlock，等待仍走唯一Invocation
+    WaitSource。Reply复用其不存在的deadline槽之low32承载provider status，保留两个完整inline
+    result，result descriptor继续只承载Move/Delegate attachments。v4明确不开放无法完整表达
+    result attachment与恢复语义的Endpoint Blocking trap；同步路径只能组合
+    Start→wait→TakeResult。Endpoint `RequestAvailable`与Invocation `Terminal`的唯一readiness bit
+    同时上提为shared ABI常量，runtime只用现有WaitOne提供两个typed constructor，不增加WaitHandle。
+    shared canonical decoder、envelope正反向解析、runtime typed constructor/result parser tests已通过；production dispatcher、uaccess permit与generation-local IPC owner
+    仍等待本batch的整提交接线，不能把wire完成冒充service IPC已可用。
   - formal `cap_invoke` 已按 handle type/mode 分发 Endpoint 的 Start/Send/
     Receive 内部 mechanism；meta Close 仍走共用 dispatcher 并经 IpcObjectRouter
-    释放引用；Blocking 融合与 Invocation/Reply operation schema 明确
-    `UnsupportedOperation`，新 Receive copyout 也须等待上述原子 sink，不得改走旧进程号
+    释放引用；新 Invocation/Reply wire 与两条copyout都须等待上述原子 sink并保持
+    `UnsupportedOperation`，不得改走旧进程号
     发送或丢弃 request 的返回路径。expected interface revision 取自
     handle 绑定的 publication，不是 payload。
   - host Blocking 融合已实现为 InvokeStart → Invocation.Terminal wait →
     TakeResult，并在领取后关闭内部 InvocationHandle。deadline 与 provider death
     走同一 WaitCore/Invocation terminal。阻塞 Receive 融合等于 wait(Endpoint
-    readiness) → Receive。生产 `cap_invoke` Blocking 仍不得把
-    挂起的 Thread 伪装成 syscall 已返回。
+    readiness) → Receive。v4不提供普通Endpoint Blocking trap，future fusion仍不得把
+    挂起的 Thread 伪装成 syscall 已返回或改变结果信封语义。
   - 固定成本 kernel audit capsule 已完成：dispatch 前独立预留，完整记录
     sealed origin/provider identity、interface/operation/mode/count/timestamps/outcome，不含 payload；
     `Reserved -> Dispatched -> [Received] -> Terminal -> Drained` 与 Invocation terminal
@@ -679,7 +701,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
     生产 IPC 或 Native ABI runtime 已切换。
 - **Depends on**：AUTH-1、WAIT-1。
 - **Architecture**：`docs/architecture/kernel/ipc.md` §2.16、`docs/architecture/kernel/faults-and-interrupts.md` §2.24.2/6/8 / D82–D89/D110。
-- **Goal**：实现 unpublished/published Endpoint、provider-side Receive right、InvokeStart/Blocking、Send、InvocationHandle、一次性 ReplyHandle、attachment 和有界 queue/pool。
+- **Goal**：实现 unpublished/published Endpoint、provider-side Receive right、InvokeStart/Send、由Start→wait→TakeResult组成的同步调用、InvocationHandle、一次性 ReplyHandle、attachment 和有界 queue/pool。
 - **Fast path order**：先正确 slow path，再 direct handoff，再 register-inline；fast/slow 必须共享同一 CallId、wait、deadline、cancel、accounting 和审计提交点。
 - **Required gates**：T1–T5；伪造 caller/reply、provider death、reentrant cycle、deadline/cancel/reply 竞争、pool/reclaim exhaustion、non-idempotent 不自动重试、fused/slow 等价。
 - **Deletes**：`Message {sender,recver,payload}`、well-known PID send/recv、4-byte runtime registry、跨页表回填保存的 recv VA。

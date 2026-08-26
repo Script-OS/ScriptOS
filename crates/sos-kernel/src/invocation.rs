@@ -9,6 +9,7 @@ use crate::capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef};
 use crate::lifecycle::{ChargeOwner, ExecutionSubject, PermitIssuer, SealedCaller};
 use crate::wait::{WaitCore, WaitObjectAccess, WaitSourceId, WakeBatch};
 use security::{Deadline, RevocationStamp, Rights};
+pub use shared::kernel_abi::INVOCATION_TERMINAL;
 use shared::kernel_abi::{
     HandleType, InvokeMode, KernelStatus, OperationId, MAX_DESCRIPTOR_WORDS,
     MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
@@ -18,9 +19,6 @@ use shared::kernel_abi::{
 pub const INVOCATION_WAIT: Rights = Rights::from_bits(1 << 0);
 pub const INVOCATION_CANCEL: Rights = Rights::from_bits(1 << 1);
 pub const INVOCATION_TAKE_RESULT: Rights = Rights::from_bits(1 << 2);
-
-/// Invocation wait facet 唯一的 readiness bit。
-pub const INVOCATION_TERMINAL: u32 = 1 << 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallId {

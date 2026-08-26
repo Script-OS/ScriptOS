@@ -12,6 +12,7 @@ use crate::lifecycle::{
 };
 use crate::wait::{WaitCore, WaitObjectAccess, WaitSourceId, WakeBatch};
 use security::{RevocationStamp, Rights};
+pub use shared::kernel_abi::ENDPOINT_REQUEST_AVAILABLE;
 use shared::kernel_abi::{HandleType, KernelStatus, RawHandle};
 
 /// Endpoint interface revision 1 rights。位义不跨 interface 复用。
@@ -19,8 +20,6 @@ pub const ENDPOINT_INVOKE: Rights = Rights::from_bits(1 << 0);
 pub const ENDPOINT_SEND: Rights = Rights::from_bits(1 << 1);
 pub const ENDPOINT_RECEIVE: Rights = Rights::from_bits(1 << 2);
 pub const ENDPOINT_WAIT_RECEIVE: Rights = Rights::from_bits(1 << 3);
-
-pub const ENDPOINT_REQUEST_AVAILABLE: u32 = 1 << 0;
 
 /// IPC manager 在验证 AssemblyRevision 后交给内核的不可变 publication fact。
 ///

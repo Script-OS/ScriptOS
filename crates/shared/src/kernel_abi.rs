@@ -880,6 +880,14 @@ pub const INVOCATION_DESCRIPTOR_DELEGATED: u16 = 1 << 0;
 /// Endpoint Receive is a transport operation rather than a provider operation. Operation zero is
 /// reserved for its one canonical request shape.
 pub const ENDPOINT_OPERATION_RECEIVE: OperationId = OperationId(0);
+/// Invocation and Reply are kernel-intrinsic IPC interfaces. Their operation numbers are selected
+/// by the target handle type and never enter a provider operation set.
+pub const INVOCATION_OPERATION_CANCEL: OperationId = OperationId(1);
+pub const INVOCATION_OPERATION_TAKE_RESULT: OperationId = OperationId(2);
+pub const REPLY_OPERATION_COMMIT: OperationId = OperationId(1);
+/// Exact readiness masks exposed by Endpoint/Invocation wait facets in interface revision 1.
+pub const ENDPOINT_REQUEST_AVAILABLE: u32 = 1 << 0;
+pub const INVOCATION_TERMINAL: u32 = 1 << 0;
 /// Revision of the kernel-minted request envelope copied into the current provider AddressSpace.
 pub const RECEIVED_INVOCATION_ENVELOPE_REVISION: u32 = 1;
 /// Fixed prefix containing trusted call and caller identity facts.
@@ -891,6 +899,13 @@ pub const RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES: usize = RECEIVED_INVOCATION_EN
     + MAX_HANDLE_ATTACHMENTS as usize * 8;
 pub const RECEIVED_INVOCATION_EXPECTS_REPLY: u16 = 1 << 0;
 pub const RECEIVED_INVOCATION_DELEGATED: u16 = 1 << 1;
+/// Revision of the kernel-minted terminal result copied into the current caller AddressSpace.
+pub const INVOCATION_RESULT_ENVELOPE_REVISION: u32 = 1;
+/// Fixed result facts plus two immutable inline result words.
+pub const INVOCATION_RESULT_ENVELOPE_HEADER_BYTES: usize = 48;
+/// Header plus the maximum delivered caller-local handle array.
+pub const INVOCATION_RESULT_ENVELOPE_MAX_BYTES: usize =
+    INVOCATION_RESULT_ENVELOPE_HEADER_BYTES + MAX_HANDLE_ATTACHMENTS as usize * 8;
 /// revision 4 的单次 wait-many 目标上限。
 pub const MAX_WAIT_SPECS: u8 = 16;
 
@@ -1835,6 +1850,162 @@ impl ReceivedInvocationEnvelope {
     }
 }
 
+/// Authority-free terminal result copied out by `Invocation::TakeResult`.
+///
+/// `result_attachment_count` is the immutable count published with the terminal Invocation fact.
+/// `delivered_attachment_count` is the exact number of caller-local handles installed by this
+/// one-shot TakeResult. A failed child-grant delivery preserves the former, reports a distinct
+/// `delivery_status`, and publishes no handles. Replaying these bytes cannot recreate either the
+/// Invocation consume right or a HandleTable entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvocationResultEnvelope {
+    pub transport_status: KernelStatus,
+    pub provider_status: u32,
+    pub delivery_status: KernelStatus,
+    pub result_attachment_count: u8,
+    pub delivered_attachment_count: u8,
+    pub inline_words: [u64; MAX_INLINE_WORDS as usize],
+    pub attachments: [RawHandle; MAX_HANDLE_ATTACHMENTS as usize],
+}
+
+impl InvocationResultEnvelope {
+    pub fn encoded_len(&self) -> Option<usize> {
+        if !self.is_well_formed() {
+            return None;
+        }
+        Some(INVOCATION_RESULT_ENVELOPE_HEADER_BYTES + self.delivered_attachment_count as usize * 8)
+    }
+
+    pub fn is_well_formed(&self) -> bool {
+        if self.result_attachment_count > MAX_HANDLE_ATTACHMENTS
+            || self.delivered_attachment_count > self.result_attachment_count
+            || matches!(
+                self.transport_status,
+                KernelStatus::WouldBlock | KernelStatus::AlreadyCompleted
+            )
+            || (self.transport_status != KernelStatus::Success
+                && (self.provider_status != 0
+                    || self.inline_words != [0; MAX_INLINE_WORDS as usize]
+                    || self.result_attachment_count != 0))
+            || (self.delivery_status == KernelStatus::Success
+                && self.delivered_attachment_count != self.result_attachment_count)
+            || (self.delivery_status != KernelStatus::Success
+                && (self.result_attachment_count == 0 || self.delivered_attachment_count != 0))
+            || self.attachments[self.delivered_attachment_count as usize..]
+                .iter()
+                .any(|handle| *handle != RawHandle::INVALID)
+            || self.attachments[..self.delivered_attachment_count as usize]
+                .iter()
+                .any(|handle| handle.decode().is_none())
+        {
+            return false;
+        }
+        for left in 0..self.delivered_attachment_count as usize {
+            for right in left + 1..self.delivered_attachment_count as usize {
+                if self.attachments[left] == self.attachments[right] {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    pub fn encode(&self, output: &mut [u8]) -> Result<usize, KernelStatus> {
+        let total = self.encoded_len().ok_or(KernelStatus::InvalidDescriptor)?;
+        if output.len() < total {
+            return Err(KernelStatus::InvalidUserBuffer);
+        }
+        output[..total].fill(0);
+        output[0..4].copy_from_slice(&INVOCATION_RESULT_ENVELOPE_REVISION.to_le_bytes());
+        output[4..6]
+            .copy_from_slice(&(INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u16).to_le_bytes());
+        output[8..12].copy_from_slice(&(total as u32).to_le_bytes());
+        output[12..16].copy_from_slice(&(self.transport_status as u32).to_le_bytes());
+        output[16..20].copy_from_slice(&self.provider_status.to_le_bytes());
+        output[20..24].copy_from_slice(&(self.delivery_status as u32).to_le_bytes());
+        output[24] = self.result_attachment_count;
+        output[25] = self.delivered_attachment_count;
+        output[32..40].copy_from_slice(&self.inline_words[0].to_le_bytes());
+        output[40..48].copy_from_slice(&self.inline_words[1].to_le_bytes());
+        let mut cursor = INVOCATION_RESULT_ENVELOPE_HEADER_BYTES;
+        for handle in &self.attachments[..self.delivered_attachment_count as usize] {
+            output[cursor..cursor + 8].copy_from_slice(&handle.raw().to_le_bytes());
+            cursor += 8;
+        }
+        debug_assert_eq!(cursor, total);
+        Ok(total)
+    }
+
+    pub fn decode(input: &[u8]) -> Result<Self, KernelStatus> {
+        if input.len() < INVOCATION_RESULT_ENVELOPE_HEADER_BYTES
+            || input.len() > INVOCATION_RESULT_ENVELOPE_MAX_BYTES
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let u16_at = |offset: usize| u16::from_le_bytes([input[offset], input[offset + 1]]);
+        let u32_at = |offset: usize| {
+            u32::from_le_bytes([
+                input[offset],
+                input[offset + 1],
+                input[offset + 2],
+                input[offset + 3],
+            ])
+        };
+        let u64_at = |offset: usize| {
+            u64::from_le_bytes([
+                input[offset],
+                input[offset + 1],
+                input[offset + 2],
+                input[offset + 3],
+                input[offset + 4],
+                input[offset + 5],
+                input[offset + 6],
+                input[offset + 7],
+            ])
+        };
+        if u32_at(0) != INVOCATION_RESULT_ENVELOPE_REVISION
+            || u16_at(4) as usize != INVOCATION_RESULT_ENVELOPE_HEADER_BYTES
+            || u16_at(6) != 0
+            || u32_at(8) as usize != input.len()
+            || u16_at(26) != 0
+            || u32_at(28) != 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let transport_status =
+            KernelStatus::from_raw(u32_at(12) as u64).ok_or(KernelStatus::InvalidDescriptor)?;
+        let delivery_status =
+            KernelStatus::from_raw(u32_at(20) as u64).ok_or(KernelStatus::InvalidDescriptor)?;
+        let result_attachment_count = input[24];
+        let delivered_attachment_count = input[25];
+        let expected = INVOCATION_RESULT_ENVELOPE_HEADER_BYTES
+            .checked_add(delivered_attachment_count as usize * 8)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if expected != input.len() || delivered_attachment_count > MAX_HANDLE_ATTACHMENTS {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mut attachments = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+        let mut cursor = INVOCATION_RESULT_ENVELOPE_HEADER_BYTES;
+        for handle in &mut attachments[..delivered_attachment_count as usize] {
+            *handle = RawHandle::from_raw_unchecked(u64_at(cursor));
+            cursor += 8;
+        }
+        let envelope = Self {
+            transport_status,
+            provider_status: u32_at(16),
+            delivery_status,
+            result_attachment_count,
+            delivered_attachment_count,
+            inline_words: [u64_at(32), u64_at(40)],
+            attachments,
+        };
+        if !envelope.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Ok(envelope)
+    }
+}
+
 /// wait-many 中的固定 32-byte 目标记录。
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2142,9 +2313,59 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
+        (HandleType::Endpoint, ENDPOINT_OPERATION_RECEIVE)
+            if control.mode() != InvokeMode::Receive =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         (HandleType::Endpoint, _)
             if control.mode() == InvokeMode::Receive
                 && control.operation() != ENDPOINT_OPERATION_RECEIVE =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        (HandleType::Endpoint, operation)
+            if operation != ENDPOINT_OPERATION_RECEIVE
+                && operation.0 < META_OPERATION_CLOSE.0
+                && (!has_finite_deadline
+                    || !matches!(control.mode(), InvokeMode::Start | InvokeMode::Send)) =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        (HandleType::Invocation, INVOCATION_OPERATION_CANCEL)
+            if control.mode() != InvokeMode::Blocking
+                || control.inline_count() != 0
+                || control.attachment_count() != 0
+                || deadline != AbsoluteDeadline::new(0, 0)
+                || descriptor != RawHandle::INVALID =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        (HandleType::Invocation, INVOCATION_OPERATION_TAKE_RESULT)
+            if control.mode() != InvokeMode::Receive
+                || control.inline_count() != 2
+                || control.attachment_count() != 0
+                || deadline != AbsoluteDeadline::new(0, 0)
+                || words[4] == 0
+                || words[5] < INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64
+                || words[5] > INVOCATION_RESULT_ENVELOPE_MAX_BYTES as u64
+                || words[4].checked_add(words[5]).is_none()
+                || descriptor != RawHandle::INVALID =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        (HandleType::Invocation, operation)
+            if control.mode() == InvokeMode::Receive
+                && operation != INVOCATION_OPERATION_TAKE_RESULT =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        (HandleType::Reply, REPLY_OPERATION_COMMIT)
+            if control.mode() != InvokeMode::Blocking
+                || control.inline_count() != 2
+                || words[2] > u32::MAX as u64
+                || words[3] != 0
+                || ((control.attachment_count() == 0) != (descriptor == RawHandle::INVALID)) =>
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -2783,7 +3004,7 @@ mod tests {
     #[test]
     fn request_decoder_accepts_canonical_cap_invoke() {
         let target = RawHandle::new(7, 9, HandleType::Endpoint).unwrap();
-        let control = CapInvokeControl::new(OperationId(42), InvokeMode::Blocking, 1, 0).unwrap();
+        let control = CapInvokeControl::new(OperationId(42), InvokeMode::Start, 1, 0).unwrap();
         let request = TrapRequestWords {
             words: [target.raw(), control.raw(), 100, 3, 0x55, 0, 0],
         };
@@ -3462,6 +3683,122 @@ mod tests {
     }
 
     #[test]
+    fn native_ipc_intrinsics_have_one_canonical_wire_shape() {
+        let endpoint = RawHandle::new(1, 3, HandleType::Endpoint).unwrap();
+        let invocation = RawHandle::new(2, 5, HandleType::Invocation).unwrap();
+        let reply = RawHandle::new(3, 7, HandleType::Reply).unwrap();
+        let descriptor = RawHandle::new(4, 9, HandleType::Buffer).unwrap();
+
+        for mode in [InvokeMode::Start, InvokeMode::Send] {
+            let request = TrapRequestWords {
+                words: [
+                    endpoint.raw(),
+                    CapInvokeControl::new(OperationId(7), mode, 2, 1)
+                        .unwrap()
+                        .raw(),
+                    100,
+                    11,
+                    13,
+                    17,
+                    descriptor.raw(),
+                ],
+            };
+            assert!(matches!(
+                decode_request(KernelCall::CapInvoke as u64, request),
+                Ok(DecodedKernelRequest::CapInvoke(_))
+            ));
+        }
+
+        let cancel = TrapRequestWords {
+            words: [
+                invocation.raw(),
+                CapInvokeControl::new(INVOCATION_OPERATION_CANCEL, InvokeMode::Blocking, 0, 0)
+                    .unwrap()
+                    .raw(),
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+        };
+        assert!(matches!(
+            decode_request(KernelCall::CapInvoke as u64, cancel),
+            Ok(DecodedKernelRequest::CapInvoke(_))
+        ));
+
+        let take = TrapRequestWords {
+            words: [
+                invocation.raw(),
+                CapInvokeControl::new(INVOCATION_OPERATION_TAKE_RESULT, InvokeMode::Receive, 2, 0)
+                    .unwrap()
+                    .raw(),
+                0,
+                0,
+                0x8000,
+                INVOCATION_RESULT_ENVELOPE_MAX_BYTES as u64,
+                0,
+            ],
+        };
+        assert!(matches!(
+            decode_request(KernelCall::CapInvoke as u64, take),
+            Ok(DecodedKernelRequest::CapInvoke(_))
+        ));
+
+        let reply_commit = TrapRequestWords {
+            words: [
+                reply.raw(),
+                CapInvokeControl::new(REPLY_OPERATION_COMMIT, InvokeMode::Blocking, 2, 1)
+                    .unwrap()
+                    .raw(),
+                u32::MAX as u64,
+                0,
+                19,
+                23,
+                descriptor.raw(),
+            ],
+        };
+        assert!(matches!(
+            decode_request(KernelCall::CapInvoke as u64, reply_commit),
+            Ok(DecodedKernelRequest::CapInvoke(_))
+        ));
+
+        for mut invalid in [
+            {
+                let mut words = cancel;
+                words.words[2] = 1;
+                words
+            },
+            {
+                let mut words = take;
+                words.words[3] = 1;
+                words
+            },
+            {
+                let mut words = take;
+                words.words[5] = (INVOCATION_RESULT_ENVELOPE_HEADER_BYTES - 1) as u64;
+                words
+            },
+            {
+                let mut words = reply_commit;
+                words.words[2] = u32::MAX as u64 + 1;
+                words
+            },
+            {
+                let mut words = reply_commit;
+                words.words[6] = 0;
+                words
+            },
+        ] {
+            assert_eq!(
+                decode_request(KernelCall::CapInvoke as u64, invalid),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+            invalid.words.fill(0);
+        }
+    }
+
+    #[test]
     fn received_invocation_envelope_round_trips_and_rejects_forged_identity_bytes() {
         let origin = ReceivedCallerIdentity {
             process_slot: 5,
@@ -3534,6 +3871,75 @@ mod tests {
         malformed[6] |= 1 << 7;
         assert_eq!(
             ReceivedInvocationEnvelope::decode(&malformed[..len]),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    #[test]
+    fn invocation_result_envelope_keeps_terminal_and_delivery_status_distinct() {
+        let first = RawHandle::new(5, 11, HandleType::Buffer).unwrap();
+        let second = RawHandle::new(7, 13, HandleType::File).unwrap();
+        let delivered = InvocationResultEnvelope {
+            transport_status: KernelStatus::Success,
+            provider_status: 17,
+            delivery_status: KernelStatus::Success,
+            result_attachment_count: 2,
+            delivered_attachment_count: 2,
+            inline_words: [19, 23],
+            attachments: {
+                let mut handles = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+                handles[0] = first;
+                handles[1] = second;
+                handles
+            },
+        };
+        let mut bytes = [0xa5; INVOCATION_RESULT_ENVELOPE_MAX_BYTES];
+        let len = delivered.encode(&mut bytes).unwrap();
+        assert_eq!(len, INVOCATION_RESULT_ENVELOPE_HEADER_BYTES + 16);
+        assert_eq!(
+            InvocationResultEnvelope::decode(&bytes[..len]),
+            Ok(delivered)
+        );
+        assert!(bytes[len..].iter().all(|byte| *byte == 0xa5));
+
+        let delivery_failed = InvocationResultEnvelope {
+            delivery_status: KernelStatus::OperationDenied,
+            delivered_attachment_count: 0,
+            attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+            ..delivered
+        };
+        let len = delivery_failed.encode(&mut bytes).unwrap();
+        assert_eq!(len, INVOCATION_RESULT_ENVELOPE_HEADER_BYTES);
+        assert_eq!(
+            InvocationResultEnvelope::decode(&bytes[..len]),
+            Ok(delivery_failed)
+        );
+
+        assert!(!InvocationResultEnvelope {
+            transport_status: KernelStatus::Cancelled,
+            ..delivered
+        }
+        .is_well_formed());
+        assert!(!InvocationResultEnvelope {
+            transport_status: KernelStatus::WouldBlock,
+            provider_status: 0,
+            result_attachment_count: 0,
+            delivered_attachment_count: 0,
+            inline_words: [0; MAX_INLINE_WORDS as usize],
+            attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+            ..delivered
+        }
+        .is_well_formed());
+        assert!(!InvocationResultEnvelope {
+            delivery_status: KernelStatus::OperationDenied,
+            delivered_attachment_count: 1,
+            ..delivered
+        }
+        .is_well_formed());
+        let mut malformed = bytes;
+        malformed[26] = 1;
+        assert_eq!(
+            InvocationResultEnvelope::decode(&malformed[..len]),
             Err(KernelStatus::InvalidDescriptor)
         );
     }

@@ -62,7 +62,7 @@ Unhealthy或Terminal。
 
 | TargetHandle | 允许的调用语义 |
 |---|---|
-| `EndpointHandle` | typed `InvokeBlocking`、`InvokeStart`、`Send`；只有绑定 provider Process/endpoint epoch 且带 `Receive` right 的 provider-side handle 才允许 `Receive`，普通 consumer handle 永远不能冒充接收端；operation set 由 interface revision 固定 |
+| `EndpointHandle` | typed `InvokeStart`、`Send`与runtime同步组合；只有绑定 provider Process/endpoint epoch 且带 `Receive` right 的 provider-side handle 才允许 `Receive`，普通 consumer handle 永远不能冒充接收端；operation set 由 interface revision 固定 |
 | `ReplyHandle` | 一次性 `Reply`，绑定 exact CallId/caller/endpoint epoch/deadline |
 | `InvocationHandle` | `TakeResult`、`Cancel`、状态读取；completion 同时是 WaitSource |
 | `ProcessHandle` / `ThreadHandle` | 只执行 handle rights 允许的机制控制、状态读取与 completion wait，不接受裸 PID |
@@ -92,13 +92,13 @@ Stream 仍按 D84：先对 EndpointHandle 做 control invoke，得到 BufferHand
 跨进程 transfer 仍只能作为已校验 40-byte HandleAttachment 以
 `Borrow/Move/Delegate` 发生，payload 中的整数永远不是 handle。
 
-`InvokeBlocking` 在语义上严格等于 `InvokeStart -> wait_many(InvocationHandle) -> TakeResult`；provider 的阻塞接收严格等于 `wait(endpoint readiness) -> Receive`。内核可以把它们融合成一次 trap/direct handoff，减少切换和 copy，但 timeout、cancel、ReplyHandle、ReadinessSeq、D90 freeze 与资源归因必须和拆分路径完全一致。fastpath 失败只退回等价慢路径，不能换错误、扩权或自动重放 operation。
+逻辑同步调用严格等于 `InvokeStart -> wait_many(InvocationHandle) -> TakeResult`；provider 的阻塞接收严格等于 `wait(endpoint readiness) -> Receive`。Native ABI v4 只编码这两条可完整表达结果信封与返回附件的拆分路径，不提供 Endpoint `InvokeMode::Blocking` trap。未来 revision 可以把它们融合成一次 trap/direct handoff，减少切换和 copy，但 timeout、cancel、ReplyHandle、ReadinessSeq、D90 freeze 与资源归因必须和拆分路径完全一致。fastpath 失败只退回等价慢路径，不能换错误、扩权或自动重放 operation。
 
 ### 2.24.3 `wait_control`：只保留一个阻塞核心
 
 `wait_control` 承载 D101 的 bounded `wait_many`、空 specs 的 sleep-until、`AtomicWait` 和 `AtomicWakeOne/N`。Endpoint receive、Invocation、Process/Thread completion、stream credit、terminal event 与设备 completion 都使用对象自身的 WaitSource，不增加 `select/poll/epoll/park/sleep` 各自的内核状态机。
 
-ABI只在两个窄边界直接接收 local VA：`AtomicWait/AtomicWake`立即把它解析为 `MemoryObjectId + ObjectGeneration + ByteOffset + SyncEpoch`并校验 mapping/right/alignment/width；`ProcessSelf::SnapshotControlBuffer`只在当前Process内执行一次最多480 bytes的fault-safe copy并立即丢弃地址。两者都不能保存VA或把它变成可传递capability。普通 wait specs、result array、attachment descriptor或大量handle list仍不得传任意用户pointer，按 §2.24.6 走bounded inline/BufferHandle。
+ABI只在四类窄边界直接接收 local VA：`AtomicWait/AtomicWake`立即把它解析为 `MemoryObjectId + ObjectGeneration + ByteOffset + SyncEpoch`并校验 mapping/right/alignment/width；`ProcessSelf::SnapshotControlBuffer`只在当前Process内执行一次最多480 bytes的fault-safe copy；`Endpoint.Receive`与`Invocation.TakeResult`只向当前调用者的bounded resident range原子copyout canonical envelope。它们都必须在本次trap内丢弃VA，不能保存、跨上下文写入或把它变成可传递capability。普通 wait specs、attachment descriptor或大量handle list仍不得传任意用户pointer，按 §2.24.6 走bounded inline/BufferHandle。
 
 `AtomicWake` 只是提示，不证明 mutex owner，也不授予对象访问。`wait_control` 的 registration、二次检查、terminal CAS、copyout 和 freeze 竞争完全沿用 `docs/architecture/kernel/process-thread-and-scheduling.md` §2.21；融合的 receive/invoke 也只能调用这个 core。
 

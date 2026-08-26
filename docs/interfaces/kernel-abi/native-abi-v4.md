@@ -10,8 +10,8 @@
 `crates/shared/src/kernel_abi.rs` 是 Rust 侧可执行定义。三者冲突时必须停止实现并
 同时修正，不能让汇编、Rust wrapper 和内核各自保留一份“差不多相同”的常量。
 
-当前状态：**kernel call/通用 descriptor、D113 启动 schema、EntryContract v1 与
-StartupData v1 已固定，runtime 尚未激活**；EnvBlock 内部字节布局仍由 ENV-1 固定，
+当前状态：**kernel call/通用 descriptor、D113 启动 schema、完整 IPC client/provider wire、
+EntryContract v1 与 StartupData v1 已固定，production runtime 尚未激活**；EnvBlock 内部字节布局仍由 ENV-1 固定，
 但 StartupData 对 EnvBlock 的引用字段已经是本 ABI 的一部分。现有内核仍
 执行历史 0–12 POC syscall；formal 0/1/2 dispatcher、typed LaunchAuthority/
 StartPermit 与 D90 route 已编译接线，但 D114/C3 尚未提供可启动的完整 Native
@@ -26,7 +26,7 @@ BootGeneration、`StartCommit` exact revision、新最小服务闭包启用和�
 
 | 字段 | v4 值 | 含义 |
 |---|---:|---|
-| `KernelABIRevision` | `3` | NativeLoadPlan、StartCommit 和启动描述必须 exact match |
+| `KernelABIRevision` | `4` | NativeLoadPlan、StartCommit 和启动描述必须 exact match |
 | `TrapAbiClass` | `1` | `ScriptOsNative`；当前不启用 foreign/Linux route |
 | XLEN | 64 | RV64；所有寄存器槽按无符号 64 bit 解释 |
 | byte order | little-endian | descriptor 和 attachment 的整数编码 |
@@ -122,11 +122,12 @@ sstatus |=  0x0000_0020  # set SPIE; sret 后 VU interrupt enable
 per-Thread extension save area、dirty-state ownership 和 context-switch probe 前，
 任何 FPU/vector 指令都必须 fault，不能只在某些 Thread 或某些切换路径上偶然可用。
 
-阻塞操作必须提供 BootMonotonic 上的有限绝对 deadline。v4 没有“永不超时”
+可能挂起的 provider invocation 与 wait 必须提供 BootMonotonic 上的有限绝对 deadline。v4 没有“永不超时”
 sentinel；`u64::MAX` 只是普通 tick 值，若超出调用者或平台可表达范围必须拒绝。
 deadline 由 `ticks:u64 + clock_epoch:u32 + reserved:u32` 表示，reserved 必须为零。
 相对 timeout、wall clock、错误 ClockEpoch 或比既有 grant/invocation ceiling 更晚的
-deadline 都不能被静默修正。
+deadline 都不能被静默修正。不会挂起的 kernel-intrinsic operation 必须使用各自 schema
+规定的 exact zero 槽；`Reply.Commit` 的 `a2/a3` 特例见 §4.2.3，不能按 deadline 解码。
 
 ## 3. RawHandle
 
@@ -307,9 +308,11 @@ generation-local Buffer arena 与 formal trap 必须和真实 BootGeneration own
 
 target、control、deadline、两个 inline word 足以覆盖 common fast path。任何超出
 inline 的 scalar word 或任何 handle attachment 都使用 `a6:BufferHandle`，不传裸
-pointer。唯一例外是 `Endpoint.Receive`：`a4/a5` 是当前 provider AddressSpace 中
-仅供本次内核调用立即 copyout 的 `local_va/capacity`，不是 payload、对象身份或可保存
-指针。attachment count 非零而 descriptor handle 为零、声明 count 不一致或
+pointer。两个显式 copyout operation 是 `Endpoint.Receive` 与
+`Invocation.TakeResult`：`a4/a5` 都是当前调用者 AddressSpace 中仅供本次内核调用
+立即使用的 `local_va/capacity`，不是 payload、对象身份或可保存指针。
+`Reply.Commit` 没有独立 deadline，它按 §4.2.3 将 `a2.low32` 解释为 provider status
+并要求 `a3=0`。除此以外不能把 deadline 或保留槽重解释为 payload。attachment count 非零而 descriptor handle 为零、声明 count 不一致或
 多余 inline 槽非零，都返回 `InvalidDescriptor`，不能猜测调用方意图。
 
 返回时：`a0=KernelStatus`，成功后的 `a1..a3` 是 interface schema 声明的最多三个
@@ -340,7 +343,8 @@ u32 context_handle_high
 Receive、未 terminal parent Invocation。这个 handle 只授权派生 CallContext，不计入
 attachment_count、不转移给 child，也不替代 endpoint target；同一 Reply object 的任何
 duplicate alias 也不能同时出现在 attachment 中。revision 4 只允许
-InvokeStart/Blocking 使用 `DELEGATED`；Send/Receive/meta operation 一律拒绝。
+InvokeStart 使用 `DELEGATED`；同步runtime组合复用该Start建立的同一Invocation，
+Send/Receive/meta operation 一律拒绝。
 
 Reply interface revision 1 的 rights 固定为 bit 0 `REPLY_USE`、bit 1
 `REPLY_DELEGATE`。Receive 只在当前 CallContext depth 小于继承的 policy ceiling 时签发
@@ -431,7 +435,31 @@ Cancel invocation；caller 若在 Reply 前已无观察 handle，成功 result M
 立即 release，绝不复活 provider source。通用 meta Close 和 Process finalization 也
 必须遵循同一 abandon 规则。
 
-#### 4.2.1 Endpoint Receive copyout 与可信请求信封
+#### 4.2.1 Endpoint Start/Send
+
+Endpoint 的 `OperationId=0` 永久属于 transport `Receive`；provider operation 必须在
+`1..=0xffff_feff` 内，并由 handle 绑定的 exact `(InterfaceId, InterfaceRevision,
+OperationSetId)` 解释。v4 普通调用只开放两种 trap shape：
+
+| mode | deadline | inline | descriptor | success |
+|---|---|---|---|---|
+| Start | 有限 BootMonotonic | `0..=2` words | 可选；attachment 非零时必须存在 | `a1=InvocationHandle`、`a2=a3=0` |
+| Send | 有限 BootMonotonic | `0..=2` words | 可选；attachment 非零时必须存在 | `a1..a3=0` |
+
+descriptor 存在时仍必须是 §4.2 的 exact immutable Buffer snapshot；control 中的
+attachment count 必须与 header 相等。Start 成功只表示 Invocation 与 FIFO effect 已发布，
+不是 provider 已执行；Send 成功也只表示 one-way request 已发布，它在 provider Receive
+时才完成且不签发 caller InvocationHandle。两者都必须从当前 Live StartFact 取得 sealed
+caller identity、exact HandleTable snapshot、grant 与 operation policy，不能从 payload
+补用户、workspace、package 或 Process identity。
+
+v4 不提供 Endpoint `Blocking` trap。完整同步调用由 runtime 组合
+`Start -> wait(Invocation terminal) -> TakeResult`；这三步共享同一 Invocation、deadline、
+cancel、审计和 attachment transaction。内核可以在将来优化为 direct handoff，但在有一个
+能完整表达 result envelope、返回附件和中断恢复的新版 wire 以前，不能把只返回三个寄存器的
+半实现叫作 Blocking，也不能让融合路径获得不同错误、重放 operation 或改变线性化点。
+
+#### 4.2.2 Endpoint Receive copyout 与可信请求信封
 
 Receive 是 Endpoint transport operation，不占用 provider operation-set：
 
@@ -513,9 +541,71 @@ exact terminal；Move/Delegate 按普通 handle 生命周期存在。Send 因前
 Borrow。信封 decoder 必须拒绝错误 revision/header/total、非零 reserved/未知 flag、错误
 identity 配对、越界 count、无效或重复 attachment handle，以及尾随 bytes。
 
-Blocking 严格等价于 Start、等待 InvocationHandle、TakeResult 的融合实现；
-Receive 严格等价于等待 Endpoint readiness 后取一个请求。fast path 只减少切换，
-不改变 CallId、deadline、ReplyHandle、cancel、资源归因和错误。
+provider 的阻塞接收由 runtime 组合等待 Endpoint readiness 后执行一次 Receive。任何未来
+fast path 只允许减少切换，不改变 CallId、deadline、ReplyHandle、cancel、资源归因和错误。
+
+#### 4.2.3 Invocation Cancel/TakeResult 与 Reply Commit
+
+Invocation 与 Reply 是 kernel-intrinsic IPC interface，不进入 provider operation set：
+
+| target | operation | mode | `a2/a3` | `a4/a5` | attachment/descriptor | success |
+|---|---:|---|---|---|---|---|
+| Invocation | 1 (`Cancel`) | Blocking | 全 0 | 全 0 | 0 / INVALID | `a1..a3=0` |
+| Invocation | 2 (`TakeResult`) | Receive | 全 0 | `local_va`,`capacity` | 0 / INVALID | `a1=envelope_bytes`,`a2=a3=0` |
+| Reply | 1 (`Commit`) | Blocking | `a2.low32=provider_status`、其余 0 | 两个完整 inline result words | count / count非零时为 result descriptor | `a1..a3=0` |
+
+Cancel 是一次立即 terminal 尝试：它没有独立 deadline，不关闭 InvocationHandle，也不消费
+TakeResult right。若 Reply/deadline/provider death 已先赢得 terminal，返回结构化
+`AlreadyCompleted`；取消成功后的不可变 `Cancelled` terminal fact 仍由 TakeResult 读取。
+Endpoint v1 的 WaitOne mask 只定义bit0 `RequestAvailable`，Invocation v1只定义bit0
+`Terminal`；未知bit必须在registration前拒绝。成功wait只返回readiness sequence/level，不能替代
+随后Receive/TakeResult的authority recheck，wait timeout/cancel也不取消Invocation。
+
+TakeResult 只观察已经 terminal 的 Invocation；Pending 返回 `WouldBlock`，调用方必须使用
+Invocation wait facet，不能让 TakeResult 在 trap 内保存用户 VA 后休眠。`capacity` 必须在
+`48..=112`，local range 必须非零、checked-add 无溢出，并在 exact caller AddressSpace 中
+满足 U=1、writable、resident、非Device/guard。kernel 先读取 immutable terminal fact、预检
+全部 result child grant/target slot与本次不可失败 copyout，再一次提交 result consume、发布或
+释放整组 reservation、编码信封并写入固定窗口。映射或容量失败不消费 TakeResult；child grant
+失效则是一次成功的 TakeResult 事务，其失败只进入信封的 `delivery_status`，并永久释放整组
+reservation。duplicate InvocationHandle 不能再次领取。
+
+Reply.Commit 使用 Invocation 已密封的 deadline参加唯一 terminal 竞争，因此不接受第二个调用
+deadline。为了保留无附件回复的寄存器 fast path，v4 明确把该 operation 的 `a2.low32` 解释为
+`provider_status:u32`，要求 `a2.high32=0`、`a3=0`，并保留 `a4/a5` 为两个完整 u64 inline
+result。result attachment count 为零时 descriptor 必须 INVALID；非零时 descriptor 必须
+存在、`word_count=0` 且只含 exact count 个 `Move|Delegate` attachment。该重解释只属于
+`(HandleType::Reply, OperationId=1)`，其他 target/operation 仍把 `a2/a3` 当
+AbsoluteDeadline。成功或已完成观察都会消费当前 one-shot ReplyHandle；伪造 provider、错误
+Endpoint epoch或缺少 `REPLY_USE` 必须无 effect 保留 handle。
+
+`InvocationResultEnvelope v1` 是 authority-free little-endian observation：
+
+```text
+offset size field
+0      4    envelope_revision = 1
+4      2    header_bytes = 48
+6      2    flags = 0
+8      4    total_bytes = 48 + delivered_attachment_count*8
+12     4    transport KernelStatus
+16     4    provider_status
+20     4    delivery KernelStatus
+24     1    result_attachment_count
+25     1    delivered_attachment_count
+26     2    reserved = 0
+28     4    reserved = 0
+32     8    inline result word 0
+40     8    inline result word 1
+48     ...  caller-local RawHandle attachments[delivered_attachment_count]
+```
+
+transport 非 Success 时 provider status、inline words 和 result attachment count 必须全零。
+`WouldBlock` 与 `AlreadyCompleted` 是本次 TakeResult operation 的外层 KernelStatus，永远不能
+伪装成已发布的 Invocation terminal transport。
+delivery Success 时 delivered count 必须等于 immutable result count；delivery 失败时 result
+count 必须非零、delivered count 必须为零。尾部 handle 必须可解码且互不重复。信封中的 raw
+handle 只是本次提交已经发布到当前 caller HandleTable 的观察；保存或重放 bytes 不能恢复
+Invocation consume right、重新安装 slot 或绕过 generation/revocation。
 
 ### 4.3 LaunchAuthority / StartPermit：StartCommit schema（v4，D113）
 

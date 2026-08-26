@@ -518,18 +518,25 @@ provider Receive 领取 Send 时不签发 ReplyHandle。固定成本 kernel audi
 fail closed；root 与嵌套 `DelegatedCall` 都取得独立 `AuditEventId`，同一调用链共享
 `AuditTraceId` 并按 event sequence 排空。尚未展开的是 AUDIT-1 drain consumer/SYSTEM
 reserve/hash-chain/持久化，以及跨 scheduler/MM/device 的实际 resource consumption。
-`BudgetSet` 与 per-origin/provider-policy reservation ledger 已闭合。formal `cap_invoke` 已能把 Endpoint
-Start/Send/Receive 分进同一 IPC gate，但旧 Receive trap adapter 只返回 ReplyHandle，丢弃了
-internal request/context。shared ABI 和 runtime 现已固定 canonical copyout 请求及
-`ReceivedInvocationEnvelope v1`；在 production AddressSpace short-pin/uaccess sink 与 IPC gate 原子
-接线前，formal runtime 必须对该新 Receive shape 无副作用拒绝，不能继续以
-只有 ReplyHandle 的返回值声称服务 IPC 可用。host Blocking 融合等于
-InvokeStart → wait(Invocation.Terminal) → TakeResult；阻塞 Receive 等于
-wait(Endpoint.RequestAvailable) → Receive。`prepare_wait_control` 已能解析
+`BudgetSet` 与 per-origin/provider-policy reservation ledger 已闭合。Native ABI v4 与
+`runtime-native` 现已一次固定完整 ordinary IPC wire：Endpoint Start/Send、Endpoint Receive 的
+`ReceivedInvocationEnvelope v1`、Invocation Cancel/TakeResult、Reply Commit，以及把 immutable
+terminal fact 和独立 attachment delivery status 分开的 `InvocationResultEnvelope v1`。v4 不开放
+语义残缺的 Endpoint Blocking trap；同步调用由 runtime 组合
+InvokeStart → wait(Invocation.Terminal) → TakeResult，阻塞接收组合
+wait(Endpoint.RequestAvailable) → Receive。Reply 没有第二个 deadline，exact
+`(Reply,Commit)` 将 `a2.low32` 用作 provider status、保留两个完整 inline result word，只有结果
+attachment 才需要 descriptor；其他 operation 不得复用这条特例。
+
+这些 wire 仍不是 production activation。formal internal gate 已有 Start/Send/Receive mechanism，
+但 production AddressSpace short-pin/uaccess sink、generation-local Endpoint/Invocation/Reply arena、
+policy registry 与同一 lifecycle owner 尚未原子接线；旧 Receive adapter 又只返回 ReplyHandle、丢弃
+request/context。因此所有新 IPC intrinsic 在上述 owner 就绪前必须无副作用 fail closed，不能借旧
+进程号消息、synthetic table 或跨页表写入提前开放。`prepare_wait_control` 已能解析
 Endpoint/Invocation handle，并支持同一 wait 上的多个 Invocation source；
 wait 的 Cancel/timeout 不 Cancel 仍 Pending 的 invocation。production `wait_control`
 已能把普通 formal wait park 到 Thread，但 Endpoint/Invocation arena 尚未进入该
-production WaitCore，所以 typed IPC Blocking 仍 fail closed。reclaim reserve、production
+production WaitCore，所以同步组合仍 fail closed。reclaim reserve、production
 IPC object router/policy registry、普通退出的 provider-death coordinator 和 direct handoff 都未接入；
 当前 boot MM ReadyFailed provider-death 子阶段属于已否决实现，必须删除；MM 初始化报告不得触发IPC回收。
 任何 production 路径在这些边界完成前
@@ -627,7 +634,7 @@ AuditTraceId、OriginExecutionContext 和 ResourceChargeOwner，把 current_send
 terminal、或审计槽无法预留时，child call 在 attachment/queue 发布前失败。
 
 revision 1 不新增第二种“call-context 对象”，也不接受 provider 自报 ParentCallId。
-`InvokeStart/Blocking` 的 canonical descriptor 以 `DELEGATED=1` 和一个 local
+`InvokeStart` 的 canonical descriptor 以 `DELEGATED=1` 和一个 local
 `ReplyHandle` 指明父上下文；该 handle 只是当前 provider 对 live parent Invocation 的内核证明，
 不作为 request attachment 交付给 child。kernel 必须同时解析 exact local slot/generation、
 `REPLY_DELEGATE` right/revocation/deadline、Reply object 绑定的 provider/Endpoint epoch，
