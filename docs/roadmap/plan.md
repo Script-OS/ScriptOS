@@ -2315,6 +2315,11 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   router在进入Retired materializer前，从live MM table唯一type-32/type-20 object、完整StartFact、Committed
   handoff、Active control与ledger双摘要/ready-contract做等值观察，返回零新wake；不得重跑gateway、scrub或
   materializer composite，也不能因首次grant deadline已经过去而否定已提交历史。
+- **Progress（2026-08-27，committed MM Ready observation）**：上述lost-success分流已进入
+  production `current_execution` route。实现从current MM live table去重解析type-32/type-20 object，随后以
+  handoff、MemoryControl与ledger三方保存的完整StartFact/registry/import/ready facts做只读全等观察；精确重试
+  返回原health且接口不持有WaitCore，因而不能产生第二批wake。Armed/未初始化状态仍映射到无副作用
+  `UnsupportedOperation`，不会在真实HiveBase/resident/MM adapter闭合前开放首次Ready。
 - **Next gate（production MM Ready owners）**：先把唯一`ResidentPageAuthority`作为
   `ProductionRuntimeAuthority`长期字段接入，并以不依赖随机性的boot-bound integrity domain初始化；其安全
   边界仍是private constructor + generational authority lookup，随机数不能成为本地handle安全前提。随后实现

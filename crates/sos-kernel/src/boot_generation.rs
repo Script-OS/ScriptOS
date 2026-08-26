@@ -1671,8 +1671,9 @@ mod tests {
             BootInventoryBoundReceipt, BootInventoryFailedReceipt, BootInventoryFrozenReceipt,
         },
         boot_start::{
-            abandon_post_mm_root, start_post_mm_root, terminate_boot_mm, terminate_boot_pm,
-            terminate_boot_root, terminate_boot_root_ready_failed,
+            abandon_post_mm_root, observe_committed_boot_mm_ready, start_post_mm_root,
+            terminate_boot_mm, terminate_boot_pm, terminate_boot_root,
+            terminate_boot_root_ready_failed,
         },
         capability::{HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
         device::DeviceAuthority,
@@ -1696,7 +1697,7 @@ mod tests {
         objects::ObjectAuthority,
         wait::{ThreadKey, WaitCommit, WaitCore, WaitSpec, WaitStart},
     };
-    use security::Deadline;
+    use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
     use shared::boot_bundle::{
         BootBundleSourceReleaseReceipt, BootBundleSourceRollbackReceipt, BootObjectKind,
         BOOT_BUNDLE_HEADER_BYTES, BOOT_BUNDLE_MAGIC, BOOT_BUNDLE_VERSION,
@@ -4534,6 +4535,17 @@ mod tests {
         assert_eq!(ledger.mm_handoff_digest(), [0; 32]);
         assert_eq!(ledger.mm_memory_control_digest(), [0; 32]);
         assert!(materializer.record(0, 0).is_some());
+        assert_eq!(
+            observe_committed_boot_mm_ready(
+                &ledger,
+                &handoff,
+                &memory_control,
+                mm_fact,
+                lifecycle.handles(mm_process).unwrap(),
+                [0x73; 32],
+            ),
+            Err(KernelStatus::WrongState)
+        );
 
         let mut import_gateway = FixtureBootMemoryImportGateway::new();
         gateway.fail_scrub_on_call = Some(gateway.scrub_calls + 1);
@@ -4618,6 +4630,65 @@ mod tests {
                 .observe_mm_handoff_ready(committed, active_control)
                 .unwrap(),
             *health.value()
+        );
+        assert_eq!(
+            observe_committed_boot_mm_ready(
+                &ledger,
+                &handoff,
+                &memory_control,
+                mm_fact,
+                lifecycle.handles(mm_process).unwrap(),
+                [0x73; 32],
+            ),
+            Ok(*health.value())
+        );
+        assert_eq!(
+            observe_committed_boot_mm_ready(
+                &ledger,
+                &handoff,
+                &memory_control,
+                mm_fact,
+                lifecycle.handles(mm_process).unwrap(),
+                [0x74; 32],
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        let grant = GrantCeiling::new(
+            GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0),
+            RevocationStamp::new(0, 0),
+        );
+        let wrong_handoff = ObjectRef::new(
+            HandleType::BootMemoryHandoff,
+            handoff_object.slot,
+            handoff_object.generation + 1,
+        )
+        .unwrap();
+        let mut wrong_table = HandleTable::<2>::new();
+        wrong_table.issue(wrong_handoff, grant).unwrap();
+        wrong_table.issue(memory_control_object, grant).unwrap();
+        assert_eq!(
+            observe_committed_boot_mm_ready(
+                &ledger,
+                &handoff,
+                &memory_control,
+                mm_fact,
+                &wrong_table,
+                [0x73; 32],
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
+        let mut wrong_start = mm_fact;
+        wrong_start.start_commit_sequence += 1;
+        assert_eq!(
+            observe_committed_boot_mm_ready(
+                &ledger,
+                &handoff,
+                &memory_control,
+                wrong_start,
+                lifecycle.handles(mm_process).unwrap(),
+                [0x73; 32],
+            ),
+            Err(KernelStatus::StalePermit)
         );
 
         // Retired materializer cannot expose a shadow registry or re-enter import.

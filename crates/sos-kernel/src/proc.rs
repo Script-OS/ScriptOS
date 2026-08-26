@@ -958,6 +958,29 @@ pub fn dispatch_current_boot_memory_handoff(
     boot.dispatch_import_window_describe(generation, fact, table, request, now)
 }
 
+/// Read-only lost-success branch for SYSTEM MM `BootRootReady`.
+///
+/// A non-committed handoff returns `WrongState`; the trap currently maps that result to the
+/// fail-closed first-commit branch. An exact committed observation has no scheduler effects and
+/// does not re-enter the retired materializer or re-check the consumed grant deadline.
+pub fn observe_current_boot_mm_ready(
+    process_slot: usize,
+    ready_contract_digest: [u8; 32],
+) -> Result<(), KernelStatus> {
+    let caller = process_object_ref(process_slot).ok_or(KernelStatus::InvalidHandle)?;
+    let runtime = production_runtime_authority_ptr();
+    // SAFETY: formal trap execution owns the unique single-hart gate. Every projection is an
+    // immutable, exact disjoint field; this path can neither mutate readiness nor deliver wakes.
+    let lifecycle = unsafe { &*core::ptr::addr_of!((*runtime).lifecycle) };
+    let ledger = unsafe { &*core::ptr::addr_of!((*runtime).boot_generation) };
+    let fact = active_runtime_caller(lifecycle, ledger, caller)?;
+    let boot = unsafe { &*core::ptr::addr_of!((*runtime).boot) };
+    let memory_control = unsafe { &*core::ptr::addr_of!((*runtime).memory_control) };
+    let table = unsafe { &*core::ptr::addr_of!((*production_process_ptr(process_slot)).handles) };
+    boot.observe_committed_mm_ready(ledger, memory_control, fact, table, ready_contract_digest)?;
+    Ok(())
+}
+
 /// StartCommit 的 Process/Thread 发布到真实生产表（PROCESSES/THREADS statics）
 /// 的生产实现。
 ///

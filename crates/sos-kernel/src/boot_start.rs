@@ -14,14 +14,15 @@ use shared::{
 
 use crate::{
     boot_generation_ledger::{
-        BootGenerationLedger, BootGenerationLedgerError, BootGenerationWaitCommit,
-        DeviceGatewayOperationAuthority, PreparedBootRootAbandon, PreparedBootRootStart,
+        BootGenerationHealth, BootGenerationLedger, BootGenerationLedgerError,
+        BootGenerationWaitCommit, DeviceGatewayOperationAuthority, PreparedBootRootAbandon,
+        PreparedBootRootStart,
     },
     boot_machine_facets::{BootMachineFacetAuthority, PreparedBootMachineFacetActivation},
     boot_memory_handoff::{
         BootMemoryHandoffAuthority, BootObjectRouter, PreparedBootMemoryHandoffAbort,
     },
-    capability::{ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
+    capability::{HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
     device::DeviceAuthority,
     device_gateway::{activate_boot_reserved_device, DeviceGatewaySession, DeviceGatewayTransport},
     endpoint::{
@@ -57,6 +58,64 @@ pub(crate) enum BootPmTerminationError {
 pub(crate) enum BootRootExitError {
     LedgerRejected(BootGenerationLedgerError),
     AuthorityRejected(KernelStatus),
+}
+
+/// Observe an already committed SYSTEM MM Ready after the original syscall result was lost.
+///
+/// This is deliberately outside `BootRootMaterializer`: a successful first commit retires that
+/// owner. The current MM table supplies only selectors for the unique root-pinned handoff and
+/// MemoryControl objects; the two authorities and the generation ledger independently recover
+/// and compare the complete committed facts. No grant deadline is re-evaluated because it
+/// authorized the original Armed -> Committed transition, not observation of its history.
+pub(crate) fn observe_committed_boot_mm_ready<const HANDLES: usize>(
+    ledger: &BootGenerationLedger,
+    handoff: &BootMemoryHandoffAuthority,
+    memory_control: &MemoryControlAuthority,
+    current_start: StartFact,
+    table: &HandleTable<HANDLES>,
+    ready_contract_digest: [u8; 32],
+) -> Result<BootGenerationHealth, KernelStatus> {
+    if ready_contract_digest == [0; 32] {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    if handoff.phase() != crate::boot_memory_handoff::BootMemoryHandoffPhase::Committed {
+        return Err(KernelStatus::WrongState);
+    }
+
+    let mut attachments = [None; HANDLES];
+    let attachment_count = table.snapshot_attachments(&mut attachments);
+    debug_assert!(attachment_count <= attachments.len());
+    let mut handoff_object = None;
+    let mut memory_control_object = None;
+    for object in attachments[..attachment_count].iter().flatten().copied() {
+        let selected = match object.kind {
+            HandleType::BootMemoryHandoff => &mut handoff_object,
+            HandleType::MemoryControl => &mut memory_control_object,
+            _ => continue,
+        };
+        match *selected {
+            Some(found) if found != object => return Err(KernelStatus::OperationDenied),
+            Some(_) => {}
+            None => *selected = Some(object),
+        }
+    }
+
+    let committed = handoff.committed_fact(handoff_object.ok_or(KernelStatus::OperationDenied)?)?;
+    if committed.start() != current_start
+        || committed.ready_contract_digest() != ready_contract_digest
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    let active_control = memory_control.active_fact(
+        memory_control_object.ok_or(KernelStatus::OperationDenied)?,
+        current_start,
+    )?;
+    ledger
+        .observe_mm_handoff_ready(committed, active_control)
+        .map_err(|error| match error {
+            BootGenerationLedgerError::WrongPhase => KernelStatus::WrongState,
+            _ => KernelStatus::StalePermit,
+        })
 }
 
 struct PreparedPmChildCleanup<const PUBLICATION_PERMITS: usize> {

@@ -750,13 +750,17 @@ fn formal_current_execution(cur_thread: usize, request: CurrentExecutionRequest)
                 None => enter_kernel_idle(),
             }
         }
-        FormalExecutionResult::BootRootReadyRequested(_ready_contract_digest) => {
-            // ABI v4 已固定唯一 typed request，但 production BootGenerationLedger
-            // 尚未与本 formal runtime static 联合接线。在 C3 联合门完成前
-            // 必须无副作用拒绝，不能在 trap 层伪造 receipt、猜 root 或跳过
-            // SYSTEM MM handoff。此路由下一 C3 slice 替换为 lifecycle+ledger+wait
-            // 同一 mutation gate。
-            formal_failure(cur_thread, KernelStatus::UnsupportedOperation)
+        FormalExecutionResult::BootRootReadyRequested(ready_contract_digest) => {
+            match proc::observe_current_boot_mm_ready(cur_process, ready_contract_digest) {
+                Ok(()) => formal_return(cur_thread, [KernelStatus::Success as u64, 0, 0, 0]),
+                // The read-only outer branch proves the handoff has not committed. The real first
+                // commit still requires the resident/HiveBase/MM-adapter closure and therefore
+                // remains fail-closed; this is not a compatibility or synthetic Ready bridge.
+                Err(KernelStatus::WrongState) => {
+                    formal_failure(cur_thread, KernelStatus::UnsupportedOperation)
+                }
+                Err(status) => formal_failure(cur_thread, status),
+            }
         }
         FormalExecutionResult::BootRootReadyFailedRequested {
             status: _,

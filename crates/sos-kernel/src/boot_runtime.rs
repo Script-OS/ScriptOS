@@ -13,11 +13,15 @@ use shared::kernel_abi::{
 };
 
 use crate::{
-    boot_generation_ledger::BootGenerationMaterialization,
+    boot_generation_ledger::{
+        BootGenerationHealth, BootGenerationLedger, BootGenerationMaterialization,
+    },
     boot_materializer::{BootMaterializerError, BootRootMaterializer},
     boot_memory_handoff::BootMemoryHandoffAuthority,
+    boot_start::observe_committed_boot_mm_ready,
     capability::{map_grant_use_error, HandleTable, ObjectAccess},
     lifecycle::{BootGenerationId, ExecutionSubject, PermitIssuer, StartFact},
+    memory_control::MemoryControlAuthority,
 };
 
 /// Single in-place slot for the existing boot materializer and one-shot handoff authority.
@@ -81,6 +85,30 @@ impl ProductionBootGenerationState {
                 words: [status as u64, 0, 0, 0],
             },
         }
+    }
+
+    /// Lost-success branch for SYSTEM MM Ready. This never touches the retired materializer and
+    /// cannot perform the first Ready transition; the production current-execution router must
+    /// call it before selecting the still-unwired first-commit branch.
+    pub fn observe_committed_mm_ready<const HANDLES: usize>(
+        &self,
+        ledger: &BootGenerationLedger,
+        memory_control: &MemoryControlAuthority,
+        current_start: StartFact,
+        table: &HandleTable<HANDLES>,
+        ready_contract_digest: [u8; 32],
+    ) -> Result<BootGenerationHealth, KernelStatus> {
+        if !self.initialized {
+            return Err(KernelStatus::WrongState);
+        }
+        observe_committed_boot_mm_ready(
+            ledger,
+            &self.handoff,
+            memory_control,
+            current_start,
+            table,
+            ready_contract_digest,
+        )
     }
 
     fn dispatch_import_window_describe_inner<const HANDLES: usize>(
