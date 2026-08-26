@@ -37,18 +37,26 @@ static HALT_ACK: AtomicUsize = AtomicUsize::new(0);
 /// 请求，执行 fence 后 Release ACK。超时不清槽/不释放 owner，防止失败请求被
 /// 后续请求覆盖并伪装成成功。
 const RFENCE_IDLE: usize = 0;
-const RFENCE_REQUESTED: usize = 1;
-const RFENCE_ACKED: usize = 2;
+/// A private G-stage mutation owns the global gate and the exact target slot, but has not changed
+/// a PTE or made the request visible to the target hart yet.
+const RFENCE_RESERVED: usize = 1;
+const RFENCE_REQUESTED: usize = 2;
+const RFENCE_ACKED: usize = 3;
 const RFENCE_FENCE_I: usize = 1;
 const RFENCE_VVMA: usize = 2;
 const RFENCE_VVMA_ASID: usize = 3;
+const RFENCE_GVMA_VMID: usize = 4;
 const PAGE_SIZE: usize = 4096;
 const MAX_TARGETED_FENCE_PAGES: usize = 64;
+const MAX_GSTAGE_MUTATION_PAGES: u32 = 16;
+const MAX_GUEST_PHYSICAL_EXCLUSIVE: u64 = 1u64 << 41;
 const RFENCE_ERR_FAILED: usize = (-1isize) as usize;
 const RFENCE_ERR_INVALID_PARAM: usize = (-3isize) as usize;
 const RFENCE_ERR_INVALID_ADDRESS: usize = (-5isize) as usize;
 const MAX_VS_ASID: usize = u16::MAX as usize;
+const MAX_VMID: usize = (1 << 14) - 1;
 static RFENCE_BUSY: AtomicUsize = AtomicUsize::new(0);
+static RFENCE_RESERVATION_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 
 struct RemoteFenceSlot {
     state: AtomicUsize,
@@ -56,7 +64,8 @@ struct RemoteFenceSlot {
     hgatp: AtomicUsize,
     start: AtomicUsize,
     size: AtomicUsize,
-    asid: AtomicUsize,
+    context_id: AtomicUsize,
+    reservation_sequence: AtomicUsize,
 }
 
 impl RemoteFenceSlot {
@@ -67,9 +76,26 @@ impl RemoteFenceSlot {
             hgatp: AtomicUsize::new(0),
             start: AtomicUsize::new(0),
             size: AtomicUsize::new(0),
-            asid: AtomicUsize::new(0),
+            context_id: AtomicUsize::new(0),
+            reservation_sequence: AtomicUsize::new(0),
         }
     }
+}
+
+/// Move-only ownership of one exact private G-stage shootdown reservation.
+///
+/// This is transport authority, not workspace residency authority: its sole constructor accepts a
+/// host-hart mask already derived by the generation owner. Private fields prevent a stale or
+/// caller-assembled request from being committed through the Device backend.
+#[must_use = "a prepared G-stage shootdown must be committed after the PTE effect or aborted before it"]
+pub(crate) struct PreparedGStageShootdown {
+    owner_hart: usize,
+    targets: usize,
+    hgatp_root: usize,
+    gpa_base: u64,
+    page_count: u32,
+    vmid: u16,
+    reservation_sequence: usize,
 }
 
 static RFENCE_SLOTS: [RemoteFenceSlot; MAX_HARTS] = [
@@ -223,7 +249,25 @@ fn execute_vvma(start: usize, size: usize, asid: Option<usize>) {
     }
 }
 
-fn execute_remote_fence(kind: usize, hgatp: usize, start: usize, size: usize, asid: usize) {
+#[inline]
+fn execute_gvma(gpa_base: u64, page_count: u32, vmid: u16) {
+    for page in 0..page_count {
+        let gpa = gpa_base + u64::from(page) * PAGE_SIZE as u64;
+        // HFENCE.GVMA rs1 names the guest physical address shifted right by two; rs2 selects the
+        // exact VMID. LLVM's baseline riscv64 target omits +H, so keep the architected encoding
+        // explicit with a0/a1 operands (0x62b50073 = hfence.gvma a0, a1).
+        unsafe {
+            core::arch::asm!(
+                ".word 0x62b50073",
+                in("a0") (gpa >> 2) as usize,
+                in("a1") vmid as usize,
+                options(nostack)
+            )
+        }
+    }
+}
+
+fn execute_remote_fence(kind: usize, hgatp: usize, start: usize, size: usize, context_id: usize) {
     match kind {
         RFENCE_FENCE_I => unsafe { core::arch::asm!("fence.i", options(nostack)) },
         RFENCE_VVMA | RFENCE_VVMA_ASID => {
@@ -233,13 +277,14 @@ fn execute_remote_fence(kind: usize, hgatp: usize, start: usize, size: usize, as
                 start,
                 size,
                 if kind == RFENCE_VVMA_ASID {
-                    Some(asid)
+                    Some(context_id)
                 } else {
                     None
                 },
             );
             crate::csr::write_hgatp(previous);
         }
+        RFENCE_GVMA_VMID => execute_gvma(start as u64, size as u32, context_id as u16),
         _ => crate::console::halt(),
     }
 }
@@ -255,9 +300,207 @@ fn service_remote_fence(hartid: usize) {
         slot.hgatp.load(Ordering::Relaxed),
         slot.start.load(Ordering::Relaxed),
         slot.size.load(Ordering::Relaxed),
-        slot.asid.load(Ordering::Relaxed),
+        slot.context_id.load(Ordering::Relaxed),
     );
     slot.state.store(RFENCE_ACKED, Ordering::Release);
+}
+
+fn next_rfence_reservation_sequence() -> Option<usize> {
+    let current = RFENCE_RESERVATION_SEQUENCE.load(Ordering::Acquire);
+    let next = current.checked_add(1)?;
+    if next == 0 {
+        return None;
+    }
+    RFENCE_RESERVATION_SEQUENCE.store(next, Ordering::Release);
+    Some(next)
+}
+
+fn private_gstage_targets_are_serviceable(targets: usize) -> bool {
+    let enabled = enabled_hart_mask();
+    let online = ONLINE_HART_MASK.load(Ordering::Acquire);
+    let me = this_hart();
+    enabled != 0
+        && me < MAX_HARTS
+        && enabled & (1usize << me) != 0
+        && online & (1usize << me) != 0
+        && targets & !enabled == 0
+        && targets & !online == 0
+}
+
+fn acquire_rfence_gate() -> bool {
+    for _ in 0..4_000_000 {
+        if RFENCE_BUSY
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    false
+}
+
+fn gstage_shootdown_token_is_exact(prepared: &PreparedGStageShootdown) -> bool {
+    let me = this_hart();
+    if me != prepared.owner_hart || RFENCE_BUSY.load(Ordering::Acquire) != 1 {
+        return false;
+    }
+    let remote = prepared.targets & !(1usize << me);
+    for hart in 0..MAX_HARTS {
+        if remote & (1usize << hart) == 0 {
+            continue;
+        }
+        let slot = &RFENCE_SLOTS[hart];
+        if slot.state.load(Ordering::Acquire) != RFENCE_RESERVED
+            || slot.kind.load(Ordering::Relaxed) != RFENCE_GVMA_VMID
+            || slot.hgatp.load(Ordering::Relaxed) != prepared.hgatp_root
+            || slot.start.load(Ordering::Relaxed) != prepared.gpa_base as usize
+            || slot.size.load(Ordering::Relaxed) != prepared.page_count as usize
+            || slot.context_id.load(Ordering::Relaxed) != prepared.vmid as usize
+            || slot.reservation_sequence.load(Ordering::Relaxed) != prepared.reservation_sequence
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn clear_reserved_gstage_slots(prepared: &PreparedGStageShootdown) {
+    let remote = prepared.targets & !(1usize << prepared.owner_hart);
+    for hart in 0..MAX_HARTS {
+        if remote & (1usize << hart) == 0 {
+            continue;
+        }
+        let slot = &RFENCE_SLOTS[hart];
+        slot.kind.store(0, Ordering::Relaxed);
+        slot.hgatp.store(0, Ordering::Relaxed);
+        slot.start.store(0, Ordering::Relaxed);
+        slot.size.store(0, Ordering::Relaxed);
+        slot.context_id.store(0, Ordering::Relaxed);
+        slot.reservation_sequence.store(0, Ordering::Relaxed);
+        slot.state.store(RFENCE_IDLE, Ordering::Release);
+    }
+}
+
+/// Reserve the one existing RFENCE transport for a generation owner that has already frozen its
+/// exact G-stage residency set. This function never derives authority from a request payload.
+pub(crate) fn prepare_gstage_shootdown(
+    targets: usize,
+    hgatp_root: usize,
+    gpa_base: u64,
+    page_count: u32,
+    vmid: u16,
+) -> Result<PreparedGStageShootdown, ()> {
+    let me = this_hart();
+    let bytes = u64::from(page_count)
+        .checked_mul(PAGE_SIZE as u64)
+        .ok_or(())?;
+    if me >= MAX_HARTS
+        || hgatp_root == 0
+        || hgatp_root % (4 * PAGE_SIZE) != 0
+        || page_count == 0
+        || page_count > MAX_GSTAGE_MUTATION_PAGES
+        || gpa_base % PAGE_SIZE as u64 != 0
+        || gpa_base
+            .checked_add(bytes)
+            .is_none_or(|end| end > MAX_GUEST_PHYSICAL_EXCLUSIVE)
+        || vmid == 0
+        || vmid as usize > MAX_VMID
+        || !private_gstage_targets_are_serviceable(targets)
+    {
+        return Err(());
+    }
+    if !acquire_rfence_gate() {
+        return Err(());
+    }
+    let Some(reservation_sequence) = next_rfence_reservation_sequence() else {
+        // Sequence exhaustion retires this runtime generation. Keep the gate terminally owned so
+        // no later request can alias the exhausted identity.
+        crate::console::halt();
+    };
+
+    let remote = targets & !(1usize << me);
+    for hart in 0..MAX_HARTS {
+        if remote & (1usize << hart) == 0 {
+            continue;
+        }
+        let slot = &RFENCE_SLOTS[hart];
+        if slot.state.load(Ordering::Acquire) != RFENCE_IDLE {
+            // An idle gate with a non-idle slot is corruption or an ambiguous prior effect. Keep
+            // the gate and evidence intact; this runtime generation cannot safely continue.
+            crate::console::halt();
+        }
+        slot.kind.store(RFENCE_GVMA_VMID, Ordering::Relaxed);
+        slot.hgatp.store(hgatp_root, Ordering::Relaxed);
+        slot.start.store(gpa_base as usize, Ordering::Relaxed);
+        slot.size.store(page_count as usize, Ordering::Relaxed);
+        slot.context_id.store(vmid as usize, Ordering::Relaxed);
+        slot.reservation_sequence
+            .store(reservation_sequence, Ordering::Relaxed);
+        slot.state.store(RFENCE_RESERVED, Ordering::Release);
+    }
+    Ok(PreparedGStageShootdown {
+        owner_hart: me,
+        targets,
+        hgatp_root,
+        gpa_base,
+        page_count,
+        vmid,
+        reservation_sequence,
+    })
+}
+
+/// Publish and complete an already-reserved G-stage shootdown after the caller's PTE stores are
+/// release-visible. There is deliberately no error return after that architectural effect.
+pub(crate) fn commit_gstage_shootdown(prepared: PreparedGStageShootdown) {
+    if !gstage_shootdown_token_is_exact(&prepared) {
+        crate::console::halt();
+    }
+    let me = prepared.owner_hart;
+    let remote = prepared.targets & !(1usize << me);
+    for hart in 0..MAX_HARTS {
+        if remote & (1usize << hart) != 0 {
+            RFENCE_SLOTS[hart]
+                .state
+                .store(RFENCE_REQUESTED, Ordering::Release);
+        }
+    }
+    if prepared.targets & (1usize << me) != 0 {
+        execute_gvma(prepared.gpa_base, prepared.page_count, prepared.vmid);
+    }
+    for hart in 0..MAX_HARTS {
+        if remote & (1usize << hart) != 0 {
+            kick_hart(hart);
+        }
+    }
+    for _ in 0..4_000_000 {
+        let mut ack = prepared.targets & (1usize << me);
+        for hart in 0..MAX_HARTS {
+            if remote & (1usize << hart) != 0
+                && RFENCE_SLOTS[hart].state.load(Ordering::Acquire) == RFENCE_ACKED
+            {
+                ack |= 1usize << hart;
+            }
+        }
+        if ack == prepared.targets {
+            clear_reserved_gstage_slots(&prepared);
+            RFENCE_BUSY.store(0, Ordering::Release);
+            return;
+        }
+        core::hint::spin_loop();
+    }
+    // The PTE effect is already visible. Missing ACK is a terminal translation ambiguity: retain
+    // the gate/slots and stop rather than returning a recoverable failure or resuming a workspace.
+    crate::console::halt();
+}
+
+/// Release an exact reservation while the caller still proves no PTE effect has occurred.
+pub(crate) fn abort_gstage_shootdown(prepared: PreparedGStageShootdown) {
+    if !gstage_shootdown_token_is_exact(&prepared) {
+        crate::console::halt();
+    }
+    clear_reserved_gstage_slots(&prepared);
+    RFENCE_BUSY.store(0, Ordering::Release);
 }
 
 /// 在 exact admitted target 上执行一个同步 remote fence。成功返回值是 exact
@@ -285,18 +528,7 @@ fn remote_fence(
     if me >= MAX_HARTS || enabled_hart_mask() & (1usize << me) == 0 {
         return Err(RFENCE_ERR_INVALID_PARAM);
     }
-    let mut owns_gate = false;
-    for _ in 0..4_000_000 {
-        if RFENCE_BUSY
-            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            owns_gate = true;
-            break;
-        }
-        core::hint::spin_loop();
-    }
-    if !owns_gate {
+    if !acquire_rfence_gate() {
         return Err(RFENCE_ERR_FAILED);
     }
 
@@ -315,7 +547,8 @@ fn remote_fence(
         slot.hgatp.store(hgatp, Ordering::Relaxed);
         slot.start.store(start, Ordering::Relaxed);
         slot.size.store(size, Ordering::Relaxed);
-        slot.asid.store(asid, Ordering::Relaxed);
+        slot.context_id.store(asid, Ordering::Relaxed);
+        slot.reservation_sequence.store(0, Ordering::Relaxed);
         slot.state.store(RFENCE_REQUESTED, Ordering::Release);
     }
 
@@ -340,9 +573,14 @@ fn remote_fence(
         if ack == targets {
             for hart in 0..MAX_HARTS {
                 if remote & (1usize << hart) != 0 {
-                    RFENCE_SLOTS[hart]
-                        .state
-                        .store(RFENCE_IDLE, Ordering::Release);
+                    let slot = &RFENCE_SLOTS[hart];
+                    slot.kind.store(0, Ordering::Relaxed);
+                    slot.hgatp.store(0, Ordering::Relaxed);
+                    slot.start.store(0, Ordering::Relaxed);
+                    slot.size.store(0, Ordering::Relaxed);
+                    slot.context_id.store(0, Ordering::Relaxed);
+                    slot.reservation_sequence.store(0, Ordering::Relaxed);
+                    slot.state.store(RFENCE_IDLE, Ordering::Release);
                 }
             }
             RFENCE_BUSY.store(0, Ordering::Release);

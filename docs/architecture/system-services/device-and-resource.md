@@ -468,8 +468,23 @@ PTE mutation还必须联合一份generation-scoped G-stage shootdown authority�
 `HFENCE.GVMA`前不能恢复该workspace。旧best-effort remote-fence loop、本地decision-hart fence、
 发送后不等待确认或在commit阶段临时分配资源都不满足此契约。map与unmap都遵循
 `shootdown prepare -> PTE effect -> release fence -> shootdown commit`；预构造的unmap receipt只能在线性点
-之后发布或返回。当前表target与真实leaf算法已进入formal boot owner，但具体多hart shootdown authority、private
-SBI transport和Device CapInvoke仍未接线，因此production MMIO继续关闭。
+之后发布或返回。
+
+HiveBase已经把既有单一`RFENCE_BUSY`与per-hart request slot扩展成私有G-stage transport，未新增第二套
+IPI/RPC系统。Device prepare取得一份不可复制的`PreparedGStageShootdown`：全局gate与exact remote
+slot先进入`Reserved`，目标hart此时看不到请求；abort只允许发生在PTE effect之前，并按exact reservation
+sequence清理。commit把`Reserved`一次发布为`Requested`，本地与远端都执行VMID-scoped
+`HFENCE.GVMA`并等齐ACK；PTE effect之后发生slot不一致、sequence耗尽或ACK缺失时保留gate/现场并
+fail-stop，不能向调用者返回可恢复错误。HFENCE.GVMA的`rs1`使用`GPA >> 2`、`rs2`使用exact VMID；
+每个4KiB页单独fence，与Device单次最多16页的上限一致。旧SBI RFENCE与这条路径只共享同一gate/slot，
+不承担G-stage residency推导，也没有被包装成“看似不可失败”的commit。
+
+transport token本身不是generation authority。下一步仍必须让唯一workspace G-stage owner保存
+`workspace + root generation + hgatp root + VMID + schedulable/active/resident hart set`，在prepare时冻结
+并派生target mask，在首次hart activation时先完成VMID closure、在切出时只清active，并在成功shootdown
+后执行`resident = active`。该owner与Device table/backend必须形成一个composite所有者，不能让caller、
+Device grant或transport token自报hart mask。这个residency owner、private SBI transport和Device
+CapInvoke仍未接线，因此production MMIO继续关闭。
 
 ## 5. DMA、Buffer 与 no-IOMMU bounce
 

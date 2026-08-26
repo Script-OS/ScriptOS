@@ -992,9 +992,17 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   boot-private owner，最终receipt绑定profile、实际table HPA及安装完两类private拓扑后的完整table
   digest，receipt domain直接推进v2。新增不可达真实backend实现4KiB、R/按grant W/恒NX leaf，以及map/unmap的
   `shootdown prepare -> PTE effect -> infallible commit`；整张专用L0必须由bounded ledger完全解释，
-  未登记leaf或拓扑漂移不自动修复。backend build失败会返还target与shootdown owner。当前仍缺实际
-  generation-scoped多hart HFENCE.GVMA reservation/ack authority、private SBI和Device CapInvoke，
-  所以这不是production入口，DEV-1继续`ACTIVE`。
+  未登记leaf或拓扑漂移不自动修复。backend build失败会返还target与shootdown owner。当时仍缺实际
+  generation-scoped多hart HFENCE.GVMA reservation/ack authority、private SBI和Device CapInvoke；
+  后续transport进展见下一条，DEV-1继续`ACTIVE`。
+- **Progress（2026-08-27，pre-reserved HFENCE.GVMA transport）**：HiveBase复用唯一
+  `RFENCE_BUSY`与per-hart slot，增加private `Reserved -> Requested -> Acked` G-stage路径，没有新增
+  IPI/RPC owner。prepare在PTE effect前预留exact slot并返回move-only token；abort只清同sequence的
+  Reserved事实；commit发布请求并以`GPA >> 2 + exact VMID`执行逐页`HFENCE.GVMA`，等齐ACK后才释放
+  gate。PTE effect后的异常/超时fail-stop，不返回可恢复错误。Device backend同步删除`Prepared: Copy`
+  假设，map/unmap以move消费token。当前token只负责transport，不是hart mask authority；还需把
+  workspace/root generation/VMID与schedulable-active-resident集合收进唯一G-stage composite owner，
+  完成activation/deactivation和`resident = active`后才能把真实backend接入Device gateway。
 - **Required gates**：T1、T3–T5；外部 harness 对账 QEMU DTB 与 resource inventory；
   `-m` 最小值/256MiB/512MiB/1GiB 的全部 range 都被保留或纳管；`-smp 1/2/4` 的
   enabled hart 全部 online/schedulable；多 block image size 与多盘下 config capacity

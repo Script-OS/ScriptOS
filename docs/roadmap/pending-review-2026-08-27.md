@@ -1307,3 +1307,36 @@ queue closure后一次开放；host composite先作为closed-world机制验证�
 真实table target与leaf算法，但具体多hart shootdown authority、private SBI Device operation、interrupt
 以及SYSTEM MM/Buffer/driver adapter仍是下一依赖。只有这些闭合并由test BootGeneration覆盖后，才可
 把block driver Device intent变成真实可用root。
+
+## 55. G-stage shootdown先闭合唯一transport，residency仍由下一层单一owner派生
+
+审计现有HiveBase多hart路径后确认，`mp.rs`已经有唯一`RFENCE_BUSY`、每hart不可覆盖slot、IPI kick和
+remote ACK服务点；问题是旧`remote_fence`在调用时才争抢gate/slot，并在超时时返回错误，因此不能放在
+Device PTE effect之后。`rpc.rs`是另一条旧单槽call路径，不能再发展成第二套shootdown系统。
+
+本轮定稿并实现：
+
+- 复用现有gate与slot，slot状态增加`Reserved`。private G-stage prepare先验证decision hart在线、
+  exact host target全部enabled+online、16KiB hgatp root对齐、非零14-bit VMID、4KiB GPA range以及
+  Device单次最多16页的上限，再取得全局gate、为所有remote target写入exact request facts和单调
+  reservation sequence，最后仅发布`Reserved`。目标hart只服务`Requested`，因此prepare阶段不会
+  提前执行fence；
+- prepared token不实现`Copy/Clone`，Device backend也删除`Prepared: Copy`约束。map/unmap commit和
+  abort都从本地slot move出唯一token；错误状态恢复原slot后fail-stop，不制造第二份commit authority；
+- abort只允许在PTE effect之前，核对owner hart、gate、target、root、GPA/page count、VMID与sequence后
+  清理。gate竞争失败是零副作用可恢复错误；取得gate后若发现sequence耗尽或非Idle slot，说明代际
+  身份耗尽/旧effect歧义，直接fail-stop并保留现场，不能假装普通prepare失败；
+- commit发生在Device leaf store与`fence rw,rw`之后。它把全部remote slot从`Reserved`发布为
+  `Requested`，本地与远端对每个4KiB页执行VMID-scoped `HFENCE.GVMA`，等齐exact ACK才清slot和gate。
+  RISC-V约定的operand形态固定为`rs1 = GPA >> 2`、`rs2 = VMID`；不把GPA原值误写入rs1。PTE effect后
+  没有错误返回：token漂移或ACK缺失使HiveBase保留gate/slot并fail-stop，绝不恢复workspace；
+- 旧VS-stage SBI RFENCE继续使用同一gate/slot，但不被适配成G-stage commit，也不参与target推导。
+  这保证任一时刻仍只有一个remote-fence transport owner，没有legacy bridge或双mailbox。
+
+边界必须保留清楚：`PreparedGStageShootdown`只证明transport资源已锁定，不证明caller给出的hart mask
+属于某workspace。下一切片要让唯一workspace G-stage composite owner绑定
+`WorkspaceResourceIdentity + root generation + hgatp root + VMID + immutable schedulable route +
+active/resident sets`。prepare只能从它冻结的resident快照派生host target；pending期间禁止新activation；
+成功commit后`resident = active`。首次在某hart安装hgatp前还要先做该VMID的本地全量closure并登记
+`active+resident`，切出则先离开旧hgatp再只清active。该owner不能藏在调度器不可访问的Device leaf
+adapter里，也不能由Device grant/普通IPC提供mask。完成它以前production MMIO继续关闭。

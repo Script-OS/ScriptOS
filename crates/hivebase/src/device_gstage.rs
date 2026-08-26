@@ -37,7 +37,7 @@ const PTE_D: usize = 1 << 7;
 /// `commit` runs only after the page-table stores are release-visible and may not fail or time out.
 /// A real implementation therefore cannot wrap the legacy best-effort RFENCE loop directly.
 pub(crate) trait GStageShootdownAuthority {
-    type Prepared: Copy;
+    type Prepared;
 
     fn prepare(
         &mut self,
@@ -186,7 +186,7 @@ impl DeviceGStageMapping {
     }
 }
 
-enum DeviceGStageSlot<P: Copy> {
+enum DeviceGStageSlot<P> {
     Vacant,
     Prepared {
         mapping: DeviceGStageMapping,
@@ -199,8 +199,8 @@ enum DeviceGStageSlot<P: Copy> {
     },
 }
 
-impl<P: Copy> DeviceGStageSlot<P> {
-    const fn mapping(&self) -> Option<DeviceGStageMapping> {
+impl<P> DeviceGStageSlot<P> {
+    fn mapping(&self) -> Option<DeviceGStageMapping> {
         match self {
             Self::Prepared { mapping, .. }
             | Self::Live(mapping)
@@ -395,9 +395,14 @@ impl<S: GStageShootdownAuthority, const APERTURES: usize> GStageMmioBackend
         let slot = self
             .locate(aperture)
             .expect("aperture authority commits only its exact prepared G-stage record");
-        let DeviceGStageSlot::Prepared { mapping, shootdown } = self.slots[slot] else {
-            panic!("Device G-stage map commit requires Prepared state")
-        };
+        let (mapping, shootdown) =
+            match core::mem::replace(&mut self.slots[slot], DeviceGStageSlot::Vacant) {
+                DeviceGStageSlot::Prepared { mapping, shootdown } => (mapping, shootdown),
+                state => {
+                    self.slots[slot] = state;
+                    panic!("Device G-stage map commit requires Prepared state")
+                }
+            };
         assert!(self.target.topology_is_exact());
         assert!(self.leaf_table_is_exact());
         assert!(self.leaves_are_zero(mapping.gpa_base, mapping.page_count));
@@ -423,9 +428,14 @@ impl<S: GStageShootdownAuthority, const APERTURES: usize> GStageMmioBackend
         let slot = self
             .locate(aperture)
             .expect("aperture authority aborts only its exact prepared G-stage record");
-        let DeviceGStageSlot::Prepared { mapping, shootdown } = self.slots[slot] else {
-            panic!("Device G-stage map abort requires Prepared state")
-        };
+        let (mapping, shootdown) =
+            match core::mem::replace(&mut self.slots[slot], DeviceGStageSlot::Vacant) {
+                DeviceGStageSlot::Prepared { mapping, shootdown } => (mapping, shootdown),
+                state => {
+                    self.slots[slot] = state;
+                    panic!("Device G-stage map abort requires Prepared state")
+                }
+            };
         assert!(self.leaf_table_is_exact());
         assert!(self.leaves_are_zero(mapping.gpa_base, mapping.page_count));
         self.shootdown.abort(shootdown);
@@ -435,16 +445,17 @@ impl<S: GStageShootdownAuthority, const APERTURES: usize> GStageMmioBackend
 
     fn preflight_unmap(&mut self, aperture: DeviceApertureId) -> Result<(), DeviceAuthorityError> {
         let slot = self.locate(aperture)?;
-        match self.slots[slot] {
+        match &self.slots[slot] {
             DeviceGStageSlot::UnmapPrepared { mapping, .. }
                 if self.target.topology_is_exact()
                     && self.leaf_table_is_exact()
-                    && self.leaves_match(mapping) =>
+                    && self.leaves_match(*mapping) =>
             {
                 Ok(())
             }
             DeviceGStageSlot::UnmapPrepared { .. } => Err(DeviceAuthorityError::WrongState),
             DeviceGStageSlot::Live(mapping) => {
+                let mapping = *mapping;
                 if !self.target.topology_is_exact()
                     || !self.leaf_table_is_exact()
                     || !self.leaves_match(mapping)
@@ -473,9 +484,14 @@ impl<S: GStageShootdownAuthority, const APERTURES: usize> GStageMmioBackend
         let slot = self
             .locate(aperture)
             .expect("aperture authority unmaps only its exact prepared G-stage record");
-        let DeviceGStageSlot::UnmapPrepared { mapping, shootdown } = self.slots[slot] else {
-            panic!("Device G-stage unmap commit requires prepared shootdown state")
-        };
+        let (mapping, shootdown) =
+            match core::mem::replace(&mut self.slots[slot], DeviceGStageSlot::Vacant) {
+                DeviceGStageSlot::UnmapPrepared { mapping, shootdown } => (mapping, shootdown),
+                state => {
+                    self.slots[slot] = state;
+                    panic!("Device G-stage unmap commit requires prepared shootdown state")
+                }
+            };
         assert!(self.leaf_table_is_exact());
         assert!(self.leaves_match(mapping));
         for page in 0..mapping.page_count {
