@@ -1266,3 +1266,44 @@ SYSTEM MM/Buffer/driver adapter、BootGeneration owner和Device revoke仍是后�
 本节不增加Native ABI，不为旧revoke sequence保留兼容解码；`revoke_sequence`字段、getter和本地counter
 直接删除。production private SBI的stop/release编码仍需在正式backend具备platform reset、interrupt与
 queue closure后一次开放；host composite先作为closed-world机制验证，不把半条revoke路径暴露给VU。
+
+## 54. Device GPA aperture先进入machine policy，再保留真实4KiB G-stage owner
+
+审计block driver最短生产路径时确认，当前不能直接生成一个“能Ready但没有Device operation”的root，
+也不能把旧raw-address/pin字段临时塞进Native Device schema。`Device=19`已有对象与host composite，
+但正式Device CapInvoke/private SBI尚未定义；越过这个边界会把测试可达误写成生产数据面。当前先完成
+它所依赖的、仍不可从formal trap到达的G-stage机制。
+
+代裁决和实现如下：
+
+- Device GPA范围是D125 `MachineGenerationManifest`的一等machine fact，不再由HiveBase Device模块
+  单独维护。exact start/end进入machine-policy digest，domain从v1直接推进v2，不保留兼容路径；
+- 当前QEMU C3 visible range固定为`0x2000_0000..0x2020_0000`。它最多容纳32个16页mapping，
+  ceiling只是实现预算，不是ABI。原host fixture的`0x4000_0000`与kernel placement第一窗口重叠，
+  不能继续作为Device GPA；
+- visible range必须4KiB对齐、不超过2MiB并位于一张L0 table。为了让table owner唯一且不引入共享
+  L1 mutation，本切片进一步独占其所在1GiB Sv39x4 root branch；machine manifest在构造时拒绝任何
+  kernel placement window共享该branch，boot-private branch也必须不同；
+- raw kernel materializer从同一G-stage backing增加两张预留页：一张Device L1、一张Device L0。
+  build阶段要求root slot、L1、L0全零；move-only target按child-first/root-last安装空拓扑，随后与
+  boot-private aperture和kernel backing一起进入唯一composite handoff owner。任何一项未move、地址/
+  workspace/profile不符或拓扑漂移都阻止execution record发布；
+- receipt不再保存安装private branch之前的陈旧table digest。finalize在boot-private与Device拓扑都
+  已安装后重算完整G-stage table digest，并额外绑定Device profile与实际L1/L0 HPA；receipt digest
+  domain直接推进`ScriptOS HiveBaseKernelBootstrapReceipt v2\0`，不接受旧摘要；
+- 新backend只映射exact profile内4KiB leaf，最多16页，R固定、W按grant、X永远关闭；host range不得
+  与root/L1/L0 backing别名。它验证整张L1除唯一L0链接外全零，并要求整张L0每个valid PTE都能由
+  aperture ledger解释。检测到未登记leaf时保留现场并拒绝，不做“修复性清零”；
+- backend构造若发现target不一致，返回`(error, target, shootdown authority)`，不吞掉唯一owner；
+  map prepare失败零PTE副作用，map abort必须释放已预留shootdown；unmap在清PTE前也必须先完成
+  shootdown资源预留。unmap receipt可提前构造为本地intent，但只能在PTE清除和shootdown线性点后
+  发布；
+- shootdown contract固定为fallible `prepare`与infallible `commit/abort`。prepare必须在页表变化前
+  预留本generation exact residency set的所有mailbox/ack或等价resume barrier；commit在release-visible
+  PTE store之后保证目标hart完成`HFENCE.GVMA`或在完成前不能恢复workspace。旧best-effort remote
+  fence、本地hart fence和commit阶段临时分配都不能适配该trait。
+
+这次不开放Native ABI、不添加legacy adapter，也不宣称block root可运行。formal boot owner已经持有
+真实table target与leaf算法，但具体多hart shootdown authority、private SBI Device operation、interrupt
+以及SYSTEM MM/Buffer/driver adapter仍是下一依赖。只有这些闭合并由test BootGeneration覆盖后，才可
+把block driver Device intent变成真实可用root。

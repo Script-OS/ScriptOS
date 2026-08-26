@@ -419,6 +419,7 @@ mod tests {
             canonical.control_pages(),
             canonical.slots(),
             canonical.kernel_bootstrap_profile(),
+            canonical.kernel_device_aperture(),
             canonical.candidate_attempt_ceiling(),
             &trusted_keys,
         )

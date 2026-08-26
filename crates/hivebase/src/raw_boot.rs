@@ -92,6 +92,7 @@ fn publish_formal_generation(
         presentation.machine_policy_digest(),
         decision_hart,
         manifest.kernel_bootstrap_profile(),
+        manifest.kernel_device_aperture(),
     )?;
     check_deadline(started)?;
     let kernel = {

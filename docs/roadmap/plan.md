@@ -984,6 +984,17 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   才能聚合opaque D90 receipt。host测试覆盖begin/stop回复不确定时同operation恢复、两个Device不同号、
   Prepared owner不被revoke擦除、MMIO unmapped但未release仍阻止stop、release同tuple幂等与下一lease
   generation推进。正式platform reset、interrupt/queue use和private SBI编码仍是production gate。
+- **Progress（2026-08-27，machine-bound 4KiB G-stage Device aperture）**：D125 manifest新增exact
+  `KernelDeviceApertureProfile`并把machine-policy digest直接推进v2，不保留旧计算。QEMU C3固定
+  `0x2000_0000..0x2020_0000`可见GPA，所在1GiB root branch与kernel placement、boot-private branch
+  完全隔离；旧host测试使用的`0x4000_0000`与kernel第一窗口重叠，已删除。raw kernel materializer在
+  同一G-stage extent中额外预留Device L1/L0，formal entry前将move-only table target交给唯一
+  boot-private owner，最终receipt绑定profile、实际table HPA及安装完两类private拓扑后的完整table
+  digest，receipt domain直接推进v2。新增不可达真实backend实现4KiB、R/按grant W/恒NX leaf，以及map/unmap的
+  `shootdown prepare -> PTE effect -> infallible commit`；整张专用L0必须由bounded ledger完全解释，
+  未登记leaf或拓扑漂移不自动修复。backend build失败会返还target与shootdown owner。当前仍缺实际
+  generation-scoped多hart HFENCE.GVMA reservation/ack authority、private SBI和Device CapInvoke，
+  所以这不是production入口，DEV-1继续`ACTIVE`。
 - **Required gates**：T1、T3–T5；外部 harness 对账 QEMU DTB 与 resource inventory；
   `-m` 最小值/256MiB/512MiB/1GiB 的全部 range 都被保留或纳管；`-smp 1/2/4` 的
   enabled hart 全部 online/schedulable；多 block image size 与多盘下 config capacity

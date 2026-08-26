@@ -22,6 +22,9 @@ manifest 至少固定：
 - 两张 4096-byte boot-control page 的 exact block ranges；
 - 两个等长 A/B protected boot slot 的 exact block ranges；
 - kernel image、bootstrap stack与VS page-table arena的三组exact machine placement windows；
+- SYSTEM workspace 的exact Device guest-physical aperture。当前C3 profile要求该可见range为4KiB
+  对齐、非空、不超过2MiB且完整落在同一Sv39x4 L0 table；其所在1GiB root branch由Device独占，
+  不能与任何kernel placement window或boot-private branch共享；
 - candidate attempt ceiling；
 - 有界、key-id 与 public key 均唯一的 Ed25519 trust roster，其中每项只有 opaque `key_id`
   与 public key。相同 public key 不能以不同 key-id 重复出现，避免外部 signing key 对应多个
@@ -114,10 +117,19 @@ ranges、三组kernel bootstrap placement windows、policy epoch、attempt ceili
 其 A/B 只指 protected boot slot。`packaging` host validator 和 `boot-formal-c3` 直接编译同一文件，
 没有第二份 LBA/key/resource 常量。
 
-三组placement windows同样进入canonical machine-policy digest。HiveBase placement owner与formal
+三组placement windows与Device aperture的exact start/end同样进入canonical machine-policy digest。
+新增字段直接把digest domain推进为`SOS.boot-machine-policy.v2\0`，不保留v1兼容计算或运行时选择。
+HiveBase placement owner与formal
 SoS entry consumer只能从manifest取得同一typed profile，不能各自保留一份窗口常量；任何窗口变化都
 必须产生新的machine generation、formal boot工件和raw image。该profile仍是编译期machine policy，
 不会写入bundle、handoff page或成为调用方可选地址。
+
+当前QEMU C3 Device aperture固定为`0x2000_0000..0x2020_0000`。这不是“把宿主MMIO映射到同地址”，
+而是HiveBase为SYSTEM workspace预留的2MiB GPA命名空间；host physical window仍只存在于private
+Device lease/backend record。`0x4000_0000`开始的kernel placement第一窗口与旧host fixture中曾使用的
+同值Device GPA重叠，已明确禁止。raw boot必须从同一G-stage backing额外保留一张L1和一张L0 table，
+在formal entry前把move-only table target交给唯一boot owner；未取得该target、页表不全零、root branch
+冲突或最终table digest无法复算，都不得发布kernel execution record。
 
 `boot-formal-c3` 只有显式 Cargo feature `formal-c3` 才能构建；该 feature 同时选择
 `hivebase/formal-boot`，最终 ELF 不包含 legacy `scenario/run_rotation/read_boot_mode` symbols 或

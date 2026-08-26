@@ -442,6 +442,35 @@ floor 的旧操作失败。HS 返回别名 VS 页表池、错 workspace/lease/ep
 operation 的“成功”grant 时，kernel 不尝试把它当普通解析错误回滚，而是保持 HS orphan
 可 reconciliation、隔离该 gateway generation，并确保 VS PTE/Device attachment 未发布。
 
+SYSTEM workspace的GPA allocator不能再由Device模块保存一份临时常量。D125
+`MachineGenerationManifest`固定exact `KernelDeviceApertureProfile`并将start/end纳入machine-policy
+digest；当前C3值是`0x2000_0000..0x2020_0000`。可见aperture最多2MiB、完整落在一张4KiB L0 table，
+但实现所有权按它所在的整个1GiB Sv39x4 root branch隔离：三组kernel placement windows、boot-private
+branch和Device branch必须互不共享root slot。这个1GiB只表示页表所有权边界，不表示给driver分配了
+1GiB可见空间；first-fit仍只能使用manifest批准的exact 2MiB范围。该值也不是HPA，VU请求和shared
+grant都不得携带宿主MMIO地址。
+
+raw boot的G-stage extent在发布formal kernel前必须额外预留一张Device L1与一张Device L0。
+materializer先验证root slot与两张table全零，再由move-only `DeviceGStageTableTarget`按“child first、
+root last”安装唯一空拓扑；target与boot-private aperture、kernel execution backing一起进入同一
+composite owner。最终kernel receipt要绑定machine aperture、实际L1/L0 HPA和安装完boot-private/
+Device拓扑后的完整G-stage table digest。target没有wire constructor、普通IPC入口或从裸地址恢复的
+路径；backend构造失败必须归还target与shootdown authority，不能丢失唯一表所有者。
+
+正式4KiB backend只接受target profile内、页对齐、最多16页的exact mapping。leaf恒NX，读权限固定，
+写权限只有grant批准时才设置；host range不得别名root/L1/L0 backing。每次操作除检查本次range外，
+还要验证专用L1除唯一L0链接外全零，并验证整张L0的每个valid leaf都能由本地aperture ledger唯一解释。
+发现未登记PTE、拓扑漂移或错workspace时返回错误并保留现场，禁止把异常leaf清零后继续。
+
+PTE mutation还必须联合一份generation-scoped G-stage shootdown authority。它的`prepare`在任何PTE
+变化前一次预留exact residency set中全部hart的mailbox/ack或等价resume barrier；失败零副作用。
+`commit`只在PTE store release-visible后执行，必须不可失败，并保证目标hart在完成对应
+`HFENCE.GVMA`前不能恢复该workspace。旧best-effort remote-fence loop、本地decision-hart fence、
+发送后不等待确认或在commit阶段临时分配资源都不满足此契约。map与unmap都遵循
+`shootdown prepare -> PTE effect -> release fence -> shootdown commit`；预构造的unmap receipt只能在线性点
+之后发布或返回。当前表target与真实leaf算法已进入formal boot owner，但具体多hart shootdown authority、private
+SBI transport和Device CapInvoke仍未接线，因此production MMIO继续关闭。
+
 ## 5. DMA、Buffer 与 no-IOMMU bounce
 
 MM-backed Buffer 是 MemoryObject 的 exact window；当前内核 inline `BufferArena` 仅供
@@ -682,10 +711,11 @@ composite：不确定map保留attachment+pin-use+同operation，typed quiesce与
 持久化，terminal release后两份本地事实同门不可失败删除；no-IOMMU在kernel和HiveBase都只接受
 driver-private bounce。Device revoke host composite也已取消本地sequence和多lease共用operation，
 并在HS stable release之后才发布本地Revoked事实。当前尚未获得production
-BootGeneration owner对Frozen receipt/唯一operation authority的持续持有、正式4KiB G-stage
-backend/IOMMU-or-bounce implementation、private SBI transport 与 production SYSTEM
-resource-service/Memory/Buffer Endpoint adapter；interrupt route 与 production
-CapInvoke adapter 也仍未接线。这些缺口
+BootGeneration owner对Frozen receipt/唯一operation authority的持续持有。formal raw-boot owner现已
+持有manifest-bound Device GPA profile与预留L1/L0 target，代码也已有尚不可达的真实4KiB leaf
+backend；但generation-scoped多hart shootdown authority、IOMMU-or-bounce implementation、private
+SBI transport、production SYSTEM resource-service/Memory/Buffer Endpoint adapter、interrupt route
+与production CapInvoke adapter仍未接线。这些缺口
 存在时 DEV-1 只能是 `ACTIVE`，不能标为 VERIFIED。
 
 D121 inventory/consumer 切片随后已把 RAM/hart/device 的平台输入收束为同一个

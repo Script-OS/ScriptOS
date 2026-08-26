@@ -5,7 +5,9 @@
 //! public test trust root; the matching signing key is an external builder input and must never be
 //! committed or embedded.
 
-use shared::boot_kernel::{KernelBootstrapPlacementProfile, KernelBootstrapPlacementWindow};
+use shared::boot_kernel::{
+    KernelBootstrapPlacementProfile, KernelBootstrapPlacementWindow, KernelDeviceApertureProfile,
+};
 use shared::boot_slot::TrustedBootKey;
 use shared::machine_generation::{MachineBootRange, MachineGenerationManifest};
 use shared::platform_resource::{
@@ -34,6 +36,12 @@ pub const KERNEL_BOOTSTRAP_PROFILE: KernelBootstrapPlacementProfile =
         KernelBootstrapPlacementWindow::new(0x7000_0000, 0x7800_0000).unwrap(),
     ])
     .expect("the C3 kernel bootstrap windows are disjoint and page aligned");
+
+/// One 2MiB guest-physical branch reserved for 32 x 16-page Device MMIO records. It is disjoint
+/// from kernel placement, the boot-private source/control branch and host MMIO addresses.
+pub const KERNEL_DEVICE_APERTURE: KernelDeviceApertureProfile =
+    KernelDeviceApertureProfile::new(0x2000_0000, 0x2020_0000)
+        .expect("the C3 Device aperture fits one exclusive 4KiB G-stage leaf table");
 
 pub const BOOT_BLOCK_RESOURCE: PlatformResourceDigestInput = PlatformResourceDigestInput::new(
     PlatformResourceDigestKind::VirtioMmioTransport,
@@ -84,6 +92,7 @@ pub fn manifest() -> MachineGenerationManifest<'static> {
         CONTROL_PAGES,
         BOOT_SLOTS,
         KERNEL_BOOTSTRAP_PROFILE,
+        KERNEL_DEVICE_APERTURE,
         CANDIDATE_ATTEMPT_CEILING,
         &TRUSTED_KEYS,
     )
@@ -106,6 +115,7 @@ pub fn kernel_bootstrap_policy() -> ([u8; 32], KernelBootstrapPlacementProfile) 
             CONTROL_PAGES,
             BOOT_SLOTS,
             KERNEL_BOOTSTRAP_PROFILE,
+            KERNEL_DEVICE_APERTURE,
             CANDIDATE_ATTEMPT_CEILING,
             &TRUSTED_KEYS,
         ),

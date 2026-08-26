@@ -35,6 +35,7 @@ mod console;
 mod context;
 mod csr;
 mod device;
+mod device_gstage;
 #[cfg(all(target_arch = "riscv64", feature = "formal-boot"))]
 mod formal_start;
 #[cfg(all(target_arch = "riscv64", feature = "formal-boot"))]

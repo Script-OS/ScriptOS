@@ -26,6 +26,7 @@ use crate::boot_reservation::{
     BootHandoffControlBacking, BootHandoffPageReservation, BootSourceApertureBacking,
 };
 use crate::boot_store::{BootSourceLeaseAuthority, BootSourcePresentation};
+use crate::device_gstage::DeviceGStageTableTarget;
 use crate::platform::{
     BootGenerationBindingRequest, InventoryBoundReceipt, InventoryFailedReceipt,
     InventoryFrozenReceipt,
@@ -661,6 +662,7 @@ impl BootPrivateSession {
 pub(crate) struct BootPrivateHandoffOwner {
     page: BootHandoffPageReservation,
     aperture: BootPrivateApertureMap,
+    device_tables: DeviceGStageTableTarget,
     source: BootSourceLeaseAuthority,
     session: BootPrivateSession,
     kernel: KernelBootstrapExecutionRecord,
@@ -702,7 +704,7 @@ impl BootPrivateHandoffOwner {
             inventory_transition_sequence,
         )?;
         let (session, response) = BootPrivateSession::publish(presentation)?;
-        let (aperture, kernel) = kernel_handoff
+        let (aperture, device_tables, kernel) = kernel_handoff
             .finalize(
                 &source,
                 inventory_digest,
@@ -714,6 +716,7 @@ impl BootPrivateHandoffOwner {
         Ok(Self {
             page,
             aperture,
+            device_tables,
             source,
             session,
             kernel,
@@ -772,6 +775,12 @@ impl BootPrivateHandoffOwner {
             return Err(BootPrivateHandoffOwnerError::WrongHart);
         }
         if !self.aperture.matches_trap_provenance(workspace, hgatp_root) {
+            return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
+        }
+        if self.device_tables.workspace() != workspace
+            || self.device_tables.hgatp_root() != hgatp_root
+            || !self.device_tables.topology_is_exact()
+        {
             return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
         }
         if !self.kernel.matches_trap_provenance(workspace, hgatp_root) {

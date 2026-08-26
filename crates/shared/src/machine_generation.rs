@@ -6,9 +6,9 @@
 
 use crate::boot_bundle::MAX_BOOT_BUNDLE_BYTES;
 use crate::boot_control::BOOT_CONTROL_RECORD_BYTES;
-use crate::boot_kernel::KernelBootstrapPlacementProfile;
 #[cfg(test)]
 use crate::boot_kernel::KernelBootstrapPlacementWindow;
+use crate::boot_kernel::{KernelBootstrapPlacementProfile, KernelDeviceApertureProfile};
 use crate::boot_slot::{TrustedBootKey, TrustedBootRoster, MAX_TRUSTED_BOOT_KEYS};
 use crate::platform_resource::{
     canonical_platform_resource_digest, PlatformResourceDigestInput, PlatformResourceDigestKind,
@@ -17,7 +17,7 @@ use crate::platform_resource::{
 const MIN_LOGICAL_BLOCK_BYTES: u32 = 512;
 const MAX_LOGICAL_BLOCK_BYTES: u32 = 4096;
 const BOOT_SLOT_BUNDLE_OFFSET: u64 = 4096;
-pub const BOOT_MACHINE_POLICY_DIGEST_DOMAIN: &[u8] = b"SOS.boot-machine-policy.v1\0";
+pub const BOOT_MACHINE_POLICY_DIGEST_DOMAIN: &[u8] = b"SOS.boot-machine-policy.v2\0";
 
 /// Exact logical-block interval owned by one machine-generation protected boot policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +75,7 @@ pub struct MachineGenerationManifest<'keys> {
     control_pages: [MachineBootRange; 2],
     slots: [MachineBootRange; 2],
     kernel_bootstrap_profile: KernelBootstrapPlacementProfile,
+    kernel_device_aperture: KernelDeviceApertureProfile,
     candidate_attempt_ceiling: u32,
     trusted_keys: &'keys [TrustedBootKey],
 }
@@ -89,6 +90,7 @@ impl<'keys> MachineGenerationManifest<'keys> {
         control_pages: [MachineBootRange; 2],
         slots: [MachineBootRange; 2],
         kernel_bootstrap_profile: KernelBootstrapPlacementProfile,
+        kernel_device_aperture: KernelDeviceApertureProfile,
         candidate_attempt_ceiling: u32,
         trusted_keys: &'keys [TrustedBootKey],
     ) -> Option<Self> {
@@ -138,6 +140,21 @@ impl<'keys> MachineGenerationManifest<'keys> {
         {
             return None;
         }
+        let aperture_start = kernel_device_aperture.gstage_root_branch_start();
+        let aperture_end = kernel_device_aperture.gstage_root_branch_end();
+        let placement_windows = kernel_bootstrap_profile.windows();
+        let mut window = 0;
+        while window < placement_windows.len() {
+            if ranges_overlap_addresses(
+                aperture_start,
+                aperture_end,
+                placement_windows[window].start(),
+                placement_windows[window].end(),
+            ) {
+                return None;
+            }
+            window += 1;
+        }
         let protected = [control_pages[0], control_pages[1], slots[0], slots[1]];
         let mut left = 0;
         while left < protected.len() {
@@ -175,6 +192,7 @@ impl<'keys> MachineGenerationManifest<'keys> {
             control_pages,
             slots,
             kernel_bootstrap_profile,
+            kernel_device_aperture,
             candidate_attempt_ceiling,
             trusted_keys,
         })
@@ -218,6 +236,10 @@ impl<'keys> MachineGenerationManifest<'keys> {
         self.kernel_bootstrap_profile
     }
 
+    pub const fn kernel_device_aperture(self) -> KernelDeviceApertureProfile {
+        self.kernel_device_aperture
+    }
+
     pub const fn candidate_attempt_ceiling(self) -> u32 {
         self.candidate_attempt_ceiling
     }
@@ -234,6 +256,7 @@ impl<'keys> MachineGenerationManifest<'keys> {
             self.control_pages,
             self.slots,
             self.kernel_bootstrap_profile,
+            self.kernel_device_aperture,
             self.candidate_attempt_ceiling,
             self.trusted_keys,
         )
@@ -250,6 +273,7 @@ pub fn canonical_machine_policy_digest(
     control_pages: [MachineBootRange; 2],
     slots: [MachineBootRange; 2],
     kernel_bootstrap_profile: KernelBootstrapPlacementProfile,
+    kernel_device_aperture: KernelDeviceApertureProfile,
     candidate_attempt_ceiling: u32,
     trusted_keys: &[TrustedBootKey],
 ) -> [u8; 32] {
@@ -266,6 +290,8 @@ pub fn canonical_machine_policy_digest(
         hasher.update(&window.start().to_le_bytes());
         hasher.update(&window.end().to_le_bytes());
     }
+    hasher.update(&kernel_device_aperture.start().to_le_bytes());
+    hasher.update(&kernel_device_aperture.end().to_le_bytes());
     hasher.update(&candidate_attempt_ceiling.to_le_bytes());
     hasher.update(&(trusted_keys.len() as u32).to_le_bytes());
     for key in trusted_keys {
@@ -284,6 +310,15 @@ const fn valid_logical_block_size(bytes: u32) -> bool {
 
 const fn ranges_overlap(left: MachineBootRange, right: MachineBootRange) -> bool {
     left.start_lba < right.end_lba() && right.start_lba < left.end_lba()
+}
+
+const fn ranges_overlap_addresses(
+    left_start: u64,
+    left_end: u64,
+    right_start: u64,
+    right_end: u64,
+) -> bool {
+    left_start < right_end && right_start < left_end
 }
 
 const fn digest_is_zero(digest: &[u8; 32]) -> bool {
@@ -355,6 +390,10 @@ mod tests {
         .unwrap()
     }
 
+    fn device_aperture() -> KernelDeviceApertureProfile {
+        KernelDeviceApertureProfile::new(0x2000_0000, 0x2020_0000).unwrap()
+    }
+
     fn manifest<'a>(keys: &'a [TrustedBootKey]) -> MachineGenerationManifest<'a> {
         let resource = resource();
         let (control, slots) = ranges();
@@ -366,6 +405,7 @@ mod tests {
             control,
             slots,
             kernel_profile(),
+            device_aperture(),
             3,
             keys,
         )
@@ -398,11 +438,55 @@ mod tests {
             control,
             slots,
             shifted_profile,
+            device_aperture(),
             3,
             &keys,
         )
         .unwrap();
         assert_ne!(canonical.policy_digest(), shifted.policy_digest());
+    }
+
+    #[test]
+    fn policy_digest_binds_device_aperture_and_reserves_its_root_branch() {
+        let keys = keys();
+        let canonical = manifest(&keys);
+        let resource = resource();
+        let (control, slots) = ranges();
+        let shifted_aperture = KernelDeviceApertureProfile::new(0x2040_0000, 0x2060_0000).unwrap();
+        let shifted = MachineGenerationManifest::new(
+            7,
+            resource,
+            canonical_platform_resource_digest(resource),
+            512,
+            control,
+            slots,
+            kernel_profile(),
+            shifted_aperture,
+            3,
+            &keys,
+        )
+        .unwrap();
+        assert_ne!(canonical.policy_digest(), shifted.policy_digest());
+
+        let shared_root_profile = KernelBootstrapPlacementProfile::new([
+            KernelBootstrapPlacementWindow::new(0x3000_0000, 0x3800_0000).unwrap(),
+            KernelBootstrapPlacementWindow::new(0x4000_0000, 0x5000_0000).unwrap(),
+            KernelBootstrapPlacementWindow::new(0x5000_0000, 0x5800_0000).unwrap(),
+        ])
+        .unwrap();
+        assert!(MachineGenerationManifest::new(
+            7,
+            resource,
+            canonical_platform_resource_digest(resource),
+            512,
+            control,
+            slots,
+            shared_root_profile,
+            device_aperture(),
+            3,
+            &keys,
+        )
+        .is_none());
     }
 
     #[test]
@@ -417,6 +501,7 @@ mod tests {
             control,
             slots,
             kernel_profile(),
+            device_aperture(),
             3,
             &keys,
         )
@@ -440,6 +525,7 @@ mod tests {
             [control[0], MachineBootRange::new(12, 8).unwrap()],
             slots,
             kernel_profile(),
+            device_aperture(),
             3,
             &keys,
         )
@@ -453,6 +539,7 @@ mod tests {
             control,
             slots,
             kernel_profile(),
+            device_aperture(),
             3,
             &duplicate,
         )
@@ -470,6 +557,7 @@ mod tests {
             control,
             slots,
             kernel_profile(),
+            device_aperture(),
             3,
             &duplicate_public_key,
         )
@@ -490,6 +578,7 @@ mod tests {
             control,
             slots,
             kernel_profile(),
+            device_aperture(),
             3,
             &keys,
         )
@@ -508,5 +597,6 @@ mod tests {
         ])
         .is_none());
         assert!(KernelBootstrapPlacementWindow::new(1 << 38, (1 << 38) + 4096).is_none());
+        assert!(KernelDeviceApertureProfile::new(0xC800_0000, 0xC820_0000).is_none());
     }
 }

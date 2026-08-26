@@ -19,6 +19,7 @@ use crate::platform::{
     ResourceRange,
 };
 use core::cell::UnsafeCell;
+use shared::boot_kernel::KernelDeviceApertureProfile;
 use shared::device_gateway::{
     DeviceApertureId, DeviceClass, DeviceGatewayFunction, DeviceGatewayOperationId,
     DeviceGatewayStatus, DeviceLeaseId, DeviceMmioApertureGrant, DeviceMmioUnmapReceipt,
@@ -555,30 +556,8 @@ pub trait GStageMmioBackend {
     ) -> Result<(), DeviceAuthorityError>;
     fn commit_map(&mut self, aperture: DeviceApertureId);
     fn abort_map(&mut self, aperture: DeviceApertureId);
-    fn preflight_unmap(&self, aperture: DeviceApertureId) -> Result<(), DeviceAuthorityError>;
+    fn preflight_unmap(&mut self, aperture: DeviceApertureId) -> Result<(), DeviceAuthorityError>;
     fn commit_unmap(&mut self, aperture: DeviceApertureId);
-}
-
-/// 每个 workspace 私有的 guest-physical MMIO aperture profile。它是 BootGeneration
-/// resource profile 的机制输入，不从 VU 请求取得。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DeviceGpaApertureProfile {
-    start: u64,
-    end: u64,
-}
-
-impl DeviceGpaApertureProfile {
-    pub const fn new(start: u64, end: u64) -> Option<Self> {
-        if start == 0
-            || start % DEVICE_PAGE_BYTES != 0
-            || end % DEVICE_PAGE_BYTES != 0
-            || start >= end
-        {
-            None
-        } else {
-            Some(Self { start, end })
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -680,12 +659,12 @@ pub enum PrepareMmioApertureOutcome {
 /// 同一 guest-physical 数值。host-physical address 只保存在 private record/backend，
 /// grant 永不携带。
 pub struct MmioApertureAuthority<const APERTURES: usize> {
-    profile: DeviceGpaApertureProfile,
+    profile: KernelDeviceApertureProfile,
     slots: [MmioApertureSlot; APERTURES],
 }
 
 impl<const APERTURES: usize> MmioApertureAuthority<APERTURES> {
-    pub const fn new(profile: DeviceGpaApertureProfile) -> Self {
+    pub const fn new(profile: KernelDeviceApertureProfile) -> Self {
         assert!(APERTURES <= u32::MAX as usize);
         Self {
             profile,
@@ -863,7 +842,6 @@ impl<const APERTURES: usize> MmioApertureAuthority<APERTURES> {
         if operation.raw() <= devices.gateway_operation_floor(record.lease)? {
             return Err(DeviceAuthorityError::StaleOperation);
         }
-        backend.preflight_unmap(aperture)?;
         let receipt = DeviceMmioUnmapReceipt::new(
             aperture,
             record.lease,
@@ -872,6 +850,7 @@ impl<const APERTURES: usize> MmioApertureAuthority<APERTURES> {
             operation,
         )
         .ok_or(DeviceAuthorityError::StaleOperation)?;
+        backend.preflight_unmap(aperture)?;
         backend.commit_unmap(aperture);
         devices.commit_gateway_operation(record.lease, operation);
         self.slots[slot] = MmioApertureSlot::Unmapped { record, receipt };
@@ -911,14 +890,14 @@ impl<const APERTURES: usize> MmioApertureAuthority<APERTURES> {
         if length == 0 || length % DEVICE_PAGE_BYTES != 0 {
             return Err(DeviceAuthorityError::InvalidSpec);
         }
-        let mut candidate = self.profile.start;
+        let mut candidate = self.profile.start();
         // 每轮至少越过一个有界 active record；APERTURES+1 次足以证明
         // first-fit 或 exhaustion，不扫描整个 guest-physical 页数空间。
         for _ in 0..=APERTURES {
             let end = candidate
                 .checked_add(length)
                 .ok_or(DeviceAuthorityError::InvalidSpec)?;
-            if end > self.profile.end {
+            if end > self.profile.end() {
                 return Err(DeviceAuthorityError::ResourceExhausted);
             }
             let mut next = candidate;
@@ -3740,7 +3719,10 @@ mod tests {
             assert_eq!(self.prepared.take(), Some(aperture));
         }
 
-        fn preflight_unmap(&self, aperture: DeviceApertureId) -> Result<(), DeviceAuthorityError> {
+        fn preflight_unmap(
+            &mut self,
+            aperture: DeviceApertureId,
+        ) -> Result<(), DeviceAuthorityError> {
             if self.live == Some(aperture) {
                 Ok(())
             } else {
@@ -3879,7 +3861,7 @@ mod tests {
     fn mmio_aperture_blocks_stop_until_terminal_release_and_lease_release_retries() {
         let (mut devices, lease, physical) = live_test_device(DmaIsolation::NoIommuBounce);
         let mut apertures = MmioApertureAuthority::<1>::new(
-            DeviceGpaApertureProfile::new(0x4000_0000, 0x4001_0000).unwrap(),
+            KernelDeviceApertureProfile::new(0x2000_0000, 0x2001_0000).unwrap(),
         );
         let mut backend = TestMmioBackend::default();
         let prepared = match apertures

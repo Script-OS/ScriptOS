@@ -19,6 +19,10 @@ pub const KERNEL_BOOTSTRAP_MIN_MAPPINGS: u32 = 4;
 pub const KERNEL_BOOTSTRAP_MAX_MAPPINGS: u32 = 12;
 pub const KERNEL_BOOTSTRAP_PLACEMENT_GROUPS: u32 = 3;
 pub const KERNEL_PAGE_BYTES: u64 = 4096;
+pub const KERNEL_GSTAGE_ROOT_BRANCH_BYTES: u64 = 1 << 30;
+/// One pre-reserved 4KiB G-stage leaf table is the current C3 device-aperture ceiling.
+/// This is machine policy, not a Native ABI promise.
+pub const KERNEL_DEVICE_APERTURE_MAX_BYTES: u64 = 2 * 1024 * 1024;
 pub const KERNEL_BOOTSTRAP_IDENTITY_ADDRESS_END: u64 = 1 << 38;
 pub const SCRIPTOS_KERNEL_IMAGE_ABI_REVISION: u32 = 1;
 pub const KERNEL_BOOTSTRAP_ABI_REVISION: u32 = 1;
@@ -60,6 +64,76 @@ impl KernelBootstrapPlacementWindow {
 
     pub const fn end(self) -> u64 {
         self.end
+    }
+}
+
+/// Machine-approved guest-physical range reserved exclusively for Device MMIO apertures.
+///
+/// The current C3 implementation deliberately fits the complete range in one Sv39x4 L0 table so
+/// HiveBase can reserve the full page-table topology before entering the SoS kernel. The range is
+/// independent of host MMIO addresses and must not overlap kernel or boot-private G-stage windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KernelDeviceApertureProfile {
+    start: u64,
+    end: u64,
+}
+
+impl KernelDeviceApertureProfile {
+    pub const fn new(start: u64, end: u64) -> Option<Self> {
+        if start == 0
+            || start >= end
+            || end > KERNEL_BOOTSTRAP_IDENTITY_ADDRESS_END
+            || start % KERNEL_PAGE_BYTES != 0
+            || end % KERNEL_PAGE_BYTES != 0
+            || end - start > KERNEL_DEVICE_APERTURE_MAX_BYTES
+            || start >> 21 != (end - 1) >> 21
+        {
+            return None;
+        }
+        let private_end = match BOOT_PRIVATE_CONTROL_WINDOW_BASE
+            .checked_add(BOOT_PRIVATE_CONTROL_BACKING_BYTES)
+        {
+            Some(end) => end,
+            None => return None,
+        };
+        let branch_start = start & !(KERNEL_GSTAGE_ROOT_BRANCH_BYTES - 1);
+        let branch_end = match branch_start.checked_add(KERNEL_GSTAGE_ROOT_BRANCH_BYTES) {
+            Some(end) => end,
+            None => return None,
+        };
+        if ranges_overlap_bytes(
+            branch_start,
+            branch_end,
+            BOOT_PRIVATE_SOURCE_WINDOW_BASE,
+            private_end,
+        ) {
+            None
+        } else {
+            Some(Self { start, end })
+        }
+    }
+
+    pub const fn start(self) -> u64 {
+        self.start
+    }
+
+    pub const fn end(self) -> u64 {
+        self.end
+    }
+
+    pub const fn page_count(self) -> u32 {
+        ((self.end - self.start) / KERNEL_PAGE_BYTES) as u32
+    }
+
+    /// The current raw-boot implementation gives Device an exclusive Sv39x4 root branch. This is
+    /// deliberately wider than the visible aperture and prevents a future kernel placement from
+    /// silently sharing the Device-owned L1 table.
+    pub const fn gstage_root_branch_start(self) -> u64 {
+        self.start & !(KERNEL_GSTAGE_ROOT_BRANCH_BYTES - 1)
+    }
+
+    pub const fn gstage_root_branch_end(self) -> u64 {
+        self.gstage_root_branch_start() + KERNEL_GSTAGE_ROOT_BRANCH_BYTES
     }
 }
 
