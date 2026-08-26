@@ -53,9 +53,10 @@ SoS 侧这份命名空间固定由 `BootGenerationLedger` 模块内的
 `InventoryFrozenReceipt` 后才能签发一次；第二次签发、`SourceReleasePending` 前提前签发、zero floor
 和耗尽后回绕都失败。authority不是Handle、不可复制，也没有production raw-floor构造器；boot
 activation、post-start activation、MMIO map/unmap与DMA backing pin/unpin已经共同从它取号。
-Device-domain DMA bind/unbind与revoke composite在首次跨层副作用前也
-必须把新号写入各自typed journal，重试读取原号，不能让CapInvoke payload、resource service或局部
-arena携带另一个counter。后几类consumer完成迁移前production Device operation入口继续关闭。
+Device-domain DMA bind/unbind也已在首次跨层副作用前把新号写入Prepared/Live attachment，重试读取
+原号；backing pin/unpin、binding map/unmap是同一命名空间中的四个不同identity，不能互相复用。
+Device revoke仍须按同一规则迁移，不能让CapInvoke payload、resource service或局部arena携带另一个
+counter。revoke与production transport完成前Device operation入口继续关闭。
 
 MMIO journal的线性化点不是HS grant返回之后才记号。mapping operation必须在首次
 gateway prepare之前写入Prepared attachment；unmap operation必须在VS-first detach之前
@@ -73,6 +74,12 @@ reservation一起保留；exact retry由ResidentPage authority重建move-only wi
 generic local abort只接受尚无operation的纯本地pin；已跨层pin只能由受信gateway的exact terminal
 abort终结。backing unpin在零device-use的effect-free preflight后取号并进入Revoking，后续
 unpin/release重试从Revoking或BackingDetached读取同号，不接受caller参数。
+
+Device-domain DMA binding的journal owner是Device attachment与pin-use二元组。mapping operation在
+两份本地reservation完成后写入Prepared attachment，HiveBase再把exact Device lease与backing pin
+联结为generational binding；不确定结果保留二元组，只有exact terminal abort可同时清除。unmap必须
+先绑定typed device quiesce sequence，再把新号写入Live attachment；HS unmap/release完成后两份本地
+use才在同一mutation gate删除。release回复丢失时仍用原号和HiveBase exact-idempotent tombstone恢复。
 
 `Frozen` 是该 machine boot attempt 的资源发布线性化点，只能在以下事实全部成立后提交：同一
 generation 的全部 root 已形成联合 resident materialization receipt；HiveBase 已 exact-idempotent

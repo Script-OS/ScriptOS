@@ -10,7 +10,7 @@ use crate::device::{
     DeviceActivationOutcome, DeviceActivationPermitArena, DeviceActivationPermitId,
     DeviceAttachmentCommitReceipt, DeviceAttachmentDetachReceipt, DeviceAttachmentId,
     DeviceAuthority, DeviceDmaRequest, DeviceLeaseReceipt, DeviceMmioRequest, DmaBackingPinReceipt,
-    DmaBackingUnpinReceipt, DmaBackingUnpinRequest, DmaDeviceBindingReceipt, DmaPinAuthority,
+    DmaBackingUnpinReceipt, DmaBackingUnpinRequest, DmaDeviceQuiesceReceipt, DmaPinAuthority,
     MmDmaPinPlan, PreparedDmaPinTransaction, PreparedDmaPinUse,
 };
 use crate::fault::{ResidentDmaBackingFact, ResidentPageAuthority, MAX_RESIDENT_DMA_PIN_PAGES};
@@ -22,7 +22,8 @@ use shared::device_gateway::DEVICE_GATEWAY_EXTENSION;
 use shared::device_gateway::{
     DeviceApertureId, DeviceClass, DeviceGatewayFunction, DeviceGatewayOperationId,
     DeviceGatewayStatus, DeviceLeaseId, DeviceMmioApertureGrant, DeviceMmioUnmapReceipt,
-    DeviceWindowGrant, DmaBackingPinGrant, DmaBackingPinId, DmaBackingUnpinGrant, DmaIsolation,
+    DeviceWindowGrant, DmaBackingPinGrant, DmaBackingPinId, DmaBackingUnpinGrant, DmaDeviceAddress,
+    DmaDeviceBindingGrant, DmaDeviceBindingId, DmaDeviceUnmapReceipt, DmaDirection, DmaIsolation,
     PhysicalDeviceId, PhysicalDeviceLeaseGrant, PhysicalDeviceResolution,
     WorkspaceResourceIdentity, DEVICE_WINDOW_LIMIT,
 };
@@ -294,6 +295,8 @@ pub(crate) struct DmaBackingPinGatewayRequest {
     page_count: usize,
     pages: [Option<ResidentDmaBackingFact>; MAX_RESIDENT_DMA_PIN_PAGES],
     page_set_digest: [u8; 32],
+    kind: crate::device::PinnedDmaKind,
+    allowed_direction: crate::device::DmaDirection,
     operation: DeviceGatewayOperationId,
 }
 
@@ -312,6 +315,14 @@ impl DmaBackingPinGatewayRequest {
 
     pub(crate) const fn page_set_digest(&self) -> [u8; 32] {
         self.page_set_digest
+    }
+
+    pub(crate) const fn kind(&self) -> crate::device::PinnedDmaKind {
+        self.kind
+    }
+
+    pub(crate) const fn allowed_direction(&self) -> crate::device::DmaDirection {
+        self.allowed_direction
     }
 
     pub(crate) const fn operation(&self) -> DeviceGatewayOperationId {
@@ -361,6 +372,8 @@ fn dma_backing_request(prepared: &PreparedDmaPinTransaction) -> DmaBackingPinGat
         page_count: prepared.page_count(),
         pages,
         page_set_digest: prepared.page_set_digest(),
+        kind: prepared.kind(),
+        allowed_direction: prepared.allowed_direction(),
         operation: prepared
             .saved_operation()
             .expect("gateway request requires a persisted DMA pin operation"),
@@ -441,6 +454,8 @@ pub(crate) fn pin_dma_buffer<
     let exact = grant.workspace() == request.workspace()
         && grant.page_count() as usize == request.page_count()
         && grant.page_set_digest() == request.page_set_digest()
+        && grant.kind() == request.kind()
+        && grant.allowed_direction() == request.allowed_direction()
         && grant.operation() == request.operation();
     if !exact || receipt.is_none() {
         gateway.quarantine(grant.backing());
@@ -697,60 +712,54 @@ pub(crate) enum PreparedApertureOutcome<P> {
     TerminalAborted,
 }
 
-/// live pin resolve 与 Device attachment capacity 的联合本地 preflight。它不
-/// 发布 Device/pin-use；上层在取得 HS binding grant 后必须先 bind，再 commit，
-/// 或在 HS 未发布时显式 abort。
-pub(crate) struct PreparedDeviceDmaMap {
-    device: ObjectRef,
+/// HS device-domain mapping authority. The implementation is an authenticated private gateway;
+/// VU bytes can neither select a device address nor manufacture any outcome below.
+pub(crate) trait DmaDeviceBindingGateway {
+    type Prepared: Copy;
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare(
+        &mut self,
+        lease: DeviceLeaseId,
+        workspace: WorkspaceResourceIdentity,
+        backing: DmaBackingPinId,
+        backing_offset: u64,
+        length: u64,
+        direction: DmaDirection,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<PreparedDmaDeviceBindingOutcome<Self::Prepared>, KernelStatus>;
+    fn commit(&mut self, prepared: Self::Prepared) -> Result<DmaDeviceBindingGrant, KernelStatus>;
+    fn abort(&mut self, prepared: Self::Prepared) -> Result<(), KernelStatus>;
+    fn quarantine(&mut self, binding: DmaDeviceBindingId);
+    fn unmap(
+        &mut self,
+        binding: DmaDeviceBindingId,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<DmaDeviceUnmapReceipt, KernelStatus>;
+    fn release(&mut self, receipt: DmaDeviceUnmapReceipt) -> Result<(), KernelStatus>;
+}
+
+pub(crate) enum PreparedDmaDeviceBindingOutcome<P> {
+    Prepared(P),
+    AlreadyCommitted(DmaDeviceBindingGrant),
+    /// Exact HS reconciliation proved that no binding remains. Only this result permits local
+    /// terminal abort after a mapping operation crossed the gateway.
+    TerminalAborted,
+}
+
+struct PreparedDeviceDmaMap {
     attachment: DeviceAttachmentId,
     pin_use: PreparedDmaPinUse,
 }
 
-impl PreparedDeviceDmaMap {
-    pub(crate) const fn attachment(&self) -> DeviceAttachmentId {
-        self.attachment
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DeviceDmaMapOutcome {
+    pub attachment: DeviceAttachmentId,
+    pub binding: DmaDeviceBindingId,
+    pub device_address: DmaDeviceAddress,
 }
 
-pub(crate) fn prepare_device_dma_map<
-    const PINS: usize,
-    const DEVICES: usize,
-    const ATTACHMENTS: usize,
->(
-    pins: &mut DmaPinAuthority<PINS>,
-    devices: &mut DeviceAuthority<DEVICES, ATTACHMENTS>,
-    caller: crate::lifecycle::SealedCaller,
-    device: ObjectRef,
-    request: DeviceDmaRequest,
-) -> Result<PreparedDeviceDmaMap, KernelStatus> {
-    let pin_use = pins.prepare_device_use(device, request)?;
-    let attachment = match devices.prepare_dma(device, caller, &pin_use) {
-        Ok(attachment) => attachment,
-        Err(error) => {
-            pins.abort_device_use(pin_use)
-                .expect("fresh pin-use reservation must remain abortable");
-            return Err(error);
-        }
-    };
-    Ok(PreparedDeviceDmaMap {
-        device,
-        attachment,
-        pin_use,
-    })
-}
-
-pub(crate) fn bind_prepared_device_dma_map<const DEVICES: usize, const ATTACHMENTS: usize>(
-    devices: &mut DeviceAuthority<DEVICES, ATTACHMENTS>,
-    prepared: &PreparedDeviceDmaMap,
-    receipt: DmaDeviceBindingReceipt,
-) -> Result<(), KernelStatus> {
-    devices.bind_prepared_dma(prepared.attachment, receipt)
-}
-
-/// bind 已完成后的不可失败本地发布：先发布 Device attachment，再把 pin-use
-/// 从 Prepared 推进为 Attached。同一 kernel mutation gate 保证两份事实不漂移；
-/// HS commit 到本提交之间的 crash window 由 gateway operation reconciliation 闭合。
-pub(crate) fn commit_prepared_device_dma_map<
+fn abort_terminal_device_dma_map<
     const PINS: usize,
     const DEVICES: usize,
     const ATTACHMENTS: usize,
@@ -758,57 +767,174 @@ pub(crate) fn commit_prepared_device_dma_map<
     pins: &mut DmaPinAuthority<PINS>,
     devices: &mut DeviceAuthority<DEVICES, ATTACHMENTS>,
     prepared: PreparedDeviceDmaMap,
-) -> DeviceAttachmentId {
-    let binding = devices
-        .binding(prepared.device)
-        .expect("DMA map preflight fixed a live exact Device");
+    operation: DeviceGatewayOperationId,
+) {
+    devices
+        .preflight_prepared_dma_terminal(prepared.attachment, operation)
+        .expect("exact terminal HS abort must match the DMA attachment journal");
+    pins.preflight_device_use_abort(&prepared.pin_use)
+        .expect("exact terminal HS abort must match the paired prepared pin-use");
+    devices
+        .abort_prepared_dma_terminal(prepared.attachment, operation)
+        .expect("exact terminal HS abort must match the DMA attachment journal");
+    pins.commit_device_use_abort(prepared.pin_use);
+}
+
+/// Pin-use/Device attachment/HS binding 的唯一 map composite. The exact operation is persisted
+/// before the first HS call. Transport uncertainty or a malformed committed grant retains both
+/// local journals; only a typed terminal abort may release them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn map_device_dma<
+    G: DmaDeviceBindingGateway,
+    const PINS: usize,
+    const DEVICES: usize,
+    const ATTACHMENTS: usize,
+>(
+    gateway: &mut G,
+    pins: &mut DmaPinAuthority<PINS>,
+    devices: &mut DeviceAuthority<DEVICES, ATTACHMENTS>,
+    operations: &mut DeviceGatewayOperationAuthority,
+    caller: crate::lifecycle::SealedCaller,
+    device: ObjectRef,
+    request: DeviceDmaRequest,
+) -> Result<DeviceDmaMapOutcome, KernelStatus> {
+    let pin_use = pins.prepare_device_use(device, request)?;
+    let (attachment, saved_operation) = match devices.prepare_dma(device, caller, &pin_use) {
+        Ok(value) => value,
+        Err(error) => {
+            if pin_use.is_fresh() {
+                pins.abort_device_use(pin_use)
+                    .expect("fresh pin-use must remain abortable when Device preflight fails");
+            }
+            return Err(error);
+        }
+    };
+    let prepared = PreparedDeviceDmaMap {
+        attachment,
+        pin_use,
+    };
+    let operation = match saved_operation {
+        Some(operation) => operation,
+        None => match operations.mint() {
+            Ok(operation) => {
+                if let Err(error) = devices.bind_prepared_dma_operation(attachment, operation) {
+                    devices
+                        .abort_attachment(attachment)
+                        .expect("fresh DMA attachment remains abortable before gateway use");
+                    pins.abort_device_use(prepared.pin_use)
+                        .expect("fresh DMA pin-use remains abortable before gateway use");
+                    return Err(error);
+                }
+                operation
+            }
+            Err(error) => {
+                devices
+                    .abort_attachment(attachment)
+                    .expect("fresh DMA attachment remains abortable before operation mint");
+                pins.abort_device_use(prepared.pin_use)
+                    .expect("fresh DMA pin-use remains abortable before operation mint");
+                return Err(error);
+            }
+        },
+    };
+    let binding = devices.binding(device)?;
+    let dma = devices.prepared_dma_attachment(attachment)?;
+    let outcome = gateway.prepare(
+        binding.lease,
+        binding.hivebase_workspace,
+        dma.backing,
+        dma.backing_offset,
+        dma.length,
+        dma.direction,
+        operation,
+    )?;
+    let grant = match outcome {
+        PreparedDmaDeviceBindingOutcome::TerminalAborted => {
+            abort_terminal_device_dma_map(pins, devices, prepared, operation);
+            return Err(KernelStatus::StalePermit);
+        }
+        PreparedDmaDeviceBindingOutcome::AlreadyCommitted(grant) => grant,
+        PreparedDmaDeviceBindingOutcome::Prepared(hs_prepared) => {
+            match gateway.commit(hs_prepared) {
+                Ok(grant) => grant,
+                Err(error) => {
+                    if gateway.abort(hs_prepared).is_ok() {
+                        abort_terminal_device_dma_map(pins, devices, prepared, operation);
+                        return Err(error);
+                    }
+                    return Err(KernelStatus::ProviderDead);
+                }
+            }
+        }
+    };
+    if grant.mapping_operation() != operation
+        || devices.bind_prepared_dma_grant(attachment, grant).is_err()
+    {
+        gateway.quarantine(grant.binding());
+        return Err(KernelStatus::ProviderDead);
+    }
     devices
         .commit_attachment(
-            prepared.attachment,
+            attachment,
             DeviceAttachmentCommitReceipt::from_trusted_composite(
-                prepared.attachment,
-                prepared.device,
+                attachment,
+                device,
                 binding.lease,
                 binding.lease_epoch,
             ),
         )
-        .expect("bound DMA attachment commit is infallible in the same gate");
-    pins.commit_device_use(prepared.pin_use, prepared.attachment);
-    prepared.attachment
+        .expect("exact bound DMA attachment commit is infallible in the same gate");
+    pins.commit_device_use(prepared.pin_use, attachment);
+    Ok(DeviceDmaMapOutcome {
+        attachment,
+        binding: grant.binding(),
+        device_address: grant.device_address(),
+    })
 }
 
-pub(crate) fn abort_prepared_device_dma_map<
+/// Typed quiesce → persist exact unmap operation → HS unmap/release → same-gate local detach.
+/// Any gateway failure keeps the Device attachment, quiesce sequence, operation and pin-use live,
+/// so retry cannot mint a second unmap identity or make the backing unpinnable early.
+pub(crate) fn unmap_device_dma<
+    G: DmaDeviceBindingGateway,
     const PINS: usize,
     const DEVICES: usize,
     const ATTACHMENTS: usize,
 >(
+    gateway: &mut G,
     pins: &mut DmaPinAuthority<PINS>,
     devices: &mut DeviceAuthority<DEVICES, ATTACHMENTS>,
-    prepared: PreparedDeviceDmaMap,
-) {
-    devices
-        .abort_attachment(prepared.attachment)
-        .expect("unpublished DMA attachment must remain abortable");
-    pins.abort_device_use(prepared.pin_use)
-        .expect("unpublished pin-use must remain abortable");
-}
-
-/// HS device-DMA unmap/hfence 已完成后的逆序本地终结。Device attachment
-/// 先删除；随后 exact pin-use 释放。第二步若因内部损坏失败，pin 保持 busy，
-/// 不会错误 unpin/recycle backing。
-pub(crate) fn finish_device_dma_unmap<
-    const PINS: usize,
-    const DEVICES: usize,
-    const ATTACHMENTS: usize,
->(
-    pins: &mut DmaPinAuthority<PINS>,
-    devices: &mut DeviceAuthority<DEVICES, ATTACHMENTS>,
+    operations: &mut DeviceGatewayOperationAuthority,
     attachment: DeviceAttachmentId,
-    receipt: DeviceAttachmentDetachReceipt,
+    quiesce: DmaDeviceQuiesceReceipt,
 ) -> Result<(), KernelStatus> {
-    let dma = devices.live_dma_attachment(attachment)?;
-    devices.detach_attachment(attachment, receipt)?;
-    pins.detach_device_use(dma.pin, attachment)
+    let request = devices.prepare_dma_unmap(attachment, quiesce, operations)?;
+    pins.preflight_device_use_detach(request.pin, request.attachment)?;
+    let local_receipt = DeviceAttachmentDetachReceipt::from_trusted_dma_composite(
+        request.attachment,
+        request.device,
+        request.lease,
+        request.lease_epoch,
+        request.binding,
+        request.mapping_operation,
+        request.unmap_operation,
+    );
+    devices.preflight_dma_detach(request, local_receipt)?;
+    let receipt = gateway.unmap(request.binding, request.unmap_operation)?;
+    if receipt.binding() != request.binding
+        || receipt.lease() != request.lease
+        || receipt.lease_epoch() != request.lease_epoch
+        || receipt.backing() != request.backing
+        || receipt.mapping_operation() != request.mapping_operation
+        || receipt.unmap_operation() != request.unmap_operation
+    {
+        gateway.quarantine(request.binding);
+        return Err(KernelStatus::ProviderDead);
+    }
+    gateway.release(receipt)?;
+    devices.commit_dma_detach(request, local_receipt);
+    pins.commit_device_use_detach(request.pin, request.attachment);
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

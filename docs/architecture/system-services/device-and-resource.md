@@ -221,9 +221,9 @@ DeviceHandle、activation permit arena、MMIO adapter或MM pin authority所有�
 `InventoryFrozenReceipt`中的inclusive floor且每代最多签发一次；activation permit arena只管理permit
 slot/generation。取号本身没有副作用，也不授权gateway调用；每个事务必须先完成全部本地preflight，
 再把号固化到自己的Prepared/reconciliation record，之后才可触碰HiveBase。发生重试时从record取回
-同号，绝不再次mint。当前boot、post-start activation、MMIO map/unmap与DMA backing pin/unpin机制已按这条边界接线；
-Device-domain DMA bind/unbind与revoke仍须在
-production入口开放前删除raw operation参数缝并接入各自typed journal。
+同号，绝不再次mint。当前boot、post-start activation、MMIO map/unmap、DMA backing
+pin/unpin和Device-domain DMA bind/unbind机制已按这条边界接线；Device revoke仍须在
+production入口开放前删除raw operation参数缝并接入自己的typed journal。
 
 gateway reconciliation不是一个永久关闭所有设备激活的全局bool，而是exact operation owner。若prepare/
 commit后的完整grant读取或exact abort结果不确定，gateway与reservation同时保留同一operation；其他
@@ -474,17 +474,53 @@ resident detach或terminal release任一步失败都从Revoking/BackingDetached�
 
 第二组是把已经live的backing pin绑定到某个Device lease/domain。它需要独立的mapping operation、
 `DmaDeviceBindingId`和unmap operation，不能复用backing pin/unpin的operation，也不能把前一组完成
-写成device已经能够DMA。当前这一组仍只有不可达host机制零件，尚未形成共享grant与唯一gateway
-composite；production入口继续关闭。
+写成device已经能够DMA。这组事务联合三份不能互相替代的权威：HiveBase的device-domain binding、
+kernel Device attachment和kernel pin-use。shared私有gateway契约固定以下跨层事实：
+
+- `DmaDeviceBindingGrant`绑定exact `DmaDeviceBindingId`、Device lease/epoch、
+  `WorkspaceResourceIdentity`、backing pin及其整页子范围、方向、mapping operation和
+  `DmaDeviceAddress`；
+- `DmaDeviceUnmapReceipt`绑定同一binding/lease/backing/mapping operation以及严格更大的
+  unmap operation；
+- `DmaDeviceAddress`必须页对齐且与长度相加不溢出；零地址本身是合法IOVA，不能被当作“无binding”
+  sentinel。它只是exact binding存续期内写入设备descriptor
+  的执行值，不是HPA/GPA、handle或可转授capability；binding终结后立即失效。
+
+HiveBase使用bounded binding ledger，单向状态是`Prepared -> Live -> Unmapped -> Released`，
+失败支路只有`Prepared -> Aborted`。prepare同时live-resolve exact Device lease与backing pin，
+核对workspace、subrange和方向，再由私有backend建立IOMMU或bounce placement。prepare成功后才把
+binding use登记到backing pin；只要状态仍为Prepared、Live或Unmapped，backing unpin都必须失败。
+`Released`或`Aborted`保留generational tombstone供同operation幂等观察，只有更高generation才能复用
+slot。map/unmap还共同推进该Device lease的gateway operation high-watermark，旧operation不能借
+slot复用复活。PhysicalDevice lease另保留active DMA binding计数，从HS prepare登记到Aborted或
+Released才扣除；`record_hardware_stopped`和lease release都要求计数为零，因而即使上层revoke
+composite出错，也不能绕过binding ledger提前复用物理设备。
+
+kernel composite先对live pin预留exact pin-use，再预留Device attachment。所有本地容量、driver、
+lease、workspace、range、direction和no-IOMMU kind检查完成后，才从本代唯一operation authority
+取mapping号并写入Prepared attachment。gateway不确定时，这两个journal共同保留；同一请求重入
+会重建move-only pin-use观察并取回原attachment/operation。已经跨层后，generic abort和driver revoke
+都不能擦除journal；只有gateway证明exact terminal abort且不存在HS binding，专用终结路径才在同一
+mutation gate释放attachment与pin-use。committed grant必须与本地lease/workspace/backing subrange/
+direction/operation逐项全等，否则隔离binding并保留journal，而不是把HS orphan伪装成零副作用失败。
 
 普通 `DeviceAttachmentCommitReceipt` 不能让 Prepared DMA 变 Live；DMA 必须先绑定 exact
-HiveBase DMA grant。detach 严格逆序：停止新 queue submit → quiesce/reset → HiveBase
-device binding teardown/hfence receipt → Device attachment 删除 → pin-use detach。只有 pin
-已无 device-use 后，SYSTEM MM 才能启动 memory-service 中的 backing unpin 事务。
+HiveBase DMA grant。detach必须先取得不可由VU导入的`DmaDeviceQuiesceReceipt`；它绑定exact
+Device、lease/epoch、binding、pin与非零completion sequence，代表对应queue已停止新submit、
+interrupt/completion已排空且device-side ownership barrier完成。kernel把这份quiesce sequence和
+新铸造的unmap operation固化到Live attachment后，先对Device detach与pin-use detach同时做无副作用
+preflight，再调用HiveBase unmap。只有exact unmap receipt和terminal release均成功，才在同一kernel
+mutation gate不可失败地删除两份本地事实。transport或release回复丢失时，Live attachment、pin-use、
+quiesce sequence与同一unmap operation全部保留；HiveBase的Unmapped/Released tombstone必须对相同
+receipt exact-idempotent，对不同identity拒绝。只有pin已无device-use、且HiveBase binding已Released，
+SYSTEM MM才能启动memory-service中的backing unpin事务。
 
 有 IOMMU 时，HiveBase 把 exact pinned pages 附着到该 DeviceLease 的 domain，返回
-`DmaBindingId + device-visible IOVA`；IOVA 只是 binding 存续期内的执行数据。无 IOMMU
-的 M1 路径固定为：
+`DmaDeviceBindingId + device-visible IOVA`；backend必须为请求的整段subrange提供连续IOVA，
+但物理页仍可离散。无IOMMU时，kernel和HiveBase双重拒绝`TransferredBuffer`直接绑定；只有
+`DriverPrivateBounce`可以进入backend，而且backend还必须证明该range属于exact workspace、物理固定、
+设备可达且形成隔离的连续device window，无法证明就结构化拒绝，绝不退化为回显resident GPA/HPA。
+M1数据路径因此固定为：
 
 ```text
 client Buffer (never DMA)
@@ -500,8 +536,9 @@ driver 才把结果复制到 WriteTransferred/CallerOwned client Buffer 并发�
 都结束后清零。queue/ring/bounce page 可由同一 SYSTEM driver 长期持有，但每次请求仍有
 request generation/epoch，不能用“page 没换”接受旧 completion。
 
-DMA detach 顺序为：停止新提交 → quiesce/reset device queue → 确认设备不再访问 →
-撤销 IOMMU/device mapping → 删除 DeviceDmaAttachment → MM unpin → 必要时 scrub/release。
+DMA detach 顺序为：停止新提交 → quiesce/reset device queue并取得typed receipt → 固化unmap
+operation → 撤销IOMMU/device mapping并消费HS release → 同门删除DeviceDmaAttachment与pin-use →
+MM backing unpin → 必要时scrub/release。
 清 PTE 或杀死 driver 本身都不构成 DMA 已停止的证据。
 
 ## 6. block、UART 与 entropy 的窄数据面
@@ -627,8 +664,12 @@ backing pin 与 Device attachment 四份真值；receipt 必须 live-resolve，�
 kernel pin/resident recycle ledger、HiveBase backing-pin authority、opaque shared grant 和
 可重试 pin/unpin composite 已有 host/cross 证据；pin/unpin已接入代际operation authority，
 不确定commit与malformed HS grant会保留exact Prepared journal，HS terminal release失败保留
-kernel tombstone且不发生pin ABA。Device-domain DMA bind/unbind与revoke仍未迁移。它们尚未
-获得production BootGeneration owner对Frozen receipt/唯一operation authority的持续持有、正式 4KiB G-stage
+kernel tombstone且不发生pin ABA。Device-domain DMA binding也已有shared opaque grant/address/
+unmap receipt、HiveBase bounded `Prepared/Live/Unmapped/Released` ledger和kernel三权威map/unmap
+composite：不确定map保留attachment+pin-use+同operation，typed quiesce与unmap operation在HS调用前
+持久化，terminal release后两份本地事实同门不可失败删除；no-IOMMU在kernel和HiveBase都只接受
+driver-private bounce。当前仍未迁移的是Device revoke composite，也尚未获得production
+BootGeneration owner对Frozen receipt/唯一operation authority的持续持有、正式4KiB G-stage
 backend/IOMMU-or-bounce implementation、private SBI transport 与 production SYSTEM
 resource-service/Memory/Buffer Endpoint adapter；interrupt route 与 production
 CapInvoke adapter 也仍未接线。这些缺口

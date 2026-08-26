@@ -22,9 +22,11 @@ use core::cell::UnsafeCell;
 use shared::device_gateway::{
     DeviceApertureId, DeviceClass, DeviceGatewayFunction, DeviceGatewayOperationId,
     DeviceGatewayStatus, DeviceLeaseId, DeviceMmioApertureGrant, DeviceMmioUnmapReceipt,
-    DeviceWindowGrant, DmaBackingPinGrant, DmaBackingPinId, DmaBackingUnpinGrant, DmaIsolation,
+    DeviceWindowGrant, DmaBackingPinGrant, DmaBackingPinId, DmaBackingUnpinGrant, DmaDeviceAddress,
+    DmaDeviceBindingGrant, DmaDeviceBindingId, DmaDeviceUnmapReceipt, DmaDirection, DmaIsolation,
     PhysicalDeviceId, PhysicalDeviceLeaseGrant, PhysicalDeviceResolution,
-    PhysicalDeviceStoppedGrant, WorkspaceResourceIdentity, DEVICE_PAGE_BYTES, DEVICE_WINDOW_LIMIT,
+    PhysicalDeviceStoppedGrant, PinnedDmaKind, WorkspaceResourceIdentity, DEVICE_PAGE_BYTES,
+    DEVICE_WINDOW_LIMIT,
 };
 use shared::platform_resource::{
     canonical_platform_resource_digest as hash_platform_resource, PlatformInterruptDigestInput,
@@ -223,10 +225,39 @@ struct LeaseBinding {
     workspace: WorkspaceResourceIdentity,
     lease_epoch: u64,
     interface_revision: u32,
-    /// aperture map/unmap operation 的单调 floor。只在同一 decision-hart gate
+    /// MMIO 与 device-domain DMA map/unmap operation 的单调 floor。只在同一 decision-hart gate
     /// 中、对应 operation 已成功保留后推进；释放 slot 后旧 lease generation
     /// 不能复活该 floor。
-    last_aperture_operation: u64,
+    last_gateway_operation: u64,
+    /// Prepared/Live/Unmapped device-domain bindings all count as active. The exact binding
+    /// ledger owns identities; this counter prevents lease stop/reuse from bypassing that ledger.
+    active_dma_bindings: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolvedDmaDeviceLease {
+    lease: DeviceLeaseId,
+    lease_epoch: u64,
+    workspace: WorkspaceResourceIdentity,
+    isolation: DmaIsolation,
+}
+
+impl ResolvedDmaDeviceLease {
+    pub const fn lease(self) -> DeviceLeaseId {
+        self.lease
+    }
+
+    pub const fn lease_epoch(self) -> u64 {
+        self.lease_epoch
+    }
+
+    pub const fn workspace(self) -> WorkspaceResourceIdentity {
+        self.workspace
+    }
+
+    pub const fn isolation(self) -> DmaIsolation {
+        self.isolation
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -696,9 +727,10 @@ impl<const APERTURES: usize> MmioApertureAuthority<APERTURES> {
                 _ => unreachable!(),
             };
         }
-        if operation.raw() <= devices.aperture_operation_floor(lease)? {
+        if operation.raw() <= devices.gateway_operation_floor(lease)? {
             return Err(DeviceAuthorityError::StaleOperation);
         }
+        devices.preflight_dma_binding_capacity(lease)?;
         let source = devices.resolve_mmio_source(
             lease,
             workspace,
@@ -748,7 +780,7 @@ impl<const APERTURES: usize> MmioApertureAuthority<APERTURES> {
             page_count: source.page_count,
             writable,
         };
-        devices.commit_aperture_operation(lease, operation);
+        devices.commit_dma_binding_operation(lease, operation);
         self.slots[slot] = MmioApertureSlot::Prepared(record);
         Ok(PrepareMmioApertureOutcome::Prepared(PreparedMmioAperture {
             aperture,
@@ -817,7 +849,7 @@ impl<const APERTURES: usize> MmioApertureAuthority<APERTURES> {
             MmioApertureSlot::Live(record) => record,
             _ => return Err(DeviceAuthorityError::WrongState),
         };
-        if operation.raw() <= devices.aperture_operation_floor(record.lease)? {
+        if operation.raw() <= devices.gateway_operation_floor(record.lease)? {
             return Err(DeviceAuthorityError::StaleOperation);
         }
         backend.preflight_unmap(aperture)?;
@@ -830,7 +862,7 @@ impl<const APERTURES: usize> MmioApertureAuthority<APERTURES> {
         )
         .ok_or(DeviceAuthorityError::StaleOperation)?;
         backend.commit_unmap(aperture);
-        devices.commit_aperture_operation(record.lease, operation);
+        devices.commit_gateway_operation(record.lease, operation);
         self.slots[slot] = MmioApertureSlot::Unmapped { record, receipt };
         Ok(receipt)
     }
@@ -996,6 +1028,9 @@ struct DmaBackingRecord {
     pin_operation: DeviceGatewayOperationId,
     page_count: usize,
     page_set_digest: [u8; 32],
+    kind: PinnedDmaKind,
+    allowed_direction: DmaDirection,
+    device_binding: Option<DmaDeviceBindingId>,
     pages: [Option<DmaBackingPage>; DMA_BACKING_PAGE_LIMIT],
 }
 
@@ -1006,6 +1041,8 @@ impl DmaBackingRecord {
             self.workspace,
             self.page_count as u16,
             self.page_set_digest,
+            self.kind,
+            self.allowed_direction,
             self.pin_operation,
         )
         .expect("validated DMA backing record must form a grant")
@@ -1017,6 +1054,57 @@ impl DmaBackingRecord {
                 .iter()
                 .copied()
                 .eq(pages.iter().copied().map(Some))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolvedDmaDeviceBacking {
+    backing: DmaBackingPinId,
+    workspace: WorkspaceResourceIdentity,
+    pin_operation: DeviceGatewayOperationId,
+    backing_offset: u64,
+    length: u64,
+    kind: PinnedDmaKind,
+    allowed_direction: DmaDirection,
+    page_count: usize,
+    pages: [Option<DmaBackingPage>; DMA_BACKING_PAGE_LIMIT],
+}
+
+impl ResolvedDmaDeviceBacking {
+    pub const fn backing(self) -> DmaBackingPinId {
+        self.backing
+    }
+
+    pub const fn workspace(self) -> WorkspaceResourceIdentity {
+        self.workspace
+    }
+
+    pub const fn backing_offset(self) -> u64 {
+        self.backing_offset
+    }
+
+    pub const fn pin_operation(self) -> DeviceGatewayOperationId {
+        self.pin_operation
+    }
+
+    pub const fn length(self) -> u64 {
+        self.length
+    }
+
+    pub const fn kind(self) -> PinnedDmaKind {
+        self.kind
+    }
+
+    pub const fn allowed_direction(self) -> DmaDirection {
+        self.allowed_direction
+    }
+
+    pub const fn page_count(self) -> usize {
+        self.page_count
+    }
+
+    pub fn page(self, index: usize) -> Option<DmaBackingPage> {
+        self.pages.get(index).copied().flatten()
     }
 }
 
@@ -1107,6 +1195,8 @@ impl<const PINS: usize, const WORKSPACES: usize> DmaBackingPinAuthority<PINS, WO
         workspace: WorkspaceResourceIdentity,
         pages: &[DmaBackingPage],
         page_set_digest: [u8; 32],
+        kind: PinnedDmaKind,
+        allowed_direction: DmaDirection,
         operation: DeviceGatewayOperationId,
     ) -> Result<PrepareDmaBackingOutcome, DeviceAuthorityError> {
         if pages.is_empty() || pages.len() > DMA_BACKING_PAGE_LIMIT {
@@ -1129,7 +1219,11 @@ impl<const PINS: usize, const WORKSPACES: usize> DmaBackingPinAuthority<PINS, WO
             _ => None,
         }) {
             let (slot, record) = existing;
-            if record.page_set_digest != page_set_digest || !record.exact_pages(pages) {
+            if record.page_set_digest != page_set_digest
+                || record.kind != kind
+                || record.allowed_direction != allowed_direction
+                || !record.exact_pages(pages)
+            {
                 return Err(DeviceAuthorityError::StaleOperation);
             }
             return match slot {
@@ -1174,6 +1268,9 @@ impl<const PINS: usize, const WORKSPACES: usize> DmaBackingPinAuthority<PINS, WO
             pin_operation: operation,
             page_count: pages.len(),
             page_set_digest,
+            kind,
+            allowed_direction,
+            device_binding: None,
             pages: stored,
         };
         self.commit_floor(floor_slot, workspace, operation);
@@ -1220,6 +1317,88 @@ impl<const PINS: usize, const WORKSPACES: usize> DmaBackingPinAuthority<PINS, WO
         }
     }
 
+    fn resolve_device_binding(
+        &self,
+        backing: DmaBackingPinId,
+        workspace: WorkspaceResourceIdentity,
+        backing_offset: u64,
+        length: u64,
+        direction: DmaDirection,
+    ) -> Result<ResolvedDmaDeviceBacking, DeviceAuthorityError> {
+        if length == 0 || backing_offset % DEVICE_PAGE_BYTES != 0 || length % DEVICE_PAGE_BYTES != 0
+        {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        let slot = self.locate_dma_pin(backing)?;
+        let record = match self.slots[slot] {
+            DmaBackingSlot::Live(record) if record.device_binding.is_none() => record,
+            _ => return Err(DeviceAuthorityError::WrongState),
+        };
+        let end = backing_offset
+            .checked_add(length)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        let total = (record.page_count as u64)
+            .checked_mul(DEVICE_PAGE_BYTES)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        if record.workspace != workspace
+            || end > total
+            || !record.allowed_direction.allows(direction)
+        {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        let first = usize::try_from(backing_offset / DEVICE_PAGE_BYTES)
+            .map_err(|_| DeviceAuthorityError::InvalidSpec)?;
+        let page_count = usize::try_from(length / DEVICE_PAGE_BYTES)
+            .map_err(|_| DeviceAuthorityError::InvalidSpec)?;
+        let last = first
+            .checked_add(page_count)
+            .filter(|last| *last <= record.page_count)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        let mut pages = [None; DMA_BACKING_PAGE_LIMIT];
+        pages[..page_count].copy_from_slice(&record.pages[first..last]);
+        Ok(ResolvedDmaDeviceBacking {
+            backing,
+            workspace,
+            pin_operation: record.pin_operation,
+            backing_offset,
+            length,
+            kind: record.kind,
+            allowed_direction: record.allowed_direction,
+            page_count,
+            pages,
+        })
+    }
+
+    fn commit_device_binding(
+        &mut self,
+        source: ResolvedDmaDeviceBacking,
+        binding: DmaDeviceBindingId,
+    ) {
+        let slot = self
+            .locate_dma_pin(source.backing)
+            .expect("binding preflight fixed exact backing generation");
+        let DmaBackingSlot::Live(record) = &mut self.slots[slot] else {
+            unreachable!("device binding requires a live backing pin")
+        };
+        assert_eq!(record.workspace, source.workspace);
+        assert_eq!(record.pin_operation, source.pin_operation);
+        assert_eq!(record.kind, source.kind);
+        assert_eq!(record.allowed_direction, source.allowed_direction);
+        assert!(record.device_binding.is_none());
+        record.device_binding = Some(binding);
+    }
+
+    fn release_device_binding(&mut self, backing: DmaBackingPinId, binding: DmaDeviceBindingId) {
+        let slot = self
+            .locate_dma_pin(backing)
+            .expect("binding release fixed exact backing generation");
+        let DmaBackingSlot::Live(record) = &mut self.slots[slot] else {
+            unreachable!("device binding release requires a live backing pin")
+        };
+        assert_eq!(record.device_binding, Some(binding));
+        record.device_binding = None;
+    }
+
     pub fn unpin<B: DmaBackingPinBackend>(
         &mut self,
         backend: &mut B,
@@ -1236,7 +1415,7 @@ impl<const PINS: usize, const WORKSPACES: usize> DmaBackingPinAuthority<PINS, WO
             _ => {}
         }
         let record = match self.slots[slot] {
-            DmaBackingSlot::Live(record) => record,
+            DmaBackingSlot::Live(record) if record.device_binding.is_none() => record,
             _ => return Err(DeviceAuthorityError::WrongState),
         };
         let floor_slot = self.preflight_floor(record.workspace, operation)?;
@@ -1366,6 +1545,409 @@ impl<const PINS: usize, const WORKSPACES: usize> Default
     }
 }
 
+/// Private IOMMU/no-IOMMU mapping mechanism. For `NoIommuBounce`, `prepare_binding` must reject
+/// any source that is not an isolated, physically fixed and device-contiguous SYSTEM-driver bounce
+/// window. The returned address is descriptor data scoped to `binding`, never mapping authority.
+pub trait DmaDeviceBindingBackend {
+    fn prepare_binding(
+        &mut self,
+        binding: DmaDeviceBindingId,
+        lease: ResolvedDmaDeviceLease,
+        backing: ResolvedDmaDeviceBacking,
+        direction: DmaDirection,
+    ) -> Result<DmaDeviceAddress, DeviceAuthorityError>;
+    fn commit_binding(&mut self, binding: DmaDeviceBindingId);
+    fn abort_binding(&mut self, binding: DmaDeviceBindingId);
+    fn preflight_unmap(&self, binding: DmaDeviceBindingId) -> Result<(), DeviceAuthorityError>;
+    fn commit_unmap(&mut self, binding: DmaDeviceBindingId);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DmaDeviceBindingRecord {
+    binding: DmaDeviceBindingId,
+    lease: DeviceLeaseId,
+    lease_epoch: u64,
+    workspace: WorkspaceResourceIdentity,
+    backing: DmaBackingPinId,
+    backing_offset: u64,
+    length: u64,
+    direction: DmaDirection,
+    mapping_operation: DeviceGatewayOperationId,
+    device_address: DmaDeviceAddress,
+}
+
+impl DmaDeviceBindingRecord {
+    fn grant(self) -> DmaDeviceBindingGrant {
+        DmaDeviceBindingGrant::new(
+            self.binding,
+            self.lease,
+            self.lease_epoch,
+            self.workspace,
+            self.backing,
+            self.backing_offset,
+            self.length,
+            self.direction,
+            self.mapping_operation,
+            self.device_address,
+        )
+        .expect("validated DMA device binding must form a shared grant")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn matches(
+        self,
+        lease: DeviceLeaseId,
+        workspace: WorkspaceResourceIdentity,
+        backing: DmaBackingPinId,
+        backing_offset: u64,
+        length: u64,
+        direction: DmaDirection,
+        operation: DeviceGatewayOperationId,
+    ) -> bool {
+        self.lease == lease
+            && self.workspace == workspace
+            && self.backing == backing
+            && self.backing_offset == backing_offset
+            && self.length == length
+            && self.direction == direction
+            && self.mapping_operation == operation
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DmaDeviceBindingSlot {
+    Vacant {
+        next_generation: u32,
+    },
+    Prepared(DmaDeviceBindingRecord),
+    Live(DmaDeviceBindingRecord),
+    Unmapped {
+        record: DmaDeviceBindingRecord,
+        receipt: DmaDeviceUnmapReceipt,
+    },
+    Aborted(DmaDeviceBindingRecord),
+    Released {
+        record: DmaDeviceBindingRecord,
+        receipt: DmaDeviceUnmapReceipt,
+    },
+    Retired,
+}
+
+impl DmaDeviceBindingSlot {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+
+    const fn record(self) -> Option<DmaDeviceBindingRecord> {
+        match self {
+            Self::Prepared(record)
+            | Self::Live(record)
+            | Self::Unmapped { record, .. }
+            | Self::Aborted(record)
+            | Self::Released { record, .. } => Some(record),
+            Self::Vacant { .. } | Self::Retired => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreparedDmaDeviceBinding {
+    pub binding: DmaDeviceBindingId,
+    pub operation: DeviceGatewayOperationId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrepareDmaDeviceBindingOutcome {
+    Prepared(PreparedDmaDeviceBinding),
+    AlreadyCommitted(DmaDeviceBindingGrant),
+    TerminalAborted,
+}
+
+/// Bounded HS truth for one backing-pin subrange attached to one live physical Device lease.
+pub struct DmaDeviceBindingAuthority<const BINDINGS: usize> {
+    slots: [DmaDeviceBindingSlot; BINDINGS],
+}
+
+impl<const BINDINGS: usize> DmaDeviceBindingAuthority<BINDINGS> {
+    pub const fn new() -> Self {
+        assert!(BINDINGS <= u32::MAX as usize);
+        Self {
+            slots: [DmaDeviceBindingSlot::fresh(); BINDINGS],
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare<
+        const DEVICES: usize,
+        const LEASES: usize,
+        const PINS: usize,
+        const WORKSPACES: usize,
+        B: DmaDeviceBindingBackend,
+    >(
+        &mut self,
+        devices: &mut PhysicalDeviceAuthority<DEVICES, LEASES>,
+        backings: &mut DmaBackingPinAuthority<PINS, WORKSPACES>,
+        backend: &mut B,
+        lease: DeviceLeaseId,
+        workspace: WorkspaceResourceIdentity,
+        backing: DmaBackingPinId,
+        backing_offset: u64,
+        length: u64,
+        direction: DmaDirection,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<PrepareDmaDeviceBindingOutcome, DeviceAuthorityError> {
+        if let Some((state, record)) = self.slots.iter().copied().find_map(|state| {
+            state
+                .record()
+                .filter(|record| record.mapping_operation == operation)
+                .map(|record| (state, record))
+        }) {
+            if !record.matches(
+                lease,
+                workspace,
+                backing,
+                backing_offset,
+                length,
+                direction,
+                operation,
+            ) {
+                return Err(DeviceAuthorityError::StaleOperation);
+            }
+            return match state {
+                DmaDeviceBindingSlot::Prepared(_) => Ok(PrepareDmaDeviceBindingOutcome::Prepared(
+                    PreparedDmaDeviceBinding {
+                        binding: record.binding,
+                        operation,
+                    },
+                )),
+                DmaDeviceBindingSlot::Live(_) => Ok(
+                    PrepareDmaDeviceBindingOutcome::AlreadyCommitted(record.grant()),
+                ),
+                DmaDeviceBindingSlot::Unmapped { .. }
+                | DmaDeviceBindingSlot::Aborted(_)
+                | DmaDeviceBindingSlot::Released { .. } => {
+                    Ok(PrepareDmaDeviceBindingOutcome::TerminalAborted)
+                }
+                DmaDeviceBindingSlot::Vacant { .. } | DmaDeviceBindingSlot::Retired => {
+                    unreachable!()
+                }
+            };
+        }
+        let lease_source = devices.resolve_dma_device_lease(lease, workspace)?;
+        let backing_source = backings.resolve_device_binding(
+            backing,
+            workspace,
+            backing_offset,
+            length,
+            direction,
+        )?;
+        if lease_source.isolation == DmaIsolation::NoIommuBounce
+            && backing_source.kind != PinnedDmaKind::DriverPrivateBounce
+        {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        if operation.raw() <= devices.gateway_operation_floor(lease)? {
+            return Err(DeviceAuthorityError::StaleOperation);
+        }
+        let (slot, generation) = self.reserve_slot()?;
+        let binding = DmaDeviceBindingId::new(slot as u32, generation)
+            .ok_or(DeviceAuthorityError::GenerationRetired)?;
+        let device_address =
+            backend.prepare_binding(binding, lease_source, backing_source, direction)?;
+        let record = DmaDeviceBindingRecord {
+            binding,
+            lease,
+            lease_epoch: lease_source.lease_epoch,
+            workspace,
+            backing,
+            backing_offset,
+            length,
+            direction,
+            mapping_operation: operation,
+            device_address,
+        };
+        devices.commit_gateway_operation(lease, operation);
+        backings.commit_device_binding(backing_source, binding);
+        self.slots[slot] = DmaDeviceBindingSlot::Prepared(record);
+        Ok(PrepareDmaDeviceBindingOutcome::Prepared(
+            PreparedDmaDeviceBinding { binding, operation },
+        ))
+    }
+
+    pub fn commit<B: DmaDeviceBindingBackend>(
+        &mut self,
+        backend: &mut B,
+        prepared: PreparedDmaDeviceBinding,
+    ) -> Result<DmaDeviceBindingGrant, DeviceAuthorityError> {
+        let slot = self.locate(prepared.binding)?;
+        match self.slots[slot] {
+            DmaDeviceBindingSlot::Prepared(record)
+                if record.mapping_operation == prepared.operation =>
+            {
+                backend.commit_binding(prepared.binding);
+                self.slots[slot] = DmaDeviceBindingSlot::Live(record);
+                Ok(record.grant())
+            }
+            DmaDeviceBindingSlot::Live(record)
+                if record.mapping_operation == prepared.operation =>
+            {
+                Ok(record.grant())
+            }
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
+    }
+
+    pub fn abort<
+        const DEVICES: usize,
+        const LEASES: usize,
+        const PINS: usize,
+        const WORKSPACES: usize,
+        B: DmaDeviceBindingBackend,
+    >(
+        &mut self,
+        devices: &mut PhysicalDeviceAuthority<DEVICES, LEASES>,
+        backings: &mut DmaBackingPinAuthority<PINS, WORKSPACES>,
+        backend: &mut B,
+        prepared: PreparedDmaDeviceBinding,
+    ) -> Result<(), DeviceAuthorityError> {
+        let slot = self.locate(prepared.binding)?;
+        match self.slots[slot] {
+            DmaDeviceBindingSlot::Prepared(record)
+                if record.mapping_operation == prepared.operation =>
+            {
+                backend.abort_binding(prepared.binding);
+                devices.release_dma_binding(record.lease);
+                backings.release_device_binding(record.backing, record.binding);
+                self.slots[slot] = DmaDeviceBindingSlot::Aborted(record);
+                Ok(())
+            }
+            DmaDeviceBindingSlot::Aborted(record)
+                if record.mapping_operation == prepared.operation =>
+            {
+                Ok(())
+            }
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
+    }
+
+    pub fn unmap<const DEVICES: usize, const LEASES: usize, B: DmaDeviceBindingBackend>(
+        &mut self,
+        devices: &mut PhysicalDeviceAuthority<DEVICES, LEASES>,
+        backend: &mut B,
+        binding: DmaDeviceBindingId,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<DmaDeviceUnmapReceipt, DeviceAuthorityError> {
+        let slot = self.locate(binding)?;
+        match self.slots[slot] {
+            DmaDeviceBindingSlot::Unmapped { receipt, .. }
+            | DmaDeviceBindingSlot::Released { receipt, .. }
+                if receipt.unmap_operation() == operation =>
+            {
+                return Ok(receipt)
+            }
+            _ => {}
+        }
+        let record = match self.slots[slot] {
+            DmaDeviceBindingSlot::Live(record) => record,
+            _ => return Err(DeviceAuthorityError::WrongState),
+        };
+        if operation.raw() <= devices.gateway_operation_floor(record.lease)? {
+            return Err(DeviceAuthorityError::StaleOperation);
+        }
+        backend.preflight_unmap(binding)?;
+        let receipt = DmaDeviceUnmapReceipt::new(
+            binding,
+            record.lease,
+            record.lease_epoch,
+            record.backing,
+            record.mapping_operation,
+            operation,
+        )
+        .ok_or(DeviceAuthorityError::StaleOperation)?;
+        backend.commit_unmap(binding);
+        devices.commit_gateway_operation(record.lease, operation);
+        self.slots[slot] = DmaDeviceBindingSlot::Unmapped { record, receipt };
+        Ok(receipt)
+    }
+
+    pub fn release<
+        const DEVICES: usize,
+        const LEASES: usize,
+        const PINS: usize,
+        const WORKSPACES: usize,
+    >(
+        &mut self,
+        devices: &mut PhysicalDeviceAuthority<DEVICES, LEASES>,
+        backings: &mut DmaBackingPinAuthority<PINS, WORKSPACES>,
+        receipt: DmaDeviceUnmapReceipt,
+    ) -> Result<(), DeviceAuthorityError> {
+        let slot = self.locate(receipt.binding())?;
+        match self.slots[slot] {
+            DmaDeviceBindingSlot::Unmapped {
+                record,
+                receipt: found,
+            } if found == receipt => {
+                devices.release_dma_binding(record.lease);
+                backings.release_device_binding(record.backing, record.binding);
+                self.slots[slot] = DmaDeviceBindingSlot::Released { record, receipt };
+                Ok(())
+            }
+            DmaDeviceBindingSlot::Released { receipt: found, .. } if found == receipt => Ok(()),
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
+    }
+
+    fn reserve_slot(&self) -> Result<(usize, u32), DeviceAuthorityError> {
+        if let Some((slot, generation)) =
+            self.slots
+                .iter()
+                .enumerate()
+                .find_map(|(slot, state)| match state {
+                    DmaDeviceBindingSlot::Vacant { next_generation } => {
+                        Some((slot, *next_generation))
+                    }
+                    _ => None,
+                })
+        {
+            return Ok((slot, generation));
+        }
+        self.slots
+            .iter()
+            .enumerate()
+            .find_map(|(slot, state)| {
+                let generation = match state {
+                    DmaDeviceBindingSlot::Aborted(record)
+                    | DmaDeviceBindingSlot::Released { record, .. } => {
+                        record.binding.generation().checked_add(1)?
+                    }
+                    _ => return None,
+                };
+                Some((slot, generation))
+            })
+            .ok_or(DeviceAuthorityError::ResourceExhausted)
+    }
+
+    fn locate(&self, binding: DmaDeviceBindingId) -> Result<usize, DeviceAuthorityError> {
+        let slot = binding.slot() as usize;
+        if self
+            .slots
+            .get(slot)
+            .and_then(|state| state.record())
+            .is_some_and(|record| record.binding == binding)
+        {
+            Ok(slot)
+        } else {
+            Err(DeviceAuthorityError::InvalidLease)
+        }
+    }
+}
+
+impl<const BINDINGS: usize> Default for DmaDeviceBindingAuthority<BINDINGS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn ranges_overlap_u64(a_start: u64, a_len: u64, b_start: u64, b_len: u64) -> bool {
     let Some(a_end) = a_start.checked_add(a_len) else {
         return true;
@@ -1424,7 +2006,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
                     ..
                 } => {
                     high = high
-                        .max(binding.last_aperture_operation)
+                        .max(binding.last_gateway_operation)
                         .max(revoke_operation.raw());
                 }
             }
@@ -1850,7 +2432,8 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             workspace,
             lease_epoch,
             interface_revision,
-            last_aperture_operation: 0,
+            last_gateway_operation: 0,
+            active_dma_bindings: 0,
         };
         self.leases[lease_slot] = LeaseSlot::Prepared {
             generation,
@@ -1973,7 +2556,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
                 generation,
                 binding,
                 revoke_operation,
-            } if revoke_operation == ticket.operation => {
+            } if revoke_operation == ticket.operation && binding.active_dma_bindings == 0 => {
                 let spec = self.spec(binding.physical_device)?;
                 let stopped = PhysicalDeviceStoppedGrant::new(
                     binding.physical_device,
@@ -1994,7 +2577,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
                 binding,
                 revoke_operation,
                 ..
-            } if revoke_operation == ticket.operation => {
+            } if revoke_operation == ticket.operation && binding.active_dma_bindings == 0 => {
                 let spec = self.spec(binding.physical_device)?;
                 PhysicalDeviceStoppedGrant::new(
                     binding.physical_device,
@@ -2030,6 +2613,9 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         let spec = self.spec(binding.physical_device)?;
         if spec.resource_revision != stopped.resource_revision() {
             return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        if binding.active_dma_bindings != 0 {
+            return Err(DeviceAuthorityError::WrongState);
         }
         self.clear_active(binding.physical_device, stopped.lease())?;
         self.vacate_lease(slot, stopped.lease().generation());
@@ -2120,7 +2706,28 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         })
     }
 
-    fn aperture_operation_floor(&self, lease: DeviceLeaseId) -> Result<u64, DeviceAuthorityError> {
+    fn resolve_dma_device_lease(
+        &self,
+        lease: DeviceLeaseId,
+        workspace: WorkspaceResourceIdentity,
+    ) -> Result<ResolvedDmaDeviceLease, DeviceAuthorityError> {
+        let slot = self.locate_lease(lease)?;
+        let binding = match self.leases[slot] {
+            LeaseSlot::Live { binding, .. } => binding,
+            _ => return Err(DeviceAuthorityError::WrongState),
+        };
+        if binding.workspace != workspace {
+            return Err(DeviceAuthorityError::InvalidLease);
+        }
+        Ok(ResolvedDmaDeviceLease {
+            lease,
+            lease_epoch: binding.lease_epoch,
+            workspace,
+            isolation: self.spec(binding.physical_device)?.isolation,
+        })
+    }
+
+    fn gateway_operation_floor(&self, lease: DeviceLeaseId) -> Result<u64, DeviceAuthorityError> {
         let slot = self.locate_lease(lease)?;
         let binding = match self.leases[slot] {
             LeaseSlot::Live { binding, .. } | LeaseSlot::Revoking { binding, .. } => binding,
@@ -2132,12 +2739,12 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             .generation_operation_floor
             .ok_or(DeviceAuthorityError::WrongState)?;
         Ok(binding
-            .last_aperture_operation
+            .last_gateway_operation
             .max(device_high_watermark)
             .max(generation_floor - 1))
     }
 
-    fn commit_aperture_operation(
+    fn commit_gateway_operation(
         &mut self,
         lease: DeviceLeaseId,
         operation: DeviceGatewayOperationId,
@@ -2167,8 +2774,56 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             LeaseSlot::Live { binding, .. } | LeaseSlot::Revoking { binding, .. } => binding,
             _ => unreachable!("aperture operation only commits against active lease"),
         };
-        assert!(operation.raw() > binding.last_aperture_operation);
-        binding.last_aperture_operation = operation.raw();
+        assert!(operation.raw() > binding.last_gateway_operation);
+        binding.last_gateway_operation = operation.raw();
+    }
+
+    fn preflight_dma_binding_capacity(
+        &self,
+        lease: DeviceLeaseId,
+    ) -> Result<(), DeviceAuthorityError> {
+        let slot = self.locate_lease(lease)?;
+        let binding = match self.leases[slot] {
+            LeaseSlot::Live { binding, .. } => binding,
+            _ => return Err(DeviceAuthorityError::WrongState),
+        };
+        binding
+            .active_dma_bindings
+            .checked_add(1)
+            .map(|_| ())
+            .ok_or(DeviceAuthorityError::ResourceExhausted)
+    }
+
+    fn commit_dma_binding_operation(
+        &mut self,
+        lease: DeviceLeaseId,
+        operation: DeviceGatewayOperationId,
+    ) {
+        self.commit_gateway_operation(lease, operation);
+        let slot = self
+            .locate_lease(lease)
+            .expect("DMA binding preflight fixed exact lease generation");
+        let LeaseSlot::Live { binding, .. } = &mut self.leases[slot] else {
+            unreachable!("new DMA binding requires live lease")
+        };
+        binding.active_dma_bindings = binding
+            .active_dma_bindings
+            .checked_add(1)
+            .expect("DMA binding count overflow was preflighted");
+    }
+
+    fn release_dma_binding(&mut self, lease: DeviceLeaseId) {
+        let slot = self
+            .locate_lease(lease)
+            .expect("DMA binding release fixed exact lease generation");
+        let binding = match &mut self.leases[slot] {
+            LeaseSlot::Live { binding, .. } | LeaseSlot::Revoking { binding, .. } => binding,
+            _ => unreachable!("DMA binding release requires active lease"),
+        };
+        binding.active_dma_bindings = binding
+            .active_dma_bindings
+            .checked_sub(1)
+            .expect("exact DMA binding release cannot underflow lease use count");
     }
 
     fn clear_active(
@@ -2905,6 +3560,253 @@ mod tests {
         DeviceGatewayOperationId::new(raw).unwrap()
     }
 
+    #[derive(Default)]
+    struct TestDmaBackingBackend;
+
+    impl DmaBackingPinBackend for TestDmaBackingBackend {
+        fn prepare_pin(
+            &mut self,
+            _pin: DmaBackingPinId,
+            _workspace: WorkspaceResourceIdentity,
+            _pages: &[DmaBackingPage],
+        ) -> Result<(), DeviceAuthorityError> {
+            Ok(())
+        }
+
+        fn commit_pin(&mut self, _pin: DmaBackingPinId) {}
+        fn abort_pin(&mut self, _pin: DmaBackingPinId) {}
+
+        fn preflight_unpin(&self, _pin: DmaBackingPinId) -> Result<(), DeviceAuthorityError> {
+            Ok(())
+        }
+
+        fn commit_unpin(&mut self, _pin: DmaBackingPinId) {}
+    }
+
+    #[derive(Default)]
+    struct TestDmaDeviceBackend {
+        prepared: Option<DmaDeviceBindingId>,
+        live: Option<DmaDeviceBindingId>,
+        unmapped: Option<DmaDeviceBindingId>,
+    }
+
+    impl DmaDeviceBindingBackend for TestDmaDeviceBackend {
+        fn prepare_binding(
+            &mut self,
+            binding: DmaDeviceBindingId,
+            lease: ResolvedDmaDeviceLease,
+            backing: ResolvedDmaDeviceBacking,
+            direction: DmaDirection,
+        ) -> Result<DmaDeviceAddress, DeviceAuthorityError> {
+            assert_eq!(lease.workspace(), workspace());
+            assert_eq!(backing.workspace(), workspace());
+            assert!(backing.allowed_direction().allows(direction));
+            assert!(backing.page(0).is_some());
+            self.prepared = Some(binding);
+            Ok(DmaDeviceAddress::new(0x9000_0000).unwrap())
+        }
+
+        fn commit_binding(&mut self, binding: DmaDeviceBindingId) {
+            assert_eq!(self.prepared.take(), Some(binding));
+            self.live = Some(binding);
+        }
+
+        fn abort_binding(&mut self, binding: DmaDeviceBindingId) {
+            assert_eq!(self.prepared.take(), Some(binding));
+        }
+
+        fn preflight_unmap(&self, binding: DmaDeviceBindingId) -> Result<(), DeviceAuthorityError> {
+            if self.live == Some(binding) {
+                Ok(())
+            } else {
+                Err(DeviceAuthorityError::WrongState)
+            }
+        }
+
+        fn commit_unmap(&mut self, binding: DmaDeviceBindingId) {
+            assert_eq!(self.live.take(), Some(binding));
+            self.unmapped = Some(binding);
+        }
+    }
+
+    fn live_test_device(
+        isolation: DmaIsolation,
+    ) -> (
+        PhysicalDeviceAuthority<1, 1>,
+        DeviceLeaseId,
+        PhysicalDeviceId,
+    ) {
+        let mut spec = block_spec([0xD8; 32], 0x1000);
+        spec.isolation = isolation;
+        let mut devices = PhysicalDeviceAuthority::<1, 1>::new();
+        let device = devices.register(spec).unwrap();
+        let floor = devices.candidate_generation_operation_floor().unwrap();
+        let prepared_floor = devices.preflight_generation_operation_floor(floor).unwrap();
+        devices.commit_generation_operation_floor(prepared_floor);
+        let prepared = match devices
+            .prepare_lease(device, workspace(), 1, operation(floor))
+            .unwrap()
+        {
+            PrepareLeaseOutcome::Prepared(prepared) => prepared,
+            PrepareLeaseOutcome::AlreadyCommitted(_) => unreachable!(),
+        };
+        devices.commit_lease(prepared).unwrap();
+        (devices, prepared.lease, device)
+    }
+
+    fn live_test_backing(
+        kind: PinnedDmaKind,
+    ) -> (
+        DmaBackingPinAuthority<2, 1>,
+        TestDmaBackingBackend,
+        DmaBackingPinId,
+    ) {
+        let mut authority = DmaBackingPinAuthority::<2, 1>::new();
+        let mut backend = TestDmaBackingBackend;
+        let pages = [
+            DmaBackingPage::new(0x2000_0000, 11).unwrap(),
+            DmaBackingPage::new(0x2000_1000, 12).unwrap(),
+        ];
+        let prepared = match authority
+            .prepare(
+                &mut backend,
+                workspace(),
+                &pages,
+                [0xA5; 32],
+                kind,
+                DmaDirection::Bidirectional,
+                operation(2),
+            )
+            .unwrap()
+        {
+            PrepareDmaBackingOutcome::Prepared(prepared) => prepared,
+            PrepareDmaBackingOutcome::AlreadyCommitted(_) => unreachable!(),
+        };
+        let grant = authority.commit(&mut backend, prepared).unwrap();
+        (authority, backend, grant.backing())
+    }
+
+    #[test]
+    fn no_iommu_dma_binding_requires_driver_private_bounce() {
+        let (mut devices, lease, _) = live_test_device(DmaIsolation::NoIommuBounce);
+        let (mut backings, _backing_backend, backing) =
+            live_test_backing(PinnedDmaKind::TransferredBuffer);
+        let mut bindings = DmaDeviceBindingAuthority::<1>::new();
+        let mut backend = TestDmaDeviceBackend::default();
+        assert_eq!(
+            bindings.prepare(
+                &mut devices,
+                &mut backings,
+                &mut backend,
+                lease,
+                workspace(),
+                backing,
+                0,
+                DEVICE_PAGE_BYTES,
+                DmaDirection::DeviceWrites,
+                operation(3),
+            ),
+            Err(DeviceAuthorityError::InvalidSpec)
+        );
+        assert!(backend.prepared.is_none());
+        assert_eq!(devices.gateway_operation_floor(lease), Ok(1));
+    }
+
+    #[test]
+    fn dma_binding_is_exact_idempotent_and_blocks_backing_unpin_until_release() {
+        let (mut devices, lease, _) = live_test_device(DmaIsolation::NoIommuBounce);
+        let (mut backings, mut backing_backend, backing) =
+            live_test_backing(PinnedDmaKind::DriverPrivateBounce);
+        let mut bindings = DmaDeviceBindingAuthority::<1>::new();
+        let mut backend = TestDmaDeviceBackend::default();
+        let prepared = match bindings
+            .prepare(
+                &mut devices,
+                &mut backings,
+                &mut backend,
+                lease,
+                workspace(),
+                backing,
+                0,
+                DEVICE_PAGE_BYTES,
+                DmaDirection::DeviceWrites,
+                operation(3),
+            )
+            .unwrap()
+        {
+            PrepareDmaDeviceBindingOutcome::Prepared(prepared) => prepared,
+            _ => panic!("fresh binding must prepare"),
+        };
+        assert_eq!(
+            backings.unpin(&mut backing_backend, backing, operation(4)),
+            Err(DeviceAuthorityError::WrongState)
+        );
+        let grant = bindings.commit(&mut backend, prepared).unwrap();
+        assert_eq!(grant.device_address().raw(), 0x9000_0000);
+        assert_eq!(
+            bindings
+                .prepare(
+                    &mut devices,
+                    &mut backings,
+                    &mut backend,
+                    lease,
+                    workspace(),
+                    backing,
+                    0,
+                    DEVICE_PAGE_BYTES,
+                    DmaDirection::DeviceWrites,
+                    operation(3),
+                )
+                .unwrap(),
+            PrepareDmaDeviceBindingOutcome::AlreadyCommitted(grant)
+        );
+        assert_eq!(
+            bindings.prepare(
+                &mut devices,
+                &mut backings,
+                &mut backend,
+                lease,
+                workspace(),
+                backing,
+                DEVICE_PAGE_BYTES,
+                DEVICE_PAGE_BYTES,
+                DmaDirection::DeviceWrites,
+                operation(3),
+            ),
+            Err(DeviceAuthorityError::StaleOperation)
+        );
+        let revoke = devices.begin_revoke(lease, operation(4)).unwrap();
+        assert_eq!(
+            devices.record_hardware_stopped(revoke),
+            Err(DeviceAuthorityError::WrongState)
+        );
+        let receipt = bindings
+            .unmap(&mut devices, &mut backend, grant.binding(), operation(5))
+            .unwrap();
+        assert_eq!(
+            bindings
+                .unmap(&mut devices, &mut backend, grant.binding(), operation(5))
+                .unwrap(),
+            receipt
+        );
+        assert_eq!(
+            backings.unpin(&mut backing_backend, backing, operation(6)),
+            Err(DeviceAuthorityError::WrongState)
+        );
+        bindings
+            .release(&mut devices, &mut backings, receipt)
+            .unwrap();
+        let stopped = devices.record_hardware_stopped(revoke).unwrap();
+        devices.release_stopped(stopped).unwrap();
+        bindings
+            .release(&mut devices, &mut backings, receipt)
+            .unwrap();
+        let unpin = backings
+            .unpin(&mut backing_backend, backing, operation(6))
+            .unwrap();
+        assert_eq!(unpin.backing(), backing);
+    }
+
     #[test]
     fn bootstrap_owner_and_quiesced_source_block_generic_driver_handoff() {
         let mut authority = PhysicalDeviceAuthority::<2, 2>::new();
@@ -3044,10 +3946,10 @@ mod tests {
         };
         authority.commit_lease(prepared_lease).unwrap();
         assert_eq!(
-            authority.aperture_operation_floor(prepared_lease.lease),
+            authority.gateway_operation_floor(prepared_lease.lease),
             Ok(42)
         );
-        authority.commit_aperture_operation(prepared_lease.lease, operation(43));
+        authority.commit_gateway_operation(prepared_lease.lease, operation(43));
         let slot = authority.locate_device(device).unwrap();
         assert_eq!(authority.device_record(slot).unwrap().last_operation, 43);
         assert_eq!(

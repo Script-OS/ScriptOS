@@ -281,6 +281,15 @@ live `DmaPinId` 重查；unpin、pin generation 变化、custodian/Workspace/Sec
 方向或 window 越界都会使旧 observation 失效。authority 内部保存 exact resident page
 集合，因此无需把 page list、GPA 或 HPA 复制进 receipt。
 
+physical backing pin发布Live以后仍不等于设备可以访问。Device-domain binding另有独立的
+`DmaDeviceBindingId`、mapping/unmap operation和HiveBase ledger；kernel pin record把至多一个
+Prepared或Attached device-use与exact `DeviceAttachmentId`绑定，HiveBase backing record同时把至多
+一个Prepared/Live/Unmapped binding use与exact binding generation绑定。任意一侧的use仍存在时，
+backing unpin都必须零副作用失败。解除顺序固定为typed device quiesce → HiveBase device-domain
+unmap/release → kernel Device attachment与pin-use同门删除 → HiveBase physical backing unpin →
+resident pin detach。不能只凭kernel已删除PTE/attachment、driver已经死亡或HS已经完成unmap中的任意
+单一事实提前回收resident page。
+
 pin 状态单向推进：
 
 ```text
@@ -300,8 +309,11 @@ reservation/recycle gate、HiveBase backing-pin authority、opaque shared grant 
 pin/unpin composite。backing pin与unpin都从同一代际operation authority取号并在首次跨层副作用前
 固化；host测试覆盖不确定commit后同号恢复、malformed HS grant quarantine且保留journal、
 exact terminal abort、单device-use、方向/window约束及terminal release失败后的同号tombstone重试。
-尚缺的是把 private gateway 接到 Frozen inventory 下的正式
-G-stage/IOMMU-or-bounce backend、SYSTEM MM/Buffer Endpoint 与 production runtime；因此
+后续Device-domain切片也已补齐shared grant、HiveBase bounded binding ledger以及可恢复map/unmap
+composite：mapping不确定时保留Prepared attachment与pin-use，unmap/release不确定时保留Live
+attachment、typed quiesce sequence、同一unmap operation与Attached pin-use；只有HS terminal release
+后才同时删除两份本地use。尚缺的是把private gateway接到Frozen inventory下的正式
+G-stage/IOMMU-or-bounce backend、SYSTEM MM/Buffer Endpoint与production runtime；因此
 这里只是 C2 机制闭包证据，不是 NORMAL DMA 已可用。
 
 纯本地prepare失败必须撤销全部尚未发布的resident reservation；已绑定gateway operation的

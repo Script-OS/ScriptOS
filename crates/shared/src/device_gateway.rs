@@ -115,6 +115,51 @@ impl DmaIsolation {
     }
 }
 
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmaDirection {
+    DeviceReads = 1,
+    DeviceWrites = 2,
+    Bidirectional = 3,
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinnedDmaKind {
+    DriverPrivateBounce = 1,
+    TransferredBuffer = 2,
+}
+
+impl PinnedDmaKind {
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            1 => Some(Self::DriverPrivateBounce),
+            2 => Some(Self::TransferredBuffer),
+            _ => None,
+        }
+    }
+}
+
+impl DmaDirection {
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            1 => Some(Self::DeviceReads),
+            2 => Some(Self::DeviceWrites),
+            3 => Some(Self::Bidirectional),
+            _ => None,
+        }
+    }
+
+    pub const fn allows(self, requested: Self) -> bool {
+        matches!(
+            (self, requested),
+            (Self::Bidirectional, _)
+                | (Self::DeviceReads, Self::DeviceReads)
+                | (Self::DeviceWrites, Self::DeviceWrites)
+        )
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PhysicalDeviceId {
@@ -296,6 +341,8 @@ pub struct DmaBackingPinGrant {
     workspace: WorkspaceResourceIdentity,
     page_count: u16,
     page_set_digest: [u8; 32],
+    kind: PinnedDmaKind,
+    allowed_direction: DmaDirection,
     operation: DeviceGatewayOperationId,
 }
 
@@ -305,6 +352,8 @@ impl DmaBackingPinGrant {
         workspace: WorkspaceResourceIdentity,
         page_count: u16,
         page_set_digest: [u8; 32],
+        kind: PinnedDmaKind,
+        allowed_direction: DmaDirection,
         operation: DeviceGatewayOperationId,
     ) -> Option<Self> {
         if page_count == 0 {
@@ -315,6 +364,8 @@ impl DmaBackingPinGrant {
                 workspace,
                 page_count,
                 page_set_digest,
+                kind,
+                allowed_direction,
                 operation,
             })
         }
@@ -334,6 +385,14 @@ impl DmaBackingPinGrant {
 
     pub const fn page_set_digest(self) -> [u8; 32] {
         self.page_set_digest
+    }
+
+    pub const fn kind(self) -> PinnedDmaKind {
+        self.kind
+    }
+
+    pub const fn allowed_direction(self) -> DmaDirection {
+        self.allowed_direction
     }
 
     pub const fn operation(self) -> DeviceGatewayOperationId {
@@ -389,6 +448,168 @@ impl DmaBackingUnpinGrant {
 
     pub const fn unpin_operation(self) -> DeviceGatewayOperationId {
         self.unpin_operation
+    }
+}
+
+/// Device descriptors use this numeric value only while the exact DMA binding is live. It is not
+/// a host-physical capability and cannot authorize mapping, pinning, or reuse in another binding.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaDeviceAddress(u64);
+
+impl DmaDeviceAddress {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw % DEVICE_PAGE_BYTES != 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+/// HiveBase committed one exact subrange of a physical backing pin into one Device lease/domain.
+/// No resident or host-physical page list crosses this boundary; `device_address` is an execution value scoped to
+/// this binding generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaDeviceBindingGrant {
+    binding: DmaDeviceBindingId,
+    lease: DeviceLeaseId,
+    lease_epoch: u64,
+    workspace: WorkspaceResourceIdentity,
+    backing: DmaBackingPinId,
+    backing_offset: u64,
+    length: u64,
+    direction: DmaDirection,
+    mapping_operation: DeviceGatewayOperationId,
+    device_address: DmaDeviceAddress,
+}
+
+impl DmaDeviceBindingGrant {
+    #[allow(clippy::too_many_arguments)]
+    pub const fn new(
+        binding: DmaDeviceBindingId,
+        lease: DeviceLeaseId,
+        lease_epoch: u64,
+        workspace: WorkspaceResourceIdentity,
+        backing: DmaBackingPinId,
+        backing_offset: u64,
+        length: u64,
+        direction: DmaDirection,
+        mapping_operation: DeviceGatewayOperationId,
+        device_address: DmaDeviceAddress,
+    ) -> Option<Self> {
+        if lease_epoch == 0
+            || length == 0
+            || backing_offset % DEVICE_PAGE_BYTES != 0
+            || length % DEVICE_PAGE_BYTES != 0
+            || backing_offset.checked_add(length).is_none()
+            || device_address.raw().checked_add(length).is_none()
+        {
+            None
+        } else {
+            Some(Self {
+                binding,
+                lease,
+                lease_epoch,
+                workspace,
+                backing,
+                backing_offset,
+                length,
+                direction,
+                mapping_operation,
+                device_address,
+            })
+        }
+    }
+
+    pub const fn binding(self) -> DmaDeviceBindingId {
+        self.binding
+    }
+    pub const fn lease(self) -> DeviceLeaseId {
+        self.lease
+    }
+    pub const fn lease_epoch(self) -> u64 {
+        self.lease_epoch
+    }
+    pub const fn workspace(self) -> WorkspaceResourceIdentity {
+        self.workspace
+    }
+    pub const fn backing(self) -> DmaBackingPinId {
+        self.backing
+    }
+    pub const fn backing_offset(self) -> u64 {
+        self.backing_offset
+    }
+    pub const fn length(self) -> u64 {
+        self.length
+    }
+    pub const fn direction(self) -> DmaDirection {
+        self.direction
+    }
+    pub const fn mapping_operation(self) -> DeviceGatewayOperationId {
+        self.mapping_operation
+    }
+    pub const fn device_address(self) -> DmaDeviceAddress {
+        self.device_address
+    }
+}
+
+/// Exact terminal hardware/IOMMU detach fact. HiveBase retains it as an idempotent tombstone until
+/// the kernel confirms that Device attachment and pin-use publication were removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaDeviceUnmapReceipt {
+    binding: DmaDeviceBindingId,
+    lease: DeviceLeaseId,
+    lease_epoch: u64,
+    backing: DmaBackingPinId,
+    mapping_operation: DeviceGatewayOperationId,
+    unmap_operation: DeviceGatewayOperationId,
+}
+
+impl DmaDeviceUnmapReceipt {
+    pub const fn new(
+        binding: DmaDeviceBindingId,
+        lease: DeviceLeaseId,
+        lease_epoch: u64,
+        backing: DmaBackingPinId,
+        mapping_operation: DeviceGatewayOperationId,
+        unmap_operation: DeviceGatewayOperationId,
+    ) -> Option<Self> {
+        if lease_epoch == 0 || unmap_operation.raw() <= mapping_operation.raw() {
+            None
+        } else {
+            Some(Self {
+                binding,
+                lease,
+                lease_epoch,
+                backing,
+                mapping_operation,
+                unmap_operation,
+            })
+        }
+    }
+
+    pub const fn binding(self) -> DmaDeviceBindingId {
+        self.binding
+    }
+    pub const fn lease(self) -> DeviceLeaseId {
+        self.lease
+    }
+    pub const fn lease_epoch(self) -> u64 {
+        self.lease_epoch
+    }
+    pub const fn backing(self) -> DmaBackingPinId {
+        self.backing
+    }
+    pub const fn mapping_operation(self) -> DeviceGatewayOperationId {
+        self.mapping_operation
+    }
+    pub const fn unmap_operation(self) -> DeviceGatewayOperationId {
+        self.unmap_operation
     }
 }
 
@@ -960,7 +1181,7 @@ mod tests {
 
     #[test]
     fn dma_grants_bind_resource_generation_and_strict_unpin_operation() {
-        let (_, _, workspace) = ids();
+        let (_, lease, workspace) = ids();
         let backing = DmaBackingPinId::new(9, 10).unwrap();
         let binding = DmaDeviceBindingId::new(11, 12).unwrap();
         assert_eq!(
@@ -974,12 +1195,30 @@ mod tests {
 
         let pin_operation = DeviceGatewayOperationId::new(30).unwrap();
         let digest = [0xa5; 32];
-        let pin = DmaBackingPinGrant::new(backing, workspace, 2, digest, pin_operation).unwrap();
+        let pin = DmaBackingPinGrant::new(
+            backing,
+            workspace,
+            2,
+            digest,
+            PinnedDmaKind::TransferredBuffer,
+            DmaDirection::DeviceWrites,
+            pin_operation,
+        )
+        .unwrap();
         assert_eq!(pin.backing(), backing);
         assert_eq!(pin.workspace(), workspace);
         assert_eq!(pin.page_count(), 2);
         assert_eq!(pin.page_set_digest(), digest);
-        assert!(DmaBackingPinGrant::new(backing, workspace, 0, digest, pin_operation).is_none());
+        assert!(DmaBackingPinGrant::new(
+            backing,
+            workspace,
+            0,
+            digest,
+            PinnedDmaKind::TransferredBuffer,
+            DmaDirection::DeviceWrites,
+            pin_operation,
+        )
+        .is_none());
 
         assert!(DmaBackingUnpinGrant::new(
             backing,
@@ -997,5 +1236,52 @@ mod tests {
         assert_eq!(unpin.workspace(), workspace);
         assert_eq!(unpin.pin_operation(), pin_operation);
         assert_eq!(unpin.unpin_operation(), unpin_operation);
+
+        let device_address = DmaDeviceAddress::new(0x8000_0000).unwrap();
+        assert!(DmaDeviceAddress::new(1).is_none());
+        let mapped = DmaDeviceBindingGrant::new(
+            binding,
+            lease,
+            9,
+            workspace,
+            backing,
+            DEVICE_PAGE_BYTES,
+            DEVICE_PAGE_BYTES,
+            DmaDirection::DeviceWrites,
+            pin_operation,
+            device_address,
+        )
+        .unwrap();
+        assert_eq!(mapped.binding(), binding);
+        assert_eq!(mapped.backing_offset(), DEVICE_PAGE_BYTES);
+        assert_eq!(mapped.device_address(), device_address);
+        assert!(DmaDeviceBindingGrant::new(
+            binding,
+            lease,
+            9,
+            workspace,
+            backing,
+            1,
+            DEVICE_PAGE_BYTES,
+            DmaDirection::DeviceWrites,
+            pin_operation,
+            device_address,
+        )
+        .is_none());
+        assert!(DmaDeviceUnmapReceipt::new(
+            binding,
+            lease,
+            9,
+            backing,
+            pin_operation,
+            pin_operation,
+        )
+        .is_none());
+        let unmapped =
+            DmaDeviceUnmapReceipt::new(binding, lease, 9, backing, pin_operation, unpin_operation)
+                .unwrap();
+        assert_eq!(unmapped.binding(), binding);
+        assert_eq!(unmapped.backing(), backing);
+        assert_eq!(unmapped.unmap_operation(), unpin_operation);
     }
 }

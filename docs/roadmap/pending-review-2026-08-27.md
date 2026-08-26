@@ -1126,8 +1126,9 @@ identity；如果production composite继续接受裸operation参数，又会把�
   post-start resource-service activation、MMIO map/unmap与DMA backing pin/unpin因此已经共享一个counter；
 - 取号不是授权。事务要先完成本地无副作用preflight，再把operation固化进exact typed journal，随后
   才能触碰HiveBase；重试复用journal中的同号，不能再mint；
-- Device-domain DMA bind/unbind与revoke当前host mechanism仍带裸operation接缝，后续必须按同一规则迁移。在此之前
-  production Device CapInvoke与private SBI接线继续关闭，不能把本次authority收口写成DEV-1完成。
+- 本节定稿时Device-domain DMA bind/unbind与revoke仍带裸operation接缝；后续§52已完成bind/unbind
+  迁移，revoke仍待处理。production Device CapInvoke与private SBI接线继续关闭，不能把本次authority
+  收口写成DEV-1完成。
 
 ## 50. MMIO operation journal必须早于跨层副作用
 
@@ -1179,8 +1180,48 @@ owner；“quarantine后释放本地状态”不是安全回滚。
   resident detach和terminal release任一步失败，后续都从Revoking/BackingDetached恢复同号；
 - backing pin/unpin只解决“这些resident pages是否被HS固定”。把live backing绑定到某个Device
   lease/IOMMU domain是另一组事务，需要独立mapping/unmap operation、共享grant与gateway composite。
-  当前`DmaDeviceBindingReceipt`等仍是不可达host零件，不能据此宣称DMA数据面可用；它与Device revoke
-  是下一批DEV-1缺口。
+  在本节完成点，`DmaDeviceBindingReceipt`等仍只是不可达host零件；后续§52已删除它并闭合新的
+  bind/unbind机制，Device revoke仍是下一批DEV-1缺口。
 
 回归证据新增“不确定commit后同pin generation、同operation恢复发布”和“malformed grant保留journal，
 只有exact terminal abort后才允许新generation”；完整kernel测试371项全绿。
+
+## 52. Device-domain DMA binding必须是独立的三权威事务
+
+backing pin只证明一组resident pages在物理层不可迁移/回收，不证明任何Device可以访问它。下一批
+Device-domain binding按以下契约实现，不沿用caller构造的私有`DmaDeviceBindingReceipt`：
+
+- shared gateway定义唯一`DmaDirection`、opaque `DmaDeviceAddress`、
+  `DmaDeviceBindingGrant`与`DmaDeviceUnmapReceipt`。grant绑定exact
+  `DmaDeviceBindingId + DeviceLeaseId/epoch + WorkspaceResourceIdentity + DmaBackingPinId +
+  backing byte range + direction + mapping operation + device-visible address`；receipt再绑定
+  exact unmap operation。device-visible address只在binding存续期内供SYSTEM driver写descriptor，
+  不是HPA/GPA authority，不能持久化、转授或在另一binding中重放；
+- HiveBase新增bounded binding ledger，状态只单向
+  `Prepared -> Live -> Unmapped -> Released`，另有`Prepared -> Aborted`。它同时向exact live
+  lease与live backing pin登记唯一use；同一backing pin在M1最多一个binding。backing unpin必须在
+  Prepared/Live/Unmapped binding全部不存在后才可开始；
+- 有IOMMU时backend为exact lease domain建立连续device-visible IOVA window；no-IOMMU时只允许
+  SYSTEM driver私有bounce/ring，并要求backend能证明整个range属于该workspace、物理固定且形成
+  设备可用的隔离连续window，不能满足就结构化拒绝，不能把任意resident GPA/HPA回显给driver；
+- kernel map composite先live-resolve pin并预留单一pin-use，再预留Device attachment；全部本地
+  preflight成功后从唯一代际operation authority取号并同时固化到Prepared attachment。随后才调用
+  HiveBase。transport/commit/abort不确定或malformed grant时，Prepared attachment与pin-use共同保留；
+  exact retry恢复同一二元journal，不铸造新号。只有exact terminal abort能同时清除两者；
+- kernel unmap必须先有driver quiesce/reset的typed前置事实。它把unmap operation固化到Live
+  attachment后调用HiveBase unmap；验证exact receipt并完成HS terminal release后，才在同一kernel
+  mutation gate中不可失败地删除Device attachment与pin-use。release回复丢失时HS保留exact-idempotent
+  tombstone，kernel仍以同op重试；
+- mapping/unmap operation与backing pin/unpin operation是同一代际命名空间中的四个不同identity，
+  不能互相复用。production private SBI、Device CapInvoke与DMA数据面在这份闭环及正式backend完成前
+  继续关闭。
+
+实现复核标记：本节机制已落到shared、HiveBase与kernel三层。旧caller可构造的
+`DmaDeviceBindingReceipt`已删除；kernel map现在先持久化operation，commit effect后回复丢失会保留
+attachment+pin-use并用同号恢复；unmap先持久化typed quiesce sequence和operation，HS release首次
+失败时两份本地use仍保持Live，第二次调用复用同号后才同时删除。HiveBase backing pin新增exact
+binding-use gate，`Unmapped`尚未`Released`仍禁止unpin；no-IOMMU普通TransferredBuffer在backend调用
+前即被拒绝。PhysicalDevice lease同时计数Prepared/Live/Unmapped binding，硬件stopped fact和lease
+reuse都要求计数归零，不能靠绕过binding ledger提前回收设备。当前没有借此开放production入口：
+真实IOMMU/连续bounce backend、private SBI编码、
+SYSTEM MM/Buffer/driver adapter、BootGeneration owner和Device revoke仍是后续审阅项。
