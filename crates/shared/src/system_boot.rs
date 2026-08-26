@@ -1,0 +1,122 @@
+//! Authority-free contracts for the canonical C3 SYSTEM boot roots.
+//!
+//! This module does not select a machine generation, mint a capability or authorize a package.
+//! It only keeps the service artifact, D125 manifest producer and formal verifier on one exact
+//! role/EntryContract/initial-slot vocabulary.
+
+use crate::{
+    kernel_abi::{HandleType, RawHandle},
+    startup_abi::EntryContractId,
+};
+
+pub const C3_SYSTEM_ROOT_COUNT: u32 = 10;
+pub const C3_PM_ROOT_INDEX: u32 = 0;
+pub const C3_MM_ROOT_INDEX: u32 = 1;
+
+/// C3 root roles are generation-local and deliberately equal to `root_index + 1`.
+pub const C3_ROOT_ROLE_IDS: [u64; C3_SYSTEM_ROOT_COUNT as usize] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
+pub const PM_ENTRY_CONTRACT_ID: EntryContractId = match EntryContractId::new(*b"SOS.PM.BOOT.v1!!") {
+    Some(value) => value,
+    None => panic!("the PM EntryContract identifier must be non-zero"),
+};
+
+pub const PM_PROCESS_SELF_SLOT: u32 = 0;
+pub const PM_FIRST_CHILD_PERMIT_SLOT: u32 = 1;
+pub const PM_LAST_CHILD_PERMIT_SLOT: u32 = C3_SYSTEM_ROOT_COUNT - 1;
+pub const PM_BOOT_CLOCK_SLOT: u32 = C3_SYSTEM_ROOT_COUNT;
+pub const BOOT_INITIAL_HANDLE_GENERATION: u32 = 1;
+
+/// A bounded request deadline slice. This is not the StartPermit authority lifetime: the kernel
+/// independently checks the permit's machine-policy deadline on every attempt.
+pub const PM_BOOT_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
+
+pub const PM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator ReadyContract v1\0";
+pub const PM_FAILURE_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator Failure v1\0";
+
+pub const fn pm_process_self_handle() -> RawHandle {
+    match RawHandle::new(
+        PM_PROCESS_SELF_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Process,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical PM ProcessSelf handle must be representable"),
+    }
+}
+
+/// Return the exact PM-local StartPermit handle for one non-PM canonical root index.
+pub const fn pm_child_start_permit(root_index: u32) -> Option<RawHandle> {
+    if root_index <= C3_PM_ROOT_INDEX || root_index >= C3_SYSTEM_ROOT_COUNT {
+        return None;
+    }
+    RawHandle::new(
+        PM_FIRST_CHILD_PERMIT_SLOT + root_index - 1,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::StartPermit,
+    )
+}
+
+pub const fn pm_boot_clock_handle() -> RawHandle {
+    match RawHandle::new(
+        PM_BOOT_CLOCK_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Clock,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical PM Clock handle must be representable"),
+    }
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn pm_ready_contract_digest() -> [u8; 32] {
+    *blake3::hash(PM_READY_CONTRACT_DOMAIN).as_bytes()
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn pm_failure_digest(stage: u32, status: u32) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(PM_FAILURE_DOMAIN);
+    hasher.update(&stage.to_le_bytes());
+    hasher.update(&status.to_le_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pm_initial_handles_are_dense_exact_and_fresh() {
+        let process = pm_process_self_handle().decode().unwrap();
+        assert_eq!(process.slot, 0);
+        assert_eq!(process.generation, BOOT_INITIAL_HANDLE_GENERATION);
+        assert_eq!(process.kind, HandleType::Process);
+
+        for root_index in 1..C3_SYSTEM_ROOT_COUNT {
+            let permit = pm_child_start_permit(root_index).unwrap().decode().unwrap();
+            assert_eq!(permit.slot, root_index);
+            assert_eq!(permit.generation, BOOT_INITIAL_HANDLE_GENERATION);
+            assert_eq!(permit.kind, HandleType::StartPermit);
+        }
+        assert_eq!(pm_child_start_permit(0), None);
+        assert_eq!(pm_child_start_permit(C3_SYSTEM_ROOT_COUNT), None);
+
+        let clock = pm_boot_clock_handle().decode().unwrap();
+        assert_eq!(clock.slot, C3_SYSTEM_ROOT_COUNT);
+        assert_eq!(clock.generation, BOOT_INITIAL_HANDLE_GENERATION);
+        assert_eq!(clock.kind, HandleType::Clock);
+    }
+
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn pm_ready_and_failure_domains_are_nonzero_and_separated() {
+        let ready = pm_ready_contract_digest();
+        let first = pm_failure_digest(1, 2);
+        let second = pm_failure_digest(1, 3);
+        assert_ne!(ready, [0; 32]);
+        assert_ne!(first, [0; 32]);
+        assert_ne!(ready, first);
+        assert_ne!(first, second);
+    }
+}

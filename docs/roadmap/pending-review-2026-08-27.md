@@ -127,9 +127,10 @@ SoS kernel与Native VU共享OS/ISA/codegen target，只由linker、entry和offli
 
 为先证明Rust custom target可用而不伪造SYSTEM实现，加入普通test PackageRevision
 `scriptos-native-contract-probe`。formal gate要求它是zero-based、relocation-free、无INTERP/W+X的
-RV64 ET_DYN，并实际通过canonical root artifact builder。它明确不得进入C3 machine root roster，
+RV64 ET_DYN。它明确不得进入C3 machine root roster，
 不得一份空壳复制十次冒充PM/MM/driver/store等服务。十个root的object/package digest只有在对应真实
-service artifact形成后才能写入manifest-backed BootRootPolicy。
+service artifact形成后才能写入manifest-backed BootRootPolicy。原先给probe手填digest后跑generic builder的
+证据已由§43—§44的真实PM package producer取代。
 
 ## 11. BootServiceSet profile 先独立闭合，不填占位 root
 
@@ -852,3 +853,63 @@ object router、Frozen后driver StartCommit和失败清理；这项后续已在�
 旁路。legacy `proc.rs/trap.rs`仍没有资格拼出这组authority，production入口继续等test generation和C7原子
 切换。下一步review重点是三类故障注入：producer/table rollback是否推进Device generation；HS模糊结果是否
 保持exact owner；本地Live但未publication的重试是否既不重复lease，也不允许提前cleanup。
+
+## 43. 真实 C3 root 从 PM bootstrap coordinator 开始，不复制旧 service-pm
+
+直接定稿下一条实现顺序：先形成第一个真实 ScriptOS Native SYSTEM root——PM bootstrap coordinator，
+随后再实现 SYSTEM MM 的私有 registry import adapter。不能先把十份同样的“报 Ready 后自旋”ELF塞进
+bundle，也不能把旧 `sos-services/service-pm` 的 PID、Message、场景分支和 QEMU-loader 假设带进新工件。
+
+PM 在 C3 启动期只承担一项必要而且有界的职责：它从自己密封的 fresh InitialHandleTable 取得全部 non-PM
+`RootStartPermit` 和一个 root-bound `BootMonotonicClock`，先以 exact
+`PM BootCoordinator ReadyContract v1` 声明 bootstrap coordinator 已可用，然后按 canonical root order
+机械等待每个 permit 的 `CommitEligible | Terminal` level，调用 typed StartCommit，并在成功后关闭该
+permit observation。后一个 root 的 readiness仍由 kernel ledger根据 direct StartAfter DAG计算；PM不能
+自报 dependency、root index、generation或 Ready，不能按服务名扫描，也不能改写装配顺序。这里的机械
+BootServiceSet choreography不等于 workspace 启动编排：默认 normal workspace、环境激活、装配图选择与
+普通 exec仍由 bootstrap assembler/assembler负责。
+
+PM v1 不发布尚未实现的 lifecycle service Endpoint，也不取得 ambient HiveBase gateway。所有十个 root
+完成真实协议以前，machine manifest仍不填 BootServiceSetPolicyProfile，signed bundle/raw image也不把
+单个 PM artifact冒充完整 C3 generation。PM 的 EntryContract 固定 dense 初始槽：slot 0 为 ProcessSelf，
+slot 1..9按 root index保存九个 child StartPermit，slot 10为Clock；fresh generation固定为1。这个布局同时
+由 shared authority-free contract、PM工件和未来 D125 producer消费，不能在三处手写不同常量。
+
+任一启动前错误使用 `BootRootReadyFailed` 报告分型 failure digest；PM已经 Ready 后若 permit terminal、
+ABI边界破坏或 StartCommit/Close 失败，则使用普通 `ProcessExitDeclare`，由未来唯一 BootGeneration router
+选择generation-wide PM-loss事务。PM不直接重启机器、不循环 Close 未启动root、不伪造cleanup receipt。
+完成证据必须包含 host contract测试、ScriptOS custom target ET_DYN/无relocation/无INTERP/W+X检查，以及
+canonical root artifact builder 对真实PM ELF的回读；在 production router接线前不运行它，也不增加旧
+`trap.rs` bridge。
+
+## 44. SYSTEM root PackageRevision 由包内容与构建契约唯一派生
+
+PM ELF 能被 root loader 接受，不等于它已经是真实 PackageRevision。不允许正式 C3 工件继续
+由命令行传入一个人工 nonzero digest，再把这个值当成包身份。对 closed-world SYSTEM root
+直接定稿一条高层 producer：先校验并规范化原始 ScriptOS Native ELF，再从完整的
+不可变包事实计算 PackageRevision digest，最后才把该 digest 写入 RootImagePlan。generic
+root-artifact 转换器仍然只处理“已由 Package Store/受信 producer 选定的 exact revision”，
+不因此获得包选择或授权能力。
+
+SYSTEM root PackageRevision v1 使用 domain-separated BLAKE3，按 canonical order 绑定：原始
+ELF 的 exact bytes/length；Native 构建契约 digest；EntryContractId；ReadyContract digest；
+KernelABIRevision、TrapAbiClass、Startup ABI 和 root loader policy revision；以及按声明顺序排列的
+strictly-increasing `DependencySlotId -> exact PackageRevision digest` 绑定。只哈希revision列表无法
+区分两个不同`/deps` slot的绑定，不是v1有效输入。Native 构建契约又必须对实际用于生成该 ELF 的
+compiler/toolchain identity、custom target spec bytes、cargo/build-std contract、codegen/link flags与 linker
+script bytes做长度分隔的 canonical hash。构建脚本必须将同一份实际参数同时交给 compiler
+和 producer，不接受无法回指构建输入的固定假 digest。
+
+root role、root index、BootGeneration、RootImageBytes object ordinal、栈大小、启动 deadline 和初始 grants
+不进入 PackageRevision；它们是部署、布局或机器策略事实，继续由 RootImagePlan、
+ExecutionContext、D125 profile 与 root_input_digest 绑定。因此同一个不可变包可以在两个
+策略允许的 root 部署中复用，但任何代码、对外契约、精确依赖或 Native 构建 ABI 漂移都会
+产生新 PackageRevision。PM v1 为全静态链接工件，dependency revision list 为空；Rust crate
+编译依赖已经进入同一 ELF bytes，不得伪造成运行期 `/deps` 绑定。
+
+高层 producer 的输出为 exact `package_revision_digest + RootImagePlan + RootImageBytes`；不新增
+可以被当作 capability 的 package receipt。未来 manifest/profile producer 从 plan 回读该 digest，Package
+Store 从其持久 manifest/content 重算该 digest。formal gate 必须证明 PM 由此路径产生，且
+plan 中的 digest 与 producer 返回值全等；只跑 generic builder 或用占位 digest 不再算真实
+SYSTEM root 证据。单个 PM 工件仍不进入 machine manifest，直到十个 root 的 exact
+package/image/context/handle policy 全部闭合后才原子并入 D125 generation。

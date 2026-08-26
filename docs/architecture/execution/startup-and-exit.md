@@ -1296,6 +1296,31 @@ materializer 先 effect-free 准备 PM table、publication permit 与 lifecycle 
 `BootPmHandoffReceipt`。若 cleanup preflight 本身发现 authority 漂移，保持全部状态不变并按 kernel
 invariant fault 处理，不能局部清账。
 
+PM 的用户态工件不重新实现这些 ledger 判定。C3 PM v1 只是一个有界、机械的 boot
+coordinator：它从 shared authority-free contract 取得 exact `PM_ENTRY_CONTRACT_ID` 和
+`PM BootCoordinator ReadyContract v1`，首先校验 StartupData。它的 fresh InitialHandleTable 严格为：
+
+```text
+slot 0      ProcessSelf, generation 1
+slot 1..9   root index 1..9 的 RootStartPermit, generation 1
+slot 10     root-bound BootMonotonicClock, generation 1
+```
+
+成功发布 Ready 后，PM 按 canonical root index 顺序对每个 permit 执行有 deadline 的
+`WaitOne(CommitEligible | Terminal)`。deadline 到期只重新观察，不改变 permit 的 machine-policy
+lifetime；Terminal 或 ABI 边界破坏是 PM 失败。只有 kernel ledger 发布 CommitEligible 后 PM 才调用
+typed `StartCommit`，成功后立即 `Close` 已消费的 observation，再处理下一个 root。PM
+不自报 root/dependency/generation，不按服务名扫描，不发布尚未实现的 lifecycle Endpoint，
+也不取得 ambient HiveBase gateway。workspace 环境激活、装配图与普通 exec 继续由 assembler
+权威负责，不属于这条 boot choreography。
+
+任一 Ready 前的工件失败调用 `BootRootReadyFailed`，failure digest 必须域分离并绑定
+failure stage/status。Ready 后的 permit terminal、StartCommit/Close 失败或 ABI 损坏只调用
+`ProcessExitDeclare`；它不自行重启机器、不遍历关闭未启动 child，也不伪造 D90/ledger cleanup
+receipt。production generation-aware router 是选择 PM-loss 事务的唯一权威。PM 的不可变
+PackageRevision 和 root image 生产则遵守 [`immutable-package-store.md` §2.12.5](../storage/immutable-package-store.md)；
+手工 nonzero digest 不是有效 SYSTEM root 身份。
+
 PM genesis 和后续 root StartCommit 均采用 `all-authority preflight -> infallible joint commit`，
 并持有同一 gate；plan 绑定 ledger transition sequence，期间 Ready/health 或其它账本变化都会成为
 内核不变量破坏，不能用可失败的“事后登记”制造已启动但账本未知的进程。Ready receipt 首次固定

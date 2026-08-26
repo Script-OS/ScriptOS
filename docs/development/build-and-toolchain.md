@@ -36,15 +36,19 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
   `0x85000000` linker/flat binary，也不能与legacy QEMU binary合成一个runtime-selectable image。
 - BootServiceSet root 同样先由正式 ScriptOS Native RV64 target 生成PIE，再由host-only root
   producer变成canonical `RootImagePlan + RootImageBytes`。kernel与root共用ELF load-segment安全校验，
-  但root另受当前Startup/Loader revision、non-executable stack与root mapping ceiling约束；这个步骤
-  只物化调用方已经选定的package/image/stack事实，不选择SYSTEM root roster、workspace、grant或
-  签名。当前仓库尚未提供可作为production BootServiceSet的root custom target和服务ELF，旧
-  `sos-services` fixed-address/legacy ABI工件不得冒充该输入。
-- 单个已选择 root ELF 的host入口是`cargo run -p packaging --bin build-root-artifact --
+-  但root另受当前Startup/Loader revision、non-executable stack与root mapping ceiling约束。底层
+  `build_root_elf_artifact` 只物化调用方已经选定的package/image/stack事实，不选择
+  SYSTEM root roster、workspace、grant或签名；它不对外提供允许手填package digest的
+  SYSTEM-root CLI。旧`sos-services` fixed-address/legacy ABI工件不得冒充该输入。
+- 真实 SYSTEM root 的host入口是`cargo run -p packaging --bin build-system-root-artifact --
   --elf <root.elf> --plan <root.plan> --image <root.image> --root-image-object <bundle-index>
-  --stack-bytes <page-multiple> --package-revision-digest <64-hex>
-  --entry-contract-id <32-hex>`。所有参数都必须恰好出现一次；package digest必须是nonzero
-  BLAKE3-256值，EntryContractId必须是machine manifest为该root批准的nonzero 128-bit值。
+  --stack-bytes <page-multiple> --system-root-contract <pm-v1/...>
+  --compiler-contract <exact-rustc-vV> --target-spec <target.json>
+  --cargo-contract <exact-build-std-args> --codegen-contract <exact-rustflags>
+  --linker-script <linker.ld> [--dependency-binding <slot:64-hex>]...`。root contract来自shared
+  canonical vocabulary，不接受外部Entry/Ready digest；producer从raw ELF、实际Native构建契约与
+  严格递增的exact dependency slot bindings派生PackageRevision。当前实现的第一个契约是
+  `pm-v1`；它只形成真实PM package/root artifact，十个root未闭合前不进machine manifest。
   两个输出均使用`create_new + sync_all`且写失败会
   删除本次已创建的另一半，不覆盖既有文件。两个任意路径不存在跨文件系统事务，因此这只是
   no-clobber/failure-atomic builder边界，不是可发布的BootGeneration；后续bundle producer必须

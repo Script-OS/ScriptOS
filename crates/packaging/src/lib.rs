@@ -12,6 +12,7 @@ pub mod kernel_elf;
 pub mod qemu_virt_m1_c3;
 pub mod raw_image;
 pub mod root_elf;
+pub mod system_root_package;
 
 #[cfg(test)]
 mod tests {

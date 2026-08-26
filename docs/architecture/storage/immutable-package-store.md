@@ -56,3 +56,38 @@ Package Store 是 dedicated SYSTEM control workspace 中的高信任 VU 服务�
 - **workspace boot generation**：SoS kernel、BootServiceSet、PM、最小 block/store client、bootstrap assembler，以及 SYSTEM control workspace 中的 bootstrap Package Store，签名且不可变；更新产生新 generation，经重启切换，旧 generation 保留用于 rollback。
 
 运行期只允许用户态 package/assembly 重装配，不替换正在运行的 SoS kernel。bootstrap Package Store 可以在验证 persistent store 后把服务移交给受信任的较新 runtime Package Store，但移交双方、对象版本和恢复入口都属于 boot generation 契约。persistent store 不可用或校验失败时，系统进入显式 recovery workspace，不能静默退回 RAM store 并伪装成正常启动。
+
+### 2.12.5 closed-world SYSTEM root 的包身份
+
+boot bundle 中的 SYSTEM root 不能用“只要 nonzero”的占位值冒充 PackageRevision。在 bootstrap
+Package Store 可运行以前，offline trusted producer 代行同一项纯内容身份工作：校验原始
+ScriptOS Native ELF，从 canonical package facts 重算 revision，再用这个 revision 派生
+`RootImagePlan + RootImageBytes`。SoS 仍然不解析 ELF 或包 manifest，只验证 signed plan 中的
+revision 与 D125 profile、ExecutionContext 和其他 root input 全等。
+
+SYSTEM root PackageRevision v1 是 domain-separated BLAKE3，按规范顺序绑定：
+
+```text
+raw ELF exact bytes + length
+NativeBuildContractDigest
+EntryContractId + ReadyContractDigest
+KernelABIRevision + TrapAbiClass
+StartupAbiRevision + RootLoaderPolicyRevision
+strictly increasing DependencySlotId -> exact runtime PackageRevision digest bindings
+```
+
+`NativeBuildContractDigest` 对 compiler/toolchain identity、custom target spec bytes、Cargo/build-std contract、
+codegen/link flags 和 linker script bytes 做独立长度分隔后哈希。生产器必须把实际构建参数同时
+交给 compiler 和 digest producer。原始 ELF 是包内容权威；规范化的 load-ready image 是可从
+它重建并单独 seal 的派生对象，不得使两个原始包静默合并身份。
+
+root role/index、BootGeneration、root image object ordinal、stack size、deadline、placement 与 initial grants
+属于部署或机器策略，不进入 PackageRevision；它们由 RootImagePlan、ExecutionContext、
+D125 profile 和 `root_input_digest` 固定。这个分界使同一个 exact 包可被不同允许的部署
+复用，又保证代码、接口、依赖槽绑定或 Native ABI 构建契约任一漂移都得到新 revision。纯
+静态链接的 PM v1 没有运行时 PackageRevision dependency；Rust crate dependency 已经成为同一 ELF
+内容，不伪造成 `/deps` 边。
+
+高层 producer 只输出 `package_revision_digest + RootImagePlan + RootImageBytes`，不新增可传递
+package capability 或第二种 receipt。后续 manifest/profile producer 从 canonical plan 回读 revision；
+Package Store 则从 persistent manifest/content 独立重算它。

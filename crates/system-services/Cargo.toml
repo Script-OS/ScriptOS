@@ -1,0 +1,16 @@
+[package]
+name = "scriptos-system-services"
+version = "0.1.0"
+edition = "2021"
+description = "ScriptOS Native SYSTEM service artifacts for the closed-world BootServiceSet"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("scriptos"))'] }
+
+[dependencies]
+runtime-native = { path = "../runtime-native" }
+shared = { path = "../shared", features = ["boot-handoff"] }
+
+[[bin]]
+name = "scriptos-pm"
+path = "src/bin/process-manager.rs"

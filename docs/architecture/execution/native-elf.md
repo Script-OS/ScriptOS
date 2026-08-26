@@ -75,7 +75,14 @@ ScriptOS Native ABI revision
 KernelABIRevision / TrapAbiClass
 Startup ABI revision
 Link/load policy revision
+EntryContractId / service ReadyContract digest
+Exact DependencySlotId -> runtime PackageRevision bindings
 ```
+
+上述“锁定”是包身份的一部分，不表示 loader 可以相信 ELF 自报的 toolchain 字符串。普通
+包由 Package Store 从 manifest 和 exact objects 重算；bootstrap SYSTEM root 在 Package Store 可用前由
+[`immutable-package-store.md` §2.12.5](../storage/immutable-package-store.md) 的 offline producer 使用实际 compiler/target/Cargo/codegen/linker
+输入生成同等的 content identity。
 
 主 executable 位于当前 PackageInstance 的 `/app` 投影；直接 RuntimeCode dependency 通过 `/deps/<alias>` 投影。`/deps` 只显示 consumer 直接声明并获 export 的内容，传递依赖仍由 assembler 的 exact binding graph 私下提供给 loader。文件树可见性不是执行授权：普通 read grant 不能自行 `mmap(PROT_EXEC)`，只有 ActionHandle 锁定的 load plan 可以请求从 sealed object 建立 RX 映射。
 
@@ -217,4 +224,3 @@ Package Store 可以把 Linux ELF 当普通不可变 bytes/resource 保存，但
 D92 取代 D91 的“WASM 是普通应用默认、Native ELF 仅实验路径”优先级，但保留 D91 已确认的 WASM 一进程一身份、Component/WIT 方向、派生缓存非权威和 Linux 用户态兼容边界。D92 同时恢复并重构 D19 的“原生优先”方向：现在的原生对象必须是经 Package Store 校验、由 assembler 装配、遵守统一启动/D90 事务的 ScriptOS Native ELF，不是旧 POC 的 flat blob。
 
 当前 `--oformat=binary` 平铺 RISC-V app、固定 VA/argv 区、PM 直接物化镜像，以及手写 131-byte WASM/MVP 解释器只保留 bring-up/VERIFY 证据。它们不能继续定义 Native ELF、WASM、启动 ABI 或 executable selection。实现迁移应先让 single-member NativeLoadPlan 跑通，再扩展多 ELF `/deps`、版本约束和 edge-bound relocation；WASM 则先跑通真实 Rust Core target，再进入正式 Component/WIT profile。两条路径最终都必须经过同一 ActionHandle、LaunchOperation、StartCommit、typed host/service interface 和 D90。
-

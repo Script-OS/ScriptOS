@@ -18,5 +18,5 @@ name = "build-kernel-artifact"
 path = "src/bin/build-kernel-artifact.rs"
 
 [[bin]]
-name = "build-root-artifact"
-path = "src/bin/build-root-artifact.rs"
+name = "build-system-root-artifact"
+path = "src/bin/build-system-root-artifact.rs"

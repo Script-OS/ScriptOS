@@ -1344,15 +1344,15 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   仍fail closed，不产生占位对象。该producer不选择root roster/workspace/grants、不签名，也尚未提供
   ScriptOS root custom target/真实SYSTEM service ELF；C3 `BootRootPolicy`、完整root artifacts与signed
   `BootBundleSpec`仍是后续闭环。
-- **Progress（2026-08-26，root artifact host entry）**：`packaging`已为上述producer补齐独立
-  `build-root-artifact` CLI，显式消费ELF、bundle-local image object index、page-multiple stack与
-  nonzero package revision digest，以及machine manifest为该root批准的nonzero 128-bit
-  EntryContractId，生成no-clobber且逐文件durable的plan/image pair；重复/未知参数、非exact hex
-  digest/id和零值全部在产生输出前拒绝，第二个输出失败会回滚本次新建的第一个。
-  两个独立路径不冒充跨文件原子publication，最终generation仍须由bundle producer联合摘要对账后
-  发布。ABI预留纪律同时固化为“当前zero/unknown/fail-closed；启用必须提升revision并定义schema、
-  owner、rights、digest与测试”，不形成隐式兼容route。仓库仍无production root ELF，故本切片不
-  声称真实SYSTEM service artifact或signed bundle已完成。
+- **Progress（2026-08-26，root artifact host entry；2026-08-27收口）**：authority-free
+  `build_root_elf_artifact` library仍显式消费已由Package Store/trusted producer选定的exact package
+  revision、ELF、bundle-local image object index、page-multiple stack和EntryContract，不选择包或root。对
+  closed-world SYSTEM root，公开host入口现收窄为`build-system-root-artifact` CLI；它不再
+  接受手工package/Entry/Ready digest，而是按shared中的exact root contract和实际Native build
+  inputs派生PackageRevision。plan/image仍使用no-clobber、逐文件durable写入；第二个输出
+  失败回滚本次新建的第一个。两个路径不冒充跨文件原子publication，最终generation
+  仍须由bundle producer联合摘要对账后发布。ABI预留纪律仍是当前zero/unknown/fail-closed；
+  启用新语义必须提升revision并定义schema、owner、rights、digest与测试。
 - **Decision（2026-08-26，C3 headless root policy）**：C3 test generation的exact canonical
   root顺序定稿为`PM -> MM -> {block driver, virtio-rng driver} -> {raw-store, Entropy} ->
   {Package Store, Identity} -> Credential -> bootstrap assembler`；direct edges逐项固定为
@@ -1409,8 +1409,27 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `sp/tp/a0..a2`、PC-relative 建立 `gp`，在调用应用入口前按 shared decoder 把 process-lifetime
   immutable range收束为 `StartupContext`，不创建 CRT stack、env shadow或handle vector。formal gate
   以普通 test PackageRevision `scriptos-native-contract-probe` 验证 Rust custom target产出zero-based、
-  relocation-free、无INTERP/W+X的ET_DYN，并实际通过root artifact builder。probe不进入C3 root roster，
-  也不冒充PM/MM等SYSTEM服务；真实root artifacts与manifest-backed policy仍是后续闭包。
+  relocation-free、无INTERP/W+X的ET_DYN。probe不进入C3 root roster，也不冒充PM/MM等
+  SYSTEM服务；root artifact builder的真实SYSTEM证据已由下一项PM工件取代，不再给probe
+  手工填充package digest。
+- **Progress（2026-08-27，首个真实SYSTEM root package/PM artifact）**：新的
+  `scriptos-system-services` 与冻结的legacy `sos-services` 分离；第一个PM root只做有界
+  BootServiceSet choreography。它验证exact EntryContract，发布`PM BootCoordinator ReadyContract
+  v1`，使用fresh dense table中的ProcessSelf、root 1..9 StartPermit和BootMonotonicClock，按canonical
+  root order等待`CommitEligible | Terminal`、StartCommit并Close observation。它不发布伪
+  lifecycle Endpoint，不获得ambient HiveBase gateway，不接管workspace assembly，也不复用PID/
+  Message/scenario runtime。pre-Ready失败走ReadyFailed，post-Ready失败只声明ProcessExit，等未来
+  generation router执行PM-loss。
+
+  `packaging` 新增closed-world SYSTEM root PackageRevision v1 producer：domain-separated BLAKE3同时
+  绑定raw ELF、Entry/Ready contract、Kernel/Trap/Startup/loader revisions、strictly-increasing
+  `DependencySlotId -> exact runtime PackageRevision`和Native build-contract digest；build contract又绑定实际compiler、target spec、
+  Cargo/build-std、codegen/link flags与linker script。role/index/generation/object ordinal/stack/grants仍属于
+  deployment policy，不污染package identity。formal gate现从同一份实际构建参数生成PM ELF与
+  revision/root plan/image，并检查ET_DYN、entry 0、RVC、无relocation/INTERP/W+X及legacy symbols/strings。
+  该切片只形成第一个真实root artifact；十个root未全部完成前，PM仍不进入
+  `MachineGenerationManifest`/signed bundle/raw image，production legacy trap/router也不接线。下一实现
+  对象为SYSTEM MM的私有registry import adapter。
 - **Progress（2026-08-27，manifest-backed BootServiceSet policy mechanism）**：新增无权威
   `BootServiceSetPolicyProfile`，在构造时固定canonical root order/role/direct dependency、唯一PM/MM、
   四类object/package digest、EntryContract/ABI/SYSTEM context revisions、launch window及按exact
