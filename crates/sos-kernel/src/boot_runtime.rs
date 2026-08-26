@@ -17,12 +17,57 @@ use crate::{
         BootGenerationHealth, BootGenerationLedger, BootGenerationMaterialization,
     },
     boot_materializer::{BootMaterializerError, BootRootMaterializer},
-    boot_memory_handoff::BootMemoryHandoffAuthority,
+    boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase},
     boot_start::observe_committed_boot_mm_ready,
     capability::{map_grant_use_error, HandleTable, ObjectAccess},
+    fault::{ProductionResidentPageAuthority, ResidentCapabilityKey, ResidentPageAuthority},
     lifecycle::{BootGenerationId, ExecutionSubject, PermitIssuer, StartFact},
     memory_control::MemoryControlAuthority,
 };
+
+/// Final static storage for the one resident-page mechanism owner of this kernel incarnation.
+///
+/// `new` does not construct an authority. The first authenticated BootGeneration initializes the
+/// arena in place through the same gate that publishes the boot materializer; legacy boot state
+/// therefore cannot synthesize a usable resident owner.
+pub struct ProductionResidentPageState {
+    authority: MaybeUninit<ProductionResidentPageAuthority>,
+    generation: Option<BootGenerationId>,
+}
+
+impl ProductionResidentPageState {
+    pub const fn new() -> Self {
+        Self {
+            authority: MaybeUninit::uninit(),
+            generation: None,
+        }
+    }
+
+    pub const fn initialized_generation(&self) -> Option<BootGenerationId> {
+        self.generation
+    }
+
+    fn initialize(&mut self, generation: BootGenerationId, key: ResidentCapabilityKey) {
+        assert!(self.generation.is_none());
+        ResidentPageAuthority::init_in_place(&mut self.authority, key);
+        self.generation = Some(generation);
+    }
+}
+
+impl Default for ProductionResidentPageState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for ProductionResidentPageState {
+    fn drop(&mut self) {
+        if self.generation.is_some() {
+            // SAFETY: `generation` is published only after in-place authority initialization.
+            unsafe { self.authority.assume_init_drop() };
+        }
+    }
+}
 
 /// Single in-place slot for the existing boot materializer and one-shot handoff authority.
 ///
@@ -49,13 +94,43 @@ impl ProductionBootGenerationState {
     /// materializer out or create a second copy.
     pub fn initialize_materializer(
         &mut self,
+        resident: &mut ProductionResidentPageState,
         transaction: &BootGenerationMaterialization<'_, '_>,
     ) -> Result<(), KernelStatus> {
-        if self.initialized {
+        if self.initialized || resident.initialized_generation().is_some() {
             return Err(KernelStatus::AlreadyCompleted);
         }
+        if self.handoff.phase() != BootMemoryHandoffPhase::Vacant {
+            return Err(KernelStatus::StalePermit);
+        }
+        let generation = transaction.generation();
+        let blueprint = transaction.blueprint();
+        let source = transaction
+            .source_lease()
+            .map_err(|_| KernelStatus::StalePermit)?;
+        if source.bundle_digest() != blueprint.bundle_digest
+            || source.boot_attempt() != blueprint.boot_attempt
+            || source.physical_slot_generation() != blueprint.physical_slot_generation
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let resident_key = ResidentCapabilityKey::from_boot_binding(
+            generation,
+            blueprint.bundle_digest,
+            blueprint.kernel_binding_digest,
+            source.boot_attempt(),
+            source.physical_slot_generation(),
+            source.source_lease_epoch(),
+            source.bundle_bytes(),
+            blueprint.trust_policy_epoch,
+            blueprint.generation_sequence,
+        )
+        .ok_or(KernelStatus::InvalidDescriptor)?;
         BootRootMaterializer::init_from_transaction(&mut self.materializer, transaction)
             .map_err(materializer_status)?;
+        // Key derivation and every fallible materializer check complete before either publication
+        // marker changes. Resident initialization itself writes only vacant kernel-private slots.
+        resident.initialize(generation, resident_key);
         self.initialized = true;
         Ok(())
     }

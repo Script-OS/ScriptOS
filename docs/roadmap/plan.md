@@ -897,7 +897,7 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   另持完整 InitialLayoutSeal digest，覆盖 pager/startup/env/layout generation/entropy，
   不再把 MappingSetDigest 错称为完整 seal。quota/resident 失败不推进 stack frontier，
   未发布 growth abort 原子退回原账。kernel C2 host slice 又建立了单一有界
-  `ResidentPageAuthority`：handle 不再内嵌可伪造 claims，而以 keyed MAC 绑定 exact
+  `ResidentPageAuthority`：handle 不再内嵌可伪造 claims，而以kernel-private integrity tag绑定exact
   object page/share/security scope/workspace/source、page generation 与 authorization
   epoch；install prepare 在 authority 内占用 epoch，commit/abort 线性闭合，并记录
   exact AS/mapping epoch/GVA/ChargeOwner attachment。回收必须零 attachment、无 prepared
@@ -993,7 +993,7 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   OwnedInitialized 与 VerifiedImmutable，fresh anonymous/stack 只有在唯一 install
   gate 机械清零整页后才允许发布 PTE/唤醒。跨 crate host test 已贯通
   MM growth plan → trusted FaultContext → fresh page install → MM frontier commit。
-  page identity 层已有 host `ResidentPageAuthority`：opaque MAC handle、独立 page
+  page identity 层已有 host `ResidentPageAuthority`：opaque integrity-tag handle、独立 page
   generation/authorization epoch、single prepared reservation、exact lifecycle
   attachment、scrub receipt 与无 ABA 代际复用均有对抗测试；Building 初始页与
   fault 页已共享同一 page-authority prepare 规则，不再伪造启动 Thread 或另开宽松
@@ -2330,10 +2330,17 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
 - **Resident owner initialization contract（2026-08-27）**：`proc::init`只原地发布未初始化storage；首个
   authenticated BootGeneration以kernel binding/bundle/boot attempt/physical slot/source epoch/trust epoch/
   generation sequence及kernel generation派生公开可复算但domain-separated的integrity key，在同一初始化门中
-  先完成materializer effect-free capacity校验，再原地构造materializer与唯一resident arena并最后发布标记。
+  先完成materializer初始化所需的effect-free transaction/static-ceiling校验，再原地构造materializer与唯一resident arena并最后发布标记。
   M1 profile固定1024 resident slots、每页16 exact attachments，同时受1024 global VM leaf ceiling约束；均不进
   ABI。owner跨Ready长期存活；未来同一kernel incarnation的generation重建必须复用它，禁止live状态rekey、
   第二arena或legacy常量初始化。
+- **Progress（2026-08-27，production resident owner storage）**：唯一长期resident arena已作为
+  `ProductionRuntimeAuthority`同级字段接入，`proc::init`只写uninitialized wrapper；materializer初始化API已改为
+  同时接收该storage，从authenticated transaction事实派生integrity domain，先完成全部可失败初始化校验，再
+  原地写1024×16 profile并最后发布两个marker。resident handle内部字段已从MAC/authenticator旧命名统一为
+  integrity tag；host 405 tests、RISC-V cross/ELF/debt门通过，production kernel `.bss`为4,808,752 bytes，
+  仍在现有32MiB guest image region内。正式BootGeneration producer尚未调用该初始化门，真实HiveBase gateway
+  也尚未实现，因此首次`BootRootReady`继续fail closed。
 - **Progress（2026-08-27，sealed import window mechanism）**：已增加唯一kernel-private
   `BootImportWindowAuthority` journal，并在同一个`ResidentPageAuthority`中加入与MemoryObject claims完全
   分型的transport reserved/materializing/live状态；transport不能取得普通install handle、fault或DMA

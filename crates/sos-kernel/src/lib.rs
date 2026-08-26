@@ -32,4 +32,4 @@ pub mod objects;
 pub mod reply;
 pub mod vm;
 pub mod wait;
-pub use boot_runtime::ProductionBootGenerationState;
+pub use boot_runtime::{ProductionBootGenerationState, ProductionResidentPageState};

@@ -206,7 +206,7 @@ BootGeneration transaction以kernel binding digest、authenticated bundle digest
 slot generation、source lease epoch、trust-policy epoch、generation sequence与kernel-minted generation做
 域分离派生；这些输入可以公开，tag的安全不依赖它们保密。production `proc::init`只原地建立一个
 uninitialized resident storage marker，不能用固定常量、legacy镜像地址、QEMU参数或伪随机数提前构造authority。
-只有同一原子初始化门先完成全部transaction/capacity校验，才在最终静态存储中依次构造materializer和唯一
+只有同一原子初始化门先完成初始化所需的transaction identity与静态capacity ceiling校验，才在最终静态存储中依次构造materializer和唯一
 `ResidentPageAuthority`，最后发布二者可用标记；中途失败不得留下“resident已发布、materializer不存在”的
 半初始化状态。
 

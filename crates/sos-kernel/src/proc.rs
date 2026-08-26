@@ -42,7 +42,7 @@ use sos_kernel::{
     boot_generation_ledger::{BootGenerationLedger, BOOT_GENERATION_POLICY_SETS},
     capability::{HandleTable, MAX_HANDLES_PER_PROCESS},
     wait::{ThreadKey, WaitCore},
-    MemoryControlAuthority, ProductionBootGenerationState,
+    MemoryControlAuthority, ProductionBootGenerationState, ProductionResidentPageState,
 };
 
 use crate::console::{putdec, puthex, putstr};
@@ -613,6 +613,7 @@ struct ProductionRuntimeAuthority {
     lifecycle: ProductionLifeAuthority,
     boot_generation: BootGenerationLedger,
     boot: ProductionBootGenerationState,
+    resident: ProductionResidentPageState,
     waits: ProductionWaitCore,
     objects: ProductionObjects,
     memory_control: MemoryControlAuthority,
@@ -1551,6 +1552,7 @@ pub fn init() {
         );
         core::ptr::addr_of_mut!((*runtime).boot_generation).write(BootGenerationLedger::new());
         core::ptr::addr_of_mut!((*runtime).boot).write(ProductionBootGenerationState::new());
+        core::ptr::addr_of_mut!((*runtime).resident).write(ProductionResidentPageState::new());
         core::ptr::addr_of_mut!((*runtime).waits).write(ProductionWaitCore::new());
         core::ptr::addr_of_mut!((*runtime).objects).write(ProductionObjects::new());
         core::ptr::addr_of_mut!((*runtime).memory_control).write(MemoryControlAuthority::new());

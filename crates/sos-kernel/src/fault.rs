@@ -25,6 +25,8 @@
 //! [`FaultInstallCommit`]，把 resident handle 校验/引用/计费、PTE、TLB/I-cache
 //! 和 scheduler wake 收束在同一个不可失败 commit gate。
 
+use core::mem::MaybeUninit;
+
 use crate::capability::ObjectRef;
 use crate::device::DmaPinId;
 #[cfg(test)]
@@ -39,6 +41,7 @@ pub use crate::lifecycle::{
 };
 use crate::vm::{self, PAGE_SIZE};
 use crate::wait::ThreadKey;
+use shared::boot_bundle::MAX_BOOT_ROOTS;
 use shared::device_gateway::WorkspaceResourceIdentity;
 use shared::kernel_abi::{HandleType, KernelStatus};
 
@@ -46,6 +49,12 @@ use shared::kernel_abi::{HandleType, KernelStatus};
 /// BootGeneration admission ceiling，不属于 Native ABI；扩大时必须同时核算
 /// pin ledger、HiveBase backing-pin request 与 driver trap 栈预算。
 pub const MAX_RESIDENT_DMA_PIN_PAGES: usize = 16;
+
+/// Current closed-world production resident profile. These are kernel image/BSS ceilings, not
+/// Native ABI constants. The independent VM leaf arena still caps the total number of published
+/// PTE attachments at `PRODUCTION_VM_LEAF_ATTACHMENTS`.
+pub const PRODUCTION_RESIDENT_PAGES: usize = vm::PRODUCTION_VM_LEAF_ATTACHMENTS;
+pub const PRODUCTION_RESIDENT_ATTACHMENTS_PER_PAGE: usize = MAX_BOOT_ROOTS;
 
 /// MM endpoint 发布的 ready epoch。0 = 未就绪（binding 不合法）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -394,25 +403,53 @@ pub(crate) struct ResidentPageClaims {
     pub(crate) source: ResidentPageSource,
 }
 
-/// ResidentPage capability 的 kernel-only MAC key。production 只允许 boot
-/// entropy 铸造；全零 key 拒绝，key 不进入 wire、日志或 VU 地址空间。
+/// ResidentPage handle 的 kernel-only integrity domain。它不是 secret bearer key：
+/// production 从 authenticated kernel-boot binding facts 做域分离派生，真正授权仍来自
+/// private construction、唯一 authority lookup 与 generational state。
 #[derive(Clone, Copy)]
 pub struct ResidentCapabilityKey([u8; 32]);
 
 impl ResidentCapabilityKey {
-    #[allow(dead_code)] // C3 boot entropy/page gateway 接线后使用。
-    pub(crate) const fn from_boot_entropy(bytes: [u8; 32]) -> Option<Self> {
-        let mut nonzero = 0u8;
-        let mut index = 0;
-        while index < bytes.len() {
-            nonzero |= bytes[index];
-            index += 1;
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_boot_binding(
+        generation: BootGenerationId,
+        bundle_digest: [u8; 32],
+        kernel_binding_digest: [u8; 32],
+        boot_attempt: u64,
+        physical_slot_generation: u64,
+        source_lease_epoch: u64,
+        source_bytes: u64,
+        trust_policy_epoch: u64,
+        generation_sequence: u64,
+    ) -> Option<Self> {
+        if digest_is_zero_const(&bundle_digest)
+            || digest_is_zero_const(&kernel_binding_digest)
+            || boot_attempt == 0
+            || physical_slot_generation == 0
+            || source_lease_epoch == 0
+            || source_bytes == 0
+            || trust_policy_epoch == 0
+            || generation_sequence == 0
+        {
+            return None;
         }
-        if nonzero == 0 {
-            None
-        } else {
-            Some(Self(bytes))
+
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"ScriptOS ResidentCapabilityKey BootBinding v1\0");
+        hasher.update(&generation.raw().to_le_bytes());
+        hasher.update(&bundle_digest);
+        hasher.update(&kernel_binding_digest);
+        hasher.update(&boot_attempt.to_le_bytes());
+        hasher.update(&physical_slot_generation.to_le_bytes());
+        hasher.update(&source_lease_epoch.to_le_bytes());
+        hasher.update(&source_bytes.to_le_bytes());
+        hasher.update(&trust_policy_epoch.to_le_bytes());
+        hasher.update(&generation_sequence.to_le_bytes());
+        let key = *hasher.finalize().as_bytes();
+        if digest_is_zero_const(&key) {
+            return None;
         }
+        Some(Self(key))
     }
 
     #[cfg(test)]
@@ -421,7 +458,7 @@ impl ResidentCapabilityKey {
     }
 }
 
-fn resident_page_authenticator(
+fn resident_page_integrity_tag(
     key: ResidentCapabilityKey,
     slot: u32,
     generation: u32,
@@ -441,13 +478,13 @@ fn resident_page_authenticator(
     hasher.update(&claims.workspace.raw().to_le_bytes());
     hasher.update(&[claims.source as u8]);
     let digest = hasher.finalize();
-    let mut authenticator = [0u8; 16];
-    authenticator.copy_from_slice(&digest.as_bytes()[..16]);
-    authenticator
+    let mut integrity_tag = [0u8; 16];
+    integrity_tag.copy_from_slice(&digest.as_bytes()[..16]);
+    integrity_tag
 }
 
 /// 短生命周期、不可伪造的 resident page capability。它只带 opaque
-/// page slot/generation、单调 authorization epoch 与 MAC；不是 `gpa`/`hpa`，也不
+/// page slot/generation、单调 authorization epoch 与 integrity tag；不是 `gpa`/`hpa`，也不
 /// 回显 claims 或可供用户选择的 VA。prepare 只在内核 authority 内解析 workspace
 /// `gpa`，`hpa` 留在 HiveBase。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -455,7 +492,7 @@ pub struct ResidentPageHandle {
     pub(crate) slot: u32,
     pub(crate) generation: u32,
     pub(crate) authorization_epoch: u32,
-    pub(crate) authenticator: [u8; 16],
+    pub(crate) integrity_tag: [u8; 16],
 }
 
 impl core::fmt::Debug for ResidentPageHandle {
@@ -465,20 +502,20 @@ impl core::fmt::Debug for ResidentPageHandle {
             .field("slot", &self.slot)
             .field("generation", &self.generation)
             .field("authorization_epoch", &self.authorization_epoch)
-            .field("authenticator", &"<redacted>")
+            .field("integrity_tag", &"<redacted>")
             .finish_non_exhaustive()
     }
 }
 
 impl ResidentPageHandle {
-    /// kernel page authority 的唯一构造面；authenticator 必须由该
+    /// kernel page authority 的唯一构造面；integrity tag 必须由该
     /// authority 用自有 key 绑定全部 claims 与 generation。
     #[allow(dead_code)] // C3 page authority 尚未接入本 C2 机制 slice。
     pub(crate) const fn from_authority(
         slot: u32,
         generation: u32,
         authorization_epoch: u32,
-        authenticator: [u8; 16],
+        integrity_tag: [u8; 16],
     ) -> Option<Self> {
         if generation == 0 || authorization_epoch == 0 {
             None
@@ -487,7 +524,7 @@ impl ResidentPageHandle {
                 slot,
                 generation,
                 authorization_epoch,
-                authenticator,
+                integrity_tag,
             })
         }
     }
@@ -514,7 +551,7 @@ impl ResidentPageHandle {
             slot,
             1,
             1,
-            resident_page_authenticator(ResidentCapabilityKey::for_test(), slot, 1, 1, claims),
+            resident_page_integrity_tag(ResidentCapabilityKey::for_test(), slot, 1, 1, claims),
         )
         .expect("test resident generation is non-zero")
     }
@@ -1418,11 +1455,31 @@ pub struct ResidentPageAuthority<const PAGES: usize, const ATTACHMENTS: usize> {
     pages: [ResidentPageSlot<ATTACHMENTS>; PAGES],
 }
 
+pub type ProductionResidentPageAuthority =
+    ResidentPageAuthority<PRODUCTION_RESIDENT_PAGES, PRODUCTION_RESIDENT_ATTACHMENTS_PER_PAGE>;
+
 impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, ATTACHMENTS> {
     pub const fn new(key: ResidentCapabilityKey) -> Self {
         Self {
             key,
             pages: [ResidentPageSlot::vacant(); PAGES],
+        }
+    }
+
+    /// Construct the large resident arena directly in its final static storage. The caller must
+    /// publish no reference until this returns; every slot begins at generation one and no
+    /// synthetic backing or attachment is created.
+    pub(crate) fn init_in_place(out: &mut MaybeUninit<Self>, key: ResidentCapabilityKey) {
+        let this = out.as_mut_ptr();
+        // SAFETY: `out` is unpublished and uninitialized. Every field is written exactly once,
+        // and no reference to `Self` is formed before the complete slot loop finishes.
+        unsafe {
+            core::ptr::addr_of_mut!((*this).key).write(key);
+            let pages =
+                core::ptr::addr_of_mut!((*this).pages).cast::<ResidentPageSlot<ATTACHMENTS>>();
+            for index in 0..PAGES {
+                pages.add(index).write(ResidentPageSlot::vacant());
+            }
         }
     }
 
@@ -2324,7 +2381,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             slot as u32,
             *generation,
             *authorization_epoch,
-            resident_page_authenticator(
+            resident_page_integrity_tag(
                 self.key,
                 slot as u32,
                 *generation,
@@ -2393,7 +2450,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         else {
             return Err(KernelStatus::StaleHandle);
         };
-        let expected_authenticator = resident_page_authenticator(
+        let expected_integrity_tag = resident_page_integrity_tag(
             self.key,
             handle.slot,
             *generation,
@@ -2403,8 +2460,8 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         if handle.generation != *generation
             || handle.authorization_epoch != *authorization_epoch
             || !constant_time_eq::constant_time_eq_16(
-                &expected_authenticator,
-                &handle.authenticator,
+                &expected_integrity_tag,
+                &handle.integrity_tag,
             )
             || claims.object != request.expected_object
             || claims.object_page_index != request.object_page_index
@@ -4358,7 +4415,7 @@ fn test_resident_handle_matches(request: &FaultInstallRequest) -> bool {
         workspace: request.expected_workspace,
         source,
     };
-    let expected = resident_page_authenticator(
+    let expected = resident_page_integrity_tag(
         ResidentCapabilityKey::for_test(),
         resident.slot,
         resident.generation,
@@ -4367,7 +4424,7 @@ fn test_resident_handle_matches(request: &FaultInstallRequest) -> bool {
     );
     resident.generation != 0
         && resident.authorization_epoch != 0
-        && constant_time_eq::constant_time_eq_16(&expected, &resident.authenticator)
+        && constant_time_eq::constant_time_eq_16(&expected, &resident.integrity_tag)
 }
 
 #[cfg(test)]
@@ -4504,7 +4561,7 @@ fn locate_view<const VIEWS: usize>(
 
 /// InstallPage 的纯描述校验（§2.19.7）：exact fault page 绑定、
 /// FinalPermissions 不超过天花板、W+X 永禁、X 只来自 sealed executable。
-/// ResidentPageHandle 的 MAC/live generation/claims/`gpa` 校验只允许发生在
+/// ResidentPageHandle 的 integrity-tag/live generation/claims/`gpa` 校验只允许发生在
 /// [`FaultInstallCommit::prepare_install`]，这里绝不把句柄内字段当权威。
 fn validate_install(
     view: &KernelMappingView,
@@ -4595,6 +4652,39 @@ mod tests {
     type FaultAuthority = FaultDispatchAuthority<4, 2, 8>;
 
     const CODE_BASE: u64 = 0x0000_4000_0000;
+
+    #[test]
+    fn resident_integrity_domain_is_boot_bound_and_in_place_arena_starts_vacant() {
+        let generation = BootGenerationId::new(7).unwrap();
+        let exact = ResidentCapabilityKey::from_boot_binding(
+            generation, [0x11; 32], [0x22; 32], 3, 4, 5, 4096, 6, 7,
+        )
+        .unwrap();
+        let replay = ResidentCapabilityKey::from_boot_binding(
+            generation, [0x11; 32], [0x22; 32], 3, 4, 5, 4096, 6, 7,
+        )
+        .unwrap();
+        let different_generation_sequence = ResidentCapabilityKey::from_boot_binding(
+            generation, [0x11; 32], [0x22; 32], 3, 4, 5, 4096, 6, 8,
+        )
+        .unwrap();
+        assert_eq!(exact.0, replay.0);
+        assert_ne!(exact.0, different_generation_sequence.0);
+        assert!(ResidentCapabilityKey::from_boot_binding(
+            generation, [0; 32], [0x22; 32], 3, 4, 5, 4096, 6, 7,
+        )
+        .is_none());
+
+        let mut storage = MaybeUninit::<ResidentPageAuthority<2, 1>>::uninit();
+        ResidentPageAuthority::init_in_place(&mut storage, exact);
+        // SAFETY: the in-place initializer writes the key and every resident slot.
+        let authority = unsafe { storage.assume_init() };
+        assert_eq!(authority.key.0, replay.0);
+        assert!(authority
+            .pages
+            .iter()
+            .all(|slot| matches!(slot, ResidentPageSlot::Vacant { next_generation: 1 })));
+    }
     const CODE_SIZE: u64 = 0x2000;
     const STACK_BASE: u64 = 0x0000_4100_0000;
     const STACK_SIZE: u64 = 0x3000;
@@ -5712,7 +5802,7 @@ mod tests {
         );
 
         let mut forged = request;
-        forged.resident.authenticator[0] ^= 1;
+        forged.resident.integrity_tag[0] ^= 1;
         assert!(matches!(
             pages.prepare_fault_install(&forged),
             Err(KernelStatus::OperationDenied)

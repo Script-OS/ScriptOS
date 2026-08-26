@@ -62,7 +62,7 @@ multi-range，resource-only QEMU 已证明 512MiB/1GiB 的旧边界以上 frame 
 VS PTE 中的 resident page 引用不得成为另一份所有权表。内核唯一
 `ResidentPageAuthority` 保存 backing identity/source 与 exact
 `(AddressSpace generation, MappingId/epoch, GVA, ChargeOwner)` attachment；
-`ResidentPageHandle` 只是带 page generation、authorization epoch 和 MAC 的短期
+`ResidentPageHandle` 只是带 page generation、authorization epoch 和 kernel-private integrity tag 的短期
 install authorization。页必须在 PTE/TLB/attachment 全部闭合并取得 HiveBase exact
 scrub receipt 后才能推进 generation 复用，generation 耗尽则永久退休。完整事务、
 share-mode 与回收不变量见 [`memory-service.md` §2.19](../system-services/memory-service.md)。
