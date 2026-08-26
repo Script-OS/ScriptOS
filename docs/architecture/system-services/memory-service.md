@@ -561,6 +561,21 @@ last-release tombstone并推进slot generation。ack失败或回复不明保持R
 当前 M1 的 MemoryControlEpoch由kernel-owned object generation派生，与PagerEpoch是不同编号域；调用方
 不能提交或选择该epoch。Ready ledger同时保存handoff与control activation摘要，避免只提交一半权威。
 
+当前 closed-world SYSTEM MM 启动契约把三条内核固有句柄固定为连续槽：slot 0 是
+`ProcessSelf`，slot 1 是 one-shot `BootMemoryHandoff`，slot 2 是 root-pinned
+`MemoryControl`，三者的初始 handle generation 都为 1。这里的槽位属于 SYSTEM MM
+PackageRevision 与 BootGeneration 的联合装配契约，不是 Native ABI 的全局保留槽；装配器仍必须从
+sealed InitialHandlePlan 产生完全相同的表，MM 不扫描类型、不接受 argv/env 提示，也不在运行时猜测槽位。
+
+MemoryControl descriptor 只允许由 MM 自己生成。MM 先在当前已驻留的私有内存中编码 canonical words，
+再以 slot 0 的 ProcessSelf 调用 `SnapshotControlBuffer`；kernel 在 current AddressSpace 内有界复制一次，
+返回新的只读 Buffer handle。随后 MM 用该 handle 完成一次 exact MemoryControl 调用，并立即对本地
+Buffer entry 执行 typed Close。driver 提交的 Buffer、共享可写页和直接 local pointer 都不能成为该
+descriptor。MemoryControl 的重试 identity 是 AddressSpace + reservation + exact request fields，不是
+临时 Buffer object identity；因此回复恢复时重新快照等值 bytes，不缓存或跨请求转移旧 Buffer。若 typed
+success shape 或 Close 失败，MM request adapter 必须停止推进该请求并进入自身 unhealthy/恢复路径，不能
+把可能泄漏的本地 handle 当成下一次调用的输入。
+
 MemoryControl v1只开放`ProjectDeviceLayoutReservation / CancelUnconsumedDeviceLayoutReservation /
 ObserveDeviceLayoutReservation / AcknowledgeDeviceLayoutRelease`。它不开放普通map/protect/page-in，
 也不把“MemoryControl”解释成任意内核内存管理员。每次调用从current sealed caller、Live StartFact与

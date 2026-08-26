@@ -2461,8 +2461,15 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   kernel ack成功后才删除本地range并推进generation；最近release tombstone独立于新slot状态保留。
   generation-wide exhaustion、abort slot复用、ack后generation推进及旧release对新generation的幂等观察已有
   host tests。剩余生产门是driver Endpoint的caller/target授权与request-operation幂等账、approved runtime
-  entropy、descriptor Buffer/trap adapter，以及下一次MemoryControl activation前对kernel projection namespace
+  entropy，以及下一次MemoryControl activation前对kernel projection namespace
   的全终态reset/handoff；完成前仍不能从driver到达该ledger。
+- **Progress（2026-08-27，SYSTEM MM MemoryControl descriptor lifecycle）**：不新增Buffer服务或裸指针
+  旁路；现有`ProcessSelf::SnapshotControlBuffer`已由production current-AS uaccess实现，MM在自身resident
+  private bytes中编码descriptor后一次性快照。runtime typed client现验证返回的exact Buffer type/byte count/
+  reserved word，并提供只适用于Buffer的canonical Close；临时Buffer identity不进入MemoryControl幂等键。
+  current closed-world MM initial table同步固定slot 0 ProcessSelf、slot 1 BootMemoryHandoff、slot 2
+  MemoryControl，均为generation 1；这是SYSTEM MM PackageRevision/BootGeneration契约而非全局ABI槽位。
+  driver Endpoint与approved runtime entropy接入前，memory-manager仍不调用runtime layout ledger。
 - **Progress（2026-08-27，SYSTEM MM最终private registry Candidate）**：shared verifier现把通过canonical
   stream校验的header/root/object/page投影为不含borrow/capability的owned records，并新增root/object/page
   跨记录identity、range、source/content policy、resident uniqueness与namespace high-water闭环。SYSTEM MM

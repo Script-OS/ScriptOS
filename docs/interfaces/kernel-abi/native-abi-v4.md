@@ -894,6 +894,14 @@ BootMonotonic deadline；`a6` 必须是 immutable BufferHandle，descriptor word
 解释，reserved bits必须为零。`AddressSpaceId` 编码固定为 `low32=slot, high32=generation`，两者都由
 kernel结合当前 active MemoryControl重新核对；它不是 capability。
 
+SYSTEM MM 不得直接把 provider/driver 的 Buffer 用作 `a6`。它在自己的 resident private range 中编码
+descriptor，再通过 `ProcessSelf::SnapshotControlBuffer` 取得 caller-local immutable Buffer；success
+必须返回 exact Buffer type、exact requested byte count 与零保留结果字。每次 MemoryControl 返回后，
+caller 以 canonical zero-deadline `Close(Buffer)` 释放该本地 entry。descriptor 的语义重放按下表中的
+reservation identity 与字段判断，临时 Buffer handle 不进入幂等键，也不得缓存、转移或作为结果返回。
+当前 SYSTEM MM 的 `ProcessSelf=slot 0`、`BootMemoryHandoff=slot 1`、`MemoryControl=slot 2` 是其 sealed
+root-package/BootGeneration 契约，不是所有 Native 进程共享的 ABI 槽位。
+
 | operation | id/right | descriptor words | success `a1..a3` |
 |---|---|---|---|
 | `ProjectDeviceLayoutReservation` | 1/bit0 | 5 words：AS identity、`VirtualLayoutReservationId`、GVA、length、flags(bit0=writable) | 全零 |

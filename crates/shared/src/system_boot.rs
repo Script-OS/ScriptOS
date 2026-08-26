@@ -46,6 +46,7 @@ pub const BOOT_INITIAL_HANDLE_GENERATION: u32 = 1;
 
 pub const MM_PROCESS_SELF_SLOT: u32 = 0;
 pub const MM_BOOT_MEMORY_HANDOFF_SLOT: u32 = 1;
+pub const MM_MEMORY_CONTROL_SLOT: u32 = 2;
 /// C2/C3 production leaf profile. This is a closed-world implementation ceiling, not a Native
 /// ABI promise; changing it changes the SYSTEM MM package and BootGeneration policy together.
 #[cfg(feature = "boot-handoff")]
@@ -138,6 +139,17 @@ pub const fn mm_boot_memory_handoff_handle() -> RawHandle {
     }
 }
 
+pub const fn mm_memory_control_handle() -> RawHandle {
+    match RawHandle::new(
+        MM_MEMORY_CONTROL_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::MemoryControl,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical SYSTEM MM MemoryControl handle must be representable"),
+    }
+}
+
 #[cfg(feature = "boot-handoff")]
 pub fn pm_ready_contract_digest() -> [u8; 32] {
     *blake3::hash(PM_READY_CONTRACT_DOMAIN).as_bytes()
@@ -208,6 +220,11 @@ mod tests {
         assert_eq!(handoff.slot, MM_BOOT_MEMORY_HANDOFF_SLOT);
         assert_eq!(handoff.generation, BOOT_INITIAL_HANDLE_GENERATION);
         assert_eq!(handoff.kind, HandleType::BootMemoryHandoff);
+
+        let memory_control = mm_memory_control_handle().decode().unwrap();
+        assert_eq!(memory_control.slot, MM_MEMORY_CONTROL_SLOT);
+        assert_eq!(memory_control.generation, BOOT_INITIAL_HANDLE_GENERATION);
+        assert_eq!(memory_control.kind, HandleType::MemoryControl);
         assert_eq!(MM_BOOT_IMPORT_MAX_OBJECTS, 128);
         assert_eq!(MM_BOOT_IMPORT_MAX_WORDS, 35_016);
         assert_eq!(MM_BOOT_IMPORT_MAX_BYTES, 280_128);

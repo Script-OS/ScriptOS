@@ -374,6 +374,21 @@ impl TrapCall {
         })
     }
 
+    /// Close one caller-local immutable control Buffer after its exact consumer has copied it.
+    /// This only releases the current HandleTable entry; it does not revoke another holder or
+    /// turn Buffer identity into a reusable descriptor cache.
+    pub fn close_control_buffer(target: RawHandle) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Buffer)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                .expect("Close(Buffer) fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
     /// Describe the single sealed `RO+NX` import window already installed in the current exact MM
     /// AddressSpace. No caller address, Buffer or cursor participates in this operation.
     pub fn boot_memory_import_window_describe(target: RawHandle) -> Result<Self, KernelStatus> {
@@ -687,6 +702,46 @@ pub enum KernelCallError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KernelCallSuccess {
     pub words: [u64; 3],
+}
+
+/// Caller-local immutable Buffer created by `ProcessSelf::SnapshotControlBuffer`.
+///
+/// This is only a typed decoding result. The handle remains an owned entry in the caller's table
+/// and must be closed after the exact descriptor consumer returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControlBufferSnapshot {
+    handle: RawHandle,
+    byte_count: u64,
+}
+
+impl ControlBufferSnapshot {
+    pub fn from_call_success(
+        result: KernelCallSuccess,
+        expected_byte_count: u64,
+    ) -> Result<Self, KernelCallError> {
+        if expected_byte_count == 0
+            || expected_byte_count > PROCESS_CONTROL_BUFFER_MAX_BYTES
+            || result.words[1] != expected_byte_count
+            || result.words[2] != 0
+        {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        let handle = RawHandle::from_raw_unchecked(result.words[0]);
+        require_handle_type(handle, shared::kernel_abi::HandleType::Buffer)
+            .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
+        Ok(Self {
+            handle,
+            byte_count: expected_byte_count,
+        })
+    }
+
+    pub const fn handle(self) -> RawHandle {
+        self.handle
+    }
+
+    pub const fn byte_count(self) -> u64 {
+        self.byte_count
+    }
 }
 
 /// Caller-local Invocation handle returned by Endpoint Start.
@@ -1200,6 +1255,23 @@ mod tests {
             TrapCall::snapshot_control_buffer(process, 0x8000, 48, dirty_deadline),
             Err(KernelStatus::InvalidDescriptor)
         );
+        let buffer = RawHandle::new(12, 3, HandleType::Buffer).unwrap();
+        let close_buffer = TrapCall::close_control_buffer(buffer).unwrap();
+        assert_eq!(
+            decode_request(close_buffer.call() as u64, close_buffer.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: buffer,
+                control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0,)
+                    .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        assert_eq!(
+            TrapCall::close_control_buffer(process),
+            Err(KernelStatus::WrongHandleType)
+        );
         let endpoint = RawHandle::new(12, 2, HandleType::Endpoint).unwrap();
         let receive_deadline = AbsoluteDeadline::new(400, 5);
         let receive = TrapCall::endpoint_receive(
@@ -1558,6 +1630,48 @@ mod tests {
         assert_eq!(
             KernelCallSuccess::from_result_words([KernelStatus::Success as u64, 1, 2, 3]),
             Ok(KernelCallSuccess { words: [1, 2, 3] })
+        );
+        let snapshot_handle = RawHandle::new(6, 2, HandleType::Buffer).unwrap();
+        assert_eq!(
+            ControlBufferSnapshot::from_call_success(
+                KernelCallSuccess {
+                    words: [snapshot_handle.raw(), 40, 0],
+                },
+                40,
+            ),
+            Ok(ControlBufferSnapshot {
+                handle: snapshot_handle,
+                byte_count: 40,
+            })
+        );
+        for result in [
+            KernelCallSuccess {
+                words: [snapshot_handle.raw(), 39, 0],
+            },
+            KernelCallSuccess {
+                words: [snapshot_handle.raw(), 40, 1],
+            },
+            KernelCallSuccess {
+                words: [
+                    RawHandle::new(7, 2, HandleType::Process).unwrap().raw(),
+                    40,
+                    0,
+                ],
+            },
+        ] {
+            assert_eq!(
+                ControlBufferSnapshot::from_call_success(result, 40),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
+        }
+        assert_eq!(
+            ControlBufferSnapshot::from_call_success(
+                KernelCallSuccess {
+                    words: [snapshot_handle.raw(), 0, 0],
+                },
+                0,
+            ),
+            Err(KernelCallError::NonCanonicalSuccess)
         );
         assert_eq!(
             BootMonotonicInstant::from_call_success(KernelCallSuccess { words: [100, 7, 0] }),
