@@ -201,6 +201,23 @@ capability；普通进程、provider 与公共 wire 永远看不到 GPA/HPA。�
 live GPA 只能对应一个 resident identity，防止两个 authority slot 同时声称拥有同一
 物理页。
 
+这个key绑定的是一次kernel boot incarnation，不是可随服务重启轮换的BootGeneration secret。首次正式
+BootGeneration transaction以kernel binding digest、authenticated bundle digest、boot attempt、physical
+slot generation、source lease epoch、trust-policy epoch、generation sequence与kernel-minted generation做
+域分离派生；这些输入可以公开，tag的安全不依赖它们保密。production `proc::init`只原地建立一个
+uninitialized resident storage marker，不能用固定常量、legacy镜像地址、QEMU参数或伪随机数提前构造authority。
+只有同一原子初始化门先完成全部transaction/capacity校验，才在最终静态存储中依次构造materializer和唯一
+`ResidentPageAuthority`，最后发布二者可用标记；中途失败不得留下“resident已发布、materializer不存在”的
+半初始化状态。
+
+`ResidentPageAuthority`是`ProductionRuntimeAuthority`的长期同级owner，不属于boot materializer，也不随
+materializer `Retired`而销毁。当前closed-world build profile为1024个resident slots、每页最多16个exact
+PTE attachments；后者允许同一sealed页被M1最大16个boot roots各映射一次，而全局有效PTE仍受1024个VM leaf
+attachments的独立上限约束。这两个数都是kernel image/BSS与恢复预算共同验证的实现ceiling，不进入Native
+ABI。超过任一上限必须在发布PTE前返回`ResourceExhausted`。未来若同一kernel boot incarnation支持服务
+generation重建，必须复用原authority和key；只可通过page generation/boot identity区分新旧页面，禁止在仍有
+live page时rekey或复制第二个arena。
+
 page generation 表示 backing identity 的 ABA 边界；authorization epoch 表示同一
 identity 上一次 install 授权的消费边界。每次 install 必须在 authority 内先原子占用
 当前 authorization epoch：成功 commit 发布 attachment 并推进 epoch；PTE 可见性前

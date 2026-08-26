@@ -1590,6 +1590,13 @@ formal boot-workspace owner的私有gateway facet，只能从已认证kernel tra
 scrub事实，不是新的内存策略authority。缺少任一长期resident owner、真实HiveBase operation ledger或
 MM Candidate adapter时，production Ready仍必须fail closed。
 
+production aggregate在普通`proc::init`阶段只为resident owner保留最终静态存储，不构造可用authority。
+首个正式BootGeneration transaction先从kernel-boot绑定事实派生non-secret integrity domain并验证
+materializer capacity；随后在同一个不可交错初始化门中原地构造materializer和resident arena，二者标记最后
+一起发布。该resident arena绑定整个kernel boot incarnation且在Ready/materializer retirement后继续服务
+fault、mapping、DMA和D90；服务generation重建不得重新初始化或复制它。当前M1 ceiling为1024 resident slots、
+每页16 attachments，并继续受独立的1024 global VM leaf attachment ceiling限制；这些均非ABI承诺。
+
 `BootMemoryImportGateway::prepare_import`是关闭window前最后一个可失败点：返回错误必须保证其私有
 candidate state不存在或已完整撤销；MM随后可以报告nonterminal initialization failure并按预算重试，
 但不能自报“rollback完成”receipt。window closure之后只有exact-idempotent scrub/revoke允许返回可重试

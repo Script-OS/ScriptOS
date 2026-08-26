@@ -2327,6 +2327,13 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   接无registry镜像的MM Candidate adapter及上述exact retry分流。三者与opaque boot子状态、ledger/lifecycle/
   waits/MemoryControl必须在一个Ready调用期闭包内；任何fixture receipt、固定GPA、legacy workspace allocator或
   只实现success path的gateway均不得开启production `BootRootReady`。
+- **Resident owner initialization contract（2026-08-27）**：`proc::init`只原地发布未初始化storage；首个
+  authenticated BootGeneration以kernel binding/bundle/boot attempt/physical slot/source epoch/trust epoch/
+  generation sequence及kernel generation派生公开可复算但domain-separated的integrity key，在同一初始化门中
+  先完成materializer effect-free capacity校验，再原地构造materializer与唯一resident arena并最后发布标记。
+  M1 profile固定1024 resident slots、每页16 exact attachments，同时受1024 global VM leaf ceiling约束；均不进
+  ABI。owner跨Ready长期存活；未来同一kernel incarnation的generation重建必须复用它，禁止live状态rekey、
+  第二arena或legacy常量初始化。
 - **Progress（2026-08-27，sealed import window mechanism）**：已增加唯一kernel-private
   `BootImportWindowAuthority` journal，并在同一个`ResidentPageAuthority`中加入与MemoryObject claims完全
   分型的transport reserved/materializing/live状态；transport不能取得普通install handle、fault或DMA
