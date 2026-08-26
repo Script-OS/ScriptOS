@@ -81,10 +81,10 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
 任务必须进入这个同一 batch，或先在本节原子重定义唯一边界。
 
 本 batch 内第三个可运行 root 不能绕过依赖顺序：完整 Native IPC wire 已完成；唯一
-generation-local Process/Buffer/Endpoint/Invocation/Reply/Wait/MemoryControl owner 的物理聚合也已
-建立，但 ledger/IPC/MemoryControl 字段仍未对 production dispatcher 开放。下一步先由
-BootGeneration transaction 把该 owner 绑定到 exact generation，并建立 fault-safe
-current-AddressSpace uaccess gate与只借用 exact fields 的 composite router；随后把 SYSTEM MM 的
+generation-local Process/Buffer/Endpoint/Invocation/Reply/Wait/MemoryControl owner 的物理聚合、
+Endpoint Start/Send/Receive 与 MemoryControl v1 四项 formal production route 也已建立；但 ordinary
+boot 尚未产出可被这些 route 使用的 Active generation 与完整服务图。下一步由 BootGeneration
+transaction 把 owner 绑定到 exact generation，并建立正式 boot producer；随后把 SYSTEM MM 的
 Endpoint provider、root-pinned MemoryControl 与该 owner 在同一 lifecycle publication 中激活；
 最后 block driver 才能通过 MM
 Endpoint取得虚拟布局并使用 exact DeviceHandle 完成真实初始化后报告 Ready。只会 Ready 的 driver、
@@ -262,8 +262,9 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   Buffer word schema、AddressSpace generation selector、reservation observation与runtime typed call/result
   已固定；通用Close/Restrict/Duplicate和table-to-table transfer均拒绝type20。SYSTEM root
   PackageRevision因ABI revision进入identity domain而生成新的v4黄金向量，不保留v3 package identity。
-  formal host/cross/ELF/debt门通过。该阶段尚无boot producer或active authority；以下机制切片已经补上，
-  但production dispatcher仍未开放，不能把wire存在误报为runtime operation已经可用。
+  formal host/cross/ELF/debt门通过。该阶段本身尚无boot producer或active authority；其后机制与
+  production dispatcher 切片已补齐，但 ordinary boot 仍不会产出可调用实例，不能把 route 存在误报为
+  当前系统已经激活 MemoryControl。
 - **Progress（2026-08-27，SOSIHPL3/MemoryControl boot authority）**：InitialHandlePlan 已无兼容分支
   推进到`SOSIHPL3`，`source_kind=9`只接受MemoryControl v1完整rights、nonzero budget和零resource/source/
   delegation/units；semantic verifier要求全bundle恰好一个、非PM、machine policy批准并与唯一
@@ -278,11 +279,17 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   import-window scrub重试期间control/ledger保持Prepared/zero digest；丢回复观察必须同时匹配两份事实。
   普通started-root D90现拒绝SYSTEM MM，专用MM D90从live table解析唯一control并在lifecycle freeze前
   推进Revoking。MM已启动未Ready时的PM generic sweep也先fail closed，防止泄漏Armed handoff/import图。
-- **Implementation gate（D127）**：ABI-4保持`ACTIVE`。下一切片只允许在formal dispatcher建立唯一
-  production MemoryControlAuthority/ledger/lifecycle owner后开放四项v1 operation，并删除crate-private
-  trusted adapter。随后补齐Revoking后的pager/device/layout receipts与Retired/finalize gate，以及
-  materializer-aware的“PM在MM Started但未Ready时死亡”整图teardown；这些完成前不得把generic D90、
-  role check、普通Close或直接函数调用当兼容桥。
+- **Progress（2026-08-27，D127 MemoryControl production dispatcher）**：唯一 formal route 已在读取
+  descriptor 前联合证明 ledger Active、current Live SYSTEM MM StartFact、Process-local handle grant，以及
+  ledger 在 MM Ready 时持久化的 exact Active MemoryControl fact/digest；后者全等绑定 object、ControlEpoch、
+  InitialHandleTable snapshot 与 registry digest。descriptor Buffer 只复制一次，AddressSpace identity 仅作
+  target selector。Project按页数核对operation budget且只发布layout reservation，不创建PTE或接受HPA/GPA；
+  Cancel/Observe/Acknowledge各消耗1 unit。Observe从lifecycle generational slot返回canonical
+  `DeviceReserved|Prepared|DeviceLive|DeviceClosing|Released`，不接受MM自报attachment/mapping事实。host
+  状态/权限/过期/预算/重放 host 证据及 cross/ELF/debt 门已闭合；legacy boot因ledger不进入Active仍不可达，
+  未增加synthetic control或测试激活旁路。D127/ABI-4继续保持`ACTIVE`，随后补齐Revoking后的pager/device/layout
+  receipts与Retired/finalize gate，以及materializer-aware的“PM在MM Started但未Ready时死亡”整图teardown；
+  这些完成前不得把generic D90、role check、普通Close或直接函数调用当兼容桥。
 - **Decision（2026-08-27，production IPC dispatcher 原子边界）**：Endpoint Start/Send/Receive 只能由
   一个联合 runtime composite 同时观察 Active BootGeneration、exact generation policy registry、Live
   caller/provider sealed identity、IPC/Object/Wait arenas 与所需 Process-local HandleTable。provider 先由
@@ -670,11 +677,11 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
     CallId/deadline/audit trace、kernel-sealed origin/current sender、immutable words 和已发布
     provider-local attachment handles。identity projection 明确不是 capability，replay bytes
     不能恢复权利。shared encoder/decoder 已验证 canonical length/reserved/identity/
-    handle 约束，`runtime-native` 已有 typed constructor。生产接线必须由 current
+    handle 约束，`runtime-native` 已有 typed constructor。该机制切片要求 production 接线由 current
     StartFact/AddressSpace 在弹出 FIFO 前对 exact U=1 writable resident range 取得短期
     不可失败 copyout permit，然后与 Reply/attachment publication 同门提交；映射/
-    容量失败保持队头不变。该 production uaccess sink 尚未接入，在此之前
-    不得以旧的“只返回 ReplyHandle”adapter 声称 IPC-1 可用。
+    容量失败保持队头不变。后续 production uaccess sink 已按此契约接入；ordinary boot 尚未发布可达
+    Endpoint，因此仍不得以旧的“只返回 ReplyHandle”adapter 或 route 存在声称 IPC-1 已激活。
   - **Progress（2026-08-27，Native IPC client/provider wire closure）**：在不新增 syscall、
     Buffer 类型或专用同步对象的前提下，ABI v4 与 `runtime-native` 已固定 Endpoint Start/Send、
     Invocation Cancel/TakeResult、Reply Commit 的唯一 typed shape。TakeResult 使用 current caller
@@ -687,19 +694,22 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
     Start→wait→TakeResult。Endpoint `RequestAvailable`与Invocation `Terminal`的唯一readiness bit
     同时上提为shared ABI常量，runtime只用现有WaitOne提供两个typed constructor，不增加WaitHandle。
     shared canonical decoder、envelope正反向解析、runtime typed constructor/result parser tests已通过；
-    production dispatcher、uaccess permit与generation-local IPC owner的BootGeneration绑定仍等待
-    本batch的整提交接线，不能把wire完成冒充service IPC已可用。
+    该 wire closure 切片完成时 production dispatcher、uaccess permit与generation-local IPC owner的
+    BootGeneration绑定仍待接线；后续切片已完成 Endpoint Start/Send/Receive 路由与 immediate copyout，
+    但 ordinary boot 仍未发布可达 Endpoint，不能把 route 完成冒充 service IPC 已激活。
   - **Progress（2026-08-27，production runtime owner substrate）**：kernel binary 已删除分散的
     `LIFE_AUTHORITY`/零容量`WAIT_AUTHORITY`/零容量`OBJECT_AUTHORITY`，改为一个启动前原地初始化的
     `ProductionRuntimeAuthority`，唯一物理持有 lifecycle、BootGeneration ledger、Buffer/Device/DMA、
     Endpoint/Invocation/Reply、publication permits、WaitCore与MemoryControl。Process/Thread/HandleTable
     production tables因exact-slot publication继续独立存放，但与聚合体共用同一gate；代码不暴露
-    whole-owner引用，现有trap只借用lifecycle/wait/non-IPC object三个exact fields。当前build profile为
+    whole-owner引用。该 substrate 切片落地时 trap 只借用 lifecycle/wait/non-IPC object 三个 exact fields；
+    后续已按相同不重叠借用原则增加 Endpoint 与 MemoryControl 窄 composite，没有增加 whole-owner accessor。
+    当前build profile为
     Endpoint 16×最多64 FIFO units、Invocation/Reply各64、publication permit 16、control Buffer
     28×480 bytes、WaitSource 96、registration 512；这些只是需要machine-policy capacity preflight的
-    kernel资源上限，不是ABI或固定root拓扑。IPC/MemoryControl字段仍无production访问器；ledger只允许
-    control Buffer联合门观察Active generation，不能取得可变authority。Endpoint dispatcher继续fail
-    closed，后续必须与immutable policy registry及IPC owner整条接入，不得先接一条半路由。
+    kernel资源上限，不是ABI或固定root拓扑。ordinary boot 仍不进入可供这些路由使用的 Active generation，
+    因而 Endpoint/MemoryControl 继续 fail closed；正式 producer 必须与 immutable policy registry、IPC owner
+    和 root initial handles 整图发布，不得用 synthetic activation 补一条半路由。
   - **Progress（2026-08-27，current-AddressSpace immediate uaccess mechanism）**：短期copyin/copyout不新增
     HandleType、ResidentPage长期pin状态或release receipt。唯一permit由lifecycle authority从production
     scheduler publication的exact Running Thread/Live Process/current satp取得身份，核对current Thread

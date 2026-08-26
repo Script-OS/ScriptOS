@@ -568,6 +568,15 @@ fn formal_cap_invoke(cur_thread: usize, cur_process: usize, request: CapInvokeRe
         && request
             .target
             .decode()
+            .is_some_and(|parts| parts.kind == HandleType::MemoryControl)
+    {
+        let result = proc::dispatch_current_memory_control(cur_process, request, now);
+        return formal_return(cur_thread, result.words);
+    }
+    if request.control.operation().0 < 0xffff_ff00
+        && request
+            .target
+            .decode()
             .is_some_and(|parts| parts.kind == HandleType::Endpoint)
     {
         let commit = proc::dispatch_current_ipc(cur_process, request, now);

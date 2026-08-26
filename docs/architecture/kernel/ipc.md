@@ -566,16 +566,17 @@ wait(Endpoint.RequestAvailable) → Receive。Reply 没有第二个 deadline，e
 `(Reply,Commit)` 将 `a2.low32` 用作 provider status、保留两个完整 inline result word，只有结果
 attachment 才需要 descriptor；其他 operation 不得复用这条特例。
 
-这些 wire 仍不是 production activation，不过 production owner 的物理形态已经不再是空白。
+这些 wire 与 trap route 本身仍不等于 production activation，不过 production owner 的物理形态已经不再是空白。
 当前 kernel build 只保留一个 `ProductionRuntimeAuthority`，它在任何 trap 发生前原地初始化，内部
 唯一持有 lifecycle authority、`BootGenerationLedger`、Buffer/Device/DMA object authority、
 `WaitCore`、`MemoryControlAuthority`、Endpoint/Invocation/Reply arenas 和
 `PublicationPermitArena`。Process、Thread 与其唯一 HandleTable 仍保存在同一 `proc` 模块的
 production tables 中，因为 `StartCommit` 必须对 exact slot 做不重叠 publication；这不是第二个
-runtime owner。聚合体本身没有 ambient `&mut` 入口，现有 trap 只能在同一单 hart gate 下分别借用
-lifecycle、wait 或 non-IPC object 的 exact field，IPC/ledger/MemoryControl 字段暂时没有独立访问器。
-因此一个未来 composite 必须同时取得它实际需要的互不重叠字段，不能先把整个聚合体借出去，再从
-另一个全局补拿 Process HandleTable 或 publication。
+runtime owner。聚合体本身没有 ambient `&mut` 入口；formal trap 的 Endpoint Start/Send/Receive 与
+MemoryControl v1 路由均在同一单 hart gate 下只借用实际需要的互不重叠字段，并把 ledger/current
+StartFact/Process-local HandleTable 与各自 authority 组成短生命 composite。ordinary boot 尚未发布可达的
+Active generation 与 Endpoint/MemoryControl 实例，因此这些路由继续无副作用 fail closed。后续 composite
+也不能先把整个聚合体借出去，再从另一个全局补拿 Process HandleTable 或 publication。
 
 当前 C3 kernel build profile 提供 16 个 Endpoint 槽，每个槽最多使用 signed plan 声明的
 `1..=64` 个 FIFO unit；64 个 Invocation 槽、64 个 Reply 槽、16 个 publication permit 槽；

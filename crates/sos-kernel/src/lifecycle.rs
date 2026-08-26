@@ -62,8 +62,9 @@ use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
 use shared::boot_root::MAX_INITIAL_HANDLE_ENTRIES;
 use shared::kernel_abi::{
     AbsoluteDeadline, CapInvokeRequest, CurrentExecutionRequest, ExecutionClass, HandleType,
-    InvokeMode, KernelStatus, RawHandle, TransferMode, TrapResultWords, VirtualLayoutReservationId,
-    CLOCK_OPERATION_NOW, CLOCK_RIGHT_READ_NOW, KERNEL_ABI_REVISION,
+    InvokeMode, KernelStatus, MemoryControlDeviceLayoutObservation, MemoryControlDeviceLayoutPhase,
+    RawHandle, TransferMode, TrapResultWords, VirtualLayoutReservationId, CLOCK_OPERATION_NOW,
+    CLOCK_RIGHT_READ_NOW, KERNEL_ABI_REVISION,
     LAUNCH_AUTHORITY_OPERATION_START_PREPARE as OP_START_PREPARE, MAX_HANDLE_ATTACHMENTS,
     META_OPERATION_CLOSE, PROCESS_CONTROL_BUFFER_MAX_BYTES,
     START_PERMIT_OPERATION_COMMIT as OP_START_COMMIT,
@@ -2186,6 +2187,18 @@ impl DeviceAddressMappingSlot {
             Self::Vacant { .. } | Self::Retired(_) => None,
         }
     }
+}
+
+fn mapping_observation(
+    phase: MemoryControlDeviceLayoutPhase,
+    record: DeviceAddressMapping,
+) -> Option<MemoryControlDeviceLayoutObservation> {
+    MemoryControlDeviceLayoutObservation::new(
+        phase,
+        Some(record.attachment.slot),
+        Some(record.attachment.generation),
+        Some(record.mapping.raw()),
+    )
 }
 
 /// mutation gate 内的短生命事务计划。所有 VM leaf reservation 都由该值
@@ -6199,6 +6212,85 @@ impl<
         self.device_mappings[projection_slot] =
             DeviceAddressMappingSlot::DeviceReserved(reservation_record);
         Ok(())
+    }
+
+    /// Read one exact SYSTEM-MM reservation state for lost-result recovery. The target
+    /// AddressSpace identity and reservation generation must both match the lifecycle-owned
+    /// record; attachment/mapping facts are never accepted from the caller.
+    pub(crate) fn observe_device_layout_reservation(
+        &self,
+        space: AddressSpaceId,
+        reservation: VirtualLayoutReservationId,
+    ) -> Result<MemoryControlDeviceLayoutObservation, KernelStatus> {
+        let slot = reservation.slot() as usize;
+        let state = self
+            .device_mappings
+            .get(slot)
+            .copied()
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let observation = match state {
+            DeviceAddressMappingSlot::DeviceReserved(found)
+                if found.id == reservation && found.space == space =>
+            {
+                MemoryControlDeviceLayoutObservation::new(
+                    MemoryControlDeviceLayoutPhase::DeviceReserved,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            DeviceAddressMappingSlot::Prepared(found)
+                if found.reservation.id == reservation && found.reservation.space == space =>
+            {
+                mapping_observation(MemoryControlDeviceLayoutPhase::Prepared, found)
+            }
+            DeviceAddressMappingSlot::DeviceLive(found)
+                if found.reservation.id == reservation && found.reservation.space == space =>
+            {
+                mapping_observation(MemoryControlDeviceLayoutPhase::DeviceLive, found)
+            }
+            DeviceAddressMappingSlot::DeviceClosing(found)
+                if found.reservation.id == reservation && found.reservation.space == space =>
+            {
+                mapping_observation(MemoryControlDeviceLayoutPhase::DeviceClosing, found)
+            }
+            DeviceAddressMappingSlot::Released(found)
+                if found.id == reservation && found.space == space =>
+            {
+                MemoryControlDeviceLayoutObservation::new(
+                    MemoryControlDeviceLayoutPhase::Released,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            DeviceAddressMappingSlot::Vacant {
+                next_generation,
+                last_release: Some(found),
+            } if reservation.generation().checked_add(1) == Some(next_generation)
+                && found.id == reservation
+                && found.space == space =>
+            {
+                MemoryControlDeviceLayoutObservation::new(
+                    MemoryControlDeviceLayoutPhase::Released,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            DeviceAddressMappingSlot::Retired(found)
+                if found.id == reservation && found.space == space =>
+            {
+                MemoryControlDeviceLayoutObservation::new(
+                    MemoryControlDeviceLayoutPhase::Released,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        observation.ok_or(KernelStatus::StalePermit)
     }
 
     /// SYSTEM MM 取消一个尚未被 Device composite 消费的 reservation。`Released` 是
@@ -14583,8 +14675,20 @@ mod tests {
             false,
         )
         .unwrap();
+        assert_eq!(
+            auth.observe_device_layout_reservation(space, unused)
+                .unwrap()
+                .phase,
+            MemoryControlDeviceLayoutPhase::DeviceReserved
+        );
         auth.release_unconsumed_device_layout_reservation(space, unused)
             .unwrap();
+        assert_eq!(
+            auth.observe_device_layout_reservation(space, unused)
+                .unwrap()
+                .phase,
+            MemoryControlDeviceLayoutPhase::Released
+        );
         auth.release_unconsumed_device_layout_reservation(space, unused)
             .unwrap();
         let foreign_space = AddressSpaceId::new(space.slot + 1, space.generation).unwrap();
@@ -14594,6 +14698,12 @@ mod tests {
         );
         auth.acknowledge_device_layout_release(space, unused)
             .unwrap();
+        assert_eq!(
+            auth.observe_device_layout_reservation(space, unused)
+                .unwrap()
+                .phase,
+            MemoryControlDeviceLayoutPhase::Released
+        );
         assert_eq!(
             auth.acknowledge_device_layout_release(foreign_space, unused),
             Err(KernelStatus::StalePermit)
@@ -14632,6 +14742,17 @@ mod tests {
         let prepared = auth
             .prepare_device_mapping(space, reservation, attachment, mapping, gva, length, true)
             .unwrap();
+        assert_eq!(
+            auth.observe_device_layout_reservation(space, reservation)
+                .unwrap(),
+            MemoryControlDeviceLayoutObservation::new(
+                MemoryControlDeviceLayoutPhase::Prepared,
+                Some(attachment.slot),
+                Some(attachment.generation),
+                Some(mapping.raw()),
+            )
+            .unwrap()
+        );
         assert_eq!(auth.vm.query_perms(root, gva), Ok(None));
         assert_eq!(
             auth.prepare_device_mapping(
@@ -14648,6 +14769,12 @@ mod tests {
         );
         auth.abort_prepared_device_mapping(prepared);
         assert_eq!(auth.vm.free_pages(), free_before);
+        assert_eq!(
+            auth.observe_device_layout_reservation(space, reservation)
+                .unwrap()
+                .phase,
+            MemoryControlDeviceLayoutPhase::DeviceReserved
+        );
 
         let prepared = auth
             .prepare_device_mapping(space, reservation, attachment, mapping, gva, length, true)
@@ -14656,6 +14783,12 @@ mod tests {
             .resolve_committed_device_aperture(&prepared, 0x0000_0000_9000_0000)
             .unwrap();
         auth.commit_prepared_device_mapping(prepared, resolved);
+        assert_eq!(
+            auth.observe_device_layout_reservation(space, reservation)
+                .unwrap()
+                .phase,
+            MemoryControlDeviceLayoutPhase::DeviceLive
+        );
         let owner =
             vm::DevicePteOwner::new(attachment.slot, attachment.generation, mapping.raw()).unwrap();
         assert_eq!(auth.vm.query_device_owner(root, gva), Ok(Some(owner)));
@@ -14713,12 +14846,24 @@ mod tests {
             .prepare_device_mapping_detach(space, reservation, attachment, mapping)
             .unwrap();
         let detached = auth.commit_device_mapping_detach(detach_plan);
+        assert_eq!(
+            auth.observe_device_layout_reservation(space, reservation)
+                .unwrap()
+                .phase,
+            MemoryControlDeviceLayoutPhase::DeviceClosing
+        );
         assert_eq!(auth.vm.query_perms(root, gva), Ok(None));
         assert_eq!(
             auth.preflight_reclaim_address_space(space, &resident),
             Err(KernelStatus::OperationDenied)
         );
         auth.finish_device_mapping_detach(detached);
+        assert_eq!(
+            auth.observe_device_layout_reservation(space, reservation)
+                .unwrap()
+                .phase,
+            MemoryControlDeviceLayoutPhase::Released
+        );
         assert_eq!(
             auth.preflight_reclaim_address_space(space, &resident),
             Err(KernelStatus::OperationDenied)

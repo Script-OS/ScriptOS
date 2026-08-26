@@ -891,6 +891,39 @@ pub fn dispatch_current_ipc(
     }
 }
 
+/// The only production composite for MemoryControl v1 device-layout operations.
+///
+/// It jointly holds the Active generation, exact Live SYSTEM MM lifecycle identity, active
+/// MemoryControl authority, caller-local HandleTable and immutable Buffer authority. No reference
+/// escapes the trap gate and no legacy boot path can activate this owner synthetically.
+pub fn dispatch_current_memory_control(
+    process_slot: usize,
+    request: CapInvokeRequest,
+    now: Deadline,
+) -> shared::kernel_abi::TrapResultWords {
+    let failure = |status| shared::kernel_abi::TrapResultWords {
+        words: [status as u64, 0, 0, 0],
+    };
+    let caller = match process_object_ref(process_slot) {
+        Some(caller) => caller,
+        None => return failure(KernelStatus::InvalidHandle),
+    };
+    let runtime = production_runtime_authority_ptr();
+    // SAFETY: formal trap execution owns the unique single-hart runtime gate. Lifecycle is the
+    // only mutated field; ledger, MemoryControl, ObjectAuthority and the caller table are exact
+    // disjoint immutable projections for the duration of this operation.
+    let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).lifecycle) };
+    let ledger = unsafe { &*core::ptr::addr_of!((*runtime).boot_generation) };
+    let fact = match active_runtime_caller(lifecycle, ledger, caller) {
+        Ok(fact) => fact,
+        Err(status) => return failure(status),
+    };
+    let control = unsafe { &*core::ptr::addr_of!((*runtime).memory_control) };
+    let objects = unsafe { &*core::ptr::addr_of!((*runtime).objects) };
+    let table = unsafe { &*core::ptr::addr_of!((*production_process_ptr(process_slot)).handles) };
+    control.dispatch_device_layout(ledger, lifecycle, fact, table, objects, request, now)
+}
+
 /// StartCommit 的 Process/Thread 发布到真实生产表（PROCESSES/THREADS statics）
 /// 的生产实现。
 ///

@@ -4589,6 +4589,10 @@ mod tests {
             .unwrap();
         assert_eq!(memory_control.phase(), MemoryControlPhase::Active);
         assert_eq!(
+            ledger.validate_active_memory_control(active_control),
+            Ok(())
+        );
+        assert_eq!(
             handoff.verify_committed(handoff_object, committed),
             Ok(committed)
         );

@@ -509,10 +509,10 @@ production 内核现在已经把 lifecycle、`BootGenerationLedger`、Buffer/Dev
 `ProductionRuntimeAuthority`。这里解决的是“这一代状态到底由谁持有”，不是新增一个可以绕过
 `StartCommit` 的大权限对象。Process/Thread/HandleTable production tables 仍由 exact-slot
 publication 维护，但与该聚合体共用同一 gate；代码不提供 whole-owner accessor，只允许联合事务
-借用自己需要的互不重叠字段。当前只有既有 lifecycle/wait/non-IPC object 窄入口，boot ledger、
-MemoryControl 与 IPC arenas 尚未成为通用 production trap 路由；boot ledger 只被下述控制 Buffer
-联合门窄借用，所以这个 ownership closure 本身不会让一个 legacy Process 获得 BootRoot 身份、
-Endpoint 或控制 Buffer。
+借用自己需要的互不重叠字段。formal trap 已为 Endpoint Start/Send/Receive 与 MemoryControl v1 建立
+下述窄联合路由，boot ledger 也只在这些 exact composite 内被借用；ordinary boot 尚未发布可达的 Active
+generation、Endpoint/MemoryControl 实例，所以这个 ownership closure 与路由本身都不会让 legacy Process
+获得 BootRoot 身份、Endpoint 或控制 Buffer。
 
 第一个允许从该聚合体开放的普通 runtime operation 是
 `ProcessSelf::SnapshotControlBuffer`，但它不是绕过 C3 的例外：只有 ledger 已进入 `Active`，且同一
@@ -1201,6 +1201,27 @@ StartFact预检后先提交 `Active -> Revoking`，再冻结 lifecycle/发布 te
 pager/device/layout closure 与最终 Retired/finalize仍是显式后续门。PM 若在 MM 已 StartCommit、尚未
 联合 Ready时死亡，普通 PM child sweep同样必须拒绝，因为它不拥有 Armed handoff、import window、
 materializer与Prepared control的整图teardown权威。
+
+MemoryControl v1 的 production dispatcher 只能是同一 runtime owner 内的短生命联合门。入口先要求
+BootGeneration ledger=`Active`，再从 current Process 的 Live `StartFact` 证明它是本代 exact SYSTEM MM；
+随后从该 Process 唯一 HandleTable 解析 type-20 capability；`MemoryControlAuthority` 返回的 Active fact
+还必须与 ledger 在 MM Ready 时持久化的 fact/digest 全等，联合重查 object generation、完整 StartFact、
+InitialHandleTable、registry digest 与 ControlEpoch。descriptor 中的
+AddressSpace `(slot,generation)` 只是要操作的目标 selector，不是调用者身份或 authority；任何字段都不能
+替代 current MM + active control 的双重证明。Prepared/Revoking/Retired control、pre-Active/Unhealthy
+generation、非 MM caller、旧 raw handle 或不同 lifecycle epoch 均在读取 descriptor 前无副作用拒绝。
+
+四项 operation 共用 immutable Buffer descriptor：kernel 在 control grant/right/deadline/budget 与 Buffer
+grant/revocation/长度验证后只复制一次 canonical little-endian words，再解码
+`MemoryControlDeviceLayoutRequest`。`Project` 的 operation budget 等于 page count；Cancel/Observe/
+Acknowledge 各为 1。Project 只把 MM 已选择且 page-aligned 的 GVA reservation 投影进 exact Live
+AddressSpace，不创建 PTE、不选择物理地址；Cancel 只终结尚未被 Device composite 消费的
+`DeviceReserved`；Acknowledge 只消费 exact `Released` tombstone 并推进 reservation generation。
+Observe 是 lost-result recovery 的唯一只读面，必须从 lifecycle 中同一 generational slot 返回
+`DeviceReserved | Prepared | DeviceLive | DeviceClosing | Released`，后三个非终态映射状态同时返回 exact
+DeviceAttachment `(slot,generation)` 与 nonzero mapping id；不得从 caller payload补填这些事实。
+Project/Cancel/Acknowledge 成功返回零 payload，Observe 返回 canonical 三个 observation words。
+所有 meta Close/Restrict/Duplicate 继续拒绝 MemoryControl；D90/recovery 不得借 ordinary dispatcher 推进。
 
 SYSTEM MM 通过 sealed initial table 中的 exact `BootMemoryHandoff` 读取 immutable import stream，但
 读取数据与提交权威严格分开。stream 由 handoff-owned、bounded、sealed、`RO+NX` temporary import

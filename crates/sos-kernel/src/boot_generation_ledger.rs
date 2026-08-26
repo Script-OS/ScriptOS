@@ -1142,6 +1142,25 @@ impl BootGenerationLedger {
         Ok(generation)
     }
 
+    /// Rebind an ordinary MemoryControl operation to the exact fact committed by the MM Ready
+    /// transaction. Generation equality alone is insufficient: the object, complete StartFact,
+    /// InitialHandleTable snapshot, registry digest and ControlEpoch must still be the same fact
+    /// whose digest the ledger published.
+    pub(crate) fn validate_active_memory_control(
+        &self,
+        fact: ActiveMemoryControlFact,
+    ) -> Result<(), KernelStatus> {
+        let generation = self.active_runtime_generation()?;
+        if fact.generation() != generation
+            || self.mm_memory_control_fact != Some(fact)
+            || digest_is_zero(&self.mm_memory_control_digest)
+            || self.mm_memory_control_digest != boot_mm_memory_control_digest(fact)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
     pub fn begin<'source>(
         &mut self,
         source: BootGenerationMaterializationSource<'source>,

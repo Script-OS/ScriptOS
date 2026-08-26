@@ -5,17 +5,34 @@
 //! 不能授权任何运行期 mutation。普通 capability retain/transfer/meta Close 均不能推进
 //! 该状态机。
 
-use security::RevocationStamp;
+use security::{Deadline, RevocationStamp, Rights};
 use shared::{
     boot_bundle::MAX_BOOT_ROOTS,
-    kernel_abi::{HandleType, KernelStatus, RawHandle},
+    kernel_abi::{
+        CapInvokeRequest, HandleType, InvokeMode, KernelStatus, MemoryControlAddressSpaceIdentity,
+        MemoryControlDeviceLayoutRequest, OperationId, RawHandle, TrapResultWords,
+        MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS,
+        MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
+        MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT,
+        MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT,
+        MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT, MEMORY_CONTROL_PROJECT_DESCRIPTOR_WORDS,
+        MEMORY_CONTROL_RESERVATION_DESCRIPTOR_WORDS,
+        MEMORY_CONTROL_RIGHT_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
+        MEMORY_CONTROL_RIGHT_CANCEL_DEVICE_LAYOUT, MEMORY_CONTROL_RIGHT_OBSERVE_DEVICE_LAYOUT,
+        MEMORY_CONTROL_RIGHT_PROJECT_DEVICE_LAYOUT,
+    },
 };
 
 use crate::{
-    capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef},
+    boot_generation_ledger::BootGenerationLedger,
+    capability::{
+        map_grant_use_error, HandleTable, HandleTableSnapshotId, ObjectAccess, ObjectRef,
+        BUFFER_READ,
+    },
     lifecycle::{
         AddressSpaceId, BootGenerationId, ExecutionSubject, LifecycleEpoch, PermitIssuer,
-        RootRoleId, StartFact,
+        ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId, StartCommitAuthority,
+        StartFact,
     },
 };
 
@@ -427,6 +444,251 @@ impl MemoryControlAuthority {
         }
     }
 
+    /// Host-testable MemoryControl v1 mechanism used by the production trap composite. The
+    /// caller must supply the Active ledger generation and current Live StartFact from the same
+    /// outer runtime gate; this method then rebinds both to the exact active type-20 object before
+    /// it reads the immutable descriptor Buffer.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub fn dispatch_device_layout<
+        O: ObjectAccess,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const CALLER_HANDLES: usize,
+    >(
+        &self,
+        ledger: &BootGenerationLedger,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        current_start: StartFact,
+        caller_table: &HandleTable<CALLER_HANDLES>,
+        objects: &O,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> TrapResultWords {
+        let result = self.dispatch_device_layout_inner(
+            lifecycle,
+            current_start,
+            caller_table,
+            objects,
+            request,
+            now,
+            |active| ledger.validate_active_memory_control(active),
+        );
+        match result {
+            Ok(words) => TrapResultWords {
+                words: [KernelStatus::Success as u64, words[0], words[1], words[2]],
+            },
+            Err(status) => TrapResultWords {
+                words: [status as u64, 0, 0, 0],
+            },
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn dispatch_device_layout_inner<
+        O: ObjectAccess,
+        V: FnOnce(ActiveMemoryControlFact) -> Result<(), KernelStatus>,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const CALLER_HANDLES: usize,
+    >(
+        &self,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        current_start: StartFact,
+        caller_table: &HandleTable<CALLER_HANDLES>,
+        objects: &O,
+        request: CapInvokeRequest,
+        now: Deadline,
+        validate_active: V,
+    ) -> Result<[u64; 3], KernelStatus> {
+        validate_request_shape(request, now)?;
+        let (required_right, descriptor_words) = operation_contract(request.control.operation())?;
+        let capability =
+            *caller_table.resolve(request.target, HandleType::MemoryControl, required_right)?;
+        let requested_deadline =
+            Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
+        let current_revocation = self.current_revocation_for(capability.object)?;
+        capability
+            .grant
+            .permits(required_right, requested_deadline, 0, current_revocation)
+            .map_err(map_grant_use_error)?;
+        let active = self.active_fact(capability.object, current_start)?;
+        validate_active(active)?;
+
+        let descriptor =
+            *caller_table.resolve(request.descriptor, HandleType::Buffer, BUFFER_READ)?;
+        descriptor
+            .grant
+            .permits(
+                BUFFER_READ,
+                now,
+                0,
+                objects.current_revocation(descriptor.object)?,
+            )
+            .map_err(map_grant_use_error)?;
+        let descriptor_bytes = descriptor_words
+            .checked_mul(core::mem::size_of::<u64>())
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if objects.buffer_len(descriptor.object)? != descriptor_bytes {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mut bytes =
+            [0u8; MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS * core::mem::size_of::<u64>()];
+        objects.read_buffer_exact(descriptor.object, &mut bytes[..descriptor_bytes])?;
+        let mut words = [0u64; MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS];
+        for (index, chunk) in bytes[..descriptor_bytes].chunks_exact(8).enumerate() {
+            words[index] = u64::from_le_bytes(
+                chunk
+                    .try_into()
+                    .expect("MemoryControl descriptor words are exact 8-byte chunks"),
+            );
+        }
+        let decoded = MemoryControlDeviceLayoutRequest::decode(
+            request.control.operation(),
+            &words[..descriptor_words],
+        )?;
+        capability
+            .grant
+            .permits(
+                required_right,
+                requested_deadline,
+                decoded.operation_units(),
+                current_revocation,
+            )
+            .map_err(map_grant_use_error)?;
+
+        match decoded {
+            MemoryControlDeviceLayoutRequest::Project {
+                address_space,
+                reservation,
+                gva,
+                length,
+                writable,
+            } => {
+                lifecycle.project_device_layout_reservation(
+                    address_space_id(address_space)?,
+                    reservation,
+                    gva,
+                    length,
+                    writable,
+                )?;
+                Ok([0; 3])
+            }
+            MemoryControlDeviceLayoutRequest::Cancel {
+                address_space,
+                reservation,
+            } => {
+                lifecycle.release_unconsumed_device_layout_reservation(
+                    address_space_id(address_space)?,
+                    reservation,
+                )?;
+                Ok([0; 3])
+            }
+            MemoryControlDeviceLayoutRequest::Observe {
+                address_space,
+                reservation,
+            } => Ok(lifecycle
+                .observe_device_layout_reservation(address_space_id(address_space)?, reservation)?
+                .to_result_words()),
+            MemoryControlDeviceLayoutRequest::AcknowledgeRelease {
+                address_space,
+                reservation,
+            } => {
+                lifecycle.acknowledge_device_layout_release(
+                    address_space_id(address_space)?,
+                    reservation,
+                )?;
+                Ok([0; 3])
+            }
+        }
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn dispatch_device_layout_for_test<
+        O: ObjectAccess,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const CALLER_HANDLES: usize,
+    >(
+        &self,
+        active_generation: BootGenerationId,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        current_start: StartFact,
+        caller_table: &HandleTable<CALLER_HANDLES>,
+        objects: &O,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> TrapResultWords {
+        let result = self.dispatch_device_layout_inner(
+            lifecycle,
+            current_start,
+            caller_table,
+            objects,
+            request,
+            now,
+            |active| {
+                if active.generation() == active_generation {
+                    Ok(())
+                } else {
+                    Err(KernelStatus::StalePermit)
+                }
+            },
+        );
+        match result {
+            Ok(words) => TrapResultWords {
+                words: [KernelStatus::Success as u64, words[0], words[1], words[2]],
+            },
+            Err(status) => TrapResultWords {
+                words: [status as u64, 0, 0, 0],
+            },
+        }
+    }
+
     pub(crate) fn preflight_revoke(
         &self,
         object: ObjectRef,
@@ -550,6 +812,56 @@ impl MemoryControlAuthority {
     }
 }
 
+fn validate_request_shape(request: CapInvokeRequest, now: Deadline) -> Result<(), KernelStatus> {
+    if request.control.mode() != InvokeMode::Blocking
+        || request.control.inline_count() != 0
+        || request.control.attachment_count() != 0
+        || request.inline_words != [0, 0]
+        || request.descriptor == RawHandle::INVALID
+        || !request.deadline.is_well_formed()
+        || request.deadline.clock_epoch == 0
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    if request.deadline.clock_epoch != now.clock_epoch {
+        return Err(KernelStatus::ClockEpochMismatch);
+    }
+    if request.deadline.ticks < now.ticks {
+        return Err(KernelStatus::DeadlineExceeded);
+    }
+    Ok(())
+}
+
+fn operation_contract(operation: OperationId) -> Result<(Rights, usize), KernelStatus> {
+    let (right, words) = match operation {
+        MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT => (
+            MEMORY_CONTROL_RIGHT_PROJECT_DEVICE_LAYOUT,
+            MEMORY_CONTROL_PROJECT_DESCRIPTOR_WORDS,
+        ),
+        MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT => (
+            MEMORY_CONTROL_RIGHT_CANCEL_DEVICE_LAYOUT,
+            MEMORY_CONTROL_RESERVATION_DESCRIPTOR_WORDS,
+        ),
+        MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT => (
+            MEMORY_CONTROL_RIGHT_OBSERVE_DEVICE_LAYOUT,
+            MEMORY_CONTROL_RESERVATION_DESCRIPTOR_WORDS,
+        ),
+        MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE => (
+            MEMORY_CONTROL_RIGHT_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
+            MEMORY_CONTROL_RESERVATION_DESCRIPTOR_WORDS,
+        ),
+        _ => return Err(KernelStatus::UnsupportedOperation),
+    };
+    Ok((Rights::from_bits(right), words))
+}
+
+fn address_space_id(
+    identity: MemoryControlAddressSpaceIdentity,
+) -> Result<AddressSpaceId, KernelStatus> {
+    AddressSpaceId::new(identity.slot(), identity.generation())
+        .ok_or(KernelStatus::InvalidDescriptor)
+}
+
 impl Default for MemoryControlAuthority {
     fn default() -> Self {
         Self::new()
@@ -628,13 +940,22 @@ mod tests {
     use crate::{
         capability::HandleTable,
         lifecycle::{
-            BoundExecutionContext, InitialGrantDigest, LaunchOperationId, PackageInstanceId,
-            WorkspaceId,
+            testutil, AssemblyRevision, BoundExecutionContext, InitialGrantDigest,
+            LaunchOperationId, NoopPublication, PackageInstanceId, WorkspaceId,
         },
+        objects::ObjectAuthority,
+    };
+    use security::{GrantBounds, GrantCeiling};
+    use shared::kernel_abi::{
+        AbsoluteDeadline, CapInvokeControl, MemoryControlDeviceLayoutObservation,
+        MemoryControlDeviceLayoutPhase, VirtualLayoutReservationId, MEMORY_CONTROL_KNOWN_RIGHTS,
+        MEMORY_CONTROL_PAGE_BYTES,
     };
 
     const REGISTRY: [u8; 32] = [0x5a; 32];
     const ROOT_INDEX: u32 = 1;
+    type Life = StartCommitAuthority<2, 2, 2, 4, 2, 2, NoopPublication, 34>;
+    type Objects = ObjectAuthority<8, 64, 1, 1>;
 
     fn boot_identity() -> (
         BootGenerationId,
@@ -691,6 +1012,70 @@ mod tests {
         let snapshot = HandleTable::<4>::new().snapshot_id();
         authority.commit_initial_table_binding(object, snapshot);
         (authority, object, snapshot)
+    }
+
+    fn grant(rights: Rights, budget: u64, revocation: RevocationStamp) -> GrantCeiling {
+        GrantCeiling::new(
+            GrantBounds::new(rights, Deadline::new(200, 3), budget, 0),
+            revocation,
+        )
+    }
+
+    fn start_live_target(lifecycle: &mut Life, objects: &mut Objects) -> StartFact {
+        let launch = LaunchOperationId::new(70).unwrap();
+        let assembly = AssemblyRevision::new(71).unwrap();
+        let authority = lifecycle
+            .mint_launch_authority(testutil::fixture_scope(72))
+            .unwrap();
+        let space = lifecycle
+            .mint_sealed_address_space(testutil::fixture_layout(launch, assembly))
+            .unwrap();
+        let words = testutil::fixture_words(launch, assembly, 72);
+        let mut source = HandleTable::<4>::new();
+        let prepared =
+            testutil::prepare_launch(lifecycle, &mut source, authority, space, &words).unwrap();
+        let permit =
+            testutil::resolve_ref(&source, prepared.permit, HandleType::StartPermit).unwrap();
+        let plan = lifecycle
+            .start_commit_preflight(&mut source, permit, objects, Deadline::new(50, 3))
+            .unwrap();
+        lifecycle.commit_start(&mut source, plan);
+        let process =
+            testutil::resolve_ref(&source, prepared.process, HandleType::Process).unwrap();
+        lifecycle.start_fact(process).unwrap()
+    }
+
+    fn issue_descriptor<const N: usize>(
+        objects: &mut Objects,
+        table: &mut HandleTable<N>,
+        request: MemoryControlDeviceLayoutRequest,
+    ) -> RawHandle {
+        let words = request.to_words();
+        let mut bytes = [0u8; MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS * 8];
+        for (index, word) in words[..request.word_count()].iter().enumerate() {
+            bytes[index * 8..index * 8 + 8].copy_from_slice(&word.to_le_bytes());
+        }
+        let object = objects
+            .mint_buffer(&bytes[..request.word_count() * 8])
+            .unwrap();
+        let revocation = objects.current_revocation(object).unwrap();
+        table
+            .issue(object, grant(BUFFER_READ, 0, revocation))
+            .unwrap()
+    }
+
+    fn invoke_request(
+        target: RawHandle,
+        descriptor: RawHandle,
+        operation: OperationId,
+    ) -> CapInvokeRequest {
+        CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(operation, InvokeMode::Blocking, 0, 0).unwrap(),
+            deadline: AbsoluteDeadline::new(100, 3),
+            inline_words: [0, 0],
+            descriptor,
+        }
     }
 
     #[test]
@@ -759,6 +1144,298 @@ mod tests {
         assert_eq!(
             authority.active_fact(object, wrong_start),
             Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn active_dispatch_projects_observes_cancels_and_acknowledges_exact_reservation() {
+        let mut lifecycle = Life::new(NoopPublication::new());
+        let mut objects = Objects::new();
+        let target = start_live_target(&mut lifecycle, &mut objects);
+        let (mut control, object, _) = prepared_authority();
+        let mm_start = start_fact(17);
+        let activation = control
+            .preflight_activate(object, mm_start, REGISTRY)
+            .unwrap();
+        control.commit_activate(activation);
+
+        let mut table = HandleTable::<8>::new();
+        let control_handle = table
+            .issue(
+                object,
+                grant(
+                    Rights::from_bits(MEMORY_CONTROL_KNOWN_RIGHTS),
+                    8,
+                    control.current_revocation(object).unwrap(),
+                ),
+            )
+            .unwrap();
+        let address_space = MemoryControlAddressSpaceIdentity::new(
+            target.address_space.slot,
+            target.address_space.generation,
+        )
+        .unwrap();
+        let reservation = VirtualLayoutReservationId::new(0, 1).unwrap();
+        let project = MemoryControlDeviceLayoutRequest::Project {
+            address_space,
+            reservation,
+            gva: 0x1000_0000,
+            length: MEMORY_CONTROL_PAGE_BYTES,
+            writable: true,
+        };
+        let project_descriptor = issue_descriptor(&mut objects, &mut table, project);
+        let projected = control.dispatch_device_layout_for_test(
+            BootGenerationId::new(7).unwrap(),
+            &mut lifecycle,
+            mm_start,
+            &table,
+            &objects,
+            invoke_request(control_handle, project_descriptor, project.operation()),
+            Deadline::new(50, 3),
+        );
+        assert_eq!(projected.words, [KernelStatus::Success as u64, 0, 0, 0]);
+
+        let over_budget_reservation = VirtualLayoutReservationId::new(1, 1).unwrap();
+        let over_budget = MemoryControlDeviceLayoutRequest::Project {
+            address_space,
+            reservation: over_budget_reservation,
+            gva: 0x2000_0000,
+            length: 9 * MEMORY_CONTROL_PAGE_BYTES,
+            writable: false,
+        };
+        let over_budget_descriptor = issue_descriptor(&mut objects, &mut table, over_budget);
+        assert_eq!(
+            control
+                .dispatch_device_layout_for_test(
+                    BootGenerationId::new(7).unwrap(),
+                    &mut lifecycle,
+                    mm_start,
+                    &table,
+                    &objects,
+                    invoke_request(
+                        control_handle,
+                        over_budget_descriptor,
+                        over_budget.operation()
+                    ),
+                    Deadline::new(50, 3),
+                )
+                .words[0],
+            KernelStatus::OperationDenied as u64
+        );
+        assert_eq!(
+            lifecycle
+                .observe_device_layout_reservation(target.address_space, over_budget_reservation,),
+            Err(KernelStatus::StalePermit)
+        );
+
+        let observe = MemoryControlDeviceLayoutRequest::Observe {
+            address_space,
+            reservation,
+        };
+        let observe_descriptor = issue_descriptor(&mut objects, &mut table, observe);
+        let observed = control.dispatch_device_layout_for_test(
+            BootGenerationId::new(7).unwrap(),
+            &mut lifecycle,
+            mm_start,
+            &table,
+            &objects,
+            invoke_request(control_handle, observe_descriptor, observe.operation()),
+            Deadline::new(50, 3),
+        );
+        assert_eq!(observed.words[0], KernelStatus::Success as u64);
+        assert_eq!(
+            MemoryControlDeviceLayoutObservation::from_result_words([
+                observed.words[1],
+                observed.words[2],
+                observed.words[3],
+            ])
+            .unwrap()
+            .phase,
+            MemoryControlDeviceLayoutPhase::DeviceReserved
+        );
+
+        let cancel = MemoryControlDeviceLayoutRequest::Cancel {
+            address_space,
+            reservation,
+        };
+        let cancel_descriptor = issue_descriptor(&mut objects, &mut table, cancel);
+        assert_eq!(
+            control
+                .dispatch_device_layout_for_test(
+                    BootGenerationId::new(7).unwrap(),
+                    &mut lifecycle,
+                    mm_start,
+                    &table,
+                    &objects,
+                    invoke_request(control_handle, cancel_descriptor, cancel.operation()),
+                    Deadline::new(50, 3),
+                )
+                .words,
+            [KernelStatus::Success as u64, 0, 0, 0]
+        );
+        let released = control.dispatch_device_layout_for_test(
+            BootGenerationId::new(7).unwrap(),
+            &mut lifecycle,
+            mm_start,
+            &table,
+            &objects,
+            invoke_request(control_handle, observe_descriptor, observe.operation()),
+            Deadline::new(50, 3),
+        );
+        assert_eq!(
+            MemoryControlDeviceLayoutObservation::from_result_words([
+                released.words[1],
+                released.words[2],
+                released.words[3],
+            ])
+            .unwrap()
+            .phase,
+            MemoryControlDeviceLayoutPhase::Released
+        );
+
+        let acknowledge = MemoryControlDeviceLayoutRequest::AcknowledgeRelease {
+            address_space,
+            reservation,
+        };
+        let acknowledge_descriptor = issue_descriptor(&mut objects, &mut table, acknowledge);
+        assert_eq!(
+            control
+                .dispatch_device_layout_for_test(
+                    BootGenerationId::new(7).unwrap(),
+                    &mut lifecycle,
+                    mm_start,
+                    &table,
+                    &objects,
+                    invoke_request(
+                        control_handle,
+                        acknowledge_descriptor,
+                        acknowledge.operation(),
+                    ),
+                    Deadline::new(50, 3),
+                )
+                .words,
+            [KernelStatus::Success as u64, 0, 0, 0]
+        );
+        let replay = control.dispatch_device_layout_for_test(
+            BootGenerationId::new(7).unwrap(),
+            &mut lifecycle,
+            mm_start,
+            &table,
+            &objects,
+            invoke_request(
+                control_handle,
+                acknowledge_descriptor,
+                acknowledge.operation(),
+            ),
+            Deadline::new(50, 3),
+        );
+        assert_eq!(replay.words, [KernelStatus::Success as u64, 0, 0, 0]);
+    }
+
+    #[test]
+    fn dispatch_rejects_inactive_or_wrong_generation_before_descriptor_resolution() {
+        let mut lifecycle = Life::new(NoopPublication::new());
+        let mut objects = Objects::new();
+        start_live_target(&mut lifecycle, &mut objects);
+        let (mut control, object, _) = prepared_authority();
+        let mm_start = start_fact(17);
+        let mut table = HandleTable::<4>::new();
+        let control_handle = table
+            .issue(
+                object,
+                grant(
+                    Rights::from_bits(MEMORY_CONTROL_KNOWN_RIGHTS),
+                    8,
+                    control.current_revocation(object).unwrap(),
+                ),
+            )
+            .unwrap();
+        let absent_descriptor = RawHandle::new(3, 1, HandleType::Buffer).unwrap();
+        let request = invoke_request(
+            control_handle,
+            absent_descriptor,
+            MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT,
+        );
+        assert_eq!(
+            control
+                .dispatch_device_layout_for_test(
+                    BootGenerationId::new(7).unwrap(),
+                    &mut lifecycle,
+                    mm_start,
+                    &table,
+                    &objects,
+                    request,
+                    Deadline::new(50, 3),
+                )
+                .words[0],
+            KernelStatus::WrongState as u64
+        );
+
+        let activation = control
+            .preflight_activate(object, mm_start, REGISTRY)
+            .unwrap();
+        control.commit_activate(activation);
+        assert_eq!(
+            control
+                .dispatch_device_layout_for_test(
+                    BootGenerationId::new(8).unwrap(),
+                    &mut lifecycle,
+                    mm_start,
+                    &table,
+                    &objects,
+                    request,
+                    Deadline::new(50, 3),
+                )
+                .words[0],
+            KernelStatus::StalePermit as u64
+        );
+
+        let mut expired = request;
+        expired.deadline = AbsoluteDeadline::new(49, 3);
+        assert_eq!(
+            control
+                .dispatch_device_layout_for_test(
+                    BootGenerationId::new(7).unwrap(),
+                    &mut lifecycle,
+                    mm_start,
+                    &table,
+                    &objects,
+                    expired,
+                    Deadline::new(50, 3),
+                )
+                .words[0],
+            KernelStatus::DeadlineExceeded as u64
+        );
+
+        let mut observe_only = HandleTable::<2>::new();
+        let observe_handle = observe_only
+            .issue(
+                object,
+                grant(
+                    Rights::from_bits(MEMORY_CONTROL_RIGHT_OBSERVE_DEVICE_LAYOUT),
+                    1,
+                    control.current_revocation(object).unwrap(),
+                ),
+            )
+            .unwrap();
+        let unauthorized_project = invoke_request(
+            observe_handle,
+            absent_descriptor,
+            MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT,
+        );
+        assert_eq!(
+            control
+                .dispatch_device_layout_for_test(
+                    BootGenerationId::new(7).unwrap(),
+                    &mut lifecycle,
+                    mm_start,
+                    &observe_only,
+                    &objects,
+                    unauthorized_project,
+                    Deadline::new(50, 3),
+                )
+                .words[0],
+            KernelStatus::OperationDenied as u64
         );
     }
 
