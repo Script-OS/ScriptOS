@@ -4,13 +4,16 @@
 //! those kernel-private authorities and makes their ordering/binding mechanically checkable.  No
 //! type here is decoded from Native ABI or IPC, and none of the receipts is a capability.
 
+use core::mem::MaybeUninit;
+
 use shared::{
     boot_bundle::{BootBundleSourceRollbackReceipt, MAX_BOOT_ROOTS},
     boot_kernel::boot_generation_materialized_digest,
     device_gateway::DeviceGatewayOperationId,
+    invocation_policy::MAX_INVOCATION_POLICY_RULES_PER_SET,
     kernel_abi::{
-        HandleType, KernelStatus, MmInitializationFailureStage, START_PERMIT_READY_COMMIT_ELIGIBLE,
-        START_PERMIT_READY_MASK, START_PERMIT_READY_TERMINAL,
+        HandleType, InvokeMode, KernelStatus, MmInitializationFailureStage,
+        START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_MASK, START_PERMIT_READY_TERMINAL,
     },
 };
 
@@ -27,7 +30,10 @@ use crate::{
     boot_private_handoff::{
         BootInventoryBoundReceipt, BootInventoryFailedReceipt, BootInventoryFrozenReceipt,
     },
-    capability::{HandleTableSnapshotId, ObjectRef},
+    capability::{HandleTableSnapshotId, ObjectRef, TransferRequest},
+    invocation::{InvocationPolicyAuthorization, InvocationRequest},
+    invocation_policy::InvocationPolicyRegistry,
+    ipc_core::{InterfacePolicyAccess, InvocationCallKind},
     lifecycle::{
         AddressSpaceId, BootGenerationId, BoundExecutionContext, ExecutionSubject, LifecycleEpoch,
         PermitIssuer, PreparedBootRootReady, RootRoleId, StartFact, TerminationFact,
@@ -42,6 +48,15 @@ const RESIDENT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootResidentRootSet v1\0";
 const PM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootPmHandoff v1\0";
 const MM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmHandoffCommit v1\0";
 const MM_MEMORY_CONTROL_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmMemoryControl v1\0";
+
+/// Current M1 build profile: every production Endpoint can bind one complete immutable policy
+/// set, and every set can consume the shared canonical maximum rule count. These are kernel
+/// storage capacities, not Native ABI constants.
+pub const BOOT_GENERATION_POLICY_SETS: usize = MAX_BOOT_ROOTS;
+pub const BOOT_GENERATION_POLICY_RULES: usize =
+    BOOT_GENERATION_POLICY_SETS * MAX_INVOCATION_POLICY_RULES_PER_SET;
+type BootGenerationPolicyRegistry =
+    InvocationPolicyRegistry<BOOT_GENERATION_POLICY_SETS, BOOT_GENERATION_POLICY_RULES>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootGenerationPhase {
@@ -873,6 +888,22 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
         self.generation
     }
 
+    /// Exact generation-owned policy registry used by boot Endpoint producers. The registry is
+    /// not supplied by the materializer caller and cannot outlive this ledger borrow.
+    pub(crate) fn invocation_policies(
+        &self,
+    ) -> Result<&BootGenerationPolicyRegistry, BootGenerationLedgerError> {
+        self.ledger.invocation_policies(self.generation)
+    }
+
+    /// Mutable producer view available only while this source-owning materialization transaction
+    /// remains live. Runtime dispatch receives no mutable registry access.
+    pub(crate) fn invocation_policies_mut(
+        &mut self,
+    ) -> Result<&mut BootGenerationPolicyRegistry, BootGenerationLedgerError> {
+        self.ledger.invocation_policies_mut(self.generation)
+    }
+
     pub fn blueprint(&self) -> BootGenerationBlueprint {
         self.source
             .as_ref()
@@ -1002,6 +1033,8 @@ pub struct BootGenerationLedger {
     phase: BootGenerationPhase,
     transition_sequence: u64,
     generation: Option<BootGenerationId>,
+    policy_generation: Option<BootGenerationId>,
+    invocation_policies: MaybeUninit<BootGenerationPolicyRegistry>,
     source_lease: Option<shared::boot_bundle::BootBundleSourceLeaseReceipt>,
     blueprint: Option<BootGenerationBlueprint>,
     inventory_bound: Option<BootInventoryBoundReceipt>,
@@ -1040,6 +1073,8 @@ impl BootGenerationLedger {
             phase: BootGenerationPhase::Empty,
             transition_sequence: 0,
             generation: None,
+            policy_generation: None,
+            invocation_policies: MaybeUninit::uninit(),
             source_lease: None,
             blueprint: None,
             inventory_bound: None,
@@ -1077,6 +1112,19 @@ impl BootGenerationLedger {
         self.generation
     }
 
+    #[cfg(test)]
+    pub(crate) fn invocation_policy_state(&self) -> Option<(BootGenerationId, usize, usize)> {
+        let generation = self.policy_generation?;
+        let policies = self
+            .invocation_policies(generation)
+            .expect("published policy generation must match the ledger");
+        Some((
+            generation,
+            policies.installed_sets(),
+            policies.installed_rules(),
+        ))
+    }
+
     /// Observe the generation only while this M1 owner admits ordinary runtime operations.
     ///
     /// This value is not authority and does not validate a caller identity. The production
@@ -1087,7 +1135,11 @@ impl BootGenerationLedger {
         if self.phase != BootGenerationPhase::Active {
             return Err(KernelStatus::UnsupportedOperation);
         }
-        self.generation.ok_or(KernelStatus::UnsupportedOperation)
+        let generation = self.generation.ok_or(KernelStatus::UnsupportedOperation)?;
+        if self.policy_generation != Some(generation) {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(generation)
     }
 
     pub fn begin<'source>(
@@ -1100,7 +1152,7 @@ impl BootGenerationLedger {
             BootGenerationMaterializationSource<'source>,
         ),
     > {
-        if self.phase != BootGenerationPhase::Empty {
+        if self.phase != BootGenerationPhase::Empty || self.policy_generation.is_some() {
             return Err((BootGenerationLedgerError::Busy, source));
         }
         let raw = match self.next_generation {
@@ -1115,6 +1167,8 @@ impl BootGenerationLedger {
         if source_lease.source_lease_epoch() <= self.last_source_lease_epoch {
             return Err((BootGenerationLedgerError::StaleSourceLease, source));
         }
+        BootGenerationPolicyRegistry::init_into(&mut self.invocation_policies, generation);
+        self.policy_generation = Some(generation);
         self.next_generation = raw.checked_add(1);
         self.last_source_lease_epoch = source_lease.source_lease_epoch();
         self.blueprint = Some(source.blueprint());
@@ -3545,6 +3599,19 @@ impl BootGenerationLedger {
     }
 
     fn clear_prepublication(&mut self) {
+        let generation = self
+            .generation
+            .expect("prepublication generation must own one policy registry");
+        assert_eq!(
+            self.policy_generation,
+            Some(generation),
+            "prepublication rollback cannot clear a detached policy registry"
+        );
+        // SAFETY: exact-generation begin initialized the slot and `policy_generation` remains
+        // Some until this one terminal clear. Repeated rollback acknowledgments return before
+        // entering this method.
+        unsafe { self.invocation_policies.assume_init_drop() };
+        self.policy_generation = None;
         self.phase = BootGenerationPhase::Empty;
         self.bump_transition();
         self.generation = None;
@@ -3573,6 +3640,30 @@ impl BootGenerationLedger {
         self.ready_failure_facts = [None; MAX_BOOT_ROOTS];
     }
 
+    fn invocation_policies(
+        &self,
+        generation: BootGenerationId,
+    ) -> Result<&BootGenerationPolicyRegistry, BootGenerationLedgerError> {
+        if self.policy_generation != Some(generation) || self.generation != Some(generation) {
+            return Err(BootGenerationLedgerError::WrongGeneration);
+        }
+        // SAFETY: matching `policy_generation` is published only after `init_into` completes and
+        // is cleared before the storage may become uninitialized again.
+        Ok(unsafe { self.invocation_policies.assume_init_ref() })
+    }
+
+    fn invocation_policies_mut(
+        &mut self,
+        generation: BootGenerationId,
+    ) -> Result<&mut BootGenerationPolicyRegistry, BootGenerationLedgerError> {
+        if self.policy_generation != Some(generation) || self.generation != Some(generation) {
+            return Err(BootGenerationLedgerError::WrongGeneration);
+        }
+        // SAFETY: same invariant as `invocation_policies`; the exclusive ledger borrow also makes
+        // the registry borrow unique.
+        Ok(unsafe { self.invocation_policies.assume_init_mut() })
+    }
+
     fn enter_unhealthy(
         &mut self,
         root_index: u32,
@@ -3586,6 +3677,40 @@ impl BootGenerationLedger {
         self.phase = BootGenerationPhase::Unhealthy;
         self.bump_transition();
         self.health().expect("unhealthy generation has health")
+    }
+}
+
+impl InterfacePolicyAccess for BootGenerationLedger {
+    fn authorize(
+        &self,
+        publication: crate::endpoint::EndpointPublication,
+        request: InvocationRequest,
+        attachments: &[TransferRequest],
+        mode: InvokeMode,
+        call_kind: InvocationCallKind,
+    ) -> Result<InvocationPolicyAuthorization, KernelStatus> {
+        let generation = self.active_runtime_generation()?;
+        let policies = self
+            .invocation_policies(generation)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        InterfacePolicyAccess::authorize(
+            policies,
+            publication,
+            request,
+            attachments,
+            mode,
+            call_kind,
+        )
+    }
+}
+
+impl Drop for BootGenerationLedger {
+    fn drop(&mut self) {
+        if self.policy_generation.is_some() {
+            // SAFETY: the generation marker is installed only after complete in-place
+            // initialization and is cleared whenever prepublication rollback consumes it.
+            unsafe { self.invocation_policies.assume_init_drop() };
+        }
     }
 }
 
@@ -3866,6 +3991,12 @@ const fn digest_is_zero(digest: &[u8; 32]) -> bool {
 #[cfg(test)]
 mod runtime_gate_tests {
     use super::*;
+    use crate::{
+        endpoint::EndpointPublication,
+        invocation::{InvocationBudgetSet, InvocationPolicyDecision},
+        invocation_policy::{InvocationPolicyRule, InvocationPolicySetKey},
+    };
+    use shared::kernel_abi::{OperationId, MAX_DESCRIPTOR_WORDS, MAX_INLINE_WORDS};
 
     #[test]
     fn ordinary_runtime_generation_exists_only_while_active() {
@@ -3877,10 +4008,113 @@ mod runtime_gate_tests {
         );
         ledger.generation = Some(generation);
         ledger.phase = BootGenerationPhase::Active;
+        assert_eq!(
+            ledger.active_runtime_generation(),
+            Err(KernelStatus::StalePermit)
+        );
+        BootGenerationPolicyRegistry::init_into(&mut ledger.invocation_policies, generation);
+        ledger.policy_generation = Some(generation);
         assert_eq!(ledger.active_runtime_generation(), Ok(generation));
         ledger.phase = BootGenerationPhase::Unhealthy;
         assert_eq!(
             ledger.active_runtime_generation(),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+    }
+
+    #[test]
+    fn ledger_policy_facet_is_read_only_and_active_generation_gated() {
+        let generation = BootGenerationId::new(19).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        ledger.generation = Some(generation);
+        BootGenerationPolicyRegistry::init_into(&mut ledger.invocation_policies, generation);
+        ledger.policy_generation = Some(generation);
+        ledger.phase = BootGenerationPhase::BlueprintDerived;
+
+        let publication = EndpointPublication {
+            package_instance_id: [1, 0],
+            workspace_id: [2, 0],
+            interface_id: [3, 4],
+            interface_revision: 5,
+            operation_set_id: 6,
+            invocation_policy_id: 7,
+        };
+        let decision = InvocationPolicyDecision {
+            operation_units: 1,
+            maximum_call_ticks: 10,
+            reservation: InvocationBudgetSet::new(1, 0, 0, 0),
+            per_origin_outstanding_limit: 1,
+            per_origin_budget_limit: InvocationBudgetSet::new(1, 0, 0, 0),
+            maximum_delegation_depth: 0,
+        };
+        let rule = InvocationPolicyRule::new(
+            OperationId(8),
+            InvokeMode::Start,
+            InvocationCallKind::Own,
+            0,
+            0,
+            0,
+            0,
+            0,
+            InvocationPolicyRule::empty_attachments(),
+            decision,
+        );
+        let seal = ledger
+            .invocation_policies_mut(generation)
+            .unwrap()
+            .install_set(
+                PermitIssuer::BootServiceSet { generation },
+                InvocationPolicySetKey::from_publication(publication),
+                &[rule],
+            )
+            .unwrap();
+        let request = InvocationRequest {
+            expected_interface_revision: publication.interface_revision,
+            operation: OperationId(8),
+            inline_count: 0,
+            inline: [0; MAX_INLINE_WORDS as usize],
+            descriptor_word_count: 0,
+            descriptor_words: [0; MAX_DESCRIPTOR_WORDS as usize],
+            attachment_count: 0,
+        };
+        assert_eq!(
+            InterfacePolicyAccess::authorize(
+                &ledger,
+                publication,
+                request,
+                &[],
+                InvokeMode::Start,
+                InvocationCallKind::Own,
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+
+        ledger.phase = BootGenerationPhase::Active;
+        assert_eq!(
+            InterfacePolicyAccess::authorize(
+                &ledger,
+                publication,
+                request,
+                &[],
+                InvokeMode::Start,
+                InvocationCallKind::Own,
+            ),
+            Ok(InvocationPolicyAuthorization {
+                decision,
+                policy_set_digest: seal.digest(),
+            })
+        );
+
+        ledger.phase = BootGenerationPhase::Unhealthy;
+        assert_eq!(
+            InterfacePolicyAccess::authorize(
+                &ledger,
+                publication,
+                request,
+                &[],
+                InvokeMode::Start,
+                InvocationCallKind::Own,
+            ),
             Err(KernelStatus::UnsupportedOperation)
         );
     }

@@ -36,7 +36,7 @@ use sos_kernel::lifecycle::{
 use sos_kernel::objects::ObjectAuthority;
 use sos_kernel::reply::ReplyArena;
 use sos_kernel::{
-    boot_generation_ledger::BootGenerationLedger,
+    boot_generation_ledger::{BootGenerationLedger, BOOT_GENERATION_POLICY_SETS},
     capability::{HandleTable, MAX_HANDLES_PER_PROCESS},
     wait::{ThreadKey, WaitCore},
     MemoryControlAuthority,
@@ -565,7 +565,7 @@ static KERNEL_STACKS: KernelStacks = KernelStacks(UnsafeCell::new(
 /// 固定拓扑。machine policy/bundle capacity preflight 只能接受落在本 build profile 内的
 /// root graph；扩大 profile 必须与 kernel image/BSS、resident reserve 和 fault/recovery
 /// 预算一起重新验证。
-const PRODUCTION_ENDPOINTS: usize = MAX_BOOT_ROOTS;
+const PRODUCTION_ENDPOINTS: usize = BOOT_GENERATION_POLICY_SETS;
 const PRODUCTION_ENDPOINT_QUEUE_UNITS: usize = MAX_BOOT_ENDPOINT_QUEUE_UNITS as usize;
 const PRODUCTION_INVOCATIONS_PER_THREAD: usize = 2;
 const PRODUCTION_INVOCATIONS: usize = MAX_THREADS * PRODUCTION_INVOCATIONS_PER_THREAD;

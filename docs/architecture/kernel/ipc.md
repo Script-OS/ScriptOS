@@ -803,6 +803,24 @@ set；同 key+同 digest 是 exact-idempotent，同 key+不同 digest 是 genera
 Assembler/boot producer 必须在发布任何 Endpoint 前预留这份有限容量，容量不足只允许整次激活
 失败或创建新 generation，不能让不受信调用通过反复发布/撤销耗尽 registry。
 
+registry 不另设一个可独立启动、替换或清空的 production singleton。M1 由唯一
+`BootGenerationLedger` 直接持有一个未绑定的固定容量槽：只有 `Empty -> BlueprintDerived` 的
+成功 `begin` 才按 kernel 选出的 exact `BootGenerationId` 原地构造 registry；materialization
+transaction 只能访问这个内嵌实例，不能接收调用者传入的 registry。任何 begin 前置检查失败都不
+创建实例；transaction 提前结束也不释放实例，因为 source lease 与整代 rollback 仍未闭合。
+pre-publication 失败只有在 materializer actual cleanup receipt 与 HiveBase `InventoryFailed`
+终态回执全部核对成功后，才能在同一 ledger 提交中销毁 registry 并回到 `Empty`。`Active` 或
+`Unhealthy` 的 registry 在 M1 不支持单独 reset/replacement，只随整机 generation teardown 回收。
+因此不存在 policy owner 与 boot ledger 的 ABA 窗口，也不存在“ledger 已换代、旧 policy 仍可查”
+的状态。运行期 dispatcher 只能从同一次对 ledger/IPC authority 的联合借用取得只读 registry，且
+必须先证明 ledger=`Active`、registry generation 与 active generation 全等；不得导出长期
+`&mut`、缓存 raw pointer，或把 registry digest/slot 当作 capability。
+
+当前 M1 kernel build profile 预留 16 个 policy sets 与 256 条 pooled rules，并让 production
+Endpoint capacity 直接取同一 set ceiling。这里的两个数只约束本 kernel image 的常驻容量，不是
+Native ABI、package format 或未来 machine profile 的固定上限；扩大它们必须连同 kernel BSS、
+BootGeneration capacity preflight 与资源预算重新验证，不能只放宽 parser 常量。
+
 策略 producer 不能把“包声明”、“装配决策”和“内核授权事实”压成一个来自包的
 blob。PackageRevision 内的 versioned interface contract 只声明 provider 实现的结构边界：
 InterfaceId/revision、operation/mode/call-kind、request shape、逐位 attachment 类型与允许的

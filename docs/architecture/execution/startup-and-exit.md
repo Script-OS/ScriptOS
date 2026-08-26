@@ -1300,9 +1300,16 @@ canonical operation-policy set 安装进 exact BootGeneration 的固定容量
 和 exact AssemblyRevision 执行同一过程。policy set 的安装按完整集合原子追加，发布后只读且 M1
 只随整代 teardown 回收；Endpoint StartCommit 只消费已绑定 seal 的 permit，不重新读取 disk、包
 manifest、provider memory 或“最新版”策略。Boot machine profile、semantic digest 与 materializer
-的完整规则安装/联合密封 mechanism 已闭合；尚未完成的是 generation-local production owner 对该
-registry 的全生命周期持有、production dispatcher 联合借用，以及 ordinary Assembler 的
-effective-set producer。在这三项接线完成前，production Endpoint trap 必须保持 fail closed。
+的完整规则安装/联合密封 mechanism 已闭合。registry 的唯一 generation-local owner 固定为
+`BootGenerationLedger` 自身，而不是另一个可独立推进的 service/global：成功 `begin` 在 ledger
+进入 `BlueprintDerived` 的同一 gate 内按 exact generation 原地构造 registry；materializer 只能
+通过其 transaction 访问这一个实例，不能携入自建 registry。pre-publication rollback 只有在 exact
+materializer cleanup 与 HiveBase `InventoryFailed` acknowledgment 均已提交后，才与 ledger 回到
+`Empty` 同步销毁 registry；transaction drop、source handoff 失败或普通 Endpoint 撤销都不能清空。
+`Active/Unhealthy` 在 M1 没有 registry replacement，整代状态只随 reboot/whole-generation
+teardown 消失。尚未完成的是 production dispatcher 对 ledger+registry+IPC authorities 的联合只读
+借用，以及 ordinary Assembler 的 effective-set producer；这两项接线完成前，production Endpoint
+trap 必须保持 fail closed。
 
 成功路径在 Process 可调度前依次不可失败提交 Endpoint publication permit、machine-facet activation、
 ledger started bit 与该 StartPermit 的 Terminal readiness，随后才由 lifecycle 发布 Process Live 和

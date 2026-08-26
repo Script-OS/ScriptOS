@@ -70,7 +70,7 @@ use crate::{
         PreparedResidentRelease, PreparedResidentSlot, ResidentContentReceipt,
         ResidentPageAuthority, ResidentPageSource, ResidentScrubRequest, ScrubbedResidentReceipt,
     },
-    invocation_policy::{InvocationPolicyRegistry, InvocationPolicySetKey},
+    invocation_policy::InvocationPolicySetKey,
     lifecycle::{
         AddressSpaceId, AddressSpacePhase, AssemblyRevision, BootGenerationId, BootRootLaunchDraft,
         BootRootLaunchSpec, BootStartFailedHandback, BootStartPublicationEffects,
@@ -2961,13 +2961,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const WAIT_SOURCES: usize,
         const WAIT_REGISTRATIONS: usize,
         const PUBLICATION_PERMITS: usize,
-        const POLICY_SETS: usize,
-        const POLICY_RULES: usize,
         const DEVICES: usize,
         const DEVICE_ATTACHMENTS: usize,
     >(
         &mut self,
-        transaction: &BootGenerationMaterialization<'_, '_>,
+        transaction: &mut BootGenerationMaterialization<'_, '_>,
         lifecycle: &mut StartCommitAuthority<
             PROCESSES,
             THREADS,
@@ -2987,7 +2985,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             WAIT_REGISTRATIONS,
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
-        policies: &mut InvocationPolicyRegistry<POLICY_SETS, POLICY_RULES>,
         handoff: &mut BootMemoryHandoffAuthority,
         memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
@@ -3000,9 +2997,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             return Err(BootMaterializerError::WrongPhase);
         }
         self.require_transaction(transaction)?;
-        if policies.generation() != transaction.generation() {
-            return Err(BootMaterializerError::WrongTransaction);
-        }
 
         let result = (|| {
             for root_index in 0..self.blueprint.root_count as usize {
@@ -3032,7 +3026,9 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     let issuer = PermitIssuer::BootServiceSet {
                         generation: transaction.generation(),
                     };
-                    let policy_set = policies
+                    let policy_set = transaction
+                        .invocation_policies_mut()
+                        .map_err(|_| BootMaterializerError::WrongTransaction)?
                         .install_profile_set(
                             issuer,
                             InvocationPolicySetKey::from_publication(publication),
@@ -3044,6 +3040,9 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     let endpoint = endpoints
                         .create_unpublished(draft.process(), intent.resource_units)
                         .map_err(BootMaterializerError::AuthorityRejected)?;
+                    let policies = transaction
+                        .invocation_policies()
+                        .map_err(|_| BootMaterializerError::WrongTransaction)?;
                     let publication_permit = match publication_permits.seal_boot(
                         draft,
                         policies,

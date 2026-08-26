@@ -5,6 +5,8 @@
 //! appends one complete canonical policy set, computes the authoritative digest,
 //! and exposes only read-only dispatch lookup after publication.
 
+use core::mem::MaybeUninit;
+
 use crate::capability::TransferRequest;
 use crate::endpoint::EndpointPublication;
 use crate::invocation::{
@@ -383,6 +385,25 @@ impl<const SETS: usize, const RULES: usize> InvocationPolicyRegistry<SETS, RULES
             set_count: 0,
             rules: [None; RULES],
             rule_count: 0,
+        }
+    }
+
+    /// Construct a registry directly in its generation owner's storage.
+    ///
+    /// Production boot uses this path because the fixed rule arena can be much larger than the
+    /// kernel stack. The destination must be uninitialized; publication of the surrounding owner
+    /// remains the caller's responsibility and happens only after this infallible write returns.
+    pub(crate) fn init_into(slot: &mut MaybeUninit<Self>, generation: BootGenerationId) {
+        let registry = slot.as_mut_ptr();
+        // SAFETY: `slot` is exclusively borrowed uninitialized storage for exactly `Self`. Every
+        // field is initialized once, and no reference to the completed value is formed until all
+        // writes have finished.
+        unsafe {
+            core::ptr::addr_of_mut!((*registry).generation).write(generation);
+            core::ptr::addr_of_mut!((*registry).sets).write([None; SETS]);
+            core::ptr::addr_of_mut!((*registry).set_count).write(0);
+            core::ptr::addr_of_mut!((*registry).rules).write([None; RULES]);
+            core::ptr::addr_of_mut!((*registry).rule_count).write(0);
         }
     }
 
@@ -787,6 +808,19 @@ mod tests {
             descriptor_words: [0; MAX_DESCRIPTOR_WORDS as usize],
             attachment_count,
         }
+    }
+
+    #[test]
+    fn in_place_construction_publishes_one_empty_exact_generation_registry() {
+        let mut storage = MaybeUninit::<InvocationPolicyRegistry<2, 4>>::uninit();
+        InvocationPolicyRegistry::init_into(&mut storage, generation());
+        // SAFETY: `init_into` initializes every field before returning.
+        let registry = unsafe { storage.assume_init_ref() };
+        assert_eq!(registry.generation(), generation());
+        assert_eq!(registry.installed_sets(), 0);
+        assert_eq!(registry.installed_rules(), 0);
+        // SAFETY: the initialized value is dropped exactly once at the end of this test.
+        unsafe { storage.assume_init_drop() };
     }
 
     #[test]

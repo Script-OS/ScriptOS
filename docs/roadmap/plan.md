@@ -721,9 +721,16 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
     registry mechanism、BootServiceSet machine profile 的完整 rule producer、semantic digest，及
     materializer 的 `PolicySetSeal -> PublicationPermit` 联合密封已经完成。publication commit 会把
     exact digest 固化进 Endpoint Published 状态；dispatch 对 registry lookup 结果做全等检查，错配在
-    一切 Invocation/queue/audit/attachment effect 前返回 `StalePermit`。下一实现门是让唯一
-    generation-local production owner 持有该 registry 至整代 teardown，并由 production dispatcher
-    联合借用；ordinary Assembler effective-set producer 仍属于 ASM-1，不能用 boot producer 代替。
+    一切 Invocation/queue/audit/attachment effect 前返回 `StalePermit`。
+  - **Progress（2026-08-27，generation-local policy owner）**：唯一 `BootGenerationLedger` 现在于
+    成功 begin 内原地绑定 exact-generation registry，并在 exact prepublication rollback terminal
+    commit 内同步销毁；失败 begin、transaction drop、source handoff 失败与普通 Endpoint 撤销均不
+    产生错误 reset。materializer 已删除 caller-supplied registry 参数，全部 boot policy install/seal
+    只能借用 transaction 内的同一实例；ledger 自身实现 Active-only read-only policy facet，代际缺失
+    返回 `StalePermit`，pre-Active/Unhealthy 均拒绝。当前 M1 build profile 固定 16 sets/256 pooled
+    rules，与 16 个 production Endpoint capacity 同源且不进入 Native ABI。下一实现门是 production
+    dispatcher 联合借用 ledger+IPC authorities；ordinary Assembler effective-set producer 仍属于
+    ASM-1，不能用 boot producer 代替。
   - **Decision（2026-08-27，policy producer 分层）**：共享 authority-free canonical schema
     同时服务 BootServiceSet 和普通装配，但两者不共享 producer authority。boot Endpoint
     的完整规则由 machine profile 给出并进入 BootServiceSet policy digest；普通包只在
