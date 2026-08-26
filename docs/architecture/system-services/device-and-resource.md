@@ -456,6 +456,12 @@ client由BootGeneration直接装入exact driver InitialHandleTable且禁止跨Pr
 合法调用上绑定exact Process generation。该capability只允许请求虚拟布局，不授予Device、MMIO、DMA或
 MemoryControl。
 
+boot-critical block与virtio-rng driver可能早于Entropy Service `CryptoReady`申请该布局。此时SYSTEM MM
+必须把reservation明确标为`DegradedNoEntropy`，用绑定active BootGeneration、exact driver/request/spec和
+target AddressSpace generation的domain-separated确定性stream选址；这保证可复现和跨domain分离，不声称
+地址不可预测，也不阻塞最小系统启动。driver不能提供seed或quality。approved entropy接入后只影响新建
+reservation，已经发布的地址与quality不得原地改变；capability、guard、W^X及四方提交规则不因降级而变化。
+
 正式提交联合以下四个 authority：
 
 1. SYSTEM MM 的 `VirtualLayoutRegistry`预留exact GVA/length/perms，并在AddressSpace mechanism中

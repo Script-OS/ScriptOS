@@ -12,6 +12,19 @@
 | D115 | 所有用户 code/deps/private data/heap/thread stack/shared mapping 由 SYSTEM MM 在每个独立 AddressSpace 内随机分配并登记；跨进程 GVA 不要求唯一。不可变 RX/RO 物理页可共享，虚拟 placement 独立；Native ELF 必须 PIE/PIC，栈由系统 reservation+guard+demand growth 管理，StartCommit 校验 PC/SP、mapping generation、seal 与 W^X。熵不足显式记录 DegradedNoEntropy。纯 placement/check/PRF 机制提取到无权威 `no_std layout-core`。MM 未 Ready 时唯一例外是 single-generation kernel-private `BootRootMaterializer`：M1 为每个 RootImageMapping 一对一铸造 MemoryObject、不跨 root 去重，临时持有可移交对象/layout/resident registry 与 rollback journal；SYSTEM MM 以 sealed initial `BootMemoryHandoff` permit 在同一提交点导入 namespace high-water/accounting、永久退役 materializer并最后发布 Ready。handoff 前唯一 owner 是 materializer，提交后唯一 owner 是 SYSTEM MM，不保留 kernel fallback/双 registry | 以统一 MappingRecord/VirtualLayoutRegistry 提供 ASLR 和利用缓解，同时避免全局 VA 表的碎片、低熵与 DoS；算法复用不制造第二布局权威，也解决 MM 自身启动不能先依赖 MM 服务的循环；随机化不替代 capability/W^X/NX（2026-08-21、2026-08-24 用户确认） |
 | D116 | SYSTEM Workspace Environment Service 按 WorkspaceGeneration 托管 immutable base revision、session branch 和 process snapshot；shell `export` 修改 session branch，显式 workspace-env commit 才更新 base。LaunchOperation 必须提交 exact EnvViewHandle，服务生成只读 EnvBlock 映射到 Startup Arena；env 非权限，身份/资源/secret 分别走 sealed context、typed handle/credential。Environment Service 以 NoEnvironment EntryContract 自举，不增加 ConfigView 服务 | 统一多 shell、持久化、并发 CAS、snapshot/rollback 与零 IPC getenv，同时阻止 env 成为 ambient capability 或由 assembler/shell 任意伪造（2026-08-21 用户确认） |
 
+### D115 的运行期 DeviceLayout 熵依赖补充（2026-08-27）
+
+`CryptoReady`不是运行期DeviceLayout Endpoint的启动前置条件。block与virtio-rng driver自身可能先于
+Entropy Service取得device virtual layout；若反向等待approved entropy，会构成driver→MM→Entropy→
+virtio-rng driver的启动环。SYSTEM MM在approved provider尚不可用时必须显式选择
+`DegradedNoEntropy`，从active BootGeneration/import identity、exact requester/request/spec、目标
+AddressSpace与layout generation派生domain-separated确定性stream，并在reservation中保存quality zero与
+binding digest。caller不能提供seed或quality，地址变化不能解释为安全随机化。
+
+未来接入approved Entropy provider时，只允许新reservation消费带exact EntropyEpoch、quality与reseed事实的
+输出；既有reservation的地址和quality不得原地升级。provider路径失败不能静默退回确定性stream重选地址。
+这项降级只影响ASLR强度，不削弱capability、W^X、guard、generation或MemoryControl联合提交边界。
+
 ### D115 的 resident/PTE 原子性补充（2026-08-25，用户确认）
 
 D115 的 `BootRootMaterializer` 不允许用 free-count snapshot 或多个单-range preflight 拼成全代

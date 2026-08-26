@@ -617,9 +617,25 @@ BootGeneration和跨root目标均拒绝。这个绑定不是payload自报的进�
 provider status是service protocol而非KernelStatus：0 Success、1 InvalidRequest、2 NotAuthorized、
 3 StaleRequest、4 Pending、5 CapacityExceeded、6 WrongPhase、7 Unavailable。非Success回复的两个inline word
 必须全零；transport/delivery failure继续由InvocationResult envelope的KernelStatus表达，不能折叠为provider
-status。Endpoint adapter在driver授权、request账与approved entropy都通过后才进入本地Projecting；只有
-MemoryControl成功才发布Reserved并回复。Endpoint接线前该协议只是不可达的wire/registry契约，不得用host
-直接调用冒充生产可用。
+status。Endpoint adapter在driver授权、request账与显式layout entropy decision都通过后才进入本地
+Projecting；只有MemoryControl成功才发布Reserved并回复。Endpoint接线前该协议只是不可达的wire/registry
+契约，不得用host直接调用冒充生产可用。
+
+C3存在不可回避的启动依赖：block与virtio-rng driver本身可能先要取得device virtual layout，Entropy
+Service才能通过后者达到`CryptoReady`。因此approved entropy不是DeviceLayout Endpoint的启动前置门。
+M1在SYSTEM Entropy尚未`CryptoReady`时明确采用`DegradedNoEntropy`：SYSTEM MM从active import的
+generation/bundle/registry/transfer identity、exact requester Process/root/workspace/package、request、spec、
+AddressSpace与layout generation派生domain-separated确定性placement stream，并把完整binding digest和
+`entropy_quality = 0`保存在reservation/audit fact中。caller payload不得提交seed、purpose或quality；地址在
+不同domain下发生变化也不构成ASLR不可预测性声明。guard、W^X、typed capability、caller认证和generation
+检查继续是独立安全边界，不因熵降级而放宽。
+
+当SYSTEM Entropy的版本化接口、quality/reseed policy和receipt schema完成后，新reservation才可消费
+approved provider输出，并把exact EntropyEpoch、quality receipt与domain binding纳入同一事实。provider故障
+不得在`CryptoReady`与`DegradedNoEntropy`间静默切换；既有reservation的地址、quality和binding在完整
+Reserve/Release生命周期内保持不变。若调用开始时没有approved输出，必须显式记为降级；若调用选择了
+approved输出但在提交前无法证明其receipt，则该请求保持Projecting/recovery或失败，不得改用确定性stream
+重选地址。
 
 MemoryControl v1只开放`ProjectDeviceLayoutReservation / CancelUnconsumedDeviceLayoutReservation /
 ObserveDeviceLayoutReservation / AcknowledgeDeviceLayoutRelease`。它不开放普通map/protect/page-in，
@@ -862,8 +878,10 @@ storage按“最多8条初始mapping + 最坏情况下整代32条runtime reserva
 40条。32/40只是SYSTEM MM package、BootGeneration admission与kernel device projection ledger共同推进的
 M1实现profile，不进入Native ABI，也不允许每个root各自消费32条：运行期分配必须经过整代唯一计数器。
 当前host-pure实现已经完成generation-wide slot、代际reservation、Projecting/Reserved/ReleasePending、
-abort/ack后回收与最近tombstone；尚未接入driver Endpoint、调用者/目标授权、approved entropy provider、
-MemoryControl descriptor Buffer和生产trap adapter。现有kernel projection slot还必须在下一次
+abort/ack后回收与最近tombstone；direct caller/target authorization、严格request ledger及启动所需的
+`DegradedNoEntropy` domain-separated placement已经进入最终private registry。尚未接入driver Endpoint、
+approved entropy provider和生产receive/reply adapter；MemoryControl descriptor Buffer已有typed
+lifecycle机制，但尚未由该adapter驱动。现有kernel projection slot还必须在下一次
 MemoryControl activation前证明旧epoch全终态并建立新的epoch-local namespace；在这个reset/handoff gate
 完成前，不得声称同一kernel生命周期内的第二个MM activation可从generation 1安全重启。仅仅看见本地
 容器有空槽或host test通过不构成生产授权。

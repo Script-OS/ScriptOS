@@ -4,7 +4,7 @@
 //! compact owned records into the final MM container without heap allocation, retaining a slice or
 //! constructing the maximum registry on the bootstrap stack.
 
-use layout_core::{LayoutError, LayoutRng, PlacedRegion, RegionKind, VirtualLayoutRegistry};
+use layout_core::{LayoutError, LayoutGenerator, PlacedRegion, RegionKind, VirtualLayoutRegistry};
 use shared::{
     boot_memory_import::{
         BootMemoryImportIdentity, BootMemoryImportObjectRecord, BootMemoryImportPageRecord,
@@ -20,6 +20,8 @@ use shared::{
 /// M1 SYSTEM MM policy: each independently mapped device window keeps one unmapped page on both
 /// sides. Drivers cannot weaken this policy through the request payload.
 pub const MM_DEVICE_LAYOUT_GUARD_BYTES: u64 = layout_core::PAGE_SIZE;
+
+const MM_DEGRADED_LAYOUT_DOMAIN: &[u8] = b"ScriptOS/MMDeviceLayoutDegraded/v1\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MmBootRegistryError {
@@ -114,6 +116,8 @@ pub struct MmRuntimeLayoutReservation {
     layout_generation: u32,
     region: PlacedRegion,
     spec: MmDeviceLayoutSpec,
+    entropy_quality: u32,
+    entropy_binding_digest: [u8; 32],
 }
 
 impl MmRuntimeLayoutReservation {
@@ -155,6 +159,16 @@ impl MmRuntimeLayoutReservation {
 
     pub const fn writable(self) -> bool {
         self.spec.writable()
+    }
+
+    /// Zero means the reservation was deliberately placed in `DegradedNoEntropy` mode. It never
+    /// claims ASLR unpredictability merely because the selected GVA varies across domains.
+    pub const fn entropy_quality(self) -> u32 {
+        self.entropy_quality
+    }
+
+    pub const fn entropy_binding_digest(self) -> [u8; 32] {
+        self.entropy_binding_digest
     }
 }
 
@@ -462,17 +476,19 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
     /// caller supplies neither Process nor AddressSpace selectors. A new request first occupies
     /// both its per-root request high-water and a generation-wide reservation slot; publication to
     /// the driver still waits for [`Self::commit_runtime_layout_projection`].
-    pub fn prepare_device_layout_reservation(
+    pub fn prepare_degraded_device_layout_reservation(
         &mut self,
         caller: ReceivedCallerIdentity,
         request: MmDeviceLayoutRequestId,
         spec: MmDeviceLayoutSpec,
-        rng: &mut LayoutRng,
     ) -> Result<MmDeviceLayoutReserveDecision, MmRuntimeLayoutError> {
         if self.phase != MmBootRegistryPhase::Active {
             return Err(MmRuntimeLayoutError::NotActive);
         }
         let (layout_index, requester) = self.resolve_device_layout_requester(caller)?;
+        let header = self
+            .header
+            .expect("an Active registry always retains its import header");
 
         for slot in self.runtime_layouts.iter().copied() {
             let record = match slot {
@@ -549,6 +565,14 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         let layout = self.layouts[layout_index]
             .as_mut()
             .expect("the located AddressSpace layout must exist");
+        let (mut rng, entropy_binding_digest) = degraded_layout_rng(
+            header,
+            requester,
+            request,
+            spec,
+            layout.address_space,
+            layout.layout_generation,
+        );
         let region = layout
             .regions
             .place(
@@ -559,7 +583,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
                 MM_DEVICE_LAYOUT_GUARD_BYTES,
                 layout.window_start,
                 layout.window_end,
-                rng,
+                &mut rng,
             )
             .map_err(runtime_layout_error)?;
         let operation = MmLayoutOperationId(self.next_layout_operation);
@@ -571,14 +595,13 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             requester,
             request,
             previous_request_high_water: layout.request_high_water,
-            boot_generation: self
-                .header
-                .expect("an Active registry always retains its import header")
-                .generation,
+            boot_generation: header.generation,
             address_space: layout.address_space,
             layout_generation: layout.layout_generation,
             region,
             spec,
+            entropy_quality: 0,
+            entropy_binding_digest,
         };
         layout.requester = Some(requester);
         layout.request_high_water = request.raw();
@@ -876,6 +899,40 @@ fn runtime_request_matches(record: MmRuntimeLayoutReservation, spec: MmDeviceLay
     record.spec == spec && record.region.size() == spec.length()
 }
 
+/// Produce the only runtime layout stream available before SYSTEM Entropy reaches CryptoReady.
+/// Every input is public authority state, so the resulting variation is an audit/reproducibility
+/// property only and always carries entropy quality zero.
+fn degraded_layout_rng(
+    header: BootMemoryImportStreamHeader,
+    requester: MmDeviceLayoutRequester,
+    request: MmDeviceLayoutRequestId,
+    spec: MmDeviceLayoutSpec,
+    address_space: BootMemoryImportIdentity,
+    layout_generation: u32,
+) -> (layout_core::LayoutRng, [u8; 32]) {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(MM_DEGRADED_LAYOUT_DOMAIN);
+    hasher.update(&header.generation.to_le_bytes());
+    hasher.update(&header.bundle_digest);
+    hasher.update(&header.registry_digest);
+    hasher.update(&header.transfer_digest);
+    hasher.update(&requester.process.slot.to_le_bytes());
+    hasher.update(&requester.process.generation.to_le_bytes());
+    hasher.update(&requester.root_role.to_le_bytes());
+    hasher.update(&requester.workspace.to_le_bytes());
+    hasher.update(&requester.package_instance.to_le_bytes());
+    hasher.update(&request.raw().to_le_bytes());
+    hasher.update(&spec.to_word().to_le_bytes());
+    hasher.update(&address_space.slot.to_le_bytes());
+    hasher.update(&address_space.generation.to_le_bytes());
+    hasher.update(&layout_generation.to_le_bytes());
+    let digest = *hasher.finalize().as_bytes();
+    let seed = u64::from_le_bytes([
+        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+    ]);
+    (LayoutGenerator::deterministic(seed).rng(), digest)
+}
+
 fn mm_layout_error(error: LayoutError) -> MmBootRegistryError {
     match error {
         LayoutError::CapacityExhausted => MmBootRegistryError::CapacityExceeded,
@@ -932,7 +989,7 @@ mod tests {
 
     use core::mem::size_of;
 
-    use layout_core::{LayoutGenerator, PAGE_SIZE};
+    use layout_core::PAGE_SIZE;
     use shared::{
         boot_memory_import::{
             compute_transfer_digest, expected_stream_words, BootMemoryImportIdentity,
@@ -1050,12 +1107,7 @@ mod tests {
         let view = BootMemoryImportStreamView::parse(&words).unwrap();
         registry.stage(view).unwrap();
         assert_eq!(
-            registry.prepare_device_layout_reservation(
-                caller,
-                first_request,
-                first_spec,
-                &mut LayoutGenerator::deterministic(1).rng(),
-            ),
+            registry.prepare_degraded_device_layout_reservation(caller, first_request, first_spec,),
             Err(MmRuntimeLayoutError::NotActive)
         );
         registry.mark_ready().unwrap();
@@ -1065,23 +1117,17 @@ mod tests {
             ..caller
         };
         assert_eq!(
-            registry.prepare_device_layout_reservation(
+            registry.prepare_degraded_device_layout_reservation(
                 wrong_generation,
                 first_request,
                 first_spec,
-                &mut LayoutGenerator::deterministic(10).rng(),
             ),
             Err(MmRuntimeLayoutError::UnauthorizedCaller)
         );
 
         let first = projection(
             registry
-                .prepare_device_layout_reservation(
-                    caller,
-                    first_request,
-                    first_spec,
-                    &mut LayoutGenerator::deterministic(2).rng(),
-                )
+                .prepare_degraded_device_layout_reservation(caller, first_request, first_spec)
                 .unwrap(),
         );
         assert_eq!(
@@ -1098,6 +1144,9 @@ mod tests {
         );
         assert_eq!(first.record().operation().raw(), 1);
         assert_eq!(first.record().boot_generation(), 7);
+        assert_eq!(first.record().entropy_quality(), 0);
+        assert_ne!(first.record().entropy_binding_digest(), [0; 32]);
+        let first_entropy_binding = first.record().entropy_binding_digest();
         assert_eq!(first.record().region().kind(), RegionKind::Device);
         assert_eq!(
             (
@@ -1116,22 +1165,16 @@ mod tests {
         assert_eq!(registry.layout(0).unwrap().regions().count(), 1);
 
         assert_eq!(
-            registry.prepare_device_layout_reservation(
+            registry.prepare_degraded_device_layout_reservation(
                 caller,
                 first_request,
                 spec(2, 13, false),
-                &mut LayoutGenerator::deterministic(3).rng(),
             ),
             Err(MmRuntimeLayoutError::StaleRequest)
         );
         let second = projection(
             registry
-                .prepare_device_layout_reservation(
-                    caller,
-                    first_request,
-                    first_spec,
-                    &mut LayoutGenerator::deterministic(4).rng(),
-                )
+                .prepare_degraded_device_layout_reservation(caller, first_request, first_spec)
                 .unwrap(),
         );
         assert_eq!(
@@ -1139,6 +1182,11 @@ mod tests {
             VirtualLayoutReservationId::new(0, 1).unwrap()
         );
         assert_eq!(second.record().operation().raw(), 2);
+        assert_eq!(second.record().entropy_quality(), 0);
+        assert_eq!(
+            second.record().entropy_binding_digest(),
+            first_entropy_binding
+        );
         let published = registry.commit_runtime_layout_projection(second);
         assert_eq!(registry.runtime_layout_count(), 1);
         assert_eq!(
@@ -1147,12 +1195,7 @@ mod tests {
         );
         assert_eq!(
             registry
-                .prepare_device_layout_reservation(
-                    caller,
-                    first_request,
-                    first_spec,
-                    &mut LayoutGenerator::deterministic(5).rng(),
-                )
+                .prepare_degraded_device_layout_reservation(caller, first_request, first_spec)
                 .unwrap(),
             MmDeviceLayoutReserveDecision::Ready(published)
         );
@@ -1181,11 +1224,10 @@ mod tests {
         let next_request = request(2);
         let next = projection(
             registry
-                .prepare_device_layout_reservation(
+                .prepare_degraded_device_layout_reservation(
                     caller,
                     next_request,
                     spec(1, 12, false),
-                    &mut LayoutGenerator::deterministic(6).rng(),
                 )
                 .unwrap(),
         );
@@ -1194,6 +1236,11 @@ mod tests {
             VirtualLayoutReservationId::new(0, 2).unwrap()
         );
         assert_eq!(next.record().operation().raw(), 3);
+        assert_eq!(next.record().entropy_quality(), 0);
+        assert_ne!(
+            next.record().entropy_binding_digest(),
+            first_entropy_binding
+        );
         assert_eq!(
             registry.prepare_device_layout_release(caller, first_request, published.id()),
             Ok(None)
@@ -1242,11 +1289,10 @@ mod tests {
             },
         ] {
             assert_eq!(
-                registry.prepare_device_layout_reservation(
+                registry.prepare_degraded_device_layout_reservation(
                     forged,
                     request(1),
                     spec(1, 12, false),
-                    &mut LayoutGenerator::deterministic(7).rng(),
                 ),
                 Err(MmRuntimeLayoutError::UnauthorizedCaller)
             );
@@ -1254,12 +1300,7 @@ mod tests {
 
         let prepared = projection(
             registry
-                .prepare_device_layout_reservation(
-                    caller,
-                    request(1),
-                    spec(1, 12, false),
-                    &mut LayoutGenerator::deterministic(8).rng(),
-                )
+                .prepare_degraded_device_layout_reservation(caller, request(1), spec(1, 12, false))
                 .unwrap(),
         );
         registry.commit_runtime_layout_projection(prepared);
@@ -1268,11 +1309,10 @@ mod tests {
             ..caller
         };
         assert_eq!(
-            registry.prepare_device_layout_reservation(
+            registry.prepare_degraded_device_layout_reservation(
                 other_process,
                 request(1),
                 spec(1, 12, false),
-                &mut LayoutGenerator::deterministic(2).rng(),
             ),
             Err(MmRuntimeLayoutError::UnauthorizedCaller)
         );
@@ -1286,15 +1326,13 @@ mod tests {
             .stage(BootMemoryImportStreamView::parse(&fixture()).unwrap())
             .unwrap();
         registry.mark_ready().unwrap();
-        let mut rng = LayoutGenerator::deterministic(0x5eed).rng();
         for expected_slot in 0..MM_RUNTIME_LAYOUT_MAX_RESERVATIONS {
             let prepared = projection(
                 registry
-                    .prepare_device_layout_reservation(
+                    .prepare_degraded_device_layout_reservation(
                         caller,
                         request(expected_slot as u64 + 1),
                         spec(1, 12, false),
-                        &mut rng,
                     )
                     .unwrap(),
             );
@@ -1306,11 +1344,10 @@ mod tests {
             MM_RUNTIME_LAYOUT_MAX_RESERVATIONS
         );
         assert_eq!(
-            registry.prepare_device_layout_reservation(
+            registry.prepare_degraded_device_layout_reservation(
                 caller,
                 request(MM_RUNTIME_LAYOUT_MAX_RESERVATIONS as u64 + 1),
                 spec(1, 12, false),
-                &mut rng,
             ),
             Err(MmRuntimeLayoutError::CapacityExceeded)
         );
