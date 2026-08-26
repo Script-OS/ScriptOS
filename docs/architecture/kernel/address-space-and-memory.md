@@ -100,6 +100,16 @@ D123 source/control 固定 window 在 VS-stage 必须为 `U=0`，普通 AddressS
 G-stage leaf 的合法翻译要求，二者不能混为同一安全位。完整机器入口见
 [`kernel-bootstrap-abi-v1.md`](../../interfaces/kernel-abi/kernel-bootstrap-abi-v1.md)。
 
+formal boot workspace 的长期 resident arena同样遵守这条边界。当前M1由HiveBase在进入SoS前取得两个
+typed 2MiB extents，并在source/control所属private G-stage branch中发布连续4MiB RW+NX megapage；这是
+kernel incarnation级物理池，不是用户映射。SoS只按4KiB resident slot取得GPA/operation receipt，HPA与
+whole-extent lease始终留在HiveBase。content bytes由HiveBase的HS mapping写入；动态import bytes只经过
+control backing中独立的第二个4KiB scratch page，该页在VS-stage为`U=0,RW,NX`且永不进入普通
+AddressSpace。单页回收只在VS PTE、TLB与attachment闭合后scrub并推进operation；whole extent到formal
+kernel teardown才在撤销private branch和G-stage fence后release，失败则quarantine。
+4MiB pool与1024个global VS leaf都是共享总额：boot semantic页和temporary import transport页必须按actual
+stream尺寸合并admit，不能分别各自占满1024后才在运行期发现耗尽。
+
 ### 2.10.1 页表页、有效 leaf 与 ASID 必须分别计量
 
 这三种资源没有可以互相替代的容量公式：

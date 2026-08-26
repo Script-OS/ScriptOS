@@ -1596,6 +1596,35 @@ materializer capacity；随后在同一个不可交错初始化门中原地构�
 一起发布。该resident arena绑定整个kernel boot incarnation且在Ready/materializer retirement后继续服务
 fault、mapping、DMA和D90；服务generation重建不得重新初始化或复制它。当前M1 ceiling为1024 resident slots、
 每页16 attachments，并继续受独立的1024 global VM leaf attachment ceiling限制；这些均非ABI承诺。
+admission必须使用actual stream尺寸证明`semantic resident pages + import transport pages <= 1024`，且两类
+leaf合计也不超过global ceiling；`MAX_BOOT_RESIDENT_PAGES=1024`只是semantic journal/codec的数组边界，不能
+被当作另有一组transport capacity。
+
+formal resident gateway 不新增平行 extension 或 owner。现有 `SBH1` 的 exact-zero handoff doorbell仍是
+function 0；同一 extension 增加独立 `ResidentExchange` function，使用不同codec magic/version，并继续由
+formal trap frame中的workspace、decision hart与current hgatp证明调用来源。两种exchange共享物理control
+backing但拥有独立状态机；resident request不能推进source/inventory session，handoff request也不能观察或
+消费resident operation。旧codec不兼容新function，也不保留generic SBI或legacy dispatcher fallback。
+
+当前M1在进入SoS前一次性取得并清零两个D121 typed 2MiB extents，映射为同一boot-private G-stage branch
+中的4MiB resident arena；HPA永不越过HiveBase，SoS只接收4KiB-aligned GPA和typed operation receipt。
+arena的whole-extent lease与formal kernel incarnation同寿命，单页scrub只撤销page operation，不拆掉
+megapage。由此root materialization、import transport、后续fault和D90都复用唯一物理pool与长期
+`ResidentPageAuthority`，而不是为启动再造allocator。正常最终teardown必须先撤整个private branch并完成
+G-stage fence，再scrub/release extents；任何closure不确定都quarantine。
+
+control backing的首个4KiB仍只用于alternating handoff/resident request-response mailbox；紧随其后的独立
+4KiB scratch page是唯一动态content数据面，并只在formal kernel root映射为`U=0,RW,NX`。SoS写满一页、
+tail-zero并release fence后才能doorbell；HiveBase复制/清零到exact resident HPA、计算digest、擦除scratch，
+再发布response。G-stage leaf的`U=1`不授予VU访问，普通AddressSpace仍只能通过kernel提交的VS-stage PTE
+触达arena。该scratch不是content aperture、Buffer、MemoryObject或可重映射窗口，不能被MM、driver或普通
+进程发现。
+
+HiveBase resident ledger以4KiB slot为有界记录，区分semantic resident与boot transport identity，并对
+`Acquire/Initialize/Seal/Scrub/AbortAcquire`保存exact request digest和terminal tombstone。完全相同的
+operation重试返回原结果；同id异参数拒绝。content失败保留原backing供等值重试，scrub只允许在SoS已经
+提交PTE/fence/attachment closure后发生。只有全部这些真实gateway receipts进入materializer journal，首次
+MM Ready composite才可能从当前fail-closed状态开放。
 
 `BootMemoryImportGateway::prepare_import`是关闭window前最后一个可失败点：返回错误必须保证其私有
 candidate state不存在或已完整撤销；MM随后可以报告nonterminal initialization failure并按预算重试，

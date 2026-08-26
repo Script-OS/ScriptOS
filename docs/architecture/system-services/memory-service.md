@@ -245,6 +245,73 @@ operation/page generation 不匹配、仍有 attachment 或 install prepared 时
 generation 耗尽的 slot 永久 `Retired`，禁止回绕后让旧 page id 重新有效。scrub 后同一
 GPA 可以由新的 backing receipt 重新授权，但得到的是新 generation 的 identity。
 
+##### formal HiveBase resident gateway 与私有物理页池
+
+生产 `BootResidentGateway` 不建立第二个物理内存分配器。它是现有 formal
+boot-workspace composite owner 的一个私有函数面：同一 owner 已经持有停止的 kernel trap
+provenance、唯一 G-stage root、source/control backing 与 D121 frame ledger lease，resident
+backing/content/scrub 只能从这些 live facts 派生。wire 继续使用 `SBH1` extension，并以独立
+`ResidentExchange` function 与 codec magic 分流；它不是普通 SBI、Native ABI、IPC provider 或新的
+authority。VU、PM、MM 和 driver 都不能直接调用、构造或序列化 gateway receipt。
+
+当前 M1 profile 在 source/control 所属的同一 boot-private G-stage root branch 内，为长期 resident
+arena 保留连续 4MiB GPA 范围；它与 source、control、kernel placement 和 Device aperture 均不重叠，
+并按 2MiB 对齐。该build profile定义
+`BOOT_PRIVATE_RESIDENT_ARENA_BASE = BOOT_PRIVATE_CONTROL_WINDOW_BASE +
+BOOT_PRIVATE_CONTROL_BACKING_BYTES`（当前为`0xC420_0000`），end为`0xC460_0000`；这些常量不进入ABI。
+HiveBase 在首次进入 SoS 前从唯一 D121 ledger 取得两个 typed 2MiB extent，清零后
+以两个 RW+NX G-stage megapage leaf 一次发布；这两个 whole-extent lease 随 formal kernel incarnation
+存活，不在单页 scrub 时拆分、归还或重映射。`ResidentPageAuthority` 的 1024 个 slot 与该 arena 的
+1024 个 4KiB page 一一对应；semantic resident与temporary import transport必须共同计入这1024格，
+不能先允许1024个语义页、再在构造stream时额外申请transport页。generation admission须按actual
+root/object/semantic-page counts计算exact stream bytes和向上取整的transport page count，并同时证明
+`semantic pages + transport pages <= 1024`以及对应VS leaf总数不超过global 1024 ceiling。最大schema
+仍可描述1024条semantic page record，但这只是codec上限，不表示该最坏artifact可被当前M1物化；例如
+16 roots、128 objects的最坏元数据形态最多只能同时容纳959个semantic pages与65个transport pages。
+只有 HiveBase 保存 HPA/extent owner；SoS receipt 只得到 exact
+`GPA + backing operation + HiveBase workspace identity`。固定的是 machine-private build profile 中的
+GPA arena，不是调用方提交的 GPA，更不是 HPA=GPA、legacy allocator 或 Native ABI 承诺。未来 profile
+扩容必须先扩大 resident/VM/page-table/shootdown ceilings 并重新验证机器布局，不能靠运行时越界追加。
+
+G-stage leaf 的 `U=1` 只是 RISC-V H-extension 合法翻译要求，不表示 VU 可访问。普通 VU 仍必须经过
+SoS 管理的 VS-stage PTE；未取得 exact `ResidentPageAuthority` install plan 的 GPA 不得进入任何用户
+AddressSpace。arena 不提供永久 SoS 直映射。root image 的 zero/copy 与 import-window 写入由 HiveBase
+通过 HS-owned extent mapping 完成，避免向 SoS 暴露 HPA 或可写全 arena。
+
+动态生成的 import stream 使用 control backing 中与 4KiB handoff mailbox 分离的第二个 4KiB scratch
+page，即`BOOT_PRIVATE_CONTROL_SCRATCH_BASE = BOOT_PRIVATE_CONTROL_WINDOW_BASE + 4096`
+（当前为`0xC400_1000`）。formal bootstrap 仅把这一个 scratch page 映射为 VS `U=0,RW,NX`；它不改变 control mailbox
+地址、不重映射 control extent，也不进入任何进程 AddressSpace。SoS gateway adapter先写完整4KiB
+payload并tail-zero，release fence后提交绑定 request digest 的doorbell；HiveBase从自己的HS mapping
+复制到exact resident page、计算content digest，再清零scratch并发布response。zero/copy/seal均不得让
+调用者提供pointer、HPA、GPA或长度上限之外的bytes；response丢失时只能以同一operation和完全相同的
+request digest重传，不能把残留scratch当作完成事实。
+
+HiveBase 每个4KiB slot只保留一条有界线性记录，语义类严格区分普通resident与boot transport：
+
+```text
+Vacant
+  -> BackingLive(operation, exact resident/transport identity, GPA)
+  -> ContentLive(content operation, digest, owned | sealed)
+  -> ScrubPending(exact old operation)
+  -> Scrubbed tombstone
+  -> Vacant(next operation/page generation)
+```
+
+`Acquire/Initialize/Seal/Scrub/AbortAcquire` 都以非零单调 operation id 和 canonical request digest
+做 exact-idempotent 对账。同一 operation 的完全相同请求返回原 receipt；相同 id 但任一 generation、
+identity、workspace、policy、source length/digest 或 backing operation 不同都 fail closed。Scrubbed/
+aborted tombstone 至少保留到 SoS 消费 receipt 并开始该 slot 的更高 acquire；开始复用以后旧重试只能
+返回 terminal stale，不能重新产生 receipt 或影响新 owner。operation id 耗尽使该 slot 永久 retired。
+
+失败顺序是安全契约：acquire 后、resident bind 前的拒绝必须由 exact `AbortAcquire` 清零并关闭旧
+operation；content 失败保留 `BackingLive` 和同一 request 供重试，不再分配第二页；PTE 已发布后不得走
+acquire abort，只能先完成 VS unmap、all-resident-hart fence 和 attachment closure，再请求 HiveBase
+scrub。HiveBase scrub 只清 exact 4KiB page并撤销该 page operation，whole extent/G-stage mapping继续
+由本 kernel incarnation持有。formal kernel shutdown或generation owner失效时，必须先撤销整个
+boot-private G-stage branch并完成 generation shootdown，随后整 extent scrub并release；无法证明closure
+则 quarantine，绝不能仅凭 Rust owner drop 归还物理内存。
+
 职责仍然分离：page authority 只证明 backing identity/source 与 lifecycle 引用，不
 拥有 workspace commitment/charge policy，也不自行验证 sealed/file bytes；前者必须
 来自 SYSTEM MM + HiveBase ledger 的 typed commitment/charge plan，后者来自 exact
@@ -601,9 +668,10 @@ page payload绑定root/mapping/page ordinal、GVA、boot resident identity、Res
 content digest、source/seal epoch及zero/copy-private/copy-sealed policy；word 23保留且必须为零。所有packed
 identity均为`low32=slot/index, high32=generation/index`的字段特定解释，不能把一个packed word跨字段复用。
 
-closed-world最大profile是16 roots、128 objects、1024 resident pages，因此上限只能按schema公式
+closed-world codec最大profile是16 roots、128 objects、1024 resident page records，因此序列化上限只能按schema公式
 `24 + 16*(3+13) + 128*(3+52) + 1024*(3+24)`得到34,968 words，即279,744 bytes；这是SYSTEM MM
-package与BootGeneration policy共同推进的实现ceiling，不是Native ABI承诺。实际window只按本代actual count
+package可解析的codec ceiling，不是当前M1物理并发承诺，也不是Native ABI。BootGeneration admission还必须
+以本代actual counts重算transport页数并与semantic pages共同满足上述1024 resident/leaf ceiling。实际window只按本代actual count
 取exact bytes，再向上页对齐映射；尾页exact bytes之后必须全零。kernel writer与MM parser都使用shared
 authority-free verifier和同一transfer-digest domain，禁止各自维护第二份字段解释。
 

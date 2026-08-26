@@ -2341,6 +2341,18 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   integrity tag；host 405 tests、RISC-V cross/ELF/debt门通过，production kernel `.bss`为4,808,752 bytes，
   仍在现有32MiB guest image region内。正式BootGeneration producer尚未调用该初始化门，真实HiveBase gateway
   也尚未实现，因此首次`BootRootReady`继续fail closed。
+- **Architecture gate（2026-08-27，formal resident gateway）**：gateway定稿为现有formal
+  boot-workspace owner的`SBH1::ResidentExchange`函数面，不新增authority、普通SBI或第二extension。M1在进入
+  SoS前从D121取得两个typed 2MiB extents，清零并在source/control同一private G-stage branch中发布连续4MiB
+  resident arena；whole extents与kernel incarnation同寿命，1024个4KiB slot按exact operation细分，HPA永不
+  交给SoS。control backing的第二个4KiB page作为唯一`U=0,RW,NX` scratch数据面，HiveBase经HS mapping完成
+  copy/zero/digest/seal并在响应前擦除scratch。per-slot ledger区分semantic/transport，支持Acquire/Initialize/
+  Seal/Scrub/AbortAcquire完全等值重试与terminal tombstone；content失败保留原backing，scrub必须晚于VS PTE/
+  all-hart fence/attachment closure。generation admission必须按actual schema size联合证明`semantic pages +
+  transport pages <= 1024`及同一global leaf ceiling；1024 semantic codec records不是额外物理额度。实现顺序固定为：shared authority-free codec与host state model → D121
+  resident extent owner/private G-stage预发布 → HiveBase bounded operation ledger与SBH1 dispatch → SoS production
+  adapter/materializer接线 → MM Candidate/Ready联合闭包。不得用固定HPA、HPA=GPA、control mailbox重映射、
+  per-page legacy allocator、fixture receipt或只含success path的adapter缩短路径。
 - **Progress（2026-08-27，sealed import window mechanism）**：已增加唯一kernel-private
   `BootImportWindowAuthority` journal，并在同一个`ResidentPageAuthority`中加入与MemoryObject claims完全
   分型的transport reserved/materializing/live状态；transport不能取得普通install handle、fault或DMA
