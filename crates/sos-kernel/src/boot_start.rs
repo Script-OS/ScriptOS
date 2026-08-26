@@ -7,7 +7,9 @@
 
 use security::Deadline;
 use shared::{
-    boot_bundle::MAX_BOOT_ROOTS, boot_root::MAX_INITIAL_HANDLE_ENTRIES, kernel_abi::KernelStatus,
+    boot_bundle::MAX_BOOT_ROOTS,
+    boot_root::MAX_INITIAL_HANDLE_ENTRIES,
+    kernel_abi::{HandleType, KernelStatus},
 };
 
 use crate::{
@@ -19,7 +21,7 @@ use crate::{
     boot_memory_handoff::{
         BootMemoryHandoffAuthority, BootObjectRouter, PreparedBootMemoryHandoffAbort,
     },
-    capability::{ObjectAccess, ObjectRef},
+    capability::{ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
     device::DeviceAuthority,
     device_gateway::{activate_boot_reserved_device, DeviceGatewaySession, DeviceGatewayTransport},
     endpoint::{
@@ -32,6 +34,7 @@ use crate::{
         ProcessPublicationAccess, StartCommitAuthority, StartFact, TerminationActor,
         TerminationCause, TerminationFact,
     },
+    memory_control::{MemoryControlAuthority, PreparedMemoryControlAbort},
     wait::{WaitCore, WakeBatch},
 };
 
@@ -62,6 +65,7 @@ struct PreparedPmChildCleanup<const PUBLICATION_PERMITS: usize> {
     publication_records: [Option<BootPublicationPermitRecord>; PUBLICATION_PERMITS],
     publication_record_count: usize,
     handoff_abort: Option<PreparedBootMemoryHandoffAbort>,
+    memory_control_abort: Option<PreparedMemoryControlAbort>,
 }
 
 /// A boot-origin Device that is already live while its driver Process is not yet published owns
@@ -269,6 +273,7 @@ pub(crate) fn terminate_boot_pm<
     >,
     publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
     handoff: &mut BootMemoryHandoffAuthority,
+    memory_control: &mut MemoryControlAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     pm_process: ObjectRef,
@@ -283,6 +288,7 @@ pub(crate) fn terminate_boot_pm<
         endpoints,
         publication_permits,
         handoff,
+        memory_control,
         machine_facets,
         devices,
         pm_process,
@@ -336,6 +342,7 @@ pub(crate) fn terminate_boot_pm_ready_failed_from_materializer<
     >,
     publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
     handoff: &mut BootMemoryHandoffAuthority,
+    memory_control: &mut MemoryControlAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     pm_process: ObjectRef,
@@ -349,6 +356,7 @@ pub(crate) fn terminate_boot_pm_ready_failed_from_materializer<
         endpoints,
         publication_permits,
         handoff,
+        memory_control,
         machine_facets,
         devices,
         pm_process,
@@ -400,6 +408,7 @@ fn terminate_boot_pm_inner<
     >,
     publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
     handoff: &mut BootMemoryHandoffAuthority,
+    memory_control: &mut MemoryControlAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     pm_process: ObjectRef,
@@ -498,6 +507,7 @@ fn terminate_boot_pm_inner<
         let mut table_machine_facets = [None; MAX_INITIAL_HANDLE_ENTRIES];
         let mut table_machine_facet_count = 0usize;
         let mut handoff_abort = None;
+        let mut memory_control_abort = None;
         for object in table_abort.initial_objects().iter().flatten().copied() {
             match object.kind {
                 shared::kernel_abi::HandleType::Endpoint => {
@@ -533,8 +543,34 @@ fn terminate_boot_pm_inner<
                             .map_err(BootPmTerminationError::AuthorityRejected)?,
                     );
                 }
+                shared::kernel_abi::HandleType::MemoryControl => {
+                    if memory_control_abort.is_some() {
+                        return Err(BootPmTerminationError::AuthorityRejected(
+                            KernelStatus::InvalidDescriptor,
+                        ));
+                    }
+                    memory_control_abort = Some(
+                        memory_control
+                            .preflight_prepared_abort(
+                                object,
+                                root.generation(),
+                                root.root_index(),
+                                root.role(),
+                                root.process(),
+                                root.lifecycle_epoch(),
+                                root.address_space(),
+                                root.initial_handle_table(),
+                            )
+                            .map_err(BootPmTerminationError::AuthorityRejected)?,
+                    );
+                }
                 _ => {}
             }
+        }
+        if handoff_abort.is_some() != memory_control_abort.is_some() {
+            return Err(BootPmTerminationError::AuthorityRejected(
+                KernelStatus::InvalidDescriptor,
+            ));
         }
         let publication_set_matches = publication_record_count == table_provider_endpoint_count
             && publication_records[..publication_record_count]
@@ -571,6 +607,7 @@ fn terminate_boot_pm_inner<
             publication_records,
             publication_record_count,
             handoff_abort,
+            memory_control_abort,
         });
     }
 
@@ -599,11 +636,20 @@ fn terminate_boot_pm_inner<
             publication_permits.commit_abort_prepared(record.permit, record.generation);
         }
         {
-            let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets, devices);
+            let mut router = BootObjectRouter::new_with_memory_control(
+                endpoints,
+                handoff,
+                memory_control,
+                machine_facets,
+                devices,
+            );
             lifecycle.commit_boot_root_handle_abort(cleanup.table_abort, &mut router);
         }
         if let Some(handoff_abort) = cleanup.handoff_abort {
             handoff.finish_prepared_abort(handoff_abort);
+        }
+        if let Some(memory_control_abort) = cleanup.memory_control_abort {
+            memory_control.finish_prepared_abort(memory_control_abort);
         }
         child_terminations[root_index] =
             Some(lifecycle.commit_boot_start_failure(
@@ -697,6 +743,120 @@ pub(crate) fn terminate_boot_root<
     let lifecycle_plan = lifecycle
         .preflight_boot_root_exit_with_waits(ledger_plan.root(), exit, cause, actor, status, waits)
         .map_err(BootRootExitError::AuthorityRejected)?;
+    let termination = lifecycle.commit_boot_root_exit_with_waits(lifecycle_plan, objects, waits);
+    let (_, wakes) = ledger
+        .commit_root_termination_with_wait(ledger_plan, termination, waits)
+        .into_parts();
+    Ok(BootGenerationWaitCommit::new(termination, wakes))
+}
+
+/// Generation-aware SYSTEM MM D90. Unlike ordinary root loss, this gate proves the unique
+/// root-pinned MemoryControl attachment and makes it Revoking before lifecycle freeze. Pager,
+/// layout and device reconciliation remains a later typed teardown; D90 cannot retire the
+/// authority or recycle MM state while those receipts are outstanding.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn terminate_boot_mm<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    O: ObjectAccess,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    memory_control: &mut MemoryControlAuthority,
+    objects: &mut O,
+    waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
+    process: ObjectRef,
+    exit: ExitOperationId,
+    cause: TerminationCause,
+    actor: TerminationActor,
+    status: u64,
+) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootExitError> {
+    if matches!(
+        cause,
+        TerminationCause::StartFailed | TerminationCause::InitializationFailed
+    ) {
+        return Err(BootRootExitError::AuthorityRejected(
+            KernelStatus::InvalidDescriptor,
+        ));
+    }
+    if let Some(recorded) = ledger
+        .root_termination_fact(process)
+        .map_err(BootRootExitError::LedgerRejected)?
+    {
+        if recorded.exit != exit
+            || recorded.cause != cause
+            || recorded.actor != actor
+            || recorded.status != status
+        {
+            return Err(BootRootExitError::AuthorityRejected(
+                KernelStatus::AlreadyCompleted,
+            ));
+        }
+        let lifecycle_fact = lifecycle
+            .termination_fact(process)
+            .map_err(BootRootExitError::AuthorityRejected)?;
+        if lifecycle_fact != recorded
+            || memory_control.phase() != crate::memory_control::MemoryControlPhase::Revoking
+        {
+            return Err(BootRootExitError::AuthorityRejected(
+                KernelStatus::StalePermit,
+            ));
+        }
+        return Ok(BootGenerationWaitCommit::new(recorded, WakeBatch::new()));
+    }
+
+    let ledger_plan = ledger
+        .preflight_mm_loss_with_wait(process, waits)
+        .map_err(BootRootExitError::LedgerRejected)?;
+    let start = lifecycle
+        .start_fact(process)
+        .map_err(BootRootExitError::AuthorityRejected)?;
+    let mut attachments = [None; MAX_HANDLES_PER_PROCESS];
+    let attachment_count = lifecycle
+        .handles(process)
+        .map_err(BootRootExitError::AuthorityRejected)?
+        .snapshot_attachments(&mut attachments);
+    let mut control_object = None;
+    for object in attachments[..attachment_count].iter().flatten().copied() {
+        if object.kind == HandleType::MemoryControl && control_object.replace(object).is_some() {
+            return Err(BootRootExitError::AuthorityRejected(
+                KernelStatus::OperationDenied,
+            ));
+        }
+    }
+    let control_plan = memory_control
+        .preflight_revoke(
+            control_object.ok_or(BootRootExitError::AuthorityRejected(
+                KernelStatus::OperationDenied,
+            ))?,
+            start,
+        )
+        .map_err(BootRootExitError::AuthorityRejected)?;
+    let lifecycle_plan = lifecycle
+        .preflight_boot_root_exit_with_waits(ledger_plan.root(), exit, cause, actor, status, waits)
+        .map_err(BootRootExitError::AuthorityRejected)?;
+
+    // From here every operation is infallible under the outer lifecycle/generation mutation
+    // gate. Revocation becomes visible before the process can be observed Frozen/ExitPending.
+    memory_control.commit_begin_revocation(control_plan);
     let termination = lifecycle.commit_boot_root_exit_with_waits(lifecycle_plan, objects, waits);
     let (_, wakes) = ledger
         .commit_root_termination_with_wait(ledger_plan, termination, waits)

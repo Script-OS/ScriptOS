@@ -101,6 +101,17 @@ pub enum BootGenerationVerificationError {
     BootMemoryHandoffPolicyDenied {
         root_index: u32,
     },
+    InvalidMemoryControl {
+        root_index: u32,
+    },
+    MissingMemoryControl,
+    MemoryControlPolicyDenied {
+        root_index: u32,
+    },
+    MemoryControlRootMismatch {
+        handoff_root_index: u32,
+        control_root_index: u32,
+    },
     DuplicateEndpointProvider {
         resource_key: u64,
     },
@@ -961,6 +972,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     verify_kernel_bootstrap_plan(view)?;
     let mut root_permits = [false; MAX_BOOT_ROOTS];
     let mut memory_handoff_root = None;
+    let mut memory_control_root = None;
     let mut launch_timeout_ticks = [0u64; MAX_BOOT_ROOTS];
     let mut initial_handle_deadline_windows = [[0u64; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
     let mut endpoint_profiles = [[None; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
@@ -1120,6 +1132,19 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                     }
                     memory_handoff_root = Some(root_index as u32);
                 }
+                BootHandleSourceKind::MemoryControl => {
+                    if root.is_pm_genesis() || memory_control_root.is_some() {
+                        return Err(BootGenerationVerificationError::InvalidMemoryControl {
+                            root_index: root_index as u32,
+                        });
+                    }
+                    if !policy.allows_memory_handoff_root(root_index as u32, root.root_role_id) {
+                        return Err(BootGenerationVerificationError::MemoryControlPolicyDenied {
+                            root_index: root_index as u32,
+                        });
+                    }
+                    memory_control_root = Some(root_index as u32);
+                }
                 BootHandleSourceKind::HiveBaseGateway
                 | BootHandleSourceKind::BootMonotonicClock => {
                     let profile = policy
@@ -1171,8 +1196,15 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
         }
     }
 
-    if memory_handoff_root.is_none() {
-        return Err(BootGenerationVerificationError::MissingBootMemoryHandoff);
+    let memory_handoff_root =
+        memory_handoff_root.ok_or(BootGenerationVerificationError::MissingBootMemoryHandoff)?;
+    let memory_control_root =
+        memory_control_root.ok_or(BootGenerationVerificationError::MissingMemoryControl)?;
+    if memory_handoff_root != memory_control_root {
+        return Err(BootGenerationVerificationError::MemoryControlRootMismatch {
+            handoff_root_index: memory_handoff_root,
+            control_root_index: memory_control_root,
+        });
     }
 
     for root_index in 0..header.root_count as usize {
@@ -1649,8 +1681,8 @@ mod tests {
             BootInventoryBoundReceipt, BootInventoryFailedReceipt, BootInventoryFrozenReceipt,
         },
         boot_start::{
-            abandon_post_mm_root, start_post_mm_root, terminate_boot_pm, terminate_boot_root,
-            terminate_boot_root_ready_failed,
+            abandon_post_mm_root, start_post_mm_root, terminate_boot_mm, terminate_boot_pm,
+            terminate_boot_root, terminate_boot_root_ready_failed,
         },
         capability::{HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
         device::DeviceAuthority,
@@ -1670,6 +1702,7 @@ mod tests {
             ProcessLifecycle, StartCommitAuthority, StartFact, TerminationActor, TerminationCause,
             TerminationFact, WorkspaceId,
         },
+        memory_control::{MemoryControlAuthority, MemoryControlPhase},
         objects::ObjectAuthority,
         wait::{ThreadKey, WaitCommit, WaitCore, WaitSpec, WaitStart},
     };
@@ -1711,7 +1744,9 @@ mod tests {
     use shared::kernel_abi::{
         ExecutionClass, KernelStatus, MmInitializationFailureStage, TrapAbiClass,
         BOOT_MONOTONIC_CLOCK_INTERFACE_ID, BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
-        START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_TERMINAL,
+        MEMORY_CONTROL_INTERFACE_ID, MEMORY_CONTROL_INTERFACE_REVISION,
+        MEMORY_CONTROL_KNOWN_RIGHTS, START_PERMIT_READY_COMMIT_ELIGIBLE,
+        START_PERMIT_READY_TERMINAL,
     };
     use shared::startup_abi::{
         STARTUP_ARG_RECORD_BYTES, STARTUP_DATA_FLAG_NO_ENVIRONMENT, STARTUP_DATA_HEADER_BYTES,
@@ -1967,6 +2002,12 @@ mod tests {
                     shared::device_gateway::DEVICE_INTERFACE_ID[1],
                 );
             }
+            if intent.kind == BootHandleSourceKind::MemoryControl {
+                put_u32(&mut bytes, record + 20, MEMORY_CONTROL_INTERFACE_REVISION);
+                put_u64(&mut bytes, record + 24, MEMORY_CONTROL_KNOWN_RIGHTS);
+                put_u64(&mut bytes, record + 48, MEMORY_CONTROL_INTERFACE_ID[0]);
+                put_u64(&mut bytes, record + 56, MEMORY_CONTROL_INTERFACE_ID[1]);
+            }
             put_u32(&mut bytes, record + 44, intent.units);
         }
         bytes
@@ -1985,6 +2026,8 @@ mod tests {
             child_context_digest,
             false,
             true,
+            false,
+            true,
         )
     }
 
@@ -1995,6 +2038,8 @@ mod tests {
         child_context_digest: [u8; 32],
         pm_handoff: bool,
         child_handoff: bool,
+        pm_memory_control: bool,
+        child_memory_control: bool,
     ) -> Vec<u8> {
         let package_digest = [0xA5; 32];
         let mut pm_intents = vec![TestIntent {
@@ -2043,6 +2088,15 @@ mod tests {
                 units: 0,
             });
         }
+        if pm_memory_control {
+            pm_intents.push(TestIntent {
+                slot: 6,
+                kind: BootHandleSourceKind::MemoryControl,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            });
+        }
         let mut child_intents = vec![
             TestIntent {
                 slot: 0,
@@ -2063,6 +2117,15 @@ mod tests {
             child_intents.push(TestIntent {
                 slot: 2,
                 kind: BootHandleSourceKind::BootMemoryHandoff,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            });
+        }
+        if child_memory_control {
+            child_intents.push(TestIntent {
+                slot: 3,
+                kind: BootHandleSourceKind::MemoryControl,
                 key: 0,
                 source_root: NO_ROOT_INDEX,
                 units: 0,
@@ -2223,6 +2286,13 @@ mod tests {
             TestIntent {
                 slot: 2,
                 kind: BootHandleSourceKind::BootMemoryHandoff,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            },
+            TestIntent {
+                slot: 3,
+                kind: BootHandleSourceKind::MemoryControl,
                 key: 0,
                 source_root: NO_ROOT_INDEX,
                 units: 0,
@@ -2731,6 +2801,12 @@ mod tests {
                 deadline_window_ticks: 250,
                 publication: MachineHandlePublicationProfile::None,
             },
+            MachineInitialHandlePolicy {
+                initial_handle_plan_digest: root1_handle_digest,
+                handle_index: 3,
+                deadline_window_ticks: 250,
+                publication: MachineHandlePublicationProfile::None,
+            },
         ];
         let roots = [
             MachineBootRootProfile {
@@ -3187,7 +3263,7 @@ mod tests {
         assert_eq!(blueprint.requirements.root_launch_authorities, 2);
         assert_eq!(blueprint.requirements.mapping_records, 6);
         assert_eq!(blueprint.requirements.memory_objects, 6);
-        assert_eq!(blueprint.requirements.initial_handle_slots, 8);
+        assert_eq!(blueprint.requirements.initial_handle_slots, 9);
         assert_eq!(blueprint.requirements.endpoint_objects, 1);
         assert_eq!(blueprint.requirements.immutable_image_pages, 6);
         assert_eq!(blueprint.requirements.private_image_pages, 0);
@@ -3204,7 +3280,7 @@ mod tests {
         let child_source = materialization.root(1).unwrap();
         assert_eq!(child_source.image_bytes, root_image_bytes(0xDD));
         assert_eq!(child_source.execution_context.root_role_id, 0x11);
-        assert_eq!(child_source.initial_handles.header().entry_count, 3);
+        assert_eq!(child_source.initial_handles.header().entry_count, 4);
     }
 
     #[test]
@@ -3233,14 +3309,16 @@ mod tests {
 
     #[test]
     fn boot_memory_handoff_is_unique_non_pm_and_machine_approved() {
-        let missing = semantic_bundle_with_handoffs(true, true, 0x11, [0xA5; 32], false, false);
+        let missing =
+            semantic_bundle_with_handoffs(true, true, 0x11, [0xA5; 32], false, false, false, true);
         let authenticated = verify_authenticated_boot_bundle(&missing, receipt(&missing)).unwrap();
         assert_eq!(
             verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap_err(),
             BootGenerationVerificationError::MissingBootMemoryHandoff
         );
 
-        let on_pm = semantic_bundle_with_handoffs(true, true, 0x11, [0xA5; 32], true, false);
+        let on_pm =
+            semantic_bundle_with_handoffs(true, true, 0x11, [0xA5; 32], true, false, true, false);
         let authenticated = verify_authenticated_boot_bundle(&on_pm, receipt(&on_pm)).unwrap();
         assert_eq!(
             verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap_err(),
@@ -3264,6 +3342,29 @@ mod tests {
             verify_boot_root_plans(authenticated, &denied).unwrap_err(),
             BootGenerationVerificationError::BootMemoryHandoffPolicyDenied { root_index: 1 }
         );
+    }
+
+    #[test]
+    fn memory_control_is_unique_non_pm_and_colocated_with_the_handoff() {
+        let missing =
+            semantic_bundle_with_handoffs(true, true, 0x11, [0xA5; 32], false, true, false, false);
+        let authenticated = verify_authenticated_boot_bundle(&missing, receipt(&missing)).unwrap();
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap_err(),
+            BootGenerationVerificationError::MissingMemoryControl
+        );
+
+        let on_pm =
+            semantic_bundle_with_handoffs(true, true, 0x11, [0xA5; 32], false, true, true, false);
+        let authenticated = verify_authenticated_boot_bundle(&on_pm, receipt(&on_pm)).unwrap();
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap_err(),
+            BootGenerationVerificationError::InvalidMemoryControl { root_index: 0 }
+        );
+
+        let valid = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&valid, receipt(&valid)).unwrap();
+        assert!(verify_boot_root_plans(authenticated, &ALLOW_ROOTS).is_ok());
     }
 
     #[test]
@@ -3345,6 +3446,15 @@ mod tests {
         );
         assert_eq!(transaction_approval.deadline_window_ticks(), 250);
         assert_eq!(transaction_approval.endpoint_profile(), None);
+        let control_approval = materialization.initial_handle_approval(1, 3).unwrap();
+        assert_eq!(control_approval.root_index(), 1);
+        assert_eq!(control_approval.handle_index(), 3);
+        assert_eq!(
+            control_approval.intent().source_kind,
+            BootHandleSourceKind::MemoryControl
+        );
+        assert_eq!(control_approval.deadline_window_ticks(), 250);
+        assert_eq!(control_approval.endpoint_profile(), None);
     }
 
     fn object(kind: HandleType, slot: u32) -> ObjectRef {
@@ -4027,6 +4137,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut endpoint_authority =
             EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -4037,6 +4148,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
@@ -4053,6 +4165,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
@@ -4076,6 +4189,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
@@ -4130,6 +4244,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<2, 2, 1>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut endpoint_authority =
             EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -4140,6 +4255,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
@@ -4148,17 +4264,21 @@ mod tests {
         let mm_permit = materializer.initial_handle_object(0, 1).unwrap();
         let mm_process = materializer.initial_handle_object(1, 0).unwrap();
         let handoff_object = materializer.initial_handle_object(1, 2).unwrap();
+        let memory_control_object = materializer.initial_handle_object(1, 3).unwrap();
         assert_eq!(handoff_object.kind, HandleType::BootMemoryHandoff);
+        assert_eq!(memory_control_object.kind, HandleType::MemoryControl);
         materializer
             .stage_prepared_initial_handles(
                 &mut lifecycle,
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
             .unwrap();
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
         materializer
             .commit_resident_receipts(&mut transaction)
             .unwrap();
@@ -4172,6 +4292,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
@@ -4186,6 +4307,7 @@ mod tests {
                     &mut endpoint_authority,
                     &mut publication_permits,
                     &mut handoff,
+                    &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
                     Deadline::new(1_001, 9),
@@ -4259,6 +4381,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
@@ -4270,6 +4393,11 @@ mod tests {
         assert_eq!(ledger.health().unwrap().started_mask, 0b11);
         assert_eq!(ledger.health().unwrap().ready_mask, 0b01);
         assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
+        assert_eq!(
+            memory_control.active_fact(memory_control_object, mm_fact),
+            Err(KernelStatus::WrongState)
+        );
         handoff.verify_armed(handoff_object, mm_fact).unwrap();
         assert_eq!(lifecycle.start_fact(mm_process).unwrap(), mm_fact);
 
@@ -4315,6 +4443,28 @@ mod tests {
             Ok(ProcessLifecycle::Live)
         );
         assert_eq!(
+            terminate_boot_pm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                pm_process,
+                ExitOperationId::new(0x8B).unwrap(),
+                TerminationCause::Fault,
+                TerminationActor::Kernel,
+                0,
+            )
+            .unwrap_err(),
+            crate::boot_start::BootPmTerminationError::LedgerRejected(
+                BootGenerationLedgerError::InvalidFailureFact
+            )
+        );
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
+        assert_eq!(
             ledger.record_root_ready_from_lifecycle(
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
                 [0x73; 32],
@@ -4327,6 +4477,7 @@ mod tests {
             materializer.commit_boot_memory_handoff_and_mm_ready(
                 &mut ledger,
                 &mut handoff,
+                &mut memory_control,
                 &mut failed_import,
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
                 &mut lifecycle,
@@ -4344,8 +4495,10 @@ mod tests {
         assert_eq!(failed_import.commit_calls, 0);
         assert!(failed_import.staged.is_none());
         assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
         assert_eq!(ledger.health().unwrap().ready_mask, 0b01);
         assert_eq!(ledger.mm_handoff_digest(), [0; 32]);
+        assert_eq!(ledger.mm_memory_control_digest(), [0; 32]);
         assert!(materializer.record(0, 0).is_some());
 
         let mut import_gateway = FixtureBootMemoryImportGateway::new();
@@ -4354,6 +4507,7 @@ mod tests {
             materializer.commit_boot_memory_handoff_and_mm_ready(
                 &mut ledger,
                 &mut handoff,
+                &mut memory_control,
                 &mut import_gateway,
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
                 &mut lifecycle,
@@ -4375,12 +4529,15 @@ mod tests {
         assert_eq!(import_gateway.commit_calls, 0);
         assert!(import_gateway.staged.is_some());
         assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
         assert_eq!(ledger.health().unwrap().ready_mask, 0b01);
+        assert_eq!(ledger.mm_memory_control_digest(), [0; 32]);
 
         let health = materializer
             .commit_boot_memory_handoff_and_mm_ready(
                 &mut ledger,
                 &mut handoff,
+                &mut memory_control,
                 &mut import_gateway,
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
                 &mut lifecycle,
@@ -4404,13 +4561,20 @@ mod tests {
         assert!(import_gateway.staged.is_none());
         assert!(import_gateway.committed.is_some());
         assert_ne!(ledger.mm_handoff_digest(), [0; 32]);
+        assert_ne!(ledger.mm_memory_control_digest(), [0; 32]);
         let committed = handoff.committed_fact(handoff_object).unwrap();
+        let active_control = memory_control
+            .active_fact(memory_control_object, committed.start())
+            .unwrap();
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Active);
         assert_eq!(
             handoff.verify_committed(handoff_object, committed),
             Ok(committed)
         );
         assert_eq!(
-            ledger.observe_mm_handoff_ready(committed).unwrap(),
+            ledger
+                .observe_mm_handoff_ready(committed, active_control)
+                .unwrap(),
             *health.value()
         );
 
@@ -4437,6 +4601,7 @@ mod tests {
             materializer.commit_boot_memory_handoff_and_mm_ready(
                 &mut ledger,
                 &mut handoff,
+                &mut memory_control,
                 &mut import_gateway,
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
                 &mut lifecycle,
@@ -4477,6 +4642,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut endpoint_authority =
             EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -4487,6 +4653,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
@@ -4501,6 +4668,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
@@ -4518,6 +4686,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
@@ -4537,6 +4706,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
@@ -4680,6 +4850,7 @@ mod tests {
             .commit_boot_memory_handoff_and_mm_ready(
                 &mut ledger,
                 &mut handoff,
+                &mut memory_control,
                 &mut import_gateway,
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
                 &mut lifecycle,
@@ -4720,6 +4891,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut endpoint_authority =
             EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -4730,6 +4902,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
@@ -4747,6 +4920,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
@@ -4764,6 +4938,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
@@ -4784,6 +4959,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
@@ -4795,6 +4971,7 @@ mod tests {
             .commit_boot_memory_handoff_and_mm_ready(
                 &mut ledger,
                 &mut handoff,
+                &mut memory_control,
                 &mut import_gateway,
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
                 &mut lifecycle,
@@ -5023,9 +5200,29 @@ mod tests {
             Some(started.value().start_commit_sequence)
         );
 
-        let mm_lost = terminate_boot_root(
+        assert_eq!(
+            terminate_boot_root(
+                &mut ledger,
+                &mut lifecycle,
+                &mut no_child_objects,
+                endpoint_authority.wait_core_mut(),
+                mm_process,
+                ExitOperationId::new(0xA3).unwrap(),
+                TerminationCause::Killed,
+                TerminationActor::AuthorizedController,
+                0,
+            )
+            .unwrap_err(),
+            crate::boot_start::BootRootExitError::LedgerRejected(
+                BootGenerationLedgerError::InvalidFailureFact
+            )
+        );
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Active);
+
+        let mm_lost = terminate_boot_mm(
             &mut ledger,
             &mut lifecycle,
+            &mut memory_control,
             &mut no_child_objects,
             endpoint_authority.wait_core_mut(),
             mm_process,
@@ -5037,6 +5234,7 @@ mod tests {
         .unwrap();
         assert!(mm_lost.wakes().as_slice().is_empty());
         assert_eq!(mm_lost.value().process, mm_process);
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Revoking);
         assert_eq!(
             lifecycle.process_lifecycle(mm_process),
             Ok(ProcessLifecycle::ExitPending)
@@ -5075,6 +5273,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut devices = DeviceAuthority::<1, 0>::new();
         let mut endpoint_authority =
@@ -5086,6 +5285,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut devices,
             )
@@ -5109,6 +5309,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut devices,
             )
@@ -5128,6 +5329,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut devices,
                 Deadline::new(1_001, 9),
@@ -5148,6 +5350,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut devices,
                 Deadline::new(1_001, 9),
@@ -5158,6 +5361,7 @@ mod tests {
             .commit_boot_memory_handoff_and_mm_ready(
                 &mut ledger,
                 &mut handoff,
+                &mut memory_control,
                 &mut FixtureBootMemoryImportGateway::new(),
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
                 &mut lifecycle,
@@ -5274,6 +5478,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut devices = DeviceAuthority::<1, 0>::new();
         let mut endpoint_authority =
@@ -5285,6 +5490,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut devices,
             )
@@ -5296,6 +5502,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut devices,
             )
@@ -5308,6 +5515,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut devices,
             )
@@ -5345,6 +5553,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut endpoint_authority =
             EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -5355,6 +5564,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
@@ -5372,6 +5582,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
@@ -5389,6 +5600,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
@@ -5409,6 +5621,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
@@ -5420,6 +5633,7 @@ mod tests {
             .commit_boot_memory_handoff_and_mm_ready(
                 &mut ledger,
                 &mut handoff,
+                &mut memory_control,
                 &mut import_gateway,
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
                 &mut lifecycle,
@@ -5530,6 +5744,7 @@ mod tests {
             &mut endpoint_authority,
             &mut publication_permits,
             &mut handoff,
+            &mut memory_control,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
             pm_process,
@@ -5555,6 +5770,7 @@ mod tests {
             &mut endpoint_authority,
             &mut publication_permits,
             &mut handoff,
+            &mut memory_control,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
             pm_process,
@@ -5594,6 +5810,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut endpoint_authority =
             EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -5604,6 +5821,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
@@ -5621,6 +5839,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
@@ -5638,6 +5857,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
@@ -5658,6 +5878,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
@@ -5670,6 +5891,7 @@ mod tests {
             .commit_boot_memory_handoff_and_mm_ready(
                 &mut ledger,
                 &mut handoff,
+                &mut memory_control,
                 &mut import_gateway,
                 lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
                 &mut lifecycle,
@@ -5759,6 +5981,7 @@ mod tests {
             &mut endpoint_authority,
             &mut publication_permits,
             &mut handoff,
+            &mut memory_control,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
             pm_process,
@@ -5831,6 +6054,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut endpoint_authority =
             EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -5841,6 +6065,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
@@ -5859,6 +6084,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
@@ -5876,6 +6102,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
@@ -5898,6 +6125,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
                 pm_process,
@@ -5922,6 +6150,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
                 pm_process,
@@ -6016,6 +6245,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
                 pm_process,
@@ -6034,6 +6264,7 @@ mod tests {
                     &mut endpoint_authority,
                     &mut publication_permits,
                     &mut handoff,
+                    &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
                     pm_process,
@@ -6052,6 +6283,7 @@ mod tests {
                     &mut endpoint_authority,
                     &mut publication_permits,
                     &mut handoff,
+                    &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
                     pm_process,
@@ -6090,6 +6322,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<2, 2, 1>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut endpoint_authority =
             EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -6100,6 +6333,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
@@ -6114,6 +6348,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
@@ -6130,6 +6365,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(1_001, 9),
@@ -6185,6 +6421,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(u64::MAX, 9),
@@ -6243,6 +6480,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut endpoint_authority =
             EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -6253,6 +6491,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
@@ -6267,6 +6506,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
             )
@@ -6284,6 +6524,7 @@ mod tests {
                 &mut endpoint_authority,
                 &mut publication_permits,
                 &mut handoff,
+                &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
                 Deadline::new(u64::MAX, 9),
@@ -6343,6 +6584,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
         let mut no_publication_capacity = PublicationPermitArena::<0>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let endpoint = ObjectRef::new(HandleType::Endpoint, 0, 1).unwrap();
         {
@@ -6355,6 +6597,7 @@ mod tests {
                     &mut endpoint_authority,
                     &mut no_publication_capacity,
                     &mut handoff,
+                    &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
                 ),
@@ -7096,6 +7339,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = MemoryControlAuthority::new();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let endpoint;
         {
@@ -7108,6 +7352,7 @@ mod tests {
                     &mut endpoint_authority,
                     &mut publication_permits,
                     &mut handoff,
+                    &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
                 )
@@ -7149,6 +7394,7 @@ mod tests {
                     &mut endpoint_authority,
                     &mut publication_permits,
                     &mut handoff,
+                    &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
                 )
@@ -7190,6 +7436,7 @@ mod tests {
                     &mut endpoint_authority,
                     &mut publication_permits,
                     &mut handoff,
+                    &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
                 )

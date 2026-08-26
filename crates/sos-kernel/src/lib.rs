@@ -24,6 +24,7 @@ pub mod formal_bootstrap;
 pub mod invocation;
 pub mod ipc_core;
 pub mod lifecycle;
+mod memory_control;
 pub mod objects;
 pub mod reply;
 pub mod vm;

@@ -94,6 +94,8 @@ pub enum KernelStatus {
     ClockEpochMismatch = 19,
     AuditUnavailable = 20,
     ReentrantCall = 21,
+    /// Typed object exists but its authority state has not reached the operation's required phase.
+    WrongState = 22,
 }
 
 impl KernelStatus {
@@ -121,6 +123,7 @@ impl KernelStatus {
             19 => Some(Self::ClockEpochMismatch),
             20 => Some(Self::AuditUnavailable),
             21 => Some(Self::ReentrantCall),
+            22 => Some(Self::WrongState),
             _ => None,
         }
     }
@@ -2569,7 +2572,9 @@ mod tests {
             KernelStatus::from_raw(21),
             Some(KernelStatus::ReentrantCall)
         );
-        assert_eq!(KernelStatus::from_raw(22), None);
+        assert_eq!(KernelStatus::WrongState as u64, 22);
+        assert_eq!(KernelStatus::from_raw(22), Some(KernelStatus::WrongState));
+        assert_eq!(KernelStatus::from_raw(23), None);
     }
 
     #[test]

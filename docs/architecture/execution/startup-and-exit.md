@@ -1171,6 +1171,13 @@ Endpoint补出。联合MM Ready gate在handoff consume和registry接管后才激
 registry digest/control epoch；Ready前所有runtime operation均拒绝。MM退出时由generation/lifecycle
 closure撤销它，不能借普通Close或transfer绕过清理。
 
+该 closure 不是 ordinary started-root D90 的一个隐式分支。ledger 必须拒绝 SYSTEM MM 进入通用
+root-loss route；专用 MM D90 从 live InitialHandleTable解析唯一 type20 object，以同一 current
+StartFact预检后先提交 `Active -> Revoking`，再冻结 lifecycle/发布 termination fact。Revoking 后的
+pager/device/layout closure 与最终 Retired/finalize仍是显式后续门。PM 若在 MM 已 StartCommit、尚未
+联合 Ready时死亡，普通 PM child sweep同样必须拒绝，因为它不拥有 Armed handoff、import window、
+materializer与Prepared control的整图teardown权威。
+
 SYSTEM MM 通过 sealed initial table 中的 exact `BootMemoryHandoff` 读取 immutable import stream，但
 读取数据与提交权威严格分开。stream 由 handoff-owned、bounded、sealed、`RO+NX` temporary import
 window 承载；materializer在 MM `InitialLayoutSeal` 前完成 canonical encoding、tail-zero、digest 与
@@ -1285,9 +1292,11 @@ BootGeneration MM-ready preflight，最后才调用 gateway `prepare_import`。`
 侧 materializer/handoff/ledger 均零修改。成功返回后不得再执行可失败操作；gateway
 `prepare_import` 不读取 caller pointer，也不返回对 staging bytes 的新 capability；它只为 exact trusted
 MM package已完成的 staging 建立最后一个 kernel-local commit plan。`commit_import` 先令 MM 私有
-registry 成为唯一 owner，随后 materializer `MmStarted -> Retired`、
-handoff `Armed -> Committed`、ledger 记录 exact import/handoff digest 与 StartCommit sequence，
-最后才发布 MM Ready。materializer 的 Retired 状态必须令查询、rollback、重新导出和再次 import
+registry 成为唯一 owner，随后 materializer `MmStarted -> Retired`、handoff `Armed -> Committed`、
+MemoryControl `Prepared -> Active`；ledger 同时记录 exact import/handoff digest、control activation
+digest 与 StartCommit sequence，最后才发布 MM Ready。MemoryControlEpoch由kernel-owned object
+generation派生，不接受caller自报；任一此前失败都必须保持control为Prepared且ledger双摘要为零。
+materializer 的 Retired 状态必须令查询、rollback、重新导出和再次 import
 全部 fail-closed；进入 Retired 前还必须原地清除 object/mapping/layout/resident/initial-handle/
 lifecycle-draft 等 materializer shadow journal 及其 initialized-prefix 计数，不能只改 phase 后在
 kernel 内保留一份可误用的策略 registry。页表、resident attachment、Process/Thread 与 Endpoint

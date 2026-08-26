@@ -407,6 +407,8 @@ SYSTEM MM 观察 exact terminal fact并提交 acknowledgement 后，kernel才推
 建立 Prepared object，D115 联合 Ready gate在接管registry后原子激活。`BootMemoryHandoff` 仍只消费
 一次，不能在Ready后复用；SYSTEM role、ProcessSelf、MM Endpoint、裸 AddressSpaceId 或 reservation id
 均不能代替control capability。handle不可Close/Restrict/transfer，MM死亡先使其Revoking并拒绝新操作。
+当前 M1 的 MemoryControlEpoch由kernel-owned object generation派生，与PagerEpoch是不同编号域；调用方
+不能提交或选择该epoch。Ready ledger同时保存handoff与control activation摘要，避免只提交一半权威。
 
 MemoryControl v1只开放`ProjectDeviceLayoutReservation / CancelUnconsumedDeviceLayoutReservation /
 ObserveDeviceLayoutReservation / AcknowledgeDeviceLayoutRelease`。它不开放普通map/protect/page-in，
@@ -520,8 +522,9 @@ MM StartedNotReady
        1. MM registry becomes sole owner of exact imported registry state
        2. BootRootMaterializer state -> Transferred/Retired
        3. handoff permit -> Consumed
-       4. BootGeneration records handoff digest/sequence
-       5. publish MM Ready
+       4. MemoryControl Prepared -> Active with exact registry/StartFact/control epoch
+       5. BootGeneration records handoff + control digests/sequence
+       6. publish MM Ready
 ```
 
 import stream 数据面是 handoff-owned、bounded、sealed、`RO+NX` 的 temporary import window。materializer

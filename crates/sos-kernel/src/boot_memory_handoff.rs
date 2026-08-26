@@ -17,6 +17,7 @@ use crate::{
     lifecycle::{
         BootGenerationId, ExecutionSubject, LifecycleEpoch, PermitIssuer, RootRoleId, StartFact,
     },
+    memory_control::MemoryControlAuthority,
 };
 
 const HANDOFF_SLOT: u32 = 0;
@@ -814,6 +815,7 @@ impl ObjectAccess for BootMemoryHandoffAuthority {
 pub(crate) struct BootObjectRouter<'a, O> {
     objects: &'a mut O,
     handoff: &'a mut BootMemoryHandoffAuthority,
+    memory_control: Option<&'a mut MemoryControlAuthority>,
     machine_facets: &'a mut BootMachineFacetAuthority,
     devices: &'a mut dyn ObjectAccess,
 }
@@ -828,6 +830,23 @@ impl<'a, O> BootObjectRouter<'a, O> {
         Self {
             objects,
             handoff,
+            memory_control: None,
+            machine_facets,
+            devices,
+        }
+    }
+
+    pub(crate) fn new_with_memory_control(
+        objects: &'a mut O,
+        handoff: &'a mut BootMemoryHandoffAuthority,
+        memory_control: &'a mut MemoryControlAuthority,
+        machine_facets: &'a mut BootMachineFacetAuthority,
+        devices: &'a mut dyn ObjectAccess,
+    ) -> Self {
+        Self {
+            objects,
+            handoff,
+            memory_control: Some(memory_control),
             machine_facets,
             devices,
         }
@@ -838,6 +857,11 @@ impl<O: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O> {
     fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
         match object.kind {
             HandleType::BootMemoryHandoff => self.handoff.current_revocation(object),
+            HandleType::MemoryControl => self
+                .memory_control
+                .as_ref()
+                .ok_or(KernelStatus::WrongHandleType)?
+                .current_revocation(object),
             HandleType::HiveBaseGateway | HandleType::Clock => {
                 self.machine_facets.current_revocation(object)
             }
@@ -849,6 +873,7 @@ impl<O: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O> {
     fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
         match object.kind {
             HandleType::BootMemoryHandoff
+            | HandleType::MemoryControl
             | HandleType::HiveBaseGateway
             | HandleType::Clock
             | HandleType::Device => Err(KernelStatus::WrongHandleType),
@@ -859,6 +884,7 @@ impl<O: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O> {
     fn read_buffer_exact(&self, object: ObjectRef, output: &mut [u8]) -> Result<(), KernelStatus> {
         match object.kind {
             HandleType::BootMemoryHandoff
+            | HandleType::MemoryControl
             | HandleType::HiveBaseGateway
             | HandleType::Clock
             | HandleType::Device => Err(KernelStatus::WrongHandleType),
@@ -869,6 +895,11 @@ impl<O: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O> {
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
         match object.kind {
             HandleType::BootMemoryHandoff => self.handoff.retain(object),
+            HandleType::MemoryControl => self
+                .memory_control
+                .as_mut()
+                .ok_or(KernelStatus::WrongHandleType)?
+                .retain(object),
             HandleType::HiveBaseGateway | HandleType::Clock => self.machine_facets.retain(object),
             HandleType::Device => self.devices.retain(object),
             _ => self.objects.retain(object),
@@ -878,6 +909,15 @@ impl<O: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O> {
     fn release(&mut self, object: ObjectRef) {
         match object.kind {
             HandleType::BootMemoryHandoff => self.handoff.release_exact(object),
+            HandleType::MemoryControl => {
+                if let Some(memory_control) = self.memory_control.as_mut() {
+                    memory_control.release(object);
+                } else {
+                    unreachable!(
+                        "a sealed table containing MemoryControl requires its typed authority"
+                    );
+                }
+            }
             HandleType::HiveBaseGateway | HandleType::Clock => self.machine_facets.release(object),
             HandleType::Device => self.devices.release(object),
             _ => self.objects.release(object),

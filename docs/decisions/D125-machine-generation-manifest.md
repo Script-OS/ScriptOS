@@ -204,7 +204,8 @@ policy 表。canonical root index 本身就是 profile 身份的一部分；不�
   每个boot-critical driver root最多一条Device intent。
 
 initial-handle policy 的 key 是 exact `(InitialHandlePlanDigest, record index)`，而不是 target slot、
-resource key 或裸句柄值。完整 `InitialHandleIntent` 仍只存在于已认证、canonical bundle bytes 中，
+resource key 或裸句柄值。D127 随后以同样的无兼容原则将当前格式推进为 `SOSIHPL3` 并增加
+root-pinned MemoryControl intent。完整 `InitialHandleIntent` 仍只存在于已认证、canonical bundle bytes 中，
 由共享 decoder 和 SoS semantic verifier检查；machine profile不复制它。adapter必须额外核对 publication
 shape：只有 `EndpointProvider` 可以持有 endpoint profile，只有 `HiveBaseGateway` 和
 `BootMonotonicClock` 可以持有 machine-facet profile，只有 `Device` 可以持有 device profile，其余
@@ -227,7 +228,7 @@ artifacts形成后，必须在一个原子切片中把 exact profile并入唯一
 digest、formal kernel、bundle producer与raw image，再宣称 D125 root policy production wiring完成。
 
 block与virtio-rng driver的Device需求不能等到生成root ELF后再临时补权。当前
-`InitialHandlePlan` 已直接升级为无兼容decoder的 `SOSIHPL2`，以 `source_kind=Device` 保存symbolic
+`InitialHandlePlan` 曾直接升级为无兼容decoder的 `SOSIHPL2`，以 `source_kind=Device` 保存symbolic
 resource request；machine profile负责选择exact D121 resource digest。正式C3 producer只有在source
 lease关闭、inventory Frozen且唯一BootGeneration owner能联合持有DeviceAuthority与private HiveBase
 gateway后，才可把对应DeviceHandle纳入该driver的BootStaged/StartCommit事务。typed materializer现已

@@ -250,14 +250,27 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   Buffer word schema、AddressSpace generation selector、reservation observation与runtime typed call/result
   已固定；通用Close/Restrict/Duplicate和table-to-table transfer均拒绝type20。SYSTEM root
   PackageRevision因ABI revision进入identity domain而生成新的v4黄金向量，不保留v3 package identity。
-  formal host/cross/ELF/debt门通过。当前没有boot producer、active authority或production dispatcher，
-  所以任何type20 operation仍无副作用不可达，不能把wire存在误报为MM已获得控制权。
-- **Implementation gate（D127）**：ABI-4保持`ACTIVE`。下一独立机制切片实现bounded
-  `MemoryControlAuthority`；boot-root storage必须无兼容分支升级并增加
-  `BootHandleSourceKind::MemoryControl=9`，由semantic verifier证明它与唯一BootMemoryHandoff同处exact
-  MM root。随后才允许materializer在initial table中Prepared该对象，并由D115 Ready composite激活，
-  最后接production trap。任一producer或联合事实缺失时type20 operation必须无副作用拒绝，不能暂时
-  回落到role check或直接公开crate-private adapter。
+  formal host/cross/ELF/debt门通过。该阶段尚无boot producer或active authority；以下机制切片已经补上，
+  但production dispatcher仍未开放，不能把wire存在误报为runtime operation已经可用。
+- **Progress（2026-08-27，SOSIHPL3/MemoryControl boot authority）**：InitialHandlePlan 已无兼容分支
+  推进到`SOSIHPL3`，`source_kind=9`只接受MemoryControl v1完整rights、nonzero budget和零resource/source/
+  delegation/units；semantic verifier要求全bundle恰好一个、非PM、machine policy批准并与唯一
+  BootMemoryHandoff同处exact MM root。materializer现铸造独立bounded control object、以exact MM
+  generation/root/role/Process/LifecycleEpoch/AddressSpace/registry绑定，安装进BootStaged table并反绑
+  InitialHandleTable snapshot；producer失败、整表rollback和PM对未启动MM的whole-generation sweep均经
+  typed authority逆序回收，不把type20送入generic object fallback。
+- **Progress（2026-08-27，D115 joint activation/MM D90）**：MM StartCommit后control保持Prepared，调用
+  返回`WrongState`。Ready preflight把exact control与Armed handoff、完整StartFact、registry/table和
+  kernel-derived object-generation ControlEpoch全等绑定；不可失败半依次提交MM private registry、退役
+  materializer、消费handoff、激活control、在ledger保存handoff/control双摘要，最后发布Ready。失败和
+  import-window scrub重试期间control/ledger保持Prepared/zero digest；丢回复观察必须同时匹配两份事实。
+  普通started-root D90现拒绝SYSTEM MM，专用MM D90从live table解析唯一control并在lifecycle freeze前
+  推进Revoking。MM已启动未Ready时的PM generic sweep也先fail closed，防止泄漏Armed handoff/import图。
+- **Implementation gate（D127）**：ABI-4保持`ACTIVE`。下一切片只允许在formal dispatcher建立唯一
+  production MemoryControlAuthority/ledger/lifecycle owner后开放四项v1 operation，并删除crate-private
+  trusted adapter。随后补齐Revoking后的pager/device/layout receipts与Retired/finalize gate，以及
+  materializer-aware的“PM在MM Started但未Ready时死亡”整图teardown；这些完成前不得把generic D90、
+  role check、普通Close或直接函数调用当兼容桥。
 - **Goal**：在 `shared` 中固定 `KernelABIRevision`、`TrapAbiClass`、三类 logical call、`KernelStatus`、typed raw handle、deadline、invoke/wait/current-execution 的有界 wire 类型；同时建立独立 ABI 规格。
 - **Must include**：
   - exact revision 与 fail-closed mismatch；
@@ -1630,7 +1643,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `MachineDevicePolicyProfile`按exact plan digest/record index独立固定platform-resource digest、
   class/isolation/rights/activation revision并进入profile digest；SoS semantic proof exact-or-reject，
   每个boot-critical driver root最多一条Device。共享/SoS host tests已闭合shape、profile错挂、resource
-  digest与rights漂移。正式producer仍保持fail closed：下一切片必须让source关闭后的唯一
+  digest与rights漂移。该历史revision随后已由D127的`SOSIHPL3`直接取代，当前不存在v2 decoder。
+  正式producer仍保持fail closed：下一切片必须让source关闭后的唯一
   BootGeneration owner联合Frozen inventory、private HiveBase gateway、DeviceAuthority、target
   BootStaged table与StartCommit完成lease/Device/handle/D90发布；不得回退为post-Ready activation、
   ambient gateway或固定MMIO。普通post-boot driver继续走resource-service activation。

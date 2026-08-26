@@ -387,14 +387,14 @@ LaunchAuthority 的绝对 deadline；溢出、时钟 epoch 变化或缺少 polic
 
 ### 2.8 InitialHandlePlan object
 
-该对象描述 signed **grant intents**，不是 RawHandle/ObjectRef 表。当前子格式直接使用 v2；未形成
-production generation 的 `SOSIHPL1` 已删除且不保留 decoder。header 64 bytes，随后
+该对象描述 signed **grant intents**，不是 RawHandle/ObjectRef 表。当前子格式直接使用 v3；此前未形成
+production generation 的 `SOSIHPL1`/`SOSIHPL2` decoder 均已删除且不保留兼容分支。header 64 bytes，随后
 `entry_count` 个 64-byte records，object 长度 exact，无尾部：
 
-| offset | bytes | field | v2 rule |
+| offset | bytes | field | v3 rule |
 |---:|---:|---|---|
-| 0 | 8 | magic | ASCII `SOSIHPL2` |
-| 8 | 2 | version | `2` |
+| 0 | 8 | magic | ASCII `SOSIHPL3` |
+| 8 | 2 | version | `3` |
 | 10 | 2 | header_bytes | `64` |
 | 12 | 4 | flags | `0` |
 | 16 | 2 | record_bytes | `64` |
@@ -405,7 +405,7 @@ production generation 的 `SOSIHPL1` 已删除且不保留 decoder。header 64 b
 
 record：
 
-| offset | bytes | field | v2 rule |
+| offset | bytes | field | v3 rule |
 |---:|---:|---|---|
 | 0 | 4 | target_slot | `<32`，records 严格递增 |
 | 4 | 2 | source_kind | 见下表 |
@@ -432,6 +432,7 @@ record：
 | 6 | BootMonotonicClock | 无 source root/resource key；只能声明 Clock v1 exact interface/revision 与 `ReadNow` bit0，generation-scoped ClockEpoch 由实际 boot snapshot 绑定而非磁盘提供 |
 | 7 | BootMemoryHandoff | 只允许 exact SYSTEM MM root；无 source root/resource/interface/rights/budget/delegation/units。bundle 全局恰有一条，kernel 从该 signed intent 铸造绑定本地 generation/process/start sequence/snapshot digest 的线性 permit |
 | 8 | Device | 只允许 machine policy 明确批准的 boot driver root；`resource_key` 是 generation-local symbolic request，不是 PhysicalDeviceId/MMIO/LBA；无 source root，interface 必须是 Device v1，rights 是 `MapMmio/BindDma/Control` 的非空 exact 子集，budget nonzero，delegation/units 为 0 |
+| 9 | MemoryControl | 只允许 exact SYSTEM MM root；无 source root/resource key，interface 必须是 MemoryControl v1，rights 必须是四项 v1 operation 的完整集合，budget nonzero，delegation/units 为 0。bundle 全局恰有一条，且必须与唯一 BootMemoryHandoff 位于同一 root；它只声明 Prepared runtime control object 的需求，不携带 registry/control epoch |
 
 当前 kernel/machine `BootRootPolicy` 必须审批完整 root role/StartAfter 集与每个完整
 InitialHandlePlan，因而既核对 `grant_policy_revision, root, kind, interface, rights, budget,
@@ -442,6 +443,12 @@ workspace、accounting profile、rights 或 gateway facet。Endpoint provider
 必须唯一，client 必须找到 exact provider；非 PM client 的 provider 必须位于其 StartAfter
 祖先中，避免 consumer 在 provider 可用前被 PM 合法提交。PM 可以预持有尚未 Ready root
 的 client observation，但调用仍由 endpoint publication epoch fail closed。
+
+MemoryControl 不新增 machine publication profile：它必须使用 `publication=None`，并复用 machine
+policy 已选出的唯一 memory-handoff recipient 作为 exact MM root。semantic verifier独立检查全局唯一、
+同 root 与完整 v1 interface/right shape；signed budget仍由该 root/handle index 的
+`MachineInitialHandlePolicy`给出有限 deadline window。磁盘不能借 `resource_key`、source root 或
+publication payload 选择另一个 MM/control provider。
 
 对 `HiveBaseGateway`/`BootMonotonicClock`，machine policy 还必须针对完整 grant request 返回
 非零 `operation_set_id + facet_policy_id`。该 profile 只说明 machine-local 操作与策略版本，

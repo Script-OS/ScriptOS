@@ -7,7 +7,8 @@ use crate::boot_bundle::{MAX_BOOT_BUNDLE_BYTES, MAX_BOOT_OBJECTS};
 use crate::device_gateway::{DEVICE_INTERFACE_ID, DEVICE_INTERFACE_REVISION, DEVICE_KNOWN_RIGHTS};
 use crate::kernel_abi::{
     ExecutionClass, TrapAbiClass, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
-    BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION, CLOCK_RIGHT_READ_NOW,
+    BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION, CLOCK_RIGHT_READ_NOW, MEMORY_CONTROL_INTERFACE_ID,
+    MEMORY_CONTROL_INTERFACE_REVISION, MEMORY_CONTROL_KNOWN_RIGHTS,
 };
 use crate::startup_abi::{
     StartupDataError, StartupDataView, StartupEnvironment, STARTUP_ABI_REVISION,
@@ -32,8 +33,8 @@ pub const BOOT_EXECUTION_CONTEXT_VERSION: u16 = 1;
 pub const BOOT_EXECUTION_CONTEXT_BYTES: usize = 128;
 pub const BOOT_EXECUTION_CONTEXT_FLAG_SYSTEM_ROOT: u32 = 1;
 
-pub const INITIAL_HANDLE_PLAN_MAGIC: [u8; 8] = *b"SOSIHPL2";
-pub const INITIAL_HANDLE_PLAN_VERSION: u16 = 2;
+pub const INITIAL_HANDLE_PLAN_MAGIC: [u8; 8] = *b"SOSIHPL3";
+pub const INITIAL_HANDLE_PLAN_VERSION: u16 = 3;
 pub const INITIAL_HANDLE_PLAN_HEADER_BYTES: usize = 64;
 pub const INITIAL_HANDLE_RECORD_BYTES: usize = 64;
 pub const MAX_INITIAL_HANDLE_ENTRIES: usize = 32;
@@ -572,6 +573,9 @@ pub enum BootHandleSourceKind {
     /// from the trusted machine profile and the runtime PhysicalDeviceId comes from Frozen
     /// inventory. It is never a disk-selected physical device.
     Device = 8,
+    /// Exact SYSTEM MM root-pinned runtime kernel-control requirement. The plan carries only
+    /// MemoryControl v1 interface/rights/budget intent; every runtime binding is kernel-minted.
+    MemoryControl = 9,
 }
 
 impl BootHandleSourceKind {
@@ -585,6 +589,7 @@ impl BootHandleSourceKind {
             6 => Some(Self::BootMonotonicClock),
             7 => Some(Self::BootMemoryHandoff),
             8 => Some(Self::Device),
+            9 => Some(Self::MemoryControl),
             _ => None,
         }
     }
@@ -801,6 +806,19 @@ fn validate_handle_shape(intent: InitialHandleIntent) -> Result<(), BootRootPlan
                 || intent.interface_id != DEVICE_INTERFACE_ID
                 || intent.rights == 0
                 || intent.rights & !DEVICE_KNOWN_RIGHTS != 0
+                || intent.operation_budget == 0
+                || intent.delegation_depth != 0
+                || intent.resource_units != 0
+            {
+                return Err(BootRootPlanError::InvalidHandleEntry);
+            }
+        }
+        BootHandleSourceKind::MemoryControl => {
+            if intent.resource_key != 0
+                || intent.source_root_index != NO_ROOT_INDEX
+                || intent.interface_revision != MEMORY_CONTROL_INTERFACE_REVISION
+                || intent.interface_id != MEMORY_CONTROL_INTERFACE_ID
+                || intent.rights != MEMORY_CONTROL_KNOWN_RIGHTS
                 || intent.operation_budget == 0
                 || intent.delegation_depth != 0
                 || intent.resource_units != 0
@@ -1237,6 +1255,55 @@ mod tests {
         assert_eq!(
             InitialHandlePlanView::parse(&unknown_right).unwrap_err(),
             BootRootPlanError::InvalidHandleEntry
+        );
+    }
+
+    #[test]
+    fn memory_control_intent_is_exact_root_pinned_v1_and_v2_storage_is_rejected() {
+        let record = INITIAL_HANDLE_PLAN_HEADER_BYTES;
+        let mut control = valid_handle_plan();
+        put_u16(
+            &mut control,
+            record + 4,
+            BootHandleSourceKind::MemoryControl as u16,
+        );
+        put_u32(&mut control, record + 16, NO_ROOT_INDEX);
+        put_u32(&mut control, record + 20, MEMORY_CONTROL_INTERFACE_REVISION);
+        put_u64(&mut control, record + 24, MEMORY_CONTROL_KNOWN_RIGHTS);
+        put_u64(&mut control, record + 32, 4096);
+        put_u64(&mut control, record + 48, MEMORY_CONTROL_INTERFACE_ID[0]);
+        put_u64(&mut control, record + 56, MEMORY_CONTROL_INTERFACE_ID[1]);
+        let view = InitialHandlePlanView::parse(&control).unwrap();
+        assert_eq!(
+            view.intent(0).unwrap().source_kind,
+            BootHandleSourceKind::MemoryControl
+        );
+
+        let mut wrong_rights = control.clone();
+        put_u64(
+            &mut wrong_rights,
+            record + 24,
+            MEMORY_CONTROL_KNOWN_RIGHTS
+                & !crate::kernel_abi::MEMORY_CONTROL_RIGHT_OBSERVE_DEVICE_LAYOUT,
+        );
+        assert_eq!(
+            InitialHandlePlanView::parse(&wrong_rights).unwrap_err(),
+            BootRootPlanError::InvalidHandleEntry
+        );
+
+        let mut resource_selected = control.clone();
+        put_u64(&mut resource_selected, record + 8, 1);
+        assert_eq!(
+            InitialHandlePlanView::parse(&resource_selected).unwrap_err(),
+            BootRootPlanError::InvalidHandleEntry
+        );
+
+        let mut v2 = control;
+        v2[0..8].copy_from_slice(b"SOSIHPL2");
+        put_u16(&mut v2, 8, 2);
+        assert_eq!(
+            InitialHandlePlanView::parse(&v2).unwrap_err(),
+            BootRootPlanError::InvalidMagic
         );
     }
 }

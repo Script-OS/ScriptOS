@@ -32,6 +32,7 @@ use crate::{
         AddressSpaceId, BootGenerationId, BoundExecutionContext, ExecutionSubject, LifecycleEpoch,
         PermitIssuer, PreparedBootRootReady, RootRoleId, StartFact, TerminationFact,
     },
+    memory_control::{ActiveMemoryControlFact, PreparedMemoryControlActivation},
     wait::{WaitCore, WaitSourceId, WakeBatch},
 };
 use shared::kernel_abi::KERNEL_ABI_REVISION;
@@ -40,6 +41,7 @@ const ROOT_INPUT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootInput v3\0";
 const RESIDENT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootResidentRootSet v1\0";
 const PM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootPmHandoff v1\0";
 const MM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmHandoffCommit v1\0";
+const MM_MEMORY_CONTROL_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmMemoryControl v1\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootGenerationPhase {
@@ -764,6 +766,8 @@ pub(crate) struct PreparedBootMmReady {
     root_index: u32,
     fact: BootMemoryHandoffCommitFact,
     handoff_digest: [u8; 32],
+    memory_control_fact: ActiveMemoryControlFact,
+    memory_control_digest: [u8; 32],
     readiness: BootPermitReadinessPlan,
 }
 
@@ -1011,6 +1015,8 @@ pub struct BootGenerationLedger {
     pm_handoff: Option<BootPmHandoffReceipt>,
     mm_handoff_fact: Option<BootMemoryHandoffCommitFact>,
     mm_handoff_digest: [u8; 32],
+    mm_memory_control_fact: Option<ActiveMemoryControlFact>,
+    mm_memory_control_digest: [u8; 32],
     mm_initialization_diagnostic: Option<BootMmInitializationDiagnostic>,
     started_mask: u16,
     ready_mask: u16,
@@ -1047,6 +1053,8 @@ impl BootGenerationLedger {
             pm_handoff: None,
             mm_handoff_fact: None,
             mm_handoff_digest: [0; 32],
+            mm_memory_control_fact: None,
+            mm_memory_control_digest: [0; 32],
             mm_initialization_diagnostic: None,
             started_mask: 0,
             ready_mask: 0,
@@ -2053,6 +2061,13 @@ impl BootGenerationLedger {
         if self.root_termination_facts[pm_index].is_some() {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
         }
+        let mm_index = blueprint.mm_root_index as usize;
+        let mm_bit = 1u16 << mm_index;
+        if self.started_mask & mm_bit != 0 && self.ready_mask & mm_bit == 0 {
+            // Armed handoff, Prepared MemoryControl, import window and materializer still form one
+            // live ownership graph. The generic PM child sweep cannot close it atomically.
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
         let pm_root = self.preflight_root(generation, blueprint.pm_root_index)?;
         let mut unstarted_roots = [None; MAX_BOOT_ROOTS];
         for root_index in 0..blueprint.root_count as usize {
@@ -2088,7 +2103,34 @@ impl BootGenerationLedger {
         process: ObjectRef,
         waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
     ) -> Result<PreparedBootRootTermination, BootGenerationLedgerError> {
-        self.preflight_root_termination_with_wait(process, BootRootTerminationKind::Lost, waits)
+        self.preflight_root_termination_with_wait(
+            process,
+            BootRootTerminationKind::Lost,
+            false,
+            waits,
+        )
+    }
+
+    /// SYSTEM MM loss owns the MemoryControl revocation closure and therefore cannot enter the
+    /// ordinary root-loss route. The outer composite supplies and commits that typed authority.
+    pub(crate) fn preflight_mm_loss_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        process: ObjectRef,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<PreparedBootRootTermination, BootGenerationLedgerError> {
+        if self.mm_memory_control_fact.is_none() || digest_is_zero(&self.mm_memory_control_digest) {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        self.preflight_root_termination_with_wait(
+            process,
+            BootRootTerminationKind::Lost,
+            true,
+            waits,
+        )
     }
 
     /// Prepare the ordinary post-MM service ReadyFailed transaction from the exact current Live
@@ -2115,6 +2157,7 @@ impl BootGenerationLedger {
         self.preflight_root_termination_with_wait(
             receipt.process,
             BootRootTerminationKind::ReadyFailed(receipt),
+            false,
             waits,
         )
     }
@@ -2127,6 +2170,7 @@ impl BootGenerationLedger {
         &self,
         process: ObjectRef,
         kind: BootRootTerminationKind,
+        require_mm: bool,
         waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
     ) -> Result<PreparedBootRootTermination, BootGenerationLedgerError> {
         if !matches!(
@@ -2147,13 +2191,8 @@ impl BootGenerationLedger {
         {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
         }
-        // Before MM Ready, the Armed handoff/materializer/import ownership closure is still live.
-        // Ordinary root-loss D90 cannot close it and must not poison the ledger while leaking that
-        // authority graph. After the joint MM Ready commit, loss uses the ordinary started-root
-        // health transition; ReadyFailed itself is rejected earlier by the typed Ready gate.
-        if root_index == blueprint.mm_root_index as usize
-            && self.ready_mask & (1u16 << root_index) == 0
-        {
+        let is_mm = root_index == blueprint.mm_root_index as usize;
+        if is_mm != require_mm || (is_mm && self.ready_mask & (1u16 << root_index) == 0) {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
         }
         if let BootRootTerminationKind::ReadyFailed(receipt) = kind {
@@ -2753,6 +2792,8 @@ impl BootGenerationLedger {
             || digest_is_zero(&handoff.registry_snapshot_digest())
             || self.mm_handoff_fact.is_some()
             || !digest_is_zero(&self.mm_handoff_digest)
+            || self.mm_memory_control_fact.is_some()
+            || !digest_is_zero(&self.mm_memory_control_digest)
         {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
         }
@@ -2847,13 +2888,19 @@ impl BootGenerationLedger {
     >(
         &self,
         handoff: &PreparedBootMemoryHandoffCommit,
+        memory_control: &PreparedMemoryControlActivation,
         waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
     ) -> Result<PreparedBootMmReady, BootGenerationLedgerError> {
         self.require_phase(BootGenerationPhase::Active)?;
-        if self.mm_handoff_fact.is_some() || !digest_is_zero(&self.mm_handoff_digest) {
+        if self.mm_handoff_fact.is_some()
+            || !digest_is_zero(&self.mm_handoff_digest)
+            || self.mm_memory_control_fact.is_some()
+            || !digest_is_zero(&self.mm_memory_control_digest)
+        {
             return Err(BootGenerationLedgerError::InvalidReadyReceipt);
         }
         let fact = handoff.fact();
+        let memory_control_fact = memory_control.expected_fact();
         if Some(fact.generation()) != self.generation {
             return Err(BootGenerationLedgerError::WrongGeneration);
         }
@@ -2895,11 +2942,23 @@ impl BootGenerationLedger {
             || digest_is_zero(&fact.transfer_digest())
             || digest_is_zero(&fact.import_operation_digest())
             || digest_is_zero(&fact.ready_contract_digest())
+            || memory_control_fact.object().kind != HandleType::MemoryControl
+            || memory_control_fact.generation() != fact.generation()
+            || memory_control_fact.root_index() != root_index
+            || memory_control_fact.mm_role() != fact.mm_role()
+            || memory_control_fact.start() != start
+            || memory_control_fact.initial_handle_table() != fact.initial_handle_table()
+            || memory_control_fact.registry_digest() != fact.registry_snapshot_digest()
+            || memory_control_fact.control_epoch() == 0
         {
             return Err(BootGenerationLedgerError::InvalidReadyReceipt);
         }
         let handoff_digest = boot_mm_handoff_digest(root_index, fact);
         if digest_is_zero(&handoff_digest) {
+            return Err(BootGenerationLedgerError::InvalidReadyReceipt);
+        }
+        let memory_control_digest = boot_mm_memory_control_digest(memory_control_fact);
+        if digest_is_zero(&memory_control_digest) {
             return Err(BootGenerationLedgerError::InvalidReadyReceipt);
         }
         let readiness = self.preflight_newly_eligible_permits(root_index, waits)?;
@@ -2908,6 +2967,8 @@ impl BootGenerationLedger {
             root_index,
             fact,
             handoff_digest,
+            memory_control_fact,
+            memory_control_digest,
             readiness,
         })
     }
@@ -2922,6 +2983,7 @@ impl BootGenerationLedger {
         &mut self,
         plan: PreparedBootMmReady,
         fact: BootMemoryHandoffCommitFact,
+        memory_control_fact: ActiveMemoryControlFact,
         waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
     ) -> BootGenerationWaitCommit<BootGenerationHealth, THREADS> {
         assert_eq!(self.phase, BootGenerationPhase::Active);
@@ -2929,11 +2991,16 @@ impl BootGenerationLedger {
         assert_eq!(fact, plan.fact);
         assert_eq!(self.mm_handoff_fact, None);
         assert_eq!(self.mm_handoff_digest, [0; 32]);
+        assert_eq!(memory_control_fact, plan.memory_control_fact);
+        assert_eq!(self.mm_memory_control_fact, None);
+        assert_eq!(self.mm_memory_control_digest, [0; 32]);
         let bit = 1u16 << plan.root_index;
         assert_ne!(self.started_mask & bit, 0);
         assert_eq!(self.ready_mask & bit, 0);
         self.mm_handoff_fact = Some(fact);
         self.mm_handoff_digest = plan.handoff_digest;
+        self.mm_memory_control_fact = Some(memory_control_fact);
+        self.mm_memory_control_digest = plan.memory_control_digest;
         self.ready_contract_digests[plan.root_index as usize] = fact.ready_contract_digest();
         self.ready_mask |= bit;
         assert_eq!(plan.readiness.transition_sequence, self.transition_sequence);
@@ -2950,6 +3017,7 @@ impl BootGenerationLedger {
     pub(crate) fn observe_mm_handoff_ready(
         &self,
         fact: BootMemoryHandoffCommitFact,
+        memory_control_fact: ActiveMemoryControlFact,
     ) -> Result<BootGenerationHealth, BootGenerationLedgerError> {
         self.require_phase(BootGenerationPhase::Active)?;
         let root_index = self
@@ -2959,6 +3027,8 @@ impl BootGenerationLedger {
         let bit = 1u16 << root_index;
         if self.mm_handoff_fact != Some(fact)
             || self.mm_handoff_digest != boot_mm_handoff_digest(root_index, fact)
+            || self.mm_memory_control_fact != Some(memory_control_fact)
+            || self.mm_memory_control_digest != boot_mm_memory_control_digest(memory_control_fact)
             || self.ready_mask & bit == 0
             || self.ready_contract_digests[root_index as usize] != fact.ready_contract_digest()
         {
@@ -2969,6 +3039,10 @@ impl BootGenerationLedger {
 
     pub(crate) const fn mm_handoff_digest(&self) -> [u8; 32] {
         self.mm_handoff_digest
+    }
+
+    pub(crate) const fn mm_memory_control_digest(&self) -> [u8; 32] {
+        self.mm_memory_control_digest
     }
 
     #[cfg(test)]
@@ -3472,6 +3546,8 @@ impl BootGenerationLedger {
         self.pm_handoff = None;
         self.mm_handoff_fact = None;
         self.mm_handoff_digest = [0; 32];
+        self.mm_memory_control_fact = None;
+        self.mm_memory_control_digest = [0; 32];
         self.mm_initialization_diagnostic = None;
         self.started_mask = 0;
         self.ready_mask = 0;
@@ -3635,6 +3711,20 @@ fn boot_mm_handoff_digest(root_index: u32, fact: BootMemoryHandoffCommitFact) ->
     hasher.update(&fact.transfer_digest());
     hasher.update(&fact.import_operation_digest());
     hasher.update(&fact.ready_contract_digest());
+    *hasher.finalize().as_bytes()
+}
+
+fn boot_mm_memory_control_digest(fact: ActiveMemoryControlFact) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(MM_MEMORY_CONTROL_DIGEST_DOMAIN);
+    hasher.update(&fact.generation().raw().to_le_bytes());
+    hasher.update(&fact.root_index().to_le_bytes());
+    hasher.update(&fact.mm_role().raw().to_le_bytes());
+    hash_object_ref(&mut hasher, fact.object());
+    hash_start_fact(&mut hasher, fact.start());
+    hasher.update(&fact.initial_handle_table().bytes());
+    hasher.update(&fact.registry_digest());
+    hasher.update(&fact.control_epoch().to_le_bytes());
     *hasher.finalize().as_bytes()
 }
 

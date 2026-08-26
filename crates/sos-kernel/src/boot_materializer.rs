@@ -83,6 +83,7 @@ use crate::{
         SecurityScopeId, StartCommitAuthority, StartFact, TerminationActor, TerminationCause,
         TerminationFact, WorkspaceId,
     },
+    memory_control::MemoryControlAuthority,
     vm,
     wait::{WaitCore, WakeBatch},
 };
@@ -2756,6 +2757,61 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         }
     }
 
+    /// Resolve the unique signed MemoryControl intent into a distinct Prepared runtime-control
+    /// object. It shares the exact MM root with BootMemoryHandoff but never shares that object's
+    /// slot, generation, state or one-shot import authority.
+    pub(crate) fn prepare_memory_control_handle(
+        &self,
+        transaction: &BootGenerationMaterialization<'_, '_>,
+        root_index: usize,
+        handle_index: usize,
+        memory_control: &mut MemoryControlAuthority,
+    ) -> Result<PreparedBootInitialHandle, BootMaterializerError> {
+        let (intent, bounds, endpoint_profile, machine_profile, device_profile) =
+            self.initial_handle_grant_bounds(transaction, root_index, handle_index)?;
+        if intent.source_kind != BootHandleSourceKind::MemoryControl
+            || root_index as u32 != self.blueprint.mm_root_index
+            || endpoint_profile.is_some()
+            || machine_profile.is_some()
+            || device_profile.is_some()
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        let root = self
+            .blueprint
+            .root(root_index)
+            .ok_or(BootMaterializerError::WrongRoot)?;
+        let draft = self.root_launch_draft(root_index)?;
+        let registry = self
+            .object_registry_receipt
+            .ok_or(BootMaterializerError::WrongPhase)?;
+        let object = memory_control
+            .mint(
+                self.generation,
+                root.root_index,
+                draft.role(),
+                draft.process(),
+                draft.lifecycle_epoch(),
+                draft.address_space(),
+                registry.registry_digest(),
+            )
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let revocation = memory_control
+            .current_revocation(object)
+            .expect("fresh MemoryControl mint must expose its revocation stamp");
+        match PreparedBootInitialHandle::from_typed_producer(
+            intent.target_slot,
+            object,
+            GrantCeiling::new(bounds, revocation),
+        ) {
+            Ok(prepared) => Ok(prepared),
+            Err(status) => {
+                memory_control.release(object);
+                Err(BootMaterializerError::AuthorityRejected(status))
+            }
+        }
+    }
+
     /// Resolve a machine-owned initial-handle intent to a root-bound view object. The object is
     /// not the underlying HiveBase/clock authority and cannot be retained; it only carries the
     /// exact signed grant into this root's unpublished table.
@@ -2929,6 +2985,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         handoff: &mut BootMemoryHandoffAuthority,
+        memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     ) -> Result<(), BootMaterializerError> {
@@ -3088,6 +3145,12 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                                 handle_index,
                                 handoff,
                             )?,
+                        BootHandleSourceKind::MemoryControl => self.prepare_memory_control_handle(
+                            transaction,
+                            root_index,
+                            handle_index,
+                            memory_control,
+                        )?,
                         BootHandleSourceKind::HiveBaseGateway
                         | BootHandleSourceKind::BootMonotonicClock => self
                             .prepare_machine_facet_handle(
@@ -3134,6 +3197,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     endpoints,
                     publication_permits,
                     handoff,
+                    memory_control,
                     machine_facets,
                     devices,
                 )?;
@@ -3184,6 +3248,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         handoff: &mut BootMemoryHandoffAuthority,
+        memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     ) -> Result<(), BootMaterializerError> {
@@ -3219,6 +3284,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                         endpoints,
                         publication_permits,
                         handoff,
+                        memory_control,
                         machine_facets,
                         devices,
                     )?;
@@ -3256,6 +3322,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 .expect("producer journal retains every committed object identity");
                 if object.kind == HandleType::BootMemoryHandoff {
                     handoff.commit_initial_table_binding(object, snapshot);
+                } else if object.kind == HandleType::MemoryControl {
+                    memory_control.commit_initial_table_binding(object, snapshot);
                 } else if object.kind == HandleType::Device {
                     devices
                         .bind_boot_initial_handle_table(object, snapshot)
@@ -3310,6 +3378,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         handoff: &mut BootMemoryHandoffAuthority,
+        memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     ) -> Result<(), BootMaterializerError> {
@@ -3319,6 +3388,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 endpoints,
                 publication_permits,
                 handoff,
+                memory_control,
                 machine_facets,
                 devices,
             );
@@ -3348,7 +3418,13 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         }
         let permit_generations = self.preflight_endpoint_permit_abort(publication_permits)?;
         self.commit_endpoint_permit_abort(publication_permits, &permit_generations);
-        let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets, devices);
+        let mut router = BootObjectRouter::new_with_memory_control(
+            endpoints,
+            handoff,
+            memory_control,
+            machine_facets,
+            devices,
+        );
         for root_index in (0..prepared_roots).rev() {
             let plan = unsafe { plans[root_index].assume_init_read() };
             lifecycle.commit_boot_root_handle_abort(plan, &mut router);
@@ -3494,6 +3570,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         handoff: &mut BootMemoryHandoffAuthority,
+        memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
         now: Deadline,
@@ -3533,7 +3610,13 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         let preflight = (|| {
             let pm_context = pm_draft.context();
             let lifecycle_plan = {
-                let router = BootObjectRouter::new(endpoints, handoff, machine_facets, devices);
+                let router = BootObjectRouter::new_with_memory_control(
+                    endpoints,
+                    handoff,
+                    memory_control,
+                    machine_facets,
+                    devices,
+                );
                 lifecycle
                     .preflight_boot_start_commit_from_ledger(
                         ledger_plan.root_start(),
@@ -3624,6 +3707,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     endpoints,
                     publication_permits,
                     handoff,
+                    memory_control,
                     machine_facets,
                     devices,
                     status,
@@ -3710,6 +3794,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         handoff: &mut BootMemoryHandoffAuthority,
+        memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
         pm_process: ObjectRef,
@@ -3731,6 +3816,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             endpoints,
             publication_permits,
             handoff,
+            memory_control,
             machine_facets,
             devices,
             pm_process,
@@ -3806,6 +3892,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         handoff: &mut BootMemoryHandoffAuthority,
+        memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
         now: Deadline,
@@ -3842,7 +3929,13 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         let preflight = (|| {
             let mm_context = mm_draft.context();
             let lifecycle_plan = {
-                let router = BootObjectRouter::new(endpoints, handoff, machine_facets, devices);
+                let router = BootObjectRouter::new_with_memory_control(
+                    endpoints,
+                    handoff,
+                    memory_control,
+                    machine_facets,
+                    devices,
+                );
                 lifecycle
                     .preflight_boot_start_commit_from_ledger(
                         ledger_plan.root_start(),
@@ -3956,6 +4049,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     endpoints,
                     publication_permits,
                     handoff,
+                    memory_control,
                     machine_facets,
                     devices,
                     pm_draft.process(),
@@ -4078,6 +4172,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         &mut self,
         ledger: &mut BootGenerationLedger,
         handoff: &mut BootMemoryHandoffAuthority,
+        memory_control: &mut MemoryControlAuthority,
         gateway: &mut G,
         caller: PreparedBootRootReady,
         lifecycle: &mut StartCommitAuthority<
@@ -4100,6 +4195,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         let start = caller.into_start_fact();
         let (_roots, registry, transfer_digest) =
             self.preflight_mm_transfer(start, presented_handoff)?;
+        let memory_control_object = self.mm_memory_control_object()?;
         let handoff_plan = handoff
             .preflight_import_commit(
                 presented_handoff,
@@ -4108,8 +4204,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 ready_contract_digest,
             )
             .map_err(BootMaterializerError::AuthorityRejected)?;
+        let memory_control_plan = memory_control
+            .preflight_activate(memory_control_object, start, registry.registry_digest())
+            .map_err(BootMaterializerError::AuthorityRejected)?;
         let ledger_plan = ledger
-            .preflight_mm_handoff_ready(&handoff_plan, waits)
+            .preflight_mm_handoff_ready(&handoff_plan, &memory_control_plan, waits)
             .map_err(BootMaterializerError::LedgerRejected)?;
         let handoff_fact = handoff_plan.fact();
         let request = BootMemoryImportCommitRequest {
@@ -4182,7 +4281,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         gateway.commit_import(prepared_import);
         self.commit_retire_after_mm_import();
         let committed = handoff.commit_import(handoff_plan);
-        Ok(ledger.commit_mm_handoff_ready(ledger_plan, committed, waits))
+        let active_memory_control = memory_control.commit_activate(memory_control_plan);
+        Ok(ledger.commit_mm_handoff_ready(ledger_plan, committed, active_memory_control, waits))
     }
 
     fn preflight_mm_transfer(
@@ -4421,6 +4521,24 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         found.ok_or(BootMaterializerError::WrongTransaction)
     }
 
+    fn mm_memory_control_object(&self) -> Result<ObjectRef, BootMaterializerError> {
+        let mm_root_index = self.blueprint.mm_root_index as usize;
+        let mm_root = self
+            .blueprint
+            .root(mm_root_index)
+            .ok_or(BootMaterializerError::WrongRoot)?;
+        let mut found = None;
+        for handle_index in 0..mm_root.initial_handle_count as usize {
+            let object = self.initial_handle_objects
+                [initial_handle_journal_index(mm_root_index, handle_index)]
+            .ok_or(BootMaterializerError::WrongPhase)?;
+            if object.kind == HandleType::MemoryControl && found.replace(object).is_some() {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+        }
+        found.ok_or(BootMaterializerError::WrongTransaction)
+    }
+
     /// MM has committed the exact imported snapshot, so the boot materializer must stop being a
     /// second policy/registry owner. This is the infallible half of the same mutation gate: all
     /// typed journal views and their logical initialized prefixes are erased before `Retired`
@@ -4580,6 +4698,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         handoff: &mut BootMemoryHandoffAuthority,
+        memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
         coordinator: ObjectRef,
@@ -4622,7 +4741,13 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         {
             publication_permits.commit_abort_prepared(permit, generation);
         }
-        let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets, devices);
+        let mut router = BootObjectRouter::new_with_memory_control(
+            endpoints,
+            handoff,
+            memory_control,
+            machine_facets,
+            devices,
+        );
         lifecycle.commit_boot_root_handle_abort(table_abort, &mut router);
         let termination = lifecycle.commit_boot_start_failure(start_failure, status);
         let commit =
@@ -4673,6 +4798,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         handoff: &mut BootMemoryHandoffAuthority,
+        memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
         status: u64,
@@ -4714,7 +4840,13 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         {
             publication_permits.commit_abort_prepared(permit, generation);
         }
-        let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets, devices);
+        let mut router = BootObjectRouter::new_with_memory_control(
+            endpoints,
+            handoff,
+            memory_control,
+            machine_facets,
+            devices,
+        );
         lifecycle.commit_boot_root_handle_abort(table_abort, &mut router);
         let termination = lifecycle.commit_boot_start_failure(start_failure, status);
         let commit =
@@ -5104,6 +5236,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         handoff: &mut BootMemoryHandoffAuthority,
+        memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     ) -> Result<(), BootMaterializerError> {
@@ -5150,6 +5283,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     }
                     HandleType::Endpoint => prepared.return_to_producer(endpoints),
                     HandleType::BootMemoryHandoff => prepared.return_to_producer(handoff),
+                    HandleType::MemoryControl => prepared.return_to_producer(memory_control),
                     HandleType::HiveBaseGateway | HandleType::Clock => {
                         prepared.return_to_producer(machine_facets)
                     }

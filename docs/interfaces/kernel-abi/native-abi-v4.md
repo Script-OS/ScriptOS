@@ -1137,6 +1137,7 @@ v4 的稳定值如下：
 | 19 | ClockEpochMismatch | deadline 属于旧或错误 BootMonotonic epoch |
 | 20 | AuditUnavailable | operation 要求的有界安全审计 capsule 无法在 effect 前预留 |
 | 21 | ReentrantCall | child 目标 provider 已存在于仍 Pending 的 exact-generation ancestry |
+| 22 | WrongState | typed object存在，但尚未到达该operation要求的authority phase；典型例子是Prepared MemoryControl在MM Ready前被调用 |
 
 provider 的 `NotFound`、文件错误、包解析失败、terminal profile 错误等不加入这个
 表。它们只在 KernelStatus=Success 后按 interface revision 的 reply schema 解释。

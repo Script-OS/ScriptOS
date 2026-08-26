@@ -172,7 +172,7 @@ service 也不能先把 handle 交给 assembler 再让不确定的进程认领�
 普通post-boot driver使用下面的resource-service activation。BootServiceSet中的boot-critical
 block/virtio-rng driver不能使用这条路径：C3 root DAG里不存在一个可在它们之前安全运行、又另行持有
 machine device policy的resource service；让driver先Ready再等待activation还会发布一个实际不可服务的
-provider。它们改由 `SOSIHPL2 Device` intent声明symbolic需求，D125 machine profile独立批准exact
+provider。它们改由当前 `SOSIHPL3 Device` intent声明symbolic需求，D125 machine profile独立批准exact
 platform-resource digest/class/isolation/rights。source关闭前，现有DeviceAuthority只预留最终
 `HandleType::Device`的exact object slot/generation，并把它作为`BootReserved`对象放入driver的
 BootStaged table；该状态没有PhysicalDeviceId/lease/binding，不能执行任何设备操作，也不能retain。

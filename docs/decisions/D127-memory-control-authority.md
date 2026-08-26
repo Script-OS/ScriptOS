@@ -36,7 +36,8 @@ AddressSpace、pager Endpoint、数据 Buffer 或通用“内核管理员”句�
 
 ### 铸造、绑定与激活
 
-Boot initial-handle storage schema 增加 `BootHandleSourceKind::MemoryControl = 9`。每个
+Boot initial-handle storage schema 直接推进为无兼容 decoder 的 `SOSIHPL3`，并增加
+`BootHandleSourceKind::MemoryControl = 9`。每个
 BootGeneration 必须恰好有一个该 intent，并且它与唯一 `BootMemoryHandoff` 位于同一 exact root；
 machine policy 还必须确认该 root 是本 generation 的 SYSTEM MM。普通包、assembler、PM、Device
 service 与用户进程不能请求或铸造该 source kind。
@@ -51,7 +52,7 @@ MemoryControlBinding
   MM Process ObjectRef + LifecycleEpoch
   MM AddressSpaceId
   InitialHandleTableSnapshotId
-  MemoryControlEpoch / PagerEpoch
+  MemoryControlEpoch
   imported registry digest
   state = Prepared | Active | Revoking | Retired
 ```
@@ -59,14 +60,29 @@ MemoryControlBinding
 `Prepared` handle 在 MM Ready 前只能被内核识别并返回 `WrongState`；它不能执行任何 runtime
 memory mutation。D115 的联合 MM Ready gate 在 registry commit、materializer retirement、
 `BootMemoryHandoff` consume、ledger fact 都已不可失败提交后，绑定 exact registry digest/epoch，
-把 control object 推进为 `Active`，最后发布 MM Ready。任一前置失败保留同一 Prepared object 和
-同一 handle 供 exact retry，不能另铸一个 authority。
+把 control object 推进为 `Active`，最后发布 MM Ready。当前 M1 没有原地 MM replacement，故
+`MemoryControlEpoch` 由 kernel-owned、单调推进的 MemoryControl object generation 派生，调用方不提交
+epoch；它与 pager policy 的 `PagerEpoch` 是不同编号域，未来 replacement 必须由新的 kernel transaction
+同时推进所需代际，不能把二者按数值相等解释。任一前置失败保留同一 Prepared object 和同一 handle
+供 exact retry，不能另铸一个 authority。
+
+Ready 的 ledger 事实同时保存 handoff digest 与 MemoryControl activation digest；后者覆盖 exact control
+ObjectRef、BootGeneration/root/role、完整 StartFact、InitialHandleTable snapshot、registry digest 与
+MemoryControlEpoch。丢回复观察必须同时匹配两份事实，不能只看到 handoff 已 Committed 就推断 runtime
+control 已 Active。
 
 该 handle 是 root-pinned、不可复制、不可 Restrict、不可 Move/Delegate/Borrow，也不接受普通
-meta Close。MM 主动结束仍走 `ProcessExitDeclare`；MM 死亡或 generation teardown 由可信 lifecycle
-gate 把 authority 推进为 `Revoking`，先拒绝新 operation，再完成 pager/device/layout closure，最后
+meta Close。MM 主动结束仍走 `ProcessExitDeclare`；MM 死亡或 generation teardown 由专用
+generation-aware MM D90 gate 从 live handle table解析唯一 root-pinned MemoryControl，并在 lifecycle
+freeze前把 authority推进为 `Revoking`。普通 started-root D90 必须拒绝 SYSTEM MM，不能留下一个仍
+Active 的 control authority。随后先拒绝新 operation，再完成 pager/device/layout closure，最后
 `Retired`。M1 不支持原地 MM replacement；未来 replacement 必须取得新的 object generation 与
 MemoryControlEpoch，旧 handle 永久 stale。
+
+PM 在 MM 已 StartCommit 但尚未联合 Ready 时死亡，仍同时存在 Armed handoff、Prepared
+MemoryControl、import window 与 materializer ownership graph；普通 PM child sweep 必须 fail closed，
+不得发布一个泄漏上述权威的伪终态。正式恢复路径必须另以 materializer-aware generation teardown一次
+关闭该图，不能循环调用普通 root exit。
 
 ### v1 operation 集
 
