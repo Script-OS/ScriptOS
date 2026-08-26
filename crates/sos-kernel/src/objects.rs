@@ -64,12 +64,12 @@ impl<
     }
 
     /// 铸造控制 Buffer 的初始 owned reference。发布进 HandleTable 是转移，不再 retain。
-    pub fn mint_buffer(
-        &mut self,
-        bytes: &[u8],
-        revocation: RevocationStamp,
-    ) -> Result<ObjectRef, KernelStatus> {
-        self.buffers.create(bytes, revocation)
+    pub fn mint_buffer(&mut self, bytes: &[u8]) -> Result<ObjectRef, KernelStatus> {
+        self.buffers.create(bytes)
+    }
+
+    pub(crate) fn buffer_available(&self) -> usize {
+        self.buffers.available()
     }
 
     pub fn buffer_references(&self, object: ObjectRef) -> Result<u32, KernelStatus> {
@@ -314,9 +314,7 @@ mod tests {
         use crate::wait::WaitObjectAccess;
 
         let mut objects = ObjectAuthority::<1, 64>::new();
-        let buffer = objects
-            .mint_buffer(b"ctrl", RevocationStamp::new(11, 9))
-            .unwrap();
+        let buffer = objects.mint_buffer(b"ctrl").unwrap();
         // 即使 grant 满权、interest 全置，解析仍先于解释被拒绝。
         assert_eq!(
             objects.resolve_wait_source(buffer, Rights::from_bits(u64::MAX), u32::MAX),
@@ -329,9 +327,7 @@ mod tests {
         let mut life = Life::new(crate::lifecycle::NoopPublication::new());
         let mut objects = Objects::new();
         let process = start_live(&mut life);
-        let buffer = objects
-            .mint_buffer(b"grant-window", RevocationStamp::new(11, 9))
-            .unwrap();
+        let buffer = objects.mint_buffer(b"grant-window").unwrap();
         assert_eq!(objects.buffer_references(buffer), Ok(1));
         life.install_live(process, buffer, grant()).unwrap();
         assert_eq!(objects.buffer_references(buffer), Ok(1));

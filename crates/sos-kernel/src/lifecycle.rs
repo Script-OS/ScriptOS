@@ -7967,6 +7967,17 @@ impl<
         }
     }
 
+    /// Current revocation fact for the exact Live ProcessSelf observation. Dynamic kernel-local
+    /// Process operations use this instead of asking an unrelated external-object router to
+    /// impersonate lifecycle authority.
+    pub(crate) fn live_process_revocation(
+        &self,
+        process: ObjectRef,
+    ) -> Result<RevocationStamp, KernelStatus> {
+        let fact = self.start_fact(process)?;
+        self.boot_process_revocation(process, fact.lifecycle_epoch)
+    }
+
     /// ProcessHandle 的状态查询（wire：Live 前只允许状态查询/取消）：返回该
     /// 进程的首 Thread。
     pub fn initial_thread(&self, process: ObjectRef) -> Result<ObjectRef, KernelStatus> {

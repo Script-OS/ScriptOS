@@ -1062,7 +1062,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   current lifecycle revocation、有限 BootMonotonic deadline，并在复制前完成 HandleTable 与 BufferArena
   容量预检。受信 snapshot adapter 取得 exact StartFact/AddressSpace，一次复制后发布与原地址脱钩的
   immutable Buffer；失败零发布，revocation 从 exact Buffer ObjectRef 派生。slot 容量、最后可签发
-  generation 与 Retired 条件已经统一到 24-bit RawHandle 可表示范围。host 结果为 shared 66/66、
+  generation 与 Retired 条件已经统一到 24-bit RawHandle 可表示范围。formal release 结果为 shared 86/86、
   runtime-native 3/3、sos-kernel 382/382。production PTE/uaccess adapter、generation-local owner 与 trap
   仍须在 C3 原子接线，在此之前 formal runtime 继续 `UnsupportedOperation`。
 - **Required gates**：T1、T3–T5；外部 harness 对账 QEMU DTB 与 resource inventory；

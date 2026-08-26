@@ -2896,9 +2896,8 @@ mod tests {
             true,
         )
         .unwrap();
-        let descriptor_object = objects
-            .mint_buffer(&descriptor.to_le_bytes(), RevocationStamp::new(10, 1))
-            .unwrap();
+        let descriptor_object = objects.mint_buffer(&descriptor.to_le_bytes()).unwrap();
+        let descriptor_revocation = objects.current_revocation(descriptor_object).unwrap();
         let mut table = HandleTable::<4>::new();
         let device_handle = table
             .issue(
@@ -2914,7 +2913,7 @@ mod tests {
                 descriptor_object,
                 GrantCeiling::new(
                     GrantBounds::new(BUFFER_READ, Deadline::new(100, 3), 0, 0),
-                    RevocationStamp::new(10, 1),
+                    descriptor_revocation,
                 ),
             )
             .unwrap();

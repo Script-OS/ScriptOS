@@ -299,6 +299,12 @@ pub const BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID: u64 = 0x534f_5343_4c4b_0001;
 pub const CLOCK_OPERATION_NOW: OperationId = OperationId(1);
 pub const CLOCK_RIGHT_READ_NOW: u64 = 1;
 
+/// ProcessSelf v1 local control-snapshot interface. The local address is consumed immediately in
+/// the caller's current AddressSpace and never becomes an object identity or transferable fact.
+pub const PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER: OperationId = OperationId(1);
+pub const PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER: u64 = 1;
+pub const PROCESS_CONTROL_BUFFER_MAX_BYTES: u64 = MAX_INVOCATION_DESCRIPTOR_BYTES as u64;
+
 /// DeviceHandle v1 provider operations. Operation zero stays invalid; the high meta range remains
 /// owned by the kernel-wide Close/Restrict/Duplicate contract.
 pub const DEVICE_OPERATION_MAP_MMIO: OperationId = OperationId(1);
@@ -1334,6 +1340,19 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
+        (HandleType::Process, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER)
+            if control.mode() != InvokeMode::Blocking
+                || control.inline_count() != 2
+                || control.attachment_count() != 0
+                || !has_finite_deadline
+                || words[4] == 0
+                || words[5] == 0
+                || words[5] > PROCESS_CONTROL_BUFFER_MAX_BYTES
+                || words[4].checked_add(words[5]).is_none()
+                || descriptor != RawHandle::INVALID =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         (HandleType::BootMemoryHandoff, BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_DESCRIBE)
             if control.mode() != InvokeMode::Blocking
                 || control.inline_count() != 0
@@ -1941,6 +1960,54 @@ mod tests {
             [permit.raw(), commit.raw(), 100, 0, 0, 0, 0],
             // StartCommit never accepts a descriptor.
             [permit.raw(), commit.raw(), 100, 5, 0, 0, descriptor.raw()],
+        ] {
+            assert_eq!(
+                decode_request(KernelCall::CapInvoke as u64, TrapRequestWords { words }),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+    }
+
+    #[test]
+    fn request_decoder_enforces_process_control_snapshot_shape() {
+        let process = RawHandle::new(4, 9, HandleType::Process).unwrap();
+        let control = CapInvokeControl::new(
+            PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+            InvokeMode::Blocking,
+            2,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            decode_request(
+                KernelCall::CapInvoke as u64,
+                TrapRequestWords {
+                    words: [process.raw(), control.raw(), 120, 7, 0x4000, 48, 0],
+                },
+            ),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: process,
+                control,
+                deadline: AbsoluteDeadline::new(120, 7),
+                inline_words: [0x4000, 48],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+
+        for words in [
+            [process.raw(), control.raw(), 120, 0, 0x4000, 48, 0],
+            [process.raw(), control.raw(), 120, 7, 0, 48, 0],
+            [process.raw(), control.raw(), 120, 7, 0x4000, 0, 0],
+            [
+                process.raw(),
+                control.raw(),
+                120,
+                7,
+                0x4000,
+                PROCESS_CONTROL_BUFFER_MAX_BYTES + 1,
+                0,
+            ],
+            [process.raw(), control.raw(), 120, 7, u64::MAX - 7, 8, 0],
         ] {
             assert_eq!(
                 decode_request(KernelCall::CapInvoke as u64, TrapRequestWords { words }),

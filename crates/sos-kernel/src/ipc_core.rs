@@ -5791,16 +5791,15 @@ mod tests {
             let offset = index * WireWaitSpec::BYTE_LEN;
             bytes[offset..offset + WireWaitSpec::BYTE_LEN].copy_from_slice(&spec.to_le_bytes());
         }
-        let object = buffers
-            .mint_buffer(&bytes[..len], RevocationStamp::new(50, 1))
-            .unwrap();
+        let object = buffers.mint_buffer(&bytes[..len]).unwrap();
+        let revocation = buffers.current_revocation(object).unwrap();
         table
             .issue(
                 object,
                 grant(
                     crate::capability::BUFFER_READ,
                     Deadline::new(200, 1),
-                    RevocationStamp::new(50, 1),
+                    revocation,
                 ),
             )
             .unwrap()

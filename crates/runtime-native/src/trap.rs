@@ -11,6 +11,7 @@ use shared::kernel_abi::{
     TrapRequestWords, WaitArguments, WaitControlRequest, WaitControlWord, WaitOperation,
     BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_DESCRIBE, BOOT_MEMORY_HANDOFF_OPERATION_SNAPSHOT_READ,
     BOOT_MEMORY_HANDOFF_SNAPSHOT_CHUNK_WORDS, CLOCK_OPERATION_NOW, META_OPERATION_CLOSE,
+    PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
     START_PERMIT_OPERATION_COMMIT, START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_MASK,
     START_PERMIT_READY_TERMINAL,
 };
@@ -99,6 +100,39 @@ impl TrapCall {
                 .expect("Clock::Now fixed control is canonical"),
             deadline: AbsoluteDeadline::new(0, 0),
             inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Snapshot one bounded local range into a fresh immutable control Buffer. The kernel resolves
+    /// `local_va` only against this ProcessSelf's current AddressSpace and never persists it.
+    pub fn snapshot_control_buffer(
+        process_self: RawHandle,
+        local_va: u64,
+        bytes: u64,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(process_self, shared::kernel_abi::HandleType::Process)?;
+        if local_va == 0
+            || bytes == 0
+            || bytes > PROCESS_CONTROL_BUFFER_MAX_BYTES
+            || local_va.checked_add(bytes).is_none()
+            || deadline.clock_epoch == 0
+            || !deadline.is_well_formed()
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target: process_self,
+            control: CapInvokeControl::new(
+                PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+                InvokeMode::Blocking,
+                2,
+                0,
+            )
+            .expect("ProcessSelf::SnapshotControlBuffer fixed control is canonical"),
+            deadline,
+            inline_words: [local_va, bytes],
             descriptor: RawHandle::INVALID,
         })
     }
@@ -654,6 +688,53 @@ mod tests {
         assert_eq!(
             TrapCall::clock_now(RawHandle::new(11, 2, HandleType::File).unwrap()),
             Err(KernelStatus::WrongHandleType)
+        );
+        let process = RawHandle::new(11, 2, HandleType::Process).unwrap();
+        let snapshot_deadline = AbsoluteDeadline::new(300, 5);
+        let snapshot =
+            TrapCall::snapshot_control_buffer(process, 0x8000, 48, snapshot_deadline).unwrap();
+        assert_eq!(
+            decode_request(snapshot.call() as u64, snapshot.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: process,
+                control: CapInvokeControl::new(
+                    PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+                    InvokeMode::Blocking,
+                    2,
+                    0,
+                )
+                .unwrap(),
+                deadline: snapshot_deadline,
+                inline_words: [0x8000, 48],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        for result in [
+            TrapCall::snapshot_control_buffer(process, 0, 48, snapshot_deadline),
+            TrapCall::snapshot_control_buffer(process, 0x8000, 0, snapshot_deadline),
+            TrapCall::snapshot_control_buffer(
+                process,
+                0x8000,
+                PROCESS_CONTROL_BUFFER_MAX_BYTES + 1,
+                snapshot_deadline,
+            ),
+        ] {
+            assert_eq!(result, Err(KernelStatus::InvalidDescriptor));
+        }
+        assert_eq!(
+            TrapCall::snapshot_control_buffer(
+                RawHandle::new(11, 2, HandleType::File).unwrap(),
+                0x8000,
+                48,
+                snapshot_deadline,
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
+        let mut dirty_deadline = snapshot_deadline;
+        dirty_deadline.reserved = 1;
+        assert_eq!(
+            TrapCall::snapshot_control_buffer(process, 0x8000, 48, dirty_deadline),
+            Err(KernelStatus::InvalidDescriptor)
         );
         let handoff = RawHandle::new(11, 2, HandleType::BootMemoryHandoff).unwrap();
         let describe = TrapCall::boot_memory_snapshot_describe(handoff).unwrap();
