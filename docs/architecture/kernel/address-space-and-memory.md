@@ -77,6 +77,11 @@ commitment 或 pager 策略决定。完整所有权状态机见
 [`startup-and-exit.md` §2.18.5](../execution/startup-and-exit.md) 与
 [`memory-service.md` §2.19](../system-services/memory-service.md)。
 
+handoff snapshot通过只映射给exact MM的temporary `RO+NX` import window传输。该projection进入
+AddressSpace/PTE/resident机械账本和`InitialLayoutSeal`的独立transport digest，但不进入被导入的
+VirtualLayoutRegistry语义集合。Ready/terminal teardown在释放source前必须先清PTE并完成exact
+resident-hart fence；窗口关闭前MM固定在decision hart，不能把它变成普通共享mapping或跨进程Buffer。
+
 SoS kernel 自身不是上述例外的一个 root。HiveBase 对 raw-slot kernel resident、boot workspace
 G-stage root、bootstrap stack/guard 与 VS page-table arena保持唯一 owner，并保存不可转移的
 `KernelBootstrapReceipt/ExecutionRecord`；`BootRootMaterializer` 只从已经运行的 SoS 内部建立
@@ -246,50 +251,21 @@ PT-1–PT-5 只负责先消除写死 HPA 和恒等 G-stage，不再决定目标�
 
 ### 2.10.4 终止后的 sealed layout 只能进入 teardown-only 状态
 
-BootWired root已经StartCommit且随后进入D90时，InitialLayoutSeal既不能继续充当可执行布局，也不能
-为了方便回滚而降级成普通`Building`。后者会重新开放map/protect/reseal等构造能力，使一个已固定
-TerminationFact的Process在物理清理期间获得第二套合法布局历史。内核因此保留显式
-`TerminalRollback`状态；它不是新的策略owner，而是同一AddressSpace线性生命周期中不可逆的回收门。
+BootWired root 已 StartCommit 且真正进入 D90 后，`InitialLayoutSeal` 既不能继续充当可执行布局，也不能
+为了回收而降级成普通 `Building`。内核保留 `TerminalRollback` 作为同一 AddressSpace 生命周期中的
+不可逆机械删除门；它不是新策略 owner，普通 map/protect/reseal/start 全部拒绝，只允许 canonical
+initial mapping 的 exact removal、shootdown closure 与最终 D90 reclaim。
 
-进入该状态的唯一authority是持有整代dense journal的BootRootMaterializer。事务必须在首个mutation前
-对canonical root-set全部完成以下effect-free检查：exact Process与ExitOperation已经进入D90；
-TerminationFact指向同一AddressSpace；AddressSpace仍是该root的`DraftBound`或`Frozen`；BootGeneration、
-RootRole和InitialLayoutSeal digest全等；全部MappingRecord与resident PTE一致；device mapping ledger
-为空。全部token准备完成后才可不可失败地整批提交；中途准备失败只销毁未消费token，地址空间零修改。
+MM 的一次初始化失败报告不会进入该状态。只有 exact Process 已 freeze，且 HiveBase 已授权本代 terminal
+teardown 时，generation-scoped kernel composite 才能在首个 mutation 前预检 Process/ExitOperation、
+AddressSpace/BootGeneration/RootRole/seal、PTE/resident 与 device ledger，再提交
+`TerminalRollback`。materializer只提供仍持有的 dense boot journal，不能自主冻结 PM、选择整代清理
+时机或成为 AddressSpace reclaim authority。
 
-`TerminalRollback`固定以下操作矩阵：
-
-| 操作 | 结果 |
-|---|---|
-| 普通map/protect/unmap、reseal、StartCommit、activate | 结构化拒绝 |
-| canonical initial mapping只读核对与exact removal reservation | 允许 |
-| resident leaf `Live -> Retiring -> detached`及shootdown closure | 允许，必须复用§2.10.1/§2.10.3原语 |
-| 状态重试 | 只读核对exact generation/process/exit/role/seal与空reservation |
-| 最终D90 AddressSpace reclaim | 仅在全部mapping、reservation、PTE、resident/device attachment均为空后允许 |
-
-leaf detach、RFENCE或scrub失败不回退到`Frozen`/`DraftBound`，因为IPC/provider和进程freeze已经提交，
-恢复执行会复活已撤销的安全边界。materializer保留原dense journal和当前回收子阶段向前重试。这个状态
-也不能被普通SYSTEM MM pager观察或驱动；它只为kernel-private generation cleanup提供最小的删除能力。
-页回滚必须复用§2.10.1的exact removal primitive：全量prepare成功前不清任何PTE；提交时先逆序detach
-leaf并消费resident attachment，再清MappingRecord；外部backing scrub/recycle按journal逆序、逐页可重试。
-scrub失败时已经detached的页绝不能重新attach，尚未处理的页也不能丢失其backing operation。全部页、
-mapping和memory object shadow清空只说明`MmReadyFailureMemoryReclaimed`，空页表root、ASID和AddressSpace
-generation仍属于D90，必须等typed AddressSpace receipt后才可复用。
-
-这里的“typed AddressSpace receipt”不是允许PM调用`record_reclaim_receipt(AddressSpace)`代签。失败
-BootGeneration采用唯一same-gate finalizer：它在effect-free阶段证明`TerminalRollback`的mapping、
-reservation、PTE、resident/device attachment全空，并预检页表根与ASID/TLB回收；commit才紧邻真实
-页表根/ASID释放写入D90 AddressSpace completion bit。HandleTable completion同理，只能在同一commit中
-紧邻exact table close写入。随后Process/Thread/publication和root LaunchAuthority一并终结；任一可失败
-检查都必须发生在首次mutation之前。全代按root index逆序推进，已完成root只形成ledger identity与
-`CompletionRecord`可重证的连续suffix，不允许caller自报或通过稀疏bitmap跳过中间root。
-
-全部AddressSpace进入`Reclaimed`后仍须执行一次整代只读审计，不能以槽为空代替内存清理证明。最终
-cleanup digest同时绑定blueprint的object/mapping/resident实际需求、回滚阶段累计的exact释放计数与
-rollback digest、原object registry/root object-set、每个root的placement digest和
-InitialLayoutSeal digest、InitialHandleTable snapshot，以及对应`CompletionRecord`中的HandleTable/
-AddressSpace reclaim事实。ledger resident receipt中的`final_layout_digest`是seal digest；placement
-digest是独立事实，两者不得互换。只有审计全等才可擦除materializer残留的布局、对象、页、initial-handle
-历史并进入`Retired`；该cleanup receipt不恢复页、不持有source，也不能转换为prepublication rollback。
+页回滚必须复用 §2.10.1/§2.10.3 的 removal primitive：prepare 全部成功前不清 PTE；提交后只向前
+完成 detach、exact-hart shootdown、backing scrub 与 typed receipt。失败不得恢复执行或把状态退回
+`Frozen/DraftBound`。页表根、ASID、HandleTable、Process/Thread 与 LaunchAuthority 仍由各自 D90 gate
+在真实资源动作旁写入 completion；任何聚合 coordinator 都不能代签。HiveBase 只有在全部 typed
+terminal receipts 与 generation ledger 全等后才能复用 workspace/G-stage 资源。
 
 **明确拒绝**：影子页表；把 MM 策略搬进内核；把 G 阶段建表搬进 guest；Linux buddy/slab/VMA；把 G-stage fault 当普通进程 page-in；因一个获授权的 4KiB sealed page 就给 workspace 暴露包含其他安全域数据的整块 2MiB leaf；PT-1 就改 `-device loader` 地址。

@@ -373,6 +373,7 @@ VirtualLayoutRegistry(AddressSpaceId, Generation)
 ├── heap reservations
 ├── ThreadStackReservation[]
 ├── shared mappings
+├── device virtual-range reservations
 └── guard / reserved gaps
 ```
 
@@ -383,6 +384,19 @@ MappingRecord、MemoryObject、commitment、charge、entropy receipt、页表或
 某组 entropy 是否获批。调用方必须先以自身 authority 固定 exact AddressSpace/generation、
 允许窗口、区域约束和 entropy quality，再把算法结果登记为自己的事实。任何调用方都不得
 因为复用了 `layout-core`，就声称取得 SYSTEM MM 的普通进程布局权威。
+
+MMIO 的物理授权属于 Device/HiveBase，但它在用户 AddressSpace 中占用的虚拟区间不是布局例外。
+driver 只能向 SYSTEM MM 提交长度、对齐、属性和可选 placement hint；SYSTEM MM 在同一
+`VirtualLayoutRegistry` 中选择并登记 exact GVA，再通过既有AddressSpace mechanism建立kernel-projected
+reservation，返回opaque `u64`（slot+generation）的`VirtualLayoutReservationId`。该整数本身不是
+capability；只有同一current Process/AddressSpace、live DeviceHandle与kernel projection全等时才能消费。
+reservation 至少绑定 exact AddressSpace generation、GVA/length、权限上限与一次消费状态；Device
+transaction只能消费这个exact reservation，不能仅凭driver自报GVA或kernel对当前PTE做一次overlap检查
+来补签布局权威。kernel projection只保存机械占位/消费状态，不复制MM placement policy；MM在Map结果
+丢失时从它reconcile，区间始终保持reserved而不会被普通placement复用。AddressSpace/kernel仍负责机械核对reservation、
+预留 device-only PTE owner 和提交/撤销页表；Map abort、Unmap 与 D90 必须把同一 reservation 推进到
+terminal release，SYSTEM MM 只有观察到该 terminal fact 后才可复用区间。该 identity 不是新 handle、
+不授权 MMIO/HPA/GPA，也不把普通 `MappingRecord<MemoryObject>` 冒充 device attachment。
 
 这里的 alignment 是每个 placement group 的真实最终 GVA 对齐，不只是“至少 4KiB”。
 NativeLoadPlan 中同组 member 保持各自声明的相对 offset；因为所有 alignment 都是 2 的
@@ -479,24 +493,34 @@ MM StartedNotReady
        # MM import capacity and no prior imported generation
   -> MM prepares private import, still not discoverable as Ready
   -> infallible commit
-       1. MM registry becomes sole owner of exact imported snapshot
-       2. BootRootMaterializer state -> Transferred/Retired
-       3. handoff permit -> Consumed
-       4. BootGeneration records handoff digest/sequence
-       5. publish MM Ready
+       1. close temporary import window PTE and complete its exact fence
+       2. MM registry becomes sole owner of exact imported registry state
+       3. BootRootMaterializer state -> Transferred/Retired
+       4. handoff permit -> Consumed
+       5. BootGeneration records handoff digest/sequence
+       6. publish MM Ready
 ```
 
-staging 的生产数据面就是 handoff 本身的两个只读 operation，不新增 Buffer/共享窗口：
+import stream 数据面是 handoff-owned、bounded、sealed、`RO+NX` 的 temporary import window。materializer
+在 MM StartCommit 前把 canonical bytes 写入专用 boot transport backing，完成 tail-zero 与 seal，再由
+同一 boot layout/PTE/resident mechanism 把它只映射进 exact MM AddressSpace。GVA 由 boot layout 选择，
+调用方不能提交地址；mapping 绑定 handoff object generation、exact `StartFact`、schema、byte count 与
+transfer digest。它不是普通 Buffer/MemoryObject，不可 Duplicate/Restrict/transfer/DMA，也不进入将被
+导入的 MemoryObject/MappingRecord/VirtualLayoutRegistry 语义集合，避免 stream 描述自身；但其 backing、
+PTE、resident attachment 和 fence obligation 必须进入 boot teardown 的机械 journal。
+`InitialLayoutSeal`把window range/mapping generation/source seal作为独立transport projection纳入摘要，
+但canonical import stream显式排除该projection；这样既能审计真实PTE，又不会让stream递归描述自身。
+MM在window关闭前只允许在decision hart运行，scheduler不得把该AddressSpace发布到其它hart；因此Ready
+composite在清PTE后只需完成exact resident-hart fence。若未来放宽该限制，必须先引入resident hart集合
+与remote ACK，不能把local fence冒充全机closure。
 
-- `SnapshotDescribe` 返回 `(stream revision, logical u64 word count, chunk words=3)`；
-- `SnapshotRead(chunk_index)` 返回 exact 三个 `u64`，末块非逻辑尾部为零。
-
-调用形状固定为 Blocking、零 deadline、零 descriptor、零 attachment；Read 只有一个 inline ordinal。
-每次调用都从当前执行 Process 的 kernel-owned `StartFact` 和 initial table 中解析 exact handoff，核对
-`Armed`、generation、role、Process/Thread/AddressSpace/lifecycle/table/registry binding。读取不产生
-cursor、read receipt 或 import authority，同一 chunk 可以等值重试。MM v1 把所有 chunk 写入唯一
-bootstrap Thread 独占的 fixed-capacity `BootWired .bss`；这一过程不依赖 heap、pager、VFS 或普通
-IPC。容量不足先于任何 read 拒绝，流校验失败在 Ready 前以 SYSTEM-MM-specific ReadyFailed 终结。
+`BootMemoryHandoff::ImportWindowDescribe(1)` 是唯一数据面 operation：Blocking、零 inline、零
+descriptor、零 attachment、零 deadline，成功返回 `(window_gva, exact_byte_count, schema_revision)`。
+每次调用从当前执行 Process 的 sealed initial table 和 kernel-owned `StartFact` 解析 exact Armed
+handoff并重查 window binding；完全相同的调用等值返回同一描述。不存在 cursor、per-chunk receipt、
+普通 user pointer 输入或 `SnapshotRead`。MM 直接顺序读取这段 RO mapping，以有界 parser 和少量
+BootWired scratch 校验 header/records/digest，并构造自己的最终 private candidate registry；不再为
+serialized maximum 固定预留整份 286,736-byte `.bss`。
 
 canonical stream 由 explicit little-endian `u64` header/root/object/page records 构成，record ordinal
 分别按 root index、object slot、resident journal index 递增。它覆盖 actual namespace high-water、
@@ -534,8 +558,11 @@ machine-facet Prepared state 也仍由各自 producer authority 持有；materia
 构造/rollback，不能为了后续 root 启动而越过 MM handoff 继续存活。由此 MM 接管内存 registry 与
 BootServiceSet 后续启动编排彼此正交，不形成第二个内存 owner。
 
-任何 preflight/import 失败都保持 MM not Ready，并且 materializer 仍是唯一 owner；它可以按
-boot policy 整体 rollback 或使 generation unhealthy，不能部分重试某个已转移 object。提交
+任何 preflight/import 失败都保持 MM not Ready，并且 materializer、Armed handoff 与 sealed window
+仍是原 owner；MM 必须先清空自己的未提交 candidate state，再按有界预算与退避重新解析整个 immutable
+import stream。失败报告只更新 `MMInitializationPending` 的 latest stage/status/digest diagnostics，不把 generation 置
+Unhealthy，也不部分提交某个 object。MM 真正 D90 或 HiveBase 明确放弃本代时，terminal teardown
+必须关闭 window、handoff 与 materializer journal后才可复用 backing。提交
 点之后禁止 materializer 查询、分配、释放或重新导出任何对象；SYSTEM MM 接收
 MemoryObject namespace 的 live slots、retired slots/代际 high-water、layout registry、resident
 accounting 与 rollback 已关闭事实，后续 fault、非关键 mapping 激活和 D90 回收只由它推进。
@@ -887,7 +914,7 @@ FaultContext
 
 `FaultPageGva`、PC、access kind 和身份来自硬件 trap 与内核当前对象，不读取调用者消息。若地址完全不在任何 active/reserved `KernelMappingView`，或者 access 已超过 MM 预先安装的 MaxPermissions，内核可以直接按既有决定产生 MemoryViolation，不必让攻击者用随机地址淹没 pager。只有“区间存在且可能由 MM 合法解决”的 fault 才派发。
 
-内核态自身的 instruction/load/store fault 永远不能伪装成用户 fault 发给 VU MM，否则 MM 可以借内核 bug 改内核映射。公共 syscall/IPC 也不应长期直接解引用 pageable user pointer；优先使用 inline 参数和 typed BufferHandle。少量启动期 copyin/copyout 必须在显式、可恢复的 user-access 边界内校验，失败返回 `InvalidUserBuffer`，不能把 supervisor fault 的 PC 交给 pager 继续执行。
+内核态自身的 instruction/load/store fault 永远不能伪装成用户 fault 发给 VU MM，否则 MM 可以借内核 bug 改内核映射。公共 syscall/IPC 也不应长期直接解引用 pageable user pointer；优先使用 inline 参数和 typed BufferHandle。少量明确列举的current-Process control snapshot或启动期copyin/copyout必须在显式、可恢复的user-access边界内校验，失败返回`InvalidUserBuffer`，不能把supervisor fault的PC交给pager继续执行。
 
 ### 2.19.7 fault 解析、回复能力与唯一安装点
 
@@ -975,6 +1002,13 @@ MM endpoint 死亡会推进 PagerEpoch，因此默认同时撤销旧 FaultPermit
 ### 2.19.9 CoW、共享内存与撤销
 
 `SharedRegionHandle`/`BufferHandle` 是对现有 MemoryObject 的受限引用，不增加 `Shared` backing type。共享语义沿用 D87：ReadBorrowed 可以多方只读；WriteTransferred 同时只有一个写 owner；ExplicitMutable 只允许 AssemblyRevision/Grant 明确声明的同信任域，跨信任域默认拒绝。跨 workspace handle 必须由 HiveBase/gateway 重封并建立目标 workspace 的 G-stage mapping，不能传递原 GPA/HPA/VA 数值。
+
+这里的MM-backed Buffer与最多480 bytes的kernel immutable control snapshot严格分型。后者只由
+`ProcessSelf::SnapshotControlBuffer`从当前进程已存在、已resident的可读mapping一次复制，用于构造
+typed调用descriptor；它不持有MemoryObject window、不能共享写、不能DMA，也不会请求MM扩张或
+page-in。因此MM Endpoint不需要先创建一个Buffer才能让调用方获得“第一个Buffer”，而大块、共享、
+可写转移、pin和DMA仍只能由MM基于exact MemoryObject/MappingRecord铸造，不能把control arena扩大成
+第二套数据面。
 
 PrivateCow 写 fault 的顺序是：保持源页 RO → MM 为该 private anonymous overlay 取得 Preserve commitment 和 exclusive zeroed destination → 从 exact source generation 复制 → 绑定目标 `(MemoryObjectId,page_index)` → 安装 W、非 X 的私有页。并发写 fault 由 MM 对对象页串行化或比较 generation；失败的重复物化只释放自己未发布的 destination，不能覆盖赢家或双重扣账。源页在 copy 完成前不能被驱逐/复用。
 

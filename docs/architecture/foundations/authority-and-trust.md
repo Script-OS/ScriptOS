@@ -27,9 +27,14 @@ BootGeneration 中尚未发布的 `BootWired` roots 暂存 MemoryObject registry
 与 resident accounting。SYSTEM MM 已 StartCommit 但尚未 Ready 时，必须通过 exact typed
 `BootMemoryHandoff` 一次导入这些状态；同一个不可失败提交点先发布 SYSTEM MM 的唯一所有权、
 再永久退役 materializer，最后才发布 MM Ready。提交前失败由 boot rollback journal 逆序
-撤销；SYSTEM MM已StartCommit但首次Ready失败时，materializer把原owner关系转为显式
-`MmReadyFailurePending` cleanup ownership，Armed handoff进入不可使用且等待MM D90精确释放的`Failed`
-态，旧代不再启动其它root；这不是MM registry已经接管。提交后 mapping/fault/D90 全部只认 SYSTEM MM。禁止用“kernel 留一份兜底”、MM
+撤销。SYSTEM MM 已 StartCommit 但首次 Ready 前报告一次初始化失败时，generation 保持
+`StartedNotReady/MMInitializationPending`，materializer 与 Armed handoff 继续持有原有 owner/journal，
+其余 root 的 permit 继续 pending；报告只更新有界的stage/status/digest诊断槽，不触发D90、handoff
+`Failed`或整代清理。
+同一 MM 可以在有界预算和退避下重试，暂时耗尽预算只停止主动重试。MM 真正死亡或 HiveBase 明确
+放弃本代时才进入 terminal teardown；HiveBase 持有 generation teardown/restart authority，kernel
+只执行 typed mechanism，materializer 只线性提供仍持有的 journal，不成为第二个跨 authority 协调者。
+提交后 mapping/fault/D90 全部只认 SYSTEM MM。禁止用“kernel 留一份兜底”、MM
 先 Ready 后补账、共享可写 registry 或双 dispatcher 制造双权威窗口。
 
 该例外只针对SYSTEM VU roots。SoS kernel由HiveBase先从signed raw-slot kernel pair物化，并以独立

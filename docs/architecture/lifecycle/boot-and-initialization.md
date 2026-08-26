@@ -70,37 +70,16 @@ raw-image tooling只布置 protected control/slot bytes；它不包含 workspace
    handoff/ledger preflight，MM staging prepare 是最后一个可失败点。成功后严格按
    `MM registry commit -> materializer shadow journal 原地清除并 Retired -> handoff Committed ->
    ledger committed fact -> MM Ready` 不可失败提交；失败时保持 MM not Ready、materializer 仍为
-   owner，不能先 Ready 后补账。MM 自身在首次 Ready 前报告初始化失败时，必须把 exact Live MM D90、
-   Armed handoff的`Failed`持有态、ledger `RootReadyFailed`与全部未启动permit Terminal联合提交，并令
-   materializer进入唯一cleanup-owner状态；已Ready PM只保留受控清理/新代/重启能力，不能继续旧代
-   DAG。首次Ready前PM也是唯一boot coordinator，MM的普通child-launch closure必须为空；该事务只完成
-   逻辑D90。后续第一子阶段用完整IPC authority清退exact MM provider surface并消费typed receipt，
-   从`MmReadyFailurePending`推进到`MmReadyFailureIpcReclaimed`；它不得顺手关闭初始表或回收
-   AddressSpace/resident backing。PM完成恢复决策后复用generation-aware PM termination冻结自身并
-   终结全部未启动root；materializer必须证明started set仅为PM+MM、Ready set仅为PM，且整代每个root的
-   ledger/lifecycle终止事实全等，再清退PM provider并进入`MmReadyFailureAllIpcReclaimed`。只有该状态
-   可以启动dense全代mapping/resident rollback；禁止为MM单独打洞。materializer必须先全批预检每个
-   root的exact终止身份、BootWired seal、PTE一致性和空device ledger，再将所有AddressSpace不可失败地
-   推进到teardown-only `TerminalRollback`并记录`MmReadyFailureLayoutsRollback`。该状态不是普通
-   `Building`：只能使用canonical initial mapping removal/D90回收入口，拒绝map、protect、reseal、start
-   和重新调度；exact retry只验后置条件。随后复用同一dense page rollback核心，按
-   `MmReadyFailureRollbackPrepared -> MmReadyFailureRollbackDetached ->
-   MmReadyFailureMemoryReclaimed`推进；prepare失败全量撤销reservation，detach后scrub失败只向前续跑。
-   `MemoryReclaimed`不铸造整代rollback receipt，root lifecycle/HandleTable/空AddressSpace/Failed handoff
-   和authority仍由后续typed cleanup闭合。materializer随后进入
-   `MmReadyFailureRootsFinalizing`，按root index逆序形成可恢复的completed suffix：每个root先联合预检
-   ledger/lifecycle termination、WaitCore、空`TerminalRollback` AddressSpace、HandleTable staging与
-   idle LaunchAuthority，再以无失败提交连续完成wait unbind、table close、AddressSpace/ASID/Thread/
-   Process publication回收和authority revoke。HandleTable/AddressSpace completion bits不得由通用
-   `ReclaimDomain`提前写入。MM table关闭Failed handoff时由handoff authority在同一release hook铸造
-   专用failure-release receipt；它只作清理审计，不转移registry/source ownership。所有root完成后仅到
-   `MmReadyFailureRootsFinalized`。最终无副作用审计还必须固定ledger的MM ReadyFailed首因与PM/MM masks、
-   handoff下一代仍未重铸、actual释放计数、registry、逐root resident/object/context、placement与seal
-   digest、InitialHandleTable和lifecycle completion；通过后才铸造不可转换为source rollback的
-   `BootFailedGenerationCleanupReceipt`，不可失败擦除全部shadow并最后写入materializer `Retired`。exact
-   retry只返回保存的同一历史receipt。M1不做
-   同一BootGeneration内MM替换。正式 current-execution trap/adapter 随 C3 接线，但不得增加新的
-   ABI `HandleType`；33–63 继续作为 boot/system 保留区；
+   owner，不能先 Ready 后补账。MM 自身在首次 Ready 前报告初始化失败时，kernel 只在 ledger 的
+   非终态诊断槽记录 exact MM、结构化stage/status、failure digest、BootMonotonic 与有界重试摘要；generation
+   保持 `StartedNotReady/MMInitializationPending`，其余 root 的 permit 保持 pending，Armed handoff、
+   temporary import window 与 materializer owner 均不改变。MM 清空自己的未提交 candidate import 后，
+   在同一 Process/StartFact 下按有界 CPU/时间预算与退避重试；预算耗尽只进入无执行消耗的 pending
+   等待。相同报告可幂等合并，不同报告只替换 latest diagnostics，均不得发布 Ready/Terminal。
+   MM 真正退出/fault，或 HiveBase 依据机器策略明确取消本代时，才由 HiveBase 授权 generation-scoped
+   teardown；kernel 复用正常 D90、IPC、AddressSpace/PTE、resident、Device 与 handoff closure，
+   materializer只交付其 journal。资源在 exact terminal receipt 前不得复用，且不在同一
+   BootGeneration 替换 MM；不保留 `MmReadyFailure*` 专用整代状态机；
 5. PM 在 MM Ready 后继续按 DAG 启动其余 bootstrap roots；block 服务建立唯一受控的数据面，挂载并验证 persistent raw store；
 6. SYSTEM Package Store 恢复对象索引、引用账本与 sealed cache；Identity/Credential Service 恢复各自 SYSTEM-reserved store并发布 ready epoch；Entropy Service 恢复时不得重放旧 DRBG state，只有 approved source 通过 health policy 后才发布 CryptoReady；
 7. 对需登录的 normal workspace，Identity Service 验证认证会话与 membership并签发 WorkspaceAdmissionHandle；bootstrap assembler 读取目标 workspace 的 AssemblyHead/AssemblyRevision，构造最终 NamespaceRevision；

@@ -270,14 +270,15 @@ closure 先撤销全部 source leaf并完成 `hfence.gvma`，control page 保留
 映射选择器。换平台或替换 boot workspace page-table owner 时可以整体替换该 profile，不能保留
 legacy `GuestContext/run_rotation` bridge 或第二套地址兼容入口。
 
-M1默认把这个boot workspace固定在manifest指定的唯一decision hart，不要求A/B workspace，也不把第二
-workspace或多hart作为启动必要条件。formal owner从kernel bootstrap receipt与machine inventory构造
-generation-scoped G-stage residency，初始route只含该online decision hart；第一次发布hgatp前先对exact
+formal boot从manifest指定的唯一decision hart开始，不要求A/B或第二workspace。formal owner从kernel
+bootstrap receipt与machine inventory构造generation-scoped G-stage residency，初始route只含该online
+decision hart；第一次发布hgatp前先对exact
 VMID做全GPA `hfence.gvma`，再登记`active=resident=decision_hart`。因此aperture存活期间的本地fence是
 由exact residency推导出的完整closure，不是“当前大概只有一个hart”的假设，也不再用
-`hfence.gvma x0,x0`刷新所有VMID掩盖身份缺失。以后若machine profile批准并行hart，必须扩展同一owner的
-active/resident切换与pre-reserved remote ACK，不能另建residency表，也不能在远端TLB仍可达时生成
-source-closure receipt。
+`hfence.gvma x0,x0`刷新所有VMID掩盖身份缺失。D121同时要求M1验收前让同一normal workspace在全部
+enabled hart上可调度，因此scheduler必须扩展同一owner的active/resident切换与pre-reserved remote ACK，
+不能另建residency表，也不能在远端TLB仍可达时生成source-closure receipt。当前只含decision hart的route
+是实现阶段证据，不是M1 profile允许长期保留的目标形态。
 
 doorbell 的 exact transport 编码固定为 `a7 = 0x5342_4831`（`"SBH1"`）、`a6 = 0`
 （`Exchange`）。调用与返回时 `a0..a5` 必须全零；成功返回只表示 HiveBase 已把同一页替换为一份

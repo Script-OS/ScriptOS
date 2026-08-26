@@ -65,12 +65,15 @@ ExecutableObject
 
 ### 2.18.6 Native ELF、`/app`、`/deps` 与 NativeLoadPlan
 
-ScriptOS Native ELF 是正式一等执行格式。Rust custom target、SDK 和 linker policy 由项目自己定义；研究型项目不承担旧 ABI 兼容，但每个不可变 PackageRevision 必须锁定生成它时的完整闭包：
+ScriptOS Native ELF 是正式一等执行格式。Rust custom target、SDK 和 linker policy 由项目自己定义；
+研究型项目不承担旧 ABI 兼容。每个不可变包必须同时具有确定的运行身份与可审计构建provenance，
+但二者分层：PackageRevision只绑定前一组运行语义，signed `BuildProvenanceAttestation`绑定后一组
+实际构建过程。
+
+进入PackageRevision的运行语义至少包括：
 
 ```text
-Architecture / ISA feature set
-Rust toolchain revision
-Custom target spec hash
+TargetSemanticProfileId / ISA feature set
 ScriptOS Native ABI revision
 KernelABIRevision / TrapAbiClass
 Startup ABI revision
@@ -79,16 +82,17 @@ EntryContractId / service ReadyContract digest
 Exact DependencySlotId -> runtime PackageRevision bindings
 ```
 
-上述“锁定”是包身份的一部分，不表示 loader 可以相信 ELF 自报的 toolchain 字符串。普通
-包由 Package Store 从 manifest 和 exact objects 重算；bootstrap SYSTEM root 在 Package Store 可用前由
-[`immutable-package-store.md` §2.12.5](../storage/immutable-package-store.md) 的 offline producer 使用实际 compiler/target/Cargo/codegen/linker
-输入生成同等的 content identity。
+compiler/toolchain identity、source revision、原始custom target spec、Cargo/build-std、完整codegen/link
+flags、linker script与构建环境只进入signed provenance。loader不能相信ELF自报toolchain字符串；普通
+包由Package Store从manifest和exact objects重算revision并验证attestation。bootstrap SYSTEM root在
+Package Store可用前由[`immutable-package-store.md` §2.12.5](../storage/immutable-package-store.md)的
+offline producer完成同一revision重算并输出detached signed provenance。
 
 当前 closed-world 工具链已经以同一 custom target 产出两个真实 SYSTEM root：`scriptos-pm`
 对应 `pm-v1`，`scriptos-mm` 对应 `mm-v1`。二者都必须是 zero-entry、无 interpreter、无 runtime
-relocation、无 W+X `PT_LOAD` 的 RV64 ET_DYN；MM 额外以 BootWired `.bss` 预留 shared import schema
-最大 profile 的 exact word capacity。这个大 BSS 是 package 的显式 bootstrap policy，不是通用
-Native app ABI，也不能据此要求普通进程静态预留最大内存。root producer分别把 raw ELF 与 exact
+relocation、无 W+X `PT_LOAD` 的 RV64 ET_DYN；MM 使用 handoff-owned `RO+NX` import window顺序解析
+import stream，只为有界parser scratch与最终private registry预留BootWired内存，不再为最大serialized
+stream固定预留整份`.bss`。root producer分别把 raw ELF 与 exact
 contract生成 canonical PackageRevision/RootImagePlan/RootImageBytes；PM/MM package 不得互换 entry/
 Ready contract，旧 `sos-services`、Native probe 或 A/B workspace测试程序不得冒充任一 root。
 
@@ -143,7 +147,7 @@ ELF 可以而且必须声明需求，最终结果仍由系统装配。这里要�
 | PackageVersion | `render@1.4.2` | provider 的发布版本 |
 | VersionConstraint | `>=1.3.0,<2.0.0` | consumer 可接受的包版本集合 |
 | AbiContractId | `script.render.native/3` | 调用约定、数据布局和导出契约 |
-| PackageRevision | 内容 hash | assembler 最终选中的不可变构建 |
+| PackageRevision | content + runtime semantic contract hash | assembler 最终选中的不可变运行身份 |
 
 前三者写入 ELF/manifest 的 requirement；第四项通常由 assembler 选择，但 ELF 也可以用 `RevisionPin` 要求精确构建。pin 仍然只是约束：系统要么绑定该 revision，要么报告依赖不可满足，ELF 自己不能完成选择。
 
@@ -179,7 +183,7 @@ and RevisionPin matches when present
 
 ELF 的 Native RuntimeCode requirement 与 Package Manifest 中同一 dependency slot 必须一致；Package Manifest 可以额外声明资源、服务和可选内容依赖，但不能对同一 native slot 给出另一套约束并让系统静默求交集。理想实现由同一构建依赖描述同时生成 manifest 和 ELF note，Package Store 在 promote 时交叉校验，不一致直接拒绝。
 
-Rust 没有稳定的跨编译器 Rust ABI。跨包 RuntimeCode 若暴露稳定 C ABI 或明确版本化的 ScriptOS Native ABI，可以使用版本范围、AbiContractId 和 symbol version；若直接暴露 Rust 类型、trait、泛型布局或 Rust calling convention，则必须精确锁定 Rust toolchain、custom target、AbiContractId 和 provider PackageRevision，否则静态链接进主 ELF。
+Rust 没有稳定的跨编译器 Rust ABI。跨包 RuntimeCode 若暴露稳定 C ABI 或明确版本化的 ScriptOS Native ABI，可以使用版本范围、AbiContractId 和 symbol version；若直接暴露 Rust 类型、trait、泛型布局或 Rust calling convention，则必须把相应 canonical Rust ABI semantic profile与provider PackageRevision精确锁入运行身份，并在provenance中记录actual toolchain；无法形成稳定semantic profile时必须静态链接进主ELF。
 
 ### 2.18.8 ScriptOS ELF 扩展规则
 

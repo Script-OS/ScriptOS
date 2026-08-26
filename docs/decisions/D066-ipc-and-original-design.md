@@ -54,3 +54,15 @@
 | D110 | 正式 Native VU→VS ABI 完全取代当前 0–12 POC，不承担旧编号兼容；Native ELF/NativeLoadPlan/StartCommit exact 匹配 KernelABIRevision。逻辑陷入面只保留 `cap_invoke`、`wait_control`、`current_execution`：target handle type/revision 分隔 operation schema，blocking invoke/receive 只融合 D101 wait core；大参数使用 typed BufferHandle，除 AtomicWait 外不把 local VA 当 capability。HandleAttachment 固定 40 bytes；Restrict/Duplicate 使用 exact 32-byte GrantRestriction，Close 无 descriptor/deadline且不依赖 provider/object 存活。进程/线程/映射/workspace等策略先由 assembler/BootServiceSet/MM/HiveBase生成 exact one-shot permit，PM 只能机械协调/提交；文件、terminal、包、设备、随机和 service policy不成为 syscall。ProcessExitDeclare 只做 D90 freeze且无需 PM批准；Native/WASI/SYSTEM复用同一能力语义，Linux personality后置 | 把“极简微内核”落实到真实 trap边界，删除 PID/GPA/raw console/SBI passthrough和内核策略入口；同时关闭 generic invoke类型混淆、attachment半转移、预算丢失、PM自填身份、阻塞双状态机、pageable pointer递归 fault、trap寄存器泄漏、退出半回收和旧 ABI残留，并允许 direct handoff/register inline 等性能优化在同一安全语义内实现 |
 
 > D66–D120 为 2026-08-19 至 2026-08-22 原始设计核对与后续 IPC/进程生命周期/执行载体/内存 pager/关机/线程等待时间/交互终端/namespace/安全熵/Native ABI、可信启动、地址随机化、workspace env、身份/凭据与 group 讨论中确认的目标决策。权威手册、ABI 与 PLAN 必须同步更新，代码现状只作为迁移证据；D111 之后的正文分别见对应决策分卷。
+
+### D92 的 PackageRevision/provenance 补充（2026-08-27，用户确认）
+
+`PackageRevision` 是 canonical package content 与运行语义身份，不是完整构建过程身份。它绑定 exact
+payload/object bytes、会改变装载或运行行为的 canonical semantic contract（target/ISA feature、
+Entry/Ready、Kernel/Trap/Startup ABI、loader policy）以及 strictly-increasing
+`DependencySlotId -> exact PackageRevision`；role/index、BootGeneration、layout、deadline、grant 等
+部署事实仍不进入。compiler identity、source revision、Cargo/build-std invocation、完整
+codegen/link flags、linker script 与构建环境进入独立 signed `BuildProvenanceAttestation`，由 Package
+Store/admission policy验证并绑定 exact PackageRevision。相同 bytes 与相同运行语义可以共享一个
+PackageRevision，即使 provenance 不同；策略仍可按 attestation 分别信任或拒绝。只有确实改变运行
+语义的工具链事实才以 canonical semantic contract id 进入 PackageRevision，原始命令行本身不进入。

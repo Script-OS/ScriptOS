@@ -445,9 +445,10 @@ AddressSpace、stack、页表和 code mapping 已不可返还给 assembler；取
 或 Commit 拒绝都以同一 ProcessId 进入
 `StartFailed -> Reclaiming -> Completed`。InitialHandleTable 的 Move source 则必须
 从 Escrowed 恢复 exact raw handle/slot/generation；Delegate release 新增 reference，
-目标 reserved slot 从未可见。abort 以 LaunchOperationId 幂等。StartCommit 之后的
-runtime/WASM 初始化失败属于 Live 进程的 `InitializationFailed`，只走 D90，不能
-倒退为“从未启动”或返还已经发布的 handles。
+目标 reserved slot 从未可见。abort 以 LaunchOperationId 幂等。StartCommit 之后的普通
+runtime/WASM/root 初始化失败属于 Live 进程的 `InitializationFailed`，只走 D90，不能
+倒退为“从未启动”或返还已经发布的 handles。唯一例外是 SYSTEM MM 首次 Ready 前的可重试
+初始化报告：它保持同一 Live Process 与 Armed handoff，只更新 nonterminal pending 诊断。
 
 ### 2.18.4 进程、线程、入口和服务发布是不同状态机
 
@@ -606,7 +607,8 @@ SemanticVerified
   -> Active(PM Started)        # PM table/endpoint/facet/ledger 完成后，首 Thread 最后 Ready
   -> Unhealthy(PM StartFailed) # 任一 PM preflight 失败：从 RootsMaterialized 直接进入，不伪造 handoff
   -> Active(MM StartedNotReady)
-  -> Active(MM HandoffCommitted + Ready) | Unhealthy
+  -> Active(MM InitializationPending -> retry)*
+  -> Active(MM HandoffCommitted + Ready) | Unhealthy(MM process loss/HiveBase cancel)
   -> Active(other root Ready mask) | Unhealthy
 ```
 
@@ -1159,13 +1161,20 @@ handoff authority 还必须保存单调 boot-generation high-water；无论 rele
 Prepared 还是 Armed，都不得为同一或更旧 BootGeneration 重铸替代 object。新的 object 只可能
 属于更大的 generation，并使用推进后的 object generation。
 
-SYSTEM MM 通过 sealed initial table 中的 exact `BootMemoryHandoff` 读取 immutable snapshot，但
-读取数据与提交权威严格分开。`SnapshotDescribe` 是 Blocking、零 deadline、零 descriptor、零 inline/
-attachment 的只读调用，成功返回 `(schema revision, logical u64 word count, chunk width=3)`；
-`SnapshotRead` 仍是 Blocking/零 deadline/零 descriptor，只携带一个 `chunk_index`，成功返回三个
-`u64`。末块逻辑长度以外必须为零。两者逐次重查当前 Live MM `StartFact`、sealed handoff object
-与 `Armed` 状态，不维护 cursor/bitmap，也不接收用户指针、普通 Buffer 或 HiveBase gateway。
-相同 chunk 可等值重读；越界、旧代、错误 Process/StartFact 或已提交 handoff 均无副作用拒绝。
+SYSTEM MM 通过 sealed initial table 中的 exact `BootMemoryHandoff` 读取 immutable import stream，但
+读取数据与提交权威严格分开。stream 由 handoff-owned、bounded、sealed、`RO+NX` temporary import
+window 承载；materializer在 MM StartCommit 前完成 canonical encoding、tail-zero、digest 与 seal，
+boot layout再把该窗口只映射进 exact MM AddressSpace。窗口的 GVA 由系统选择，调用方不能提交地址；
+它不是普通 Buffer/MemoryObject，不可 transfer/DMA，也不进入被导入的 MemoryObject/MappingRecord/
+VirtualLayoutRegistry 语义集合，但其 PTE/resident/source closure进入boot teardown机械journal。
+`InitialLayoutSeal`单独绑定window range、mapping generation与source seal，而canonical import stream排除
+该transport projection，避免stream递归描述自身。窗口关闭前MM AddressSpace只允许在decision hart
+执行；若调度面无法证明这一点，Ready不得用local fence提交。
+
+Native ABI 只定义一次 `ImportWindowDescribe(1)`：Blocking、零 deadline、零 descriptor/attachment/
+inline，成功返回 `(window_gva, exact_byte_count, schema_revision)`。调用逐次重查当前 Live MM
+`StartFact`、sealed handoff object、`Armed`状态与exact window binding；相同调用等值返回同一描述。
+不存在 cursor、逐chunk receipt、`SnapshotRead`、普通user pointer输入或HiveBase ambient gateway。
 
 stream 是显式 little-endian `u64` schema，不复制 Rust `repr`、padding 或 enum discriminant。header
 绑定 generation/source lease/bundle/registry high-water、actual root/object/page count、完整 MM
@@ -1176,19 +1185,20 @@ GPA/HPA/PTE pointer、rollback token 或 page-authority MAC。`transfer_digest` 
 canonical stream 的域分离 BLAKE3-256；MM 与 kernel 使用同一 authority-free verifier。读取发生在
 Ready 以前，因此 stream 不携带或预言 `ready_contract_digest` 和 `import_operation_digest`。
 
-SYSTEM MM v1 用唯一 bootstrap Thread 把 stream 收集到 package 为 closed-world maximum profile
-预留的 `BootWired .bss`，在这里完成容量、顺序、reserved、digest、W^X、identity/source-policy
-全量校验；该过程不使用 heap、pager、VFS 或普通 IPC。成功后 registry 已位于 MM 自己的最终私有
-内存，但仍不可被依赖 root 发现。MM 随后用既有 `CurrentExecution::BootRootReady` 提交 exact
+SYSTEM MM v1 的唯一 bootstrap Thread 直接顺序读取 RO window，用有界 parser 与少量 BootWired
+scratch 完成容量、顺序、reserved、digest、W^X、identity/source-policy 全量校验，并构造自己的最终
+private candidate registry；它不使用 heap、pager、VFS 或普通 IPC，也不为 serialized maximum 固定
+预留整份 staging `.bss`。成功后 registry 已位于 MM 自己的最终私有内存，但仍不可被依赖 root发现。
+MM 随后用既有 `CurrentExecution::BootRootReady` 提交 exact
 package ready-contract digest。production router 只能从当前 sealed `StartFact` 识别 SYSTEM MM，
 解析其 initial table 中唯一 handoff，再进入专用 composite；ordinary Ready helper 继续硬拒绝 MM。
 
 该 composite 的 gateway `prepare_import` 只核对“trusted MM 已完成 staging”的 exact current
 identity、transfer/ready/import-operation facts并返回 kernel-private move-only commit plan；它不写
 另一个 VU 地址空间，也不声称密码学证明 MM 内部 Rust container。所有 kernel 可失败检查在 mutation
-前完成，提交半段不再访问用户页且不可失败，依次完成：SYSTEM MM 私有 registry 成为唯一策略
-owner、`BootRootMaterializer` 永久退役、handoff consumed、BootGeneration 记录 handoff digest/
-sequence，最后才发布 MM Ready。syscall 成功结果即使尚未被 MM 观察，也不存在“Ready 但无
+前完成，提交半段不再访问用户页且不可失败，依次完成：关闭 temporary window PTE并完成exact
+fence、SYSTEM MM 私有 registry 成为唯一策略 owner、`BootRootMaterializer` 永久退役、handoff
+consumed、BootGeneration 记录 handoff digest/sequence，最后才发布 MM Ready。syscall 成功结果即使尚未被 MM 观察，也不存在“Ready 但无
 registry”的窗口；M1 中 MM 在提交后死亡会直接使 generation unhealthy，不尝试从 kernel shadow
 registry 恢复。威胁模型是 trusted/fail-stop MM，不把这条边界描述成 Byzantine MM 证明。
 
@@ -1229,10 +1239,10 @@ lifecycle、Endpoint、facet 或内存状态。
 M1 的 production primitive 必须把这条边界表达成 kernel-private
 `BootMemoryImportGateway`，而不是增加一个可由 VU 构造或序列化的 ABI receipt/handle。
 gateway 的 prepared receipt 是实现关联的 move-only 类型：普通调用方既不知道其布局，也不能
-复制、缓存后转交另一个 Process。真实 adapter 的 snapshot 数据已经由 MM 经上述只读 handoff
-interface写入自身 BootWired staging；gateway 不再跨地址空间执行这次写入。kernel 在每次 describe/
-read及最终 Ready preflight 都从唯一 materializer 重建同一 canonical root/object/mapping/layout/
-resident/accounting stream，拒绝任何 transfer identity 漂移；再由 handoff authority 从 exact Armed
+复制、缓存后转交另一个 Process。真实 adapter 直接从上述只读 import window构造自身private
+candidate registry；gateway不跨地址空间写入。kernel在window seal/describe与最终Ready preflight
+从唯一materializer重建同一canonical root/object/mapping/layout/resident/accounting stream，拒绝任何
+transfer identity漂移；再由 handoff authority 从 exact Armed
 object、真实 `StartFact`、registry digest、transfer digest 与 ready contract 派生非零 import
 operation digest。该 operation identity 不能由 MM 自报，也不能用计数相等替代逐项事实核对。
 
@@ -1269,9 +1279,13 @@ source lease provenance、blueprint、capacity receipt、逐 root materializatio
 BootMemoryHandoff state、Started/Ready mask 与 unhealthy 原因放在同一 mutation gate。
 ledger 可见 handoff state 只允许 `Absent -> Prepared -> Armed -> Committed`：`Prepared` 不含
 start sequence，`Armed` 必须与 MM 的 exact `StartFact` 同一次提交形成；Prepared 可随
-prepublication generation rollback 整体撤销，Armed 后 MM 启动失败必须进入 generation
-unhealthy/D90 cleanup，不能退回 Prepared，Committed 不可回退且此后 materializer 必须拒绝任何
-operation。authority 内部短暂的 `Minted` 只表示 producer 尚未把 reference 放入 exact table，
+prepublication generation rollback 整体撤销，Armed 下的可恢复初始化报告保持
+`MMInitializationPending`并重用同一object。只有 MM真正D90或HiveBase取消本代才进入terminal
+cleanup，且不能退回Prepared；Committed不可回退且此后materializer必须拒绝任何operation。
+terminal teardown不会先制造`Failed`中间态：handoff保持exact Armed identity直到MM initial table、
+temporary window与source closure在同一authorized teardown中被消费，随后authority直接推进object
+generation到`Vacant/Retired`，ledger只保留terminal audit fact。
+authority 内部短暂的 `Minted` 只表示 producer 尚未把 reference 放入 exact table，
 不进入 ledger，也不是可启动或可 handoff 的状态。每个 root receipt 至少绑定
 exact bundle/source epoch、role/root-input digest、Process/Thread/AddressSpace/
 LaunchAuthority generation、该 authority 去重域中的 exact LaunchOperation、StartPermit generation、
@@ -1341,8 +1355,9 @@ typed `StartCommit`，成功后立即 `Close` 已消费的 observation，再处�
 也不取得 ambient HiveBase gateway。workspace 环境激活、装配图与普通 exec 继续由 assembler
 权威负责，不属于这条 boot choreography。
 
-任一 Ready 前的工件失败调用 `BootRootReadyFailed`，failure digest 必须域分离并绑定
-failure stage/status。Ready 后的 permit terminal、StartCommit/Close 失败或 ABI 损坏只调用
+普通 root 任一 Ready 前的工件失败调用 `BootRootReadyFailed`，failure digest 必须域分离并绑定
+failure stage/status；SYSTEM MM 的同一 wire 在首次 Ready 前只报告 nonterminal initialization
+attempt，具体语义见下文。Ready 后的 permit terminal、StartCommit/Close 失败或 ABI 损坏只调用
 `ProcessExitDeclare`；它不自行重启机器、不遍历关闭未启动 child，也不伪造 D90/ledger cleanup
 receipt。production generation-aware router 是选择 PM-loss 事务的唯一权威。PM 的不可变
 PackageRevision 和 root image 生产则遵守 [`immutable-package-store.md` §2.12.5](../storage/immutable-package-store.md)；
@@ -1354,12 +1369,13 @@ PM genesis 和后续 root StartCommit 均采用 `all-authority preflight -> infa
 exact Process/start sequence/contract digest，完全相同的重试即使在 generation 已进入
 Unhealthy 后也只返回当前 health，换 digest 的重放失败。Ready 初始化失败只能由同一 typed
 Ready gate 产生绑定 exact Process/start sequence/failure digest 的 terminal receipt；已经
-Ready 的 root 不得事后改报 ReadyFailed。普通 post-MM service 的 gate 必须先以
+Ready 的 root 不得事后改报 ReadyFailed。SYSTEM MM 首次 Ready 前的报告不产生 terminal receipt，
+只更新同一 ledger 中的 latest diagnostic。普通 post-MM service 的 gate 必须先以
 `InitializationFailed + ProcessSelf` 完成 generation-aware D90 freeze，再把同一 exact
 TerminationFact 与 failure receipt 联合提交为 `RootReadyFailed`；raw receipt 不能单独改变
 generation health。PM 失败还必须由仍持有 pre-MM registry 的 materializer 入口 sweep 全部未启动
-child；SYSTEM MM 失败还必须关闭 registry/materializer/BootMemoryHandoff 所有权，二者都不得进入
-普通 service helper。MM Ready bit
+child；SYSTEM MM 的初始化报告不得关闭 registry/materializer/BootMemoryHandoff，也不得进入普通
+service helper。MM Ready bit
 尚未发布时，普通 `Fault/Killed/ExitDeclared -> RootLost` 也必须拒绝；只有 handoff 联合提交后，
 MM 的后续死亡才进入 ordinary started-root loss。
 
@@ -1389,120 +1405,42 @@ materializer 的 `PmReadyFailurePending` 是仍存活的物理清理 owner，职
 `BootRootReadyFailed` operation；production router 必须按 sealed PM identity 选择上述专用入口，不能
 让 PM 进入 ordinary service helper。
 
-SYSTEM MM 的首次 ReadyFailed 与 PM 失败也不相同。MM StartCommit 的前置条件包含 PM Ready，所以
-该时刻 PM 已经是可运行的 wired 恢复协调者；但 handoff 仍为 `Armed`、materializer仍是唯一 registry
-owner，普通 bootstrap roots 也尚未获准继续启动。M1 固定以下语义：
+SYSTEM MM 的首次 Ready 前初始化失败与 PM/普通 root 的 terminal ReadyFailed 不同。MM StartCommit
+已经证明 PM Ready、handoff `Armed`、materializer 为 registry 唯一 owner，普通 bootstrap roots 仍未
+获准继续启动。此时 `BootRootReadyFailed` 的 MM-specialized route 只提交一个非终态观察：
 
-- MM current-execution 失败声明只接受 exact Live MM `StartFact`、`ProcessSelf +
-  InitializationFailed`、status 和非零 failure digest。同一 gate 必须预检 MM D90、Armed handoff、
-  materializer generation/registry identity、ledger transition 与全部未启动 permit Terminal；
-- 首次 Ready 前 PM 是唯一 boot coordinator；MM 不得拥有普通 child-launch closure。MM失败预检必须证明
-  该closure为空，因而本次逻辑D90只freeze执行并发布termination fact；live初始表、provider endpoint和
-  resident资源仍留在后续typed D90/materializer cleanup journal中，不能被当作已回收；
-- 提交时先 freeze MM 并固定 termination fact，把 Armed handoff 推进到只允许清理的 `Failed` 态，再把
-  ledger 首因提交为 `(mm_root_index, RootReadyFailed)`。materializer进入
-  `MmReadyFailurePending` 并继续独占 registry/rollback journal；`Failed` handoff 对普通验证/import
-  立即 stale，但在 MM D90 关闭 exact 初始表观察前占住 slot generation；未启动 root 的 permit 全部 Terminal，
-  PM 不得继续旧代 DAG；
-- 物理清理从独立、可重试的 IPC 子阶段开始。Boot StartCommit 必须按同一 gate 中实际提交的
-  `EndpointProvider` 数固定 lifecycle 的 `requires_ipc`，不能把 client Endpoint 误算为 provider，
-  也不能等 freeze 后补写。materializer 只在全等核对 Failed handoff、ledger/lifecycle
-  TerminationFact 与 ExitOperation 后调用完整 `IpcAuthority::provider_died`；它先把 Process推进
-  Reclaiming，再消费 authority-minted receipt（若 snapshot 确有该 obligation），并进入
-  `MmReadyFailureIpcReclaimed`。任一预检失败保留原 journal；IPC authority 已提交而后续记录失败时，
-  exact retry重新证明零 live provider surface并取得同一 receipt identity；
-- `MmReadyFailureIpcReclaimed` 只表示 Endpoint/Invocation/Reply/WaitCore 和 request attachment 的
-  provider-death gate 已闭合。它不表示 initial HandleTable、AddressSpace/PTE/ASID、resident backing、
-  Failed handoff或 Process finalization 已完成；这些必须继续使用各自 typed receipt 按单调子阶段推进，
-  不能把一次 provider-death 调用扩大成不可恢复的巨型清理临界区；
-- materializer不能在仍存活的 PM 下拆除全代 mappings，也不为 MM 单独制造带空洞的第二份 resident
-  账本。PM完成必要的失败观测/受控重启请求后，复用既有 generation-aware PM termination composite：
-  原 `RootReadyFailed` 首因保持不变，PM 被 freeze，全部尚未启动 root提交 StartFailed。其 WakeBatch
-  必须先交 scheduler；materializer随后重查 boot policy 所允许的 started set 恰为 PM+MM、Ready set
-  恰为 PM，并逐 root 全等比较 ledger/lifecycle TerminationFact。只有整代逻辑终止闭合后才清退 PM
-  provider并进入`MmReadyFailureAllIpcReclaimed`；
-- `MmReadyFailureAllIpcReclaimed` 表示启动前可能发布 provider 的两个 root 都已经通过同一个IPC
-  authority闭合，未启动root的unpublished producer也已由PM termination事务逆序归还。此时才允许
-  materializer按原有dense canonical journal一次性准备全代layout/mapping/resident回滚；不允许提前
-  按root删除数组项或降低计数来“腾出”MM资源，因为那会让receipt digest、canonical索引和失败重试
-  出现双重解释。回滚的首个物理提交点不是把已终止进程的AddressSpace降回普通`Building`，而是先对
-  canonical root-set全部effect-free预检exact Process/ExitOperation/AddressSpace、BootGeneration、
-  RootRole、InitialLayoutSeal digest、PTE一致性和空device mapping ledger，再不可失败地整批进入
-  teardown-only `TerminalRollback`。该状态保留sealed layout作为回滚事实，只开放既有initial mapping
-  removal reservation；map/protect/reseal/start、重新激活和普通pager mutation全部结构化拒绝；
-- materializer进入`MmReadyFailureLayoutsRollback`后，完全相同的重试只能只读验证整代
-  `TerminalRollback`后置条件。任何root尚未逻辑终止、seal/owner/generation漂移、仍有device mapping、
-  reservation非空或PTE不一致，都必须在首个状态变更前失败。后续leaf detach、shootdown或scrub失败时，
-  AddressSpace不得退回`Frozen`/`DraftBound`，也不得恢复进程执行；保留该状态和dense journal向前重试；
-- page rollback不得复制一套“失败MM专用”算法。它复用prepublication路径的exact MappingRecord removal、
-  per-leaf `Live -> Retiring -> detached`、resident release和reverse scrub/recycle核心，但使用独立
-  `MmReadyFailureRollbackPrepared -> MmReadyFailureRollbackDetached ->
-  MmReadyFailureMemoryReclaimed`进度，防止重试误入普通`PagesPublished`或在末尾执行launch-capacity abort。
-  prepare阶段任何失败必须逆序归还全部reservation并恢复`MmReadyFailureLayoutsRollback`；detach开始后
-  只能向前，gateway scrub失败保留exact reverse index和move-only receipt。清完后mapping/page/object
-  dense prefix与materializer shadow facts归零，但root draft、TerminationFact、HandleTable、空
-  `TerminalRollback` AddressSpace、Failed handoff和LaunchAuthority继续保留；
-- `MemoryReclaimed`只是分型进度结果，不是回收receipt或capability，不能转换成
-  `BootGenerationRollbackReceipt`，也不能授权HiveBase source rollback。后续只能进入
-  `MmReadyFailureRootsFinalizing`：materializer按canonical root index逆序逐root处理，已完成部分构成
-  连续suffix；每次重入先用ledger resident identity与lifecycle `CompletionRecord`重证该suffix，再处理
-  下一个root，不能依赖调用方传入“已完成数量”；
-- 单root finalize必须先在同一lifecycle gate核对exact ledger/lifecycle TerminationFact、空
-  `TerminalRollback` layout、ASID/TLB/resident后置条件、无unpublished HandleTable staging、全部固定的
-  IPC/device obligation，以及仍为该BootRoot独占且`drafts_remaining=0, staged=0`的LaunchAuthority。
-  通过后才允许不可失败提交：先解绑该Process的WaitCore thread，立即关闭exact initial HandleTable、
-  回收空AddressSpace/页表根/ASID、释放Thread与production publication、回收StartPermit budget，并把
-  root LaunchAuthority撤销。WaitCore commit与object-router commit在代码中分成两半只为结束同一
-  `IpcAuthority`内部的Rust借用；两半之间禁止任何可失败操作、回调或调度点，不是两个架构事务；
-- D90在这里不得调用通用`record_reclaim_receipt(HandleTable|AddressSpace)`让coordinator代签。两个
-  completion bit只在上述不可失败gate内、紧邻真实table close与AddressSpace reclaim写入。Process
-  completion成功后才消费materializer中的move-only root draft、折叠actual rollback digest并减少
-  root/AddressSpace计数；LaunchAuthority状态也已在prepare中固定并在同一次commit末尾撤销，因此不存在
-  “Process已Completed但事后authority close失败”的可观察半态；
-- MM initial table中的唯一Failed handoff observation由`BootMemoryHandoffAuthority`自己的release hook
-  消费。只有exact Failed object被该table关闭时，它才铸造
-  `BootMemoryHandoffFailureReleaseReceipt(object, failure fact)`；materializer必须核对generation/role、
-  StartFact、非零initial-table snapshot、registry/failure digest后保存它。该receipt只是失败清理的
-  audit/retry事实，不是registry、source或buffer lifetime capability，普通IPC、VU和generic Close均不能
-  构造或序列化它；非MM root若产生该receipt，或MM table不恰好含一个handoff observation，均为事务错误；
-- 任一root的effect-free preflight失败允许此前已完成suffix保留，阶段保持
-  `MmReadyFailureRootsFinalizing`；修复同一authority后从suffix边界续跑，不重放已关闭table、handoff或
-  LaunchAuthority。全部root lifecycle完成后进入`MmReadyFailureRootsFinalized`，exact retry仍重证全部
-  ledger identity、CompletionRecord、Reclaimed AddressSpace与Failed handoff release receipt。这个状态
-  仍不是materializer `Retired`，也不产生source rollback receipt；
-- `MmReadyFailureRootsFinalized -> Retired`是一个无资源副作用的最终审计线性点。它必须先证明ledger仍为
-  exact `Unhealthy(mm_root_index, RootReadyFailed)`，started set恰为PM+MM、Ready set恰为PM；所有
-  mapping/page/object live journal为空且actual release counts全等于该blueprint；handoff authority仍处于
-  exact failed object的下一代`Vacant`（generation耗尽时为`Retired`），中间不得已经mint successor。
-  随后按canonical root index核对ledger resident receipt、materializer root object/scope/context、
-  placement digest、InitialLayoutSeal digest、InitialHandleTable snapshot、完整initial object历史，及
-  lifecycle `TerminationFact/CompletionRecord/Reclaimed AddressSpace`。resident receipt的
-  `final_layout_digest`固定表示InitialLayoutSeal digest，不能与placement digest混用；两个摘要均单独进入
-  最终digest；
-- 只有上述检查全部成功，materializer才生成domain-separated
-  `BootFailedGenerationCleanupReceipt`。它绑定generation、bundle/source lease provenance、完整root mask、
-  unhealthy masks/cause、object registry、逐root resident/object/context/layout/table/completion事实、
-  Failed handoff fact、actual object/mapping/page/root/AddressSpace释放计数和此前exact rollback digest。
-  然后执行不可失败的shadow scrub，并把`Retired`作为最后一次状态写入；完全相同的重试返回保存的同一
-  receipt，不重查或重放已释放authority。该receipt只是交给恢复协调者的历史审计事实，不是capability，
-  与prepublication `BootMaterializerRollbackReceipt`没有转换，也不能授权source rollback、恢复旧registry
-  或延长buffer lifetime。ledger继续保留`Unhealthy`首因；source lease早已在`RootsMaterialized`提交时
-  消费。最终审计前或部分root suffix完成时调用必须fail closed；
-- 不在 MM 的失败 syscall 临界区连带杀死已 Ready PM。PM 保留其 wired resident 执行面，只能调用受控
-  generation cleanup/new-generation/reboot 操作；它不能把失败 handoff交给另一个进程、重新消费旧
-  StartPermit或把旧 generation恢复为Active；
-- M1 不支持同一 BootGeneration 内替换首次启动失败的 MM。恢复建立新 generation（当前最小交付可
-  选择受控 workspace/system reboot），旧代 materializer在PM进入终止后按exact journal闭合全部D90、
-  scrub/recycle并Retired。未来若实现同代 replacement，必须另立带新 Process/StartPermit/PagerEpoch的
-  版本化协议，不复用本状态；
-- 这与已经 Ready 后的 MM death/replacement 不同。后者materializer已经Retired、registry属于MM，按
-  memory service §2.19.10 的checkpoint/oplog/PagerEpoch恢复；前者绝不能假装已有checkpoint或把
-  materializer shadow当作MM committed registry。
+- kernel 从 current Live MM `StartFact` 派生 generation/root/Process/Thread/AddressSpace/lifecycle、
+  handoff generation 与 start sequence；调用方只提供结构化stage/KernelStatus和非零、域分离failure digest；
+- ledger 保持 `StartedNotReady/MMInitializationPending`，在原有 root slot 内保存 latest stage/status/digest、
+  kernel BootMonotonic、首末观察时间与饱和 retry count。它是只读诊断，不是 TerminationFact、
+  capability、健康首因或 cleanup receipt；相同连续报告幂等合并，不同报告替换 latest diagnosis；
+- 报告成功后 MM 仍是同一 Live Process，Armed handoff、temporary import window、materializer registry、
+  provider Endpoint 与其余 root permit 都不改变。permit 既不发布 `CommitEligible` 也不发布
+  `Terminal`；PM 继续等待，HiveBase 的 boot-private generation-status projection保存并向trusted boot
+  diagnostic面显示stage/status/digest，不能只剩一个“启动卡住”的现象；该投影只读且不成为重试/
+  teardown authority；
+- MM 必须先撤销自己未提交的 candidate import与临时reservation，再在BootServiceSet授予的有界
+  CPU/时间预算和BootMonotonic退避下重新解析整个immutable import stream。预算窗口耗尽时停止主动执行并保持
+  pending；不得busy-loop、累计无界错误历史、替换MM Process或重铸handoff；
+- MM 后续以同一 handoff 成功提交 Ready 时，pending diagnostics封存为启动审计，不能阻止Ready；
+  已 Ready 后再调用失败报告必须拒绝；
+- MM 真正调用/进入 D90、发生 fatal fault，或 HiveBase 依据机器策略/操作者请求明确取消本代时，才
+  进入 terminal generation path。HiveBase 持有 teardown/restart authority；kernel generation
+  composite复用现有 D90、IPC provider-death、AddressSpace/PTE、resident、Device与handoff closure，
+  materializer只线性提供journal。所有typed receipt闭合前不得复用资源，也不在同一BootGeneration
+  替换MM。
+
+因此目标架构不保留 `MmReadyFailurePending/IpcReclaimed/AllIpcReclaimed/LayoutsRollback/`
+`RollbackPrepared/RollbackDetached/MemoryReclaimed/RootsFinalizing/RootsFinalized`、handoff
+`Failed` 或 `BootFailedGenerationCleanupReceipt` 这一套 MM-specific whole-generation coordinator。
+如果generation被明确终止，普通typed teardown自身的分阶段重试状态留在各自authority中，不复制到
+materializer；这与MM Ready后的checkpoint/oplog/PagerEpoch恢复仍是两条不同路径。
 
 `BootMemoryImportGateway::prepare_import`仍是Ready成功事务的最后一个可失败点：返回错误必须保证其
-私有staging不存在或已完整撤销，所以ReadyFailed不接受MM自报的“rollback完成”receipt。若gateway
-commit已经发生，则随后materializer retirement、handoff commit和MM Ready同属不可失败提交；系统
-不存在“registry已交给MM但ledger仍允许ReadyFailed”的合法状态，此类调用必须拒绝。
+私有 candidate state 不存在或已完整撤销；MM 随后可以报告 nonterminal initialization failure并按
+预算重试，但不能自报“rollback完成”receipt。若gateway commit已经发生，则temporary window closure、
+materializer retirement、handoff commit和MM Ready同属不可失败提交；系统不存在“registry已交给MM
+但ledger仍允许回到InitializationPending”的合法状态，此类调用必须拒绝。
 
 普通 BootRoot 的 Ready 声明必须从当前 Live Process 的 kernel-owned `StartFact` 派生：gate
 自行定位 generation/root index，并全等核对 Process/Thread、BootRoot subject/role、issuer、

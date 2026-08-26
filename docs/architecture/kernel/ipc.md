@@ -465,19 +465,12 @@ Endpoint，这会永久丢失 queue reference。所有 fallible check 必须在�
 publication 仍须在发布事务中调用 `require_ipc_reclaim`，先 freeze 的竞态必须失败关闭。这样 D90
 只在进程实际拥有过 provider surface 时要求消费 opaque receipt，同时不会漏掉 boot 初始 provider。
 
-SYSTEM MM 首次 Ready 失败的第一段物理恢复已经复用完整 `IpcAuthority::provider_died`，而不是
-Endpoint-only boot shortcut。materializer 在核对 Failed handoff、ledger 与 lifecycle 的 exact
-TerminationFact 后先进入 Reclaiming，再关闭 provider surface；若 freeze snapshot 要求 IPC 回收，
-必须把返回 receipt 交回 lifecycle，之后才从 `MmReadyFailurePending` 单调推进到
-`MmReadyFailureIpcReclaimed`。无 provider 的 MM 也执行同一全局 post-condition 检查，但不向
-lifecycle 填写一个不存在的 obligation。返回的 WakeBatch 是必须交给 scheduler 的提交结果；该阶段
-不关闭 HandleTable、不回收 AddressSpace/驻留页，也不释放 Failed handoff。
-
-MM 子阶段完成后，仍存活 PM 先通过 generation-aware termination 完成失败协调并终结全部未启动
-root；materializer证明整代 TerminationFact 闭合后，再对PM复用相同provider-death gate。到
-`MmReadyFailureAllIpcReclaimed`为止，启动前唯一可能发布provider的PM/MM均有authority-derived
-后置条件，未启动root的Endpoint仍走unpublished producer abort。该状态只是允许随后开始dense全代
-内存回滚，不替代HandleTable、AddressSpace或resident receipt。
+SYSTEM MM 在首次 Ready 前报告一次初始化失败时仍是 Live provider；该报告只更新
+`MMInitializationPending` 诊断，不调用 `IpcAuthority::provider_died`，也不关闭 Endpoint、request、
+WaitSource 或初始 HandleTable。只有 MM 真正 D90 freeze，或 HiveBase 显式授权整代 terminal teardown
+后，IPC 才沿唯一 `provider_died` 路径关闭 exact provider surface并把 authority-minted receipt交回
+lifecycle。materializer可以提供尚未转移的 boot journal，但不得决定关闭 PM、排列跨 authority
+cleanup 顺序或把一次初始化报告冒充 provider death。
 
 当前 composite Start/Send/Receive/Reply/TakeResult 已贯通 canonical descriptor 与
 request/result attachment 事务；额外 scalar words 与 attachment count 固化进
@@ -507,7 +500,7 @@ wait 的 Cancel/timeout 不 Cancel 仍 Pending 的 invocation。production `wait
 已能把普通 formal wait park 到 Thread，但 Endpoint/Invocation arena 尚未进入该
 production WaitCore，所以 typed IPC Blocking 仍 fail closed。reclaim reserve、production
 IPC object router/policy registry、普通退出的 provider-death coordinator 和 direct handoff 都未接入；
-boot MM ReadyFailed 仅完成了 materializer-owned 的 provider-death 子阶段。
+当前 boot MM ReadyFailed provider-death 子阶段属于已否决实现，必须删除；MM 初始化报告不得触发IPC回收。
 任何 production 路径在这些边界完成前
 都不得把 low-level `enqueue_bound_invocation` 暴露为普通调用接口。
 
@@ -805,8 +798,9 @@ terminal-revoked，读取、retain 和重新签发全部 fail-closed，不能让
 长度，随后只允许从窗口起点复制调用方要求的有界前缀：GrantRestriction 要求窗口
 **恰好** 32 bytes，拒绝短缺和尾随数据；WaitMany 只要求窗口**至少**覆盖
 `count * 32`，更大的授权窗口不会被误拒绝，但本次调用也不会读取多余字节。任何
-provider 都不能借“大概够长”扩大解析范围。arena 创建时给出的 revocation authority
-也只能来自可信 StartCommit/provider authority，不能由 VU payload 自报。
+provider 都不能借“大概够长”扩大解析范围。控制 Buffer 的 revocation authority
+由 arena 从 exact `Buffer ObjectRef(slot,generation)` 派生；MM-backed Buffer 则只能由
+对应 MemoryObject/provider authority 铸造。两者都不能由 VU payload 自报。
 
 这类 control snapshot 不是 bulk data plane 的替代。MM-backed Buffer 仍应是现有
 MemoryObject 的 exact window，并执行上面的 CallerOwned/ReadBorrowed/
@@ -814,6 +808,20 @@ WriteTransferred/Returned 状态机、mapping revoke 和资源计费；不能为
 inline storage 而增加第二种公开 Buffer handle 或恢复 SharedMutable 默认语义。当前
 arena 尚未由 production StartCommit/operation 铸造 handle，也不提供 WaitSource；它
 只证明真实对象 generation、引用和 descriptor 读取边界已经不再依赖 fake accessor。
+
+控制 Buffer 的引导入口固定为 Native ABI v3 `ProcessSelf::SnapshotControlBuffer`，不新增
+`BufferFactory` handle或SYSTEM服务。它只允许当前Live Process把自己当前AddressSpace中的
+`1..=480` bytes做一次受检复制，成功后返回与原VA脱钩的kernel-owned immutable Buffer。
+内核必须先核对ProcessSelf grant、lifecycle/AddressSpace、完整U=1 readable resident range、
+非Device/guard以及HandleTable/object容量，copy或任一preflight失败均零发布；Buffer的revocation
+domain从exact ObjectRef派生，调用方不能自报。这个窄uaccess原语只解决“第一个descriptor”循环，
+不取代MM-backed bulk/shared/DMA Buffer，也不允许裸VA跨Process、IPC或持久格式传播。
+
+当前 mechanism 已实现 shared decoder、runtime typed constructor、exact ProcessSelf/lifecycle
+grant 校验、HandleTable/BufferArena 双容量 preflight、一次复制、immutable publish 与失败零发布；
+Buffer slot/generation 上限也已经与 24-bit RawHandle 可表示域一致。真实 mapping/PTE 检查与
+fault-safe SUM copy 仍只有受信 adapter seam，且 production trap 明确未接线；只有 C3
+BootGeneration owner、generation-local arena 与该 adapter 能在同一提交安装时才允许开放。
 
 设备与块/网络路径正式采用“IPC 控制面 + 受控共享数据面”：初始化、配置、授权、错误恢复和关闭走 typed IPC；块、包、网络帧等高频数据走 BufferHandle/ring；完成通知走 `Send` 或 stream event。数据面 handle 不授予 MMIO、整个块设备或 DMA ownership。DMA buffer 必须是 `Pinned` 并绑定设备/IOMMU domain；无 IOMMU 时使用 SYSTEM driver-owned bounce buffer，普通 workspace 不直接 DMA。该规则扩充 D72，并取代全 VU U=1 RW 映射。
 

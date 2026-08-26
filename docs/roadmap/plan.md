@@ -857,7 +857,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   block/RNG root data plane；C6 对完整 normal workspace 执行 D121 资源矩阵。
 - **Progress（2026-08-24，contract freeze）**：权威手册已固定 HiveBase physical
   owner、post-StartCommit exact driver activation、`Device=19`、driver-local
-  DeviceHandle、MMIO 四权威联合事务、MM-backed `Wired+Pinned` receipt、无 IOMMU
+  DeviceHandle、SYSTEM MM layout reservation + Device/AddressSpace/HiveBase 的MMIO四权威联合事务、
+  MM-backed `Wired+Pinned` receipt、无 IOMMU
   SYSTEM bounce、queue/source epoch、Quarantined fail-closed 与 D90 typed Device reclaim
   receipt。DeviceHandle 禁止经普通 Invocation attachment 跨进程转交；block/LBA、UART
   与 entropy source policy 留在对应 SYSTEM service，不进入微内核。下一切片先实现
@@ -928,9 +929,10 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   operation 当前最多 16 个 4KiB 页；`VsDetached` 即使已无 PTE 仍阻止 D90，直到 exact HS
   unmap/hfence receipt 被消费。HiveBase 已有 per-workspace GPA first-fit aperture authority、
   private HPA source resolution、per-lease operation floor 与 backend prepare/commit/unmap
-  契约；shared grant 只返回 aperture/GPA span，不含 HPA。kernel 四权威 composite 固定
+  契约；shared grant只返回aperture/GPA span，不含HPA。当前kernel/HS composite固定
   HS-first map、VS-first unmap 顺序，host 测试覆盖 HS committed 重建、VS clear 后 HS 失败
-  重试、错 aperture/operation 与恶意 GPA 别名页表池时 gateway quarantine。本切片没有给
+  重试、错aperture/operation与恶意GPA别名页表池时gateway quarantine；它尚未包含SYSTEM MM
+  `VirtualLayoutReservationId`，对应债务见后文。本切片没有给
   旧 2MiB 全局 MMIO runtime 增加 adapter：正式 4KiB G-stage backend/SBI function 要在新
   BootGeneration resource closure 接入，之前仍不宣称 production MMIO 已替换。
 - **Architecture correction（2026-08-24，DMA pin）**：MM pin 不归 Device authority
@@ -1007,12 +1009,13 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `DeviceGStageTableTarget`单独留在handoff owner，而是从opaque kernel bootstrap receipt和machine
   inventory构造32-slot `BootWorkspaceGStageOwner`，共同持有table/backend与唯一
   `GenerationGStageShootdownAuthority`。authority绑定workspace、root generation、16KiB root、14-bit
-  VMID、immutable schedulable route及active/resident集合；当前默认route只有manifest decision hart，
+  VMID、immutable schedulable route及active/resident集合；当前实现route只有manifest decision hart，
   不要求A/B workspace或第二workspace。formal entry先preflight initial activation，execution record进入
   Entered后对exact VMID做本地全GPA closure并登记active=resident，assembly最后才写hgatp；旧all-VMID
   entry fence删除。root发布前Device mutation关闭；发布后map/unmap target只从resident快照产生，pending
-  期间状态冻结，exact commit后`resident=active`。未来多hart profile必须在同一owner增加scheduler
-  activate/deactivate接线；当前private Device CapInvoke/SBI仍关闭。formal host/cross/ELF/debt门已通过；
+  期间状态冻结，exact commit后`resident=active`。D121要求M1在同一owner增加全部enabled hart的scheduler
+  activate/deactivate接线；single-decision-hart只是migration debt，不是未来profile。当前private Device
+  CapInvoke/SBI仍关闭。formal host/cross/ELF/debt门已通过；
   legacy QEMU VERIFY在guest执行前因当前`sos-kernel`LOAD尾`0x8520f020`与固定
   `service-mm@0x85200000`重叠而被QEMU拒绝，故本条没有伪称运行证据。C7前必须恢复冻结harness或先由
   test BootGeneration无缺口替代它，不能继续把当前旧harness记作可运行T3基线。
@@ -1039,6 +1042,29 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   tombstone复用后旧key仍Stale。SoS host 378 tests通过；production trap刻意保持UnsupportedOperation，
   只有BootGeneration owner、SYSTEM driver和真实初始Device/Buffer handles能整提交发布时才允许打开。
   因此本条只闭合wire/owner/mechanism，不改变DEV-1 `ACTIVE`状态，也不声称QEMU T3。
+- **Migration debt（2026-08-27，Device GVA归还MM布局权威）**：上述48-byte descriptor与当前
+  `prepare_device_mapping(gva, length, ...)`只证明kernel本地overlap/device-PTE机制，尚未消费SYSTEM MM
+  `VirtualLayoutRegistry` reservation，不能作为production wire。目标v1直接改为56 bytes，新增非零
+  `VirtualLayoutReservationId`并要求GVA/length/perms与MM记录全等；需补MM reserve/release接口、kernel
+  projected reservation状态、Map/Unmap/D90联合事务，并重生成shared/runtime/kernel tests。production
+  Device trap在这些债务闭合前继续`UnsupportedOperation`，不保留48-byte decoder。
+- **Decision（2026-08-27，control Buffer bootstrap closure）**：Device MapMmio、IPC descriptor、
+  WaitMany与Restrict/Duplicate共同依赖BufferHandle；若要求先经MM Endpoint创建Buffer，则第一次
+  Endpoint descriptor本身形成循环。v3因此在既有ProcessSelf v1上定义唯一
+  `SnapshotControlBuffer=1`：以两个inline word携带当前进程local VA与`1..=480`长度，内核从exact
+  Live StartFact/AddressSpace验证完整U=1 readable resident且非Device/guard的range后一次复制，返回
+  kernel-owned immutable BufferHandle。它不新增HandleType/服务/持久状态，不保存VA，不可用于bulk、
+  shared或DMA；Buffer revocation从exact ObjectRef派生，调用方不能自报。production uaccess、真实
+  generation-local Buffer capacity与formal trap必须和BootGeneration owner原子接线，前置机制切片不得
+  用legacy uaccess、synthetic bytes或旧proc static提前开放。
+- **Progress（2026-08-27，control Buffer mechanism closure）**：shared decoder 与 runtime typed
+  constructor 已固定 exact ProcessSelf operation shape；kernel composite 只接受当前 Live ProcessSelf、
+  current lifecycle revocation、有限 BootMonotonic deadline，并在复制前完成 HandleTable 与 BufferArena
+  容量预检。受信 snapshot adapter 取得 exact StartFact/AddressSpace，一次复制后发布与原地址脱钩的
+  immutable Buffer；失败零发布，revocation 从 exact Buffer ObjectRef 派生。slot 容量、最后可签发
+  generation 与 Retired 条件已经统一到 24-bit RawHandle 可表示范围。host 结果为 shared 66/66、
+  runtime-native 3/3、sos-kernel 382/382。production PTE/uaccess adapter、generation-local owner 与 trap
+  仍须在 C3 原子接线，在此之前 formal runtime 继续 `UnsupportedOperation`。
 - **Required gates**：T1、T3–T5；外部 harness 对账 QEMU DTB 与 resource inventory；
   `-m` 最小值/256MiB/512MiB/1GiB 的全部 range 都被保留或纳管；`-smp 1/2/4` 的
   enabled hart 全部 online/schedulable；多 block image size 与多盘下 config capacity
@@ -1269,8 +1295,9 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   close 再逐项重验整条 branch，先清全部 source leaf并 fence，control leaf继续存活；trap provenance
   同时核对 workspace、root 和当前完整 PTE 事实，不能只相信调用方给出的 root 数字。live map
   异常 Drop 会撤销整个专用 branch但不生成 closure receipt，因此 source 仍只能由后续 composite
-  owner正式关闭或隔离。M1 同时把该 boot workspace 固定在 decision hart；把同一 root 调度到其它
-  hart 前必须先实现 residency 集与 remote fence 回执，不能把本地 fence 冒充全机撤销。shared
+  owner正式关闭或隔离。当前private handoff阶段把该boot workspace固定在decision hart；M1验收前仍须
+  实现residency集与remote fence回执并让同一normal workspace覆盖全部enabled hart，不能把本地fence
+  冒充全机撤销。shared
   45/45、HiveBase bare-metal cross check 与 RISC-V test-module typecheck、
   architecture-debt gate均通过，`raw_hpa_gpa`保持610/610。这里尚未接 SoS `U=0` VS-stage branch、
   private ecall trap、交替 mailbox owner、`Discovered -> Bound -> Frozen | Failed` 或
@@ -1453,8 +1480,9 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   `build_root_elf_artifact` library仍显式消费已由Package Store/trusted producer选定的exact package
   revision、ELF、bundle-local image object index、page-multiple stack和EntryContract，不选择包或root。对
   closed-world SYSTEM root，公开host入口现收窄为`build-system-root-artifact` CLI；它不再
-  接受手工package/Entry/Ready digest，而是按shared中的exact root contract和实际Native build
-  inputs派生PackageRevision。plan/image仍使用no-clobber、逐文件durable写入；第二个输出
+  接受手工package/Entry/Ready digest，而是按shared中的exact root semantic contract和实际ELF
+  bytes派生PackageRevision，并从实际Native build inputs另行生成signed provenance。plan/image仍使用
+  no-clobber、逐文件durable写入；第二个输出
   失败回滚本次新建的第一个。两个路径不冒充跨文件原子publication，最终generation
   仍须由bundle producer联合摘要对账后发布。ABI预留纪律仍是当前zero/unknown/fail-closed；
   启用新语义必须提升revision并定义schema、owner、rights、digest与测试。
@@ -1526,7 +1554,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   Message/scenario runtime。pre-Ready失败走ReadyFailed，post-Ready失败只声明ProcessExit，等未来
   generation router执行PM-loss。
 
-  `packaging` 新增closed-world SYSTEM root PackageRevision v1 producer：domain-separated BLAKE3同时
+  `packaging` 新增closed-world SYSTEM root PackageRevision候选producer：domain-separated BLAKE3同时
   绑定raw ELF、Entry/Ready contract、Kernel/Trap/Startup/loader revisions、strictly-increasing
   `DependencySlotId -> exact runtime PackageRevision`和Native build-contract digest；build contract又绑定实际compiler、target spec、
   Cargo/build-std、codegen/link flags与linker script。role/index/generation/object ordinal/stack/grants仍属于
@@ -1534,7 +1562,15 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   revision/root plan/image，并检查ET_DYN、entry 0、RVC、无relocation/INTERP/W+X及legacy symbols/strings。
   该切片只形成第一个真实root artifact；十个root未全部完成前，PM仍不进入
   `MachineGenerationManifest`/signed bundle/raw image，production legacy trap/router也不接线。下一实现
-  对象为SYSTEM MM的私有registry import adapter。
+  对象为SYSTEM MM的私有registry import adapter。该producer把完整build contract纳入PackageRevision的
+  公式已被3A否决，只记Current implementation evidence。
+- **Migration debt（2026-08-27，PackageRevision/provenance分层）**：把producer中的
+  `NativeBuildContractDigest`从PackageRevision公式删除，改为raw ELF + canonical target/runtime semantic
+  contract + exact dependency bindings；另行生成绑定exact PackageRevision、source/compiler/target spec/
+  Cargo/build-std/flags/linker/environment与trust policy epoch的signed `BuildProvenanceAttestation`。
+  Package Store/admission policy独立验证attestation；同bytes/同semantic contract/不同provenance必须得到
+  同一PackageRevision，不同semantic contract必须得到不同revision。更新CLI、schema与identity corpus，
+  不保留旧digest decoder。完整供应链reconciliation仍按M1边界后置，但root producer不得继续输出假digest。
 - **Progress（2026-08-27，manifest-backed BootServiceSet policy mechanism）**：新增无权威
   `BootServiceSetPolicyProfile`，在构造时固定canonical root order/role/direct dependency、唯一PM/MM、
   四类object/package digest、EntryContract/ABI/SYSTEM context revisions、launch window及按exact
@@ -1683,76 +1719,22 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   exit/status/digest。当前完成的是逻辑失败线性化和唯一物理cleanup owner，尚未冒充完成PM live
   attachment、AddressSpace/resident/backing scrub或LaunchAuthority回收；这些必须从pending journal
   单调续跑到Retired后，production PM ReadyFailed router才可接线。
-- **Decision（2026-08-27，SYSTEM MM first-Ready failure）**：首次MM ReadyFailed使当前boot
-  generation终止启动，但不在caller临界区连带杀死已Ready PM。专用事务必须联合exact MM D90、
-  Armed handoff失败持有态、materializer `MmReadyFailurePending`、ledger MM `RootReadyFailed`和全部
-  未启动permit Terminal；PM此后只可推动旧代cleanup/new generation/受控重启，不能继续旧代DAG。
-  M1不支持同一BootGeneration替换MM。post-Ready MM death继续走checkpoint/oplog/PagerEpoch recovery，
-  不得与仍由materializer持有registry的首次启动失败混用。gateway prepare失败必须自行撤销private
-  staging；ABI不接受MM自签rollback receipt。该composite尚未实现，production分支继续fail closed。
-- **Progress（2026-08-27，failed handoff ownership）**：`BootMemoryHandoff`已增加显式
-  `Armed -> Failed`及authority-derived failure fact，绑定exact generation/role/StartFact、初始表
-  snapshot、registry/failure digest。Failed对象对普通验证与import立即失效，但继续占用slot，只有MM
-  D90关闭exact BootStaged table observation时的typed release才能推进object generation；它不表示
-  registry transfer。这是SYSTEM MM联合失败事务的线性对象基础，不单独授权production ReadyFailed入口。
-- **Progress（2026-08-27，SYSTEM MM ReadyFailed logical transaction）**：已实现专用联合预检/提交：
-  exact Live MM与完整materializer registry、Armed handoff failure、PM Ready/MM started-not-Ready、空MM
-  child-launch closure及所有未启动permit terminal readiness先全部预检；随后不可失败地freeze MM、提交
-  handoff `Failed`、ledger `RootReadyFailed/Unhealthy`并进入`MmReadyFailurePending`。PM保持Live，未启动
-  root的lifecycle表保持Prepared以保存物理回滚依据，但其permit对PM已Terminal。exact retry闭合，
-  registry import与MM Ready保持未提交。
-- **Progress（2026-08-27，SYSTEM MM ReadyFailed IPC cleanup）**：Boot StartCommit现从同一gate内
-  exact `EndpointProvider` publication集合固定`requires_ipc`；client Endpoint不触发provider obligation，
-  动态provider publication仍必须在其发布事务内登记。materializer专用恢复入口全等核对Failed handoff、
-  ledger/lifecycle TerminationFact与ExitOperation，推进D90 Reclaiming后调用完整IpcCore provider-death，
-  并在需要时消费opaque receipt，单调进入`MmReadyFailureIpcReclaimed`。exact retry重新证明后置条件，
-  计数可为零而receipt identity不漂移；WakeBatch必须由调用者交scheduler。下一步仍需initial HandleTable、
-  AddressSpace/PTE/ASID、resident/backing scrub与Failed handoff释放；在全部物理cleanup完成前production
-  ReadyFailed router继续fail closed。
-- **Progress（2026-08-27，failed generation provider closure）**：MM IPC子阶段后不按root拆除
-  materializer的dense registry。现复用既有Unhealthy-compatible PM termination事务冻结PM并终结全部
-  unstarted roots；materializer后续入口要求started mask严格为PM+MM、Ready mask严格为PM，且每个root的
-  ledger/lifecycle TerminationFact全等，再对PM执行同一typed provider-death并进入
-  `MmReadyFailureAllIpcReclaimed`。PM exit/IPC exact retry均闭合，原MM ReadyFailed首因不被重写。
-  下一步从该唯一状态准备全代layout rollback、PTE/resident detach与scrub，不建立per-root稀疏账本。
-- **Progress（2026-08-27，failed generation terminal layout gate）**：整代provider闭合后新增唯一
-  teardown-only AddressSpace提交点。materializer先对canonical root-set全量预检exact termination、
-  BootGeneration/role/seal、PTE一致性和空device ledger，再整批不可失败地从`DraftBound|Frozen`推进到
-  `TerminalRollback`并进入`MmReadyFailureLayoutsRollback`。该状态不降回`Building`，普通map/protect/
-  reseal/start/activate全部拒绝，只开放既有canonical initial mapping removal与最终D90回收原语；exact
-  retry只读验证后置条件。下一切片复用已有dense mapping/page rollback核心完成PTE detach、shootdown、
-  resident backing scrub，并保留独立的failed-generation进度而不提前铸造完整rollback receipt。
-- **Progress（2026-08-27，failed generation dense memory reclaim）**：同一个published-page rollback
-  driver现按入口分型：普通prepublication仍以`Retired(cleanup receipt)`结束；MM首次Ready失败使用独立
-  `MmReadyFailureRollbackPrepared/Detached/MemoryReclaimed`进度。全mapping/page prepare失败会逆序恢复
-  `MmReadyFailureLayoutsRollback`；detach后gateway scrub故障保留exact reverse journal并仅向前重试。
-  成功后actual 21-page fixture的mapping/page/object shadow归零，exact retry不再调用gateway，但只返回
-  非authority的`MemoryReclaimed`进度，不产生`BootGenerationRollbackReceipt`。下一步依次关闭initial
-  HandleTable（含Failed handoff observation）、回收空TerminalRollback AddressSpace/ASID、finalize Process/
-  Thread并关闭LaunchAuthority，最后才Retired并形成整代cleanup digest。
-- **Progress（2026-08-27，failed generation root D90 finalize）**：已从`MemoryReclaimed`接通
-  `MmReadyFailureRootsFinalizing -> MmReadyFailureRootsFinalized`。materializer按canonical root index逆序
-  处理并保留completed suffix；每次重入先以ledger resident root identity、exact TerminationFact、
-  lifecycle CompletionRecord与`Reclaimed` AddressSpace重证既有suffix。当前root在任何mutation前联合
-  预检WaitCore、无staging HandleTable、空TerminalRollback layout/ASID/TLB/resident、固定IPC/device
-  obligation和exact idle LaunchAuthority；不可失败commit才解绑wait、关闭table、回收AS/Thread/Process
-  publication、回收permit budget并撤销authority。generic `ReclaimDomain`不参与该路径。MM table的唯一
-  Failed handoff observation由handoff authority release hook铸造专用receipt并由materializer保存；receipt
-  不授权registry/source。对抗fixture故意删除MM wait binding，证明service suffix已完成而MM effect-free
-  失败后可恢复binding继续，最终三root Completed、三AddressSpace Reclaimed、handoff Failed->Vacant，
-  完成态重试零重复释放。
-- **Progress（2026-08-27，failed generation final audit and retirement）**：已闭合
-  `MmReadyFailureRootsFinalized -> Retired`。最终入口不再修改任何资源authority，先固定ledger仍为exact
-  MM `RootReadyFailed/Unhealthy`、started=PM+MM、Ready=PM，确认Failed handoff generation已推进但未
-  mint successor，且live mapping/page/object journal为空、actual释放计数与blueprint全等；再按canonical
-  root顺序联合核对resident/object/context、placement、InitialLayoutSeal、InitialHandleTable、
-  TerminationFact/CompletionRecord与Reclaimed AddressSpace。domain-separated cleanup digest还绑定source/
-  bundle provenance、registry、rollback digest和failure fact。全部成功后不可失败scrub shadow、最后写
-  materializer `Retired`并保存opaque exact-retry receipt；该receipt与prepublication rollback完全分型，
-  不授权source/registry恢复。fixture覆盖partial suffix提前退休拒绝、actual 9 objects/9 mappings/21 pages/
-  3 roots/3 AddressSpaces以及Retired精确幂等。至此MM首次Ready失败的kernel-private cleanup机制闭合；下一
-  步可接production current-execution ReadyFailed router，但必须保持单一composite，不增加compatibility
-  branch或新ABI `HandleType`。
+- **Decision correction（2026-08-27，SYSTEM MM initialization pending）**：SYSTEM MM已StartCommit但
+  首次Ready前报告初始化失败时，不再终止BootGeneration。kernel从exact Live StartFact派生身份，只把
+  structured stage/status/failure digest/BootMonotonic/有界重试摘要写入同一root ledger的latest diagnostic；状态保持
+  `StartedNotReady/MMInitializationPending`，其余permit继续pending，MM Process、Armed handoff、
+  import window、materializer registry与Endpoint均不改变。同一MM撤销自己的candidate import后，按
+  BootServiceSet有界CPU/时间预算与退避重试；预算窗口耗尽只停止主动执行。MM真正D90/fault或HiveBase
+  明确取消本代时，才由HiveBase授权generation teardown，kernel复用各authority的typed D90/IPC/VM/
+  resident/Device/handoff closure；不在同一BootGeneration替换MM。
+- **Migration debt（2026-08-27，删除MM-specific failed-generation coordinator）**：当前
+  `BootMemoryHandoff::{Failed,...}`、`BootMemoryHandoffFailureFact/ReleaseReceipt`、ledger MM
+  `RootReadyFailed/Unhealthy`分支、materializer九个`MmReadyFailure*`阶段、
+  `BootFailedGenerationCleanupReceipt`及相应root-by-root cleanup tests均是被否决实现，不能接入
+  production router。实现应删除这些MM-specialized状态与duplicate cleanup driver，新增同slot bounded
+  latest diagnostics、MM-specific `a1.high32=stage` wire与exact-report幂等；ordinary root/PM ReadyFailed、真正MM process loss、
+  `TerminalRollback`机械删除态与各authority已有typed teardown原语只保留其通用职责。迁移完成前
+  SYSTEM MM failure-report special route继续fail closed，不能让旧巨型状态机成为可达路径。
 - **Progress（2026-08-27，post-materializer launch identity correction）**：root resident receipt
   新增显式 LaunchOperationId，并与原有 exact LaunchAuthority 一起进入 root-set digest；ledger
   root-start plan携带二者，lifecycle要求当前 permit slot authority/operation全等，StartFact launch
@@ -2100,33 +2082,27 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   MappingRecord/AddressSpace 和每页 resident/content/seal/accounting fact，形成 transfer digest；
   handoff authority 绑定完整 `StartFact` 并派生 import operation digest，ledger 再对 exact MM root
   receipt/StartFact/ABI/sequence 做独立 preflight。gateway prepare 是最后一个可失败点；失败证据覆盖
-  staging 自撤销、三方零修改与 MM not Ready。成功路径依次 commit MM registry、原地清除
-  materializer 全部 typed shadow journal并 Retired、永久提交 one-shot handoff、保存 ledger fact/digest，
-  最后发布 MM Ready；ordinary Ready 仍拒绝 MM，Committed handoff 与 Retired materializer 均不可重放。
+  staging 自撤销、三方零修改与 MM not Ready。目标成功路径还必须先关闭temporary import window并完成
+  exact fence，再依次 commit MM registry、原地清除materializer全部typed shadow journal并Retired、
+  永久提交one-shot handoff、保存ledger fact/digest，最后发布MM Ready；ordinary Ready仍拒绝MM，
+  Committed handoff与Retired materializer均不可重放。
   当前边界是 production kernel primitive + exhaustive fixture adapter；SYSTEM MM 的真实私有 registry
   adapter 与 current-execution trap wiring 仍属于 C3，不能把 host fixture 计作服务接线完成。
-- **Decision（2026-08-27，MM bootstrap transport）**：真实 gateway不能跨 VU AddressSpace直接写
-  Rust snapshot。既有`HandleType::BootMemoryHandoff=32`增加只读`SnapshotDescribe(1)`与
-  `SnapshotRead(2)`；前者返回revision/logical-word-count/fixed-width=3，后者按chunk ordinal返回
-  三个`u64`。调用不接受pointer/descriptor/deadline/attachment/普通Buffer，不持有cursor或新authority。
-  stream是canonical explicit-u64 schema，以root/object/resident canonical order覆盖完整transfer facts，
-  BLAKE3 transfer digest排除自身字段；不含GPA/HPA/PTE/rollback token，也不提前包含Ready/import
-  operation digest。MM用单bootstrap Thread写fixed BootWired `.bss`并在Ready前独立验证；同一个
-  BootRootReady wire operation由sealed root identity特殊路由到MM composite，ordinary helper继续拒绝。
-  不保留旧decoder、共享Buffer旁路或raw pointer fallback。
-- **Progress（2026-08-27，real MM staging artifact）**：shared revision-1 stream/zero-allocation collector/
-  verifier、runtime typed wrappers、kernel materializer encoder与read seam、真实`scriptos-mm` Native ELF、
-  canonical `mm-v1` SYSTEM PackageRevision producer均已实现。closed-world maximum为35,842 words，MM
-  ELF以286,736-byte BootWired BSS精确容纳；cross build确认zero-entry ET_DYN、无relocation、无
-  interpreter/W+X LOAD。真实host closed loop已逐chunk导出实际materializer snapshot、在MM-owned
-  storage验证并完成Ready composite，同时修正64-bit MappingId、zero source offset、zero degraded
-  entropy quality与private-page zero seal epoch四项错误限制。formal gate现同时审计/物化PM与MM root。
-  **仍未完成**：production BootGeneration owner、BootMemoryHandoff cap dispatch、MM Ready/ReadyFailed
-  current-execution special route与test BootGeneration machine wiring。它们的production可达切换必须
-  在同一个原子提交中完成；但D125又要求十个真实root artifacts齐全后才能生成test generation，
-  因此其Device/VirtIO/root producer等依赖机制允许先以production不可达、可独立验证的切片落地。
-  任何前置切片都不得提前开放trap、生成占位root或声称机器可启动；当前production trap继续
-  fail closed，不能把ELF可构建误报为机器可启动。
+- **Decision（2026-08-27，MM bootstrap import window）**：保留canonical stream schema、encoder、
+  authority-free verifier与transfer digest，但transport改为handoff-owned、bounded、sealed、exact-MM-only
+  `RO+NX` temporary mapping。`BootMemoryHandoff`只保留`ImportWindowDescribe(1)`，返回system-selected
+  GVA/exact bytes/schema；MM直接顺序解析window并构造final private registry，不再逐三个word trap读取。
+  window不进入被导入registry的语义集合，却必须进入boot PTE/resident/source closure；MM bootstrap固定在
+  decision hart，Ready composite或authorized teardown在释放source/materializer前关闭mapping并完成fence。
+- **Migration debt（2026-08-27，删除三-word transport）**：当前`SnapshotDescribe/SnapshotRead` wire、
+  shared/runtime wrappers、kernel per-chunk read seam、MM collector与286,736-byte serialized staging BSS均须
+  删除，不保留decoder/fallback；35,842-word schema corpus只保留为maximum-window/decoder边界fixture。
+  `MmBootstrapFailureStage::{SnapshotDescribe,SnapshotRead,SnapshotVerify}`同步替换为ABI固定的
+  `ImportWindowDescribe/ImportWindowVerify/CandidateRegistryBuild`，report必须携带可见stage与KernelStatus；
+  新实现需增加sealed boot transport backing、exact `BootImportWindowBinding`、boot layout reservation、
+  RO+NX PTE安装/Ready关闭/D90 teardown journal及负向测试（错Process/StartFact/generation/range/schema/
+  digest、写/执行、跨进程可见、window自描述、fence/source提前释放）。production cap dispatch、MM
+  Ready/report route与machine wiring在这些债务及十个真实root artifacts闭合前继续fail closed。
 - **Progress（2026-08-25，boot root lifecycle 容量前置）**：actual root lifecycle capacity
   已进入唯一 `BootRootMaterializer` journal，且成为 mapping/resident/page reservation 的硬前置。
   materializer 先按 canonical root index 接管 exact Building AddressSpace，再由 lifecycle 同时
@@ -2143,7 +2119,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   可重试。当前仍未把 `BootReserved` 原子推进为 sealed lifecycle draft/InitialHandleTable snapshot；
   下一切片只能在同一 journal 中完成该转换、失败时按 D90 语义 handback，再构造真实逐 root/
   联合 materialization receipt，不能增加普通 StartPrepare 旁路或第二张 handle table。
-- **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root 失败使 generation unhealthy→受控重启；原地 restart/role lease/multi-generation 后置。
+- **Progress（2026-08-21，M1 形态重置）**：D114 已恢复 PM-first：BootGeneration bundle/RootImagePlan 来自 raw disk 受保护 boot slot，kernel verifier 准备 pager-exempt Wired roots 但只先提交 PM；PM initial table 持有其余 exact StartPermits 并按 DAG消费。root 数量不硬编码，QEMU loader 不再提供 bytes。M1 root terminal failure使generation unhealthy→受控重启；SYSTEM MM首次Ready前的可恢复初始化报告按2026-08-27补充保持pending。原地replacement/role lease/multi-generation后置。
 - **Depends on**：LIFE-1、MM-1、HiveBase boot-only block reader。
 - **Goal**：实现受限 boot-only raw-slot 读取、bundle 验证、BootGenerationId、PM genesis commit、任意有界 RootProcessSpec 的 Wired AddressSpace/stack、PM initial StartPermit set 和 exact StartAfter DAG；BOOT-1 只实现角色无关机制，不实现各 root 服务。C3/C5 集成 bundle 再分别加入 Package/Identity/Credential/Entropy/assembler roots 和交互 Terminal Provider。正式 block driver Ready 后撤销 boot reader。
 - **Required gates**：T3–T6；boot reader越界/写普通区域失败、缺失/重复kernel pair与错误bootstrap
@@ -2186,8 +2162,8 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
 
 - **Status**：`ACTIVE`
 - **Depends on**：STORE-1、AUTH-1、BOOT-1。
-- **Goal**：workspace 包管理器先把下载内容写入自身 staging（支持进度/代理/取消），再向 SYSTEM Package Store 提交 promote 请求；服务重算 hash、解析 manifest/ELF/WASM、生成 immutable PackageRevision/ready receipt、维护 global refs/GC 与 sealed code cache，用户不可登录/挂载/遍历全局池。
-- **Required gates**：T1–T6；staging 部分下载/取消、hash/signature mismatch、重复 promote 幂等、A@1.1/A@1.2 并存、unknown mandatory ELF/WASM feature、cache eviction ref closure、crash index rebuild、orphan quarantine、跨 workspace信息隐藏。
+- **Goal**：workspace 包管理器先把下载内容写入自身 staging（支持进度/代理/取消），再向 SYSTEM Package Store 提交 promote 请求；服务从content+runtime semantic contract+exact dependencies重算immutable PackageRevision，独立验证signed BuildProvenanceAttestation并按admission policy形成ready receipt，维护global refs/GC与sealed code cache；用户不可登录/挂载/遍历全局池。
+- **Required gates**：T1–T6；staging 部分下载/取消、hash/signature mismatch、重复 promote 幂等、同bytes/同semantic contract/不同provenance identity一致、semantic contract漂移identity变化、attestation缺失/错revision/错trust epoch、A@1.1/A@1.2 并存、unknown mandatory ELF/WASM feature、cache eviction ref closure、crash index rebuild、orphan quarantine、跨 workspace信息隐藏。
 - **Deletes**：FAT `/disk/bin`、固定 cache/QEMU loader 作为 executable source。
 
 ### ASM-1 AssemblyRevision、NamespaceRevision 与 ActionHandle
@@ -2202,7 +2178,7 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
 
 - **Status**：`TODO`
 - **Depends on**：ABI-3、MM-2、PKG-1、ASM-1、LIFE-1。
-- **Goal**：提供 Rust custom target、linker policy、CRT/`_start`、panic/allocator、StartupData/EnvBlock parser、最小 libOS 和 package builder；输出真实 `ET_DYN` PIE/PIC 与 `NT_SOS_ABI/IMPORTS`，先跑通 single-member LoadPlan，再以真实 `/deps` 多 ELF corpus 完成 edge-bound eager relocation、GOT/PLT、TLS/RELRO；StartCommit 前 exact ABI/InitialThreadPlan 核对。
+- **Goal**：提供 Rust custom target、linker policy、CRT/`_start`、panic/allocator、StartupData/EnvBlock parser、最小 libOS 和 package builder；输出真实 `ET_DYN` PIE/PIC、`NT_SOS_ABI/IMPORTS`、content/runtime-semantic PackageRevision inputs与detached signed BuildProvenanceAttestation，先跑通 single-member LoadPlan，再以真实 `/deps` 多 ELF corpus 完成 edge-bound eager relocation、GOT/PLT、TLS/RELRO；StartCommit 前 exact ABI/InitialThreadPlan 核对。
 - **Required gates**：T1–T5；hello/coreutils 由 SDK 从零构建、malformed ELF corpus、segment/relocation overflow、ASLR 多次启动、W^X/text relocation、unknown note、dependency/version/symbol mismatch、两个版本并存、至少一个超出纯 `R_RISCV_RELATIVE` 的真实依赖调用、old kernel revision拒绝、无 runtime path/SONAME 搜索。
 - **Deletes**：`--oformat=binary` flat app、固定 VA image、PM copy image、QEMU loader app source。
 

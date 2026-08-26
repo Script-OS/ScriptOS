@@ -321,7 +321,7 @@ activation 的线性化顺序必须是：
 
 这里的“原子”是跨层事务的可恢复原子性，不是假设 VS 与 HS 有共同内存事务。正常返回
 路径在 HS commit 后没有本地可失败步骤；crash window 由 operation id 和 reconciliation
-闭合。未来多 hart 实现必须用同一可睡眠的 activation gate 保持上述预检事实，不能在
+闭合。M1多hart调度接线必须用同一可睡眠的activation gate保持上述预检事实，不能在
 跨层调用期间持有会阻断 HiveBase completion 的自旋锁。
 
 这不是环境变量、启动参数或 well-known slot。BootServiceSet合并进StartCommit的专用路径仍必须
@@ -370,27 +370,29 @@ meta operation。这里不建立旧编号、raw syscall或SBI personality的兼�
 Device interface revision内追加不重解释既有字段的新operation，破坏形状的变化必须推进interface
 revision。
 
-`MapMmio`只接受`Blocking + inline_count=0 + attachment_count=0`以及一个exact 48-byte immutable
+`MapMmio`只接受`Blocking + inline_count=0 + attachment_count=0`以及一个exact 56-byte immutable
 Buffer descriptor。descriptor按little-endian固定为：
 
 | offset | field | 约束 |
 |---:|---|---|
 | 0 | `interface_revision: u32` | 必须等于Device v1 |
-| 4 | `descriptor_bytes: u16` | 必须等于48 |
+| 4 | `descriptor_bytes: u16` | 必须等于56 |
 | 6 | `window_index: u16` | 只在当前lease/resource revision内解释 |
 | 8 | `flags: u32` | 当前只定义bit0 `Writable`，其余为0 |
 | 12 | `reserved: u32` | 必须为0 |
 | 16 | `mapping_key: u64` | 非零、driver选择的幂等关联键，不是capability或gateway operation |
-| 24 | `window_offset: u64` | 4KiB对齐、checked落在授权window内 |
-| 32 | `gva: u64` | 4KiB对齐的目标进程虚拟地址需求；只由绑定AddressSpace验证，不授权任何物理地址 |
-| 40 | `length: u64` | 非零、4KiB对齐、checked且不超过本代mapping ceiling |
+| 24 | `layout_reservation: u64` | exact SYSTEM MM `VirtualLayoutReservationId`；非零、一次消费、不是capability |
+| 32 | `window_offset: u64` | 4KiB对齐、checked落在授权window内 |
+| 40 | `gva: u64` | 必须等于该 layout reservation 中由 SYSTEM MM 固定的目标虚拟地址 |
+| 48 | `length: u64` | 非零、4KiB对齐、checked且与 layout reservation/本代mapping ceiling全等 |
 
 descriptor handle必须是调用进程表内具有`Buffer.Read`的immutable Buffer；kernel先验证exact长度、
 revocation/deadline和全部canonical字段，再一次复制到kernel-owned typed request，跨HiveBase调用期间
 不再读取调用方Buffer。AddressSpace、driver、workspace、lease/epoch都从live DeviceHandle与
 `SealedCaller`派生，descriptor中不允许出现这些identity，也不允许出现guest/host物理地址、aperture或gateway
-operation。GVA只是布局需求，仍要同时通过sealed initial layout/guard、live Device mapping ledger与
-device-only PTE reservation；它不能选择任何物理映射。
+operation。`layout_reservation`只定位 SYSTEM MM 已登记的虚拟区间，不授予Device或物理映射权；kernel
+必须重查 exact AddressSpace generation、GVA/length/perms 与 reservation 尚未消费。没有该 reservation、
+reservation 漂移或已 terminal 的请求必须在 Device/VS/HS 任一副作用前拒绝。
 
 成功`MapMmio`返回`[mapping_key, gva, length]`。同一Device上的相同key与完全相同descriptor若已经
 Prepared，必须复用原journal/operation完成恢复；若已经Live，直接返回同一成功事实且不再次消耗grant
@@ -440,28 +442,34 @@ HiveBase拥有“资源是否存在、可否租用和如何隔离”的物理权
 
 ## 4. MMIO mapping transaction
 
-driver 通过 DeviceHandle 指定 `window_index、目标 GVA、长度、所需属性`。window index
-只在当前 lease/resource revision 内有意义。调用不得携带 HPA/GPA，也不得请求超出
-HiveBase receipt ceiling 的子窗口。
+driver 先通过 SYSTEM MM 为目标 AddressSpace 申请 device virtual-range reservation，再通过
+DeviceHandle 指定 `window_index、layout reservation、window offset、长度、所需属性`。window index
+只在当前 lease/resource revision 内有意义；最终 GVA 只能取自 exact reservation。调用不得携带
+HPA/GPA，也不得请求超出 HiveBase receipt ceiling 的子窗口。
 
-正式提交至少联合以下四个 authority：
+正式提交联合以下四个 authority：
 
-1. Device authority 预留 exact window attachment，并重查 handle、driver、lease、
+1. SYSTEM MM 的 `VirtualLayoutRegistry`预留exact GVA/length/perms，并在AddressSpace mechanism中
+   建立generation-qualified kernel projection，返回`VirtualLayoutReservationId`；它不授权任何物理资源；
+2. Device authority 预留 exact window attachment，并重查 handle、driver、lease、
    lifecycle/revocation epoch；
-2. AddressSpace authority 预留不重叠 GVA 和 device-only PTE owner；普通
-   `MappingRecord<MemoryObject>`/fault path 不能代替该记录；
-3. HiveBase 以 lease/window 和内部 aperture reservation 预留 exact G-stage/MMIO
+3. AddressSpace authority 消费并重查该 layout reservation，再预留 device-only PTE owner；普通
+   `MappingRecord<MemoryObject>`/fault path不能代替device记录，但kernel本地overlap检查也不能代替MM reservation；
+4. HiveBase 以 lease/window 和内部 aperture reservation 预留 exact G-stage/MMIO
    resource mapping；返回的是 opaque aperture/page-span fact，不向 VU 暴露物理地址；
-4. 成功提交 VS PTE、G-stage mapping、TLB shootdown 所需事实和
-   `DeviceMmioAttachment(device, lease_epoch, window, AS generation, GVA, length,
-   DeviceApertureId, mapping_operation, unmap_operation?)`。Live MMIO attachment 若缺 aperture 或
-   mapping operation
-   即为不完整状态；只携带 lease 的 generic commit receipt 不能发布它。
 
-跨 VS/HS 无法靠一条 CPU 指令原子提交，因此线性化顺序固定为：内核 Device/AddressSpace
-均 prepare 成功 → kernel从代际authority mint并把mapping operation固化进Prepared
+成功提交联合固定VS PTE、G-stage mapping、TLB shootdown所需事实和
+`DeviceMmioAttachment(device, lease_epoch, window, AS generation, GVA, length,
+VirtualLayoutReservationId, DeviceApertureId, mapping_operation, unmap_operation?)`。Live MMIO attachment
+若缺layout reservation、aperture或mapping operation即为不完整状态；只携带lease的generic commit receipt
+不能发布它。
+
+跨MM/VS/HS无法靠一条CPU指令原子提交，因此线性化顺序固定为：SYSTEM MM registry与kernel-projected
+layout reservation先提交 → 内核Device/AddressSpace均prepare成功 → kernel从代际authority mint并把mapping operation固化进Prepared
 attachment → HiveBase prepare → HiveBase commit G-stage（对 VU 仍不可达）→ 内核
-不可失败地发布 VS device PTE → Device attachment commit。最后一步前发生 crash 时，
+不可失败地发布VS device PTE → Device attachment commit并把projected reservation推进为DeviceLive。
+MM把返回receipt收敛进自己的registry；回复丢失时从projection reconcile，期间区间仍保持reserved。
+最后一步前发生 crash 时，
 reconciliation 按 operation id 撤销“G-stage live、VS unpublished”的孤儿 aperture；禁止
 为此保留双运行时或让普通 pager补映射。只有gateway明确证明exact operation已
 terminal abort的Prepare失败才能恢复为本地零副作用；transport error不等于该证明。
@@ -469,9 +477,10 @@ VS PTE 发布以后不得
 以普通错误返回“只映射了一层”。需要撤销时
 顺序相反：先禁止新访问并冻结 driver，AddressSpace对exact owner/perms做无副作用
 preflight，再把exact unmap operation固化进Live
-attachment，清 VS PTE，完成 `sfence.vma`，撤销 G-stage
-mapping 并完成 `hfence.gvma`，最后消费 HiveBase unmap receipt、删除 attachment。设备
-属性页永远不可 executable，也不进入 page cache、CoW、swap 或 file-backed pager。
+attachment，清 VS PTE，完成 `sfence.vma`，撤销 G-stage mapping 并完成 `hfence.gvma`，最后消费
+HiveBase unmap receipt、删除 attachment并把kernel-projected
+layout reservation推进为`Released`；SYSTEM MM观察该terminal fact后才可复用区间。设备属性页永远
+不可 executable，也不进入 page cache、CoW、swap 或 file-backed pager。
 
 mapping operation一旦发送给gateway，未取得exact terminal abort前，generic local abort不得
 删除它。transport/commit/abort结果不确定或HS返回畸形committed grant时，内核只释放
@@ -487,10 +496,11 @@ composite终结，revoke一律不代为删除。尤其Prepared DMA同时在pin a
 authority单边清理会制造可提前unpin的悬空事实。存在Prepared owner时本次begin零副作用失败；
 原事务完成或取得exact terminal abort后再重试。driver突然死亡的D90清理也不得降低这条边界。
 
-四个 authority 的可观察状态和线性化点固定如下：
+四个authority及其G-stage mechanism的可观察状态和线性化点固定如下：
 
-| authority | prepare 后 | map commit 后 | VS-first revoke 后 | terminal receipt 后 |
+| owner/mechanism | prepare 后 | map commit 后 | VS-first revoke 后 | terminal receipt 后 |
 |---|---|---|---|---|
+| SYSTEM MM layout + kernel projection | `DeviceReserved(reservation, AS generation, GVA, length, perms)` | `DeviceLive(reservation, attachment)`，仍阻止普通 placement复用 | `DeviceClosing(reservation, attachment)` | `Released`；MM观察terminal fact后才可复用区间 |
 | Device | `PreparedMmio(mapping_operation, aperture?)`；不确定结果保留 | `LiveMmio(aperture, mapping_operation, unmap=None)` | `LiveMmio(..., unmap_operation)`，防止 handle/lease 提前复用 | attachment generation 推进 |
 | AddressSpace | `Prepared(device-only leaf owner)`，PTE V=0 | `Live(device-only PTE)`，R、按授权 W、恒 NX | `VsDetached`，PTE 已清且 `sfence.vma` 已完成 | record 删除，D90 才可回收 AS |
 | HiveBase aperture | `Prepared`，私有 HPA/GPA 与 G-stage 资源已预留但未发布 | `Live`，G-stage 已发布并 `hfence.gvma` | `Unmapped`，G-stage 已清且保留 exact receipt | `Released` 幂等 tombstone，后续更高 operation 才可复用 slot |
@@ -553,18 +563,19 @@ fail-stop，不能向调用者返回可恢复错误。HFENCE.GVMA的`rs1`使用`
 transport token本身不是generation authority。formal boot composite现在把Device table target与唯一
 `GenerationGStageShootdownAuthority`直接构造成`BootWorkspaceGStageOwner`；authority只从opaque kernel
 bootstrap receipt与machine inventory取得
-`workspace + root generation + hgatp root + VMID + schedulable/active/resident hart set`。当前M1 profile默认
-只admit manifest指定且已经online的decision hart，不要求A/B workspace，也不把第二workspace或多hart当作
-启动必要条件。首次formal entry先prepare one-shot activation；kernel execution record成功进入Entered后，
+`workspace + root generation + hgatp root + VMID + schedulable/active/resident hart set`。formal entry
+只从manifest指定且已经online的decision hart开始，不要求A/B或第二workspace；但D121要求M1验收前把
+同一normal workspace的schedulable route扩展到machine inventory中的全部enabled hart。首次formal entry
+先prepare one-shot activation；kernel execution record成功进入Entered后，
 authority对exact VMID执行本地全GPA closure并登记`active=resident=decision_hart`，汇编随后才发布hgatp。
 旧`hfence.gvma x0,x0`已从entry删除，不能以刷新全部VMID代替身份绑定。
 
 Device map/unmap只有在root已经发布、workspace/root匹配且没有pending mutation时才能从`resident_harts`
 派生transport target；调用者、Device grant与普通IPC都没有hart mask入口。pending保存单调generation
 operation、active/resident快照与range；commit/abort必须exact匹配，成功commit后执行`resident=active`。
-未来machine profile若批准多hart route，必须在同一owner补齐“进入hart先做VMID closure再登记
-active+resident；切出先离开旧hgatp再只清active；pending期间禁止两者”的调度接线，不能新增第二份
-residency表。当前single-hart owner已闭合Device leaf的target来源，formal private transport也已把
+M1 scheduler必须在同一owner补齐“进入hart先做VMID closure再登记active+resident；切出先离开旧hgatp
+再只清active；pending期间禁止两者”的调度接线，不能新增第二份residency表。当前single-decision-hart
+owner只证明Device leaf target的本地机制，属于尚未满足D121的migration debt；formal private transport也已把
 lease/resolve与MMIO `7..=11`号operation接入同一owner。SoS侧register adapter会重建typed grant/
 receipt并逐字核对；成功回复畸形、未知status或错误回复携带非零保留字时，保留可解码的exact aperture并
 隔离整个transport generation。但Native
@@ -798,7 +809,7 @@ lease authority、authenticated VS→HS gateway transport、kernel one-shot acti
 live `SealedCaller`/AddressSpace 联结、失败回滚与幂等 consumed result 已有 host/cross
 mechanism；gateway rollback 不能确认时整条 gateway generation fail-closed，禁止继续发放
 lease。device-only VS PTE owner、AddressSpace `Prepared/Live/VsDetached` ledger、HiveBase
-bounded GPA aperture authority 和四权威 map/reverse composite 也已形成 host/cross
+bounded GPA aperture authority 和G-stage map/reverse mechanism也已形成host/cross
 机制，包含 HS 已提交重建、VS-first 后 HS 失败重试、恶意 GPA alias 隔离测试。DMA pin
 正式契约已经收束为 SYSTEM MM policy、ResidentPage exact page set、HiveBase physical
 backing pin 与 Device attachment 四份真值；receipt 必须 live-resolve，不能自证。bounded
@@ -810,10 +821,11 @@ unmap receipt、HiveBase bounded `Prepared/Live/Unmapped/Released` ledger和kern
 composite：不确定map保留attachment+pin-use+同operation，typed quiesce与unmap operation在HS调用前
 持久化，terminal release后两份本地事实同门不可失败删除；no-IOMMU在kernel和HiveBase都只接受
 driver-private bounce。Device revoke host composite也已取消本地sequence和多lease共用operation，
-并在HS stable release之后才发布本地Revoked事实。Native Device v1的exact 48-byte descriptor、
+并在HS stable release之后才发布本地Revoked事实。当前不可达候选的exact 48-byte descriptor、
 Map/Unmap typed adapter、单调mapping-key高水位、Released tombstone以及move持有operation namespace与
 private session的`DeviceGenerationOwner`已有host证据；同key Live/Released重试都不会重复触发gateway，
-driver身份还额外绑定StartFact lifecycle epoch与AddressSpace。该owner故意尚不可从production trap到达。
+driver身份还额外绑定StartFact lifecycle epoch与AddressSpace。它尚未消费SYSTEM MM
+`VirtualLayoutReservationId`，因此不是目标56-byte Device v1 wire；该owner也故意尚不可从production trap到达。
 当前尚未获得production
 BootGeneration owner对Frozen receipt/唯一operation authority的持续持有。formal raw-boot owner现已
 持有manifest-bound Device GPA profile与预留L1/L0 target，代码也已有尚不可达的真实4KiB leaf

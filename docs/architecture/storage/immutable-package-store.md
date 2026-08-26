@@ -65,33 +65,46 @@ ScriptOS Native ELF，从 canonical package facts 重算 revision，再用这个
 `RootImagePlan + RootImageBytes`。SoS 仍然不解析 ELF 或包 manifest，只验证 signed plan 中的
 revision 与 D125 profile、ExecutionContext 和其他 root input 全等。
 
-SYSTEM root PackageRevision v1 是 domain-separated BLAKE3，按规范顺序绑定：
+closed-world producer 使用 domain-separated BLAKE3，从以下 canonical facts 重算
+`PackageRevision`：
 
 ```text
 raw ELF exact bytes + length
-NativeBuildContractDigest
 EntryContractId + ReadyContractDigest
-KernelABIRevision + TrapAbiClass
-StartupAbiRevision + RootLoaderPolicyRevision
+TargetSemanticProfileId + required ISA features
+KernelABIRevision + TrapAbiClass + StartupAbiRevision
+RootLoaderPolicyRevision
 strictly increasing DependencySlotId -> exact runtime PackageRevision digest bindings
 ```
 
-`NativeBuildContractDigest` 对 compiler/toolchain identity、custom target spec bytes、Cargo/build-std contract、
-codegen/link flags 和 linker script bytes 做独立长度分隔后哈希。生产器必须把实际构建参数同时
-交给 compiler 和 digest producer。原始 ELF 是包内容权威；规范化的 load-ready image 是可从
-它重建并单独 seal 的派生对象，不得使两个原始包静默合并身份。
+`TargetSemanticProfileId` 只规范化会改变调用约定、数据布局、指令要求或 loader行为的目标语义；
+不得把 compiler identity、原始 target spec、Cargo 命令行或完整 flags 塞进该字段。原始 ELF 是包
+内容权威；规范化的 load-ready image 是可从它重建并单独 seal 的派生对象，不得使两个原始包静默
+合并身份。同 bytes 但 semantic contract不同必须得到不同revision；同bytes且semantic contract相同
+必须得到同一revision，不因构建路径不同而破坏内容去重。
+
+完整构建过程另形成可多对一绑定 PackageRevision 的 signed `BuildProvenanceAttestation`。其 canonical
+payload 至少覆盖 exact PackageRevision、source revision/content digest、compiler/toolchain identity、
+custom target spec digest、Cargo/build-std invocation、完整 codegen/link flags、linker script digest、
+受声明的构建环境输入、builder identity 与 provenance schema；签名同时绑定 signing key id 与 trust
+policy epoch。Package Store/admission policy 独立验证 attestation 的签名、信任域与策略要求。不同
+attestation 可以支持或否定对同一 PackageRevision 的信任结论，但不得改变 revision、产生替代代码
+bytes或充当执行capability。只有某项构建事实确实改变运行语义时，才把其canonical semantic id加入上
+一公式；原始命令行仍只留在attestation。
 
 root role/index、BootGeneration、root image object ordinal、stack size、deadline、placement 与 initial grants
 属于部署或机器策略，不进入 PackageRevision；它们由 RootImagePlan、ExecutionContext、
 D125 profile 和 `root_input_digest` 固定。这个分界使同一个 exact 包可被不同允许的部署
-复用，又保证代码、接口、依赖槽绑定或 Native ABI 构建契约任一漂移都得到新 revision。纯
+复用，又保证代码、接口、依赖槽绑定或 Native运行语义契约任一漂移都得到新 revision。纯
 静态链接的 PM v1 与 MM v1 都没有运行时 PackageRevision dependency；Rust crate dependency 已经
 成为各自 exact ELF 内容，不伪造成 `/deps` 边。PM 的 package contract固定 entry/Ready vocabulary；
-MM 的 package contract还通过 shared boot-memory stream revision、fixed maximum import capacity 与
+MM 的 package contract还通过 shared boot-memory stream revision、supported import profile 与
 `MM_ENTRY_CONTRACT_ID` 固定其 bootstrap 行为。host producer 只能选择 canonical `pm-v1` 或 `mm-v1`，
 不能让调用方手填 EntryContract/Ready digest；同一 ELF 以不同 system-root contract 生产时必须得到
 不同 PackageRevision并在 admission 时按 exact role拒绝错配。
 
-高层 producer 只输出 `package_revision_digest + RootImagePlan + RootImageBytes`，不新增可传递
-package capability 或第二种 receipt。后续 manifest/profile producer 从 canonical plan 回读 revision；
-Package Store 则从 persistent manifest/content 独立重算它。
+高层 producer 输出 `package_revision_digest + RootImagePlan + RootImageBytes`，并把 detached signed
+`BuildProvenanceAttestation` 作为供应链对象单独交付；attestation不进入RootImagePlan、不新增可传递
+package capability或第二种启动receipt。后续 manifest/profile producer从canonical plan回读revision；
+Package Store从persistent manifest/content独立重算revision，再按当前admission policy独立验证一个或
+多个attestation。

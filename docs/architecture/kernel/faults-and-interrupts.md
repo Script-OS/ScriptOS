@@ -35,7 +35,7 @@ wait_control(
 ) -> KernelStatus + ReadyResult
 
 current_execution(
-    Yield | ThreadExit | ProcessExitDeclare | BootRootReady,
+    Yield | ThreadExit | ProcessExitDeclare | BootRootReady | BootRootReadyFailed,
     StatusOrRequestedReasonOrReadyContractDigest
 ) -> KernelStatus | no-return
 ```
@@ -46,6 +46,11 @@ current_execution(
 该普通 operation 必须对 MM 失败关闭。PM 依赖推进不读取裸 Ready mask；它使用
 exact child `StartPermit` 的 `CommitEligible|Terminal` readiness facet 经唯一 `wait_many`
 事件驱动唤醒。
+
+`BootRootReadyFailed` 同样只描述当前 sealed root。普通 root/PM 的初始化失败进入各自 terminal
+D90/generation composite；SYSTEM MM 首次 Ready 前的同一 wire 只更新
+`MMInitializationPending` 的结构化stage/status/digest诊断并允许同一进程退避重试，不产生D90、
+Unhealthy或Terminal。
 
 这三个名字表示 ABI class，不要求每个 class 最终只能占一个数值。实现可以为常用模式安排多个 entry number 或 fastpath，但它们必须复用同一对象、权限、提交点和错误语义；不能因为多分配了一个 syscall 编号就长出第二套 IPC、wait 或 exit 状态机。
 
@@ -93,7 +98,7 @@ Stream 仍按 D84：先对 EndpointHandle 做 control invoke，得到 BufferHand
 
 `wait_control` 承载 D101 的 bounded `wait_many`、空 specs 的 sleep-until、`AtomicWait` 和 `AtomicWakeOne/N`。Endpoint receive、Invocation、Process/Thread completion、stream credit、terminal event 与设备 completion 都使用对象自身的 WaitSource，不增加 `select/poll/epoll/park/sleep` 各自的内核状态机。
 
-唯一允许直接提交 local VA 的场景是 `AtomicWait/AtomicWake`：内核必须在当前 AddressSpace 中把它解析为 `MemoryObjectId + ObjectGeneration + ByteOffset + SyncEpoch`，同时校验 mapping/right/alignment/width；VA 只是一种当前 mapping 定位方式，不成为可传递 capability。普通 wait specs、result array 或大量 handle list 不使用任意用户 pointer，按 §2.24.6 走 bounded inline/BufferHandle。
+ABI只在两个窄边界直接接收 local VA：`AtomicWait/AtomicWake`立即把它解析为 `MemoryObjectId + ObjectGeneration + ByteOffset + SyncEpoch`并校验 mapping/right/alignment/width；`ProcessSelf::SnapshotControlBuffer`只在当前Process内执行一次最多480 bytes的fault-safe copy并立即丢弃地址。两者都不能保存VA或把它变成可传递capability。普通 wait specs、result array、attachment descriptor或大量handle list仍不得传任意用户pointer，按 §2.24.6 走bounded inline/BufferHandle。
 
 `AtomicWake` 只是提示，不证明 mutex owner，也不授予对象访问。`wait_control` 的 registration、二次检查、terminal CAS、copyout 和 freeze 竞争完全沿用 `docs/architecture/kernel/process-thread-and-scheduling.md` §2.21；融合的 receive/invoke 也只能调用这个 core。
 
@@ -131,10 +136,13 @@ PreparedKernelOperation
   workspace-scoped LaunchAuthority，root permit 则被 BootServiceSet 约束到 exact
   BootGeneration/role/image plan，内核不维护 PID/角色授权表；
 - MM 维护 MemoryObject/MappingRecord、commitment 和权限策略，内核只消费 exact mapping/thread-stack permit 修改 PTE/调度对象；
-- MM Ready 前所有 `BootWired` root 都必须完整 resident，任何额外 VU fault 都使 exact
-  root/generation unhealthy，不能派发给尚未 Ready 的 MM。`BootMemoryHandoff` 失败由
-  materializer journal/D90 收口；handoff 提交后只允许当前 MM PagerEpoch 处理普通 fault，
-  已退役 materializer 不得保留 fault resolver、旧 registry 或 fallback route；
+- MM Ready 前所有 `BootWired` root 都必须完整 resident；额外 VU fault 是 root 的真实 fatal fault，
+  不能派发给尚未 Ready 的 MM，并沿 D90/typed teardown 交给 HiveBase 决定本代终止。
+  `BootMemoryHandoff` describe、stream 校验或 candidate import 失败本身不是 fatal fault：MM 只报告
+  `MMInitializationPending` 的结构化 stage/status/digest，清空私有 candidate 后在同一 handoff 上退避
+  重试。只有 MM 真正死亡/fault 或 HiveBase 明确取消 generation，materializer journal 才进入 terminal
+  closure；handoff 提交后只允许当前 MM PagerEpoch 处理普通 fault，已退役 materializer 不得保留
+  fault resolver、旧 registry 或 fallback route；
 - PM 在 D90 receipts 齐全后持 finalize permit 请求内核销毁进程机制对象；
 - HiveBase gateway 对 workspace、G-stage extent、power/resource operation 重新校验 origin 和 HS authority，不让 VS kernel 成为裸 SBI 代理；
 - Device/driver、Package Store、VFS 等服务如果需要内核机械动作，也只能提交目标、范围、generation 和 rights 已经封死的对应 permit。

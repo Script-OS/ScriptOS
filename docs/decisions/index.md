@@ -75,9 +75,9 @@
 | 决策范围 | 主题 | 正文 |
 |---|---|---|
 | D56–D65 | 多 hart 调度演进 | [`D056-scheduling-multihart.md`](D056-scheduling-multihart.md) |
-| D66–D110 | 原始设计核对、IPC、安全、执行、内存与基本系统机制收束 | [`D066-ipc-and-original-design.md`](D066-ipc-and-original-design.md) |
+| D66–D110 | 原始设计核对、IPC、安全、执行、内存与基本系统机制收束；D92补充固定PackageRevision/provenance分层 | [`D066-ipc-and-original-design.md`](D066-ipc-and-original-design.md) |
 | D111–D112 | M1 可使用性范围与一次性切换 | [`D111-m1-scope.md`](D111-m1-scope.md) |
-| D113–D116 | StartCommit wire、启动授权、地址布局与 workspace env | [`D113-startcommit-wire.md`](D113-startcommit-wire.md) |
+| D113–D116 | StartCommit wire、启动授权、地址布局与 workspace env；补充MM初始化pending重试与RO+NX import window | [`D113-startcommit-wire.md`](D113-startcommit-wire.md) |
 | D117–D120 | Identity/Credential、workspace membership/create 与 group 路标 | [`D117-identity-and-credentials.md`](D117-identity-and-credentials.md) |
 | D121 | DTB 驱动的平台资源自适应与 M1 资源矩阵 | [`D121-dtb-resource-adaptation.md`](D121-dtb-resource-adaptation.md) |
 | D122 | mimalloc 借鉴边界与 Native runtime heap | [`D122-native-runtime-heap.md`](D122-native-runtime-heap.md) |

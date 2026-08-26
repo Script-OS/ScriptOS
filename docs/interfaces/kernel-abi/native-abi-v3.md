@@ -248,6 +248,37 @@ BufferHandle 的授权窗口必须恰好覆盖这 32 bytes；它不是普通
 Duplicate 只有在新 local slot 和 kernel-local object reference 都已预留后才发布新
 RawHandle。任一收窄检查失败时 parent 不变。
 
+### 3.1 ProcessSelf v1 与第一个控制 Buffer
+
+`ProcessSelf` v1 定义 right bit 0 `SnapshotControlBuffer` 与 `OperationId=1`。它解决的是
+descriptor 体系的引导闭环：调用方在尚无任何 BufferHandle 时，必须能把自己当前
+AddressSpace 中的一小段普通内存固化成第一个不可变控制 Buffer；否则 Device、IPC、WaitMany
+和 Restrict/Duplicate 都会循环依赖一个无法合法创建的 descriptor handle。
+
+| target | operation | mode | deadline | inline | attachment/descriptor | success |
+|---|---:|---|---|---|---|---|
+| Process | 1 (`SnapshotControlBuffer`) | Blocking | 有限 BootMonotonic | `local_va`,`bytes` | 0 / INVALID | `a1=BufferHandle`,`a2=bytes`,`a3=0` |
+
+`bytes` 必须为 `1..=480`，`local_va + bytes` 必须无溢出。target 必须是当前 Live Process 自己的
+exact `ProcessSelf` handle，并具有 current lifecycle revocation、right bit 0、未到期 deadline 与
+足够 operation budget；不能用另一个 Process handle读取其地址空间。内核在任何 object/handle
+发布前，用当前 `StartFact` 中的 exact AddressSpace 校验完整 range 为 U=1、可读、resident、非
+Device/MMIO、非 guard 且不会触发 pager，然后在一个受控 SUM/uaccess 窗口中复制一次。验证、复制、
+对象容量或 HandleTable 容量任一步失败都不发布 Buffer；copy 期间出现异常返回
+`InvalidUserBuffer`，绝不能把 kernel fault 交给用户 pager 后继续半个事务。
+
+成功对象是 kernel-owned immutable control snapshot，revocation authority 从其 exact
+`Buffer ObjectRef(slot,generation)` 派生，不能由调用方提供。返回的 local handle只有 Buffer v1
+`Read`、继承本次请求的有限 deadline、delegation depth 0；D90 `close_all`在同一 object gate释放。
+它不是 MM-backed shared/bulk Buffer，不可用于 DMA，不保存原 VA，也不保持对原 mapping 的引用；
+调用返回后原内存可以立刻修改而不改变 snapshot。若需要大于 480 bytes、共享、可写转移或 DMA，
+必须通过 SYSTEM MM/相应 provider 的 typed Endpoint 获取现有 MemoryObject 的受限 Buffer view。
+
+这个本地 VA 只是与 AtomicWait 同类的“立即解析输入”，不是可序列化 capability。普通 provider、
+IPC payload、磁盘 plan 和跨 workspace 协议仍不得传裸 VA/GPA/HPA。production uaccess adapter、
+generation-local Buffer arena 与 formal trap 必须和真实 BootGeneration owner 一次接线；在此以前
+共享 decoder可以识别规范 wire，但运行时必须无副作用返回 `UnsupportedOperation`。
+
 ## 4. `cap_invoke`
 
 ### 4.1 寄存器
@@ -593,24 +624,24 @@ fixture 或内部 receipt 提前消耗。正式 trap route 只把当前执行身
 ready contract 输入私有 composite，不能接受用户提交 generation、Process、StartCommit sequence、
 registry/transfer/import digest 等权威字段。
 
-`BootMemoryHandoff` v1 provider operation 固定如下；它们仍走 `a7=0 cap_invoke`，不新增 logical
-call class：
+`BootMemoryHandoff` 的唯一 provider operation 仍走 `a7=0 cap_invoke`，不新增 logical call class：
 
 | operation | id | canonical request | success `a1..a3` |
 |---|---:|---|---|
-| `SnapshotDescribe` | 1 | Blocking；inline=0；attachment=0；deadline=(0,0)；descriptor=INVALID | `schema_revision u32`、`logical_word_count u64`、`chunk_words=3` |
-| `SnapshotRead` | 2 | Blocking；inline=1；`inline[0]=chunk_index u64`；attachment=0；deadline=(0,0)；descriptor=INVALID | exact stream words `[w0,w1,w2]` |
+| `ImportWindowDescribe` | 1 | Blocking；inline=0；attachment=0；deadline=(0,0)；descriptor=INVALID | `a1=window_gva u64`、`a2=exact_byte_count u64`、`a3.low32=schema_revision u32`、`a3.high32=0` |
 
-Describe 的 schema/count 必须非零且 chunk width 必须恰为 3。Read 的 `inline[1]`、所有 request reserved
-word及末块中 logical word count 以外的返回 word必须为零；chunk index 按 word stream 的三 word 分组，
-不是 byte offset、地址或 cursor。越界返回结构化失败且 `a1..a3=0`。这两个 operation 只读、没有
-deadline budget或隐式进度，允许相同 index 等值重试；stream bytes 本身不是 capability。
+`window_gva` 必须非零且页对齐，`exact_byte_count` 必须非零、落在 boot profile ceiling 内并由 checked
+range 完整覆盖；schema revision 必须已知。返回地址是 kernel 已映射进当前 exact MM AddressSpace 的
+只读观察结果，不是 caller 输入的 capability。operation 不产生 cursor、read receipt 或隐式进度；
+完全相同的调用等值返回同一描述。import stream bytes 本身不是 capability。
 
 kernel route 必须先从 caller 的 exact handle table 解析 type 32 object，再把当前 Live `StartFact` 与
-handoff `Armed` binding、materializer generation/registry 做全等复核。普通 meta Close/Restrict/
-Duplicate、IPC transfer 与任意其它 provider operation 对该 handle均拒绝。成功 Ready 后 handoff
-Committed/stale，Describe/Read 永久不可再用；不允许保留旧 decoder、第二个 Buffer transport 或 raw
-pointer fallback。完整 stream revision/record schema 属于 boot-memory import storage interface，见
+handoff `Armed` binding、materializer generation/registry、temporary window mapping generation/range/
+schema/digest 做全等复核。窗口必须是 sealed `RO+NX`、仅当前 MM 可见的 transport-only projection；
+它不进入被导入 registry 的语义集合，也不可通过普通 meta Close/Restrict/Duplicate、IPC transfer或
+其它 provider operation操纵。成功 Ready 或 authorized generation teardown关闭窗口后，Describe永久
+不可再用；不允许保留 `SnapshotDescribe/SnapshotRead` decoder、第二个 Buffer transport或raw pointer
+fallback。完整 stream revision/record schema 属于 boot-memory import storage interface，见
 [`memory-service.md`](../../architecture/system-services/memory-service.md)，不得从 Rust struct layout推导。
 
 **StartFact 的 InitialLayoutSealDigest canonical 字节格式**（当前实现阶段）：
@@ -816,7 +847,9 @@ AtomicWakeN=3、WaitOne=4。最大 spec count 是 16。
 poll、deadline 与 terminal-CAS。`interests=0`、非法 target、非零 spec count、
 `a4` 高 32 位或非零 `a6` 都必须在任何 registration 之前拒绝。
 
-AtomicWait/Wake 是 ABI 唯一允许提交普通 local VA 的位置。内核立即在当前
+ABI只在两类窄接口中接受普通 local VA：AtomicWait/Wake把地址立即解析为稳定同步对象身份；
+`ProcessSelf::SnapshotControlBuffer`在当前Process内做一次有界、fault-safe copy并立即丢弃地址。
+AtomicWait/Wake 路径必须在当前
 AddressSpace 中解析为 `MemoryObjectId + ObjectGeneration + ByteOffset +
 SyncEpoch + MappingEpoch`，校验对齐、width、mapping right 和对象同步属性；VA
 不保存为 wait key，也不能跨 Process 传递。unmap/CoW/revoke 后旧 key 的 wake 不
@@ -861,9 +894,22 @@ cancel、revoke、provider death 和 readiness 以同一 WaitId terminal CAS 竞
 | ThreadExit | 1 | `a1=application status u32`，其余 0 |
 | ProcessExitDeclare | 2 | `a1=application status u32`，`a2=requested reason u32`，其余 0 |
 | BootRootReady | 3 | `a1..a4=ready_contract_digest[0..32]` 按四个 little-endian u64 传输，`a5..a6=0` |
-| BootRootReadyFailed | 4 | `a1=application status u32`，`a2..a5=failure_digest[0..32]` 按四个 little-endian u64 传输，`a6=0` |
+| BootRootReadyFailed | 4 | 普通root：`a1.low32=application status u32`,`a1.high32=0`；首次Ready前exact MM：`a1.low32=KernelStatus u32`,`a1.high32=MmInitializationFailureStage u32`；`a2..a5=failure_digest[0..32]`按四个little-endian u64传输，`a6=0` |
 
-status/reason 的高 32 必须为 0。Ready/ReadyFailed digest 必须非零；digest 与失败 status 是调用方
+除上述MM-specialized failure report外，status/reason的高32必须为0。Ready/ReadyFailed digest必须
+非零；MM failure digest必须域分离绑定exact stage/status与有界detail digest，不能用opaque digest代替
+结构化stage/status。MM v1 stage值固定为：
+
+| value | stage |
+|---:|---|
+| 1 | `EntryContract` |
+| 2 | `ImportWindowDescribe` |
+| 3 | `ImportWindowVerify` |
+| 4 | `CandidateRegistryBuild` |
+| 5 | `ReadyPrepare` |
+
+stage 0与其它值保留并拒绝；MM status也必须是已定义且非`Success`的`KernelStatus`。Ready可能已经提交后的boundary failure只能走`ProcessExitDeclare`，不得再报告
+pending。digest 与失败 status/stage 是调用方
 能提供的唯一接口状态载荷。generation、root index/role、Process/Thread、AddressSpace、lifecycle epoch、
 InitialLayoutSeal digest 与 StartCommit sequence 全部必须由内核从当前 Live Process 的
 exact `StartFact` 派生并与 BootGeneration ledger 全等核对；调用方不得提交或序列化
@@ -873,18 +919,23 @@ kernel-sealed root identity 把它送入专用 MM composite；ordinary Ready hel
 consume 的联合线性化点可以发布 MM Ready，不能让同一请求回落到普通 helper。
 完全相同的 digest 重试返回已提交结果；不同 digest 不得覆盖已有 Ready fact。
 
-`BootRootReadyFailed` 不是一个“把 ledger 标红”的通知。kernel 必须从 current Live
-`StartFact` 派生 exact ordinary post-MM root，固定 actor=`ProcessSelf`、cause=
+`BootRootReadyFailed` 必须先按 kernel-sealed root identity 分流。对普通 post-MM root，kernel 从
+current Live `StartFact` 派生 exact root，固定 actor=`ProcessSelf`、cause=
 `InitializationFailed`，在同一 gate 先完成 D90 freeze/TerminationFact，再记录
 `RootReadyFailed`并 terminalize 尚未启动 permits。已经 Ready 的 root 必须拒绝失败声明。
 完全相同的 `(status,failure_digest)` 重试返回原事实，任一字段漂移返回
-`AlreadyCompleted/InvalidFailureFact`。外部 ABI 不为 PM 或 SYSTEM MM 增加第二个 operation；
-production router 必须先按 sealed BootRoot identity 分流。PM 只能进入仍持有 pre-MM registry 的
+`AlreadyCompleted/InvalidFailureFact`。PM 只能进入仍持有 pre-MM registry 的
 materializer-aware composite：原子 sweep 未启动 child（包括退回 Prepared BootMemoryHandoff）、
-提交 PM D90/RootReadyFailed，并把 materializer 留在可恢复的物理清理状态。SYSTEM MM 则需要关闭
-registry/import/materializer/handoff 的另一组所有权：freeze exact MM、令 Armed handoff进入`Failed`
-持有态、materializer成为唯一cleanup owner，并terminalize旧代未启动permit；已Ready PM只保留受控
-清理/新代/重启能力，M1不在同一BootGeneration替换MM。各专用 composite 未完整接线时必须返回
+提交 PM D90/RootReadyFailed，并把 materializer 留在可恢复的物理清理状态。
+
+对首次 Ready 前的 SYSTEM MM，同一个 operation 是 nonterminal initialization-attempt report。kernel
+仍派生 exact MM/StartFact/handoff身份，但只在当前 root ledger slot 更新 latest
+`(stage,status,failure_digest,observed_at,first/last observation,retry_count)`；相同连续报告幂等合并，不同报告
+替换 latest diagnosis。generation 保持 `StartedNotReady/MMInitializationPending`，MM Process、Armed
+handoff、temporary import window、materializer registry、provider Endpoint 与其余 StartPermit 均不
+改变；不得产生 D90/TerminationFact、handoff `Failed`、`RootReadyFailed/Unhealthy`或Terminal
+readiness。MM 清空自己的未提交 candidate state后可按有界预算/退避重试；已Ready的MM必须拒绝该报告。
+外部 ABI 不增加 retry handle、attempt id或cleanup receipt。专用 route 未完整接线时必须返回
 `OperationDenied`，不能降级进入 ordinary service helper。production boot router
 尚未接线时，该 operation 与 BootRootReady 一样无副作用返回 `UnsupportedOperation`。
 

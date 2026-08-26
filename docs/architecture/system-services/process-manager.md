@@ -93,7 +93,9 @@ bootstrap 只允许首先从 BootServiceSet 提交 PM。boot verifier 可以为�
 `StartedNotReady`。MM 自身完成 staging import 后调用 kernel 联合 commit，原子接管 boot
 MemoryObject/layout/resident accounting 并发布 Ready。PM 不能观察 snapshot bytes、代替 MM
 返回 prepared receipt、先写 Ready bit、要求 kernel 保留 shadow registry，或在 handoff 失败后
-挑选另一进程接管；任何这种失败按 exact root/generation 进入 unhealthy/受控重启。
+挑选另一进程接管。MM 的一次可恢复初始化失败只使其 StartPermit 保持 pending并更新可信诊断；
+同一 MM 可以重试。MM 真正退出/fault或HiveBase明确放弃本代时才按exact root/generation进入
+unhealthy/受控重启，不在同一BootGeneration替换MM。
 
 non-PM root 的 initial grant staging 与 permit→PM pin 由 boot transaction 在同一内部 gate
 完成；PM 不执行、也看不到 staging source。PM InitialHandleTable 发布后才成为这些 permit
@@ -140,7 +142,7 @@ driver，使Entropy Service只消费typed approved source而不持有DeviceHandl
 和shell留到C5。这个测试profile验证任意manifest-driven root集，不把十个角色提升为kernel ABI或
 所有production generation的必选常量。
 
-M1 只实现单 BootGeneration。PM 启动任一 root 失败或 root 死亡时，内核发布可信死亡事实，PM 将 generation 升级为 unhealthy 并进入受控关机/重启；不得由内核根据角色名自行重启，也不允许 PM 临时换 image 自救。预算化原地 restart、BootRoleLease handoff 和多 generation 切换只有在 pager-critical closure、持久恢复与替换状态都能证明后才启用。BootServiceSet 可以保留这些策略字段作为后续 schema，但 M1 不宣称已经执行它们。
+M1 只实现单 BootGeneration。PM 启动任一 root 的 terminal transaction失败或 root 真正死亡时，内核发布可信死亡事实，generation进入unhealthy并由HiveBase受控关机/重启；不得由内核根据角色名自行重启，也不允许 PM 临时换 image 自救。SYSTEM MM首次Ready前的可恢复初始化报告不是死亡事实，只保持`MMInitializationPending`并允许同一实例退避重试。预算化原地 replacement、BootRoleLease handoff 和多 generation 切换只有在 pager-critical closure、持久恢复与替换状态都能证明后才启用。BootServiceSet 可以保留这些策略字段作为后续 schema，但 M1 不宣称已经执行它们。
 
 ### 2.15.2 bootstrap/runtime role handoff
 
