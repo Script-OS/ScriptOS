@@ -1003,6 +1003,19 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   假设，map/unmap以move消费token。当前token只负责transport，不是hart mask authority；还需把
   workspace/root generation/VMID与schedulable-active-resident集合收进唯一G-stage composite owner，
   完成activation/deactivation和`resident = active`后才能把真实backend接入Device gateway。
+- **Progress（2026-08-27，generation-scoped G-stage residency owner）**：formal boot不再把裸
+  `DeviceGStageTableTarget`单独留在handoff owner，而是从opaque kernel bootstrap receipt和machine
+  inventory构造32-slot `BootWorkspaceGStageOwner`，共同持有table/backend与唯一
+  `GenerationGStageShootdownAuthority`。authority绑定workspace、root generation、16KiB root、14-bit
+  VMID、immutable schedulable route及active/resident集合；当前默认route只有manifest decision hart，
+  不要求A/B workspace或第二workspace。formal entry先preflight initial activation，execution record进入
+  Entered后对exact VMID做本地全GPA closure并登记active=resident，assembly最后才写hgatp；旧all-VMID
+  entry fence删除。root发布前Device mutation关闭；发布后map/unmap target只从resident快照产生，pending
+  期间状态冻结，exact commit后`resident=active`。未来多hart profile必须在同一owner增加scheduler
+  activate/deactivate接线；当前private Device CapInvoke/SBI仍关闭。formal host/cross/ELF/debt门已通过；
+  legacy QEMU VERIFY在guest执行前因当前`sos-kernel`LOAD尾`0x8520f020`与固定
+  `service-mm@0x85200000`重叠而被QEMU拒绝，故本条没有伪称运行证据。C7前必须恢复冻结harness或先由
+  test BootGeneration无缺口替代它，不能继续把当前旧harness记作可运行T3基线。
 - **Required gates**：T1、T3–T5；外部 harness 对账 QEMU DTB 与 resource inventory；
   `-m` 最小值/256MiB/512MiB/1GiB 的全部 range 都被保留或纳管；`-smp 1/2/4` 的
   enabled hart 全部 online/schedulable；多 block image size 与多盘下 config capacity

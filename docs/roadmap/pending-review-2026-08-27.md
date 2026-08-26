@@ -1340,3 +1340,46 @@ active/resident sets`。prepare只能从它冻结的resident快照派生host tar
 成功commit后`resident = active`。首次在某hart安装hgatp前还要先做该VMID的本地全量closure并登记
 `active+resident`，切出则先离开旧hgatp再只清active。该owner不能藏在调度器不可访问的Device leaf
 adapter里，也不能由Device grant/普通IPC提供mask。完成它以前production MMIO继续关闭。
+
+## 56. residency与Device table合为boot workspace的唯一G-stage composite owner
+
+继续实现§55时发现，如果把residency对象单独藏进一个未来才构造的Device adapter，formal entry和调度器
+无法登记第一次hgatp安装，结果仍会形成“Device自己认为无人驻留”的副本。定稿是不新增全局表，而是把
+现有`DeviceGStageBackend`直接作为boot workspace G-stage composite的一部分：
+
+- kernel materializer完成receipt后，handoff owner不再单独保存裸`DeviceGStageTableTarget`。它用opaque
+  `KernelBootstrapReceipt`中的workspace、root generation、hgatp root、VMID、decision hart以及已adopt的
+  machine inventory构造`BootWorkspaceGStageOwner`。构造失败归还/隔离原table target，不从GPA、Device
+  grant、普通IPC或legacy `GuestContext`恢复身份；
+- 当前M1默认只存在一个SYSTEM boot workspace，schedulable route只admit manifest指定、同时也是
+  init且online的decision hart。A/B workspace只是旧测试形态，不是默认条件；第二workspace和多hart都不
+  写死。owner仍保存集合而非单个布尔值，未来machine profile可以整体批准更大route，但不能由运行时
+  请求临时扩大；
+- owner初始处于`Unpublished`且`active=resident=0`，不是两个可能形成非法组合的布尔值。formal entry先把
+  root状态推进`ActivationPrepared`并取得one-shot initial activation；若execution record preflight失败，
+  exact abort退回`Unpublished`，不会遗留可重放token。随后
+  再把kernel execution record不可逆推进Entered；此后commit已无可失败步骤：先执行
+  `fence rw,rw + hfence.gvma x0, exact-vmid`，登记decision hart为active+resident并标记root published，
+  assembly随后才写hgatp。原entry中的`hfence.gvma x0,x0`删除，避免用刷新所有VMID掩盖缺失身份；
+- root未published、workspace/root不匹配、active不是resident子集、resident越出schedulable或已有pending
+  时，Device prepare零副作用拒绝。合法prepare保存generation-local单调operation、active/resident快照
+  和range，再从resident派生唯一host target交给§55 transport；target mask从未成为gateway参数；
+- commit/abort都要求prepared token、pending snapshot、workspace/root generation/root/VMID完全一致。
+  abort保留active/resident；commit等齐transport ACK后执行`resident=active`再清pending。任何post-effect
+  漂移fail-stop；不能把caller重复请求解释成新mutation。
+
+本轮只完成当前single-decision-hart formal owner及Device mutation所需状态机。若未来machine profile允许
+多hart，同一owner还要暴露严格的scheduler transition：首次/被成功shootdown清出resident后的切入先在
+目标hart做exact-VMID closure，再登记active+resident，最后发布hgatp；切出先离开旧hgatp再只清active；
+pending期间两者都禁止。不得为此建立第二张residency表。boot-private source branch仍由同一个
+`BootPrivateHandoffOwner`在decision hart串行关闭；在route扩展为多hart之前，也必须把该特殊closure接入
+同一remote reservation，不能继续只做local fence。private Device CapInvoke/SBI尚未开放。
+
+验证边界：formal host/cross/ELF/debt门已通过，且`hfence.gvma a0,a1 = 0x62b50073`、
+`hfence.gvma x0,a1 = 0x62b00073`由本机RISC-V assembler/objdump独立复核。尝试补跑冻结的legacy QEMU
+VERIFY时，QEMU在执行任何guest指令前拒绝当前HEAD：重新全量构建的`sos-kernel`第三个LOAD segment为
+`0x85025000..0x8520f020`，与固定loader `service-mm@0x85200000`重叠；其中BSS主要是
+`LIFE_AUTHORITY`约1.04MiB与per-thread kernel stacks 512KiB。该重叠不是本轮HiveBase改动产生，但说明
+旧harness当前已不能作为运行证据，也就没有实际执行本轮共享RFENCE gate。不能把cross build写成QEMU
+通过。C7前置门必须单开P0：要么在不建立双runtime/新兼容地址层的前提下恢复这份冻结harness，要么
+先让test BootGeneration完整替代其判定；在二者之一完成前，“旧harness仍是可回退T3证据”不再成立。

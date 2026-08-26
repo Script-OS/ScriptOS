@@ -327,6 +327,48 @@ fn private_gstage_targets_are_serviceable(targets: usize) -> bool {
         && targets & !online == 0
 }
 
+/// Admit the current M1 formal-kernel route from machine inventory and the init/decision-hart
+/// fact. This is the only constructor input for the initial G-stage residency owner; Device
+/// requests cannot supply or enlarge it.
+pub(crate) fn admit_boot_gstage_route(decision_hart: usize) -> Option<usize> {
+    if decision_hart >= MAX_HARTS || decision_hart != init_hart_id() || decision_hart != this_hart()
+    {
+        return None;
+    }
+    let bit = 1usize << decision_hart;
+    let enabled = enabled_hart_mask();
+    let online = ONLINE_HART_MASK.load(Ordering::Acquire);
+    if enabled & bit == 0 || online & bit == 0 {
+        None
+    } else {
+        Some(bit)
+    }
+}
+
+/// Complete the first local VMID closure before the assembly entry publishes this root in hgatp.
+/// Every fallible route/root check belongs to the generation owner before this call.
+pub(crate) fn commit_local_gstage_activation(vmid: u16) {
+    let me = this_hart();
+    let bit = if me < MAX_HARTS { 1usize << me } else { 0 };
+    if vmid == 0
+        || vmid as usize > MAX_VMID
+        || bit == 0
+        || enabled_hart_mask() & bit == 0
+        || ONLINE_HART_MASK.load(Ordering::Acquire) & bit == 0
+    {
+        crate::console::halt();
+    }
+    unsafe {
+        core::arch::asm!(
+            "fence rw, rw",
+            // 0x62b00073 = hfence.gvma x0, a1: all guest physical addresses for one VMID.
+            ".word 0x62b00073",
+            in("a1") vmid as usize,
+            options(nostack)
+        )
+    }
+}
+
 fn acquire_rfence_gate() -> bool {
     for _ in 0..4_000_000 {
         if RFENCE_BUSY

@@ -1425,6 +1425,18 @@ impl KernelBootstrapReceipt {
         self.hgatp_root
     }
 
+    pub(crate) const fn gstage_root_generation(self) -> u64 {
+        self.gstage_root_generation
+    }
+
+    pub(crate) const fn vmid(self) -> u16 {
+        self.vmid
+    }
+
+    pub(crate) const fn decision_hart(self) -> u64 {
+        self.decision_hart
+    }
+
     pub(crate) const fn entry(self) -> u64 {
         self.entry
     }

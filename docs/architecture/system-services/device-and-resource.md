@@ -479,12 +479,22 @@ fail-stop，不能向调用者返回可恢复错误。HFENCE.GVMA的`rs1`使用`
 每个4KiB页单独fence，与Device单次最多16页的上限一致。旧SBI RFENCE与这条路径只共享同一gate/slot，
 不承担G-stage residency推导，也没有被包装成“看似不可失败”的commit。
 
-transport token本身不是generation authority。下一步仍必须让唯一workspace G-stage owner保存
-`workspace + root generation + hgatp root + VMID + schedulable/active/resident hart set`，在prepare时冻结
-并派生target mask，在首次hart activation时先完成VMID closure、在切出时只清active，并在成功shootdown
-后执行`resident = active`。该owner与Device table/backend必须形成一个composite所有者，不能让caller、
-Device grant或transport token自报hart mask。这个residency owner、private SBI transport和Device
-CapInvoke仍未接线，因此production MMIO继续关闭。
+transport token本身不是generation authority。formal boot composite现在把Device table target与唯一
+`GenerationGStageShootdownAuthority`直接构造成`BootWorkspaceGStageOwner`；authority只从opaque kernel
+bootstrap receipt与machine inventory取得
+`workspace + root generation + hgatp root + VMID + schedulable/active/resident hart set`。当前M1 profile默认
+只admit manifest指定且已经online的decision hart，不要求A/B workspace，也不把第二workspace或多hart当作
+启动必要条件。首次formal entry先prepare one-shot activation；kernel execution record成功进入Entered后，
+authority对exact VMID执行本地全GPA closure并登记`active=resident=decision_hart`，汇编随后才发布hgatp。
+旧`hfence.gvma x0,x0`已从entry删除，不能以刷新全部VMID代替身份绑定。
+
+Device map/unmap只有在root已经发布、workspace/root匹配且没有pending mutation时才能从`resident_harts`
+派生transport target；调用者、Device grant与普通IPC都没有hart mask入口。pending保存单调generation
+operation、active/resident快照与range；commit/abort必须exact匹配，成功commit后执行`resident=active`。
+未来machine profile若批准多hart route，必须在同一owner补齐“进入hart先做VMID closure再登记
+active+resident；切出先离开旧hgatp再只清active；pending期间禁止两者”的调度接线，不能新增第二份
+residency表。当前single-hart owner已闭合Device leaf的target来源，但private SBI transport、Device
+CapInvoke及多hart调度接线仍未完成，因此production MMIO继续关闭。
 
 ## 5. DMA、Buffer 与 no-IOMMU bounce
 

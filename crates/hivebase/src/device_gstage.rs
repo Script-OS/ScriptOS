@@ -1,9 +1,9 @@
 //! Exact 4KiB G-stage backend for Device MMIO apertures.
 //!
 //! This module is production-shaped but deliberately not reachable from the formal trap yet. The
-//! C3 boot owner already moves the existing root plus pre-reserved L1/L0 pages into the exact table
-//! target. A generation-scoped shootdown authority is still required before the private Device
-//! gateway may construct this backend.
+//! C3 boot owner moves the existing root plus pre-reserved L1/L0 pages and the generation-scoped
+//! active/resident shootdown authority into one exact backend. The private Device gateway is still
+//! deliberately closed until its typed trap operation and remaining resource adapters exist.
 
 #![allow(dead_code)]
 
@@ -14,7 +14,11 @@ use core::sync::atomic::{compiler_fence, Ordering};
 use shared::boot_kernel::{KernelDeviceApertureProfile, KERNEL_PAGE_BYTES};
 use shared::device_gateway::{DeviceApertureId, WorkspaceResourceIdentity, DEVICE_PAGE_BYTES};
 
+#[cfg(target_arch = "riscv64")]
+use crate::boot_kernel::KernelBootstrapReceipt;
 use crate::device::{DeviceAuthorityError, GStageMmioBackend};
+#[cfg(target_arch = "riscv64")]
+use crate::mp::PreparedGStageShootdown;
 
 const ROOT_ENTRIES: usize = 2048;
 const TABLE_ENTRIES: usize = 512;
@@ -22,6 +26,8 @@ const ROOT_BYTES: usize = 16 * 1024;
 const TABLE_BYTES: usize = 4096;
 const MAX_PHYSICAL_EXCLUSIVE: u64 = 1u64 << 56;
 const MAX_PAGES_PER_MAPPING: u32 = 16;
+#[cfg(target_arch = "riscv64")]
+const BOOT_DEVICE_APERTURE_SLOTS: usize = 32;
 
 const PTE_V: usize = 1 << 0;
 const PTE_R: usize = 1 << 1;
@@ -50,6 +56,259 @@ pub(crate) trait GStageShootdownAuthority {
     fn commit(&mut self, prepared: Self::Prepared);
 
     fn abort(&mut self, prepared: Self::Prepared);
+}
+
+#[cfg(target_arch = "riscv64")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingGenerationShootdown {
+    operation_sequence: u64,
+    target_harts: usize,
+    active_harts: usize,
+    gpa_base: u64,
+    page_count: u32,
+}
+
+/// Move-only joint proof that the generation residency set and the one HiveBase transport were
+/// frozen before a G-stage PTE effect.
+#[cfg(target_arch = "riscv64")]
+pub(crate) struct PreparedGenerationGStageShootdown {
+    workspace: WorkspaceResourceIdentity,
+    root_generation: u64,
+    hgatp_root: usize,
+    vmid: u16,
+    pending: PendingGenerationShootdown,
+    transport: PreparedGStageShootdown,
+}
+
+/// One-shot proof for the first decision-hart activation of the formal kernel root.
+#[cfg(target_arch = "riscv64")]
+pub(crate) struct PreparedInitialGStageActivation {
+    workspace: WorkspaceResourceIdentity,
+    root_generation: u64,
+    hgatp_root: usize,
+    vmid: u16,
+    hart: usize,
+}
+
+#[cfg(target_arch = "riscv64")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GStageRootPublicationState {
+    Unpublished,
+    ActivationPrepared,
+    Published,
+}
+
+/// Generation-scoped authority for the host harts that may retain translations for one exact
+/// workspace G-stage root. It owns the only source of Device shootdown target masks.
+#[cfg(target_arch = "riscv64")]
+pub(crate) struct GenerationGStageShootdownAuthority {
+    workspace: WorkspaceResourceIdentity,
+    root_generation: u64,
+    hgatp_root: usize,
+    vmid: u16,
+    schedulable_harts: usize,
+    active_harts: usize,
+    resident_harts: usize,
+    root_state: GStageRootPublicationState,
+    next_operation_sequence: u64,
+    pending: Option<PendingGenerationShootdown>,
+}
+
+#[cfg(target_arch = "riscv64")]
+impl GenerationGStageShootdownAuthority {
+    fn current_hart_bit() -> Option<usize> {
+        let hart = crate::context::this_hart();
+        (hart < usize::BITS as usize).then_some(1usize << hart)
+    }
+
+    fn from_boot_execution(receipt: KernelBootstrapReceipt) -> Result<Self, DeviceAuthorityError> {
+        let decision_hart = usize::try_from(receipt.decision_hart())
+            .map_err(|_| DeviceAuthorityError::InvalidSpec)?;
+        let schedulable_harts = crate::mp::admit_boot_gstage_route(decision_hart)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        if receipt.workspace().generation() == 0
+            || receipt.gstage_root_generation() == 0
+            || receipt.hgatp_root() == 0
+            || receipt.hgatp_root() % ROOT_BYTES != 0
+            || receipt.vmid() == 0
+            || receipt.vmid() >= 1 << 14
+        {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        Ok(Self {
+            workspace: receipt.workspace(),
+            root_generation: receipt.gstage_root_generation(),
+            hgatp_root: receipt.hgatp_root(),
+            vmid: receipt.vmid(),
+            schedulable_harts,
+            active_harts: 0,
+            resident_harts: 0,
+            root_state: GStageRootPublicationState::Unpublished,
+            next_operation_sequence: 0,
+            pending: None,
+        })
+    }
+
+    fn matches_provenance(&self, workspace: WorkspaceResourceIdentity, hgatp_root: usize) -> bool {
+        let current = Self::current_hart_bit().unwrap_or(0);
+        workspace == self.workspace
+            && hgatp_root == self.hgatp_root
+            && self.root_generation != 0
+            && self.vmid != 0
+            && self.schedulable_harts != 0
+            && self.root_state == GStageRootPublicationState::Published
+            && self.active_harts & current != 0
+            && self.active_harts & !self.resident_harts == 0
+            && self.resident_harts & !self.schedulable_harts == 0
+    }
+
+    fn prepare_initial_activation(
+        &mut self,
+    ) -> Result<PreparedInitialGStageActivation, DeviceAuthorityError> {
+        let hart = crate::context::this_hart();
+        if self.root_state != GStageRootPublicationState::Unpublished
+            || self.pending.is_some()
+            || self.active_harts != 0
+            || self.resident_harts != 0
+            || hart >= usize::BITS as usize
+            || self.schedulable_harts != 1usize << hart
+        {
+            return Err(DeviceAuthorityError::WrongState);
+        }
+        self.root_state = GStageRootPublicationState::ActivationPrepared;
+        Ok(PreparedInitialGStageActivation {
+            workspace: self.workspace,
+            root_generation: self.root_generation,
+            hgatp_root: self.hgatp_root,
+            vmid: self.vmid,
+            hart,
+        })
+    }
+
+    fn commit_initial_activation(&mut self, prepared: PreparedInitialGStageActivation) {
+        if self.root_state != GStageRootPublicationState::ActivationPrepared
+            || self.pending.is_some()
+            || self.active_harts != 0
+            || self.resident_harts != 0
+            || prepared.workspace != self.workspace
+            || prepared.root_generation != self.root_generation
+            || prepared.hgatp_root != self.hgatp_root
+            || prepared.vmid != self.vmid
+            || prepared.hart != crate::context::this_hart()
+            || self.schedulable_harts != 1usize << prepared.hart
+        {
+            crate::console::halt();
+        }
+        crate::mp::commit_local_gstage_activation(self.vmid);
+        self.active_harts = self.schedulable_harts;
+        self.resident_harts = self.schedulable_harts;
+        self.root_state = GStageRootPublicationState::Published;
+    }
+
+    fn abort_initial_activation(&mut self, prepared: PreparedInitialGStageActivation) {
+        if self.root_state != GStageRootPublicationState::ActivationPrepared
+            || self.pending.is_some()
+            || self.active_harts != 0
+            || self.resident_harts != 0
+            || prepared.workspace != self.workspace
+            || prepared.root_generation != self.root_generation
+            || prepared.hgatp_root != self.hgatp_root
+            || prepared.vmid != self.vmid
+            || prepared.hart != crate::context::this_hart()
+            || self.schedulable_harts != 1usize << prepared.hart
+        {
+            crate::console::halt();
+        }
+        self.root_state = GStageRootPublicationState::Unpublished;
+    }
+
+    fn next_operation_sequence(&self) -> Result<u64, DeviceAuthorityError> {
+        self.next_operation_sequence
+            .checked_add(1)
+            .filter(|sequence| *sequence != 0)
+            .ok_or(DeviceAuthorityError::GenerationRetired)
+    }
+
+    fn prepared_is_exact(&self, prepared: &PreparedGenerationGStageShootdown) -> bool {
+        prepared.workspace == self.workspace
+            && prepared.root_generation == self.root_generation
+            && prepared.hgatp_root == self.hgatp_root
+            && prepared.vmid == self.vmid
+            && self.pending == Some(prepared.pending)
+            && self.next_operation_sequence == prepared.pending.operation_sequence
+            && self.active_harts == prepared.pending.active_harts
+            && self.resident_harts == prepared.pending.target_harts
+            && self.active_harts & !self.resident_harts == 0
+            && self.resident_harts & !self.schedulable_harts == 0
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+impl GStageShootdownAuthority for GenerationGStageShootdownAuthority {
+    type Prepared = PreparedGenerationGStageShootdown;
+
+    fn prepare(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        hgatp_root: usize,
+        gpa_base: u64,
+        page_count: u32,
+    ) -> Result<Self::Prepared, DeviceAuthorityError> {
+        let current = Self::current_hart_bit().unwrap_or(0);
+        if self.root_state != GStageRootPublicationState::Published
+            || workspace != self.workspace
+            || hgatp_root != self.hgatp_root
+            || self.pending.is_some()
+            || self.active_harts & current == 0
+            || self.active_harts & !self.resident_harts != 0
+            || self.resident_harts & !self.schedulable_harts != 0
+        {
+            return Err(DeviceAuthorityError::WrongState);
+        }
+        let operation_sequence = self.next_operation_sequence()?;
+        let pending = PendingGenerationShootdown {
+            operation_sequence,
+            target_harts: self.resident_harts,
+            active_harts: self.active_harts,
+            gpa_base,
+            page_count,
+        };
+        let transport = crate::mp::prepare_gstage_shootdown(
+            pending.target_harts,
+            self.hgatp_root,
+            gpa_base,
+            page_count,
+            self.vmid,
+        )
+        .map_err(|_| DeviceAuthorityError::ResourceExhausted)?;
+        self.next_operation_sequence = operation_sequence;
+        self.pending = Some(pending);
+        Ok(PreparedGenerationGStageShootdown {
+            workspace: self.workspace,
+            root_generation: self.root_generation,
+            hgatp_root: self.hgatp_root,
+            vmid: self.vmid,
+            pending,
+            transport,
+        })
+    }
+
+    fn commit(&mut self, prepared: Self::Prepared) {
+        if !self.prepared_is_exact(&prepared) {
+            crate::console::halt();
+        }
+        crate::mp::commit_gstage_shootdown(prepared.transport);
+        self.resident_harts = self.active_harts;
+        self.pending = None;
+    }
+
+    fn abort(&mut self, prepared: Self::Prepared) {
+        if !self.prepared_is_exact(&prepared) {
+            crate::console::halt();
+        }
+        crate::mp::abort_gstage_shootdown(prepared.transport);
+        self.pending = None;
+    }
 }
 
 /// Move-only ownership of the root branch, L1 table and one L0 table reserved for Device MMIO.
@@ -217,6 +476,10 @@ pub(crate) struct DeviceGStageBackend<S: GStageShootdownAuthority, const APERTUR
     slots: [DeviceGStageSlot<S::Prepared>; APERTURES],
 }
 
+#[cfg(target_arch = "riscv64")]
+pub(crate) type BootWorkspaceGStageOwner =
+    DeviceGStageBackend<GenerationGStageShootdownAuthority, BOOT_DEVICE_APERTURE_SLOTS>;
+
 impl<S: GStageShootdownAuthority, const APERTURES: usize> DeviceGStageBackend<S, APERTURES> {
     pub(crate) fn new(
         target: DeviceGStageTableTarget,
@@ -351,6 +614,50 @@ impl<S: GStageShootdownAuthority, const APERTURES: usize> DeviceGStageBackend<S,
             // SAFETY: the index traverses the exact dedicated L0 table.
             unsafe { self.target.l0.as_ptr().add(index).read() == expected }
         })
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+impl BootWorkspaceGStageOwner {
+    pub(crate) fn from_boot_execution(
+        target: DeviceGStageTableTarget,
+        receipt: KernelBootstrapReceipt,
+    ) -> Result<Self, (DeviceAuthorityError, DeviceGStageTableTarget)> {
+        if target.workspace() != receipt.workspace() || target.hgatp_root() != receipt.hgatp_root()
+        {
+            return Err((DeviceAuthorityError::InvalidSpec, target));
+        }
+        let shootdown = match GenerationGStageShootdownAuthority::from_boot_execution(receipt) {
+            Ok(shootdown) => shootdown,
+            Err(error) => return Err((error, target)),
+        };
+        Self::new(target, shootdown).map_err(|(error, target, _)| (error, target))
+    }
+
+    pub(crate) fn matches_trap_provenance(
+        &self,
+        workspace: WorkspaceResourceIdentity,
+        hgatp_root: usize,
+    ) -> bool {
+        self.target.workspace() == workspace
+            && self.target.hgatp_root() == hgatp_root
+            && self.target.topology_is_exact()
+            && self.leaf_table_is_exact()
+            && self.shootdown.matches_provenance(workspace, hgatp_root)
+    }
+
+    pub(crate) fn prepare_initial_activation(
+        &mut self,
+    ) -> Result<PreparedInitialGStageActivation, DeviceAuthorityError> {
+        self.shootdown.prepare_initial_activation()
+    }
+
+    pub(crate) fn commit_initial_activation(&mut self, prepared: PreparedInitialGStageActivation) {
+        self.shootdown.commit_initial_activation(prepared);
+    }
+
+    pub(crate) fn abort_initial_activation(&mut self, prepared: PreparedInitialGStageActivation) {
+        self.shootdown.abort_initial_activation(prepared);
     }
 }
 

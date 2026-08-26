@@ -34,9 +34,10 @@ _enter_formal_boot_kernel:
     mv      t0, a0
     la      t1, _boot_kernel_trap_entry
     csrw    stvec, t1
+    # GenerationGStageShootdownAuthority already completed the exact VMID-scoped local
+    # HFENCE.GVMA and recorded this decision hart active+resident. Publish hgatp only now.
     ld      t1, 0x148(t0)
     csrw    hgatp, t1
-    hfence.gvma x0, x0
     csrw    hvip, zero
     li      t1, 0x180
     csrw    hstatus, t1

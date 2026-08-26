@@ -26,7 +26,8 @@ use crate::boot_reservation::{
     BootHandoffControlBacking, BootHandoffPageReservation, BootSourceApertureBacking,
 };
 use crate::boot_store::{BootSourceLeaseAuthority, BootSourcePresentation};
-use crate::device_gstage::DeviceGStageTableTarget;
+#[cfg(target_arch = "riscv64")]
+use crate::device_gstage::BootWorkspaceGStageOwner;
 use crate::platform::{
     BootGenerationBindingRequest, InventoryBoundReceipt, InventoryFailedReceipt,
     InventoryFrozenReceipt,
@@ -98,10 +99,11 @@ pub(crate) enum BootPrivateHandoffOwnerError {
 ///
 /// The constructor is unsafe because only the future C3 boot workspace page-table owner can prove
 /// these tables are live, exclusive, host-physical-addressable in HS-Bare, and absent from every
-/// other root. Until this aperture is closed, that owner must also keep the boot workspace on the
-/// decision hart and never install this root on another hart; local `hfence.gvma` is therefore the
-/// complete residency fence for this M1 profile. No wire value or ordinary gateway request can
-/// construct this target.
+/// other root. The enclosing `BootWorkspaceGStageOwner` derives the current M1's sole decision-hart
+/// residency from the machine inventory, so this aperture's local `hfence.gvma` is complete while
+/// that exact route remains immutable. Any future multi-hart route must move source closure onto
+/// the same prepared remote authority before admission. No wire value or ordinary gateway request
+/// can construct this target.
 pub(crate) struct BootWorkspaceGStageTables {
     workspace: WorkspaceResourceIdentity,
     root: NonNull<usize>,
@@ -662,7 +664,7 @@ impl BootPrivateSession {
 pub(crate) struct BootPrivateHandoffOwner {
     page: BootHandoffPageReservation,
     aperture: BootPrivateApertureMap,
-    device_tables: DeviceGStageTableTarget,
+    gstage: BootWorkspaceGStageOwner,
     source: BootSourceLeaseAuthority,
     session: BootPrivateSession,
     kernel: KernelBootstrapExecutionRecord,
@@ -712,11 +714,13 @@ impl BootPrivateHandoffOwner {
                 inventory_transition_sequence,
             )
             .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)?;
+        let gstage = BootWorkspaceGStageOwner::from_boot_execution(device_tables, kernel.receipt())
+            .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)?;
         page.write_page_from(&response);
         Ok(Self {
             page,
             aperture,
-            device_tables,
+            gstage,
             source,
             session,
             kernel,
@@ -732,9 +736,19 @@ impl BootPrivateHandoffOwner {
         if crate::context::this_hart() != crate::mp::init_hart_id() {
             return Err(BootPrivateHandoffOwnerError::WrongHart);
         }
-        self.kernel
-            .commit_formal_entry()
-            .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)
+        let activation = self
+            .gstage
+            .prepare_initial_activation()
+            .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)?;
+        let frame = match self.kernel.commit_formal_entry() {
+            Ok(frame) => frame,
+            Err(_) => {
+                self.gstage.abort_initial_activation(activation);
+                return Err(BootPrivateHandoffOwnerError::KernelExecution);
+            }
+        };
+        self.gstage.commit_initial_activation(activation);
+        Ok(frame)
     }
 
     /// Process the exact private Exchange doorbell after the trap path has stopped the sole boot
@@ -777,10 +791,7 @@ impl BootPrivateHandoffOwner {
         if !self.aperture.matches_trap_provenance(workspace, hgatp_root) {
             return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
         }
-        if self.device_tables.workspace() != workspace
-            || self.device_tables.hgatp_root() != hgatp_root
-            || !self.device_tables.topology_is_exact()
-        {
+        if !self.gstage.matches_trap_provenance(workspace, hgatp_root) {
             return Err(BootPrivateHandoffOwnerError::InvalidProvenance);
         }
         if !self.kernel.matches_trap_provenance(workspace, hgatp_root) {
