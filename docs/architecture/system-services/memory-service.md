@@ -182,17 +182,21 @@ Resident 与 ReloadableResident。
 #### ResidentPage authority、attachment 与安全回收
 
 `ResidentPageHandle` 是短生命周期 install authorization，不是 page 状态的副本，也
-不是能自行证明 claims 的序列化结构。公开/服务边界上的 handle 只携带 opaque slot、
-page generation、authorization epoch 和 page-authority MAC；以下事实只存在于内核
-唯一的 live `ResidentPageAuthority` 中：
+不是能自行证明 claims 的序列化结构。它只在kernel-private prepared transaction中携带opaque slot、
+page generation、authorization epoch和authority integrity tag，不进入Native ABI、普通IPC payload或
+VU可构造bytes；服务侧若需继续某次materialization，只能使用kernel table中另行保存的typed operation/
+capability identity。以下事实只存在于内核唯一的live `ResidentPageAuthority` 中：
 
 - exact `(MemoryObjectId, object_page_index, ShareMode, SecurityScope, WorkspaceId)`；
 - `FreshExclusiveUninitialized | OwnedInitialized | VerifiedImmutable` source；
 - 由 HiveBase typed backing receipt 解析得到的受信任 GPA 与 backing operation；
 - private owner，以及每个 PTE 的 exact lifecycle attachment。
 
-MAC 以 authority 私钥绑定全部 claims、slot、page generation 与 authorization epoch。
-MM 不能修改 handle 中的对象页、workspace、share/source 或安全域来获得另一张有效
+integrity tag以boot-bound、domain-separated kernel key绑定全部claims、slot、page generation与
+authorization epoch，但它只是内部错配检测，不是依赖随机秘密的公共bearer认证。真正授权来自private
+constructor、唯一live authority lookup与generational state；无安全熵时本地handle安全性不下降。未来若
+需要跨Native/IPC边界传递，只能包装成普通typed generational handle并由接收方HandleTable解析，不能序列化
+该内部结构或把tag升级成自证token。MM不能修改对象页、workspace、share/source或安全域来获得另一张有效
 capability；普通进程、provider 与公共 wire 永远看不到 GPA/HPA。注册 backing 时，同一
 live GPA 只能对应一个 resident identity，防止两个 authority slot 同时声称拥有同一
 物理页。
@@ -602,6 +606,14 @@ VmBoundMaterializing、PagesLive或Sealed继续：先撤销唯一non-live tail�
 operation，并返回 kernel-local move-only commit plan。gateway 不获得 materializer journal、page/PTE
 token、裸物理地址选择权或第二份 kernel registry；MM 返回一个相同 digest 不能替代 kernel 逐项重算。
 
+这里的“MM adapter”不是一段能够从 kernel 取得 `&mut C3MmBootRegistry` 的跨地址空间调用。Candidate
+必须在 SYSTEM MM 自己的最终 BootWired 内存中先完整封存；随后由 exact current MM 发出的
+`BootRootReady` 本身构成可信、不可转交的 Candidate 声明。kernel-private adapter只把该声明与
+kernel 已重算的 StartFact/handoff/table/registry/transfer/import-operation/ready-contract事实绑定成
+move-only plan；`commit_import`表示所有权事实在线性化点转给该 MM Process，不写用户页，也不保留
+Candidate bytes或对象索引的镜像。SYSTEM MM 属于 trusted/fail-stop TCB，因此 compromised MM 虚假声明
+按服务失效处理，而不是为此引入跨地址空间 introspection、共享 Rust 对象或可伪造的序列化 receipt。
+
 import operation digest 由 handoff authority 对 exact Armed object、MM Process/lifecycle epoch、
 InitialHandleTable snapshot、真实 StartCommit sequence、registry/transfer digest 与 ready contract
 做域分离派生。SYSTEM MM 把它作为私有 staging 的唯一幂等键，但不能选择或修改它。kernel 在
@@ -646,6 +658,15 @@ Unhealthy，也不部分提交某个 object。MM 真正 D90 或 HiveBase 明确�
 MemoryObject namespace 的 live slots、retired slots/代际 high-water、layout registry、resident
 accounting 与 rollback 已关闭事实，后续 fault、非关键 mapping 激活和 D90 回收只由它推进。
 已经发布的 immutable InitialLayoutSeal 仍是启动历史事实，handoff 不得改写。
+
+MM 本地 `Candidate -> Active` marker 是成功 syscall 返回后的私有可用性 latch，不是 kernel Ready
+权威的第二个提交点。Candidate 在调用前已经包含最终 owned records，但在本地 marker 变为 Active 前
+不得处理普通 runtime memory request；被 kernel Ready 唤醒而提前到达的请求只能保持排队/重试。若成功
+返回丢失，MM 保留同一 Candidate并以同一 ready-contract 重试。kernel outer Ready route必须先识别
+已经 Committed 的 handoff：从 current MM live table 重取唯一 type-32/type-20 object，以当前完整
+StartFact取得 Committed handoff和Active MemoryControl事实，再与ledger保存的双摘要及ready-contract
+全等观察并返回同一成功；该路径产生零新 wake、不得重新进入Retired materializer、再次调用gateway或
+重新打开/擦除window。不同digest、不同object generation或不同StartFact一律作为冲突拒绝。
 
 StartCommit 与 handoff consume 是两个不同的线性化点：前者只把 object 从 Prepared 推到 Armed
 并发布 `StartedNotReady`，后者才把 Armed 推到 Consumed/Committed 并发布 MM Ready。两者之间

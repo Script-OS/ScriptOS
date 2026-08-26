@@ -2307,6 +2307,21 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   兼容旁路。production HiveBase scrub gateway、resident authority和MM private-registry adapter进入同一闭包
   以前，`BootRootReady`与MM initialization diagnostics继续无副作用拒绝；不得以fixture、synthetic
   materializer、Describe成功或ordinary Ready helper作阶段桥。
+- **Architecture correction（2026-08-27，production MM Ready adapter/retry）**：SYSTEM MM最终
+  private registry在独立VU地址空间内，kernel不得跨地址空间取得Rust引用、写其phase或复制第二份registry。
+  exact current MM的`BootRootReady`是trusted/fail-stop Candidate声明；kernel-private import adapter只把它与
+  authority-derived late facts绑定为move-only plan，`commit_import`提交的是所有权事实而不是用户内存写。
+  MM在成功返回后发布本地Active latch，之前到达的runtime请求只能排队/重试。lost-success重试必须由outer
+  router在进入Retired materializer前，从live MM table唯一type-32/type-20 object、完整StartFact、Committed
+  handoff、Active control与ledger双摘要/ready-contract做等值观察，返回零新wake；不得重跑gateway、scrub或
+  materializer composite，也不能因首次grant deadline已经过去而否定已提交历史。
+- **Next gate（production MM Ready owners）**：先把唯一`ResidentPageAuthority`作为
+  `ProductionRuntimeAuthority`长期字段接入，并以不依赖随机性的boot-bound integrity domain初始化；其安全
+  边界仍是private constructor + generational authority lookup，随机数不能成为本地handle安全前提。随后实现
+  formal boot-workspace owner上的真实HiveBase backing/content/scrub gateway facet与有界operation ledger，最后
+  接无registry镜像的MM Candidate adapter及上述exact retry分流。三者与opaque boot子状态、ledger/lifecycle/
+  waits/MemoryControl必须在一个Ready调用期闭包内；任何fixture receipt、固定GPA、legacy workspace allocator或
+  只实现success path的gateway均不得开启production `BootRootReady`。
 - **Progress（2026-08-27，sealed import window mechanism）**：已增加唯一kernel-private
   `BootImportWindowAuthority` journal，并在同一个`ResidentPageAuthority`中加入与MemoryObject claims完全
   分型的transport reserved/materializing/live状态；transport不能取得普通install handle、fault或DMA

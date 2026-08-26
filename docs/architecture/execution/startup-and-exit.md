@@ -1289,6 +1289,13 @@ post-close scrub暂时失败；后一状态的window已经永久不可读。此�
 重试，成功返回丢失也同样重试。只有parse/build尚未封存时的失败可以清空前缀并从仍开放的window重新开始；
 authorized generation teardown则通过D90/AddressSpace closure整体回收，不由MM猜测机械阶段。
 
+这个 private registry 始终属于 SYSTEM MM 地址空间，kernel 不跨地址空间取得其 Rust 引用或写 phase。
+exact current MM 发出 `BootRootReady` 即是“同一 Candidate 已封存”的 trusted/fail-stop 声明；
+kernel-private import adapter只形成绑定完整 late facts 的move-only提交计划，不复制registry，也不把
+调用方digest当成kernel registry证明。最终kernel提交使该MM Process取得语义所有权；syscall成功返回后
+MM再把自己的 Candidate marker置为Active。该本地marker只控制服务是否开始处理请求，不是第二个系统
+Ready bit；在它发布前到达的请求必须排队或重试，不能观察半初始化registry。
+
 该 composite 的 gateway `prepare_import` 只核对“trusted MM 已完成 staging”的 exact current
 identity、transfer/ready/import-operation facts并返回kernel-private move-only plan；它不写另一个VU
 地址空间，也不声称密码学证明MM内部Rust container。关闭分成安全的两个线性化点：先effect-free准备
@@ -1568,6 +1575,20 @@ SYSTEM MM 的首次 Ready 前初始化失败与 PM/普通 root 的 terminal Read
 `Failed` 或 `BootFailedGenerationCleanupReceipt` 这一套 MM-specific whole-generation coordinator。
 如果generation被明确终止，普通typed teardown自身的分阶段重试状态留在各自authority中，不复制到
 materializer；这与MM Ready后的checkpoint/oplog/PagerEpoch恢复仍是两条不同路径。
+
+丢失成功返回的等值重试必须在 outer current-execution router 分流，不能再次调用上述 materializer
+composite。router从current MM live table机械取得唯一 type-32 `BootMemoryHandoff`与type-20
+`MemoryControl` object，用完整current StartFact分别观察Committed/Active事实，再要求ledger中的handoff/
+control双摘要、ready-contract与Ready bit全等。匹配时只返回当前health且不产生第二批wake；不匹配时
+失败且零副作用。grant期限只约束首次Armed handoff使用，不能让已经成功提交但返回丢失的历史观察因时间
+经过而变失败；object/StartFact/ledger全等仍是必需条件。
+
+生产物理所有权保持单一：`ResidentPageAuthority`是Ready后仍存活的kernel机制真值，因此作为唯一
+`ProductionRuntimeAuthority`的长期同级字段，而不是被materializer retirement清除的boot shadow；
+opaque boot子状态只持materializer、handoff及其journal。HiveBase resident/content/scrub adapter是同一
+formal boot-workspace owner的私有gateway facet，只能从已认证kernel trap context返回typed backing/content/
+scrub事实，不是新的内存策略authority。缺少任一长期resident owner、真实HiveBase operation ledger或
+MM Candidate adapter时，production Ready仍必须fail closed。
 
 `BootMemoryImportGateway::prepare_import`是关闭window前最后一个可失败点：返回错误必须保证其私有
 candidate state不存在或已完整撤销；MM随后可以报告nonterminal initialization failure并按预算重试，
