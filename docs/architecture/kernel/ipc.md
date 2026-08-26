@@ -583,10 +583,10 @@ Native ABI，也不是所有 machine generation 的固定拓扑。bundle/machine
 队列或退回 legacy IPC。
 
 owner 已存在不等于路径已经可调用。lifecycle mechanism 已能从 exact production current projection
-形成上述 lifetime-bound `CurrentUserRangePermit`，并逐页核对 U/perms/MappingRecord/ResidentPage；但
-fault-safe SUM copy adapter 尚未实现。把 Endpoint/Invocation/Reply 与 Buffer/Device/Clock/
-BootGeneration 合并起来的 typed router、immutable policy registry，以及 boot staging/publication 与
-该 owner 的联合 transaction 也仍未接线；旧 Receive
+形成上述 lifetime-bound `CurrentUserRangePermit`，并逐页核对 U/perms/MappingRecord/ResidentPage；
+production kernel 也已包含按值消费 permit 的 from-user/to-user leaf adapter 与 exact-PC fault fixup。
+把 Endpoint/Invocation/Reply 与 Buffer/Device/Clock/BootGeneration 合并起来的 typed router、immutable
+policy registry，以及 boot staging/publication 与该 owner 的联合 transaction 仍未接线；旧 Receive
 adapter 又只返回 ReplyHandle、丢弃 request/context。因此所有新 IPC intrinsic 在这些 composite
 闭合前必须无副作用 fail closed，不能借旧进程号消息、synthetic table 或跨页表写入提前开放。
 `prepare_wait_control` 已能解析 Endpoint/Invocation handle，并支持同一 wait 上的多个 Invocation source；
@@ -913,8 +913,9 @@ domain从exact ObjectRef派生，调用方不能自报。这个窄uaccess原语�
 
 当前 mechanism 已实现 shared decoder、runtime typed constructor、exact ProcessSelf/lifecycle
 grant 校验、HandleTable/BufferArena 双容量 preflight、一次复制、immutable publish 与失败零发布；
-Buffer slot/generation 上限也已经与 24-bit RawHandle 可表示域一致。真实 mapping/PTE 检查与
-fault-safe SUM copy 仍只有受信 adapter seam，且 production trap 明确未接线；只有 C3
+Buffer slot/generation 上限也已经与 24-bit RawHandle 可表示域一致。production lifecycle 已能形成
+真实 mapping/PTE/resident permit，kernel binary 也有 fault-safe SUM leaf adapter，但二者尚未通过
+BootGeneration joint router 交给控制 Buffer composite，production trap 仍明确未接线；只有 C3
 BootGeneration owner、generation-local arena 与该 adapter 能在同一提交安装时才允许开放。
 
 设备与块/网络路径正式采用“IPC 控制面 + 受控共享数据面”：初始化、配置、授权、错误恢复和关闭走 typed IPC；块、包、网络帧等高频数据走 BufferHandle/ring；完成通知走 `Send` 或 stream event。数据面 handle 不授予 MMIO、整个块设备或 DMA ownership。DMA buffer 必须是 `Pinned` 并绑定设备/IOMMU domain；无 IOMMU 时使用 SYSTEM driver-owned bounce buffer，普通 workspace 不直接 DMA。该规则扩充 D72，并取代全 VU U=1 RW 映射。

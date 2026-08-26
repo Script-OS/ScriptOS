@@ -45,8 +45,10 @@ _start:
 # ---------------------------------------------------------------------------
 # 内核 trap 入口（stvec 指向这里）只接受 VU 来源 trap。用户运行时 sscratch
 # 是当前 TrapFrame 指针；进入内核并保存 frame 后立即清零 sscratch。因而：
-# - sscratch != 0：来自 VU，保存完整整数 frame，切到 per-Thread kernel stack；
-# - sscratch == 0：来自内核或发生错误重入，确定性 kernel_panic。
+# - sscratch = 对齐的 TrapFrame：来自 VU，保存完整整数 frame，切到
+#   per-Thread kernel stack；
+# - sscratch = 1：只允许 uaccess.S 的 exact faulting instruction 进入窄 fixup；
+# - sscratch = 0：其它内核 trap 或错误重入，确定性 kernel_panic。
 #
 # 不再按 sepc 地址区间猜测来源，也不保留 from-S 恢复支路。内核态始终
 # SIE=0；若该不变量失效，失败必须可见，不能在半保存状态继续执行。
@@ -57,6 +59,9 @@ _start:
     .option norelax
 _kernel_trap:
     csrrw   t0, sscratch, t0    # t0 = 当前 TrapFrame，sscratch = 用户 t0
+    addi    t0, t0, -1
+    beqz    t0, _uaccess_fault_trap
+    addi    t0, t0, 1
     beqz    t0, 3f
 
     # t1 必须在任何暂存使用之前保存；W2 曾因先覆盖 t1 导致用户循环状态损坏。

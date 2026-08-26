@@ -33,6 +33,7 @@ mod ipc;
 mod mmu;
 mod proc;
 mod trap;
+mod uaccess;
 
 use console::{halt, puthex, putstr};
 
@@ -49,6 +50,7 @@ global_asm!(
     sos_handle_generation_bits = const shared::kernel_abi::RawHandle::GENERATION_BITS,
     sos_handle_boot_memory_handoff = const shared::kernel_abi::HandleType::BootMemoryHandoff as u16,
 );
+global_asm!(include_str!("uaccess.S"));
 global_asm!(include_str!("p1.S"));
 global_asm!(include_str!("p2.S"));
 

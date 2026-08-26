@@ -368,6 +368,19 @@ expect_absolute_symbol 0000000000000018 SOS_HANDLE_SLOT_BITS
 expect_absolute_symbol 0000000000000018 SOS_HANDLE_GENERATION_BITS
 expect_absolute_symbol 0000000000000020 SOS_HANDLE_BOOT_MEMORY_HANDOFF
 
+for uaccess_symbol in \
+    __scriptos_uaccess_copy \
+    __scriptos_uaccess_load_byte \
+    __scriptos_uaccess_store_byte \
+    __scriptos_uaccess_fault_resume \
+    _uaccess_fault_trap
+do
+    if ! printf '%s\n' "$ABI_NM" | rg -q "^[0-9a-fA-F]{16} [tT] $uaccess_symbol$"; then
+        echo "formal ABI ELF is missing fault-safe uaccess symbol: $uaccess_symbol" >&2
+        exit 1
+    fi
+done
+
 rustfmt --edition 2021 --check \
     machines/qemu-virt-m1-c3.rs \
     crates/boot/src/bin/formal-c3.rs \

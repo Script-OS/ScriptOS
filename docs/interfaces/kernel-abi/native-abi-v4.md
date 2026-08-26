@@ -305,9 +305,10 @@ mutation gate，复制在同一 gate 内完成；单 hart 由 trap gate 保证�
 保持等价原子性。SUM 只在 permit 覆盖的 exact range copy 期间打开，随后立即关闭。任何 copy fault
 统一为 `InvalidUserBuffer`，不派发用户 pager；需要跨调用持有的内存必须改用 Buffer/MemoryObject。
 
-production uaccess adapter、generation-local Buffer arena 与 formal trap 必须和真实 BootGeneration
-owner 一次接线；在此以前共享 decoder 可以识别规范 wire，但运行时必须无副作用返回
-`UnsupportedOperation`。
+production kernel 已包含按值消费 permit 的 from-user/to-user adapter 及上述 exact-PC fault fixup，
+但 generation-local Buffer arena、formal trap 与真实 BootGeneration owner 仍必须一次接线；在此以前
+共享 decoder 可以识别规范 wire，运行时必须无副作用返回 `UnsupportedOperation`，不能因 leaf helper
+已经存在就用 legacy usercopy、synthetic Buffer 或未绑定 generation 的 arena 提前开放。
 
 ## 4. `cap_invoke`
 

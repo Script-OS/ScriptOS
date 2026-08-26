@@ -688,7 +688,8 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
     MappingRecord、ResidentPageId与权限，拒绝guard、Device和未resident页。permit不可Clone/Copy/序列化，以lifetime
     借用同一mutation gate；单hart由trap gate保证，SMP必须提升为同一runtime lock。copy fault只返回
     `InvalidUserBuffer`且不派发pager。kernel mechanism现已实现current projection反查、联合U/PTE+
-    Resident查询、最多两页的exact permit和host对抗测试；production fault-safe SUM copy adapter、
+    Resident查询、最多两页的exact permit和host对抗测试；production kernel binary现已补齐按值消费
+    permit的from-user/to-user leaf adapter与exact-PC fault fixup，cross/ELF门固定五个恢复符号。
     BootGeneration绑定及joint-borrow router仍未完成，所以trap继续fail closed，不能单独开放半条IPC路由。
   - **Decision（2026-08-27，fault-safe SUM recovery）**：不引入全局uaccess-active flag、可序列化
     exception table、恢复栈或临时`stvec`切换。唯一汇编leaf copy只在exact用户load/store前后短暂设置/
@@ -1118,7 +1119,7 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   期间状态冻结，exact commit后`resident=active`。D121要求M1在同一owner增加全部enabled hart的scheduler
   activate/deactivate接线；single-decision-hart只是migration debt，不是未来profile。当前private Device
   CapInvoke/SBI仍关闭。formal host/cross/ELF/debt门已通过；
-  legacy QEMU VERIFY在guest执行前因当前`sos-kernel`LOAD尾`0x8520f020`与固定
+  legacy QEMU VERIFY在guest执行前因当前`sos-kernel`LOAD尾`0x8523f020`与固定
   `service-mm@0x85200000`重叠而被QEMU拒绝，故本条没有伪称运行证据。C7前必须恢复冻结harness或先由
   test BootGeneration无缺口替代它，不能继续把当前旧harness记作可运行T3基线。
 - **Progress（2026-08-27，formal private Device MMIO transport）**：shared private extension以append-only
