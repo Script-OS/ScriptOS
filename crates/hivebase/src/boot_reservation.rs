@@ -19,6 +19,10 @@ use crate::platform::{PlatformInventory, RangeKind, ResourceKind};
 pub(crate) const BOOT_QUEUE_VISIBLE_BYTES: usize = 8 * 1024;
 const BOOT_HANDOFF_PAGE_BYTES: usize =
     shared::boot_private_handoff::BOOT_PRIVATE_HANDOFF_PAGE_BYTES;
+const BOOT_RESIDENT_ARENA_BYTES: usize =
+    shared::boot_private_handoff::BOOT_PRIVATE_RESIDENT_ARENA_BYTES as usize;
+
+const _: () = assert!(BOOT_RESIDENT_ARENA_BYTES == 2 * FRAME_BYTES);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootReservationError {
@@ -78,6 +82,7 @@ struct BootReservationAuthority {
     queue: ReservationRecord,
     source: ReservationRecord,
     handoff: ReservationRecord,
+    resident: ReservationRecord,
 }
 
 impl BootReservationAuthority {
@@ -89,6 +94,7 @@ impl BootReservationAuthority {
             queue: ReservationRecord::VACANT,
             source: ReservationRecord::VACANT,
             handoff: ReservationRecord::VACANT,
+            resident: ReservationRecord::VACANT,
         }
     }
 
@@ -187,6 +193,42 @@ pub(crate) struct BootHandoffControlBacking {
     reservation_epoch: u64,
     hpa_start: usize,
     backing_bytes: usize,
+}
+
+/// Exact typed backing admitted to the formal resident-arena G-stage mapper. The copyable value
+/// is only a placement fact; [`BootResidentArenaReservation`] remains the sole move-only owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BootResidentArenaBacking {
+    reservation_epoch: u64,
+    host_start: usize,
+    backing_bytes: usize,
+}
+
+impl BootResidentArenaBacking {
+    #[cfg(test)]
+    pub(crate) const fn for_test(
+        reservation_epoch: u64,
+        host_start: usize,
+        backing_bytes: usize,
+    ) -> Self {
+        Self {
+            reservation_epoch,
+            host_start,
+            backing_bytes,
+        }
+    }
+
+    pub(crate) const fn reservation_epoch(self) -> u64 {
+        self.reservation_epoch
+    }
+
+    pub(crate) const fn host_start(self) -> usize {
+        self.host_start
+    }
+
+    pub(crate) const fn backing_bytes(self) -> usize {
+        self.backing_bytes
+    }
 }
 
 impl BootHandoffControlBacking {
@@ -854,6 +896,279 @@ impl Drop for BootHandoffPageReservation {
             let _ = self.quarantine();
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResidentArenaState {
+    Prepared,
+    Published,
+    Released,
+    Quarantined,
+}
+
+/// Move-only owner of the two-frame formal resident arena. The D121 lease covers one exact 4MiB
+/// contiguous run; the private G-stage mapper projects its two constituent 2MiB frames at the
+/// adjacent machine-profile guest addresses. Per-page operations never subdivide this lease.
+#[must_use = "a resident arena must remain owned until the private branch is revoked"]
+pub(crate) struct BootResidentArenaReservation {
+    lease: BootFrameLease,
+    reservation_epoch: u64,
+    backing: Interval,
+    cpu_base: NonNull<u8>,
+    state: ResidentArenaState,
+    #[cfg(test)]
+    fixture: bool,
+}
+
+impl BootResidentArenaReservation {
+    #[cfg(test)]
+    pub(crate) fn for_test(backing: BootResidentArenaBacking) -> Self {
+        let end = backing
+            .host_start
+            .checked_add(backing.backing_bytes)
+            .expect("test resident backing range must not overflow");
+        Self {
+            lease: BootFrameLease::for_test(
+                BootFrameLeasePurpose::FormalResidentArena,
+                backing.reservation_epoch,
+                0,
+                Interval {
+                    start: backing.host_start,
+                    end,
+                },
+            ),
+            reservation_epoch: backing.reservation_epoch,
+            backing: Interval {
+                start: backing.host_start,
+                end,
+            },
+            cpu_base: NonNull::dangling(),
+            state: ResidentArenaState::Prepared,
+            fixture: true,
+        }
+    }
+
+    pub(crate) fn mapping_backing(&self) -> Result<BootResidentArenaBacking, BootReservationError> {
+        #[cfg(test)]
+        if self.fixture {
+            return match self.state {
+                ResidentArenaState::Prepared | ResidentArenaState::Published => {
+                    Ok(BootResidentArenaBacking {
+                        reservation_epoch: self.reservation_epoch,
+                        host_start: self.backing.start,
+                        backing_bytes: self.backing.end - self.backing.start,
+                    })
+                }
+                ResidentArenaState::Released | ResidentArenaState::Quarantined => {
+                    Err(BootReservationError::BackingAuthorityMismatch)
+                }
+            };
+        }
+        let lease = &self.lease;
+        let expected = match self.state {
+            ResidentArenaState::Prepared => ReservationState::Prepared,
+            ResidentArenaState::Published => ReservationState::Live,
+            ResidentArenaState::Released | ResidentArenaState::Quarantined => {
+                return Err(BootReservationError::BackingAuthorityMismatch)
+            }
+        };
+        let authority = authority_mut()?;
+        if lease.purpose() != BootFrameLeasePurpose::FormalResidentArena
+            || lease.epoch() != self.reservation_epoch
+            || !authority.resident.matches(
+                expected,
+                lease.epoch(),
+                self.backing,
+                BOOT_RESIDENT_ARENA_BYTES,
+            )
+            || !crate::frames::owns_boot_extent(lease)
+        {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        Ok(BootResidentArenaBacking {
+            reservation_epoch: self.reservation_epoch,
+            host_start: self.backing.start,
+            backing_bytes: self.backing.end - self.backing.start,
+        })
+    }
+
+    pub(crate) fn commit_published(&mut self) {
+        assert_eq!(self.state, ResidentArenaState::Prepared);
+        #[cfg(test)]
+        if self.fixture {
+            self.state = ResidentArenaState::Published;
+            return;
+        }
+        let backing = self
+            .mapping_backing()
+            .expect("resident publication preflight retained the exact typed lease");
+        let authority =
+            authority_mut().expect("resident publication remains serialized on the decision hart");
+        assert!(authority.resident.matches(
+            ReservationState::Prepared,
+            backing.reservation_epoch,
+            self.backing,
+            BOOT_RESIDENT_ARENA_BYTES,
+        ));
+        authority.resident.state = ReservationState::Live;
+        self.state = ResidentArenaState::Published;
+    }
+
+    /// Complete final arena closure after the caller has revoked the whole private G-stage branch
+    /// and executed the generation fence. This commit is infallible under the same decision-hart
+    /// serialization as the preceding mapping removal.
+    pub(crate) fn commit_release_after_aperture_revoke(&mut self) {
+        assert_eq!(self.state, ResidentArenaState::Published);
+        #[cfg(test)]
+        if self.fixture {
+            self.state = ResidentArenaState::Released;
+            return;
+        }
+        let lease = &self.lease;
+        let authority =
+            authority_mut().expect("resident release remains serialized on the decision hart");
+        assert_eq!(lease.epoch(), self.reservation_epoch);
+        assert!(authority.resident.matches(
+            ReservationState::Live,
+            lease.epoch(),
+            self.backing,
+            BOOT_RESIDENT_ARENA_BYTES,
+        ));
+        assert!(crate::frames::owns_boot_extent(lease));
+        scrub_backing(self.cpu_base, self.backing);
+        assert!(
+            crate::frames::release_boot_extent(lease),
+            "resident release is infallible after exact branch-revoke preflight"
+        );
+        authority.resident = ReservationRecord::VACANT;
+        self.state = ResidentArenaState::Released;
+    }
+
+    fn close_unpublished(&mut self) -> Result<(), BootReservationError> {
+        if self.state != ResidentArenaState::Prepared {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        #[cfg(test)]
+        if self.fixture {
+            self.state = ResidentArenaState::Released;
+            return Ok(());
+        }
+        let lease = &self.lease;
+        let authority = authority_mut()?;
+        if !authority.resident.matches(
+            ReservationState::Prepared,
+            lease.epoch(),
+            self.backing,
+            BOOT_RESIDENT_ARENA_BYTES,
+        ) || !crate::frames::owns_boot_extent(lease)
+        {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        scrub_backing(self.cpu_base, self.backing);
+        if !crate::frames::release_boot_extent(lease) {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        authority.resident = ReservationRecord::VACANT;
+        self.state = ResidentArenaState::Released;
+        Ok(())
+    }
+
+    fn quarantine(&mut self) -> Result<(), BootReservationError> {
+        if self.state == ResidentArenaState::Quarantined {
+            return Ok(());
+        }
+        #[cfg(test)]
+        if self.fixture {
+            self.state = ResidentArenaState::Quarantined;
+            return Ok(());
+        }
+        let expected = match self.state {
+            ResidentArenaState::Prepared => ReservationState::Prepared,
+            ResidentArenaState::Published => ReservationState::Live,
+            ResidentArenaState::Released => {
+                return Err(BootReservationError::BackingAuthorityMismatch)
+            }
+            ResidentArenaState::Quarantined => unreachable!(),
+        };
+        let lease = &self.lease;
+        let authority = authority_mut()?;
+        if !authority.resident.matches(
+            expected,
+            lease.epoch(),
+            self.backing,
+            BOOT_RESIDENT_ARENA_BYTES,
+        ) || !crate::frames::quarantine_boot_extent(lease)
+        {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        authority.resident.state = ReservationState::Quarantined;
+        self.state = ResidentArenaState::Quarantined;
+        Ok(())
+    }
+}
+
+impl Drop for BootResidentArenaReservation {
+    fn drop(&mut self) {
+        match self.state {
+            ResidentArenaState::Prepared => {
+                if self.close_unpublished().is_err() {
+                    let _ = self.quarantine();
+                }
+            }
+            // A published arena can be released only by the aperture owner after exact branch
+            // revoke + fence. Standalone destruction lacks that proof and therefore quarantines.
+            ResidentArenaState::Published => {
+                let _ = self.quarantine();
+            }
+            ResidentArenaState::Released | ResidentArenaState::Quarantined => {}
+        }
+    }
+}
+
+/// Claim and scrub the one M1 resident arena before any private G-stage leaf can be published.
+pub(crate) fn prepare_resident_arena() -> Result<BootResidentArenaReservation, BootReservationError>
+{
+    if BOOT_RESIDENT_ARENA_BYTES == 0 || BOOT_RESIDENT_ARENA_BYTES % FRAME_BYTES != 0 {
+        return Err(BootReservationError::InvalidSize);
+    }
+    let authority = authority_mut()?;
+    if authority.resident.state != ReservationState::Vacant {
+        return Err(BootReservationError::Busy);
+    }
+    let epoch = authority.candidate_epoch()?;
+    let frame_count = BOOT_RESIDENT_ARENA_BYTES / FRAME_BYTES;
+    let lease = crate::frames::claim_boot_extent(
+        frame_count,
+        BootFrameLeasePurpose::FormalResidentArena,
+        epoch,
+        0,
+    )
+    .ok_or(BootReservationError::Exhausted)?;
+    let backing = lease.extent();
+    let mapping = match authority.profile.unwrap().map_cpu(&lease) {
+        Ok(mapping) => mapping,
+        Err(error) => {
+            let _ = crate::frames::release_boot_extent(&lease);
+            return Err(error);
+        }
+    };
+    scrub_backing(mapping.base, backing);
+    authority.resident = ReservationRecord {
+        state: ReservationState::Prepared,
+        epoch,
+        backing,
+        visible_bytes: BOOT_RESIDENT_ARENA_BYTES,
+    };
+    authority.consume_epoch();
+    Ok(BootResidentArenaReservation {
+        lease,
+        reservation_epoch: epoch,
+        backing,
+        cpu_base: mapping.base,
+        state: ResidentArenaState::Prepared,
+        #[cfg(test)]
+        fixture: false,
+    })
 }
 
 /// Reserve and zero the page backing before it is admitted to the private G-stage mapper. There

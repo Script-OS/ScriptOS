@@ -14,7 +14,7 @@ use crate::boot_kernel::{
 use crate::boot_private_handoff::{
     install_owner, BootPrivateHandoffOwner, BootPrivateHandoffOwnerError,
 };
-use crate::boot_reservation::{prepare_handoff_page, BootReservationError};
+use crate::boot_reservation::{prepare_handoff_page, prepare_resident_arena, BootReservationError};
 use crate::boot_store::{
     AuthenticatedBootSlot, BootControlAuthority, BootMachinePolicy, BootReadTicket,
     BootSourceBufferSeal, BootSourceLeaseAuthority, BootStoreError, PolicyBoundBootStoreIo,
@@ -103,12 +103,13 @@ fn publish_formal_generation(
         materialize_kernel_bootstrap(prepared)?
     };
     check_deadline(started)?;
+    let resident = prepare_resident_arena()?;
     let page = prepare_handoff_page()?;
     let source_backing = source
         .current_aperture_backing()
         .map_err(RawBootError::Store)?;
     let control_backing = page.mapping_backing()?;
-    let kernel_handoff = prepare_kernel_handoff(kernel, source_backing, control_backing)?;
+    let kernel_handoff = prepare_kernel_handoff(kernel, source_backing, control_backing, resident)?;
     check_deadline(started)?;
     let owner = BootPrivateHandoffOwner::publish(page, source, kernel_handoff)?;
     install_owner(owner)?;

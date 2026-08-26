@@ -2363,6 +2363,16 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   correlation、operation-specific result和完整success receipt digest；所有unused/reserved字段fail closed，
   HPA不入wire。exact offsets与retry/状态语义已固化到versioned interface spec。HiveBase D121 extent owner、
   bounded slot ledger与dispatch仍是下一切片，不能用codec test声称production backing已经可用。
+- **Progress（2026-08-27，resident arena D121/G-stage预发布）**：formal raw boot现在先以
+  `FormalResidentArena` purpose取得一个覆盖两个连续2MiB frame的exact 4MiB D121 lease，完整清零后才把
+  move-only owner交给既有`BootPrivateApertureMap`。该map在source/control同一private root branch内，从
+  `0xC4200000`连续发布两个`RW+NX` megapage leaf；source terminal closure只撤source leaf，control与resident
+  继续存活。`KernelBootstrapReceipt v3`把resident reservation epoch、HiveBase内部backing位置、guest base/
+  bytes与完整G-stage table digest一起绑定，SoS仍只能观察后续gateway返回的guest地址和typed receipt。
+  prepublication失败会scrub并归还exact lease；published owner只有在整条private branch撤销、完成
+  `hfence.gvma`并清空table后才能scrub/release，脱离该closure proof的析构一律quarantine。formal host/cross/
+  ELF/debt门及HiveBase RISC-V test type-check通过。当前完成的是物理owner与翻译生命周期，bounded
+  per-slot operation ledger和`SBH1::ResidentExchange`生产dispatch仍是下一切片，不能据此开放Ready。
 - **Progress（2026-08-27，sealed import window mechanism）**：已增加唯一kernel-private
   `BootImportWindowAuthority` journal，并在同一个`ResidentPageAuthority`中加入与MemoryObject claims完全
   分型的transport reserved/materializing/live状态；transport不能取得普通install handle、fault或DMA

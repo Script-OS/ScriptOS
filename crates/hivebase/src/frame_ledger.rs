@@ -78,6 +78,7 @@ pub(crate) enum BootFrameLeasePurpose {
     KernelStack = 5,
     KernelVsPageTables = 6,
     KernelGStageTables = 7,
+    FormalResidentArena = 8,
 }
 
 /// A non-zero, typed authority-local owner identity for a boot extent.
@@ -126,6 +127,20 @@ pub(crate) struct BootFrameLease {
 }
 
 impl BootFrameLease {
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        purpose: BootFrameLeasePurpose,
+        epoch: u64,
+        ordinal: u16,
+        extent: Interval,
+    ) -> Self {
+        Self {
+            id: BootFrameLeaseId::new(purpose, epoch, ordinal)
+                .expect("test lease identity must be non-zero"),
+            extent,
+        }
+    }
+
     pub(crate) const fn epoch(&self) -> u64 {
         self.id.epoch()
     }

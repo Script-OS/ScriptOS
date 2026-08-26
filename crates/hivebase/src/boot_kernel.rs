@@ -22,6 +22,9 @@ use shared::boot_kernel::{
     KERNEL_BOOTSTRAP_ENTRY_FEATURES_V1, KERNEL_BOOTSTRAP_MAX_MAPPINGS,
     KERNEL_BOOTSTRAP_PLACEMENT_GROUPS, KERNEL_PAGE_BYTES,
 };
+use shared::boot_private_handoff::{
+    BOOT_PRIVATE_RESIDENT_ARENA_BASE, BOOT_PRIVATE_RESIDENT_ARENA_BYTES,
+};
 use shared::device_gateway::WorkspaceResourceIdentity;
 
 use crate::boot_private_handoff::{
@@ -29,7 +32,8 @@ use crate::boot_private_handoff::{
     BootWorkspaceGStageTables,
 };
 use crate::boot_reservation::{
-    map_kernel_extent, BootHandoffControlBacking, BootSourceApertureBacking,
+    map_kernel_extent, BootHandoffControlBacking, BootResidentArenaReservation,
+    BootSourceApertureBacking,
 };
 use crate::boot_store::{
     BootKernelMaterializationSource, BootSourceLeaseAuthority, BootSourcePresentation,
@@ -75,7 +79,7 @@ const PTE_D: usize = 1 << 7;
 
 const PLACEMENT_DOMAIN: &[u8] = b"ScriptOS HiveBaseKernelPlacement v1\0";
 const MAPPING_CONTENT_DOMAIN: &[u8] = b"ScriptOS HiveBaseKernelMappingContent v1\0";
-const RECEIPT_DOMAIN: &[u8] = b"ScriptOS HiveBaseKernelBootstrapReceipt v2\0";
+const RECEIPT_DOMAIN: &[u8] = b"ScriptOS HiveBaseKernelBootstrapReceipt v3\0";
 
 const _: () = {
     assert!(PAGES_PER_EXTENT == 512);
@@ -873,10 +877,12 @@ pub(crate) fn prepare_kernel_handoff(
     mut kernel: PreparedKernelExecution,
     source: BootSourceApertureBacking,
     control: BootHandoffControlBacking,
+    resident: BootResidentArenaReservation,
 ) -> Result<PreparedKernelHandoff, KernelBootstrapMaterializationError> {
     let device_tables = kernel.take_device_gstage_tables()?;
     let private_tables = kernel.take_private_gstage_tables()?;
-    let prepared = prepare_aperture(private_tables, source, control).map_err(map_aperture_error)?;
+    let prepared =
+        prepare_aperture(private_tables, source, control, resident).map_err(map_aperture_error)?;
     let aperture = commit_aperture(prepared);
     Ok(PreparedKernelHandoff {
         aperture: Some(aperture),
@@ -1404,6 +1410,10 @@ pub(crate) struct KernelBootstrapReceipt {
     source_window_id: u64,
     source_window_bytes: u64,
     control_reservation_epoch: u64,
+    resident_reservation_epoch: u64,
+    resident_backing_start: usize,
+    resident_arena_base: u64,
+    resident_arena_bytes: u64,
     resource_operation_floor: u64,
     inventory_transition_sequence: u64,
 }
@@ -1591,6 +1601,7 @@ impl PreparedKernelExecution {
         let current = source
             .current_presentation()
             .ok_or(KernelBootstrapMaterializationError::SourceIdentityMismatch)?;
+        let resident = aperture.resident_backing().map_err(map_aperture_error)?;
         if !self.private_tables_moved
             || !self.device_tables_moved
             || current != self.presentation
@@ -1655,6 +1666,10 @@ impl PreparedKernelExecution {
             source_window_id: aperture.source_window_id(),
             source_window_bytes: aperture.source_window_bytes(),
             control_reservation_epoch: aperture.control_reservation_epoch(),
+            resident_reservation_epoch: resident.reservation_epoch(),
+            resident_backing_start: resident.host_start(),
+            resident_arena_base: BOOT_PRIVATE_RESIDENT_ARENA_BASE,
+            resident_arena_bytes: BOOT_PRIVATE_RESIDENT_ARENA_BYTES,
             resource_operation_floor,
             inventory_transition_sequence,
         })
@@ -1749,6 +1764,13 @@ impl PreparedKernelExecution {
         hasher.update(&aperture.source_window_id().to_le_bytes());
         hasher.update(&aperture.source_window_bytes().to_le_bytes());
         hasher.update(&aperture.control_reservation_epoch().to_le_bytes());
+        let resident = aperture
+            .resident_backing()
+            .expect("finalization preflight retained the exact resident authority");
+        hasher.update(&resident.reservation_epoch().to_le_bytes());
+        hasher.update(&(resident.host_start() as u64).to_le_bytes());
+        hasher.update(&BOOT_PRIVATE_RESIDENT_ARENA_BASE.to_le_bytes());
+        hasher.update(&BOOT_PRIVATE_RESIDENT_ARENA_BYTES.to_le_bytes());
         *hasher.finalize().as_bytes()
     }
 }
