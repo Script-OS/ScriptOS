@@ -245,11 +245,19 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   激活并绑定registry/control epoch；不可Close/Restrict/transfer，MM death先Revoking。v1只含
   Project/Cancel/Observe/Acknowledge四项device-layout operation，不授权普通map/protect、MMIO或物理地址。
   v1–v3均不保留decoder或BootGeneration兼容支路。
-- **Implementation gate（D127）**：当前Rust常量、HandleType、boot-root storage revision与producer仍是
-  v3/无MemoryControl，故ABI-4保持`ACTIVE`。下一原子切片必须同时更新shared/runtime/kernel ELF断言、
-  exact decoder/typed constructor与host/cross测试；随后独立机制切片实现bounded MemoryControlAuthority，
-  再由BootGeneration/materializer/Ready composite和production trap接线。任一producer缺失时type20
-  operation必须无副作用拒绝，不能暂时回落到role check或直接公开crate-private adapter。
+- **Progress（2026-08-27，Native ABI v4 wire/type closure）**：Rust单一常量和formal kernel ELF
+  assertion已原子推进到revision 4，`HandleType::MemoryControl=20`、四项operation/right、exact
+  Buffer word schema、AddressSpace generation selector、reservation observation与runtime typed call/result
+  已固定；通用Close/Restrict/Duplicate和table-to-table transfer均拒绝type20。SYSTEM root
+  PackageRevision因ABI revision进入identity domain而生成新的v4黄金向量，不保留v3 package identity。
+  formal host/cross/ELF/debt门通过。当前没有boot producer、active authority或production dispatcher，
+  所以任何type20 operation仍无副作用不可达，不能把wire存在误报为MM已获得控制权。
+- **Implementation gate（D127）**：ABI-4保持`ACTIVE`。下一独立机制切片实现bounded
+  `MemoryControlAuthority`；boot-root storage必须无兼容分支升级并增加
+  `BootHandleSourceKind::MemoryControl=9`，由semantic verifier证明它与唯一BootMemoryHandoff同处exact
+  MM root。随后才允许materializer在initial table中Prepared该对象，并由D115 Ready composite激活，
+  最后接production trap。任一producer或联合事实缺失时type20 operation必须无副作用拒绝，不能暂时
+  回落到role check或直接公开crate-private adapter。
 - **Goal**：在 `shared` 中固定 `KernelABIRevision`、`TrapAbiClass`、三类 logical call、`KernelStatus`、typed raw handle、deadline、invoke/wait/current-execution 的有界 wire 类型；同时建立独立 ABI 规格。
 - **Must include**：
   - exact revision 与 fail-closed mismatch；

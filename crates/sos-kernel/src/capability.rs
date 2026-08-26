@@ -128,12 +128,12 @@ impl Capability {
     }
 }
 
-/// 这两类 handle 的最后 observation 都必须和各自的 authority 状态机共同终结，
+/// 这些 handle 的最后 observation 都必须和各自的 authority 状态机共同终结，
 /// 不能由通用 HandleTable meta operation 独立释放或复制。
 const fn requires_typed_terminal(kind: HandleType) -> bool {
     matches!(
         kind,
-        HandleType::StartPermit | HandleType::BootMemoryHandoff
+        HandleType::StartPermit | HandleType::BootMemoryHandoff | HandleType::MemoryControl
     )
 }
 
@@ -535,7 +535,7 @@ impl<const N: usize> HandleTable<N> {
     ) -> Result<(), KernelStatus> {
         let (slot, capability) = self.locate(handle)?;
         let object = capability.object;
-        // Prepared StartPermit 与 BootMemoryHandoff 的最后 observation 都必须先和
+        // Prepared StartPermit、BootMemoryHandoff 与 root-pinned MemoryControl 的最后 observation 都必须先和
         // 各自 terminal state 同一线性化。通用 Close 不持这些 authority。
         if requires_typed_terminal(object.kind) {
             return Err(KernelStatus::OperationDenied);
@@ -1176,9 +1176,12 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
         if capability.is_borrowed() {
             return Err(KernelStatus::OperationDenied);
         }
-        // BootMemoryHandoff 没有普通 table-to-table transfer 语义。它只能由
+        // BootMemoryHandoff/MemoryControl 没有普通 table-to-table transfer 语义。它们只能由
         // generation-local typed producer 直接 BootStage 到 exact SYSTEM MM table。
-        if capability.object.kind == HandleType::BootMemoryHandoff {
+        if matches!(
+            capability.object.kind,
+            HandleType::BootMemoryHandoff | HandleType::MemoryControl
+        ) {
             return Err(KernelStatus::OperationDenied);
         }
         if operation.kind == HandleType::StartPermit && capability.object == operation {

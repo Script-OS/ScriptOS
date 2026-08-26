@@ -10,7 +10,10 @@ use shared::kernel_abi::{
     CurrentExecutionRequest, DecodedKernelRequest, InvokeMode, KernelCall, KernelStatus,
     MmInitializationFailureStage, RawHandle, TrapRequestWords, WaitArguments, WaitControlRequest,
     WaitControlWord, WaitOperation, BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE,
-    CLOCK_OPERATION_NOW, ENDPOINT_OPERATION_RECEIVE, META_OPERATION_CLOSE,
+    CLOCK_OPERATION_NOW, ENDPOINT_OPERATION_RECEIVE,
+    MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
+    MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT, MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT,
+    MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT, META_OPERATION_CLOSE,
     PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
     RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES, RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
     START_PERMIT_OPERATION_COMMIT, START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_MASK,
@@ -225,6 +228,84 @@ impl TrapCall {
         })
     }
 
+    fn memory_control_device_layout(
+        target: RawHandle,
+        operation: shared::kernel_abi::OperationId,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::MemoryControl)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        if deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(operation, InvokeMode::Blocking, 0, 0)
+                .expect("MemoryControl v1 fixed control is canonical"),
+            deadline,
+            inline_words: [0, 0],
+            descriptor,
+        })
+    }
+
+    /// Project one MM-selected device virtual range. `descriptor` must contain the exact
+    /// five-word `MemoryControlDeviceLayoutRequest::Project` encoding.
+    pub fn memory_control_project_device_layout(
+        target: RawHandle,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        Self::memory_control_device_layout(
+            target,
+            MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT,
+            descriptor,
+            deadline,
+        )
+    }
+
+    /// Cancel an exact reservation that is still DeviceReserved.
+    pub fn memory_control_cancel_device_layout(
+        target: RawHandle,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        Self::memory_control_device_layout(
+            target,
+            MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT,
+            descriptor,
+            deadline,
+        )
+    }
+
+    /// Observe one exact projection for lost-result recovery; this does not authorize mutation.
+    pub fn memory_control_observe_device_layout(
+        target: RawHandle,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        Self::memory_control_device_layout(
+            target,
+            MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT,
+            descriptor,
+            deadline,
+        )
+    }
+
+    /// Acknowledge the exact Released terminal fact and permit projection generation advance.
+    pub fn memory_control_acknowledge_device_layout_release(
+        target: RawHandle,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        Self::memory_control_device_layout(
+            target,
+            MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
+            descriptor,
+            deadline,
+        )
+    }
+
     fn current_execution(request: CurrentExecutionRequest) -> Result<Self, KernelStatus> {
         let mut words = [0u64; 7];
         words[0] = request.operation() as u64;
@@ -431,6 +512,25 @@ pub struct BootMemoryImportWindowDescription {
     window_gva: u64,
     exact_byte_count: u64,
     schema_revision: u32,
+}
+
+/// Authority-free observation returned by MemoryControl::ObserveDeviceLayoutReservation.
+/// The exact MemoryControl operation remains the authority recheck for every subsequent action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryControlDeviceLayoutObservation(
+    shared::kernel_abi::MemoryControlDeviceLayoutObservation,
+);
+
+impl MemoryControlDeviceLayoutObservation {
+    pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
+        shared::kernel_abi::MemoryControlDeviceLayoutObservation::from_result_words(result.words)
+            .map(Self)
+            .ok_or(KernelCallError::NonCanonicalSuccess)
+    }
+
+    pub const fn get(self) -> shared::kernel_abi::MemoryControlDeviceLayoutObservation {
+        self.0
+    }
 }
 
 impl BootMemoryImportWindowDescription {
@@ -810,6 +910,74 @@ mod tests {
             ),
             Err(KernelStatus::WrongHandleType)
         );
+        let memory_control = RawHandle::new(14, 2, HandleType::MemoryControl).unwrap();
+        let memory_descriptor = RawHandle::new(15, 2, HandleType::Buffer).unwrap();
+        let memory_deadline = AbsoluteDeadline::new(450, 7);
+        for (call, operation) in [
+            (
+                TrapCall::memory_control_project_device_layout(
+                    memory_control,
+                    memory_descriptor,
+                    memory_deadline,
+                )
+                .unwrap(),
+                MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT,
+            ),
+            (
+                TrapCall::memory_control_cancel_device_layout(
+                    memory_control,
+                    memory_descriptor,
+                    memory_deadline,
+                )
+                .unwrap(),
+                MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT,
+            ),
+            (
+                TrapCall::memory_control_observe_device_layout(
+                    memory_control,
+                    memory_descriptor,
+                    memory_deadline,
+                )
+                .unwrap(),
+                MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT,
+            ),
+            (
+                TrapCall::memory_control_acknowledge_device_layout_release(
+                    memory_control,
+                    memory_descriptor,
+                    memory_deadline,
+                )
+                .unwrap(),
+                MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
+            ),
+        ] {
+            assert_eq!(
+                decode_request(call.call() as u64, call.words()),
+                Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                    target: memory_control,
+                    control: CapInvokeControl::new(operation, InvokeMode::Blocking, 0, 0).unwrap(),
+                    deadline: memory_deadline,
+                    inline_words: [0, 0],
+                    descriptor: memory_descriptor,
+                }))
+            );
+        }
+        assert_eq!(
+            TrapCall::memory_control_project_device_layout(
+                RawHandle::new(14, 2, HandleType::File).unwrap(),
+                memory_descriptor,
+                memory_deadline,
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
+        assert_eq!(
+            TrapCall::memory_control_project_device_layout(
+                memory_control,
+                RawHandle::new(15, 2, HandleType::File).unwrap(),
+                memory_deadline,
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
         let permit = RawHandle::new(12, 4, HandleType::StartPermit).unwrap();
         let commit_deadline = AbsoluteDeadline::new(500, 7);
         let commit = TrapCall::start_commit(permit, commit_deadline).unwrap();
@@ -991,6 +1159,30 @@ mod tests {
                 Err(KernelCallError::NonCanonicalSuccess)
             );
         }
+        let memory_observation = shared::kernel_abi::MemoryControlDeviceLayoutObservation::new(
+            shared::kernel_abi::MemoryControlDeviceLayoutPhase::DeviceLive,
+            Some(3),
+            Some(7),
+            Some(11),
+        )
+        .unwrap();
+        assert_eq!(
+            MemoryControlDeviceLayoutObservation::from_call_success(KernelCallSuccess {
+                words: memory_observation.to_result_words(),
+            })
+            .map(MemoryControlDeviceLayoutObservation::get),
+            Ok(memory_observation)
+        );
+        assert_eq!(
+            MemoryControlDeviceLayoutObservation::from_call_success(KernelCallSuccess {
+                words: [
+                    shared::kernel_abi::MemoryControlDeviceLayoutPhase::DeviceReserved as u64,
+                    1,
+                    0,
+                ],
+            }),
+            Err(KernelCallError::NonCanonicalSuccess)
+        );
         let wait_result = StartPermitWaitResult::from_call_success(KernelCallSuccess {
             words: [0, 13, u64::from(START_PERMIT_READY_COMMIT_ELIGIBLE) << 32],
         })

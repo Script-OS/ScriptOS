@@ -9,7 +9,7 @@ use core::mem::{align_of, size_of};
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 3;
+pub const KERNEL_ABI_REVISION: u32 = 4;
 
 /// Native ELF manifest 中声明的 trap ABI class。
 #[repr(u16)]
@@ -158,11 +158,15 @@ pub enum HandleType {
     EnvView = 18,
     /// exact driver-local device lease projection（D72/DEV-1）。
     Device = 19,
+    /// exact SYSTEM MM 的 root-pinned runtime kernel-control capability（D127）。
+    /// v1 只授权 device virtual-layout projection 状态机；普通 map/protect/page-in
+    /// 不因持有该 handle 自动获得授权。
+    MemoryControl = 20,
     /// MM Ready 联合提交前，把 boot materializer 的唯一 registry/accounting
     /// 所有权线性移交给 exact SYSTEM MM。只允许 kernel-private boot producer
     /// 铸造，不存在普通创建、复制、委托或 Borrow 路径。
     ///
-    /// 20..=31 为后续通用核心对象保留；33..=63 为后续启动期/系统线性
+    /// 21..=31 为后续通用核心对象保留；33..=63 为后续启动期/系统线性
     /// authority 保留。保留 tag 必须继续 decode 为 unknown，不能产生占位对象。
     BootMemoryHandoff = 32,
 }
@@ -189,6 +193,7 @@ impl HandleType {
             17 => Some(Self::LaunchAuthority),
             18 => Some(Self::EnvView),
             19 => Some(Self::Device),
+            20 => Some(Self::MemoryControl),
             32 => Some(Self::BootMemoryHandoff),
             _ => None,
         }
@@ -288,6 +293,35 @@ pub const START_PERMIT_OPERATION_COMMIT: OperationId = OperationId(2);
 /// 与 schema revision；它不是 Buffer、MemoryObject 或可转移 authority。
 pub const BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE: OperationId = OperationId(1);
 
+/// D127 MemoryControl v1. This root-pinned authority is distinct from the one-shot
+/// BootMemoryHandoff and only exposes the device virtual-layout projection state machine.
+pub const MEMORY_CONTROL_INTERFACE_ID: [u64; 2] = [0x534f_534d_454d_4354, 0x0000_0000_0000_0001];
+pub const MEMORY_CONTROL_INTERFACE_REVISION: u32 = 1;
+pub const MEMORY_CONTROL_OPERATION_SET_ID: u64 = 0x534f_534d_4354_0001;
+pub const MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT: OperationId = OperationId(1);
+pub const MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT: OperationId = OperationId(2);
+pub const MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT: OperationId = OperationId(3);
+pub const MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE: OperationId = OperationId(4);
+pub const MEMORY_CONTROL_RIGHT_PROJECT_DEVICE_LAYOUT: u64 = 1 << 0;
+pub const MEMORY_CONTROL_RIGHT_CANCEL_DEVICE_LAYOUT: u64 = 1 << 1;
+pub const MEMORY_CONTROL_RIGHT_OBSERVE_DEVICE_LAYOUT: u64 = 1 << 2;
+pub const MEMORY_CONTROL_RIGHT_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE: u64 = 1 << 3;
+pub const MEMORY_CONTROL_KNOWN_RIGHTS: u64 = MEMORY_CONTROL_RIGHT_PROJECT_DEVICE_LAYOUT
+    | MEMORY_CONTROL_RIGHT_CANCEL_DEVICE_LAYOUT
+    | MEMORY_CONTROL_RIGHT_OBSERVE_DEVICE_LAYOUT
+    | MEMORY_CONTROL_RIGHT_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE;
+pub const MEMORY_CONTROL_PROJECT_DESCRIPTOR_WORDS: usize = 5;
+pub const MEMORY_CONTROL_RESERVATION_DESCRIPTOR_WORDS: usize = 2;
+pub const MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS: usize =
+    MEMORY_CONTROL_PROJECT_DESCRIPTOR_WORDS;
+pub const MEMORY_CONTROL_DEVICE_LAYOUT_FLAG_WRITABLE: u64 = 1 << 0;
+pub const MEMORY_CONTROL_PAGE_BYTES: u64 = 4096;
+
+pub const fn is_memory_control_operation(operation: OperationId) -> bool {
+    operation.0 >= MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT.0
+        && operation.0 <= MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE.0
+}
+
 /// BootMonotonic Clock v1 is a normal typed Clock interface, not a new authority handle.
 pub const BOOT_MONOTONIC_CLOCK_INTERFACE_ID: [u64; 2] =
     [0x534f_5342_4d43_4c4b, 0x0000_0000_0000_0001];
@@ -341,6 +375,282 @@ impl VirtualLayoutReservationId {
 
     pub const fn generation(self) -> u32 {
         (self.0 >> 32) as u32
+    }
+}
+
+/// Descriptor-local selector for one kernel AddressSpace generation. It is never a capability;
+/// the active MemoryControl binding and kernel lifecycle authority independently validate it.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MemoryControlAddressSpaceIdentity(u64);
+
+impl MemoryControlAddressSpaceIdentity {
+    pub const fn new(slot: u32, generation: u32) -> Option<Self> {
+        if generation == 0 {
+            None
+        } else {
+            Some(Self(slot as u64 | ((generation as u64) << 32)))
+        }
+    }
+
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        Self::new(raw as u32, (raw >> 32) as u32)
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+
+    pub const fn slot(self) -> u32 {
+        self.0 as u32
+    }
+
+    pub const fn generation(self) -> u32 {
+        (self.0 >> 32) as u32
+    }
+}
+
+/// Canonical descriptor payload for MemoryControl v1. The fixed register image only references
+/// an immutable Buffer; this type owns the exact little-endian word interpretation of that Buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryControlDeviceLayoutRequest {
+    Project {
+        address_space: MemoryControlAddressSpaceIdentity,
+        reservation: VirtualLayoutReservationId,
+        gva: u64,
+        length: u64,
+        writable: bool,
+    },
+    Cancel {
+        address_space: MemoryControlAddressSpaceIdentity,
+        reservation: VirtualLayoutReservationId,
+    },
+    Observe {
+        address_space: MemoryControlAddressSpaceIdentity,
+        reservation: VirtualLayoutReservationId,
+    },
+    AcknowledgeRelease {
+        address_space: MemoryControlAddressSpaceIdentity,
+        reservation: VirtualLayoutReservationId,
+    },
+}
+
+impl MemoryControlDeviceLayoutRequest {
+    pub const fn operation(self) -> OperationId {
+        match self {
+            Self::Project { .. } => MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT,
+            Self::Cancel { .. } => MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT,
+            Self::Observe { .. } => MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT,
+            Self::AcknowledgeRelease { .. } => {
+                MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE
+            }
+        }
+    }
+
+    pub const fn word_count(self) -> usize {
+        match self {
+            Self::Project { .. } => MEMORY_CONTROL_PROJECT_DESCRIPTOR_WORDS,
+            Self::Cancel { .. } | Self::Observe { .. } | Self::AcknowledgeRelease { .. } => {
+                MEMORY_CONTROL_RESERVATION_DESCRIPTOR_WORDS
+            }
+        }
+    }
+
+    pub const fn operation_units(self) -> u64 {
+        match self {
+            Self::Project { length, .. } => length / MEMORY_CONTROL_PAGE_BYTES,
+            Self::Cancel { .. } | Self::Observe { .. } | Self::AcknowledgeRelease { .. } => 1,
+        }
+    }
+
+    pub const fn to_words(self) -> [u64; MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS] {
+        match self {
+            Self::Project {
+                address_space,
+                reservation,
+                gva,
+                length,
+                writable,
+            } => [
+                address_space.raw(),
+                reservation.raw(),
+                gva,
+                length,
+                if writable {
+                    MEMORY_CONTROL_DEVICE_LAYOUT_FLAG_WRITABLE
+                } else {
+                    0
+                },
+            ],
+            Self::Cancel {
+                address_space,
+                reservation,
+            }
+            | Self::Observe {
+                address_space,
+                reservation,
+            }
+            | Self::AcknowledgeRelease {
+                address_space,
+                reservation,
+            } => [address_space.raw(), reservation.raw(), 0, 0, 0],
+        }
+    }
+
+    pub fn decode(operation: OperationId, words: &[u64]) -> Result<Self, KernelStatus> {
+        let expected_words = if operation == MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT {
+            MEMORY_CONTROL_PROJECT_DESCRIPTOR_WORDS
+        } else if operation == MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT
+            || operation == MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT
+            || operation == MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE
+        {
+            MEMORY_CONTROL_RESERVATION_DESCRIPTOR_WORDS
+        } else {
+            return Err(KernelStatus::UnsupportedOperation);
+        };
+        if words.len() != expected_words {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let address_space = MemoryControlAddressSpaceIdentity::from_raw(words[0])
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let reservation = VirtualLayoutReservationId::from_raw(words[1])
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        match operation {
+            MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT => {
+                let gva = words[2];
+                let length = words[3];
+                let flags = words[4];
+                if gva == 0
+                    || length == 0
+                    || gva % MEMORY_CONTROL_PAGE_BYTES != 0
+                    || length % MEMORY_CONTROL_PAGE_BYTES != 0
+                    || gva.checked_add(length).is_none()
+                    || flags & !MEMORY_CONTROL_DEVICE_LAYOUT_FLAG_WRITABLE != 0
+                {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+                Ok(Self::Project {
+                    address_space,
+                    reservation,
+                    gva,
+                    length,
+                    writable: flags & MEMORY_CONTROL_DEVICE_LAYOUT_FLAG_WRITABLE != 0,
+                })
+            }
+            MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT => Ok(Self::Cancel {
+                address_space,
+                reservation,
+            }),
+            MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT => Ok(Self::Observe {
+                address_space,
+                reservation,
+            }),
+            MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE => {
+                Ok(Self::AcknowledgeRelease {
+                    address_space,
+                    reservation,
+                })
+            }
+            _ => unreachable!("known MemoryControl operation was classified above"),
+        }
+    }
+}
+
+/// Stable observation phases returned by MemoryControl::ObserveDeviceLayoutReservation.
+#[repr(u64)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryControlDeviceLayoutPhase {
+    DeviceReserved = 1,
+    Prepared = 2,
+    DeviceLive = 3,
+    DeviceClosing = 4,
+    Released = 5,
+}
+
+impl MemoryControlDeviceLayoutPhase {
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        match raw {
+            1 => Some(Self::DeviceReserved),
+            2 => Some(Self::Prepared),
+            3 => Some(Self::DeviceLive),
+            4 => Some(Self::DeviceClosing),
+            5 => Some(Self::Released),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryControlDeviceLayoutObservation {
+    pub phase: MemoryControlDeviceLayoutPhase,
+    pub attachment_slot: Option<u32>,
+    pub attachment_generation: Option<u32>,
+    pub mapping_id: Option<u64>,
+}
+
+impl MemoryControlDeviceLayoutObservation {
+    pub const fn new(
+        phase: MemoryControlDeviceLayoutPhase,
+        attachment_slot: Option<u32>,
+        attachment_generation: Option<u32>,
+        mapping_id: Option<u64>,
+    ) -> Option<Self> {
+        let has_binding = matches!(
+            phase,
+            MemoryControlDeviceLayoutPhase::Prepared
+                | MemoryControlDeviceLayoutPhase::DeviceLive
+                | MemoryControlDeviceLayoutPhase::DeviceClosing
+        );
+        if has_binding {
+            if attachment_slot.is_none()
+                || !matches!(attachment_generation, Some(generation) if generation != 0)
+                || !matches!(mapping_id, Some(mapping) if mapping != 0)
+            {
+                return None;
+            }
+        } else if attachment_slot.is_some()
+            || attachment_generation.is_some()
+            || mapping_id.is_some()
+        {
+            return None;
+        }
+        Some(Self {
+            phase,
+            attachment_slot,
+            attachment_generation,
+            mapping_id,
+        })
+    }
+
+    pub const fn to_result_words(self) -> [u64; 3] {
+        let attachment = match (self.attachment_slot, self.attachment_generation) {
+            (Some(slot), Some(generation)) => slot as u64 | ((generation as u64) << 32),
+            _ => 0,
+        };
+        let mapping = match self.mapping_id {
+            Some(mapping) => mapping,
+            None => 0,
+        };
+        [self.phase as u64, attachment, mapping]
+    }
+
+    pub const fn from_result_words(words: [u64; 3]) -> Option<Self> {
+        let phase = match MemoryControlDeviceLayoutPhase::from_raw(words[0]) {
+            Some(phase) => phase,
+            None => return None,
+        };
+        let attachment_slot = if words[1] == 0 {
+            None
+        } else {
+            Some(words[1] as u32)
+        };
+        let attachment_generation = if words[1] == 0 {
+            None
+        } else {
+            Some((words[1] >> 32) as u32)
+        };
+        let mapping_id = if words[2] == 0 { None } else { Some(words[2]) };
+        Self::new(phase, attachment_slot, attachment_generation, mapping_id)
     }
 }
 
@@ -1893,6 +2203,16 @@ fn decode_cap_invoke(words: [u64; 7]) -> Result<DecodedKernelRequest, KernelStat
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
+        (HandleType::MemoryControl, operation)
+            if is_memory_control_operation(operation)
+                && (control.mode() != InvokeMode::Blocking
+                    || control.inline_count() != 0
+                    || control.attachment_count() != 0
+                    || !has_finite_deadline
+                    || descriptor == RawHandle::INVALID) =>
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         _ => {}
     }
 
@@ -2088,21 +2408,115 @@ mod tests {
     }
 
     #[test]
-    fn v3_handle_type_partitions_are_exact_and_reserved_tags_fail_closed() {
+    fn v4_handle_type_partitions_are_exact_and_reserved_tags_fail_closed() {
         assert_eq!(HandleType::EnvView as u16, 18);
         assert_eq!(HandleType::Device as u16, 19);
+        assert_eq!(HandleType::MemoryControl as u16, 20);
         assert_eq!(HandleType::BootMemoryHandoff as u16, 32);
         assert_eq!(HandleType::from_tag(18), Some(HandleType::EnvView));
         assert_eq!(HandleType::from_tag(19), Some(HandleType::Device));
+        assert_eq!(HandleType::from_tag(20), Some(HandleType::MemoryControl));
         assert_eq!(
             HandleType::from_tag(32),
             Some(HandleType::BootMemoryHandoff)
         );
-        assert_eq!(HandleType::from_tag(20), None);
+        assert_eq!(HandleType::from_tag(21), None);
         assert_eq!(HandleType::from_tag(31), None);
         assert_eq!(HandleType::from_tag(33), None);
         assert_eq!(HandleType::from_tag(63), None);
         assert_eq!(HandleType::from_tag(64), None);
+    }
+
+    #[test]
+    fn memory_control_descriptors_and_observations_are_canonical() {
+        let address_space = MemoryControlAddressSpaceIdentity::new(7, 11).unwrap();
+        let reservation = VirtualLayoutReservationId::new(5, 9).unwrap();
+        let project = MemoryControlDeviceLayoutRequest::Project {
+            address_space,
+            reservation,
+            gva: 0x4000_0000,
+            length: 3 * MEMORY_CONTROL_PAGE_BYTES,
+            writable: true,
+        };
+        let words = project.to_words();
+        assert_eq!(project.word_count(), 5);
+        assert_eq!(project.operation_units(), 3);
+        assert_eq!(
+            MemoryControlDeviceLayoutRequest::decode(project.operation(), &words),
+            Ok(project)
+        );
+        assert_eq!(
+            MemoryControlDeviceLayoutRequest::decode(project.operation(), &words[..4]),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut malformed = words;
+        malformed[4] = 2;
+        assert_eq!(
+            MemoryControlDeviceLayoutRequest::decode(project.operation(), &malformed),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+
+        for request in [
+            MemoryControlDeviceLayoutRequest::Cancel {
+                address_space,
+                reservation,
+            },
+            MemoryControlDeviceLayoutRequest::Observe {
+                address_space,
+                reservation,
+            },
+            MemoryControlDeviceLayoutRequest::AcknowledgeRelease {
+                address_space,
+                reservation,
+            },
+        ] {
+            let words = request.to_words();
+            assert_eq!(request.word_count(), 2);
+            assert_eq!(request.operation_units(), 1);
+            assert_eq!(
+                MemoryControlDeviceLayoutRequest::decode(request.operation(), &words[..2]),
+                Ok(request)
+            );
+            assert_eq!(
+                MemoryControlDeviceLayoutRequest::decode(request.operation(), &words),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+        assert_eq!(
+            MemoryControlDeviceLayoutRequest::decode(OperationId(9), &words[..2]),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+
+        let reserved = MemoryControlDeviceLayoutObservation::new(
+            MemoryControlDeviceLayoutPhase::DeviceReserved,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            MemoryControlDeviceLayoutObservation::from_result_words(reserved.to_result_words()),
+            Some(reserved)
+        );
+        let live = MemoryControlDeviceLayoutObservation::new(
+            MemoryControlDeviceLayoutPhase::DeviceLive,
+            Some(3),
+            Some(7),
+            Some(13),
+        )
+        .unwrap();
+        assert_eq!(
+            MemoryControlDeviceLayoutObservation::from_result_words(live.to_result_words()),
+            Some(live)
+        );
+        assert!(MemoryControlDeviceLayoutObservation::new(
+            MemoryControlDeviceLayoutPhase::DeviceLive,
+            None,
+            None,
+            None,
+        )
+        .is_none());
+        assert!(MemoryControlDeviceLayoutObservation::from_result_words([1, 1, 0]).is_none());
     }
 
     #[test]
@@ -2144,7 +2558,7 @@ mod tests {
     }
 
     #[test]
-    fn audit_and_reentrancy_statuses_remain_exact_v3_transport_errors() {
+    fn audit_and_reentrancy_statuses_remain_exact_v4_transport_errors() {
         assert_eq!(KernelStatus::AuditUnavailable as u64, 20);
         assert_eq!(
             KernelStatus::from_raw(20),
@@ -2606,6 +3020,75 @@ mod tests {
                 Err(KernelStatus::InvalidDescriptor)
             );
         }
+    }
+
+    #[test]
+    fn request_decoder_enforces_memory_control_register_shape() {
+        let control = RawHandle::new(7, 3, HandleType::MemoryControl).unwrap();
+        let descriptor = RawHandle::new(8, 3, HandleType::Buffer).unwrap();
+        for operation in [
+            MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT,
+            MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT,
+            MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT,
+            MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
+        ] {
+            let invoke = CapInvokeControl::new(operation, InvokeMode::Blocking, 0, 0).unwrap();
+            let canonical = [control.raw(), invoke.raw(), 100, 7, 0, 0, descriptor.raw()];
+            assert!(matches!(
+                decode_request(
+                    KernelCall::CapInvoke as u64,
+                    TrapRequestWords { words: canonical },
+                ),
+                Ok(DecodedKernelRequest::CapInvoke(_))
+            ));
+            for malformed in [
+                [control.raw(), invoke.raw(), 100, 0, 0, 0, descriptor.raw()],
+                [control.raw(), invoke.raw(), 100, 7, 0, 0, 0],
+                [
+                    control.raw(),
+                    CapInvokeControl::new(operation, InvokeMode::Blocking, 1, 0)
+                        .unwrap()
+                        .raw(),
+                    100,
+                    7,
+                    1,
+                    0,
+                    descriptor.raw(),
+                ],
+                [
+                    control.raw(),
+                    CapInvokeControl::new(operation, InvokeMode::Blocking, 0, 1)
+                        .unwrap()
+                        .raw(),
+                    100,
+                    7,
+                    0,
+                    0,
+                    descriptor.raw(),
+                ],
+            ] {
+                assert_eq!(
+                    decode_request(
+                        KernelCall::CapInvoke as u64,
+                        TrapRequestWords { words: malformed },
+                    ),
+                    Err(KernelStatus::InvalidDescriptor)
+                );
+            }
+        }
+
+        // Unknown operation remains a provider-level UnsupportedOperation decision; the shared
+        // register decoder only owns exact shapes for the four v1 operations.
+        let unknown = CapInvokeControl::new(OperationId(5), InvokeMode::Blocking, 0, 0).unwrap();
+        assert!(matches!(
+            decode_request(
+                KernelCall::CapInvoke as u64,
+                TrapRequestWords {
+                    words: [control.raw(), unknown.raw(), 100, 7, 0, 0, descriptor.raw(),],
+                },
+            ),
+            Ok(DecodedKernelRequest::CapInvoke(_))
+        ));
     }
 
     #[test]
