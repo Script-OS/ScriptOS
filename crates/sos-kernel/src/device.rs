@@ -7,6 +7,7 @@
 //! host-testable composite；正式 4KiB G-stage、IOMMU-or-bounce backend、私有 SBI
 //! transport 和 production CapInvoke adapter 仍待后续闭合。
 
+use crate::boot_generation_ledger::DeviceGatewayOperationAuthority;
 use crate::capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef};
 use crate::fault::{
     PreparedResidentDmaPin, ResidentDmaBackingFact, ResidentPageAuthority,
@@ -236,40 +237,23 @@ impl DeviceActivationPermitSlot {
     }
 }
 
-/// resource-service policy permit 的 bounded authority。gateway operation id 由本
-/// arena 单调铸造，VU/policy payload 都不能指定；0 表示命名空间已经耗尽。
+/// Resource-service policy permit bounded authority. It owns permit generations only; the shared
+/// BootGeneration operation namespace is deliberately separate.
 pub struct DeviceActivationPermitArena<const N: usize> {
     slots: [DeviceActivationPermitSlot; N],
-    next_gateway_operation: u64,
 }
 
 impl<const N: usize> DeviceActivationPermitArena<N> {
-    /// production BootGeneration 必须提供一个严格高于该 workspace/resource
-    /// generation 历史 operation 的持久化 floor；不能在 VS kernel restart 后
-    /// 静默从 1 重新开始。
-    #[allow(dead_code)] // D114 BootGeneration device-operation floor 尚未接线。
-    pub(crate) const fn from_gateway_operation_floor(first: u64) -> Option<Self> {
+    pub(crate) const fn new() -> Self {
         assert!(N <= u32::MAX as usize);
-        if first == 0 {
-            return None;
-        }
-        Some(Self {
+        Self {
             slots: [DeviceActivationPermitSlot::fresh(); N],
-            next_gateway_operation: first,
-        })
-    }
-
-    #[cfg(test)]
-    pub const fn new() -> Self {
-        assert!(N <= u32::MAX as usize);
-        match Self::from_gateway_operation_floor(1) {
-            Some(arena) => arena,
-            None => unreachable!(),
         }
     }
 
     pub(crate) fn seal(
         &mut self,
+        operations: &mut DeviceGatewayOperationAuthority,
         policy: DeviceActivationPolicyReceipt,
         driver: DeviceActivationPrincipal,
         physical_device: PhysicalDeviceId,
@@ -301,7 +285,7 @@ impl<const N: usize> DeviceActivationPermitArena<N> {
             DeviceActivationPermitSlot::Vacant { next_generation } => next_generation,
             _ => unreachable!("selected activation permit slot must be vacant"),
         };
-        let operation = self.take_gateway_operation()?;
+        let operation = operations.mint()?;
         self.slots[slot] = DeviceActivationPermitSlot::Prepared {
             generation,
             activation: PreparedDeviceActivation {
@@ -316,22 +300,6 @@ impl<const N: usize> DeviceActivationPermitArena<N> {
         };
         DeviceActivationPermitId::new(slot as u32, generation)
             .ok_or(KernelStatus::ResourceExhausted)
-    }
-
-    /// Boot and post-start activation share one persistent operation namespace. The boot
-    /// composite immediately binds the returned id into its exact Device reservation; merely
-    /// minting this id grants no device or lease authority.
-    pub(crate) fn mint_boot_gateway_operation(
-        &mut self,
-    ) -> Result<DeviceGatewayOperationId, KernelStatus> {
-        self.take_gateway_operation()
-    }
-
-    fn take_gateway_operation(&mut self) -> Result<DeviceGatewayOperationId, KernelStatus> {
-        let operation = DeviceGatewayOperationId::new(self.next_gateway_operation)
-            .ok_or(KernelStatus::ResourceExhausted)?;
-        self.next_gateway_operation = self.next_gateway_operation.checked_add(1).unwrap_or(0);
-        Ok(operation)
     }
 
     pub(crate) fn prepared(
@@ -455,7 +423,6 @@ impl<const N: usize> DeviceActivationPermitArena<N> {
     }
 }
 
-#[cfg(test)]
 impl<const N: usize> Default for DeviceActivationPermitArena<N> {
     fn default() -> Self {
         Self::new()
@@ -3385,8 +3352,8 @@ mod tests {
         devices
             .bind_boot_initial_handle_table(device, table)
             .unwrap();
-        let mut operations = DeviceActivationPermitArena::<1>::new();
-        let operation = operations.mint_boot_gateway_operation().unwrap();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(1).unwrap();
+        let operation = operations.mint().unwrap();
         let wrong_class = PhysicalDeviceResolution::new(
             spec.platform_resource_digest,
             resolution.physical_device(),
@@ -3475,8 +3442,8 @@ mod tests {
         devices
             .bind_boot_initial_handle_table(first, table)
             .unwrap();
-        let mut operations = DeviceActivationPermitArena::<1>::new();
-        let operation = operations.mint_boot_gateway_operation().unwrap();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(1).unwrap();
+        let operation = operations.mint().unwrap();
         devices
             .bind_boot_activation_attempt(
                 first,
@@ -3514,8 +3481,10 @@ mod tests {
                 .unwrap();
         let physical = PhysicalDeviceId::new(3, 4).unwrap();
         let mut permits = DeviceActivationPermitArena::<1>::new();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(41).unwrap();
         let permit = permits
             .seal(
+                &mut operations,
                 policy,
                 activation_principal(driver),
                 physical,
@@ -3526,7 +3495,7 @@ mod tests {
         let prepared = permits.prepared(permit, service).unwrap();
         assert_eq!(prepared.driver.caller.process, driver);
         assert_eq!(prepared.physical_device, physical);
-        assert_eq!(prepared.gateway_operation.raw(), 1);
+        assert_eq!(prepared.gateway_operation.raw(), 41);
         assert!(matches!(
             permits.prepared(permit, process(9)),
             Err(KernelStatus::OperationDenied)
@@ -3554,6 +3523,7 @@ mod tests {
                 .unwrap();
         let next = permits
             .seal(
+                &mut operations,
                 next_policy,
                 activation_principal(driver),
                 physical,
@@ -3568,7 +3538,7 @@ mod tests {
                 .unwrap()
                 .gateway_operation
                 .raw(),
-            2
+            42
         );
         permits.abort(next).unwrap();
         permits.abort(next).unwrap();
@@ -3584,8 +3554,10 @@ mod tests {
                 .unwrap();
         let physical = PhysicalDeviceId::new(3, 4).unwrap();
         let mut permits = DeviceActivationPermitArena::<2>::new();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(9).unwrap();
         assert!(matches!(
             permits.seal(
+                &mut operations,
                 unknown_rights_policy,
                 activation_principal(driver),
                 physical,
@@ -3599,6 +3571,7 @@ mod tests {
                 .unwrap();
         assert!(matches!(
             permits.seal(
+                &mut operations,
                 transferable_policy,
                 activation_principal(driver),
                 physical,
@@ -3607,6 +3580,36 @@ mod tests {
             ),
             Err(KernelStatus::InvalidDescriptor)
         ));
+        let valid_policy =
+            DeviceActivationPolicyReceipt::from_trusted_policy(activation_principal(service), 7)
+                .unwrap();
+        let permit = permits
+            .seal(
+                &mut operations,
+                valid_policy,
+                activation_principal(driver),
+                physical,
+                1,
+                activation_grant(DEVICE_CONTROL, 0),
+            )
+            .unwrap();
+        assert_eq!(
+            permits
+                .prepared(permit, service)
+                .unwrap()
+                .gateway_operation
+                .raw(),
+            9
+        );
+    }
+
+    #[test]
+    fn device_gateway_operation_namespace_never_wraps() {
+        assert!(DeviceGatewayOperationAuthority::from_floor_for_test(0).is_none());
+        let mut operations =
+            DeviceGatewayOperationAuthority::from_floor_for_test(u64::MAX).unwrap();
+        assert_eq!(operations.mint().unwrap().raw(), u64::MAX);
+        assert_eq!(operations.mint(), Err(KernelStatus::ResourceExhausted));
     }
 
     fn pin(driver: ObjectRef, kind: PinnedDmaKind) -> PinnedDmaBufferReceipt {

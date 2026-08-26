@@ -48,6 +48,14 @@ operation 高水位取 checked `max + 1`；`Bound` 固定该值，`Frozen` 联�
 floor 的请求统一按 stale 拒绝。floor 或高水位耗尽使本次 inventory terminal Failed，禁止回绕、
 重置为1或另建序号服务。
 
+SoS 侧这份命名空间固定由 `BootGenerationLedger` 模块内的
+`DeviceGatewayOperationAuthority` 表达。ledger 只有在提交 exact
+`InventoryFrozenReceipt` 后才能签发一次；第二次签发、`SourceReleasePending` 前提前签发、zero floor
+和耗尽后回绕都失败。authority不是Handle、不可复制，也没有production raw-floor构造器；boot
+activation与post-start activation已经共同从它取号。MMIO/DMA/revoke composite在首次跨层副作用前也
+必须把新号写入各自typed journal，重试读取原号，不能让CapInvoke payload、resource service或局部
+arena携带另一个counter。后几类consumer完成迁移前production Device operation入口继续关闭。
+
 `Frozen` 是该 machine boot attempt 的资源发布线性化点，只能在以下事实全部成立后提交：同一
 generation 的全部 root 已形成联合 resident materialization receipt；HiveBase 已 exact-idempotent
 关闭并回收同一 source lease/boot reader；`BootMachinePolicy`、唯一 block resource与动态 geometry、

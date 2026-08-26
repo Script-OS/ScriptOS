@@ -11415,6 +11415,7 @@ pub(crate) mod testutil {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boot_generation_ledger::DeviceGatewayOperationAuthority;
     use crate::capability::prepare_initial_handles;
     use crate::device::{
         DeviceActivationPermitArena, DeviceActivationPolicyReceipt, DeviceClass, DeviceLeaseId,
@@ -13697,8 +13698,16 @@ mod tests {
         let policy = DeviceActivationPolicyReceipt::from_trusted_policy(principal, 41).unwrap();
         let physical = PhysicalDeviceId::new(2, 3).unwrap();
         let mut permits = DeviceActivationPermitArena::<2>::new();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(90).unwrap();
         let permit = permits
-            .seal(policy, principal, physical, 1, grant(DEVICE_CONTROL, 0))
+            .seal(
+                &mut operations,
+                policy,
+                principal,
+                physical,
+                1,
+                grant(DEVICE_CONTROL, 0),
+            )
             .unwrap();
         let mut objects = Objects::new();
         let mut gateway = DeviceLeaseGateway::new(ActivationTransport {
@@ -13719,7 +13728,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(outcome.policy_revision, 41);
-        assert_eq!(outcome.gateway_operation.raw(), 1);
+        assert_eq!(outcome.gateway_operation.raw(), 90);
         assert_eq!(outcome.lease_epoch, 13);
         assert_eq!(
             auth.handles(driver_and_resource_service)
@@ -13777,8 +13786,16 @@ mod tests {
         let policy = DeviceActivationPolicyReceipt::from_trusted_policy(principal, 42).unwrap();
         let physical = PhysicalDeviceId::new(3, 4).unwrap();
         let mut permits = DeviceActivationPermitArena::<1>::new();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(100).unwrap();
         let permit = permits
-            .seal(policy, principal, physical, 1, grant(DEVICE_CONTROL, 0))
+            .seal(
+                &mut operations,
+                policy,
+                principal,
+                physical,
+                1,
+                grant(DEVICE_CONTROL, 0),
+            )
             .unwrap();
         let mut objects = Objects::new();
         let mut gateway = DeviceLeaseGateway::new(ActivationTransport {

@@ -877,11 +877,15 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   D124现代Version=2 MMIO negotiation/config/queue/reset/interrupt机制已从HiveBase adapter抽成
   唯一`no_std` `virtio-block-core`；HiveBase与未来VU driver复用它，但Device/MMIO/DMA/interrupt/
   protected-LBA authority仍只存在于各自外层，冻结的Version=1 `virtio-blk`不兼容重导出。
+  D121 Frozen receipt中的inclusive resource-operation floor现由`BootGenerationLedger`一次性签发为
+  唯一`DeviceGatewayOperationAuthority`；raw-floor production构造不存在，boot与post-start
+  activation共用该counter，permit arena只管理permit generation。MMIO/DMA/revoke仍须把裸operation
+  参数缝收束为“本地preflight后mint并持久写入typed journal、exact retry复用”才能开放production入口。
   以上均为 host mechanism；
   后续 activation slice 已加入 HiveBase bounded lease authority、authenticated VS→HS
   gateway transport、kernel one-shot activation permit、live `SealedCaller`/AddressSpace
   联结、失败回滚和幂等 consumed result；rollback 无法确认会使 gateway generation
-  fail-closed。D121 Frozen inventory、BootGeneration-scoped operation-id floor、正式
+  fail-closed。production owner对D121 Frozen inventory/唯一operation authority的持有、正式
   G-stage backend/SBI gateway、MM pin production transport、interrupt 与 SYSTEM Endpoint/Buffer production
   adapter仍是 DEV-1 剩余项；device-only VS PTE 与 host aperture composite 见下方后续切片。
 - **Progress（2026-08-24，D121 inventory/consumer slice）**：HiveBase 已形成唯一的

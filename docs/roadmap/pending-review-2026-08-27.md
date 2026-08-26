@@ -1106,3 +1106,25 @@ root等待Device/transport、Device route又等待owner的闭环。
 PhysicalDevice、reservation、LBA policy与source closure，未来VU driver则持DeviceHandle、SYSTEM MM
 pin与Buffer adapter。core接受的queue device address只是已验证placement，不是DMA grant。冻结的
 Version=1 `virtio-blk`不重导出、不调用新core，并在C7随旧runtime删除。
+
+## 49. Device gateway operation id 只有一个代际命名空间
+
+继续审计DEV-1时发现，原实现把`next_gateway_operation`放在
+`DeviceActivationPermitArena`中，但MMIO map/unmap、DMA pin/bind/unpin和revoke也使用同一种
+`DeviceGatewayOperationId`。如果每类局部arena各自从floor起号，就会在同一BootGeneration内产生重复
+identity；如果production composite继续接受裸operation参数，又会把防重放边界退回调用约定。
+
+定稿如下：
+
+- 唯一counter属于`BootGenerationLedger`签发的`DeviceGatewayOperationAuthority`，不属于Device、
+  permit、MM或adapter；
+- 只能从exact `InventoryFrozenReceipt.resource_operation_floor`按inclusive语义初始化，每代最多签发
+  一次。`SourceReleasePending`时签发、重复签发、zero floor和`u64`耗尽全部失败；
+- authority不是Handle、不可复制、不进Native ABI。production不存在raw-floor构造器；测试构造器只在
+  `cfg(test)`中；
+- activation permit arena只保留slot/generation，seal时借用同一authority取号。boot reserved Device与
+  post-start resource-service activation因此已经共享一个counter；
+- 取号不是授权。事务要先完成本地无副作用preflight，再把operation固化进exact typed journal，随后
+  才能触碰HiveBase；重试复用journal中的同号，不能再mint；
+- MMIO/DMA/revoke当前host mechanism仍带裸operation接缝，下一批必须按同一规则迁移。在此之前
+  production Device CapInvoke与private SBI接线继续关闭，不能把本次authority收口写成DEV-1完成。

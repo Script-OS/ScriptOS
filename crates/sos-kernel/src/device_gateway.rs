@@ -4,6 +4,7 @@
 //! policy permit 与 live `SealedCaller`，再调用 [`DeviceLeaseGateway::acquire`]；返回的
 //! physical grant 仍需与本地 Process/AddressSpace 联结，不能直接成为 DeviceHandle。
 
+use crate::boot_generation_ledger::DeviceGatewayOperationAuthority;
 use crate::capability::{ObjectAccess, ObjectRef};
 use crate::device::{
     DeviceActivationOutcome, DeviceActivationPermitArena, DeviceActivationPermitId,
@@ -568,12 +569,11 @@ pub(crate) fn activate_device<
 /// table remains byte-for-byte unchanged for the outer StartCommit.
 pub(crate) fn activate_boot_reserved_device<
     T: DeviceGatewayTransport,
-    const ACTIVATION_PERMITS: usize,
     const DEVICES: usize,
     const DEVICE_ATTACHMENTS: usize,
 >(
     gateway: &mut DeviceLeaseGateway<T>,
-    operations: &mut DeviceActivationPermitArena<ACTIVATION_PERMITS>,
+    operations: &mut DeviceGatewayOperationAuthority,
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     device: ObjectRef,
 ) -> Result<ObjectRef, KernelStatus> {
@@ -587,7 +587,7 @@ pub(crate) fn activate_boot_reserved_device<
         Some((operation, resolution)) => (operation, resolution, false),
         None => {
             let resolution = gateway.resolve_resource(spec.platform_resource_digest)?;
-            let operation = operations.mint_boot_gateway_operation()?;
+            let operation = operations.mint()?;
             devices.bind_boot_activation_attempt(device, operation, resolution)?;
             (operation, resolution, true)
         }
@@ -1301,7 +1301,7 @@ mod tests {
     #[test]
     fn boot_activation_reuses_the_stable_device_and_reconciles_the_same_operation() {
         let (mut gateway, _) = fake(false);
-        let mut operations = DeviceActivationPermitArena::<1>::new();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(41).unwrap();
         let mut devices = DeviceAuthority::<2, 2>::new();
         let device = reserve_boot_device(&mut devices);
         gateway.transport.malformed_window = true;
@@ -1312,7 +1312,7 @@ mod tests {
         );
         assert!(gateway.reconciliation_required());
         let (operation, resolution) = devices.boot_activation_attempt(device).unwrap().unwrap();
-        assert_eq!(operation.raw(), 1);
+        assert_eq!(operation.raw(), 41);
         assert_eq!(resolution.physical_device(), gateway.transport.physical);
         assert_eq!(devices.binding(device), Err(KernelStatus::StalePermit));
 

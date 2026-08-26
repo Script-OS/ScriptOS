@@ -216,6 +216,14 @@ boot与post-boot activation必须共享同一个由本代持久resource-operatio
 resolution；attempt一旦绑定，恢复必须使用保存的physical id/resource revision/class/isolation/interface，
 不能用后来重新解析的结果改写旧operation的含义。
 
+唯一counter归 `BootGenerationLedger` 模块签发的 `DeviceGatewayOperationAuthority` 所有，而不归
+DeviceHandle、activation permit arena、MMIO adapter或MM pin authority所有。它只消费exact
+`InventoryFrozenReceipt`中的inclusive floor且每代最多签发一次；activation permit arena只管理permit
+slot/generation。取号本身没有副作用，也不授权gateway调用；每个事务必须先完成全部本地preflight，
+再把号固化到自己的Prepared/reconciliation record，之后才可触碰HiveBase。发生重试时从record取回
+同号，绝不再次mint。当前boot与post-start activation机制已按这条边界接线；MMIO/DMA/revoke仍须在
+production入口开放前删除raw operation参数缝并接入各自typed journal。
+
 gateway reconciliation不是一个永久关闭所有设备激活的全局bool，而是exact operation owner。若prepare/
 commit后的完整grant读取或exact abort结果不确定，gateway与reservation同时保留同一operation；其他
 operation零副作用拒绝，恢复任务只可用该operation重发幂等prepare/read/abort。恢复结果只有三类：
@@ -586,7 +594,7 @@ backing pin 与 Device attachment 四份真值；receipt 必须 live-resolve，�
 kernel pin/resident recycle ledger、HiveBase backing-pin authority、opaque shared grant 和
 可重试 pin/unpin composite 已有 host/cross 证据；malformed HS grant 会 quarantine，HS
 terminal release 失败保留 kernel tombstone 且不发生 pin ABA。它们尚未
-获得 D121 Frozen inventory、BootGeneration-scoped operation-id floor、正式 4KiB G-stage
+获得production BootGeneration owner对Frozen receipt/唯一operation authority的持续持有、正式 4KiB G-stage
 backend/IOMMU-or-bounce implementation、private SBI transport 与 production SYSTEM
 resource-service/Memory/Buffer Endpoint adapter；interrupt route 与 production
 CapInvoke adapter 也仍未接线。这些缺口
@@ -596,7 +604,7 @@ D121 inventory/consumer 切片随后已把 RAM/hart/device 的平台输入收束
 `PlatformInventory`，并以局部构建、完整验证、一次发布的方式进入 `Discovered`。device
 authority 只按 inventory exact node 建立 UART/virtio physical records，空 virtio transport
 保留事实但不生成 PhysicalDevice；gateway 在 `Frozen` 前统一返回 WrongState。这个切片
-没有改变上一段的完成判定：BootGeneration bind/freeze、unknown nonzero device 的显式
+没有改变上一段的完成判定：BootGeneration bind/freeze的production owner接线、unknown nonzero device 的显式
 最终分类、config/resource revision、正式 G-stage/backend pin transport、interrupt route 和
 SYSTEM Endpoint/Buffer adapter 仍缺失；新 MMIO authority 不接旧 2MiB runtime，旧 VU
 全局 MMIO 映射仍只由冻结回归路径持有并等待 C7 删除。

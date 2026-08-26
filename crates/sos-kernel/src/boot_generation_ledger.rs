@@ -7,6 +7,7 @@
 use shared::{
     boot_bundle::{BootBundleSourceRollbackReceipt, MAX_BOOT_ROOTS},
     boot_kernel::boot_generation_materialized_digest,
+    device_gateway::DeviceGatewayOperationId,
     kernel_abi::{
         HandleType, KernelStatus, START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_MASK,
         START_PERMIT_READY_TERMINAL,
@@ -80,6 +81,39 @@ pub enum BootGenerationLedgerError {
     UnknownRootProcess,
     InvalidRollbackReceipt,
     WaitAuthorityRejected(KernelStatus),
+}
+
+/// BootGeneration-scoped device/resource operation namespace. It is issued exactly once from the
+/// authenticated Frozen-inventory floor and shared by boot activation, post-start activation,
+/// MMIO, DMA and revoke transactions. An operation becomes retry state only after its owning
+/// transaction has persisted it; the number itself grants no device authority.
+#[must_use = "the unique device operation namespace must remain owned for the BootGeneration"]
+pub(crate) struct DeviceGatewayOperationAuthority {
+    next_operation: u64,
+}
+
+impl DeviceGatewayOperationAuthority {
+    const fn from_inventory_floor(first: u64) -> Option<Self> {
+        if first == 0 {
+            None
+        } else {
+            Some(Self {
+                next_operation: first,
+            })
+        }
+    }
+
+    pub(crate) fn mint(&mut self) -> Result<DeviceGatewayOperationId, KernelStatus> {
+        let operation = DeviceGatewayOperationId::new(self.next_operation)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        self.next_operation = self.next_operation.checked_add(1).unwrap_or(0);
+        Ok(operation)
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn from_floor_for_test(first: u64) -> Option<Self> {
+        Self::from_inventory_floor(first)
+    }
 }
 
 /// Opaque evidence that the one boot materializer journal held every authority reservation needed
@@ -930,6 +964,7 @@ pub struct BootGenerationLedger {
     roots: [Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS],
     resident_receipt: Option<BootResidentMaterializationReceipt>,
     inventory_frozen: Option<BootInventoryFrozenReceipt>,
+    device_operations_issued: bool,
     last_source_rollback_receipt: Option<BootBundleSourceRollbackReceipt>,
     last_inventory_failed_receipt: Option<BootInventoryFailedReceipt>,
     pm_handoff: Option<BootPmHandoffReceipt>,
@@ -964,6 +999,7 @@ impl BootGenerationLedger {
             roots: [None; MAX_BOOT_ROOTS],
             resident_receipt: None,
             inventory_frozen: None,
+            device_operations_issued: false,
             last_source_rollback_receipt: None,
             last_inventory_failed_receipt: None,
             pm_handoff: None,
@@ -1319,6 +1355,35 @@ impl BootGenerationLedger {
         self.phase = BootGenerationPhase::RootsMaterialized;
         self.bump_transition();
         Ok(())
+    }
+
+    /// Issue the generation's only device/resource operation namespace from the exact inclusive
+    /// floor authenticated by the Frozen inventory terminal. The returned owner must be retained
+    /// by the production BootGeneration runtime; dropping it cannot be repaired by reissuing the
+    /// same floor because that would permit operation-id reuse.
+    pub(crate) fn issue_device_gateway_operations(
+        &mut self,
+    ) -> Result<DeviceGatewayOperationAuthority, BootGenerationLedgerError> {
+        if self.device_operations_issued
+            || !matches!(
+                self.phase,
+                BootGenerationPhase::RootsMaterialized
+                    | BootGenerationPhase::PmHandoffSealed
+                    | BootGenerationPhase::Active
+                    | BootGenerationPhase::Unhealthy
+            )
+        {
+            return Err(BootGenerationLedgerError::WrongPhase);
+        }
+        let frozen = self
+            .inventory_frozen
+            .ok_or(BootGenerationLedgerError::InvalidInventoryBinding)?;
+        let operations = DeviceGatewayOperationAuthority::from_inventory_floor(
+            frozen.resource_operation_floor(),
+        )
+        .ok_or(BootGenerationLedgerError::InvalidInventoryBinding)?;
+        self.device_operations_issued = true;
+        Ok(operations)
     }
 
     /// Allocate and bind every non-PM StartPermit wait facet before PM can become schedulable.
@@ -3404,6 +3469,7 @@ impl BootGenerationLedger {
         self.roots = [None; MAX_BOOT_ROOTS];
         self.resident_receipt = None;
         self.inventory_frozen = None;
+        self.device_operations_issued = false;
         self.pm_handoff = None;
         self.mm_handoff_fact = None;
         self.mm_handoff_digest = [0; 32];

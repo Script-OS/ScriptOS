@@ -13,14 +13,14 @@ use shared::{
 use crate::{
     boot_generation_ledger::{
         BootGenerationLedger, BootGenerationLedgerError, BootGenerationWaitCommit,
-        PreparedBootRootAbandon, PreparedBootRootStart,
+        DeviceGatewayOperationAuthority, PreparedBootRootAbandon, PreparedBootRootStart,
     },
     boot_machine_facets::{BootMachineFacetAuthority, PreparedBootMachineFacetActivation},
     boot_memory_handoff::{
         BootMemoryHandoffAuthority, BootObjectRouter, PreparedBootMemoryHandoffAbort,
     },
     capability::{ObjectAccess, ObjectRef},
-    device::{DeviceActivationPermitArena, DeviceAuthority},
+    device::DeviceAuthority,
     device_gateway::{activate_boot_reserved_device, DeviceGatewayTransport, DeviceLeaseGateway},
     endpoint::{
         BootPublicationPermitRecord, EndpointAuthority, PreparedBootEndpointPublication,
@@ -836,7 +836,6 @@ pub(crate) fn start_post_mm_root<
     const PUBLICATION_PERMITS: usize,
     const DEVICES: usize,
     const DEVICE_ATTACHMENTS: usize,
-    const ACTIVATION_PERMITS: usize,
     T: DeviceGatewayTransport,
 >(
     ledger: &mut BootGenerationLedger,
@@ -862,7 +861,7 @@ pub(crate) fn start_post_mm_root<
     handoff: &mut BootMemoryHandoffAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
-    device_operations: &mut DeviceActivationPermitArena<ACTIVATION_PERMITS>,
+    device_operations: &mut DeviceGatewayOperationAuthority,
     device_gateway: &mut DeviceLeaseGateway<T>,
     coordinator: ObjectRef,
     permit: ObjectRef,

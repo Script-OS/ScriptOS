@@ -364,6 +364,10 @@ impl BootInventoryFrozenReceipt {
         self.source_release
     }
 
+    pub(crate) const fn resource_operation_floor(self) -> u64 {
+        self.bound.facts().resource_operation_floor()
+    }
+
     pub(crate) const fn terminal_transition_sequence(self) -> u64 {
         self.terminal_transition_sequence
     }

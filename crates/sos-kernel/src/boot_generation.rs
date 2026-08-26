@@ -1627,7 +1627,7 @@ mod tests {
             BootGenerationLedger, BootGenerationLedgerError, BootGenerationMaterialization,
             BootGenerationPhase, BootGenerationRollbackReceipt, BootGenerationUnhealthyReason,
             BootPmHandoffReceipt, BootRootMaterializationReceipt, BootRootReadyFailureReceipt,
-            BootRootReadyReceipt,
+            BootRootReadyReceipt, DeviceGatewayOperationAuthority,
         },
         boot_layout::{
             prepare_boot_root_layout, BootLayoutDomain, BootLayoutEntropyDecision,
@@ -1649,7 +1649,7 @@ mod tests {
             terminate_boot_root_ready_failed,
         },
         capability::{HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
-        device::{DeviceActivationPermitArena, DeviceAuthority},
+        device::DeviceAuthority,
         device_gateway::{
             activate_boot_reserved_device, DeviceGatewayTransport, DeviceLeaseGateway,
         },
@@ -4648,6 +4648,8 @@ mod tests {
             Err(BootMaterializerError::WrongTransaction)
         );
 
+        let mut device_operations =
+            DeviceGatewayOperationAuthority::from_floor_for_test(1).unwrap();
         let denied = start_post_mm_root(
             &mut ledger,
             &mut lifecycle,
@@ -4656,7 +4658,7 @@ mod tests {
             &mut handoff,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
-            &mut DeviceActivationPermitArena::<0>::new(),
+            &mut device_operations,
             &mut DeviceLeaseGateway::new(FixtureNoopDeviceGateway),
             pm_process,
             service_permit,
@@ -5116,6 +5118,7 @@ mod tests {
         assert_eq!(ledger.health().unwrap().started_mask, 0b011);
         assert_eq!(ledger.health().unwrap().ready_mask, 0b011);
 
+        let mut device_operations = ledger.issue_device_gateway_operations().unwrap();
         let started = start_post_mm_root(
             &mut ledger,
             &mut lifecycle,
@@ -5124,7 +5127,7 @@ mod tests {
             &mut handoff,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
-            &mut DeviceActivationPermitArena::<0>::new(),
+            &mut device_operations,
             &mut DeviceLeaseGateway::new(FixtureNoopDeviceGateway),
             pm_process,
             service_permit,
@@ -5149,7 +5152,7 @@ mod tests {
             &mut handoff,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
-            &mut DeviceActivationPermitArena::<0>::new(),
+            &mut device_operations,
             &mut DeviceLeaseGateway::new(FixtureNoopDeviceGateway),
             pm_process,
             service_permit,
@@ -5474,7 +5477,7 @@ mod tests {
 
         let (transport, calls) = FixtureBootDeviceGateway::new();
         let mut device_gateway = DeviceLeaseGateway::new(transport);
-        let mut device_operations = DeviceActivationPermitArena::<1>::new();
+        let mut device_operations = ledger.issue_device_gateway_operations().unwrap();
         assert_eq!(
             activate_boot_reserved_device(
                 &mut device_gateway,
@@ -7870,6 +7873,10 @@ mod tests {
         drop(bytes);
         assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
         assert_eq!(ledger.pending_source_release(), Some(resident));
+        assert!(matches!(
+            ledger.issue_device_gateway_operations(),
+            Err(BootGenerationLedgerError::WrongPhase)
+        ));
         // A failed ecall supplies no typed terminal receipt, so the ledger simply remains pending.
         assert_eq!(ledger.pending_source_release(), Some(resident));
         let wrong_release = BootBundleSourceReleaseReceipt::new(
@@ -7896,6 +7903,13 @@ mod tests {
         ledger.acknowledge_inventory_frozen(frozen).unwrap();
         assert_eq!(ledger.phase(), BootGenerationPhase::RootsMaterialized);
         assert_eq!(ledger.pending_source_release(), None);
+        let mut operations = ledger.issue_device_gateway_operations().unwrap();
+        assert_eq!(operations.mint().unwrap().raw(), 1);
+        assert_eq!(operations.mint().unwrap().raw(), 2);
+        assert!(matches!(
+            ledger.issue_device_gateway_operations(),
+            Err(BootGenerationLedgerError::WrongPhase)
+        ));
     }
 
     #[test]
