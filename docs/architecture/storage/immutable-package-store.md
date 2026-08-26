@@ -21,9 +21,17 @@ Boot root 的 closed-world dependency/realm 事实由它的 `root_input_digest` 
 | Resource | UI、字体、模型、模板、本地化等不可变数据 |
 | Metadata | 图标、许可证和展示信息；不是授权权威 |
 | Export | 允许 consumer 从 `/deps` 看到的内容子集 |
-| ProvidedInterface | 通过 InterfaceId 暴露的进程外服务 |
+| ProvidedInterface | 通过 InterfaceId 暴露的进程外服务；versioned contract 固定 operation/request/attachment 结构边界 |
 
 独立系统命令只是“有 Entrypoint/ExecutableObject、没有自带资源树”的包形态；完整应用可以同时拥有入口、代码、资源、exports 和 provided interfaces。包形态不隐含信任等级或 SYSTEM 权限。manifest 可以保留任意生态内部布局，但必须为对象声明 hash、内容分类、loader/ABI、execute 权和 export contract；系统不得靠文件扩展名或固定路径猜测对象语义。
+
+ProvidedInterface contract 是 PackageRevision 内容身份的一部分：改变 interface revision、
+operation/mode/call-kind、request shape 或 attachment 结构上限都必须得到新的 revision。
+它不携带部署权威；CPU/内存/I/O、outstanding、deadline、realm 与最终 delegation
+ceiling 属于 AssemblyRevision 的 provider resource/capability policy。Assembler 只能从两者确定性
+求交得到 exact effective invocation policy，无解则拒绝整个装配版本；运行时不再从包 manifest
+或可变配置重算。完整安全与安装契约见
+[`kernel/ipc.md`](../kernel/ipc.md) §2.16。
 
 ### 2.12.2 下载、提升、装配与多版本
 

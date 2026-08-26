@@ -718,9 +718,17 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
     inline/descriptor shape、逐 attachment type/transfer/grant ceiling，以及
     maximum call ticks、BudgetSet/outstanding/depth decision；lookup 返回的 digest 必须进入
     invocation grant 与 audit。
-    下一实现门是完成该 mechanism，再把 BootServiceSet/Assembler 的完整 rule producer 与
+    mechanism 已完成；下一实现门是把 BootServiceSet/Assembler 的完整 rule producer 与
     `PolicySetSeal -> PublicationPermit` 联合密封接入。只有 machine profile 裸 ID 的 boot
     Endpoint 在此之前不得进入 production dispatch。
+  - **Decision（2026-08-27，policy producer 分层）**：共享 authority-free canonical schema
+    同时服务 BootServiceSet 和普通装配，但两者不共享 producer authority。boot Endpoint
+    的完整规则由 machine profile 给出并进入 BootServiceSet policy digest；普通包只在
+    PackageRevision 内声明 interface 结构边界，Assembler 与 AssemblyRevision 的 resource/
+    capability policy 确定性求交后才生成 effective set。包不能自授 CPU/内存/I/O、
+    outstanding、deadline 或最终 delegation ceiling；runtime 对已提交结果只做
+    exact-or-reject 安装，不再静默收窄。当前 formal machine 无启动期 Endpoint，因此直接
+    删除裸 ID 路径，不增加 deny-all 占位或测试兼容旁路。
   - formal `cap_invoke` 已按 handle type/mode 分发 Endpoint 的 Start/Send/
     Receive 内部 mechanism；meta Close 仍走共用 dispatcher 并经 IpcObjectRouter
     释放引用；新 Invocation/Reply wire 与两条copyout都须等待上述原子 sink并保持

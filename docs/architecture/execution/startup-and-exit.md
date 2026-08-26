@@ -803,7 +803,11 @@ grant revocation domain 由 EndpointAuthority 从 actual Endpoint ObjectRef/gene
 assembler 和调用方不得自报 `RevocationStamp`。Endpoint publication fact 则分层固定：provider
 Process/package/workspace 来自 exact boot draft；interface id/revision 来自 provider intent；
 operation-set、invocation-policy 与 trampoline profile 由 machine policy 对完整 provider grant
-request 返回，并随 semantic proof 冻结，materializer 不得在启动时重查可变 profile。Endpoint
+request 返回；profile 同时必须携带非空、canonical 的完整 invocation rule set，该集合进入
+BootServiceSet policy digest 并随 semantic proof 冻结，materializer 不得在启动时重查可变
+profile。materializer 必须先向 exact-generation immutable registry 原子安装全集并取得
+`PolicySetSeal`，publication permit 再把该 seal 与 actual Endpoint、provider 和 draft 共同密封；
+仅有 operation/policy 裸 ID 的 profile 不得进入生产发布。Endpoint
 在 source 仍受保护时，materializer 必须把该 profile、actual Endpoint 与 move-only provider
 `BootRootLaunchDraft` 密封进现有一次性 `PublicationPermitArena`；不得把 profile 裸抄到一个
 source-release 后仍可任意复用的配置表，也不得伪造尚未 Live 的 `SealedCaller`。Endpoint 在 root

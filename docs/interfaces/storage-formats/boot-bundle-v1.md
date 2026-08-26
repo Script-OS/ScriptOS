@@ -553,13 +553,18 @@ Endpoint `resource_key` 只命名本 BootGeneration 内的一个连接对象，�
 上限），不能退化成“预留时看过、运行时仍使用全局最大值”的计数。
 
 boot bytes 不编码 runtime `EndpointPublication` 的 Process/package/workspace，也不编码
-`RevocationStamp`。前者的身份部分由 provider root draft 派生；operation-set、invocation-policy
-与 trampoline 由 machine policy 对完整 provider `BootInitialHandleGrantRequest` 返回非零 profile，
+`RevocationStamp`。前者的身份部分由 provider root draft 派生；operation-set、invocation-policy、
+完整 canonical invocation rule set 与 trampoline 由 machine policy 对完整 provider
+`BootInitialHandleGrantRequest` 返回非零 profile，
 并与 semantic approval 一起冻结；后者由 EndpointAuthority 从实际 Endpoint generation 铸造。
-这些 profile 值不是 capability，也不能脱离 source transaction复用。Endpoint 在 source release
+规则使用跨层共享的 authority-free schema，machine profile 的完整内容进入
+BootServiceSet policy digest；磁盘不得为它供值。这些 profile 事实不是 capability，也不能
+脱离 source transaction复用。Endpoint 在 source release
 前可以保持 Unpublished；provider StartCommit 时才由 boot composite 原子发布。缺少 profile、
-provider/client profile 交叉绑定不一致或 publication preflight 失败都不能降级为一个“默认
-operation set”。
+rule set 为空/非 canonical/不合法、provider/client profile 交叉绑定不一致或 publication
+preflight 失败都不能降级为一个“默认 operation set”。materializer 必须先在
+exact BootGeneration registry 中原子安装整份 profile 并取得 `PolicySetSeal`，然后才能把该
+seal 与 Endpoint/provider/draft 一起密封进 publication permit；裸 ID permit 无效。
 
 实现必须先完成整张 provider graph，再按 canonical root/record 顺序产生 handles；不能在看到
 client record 时临时另建 Endpoint。provider intent 的创建 reference 直接转移给 provider target

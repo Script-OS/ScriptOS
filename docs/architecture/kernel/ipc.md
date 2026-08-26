@@ -803,6 +803,24 @@ set；同 key+同 digest 是 exact-idempotent，同 key+不同 digest 是 genera
 Assembler/boot producer 必须在发布任何 Endpoint 前预留这份有限容量，容量不足只允许整次激活
 失败或创建新 generation，不能让不受信调用通过反复发布/撤销耗尽 registry。
 
+策略 producer 不能把“包声明”、“装配决策”和“内核授权事实”压成一个来自包的
+blob。PackageRevision 内的 versioned interface contract 只声明 provider 实现的结构边界：
+InterfaceId/revision、operation/mode/call-kind、request shape、逐位 attachment 类型与允许的
+transfer/grant 上限，以及业务协议自身的 operation units 解释。包不能决定 CPU、
+resident pages、I/O、outstanding、call deadline 或系统级 delegation ceiling。生成
+AssemblyRevision 时，Assembler 把已验证的 interface contract、CapabilityPolicy、provider
+resource plan 和 workspace/realm policy 做确定性求交，输出一份完整、canonical、可直接安装的
+effective rule set。求交无解、任一 operation 缺少资源上限或计数超出本代预留容量时，
+整个 AssemblyRevision 不可激活；内核不在 endpoint 发布或 dispatch 时再做“尽量收窄”。
+
+BootServiceSet 走同一份 authority-free canonical rule schema，但 producer 是 machine
+policy，而不是尚未运行的 Assembler。每个 `MachineEndpointPolicyProfile` 必须携带非空、
+严格排序的完整 rule set，并随 BootServiceSet policy digest 一起认证；磁盘 bundle 仍只
+声明 interface 需求，不能提供或覆盖规则。semantic verifier 将该完整 profile 作为受
+source-lease 保护的短期事实传给 materializer；materializer 只允许先把整个 set 安装到
+exact-generation registry 并取得 `PolicySetSeal`，再密封 publication permit。不存在空集合、
+deny-all 占位、裸 ID fallback 或为测试保留的生产旁路。
+
 Endpoint publication permit 必须绑定 registry 返回的 exact `PolicySetSeal`，并核对
 InterfaceId/revision、OperationSetId、InvocationPolicyId、BootGeneration 与完整 digest；只保存
 几个裸 ID 的 permit 不足以开放生产 Endpoint。dispatch 只持有 registry 的 read-only facet，按
