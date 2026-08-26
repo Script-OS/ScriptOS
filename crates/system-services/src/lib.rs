@@ -7,7 +7,9 @@
 #![no_std]
 
 pub mod device_data;
+pub mod mm_registry;
 
+use mm_registry::MmBootRegistryError;
 use runtime_native::trap::KernelCallError;
 use shared::{
     boot_memory_import::{
@@ -59,6 +61,14 @@ pub const fn mm_boot_import_failure_status(error: BootMemoryImportStreamError) -
     match error {
         BootMemoryImportStreamError::CapacityExceeded => KernelStatus::ResourceExhausted,
         _ => KernelStatus::AbiRevisionMismatch,
+    }
+}
+
+pub const fn mm_boot_registry_failure_status(error: MmBootRegistryError) -> KernelStatus {
+    match error {
+        MmBootRegistryError::CapacityExceeded => KernelStatus::ResourceExhausted,
+        MmBootRegistryError::InvalidRecord => KernelStatus::AbiRevisionMismatch,
+        MmBootRegistryError::WrongPhase => KernelStatus::AlreadyCompleted,
     }
 }
 

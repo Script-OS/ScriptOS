@@ -1205,6 +1205,14 @@ MM 随后用既有 `CurrentExecution::BootRootReady` 提交 exact
 package ready-contract digest。production router 只能从当前 sealed `StartFact` 识别 SYSTEM MM，
 解析其 initial table 中唯一 handoff，再进入专用 composite；ordinary Ready helper 继续硬拒绝 MM。
 
+MM v1 在自己的 BootWired 零页中原地构造有界 private registry：先检查 actual
+root/object/page count，再把 shared verifier 的 owned canonical records填入三个initialized prefix并封存。
+它不保留window slice，不复制serialized maximum，也不在bootstrap stack上形成最大临时registry。
+Candidate封存后，Ready调用返回普通错误不能触发清空或重新解析，因为同一错误面无法区分pre-close拒绝与
+post-close scrub暂时失败；后一状态的window已经永久不可读。此后MM只以同一ready-contract digest等值
+重试，成功返回丢失也同样重试。只有parse/build尚未封存时的失败可以清空前缀并从仍开放的window重新开始；
+authorized generation teardown则通过D90/AddressSpace closure整体回收，不由MM猜测机械阶段。
+
 该 composite 的 gateway `prepare_import` 只核对“trusted MM 已完成 staging”的 exact current
 identity、transfer/ready/import-operation facts并返回kernel-private move-only plan；它不写另一个VU
 地址空间，也不声称密码学证明MM内部Rust container。关闭分成安全的两个线性化点：先effect-free准备
@@ -1435,9 +1443,11 @@ SYSTEM MM 的首次 Ready 前初始化失败与 PM/普通 root 的 terminal Read
   `Terminal`；PM 继续等待，HiveBase 的 boot-private generation-status projection保存并向trusted boot
   diagnostic面显示stage/status/digest，不能只剩一个“启动卡住”的现象；该投影只读且不成为重试/
   teardown authority；
-- MM 必须先撤销自己未提交的 candidate import与临时reservation，再在BootServiceSet授予的有界
-  CPU/时间预算和BootMonotonic退避下重新解析整个immutable import stream。预算窗口耗尽时停止主动执行并保持
-  pending；不得busy-loop、累计无界错误历史、替换MM Process或重铸handoff；
+- Candidate 尚未封存时，MM 必须先清理不完整initialized prefix，再在BootServiceSet授予的有界
+  CPU/时间预算和BootMonotonic退避下重新解析整个immutable import stream。Candidate 封存后，普通
+  Ready错误无法证明window仍可读，因此MM必须保留同一Candidate并以同一ready-contract digest等值
+  重试；每次拒绝后主动yield，预算窗口耗尽时停止主动执行并保持pending。不得busy-loop、累计无界
+  错误历史、替换MM Process或重铸handoff；
 - MM 后续以同一 handoff 成功提交 Ready 时，pending diagnostics封存为启动审计，不能阻止Ready；
   已 Ready 后再调用失败报告必须拒绝；
 - MM 真正调用/进入 D90、发生 fatal fault，或 HiveBase 依据机器策略/操作者请求明确取消本代时，才

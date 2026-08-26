@@ -2110,15 +2110,15 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   286,736-byte serialized staging BSS已删除，不保留decoder/fallback。当前v2 closed-world ceiling由
   `24 + 16*(3+13) + 128*(3+52) + 1024*(3+24)`唯一计算为34,968 words / 279,744 bytes，
   只作为window/parser profile边界。MM现在只借用kernel描述的page-aligned exact window，先检查
-  profile byte ceiling/schema/range再运行canonical stream verifier；在final private registry builder接线前
-  明确停在`CandidateRegistryBuild/UnsupportedOperation`，不得拿借用view发布Ready。MM failure wire已
+  profile byte ceiling/schema/range再运行canonical stream verifier；不得拿借用view发布Ready。MM failure wire已
   同步实现`a1.high32=MmInitializationFailureStage`与defined non-Success `KernelStatus`校验；production
   router仍无副作用fail closed，不回落到ordinary terminal ReadyFailed。
 - **Debt baseline（2026-08-27，sealed import window authority；由后续progress持续收缩）**：sealed transport、
   pre-seal binding、system-selected layout reservation、RO+NX PTE、partial-build rollback与Ready close/scrub
   已进入kernel authority闭环。剩余生产债务收束为：`BootMemoryHandoff` cap/current-execution dispatch、SYSTEM MM
-  final private candidate registry与Ready/failure route、machine/HiveBase gateway wiring、MM在StartedNotReady期间
-  D90/代级放弃时把Armed/Closing window纳入同一terminal composite，以及十个真实root artifacts。完成前
+  production registry adapter与Ready/failure route、machine/HiveBase gateway wiring、MM在StartedNotReady期间
+  D90/代级放弃时把Armed/Closing window纳入同一terminal composite、其余八个真实root artifacts，以及
+  十个root的production owner/wiring。完成前
   production router继续fail closed；host fixture不得冒充服务接线。
 - **Progress（2026-08-27，sealed import window mechanism）**：已增加唯一kernel-private
   `BootImportWindowAuthority` journal，并在同一个`ResidentPageAuthority`中加入与MemoryObject claims完全
@@ -2147,6 +2147,18 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   才不可失败地依次commit MM registry、retire materializer、consume handoff、记录ledger并发布Ready。host闭环
   已用shared authority-free verifier解析真实fixture写出的v2 bytes并覆盖尾页清零、partial-build rollback、
   scrub失败恢复与布局digest；remaining debt仅为上一条列出的production wiring/StartedNotReady terminal composite。
+- **Progress（2026-08-27，SYSTEM MM最终private registry Candidate）**：shared verifier现把通过canonical
+  stream校验的header/root/object/page投影为不含borrow/capability的owned records，并新增root/object/page
+  跨记录identity、range、source/content policy、resident uniqueness与namespace high-water闭环。SYSTEM MM
+  artifact在BootWired静态零页中先完整preflight actual counts与record提取，再原地填充有界initialized prefix，
+  最后一次发布Candidate；不保留window pointer、不复制serialized ceiling，也不在bootstrap stack构造最大值。
+  Candidate形成前的immutable parse/build失败保持Vacant；形成后任何Ready普通错误都保留同一Candidate与
+  ready-contract digest，yield后等值重试，因为错误面不能证明window仍为Armed而非已进入不可重开的Closing。
+  lost success同样由exact-idempotent重试恢复。host证据覆盖source buffer释放后的record所有权、容量失败零修改、
+  Candidate单调激活与真实kernel stream；formal cross/ELF gate中的MM artifact为448-byte plan、233,472-byte
+  image。剩余C3债务是把该真实adapter接入production current-execution/handoff/HiveBase composite、闭合
+  MM D90/代取消的Armed/Closing terminal回收，并构造其余八个真实root artifacts；在唯一owner/statics到位前
+  production router继续fail closed，不能用host fixture或fake global冒充接线。
 - **Progress（2026-08-25，boot root lifecycle 容量前置）**：actual root lifecycle capacity
   已进入唯一 `BootRootMaterializer` journal，且成为 mapping/resident/page reservation 的硬前置。
   materializer 先按 canonical root index 接管 exact Building AddressSpace，再由 lifecycle 同时

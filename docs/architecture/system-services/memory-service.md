@@ -607,9 +607,22 @@ machine-facet Prepared state 也仍由各自 producer authority 持有；materia
 构造/rollback，不能为了后续 root 启动而越过 MM handoff 继续存活。由此 MM 接管内存 registry 与
 BootServiceSet 后续启动编排彼此正交，不形成第二个内存 owner。
 
+v1 private registry 使用 MM BootWired 零页中的有界、原地 initialized prefix，而不是保留 window
+slice、复制整份 serialized ceiling，或在栈上构造最大临时值。它保存 canonical header 的 generation、
+source lease、bundle/registry/transfer digest 与 namespace high-water，并按 root/object/page canonical
+ordinal 保存 shared verifier 已解码的 owned records；任何 record 都不得保存 window pointer、PTE/HPA/GPA
+或 kernel rollback token。构造先一次性检查 actual count 是否落在本 package 的 root/object/page capacity，
+随后才不可失败地填充三个前缀并封存 Candidate；解析、容量或 record 提取失败必须把已写前缀清零并保持
+Vacant，不能发布半 registry。这个 Candidate 已是 MM 最终容器，只是尚未获得运行期 owner 身份；Ready
+联合提交成功后只把其本地 phase 从 Candidate 推到 Active，不再复制或重排 records。
+
 任何 preflight/import 失败都保持 MM not Ready，并且 materializer、Armed handoff 与 sealed window
-仍是原 owner；MM 必须先清空自己的未提交 candidate state，再按有界预算与退避重新解析整个 immutable
-import stream。失败报告只更新 `MMInitializationPending` 的 latest stage/status/digest diagnostics，不把 generation 置
+仍是原 owner。parse/build 尚未封存时必须先清空不完整前缀，再按有界预算与退避重新解析整个 immutable
+import stream；Candidate 一旦完整封存，则不能仅因 `BootRootReady` 返回普通错误而销毁、换 digest 或
+重新读取 window。当前 wire 不暴露 window 仍为 Armed 还是已经进入不可重开的
+`WindowClosedAwaitingScrub`，而后者发生 scrub/revoke 暂时失败时必须依赖同一 Candidate 等值重试。
+因此 Ready 已开始后只重放同一 ready-contract call，直到 exact-idempotent success 或 authorized
+generation teardown；丢失成功返回同样按原请求重试。失败报告只更新 `MMInitializationPending` 的 latest stage/status/digest diagnostics，不把 generation 置
 Unhealthy，也不部分提交某个 object。MM 真正 D90 或 HiveBase 明确放弃本代时，terminal teardown
 必须关闭 window、handoff 与 materializer journal后才可复用 backing。提交
 点之后禁止 materializer 查询、分配、释放或重新导出任何对象；SYSTEM MM 接收

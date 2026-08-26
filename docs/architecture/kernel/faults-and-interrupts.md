@@ -139,8 +139,10 @@ PreparedKernelOperation
 - MM Ready 前所有 `BootWired` root 都必须完整 resident；额外 VU fault 是 root 的真实 fatal fault，
   不能派发给尚未 Ready 的 MM，并沿 D90/typed teardown 交给 HiveBase 决定本代终止。
   `BootMemoryHandoff` describe、stream 校验或 candidate import 失败本身不是 fatal fault：MM 只报告
-  `MMInitializationPending` 的结构化 stage/status/digest，清空私有 candidate 后在同一 handoff 上退避
-  重试。只有 MM 真正死亡/fault 或 HiveBase 明确取消 generation，materializer journal 才进入 terminal
+  `MMInitializationPending` 的结构化 stage/status/digest。Candidate 封存前可以清理不完整前缀并在同一
+  handoff 上退避重建；Candidate 封存后 Ready 错误不能区分窗口仍为 Armed 还是已进入不可重开的
+  Closing，因此必须保留同一 Candidate 与 ready-contract digest 等值重试，不能重读窗口。只有 MM
+  真正死亡/fault 或 HiveBase 明确取消 generation，materializer journal 才进入 terminal
   closure；handoff 提交后只允许当前 MM PagerEpoch 处理普通 fault，已退役 materializer 不得保留
   fault resolver、旧 registry 或 fallback route；
 - PM 在 D90 receipts 齐全后持 finalize permit 请求内核销毁进程机制对象；

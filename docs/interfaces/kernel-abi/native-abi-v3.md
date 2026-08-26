@@ -945,7 +945,9 @@ materializer-aware composite：原子 sweep 未启动 child（包括退回 Prepa
 替换 latest diagnosis。generation 保持 `StartedNotReady/MMInitializationPending`，MM Process、Armed
 handoff、temporary import window、materializer registry、provider Endpoint 与其余 StartPermit 均不
 改变；不得产生 D90/TerminationFact、handoff `Failed`、`RootReadyFailed/Unhealthy`或Terminal
-readiness。MM 清空自己的未提交 candidate state后可按有界预算/退避重试；已Ready的MM必须拒绝该报告。
+readiness。Candidate 尚未封存时，MM 可以清理不完整前缀并按有界预算/退避重建；Candidate 封存后只
+允许保留同一 Candidate 和 ready-contract digest 等值重试，不得依据普通错误重读可能已经永久关闭的
+window。已Ready的MM必须拒绝该报告。
 外部 ABI 不增加 retry handle、attempt id或cleanup receipt。专用 route 未完整接线时必须返回
 `OperationDenied`，不能降级进入 ordinary service helper。production boot router
 尚未接线时，该 operation 与 BootRootReady 一样无副作用返回 `UnsupportedOperation`。

@@ -73,9 +73,11 @@ raw-image tooling只布置 protected control/slot bytes；它不包含 workspace
    owner，不能先 Ready 后补账。MM 自身在首次 Ready 前报告初始化失败时，kernel 只在 ledger 的
    非终态诊断槽记录 exact MM、结构化stage/status、failure digest、BootMonotonic 与有界重试摘要；generation
    保持 `StartedNotReady/MMInitializationPending`，其余 root 的 permit 保持 pending，Armed handoff、
-   temporary import window 与 materializer owner 均不改变。MM 清空自己的未提交 candidate import 后，
-   在同一 Process/StartFact 下按有界 CPU/时间预算与退避重试；预算耗尽只进入无执行消耗的 pending
-   等待。相同报告可幂等合并，不同报告只替换 latest diagnostics，均不得发布 Ready/Terminal。
+   temporary import window 与 materializer owner 均不改变。Candidate 封存前，MM 清理不完整前缀并在
+   同一 Process/StartFact 下按有界 CPU/时间预算与退避重建；Candidate 封存后，MM 保留同一 Candidate
+   与ready-contract digest等值重试，不得根据普通Ready错误重读可能已经Closing的window。预算耗尽只
+   进入无执行消耗的 pending 等待。相同报告可幂等合并，不同报告只替换 latest diagnostics，均不得
+   发布 Ready/Terminal。
    MM 真正退出/fault，或 HiveBase 依据机器策略明确取消本代时，才由 HiveBase 授权 generation-scoped
    teardown；kernel 复用正常 D90、IPC、AddressSpace/PTE、resident、Device 与 handoff closure，
    materializer只交付其 journal。资源在 exact terminal receipt 前不得复用，且不在同一

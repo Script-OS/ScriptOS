@@ -59,8 +59,85 @@ pub struct BootMemoryImportStreamHeader {
     pub generation: u64,
     pub source_lease_epoch: u64,
     pub bundle_digest: [u8; 32],
+    pub next_object_slot: u32,
+    pub object_generation_high_water: u32,
+    pub next_mapping_id: u64,
+    pub next_security_scope_id: u64,
     pub registry_digest: [u8; 32],
     pub transfer_digest: [u8; 32],
+}
+
+/// Storage-level `(slot, generation)` identity copied out of the import window. It is immutable
+/// registry data, not a capability and not a constructor for a kernel object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootMemoryImportIdentity {
+    pub slot: u32,
+    pub generation: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootMemoryImportRootRecord {
+    pub root_index: u32,
+    pub role: u64,
+    pub address_space: BootMemoryImportIdentity,
+    pub placement_digest: [u8; 32],
+    pub security_scope: u64,
+    pub first_object_slot: u32,
+    pub object_count: u32,
+    pub object_set_digest: [u8; 32],
+}
+
+/// One compact owned MemoryObject + MappingRecord projection. Duplicate fields in the wire are
+/// equality-checked by the parser and stored only once here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootMemoryImportObjectRecord {
+    pub generation: u64,
+    pub root_index: u32,
+    pub mapping_index: u32,
+    pub object: BootMemoryImportIdentity,
+    pub mapping_id: u64,
+    pub mapping_generation: u32,
+    pub security_scope: u64,
+    pub workspace: u64,
+    pub package_instance: u64,
+    pub kind: u8,
+    pub share: u8,
+    pub permissions: u8,
+    pub page_count: u64,
+    pub base: u64,
+    pub size: u64,
+    pub alignment: u64,
+    pub guard_low_size: u64,
+    pub guard_high_size: u64,
+    pub source_kind: u8,
+    pub source_digest: [u8; 32],
+    pub source_offset: u64,
+    pub source_bytes: u64,
+    pub object_page_base: u64,
+    pub content_sealed: bool,
+    pub population: u8,
+    pub committed_size: u64,
+    pub address_space: BootMemoryImportIdentity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootMemoryImportPageRecord {
+    pub root_index: u32,
+    pub mapping_index: u32,
+    pub page_index: u32,
+    pub gva: u64,
+    pub generation: u64,
+    pub source_lease_epoch: u64,
+    pub resident: BootMemoryImportIdentity,
+    pub backing_operation: u64,
+    pub content_operation: u64,
+    pub content_digest: [u8; 32],
+    pub resident_source: u8,
+    pub seal_epoch: u64,
+    pub content_policy: u8,
+    pub source_digest: [u8; 32],
+    pub source_offset: u64,
+    pub source_bytes: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -147,6 +224,10 @@ impl<'a> BootMemoryImportStreamView<'a> {
             generation: words[5],
             source_lease_epoch: words[6],
             bundle_digest,
+            next_object_slot: low_u32(words[11]),
+            object_generation_high_water: high_u32(words[11]),
+            next_mapping_id: words[12],
+            next_security_scope_id: words[13],
             registry_digest,
             transfer_digest,
         };
@@ -180,6 +261,10 @@ impl<'a> BootMemoryImportStreamView<'a> {
         .ok()
     }
 
+    pub fn root_record(self, index: usize) -> Option<BootMemoryImportRootRecord> {
+        decode_root_record(self.root_payload(index)?).ok()
+    }
+
     pub fn object_payload(self, index: usize) -> Option<&'a [u64]> {
         if index >= self.header.object_count as usize {
             return None;
@@ -198,6 +283,10 @@ impl<'a> BootMemoryImportStreamView<'a> {
         .ok()
     }
 
+    pub fn object_record(self, index: usize) -> Option<BootMemoryImportObjectRecord> {
+        decode_object_record(self.object_payload(index)?).ok()
+    }
+
     pub fn page_payload(self, index: usize) -> Option<&'a [u64]> {
         if index >= self.header.resident_page_count as usize {
             return None;
@@ -213,6 +302,10 @@ impl<'a> BootMemoryImportStreamView<'a> {
             BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS,
         )
         .ok()
+    }
+
+    pub fn page_record(self, index: usize) -> Option<BootMemoryImportPageRecord> {
+        decode_page_record(self.page_payload(index)?).ok()
     }
 
     fn objects_start(self) -> usize {
@@ -290,6 +383,98 @@ impl Default for BootMemoryImportTransferHasher {
     }
 }
 
+fn decode_root_record(
+    record: &[u64],
+) -> Result<BootMemoryImportRootRecord, BootMemoryImportStreamError> {
+    Ok(BootMemoryImportRootRecord {
+        root_index: low_u32(record[0]),
+        role: record[1],
+        address_space: unpack_identity(record[2]),
+        placement_digest: digest_at(record, 3)?,
+        security_scope: record[7],
+        first_object_slot: low_u32(record[8]),
+        object_count: high_u32(record[8]),
+        object_set_digest: digest_at(record, 9)?,
+    })
+}
+
+fn decode_object_record(
+    record: &[u64],
+) -> Result<BootMemoryImportObjectRecord, BootMemoryImportStreamError> {
+    let flags = record[12];
+    let mapping_flags = record[38];
+    let source_kind =
+        u8::try_from(record[19]).map_err(|_| BootMemoryImportStreamError::InvalidRecord)?;
+    let (source_digest, source_offset, source_bytes) = if source_kind == MEMORY_SOURCE_ZERO as u8 {
+        ([0; 32], 0, 0)
+    } else {
+        (digest_at(record, 20)?, record[24], record[25])
+    };
+    Ok(BootMemoryImportObjectRecord {
+        generation: record[0],
+        root_index: low_u32(record[1]),
+        mapping_index: high_u32(record[1]),
+        object: unpack_identity(record[2]),
+        mapping_id: record[3],
+        mapping_generation: u32::try_from(record[4])
+            .map_err(|_| BootMemoryImportStreamError::InvalidRecord)?,
+        security_scope: record[5],
+        workspace: record[6],
+        package_instance: record[11],
+        kind: (flags & 0xff) as u8,
+        share: ((flags >> 8) & 0xff) as u8,
+        permissions: ((flags >> 16) & 0x7) as u8,
+        page_count: record[13],
+        base: record[14],
+        size: record[15],
+        alignment: record[16],
+        guard_low_size: record[17],
+        guard_high_size: record[18],
+        source_kind,
+        source_digest,
+        source_offset,
+        source_bytes,
+        object_page_base: record[29],
+        content_sealed: mapping_flags & (1 << 3) != 0,
+        population: ((mapping_flags >> 8) & 0xff) as u8,
+        committed_size: record[41],
+        address_space: unpack_identity(record[45]),
+    })
+}
+
+fn decode_page_record(
+    record: &[u64],
+) -> Result<BootMemoryImportPageRecord, BootMemoryImportStreamError> {
+    let content_policy =
+        u8::try_from(record[16]).map_err(|_| BootMemoryImportStreamError::InvalidRecord)?;
+    let (source_digest, source_offset, source_bytes) =
+        if content_policy == CONTENT_POLICY_ZERO_PRIVATE as u8 {
+            ([0; 32], 0, 0)
+        } else {
+            (digest_at(record, 17)?, record[21], low_u32(record[22]))
+        };
+    Ok(BootMemoryImportPageRecord {
+        root_index: low_u32(record[0]),
+        mapping_index: high_u32(record[0]),
+        page_index: u32::try_from(record[1])
+            .map_err(|_| BootMemoryImportStreamError::InvalidRecord)?,
+        gva: record[2],
+        generation: record[3],
+        source_lease_epoch: record[4],
+        resident: unpack_identity(record[7]),
+        backing_operation: record[8],
+        content_operation: record[9],
+        content_digest: digest_at(record, 10)?,
+        resident_source: u8::try_from(record[14])
+            .map_err(|_| BootMemoryImportStreamError::InvalidRecord)?,
+        seal_epoch: record[15],
+        content_policy,
+        source_digest,
+        source_offset,
+        source_bytes,
+    })
+}
+
 fn validate_header_identities(words: &[u64]) -> Result<(), BootMemoryImportStreamError> {
     let generation = words[5];
     let source_lease_epoch = words[6];
@@ -330,10 +515,9 @@ fn validate_root_records(
             return Err(BootMemoryImportStreamError::InvalidRecord);
         }
         for previous_index in 0..index {
-            if view
-                .root_payload(previous_index)
-                .is_some_and(|previous| previous[2] == record[2])
-            {
+            if view.root_payload(previous_index).is_some_and(|previous| {
+                previous[1] == record[1] || previous[2] == record[2] || previous[7] == record[7]
+            }) {
                 return Err(BootMemoryImportStreamError::InvalidIdentity);
             }
         }
@@ -360,21 +544,32 @@ fn validate_object_records(
     view: BootMemoryImportStreamView<'_>,
 ) -> Result<(), BootMemoryImportStreamError> {
     let mut previous = None;
+    let mut total_pages = 0u64;
     for index in 0..view.header.object_count as usize {
         let record = view
             .object_payload(index)
             .ok_or(BootMemoryImportStreamError::InvalidRecord)?;
         let root_index = low_u32(record[1]);
         let mapping_index = high_u32(record[1]);
+        let root = view
+            .root_record(root_index as usize)
+            .ok_or(BootMemoryImportStreamError::InvalidRecord)?;
         if record[0] != view.header.generation
             || root_index >= view.header.root_count
             || mapping_index as usize >= MAX_ROOT_IMAGE_MAPPINGS
+            || mapping_index >= root.object_count
+            || root.first_object_slot.checked_add(mapping_index) != Some(index as u32)
             || previous.is_some_and(|pair| pair >= (root_index, mapping_index))
             || !packed_identity_valid(record[2])
             || record[3] == 0
             || record[4] == 0
+            || u32::try_from(record[4]).is_err()
             || record[5] == 0
             || record[6] == 0
+            || record[3] >= view.header.next_mapping_id
+            || record[5] >= view.header.next_security_scope_id
+            || unpack_identity(record[2]).slot >= view.header.next_object_slot
+            || unpack_identity(record[2]).generation > view.header.object_generation_high_water
         {
             return Err(BootMemoryImportStreamError::InvalidOrder);
         }
@@ -388,8 +583,10 @@ fn validate_object_records(
         if record[12] >> 19 != 0
             || kind > 3
             || share > 2
+            || (kind <= 1 && share != 0)
             || permissions == 0
             || permissions & 0b110 == 0b110
+            || (share == 1 && permissions & 0b010 != 0)
             || record[13] == 0
             || record[14] == 0
             || record[15] == 0
@@ -403,28 +600,58 @@ fn validate_object_records(
             return Err(BootMemoryImportStreamError::InvalidRecord);
         }
         validate_memory_source(record)?;
+        let (reserved_start, reserved_end) = mapping_reserved_range(record)?;
+        for previous_index in 0..index {
+            let previous_record = view
+                .object_payload(previous_index)
+                .ok_or(BootMemoryImportStreamError::InvalidRecord)?;
+            if previous_record[2] == record[2] || previous_record[3] == record[3] {
+                return Err(BootMemoryImportStreamError::InvalidIdentity);
+            }
+            if low_u32(previous_record[1]) == root_index {
+                let (previous_start, previous_end) = mapping_reserved_range(previous_record)?;
+                if reserved_start < previous_end && previous_start < reserved_end {
+                    return Err(BootMemoryImportStreamError::InvalidRecord);
+                }
+            }
+        }
+        total_pages = total_pages
+            .checked_add(record[13])
+            .ok_or(BootMemoryImportStreamError::CapacityExceeded)?;
 
         if record[26] != record[3]
             || record[27] != record[4]
+            || u32::try_from(record[27]).is_err()
             || record[28] != record[2]
             || record[29] != 0
             || record[30] != (kind | (share << 8))
             || record[31] != record[5]
             || record[32] != record[6]
+            || record[7..12] != record[33..38]
+            || record[5] != root.security_scope
+            || unpack_identity(record[45]) != root.address_space
         {
             return Err(BootMemoryImportStreamError::InvalidRecord);
         }
         validate_charge_owner(record, 33, view.header.generation, role, record[6])?;
         let mapping_permissions = record[38] & 0xf;
         let population = (record[38] >> 8) & 0xff;
+        let content_sealed = mapping_permissions & 0b1000 != 0;
         if record[38] >> 16 != 0
             || mapping_permissions & 0x7 != permissions
+            || (content_sealed && (kind != 2 || permissions & 0b010 != 0))
+            || (permissions & 0b100 != 0 && (kind != 2 || !content_sealed))
             || population > POPULATION_DOWNWARD_STACK
             || (population == POPULATION_FULLY_MAPPED && record[41] != 0)
             || (population == POPULATION_DOWNWARD_STACK
                 && (record[41] == 0
                     || record[41] > record[40]
                     || record[41] & (PAGE_BYTES - 1) != 0))
+            || (kind == 1
+                && (permissions != 0b011
+                    || content_sealed
+                    || record[17] < PAGE_BYTES
+                    || record[18] < PAGE_BYTES))
             || record[39] != record[14]
             || record[40] != record[15]
             || record[42] != record[16]
@@ -435,6 +662,9 @@ fn validate_object_records(
         {
             return Err(BootMemoryImportStreamError::InvalidRecord);
         }
+    }
+    if total_pages != u64::from(view.header.resident_page_count) {
+        return Err(BootMemoryImportStreamError::InvalidRecord);
     }
     Ok(())
 }
@@ -451,9 +681,35 @@ fn validate_page_records(
         let mapping_index = high_u32(record[0]);
         let page_index = record[1];
         let key = (root_index, mapping_index, page_index);
+        let root = view
+            .root_record(root_index as usize)
+            .ok_or(BootMemoryImportStreamError::InvalidRecord)?;
+        let object_slot = root
+            .first_object_slot
+            .checked_add(mapping_index)
+            .ok_or(BootMemoryImportStreamError::CapacityExceeded)?;
+        let object = view
+            .object_record(object_slot as usize)
+            .filter(|object| {
+                object.root_index == root_index && object.mapping_index == mapping_index
+            })
+            .ok_or(BootMemoryImportStreamError::InvalidRecord)?;
+        let page_index_u32 =
+            u32::try_from(page_index).map_err(|_| BootMemoryImportStreamError::InvalidRecord)?;
+        let expected_gva = object
+            .base
+            .checked_add(
+                u64::from(page_index_u32)
+                    .checked_mul(PAGE_BYTES)
+                    .ok_or(BootMemoryImportStreamError::CapacityExceeded)?,
+            )
+            .ok_or(BootMemoryImportStreamError::CapacityExceeded)?;
         if root_index >= view.header.root_count
             || mapping_index as usize >= MAX_ROOT_IMAGE_MAPPINGS
+            || mapping_index >= root.object_count
             || previous.is_some_and(|prior| prior >= key)
+            || page_index >= object.page_count
+            || record[2] != expected_gva
             || record[2] == 0
             || record[2] & (PAGE_BYTES - 1) != 0
             || record[3] != view.header.generation
@@ -499,19 +755,96 @@ fn validate_page_records(
             }
             _ => return Err(BootMemoryImportStreamError::InvalidRecord),
         }
+
+        match u64::from(object.source_kind) {
+            MEMORY_SOURCE_ZERO => {
+                if resident_source != RESIDENT_SOURCE_OWNED_INITIALIZED
+                    || policy != CONTENT_POLICY_ZERO_PRIVATE
+                    || record[15] != 0
+                {
+                    return Err(BootMemoryImportStreamError::InvalidRecord);
+                }
+            }
+            MEMORY_SOURCE_ROOT_IMAGE => {
+                let page_delta = u64::from(page_index_u32)
+                    .checked_mul(PAGE_BYTES)
+                    .ok_or(BootMemoryImportStreamError::CapacityExceeded)?;
+                let expected_offset = object
+                    .source_offset
+                    .checked_add(page_delta)
+                    .ok_or(BootMemoryImportStreamError::CapacityExceeded)?;
+                let remaining = object
+                    .source_bytes
+                    .checked_sub(page_delta)
+                    .ok_or(BootMemoryImportStreamError::InvalidRecord)?;
+                let expected_bytes = remaining.min(PAGE_BYTES) as u32;
+                let expected_policy = if object.kind == 2 {
+                    CONTENT_POLICY_COPY_SEALED
+                } else {
+                    CONTENT_POLICY_COPY_PRIVATE
+                };
+                let expected_resident_source = if object.kind == 2 {
+                    RESIDENT_SOURCE_VERIFIED_IMMUTABLE
+                } else {
+                    RESIDENT_SOURCE_OWNED_INITIALIZED
+                };
+                if expected_bytes == 0
+                    || resident_source != expected_resident_source
+                    || policy != expected_policy
+                    || digest_at(record, 17)? != object.source_digest
+                    || record[21] != expected_offset
+                    || low_u32(record[22]) != expected_bytes
+                    || (object.kind == 2) != (record[15] != 0)
+                {
+                    return Err(BootMemoryImportStreamError::InvalidRecord);
+                }
+            }
+            _ => return Err(BootMemoryImportStreamError::InvalidRecord),
+        }
+
+        for previous_index in 0..index {
+            if view.page_record(previous_index).is_some_and(|previous| {
+                previous.resident == unpack_identity(record[7])
+                    || previous.backing_operation == record[8]
+                    || previous.content_operation == record[9]
+            }) {
+                return Err(BootMemoryImportStreamError::InvalidIdentity);
+            }
+        }
     }
     Ok(())
 }
 
+fn mapping_reserved_range(record: &[u64]) -> Result<(u64, u64), BootMemoryImportStreamError> {
+    let start = record[14]
+        .checked_sub(record[17])
+        .ok_or(BootMemoryImportStreamError::InvalidRecord)?;
+    let end = record[14]
+        .checked_add(record[15])
+        .and_then(|end| end.checked_add(record[18]))
+        .ok_or(BootMemoryImportStreamError::InvalidRecord)?;
+    if start >= end {
+        return Err(BootMemoryImportStreamError::InvalidRecord);
+    }
+    Ok((start, end))
+}
+
 fn validate_memory_source(record: &[u64]) -> Result<(), BootMemoryImportStreamError> {
+    let kind = record[12] & 0xff;
     match record[19] {
         MEMORY_SOURCE_ZERO => {
-            if record[20..26].iter().any(|word| *word != 0) {
+            if kind > 1 || record[20..26].iter().any(|word| *word != 0) {
                 return Err(BootMemoryImportStreamError::NonZeroReserved);
             }
         }
         MEMORY_SOURCE_ROOT_IMAGE => {
-            if digest_at(record, 20)? == [0; 32] || record[25] == 0 {
+            if !matches!(kind, 0 | 2)
+                || digest_at(record, 20)? == [0; 32]
+                || record[25] == 0
+                || record[25] > record[15]
+                || record[25] <= record[15] - PAGE_BYTES
+                || record[24].checked_add(record[25]).is_none()
+            {
                 return Err(BootMemoryImportStreamError::InvalidRecord);
             }
         }
@@ -574,6 +907,13 @@ fn payload_at(
 
 const fn packed_identity_valid(word: u64) -> bool {
     low_u32(word) != u32::MAX && high_u32(word) != 0
+}
+
+const fn unpack_identity(word: u64) -> BootMemoryImportIdentity {
+    BootMemoryImportIdentity {
+        slot: low_u32(word),
+        generation: high_u32(word),
+    }
 }
 
 fn digest_at(words: &[u64], start: usize) -> Result<[u8; 32], BootMemoryImportStreamError> {
@@ -747,9 +1087,32 @@ mod tests {
         assert_eq!(view.header().root_count, 1);
         assert_eq!(view.header().object_count, 1);
         assert_eq!(view.header().resident_page_count, 1);
+        assert_eq!(view.header().next_object_slot, 1);
+        assert_eq!(view.header().object_generation_high_water, 1);
         assert_eq!(view.root_payload(0).unwrap()[1], 2);
         assert_eq!(view.object_payload(0).unwrap()[14], 0x4000);
         assert_eq!(view.page_payload(0).unwrap()[2], 0x4000);
+        let root = view.root_record(0).unwrap();
+        assert_eq!(
+            root.address_space,
+            BootMemoryImportIdentity {
+                slot: 3,
+                generation: 1
+            }
+        );
+        let object = view.object_record(0).unwrap();
+        assert_eq!(object.mapping_id, 1);
+        assert_eq!(object.package_instance, 4);
+        assert_eq!(object.address_space, root.address_space);
+        let page = view.page_record(0).unwrap();
+        assert_eq!(
+            page.resident,
+            BootMemoryImportIdentity {
+                slot: 0,
+                generation: 1
+            }
+        );
+        assert_eq!(page.gva, object.base);
         assert_eq!(view.root_payload(1), None);
     }
 
@@ -768,6 +1131,32 @@ mod tests {
             let mut words = baseline.clone();
             mutate(&mut words);
             assert!(BootMemoryImportStreamView::parse(&words).is_err());
+        }
+    }
+
+    #[test]
+    fn cross_record_drift_fails_even_with_a_recomputed_transfer_digest() {
+        let object_start = BOOT_MEMORY_IMPORT_HEADER_WORDS
+            + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
+            + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS
+            + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS;
+        let page_start = object_start
+            + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS
+            + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS;
+        for (word_index, replacement) in [
+            (object_start + 45, pack(4, 1)),
+            (page_start + 2, 0x5000),
+            (object_start + 37, 5),
+            (object_start + 14, u64::MAX - (PAGE_BYTES - 1)),
+        ] {
+            let mut words = fixture();
+            words[word_index] = replacement;
+            let digest = compute_transfer_digest(&words);
+            put_digest(&mut words, TRANSFER_DIGEST_START, digest);
+            assert_eq!(
+                BootMemoryImportStreamView::parse(&words),
+                Err(BootMemoryImportStreamError::InvalidRecord)
+            );
         }
     }
 }

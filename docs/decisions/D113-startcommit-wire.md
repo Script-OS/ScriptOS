@@ -30,9 +30,10 @@ SYSTEM MM 已 StartCommit、尚未首次 Ready 时报告一次初始化失败，
 BootGeneration 推进到 `Unhealthy`，也不触发 MM D90、handoff `Failed` 或 materializer
 整代清理。kernel 只把 exact MM 身份、结构化 stage/status、failure digest、当前
 BootMonotonic 与有界重试摘要写入 generation ledger 的非终态诊断槽；generation 继续停在
-`StartedNotReady/MMInitializationPending`，其余 root 的 StartPermit 保持 pending。MM 可以在
-同一 Process、同一 Armed handoff 和同一 BootGeneration 内清空自己的未提交 candidate state，按
-BootServiceSet 的有界 CPU/时间预算与退避重新导入；预算暂时耗尽只停止主动重试，不把 pending
+`StartedNotReady/MMInitializationPending`，其余 root 的 StartPermit 保持 pending。Candidate 封存前，
+MM 可以在同一 Process、同一 Armed handoff 和同一 BootGeneration 内清理不完整前缀，按BootServiceSet
+的有界 CPU/时间预算与退避重新导入；Candidate 封存后只能保留同一 Candidate 与ready-contract digest
+等值重试，不得根据普通Ready错误重读可能已经Closing的window。预算暂时耗尽只停止主动重试，不把 pending
 伪装成 Ready 或 terminal failure。MM 真正退出/fault、HiveBase 显式取消本代或机器策略决定放弃时，
 才进入 generation terminal path；整代 teardown/restart authority 仍属于 HiveBase，kernel 只执行
 被授权的 typed teardown mechanism，materializer 只提供仍持有的 boot journal。现有
