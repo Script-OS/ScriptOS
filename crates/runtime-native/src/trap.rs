@@ -7,14 +7,14 @@
 
 use shared::kernel_abi::{
     decode_request, unpack_wait_observation, AbsoluteDeadline, CapInvokeControl, CapInvokeRequest,
-    CurrentExecutionRequest, DecodedKernelRequest, InvokeMode, KernelCall, KernelStatus,
-    MmInitializationFailureStage, OperationId, RawHandle, TrapRequestWords, WaitArguments,
-    WaitControlRequest, WaitControlWord, WaitOperation,
+    CurrentExecutionRequest, DecodedKernelRequest, DeviceMmioMapDescriptor, InvokeMode, KernelCall,
+    KernelStatus, MmInitializationFailureStage, OperationId, RawHandle, TrapRequestWords,
+    WaitArguments, WaitControlRequest, WaitControlWord, WaitOperation,
     BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE, CLOCK_OPERATION_NOW,
-    ENDPOINT_OPERATION_RECEIVE, ENDPOINT_REQUEST_AVAILABLE, INVOCATION_OPERATION_CANCEL,
-    INVOCATION_OPERATION_TAKE_RESULT, INVOCATION_RESULT_ENVELOPE_HEADER_BYTES,
-    INVOCATION_RESULT_ENVELOPE_MAX_BYTES, INVOCATION_TERMINAL,
-    MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
+    DEVICE_OPERATION_MAP_MMIO, DEVICE_OPERATION_UNMAP_MMIO, ENDPOINT_OPERATION_RECEIVE,
+    ENDPOINT_REQUEST_AVAILABLE, INVOCATION_OPERATION_CANCEL, INVOCATION_OPERATION_TAKE_RESULT,
+    INVOCATION_RESULT_ENVELOPE_HEADER_BYTES, INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
+    INVOCATION_TERMINAL, MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
     MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT, MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT,
     MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT, META_OPERATION_CLOSE,
     PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
@@ -22,6 +22,7 @@ use shared::kernel_abi::{
     REPLY_OPERATION_COMMIT, START_PERMIT_OPERATION_COMMIT, START_PERMIT_READY_COMMIT_ELIGIBLE,
     START_PERMIT_READY_MASK, START_PERMIT_READY_TERMINAL,
 };
+use shared::memory_service::MmDeviceLayoutRequest;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrapCall {
@@ -228,6 +229,25 @@ impl TrapCall {
             inline_words,
             descriptor,
             attachment_count,
+            deadline,
+        )
+    }
+
+    /// Start one canonical SYSTEM MM DeviceLayout request. The returned Invocation remains the
+    /// caller's exact completion object; this helper neither waits for it nor treats the request
+    /// id or returned reservation as authority.
+    pub fn mm_device_layout_invoke_start(
+        endpoint: RawHandle,
+        request: MmDeviceLayoutRequest,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        Self::endpoint_invoke_start(
+            endpoint,
+            request.operation(),
+            2,
+            request.inline_words(),
+            RawHandle::INVALID,
+            0,
             deadline,
         )
     }
@@ -484,6 +504,46 @@ impl TrapCall {
             descriptor,
             deadline,
         )
+    }
+
+    /// Map one SYSTEM-MM-reserved virtual range through a DeviceHandle. `descriptor` is the
+    /// immutable Buffer snapshot of an exact [`DeviceMmioMapDescriptor`]; the typed result must be
+    /// checked against that local descriptor with [`KernelCallSuccess::expect_device_mmio_map`].
+    pub fn device_map_mmio(
+        target: RawHandle,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Device)?;
+        require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        if deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(DEVICE_OPERATION_MAP_MMIO, InvokeMode::Blocking, 0, 0)
+                .expect("Device::MapMmio fixed control is canonical"),
+            deadline,
+            inline_words: [0, 0],
+            descriptor,
+        })
+    }
+
+    /// Tear down one exact Device MMIO mapping key. Cleanup deliberately has the canonical zero
+    /// deadline so expiration of the original MapMmio grant cannot strand a live aperture.
+    pub fn device_unmap_mmio(target: RawHandle, mapping_key: u64) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Device)?;
+        if mapping_key == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(DEVICE_OPERATION_UNMAP_MMIO, InvokeMode::Blocking, 1, 0)
+                .expect("Device::UnmapMmio fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [mapping_key, 0],
+            descriptor: RawHandle::INVALID,
+        })
     }
 
     fn current_execution(request: CurrentExecutionRequest) -> Result<Self, KernelStatus> {
@@ -1045,6 +1105,33 @@ impl KernelCallSuccess {
             Err(KernelCallError::NonCanonicalSuccess)
         }
     }
+
+    /// Verify that Device::MapMmio echoed the exact idempotency key and MM-selected virtual span.
+    /// No physical address, aperture identity or lease fact is accepted from the result.
+    pub fn expect_device_mmio_map(
+        self,
+        expected: DeviceMmioMapDescriptor,
+    ) -> Result<(), KernelCallError> {
+        if !expected.is_well_formed()
+            || self.words != [expected.mapping_key(), expected.gva(), expected.length()]
+        {
+            Err(KernelCallError::NonCanonicalSuccess)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Verify the canonical Device::UnmapMmio terminal echo for one exact mapping key.
+    pub fn expect_device_mmio_unmap(
+        self,
+        expected_mapping_key: u64,
+    ) -> Result<(), KernelCallError> {
+        if expected_mapping_key == 0 || self.words != [expected_mapping_key, 0, 0] {
+            Err(KernelCallError::NonCanonicalSuccess)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// Execute one already-canonical Native ABI request.
@@ -1085,7 +1172,10 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use shared::kernel_abi::{AtomicWidth, HandleType, OperationId};
+    use shared::{
+        kernel_abi::{AtomicWidth, HandleType, OperationId, VirtualLayoutReservationId},
+        memory_service::{MmDeviceLayoutRequestId, MmDeviceLayoutSpec},
+    };
 
     #[test]
     fn typed_calls_round_trip_through_the_shared_decoder() {
@@ -1347,6 +1437,25 @@ mod tests {
                 }))
             );
         }
+        let layout_request = MmDeviceLayoutRequest::Reserve {
+            request: MmDeviceLayoutRequestId::new(21).unwrap(),
+            spec: MmDeviceLayoutSpec::new(1, 12, true).unwrap(),
+        };
+        let layout_call =
+            TrapCall::mm_device_layout_invoke_start(endpoint, layout_request, invoke_deadline)
+                .unwrap();
+        assert_eq!(
+            decode_request(layout_call.call() as u64, layout_call.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: endpoint,
+                control:
+                    CapInvokeControl::new(layout_request.operation(), InvokeMode::Start, 2, 0,)
+                        .unwrap(),
+                deadline: invoke_deadline,
+                inline_words: layout_request.inline_words(),
+                descriptor: RawHandle::INVALID,
+            }))
+        );
         assert_eq!(
             TrapCall::endpoint_send(
                 endpoint,
@@ -1496,6 +1605,63 @@ mod tests {
                 memory_deadline,
             ),
             Err(KernelStatus::WrongHandleType)
+        );
+        let device = RawHandle::new(16, 2, HandleType::Device).unwrap();
+        let device_descriptor = RawHandle::new(17, 2, HandleType::Buffer).unwrap();
+        let device_deadline = AbsoluteDeadline::new(475, 7);
+        let map = TrapCall::device_map_mmio(device, device_descriptor, device_deadline).unwrap();
+        assert_eq!(
+            decode_request(map.call() as u64, map.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: device,
+                control: CapInvokeControl::new(
+                    DEVICE_OPERATION_MAP_MMIO,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline: device_deadline,
+                inline_words: [0, 0],
+                descriptor: device_descriptor,
+            }))
+        );
+        let unmap = TrapCall::device_unmap_mmio(device, 31).unwrap();
+        assert_eq!(
+            decode_request(unmap.call() as u64, unmap.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: device,
+                control: CapInvokeControl::new(
+                    DEVICE_OPERATION_UNMAP_MMIO,
+                    InvokeMode::Blocking,
+                    1,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [31, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        assert_eq!(
+            TrapCall::device_map_mmio(
+                RawHandle::new(16, 2, HandleType::File).unwrap(),
+                device_descriptor,
+                device_deadline,
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
+        assert_eq!(
+            TrapCall::device_map_mmio(
+                device,
+                RawHandle::new(17, 2, HandleType::File).unwrap(),
+                device_deadline,
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
+        assert_eq!(
+            TrapCall::device_unmap_mmio(device, 0),
+            Err(KernelStatus::InvalidDescriptor)
         );
         assert_eq!(
             TrapCall::memory_control_project_device_layout(
@@ -1792,6 +1958,38 @@ mod tests {
         );
         assert_eq!(
             KernelCallSuccess { words: [1, 0, 0] }.expect_empty(),
+            Err(KernelCallError::NonCanonicalSuccess)
+        );
+        let device_descriptor = DeviceMmioMapDescriptor::new(
+            0,
+            31,
+            VirtualLayoutReservationId::new(2, 3).unwrap(),
+            0,
+            0x4000,
+            0x1000,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            KernelCallSuccess {
+                words: [31, 0x4000, 0x1000],
+            }
+            .expect_device_mmio_map(device_descriptor),
+            Ok(())
+        );
+        assert_eq!(
+            KernelCallSuccess {
+                words: [31, 0x5000, 0x1000],
+            }
+            .expect_device_mmio_map(device_descriptor),
+            Err(KernelCallError::NonCanonicalSuccess)
+        );
+        assert_eq!(
+            KernelCallSuccess { words: [31, 0, 0] }.expect_device_mmio_unmap(31),
+            Ok(())
+        );
+        assert_eq!(
+            KernelCallSuccess { words: [31, 0, 1] }.expect_device_mmio_unmap(31),
             Err(KernelCallError::NonCanonicalSuccess)
         );
         let invocation = RawHandle::new(4, 9, HandleType::Invocation).unwrap();

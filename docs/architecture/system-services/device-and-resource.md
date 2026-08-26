@@ -413,6 +413,13 @@ Map调用使用当前BootMonotonic epoch中的非零absolute deadline做进入�
 避免过期grant/deadline阻断安全teardown；transport自身的硬件超时与fail-stop仍由kernel/HiveBase
 composite控制，不由VU伪造取消。
 
+Native runtime只提供这份schema的typed construction：`Device::MapMmio`必须传入DeviceHandle、immutable
+descriptor Buffer与finite deadline；`Device::UnmapMmio`只传DeviceHandle与nonzero mapping key。成功结果
+也必须逐字回验为`[mapping_key,gva,length]`或`[mapping_key,0,0]`，不能忽略noncanonical尾字，也不能把返回
+值扩张解释为aperture、lease或物理地址。SYSTEM MM DeviceLayout client同样只能以direct reply-bearing
+`Start`发送canonical两字请求，后续wait/take-result仍使用普通InvocationHandle；runtime helper不融合这三步，
+不把request id或reservation升级为capability。typed construction可用不等于production Device route已经开放。
+
 同一BootGeneration只能有一个`DeviceGenerationOwner`：它move持有ledger签发的唯一
 `DeviceGatewayOperationAuthority`和唯一private gateway session。lease activation、MMIO以及后续DMA/
 stop都必须借用这一session；MMIO畸形回复造成的generation quarantine必须同时封闭lease与所有后续
@@ -622,6 +629,10 @@ receipt并逐字核对；成功回复畸形、未知status或错误回复携带�
 隔离整个transport generation。但Native
 Device CapInvoke尚未把`Device=19`、Buffer descriptor、live caller和这个adapter组成production mutation
 gate，DMA/interrupt/queue/reset的私有编码也未开放，因此仍不宣称用户可达的production MMIO已完成。
+
+`runtime-native`已经补齐上述既定wire的窄客户端，但它只消除了真实driver手写寄存器图的风险。block/
+virtio-rng在发布Ready前仍必须具备DMA pin/bind、interrupt delivery、queue quiesce/reset和
+DeviceGenerationOwner整提交，不能把“MMIO客户端已存在”记作可服务driver。
 
 ## 5. DMA、Buffer 与 no-IOMMU bounce
 

@@ -174,6 +174,11 @@ AddressSpace 16、LaunchAuthority 17、EnvView 18、Device 19、MemoryControl 20
 由 DEV-1 定义；MemoryControl 由 D127/MM-1 定义。新增 type tag 仍需要新的 ABI revision；同一 type 的 provider
 interface 演进使用独立的 InterfaceRevision，不消耗 kernel ABI tag。
 
+Device v1的MapMmio/UnmapMmio wire及其typed runtime result回验由
+[`device-and-resource.md`](../../architecture/system-services/device-and-resource.md#32-native-device-capinvoke-v1)
+定义。runtime helper只构造已经定稿的CapInvoke schema；它不表示production trap已开放该operation，
+也不授予MMIO、DMA或物理资源。
+
 这里的 `HandleType::BootMemoryHandoff = 32` 只属于 Native generational handle 的
 type-tag 编号域。boot bundle 中声明需求的
 `BootHandleSourceKind::BootMemoryHandoff = 7` 属于独立 storage schema；两者必须由

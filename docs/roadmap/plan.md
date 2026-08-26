@@ -2499,6 +2499,13 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   virtio-rng两个真实driver artifact中加入指向该provider的direct client intent，并把PM/MM/driver三root
   子图并入最终十root profile；在完整profile进入machine-policy digest、signed bundle与raw image以前，
   adapter虽存在但接口仍不可达。
+- **Progress（2026-08-27，Native driver wire client）**：`runtime-native`现在只通过typed helper构造
+  `SOSMMDLY/v1` direct Start、Device v1 MapMmio/UnmapMmio，并对成功echo执行exact descriptor/key回验；
+  没有开放arbitrary CapInvoke、物理地址字段或把request/reservation当authority。该切片只闭合真实driver的
+  wire消费端，不改变production Device trap仍为`UnsupportedOperation`，也不产生可Ready的driver artifact。
+  原计划中的“两个真实driver artifact”必须等DMA pin/bind、interrupt delivery、queue quiesce/reset语义闭合后
+  再与唯一DeviceGenerationOwner、初始Device/Buffer handles和trap route整提交；不得先发布只会映射MMIO却
+  无法安全完成I/O或中断清理的假Ready root。
 - **Progress（2026-08-27，SYSTEM MM最终private registry Candidate）**：shared verifier现把通过canonical
   stream校验的header/root/object/page投影为不含borrow/capability的owned records，并新增root/object/page
   跨记录identity、range、source/content policy、resident uniqueness与namespace high-water闭环。SYSTEM MM
