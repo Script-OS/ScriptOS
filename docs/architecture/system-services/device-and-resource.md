@@ -464,6 +464,12 @@ kernel只做generation/range/guard/overlap机械核对。Ready前、MM Revoking�
 转交driver的尝试必须在projection mutation前失败。DeviceHandle不能调用MemoryControl，
 MemoryControl也不授予window/aperture，因此四个authority没有合并。
 
+SYSTEM MM在Project前先建立不对driver可见的Projecting记录，并以系统认可的entropy在唯一LayoutWindow内
+选择带双侧guard的range；只有Project成功才发布Reserved。释放时kernel Released先发生，MM再进入
+ReleasePending并完成ack，最后才删除本地range。任何不明确回复都保守保留原reservation，不允许另选GVA
+旁路恢复。这个本地事务的完整状态和重试规则见
+[`memory-service.md` §2.19](memory-service.md)。
+
 成功提交联合固定VS PTE、G-stage mapping、TLB shootdown所需事实和
 `DeviceMmioAttachment(device, lease_epoch, window, AS generation, GVA, length,
 VirtualLayoutReservationId, DeviceApertureId, mapping_operation, unmap_operation?)`。Live MMIO attachment

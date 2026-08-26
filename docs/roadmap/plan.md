@@ -2450,8 +2450,19 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   alignment、非2次幂与base未对齐；Candidate发布前先用`layout-core`重建并验证全部root，失败保持Vacant。
   当前M1 generation-wide runtime reservation budget为32，per-root mechanism backing按8条initial加最坏分布
   32条runtime配置为40；kernel device projection ledger从同一shared profile取值。这些值不是ABI，且不能被
-  解释为每root各有32份额度。尚未完成的是generation-wide runtime counter、代际reservation identity、
-  release terminal transaction和driver Endpoint；不得在此之前用空槽或kernel overlap检查冒充MM placement。
+  解释为每root各有32份额度。该切片尚未建立runtime counter、代际reservation transaction或driver
+  Endpoint；前两项的后续完成状态见下一条，Endpoint完成前仍不得用空槽或kernel overlap检查冒充MM placement。
+- **Progress（2026-08-27，SYSTEM MM runtime layout ledger）**：host-pure private registry现使用整代唯一
+  32-slot ledger，reservation直接采用`slot:32 + generation:32`，并绑定BootGeneration、AddressSpace/layout
+  generation、exact device region、writable ceiling与MM单调operation。事务固定为
+  `Vacant -> Projecting -> Reserved -> ReleasePending -> Vacant/Retired`：Projecting占用带一页双侧guard的
+  SYSTEM-MM range但不发布给driver，只有MemoryControl Project成功才不可失败commit；仅明确pre-mutation
+  failure可abort，同一generation复用。释放必须先观察kernel Released，再进入无abort的ReleasePending，
+  kernel ack成功后才删除本地range并推进generation；最近release tombstone独立于新slot状态保留。
+  generation-wide exhaustion、abort slot复用、ack后generation推进及旧release对新generation的幂等观察已有
+  host tests。剩余生产门是driver Endpoint的caller/target授权与request-operation幂等账、approved runtime
+  entropy、descriptor Buffer/trap adapter，以及下一次MemoryControl activation前对kernel projection namespace
+  的全终态reset/handoff；完成前仍不能从driver到达该ledger。
 - **Progress（2026-08-27，SYSTEM MM最终private registry Candidate）**：shared verifier现把通过canonical
   stream校验的header/root/object/page投影为不含borrow/capability的owned records，并新增root/object/page
   跨记录identity、range、source/content policy、resident uniqueness与namespace high-water闭环。SYSTEM MM
@@ -2460,7 +2471,7 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   Candidate形成前的immutable parse/build失败保持Vacant；形成后任何Ready普通错误都保留同一Candidate与
   ready-contract digest，yield后等值重试，因为错误面不能证明window仍为Armed而非已进入不可重开的Closing。
   lost success同样由exact-idempotent重试恢复。host证据覆盖source buffer释放后的record所有权、容量失败零修改、
-  Candidate单调激活与真实kernel stream；formal cross/ELF gate中的MM artifact为448-byte plan、233,472-byte
+  Candidate单调激活与真实kernel stream；formal cross/ELF gate中的MM artifact为448-byte plan、270,336-byte
   image。剩余C3债务是把该真实adapter接入production current-execution/handoff/HiveBase composite、闭合
   MM D90/代取消的Armed/Closing terminal回收，并构造其余八个真实root artifacts；在唯一owner/statics到位前
   production router继续fail closed，不能用host fixture或fake global冒充接线。

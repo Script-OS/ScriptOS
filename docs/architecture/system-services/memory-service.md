@@ -515,6 +515,9 @@ driver 只能向 SYSTEM MM 提交长度、对齐、属性和可选 placement hin
 `VirtualLayoutRegistry` 中选择并登记 exact GVA，再通过既有AddressSpace mechanism建立kernel-projected
 reservation，返回opaque `u64`（slot+generation）的`VirtualLayoutReservationId`。该整数本身不是
 capability；只有同一current Process/AddressSpace、live DeviceHandle与kernel projection全等时才能消费。
+M1中每个独立device window由MM策略强制保留一页低端guard和一页高端guard，driver不能在payload中
+关闭或缩小；kernel projection只覆盖实际window，guard继续由MM的唯一registry占位。placement使用的
+随机流必须来自MM认可的entropy来源，或明确记录为Degraded的系统策略，driver不能提交seed或quality。
 reservation 至少绑定 exact AddressSpace generation、GVA/length、权限上限与一次消费状态；Device
 transaction只能消费这个exact reservation，不能仅凭driver自报GVA或kernel对当前PTE做一次overlap检查
 来补签布局权威。kernel projection只保存机械占位/消费状态，不复制MM placement policy；MM在Map结果
@@ -526,6 +529,29 @@ reservation并令其进入 `Released`。正常 Unmap 必须把同一 reservation
 SYSTEM MM 观察 exact terminal fact并提交 acknowledgement 后，kernel才推进该slot generation并允许
 复用区间；ack回复丢失后的同generation重试幂等成功。该 identity 不是新 handle、
 不授权 MMIO/HPA/GPA，也不把普通 `MappingRecord<MemoryObject>` 冒充 device attachment。
+
+MM本地reservation事务固定为：
+
+```text
+Vacant(next_generation)
+  -> Projecting(exact region + MM-local operation)
+  -> Reserved
+  -> ReleasePending
+  -> Vacant(next_generation + 1) | Retired
+```
+
+`Projecting`先占住同一个per-AddressSpace layout index和整代slot，但不能返回给driver。MM随后用exact
+AddressSpace/reservation/GVA/length/writable调用MemoryControl：明确的pre-mutation失败才能abort并以同一
+generation归还本地range；结果不明确时只能保留Projecting并重试/Observe，不能换地址或铸造新id。kernel
+成功后MM本地commit不可失败，才把记录推进Reserved。每条记录还绑定BootGeneration、layout generation和
+MM单调operation identity；后者是审计/相关性事实，不由driver选择，也不是capability。
+
+释放方向没有对称abort：只有MemoryControl的exact Observe证明kernel已到Released，MM才进入
+ReleasePending；随后先对kernel执行exact-idempotent acknowledgement，再不可失败地删除本地range、保存
+last-release tombstone并推进slot generation。ack失败或回复不明保持ReleasePending，地址不能复用；ack成功
+而本地提交前失去执行流则重放同一ack。最近一代tombstone在slot重新投入使用后仍保留，使上一代release
+回复丢失不会因为新Projecting/Reserved而被误判成当前操作。更老代际由上层有界request-operation账本决定
+是否仍在重试窗内，不能无限保留历史。
 
 上述“通过 AddressSpace mechanism 建立 projection”不是环境内的 trusted function call。D127 固定
 唯一正式入口为 root-pinned `MemoryControl` handle：BootGeneration 为 exact SYSTEM MM initial table
@@ -775,8 +801,12 @@ record前缀和layout索引并封存 Candidate；解析、容量、record提取�
 storage按“最多8条初始mapping + 最坏情况下整代32条runtime reservation都落在同一AddressSpace”配置为
 40条。32/40只是SYSTEM MM package、BootGeneration admission与kernel device projection ledger共同推进的
 M1实现profile，不进入Native ABI，也不允许每个root各自消费32条：运行期分配必须经过整代唯一计数器。
-当前代码只完成initial exact registry重建，尚未开放runtime mutation；下一步必须先建立带代际identity的
-reservation事务、整代计数和Endpoint，再允许driver请求placement。仅仅看见容器中有空槽不构成授权。
+当前host-pure实现已经完成generation-wide slot、代际reservation、Projecting/Reserved/ReleasePending、
+abort/ack后回收与最近tombstone；尚未接入driver Endpoint、调用者/目标授权、approved entropy provider、
+MemoryControl descriptor Buffer和生产trap adapter。现有kernel projection slot还必须在下一次
+MemoryControl activation前证明旧epoch全终态并建立新的epoch-local namespace；在这个reset/handoff gate
+完成前，不得声称同一kernel生命周期内的第二个MM activation可从generation 1安全重启。仅仅看见本地
+容器有空槽或host test通过不构成生产授权。
 
 任何 preflight/import 失败都保持 MM not Ready，并且 materializer、Armed handoff 与 sealed window
 仍是原 owner。parse/build 尚未封存时必须先清空不完整前缀，再按有界预算与退避重新解析整个 immutable
