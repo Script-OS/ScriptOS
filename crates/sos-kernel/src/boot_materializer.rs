@@ -100,6 +100,36 @@ pub(crate) const MAX_BOOT_INITIAL_HANDLES: usize = MAX_BOOT_ROOTS * MAX_INITIAL_
 pub(crate) const MAX_BOOT_IMPORT_WINDOW_PAGES: usize =
     (MM_BOOT_IMPORT_MAX_BYTES + vm::PAGE_SIZE as usize - 1) / vm::PAGE_SIZE as usize;
 
+/// Prove that the production resident arena can hold both the semantic boot pages and the
+/// temporary MM import transport at the same time. The stream schema intentionally permits more
+/// semantic records than every M1 generation can physically materialize; admission therefore
+/// uses the exact counts instead of treating either compile-time array ceiling as extra capacity.
+pub(crate) fn validate_production_resident_budget(
+    root_count: usize,
+    object_count: usize,
+    semantic_pages: usize,
+) -> Result<usize, BootMaterializerError> {
+    let stream_words = expected_stream_words(root_count, object_count, semantic_pages)
+        .ok_or(BootMaterializerError::CapacityExceeded)?;
+    let stream_bytes = stream_words
+        .checked_mul(core::mem::size_of::<u64>())
+        .ok_or(BootMaterializerError::CapacityExceeded)?;
+    let transport_pages = stream_bytes
+        .checked_add(vm::PAGE_SIZE as usize - 1)
+        .map(|bytes| bytes / vm::PAGE_SIZE as usize)
+        .filter(|pages| *pages != 0 && *pages <= MAX_BOOT_IMPORT_WINDOW_PAGES)
+        .ok_or(BootMaterializerError::CapacityExceeded)?;
+    let live_pages = semantic_pages
+        .checked_add(transport_pages)
+        .ok_or(BootMaterializerError::CapacityExceeded)?;
+    if live_pages > crate::fault::PRODUCTION_RESIDENT_PAGES
+        || live_pages > vm::PRODUCTION_VM_LEAF_ATTACHMENTS
+    {
+        return Err(BootMaterializerError::CapacityExceeded);
+    }
+    Ok(transport_pages)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootMaterializerError {
     InvalidGeneration,
@@ -7475,5 +7505,29 @@ const fn boot_root_mask(root_count: u32) -> u16 {
         u16::MAX
     } else {
         (1u16 << root_count) - 1
+    }
+}
+
+#[cfg(test)]
+mod resident_budget_tests {
+    use super::*;
+
+    #[test]
+    fn production_budget_counts_semantic_and_transport_pages_together() {
+        assert_eq!(validate_production_resident_budget(16, 128, 959), Ok(65));
+        assert_eq!(
+            validate_production_resident_budget(16, 128, 960),
+            Err(BootMaterializerError::CapacityExceeded)
+        );
+        assert_eq!(
+            validate_production_resident_budget(16, 128, 1024),
+            Err(BootMaterializerError::CapacityExceeded)
+        );
+    }
+
+    #[test]
+    fn production_budget_uses_actual_schema_size() {
+        assert_eq!(validate_production_resident_budget(2, 6, 14), Ok(2));
+        assert_eq!(validate_production_resident_budget(1, 1, 1), Ok(1));
     }
 }

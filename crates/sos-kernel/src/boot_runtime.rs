@@ -16,7 +16,9 @@ use crate::{
     boot_generation_ledger::{
         BootGenerationHealth, BootGenerationLedger, BootGenerationMaterialization,
     },
-    boot_materializer::{BootMaterializerError, BootRootMaterializer},
+    boot_materializer::{
+        validate_production_resident_budget, BootMaterializerError, BootRootMaterializer,
+    },
     boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase},
     boot_start::observe_committed_boot_mm_ready,
     capability::{map_grant_use_error, HandleTable, ObjectAccess},
@@ -114,6 +116,14 @@ impl ProductionBootGenerationState {
         {
             return Err(KernelStatus::StalePermit);
         }
+        let semantic_pages = usize::try_from(blueprint.requirements.resident_pages())
+            .map_err(|_| KernelStatus::ResourceExhausted)?;
+        validate_production_resident_budget(
+            blueprint.root_count as usize,
+            blueprint.requirements.memory_objects as usize,
+            semantic_pages,
+        )
+        .map_err(materializer_status)?;
         let resident_key = ResidentCapabilityKey::from_boot_binding(
             generation,
             blueprint.bundle_digest,

@@ -2353,6 +2353,10 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   resident extent owner/private G-stage预发布 → HiveBase bounded operation ledger与SBH1 dispatch → SoS production
   adapter/materializer接线 → MM Candidate/Ready联合闭包。不得用固定HPA、HPA=GPA、control mailbox重映射、
   per-page legacy allocator、fixture receipt或只含success path的adapter缩短路径。
+- **Progress（2026-08-27，resident/transport联合admission）**：production materializer初始化现在先按
+  authenticated blueprint的actual root/object/semantic-page counts重算canonical stream pages，并在任何
+  materializer/resident marker发布前证明semantic与transport合计同时落入1024 resident slot和1024 VM leaf
+  ceilings。最大schema形态下959+65通过、960+65拒绝；运行中晚失败不再承担这项静态容量发现。
 - **Progress（2026-08-27，sealed import window mechanism）**：已增加唯一kernel-private
   `BootImportWindowAuthority` journal，并在同一个`ResidentPageAuthority`中加入与MemoryObject claims完全
   分型的transport reserved/materializing/live状态；transport不能取得普通install handle、fault或DMA
