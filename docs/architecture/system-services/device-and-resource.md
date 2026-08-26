@@ -221,7 +221,7 @@ DeviceHandle、activation permit arena、MMIO adapter或MM pin authority所有�
 `InventoryFrozenReceipt`中的inclusive floor且每代最多签发一次；activation permit arena只管理permit
 slot/generation。取号本身没有副作用，也不授权gateway调用；每个事务必须先完成全部本地preflight，
 再把号固化到自己的Prepared/reconciliation record，之后才可触碰HiveBase。发生重试时从record取回
-同号，绝不再次mint。当前boot与post-start activation机制已按这条边界接线；MMIO/DMA/revoke仍须在
+同号，绝不再次mint。当前boot、post-start activation与MMIO map/unmap机制已按这条边界接线；DMA/revoke仍须在
 production入口开放前删除raw operation参数缝并接入各自typed journal。
 
 gateway reconciliation不是一个永久关闭所有设备激活的全局bool，而是exact operation owner。若prepare/
@@ -381,24 +381,44 @@ HiveBase receipt ceiling 的子窗口。
    resource mapping；返回的是 opaque aperture/page-span fact，不向 VU 暴露物理地址；
 4. 成功提交 VS PTE、G-stage mapping、TLB shootdown 所需事实和
    `DeviceMmioAttachment(device, lease_epoch, window, AS generation, GVA, length,
-   DeviceApertureId, mapping_operation)`。Live MMIO attachment 若缺 aperture 或 operation
+   DeviceApertureId, mapping_operation, unmap_operation?)`。Live MMIO attachment 若缺 aperture 或
+   mapping operation
    即为不完整状态；只携带 lease 的 generic commit receipt 不能发布它。
 
 跨 VS/HS 无法靠一条 CPU 指令原子提交，因此线性化顺序固定为：内核 Device/AddressSpace
-均 prepare 成功 → HiveBase prepare → HiveBase commit G-stage（对 VU 仍不可达）→ 内核
+均 prepare 成功 → kernel从代际authority mint并把mapping operation固化进Prepared
+attachment → HiveBase prepare → HiveBase commit G-stage（对 VU 仍不可达）→ 内核
 不可失败地发布 VS device PTE → Device attachment commit。最后一步前发生 crash 时，
 reconciliation 按 operation id 撤销“G-stage live、VS unpublished”的孤儿 aperture；禁止
-为此保留双运行时或让普通 pager补映射。Prepare 失败必须零副作用；VS PTE 发布以后不得
+为此保留双运行时或让普通 pager补映射。只有gateway明确证明exact operation已
+terminal abort的Prepare失败才能恢复为本地零副作用；transport error不等于该证明。
+VS PTE 发布以后不得
 以普通错误返回“只映射了一层”。需要撤销时
-顺序相反：先禁止新访问并冻结 driver，清 VS PTE，完成 `sfence.vma`，撤销 G-stage
+顺序相反：先禁止新访问并冻结 driver，AddressSpace对exact owner/perms做无副作用
+preflight，再把exact unmap operation固化进Live
+attachment，清 VS PTE，完成 `sfence.vma`，撤销 G-stage
 mapping 并完成 `hfence.gvma`，最后消费 HiveBase unmap receipt、删除 attachment。设备
 属性页永远不可 executable，也不进入 page cache、CoW、swap 或 file-backed pager。
+
+mapping operation一旦发送给gateway，未取得exact terminal abort前，generic local abort不得
+删除它。transport/commit/abort结果不确定或HS返回畸形committed grant时，内核只释放
+可重建的AddressSpace Prepared leaf reservation，保留未发布的Prepared MMIO attachment及
+exact operation。同一driver/device/request重入时重建VS reservation，用原operation读回
+AlreadyCommitted grant或终结abort；不得另建attachment。unmap失败时则保留
+`LiveMmio(unmap_operation) + VsDetached`，重试exact unmap/release receipt。operation id耗尽不回绕，
+返回resource exhausted并保持安全侧阻塞。
+
+driver revoke不是擦除上述journal的捷径。`begin_driver_revoke`在分配revoke sequence或改变
+Device状态前，必须检查同driver的Prepared MMIO/DMA是否已持有gateway operation；只有纯本地
+reservation可安全丢弃。存在跨层journal时整个revoke begin零副作用失败，必须先用原
+operation完成reconciliation。这一限制同样适用于driver突然死亡的D90清理，安全性不以
+“进程已死”为由降级。
 
 四个 authority 的可观察状态和线性化点固定如下：
 
 | authority | prepare 后 | map commit 后 | VS-first revoke 后 | terminal receipt 后 |
 |---|---|---|---|---|
-| Device | `PreparedMmio(aperture=None)` | `LiveMmio(aperture, mapping_operation)` | 仍为 Live，防止 handle/lease 提前复用 | attachment generation 推进 |
+| Device | `PreparedMmio(mapping_operation, aperture?)`；不确定结果保留 | `LiveMmio(aperture, mapping_operation, unmap=None)` | `LiveMmio(..., unmap_operation)`，防止 handle/lease 提前复用 | attachment generation 推进 |
 | AddressSpace | `Prepared(device-only leaf owner)`，PTE V=0 | `Live(device-only PTE)`，R、按授权 W、恒 NX | `VsDetached`，PTE 已清且 `sfence.vma` 已完成 | record 删除，D90 才可回收 AS |
 | HiveBase aperture | `Prepared`，私有 HPA/GPA 与 G-stage 资源已预留但未发布 | `Live`，G-stage 已发布并 `hfence.gvma` | `Unmapped`，G-stage 已清且保留 exact receipt | `Released` 幂等 tombstone，后续更高 operation 才可复用 slot |
 | G-stage backend | unpublished reservation | valid PTE | PTE clear + `hfence.gvma` | 无硬件引用 |

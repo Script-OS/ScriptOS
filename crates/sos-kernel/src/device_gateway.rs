@@ -661,6 +661,9 @@ pub(crate) trait DeviceMmioApertureGateway {
 pub(crate) enum PreparedApertureOutcome<P> {
     Prepared(P),
     AlreadyCommitted(DeviceMmioApertureGrant),
+    /// Trusted exact reconciliation proved that this operation reached terminal abort and owns no
+    /// aperture. The kernel may now consume its local Prepared journal.
+    TerminalAborted,
 }
 
 /// live pin resolve 与 Device attachment capacity 的联合本地 preflight。它不
@@ -783,9 +786,10 @@ pub(crate) struct DeviceMmioMapOutcome {
     pub aperture: DeviceApertureId,
 }
 
-/// Device/AddressSpace/HS aperture 四权威的唯一 map composite。所有本地
-/// capacity/identity 检查都在 HS prepare 前完成；HS commit 后只剩 grant
-/// validation、不可失败 VS PTE publish 与 Device attachment publish。
+/// Device/AddressSpace/operation/HS aperture 的唯一 map composite。所有本地
+/// capacity/identity 检查都在 HS prepare 前完成；operation 在首次gateway调用前
+/// 固化进Prepared attachment。HS commit 后只剩 grant validation、不可失败 VS PTE
+/// publish 与 Device attachment publish；不确定结果保留journal以便exact retry。
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn map_device_mmio<
     G: DeviceMmioApertureGateway,
@@ -814,14 +818,14 @@ pub(crate) fn map_device_mmio<
         VM_POOL,
     >,
     objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+    operations: &mut DeviceGatewayOperationAuthority,
     driver: ObjectRef,
     device: ObjectRef,
     request: DeviceMmioRequest,
-    operation: DeviceGatewayOperationId,
 ) -> Result<DeviceMmioMapOutcome, KernelStatus> {
     let caller = lifecycle.sealed_caller(driver)?;
     let binding = objects.devices().binding(device)?;
-    let attachment = objects
+    let (attachment, saved_operation) = objects
         .devices_mut()
         .prepare_mmio(device, caller, request)?;
     let address_plan = match lifecycle.prepare_device_mapping(
@@ -834,12 +838,41 @@ pub(crate) fn map_device_mmio<
     ) {
         Ok(plan) => plan,
         Err(error) => {
-            objects
-                .devices_mut()
-                .abort_attachment(attachment)
-                .expect("new Prepared attachment must be abortable");
+            if saved_operation.is_none() {
+                objects
+                    .devices_mut()
+                    .abort_attachment(attachment)
+                    .expect("fresh Prepared attachment must be abortable");
+            }
             return Err(error);
         }
+    };
+    let operation = match saved_operation {
+        Some(operation) => operation,
+        None => match operations.mint() {
+            Ok(operation) => {
+                if let Err(error) = objects
+                    .devices_mut()
+                    .bind_prepared_mmio_operation(attachment, operation)
+                {
+                    lifecycle.abort_prepared_device_mapping(address_plan);
+                    objects
+                        .devices_mut()
+                        .abort_attachment(attachment)
+                        .expect("fresh MMIO attachment must remain abortable before gateway use");
+                    return Err(error);
+                }
+                operation
+            }
+            Err(error) => {
+                lifecycle.abort_prepared_device_mapping(address_plan);
+                objects
+                    .devices_mut()
+                    .abort_attachment(attachment)
+                    .expect("fresh MMIO attachment must remain abortable before gateway use");
+                return Err(error);
+            }
+        },
     };
     let prepared = match gateway.prepare(
         binding.lease,
@@ -852,26 +885,35 @@ pub(crate) fn map_device_mmio<
     ) {
         Ok(outcome) => outcome,
         Err(error) => {
+            // Once an operation crossed the gateway boundary, a transport error cannot prove that
+            // HS retained no state. Drop only the reconstructible VS reservation; the exact Device
+            // attachment journal remains the retry owner for this operation.
             lifecycle.abort_prepared_device_mapping(address_plan);
-            objects
-                .devices_mut()
-                .abort_attachment(attachment)
-                .expect("new Prepared attachment must be abortable");
             return Err(error);
         }
     };
     let grant = match prepared {
+        PreparedApertureOutcome::TerminalAborted => {
+            lifecycle.abort_prepared_device_mapping(address_plan);
+            objects
+                .devices_mut()
+                .abort_prepared_mmio_terminal(attachment, operation)
+                .expect("exact terminal reconciliation must match the MMIO journal");
+            return Err(KernelStatus::StalePermit);
+        }
         PreparedApertureOutcome::AlreadyCommitted(grant) => grant,
         PreparedApertureOutcome::Prepared(prepared) => match gateway.commit(prepared) {
             Ok(grant) => grant,
             Err(error) => {
-                let rollback = gateway.abort(prepared);
+                let rollback_succeeded = gateway.abort(prepared).is_ok();
                 lifecycle.abort_prepared_device_mapping(address_plan);
-                objects
-                    .devices_mut()
-                    .abort_attachment(attachment)
-                    .expect("new Prepared attachment must be abortable");
-                return if rollback.is_ok() {
+                if rollback_succeeded {
+                    objects
+                        .devices_mut()
+                        .abort_prepared_mmio_terminal(attachment, operation)
+                        .expect("terminal HS abort makes the MMIO journal locally abortable");
+                }
+                return if rollback_succeeded {
                     Err(error)
                 } else {
                     Err(KernelStatus::ProviderDead)
@@ -889,10 +931,8 @@ pub(crate) fn map_device_mmio<
     if resolved.is_err() || bound.is_err() || grant.operation() != operation {
         gateway.quarantine(grant.aperture());
         lifecycle.abort_prepared_device_mapping(address_plan);
-        objects
-            .devices_mut()
-            .abort_attachment(attachment)
-            .expect("unpublished Device attachment must remain abortable");
+        // A malformed committed grant is an HS orphan, not a local zero-effect failure. Retain the
+        // unpublished attachment and operation so reconciliation has an exact owner.
         return Err(KernelStatus::ProviderDead);
     }
     lifecycle.commit_prepared_device_mapping(
@@ -917,9 +957,10 @@ pub(crate) fn map_device_mmio<
     })
 }
 
-/// revoke 的固定逆序 composite：VS clear+sfence → HS unmap+hfence receipt →
+/// revoke 的固定逆序 composite：固化exact unmap operation → VS clear+sfence →
+/// HS unmap+hfence receipt →
 /// HS terminal release → 删除 AddressSpace record → 删除 Device attachment。
-/// HS 失败时 AddressSpace 保持 VsDetached，重试同 exact tuple 可继续。
+/// HS 失败时 AddressSpace 保持 VsDetached，Device attachment保持同op，重试不取新号。
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn unmap_device_mmio<
     G: DeviceMmioApertureGateway,
@@ -948,15 +989,19 @@ pub(crate) fn unmap_device_mmio<
         VM_POOL,
     >,
     objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+    operations: &mut DeviceGatewayOperationAuthority,
     attachment: DeviceAttachmentId,
-    unmap_operation: DeviceGatewayOperationId,
 ) -> Result<(), KernelStatus> {
     let mmio = objects.devices().live_mmio_attachment(attachment)?;
     let binding = objects.devices().binding(mmio.device)?;
     let aperture = mmio.aperture.ok_or(KernelStatus::StalePermit)?;
-    let mapping_operation = mmio.gateway_operation.ok_or(KernelStatus::StalePermit)?;
-    let detached =
-        lifecycle.begin_device_mapping_detach(mmio.address_space, attachment, mmio.mapping)?;
+    let mapping_operation = mmio.mapping_operation.ok_or(KernelStatus::StalePermit)?;
+    let detach_plan =
+        lifecycle.prepare_device_mapping_detach(mmio.address_space, attachment, mmio.mapping)?;
+    let unmap_operation = objects
+        .devices_mut()
+        .prepare_mmio_unmap_operation(attachment, operations)?;
+    let detached = lifecycle.commit_device_mapping_detach(detach_plan);
     let receipt = gateway.unmap(aperture, unmap_operation)?;
     if receipt.aperture() != aperture
         || receipt.lease() != binding.lease
@@ -1093,8 +1138,8 @@ mod tests {
     use crate::capability::HandleTable;
     use crate::device::{BootDeviceReservationSpec, DeviceMappingId};
     use crate::lifecycle::{
-        self, AddressSpaceId, BootGenerationId, LifecycleEpoch, NoopPublication, RootRoleId,
-        WorkspaceId,
+        self, AddressSpaceId, BootGenerationId, ExitOperationId, LifecycleEpoch, NoopPublication,
+        RootRoleId, WorkspaceId,
     };
     use security::{Deadline, GrantBounds, RevocationStamp, Rights};
 
@@ -1493,7 +1538,12 @@ mod tests {
         mapping_operation: DeviceGatewayOperationId,
         gpa: u64,
         already_committed: bool,
+        fail_prepare_once: bool,
+        terminal_aborted: bool,
+        fail_commit_once: bool,
+        fail_abort_once: bool,
         fail_unmap_once: bool,
+        last_unmap_operation: Option<DeviceGatewayOperationId>,
         quarantined: bool,
         releases: usize,
     }
@@ -1507,7 +1557,12 @@ mod tests {
                 mapping_operation: DeviceGatewayOperationId::new(20).unwrap(),
                 gpa: 0x9000_0000,
                 already_committed: false,
+                fail_prepare_once: false,
+                terminal_aborted: false,
+                fail_commit_once: false,
+                fail_abort_once: false,
                 fail_unmap_once: false,
+                last_unmap_operation: None,
                 quarantined: false,
                 releases: 0,
             }
@@ -1547,7 +1602,12 @@ mod tests {
             assert_eq!(length, shared::device_gateway::DEVICE_PAGE_BYTES);
             assert!(writable);
             assert_eq!(operation, self.mapping_operation);
-            if self.already_committed {
+            if self.fail_prepare_once {
+                self.fail_prepare_once = false;
+                Err(KernelStatus::ProviderDead)
+            } else if self.terminal_aborted {
+                Ok(PreparedApertureOutcome::TerminalAborted)
+            } else if self.already_committed {
                 Ok(PreparedApertureOutcome::AlreadyCommitted(self.grant()))
             } else {
                 Ok(PreparedApertureOutcome::Prepared(FakePreparedAperture(
@@ -1561,10 +1621,19 @@ mod tests {
             prepared: Self::Prepared,
         ) -> Result<DeviceMmioApertureGrant, KernelStatus> {
             assert_eq!(prepared.0, self.aperture);
+            if self.fail_commit_once {
+                self.fail_commit_once = false;
+                self.already_committed = true;
+                return Err(KernelStatus::ProviderDead);
+            }
             Ok(self.grant())
         }
 
         fn abort(&mut self, _prepared: Self::Prepared) -> Result<(), KernelStatus> {
+            if self.fail_abort_once {
+                self.fail_abort_once = false;
+                return Err(KernelStatus::ProviderDead);
+            }
             Ok(())
         }
 
@@ -1579,6 +1648,10 @@ mod tests {
             operation: DeviceGatewayOperationId,
         ) -> Result<DeviceMmioUnmapReceipt, KernelStatus> {
             assert_eq!(aperture, self.aperture);
+            match self.last_unmap_operation {
+                None => self.last_unmap_operation = Some(operation),
+                Some(found) => assert_eq!(found, operation),
+            }
             if self.fail_unmap_once {
                 self.fail_unmap_once = false;
                 return Err(KernelStatus::ProviderDead);
@@ -1609,17 +1682,17 @@ mod tests {
     fn four_authority_mmio_map_and_retryable_reverse_order_close_exactly() {
         let (mut life, mut objects, driver, device, lease) = live_device_fixture();
         let mut gateway = FakeApertureGateway::new(lease);
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap();
         gateway.already_committed = true; // crash-retry reconstruction path
         let request = mmio_request(&life, driver);
-        let mapping_operation = gateway.mapping_operation;
         let outcome = map_device_mmio(
             &mut gateway,
             &mut life,
             &mut objects,
+            &mut operations,
             driver,
             device,
             request,
-            mapping_operation,
         )
         .unwrap();
         assert_eq!(outcome.aperture, gateway.aperture);
@@ -1633,14 +1706,13 @@ mod tests {
         );
 
         gateway.fail_unmap_once = true;
-        let unmap = DeviceGatewayOperationId::new(21).unwrap();
         assert_eq!(
             unmap_device_mmio(
                 &mut gateway,
                 &mut life,
                 &mut objects,
+                &mut operations,
                 outcome.attachment,
-                unmap,
             ),
             Err(KernelStatus::ProviderDead)
         );
@@ -1649,8 +1721,8 @@ mod tests {
             &mut gateway,
             &mut life,
             &mut objects,
+            &mut operations,
             outcome.attachment,
-            unmap,
         )
         .unwrap();
         assert_eq!(gateway.releases, 1);
@@ -1661,29 +1733,145 @@ mod tests {
     }
 
     #[test]
-    fn malformed_committed_gpa_quarantines_hs_and_rolls_back_unpublished_local_state() {
+    fn uncertain_map_commit_retains_the_exact_operation_and_resumes_publication() {
         let (mut life, mut objects, driver, device, lease) = live_device_fixture();
         let mut gateway = FakeApertureGateway::new(lease);
-        gateway.gpa = 0x0000_0080_0000_0000; // host VmCore page-table pool guest address
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap();
+        gateway.fail_commit_once = true;
+        gateway.fail_abort_once = true;
         let request = mmio_request(&life, driver);
-        let operation = gateway.mapping_operation;
+
         assert_eq!(
             map_device_mmio(
                 &mut gateway,
                 &mut life,
                 &mut objects,
+                &mut operations,
                 driver,
                 device,
                 request,
-                operation,
+            ),
+            Err(KernelStatus::ProviderDead)
+        );
+        let (attachment, saved) = objects
+            .devices_mut()
+            .prepare_mmio(device, life.sealed_caller(driver).unwrap(), request)
+            .unwrap();
+        assert_eq!(saved, Some(gateway.mapping_operation));
+        assert_eq!(
+            objects.devices_mut().abort_attachment(attachment),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            objects
+                .devices_mut()
+                .begin_driver_revoke(driver, ExitOperationId::new(1).unwrap()),
+            Err(KernelStatus::StalePermit)
+        );
+
+        let recovered = map_device_mmio(
+            &mut gateway,
+            &mut life,
+            &mut objects,
+            &mut operations,
+            driver,
+            device,
+            request,
+        )
+        .unwrap();
+        assert_eq!(recovered.attachment, attachment);
+        assert_eq!(
+            objects
+                .devices()
+                .live_mmio_attachment(attachment)
+                .unwrap()
+                .mapping_operation,
+            Some(gateway.mapping_operation)
+        );
+    }
+
+    #[test]
+    fn terminal_map_abort_consumes_the_old_journal_before_a_new_operation() {
+        let (mut life, mut objects, driver, device, lease) = live_device_fixture();
+        let mut gateway = FakeApertureGateway::new(lease);
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap();
+        let request = mmio_request(&life, driver);
+        gateway.fail_prepare_once = true;
+
+        assert_eq!(
+            map_device_mmio(
+                &mut gateway,
+                &mut life,
+                &mut objects,
+                &mut operations,
+                driver,
+                device,
+                request,
+            ),
+            Err(KernelStatus::ProviderDead)
+        );
+        let (old, saved) = objects
+            .devices_mut()
+            .prepare_mmio(device, life.sealed_caller(driver).unwrap(), request)
+            .unwrap();
+        assert_eq!(saved, Some(DeviceGatewayOperationId::new(20).unwrap()));
+
+        gateway.terminal_aborted = true;
+        assert_eq!(
+            map_device_mmio(
+                &mut gateway,
+                &mut life,
+                &mut objects,
+                &mut operations,
+                driver,
+                device,
+                request,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+
+        gateway.terminal_aborted = false;
+        gateway.mapping_operation = DeviceGatewayOperationId::new(21).unwrap();
+        let new = map_device_mmio(
+            &mut gateway,
+            &mut life,
+            &mut objects,
+            &mut operations,
+            driver,
+            device,
+            request,
+        )
+        .unwrap();
+        assert_eq!(new.attachment.slot, old.slot);
+        assert_ne!(new.attachment.generation, old.generation);
+    }
+
+    #[test]
+    fn malformed_committed_gpa_quarantines_hs_and_retains_the_operation_journal() {
+        let (mut life, mut objects, driver, device, lease) = live_device_fixture();
+        let mut gateway = FakeApertureGateway::new(lease);
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap();
+        gateway.gpa = 0x0000_0080_0000_0000; // host VmCore page-table pool guest address
+        let request = mmio_request(&life, driver);
+        assert_eq!(
+            map_device_mmio(
+                &mut gateway,
+                &mut life,
+                &mut objects,
+                &mut operations,
+                driver,
+                device,
+                request,
             ),
             Err(KernelStatus::ProviderDead)
         );
         assert!(gateway.quarantined);
-        // Device attachment 和 VS reservation 都未发布；同 Device request 可重新 prepare。
-        assert!(objects
+        // VS reservation 已释放，但 Device journal 保留 exact operation 以供 reconciliation。
+        let (attachment, saved) = objects
             .devices_mut()
             .prepare_mmio(device, life.sealed_caller(driver).unwrap(), request)
-            .is_ok());
+            .unwrap();
+        assert_eq!(attachment.slot, 0);
+        assert_eq!(saved, Some(gateway.mapping_operation));
     }
 }

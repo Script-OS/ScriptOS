@@ -628,9 +628,12 @@ pub struct DeviceMmioAttachment {
     pub length: u64,
     pub writable: bool,
     /// HS aperture 只在受信四权威 composite 成功后绑定；Prepared 初始为 None。
-    /// Live MMIO attachment 必须为 Some，撤销 receipt 与之 exact 匹配。
+    /// mapping operation 在第一次 gateway 调用前绑定；Live MMIO attachment
+    /// 必须同时持有 aperture 与 mapping operation。unmap operation 在清除 VS PTE
+    /// 前固化，以便 `VsDetached` 重试复用 exact identity。
     pub aperture: Option<DeviceApertureId>,
-    pub gateway_operation: Option<DeviceGatewayOperationId>,
+    pub mapping_operation: Option<DeviceGatewayOperationId>,
+    pub unmap_operation: Option<DeviceGatewayOperationId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2194,12 +2197,12 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         Ok(self.record(self.locate(device)?)?.references)
     }
 
-    pub fn prepare_mmio(
+    pub(crate) fn prepare_mmio(
         &mut self,
         device: ObjectRef,
         caller: SealedCaller,
         request: DeviceMmioRequest,
-    ) -> Result<DeviceAttachmentId, KernelStatus> {
+    ) -> Result<(DeviceAttachmentId, Option<DeviceGatewayOperationId>), KernelStatus> {
         let device_slot = self.locate_live(device)?;
         let record = self.record(device_slot)?;
         if caller.process != record.binding.driver
@@ -2228,21 +2231,31 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         {
             return Err(KernelStatus::OperationDenied);
         }
-        if self.attachments.iter().any(|slot| match slot {
-            AttachmentSlot::PreparedMmio(found) | AttachmentSlot::LiveMmio(found) => {
-                found.device == device
-                    && (found.window_index == request.window_index
-                        || (found.address_space == request.address_space
-                            && ranges_overlap(
-                                found.gva,
-                                found.length,
-                                request.gva,
-                                request.length,
-                            )))
+        for slot in &self.attachments {
+            match slot {
+                AttachmentSlot::PreparedMmio(found)
+                    if mmio_attachment_matches_request(*found, device, request) =>
+                {
+                    return found
+                        .mapping_operation
+                        .map(|operation| (found.id, Some(operation)))
+                        .ok_or(KernelStatus::StalePermit);
+                }
+                AttachmentSlot::PreparedMmio(found) | AttachmentSlot::LiveMmio(found)
+                    if found.device == device
+                        && (found.window_index == request.window_index
+                            || (found.address_space == request.address_space
+                                && ranges_overlap(
+                                    found.gva,
+                                    found.length,
+                                    request.gva,
+                                    request.length,
+                                ))) =>
+                {
+                    return Err(KernelStatus::AlreadyCompleted);
+                }
+                _ => {}
             }
-            _ => false,
-        }) {
-            return Err(KernelStatus::AlreadyCompleted);
         }
         let (slot, generation) = self.reserve_attachment()?;
         let id = DeviceAttachmentId::new(slot as u32, generation, DeviceAttachmentKind::Mmio)
@@ -2259,9 +2272,38 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             length: request.length,
             writable: request.writable,
             aperture: None,
-            gateway_operation: None,
+            mapping_operation: None,
+            unmap_operation: None,
         });
-        Ok(id)
+        Ok((id, None))
+    }
+
+    /// Persist the exact mapping operation before the first cross-layer effect. A retry may only
+    /// present the same operation; the attachment remains unpublished until the aperture grant and
+    /// VS mapping have both committed.
+    pub(crate) fn bind_prepared_mmio_operation(
+        &mut self,
+        id: DeviceAttachmentId,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate_attachment(id)?;
+        let mut attachment = match self.attachments[slot] {
+            AttachmentSlot::PreparedMmio(value) => value,
+            AttachmentSlot::LiveMmio(_) => return Err(KernelStatus::AlreadyCompleted),
+            AttachmentSlot::PreparedDma(_) | AttachmentSlot::LiveDma(_) => {
+                return Err(KernelStatus::WrongHandleType)
+            }
+            AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
+        };
+        match attachment.mapping_operation {
+            None if attachment.aperture.is_none() && attachment.unmap_operation.is_none() => {
+                attachment.mapping_operation = Some(operation);
+                self.attachments[slot] = AttachmentSlot::PreparedMmio(attachment);
+                Ok(())
+            }
+            Some(found) if found == operation => Ok(()),
+            _ => Err(KernelStatus::StalePermit),
+        }
     }
 
     /// HS G-stage commit 后、VS PTE 发布前，把 exact aperture fact 绑定到仍为
@@ -2299,10 +2341,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         {
             return Err(KernelStatus::StalePermit);
         }
-        match (attachment.aperture, attachment.gateway_operation) {
-            (None, None) => {
+        match (attachment.aperture, attachment.mapping_operation) {
+            (None, Some(operation)) if operation == grant.operation() => {
                 attachment.aperture = Some(grant.aperture());
-                attachment.gateway_operation = Some(grant.operation());
                 self.attachments[slot] = AttachmentSlot::PreparedMmio(attachment);
                 Ok(())
             }
@@ -2436,7 +2477,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         let slot = self.locate_attachment(id)?;
         let attachment = match self.attachments[slot] {
             AttachmentSlot::PreparedMmio(value)
-                if value.aperture.is_some() && value.gateway_operation.is_some() =>
+                if value.aperture.is_some()
+                    && value.mapping_operation.is_some()
+                    && value.unmap_operation.is_none() =>
             {
                 EitherAttachment::Mmio(value)
             }
@@ -2471,12 +2514,50 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
     pub fn abort_attachment(&mut self, id: DeviceAttachmentId) -> Result<(), KernelStatus> {
         let slot = self.locate_attachment(id)?;
         match self.attachments[slot] {
-            AttachmentSlot::PreparedMmio(_) | AttachmentSlot::PreparedDma(_) => {
+            AttachmentSlot::PreparedMmio(value)
+                if value.mapping_operation.is_none()
+                    && value.aperture.is_none()
+                    && value.unmap_operation.is_none() =>
+            {
                 self.vacate_attachment(slot, id.generation);
                 Ok(())
             }
+            AttachmentSlot::PreparedMmio(_) => Err(KernelStatus::StalePermit),
+            AttachmentSlot::PreparedDma(value)
+                if value.dma_binding.is_none() && value.gateway_operation.is_none() =>
+            {
+                self.vacate_attachment(slot, id.generation);
+                Ok(())
+            }
+            AttachmentSlot::PreparedDma(_) => Err(KernelStatus::StalePermit),
             AttachmentSlot::LiveMmio(_) | AttachmentSlot::LiveDma(_) => {
                 Err(KernelStatus::AlreadyCompleted)
+            }
+            AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
+        }
+    }
+
+    /// Consume a trusted terminal HS abort for an unpublished MMIO attempt. A generic local abort
+    /// cannot erase an operation once it may have crossed the gateway boundary.
+    pub(crate) fn abort_prepared_mmio_terminal(
+        &mut self,
+        id: DeviceAttachmentId,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate_attachment(id)?;
+        match self.attachments[slot] {
+            AttachmentSlot::PreparedMmio(value)
+                if value.mapping_operation == Some(operation)
+                    && value.aperture.is_none()
+                    && value.unmap_operation.is_none() =>
+            {
+                self.vacate_attachment(slot, id.generation);
+                Ok(())
+            }
+            AttachmentSlot::PreparedMmio(_) => Err(KernelStatus::StalePermit),
+            AttachmentSlot::LiveMmio(_) => Err(KernelStatus::AlreadyCompleted),
+            AttachmentSlot::PreparedDma(_) | AttachmentSlot::LiveDma(_) => {
+                Err(KernelStatus::WrongHandleType)
             }
             AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
         }
@@ -2495,6 +2576,38 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             }
             AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
         }
+    }
+
+    /// Persist or recover the one exact unmap operation before the VS-first detach begins. The
+    /// operation remains attached while the AddressSpace is `VsDetached`, so transport/release
+    /// retries cannot drift to a newly minted identity.
+    pub(crate) fn prepare_mmio_unmap_operation(
+        &mut self,
+        id: DeviceAttachmentId,
+        operations: &mut DeviceGatewayOperationAuthority,
+    ) -> Result<DeviceGatewayOperationId, KernelStatus> {
+        let slot = self.locate_attachment(id)?;
+        let mut attachment = match self.attachments[slot] {
+            AttachmentSlot::LiveMmio(value) => value,
+            AttachmentSlot::PreparedMmio(_) => return Err(KernelStatus::StalePermit),
+            AttachmentSlot::PreparedDma(_) | AttachmentSlot::LiveDma(_) => {
+                return Err(KernelStatus::WrongHandleType)
+            }
+            AttachmentSlot::Vacant { .. } | AttachmentSlot::Retired => unreachable!(),
+        };
+        if let Some(operation) = attachment.unmap_operation {
+            return Ok(operation);
+        }
+        let mapping = attachment
+            .mapping_operation
+            .ok_or(KernelStatus::StalePermit)?;
+        let operation = operations.mint()?;
+        if operation.raw() <= mapping.raw() {
+            return Err(KernelStatus::StalePermit);
+        }
+        attachment.unmap_operation = Some(operation);
+        self.attachments[slot] = AttachmentSlot::LiveMmio(attachment);
+        Ok(operation)
     }
 
     pub(crate) fn live_dma_attachment(
@@ -2539,11 +2652,11 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             EitherAttachment::Mmio(value)
                 if receipt.aperture != value.aperture
                     || receipt.dma_binding.is_some()
-                    || receipt.mapping_operation != value.gateway_operation
-                    || receipt.unmap_operation.is_none()
+                    || receipt.mapping_operation != value.mapping_operation
+                    || receipt.unmap_operation != value.unmap_operation
                     || receipt
                         .unmap_operation
-                        .zip(value.gateway_operation)
+                        .zip(value.mapping_operation)
                         .is_none_or(|(unmap, mapping)| unmap.raw() <= mapping.raw()) =>
             {
                 return Err(KernelStatus::StalePermit)
@@ -2623,6 +2736,27 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         if existing.is_some() {
             return Err(KernelStatus::StalePermit);
         }
+        // Revoke may discard only reservations that never crossed the gateway boundary. Any exact
+        // MMIO/DMA operation journal must first reach a typed terminal through reconciliation;
+        // otherwise advancing the Device to Revoking would strand the only recovery owner.
+        for attachment in &self.attachments {
+            let (device, crossed_gateway) = match attachment {
+                AttachmentSlot::PreparedMmio(value) => {
+                    (value.device, value.mapping_operation.is_some())
+                }
+                AttachmentSlot::PreparedDma(value) => {
+                    (value.device, value.gateway_operation.is_some())
+                }
+                _ => continue,
+            };
+            if crossed_gateway
+                && self
+                    .binding(device)
+                    .is_ok_and(|binding| binding.driver == driver)
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
         let sequence = self.next_revoke_sequence;
         self.next_revoke_sequence = self
             .next_revoke_sequence
@@ -2631,8 +2765,12 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
 
         for attachment_slot in 0..ATTACHMENTS {
             let abort = match self.attachments[attachment_slot] {
-                AttachmentSlot::PreparedMmio(value) => value.device,
-                AttachmentSlot::PreparedDma(value) => value.device,
+                AttachmentSlot::PreparedMmio(value) if value.mapping_operation.is_none() => {
+                    value.device
+                }
+                AttachmentSlot::PreparedDma(value) if value.gateway_operation.is_none() => {
+                    value.device
+                }
                 _ => continue,
             };
             if self
@@ -3173,6 +3311,21 @@ fn ranges_overlap(first: u64, first_len: u64, second: u64, second_len: u64) -> b
         return true;
     };
     first < second_end && second < first_end
+}
+
+fn mmio_attachment_matches_request(
+    attachment: DeviceMmioAttachment,
+    device: ObjectRef,
+    request: DeviceMmioRequest,
+) -> bool {
+    attachment.device == device
+        && attachment.address_space == request.address_space
+        && attachment.mapping == request.mapping
+        && attachment.window_index == request.window_index
+        && attachment.window_offset == request.window_offset
+        && attachment.gva == request.gva
+        && attachment.length == request.length
+        && attachment.writable == request.writable
 }
 
 fn same_sequence(found: Option<u64>, next: u64) -> Result<Option<u64>, KernelStatus> {
@@ -3834,6 +3987,7 @@ mod tests {
         let binding = devices.binding(device).unwrap();
         if id.kind == DeviceAttachmentKind::Mmio {
             let operation = DeviceGatewayOperationId::new(50).unwrap();
+            devices.bind_prepared_mmio_operation(id, operation).unwrap();
             let grant = DeviceMmioApertureGrant::new(
                 DeviceApertureId::new(id.slot, id.generation).unwrap(),
                 binding.lease,
@@ -3864,8 +4018,12 @@ mod tests {
         let binding = devices.binding(device).unwrap();
         let receipt = if id.kind == DeviceAttachmentKind::Mmio {
             let attachment = devices.live_mmio_attachment(id).unwrap();
-            let mapping = attachment.gateway_operation.unwrap();
-            let unmap = DeviceGatewayOperationId::new(mapping.raw() + 1).unwrap();
+            let mapping = attachment.mapping_operation.unwrap();
+            let mut operations =
+                DeviceGatewayOperationAuthority::from_floor_for_test(mapping.raw() + 1).unwrap();
+            let unmap = devices
+                .prepare_mmio_unmap_operation(id, &mut operations)
+                .unwrap();
             let hs_receipt = DeviceMmioUnmapReceipt::new(
                 attachment.aperture.unwrap(),
                 binding.lease,
@@ -3895,7 +4053,8 @@ mod tests {
             .unwrap();
         let id = devices
             .prepare_mmio(device, sealed(driver), mmio_request(driver))
-            .unwrap();
+            .unwrap()
+            .0;
 
         let mut duplicate = mmio_request(driver);
         duplicate.gva += DEVICE_PAGE_SIZE;
@@ -4331,7 +4490,8 @@ mod tests {
             .unwrap();
         let mmio = devices
             .prepare_mmio(device, sealed(driver), mmio_request(driver))
-            .unwrap();
+            .unwrap()
+            .0;
         commit(&mut devices, device, mmio);
         let (sequence, count) = devices.begin_driver_revoke(driver, exit).unwrap();
         assert_eq!(count, 1);
@@ -4367,11 +4527,13 @@ mod tests {
             .unwrap();
         let old = devices
             .prepare_mmio(device, sealed(driver), mmio_request(driver))
-            .unwrap();
+            .unwrap()
+            .0;
         devices.abort_attachment(old).unwrap();
         let new = devices
             .prepare_mmio(device, sealed(driver), mmio_request(driver))
-            .unwrap();
+            .unwrap()
+            .0;
         assert_eq!(old.slot, new.slot);
         assert_ne!(old.generation, new.generation);
         let binding = devices.binding(device).unwrap();

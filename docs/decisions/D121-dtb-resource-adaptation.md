@@ -52,9 +52,18 @@ SoS 侧这份命名空间固定由 `BootGenerationLedger` 模块内的
 `DeviceGatewayOperationAuthority` 表达。ledger 只有在提交 exact
 `InventoryFrozenReceipt` 后才能签发一次；第二次签发、`SourceReleasePending` 前提前签发、zero floor
 和耗尽后回绕都失败。authority不是Handle、不可复制，也没有production raw-floor构造器；boot
-activation与post-start activation已经共同从它取号。MMIO/DMA/revoke composite在首次跨层副作用前也
+activation、post-start activation与MMIO map/unmap已经共同从它取号。DMA/revoke composite在首次跨层副作用前也
 必须把新号写入各自typed journal，重试读取原号，不能让CapInvoke payload、resource service或局部
 arena携带另一个counter。后几类consumer完成迁移前production Device operation入口继续关闭。
+
+MMIO journal的线性化点不是HS grant返回之后才记号。mapping operation必须在首次
+gateway prepare之前写入Prepared attachment；unmap operation必须在VS-first detach之前
+写入Live attachment，但只能在AddressSpace已完成effect-free owner/perms preflight之后取号。
+不确定的prepare/commit/abort/unmap/release都保留这个exact owner。只有受信
+gateway证明exact terminal abort，或unmap receipt已terminal release，才能删除journal并推进
+attachment generation；通用local abort无权擦除可能已跨层的operation。driver revoke begin
+也必须先零副作用检查这些journal；发现未终结operation就整体拒绝，不先分配sequence、
+不改Device状态。
 
 `Frozen` 是该 machine boot attempt 的资源发布线性化点，只能在以下事实全部成立后提交：同一
 generation 的全部 root 已形成联合 resident materialization receipt；HiveBase 已 exact-idempotent

@@ -879,8 +879,12 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
   protected-LBA authority仍只存在于各自外层，冻结的Version=1 `virtio-blk`不兼容重导出。
   D121 Frozen receipt中的inclusive resource-operation floor现由`BootGenerationLedger`一次性签发为
   唯一`DeviceGatewayOperationAuthority`；raw-floor production构造不存在，boot与post-start
-  activation共用该counter，permit arena只管理permit generation。MMIO/DMA/revoke仍须把裸operation
-  参数缝收束为“本地preflight后mint并持久写入typed journal、exact retry复用”才能开放production入口。
+  activation共用该counter，permit arena只管理permit generation。MMIO map/unmap已删除裸
+  operation参数：map在首次gateway副作用前把mapping operation写入Prepared attachment，
+  unmap在effect-free AS detach preflight后、VS-first detach commit前把unmap operation写入Live
+  attachment；不确定结果保留exact
+  journal并且generic abort/revoke begin不可擦除；已跨层Prepared journal会使revoke begin
+  零副作用失败并要求先reconcile。DMA/revoke仍须按同一规则迁移才能开放production入口。
   以上均为 host mechanism；
   后续 activation slice 已加入 HiveBase bounded lease authority、authenticated VS→HS
   gateway transport、kernel one-shot activation permit、live `SealedCaller`/AddressSpace

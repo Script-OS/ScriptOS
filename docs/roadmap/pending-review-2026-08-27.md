@@ -1122,9 +1122,37 @@ identity；如果production composite继续接受裸operation参数，又会把�
   一次。`SourceReleasePending`时签发、重复签发、zero floor和`u64`耗尽全部失败；
 - authority不是Handle、不可复制、不进Native ABI。production不存在raw-floor构造器；测试构造器只在
   `cfg(test)`中；
-- activation permit arena只保留slot/generation，seal时借用同一authority取号。boot reserved Device与
-  post-start resource-service activation因此已经共享一个counter；
+- activation permit arena只保留slot/generation，seal时借用同一authority取号。boot reserved Device、
+  post-start resource-service activation与MMIO map/unmap因此已经共享一个counter；
 - 取号不是授权。事务要先完成本地无副作用preflight，再把operation固化进exact typed journal，随后
   才能触碰HiveBase；重试复用journal中的同号，不能再mint；
-- MMIO/DMA/revoke当前host mechanism仍带裸operation接缝，下一批必须按同一规则迁移。在此之前
+- DMA/revoke当前host mechanism仍带裸operation接缝，后续必须按同一规则迁移。在此之前
   production Device CapInvoke与private SBI接线继续关闭，不能把本次authority收口写成DEV-1完成。
+
+## 50. MMIO operation journal必须早于跨层副作用
+
+将MMIO的裸operation参数改成代际authority取号时，发现旧composite还有一个更严重的
+恢复空洞：HiveBase commit结果不确定且abort失败时，它会把本地Prepared attachment与
+operation一起删除。HS可能已有live aperture，但SoS失去了唯一reconciliation key。
+
+已按下列规则收口：
+
+- `map_device_mmio` 不再接收caller选择的operation。Device与AddressSpace的本地容量检查都成功后，
+  从唯一`DeviceGatewayOperationAuthority` mint，先写入Prepared MMIO attachment，再调gateway；
+- transport/commit/abort不确定或committed grant畸形时，只释放可重建的VS leaf reservation，
+  保留`PreparedMmio(mapping_operation, aperture?)`。同一exact request重入会重建AS reservation并
+  用原operation恢复，不另建attachment；
+- generic `abort_attachment` 只能删除尚未绑定mapping operation的纯本地Prepared MMIO。
+  operation可能已跨层后，只有受信gateway证明exact terminal abort才能调专用终结路径；
+- `begin_driver_revoke` 原本也会无条件擦除Prepared attachment。现在它先检查同driver的
+  MMIO/DMA journal；已有gateway operation时整个revoke begin零副作用拒绝，只清理尚未跨层
+  的纯本地reservation。driver死亡不授权丢弃HS orphan的唯一恢复键；
+- `unmap_device_mmio` 也不再接收裸operation。AddressSpace先产生无副作用的exact owner/perms
+  detach preflight token，再把代际authority铸造的unmap operation写入Live attachment，然后
+  不可失败地清PTE并进入`VsDetached`。unmap/release失败后，
+  `LiveMmio(unmap_operation) + VsDetached` 共同保留，重试必须使用同号；
+- 这一批只收口MMIO。DMA pin/bind/unpin与Device revoke的raw operation缝仍是DEV-1债务，
+  production CapInvoke/private SBI继续关闭。
+
+回归证据覆盖了“HS可能已commit、abort失败”后原operation恢复发布，以及unmap首次
+失败后第二次仍发送exact同op。

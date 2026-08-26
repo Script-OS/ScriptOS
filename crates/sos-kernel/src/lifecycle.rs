@@ -1905,6 +1905,15 @@ pub(crate) struct VsDetachedAddressSpaceDeviceMap {
     record: DeviceAddressMapping,
 }
 
+/// Short-lived, effect-free proof that every device PTE still belongs to the exact attachment and
+/// may be detached. It cannot cross the lifecycle mutation gate.
+#[must_use = "a prepared device detach must commit inside the same mutation gate"]
+pub(crate) struct PreparedAddressSpaceDeviceDetach {
+    slot: usize,
+    record: DeviceAddressMapping,
+    root: Option<vm::TableRef>,
+}
+
 /// LaunchAuthority 槽：scope（不可变）+ revocation epoch 与用量（可变）。
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
@@ -5703,15 +5712,14 @@ impl<
         self.device_mappings[prepared.slot] = DeviceAddressMappingSlot::Vacant;
     }
 
-    /// revoke 的 VS-first 半段：exact owner/perms 全量 preflight 后清除 PTE 并
-    /// 完成逐页 sfence，ledger 转为 VsDetached。Live/Frozen AS 都允许撤销；
-    /// Frozen 只禁止新增 mapping，不能阻止退出清理。
-    pub(crate) fn begin_device_mapping_detach(
-        &mut self,
+    /// Effect-free revoke preflight. Live/Frozen AddressSpaces both allow detach; Frozen blocks new
+    /// mappings, not exit cleanup. An already `VsDetached` exact record is an idempotent retry.
+    pub(crate) fn prepare_device_mapping_detach(
+        &self,
         space: AddressSpaceId,
         attachment: DeviceAttachmentId,
         mapping: DeviceMappingId,
-    ) -> Result<VsDetachedAddressSpaceDeviceMap, KernelStatus> {
+    ) -> Result<PreparedAddressSpaceDeviceDetach, KernelStatus> {
         let space_slot = self.locate_address_space(space)?;
         let root = match self.address_spaces[space_slot] {
             AddressSpaceSlot::Live { root, .. } | AddressSpaceSlot::Frozen { root, .. } => root,
@@ -5740,7 +5748,11 @@ impl<
         let record = match self.device_mappings[slot] {
             DeviceAddressMappingSlot::Live(record) => record,
             DeviceAddressMappingSlot::VsDetached(record) => {
-                return Ok(VsDetachedAddressSpaceDeviceMap { slot, record });
+                return Ok(PreparedAddressSpaceDeviceDetach {
+                    slot,
+                    record,
+                    root: None,
+                });
             }
             _ => unreachable!("position fixed live or detached device mapping"),
         };
@@ -5757,6 +5769,31 @@ impl<
                 return Err(KernelStatus::OperationDenied);
             }
         }
+        Ok(PreparedAddressSpaceDeviceDetach {
+            slot,
+            record,
+            root: Some(root),
+        })
+    }
+
+    /// VS-first detach commit. The preceding token fixed every leaf owner and permission, so PTE
+    /// clear plus sfence and the outer `VsDetached` publication contain no fallible step.
+    pub(crate) fn commit_device_mapping_detach(
+        &mut self,
+        prepared: PreparedAddressSpaceDeviceDetach,
+    ) -> VsDetachedAddressSpaceDeviceMap {
+        let PreparedAddressSpaceDeviceDetach { slot, record, root } = prepared;
+        let Some(root) = root else {
+            assert!(matches!(
+                self.device_mappings[slot],
+                DeviceAddressMappingSlot::VsDetached(found) if found == record
+            ));
+            return VsDetachedAddressSpaceDeviceMap { slot, record };
+        };
+        assert!(matches!(
+            self.device_mappings[slot],
+            DeviceAddressMappingSlot::Live(found) if found == record
+        ));
         for step in 0..record.length / vm::PAGE_SIZE {
             let va = record.gva + step * vm::PAGE_SIZE;
             self.vm
@@ -5764,7 +5801,7 @@ impl<
                 .expect("full device leaf preflight fixed every detach target");
         }
         self.device_mappings[slot] = DeviceAddressMappingSlot::VsDetached(record);
-        Ok(VsDetachedAddressSpaceDeviceMap { slot, record })
+        VsDetachedAddressSpaceDeviceMap { slot, record }
     }
 
     /// HiveBase 已完成 G-stage unmap + hfence 后消费 receipt，删除最后的
@@ -13615,13 +13652,18 @@ mod tests {
             Err(KernelStatus::OperationDenied)
         );
         assert_eq!(
-            auth.begin_device_mapping_detach(space, attachment, DeviceMappingId::new(12).unwrap(),)
-                .err(),
+            auth.prepare_device_mapping_detach(
+                space,
+                attachment,
+                DeviceMappingId::new(12).unwrap(),
+            )
+            .err(),
             Some(KernelStatus::StaleHandle)
         );
-        let detached = auth
-            .begin_device_mapping_detach(space, attachment, mapping)
+        let detach_plan = auth
+            .prepare_device_mapping_detach(space, attachment, mapping)
             .unwrap();
+        let detached = auth.commit_device_mapping_detach(detach_plan);
         assert_eq!(auth.vm.query_perms(root, gva), Ok(None));
         assert_eq!(
             auth.preflight_reclaim_address_space(space, &resident),
