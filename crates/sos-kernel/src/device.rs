@@ -1885,6 +1885,13 @@ enum DeviceInterruptFacet {
         route: Option<(DeviceInterruptRouteId, u64)>,
         pending: Option<DeviceInterruptClaimGrant>,
     },
+    /// Terminal has been published and all registrations are detached. Route/pending facts stay
+    /// here until HiveBase proves reset+detach and terminal physical-lease release.
+    Closing {
+        source: WaitSourceId,
+        route: Option<(DeviceInterruptRouteId, u64)>,
+        pending: Option<DeviceInterruptClaimGrant>,
+    },
 }
 
 #[derive(Debug)]
@@ -2486,6 +2493,131 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         match self.record(self.locate(device)?)?.interrupt {
             DeviceInterruptFacet::Armed { source, .. } => Ok(source),
             DeviceInterruptFacet::Unarmed => Err(KernelStatus::UnsupportedOperation),
+            DeviceInterruptFacet::Closing { .. } => Err(KernelStatus::ProviderDead),
+        }
+    }
+
+    /// Irreversible Device-side prefix of lifecycle revoke. This closes new wait/ack/claim work
+    /// before the exact revoke operation may reach HiveBase. A retry after Terminal publication
+    /// is read-only and returns no duplicate wake.
+    pub(crate) fn begin_interrupt_shutdown<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+        device: ObjectRef,
+    ) -> Result<WakeBatch<THREADS>, KernelStatus> {
+        let slot = self.locate_active(device)?;
+        let interrupt = self.record(slot)?.interrupt;
+        match interrupt {
+            DeviceInterruptFacet::Unarmed => Ok(WakeBatch::new()),
+            DeviceInterruptFacet::Closing { source, .. } => {
+                waits.preflight_destroy_terminal_source(source, DEVICE_READY_TERMINAL)?;
+                Ok(WakeBatch::new())
+            }
+            DeviceInterruptFacet::Armed {
+                source,
+                route,
+                pending,
+            } => {
+                let wakes = waits.publish_terminal_readiness(source, DEVICE_READY_TERMINAL)?;
+                let record = match &mut self.devices[slot] {
+                    DeviceSlot::Live { record, .. } | DeviceSlot::Revoking { record, .. } => record,
+                    _ => unreachable!("active Device remained live or revoking in one gate"),
+                };
+                record.interrupt = DeviceInterruptFacet::Closing {
+                    source,
+                    route,
+                    pending,
+                };
+                Ok(wakes)
+            }
+        }
+    }
+
+    pub(crate) fn preflight_interrupt_shutdown<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+        device: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        match self.record(self.locate_active(device)?)?.interrupt {
+            DeviceInterruptFacet::Unarmed => Ok(()),
+            DeviceInterruptFacet::Armed { source, .. } => {
+                waits.preflight_publish_terminal_readiness(source, DEVICE_READY_TERMINAL)
+            }
+            DeviceInterruptFacet::Closing { source, .. } => {
+                waits.preflight_destroy_terminal_source(source, DEVICE_READY_TERMINAL)
+            }
+        }
+    }
+
+    /// Preflight the local half that follows HiveBase terminal release. The source generation may
+    /// not advance while any registration or nonterminal snapshot remains.
+    pub(crate) fn preflight_interrupt_source_destroy<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+        device: ObjectRef,
+    ) -> Result<Option<WaitSourceId>, KernelStatus> {
+        match self.record(self.locate_active(device)?)?.interrupt {
+            DeviceInterruptFacet::Unarmed => Ok(None),
+            DeviceInterruptFacet::Armed { .. } => Err(KernelStatus::StalePermit),
+            DeviceInterruptFacet::Closing { source, .. } => {
+                waits.preflight_destroy_terminal_source(source, DEVICE_READY_TERMINAL)?;
+                Ok(Some(source))
+            }
+        }
+    }
+
+    /// Commit after the exact Released grant. All fallible checks were completed before the HS
+    /// effect, so a failure here is an internal same-gate invariant violation rather than a
+    /// recoverable lifecycle result.
+    pub(crate) fn commit_interrupt_source_destroy<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+        device: ObjectRef,
+        source: Option<WaitSourceId>,
+    ) {
+        let slot = self
+            .locate_active(device)
+            .expect("terminal stop retained the exact active Device");
+        match (
+            self.record(slot)
+                .expect("active Device has a record")
+                .interrupt,
+            source,
+        ) {
+            (DeviceInterruptFacet::Unarmed, None) => {}
+            (DeviceInterruptFacet::Closing { source: found, .. }, Some(source))
+                if found == source =>
+            {
+                waits
+                    .preflight_destroy_terminal_source(source, DEVICE_READY_TERMINAL)
+                    .expect("terminal-source preflight remains exact in one gate");
+                let wakes = waits
+                    .destroy_source(source)
+                    .expect("preflighted terminal source destroy cannot fail");
+                assert!(wakes.as_slice().is_empty());
+                let record = match &mut self.devices[slot] {
+                    DeviceSlot::Live { record, .. } | DeviceSlot::Revoking { record, .. } => record,
+                    _ => unreachable!("active Device remained live or revoking in one gate"),
+                };
+                record.interrupt = DeviceInterruptFacet::Unarmed;
+            }
+            _ => panic!("terminal stop source must match the preflighted Device facet"),
         }
     }
 
@@ -2524,7 +2656,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 route,
                 pending,
             } => (source, route, pending),
-            DeviceInterruptFacet::Unarmed => return Err(KernelStatus::StalePermit),
+            DeviceInterruptFacet::Unarmed | DeviceInterruptFacet::Closing { .. } => {
+                return Err(KernelStatus::StalePermit)
+            }
         };
         if route.is_some_and(|found| found != (claim.route(), claim.route_epoch())) {
             return Err(KernelStatus::StalePermit);
@@ -2625,6 +2759,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             } if claim.claim_sequence() == sequence => Ok(claim),
             DeviceInterruptFacet::Armed { .. } => Err(KernelStatus::StalePermit),
             DeviceInterruptFacet::Unarmed => Err(KernelStatus::UnsupportedOperation),
+            DeviceInterruptFacet::Closing { .. } => Err(KernelStatus::ProviderDead),
         }
     }
 
@@ -3469,6 +3604,29 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         exit: ExitOperationId,
         operations: &mut DeviceGatewayOperationAuthority,
     ) -> Result<DeviceRevokeRequest, KernelStatus> {
+        if let Some(request) = self.preflight_device_revoke_start(device, driver, exit)? {
+            return Ok(request);
+        }
+        let slot = self.locate_live(device)?;
+        if matches!(
+            self.record(slot)?.interrupt,
+            DeviceInterruptFacet::Armed { .. }
+        ) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let operation = operations.mint()?;
+        Ok(self.commit_device_revoke_start(device, driver, exit, operation))
+    }
+
+    /// Read-only first half used by the generation owner to complete every local failure check
+    /// before Terminal is published. `Some` is the exact retry request already persisted in a
+    /// Revoking slot; `None` means one new operation must be minted and committed.
+    pub(crate) fn preflight_device_revoke_start(
+        &self,
+        device: ObjectRef,
+        driver: ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<Option<DeviceRevokeRequest>, KernelStatus> {
         if driver.kind != HandleType::Process {
             return Err(KernelStatus::WrongHandleType);
         }
@@ -3480,11 +3638,11 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 revoke_operation,
                 ..
             } if record.binding.driver == driver && found == exit => {
-                return Ok(device_revoke_request(
+                return Ok(Some(device_revoke_request(
                     device,
                     record.binding,
                     revoke_operation,
-                ));
+                )));
             }
             DeviceSlot::Revoking { .. } | DeviceSlot::Revoked { .. } => {
                 return Err(KernelStatus::AlreadyCompleted)
@@ -3492,13 +3650,6 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             DeviceSlot::BootReserved { .. } => return Err(KernelStatus::StalePermit),
             DeviceSlot::Live { record, .. } if record.binding.driver != driver => {
                 return Err(KernelStatus::OperationDenied)
-            }
-            DeviceSlot::Live { record, .. }
-                if !matches!(record.interrupt, DeviceInterruptFacet::Unarmed) =>
-            {
-                // The later lifecycle composite must publish Terminal, close registrations and
-                // detach/reset the HS route before ordinary Device revoke may advance.
-                return Err(KernelStatus::StalePermit);
             }
             DeviceSlot::Live { .. } => {}
             DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
@@ -3513,6 +3664,28 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         }) {
             return Err(KernelStatus::StalePermit);
         }
+        self.record(slot)?
+            .revocation
+            .epoch
+            .checked_add(1)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        Ok(None)
+    }
+
+    pub(crate) fn commit_device_revoke_start(
+        &mut self,
+        device: ObjectRef,
+        driver: ObjectRef,
+        exit: ExitOperationId,
+        operation: DeviceGatewayOperationId,
+    ) -> DeviceRevokeRequest {
+        assert_eq!(
+            self.preflight_device_revoke_start(device, driver, exit),
+            Ok(None)
+        );
+        let slot = self
+            .locate_live(device)
+            .expect("revoke start preflight retained a live Device");
         let DeviceSlot::Live {
             generation,
             mut record,
@@ -3520,13 +3693,15 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         else {
             unreachable!("revoke preflight fixed one exact live Device")
         };
-        let next_revocation_epoch = record
+        assert!(!matches!(
+            record.interrupt,
+            DeviceInterruptFacet::Armed { .. }
+        ));
+        record.revocation.epoch = record
             .revocation
             .epoch
             .checked_add(1)
-            .ok_or(KernelStatus::ResourceExhausted)?;
-        let operation = operations.mint()?;
-        record.revocation.epoch = next_revocation_epoch;
+            .expect("revocation epoch capacity was preflighted");
         let request = device_revoke_request(device, record.binding, operation);
         self.devices[slot] = DeviceSlot::Revoking {
             generation,
@@ -3534,7 +3709,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             exit,
             revoke_operation: operation,
         };
-        Ok(request)
+        request
     }
 
     pub(crate) fn record_device_released(
@@ -3568,6 +3743,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             || receipt.lease_epoch != record.binding.lease_epoch
             || receipt.resource_revision != record.binding.resource_revision
             || receipt.revoke_operation != revoke_operation
+            || !matches!(record.interrupt, DeviceInterruptFacet::Unarmed)
             || self.device_has_attachments(record.binding.lease)
         {
             return Err(KernelStatus::StalePermit);
@@ -3606,6 +3782,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         };
         if record.binding.driver != driver
             || found_exit != exit
+            || matches!(record.interrupt, DeviceInterruptFacet::Armed { .. })
             || self.device_has_attachments(record.binding.lease)
         {
             return Err(KernelStatus::StalePermit);

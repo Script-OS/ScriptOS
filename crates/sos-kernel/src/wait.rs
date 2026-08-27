@@ -603,6 +603,105 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
         }
     }
 
+    /// Publish the one irreversible terminal snapshot for a typed source. Terminal does not use
+    /// the ordinary `N + 1` sequence: `u64::MAX` is reserved for this transition so no provider
+    /// event can be appended after object death. An exact retry observes the same snapshot and
+    /// produces no duplicate wake.
+    pub(crate) fn publish_terminal_readiness(
+        &mut self,
+        source: WaitSourceId,
+        readiness: u32,
+    ) -> Result<WakeBatch<THREADS>, KernelStatus> {
+        if readiness == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let source_slot = self.locate_source(source)?;
+        match self.sources[source_slot] {
+            SourceSlot::Live {
+                readiness: found,
+                sequence: u64::MAX,
+                ..
+            } if found == readiness => return Ok(WakeBatch::new()),
+            SourceSlot::Live {
+                sequence: u64::MAX, ..
+            } => return Err(KernelStatus::StalePermit),
+            SourceSlot::Live { .. } => {}
+            SourceSlot::Vacant { .. } | SourceSlot::Retired => unreachable!(),
+        }
+        self.sources[source_slot] = SourceSlot::Live {
+            generation: source.generation,
+            readiness,
+            sequence: u64::MAX,
+        };
+
+        let registrations = self.registrations;
+        let mut wakes = WakeBatch::new();
+        for registration in registrations {
+            if !registration.active || registration.source != source {
+                continue;
+            }
+            let wait_slot = match self.locate_wait(registration.wait) {
+                Ok(slot) => slot,
+                Err(_) => continue,
+            };
+            let spec = self.waits[wait_slot].specs[registration.spec_index as usize];
+            let was_waiting = self.waits[wait_slot].state == WaitState::Waiting;
+            if self
+                .terminal(
+                    registration.wait,
+                    WaitResult::ready(spec, u64::MAX, readiness, registration.spec_index as usize),
+                )
+                .is_ok()
+                && was_waiting
+            {
+                wakes.push(registration.wait);
+            }
+        }
+        Ok(wakes)
+    }
+
+    pub(crate) fn preflight_publish_terminal_readiness(
+        &self,
+        source: WaitSourceId,
+        readiness: u32,
+    ) -> Result<(), KernelStatus> {
+        if readiness == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let source_slot = self.locate_source(source)?;
+        match self.sources[source_slot] {
+            SourceSlot::Live {
+                readiness: found,
+                sequence: u64::MAX,
+                ..
+            } if found == readiness => Ok(()),
+            SourceSlot::Live {
+                sequence: u64::MAX, ..
+            } => Err(KernelStatus::StalePermit),
+            SourceSlot::Live { .. } => Ok(()),
+            SourceSlot::Vacant { .. } | SourceSlot::Retired => unreachable!(),
+        }
+    }
+
+    /// The lifecycle owner uses this before an external teardown effect. Passing this preflight
+    /// proves that Terminal was already published and every registration was detached; the later
+    /// source-generation commit is therefore local and infallible under the same mutation gate.
+    pub(crate) fn preflight_destroy_terminal_source(
+        &self,
+        source: WaitSourceId,
+        readiness: u32,
+    ) -> Result<(), KernelStatus> {
+        if self.source_snapshot(source)? != (u64::MAX, readiness)
+            || self
+                .registrations
+                .iter()
+                .any(|registration| registration.active && registration.source == source)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
     /// 取消者赢得唯一 terminal transition。返回值表示调用方是否应把此前真正
     /// Waiting 的 Thread 放回 ready queue；ProcessFrozen 会保留 Process freeze
     /// authority，因此即使 Thread 原来在 Waiting 也不会返回给用户态。
@@ -1512,6 +1611,57 @@ mod tests {
             Err(KernelStatus::StalePermit)
         );
         assert_eq!(core.source_snapshot(source), Ok((2, 1)));
+    }
+
+    #[test]
+    fn terminal_snapshot_is_max_sequence_idempotent_and_destroyable() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        core.publish_readiness_exact(source, 1, 1).unwrap();
+        core.consume_readiness_exact(source, 1, 1).unwrap();
+        let wait = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[WaitSpec {
+                    source,
+                    interests: 2,
+                    observed_sequence: 1,
+                    user_key: 91,
+                }],
+                Deadline::new(50, 3),
+                Deadline::new(10, 3),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            core.commit_wait(wait, Deadline::new(11, 3)),
+            Ok(WaitCommit::Waiting)
+        );
+
+        assert_eq!(
+            core.publish_terminal_readiness(source, 2)
+                .unwrap()
+                .as_slice(),
+            &[wait]
+        );
+        assert_eq!(core.source_snapshot(source), Ok((u64::MAX, 2)));
+        assert_eq!(core.registration_count(), 0);
+        assert!(core
+            .publish_terminal_readiness(source, 2)
+            .unwrap()
+            .as_slice()
+            .is_empty());
+        assert_eq!(
+            core.publish_terminal_readiness(source, 4),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            core.publish_readiness_exact(source, 2, 1),
+            Err(KernelStatus::StalePermit)
+        );
+        core.preflight_destroy_terminal_source(source, 2).unwrap();
+        assert!(core.destroy_source(source).unwrap().as_slice().is_empty());
+        assert_eq!(core.source_snapshot(source), Err(KernelStatus::StaleHandle));
     }
 
     #[test]

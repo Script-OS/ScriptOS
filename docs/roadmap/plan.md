@@ -2542,8 +2542,24 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   清level而不递增。读取或完成回复损坏均保留原journal，同tuple重试不会重复wake/complete；route、lease、epoch、
   sequence、reserved word漂移全部fail closed。shared 88项、kernel 414项host测试以及formal host/cross/ELF/debt
   门已通过。该切片仍没有PLIC/IMSIC backend、VSEIP注入、VS external trap、Terminal/detach/reset闭包和
-  BootGeneration初始Device wait publication；production function 22/23与Native wait/ack继续关闭。下一切片是
-  lifecycle stop/release，不能直接跳到driver artifact或trap可达性。
+  BootGeneration初始Device wait publication；production function 22/23与Native wait/ack继续关闭。其后的
+  lifecycle stop/release闭包见下一条，仍不能直接跳到driver artifact或trap可达性。
+- **Decision / Progress（2026-08-27，Device lifecycle stop/release）**：Device Terminal不使用普通claim的
+  `N+1`，而是一次推进到保留值`ReadinessSeq=u64::MAX`与唯一`Terminal` level；等值重试不重复wake，
+  后续hardware claim在数值上不可接续。唯一revoke前缀在同一个kernel gate内完成全部本地preflight、
+  Terminal publication/registration终结、interrupt facet `Armed -> Closing`与exact exit/revoke operation
+  固化；之后Native wait/ack关闭。HiveBase允许这一受信路径把带pending claim的lease推进到Revoking，
+  但只有private function 24可以通过不可失败backend commit完成queue/device quiesce、reset、route detach、
+  遗留claim消费与physical lease terminal release。function 24 request固定为
+  `[physical,lease,lease_epoch,resource_revision,operation,0]`，回复丢失从Released tombstone恢复同一grant。
+  kernel取得并全等验证grant以后，才在不可失败本地commit中销毁无registration的WaitSource、推进source
+  generation、把facet变回Unarmed并发布Device Revoked。任何不确定结果保留Closing/Revoking和同一generation
+  transport journal；不增加reset handle、stop receipt对象或兼容路径。本决定仍是production-unreachable
+  mechanism。实现已在WaitCore加入exact-idempotent Terminal publish与terminal-source destroy preflight，Device
+  加入Closing facet，generation owner以同一`Stop` journal串行BeginRevoke/function 24，HiveBase以fallible
+  preflight + infallible commit消费遗留claim、detach route并生成Released tombstone。host测试覆盖Terminal重试、
+  普通claim不可接续、function 24脏回复、Native ack关闭和source generation推进；formal host/cross/ELF/debt门
+  通过。真实platform backend、BootGeneration owner publication和trap cutover完成前function 22–24继续fail closed。
 - **Progress（2026-08-27，SYSTEM MM最终private registry Candidate）**：shared verifier现把通过canonical
   stream校验的header/root/object/page投影为不含borrow/capability的owned records，并新增root/object/page
   跨记录identity、range、source/content policy、resident uniqueness与namespace high-water闭环。SYSTEM MM

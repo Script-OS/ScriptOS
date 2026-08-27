@@ -172,6 +172,13 @@ Endpoint receive readiness、Invocation completion、Process/Thread completion�
 
 `WaitSet` 后续只有在真实网络/GUI/runtime 基准证明反复注册或 bounded wait-many 分片成为主要成本时才重新讨论。即使届时增加持久 multiplexer，也必须复用本节的 WaitSource、sequence、revoke 和 terminal CAS，不能再定义第二套唤醒语义。
 
+`ReadinessSeq=u64::MAX`由通用WaitCore保留为source generation的唯一Terminal snapshot。普通provider publish
+只能产生`1..u64::MAX-1`并在耗尽前隔离source；revoke/death直接把source推进到
+`(u64::MAX, typed Terminal level)`，不使用当前值的`N+1`。同Terminal level的重试只返回原snapshot且不重复
+wake，不同level拒绝；Terminal以后不能再发布普通readiness。对象authority必须先以Terminal终结并detach全部
+registration，完成它自己的外部资源关闭与D90记录后，才销毁WaitSource并推进generation。`ProviderDead`
+错误销毁只用于没有typed Terminal level的source，不能让同一对象同时维护两种终结顺序。
+
 单 source 是 SYSTEM service 和普通 runtime 的高频路径，因此 Native ABI v4 在同一
 `wait_control` 中提供 `WaitOne`：target、interest 和 observed sequence 直接使用已保留的
 `a3..a5`，不要求调用方先制造一个只容纳 32 bytes 的 Buffer。它只是单项

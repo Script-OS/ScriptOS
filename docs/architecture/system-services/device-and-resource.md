@@ -487,9 +487,11 @@ interrupt已经关闭的可信证据。
 Live阶段的`ReadinessSeq`就是HS为该route签发的claim sequence，不再维护第二个kernel interrupt计数器。
 第一次claim必须为1，后续claim必须与当前source sequence严格相邻；ack只把readiness level从
 `InterruptPending`清为0，不推进sequence。这样ack后立即重新assert的设备只能产生`N+1`，而不会因为
-“清level”先消耗一个sequence。`u64::MAX`不分配给普通claim，保留给terminal publish仍能结束wait；耗尽前
-必须把该route隔离并进入revoke。revoke发布Terminal以后Native ack关闭，遗留claim由受信reset/detach闭包
-处理，因此Terminal推进通用WaitSource sequence不会与后续hardware claim冲突。
+“清level”先消耗一个sequence。`u64::MAX`不分配给普通claim，它是该Device generation唯一的Terminal
+sequence；terminal publish直接把source推进到`(u64::MAX, Terminal)`，不使用`N+1`，等值重试不重复wake。
+这同时使任何后续普通claim在类型和数值上都不可能接到Terminal之后。普通sequence耗尽时，HiveBase保持
+source claimed/masked并隔离route；后续只能由受信reset/detach闭包终结。Terminal发布以后Native wait/ack
+关闭，遗留claim也由同一闭包消费，不能靠driver伪造一次普通ack绕过reset。
 
 ### 3.4 private DMA/interrupt transport
 
@@ -540,12 +542,12 @@ backing pin/unpin之所以分别使用page与register，是因为32-byte page-se
 而unpin只需由HS既有backing tombstone回显exact digest。不能为了追求统一wire再增加第二个control page。
 
 `DeviceGenerationOwner`内部最多一个`Idle | Backing | BackingClosure | Binding |
-BindingClosure | InterruptRead | InterruptCompletion`transport journal。它不是第二份资源权威，只保存恢复同一
+BindingClosure | InterruptRead | InterruptCompletion | Stop`transport journal。它不是第二份资源权威，只保存恢复同一
 次同步gateway调用所需的request/receipt事实。任一调用一旦可能进入HS，在收到并全等验证
 Success/TerminalAborted以前都不得回Idle；这期间不同operation、MMIO新工作、DMA新工作和另一条interrupt
 claim都返回`ProviderDead`。control page写入后执行release fence，读取前执行acquire fence；success/terminal
 response被本地ledger消费并完成scrub后，page才可借给下一事务。反向也一样：既有MMIO session只要仍保留
-`reconciliation_operation`，12–23就不得开始或恢复另一条private事务。这里的互斥边界是整个generation
+`reconciliation_operation`，12–24就不得开始或恢复另一条private事务。这里的互斥边界是整个generation
 owner，而不是某个wire子协议；MMIO、DMA和interrupt不能各自维持一条不确定事务。
 
 physical external interrupt不直接变成VU trap或普通IPC message。HiveBase先在per-generation bounded
@@ -565,6 +567,15 @@ generational identity，不是PLIC/IMSIC source number；`route_epoch`由HiveBas
 | 22 `ReadInterruptClaim` | `args=[0;6]` | `[route,physical_device,lease,lease_epoch,route_epoch,claim_sequence,0]` |
 | 23 `CompleteInterruptClaim` | `args=[route,physical_device,lease,lease_epoch,route_epoch,claim_sequence]` | 全0 |
 
+function 24只属于已经持有exact D90/revoke journal的generation owner。request固定为
+`[physical_device,lease,lease_epoch,resource_revision,revoke_operation,0]`；success固定返回
+`[physical_device,lease,lease_epoch,resource_revision,revoke_operation,0,0]`。HiveBase必须从自己的
+Revoking lease重新核对全部字段和当前workspace，不能把register echo当事实。该调用在同一个HS mutation
+gate内完成queue/device quiesce、platform reset、interrupt route detach、遗留claimed/delivered claim消费，
+随后生成stopped fact并terminal release physical lease。preflight失败保持原Revoking lease与硬件状态供同
+tuple重试；backend commit一旦开始必须不可失败。回复丢失后从Released tombstone返回同一grant，不再reset
+第二次。function 24不能在任何MMIO aperture、DMA binding或未终结的queue use仍存在时成功。
+
 function 22没有pending claim时只允许返回`Busy`加全零payload，且不改变ledger；第一次成功读取把HS claim从
 `Claimed`变成`Delivered`，回复丢失后相同workspace重读仍返回同一tuple，不跳到另一个设备。kernel只有在
 Device binding、route、WaitSource next sequence和claim全部全等并已发布readiness后，才结束自己的read
@@ -572,15 +583,16 @@ journal。function 23在backend确认设备状态无未知/仍asserted原因并�
 completion tombstone；回复丢失用同一六元组重试成功，不同tuple拒绝。新硬件claim可以在旧completion
 tombstone存在时到达，但同一kernel generation owner没有结束旧completion journal以前不得读取或完成它。
 
-pending claim存在时，HiveBase不能先把lease推进到Revoking，因为那会关闭function 23并把controller claim
-永久卡住；必须先ack，或者由后续受信reset/detach composite消费该pending。kernel侧更严格：只要Device的
-interrupt facet仍是Armed，普通`begin_device_revoke`就拒绝，只有“发布Terminal → 终结全部registration →
-HS detach/reset → 销毁WaitSource”的lifecycle composite能够把它变回可revoke状态。当前切片尚未实现这个
-反向闭包，因此不能把无pending误解为route已经关闭。
+pending claim存在时，普通ack路径不能先把lease推进到Revoking，否则会关闭function 23并把controller claim
+永久卡住；lifecycle路径则必须先在同一个kernel mutation gate发布Terminal并把interrupt facet从Armed推进到
+Closing，再固化exact revoke operation，然后才允许HiveBase `Live -> Revoking`。此时function 23有意关闭，
+唯一恢复路径是function 24的受信reset/detach composite，它必须消费遗留claim。无pending同样不等于route已经
+detach。kernel只有在function 24返回exact Released grant后才能销毁已经没有registration的WaitSource、把facet
+变回Unarmed并发布Device `Revoked`；任一步未知都保留Closing/Revoking和同一transport journal重试。
 
 本阶段的mechanism不等于external interrupt已经可达。实际PLIC/IMSIC claim/mask、按D121 active/resident
 hart集合注入与清除VSEIP、VS external trap循环、route detach/reset以及Device初始handle/trap route必须在
-后续BootGeneration原子切换中一起提交；在此之前function 22/23在production formal dispatcher继续
+后续BootGeneration原子切换中一起提交；在此之前function 22–24在production formal dispatcher继续
 `WrongState`，Native Device wait/ack也不开放。
 
 `PhysicalDeviceLeaseGrant` 只是一次已认证 gateway 往返产生的事实，不因其线级字段可复制
@@ -961,6 +973,10 @@ Vacant -> Live -> Revoking -> Revoked -> Vacant(next generation)
   一个per-Device operation。一个driver的多个Device不得共用同号；
 - `Live -> Revoking` 推进revocation epoch并拒绝新MMIO/DMA/interrupt/queue建立；已有Live
   attachment仍可携带更高operation走逆序unmap。Prepared owner必须先由原事务终结，revoke不清理；
+- 对带WaitSource的Device，进入这一转换的唯一前缀是：对全部本地fallible检查做preflight，以
+  `(u64::MAX, Terminal)`一次发布并终结全部registration，把facet推进为Closing，再在Device slot内固化
+  exact exit/revoke operation。已经Waiting的Thread只wake一次；仍Registering的Thread由自己的commit路径
+  观察Terminal。此后新的wait、claim publication和Native ack全部拒绝；
 - Revoking 期间逐项消费 MMIO unmap、DMA quiesce/unpin、interrupt detach 和 hardware
   reset receipt；任一陈旧或错设备 receipt 均拒绝；
 - HiveBase lease同时统计Prepared/Live/Unmapped的MMIO aperture与DMA binding；两类计数、interrupt/
@@ -968,8 +984,10 @@ Vacant -> Live -> Revoking -> Revoked -> Vacant(next generation)
   exact lease/epoch/resource revision/revoke operation的`Released`幂等墓碑，并返回不同于stopped fact的
   `PhysicalDeviceReleasedGrant`；回复丢失用同tuple重试；
 - kernel本地attachment为零、验证stopped grant且HiveBase terminal release成功后，单个Device才进入
-  `Revoked`。kernel只把`PhysicalDeviceReleasedGrant`联结成`DeviceReleasedReceipt`，不能把较早的
-  stopped grant代签为释放完成。全部属于该driver的Device都到达这个终态后，Device authority才生成opaque
+  `Revoked`。对带interrupt facet的Device，kernel还必须先核对source仍为exact Terminal snapshot且registration
+  已清空，在同一不可失败本地commit中销毁source、推进其generation并把facet变为Unarmed。kernel只把
+  `PhysicalDeviceReleasedGrant`联结成`DeviceReleasedReceipt`，不能把较早的stopped grant代签为释放完成。
+  全部属于该driver的Device都到达这个终态后，Device authority才生成opaque
   `DriverDeviceReclaimReceipt`；receipt没有可伪造或复用的driver级revoke sequence；
 - lifecycle 只接受 receipt 中 exact Process/exit operation，然后才允许记录
   Device reclaim domain；记录与 Device authority 消费同一 receipt 处于一个外层 gate，

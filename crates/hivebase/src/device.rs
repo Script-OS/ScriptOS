@@ -570,6 +570,24 @@ pub(crate) trait DeviceInterruptCompletionBackend {
     fn commit_complete(&mut self, interrupt_source: u32, claim: DeviceInterruptClaimGrant);
 }
 
+/// Trusted platform half of terminal Device teardown. `preflight_stop` may reserve controller or
+/// queue state but cannot release the lease; after it succeeds `commit_stop` must quiesce/reset the
+/// device, detach the route and consume any retained physical claim without failure.
+pub(crate) trait DeviceHardwareStopBackend {
+    type Prepared;
+
+    fn preflight_stop(
+        &mut self,
+        spec: PlatformDeviceSpec,
+        lease: DeviceLeaseId,
+        lease_epoch: u64,
+        route: Option<(DeviceInterruptRouteId, u64)>,
+        pending: Option<DeviceInterruptClaimGrant>,
+    ) -> Result<Self::Prepared, DeviceAuthorityError>;
+
+    fn commit_stop(&mut self, prepared: Self::Prepared);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ResolvedMmioSource {
     lease: DeviceLeaseId,
@@ -2611,12 +2629,6 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             }
             _ => return Err(DeviceAuthorityError::WrongState),
         };
-        if binding
-            .interrupt
-            .is_some_and(|interrupt| interrupt.pending.is_some())
-        {
-            return Err(DeviceAuthorityError::WrongState);
-        }
         let device_slot = self.locate_device(binding.physical_device)?;
         let record = self.device_record(device_slot)?;
         if operation.raw() <= record.last_operation {
@@ -2809,8 +2821,99 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         Ok(())
     }
 
+    /// Complete the one terminal physical-device transaction. Revoking is already durable in the
+    /// authority before backend work begins. The backend commit is the linearization point for
+    /// queue quiesce/reset, route detach and retained-claim consumption; the same gate then records
+    /// the stopped fact and terminal Released tombstone.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn stop_and_release_device<B: DeviceHardwareStopBackend>(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        physical_device: PhysicalDeviceId,
+        lease: DeviceLeaseId,
+        lease_epoch: u64,
+        resource_revision: u64,
+        operation: DeviceGatewayOperationId,
+        backend: &mut B,
+    ) -> Result<PhysicalDeviceReleasedGrant, DeviceAuthorityError> {
+        let slot = self.locate_lease(lease)?;
+        let (generation, binding, already_stopped) = match self.leases[slot] {
+            LeaseSlot::Revoking {
+                generation,
+                binding,
+                revoke_operation,
+                ..
+            } if revoke_operation == operation => (generation, binding, false),
+            LeaseSlot::Revoked {
+                generation,
+                binding,
+                revoke_operation,
+                ..
+            }
+            | LeaseSlot::Released {
+                generation,
+                binding,
+                revoke_operation,
+                ..
+            } if revoke_operation == operation => (generation, binding, true),
+            _ => return Err(DeviceAuthorityError::WrongState),
+        };
+        let spec = self.spec(binding.physical_device)?;
+        if binding.workspace != workspace
+            || binding.physical_device != physical_device
+            || binding.lease_epoch != lease_epoch
+            || spec.resource_revision != resource_revision
+            || binding.active_dma_bindings != 0
+            || binding.active_mmio_apertures != 0
+        {
+            return Err(DeviceAuthorityError::InvalidLease);
+        }
+        let stopped = PhysicalDeviceStoppedGrant::new(
+            physical_device,
+            lease,
+            lease_epoch,
+            resource_revision,
+            operation,
+        )
+        .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        if already_stopped {
+            return self.release_stopped(stopped);
+        }
+        let device_slot = self.locate_device(physical_device)?;
+        if !matches!(
+            self.device_record(device_slot)?.owner,
+            PhysicalOwner::DriverLeased(active) if active == lease
+        ) {
+            return Err(DeviceAuthorityError::InvalidLease);
+        }
+
+        let route = binding
+            .interrupt
+            .map(|interrupt| (interrupt.route, interrupt.route_epoch));
+        let pending = binding
+            .interrupt
+            .and_then(|interrupt| interrupt.pending.map(|claim| claim.grant));
+        let prepared = backend.preflight_stop(spec, lease, lease_epoch, route, pending)?;
+        backend.commit_stop(prepared);
+        let LeaseSlot::Revoking { binding: live, .. } = &mut self.leases[slot] else {
+            unreachable!("same-gate stop preflight retained the Revoking lease")
+        };
+        live.interrupt = None;
+        let binding = *live;
+        self.device_record_mut(device_slot)
+            .expect("stop preflight retained the exact physical record")
+            .owner = PhysicalOwner::Unleased;
+        self.leases[slot] = LeaseSlot::Released {
+            generation,
+            binding,
+            revoke_operation: operation,
+        };
+        Ok(PhysicalDeviceReleasedGrant::new(stopped))
+    }
+
     /// 只能由已经完成 interrupt detach、DMA quiesce 与平台 reset 的 composite 调用。
-    pub fn record_hardware_stopped(
+    #[cfg(test)]
+    fn record_hardware_stopped(
         &mut self,
         ticket: DeviceRevokeTicket,
     ) -> Result<PhysicalDeviceStoppedGrant, DeviceAuthorityError> {
@@ -2823,9 +2926,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             } if revoke_operation == ticket.operation
                 && binding.active_dma_bindings == 0
                 && binding.active_mmio_apertures == 0
-                && binding
-                    .interrupt
-                    .is_none_or(|interrupt| interrupt.pending.is_none()) =>
+                && binding.interrupt.is_none() =>
             {
                 let spec = self.spec(binding.physical_device)?;
                 let stopped = PhysicalDeviceStoppedGrant::new(
@@ -2850,9 +2951,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             } if revoke_operation == ticket.operation
                 && binding.active_dma_bindings == 0
                 && binding.active_mmio_apertures == 0
-                && binding
-                    .interrupt
-                    .is_none_or(|interrupt| interrupt.pending.is_none()) =>
+                && binding.interrupt.is_none() =>
             {
                 let spec = self.spec(binding.physical_device)?;
                 PhysicalDeviceStoppedGrant::new(
@@ -2868,7 +2967,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         }
     }
 
-    pub fn release_stopped(
+    fn release_stopped(
         &mut self,
         stopped: PhysicalDeviceStoppedGrant,
     ) -> Result<PhysicalDeviceReleasedGrant, DeviceAuthorityError> {
@@ -2902,9 +3001,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         }
         if binding.active_dma_bindings != 0
             || binding.active_mmio_apertures != 0
-            || binding
-                .interrupt
-                .is_some_and(|interrupt| interrupt.pending.is_some())
+            || binding.interrupt.is_some()
         {
             return Err(DeviceAuthorityError::WrongState);
         }
@@ -4613,7 +4710,7 @@ pub(crate) fn gateway_dispatch_dma<
 pub(crate) fn gateway_dispatch_interrupt<
     const DEVICES: usize,
     const LEASES: usize,
-    B: DeviceInterruptCompletionBackend,
+    B: DeviceInterruptCompletionBackend + DeviceHardwareStopBackend,
 >(
     function: DeviceGatewayFunction,
     args: [u64; 6],
@@ -4671,6 +4768,44 @@ pub(crate) fn gateway_dispatch_interrupt<
             };
             match devices.complete_interrupt_claim(workspace, backend, claim) {
                 Ok(()) => [0; 8],
+                Err(error) => failure(error),
+            }
+        }
+        DeviceGatewayFunction::StopAndReleaseDevice => {
+            if args[5] != 0 {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
+            let physical_device = match PhysicalDeviceId::from_packed(args[0]) {
+                Some(device) => device,
+                None => return failure(DeviceAuthorityError::InvalidDevice),
+            };
+            let lease = match DeviceLeaseId::from_packed(args[1]) {
+                Some(lease) => lease,
+                None => return failure(DeviceAuthorityError::InvalidLease),
+            };
+            let operation = match DeviceGatewayOperationId::new(args[4]) {
+                Some(operation) => operation,
+                None => return failure(DeviceAuthorityError::StaleOperation),
+            };
+            match devices.stop_and_release_device(
+                workspace,
+                physical_device,
+                lease,
+                args[2],
+                args[3],
+                operation,
+                backend,
+            ) {
+                Ok(grant) => [
+                    DeviceGatewayStatus::Success as u64,
+                    grant.physical_device().packed(),
+                    grant.lease().packed(),
+                    grant.lease_epoch(),
+                    grant.resource_revision(),
+                    grant.revoke_operation().raw(),
+                    0,
+                    0,
+                ],
                 Err(error) => failure(error),
             }
         }
@@ -4815,6 +4950,7 @@ mod tests {
     struct TestInterruptBackend {
         completed: Option<(u32, DeviceInterruptClaimGrant)>,
         completions: u32,
+        stops: u32,
         reject: bool,
     }
 
@@ -4834,6 +4970,35 @@ mod tests {
         fn commit_complete(&mut self, source: u32, claim: DeviceInterruptClaimGrant) {
             self.completed = Some((source, claim));
             self.completions += 1;
+        }
+    }
+
+    impl DeviceHardwareStopBackend for TestInterruptBackend {
+        type Prepared = (
+            DeviceLeaseId,
+            u64,
+            Option<(DeviceInterruptRouteId, u64)>,
+            Option<DeviceInterruptClaimGrant>,
+        );
+
+        fn preflight_stop(
+            &mut self,
+            spec: PlatformDeviceSpec,
+            lease: DeviceLeaseId,
+            lease_epoch: u64,
+            route: Option<(DeviceInterruptRouteId, u64)>,
+            pending: Option<DeviceInterruptClaimGrant>,
+        ) -> Result<Self::Prepared, DeviceAuthorityError> {
+            if self.reject || spec.interrupt_source != Some(5) {
+                Err(DeviceAuthorityError::WrongState)
+            } else {
+                Ok((lease, lease_epoch, route, pending))
+            }
+        }
+
+        fn commit_stop(&mut self, prepared: Self::Prepared) {
+            assert_ne!(prepared.1, 0);
+            self.stops += 1;
         }
     }
 
@@ -4961,8 +5126,8 @@ mod tests {
     }
 
     #[test]
-    fn interrupt_gateway_rejects_dirty_wire_and_pending_revoke() {
-        let (mut devices, lease, _) = live_test_device(DmaIsolation::NoIommuBounce);
+    fn interrupt_gateway_rejects_dirty_wire_and_stop_consumes_pending_claim_once() {
+        let (mut devices, lease, physical) = live_test_device(DmaIsolation::NoIommuBounce);
         let mut backend = TestInterruptBackend::default();
         let claim = devices.record_external_interrupt(5).unwrap();
         assert_eq!(
@@ -4975,11 +5140,6 @@ mod tests {
             )[0],
             DeviceGatewayStatus::InvalidRequest as u64
         );
-        assert_eq!(
-            devices.begin_revoke(lease, operation(2)),
-            Err(DeviceAuthorityError::WrongState)
-        );
-
         let words = gateway_dispatch_interrupt(
             DeviceGatewayFunction::ReadInterruptClaim,
             [0; 6],
@@ -5000,6 +5160,73 @@ mod tests {
             DeviceGatewayStatus::Success as u64
         );
         assert_eq!(backend.completions, 0);
+
+        let revoke = devices.begin_revoke(lease, operation(2)).unwrap();
+        assert_eq!(revoke.lease, lease);
+        let stop_args = [
+            physical.packed(),
+            lease.packed(),
+            7,
+            1,
+            operation(2).raw(),
+            0,
+        ];
+        backend.reject = true;
+        assert_eq!(
+            gateway_dispatch_interrupt(
+                DeviceGatewayFunction::StopAndReleaseDevice,
+                stop_args,
+                workspace(),
+                &mut devices,
+                &mut backend,
+            )[0],
+            DeviceGatewayStatus::WrongState as u64
+        );
+        assert_eq!(backend.stops, 0);
+
+        backend.reject = false;
+        let released = gateway_dispatch_interrupt(
+            DeviceGatewayFunction::StopAndReleaseDevice,
+            stop_args,
+            workspace(),
+            &mut devices,
+            &mut backend,
+        );
+        assert_eq!(
+            released,
+            [
+                DeviceGatewayStatus::Success as u64,
+                physical.packed(),
+                lease.packed(),
+                7,
+                1,
+                operation(2).raw(),
+                0,
+                0,
+            ]
+        );
+        assert_eq!(backend.stops, 1);
+        assert_eq!(
+            gateway_dispatch_interrupt(
+                DeviceGatewayFunction::StopAndReleaseDevice,
+                stop_args,
+                workspace(),
+                &mut devices,
+                &mut backend,
+            ),
+            released
+        );
+        assert_eq!(backend.stops, 1);
+        assert_ne!(
+            gateway_dispatch_interrupt(
+                DeviceGatewayFunction::CompleteInterruptClaim,
+                words[1..7].try_into().unwrap(),
+                workspace(),
+                &mut devices,
+                &mut backend,
+            )[0],
+            DeviceGatewayStatus::Success as u64
+        );
     }
 
     fn live_test_backing(
@@ -5282,9 +5509,33 @@ mod tests {
             Err(DeviceAuthorityError::WrongState)
         );
         apertures.release(&mut devices, unmapped).unwrap();
-        let stopped = devices.record_hardware_stopped(revoke).unwrap();
-        let released = devices.release_stopped(stopped).unwrap();
-        assert_eq!(devices.release_stopped(stopped).unwrap(), released);
+        let mut stop_backend = TestInterruptBackend::default();
+        let released = devices
+            .stop_and_release_device(
+                workspace(),
+                physical,
+                lease,
+                7,
+                1,
+                revoke.operation,
+                &mut stop_backend,
+            )
+            .unwrap();
+        assert_eq!(
+            devices
+                .stop_and_release_device(
+                    workspace(),
+                    physical,
+                    lease,
+                    7,
+                    1,
+                    revoke.operation,
+                    &mut stop_backend,
+                )
+                .unwrap(),
+            released
+        );
+        assert_eq!(stop_backend.stops, 1);
 
         let replacement = match devices
             .prepare_lease(physical, workspace(), 1, operation(5))
@@ -5416,7 +5667,7 @@ mod tests {
 
     #[test]
     fn dma_binding_is_exact_idempotent_and_blocks_backing_unpin_until_release() {
-        let (mut devices, lease, _) = live_test_device(DmaIsolation::NoIommuBounce);
+        let (mut devices, lease, physical) = live_test_device(DmaIsolation::NoIommuBounce);
         let (mut backings, mut backing_backend, backing) =
             live_test_backing(PinnedDmaKind::DriverPrivateBounce);
         let mut bindings = DmaDeviceBindingAuthority::<1>::new();
@@ -5498,8 +5749,18 @@ mod tests {
         bindings
             .release(&mut devices, &mut backings, receipt)
             .unwrap();
-        let stopped = devices.record_hardware_stopped(revoke).unwrap();
-        devices.release_stopped(stopped).unwrap();
+        let mut stop_backend = TestInterruptBackend::default();
+        devices
+            .stop_and_release_device(
+                workspace(),
+                physical,
+                lease,
+                7,
+                1,
+                revoke.operation,
+                &mut stop_backend,
+            )
+            .unwrap();
         bindings
             .release(&mut devices, &mut backings, receipt)
             .unwrap();
@@ -5661,8 +5922,18 @@ mod tests {
         let revoke = authority
             .begin_revoke(prepared_lease.lease, operation(44))
             .unwrap();
-        let stopped = authority.record_hardware_stopped(revoke).unwrap();
-        authority.release_stopped(stopped).unwrap();
+        let mut stop_backend = TestInterruptBackend::default();
+        authority
+            .stop_and_release_device(
+                workspace(),
+                device,
+                prepared_lease.lease,
+                1,
+                1,
+                revoke.operation,
+                &mut stop_backend,
+            )
+            .unwrap();
         assert_eq!(
             authority.remove(device),
             Err(DeviceAuthorityError::WrongState)
