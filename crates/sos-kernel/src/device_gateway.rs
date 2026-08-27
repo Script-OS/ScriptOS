@@ -9,14 +9,16 @@ use crate::capability::{map_grant_use_error, HandleTable, ObjectAccess, ObjectRe
 use crate::device::{
     DeviceActivationOutcome, DeviceActivationPermitArena, DeviceActivationPermitId,
     DeviceAttachmentCommitReceipt, DeviceAttachmentDetachReceipt, DeviceAttachmentId,
-    DeviceAuthority, DeviceDmaRequest, DeviceLeaseReceipt, DeviceMappingId, DeviceMmioMappingState,
-    DeviceMmioRequest, DeviceReleasedReceipt, DeviceRevokeRequest, DmaBackingPinReceipt,
-    DmaBackingUnpinReceipt, DmaBackingUnpinRequest, DmaDeviceQuiesceReceipt, DmaPinAuthority,
-    MmDmaPinPlan, PreparedDmaPinTransaction, PreparedDmaPinUse, DEVICE_MAP_MMIO,
+    DeviceAuthority, DeviceDmaRequest, DeviceInterruptDelivery, DeviceLeaseReceipt,
+    DeviceMappingId, DeviceMmioMappingState, DeviceMmioRequest, DeviceReleasedReceipt,
+    DeviceRevokeRequest, DmaBackingPinReceipt, DmaBackingUnpinReceipt, DmaBackingUnpinRequest,
+    DmaDeviceQuiesceReceipt, DmaPinAuthority, MmDmaPinPlan, PreparedDmaPinTransaction,
+    PreparedDmaPinUse, DEVICE_MAP_MMIO,
 };
 use crate::fault::{ResidentDmaBackingFact, ResidentPageAuthority, MAX_RESIDENT_DMA_PIN_PAGES};
 use crate::lifecycle::{ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority};
 use crate::objects::ObjectAuthority;
+use crate::wait::WaitCore;
 use core::sync::atomic::{fence, Ordering};
 use security::{Deadline, Rights};
 #[cfg(test)]
@@ -25,13 +27,13 @@ use shared::device_gateway::PhysicalDeviceStoppedGrant;
 use shared::device_gateway::DEVICE_GATEWAY_EXTENSION;
 use shared::device_gateway::{
     DeviceApertureId, DeviceClass, DeviceGatewayFunction, DeviceGatewayOperationId,
-    DeviceGatewayStatus, DeviceLeaseId, DeviceMmioApertureGrant, DeviceMmioUnmapReceipt,
-    DeviceWindowGrant, DmaBackingControlBlock, DmaBackingControlPhase, DmaBackingControlRecord,
-    DmaBackingPinGrant, DmaBackingPinId, DmaBackingUnpinGrant, DmaDeviceAddress,
-    DmaDeviceBindingGrant, DmaDeviceBindingId, DmaDeviceUnmapReceipt, DmaDirection, DmaIsolation,
-    PhysicalDeviceId, PhysicalDeviceLeaseGrant, PhysicalDeviceReleasedGrant,
-    PhysicalDeviceResolution, WorkspaceResourceIdentity, DEVICE_WINDOW_LIMIT,
-    DMA_CONTROL_PAGE_BYTES, DMA_CONTROL_RECORD_LIMIT,
+    DeviceGatewayStatus, DeviceInterruptClaimGrant, DeviceInterruptRouteId, DeviceLeaseId,
+    DeviceMmioApertureGrant, DeviceMmioUnmapReceipt, DeviceWindowGrant, DmaBackingControlBlock,
+    DmaBackingControlPhase, DmaBackingControlRecord, DmaBackingPinGrant, DmaBackingPinId,
+    DmaBackingUnpinGrant, DmaDeviceAddress, DmaDeviceBindingGrant, DmaDeviceBindingId,
+    DmaDeviceUnmapReceipt, DmaDirection, DmaIsolation, PhysicalDeviceId, PhysicalDeviceLeaseGrant,
+    PhysicalDeviceReleasedGrant, PhysicalDeviceResolution, WorkspaceResourceIdentity,
+    DEVICE_WINDOW_LIMIT, DMA_CONTROL_PAGE_BYTES, DMA_CONTROL_RECORD_LIMIT,
 };
 use shared::kernel_abi::{
     AbsoluteDeadline, CapInvokeRequest, DeviceMmioMapDescriptor, HandleType, InvokeMode,
@@ -59,7 +61,7 @@ pub struct DeviceGatewaySession<T> {
 }
 
 /// One BootGeneration's linear device authority owner. The operation namespace and private
-/// HiveBase session move together so lease, MMIO, future DMA and revoke transactions cannot
+/// HiveBase session move together so lease, MMIO, DMA, interrupt and revoke transactions cannot
 /// accidentally continue through different quarantine domains.
 ///
 /// This owner is deliberately not installed in the production trap router yet. BootGeneration
@@ -71,11 +73,11 @@ pub(crate) struct DeviceGenerationOwner<T, P> {
     operations: DeviceGatewayOperationAuthority,
     gateway: DeviceGatewaySession<T>,
     dma_control: P,
-    dma_journal: DmaTransportJournal,
+    transport_journal: DeviceTransportJournal,
 }
 
 #[derive(Clone, Copy)]
-enum DmaTransportJournal {
+enum DeviceTransportJournal {
     Idle,
     Backing {
         request: DmaBackingControlBlock,
@@ -93,6 +95,12 @@ enum DmaTransportJournal {
         binding: DmaDeviceBindingId,
         operation: DeviceGatewayOperationId,
         receipt: Option<DmaDeviceUnmapReceipt>,
+    },
+    InterruptRead {
+        claim: Option<DeviceInterruptClaimGrant>,
+    },
+    InterruptCompletion {
+        claim: DeviceInterruptClaimGrant,
     },
 }
 
@@ -138,7 +146,7 @@ impl<T: DeviceGatewayTransport, P> DeviceGenerationOwner<T, P> {
             operations,
             gateway,
             dma_control,
-            dma_journal: DmaTransportJournal::Idle,
+            transport_journal: DeviceTransportJournal::Idle,
         }
     }
 
@@ -178,7 +186,7 @@ impl<T: DeviceGatewayTransport, P> DeviceGenerationOwner<T, P> {
         request: CapInvokeRequest,
         now: Deadline,
     ) -> TrapResultWords {
-        if !matches!(self.dma_journal, DmaTransportJournal::Idle)
+        if !matches!(self.transport_journal, DeviceTransportJournal::Idle)
             || self.gateway.reconciliation_required()
         {
             return TrapResultWords {
@@ -371,7 +379,7 @@ impl<T: DeviceGatewayTransport, P> DeviceGenerationOwner<T, P> {
 }
 
 impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T, P> {
-    fn admit_dma_transport(&self) -> Result<(), KernelStatus> {
+    fn admit_private_transport(&self) -> Result<(), KernelStatus> {
         self.gateway.admit_generation()?;
         if self.gateway.reconciliation_operation.is_some() {
             return Err(KernelStatus::ProviderDead);
@@ -402,15 +410,15 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
         self.dma_control
             .scrub_page()
             .map_err(|_| KernelStatus::ProviderDead)?;
-        self.dma_journal = DmaTransportJournal::Idle;
+        self.transport_journal = DeviceTransportJournal::Idle;
         Ok(())
     }
 
-    fn call_dma(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8] {
+    fn call_private(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8] {
         self.gateway.transport.call(function, args)
     }
 
-    fn require_dma_success(status: u64) -> Result<(), KernelStatus> {
+    fn require_private_success(status: u64) -> Result<(), KernelStatus> {
         match DeviceGatewayStatus::from_raw(status) {
             Some(DeviceGatewayStatus::Success) => Ok(()),
             Some(_) => Err(map_status(status)),
@@ -418,12 +426,112 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
         }
     }
 
-    fn require_empty_dma_success(words: [u64; 8]) -> Result<(), KernelStatus> {
-        Self::require_dma_success(words[0])?;
+    fn require_empty_private_success(words: [u64; 8]) -> Result<(), KernelStatus> {
+        Self::require_private_success(words[0])?;
         if words[1..] != [0; 7] {
             return Err(KernelStatus::ProviderDead);
         }
         Ok(())
+    }
+
+    pub(crate) fn read_interrupt_claim(
+        &mut self,
+    ) -> Result<Option<DeviceInterruptClaimGrant>, KernelStatus> {
+        self.admit_private_transport()?;
+        match self.transport_journal {
+            DeviceTransportJournal::Idle => {
+                self.transport_journal = DeviceTransportJournal::InterruptRead { claim: None };
+            }
+            DeviceTransportJournal::InterruptRead { claim: Some(claim) } => {
+                return Ok(Some(claim));
+            }
+            DeviceTransportJournal::InterruptRead { claim: None } => {}
+            _ => return Err(KernelStatus::ProviderDead),
+        }
+
+        let words = self.call_private(DeviceGatewayFunction::ReadInterruptClaim, [0; 6]);
+        let status = DeviceGatewayStatus::from_raw(words[0]).ok_or(KernelStatus::ProviderDead)?;
+        if status == DeviceGatewayStatus::Busy {
+            if words[1..] != [0; 7] {
+                return Err(KernelStatus::ProviderDead);
+            }
+            self.transport_journal = DeviceTransportJournal::Idle;
+            return Ok(None);
+        }
+        if status != DeviceGatewayStatus::Success {
+            return Err(map_status(words[0]));
+        }
+        if words[7] != 0 {
+            return Err(KernelStatus::ProviderDead);
+        }
+        let route =
+            DeviceInterruptRouteId::from_packed(words[1]).ok_or(KernelStatus::ProviderDead)?;
+        let physical_device =
+            PhysicalDeviceId::from_packed(words[2]).ok_or(KernelStatus::ProviderDead)?;
+        let lease = DeviceLeaseId::from_packed(words[3]).ok_or(KernelStatus::ProviderDead)?;
+        let claim = DeviceInterruptClaimGrant::new(
+            route,
+            physical_device,
+            lease,
+            words[4],
+            words[5],
+            words[6],
+        )
+        .ok_or(KernelStatus::ProviderDead)?;
+        self.transport_journal = DeviceTransportJournal::InterruptRead { claim: Some(claim) };
+        Ok(Some(claim))
+    }
+
+    pub(crate) fn finish_interrupt_delivery(
+        &mut self,
+        claim: DeviceInterruptClaimGrant,
+    ) -> Result<(), KernelStatus> {
+        match self.transport_journal {
+            DeviceTransportJournal::InterruptRead { claim: Some(found) } if found == claim => {
+                self.transport_journal = DeviceTransportJournal::Idle;
+                Ok(())
+            }
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    pub(crate) fn complete_interrupt_claim(
+        &mut self,
+        claim: DeviceInterruptClaimGrant,
+    ) -> Result<(), KernelStatus> {
+        self.admit_private_transport()?;
+        match self.transport_journal {
+            DeviceTransportJournal::Idle => {
+                self.transport_journal = DeviceTransportJournal::InterruptCompletion { claim };
+            }
+            DeviceTransportJournal::InterruptCompletion { claim: found } if found == claim => {}
+            _ => return Err(KernelStatus::ProviderDead),
+        }
+        let words = self.call_private(
+            DeviceGatewayFunction::CompleteInterruptClaim,
+            [
+                claim.route().packed(),
+                claim.physical_device().packed(),
+                claim.lease().packed(),
+                claim.lease_epoch(),
+                claim.route_epoch(),
+                claim.claim_sequence(),
+            ],
+        );
+        Self::require_empty_private_success(words)
+    }
+
+    pub(crate) fn finish_interrupt_completion(
+        &mut self,
+        claim: DeviceInterruptClaimGrant,
+    ) -> Result<(), KernelStatus> {
+        match self.transport_journal {
+            DeviceTransportJournal::InterruptCompletion { claim: found } if found == claim => {
+                self.transport_journal = DeviceTransportJournal::Idle;
+                Ok(())
+            }
+            _ => Err(KernelStatus::StalePermit),
+        }
     }
 
     fn binding_grant_from_words(
@@ -457,6 +565,53 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
         )
         .ok_or(KernelStatus::ProviderDead)
     }
+}
+
+/// One kernel-local transaction from the private HS claim journal into the unique WaitCore. If
+/// Device/Wait publication fails, the owner retains the exact read journal for reconciliation.
+pub(crate) fn publish_device_interrupt<
+    T: DeviceGatewayTransport,
+    P: DmaControlPageAccess,
+    const DEVICES: usize,
+    const ATTACHMENTS: usize,
+    const THREADS: usize,
+    const SOURCES: usize,
+    const REGISTRATIONS: usize,
+>(
+    owner: &mut DeviceGenerationOwner<T, P>,
+    devices: &mut DeviceAuthority<DEVICES, ATTACHMENTS>,
+    waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+) -> Result<Option<DeviceInterruptDelivery<THREADS>>, KernelStatus> {
+    let Some(claim) = owner.read_interrupt_claim()? else {
+        return Ok(None);
+    };
+    let delivery = devices.publish_interrupt_claim(waits, claim)?;
+    owner.finish_interrupt_delivery(claim)?;
+    Ok(Some(delivery))
+}
+
+/// Complete the HS claim before clearing the kernel level. A lost completion response or local
+/// commit failure leaves the exact owner journal in place, so only the same tuple may retry.
+pub(crate) fn acknowledge_device_interrupt<
+    T: DeviceGatewayTransport,
+    P: DmaControlPageAccess,
+    const DEVICES: usize,
+    const ATTACHMENTS: usize,
+    const THREADS: usize,
+    const SOURCES: usize,
+    const REGISTRATIONS: usize,
+>(
+    owner: &mut DeviceGenerationOwner<T, P>,
+    devices: &mut DeviceAuthority<DEVICES, ATTACHMENTS>,
+    waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    device: ObjectRef,
+    sequence: u64,
+) -> Result<(), KernelStatus> {
+    let claim = devices.pending_interrupt_claim(device, sequence)?;
+    let prepared = devices.preflight_interrupt_ack(waits, device, claim)?;
+    owner.complete_interrupt_claim(claim)?;
+    devices.commit_interrupt_ack(waits, prepared)?;
+    owner.finish_interrupt_completion(claim)
 }
 
 fn dma_control_request(
@@ -501,22 +656,22 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaBackingPinGateway
         &mut self,
         request: &DmaBackingPinGatewayRequest,
     ) -> Result<PreparedDmaBackingOutcome<Self::Prepared>, KernelStatus> {
-        self.admit_dma_transport()?;
+        self.admit_private_transport()?;
         let control_request = dma_control_request(request)?;
-        let known_backing = match self.dma_journal {
-            DmaTransportJournal::Idle => None,
-            DmaTransportJournal::Backing {
+        let known_backing = match self.transport_journal {
+            DeviceTransportJournal::Idle => None,
+            DeviceTransportJournal::Backing {
                 request: existing,
                 backing,
             } if existing.matches_request(&control_request) => backing,
             _ => return Err(KernelStatus::ProviderDead),
         };
-        self.dma_journal = DmaTransportJournal::Backing {
+        self.transport_journal = DeviceTransportJournal::Backing {
             request: control_request,
             backing: known_backing,
         };
         self.write_dma_control(control_request)?;
-        let words = self.call_dma(DeviceGatewayFunction::PrepareDmaBacking, [0; 6]);
+        let words = self.call_private(DeviceGatewayFunction::PrepareDmaBacking, [0; 6]);
         let status = DeviceGatewayStatus::from_raw(words[0]).ok_or(KernelStatus::ProviderDead)?;
         if words[1..] != [0; 7] {
             return Err(KernelStatus::ProviderDead);
@@ -536,7 +691,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaBackingPinGateway
                         if known_backing.is_some_and(|known| known != backing) {
                             return Err(KernelStatus::ProviderDead);
                         }
-                        self.dma_journal = DmaTransportJournal::Backing {
+                        self.transport_journal = DeviceTransportJournal::Backing {
                             request: control_request,
                             backing: Some(backing),
                         };
@@ -580,9 +735,9 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaBackingPinGateway
     }
 
     fn commit(&mut self, prepared: Self::Prepared) -> Result<DmaBackingPinGrant, KernelStatus> {
-        self.admit_dma_transport()?;
-        let request = match self.dma_journal {
-            DmaTransportJournal::Backing {
+        self.admit_private_transport()?;
+        let request = match self.transport_journal {
+            DeviceTransportJournal::Backing {
                 request,
                 backing: Some(backing),
             } if backing == prepared.backing && request.operation() == prepared.operation => {
@@ -594,7 +749,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaBackingPinGateway
             .prepared_response(prepared.backing)
             .ok_or(KernelStatus::ProviderDead)?;
         self.write_dma_control(input)?;
-        let words = self.call_dma(
+        let words = self.call_private(
             DeviceGatewayFunction::CommitDmaBacking,
             [
                 prepared.backing.packed(),
@@ -605,7 +760,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaBackingPinGateway
                 0,
             ],
         );
-        Self::require_empty_dma_success(words)?;
+        Self::require_empty_private_success(words)?;
         let response = self.read_dma_control()?;
         if response.phase() != DmaBackingControlPhase::Committed
             || response.backing() != Some(prepared.backing)
@@ -621,9 +776,9 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaBackingPinGateway
     }
 
     fn abort(&mut self, prepared: Self::Prepared) -> Result<(), KernelStatus> {
-        self.admit_dma_transport()?;
-        let request = match self.dma_journal {
-            DmaTransportJournal::Backing {
+        self.admit_private_transport()?;
+        let request = match self.transport_journal {
+            DeviceTransportJournal::Backing {
                 request,
                 backing: Some(backing),
             } if backing == prepared.backing && request.operation() == prepared.operation => {
@@ -635,7 +790,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaBackingPinGateway
             .prepared_response(prepared.backing)
             .ok_or(KernelStatus::ProviderDead)?;
         self.write_dma_control(input)?;
-        let words = self.call_dma(
+        let words = self.call_private(
             DeviceGatewayFunction::AbortDmaBacking,
             [
                 prepared.backing.packed(),
@@ -646,7 +801,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaBackingPinGateway
                 0,
             ],
         );
-        Self::require_empty_dma_success(words)?;
+        Self::require_empty_private_success(words)?;
         let response = self.read_dma_control()?;
         if response.phase() != DmaBackingControlPhase::TerminalAborted
             || response.backing() != Some(prepared.backing)
@@ -665,7 +820,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaBackingPinGateway
         &mut self,
         request: DmaBackingUnpinRequest,
     ) -> Result<DmaBackingUnpinGrant, KernelStatus> {
-        self.admit_dma_transport()?;
+        self.admit_private_transport()?;
         let transport = TransportDmaBackingClosure {
             backing: request.backing(),
             workspace: request.hivebase_workspace(),
@@ -673,14 +828,14 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaBackingPinGateway
             pin_operation: request.pin_operation(),
             unpin_operation: request.unpin_operation(),
         };
-        match self.dma_journal {
-            DmaTransportJournal::Idle => {
-                self.dma_journal = DmaTransportJournal::BackingClosure {
+        match self.transport_journal {
+            DeviceTransportJournal::Idle => {
+                self.transport_journal = DeviceTransportJournal::BackingClosure {
                     request: transport,
                     grant: None,
                 };
             }
-            DmaTransportJournal::BackingClosure {
+            DeviceTransportJournal::BackingClosure {
                 request: existing,
                 grant,
             } if existing == transport => {
@@ -690,7 +845,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaBackingPinGateway
             }
             _ => return Err(KernelStatus::ProviderDead),
         }
-        let words = self.call_dma(
+        let words = self.call_private(
             DeviceGatewayFunction::UnpinDmaBacking,
             [
                 transport.backing.packed(),
@@ -701,7 +856,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaBackingPinGateway
                 0,
             ],
         );
-        Self::require_dma_success(words[0])?;
+        Self::require_private_success(words[0])?;
         let backing = DmaBackingPinId::from_packed(words[1]).ok_or(KernelStatus::ProviderDead)?;
         let pin_operation =
             DeviceGatewayOperationId::new(words[2]).ok_or(KernelStatus::ProviderDead)?;
@@ -726,7 +881,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaBackingPinGateway
             unpin_operation,
         )
         .ok_or(KernelStatus::ProviderDead)?;
-        self.dma_journal = DmaTransportJournal::BackingClosure {
+        self.transport_journal = DeviceTransportJournal::BackingClosure {
             request: transport,
             grant: Some(grant),
         };
@@ -734,9 +889,9 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaBackingPinGateway
     }
 
     fn release(&mut self, grant: DmaBackingUnpinGrant) -> Result<(), KernelStatus> {
-        self.admit_dma_transport()?;
-        match self.dma_journal {
-            DmaTransportJournal::BackingClosure {
+        self.admit_private_transport()?;
+        match self.transport_journal {
+            DeviceTransportJournal::BackingClosure {
                 request,
                 grant: Some(found),
             } if found == grant
@@ -747,7 +902,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaBackingPinGateway
                 && request.unpin_operation == grant.unpin_operation() => {}
             _ => return Err(KernelStatus::ProviderDead),
         }
-        let words = self.call_dma(
+        let words = self.call_private(
             DeviceGatewayFunction::ReleaseDmaBacking,
             [
                 grant.backing().packed(),
@@ -758,8 +913,8 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaBackingPinGateway
                 0,
             ],
         );
-        Self::require_empty_dma_success(words)?;
-        self.dma_journal = DmaTransportJournal::Idle;
+        Self::require_empty_private_success(words)?;
+        self.transport_journal = DeviceTransportJournal::Idle;
         Ok(())
     }
 }
@@ -779,7 +934,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaDeviceBindingGateway
         direction: DmaDirection,
         operation: DeviceGatewayOperationId,
     ) -> Result<PreparedDmaDeviceBindingOutcome<Self::Prepared>, KernelStatus> {
-        self.admit_dma_transport()?;
+        self.admit_private_transport()?;
         let request = TransportDmaBindingRequest {
             lease,
             workspace,
@@ -789,19 +944,19 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaDeviceBindingGateway
             direction,
             operation,
         };
-        let known_binding = match self.dma_journal {
-            DmaTransportJournal::Idle => None,
-            DmaTransportJournal::Binding {
+        let known_binding = match self.transport_journal {
+            DeviceTransportJournal::Idle => None,
+            DeviceTransportJournal::Binding {
                 request: existing,
                 binding,
             } if existing == request => binding,
             _ => return Err(KernelStatus::ProviderDead),
         };
-        self.dma_journal = DmaTransportJournal::Binding {
+        self.transport_journal = DeviceTransportJournal::Binding {
             request,
             binding: known_binding,
         };
-        let words = self.call_dma(
+        let words = self.call_private(
             DeviceGatewayFunction::PrepareDmaBinding,
             [
                 lease.packed(),
@@ -819,7 +974,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaDeviceBindingGateway
                 if known_binding.is_some_and(|known| known != binding) {
                     return Err(KernelStatus::ProviderDead);
                 }
-                self.dma_journal = DmaTransportJournal::Binding {
+                self.transport_journal = DeviceTransportJournal::Binding {
                     request,
                     binding: Some(binding),
                 };
@@ -829,11 +984,11 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaDeviceBindingGateway
             }
             Some(DeviceGatewayStatus::Success) => {
                 let grant = Self::binding_grant_from_words(request, words)?;
-                self.dma_journal = DmaTransportJournal::Idle;
+                self.transport_journal = DeviceTransportJournal::Idle;
                 Ok(PreparedDmaDeviceBindingOutcome::AlreadyCommitted(grant))
             }
             Some(DeviceGatewayStatus::TerminalAborted) if words[1..] == [0; 7] => {
-                self.dma_journal = DmaTransportJournal::Idle;
+                self.transport_journal = DeviceTransportJournal::Idle;
                 Ok(PreparedDmaDeviceBindingOutcome::TerminalAborted)
             }
             Some(_) => Err(map_status(words[0])),
@@ -842,15 +997,15 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaDeviceBindingGateway
     }
 
     fn commit(&mut self, prepared: Self::Prepared) -> Result<DmaDeviceBindingGrant, KernelStatus> {
-        self.admit_dma_transport()?;
-        match self.dma_journal {
-            DmaTransportJournal::Binding {
+        self.admit_private_transport()?;
+        match self.transport_journal {
+            DeviceTransportJournal::Binding {
                 request,
                 binding: Some(binding),
             } if request == prepared.request && binding == prepared.binding => {}
             _ => return Err(KernelStatus::ProviderDead),
         }
-        let words = self.call_dma(
+        let words = self.call_private(
             DeviceGatewayFunction::CommitDmaBinding,
             [
                 prepared.binding.packed(),
@@ -865,20 +1020,20 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaDeviceBindingGateway
         if grant.binding() != prepared.binding {
             return Err(KernelStatus::ProviderDead);
         }
-        self.dma_journal = DmaTransportJournal::Idle;
+        self.transport_journal = DeviceTransportJournal::Idle;
         Ok(grant)
     }
 
     fn abort(&mut self, prepared: Self::Prepared) -> Result<(), KernelStatus> {
-        self.admit_dma_transport()?;
-        match self.dma_journal {
-            DmaTransportJournal::Binding {
+        self.admit_private_transport()?;
+        match self.transport_journal {
+            DeviceTransportJournal::Binding {
                 request,
                 binding: Some(binding),
             } if request == prepared.request && binding == prepared.binding => {}
             _ => return Err(KernelStatus::ProviderDead),
         }
-        let words = self.call_dma(
+        let words = self.call_private(
             DeviceGatewayFunction::AbortDmaBinding,
             [
                 prepared.binding.packed(),
@@ -889,8 +1044,8 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaDeviceBindingGateway
                 0,
             ],
         );
-        Self::require_empty_dma_success(words)?;
-        self.dma_journal = DmaTransportJournal::Idle;
+        Self::require_empty_private_success(words)?;
+        self.transport_journal = DeviceTransportJournal::Idle;
         Ok(())
     }
 
@@ -903,16 +1058,16 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaDeviceBindingGateway
         binding: DmaDeviceBindingId,
         operation: DeviceGatewayOperationId,
     ) -> Result<DmaDeviceUnmapReceipt, KernelStatus> {
-        self.admit_dma_transport()?;
-        match self.dma_journal {
-            DmaTransportJournal::Idle => {
-                self.dma_journal = DmaTransportJournal::BindingClosure {
+        self.admit_private_transport()?;
+        match self.transport_journal {
+            DeviceTransportJournal::Idle => {
+                self.transport_journal = DeviceTransportJournal::BindingClosure {
                     binding,
                     operation,
                     receipt: None,
                 };
             }
-            DmaTransportJournal::BindingClosure {
+            DeviceTransportJournal::BindingClosure {
                 binding: existing_binding,
                 operation: existing_operation,
                 receipt,
@@ -923,11 +1078,11 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaDeviceBindingGateway
             }
             _ => return Err(KernelStatus::ProviderDead),
         }
-        let words = self.call_dma(
+        let words = self.call_private(
             DeviceGatewayFunction::UnmapDmaBinding,
             [binding.packed(), operation.raw(), 0, 0, 0, 0],
         );
-        Self::require_dma_success(words[0])?;
+        Self::require_private_success(words[0])?;
         if words[7] != 0 {
             return Err(KernelStatus::ProviderDead);
         }
@@ -943,7 +1098,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaDeviceBindingGateway
         if receipt.binding() != binding || receipt.unmap_operation() != operation {
             return Err(KernelStatus::ProviderDead);
         }
-        self.dma_journal = DmaTransportJournal::BindingClosure {
+        self.transport_journal = DeviceTransportJournal::BindingClosure {
             binding,
             operation,
             receipt: Some(receipt),
@@ -952,9 +1107,9 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaDeviceBindingGateway
     }
 
     fn release(&mut self, receipt: DmaDeviceUnmapReceipt) -> Result<(), KernelStatus> {
-        self.admit_dma_transport()?;
-        match self.dma_journal {
-            DmaTransportJournal::BindingClosure {
+        self.admit_private_transport()?;
+        match self.transport_journal {
+            DeviceTransportJournal::BindingClosure {
                 binding,
                 operation,
                 receipt: Some(found),
@@ -963,7 +1118,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaDeviceBindingGateway
                 && found == receipt => {}
             _ => return Err(KernelStatus::ProviderDead),
         }
-        let words = self.call_dma(
+        let words = self.call_private(
             DeviceGatewayFunction::ReleaseDmaBinding,
             [
                 receipt.binding().packed(),
@@ -974,8 +1129,8 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaDeviceBindingGateway
                 receipt.unmap_operation().raw(),
             ],
         );
-        Self::require_empty_dma_success(words)?;
-        self.dma_journal = DmaTransportJournal::Idle;
+        Self::require_empty_private_success(words)?;
+        self.transport_journal = DeviceTransportJournal::Idle;
         Ok(())
     }
 }
@@ -2738,6 +2893,74 @@ mod tests {
         }
     }
 
+    struct InterruptWireTransport {
+        pending: Option<DeviceInterruptClaimGrant>,
+        completed: Option<DeviceInterruptClaimGrant>,
+        corrupt_read_once: bool,
+        corrupt_complete_once: bool,
+        reads: usize,
+        completions: usize,
+    }
+
+    impl DeviceGatewayTransport for InterruptWireTransport {
+        fn call(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8] {
+            match function {
+                DeviceGatewayFunction::ReadInterruptClaim => {
+                    self.reads += 1;
+                    assert_eq!(args, [0; 6]);
+                    let Some(claim) = self.pending else {
+                        let mut words = [0; 8];
+                        words[0] = DeviceGatewayStatus::Busy as u64;
+                        return words;
+                    };
+                    let mut words = [
+                        DeviceGatewayStatus::Success as u64,
+                        claim.route().packed(),
+                        claim.physical_device().packed(),
+                        claim.lease().packed(),
+                        claim.lease_epoch(),
+                        claim.route_epoch(),
+                        claim.claim_sequence(),
+                        0,
+                    ];
+                    if core::mem::take(&mut self.corrupt_read_once) {
+                        words[7] = 1;
+                    }
+                    words
+                }
+                DeviceGatewayFunction::CompleteInterruptClaim => {
+                    self.completions += 1;
+                    let claim = self.pending.or(self.completed).unwrap();
+                    assert_eq!(
+                        args,
+                        [
+                            claim.route().packed(),
+                            claim.physical_device().packed(),
+                            claim.lease().packed(),
+                            claim.lease_epoch(),
+                            claim.route_epoch(),
+                            claim.claim_sequence(),
+                        ]
+                    );
+                    if self.pending == Some(claim) {
+                        self.pending = None;
+                        self.completed = Some(claim);
+                    }
+                    let mut words = [0; 8];
+                    if core::mem::take(&mut self.corrupt_complete_once) {
+                        words[7] = 1;
+                    }
+                    words
+                }
+                _ => {
+                    let mut words = [0; 8];
+                    words[0] = DeviceGatewayStatus::WrongState as u64;
+                    words
+                }
+            }
+        }
+    }
+
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum WireBackingState {
         Fresh,
@@ -3512,6 +3735,107 @@ mod tests {
         (life, objects, driver, device, lease)
     }
 
+    #[test]
+    fn interrupt_claim_wait_and_ack_share_one_recoverable_sequence() {
+        let (_life, mut objects, driver, device, lease) = live_device_fixture();
+        let mut waits = WaitCore::<2, 2, 2>::new();
+        let source = objects
+            .devices_mut()
+            .arm_interrupt_wait_source(&mut waits, device)
+            .unwrap();
+        assert_eq!(
+            objects.devices().interrupt_wait_source(
+                device,
+                Rights::NONE,
+                shared::kernel_abi::DEVICE_READY_INTERRUPT_PENDING,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            objects.devices().interrupt_wait_source(
+                device,
+                crate::device::DEVICE_CONTROL,
+                shared::kernel_abi::DEVICE_READY_INTERRUPT_PENDING,
+            ),
+            Ok(source)
+        );
+
+        let physical = objects.devices().binding(device).unwrap().physical_device;
+        let claim = DeviceInterruptClaimGrant::new(
+            DeviceInterruptRouteId::new(1, 1).unwrap(),
+            physical,
+            lease,
+            7,
+            9,
+            1,
+        )
+        .unwrap();
+        let transport = InterruptWireTransport {
+            pending: Some(claim),
+            completed: None,
+            corrupt_read_once: true,
+            corrupt_complete_once: true,
+            reads: 0,
+            completions: 0,
+        };
+        let mut owner = DeviceGenerationOwner::new(
+            DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap(),
+            DeviceGatewaySession::new(transport),
+            NoDmaControlPage,
+        );
+
+        assert!(matches!(
+            publish_device_interrupt(&mut owner, objects.devices_mut(), &mut waits),
+            Err(KernelStatus::ProviderDead)
+        ));
+        assert_eq!(waits.source_snapshot(source), Ok((0, 0)));
+        let delivery = publish_device_interrupt(&mut owner, objects.devices_mut(), &mut waits)
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivery.device, device);
+        assert_eq!(delivery.source, source);
+        assert!(!delivery.already_published);
+        assert!(delivery.wakes.as_slice().is_empty());
+        assert_eq!(waits.source_snapshot(source), Ok((1, 1)));
+        assert_eq!(owner.gateway.transport.reads, 2);
+
+        let replay = publish_device_interrupt(&mut owner, objects.devices_mut(), &mut waits)
+            .unwrap()
+            .unwrap();
+        assert!(replay.already_published);
+        assert!(replay.wakes.as_slice().is_empty());
+        assert_eq!(waits.source_snapshot(source), Ok((1, 1)));
+
+        assert!(matches!(
+            acknowledge_device_interrupt(&mut owner, objects.devices_mut(), &mut waits, device, 1,),
+            Err(KernelStatus::ProviderDead)
+        ));
+        assert_eq!(waits.source_snapshot(source), Ok((1, 1)));
+        acknowledge_device_interrupt(&mut owner, objects.devices_mut(), &mut waits, device, 1)
+            .unwrap();
+        assert_eq!(waits.source_snapshot(source), Ok((1, 0)));
+        assert_eq!(owner.gateway.transport.completions, 2);
+
+        let next = DeviceInterruptClaimGrant::new(claim.route(), physical, lease, 7, 9, 2).unwrap();
+        owner.gateway.transport.pending = Some(next);
+        let delivery = publish_device_interrupt(&mut owner, objects.devices_mut(), &mut waits)
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivery.device, device);
+        assert_eq!(waits.source_snapshot(source), Ok((2, 1)));
+
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(30).unwrap();
+        assert_eq!(
+            objects.devices_mut().begin_device_revoke(
+                device,
+                driver,
+                ExitOperationId::new(70).unwrap(),
+                &mut operations,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
     struct FakeRevokeGateway {
         request: Option<DeviceRevokeRequest>,
         fail_begin_once: bool,
@@ -3916,7 +4240,7 @@ mod tests {
         };
         let mut wrong_map = map;
         wrong_map.descriptor = wrong_descriptor_handle;
-        owner.dma_journal = DmaTransportJournal::BindingClosure {
+        owner.transport_journal = DeviceTransportJournal::BindingClosure {
             binding: DmaDeviceBindingId::new(1, 1).unwrap(),
             operation: DeviceGatewayOperationId::new(21).unwrap(),
             receipt: None,
@@ -3939,7 +4263,7 @@ mod tests {
             owner.gateway.transport.calls,
             calls_before_dma_reconciliation
         );
-        owner.dma_journal = DmaTransportJournal::Idle;
+        owner.transport_journal = DeviceTransportJournal::Idle;
         owner.gateway.reconciliation_operation = Some(DeviceGatewayOperationId::new(21).unwrap());
         assert_eq!(
             owner

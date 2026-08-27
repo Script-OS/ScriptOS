@@ -2529,10 +2529,21 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   unpin/release与binding prepare/commit/abort/unmap/release经exact register receipt和既有tombstone恢复。
   `DeviceGenerationOwner`直接实现kernel内部DMA gateway trait，只保存一个generation-local transport journal；
   畸形或丢失response后只允许同一request重试，terminal/commit完成后才scrub control page。MMIO的
-  `reconciliation_operation`与DMA journal双向互斥，不能在同一owner中并存两条不确定事务。该机制已有shared、
+  `reconciliation_operation`与private transport journal双向互斥，不能在同一owner中并存两条不确定事务。该机制已有shared、
   HiveBase authority fixture与kernel hostile-wire host证据，但尚未接入formal production dispatcher；
   BootGeneration也尚未保留并预绑定实际control page。因此production Device trap继续fail closed，下一切片仍是
   interrupt claim/WaitSource，而不是提前发布Device handle。
+- **Progress（2026-08-27，interrupt claim/WaitSource mechanism）**：shared新增opaque generational
+  `DeviceInterruptRouteId`与exact claim grant，普通claim拒绝0和`u64::MAX`。HiveBase现按每个live physical
+  lease至多一个route保存独立route epoch、单调claim sequence、`Claimed/Delivered` pending和最后一个completion
+  tombstone；function 22/23由不可达private dispatcher实现严格零槽、Busy、六元组和exact-idempotent完成语义，
+  pending claim禁止lease先进入Revoking。kernel把MMIO/DMA/interrupt统一收束进同一个generation-local transport
+  journal；Device内部可预装唯一WaitSource，首次claim绑定route，HS claim sequence直接成为ReadinessSeq，ack只
+  清level而不递增。读取或完成回复损坏均保留原journal，同tuple重试不会重复wake/complete；route、lease、epoch、
+  sequence、reserved word漂移全部fail closed。shared 88项、kernel 414项host测试以及formal host/cross/ELF/debt
+  门已通过。该切片仍没有PLIC/IMSIC backend、VSEIP注入、VS external trap、Terminal/detach/reset闭包和
+  BootGeneration初始Device wait publication；production function 22/23与Native wait/ack继续关闭。下一切片是
+  lifecycle stop/release，不能直接跳到driver artifact或trap可达性。
 - **Progress（2026-08-27，SYSTEM MM最终private registry Candidate）**：shared verifier现把通过canonical
   stream校验的header/root/object/page投影为不含borrow/capability的owned records，并新增root/object/page
   跨记录identity、range、source/content policy、resident uniqueness与namespace high-water闭环。SYSTEM MM

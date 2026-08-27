@@ -682,7 +682,16 @@ pub struct DmaDeviceBindingId {
     generation: u32,
 }
 
-macro_rules! impl_dma_gateway_identity {
+/// HiveBase-private interrupt-route identity. It names one generational route inside the
+/// authenticated private gateway and is deliberately unrelated to a PLIC/IMSIC source number.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceInterruptRouteId {
+    slot: u32,
+    generation: u32,
+}
+
+macro_rules! impl_gateway_identity {
     ($identity:ident) => {
         impl $identity {
             pub const fn new(slot: u32, generation: u32) -> Option<Self> {
@@ -712,8 +721,71 @@ macro_rules! impl_dma_gateway_identity {
     };
 }
 
-impl_dma_gateway_identity!(DmaBackingPinId);
-impl_dma_gateway_identity!(DmaDeviceBindingId);
+impl_gateway_identity!(DmaBackingPinId);
+impl_gateway_identity!(DmaDeviceBindingId);
+impl_gateway_identity!(DeviceInterruptRouteId);
+
+/// Exact claimed-and-masked physical interrupt fact crossing the authenticated private gateway.
+/// It is replay identity, not a VU-visible capability. `claim_sequence == u64::MAX` is reserved
+/// for the kernel WaitSource terminal publication and is never a hardware claim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceInterruptClaimGrant {
+    route: DeviceInterruptRouteId,
+    physical_device: PhysicalDeviceId,
+    lease: DeviceLeaseId,
+    lease_epoch: u64,
+    route_epoch: u64,
+    claim_sequence: u64,
+}
+
+impl DeviceInterruptClaimGrant {
+    pub const fn new(
+        route: DeviceInterruptRouteId,
+        physical_device: PhysicalDeviceId,
+        lease: DeviceLeaseId,
+        lease_epoch: u64,
+        route_epoch: u64,
+        claim_sequence: u64,
+    ) -> Option<Self> {
+        if lease_epoch == 0 || route_epoch == 0 || claim_sequence == 0 || claim_sequence == u64::MAX
+        {
+            None
+        } else {
+            Some(Self {
+                route,
+                physical_device,
+                lease,
+                lease_epoch,
+                route_epoch,
+                claim_sequence,
+            })
+        }
+    }
+
+    pub const fn route(self) -> DeviceInterruptRouteId {
+        self.route
+    }
+
+    pub const fn physical_device(self) -> PhysicalDeviceId {
+        self.physical_device
+    }
+
+    pub const fn lease(self) -> DeviceLeaseId {
+        self.lease
+    }
+
+    pub const fn lease_epoch(self) -> u64 {
+        self.lease_epoch
+    }
+
+    pub const fn route_epoch(self) -> u64 {
+        self.route_epoch
+    }
+
+    pub const fn claim_sequence(self) -> u64 {
+        self.claim_sequence
+    }
+}
 
 /// HiveBase 已固定 exact resident backing set 的跨层事实。grant 只公开
 /// workspace resource generation、页数、集合 digest 与 operation；guest/host physical page
@@ -1863,5 +1935,28 @@ mod tests {
         assert_eq!(unmapped.binding(), binding);
         assert_eq!(unmapped.backing(), backing);
         assert_eq!(unmapped.unmap_operation(), unpin_operation);
+    }
+
+    #[test]
+    fn interrupt_claim_binds_the_exact_private_route_and_reserves_terminal_sequence() {
+        let (device, lease, _) = ids();
+        let route = DeviceInterruptRouteId::new(7, 8).unwrap();
+        assert_eq!(
+            DeviceInterruptRouteId::from_packed(route.packed()),
+            Some(route)
+        );
+
+        let claim = DeviceInterruptClaimGrant::new(route, device, lease, 9, 10, 11).unwrap();
+        assert_eq!(claim.route(), route);
+        assert_eq!(claim.physical_device(), device);
+        assert_eq!(claim.lease(), lease);
+        assert_eq!(claim.lease_epoch(), 9);
+        assert_eq!(claim.route_epoch(), 10);
+        assert_eq!(claim.claim_sequence(), 11);
+
+        assert!(DeviceInterruptClaimGrant::new(route, device, lease, 0, 10, 11).is_none());
+        assert!(DeviceInterruptClaimGrant::new(route, device, lease, 9, 0, 11).is_none());
+        assert!(DeviceInterruptClaimGrant::new(route, device, lease, 9, 10, 0).is_none());
+        assert!(DeviceInterruptClaimGrant::new(route, device, lease, 9, 10, u64::MAX).is_none());
     }
 }

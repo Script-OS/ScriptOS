@@ -547,6 +547,62 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
         }
     }
 
+    /// Typed providers use this inside their joint mutation gate to bind an external monotonic
+    /// sequence to the one authoritative WaitSource sequence. It is not exposed through Native.
+    pub(crate) fn source_snapshot(&self, source: WaitSourceId) -> Result<(u64, u32), KernelStatus> {
+        let source_slot = self.locate_source(source)?;
+        match self.sources[source_slot] {
+            SourceSlot::Live {
+                sequence,
+                readiness,
+                ..
+            } => Ok((sequence, readiness)),
+            SourceSlot::Vacant { .. } | SourceSlot::Retired => unreachable!(),
+        }
+    }
+
+    /// Publish a provider-owned level only when its external sequence is exactly the next source
+    /// sequence. `u64::MAX` stays reserved for the later terminal publication path.
+    pub(crate) fn publish_readiness_exact(
+        &mut self,
+        source: WaitSourceId,
+        sequence: u64,
+        readiness: u32,
+    ) -> Result<WakeBatch<THREADS>, KernelStatus> {
+        let (current, _) = self.source_snapshot(source)?;
+        if sequence == u64::MAX || current.checked_add(1) != Some(sequence) {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.publish_readiness(source, readiness)
+    }
+
+    /// Consume an exact level without manufacturing another readiness event. This is the ack half
+    /// for level-triggered providers: the next hardware event remains sequence `N + 1`.
+    pub(crate) fn consume_readiness_exact(
+        &mut self,
+        source: WaitSourceId,
+        sequence: u64,
+        readiness: u32,
+    ) -> Result<(), KernelStatus> {
+        let source_slot = self.locate_source(source)?;
+        match self.sources[source_slot] {
+            SourceSlot::Live {
+                generation,
+                readiness: found_readiness,
+                sequence: found_sequence,
+            } if found_sequence == sequence && found_readiness == readiness => {
+                self.sources[source_slot] = SourceSlot::Live {
+                    generation,
+                    readiness: 0,
+                    sequence,
+                };
+                Ok(())
+            }
+            SourceSlot::Live { .. } => Err(KernelStatus::StalePermit),
+            SourceSlot::Vacant { .. } | SourceSlot::Retired => unreachable!(),
+        }
+    }
+
     /// 取消者赢得唯一 terminal transition。返回值表示调用方是否应把此前真正
     /// Waiting 的 Thread 放回 ready queue；ProcessFrozen 会保留 Process freeze
     /// authority，因此即使 Thread 原来在 Waiting 也不会返回给用户态。
@@ -1424,6 +1480,38 @@ mod tests {
             })
         );
         assert_eq!(core.registration_count(), 0);
+    }
+
+    #[test]
+    fn exact_level_consumption_preserves_the_external_sequence() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+
+        assert!(core
+            .publish_readiness_exact(source, 1, 1)
+            .unwrap()
+            .as_slice()
+            .is_empty());
+        assert_eq!(core.source_snapshot(source), Ok((1, 1)));
+        assert_eq!(
+            core.consume_readiness_exact(source, 2, 1),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(core.source_snapshot(source), Ok((1, 1)));
+        core.consume_readiness_exact(source, 1, 1).unwrap();
+        assert_eq!(core.source_snapshot(source), Ok((1, 0)));
+
+        assert!(core
+            .publish_readiness_exact(source, 2, 1)
+            .unwrap()
+            .as_slice()
+            .is_empty());
+        assert_eq!(core.source_snapshot(source), Ok((2, 1)));
+        assert_eq!(
+            core.publish_readiness_exact(source, 4, 1),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(core.source_snapshot(source), Ok((2, 1)));
     }
 
     #[test]

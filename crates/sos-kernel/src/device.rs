@@ -17,20 +17,24 @@ use crate::lifecycle::{
     AddressSpaceId, BootGenerationId, ExitOperationId, LifecycleEpoch, MemoryObjectId, RootRoleId,
     SealedCaller, SecurityScopeId, StartFact, WorkspaceId,
 };
+use crate::wait::{WaitCore, WaitSourceId, WakeBatch};
 use security::{GrantBounds, GrantCeiling, RevocationStamp, Rights};
 pub use shared::device_gateway::{
-    DeviceApertureId, DeviceClass, DeviceGatewayOperationId, DeviceLeaseId,
-    DeviceMmioApertureGrant, DeviceMmioUnmapReceipt, DmaBackingPinGrant, DmaBackingPinId,
-    DmaBackingUnpinGrant, DmaDeviceAddress, DmaDeviceBindingGrant, DmaDeviceBindingId,
-    DmaDeviceUnmapReceipt, DmaDirection, DmaIsolation, PhysicalDeviceId, PhysicalDeviceLeaseGrant,
-    PhysicalDeviceReleasedGrant, PhysicalDeviceResolution, PhysicalDeviceStoppedGrant,
-    PinnedDmaKind, WorkspaceResourceIdentity,
+    DeviceApertureId, DeviceClass, DeviceGatewayOperationId, DeviceInterruptClaimGrant,
+    DeviceInterruptRouteId, DeviceLeaseId, DeviceMmioApertureGrant, DeviceMmioUnmapReceipt,
+    DmaBackingPinGrant, DmaBackingPinId, DmaBackingUnpinGrant, DmaDeviceAddress,
+    DmaDeviceBindingGrant, DmaDeviceBindingId, DmaDeviceUnmapReceipt, DmaDirection, DmaIsolation,
+    PhysicalDeviceId, PhysicalDeviceLeaseGrant, PhysicalDeviceReleasedGrant,
+    PhysicalDeviceResolution, PhysicalDeviceStoppedGrant, PinnedDmaKind, WorkspaceResourceIdentity,
 };
 use shared::device_gateway::{
     DEVICE_KNOWN_RIGHTS, DEVICE_PAGE_BYTES, DEVICE_RIGHT_BIND_DMA, DEVICE_RIGHT_CONTROL,
     DEVICE_RIGHT_MAP_MMIO, DEVICE_WINDOW_LIMIT,
 };
-use shared::kernel_abi::{HandleType, KernelStatus, RawHandle, VirtualLayoutReservationId};
+use shared::kernel_abi::{
+    HandleType, KernelStatus, RawHandle, VirtualLayoutReservationId,
+    DEVICE_READY_INTERRUPT_PENDING, DEVICE_READY_MASK, DEVICE_READY_TERMINAL,
+};
 
 pub const DEVICE_PAGE_SIZE: u64 = DEVICE_PAGE_BYTES;
 pub const MAX_DEVICE_WINDOWS: usize = DEVICE_WINDOW_LIMIT;
@@ -1870,6 +1874,32 @@ struct DeviceRecord {
     /// Retained only for a boot-reserved object so a crash after local Device publication but
     /// before Process StartCommit can resume against the same sealed table and operation facts.
     boot_reservation: Option<BootDeviceReservation>,
+    interrupt: DeviceInterruptFacet,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeviceInterruptFacet {
+    Unarmed,
+    Armed {
+        source: WaitSourceId,
+        route: Option<(DeviceInterruptRouteId, u64)>,
+        pending: Option<DeviceInterruptClaimGrant>,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) struct DeviceInterruptDelivery<const THREADS: usize> {
+    pub(crate) device: ObjectRef,
+    pub(crate) source: WaitSourceId,
+    pub(crate) wakes: WakeBatch<THREADS>,
+    pub(crate) already_published: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PreparedDeviceInterruptAck {
+    pub(crate) device: ObjectRef,
+    pub(crate) source: WaitSourceId,
+    pub(crate) claim: DeviceInterruptClaimGrant,
 }
 
 #[derive(Clone, Copy)]
@@ -2222,6 +2252,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 revocation: prepared.reservation.revocation,
                 mmio_mapping_floor: 0,
                 boot_reservation: Some(prepared.reservation),
+                interrupt: DeviceInterruptFacet::Unarmed,
             },
         };
         ObjectRef::new(
@@ -2394,6 +2425,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 revocation: receipt.revocation,
                 mmio_mapping_floor: 0,
                 boot_reservation: None,
+                interrupt: DeviceInterruptFacet::Unarmed,
             },
         };
         ObjectRef::new(HandleType::Device, plan.slot as u32, plan.generation)
@@ -2402,6 +2434,234 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
 
     pub fn binding(&self, device: ObjectRef) -> Result<DeviceBinding, KernelStatus> {
         Ok(self.record(self.locate(device)?)?.binding)
+    }
+
+    /// Create the Device wait facet before the object becomes reachable through Native. This is
+    /// an internal BootGeneration/mechanism operation; it does not publish a Device handle or a
+    /// wait route by itself.
+    pub(crate) fn arm_interrupt_wait_source<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+        device: ObjectRef,
+    ) -> Result<WaitSourceId, KernelStatus> {
+        let slot = self.locate_live(device)?;
+        if !matches!(self.record(slot)?.interrupt, DeviceInterruptFacet::Unarmed) {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        let source = waits.create_source()?;
+        let DeviceSlot::Live { record, .. } = &mut self.devices[slot] else {
+            unreachable!("interrupt arm preflight fixed a live Device")
+        };
+        record.interrupt = DeviceInterruptFacet::Armed {
+            source,
+            route: None,
+            pending: None,
+        };
+        Ok(source)
+    }
+
+    /// Internal typed-object resolver retained for the final atomic wait cutover. The production
+    /// ObjectAuthority does not delegate Device WaitObjectAccess to this method yet.
+    pub(crate) fn interrupt_wait_source(
+        &self,
+        device: ObjectRef,
+        granted_rights: Rights,
+        interests: u32,
+    ) -> Result<WaitSourceId, KernelStatus> {
+        if interests == 0 || interests & !DEVICE_READY_MASK != 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if interests & DEVICE_READY_INTERRUPT_PENDING != 0
+            && !granted_rights.contains(DEVICE_CONTROL)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if interests == DEVICE_READY_TERMINAL && granted_rights == Rights::NONE {
+            return Err(KernelStatus::OperationDenied);
+        }
+        match self.record(self.locate(device)?)?.interrupt {
+            DeviceInterruptFacet::Armed { source, .. } => Ok(source),
+            DeviceInterruptFacet::Unarmed => Err(KernelStatus::UnsupportedOperation),
+        }
+    }
+
+    /// Joint Device/WaitCore publication. The physical claim sequence becomes the WaitSource
+    /// sequence; retries after local publication observe the exact pending tuple and do not wake a
+    /// second time.
+    pub(crate) fn publish_interrupt_claim<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+        claim: DeviceInterruptClaimGrant,
+    ) -> Result<DeviceInterruptDelivery<THREADS>, KernelStatus> {
+        let slot = self
+            .devices
+            .iter()
+            .position(|slot| {
+                matches!(slot,
+                    DeviceSlot::Live { record, .. }
+                        if record.binding.physical_device == claim.physical_device()
+                            && record.binding.lease == claim.lease()
+                            && record.binding.lease_epoch == claim.lease_epoch())
+            })
+            .ok_or(KernelStatus::StalePermit)?;
+        let generation = match self.devices[slot] {
+            DeviceSlot::Live { generation, .. } => generation,
+            _ => unreachable!("claim lookup retained a live Device"),
+        };
+        let device = ObjectRef::new(HandleType::Device, slot as u32, generation)
+            .ok_or(KernelStatus::StaleHandle)?;
+        let (source, route, pending) = match self.record(slot)?.interrupt {
+            DeviceInterruptFacet::Armed {
+                source,
+                route,
+                pending,
+            } => (source, route, pending),
+            DeviceInterruptFacet::Unarmed => return Err(KernelStatus::StalePermit),
+        };
+        if route.is_some_and(|found| found != (claim.route(), claim.route_epoch())) {
+            return Err(KernelStatus::StalePermit);
+        }
+        if let Some(found) = pending {
+            if found != claim
+                || waits.source_snapshot(source)?
+                    != (claim.claim_sequence(), DEVICE_READY_INTERRUPT_PENDING)
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            return Ok(DeviceInterruptDelivery {
+                device,
+                source,
+                wakes: WakeBatch::new(),
+                already_published: true,
+            });
+        }
+        let expected_previous = claim
+            .claim_sequence()
+            .checked_sub(1)
+            .ok_or(KernelStatus::StalePermit)?;
+        if waits.source_snapshot(source)? != (expected_previous, 0) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let wakes = waits.publish_readiness_exact(
+            source,
+            claim.claim_sequence(),
+            DEVICE_READY_INTERRUPT_PENDING,
+        )?;
+        let DeviceSlot::Live { record, .. } = &mut self.devices[slot] else {
+            unreachable!("same-gate readiness publication keeps Device live")
+        };
+        let DeviceInterruptFacet::Armed { route, pending, .. } = &mut record.interrupt else {
+            unreachable!("publication preflight retained an armed facet")
+        };
+        if route.is_none() {
+            *route = Some((claim.route(), claim.route_epoch()));
+        }
+        *pending = Some(claim);
+        Ok(DeviceInterruptDelivery {
+            device,
+            source,
+            wakes,
+            already_published: false,
+        })
+    }
+
+    pub(crate) fn preflight_interrupt_ack<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+        device: ObjectRef,
+        claim: DeviceInterruptClaimGrant,
+    ) -> Result<PreparedDeviceInterruptAck, KernelStatus> {
+        let record = self.record(self.locate_live(device)?)?;
+        if record.binding.physical_device != claim.physical_device()
+            || record.binding.lease != claim.lease()
+            || record.binding.lease_epoch != claim.lease_epoch()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let DeviceInterruptFacet::Armed {
+            source,
+            route,
+            pending,
+        } = record.interrupt
+        else {
+            return Err(KernelStatus::StalePermit);
+        };
+        if route != Some((claim.route(), claim.route_epoch()))
+            || pending != Some(claim)
+            || waits.source_snapshot(source)?
+                != (claim.claim_sequence(), DEVICE_READY_INTERRUPT_PENDING)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(PreparedDeviceInterruptAck {
+            device,
+            source,
+            claim,
+        })
+    }
+
+    pub(crate) fn pending_interrupt_claim(
+        &self,
+        device: ObjectRef,
+        sequence: u64,
+    ) -> Result<DeviceInterruptClaimGrant, KernelStatus> {
+        let record = self.record(self.locate_live(device)?)?;
+        match record.interrupt {
+            DeviceInterruptFacet::Armed {
+                pending: Some(claim),
+                ..
+            } if claim.claim_sequence() == sequence => Ok(claim),
+            DeviceInterruptFacet::Armed { .. } => Err(KernelStatus::StalePermit),
+            DeviceInterruptFacet::Unarmed => Err(KernelStatus::UnsupportedOperation),
+        }
+    }
+
+    pub(crate) fn commit_interrupt_ack<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+        prepared: PreparedDeviceInterruptAck,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate_live(prepared.device)?;
+        let record = self.record(slot)?;
+        if !matches!(
+            record.interrupt,
+            DeviceInterruptFacet::Armed {
+                pending: Some(found),
+                ..
+            } if found == prepared.claim
+        ) {
+            return Err(KernelStatus::StalePermit);
+        }
+        waits.consume_readiness_exact(
+            prepared.source,
+            prepared.claim.claim_sequence(),
+            DEVICE_READY_INTERRUPT_PENDING,
+        )?;
+        let DeviceSlot::Live { record, .. } = &mut self.devices[slot] else {
+            unreachable!("ack preflight fixed a live Device")
+        };
+        let DeviceInterruptFacet::Armed { pending, .. } = &mut record.interrupt else {
+            unreachable!("ack preflight fixed an armed interrupt facet")
+        };
+        debug_assert_eq!(*pending, Some(prepared.claim));
+        *pending = None;
+        Ok(())
     }
 
     pub fn reference_count(&self, device: ObjectRef) -> Result<u32, KernelStatus> {
@@ -3232,6 +3492,13 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             DeviceSlot::BootReserved { .. } => return Err(KernelStatus::StalePermit),
             DeviceSlot::Live { record, .. } if record.binding.driver != driver => {
                 return Err(KernelStatus::OperationDenied)
+            }
+            DeviceSlot::Live { record, .. }
+                if !matches!(record.interrupt, DeviceInterruptFacet::Unarmed) =>
+            {
+                // The later lifecycle composite must publish Terminal, close registrations and
+                // detach/reset the HS route before ordinary Device revoke may advance.
+                return Err(KernelStatus::StalePermit);
             }
             DeviceSlot::Live { .. } => {}
             DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),

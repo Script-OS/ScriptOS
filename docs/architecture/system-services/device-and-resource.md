@@ -484,6 +484,13 @@ source只有在HS interrupt detach、全部wait registration终结并且D90快�
 driver进程自行Close handle、退出、清PTE、写virtio status=0或读取ISR中的任一单独动作，都不是DMA/
 interrupt已经关闭的可信证据。
 
+Live阶段的`ReadinessSeq`就是HS为该route签发的claim sequence，不再维护第二个kernel interrupt计数器。
+第一次claim必须为1，后续claim必须与当前source sequence严格相邻；ack只把readiness level从
+`InterruptPending`清为0，不推进sequence。这样ack后立即重新assert的设备只能产生`N+1`，而不会因为
+“清level”先消耗一个sequence。`u64::MAX`不分配给普通claim，保留给terminal publish仍能结束wait；耗尽前
+必须把该route隔离并进入revoke。revoke发布Terminal以后Native ack关闭，遗留claim由受信reset/detach闭包
+处理，因此Terminal推进通用WaitSource sequence不会与后续hardware claim冲突。
+
 ### 3.4 private DMA/interrupt transport
 
 private gateway在既有append-only `0..=11`之后预留`12..=24`，不重解释MMIO编号：
@@ -532,13 +539,14 @@ epoch、backing和operation全等；HiveBase同一operation tombstone则负责�
 backing pin/unpin之所以分别使用page与register，是因为32-byte page-set digest加页记录不能安全塞入寄存器，
 而unpin只需由HS既有backing tombstone回显exact digest。不能为了追求统一wire再增加第二个control page。
 
-`DeviceGenerationOwner`内部最多一个`Idle | BackingReconcile(operation) |
-BindingReconcile(operation)`transport journal。它不是第二份资源权威，只保存恢复同一次同步gateway调用所需的
-request事实。任一调用一旦可能进入HS，在收到并全等验证Success/TerminalAborted以前都不得回Idle；这期间
-不同operation、MMIO新工作和Device发布都返回`ProviderDead`。control page写入后执行release fence，读取前
-执行acquire fence；success/terminal response被本地ledger消费并完成scrub后，page才可借给下一事务。反向也
-一样：既有MMIO session只要仍保留`reconciliation_operation`，12–21就不得开始或恢复另一条DMA事务。这里的
-互斥边界是整个generation owner，而不是某个wire子协议；MMIO与DMA不能各自维持一条不确定事务。
+`DeviceGenerationOwner`内部最多一个`Idle | Backing | BackingClosure | Binding |
+BindingClosure | InterruptRead | InterruptCompletion`transport journal。它不是第二份资源权威，只保存恢复同一
+次同步gateway调用所需的request/receipt事实。任一调用一旦可能进入HS，在收到并全等验证
+Success/TerminalAborted以前都不得回Idle；这期间不同operation、MMIO新工作、DMA新工作和另一条interrupt
+claim都返回`ProviderDead`。control page写入后执行release fence，读取前执行acquire fence；success/terminal
+response被本地ledger消费并完成scrub后，page才可借给下一事务。反向也一样：既有MMIO session只要仍保留
+`reconciliation_operation`，12–23就不得开始或恢复另一条private事务。这里的互斥边界是整个generation
+owner，而不是某个wire子协议；MMIO、DMA和interrupt不能各自维持一条不确定事务。
 
 physical external interrupt不直接变成VU trap或普通IPC message。HiveBase先在per-generation bounded
 claim ledger记录`PhysicalDeviceId + lease/epoch + source identity/epoch + sequence`，再只向该workspace
@@ -547,6 +555,33 @@ claim并发布唯一WaitSource；VU不能调用private extension，也不能选�
 exact claim tuple；重复同tuple返回原完成结果，不同tuple拒绝。无法验证device status、PLIC complete、
 route detach或hardware reset时进入Quarantined，相关DMA backing、interrupt source和Device slot均不得
 复用。
+
+M1每个physical lease最多一个interrupt route。`DeviceInterruptRouteId`是private gateway中的opaque
+generational identity，不是PLIC/IMSIC source number；`route_epoch`由HiveBase在lease创建时单调分配，不能
+由kernel或VU猜测。function 22/23的wire固定如下：
+
+| function | request | success response |
+|---:|---|---|
+| 22 `ReadInterruptClaim` | `args=[0;6]` | `[route,physical_device,lease,lease_epoch,route_epoch,claim_sequence,0]` |
+| 23 `CompleteInterruptClaim` | `args=[route,physical_device,lease,lease_epoch,route_epoch,claim_sequence]` | 全0 |
+
+function 22没有pending claim时只允许返回`Busy`加全零payload，且不改变ledger；第一次成功读取把HS claim从
+`Claimed`变成`Delivered`，回复丢失后相同workspace重读仍返回同一tuple，不跳到另一个设备。kernel只有在
+Device binding、route、WaitSource next sequence和claim全部全等并已发布readiness后，才结束自己的read
+journal。function 23在backend确认设备状态无未知/仍asserted原因并完成controller claim后写入terminal
+completion tombstone；回复丢失用同一六元组重试成功，不同tuple拒绝。新硬件claim可以在旧completion
+tombstone存在时到达，但同一kernel generation owner没有结束旧completion journal以前不得读取或完成它。
+
+pending claim存在时，HiveBase不能先把lease推进到Revoking，因为那会关闭function 23并把controller claim
+永久卡住；必须先ack，或者由后续受信reset/detach composite消费该pending。kernel侧更严格：只要Device的
+interrupt facet仍是Armed，普通`begin_device_revoke`就拒绝，只有“发布Terminal → 终结全部registration →
+HS detach/reset → 销毁WaitSource”的lifecycle composite能够把它变回可revoke状态。当前切片尚未实现这个
+反向闭包，因此不能把无pending误解为route已经关闭。
+
+本阶段的mechanism不等于external interrupt已经可达。实际PLIC/IMSIC claim/mask、按D121 active/resident
+hart集合注入与清除VSEIP、VS external trap循环、route detach/reset以及Device初始handle/trap route必须在
+后续BootGeneration原子切换中一起提交；在此之前function 22/23在production formal dispatcher继续
+`WrongState`，Native Device wait/ack也不开放。
 
 `PhysicalDeviceLeaseGrant` 只是一次已认证 gateway 往返产生的事实，不因其线级字段可复制
 就自动成为 capability。内核不得提供“从任意 Buffer 解码 grant 后 mint Device”的入口；

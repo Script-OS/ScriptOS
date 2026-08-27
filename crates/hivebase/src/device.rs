@@ -23,13 +23,14 @@ use core::sync::atomic::{fence, Ordering};
 use shared::boot_kernel::KernelDeviceApertureProfile;
 use shared::device_gateway::{
     DeviceApertureId, DeviceClass, DeviceGatewayFunction, DeviceGatewayOperationId,
-    DeviceGatewayStatus, DeviceLeaseId, DeviceMmioApertureGrant, DeviceMmioUnmapReceipt,
-    DeviceWindowGrant, DmaBackingControlBlock, DmaBackingControlPhase, DmaBackingPinGrant,
-    DmaBackingPinId, DmaBackingUnpinGrant, DmaDeviceAddress, DmaDeviceBindingGrant,
-    DmaDeviceBindingId, DmaDeviceUnmapReceipt, DmaDirection, DmaIsolation, PhysicalDeviceId,
-    PhysicalDeviceLeaseGrant, PhysicalDeviceReleasedGrant, PhysicalDeviceResolution,
-    PhysicalDeviceStoppedGrant, PinnedDmaKind, WorkspaceResourceIdentity, DEVICE_PAGE_BYTES,
-    DEVICE_WINDOW_LIMIT, DMA_CONTROL_PAGE_BYTES,
+    DeviceGatewayStatus, DeviceInterruptClaimGrant, DeviceInterruptRouteId, DeviceLeaseId,
+    DeviceMmioApertureGrant, DeviceMmioUnmapReceipt, DeviceWindowGrant, DmaBackingControlBlock,
+    DmaBackingControlPhase, DmaBackingPinGrant, DmaBackingPinId, DmaBackingUnpinGrant,
+    DmaDeviceAddress, DmaDeviceBindingGrant, DmaDeviceBindingId, DmaDeviceUnmapReceipt,
+    DmaDirection, DmaIsolation, PhysicalDeviceId, PhysicalDeviceLeaseGrant,
+    PhysicalDeviceReleasedGrant, PhysicalDeviceResolution, PhysicalDeviceStoppedGrant,
+    PinnedDmaKind, WorkspaceResourceIdentity, DEVICE_PAGE_BYTES, DEVICE_WINDOW_LIMIT,
+    DMA_CONTROL_PAGE_BYTES,
 };
 use shared::platform_resource::{
     canonical_platform_resource_digest as hash_platform_resource, PlatformInterruptDigestInput,
@@ -237,6 +238,29 @@ struct LeaseBinding {
     active_dma_bindings: u32,
     /// Prepared/Live/Unmapped G-stage apertures remain lease uses until their terminal release.
     active_mmio_apertures: u32,
+    interrupt: Option<InterruptLeaseState>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InterruptClaimPhase {
+    Claimed,
+    Delivered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingInterruptClaim {
+    grant: DeviceInterruptClaimGrant,
+    phase: InterruptClaimPhase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct InterruptLeaseState {
+    route: DeviceInterruptRouteId,
+    route_epoch: u64,
+    last_claim_sequence: u64,
+    pending: Option<PendingInterruptClaim>,
+    last_completed: Option<DeviceInterruptClaimGrant>,
+    quarantined: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -531,6 +555,19 @@ impl Drop for ProtectedBootBlockAdapter {
 pub struct DeviceRevokeTicket {
     pub lease: DeviceLeaseId,
     pub operation: DeviceGatewayOperationId,
+}
+
+/// Trusted machine backend for the terminal half of one already claimed-and-masked interrupt.
+/// Preflight must reject an unknown/still-asserted device reason; commit completes the exact
+/// controller claim and cannot fail after the authority mutation gate has been entered.
+pub(crate) trait DeviceInterruptCompletionBackend {
+    fn preflight_complete(
+        &self,
+        interrupt_source: u32,
+        claim: DeviceInterruptClaimGrant,
+    ) -> Result<(), DeviceAuthorityError>;
+
+    fn commit_complete(&mut self, interrupt_source: u32, claim: DeviceInterruptClaimGrant);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1992,6 +2029,7 @@ pub struct PhysicalDeviceAuthority<const DEVICES: usize, const LEASES: usize> {
     devices: [PhysicalSlot; DEVICES],
     leases: [LeaseSlot; LEASES],
     next_lease_epoch: u64,
+    next_interrupt_route_epoch: u64,
     next_bootstrap_epoch: u64,
     generation_operation_floor: Option<u64>,
 }
@@ -2004,6 +2042,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             devices: [PhysicalSlot::fresh(); DEVICES],
             leases: [LeaseSlot::fresh(); LEASES],
             next_lease_epoch: 1,
+            next_interrupt_route_epoch: 1,
             next_bootstrap_epoch: 1,
             generation_operation_floor: None,
         }
@@ -2400,6 +2439,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
     ) -> Result<PrepareLeaseOutcome, DeviceAuthorityError> {
         let device_slot = self.locate_device(device)?;
         let record = self.device_record(device_slot)?;
+        let has_interrupt = record.spec.interrupt_source.is_some();
         if interface_revision == 0 || interface_revision != record.spec.interface_revision {
             return Err(DeviceAuthorityError::InvalidSpec);
         }
@@ -2454,6 +2494,20 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         let lease_epoch = self.take_lease_epoch()?;
         let lease = DeviceLeaseId::new(lease_slot as u32, generation)
             .ok_or(DeviceAuthorityError::GenerationRetired)?;
+        let interrupt = if has_interrupt {
+            let route = DeviceInterruptRouteId::new(lease_slot as u32, generation)
+                .ok_or(DeviceAuthorityError::GenerationRetired)?;
+            Some(InterruptLeaseState {
+                route,
+                route_epoch: self.take_interrupt_route_epoch()?,
+                last_claim_sequence: 0,
+                pending: None,
+                last_completed: None,
+                quarantined: false,
+            })
+        } else {
+            None
+        };
         let binding = LeaseBinding {
             physical_device: device,
             workspace,
@@ -2462,6 +2516,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             last_gateway_operation: 0,
             active_dma_bindings: 0,
             active_mmio_apertures: 0,
+            interrupt,
         };
         self.leases[lease_slot] = LeaseSlot::Prepared {
             generation,
@@ -2524,7 +2579,12 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             } if acquire_operation == prepared.operation => binding,
             _ => return Err(DeviceAuthorityError::WrongState),
         };
-        if binding.active_dma_bindings != 0 || binding.active_mmio_apertures != 0 {
+        if binding.active_dma_bindings != 0
+            || binding.active_mmio_apertures != 0
+            || binding
+                .interrupt
+                .is_some_and(|interrupt| interrupt.pending.is_some())
+        {
             return Err(DeviceAuthorityError::WrongState);
         }
         self.clear_active(binding.physical_device, prepared.lease)?;
@@ -2551,6 +2611,12 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             }
             _ => return Err(DeviceAuthorityError::WrongState),
         };
+        if binding
+            .interrupt
+            .is_some_and(|interrupt| interrupt.pending.is_some())
+        {
+            return Err(DeviceAuthorityError::WrongState);
+        }
         let device_slot = self.locate_device(binding.physical_device)?;
         let record = self.device_record(device_slot)?;
         if operation.raw() <= record.last_operation {
@@ -2576,6 +2642,173 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         }
     }
 
+    /// Record one interrupt that the HS backend has already claimed and masked. The raw platform
+    /// source never crosses the gateway; it is resolved to exactly one live lease here.
+    pub(crate) fn record_external_interrupt(
+        &mut self,
+        interrupt_source: u32,
+    ) -> Result<DeviceInterruptClaimGrant, DeviceAuthorityError> {
+        let mut candidate = None;
+        for (slot, lease) in self.leases.iter().copied().enumerate() {
+            let LeaseSlot::Live { binding, .. } = lease else {
+                continue;
+            };
+            if self.spec(binding.physical_device)?.interrupt_source == Some(interrupt_source) {
+                if candidate.replace(slot).is_some() {
+                    return Err(DeviceAuthorityError::InvalidSpec);
+                }
+            }
+        }
+        let slot = candidate.ok_or(DeviceAuthorityError::InvalidDevice)?;
+        let (generation, binding) = match self.leases[slot] {
+            LeaseSlot::Live {
+                generation,
+                binding,
+                ..
+            } => (generation, binding),
+            _ => unreachable!("candidate scan retained one live interrupt lease"),
+        };
+        let mut state = binding.interrupt.ok_or(DeviceAuthorityError::InvalidSpec)?;
+        if state.quarantined {
+            return Err(DeviceAuthorityError::GenerationRetired);
+        }
+        if let Some(pending) = state.pending {
+            return Ok(pending.grant);
+        }
+        let Some(claim_sequence) = state
+            .last_claim_sequence
+            .checked_add(1)
+            .filter(|sequence| *sequence != u64::MAX)
+        else {
+            // The caller has already claimed and masked the source. Retain that fail-closed
+            // physical state for the later reset/revoke composite instead of losing the claim.
+            state.last_claim_sequence = u64::MAX;
+            state.quarantined = true;
+            match &mut self.leases[slot] {
+                LeaseSlot::Live { binding: live, .. } => live.interrupt = Some(state),
+                _ => unreachable!("same-gate exhaustion keeps lease live"),
+            }
+            return Err(DeviceAuthorityError::GenerationRetired);
+        };
+        let lease = DeviceLeaseId::new(slot as u32, generation)
+            .ok_or(DeviceAuthorityError::GenerationRetired)?;
+        let grant = DeviceInterruptClaimGrant::new(
+            state.route,
+            binding.physical_device,
+            lease,
+            binding.lease_epoch,
+            state.route_epoch,
+            claim_sequence,
+        )
+        .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        state.last_claim_sequence = claim_sequence;
+        state.pending = Some(PendingInterruptClaim {
+            grant,
+            phase: InterruptClaimPhase::Claimed,
+        });
+        match &mut self.leases[slot] {
+            LeaseSlot::Live { binding: live, .. } => live.interrupt = Some(state),
+            _ => unreachable!("same-gate interrupt record keeps lease live"),
+        }
+        Ok(grant)
+    }
+
+    /// Return the one recoverable delivered claim before selecting another claimed route. A lost
+    /// response therefore cannot advance either the physical controller or the route sequence.
+    pub(crate) fn read_interrupt_claim(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+    ) -> Result<Option<DeviceInterruptClaimGrant>, DeviceAuthorityError> {
+        let delivered = self.leases.iter().position(|slot| {
+            matches!(slot,
+            LeaseSlot::Live { binding, .. }
+                if binding.workspace == workspace
+                    && binding.interrupt.is_some_and(|state| {
+                        state.pending.is_some_and(|pending| {
+                            pending.phase == InterruptClaimPhase::Delivered
+                        })
+                    }))
+        });
+        let candidate = delivered.or_else(|| {
+            self.leases.iter().position(|slot| {
+                matches!(slot,
+                LeaseSlot::Live { binding, .. }
+                    if binding.workspace == workspace
+                        && binding.interrupt.is_some_and(|state| {
+                            state.pending.is_some_and(|pending| {
+                                pending.phase == InterruptClaimPhase::Claimed
+                            })
+                        }))
+            })
+        });
+        let Some(slot) = candidate else {
+            return Ok(None);
+        };
+        let LeaseSlot::Live { binding, .. } = &mut self.leases[slot] else {
+            unreachable!("claim selection retained one live lease")
+        };
+        let state = binding
+            .interrupt
+            .as_mut()
+            .expect("claim selection retained an interrupt route");
+        let pending = state
+            .pending
+            .as_mut()
+            .expect("claim selection retained a pending claim");
+        pending.phase = InterruptClaimPhase::Delivered;
+        Ok(Some(pending.grant))
+    }
+
+    pub(crate) fn complete_interrupt_claim<B: DeviceInterruptCompletionBackend>(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        backend: &mut B,
+        claim: DeviceInterruptClaimGrant,
+    ) -> Result<(), DeviceAuthorityError> {
+        let slot = self.locate_lease(claim.lease())?;
+        let binding = match self.leases[slot] {
+            LeaseSlot::Live { binding, .. } => binding,
+            _ => return Err(DeviceAuthorityError::WrongState),
+        };
+        let state = binding.interrupt.ok_or(DeviceAuthorityError::WrongState)?;
+        if binding.workspace != workspace
+            || binding.physical_device != claim.physical_device()
+            || binding.lease_epoch != claim.lease_epoch()
+            || state.route != claim.route()
+            || state.route_epoch != claim.route_epoch()
+        {
+            return Err(DeviceAuthorityError::InvalidLease);
+        }
+        if state.last_completed == Some(claim) {
+            return Ok(());
+        }
+        if !matches!(
+            state.pending,
+            Some(PendingInterruptClaim {
+                grant,
+                phase: InterruptClaimPhase::Delivered,
+            }) if grant == claim
+        ) {
+            return Err(DeviceAuthorityError::WrongState);
+        }
+        let interrupt_source = self
+            .spec(binding.physical_device)?
+            .interrupt_source
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        backend.preflight_complete(interrupt_source, claim)?;
+        backend.commit_complete(interrupt_source, claim);
+        let LeaseSlot::Live { binding: live, .. } = &mut self.leases[slot] else {
+            unreachable!("same-gate interrupt completion keeps lease live")
+        };
+        let state = live
+            .interrupt
+            .as_mut()
+            .expect("completion preflight retained the route");
+        state.pending = None;
+        state.last_completed = Some(claim);
+        Ok(())
+    }
+
     /// 只能由已经完成 interrupt detach、DMA quiesce 与平台 reset 的 composite 调用。
     pub fn record_hardware_stopped(
         &mut self,
@@ -2589,7 +2822,10 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
                 revoke_operation,
             } if revoke_operation == ticket.operation
                 && binding.active_dma_bindings == 0
-                && binding.active_mmio_apertures == 0 =>
+                && binding.active_mmio_apertures == 0
+                && binding
+                    .interrupt
+                    .is_none_or(|interrupt| interrupt.pending.is_none()) =>
             {
                 let spec = self.spec(binding.physical_device)?;
                 let stopped = PhysicalDeviceStoppedGrant::new(
@@ -2613,7 +2849,10 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
                 ..
             } if revoke_operation == ticket.operation
                 && binding.active_dma_bindings == 0
-                && binding.active_mmio_apertures == 0 =>
+                && binding.active_mmio_apertures == 0
+                && binding
+                    .interrupt
+                    .is_none_or(|interrupt| interrupt.pending.is_none()) =>
             {
                 let spec = self.spec(binding.physical_device)?;
                 PhysicalDeviceStoppedGrant::new(
@@ -2661,7 +2900,12 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         if spec.resource_revision != stopped.resource_revision() {
             return Err(DeviceAuthorityError::InvalidSpec);
         }
-        if binding.active_dma_bindings != 0 || binding.active_mmio_apertures != 0 {
+        if binding.active_dma_bindings != 0
+            || binding.active_mmio_apertures != 0
+            || binding
+                .interrupt
+                .is_some_and(|interrupt| interrupt.pending.is_some())
+        {
             return Err(DeviceAuthorityError::WrongState);
         }
         if !already_released {
@@ -2946,6 +3190,14 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
     fn take_lease_epoch(&mut self) -> Result<u64, DeviceAuthorityError> {
         let current = self.next_lease_epoch;
         self.next_lease_epoch = current
+            .checked_add(1)
+            .ok_or(DeviceAuthorityError::GenerationRetired)?;
+        Ok(current)
+    }
+
+    fn take_interrupt_route_epoch(&mut self) -> Result<u64, DeviceAuthorityError> {
+        let current = self.next_interrupt_route_epoch;
+        self.next_interrupt_route_epoch = current
             .checked_add(1)
             .ok_or(DeviceAuthorityError::GenerationRetired)?;
         Ok(current)
@@ -4355,6 +4607,77 @@ pub(crate) fn gateway_dispatch_dma<
     }
 }
 
+/// Host-testable private interrupt seam for functions 22/23. Production formal dispatch keeps
+/// both functions unreachable until the external-interrupt backend and BootGeneration owner move
+/// into the same atomic cutover.
+pub(crate) fn gateway_dispatch_interrupt<
+    const DEVICES: usize,
+    const LEASES: usize,
+    B: DeviceInterruptCompletionBackend,
+>(
+    function: DeviceGatewayFunction,
+    args: [u64; 6],
+    workspace: WorkspaceResourceIdentity,
+    devices: &mut PhysicalDeviceAuthority<DEVICES, LEASES>,
+    backend: &mut B,
+) -> [u64; 8] {
+    match function {
+        DeviceGatewayFunction::ReadInterruptClaim => {
+            if args != [0; 6] {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            }
+            match devices.read_interrupt_claim(workspace) {
+                Ok(Some(claim)) => [
+                    DeviceGatewayStatus::Success as u64,
+                    claim.route().packed(),
+                    claim.physical_device().packed(),
+                    claim.lease().packed(),
+                    claim.lease_epoch(),
+                    claim.route_epoch(),
+                    claim.claim_sequence(),
+                    0,
+                ],
+                Ok(None) => {
+                    let mut words = [0; 8];
+                    words[0] = DeviceGatewayStatus::Busy as u64;
+                    words
+                }
+                Err(error) => failure(error),
+            }
+        }
+        DeviceGatewayFunction::CompleteInterruptClaim => {
+            let route = match DeviceInterruptRouteId::from_packed(args[0]) {
+                Some(route) => route,
+                None => return failure(DeviceAuthorityError::InvalidLease),
+            };
+            let physical_device = match PhysicalDeviceId::from_packed(args[1]) {
+                Some(device) => device,
+                None => return failure(DeviceAuthorityError::InvalidDevice),
+            };
+            let lease = match DeviceLeaseId::from_packed(args[2]) {
+                Some(lease) => lease,
+                None => return failure(DeviceAuthorityError::InvalidLease),
+            };
+            let claim = DeviceInterruptClaimGrant::new(
+                route,
+                physical_device,
+                lease,
+                args[3],
+                args[4],
+                args[5],
+            );
+            let Some(claim) = claim else {
+                return failure(DeviceAuthorityError::InvalidSpec);
+            };
+            match devices.complete_interrupt_claim(workspace, backend, claim) {
+                Ok(()) => [0; 8],
+                Err(error) => failure(error),
+            }
+        }
+        _ => failure(DeviceAuthorityError::WrongState),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4488,6 +4811,32 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct TestInterruptBackend {
+        completed: Option<(u32, DeviceInterruptClaimGrant)>,
+        completions: u32,
+        reject: bool,
+    }
+
+    impl DeviceInterruptCompletionBackend for TestInterruptBackend {
+        fn preflight_complete(
+            &self,
+            _interrupt_source: u32,
+            _claim: DeviceInterruptClaimGrant,
+        ) -> Result<(), DeviceAuthorityError> {
+            if self.reject {
+                Err(DeviceAuthorityError::WrongState)
+            } else {
+                Ok(())
+            }
+        }
+
+        fn commit_complete(&mut self, source: u32, claim: DeviceInterruptClaimGrant) {
+            self.completed = Some((source, claim));
+            self.completions += 1;
+        }
+    }
+
     impl DmaDeviceBindingBackend for TestDmaDeviceBackend {
         fn prepare_binding(
             &mut self,
@@ -4550,6 +4899,107 @@ mod tests {
         };
         devices.commit_lease(prepared).unwrap();
         (devices, prepared.lease, device)
+    }
+
+    #[test]
+    fn interrupt_gateway_recovers_lost_responses_and_completes_exactly_once() {
+        let (mut devices, lease, physical) = live_test_device(DmaIsolation::NoIommuBounce);
+        let mut backend = TestInterruptBackend::default();
+
+        let claimed = devices.record_external_interrupt(5).unwrap();
+        assert_eq!(claimed.physical_device(), physical);
+        assert_eq!(claimed.lease(), lease);
+        assert_eq!(claimed.claim_sequence(), 1);
+        assert_eq!(devices.record_external_interrupt(5), Ok(claimed));
+
+        let first = gateway_dispatch_interrupt(
+            DeviceGatewayFunction::ReadInterruptClaim,
+            [0; 6],
+            workspace(),
+            &mut devices,
+            &mut backend,
+        );
+        let retry = gateway_dispatch_interrupt(
+            DeviceGatewayFunction::ReadInterruptClaim,
+            [0; 6],
+            workspace(),
+            &mut devices,
+            &mut backend,
+        );
+        assert_eq!(first, retry);
+        assert_eq!(first[0], DeviceGatewayStatus::Success as u64);
+        assert_eq!(first[6], 1);
+        assert_eq!(first[7], 0);
+
+        let args: [u64; 6] = first[1..7].try_into().unwrap();
+        assert_eq!(
+            gateway_dispatch_interrupt(
+                DeviceGatewayFunction::CompleteInterruptClaim,
+                args,
+                workspace(),
+                &mut devices,
+                &mut backend,
+            ),
+            [0; 8]
+        );
+        assert_eq!(backend.completed, Some((5, claimed)));
+        assert_eq!(backend.completions, 1);
+        assert_eq!(
+            gateway_dispatch_interrupt(
+                DeviceGatewayFunction::CompleteInterruptClaim,
+                args,
+                workspace(),
+                &mut devices,
+                &mut backend,
+            ),
+            [0; 8]
+        );
+        assert_eq!(backend.completions, 1);
+
+        let next = devices.record_external_interrupt(5).unwrap();
+        assert_eq!(next.claim_sequence(), 2);
+    }
+
+    #[test]
+    fn interrupt_gateway_rejects_dirty_wire_and_pending_revoke() {
+        let (mut devices, lease, _) = live_test_device(DmaIsolation::NoIommuBounce);
+        let mut backend = TestInterruptBackend::default();
+        let claim = devices.record_external_interrupt(5).unwrap();
+        assert_eq!(
+            gateway_dispatch_interrupt(
+                DeviceGatewayFunction::ReadInterruptClaim,
+                [1, 0, 0, 0, 0, 0],
+                workspace(),
+                &mut devices,
+                &mut backend,
+            )[0],
+            DeviceGatewayStatus::InvalidRequest as u64
+        );
+        assert_eq!(
+            devices.begin_revoke(lease, operation(2)),
+            Err(DeviceAuthorityError::WrongState)
+        );
+
+        let words = gateway_dispatch_interrupt(
+            DeviceGatewayFunction::ReadInterruptClaim,
+            [0; 6],
+            workspace(),
+            &mut devices,
+            &mut backend,
+        );
+        let mut stale: [u64; 6] = words[1..7].try_into().unwrap();
+        stale[5] = claim.claim_sequence() + 1;
+        assert_ne!(
+            gateway_dispatch_interrupt(
+                DeviceGatewayFunction::CompleteInterruptClaim,
+                stale,
+                workspace(),
+                &mut devices,
+                &mut backend,
+            )[0],
+            DeviceGatewayStatus::Success as u64
+        );
+        assert_eq!(backend.completions, 0);
     }
 
     fn live_test_backing(
