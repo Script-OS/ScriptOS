@@ -97,6 +97,10 @@ high-water或active-operation表都只是当前进程内的互斥/加速状态�
 Fresh不能退化为布尔值：verifier返回的typed fact必须绑定store id、anchor generation、committed capacity、
 current Receipt root和完整mutation intent，且字段不能由调用方构造。后续COW plan只接受线性消费的同一
 `RawStoreAdmittedGeneration`与逐字段相等的Fresh fact；Replay/Stale不产生可用于规划写入的替代fact。
+该verifier同时完成一次canonical Receipt root-to-leaf下降，并将沿途最多8个authenticated page复制到
+caller-owned scratch；即使目标domain位于current key range之外，也必须下降到实际首/末叶，不能根据closure
+范围直接伪造插入点。Fresh返回值借用这条私有路径并固定leaf entry index与insert/replace判定；Replay/Stale
+清除已捕获路径。后续author只能消费该路径，不能再次接受caller提供的offset、digest、child index或entry index。
 
 domain charge与anchor中的physical charged bytes是两本账。前者按该domain持有的distinct object claim计算：
 `record_pages * 4096`，包含一个header页和至少一个payload页；同一domain重复put同一object不重复计费，另一

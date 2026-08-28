@@ -3462,6 +3462,18 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   SYSTEM revision为`4db76cd083254a951a7221317729a720322d56424c3730461b3a8b0ec3ee7307`、image为
   569344 bytes、mapping仍为`3,4`。本切片不生成COW placement、不接block I/O或Ready；下一author必须同时消费
   admitted owner与exact Fresh fact，不能恢复成caller-supplied布尔许可。
+- **Decision（2026-08-29，Receipt COW source与admission共用一次下降）**：不建立第二套“查找后再读路径”
+  verifier。non-empty Receipt root的admission无论目标domain是否落在closure key range内，都下降到实际目标叶，
+  将最多8个exact authenticated page复制进caller-owned scratch，并保存private leaf lower-bound index与
+  insert/replace判定；每层复核parent-derived child offset/digest、level和separator range。Fresh结果借用该路径，
+  Replay/Stale清除路径；后续author不得接受caller-supplied path/offset/index。空root产生零页路径。
+- **Progress（2026-08-29，bounded Receipt COW source capture）**：shared mutation admission已按上述单次下降
+  契约切换，公开scratch上限为8页；覆盖两层树中间domain插入、latest entry替换、错误child零推进、short
+  scratch拒绝、空root以及Fresh/Replay/Stale回归。formal ABI门通过（shared 183、packaging 33、
+  runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
+  `ab72541c90fa473b1e9a24ef45e2b48e1ba7a7cea9f937863828780bf3e88444`、image为569344 bytes、mapping仍为
+  `3,4`。当前仍不分配新page、不渲染replacement/split page、不更新Allocation tree/transaction/anchor；
+  下一pure-core切片从该私有路径推导canonical path-copy/split输出。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

@@ -340,6 +340,10 @@ Replay，较小id或同id漂移均为Stale，更大id才是Fresh。该查找结�
 Fresh结果不是裸枚举标签；它固定携带store id、anchor generation、committed capacity、current Receipt
 root与canonical mutation intent，并只能由上述root-bound verifier构造。COW author必须线性消费同一代
 admitted owner并重新核对全部字段，不能接受调用方重建的“fresh=true”或仅凭operation id开始分配。
+同一次admission descent必须把root到目标leaf的exact page bytes复制进caller-owned固定scratch，最大深度为
+8页（level 7 root加leaf）。每个child仍由parent separator中的offset/digest选择，并复核level、exclusive
+lower bound与exact upper bound；目标大于root maximum时选择最末child，小于minimum时选择首child。Fresh
+路径固定leaf内lower-bound index及是否替换同domain旧receipt；Replay/Stale不得留下可交给author的路径。
 
 ## 7. Session与capacity mutation
 
