@@ -144,7 +144,12 @@ message queue、watcher、legacy ABI class、WaitResult/FaultWait 占位字段�
 16KiB kernel stack，Process/Thread reservations 和 current `{Thread, frame, satp, kernel-stack-top}`
 投影与表共处一块不移动的 formal publication storage。formal bootstrap 已在该 storage/runtime
 对 trap 可见前把 D126 execution record 的 nonzero decision vHart 导入为 ABI v1 单位
-VM domain；这个 ceiling 仍不是 Running Thread 的 current-hart projection。
+VM domain；这个 ceiling 仍不是 Running Thread 的 current-hart projection。formal publication 另提供一份
+更强的原子观察：只有 exact Native Thread 已为 `Running`、owner Process 为 `Live`、frame/satp/kernel-stack
+四项 current projection 完全一致时，才把同一 storage 中不可变的 decision vHart 与
+`{Process,Thread,satp}` 合成 `CurrentHartExecutionProjection`。普通 `CurrentExecutionProjection`、单独的
+vHart ceiling、trap payload 或“当前只有一个 CPU”的实现假设都不能代替它；legacy/no-scheduler
+publication 对这个强接口固定返回 `None`。
 
 该 storage 与机制库的 `ProductionRuntimeAuthority` 组成 formal artifact 唯一静态
 `FormalRuntimeStorage`。不可复制的 publication token 仅保存两个窄指针：exact publication storage 与

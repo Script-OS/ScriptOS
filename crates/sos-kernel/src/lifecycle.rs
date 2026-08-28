@@ -530,6 +530,32 @@ impl CurrentExecutionProjection {
     }
 }
 
+/// Stronger scheduler publication required by cross-AddressSpace mutation. It binds the current
+/// execution tuple and exact nonzero virtual hart in one observation; reading a route ceiling or
+/// a hart number separately is insufficient. This is kernel-local and cannot be decoded from the
+/// Native ABI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CurrentHartExecutionProjection {
+    execution: CurrentExecutionProjection,
+    virtual_hart: u8,
+}
+
+impl CurrentHartExecutionProjection {
+    pub(crate) const fn from_scheduler_publication(
+        execution: CurrentExecutionProjection,
+        virtual_hart: u8,
+    ) -> Option<Self> {
+        if virtual_hart == 0 || virtual_hart >= 64 {
+            None
+        } else {
+            Some(Self {
+                execution,
+                virtual_hart,
+            })
+        }
+    }
+}
+
 /// 一次 immediate user-range 访问需要的方向。它是 kernel-local policy，不是
 /// Native ABI enum，也不会被编码进 handle 或持久格式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1193,6 +1219,11 @@ pub trait ProcessPublicationAccess {
     /// current projections 派生，不能接受 trap payload 或调用者自报 identity。
     fn current_execution(&self) -> Option<CurrentExecutionProjection>;
 
+    /// Strong current execution fact used only by cross-AddressSpace mutation. Legacy and
+    /// no-scheduler publications must return `None`; a schedulable-hart ceiling by itself is not
+    /// evidence that this trap is executing on one member.
+    fn current_hart_execution(&self) -> Option<CurrentHartExecutionProjection>;
+
     /// 不可失败：abort 撤下 exact production reservation token（幂等），但
     /// StartFailed 的真实 Process/Thread 槽仍保持 Reserved 到 D90 finalize；
     /// Live finalize 时 reservation 已由 commit 消费。
@@ -1337,6 +1368,10 @@ impl<const PROCESSES: usize, const HANDLES: usize> ProcessPublicationAccess
     fn commit_process_live(&mut self, _publication: ProcessPublication) {}
 
     fn current_execution(&self) -> Option<CurrentExecutionProjection> {
+        None
+    }
+
+    fn current_hart_execution(&self) -> Option<CurrentHartExecutionProjection> {
         None
     }
 
@@ -2764,6 +2799,10 @@ impl<
     }
 
     fn current_execution(&self) -> Option<CurrentExecutionProjection> {
+        None
+    }
+
+    fn current_hart_execution(&self) -> Option<CurrentHartExecutionProjection> {
         None
     }
 
@@ -6333,6 +6372,77 @@ impl<
         self.vm.adopt_schedulable_harts(harts).map_err(vm_status)
     }
 
+    /// Convert the formal scheduler's one-shot `(Process, Thread, satp, vHart)` observation into
+    /// the only production-constructible bulk execution projection. Lifecycle independently
+    /// revalidates every identity, AddressSpace root/ASID and the VM active-set bit; the imported
+    /// schedulable-hart ceiling alone is never sufficient.
+    pub(crate) fn current_bulk_execution_projection(
+        &self,
+        expected_process: ObjectRef,
+    ) -> Result<BulkAddressSpaceExecutionProjection, KernelStatus> {
+        let projected = self
+            .publication
+            .current_hart_execution()
+            .ok_or(KernelStatus::UnsupportedOperation)?;
+        let current = projected.execution;
+        if current.process != expected_process {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let process_slot = self
+            .locate_process(current.process)
+            .map_err(|_| KernelStatus::OperationDenied)?;
+        let fact = match self.processes[process_slot] {
+            ProcessSlot::Live { fact, .. } if fact.process == current.process => fact,
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        let thread_slot = self
+            .locate_thread(current.thread)
+            .map_err(|_| KernelStatus::OperationDenied)?;
+        if !matches!(
+            self.threads[thread_slot],
+            ThreadSlot::Ready {
+                process: owner,
+                ..
+            } if owner == current.process
+        ) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let address_space_slot = self
+            .locate_address_space(fact.address_space)
+            .map_err(|_| KernelStatus::OperationDenied)?;
+        let (asid, root) = match self.address_spaces[address_space_slot] {
+            AddressSpaceSlot::Live {
+                generation,
+                asid,
+                root,
+                process,
+                ..
+            } if generation == fact.address_space.generation && process == current.process => {
+                (asid, root)
+            }
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        let root_gpa = self
+            .vm
+            .root_gpa(root)
+            .map_err(|_| KernelStatus::OperationDenied)?;
+        if current.address_space_satp != vm::satp_encode(asid, root_gpa >> 12) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let active_bit = 1u64
+            .checked_shl(u32::from(projected.virtual_hart))
+            .ok_or(KernelStatus::OperationDenied)?;
+        if self.vm.active_harts_for_root(root).map_err(vm_status)? != active_bit {
+            return Err(KernelStatus::WouldBlock);
+        }
+        Ok(BulkAddressSpaceExecutionProjection {
+            kind: BulkAddressSpaceExecutionKind::Current {
+                space: fact.address_space,
+                hart: projected.virtual_hart,
+            },
+        })
+    }
+
     /// 调度器在唯一 trap/VM mutation gate 内完成 AddressSpace 切换。
     ///
     /// `old` 只能是当前 exact Live/Frozen AddressSpace，`target` 只能是 Live。
@@ -6739,7 +6849,7 @@ impl<
     /// the caller may use the generic visibility tail. M1 admits at most one MM-backed bulk Buffer
     /// and only Start Borrow/Move; all policy or generation failures occur before the first PTE
     /// effect and undo the invisible custody journal.
-    pub(crate) fn prepare_bulk_invocation_publication<
+    fn prepare_bulk_invocation_publication_inner<
         const BUFFERS: usize,
         const BYTES: usize,
         const DEVICES: usize,
@@ -6751,7 +6861,7 @@ impl<
         invocation: &PreparedCallerInvocation,
         objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
         resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
-        execution: BulkAddressSpaceExecutionProjection,
+        test_execution: Option<BulkAddressSpaceExecutionProjection>,
     ) -> Result<Option<PreparedBulkInvocationPublication>, KernelStatus> {
         let mut selected = None;
         for (object, transfer) in invocation.attachments() {
@@ -6786,6 +6896,10 @@ impl<
         };
         let caller = self.start_fact(invocation.caller())?;
         let provider = self.start_fact(invocation.provider())?;
+        let execution = match test_execution {
+            Some(execution) => execution,
+            None => self.current_bulk_execution_projection(caller.process)?,
+        };
         let custody = objects.prepare_bulk_buffer_custody(
             buffer,
             caller.process,
@@ -6815,6 +6929,48 @@ impl<
                 Err(status)
             }
         }
+    }
+
+    /// Sole production prepare. It derives the execution projection from the same scheduler gate
+    /// after discovering an actual bulk attachment; ordinary capability calls therefore do not
+    /// require the stronger cross-AddressSpace scheduler fact.
+    pub(crate) fn prepare_bulk_invocation_publication<
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        invocation: &PreparedCallerInvocation,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    ) -> Result<Option<PreparedBulkInvocationPublication>, KernelStatus> {
+        self.prepare_bulk_invocation_publication_inner(invocation, objects, resident_pages, None)
+    }
+
+    #[cfg(test)]
+    fn prepare_bulk_invocation_publication_with_execution<
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        invocation: &PreparedCallerInvocation,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        execution: BulkAddressSpaceExecutionProjection,
+    ) -> Result<Option<PreparedBulkInvocationPublication>, KernelStatus> {
+        self.prepare_bulk_invocation_publication_inner(
+            invocation,
+            objects,
+            resident_pages,
+            Some(execution),
+        )
     }
 
     /// Effect-free rollback for a fully prepared outer transaction. The generic IPC token remains
@@ -18183,7 +18339,7 @@ mod tests {
                         now,
                     );
                 assert!(auth
-                    .prepare_bulk_invocation_publication(
+                    .prepare_bulk_invocation_publication_with_execution(
                         &ordinary_invocation,
                         &mut objects,
                         &mut resident_pages,
@@ -18204,7 +18360,7 @@ mod tests {
                         now,
                     );
                 assert!(matches!(
-                    auth.prepare_bulk_invocation_publication(
+                    auth.prepare_bulk_invocation_publication_with_execution(
                         &delegated_invocation,
                         &mut objects,
                         &mut resident_pages,
@@ -18228,7 +18384,7 @@ mod tests {
                         now,
                     );
                 assert!(matches!(
-                    auth.prepare_bulk_invocation_publication(
+                    auth.prepare_bulk_invocation_publication_with_execution(
                         &duplicate_invocation,
                         &mut objects,
                         &mut resident_pages,
@@ -18245,7 +18401,7 @@ mod tests {
                 auth.switch_address_space(None, Some(owner_space_object), 0, |_| {})
                     .unwrap();
                 assert!(matches!(
-                    auth.prepare_bulk_invocation_publication(
+                    auth.prepare_bulk_invocation_publication_with_execution(
                         &prepared_invocation,
                         &mut objects,
                         &mut resident_pages,
@@ -18259,7 +18415,7 @@ mod tests {
                     "failed execution projection must rollback invisible custody"
                 );
                 let first = auth
-                    .prepare_bulk_invocation_publication(
+                    .prepare_bulk_invocation_publication_with_execution(
                         &prepared_invocation,
                         &mut objects,
                         &mut resident_pages,
@@ -18305,7 +18461,7 @@ mod tests {
                 }
 
                 let prepared = auth
-                    .prepare_bulk_invocation_publication(
+                    .prepare_bulk_invocation_publication_with_execution(
                         &prepared_invocation,
                         &mut objects,
                         &mut resident_pages,
@@ -19661,6 +19817,7 @@ mod tests {
         last_thread_publication: Option<InitialThreadPublication>,
         last_process_publication: Option<ProcessPublication>,
         current_execution: Option<CurrentExecutionProjection>,
+        current_hart_execution: Option<CurrentHartExecutionProjection>,
     }
 
     impl ProcessHandleTableAccess<4> for FakePublication {
@@ -19717,6 +19874,10 @@ mod tests {
 
         fn current_execution(&self) -> Option<CurrentExecutionProjection> {
             self.current_execution
+        }
+
+        fn current_hart_execution(&self) -> Option<CurrentHartExecutionProjection> {
+            self.current_hart_execution
         }
 
         fn release_launch_slots(&mut self, _process: ObjectRef, _thread: ObjectRef) {
@@ -19780,6 +19941,46 @@ mod tests {
                 .unwrap(),
         );
         (auth, fact)
+    }
+
+    #[test]
+    fn bulk_execution_projection_requires_one_exact_scheduler_hart_snapshot() {
+        let (mut auth, fact) = current_fake_auth();
+        assert_eq!(
+            auth.current_bulk_execution_projection(fact.process),
+            Err(KernelStatus::UnsupportedOperation),
+            "ordinary current-execution identity is weaker than a cross-AS mutation fact"
+        );
+        let current = auth.publication.current_execution.unwrap();
+        auth.publication.current_hart_execution =
+            CurrentHartExecutionProjection::from_scheduler_publication(current, 1);
+        auth.adopt_schedulable_harts(0b110).unwrap();
+        let space = object(
+            HandleType::AddressSpace,
+            fact.address_space.slot,
+            fact.address_space.generation,
+        );
+        auth.switch_address_space(None, Some(space), 1, |_| {})
+            .unwrap();
+        assert_eq!(
+            auth.current_bulk_execution_projection(fact.process),
+            Ok(BulkAddressSpaceExecutionProjection::for_test_current(
+                fact.address_space,
+                1,
+            ))
+        );
+
+        auth.publication.current_hart_execution =
+            CurrentHartExecutionProjection::from_scheduler_publication(current, 2);
+        assert_eq!(
+            auth.current_bulk_execution_projection(fact.process),
+            Err(KernelStatus::WouldBlock),
+            "a route member is not the current hart unless the VM ledger agrees"
+        );
+        assert_eq!(
+            CurrentHartExecutionProjection::from_scheduler_publication(current, 0),
+            None
+        );
     }
 
     #[test]

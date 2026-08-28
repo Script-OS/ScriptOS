@@ -21,8 +21,8 @@ use shared::kernel_abi::{ExecutionClass, HandleType, KernelStatus};
 use crate::{
     capability::{HandleTable, ObjectRef, MAX_HANDLES_PER_PROCESS},
     lifecycle::{
-        CurrentExecutionProjection, InitialThreadPublication, ProcessHandleTableAccess,
-        ProcessPublication, ProcessPublicationAccess,
+        CurrentExecutionProjection, CurrentHartExecutionProjection, InitialThreadPublication,
+        ProcessHandleTableAccess, ProcessPublication, ProcessPublicationAccess,
     },
     production_runtime::{
         ProductionRuntimeAuthority, ProductionWaitCore, PRODUCTION_PROCESS_SLOTS,
@@ -148,6 +148,9 @@ struct FormalPublicationState {
     current_context: usize,
     current_address_space_satp: usize,
     current_kernel_stack_top: usize,
+    /// Immutable bootstrap ABI v1 route identity. It has no authority without a matching exact
+    /// Running scheduler publication.
+    virtual_hart: u8,
 }
 
 impl FormalPublicationState {
@@ -155,7 +158,8 @@ impl FormalPublicationState {
     ///
     /// # Safety
     /// `target` 必须是一个对齐、未初始化且不会移动的唯一 storage；初始化返回前不得投影。
-    unsafe fn init_in_place(target: *mut Self) {
+    unsafe fn init_in_place(target: *mut Self, virtual_hart: u8) {
+        assert!(virtual_hart != 0 && virtual_hart < 64);
         unsafe {
             let processes = core::ptr::addr_of_mut!((*target).processes).cast::<Process>();
             for slot in 0..PRODUCTION_PROCESS_SLOTS {
@@ -183,6 +187,7 @@ impl FormalPublicationState {
             core::ptr::addr_of_mut!((*target).current_context).write(0);
             core::ptr::addr_of_mut!((*target).current_address_space_satp).write(0);
             core::ptr::addr_of_mut!((*target).current_kernel_stack_top).write(0);
+            core::ptr::addr_of_mut!((*target).virtual_hart).write(virtual_hart);
         }
     }
 }
@@ -478,6 +483,14 @@ impl ProcessPublicationAccess for FormalProcessPublication {
         }
     }
 
+    fn current_hart_execution(&self) -> Option<CurrentHartExecutionProjection> {
+        // The formal runtime gate keeps the scheduler tuple and immutable vHart identity in one
+        // snapshot. SMP must retain that atomicity rather than split these reads across locks.
+        let execution = self.current_execution()?;
+        let virtual_hart = unsafe { (*self.state).virtual_hart };
+        CurrentHartExecutionProjection::from_scheduler_publication(execution, virtual_hart)
+    }
+
     fn release_launch_slots(&mut self, process: ObjectRef, thread: ObjectRef) {
         if !Self::valid_pair(process, thread) {
             return;
@@ -655,10 +668,10 @@ struct FormalRuntimeStorage {
 impl FormalRuntimeStorage {
     /// # Safety
     /// `target` 必须是唯一、对齐、未初始化且永久不移动的 kernel-private storage。
-    unsafe fn init_in_place(target: *mut Self) {
+    unsafe fn init_in_place(target: *mut Self, virtual_hart: u8) {
         unsafe {
             let publication = core::ptr::addr_of_mut!((*target).publication);
-            FormalPublicationState::init_in_place(publication);
+            FormalPublicationState::init_in_place(publication, virtual_hart);
 
             let runtime = core::ptr::addr_of_mut!((*target).runtime);
             let waits = FormalRuntime::waits_ptr(runtime);
@@ -682,13 +695,15 @@ const INIT_WRITING: u8 = 1;
 const INIT_READY: u8 = 2;
 static FORMAL_RUNTIME_INIT: AtomicU8 = AtomicU8::new(INIT_EMPTY);
 
-fn single_vhart_domain(decision_vhart: u64) -> Result<u64, KernelStatus> {
+fn single_vhart_domain(decision_vhart: u64) -> Result<(u8, u64), KernelStatus> {
     if decision_vhart == 0 {
         return Err(KernelStatus::InvalidDescriptor);
     }
-    let hart = u32::try_from(decision_vhart).map_err(|_| KernelStatus::InvalidDescriptor)?;
-    1u64.checked_shl(hart)
-        .ok_or(KernelStatus::InvalidDescriptor)
+    let hart = u8::try_from(decision_vhart).map_err(|_| KernelStatus::InvalidDescriptor)?;
+    let domain = 1u64
+        .checked_shl(u32::from(hart))
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    Ok((hart, domain))
 }
 
 /// 在 formal bootstrap root 已经激活、任何 trap/Process publication 之前，原地发布唯一 runtime。
@@ -700,7 +715,7 @@ fn single_vhart_domain(decision_vhart: u64) -> Result<u64, KernelStatus> {
 /// 必须由新 bootstrap ABI revision 的 canonical route descriptor 取代该单位规则。
 /// 重入、非法 hart 或多 hart 竞争一律 fail closed，不提供 reset 或兼容 selector。
 pub fn initialize_runtime_owner(decision_vhart: u64) -> Result<(), KernelStatus> {
-    let schedulable_harts = single_vhart_domain(decision_vhart)?;
+    let (virtual_hart, schedulable_harts) = single_vhart_domain(decision_vhart)?;
     FORMAL_RUNTIME_INIT
         .compare_exchange(
             INIT_EMPTY,
@@ -714,7 +729,7 @@ pub fn initialize_runtime_owner(decision_vhart: u64) -> Result<(), KernelStatus>
             .0
             .get()
             .cast::<FormalRuntimeStorage>();
-        FormalRuntimeStorage::init_in_place(storage);
+        FormalRuntimeStorage::init_in_place(storage, virtual_hart);
         (*FormalRuntime::lifecycle_ptr(core::ptr::addr_of_mut!((*storage).runtime)))
             .adopt_schedulable_harts(schedulable_harts)?;
     }
@@ -742,6 +757,7 @@ mod tests {
                 let target = fixture.as_mut_ptr();
                 FormalPublicationState::init_in_place(
                     core::ptr::addr_of_mut!((*target).state).cast::<FormalPublicationState>(),
+                    1,
                 );
                 core::ptr::addr_of_mut!((*target).waits).write(ProductionWaitCore::new());
                 fixture.assume_init()
@@ -760,8 +776,8 @@ mod tests {
     #[test]
     fn bootstrap_v1_admits_one_nonzero_virtual_hart_bit() {
         assert_eq!(single_vhart_domain(0), Err(KernelStatus::InvalidDescriptor));
-        assert_eq!(single_vhart_domain(1), Ok(0b10));
-        assert_eq!(single_vhart_domain(63), Ok(1u64 << 63));
+        assert_eq!(single_vhart_domain(1), Ok((1, 0b10)));
+        assert_eq!(single_vhart_domain(63), Ok((63, 1u64 << 63)));
         assert_eq!(
             single_vhart_domain(64),
             Err(KernelStatus::InvalidDescriptor)
@@ -842,17 +858,21 @@ mod tests {
             let stack = core::ptr::addr_of!((*state).kernel_stacks).cast::<KernelStack>();
             (*state).current_kernel_stack_top = stack as usize + KERNEL_STACK_BYTES;
         }
+        let current = CurrentExecutionProjection::from_scheduler_publication(
+            process,
+            thread,
+            0x8000_0000_0000_0123,
+        )
+        .unwrap();
+        assert_eq!(publication.current_execution(), Some(current));
         assert_eq!(
-            publication.current_execution(),
-            CurrentExecutionProjection::from_scheduler_publication(
-                process,
-                thread,
-                0x8000_0000_0000_0123,
-            )
+            publication.current_hart_execution(),
+            CurrentHartExecutionProjection::from_scheduler_publication(current, 1)
         );
 
         publication.freeze_process_threads(process);
         assert_eq!(publication.current_execution(), None);
+        assert_eq!(publication.current_hart_execution(), None);
         unsafe {
             let state = publication.state;
             (*state).current_thread = INVALID_SLOT;
@@ -884,7 +904,7 @@ mod tests {
     #[test]
     fn complete_formal_storage_is_initialized_without_boot_stack_aggregate() {
         let mut storage = Box::<FormalRuntimeStorage>::new_uninit();
-        unsafe { FormalRuntimeStorage::init_in_place(storage.as_mut_ptr()) };
+        unsafe { FormalRuntimeStorage::init_in_place(storage.as_mut_ptr(), 1) };
         let base = storage.as_ptr() as usize;
         let end = base + core::mem::size_of::<FormalRuntimeStorage>();
         unsafe {

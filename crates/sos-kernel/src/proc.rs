@@ -24,9 +24,9 @@ use sos_kernel::ipc_core::{
     CapInvokeCommit, InvocationPeerTable, IpcAuthority, ReceiveEnvelopeSink,
 };
 use sos_kernel::lifecycle::{
-    CurrentExecutionProjection, CurrentUserAccess, CurrentUserRangePermit, ExecutionSubject,
-    InitialThreadPublication, PermitIssuer, ProcessHandleTableAccess, ProcessPublication,
-    ProcessPublicationAccess, StartFact,
+    CurrentExecutionProjection, CurrentHartExecutionProjection, CurrentUserAccess,
+    CurrentUserRangePermit, ExecutionSubject, InitialThreadPublication, PermitIssuer,
+    ProcessHandleTableAccess, ProcessPublication, ProcessPublicationAccess, StartFact,
 };
 use sos_kernel::{
     boot_generation_ledger::BootGenerationLedger,
@@ -1259,6 +1259,13 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
             let thread = ObjectRef::new(HandleType::Thread, thread_slot as u32, thread.generation)?;
             CurrentExecutionProjection::from_scheduler_publication(process, thread, satp)
         }
+    }
+
+    fn current_hart_execution(&self) -> Option<CurrentHartExecutionProjection> {
+        // The legacy artifact's entry contract supplies a0=0 and therefore has no authenticated
+        // virtual-hart identity. Do not reinterpret its single-hart implementation assumption as
+        // a scheduler authority fact; the formal artifact owns the only future constructor.
+        None
     }
 
     fn release_launch_slots(&mut self, process: ObjectRef, thread: ObjectRef) {

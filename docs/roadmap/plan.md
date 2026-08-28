@@ -548,7 +548,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     bulk Buffer/PTE/resident/custody并继续持有execution lease。多页回归同时覆盖control不升级、Delegate/重复
     bulk/current-hart不匹配的effect-free拒绝。mapping/outer prepare随后删除裸`u8 current_hart`参数，只接受
     lifecycle私有字段的opaque execution projection；production无constructor，测试witness不进入构建。
-    下一步取得formal scheduler的可信current-vHart投影后接入
+    formal publication现已把同一scheduler快照中的Running Process/Thread/satp与bootstrap导入的不可变
+    decision-vHart合成强`CurrentHartExecutionProjection`；lifecycle反查Live slots、root/ASID、satp与exact
+    VM active bit后才铸造opaque bulk projection，legacy/no-scheduler固定返回None。outer production prepare
+    只在发现真实bulk attachment后取这份强事实，普通capability调用不受影响。下一步随formal scheduler接入
     Reply/cancel/provider-death/deadline/D90 return；scheduler active-AS 不再用可分离的
     activate/deactivate 半边，而是先做target translation/I-cache closure、不可失败写`satp`、再一次提交
     old→target active归属的唯一composite；同时补齐可信current virtual-hart与formal scheduler接线。

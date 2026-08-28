@@ -275,6 +275,13 @@ provider AddressSpace generation 的短生命联合 mutation lease：
    constructor 可供普通模块代签。当前执行者是第三个
    AddressSpace、任一 peer 还有其它 active hart、或 quiescent 声明与 VM ledger 不符时返回
    `WouldBlock`，所有已 prepare 的 leaf/capacity token effect-free abort；
+
+   production constructor 只接受 scheduler 一次观察得到的
+   `CurrentHartExecutionProjection{CurrentExecutionProjection, virtual_hart}`。lifecycle 随后反查 exact Live
+   Process、Ready/Running 对应 Thread owner、AddressSpace generation/root/ASID、编码后的 `satp`，并要求 VM
+   ledger 对该 root 的 `active_harts` 恰为 `1 << virtual_hart`，才生成上述 opaque projection。formal
+   publication 已具备这份强观察；legacy/no-scheduler 返回 `None`。outer prepare 仅在确实发现 bulk attachment
+   后要求它，所以普通 control/capability 调用不会被无关的 cross-AS scheduler 门阻塞。
 3. lease 存续期间，两侧新的 scheduler activate/deactivate、page fault/install、map/unmap/protect、
    device projection 变更和 D90 freeze/reclaim 都必须结构化拒绝。顺序写入多页 PTE 可以发生，
    但没有任一用户执行上下文能够观察中间态；
