@@ -9,7 +9,8 @@
 
 use crate::buffer::{
     BufferArena, BulkBufferBinding, BulkBufferCustodyPhase, BulkBufferMappingPublicationReceipt,
-    PreparedBulkBufferCustody, PreparedBulkBufferPublication, PreparedDmaWindowPublication,
+    BulkBufferMappingReturnReceipt, PreparedBulkBufferCustody, PreparedBulkBufferPublication,
+    PreparedBulkBufferReturn, PreparedDmaWindowPublication, RestoredBulkBufferCustody,
 };
 use crate::capability::{ObjectAccess, ObjectRef};
 use crate::device::{
@@ -208,6 +209,43 @@ impl<
     ) {
         self.buffers
             .commit_bulk_custody_publication(prepared, receipt);
+    }
+
+    pub(crate) fn prepare_bulk_buffer_return(
+        &mut self,
+        object: ObjectRef,
+        invocation: ObjectRef,
+    ) -> Result<PreparedBulkBufferReturn, KernelStatus> {
+        self.buffers.prepare_bulk_custody_return(object, invocation)
+    }
+
+    pub(crate) fn preflight_bulk_buffer_return(
+        &self,
+        prepared: &PreparedBulkBufferReturn,
+    ) -> Result<(), KernelStatus> {
+        self.buffers.preflight_bulk_custody_return(prepared)
+    }
+
+    /// Consume the symmetric provider-unmap/owner-restore closure. The invisible custody
+    /// reference remains held until the outer capability transaction has closed provider
+    /// visibility and restored caller ownership.
+    pub(crate) fn commit_bulk_buffer_return(
+        &mut self,
+        prepared: PreparedBulkBufferReturn,
+        receipt: BulkBufferMappingReturnReceipt,
+    ) -> RestoredBulkBufferCustody {
+        self.buffers.commit_bulk_custody_return(prepared, receipt)
+    }
+
+    pub(crate) fn preflight_finish_bulk_buffer_return(
+        &self,
+        restored: &RestoredBulkBufferCustody,
+    ) -> Result<(), KernelStatus> {
+        self.buffers.preflight_finish_bulk_custody_return(restored)
+    }
+
+    pub(crate) fn finish_bulk_buffer_return(&mut self, restored: RestoredBulkBufferCustody) {
+        self.buffers.finish_bulk_custody_return(restored);
     }
 
     pub(crate) fn buffer_available(&self) -> usize {

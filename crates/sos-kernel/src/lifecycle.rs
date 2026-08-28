@@ -17987,11 +17987,11 @@ mod tests {
                     true,
                 )
                 .unwrap();
-                let mut buffers = crate::buffer::BufferArena::<2, 64>::new();
-                let invisible = buffers.reserve_bulk(reservation).unwrap();
+                let mut objects = crate::objects::ObjectAuthority::<2, 64>::new();
+                let invisible = objects.reserve_bulk_buffer(reservation).unwrap();
                 auth.project_bulk_layout_reservation(&invisible, binding)
                     .unwrap();
-                let buffer = buffers.commit_bulk(invisible, binding);
+                let buffer = objects.commit_bulk_buffer(invisible, binding);
                 let invocation = object(HandleType::Invocation, 9, 4);
                 let deadline = Deadline::new(90, 3);
                 let now = Deadline::new(50, 3);
@@ -17999,8 +17999,8 @@ mod tests {
                 auth.adopt_schedulable_harts(0b11).unwrap();
                 auth.switch_address_space(None, Some(owner_space_object), 0, |_| {})
                     .unwrap();
-                let first = buffers
-                    .prepare_bulk_custody(
+                let first = objects
+                    .prepare_bulk_buffer_custody(
                         buffer,
                         owner,
                         owner_space,
@@ -18015,8 +18015,8 @@ mod tests {
                         now,
                     )
                     .unwrap();
-                buffers
-                    .preflight_bulk_custody_publication(&first, now)
+                objects
+                    .preflight_bulk_buffer_publication(&first, now)
                     .unwrap();
                 let prepared = auth
                     .prepare_bulk_mapping_publication(&first, &mut resident_pages, 0)
@@ -18041,7 +18041,7 @@ mod tests {
                     );
                 }
                 auth.abort_bulk_mapping_publication(prepared, &mut resident_pages);
-                buffers.abort_bulk_custody(first).unwrap();
+                objects.abort_bulk_buffer_custody(first).unwrap();
                 for step in 0..2 {
                     assert_eq!(
                         auth.vm
@@ -18059,8 +18059,8 @@ mod tests {
                     );
                 }
 
-                let prepared_buffer = buffers
-                    .prepare_bulk_custody(
+                let prepared_buffer = objects
+                    .prepare_bulk_buffer_custody(
                         buffer,
                         owner,
                         owner_space,
@@ -18075,8 +18075,8 @@ mod tests {
                         now,
                     )
                     .unwrap();
-                buffers
-                    .preflight_bulk_custody_publication(&prepared_buffer, now)
+                objects
+                    .preflight_bulk_buffer_publication(&prepared_buffer, now)
                     .unwrap();
                 let prepared = auth
                     .prepare_bulk_mapping_publication(&prepared_buffer, &mut resident_pages, 0)
@@ -18123,9 +18123,9 @@ mod tests {
                     Err(KernelStatus::WouldBlock),
                     "mapping closure alone must not expose provider memory before outer visibility"
                 );
-                buffers.commit_bulk_custody_publication(prepared_buffer, receipt);
+                objects.commit_bulk_buffer_publication(prepared_buffer, receipt);
                 assert_eq!(
-                    buffers.bulk_custody_phase(buffer),
+                    objects.bulk_buffer_custody_phase(buffer),
                     Ok(crate::buffer::BulkBufferCustodyPhase::Published)
                 );
                 // This point stands in for the later IPC handle-table publication. Only then may
@@ -18160,10 +18160,10 @@ mod tests {
                         BulkAddressSpaceExecutionProjection::Quiescent
                     }
                 };
-                let returning = buffers
-                    .prepare_bulk_custody_return(buffer, invocation)
+                let returning = objects
+                    .prepare_bulk_buffer_return(buffer, invocation)
                     .unwrap();
-                buffers.preflight_bulk_custody_return(&returning).unwrap();
+                objects.preflight_bulk_buffer_return(&returning).unwrap();
                 let prepared_return = auth
                     .prepare_bulk_mapping_return(&returning, &mut resident_pages, return_execution)
                     .unwrap();
@@ -18215,15 +18215,15 @@ mod tests {
                     Err(KernelStatus::WouldBlock),
                     "restored PTEs stay unobservable until returned handle visibility closes"
                 );
-                let restored = buffers.commit_bulk_custody_return(returning, return_receipt);
-                buffers
-                    .preflight_finish_bulk_custody_return(&restored)
+                let restored = objects.commit_bulk_buffer_return(returning, return_receipt);
+                objects
+                    .preflight_finish_bulk_buffer_return(&restored)
                     .unwrap();
                 // This point stands in for provider-handle close + caller result-handle publish.
-                buffers.finish_bulk_custody_return(restored);
+                objects.finish_bulk_buffer_return(restored);
                 auth.release_bulk_address_space_mutation(return_lease);
                 assert_eq!(
-                    buffers.bulk_custody_phase(buffer),
+                    objects.bulk_buffer_custody_phase(buffer),
                     Ok(crate::buffer::BulkBufferCustodyPhase::CallerOwned)
                 );
                 if return_case != 1 {
