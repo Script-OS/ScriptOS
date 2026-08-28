@@ -40,8 +40,9 @@ use core::{marker::PhantomData, mem::MaybeUninit};
 
 use crate::boot_generation_ledger::BootRootStartPlan;
 use crate::buffer::{
-    BulkBufferBinding, BulkBufferMappingPublicationReceipt, BulkBufferMappingReturnReceipt,
-    PreparedBulkBufferCustody, PreparedBulkBufferPublication, PreparedBulkBufferReturn,
+    BulkBufferBinding, BulkBufferCustodyPhase, BulkBufferMappingPublicationReceipt,
+    BulkBufferMappingReturnReceipt, PreparedBulkBufferCustody, PreparedBulkBufferPublication,
+    PreparedBulkBufferReturn,
 };
 use crate::capability::{
     commit_abort_initial_handles, commit_boot_initial_handles, dispatch_cap_invoke,
@@ -61,8 +62,8 @@ use crate::fault::{
     PagerBinding, PreparedResidentBulkPublication, PreparedResidentBulkReturn,
     ResidentPageAuthority,
 };
-use crate::ipc_core::IpcReclaimReceipt;
-use crate::objects::BootMonotonicClockAccess;
+use crate::ipc_core::{IpcReclaimReceipt, PreparedCallerInvocation};
+use crate::objects::{BootMonotonicClockAccess, ObjectAuthority};
 use crate::vm;
 use crate::wait::{ThreadKey, WaitCore};
 use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
@@ -2216,6 +2217,16 @@ pub(crate) struct PreparedBulkMappingPublication {
     pages: [Option<PreparedBulkPublicationPage>; MAX_BULK_BUFFER_MAPPING_PAGES],
     page_count: usize,
     resident_set_digest: [u8; 32],
+}
+
+/// Generic IPC attachment reservations plus the exact Buffer/VM/resident prepare have been
+/// joined, while HandleTables, Endpoint FIFO and every PTE are still invisible. It is not a new
+/// authority: all truth remains in Invocation/Object/Lifecycle/Resident ledgers, and this
+/// move-only token only proves their generation-qualified prepare identities agree.
+#[must_use = "a prepared bulk Invocation publication must commit or abort"]
+pub(crate) struct PreparedBulkInvocationPublication {
+    custody: PreparedBulkBufferCustody,
+    mapping: PreparedBulkMappingPublication,
 }
 
 enum PreparedBulkOwnerReturn {
@@ -6687,6 +6698,139 @@ impl<
             }
             _ => Err(KernelStatus::StalePermit),
         }
+    }
+
+    /// Join the descriptor-derived generic IPC prepare with the unique bulk Buffer custody and
+    /// VM/resident prepare. No raw handle, payload object identity or caller-supplied AddressSpace
+    /// participates: both AddressSpaces come from the exact Live StartFacts fixed by the IPC
+    /// caller/provider route.
+    ///
+    /// `Ok(None)` means every attachment is an ordinary capability/control/DmaWindow object and
+    /// the caller may use the generic visibility tail. M1 admits at most one MM-backed bulk Buffer
+    /// and only Start Borrow/Move; all policy or generation failures occur before the first PTE
+    /// effect and undo the invisible custody journal.
+    pub(crate) fn prepare_bulk_invocation_publication<
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        invocation: &PreparedCallerInvocation,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        current_hart: u8,
+    ) -> Result<Option<PreparedBulkInvocationPublication>, KernelStatus> {
+        let mut selected = None;
+        for (object, transfer) in invocation.attachments() {
+            if object.kind != HandleType::Buffer {
+                continue;
+            }
+            match objects.bulk_buffer_custody_phase(object) {
+                Ok(BulkBufferCustodyPhase::CallerOwned) => {
+                    if selected.replace((object, transfer)).is_some() {
+                        return Err(KernelStatus::InvalidDescriptor);
+                    }
+                }
+                Ok(_) => return Err(KernelStatus::WrongState),
+                // Control and DmaWindow Buffer objects remain generic capability attachments;
+                // this structured result must never upgrade either into an MM data plane.
+                Err(KernelStatus::WrongHandleType) => {}
+                Err(status) => return Err(status),
+            }
+        }
+        let Some((buffer, transfer)) = selected else {
+            return Ok(None);
+        };
+        if invocation.mode() != InvokeMode::Start {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        let mode = match transfer {
+            TransferMode::Borrow => PageShareMode::ReadBorrowed,
+            TransferMode::Move => PageShareMode::WriteTransferred,
+            TransferMode::Delegate | TransferMode::DelegateExact => {
+                return Err(KernelStatus::InvalidDescriptor)
+            }
+        };
+        let caller = self.start_fact(invocation.caller())?;
+        let provider = self.start_fact(invocation.provider())?;
+        let custody = objects.prepare_bulk_buffer_custody(
+            buffer,
+            caller.process,
+            caller.address_space,
+            invocation.invocation(),
+            invocation.endpoint(),
+            invocation.endpoint_epoch(),
+            invocation.publication(),
+            provider.process,
+            provider.address_space,
+            mode,
+            invocation.deadline(),
+            invocation.now(),
+        )?;
+        if let Err(status) = objects.preflight_bulk_buffer_publication(&custody, invocation.now()) {
+            objects
+                .abort_bulk_buffer_custody(custody)
+                .expect("fresh invisible custody must abort after Buffer preflight failure");
+            return Err(status);
+        }
+        match self.prepare_bulk_mapping_publication(&custody, resident_pages, current_hart) {
+            Ok(mapping) => Ok(Some(PreparedBulkInvocationPublication { custody, mapping })),
+            Err(status) => {
+                objects
+                    .abort_bulk_buffer_custody(custody)
+                    .expect("PTE-effect-free mapping failure must abort exact custody");
+                Err(status)
+            }
+        }
+    }
+
+    /// Effect-free rollback for a fully prepared outer transaction. The generic IPC token remains
+    /// owned by the caller and must be aborted separately in the same runtime gate.
+    pub(crate) fn abort_bulk_invocation_publication<
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        prepared: PreparedBulkInvocationPublication,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    ) {
+        self.abort_bulk_mapping_publication(prepared.mapping, resident_pages);
+        objects
+            .abort_bulk_buffer_custody(prepared.custody)
+            .expect("mapping abort retains the exact invisible Buffer custody");
+    }
+
+    /// Cross the PTE/resident/Buffer half of the sole visibility commit. The returned execution
+    /// lease must remain held while generic IPC publishes the complete provider attachment set,
+    /// Endpoint FIFO and caller InvocationHandle; only then may the caller release it.
+    pub(crate) fn commit_bulk_invocation_publication<
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        prepared: PreparedBulkInvocationPublication,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    ) -> PreparedBulkAddressSpaceMutation {
+        let (receipt, lease) = self.commit_bulk_mapping_publication(
+            prepared.mapping,
+            &prepared.custody,
+            resident_pages,
+        );
+        objects.commit_bulk_buffer_publication(prepared.custody, receipt);
+        lease
     }
 
     /// 将一个 Prepared custody operation 与 exact runtime projection、两侧页表和
@@ -17995,35 +18139,125 @@ mod tests {
                 let invocation = object(HandleType::Invocation, 9, 4);
                 let deadline = Deadline::new(90, 3);
                 let now = Deadline::new(50, 3);
+                let transfer = match mode {
+                    PageShareMode::ReadBorrowed => TransferMode::Borrow,
+                    PageShareMode::WriteTransferred => TransferMode::Move,
+                    PageShareMode::Private => unreachable!(),
+                };
+                let prepared_invocation =
+                    crate::ipc_core::PreparedCallerInvocation::for_test_bulk_projection(
+                        owner,
+                        invocation,
+                        endpoint,
+                        5,
+                        publication,
+                        provider,
+                        &[(buffer, transfer)],
+                        deadline,
+                        now,
+                    );
+
+                let control = objects.mint_buffer(b"control").unwrap();
+                let ordinary_invocation =
+                    crate::ipc_core::PreparedCallerInvocation::for_test_bulk_projection(
+                        owner,
+                        invocation,
+                        endpoint,
+                        5,
+                        publication,
+                        provider,
+                        &[(control, TransferMode::Move)],
+                        deadline,
+                        now,
+                    );
+                assert!(auth
+                    .prepare_bulk_invocation_publication(
+                        &ordinary_invocation,
+                        &mut objects,
+                        &mut resident_pages,
+                        0,
+                    )
+                    .unwrap()
+                    .is_none());
+                let delegated_invocation =
+                    crate::ipc_core::PreparedCallerInvocation::for_test_bulk_projection(
+                        owner,
+                        invocation,
+                        endpoint,
+                        5,
+                        publication,
+                        provider,
+                        &[(buffer, TransferMode::Delegate)],
+                        deadline,
+                        now,
+                    );
+                assert!(matches!(
+                    auth.prepare_bulk_invocation_publication(
+                        &delegated_invocation,
+                        &mut objects,
+                        &mut resident_pages,
+                        0,
+                    ),
+                    Err(KernelStatus::InvalidDescriptor)
+                ));
+                let duplicate_invocation =
+                    crate::ipc_core::PreparedCallerInvocation::for_test_bulk_projection(
+                        owner,
+                        invocation,
+                        endpoint,
+                        5,
+                        publication,
+                        provider,
+                        &[
+                            (buffer, TransferMode::Borrow),
+                            (buffer, TransferMode::Borrow),
+                        ],
+                        deadline,
+                        now,
+                    );
+                assert!(matches!(
+                    auth.prepare_bulk_invocation_publication(
+                        &duplicate_invocation,
+                        &mut objects,
+                        &mut resident_pages,
+                        0,
+                    ),
+                    Err(KernelStatus::InvalidDescriptor)
+                ));
+                assert_eq!(
+                    objects.bulk_buffer_custody_phase(buffer),
+                    Ok(BulkBufferCustodyPhase::CallerOwned)
+                );
 
                 auth.adopt_schedulable_harts(0b11).unwrap();
                 auth.switch_address_space(None, Some(owner_space_object), 0, |_| {})
                     .unwrap();
-                let first = objects
-                    .prepare_bulk_buffer_custody(
-                        buffer,
-                        owner,
-                        owner_space,
-                        invocation,
-                        endpoint,
-                        5,
-                        publication,
-                        provider,
-                        provider_space,
-                        mode,
-                        deadline,
-                        now,
+                assert!(matches!(
+                    auth.prepare_bulk_invocation_publication(
+                        &prepared_invocation,
+                        &mut objects,
+                        &mut resident_pages,
+                        1,
+                    ),
+                    Err(KernelStatus::WouldBlock)
+                ));
+                assert_eq!(
+                    objects.bulk_buffer_custody_phase(buffer),
+                    Ok(BulkBufferCustodyPhase::CallerOwned),
+                    "failed execution projection must rollback invisible custody"
+                );
+                let first = auth
+                    .prepare_bulk_invocation_publication(
+                        &prepared_invocation,
+                        &mut objects,
+                        &mut resident_pages,
+                        0,
                     )
                     .unwrap();
-                objects
-                    .preflight_bulk_buffer_publication(&first, now)
-                    .unwrap();
-                let prepared = auth
-                    .prepare_bulk_mapping_publication(&first, &mut resident_pages, 0)
-                    .unwrap();
+                let first = first.expect("one exact bulk attachment must join the outer prepare");
                 // Prepare has no PTE-visible effect and can reverse every reservation.
-                let owner_root = prepared.lease.owner_root;
-                let provider_root = prepared.lease.provider_root;
+                let owner_root = first.mapping.lease.owner_root;
+                let provider_root = first.mapping.lease.provider_root;
                 for step in 0..2 {
                     assert_eq!(
                         auth.vm
@@ -18040,8 +18274,7 @@ mod tests {
                         Ok(None)
                     );
                 }
-                auth.abort_bulk_mapping_publication(prepared, &mut resident_pages);
-                objects.abort_bulk_buffer_custody(first).unwrap();
+                auth.abort_bulk_invocation_publication(first, &mut objects, &mut resident_pages);
                 for step in 0..2 {
                     assert_eq!(
                         auth.vm
@@ -18059,31 +18292,19 @@ mod tests {
                     );
                 }
 
-                let prepared_buffer = objects
-                    .prepare_bulk_buffer_custody(
-                        buffer,
-                        owner,
-                        owner_space,
-                        invocation,
-                        endpoint,
-                        5,
-                        publication,
-                        provider,
-                        provider_space,
-                        mode,
-                        deadline,
-                        now,
+                let prepared = auth
+                    .prepare_bulk_invocation_publication(
+                        &prepared_invocation,
+                        &mut objects,
+                        &mut resident_pages,
+                        0,
                     )
                     .unwrap();
-                objects
-                    .preflight_bulk_buffer_publication(&prepared_buffer, now)
-                    .unwrap();
-                let prepared = auth
-                    .prepare_bulk_mapping_publication(&prepared_buffer, &mut resident_pages, 0)
-                    .unwrap();
-                let (receipt, lease) = auth.commit_bulk_mapping_publication(
+                let prepared =
+                    prepared.expect("one exact bulk attachment must join the outer prepare");
+                let lease = auth.commit_bulk_invocation_publication(
                     prepared,
-                    &prepared_buffer,
+                    &mut objects,
                     &mut resident_pages,
                 );
                 let expected_owner = if mode == PageShareMode::ReadBorrowed {
@@ -18123,7 +18344,6 @@ mod tests {
                     Err(KernelStatus::WouldBlock),
                     "mapping closure alone must not expose provider memory before outer visibility"
                 );
-                objects.commit_bulk_buffer_publication(prepared_buffer, receipt);
                 assert_eq!(
                     objects.bulk_buffer_custody_phase(buffer),
                     Ok(crate::buffer::BulkBufferCustodyPhase::Published)

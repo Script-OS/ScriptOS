@@ -244,12 +244,57 @@ impl PreparedCallerInvocation {
         self.mode
     }
 
+    pub(crate) const fn now(&self) -> Deadline {
+        self.now
+    }
+
     pub(crate) fn attachments(
         &self,
     ) -> impl Iterator<Item = (ObjectRef, shared::kernel_abi::TransferMode)> + '_ {
         self.attachments[..self.attachment_count]
             .iter()
             .map(|attachment| attachment.expect("prepared attachment prefix is complete"))
+    }
+
+    /// Host-only bridge for the lifecycle/MM outer-composite regression. It supplies the same
+    /// descriptor-derived immutable facts as production generic prepare, but does not impersonate
+    /// an InvocationArena reservation or make any object/handle visible.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn for_test_bulk_projection(
+        caller: ObjectRef,
+        invocation: ObjectRef,
+        endpoint: ObjectRef,
+        endpoint_epoch: u64,
+        publication: EndpointPublication,
+        provider: ObjectRef,
+        facts: &[(ObjectRef, shared::kernel_abi::TransferMode)],
+        deadline: Deadline,
+        now: Deadline,
+    ) -> Self {
+        assert!(facts.len() <= MAX_HANDLE_ATTACHMENTS as usize);
+        let mut attachments = [None; MAX_HANDLE_ATTACHMENTS as usize];
+        for (slot, fact) in attachments.iter_mut().zip(facts.iter().copied()) {
+            *slot = Some(fact);
+        }
+        Self {
+            caller,
+            invocation,
+            endpoint,
+            endpoint_epoch,
+            publication,
+            provider,
+            call: CallId {
+                slot: invocation.slot,
+                generation: invocation.generation,
+            },
+            deadline,
+            invocation_revocation: RevocationStamp::new(1, 1),
+            mode: InvokeMode::Start,
+            now,
+            attachment_count: facts.len(),
+            attachments,
+        }
     }
 }
 

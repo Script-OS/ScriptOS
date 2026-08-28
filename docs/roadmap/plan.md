@@ -542,7 +542,11 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     host回归证明prepare期间provider不可Receive且abort逐字恢复table/FIFO。下一步把production Start路径改为
     消费该token。作为唯一outer gate的对象侧前置，`ObjectAuthority`现只投影bulk generation的精确
     custody phase与prepare/abort/preflight/commit窄门，不暴露`BufferArena`，control/DmaWindow也不能被升级为
-    bulk数据面；下一步在generic visibility前联合提交bulk Buffer/PTE/resident/custody并保持execution lease，然后接入
+    bulk数据面。mechanism outer prepare现已直接消费generic token固定的exact attachment/caller/provider/route事实，
+    从Live StartFact取得两侧AddressSpace，拒绝第二份bulk、Send与Delegate类，并把custody和全窗口
+    VM/resident prepare合成一个move-only token；commit在generic visibility前联合提交
+    bulk Buffer/PTE/resident/custody并继续持有execution lease。多页回归同时覆盖control不升级、Delegate/重复
+    bulk/current-hart不匹配的effect-free拒绝。下一步取得formal scheduler的可信current-vHart投影后接入
     Reply/cancel/provider-death/deadline/D90 return；scheduler active-AS 不再用可分离的
     activate/deactivate 半边，而是先做target translation/I-cache closure、不可失败写`satp`、再一次提交
     old→target active归属的唯一composite；同时补齐可信current virtual-hart与formal scheduler接线。

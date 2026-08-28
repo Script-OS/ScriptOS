@@ -785,6 +785,17 @@ visibility tail 前失败必须退回所有 reservation；发布后的 terminal�
 和 provider death 都只更新同一 CallId 的终局事实。Invocation/reclaim 资源释放前，必要
 audit fact 必须已经进入可排空的 bounded sink；不能为避免 `AuditUnavailable` 静默丢记录。
 
+mechanism 侧的 outer prepare 现在直接消费上述 `PreparedCallerInvocation`：它只读取 descriptor 首次复制后
+固定的 attachment facts，以及 token 内的 caller/provider/Endpoint+epoch/publication/deadline，再从两侧
+Live `StartFact` 取得 exact AddressSpace。它把最多一份 bulk Buffer 的 custody prepare 与全窗口
+VM/resident prepare 合成一个 move-only token；control/DmaWindow/非 Buffer attachment 返回 `None` 继续走
+generic tail，第二份 bulk、Delegate 类或非 Start bulk 在 PTE effect 前拒绝。mapping prepare 失败时先逆序
+释放 execution/resident/leaf reservations，再撤销 invisible custody，不能把失败序列号重用给另一调用。
+commit 先完成 owner-all → resident-all → provider-all，再以 receipt 推进 Buffer `Published`，并把双
+AddressSpace execution lease 交还给 trap outer gate；该 lease 仍必须跨过 generic visibility tail 才能释放。
+当前 formal dispatcher 尚无可信 current-vHart/current-AddressSpace 组合投影，因此这份 mechanism 虽已由
+多页集成回归覆盖，生产 trap 仍 fail closed，不能用常量 hart 接线。
+
 M1 的 IPC audit mechanism 使用与 `InvocationArena` 同一 authority gate 的固定容量
 audit capsule，而不是在 terminal 时临时申请日志内存。每次 create 在 wait source 与
 Invocation 发布前同时取得一个 capsule，状态严格为
