@@ -97,6 +97,17 @@ object前，都必须证明同一base domain的claim已经存在；tombstone只�
 domain的实际business Ref集合，证明没有entry仍指向目标后才能删除claim。实现可以维护从已验证claim/ref
 重建的反向缓存，但缓存、计数或摘要都不是释放authority；这样不会制造一份可能和Ref tree漂移的第二真相。
 
+mount同样不建立持久计费索引。current Ref tree先完成一次anchor-rooted全树关闭，使root、separator range、
+sibling链和first/last key成为完整事实；随后第二遍按key顺序扫描leaf。每个business Ref都以已经关闭的同一
+Ref root执行exact lookup，要求存在`(base_domain | 2^63, referenced_object_id)`；lookup路径最多八页，
+返回的claim必须与business Ref属于同一base domain并逐字绑定同一object。每个内部claim只计一次，必须命中
+已经关闭的current Object root，logical charge使用Object leaf中已经验证过的`record_pages * 4096`。
+最终relation closure绑定store、anchor generation、committed capacity、exact Object/Ref root、business Ref数、
+claim数和所有domain的logical charge总和；
+root pair已经承诺每个domain的精确分区，不再另存一份可漂移的domain charge摘要。运行时
+`DescribeCapacity`按调用domain的连续claim区间重算，可保留可丢弃缓存，但回答与Release判断始终以当前
+Ref/Object root为authority。M1 mount最坏读取复杂度为`O(ref_count * tree_height)`，额外内存保持常数级。
+
 ## 5. `SOSRAWST/v1` 最小接口
 
 接口只使用 direct non-delegated Start。所有 hash/key 是四个 little-endian descriptor words；所有未用
@@ -298,8 +309,9 @@ Ready并进入receive/reply循环；不能另建临时read-only接口、兼容op
 当前实现已经固定base/claim domain类型、claim leaf canonical marker、`ReleaseObject` request/reply/transaction/
 receipt编码、C3四项role→domain映射，并使ReadyContract与machine Endpoint policy共同绑定同一十项operation
 顺序。磁盘Receipt也按operation验证闭集status、失败零result和成功result形态，不能把运行时client无法解码的
-伪terminal结果带进mount。尚未完成的边界是mount阶段的business Ref→同域claim完整关系、按claim重建logical charge，以及长期
-owner中的Object/Ref读取和六条mutation；这些边界闭合以前维持`ServiceUnavailable`是正确状态。
+伪terminal结果带进mount。mount阶段的business Ref→同域claim完整关系与按claim重建logical charge必须按
+上述双遍、有界lookup契约实现；长期owner中的Object/Ref读取和六条mutation仍是后续边界。这些边界闭合以前
+维持`ServiceUnavailable`是正确状态。
 
 ### 5.1 只读操作
 

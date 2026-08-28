@@ -48,15 +48,16 @@ use shared::{
     raw_store::{
         bind_selected_raw_store_transaction, select_newest_anchor, RawStoreAdmittedGeneration,
         RawStoreAllocationAuthoringPage, RawStoreAllocationClosureVerifier,
-        RawStoreBootSessionPlan, RawStoreFormatError, RawStoreGeometry, RawStoreMergedObjectEntry,
-        RawStoreObjectHeaderView, RawStoreObjectLookupVerifier, RawStoreObjectMergeVerifier,
-        RawStorePhysicalPageLedger, RawStorePhysicalWriteSetVerifier,
-        RawStoreReservedPrefixVerifier, RawStoreRootPair, RawStoreSegmentPageLedger,
-        RawStoreSelectedTransaction, RawStoreTransactionOperation, RawStoreTreeClosure,
-        RawStoreTreeClosureVerifier, RawStoreTreeKind, RawStoreWalkedObjectEntry,
-        RawStoreWalkedReceiptEntry, RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET,
-        RAW_STORE_ARENA_OFFSET, RAW_STORE_PAGE_BYTES, RAW_STORE_RESERVED_PREFIX_OFFSET,
-        RAW_STORE_SEGMENT_BYTES, RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES,
+        RawStoreBootSessionPlan, RawStoreDomainId, RawStoreFormatError, RawStoreGeometry,
+        RawStoreMergedObjectEntry, RawStoreObjectHeaderView, RawStoreObjectLookupVerifier,
+        RawStoreObjectMergeVerifier, RawStorePhysicalPageLedger, RawStorePhysicalWriteSetVerifier,
+        RawStoreRefLookupVerifier, RawStoreReservedPrefixVerifier, RawStoreRootPair,
+        RawStoreSegmentPageLedger, RawStoreSelectedTransaction, RawStoreTransactionOperation,
+        RawStoreTreeClosure, RawStoreTreeClosureVerifier, RawStoreTreeKind,
+        RawStoreWalkedObjectEntry, RawStoreWalkedReceiptEntry, RawStoreWalkedRefEntry,
+        RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET, RAW_STORE_ARENA_OFFSET,
+        RAW_STORE_PAGE_BYTES, RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES,
+        RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES,
     },
     system_boot::{
         raw_store_block_endpoint_handle, raw_store_boot_clock_handle, raw_store_failure_digest,
@@ -727,7 +728,6 @@ fn verify_ref_relations(
             current_object_tree,
             physical,
         )?;
-        physical.close_current_ref_bindings()?;
     }
     if !base_root.is_empty() && base_root != current_root {
         verify_one_tree(
@@ -755,6 +755,8 @@ fn verify_current_ref_tree(
     let walker = unsafe { &mut *TREE_WALKER.0.get() };
     *walker = RawStoreTreeClosureVerifier::new();
     let result = (|| {
+        let object_tree =
+            current_object_tree.ok_or(RawStoreFormatError::IncompletePhysicalPageClaims)?;
         walker.begin(
             RawStoreTreeKind::Ref,
             root.offset(),
@@ -772,9 +774,27 @@ fn verify_current_ref_tree(
             );
             let walked = walker.consume(&page_copy)?;
             physical.observe_tree_page(walked)?;
+        }
+        let tree = walker.finish()?;
+        physical.close_tree(tree)?;
+
+        *walker = RawStoreTreeClosureVerifier::new();
+        walker.begin(
+            RawStoreTreeKind::Ref,
+            root.offset(),
+            root.digest(),
+            committed_capacity_bytes,
+        )?;
+        while let Some(request) = walker.next_request()? {
+            read_page(
+                geometry,
+                read_buffer,
+                request.offset(),
+                &mut page_copy,
+                RawStoreBootstrapFailureStage::RelationRead,
+            );
+            let walked = walker.consume(&page_copy)?;
             if walked.view().level() == 0 {
-                let object_tree =
-                    current_object_tree.ok_or(RawStoreFormatError::IncompletePhysicalPageClaims)?;
                 for index in 0..walked.view().entry_count() as usize {
                     let reference = walked
                         .ref_entry(index)
@@ -786,14 +806,66 @@ fn verify_current_ref_tree(
                         object_tree,
                         reference.object_id(),
                     )?;
-                    physical.observe_current_ref_binding(reference, object)?;
+                    let supporting_claim =
+                        RawStoreDomainId::new(reference.domain_id()).map(|domain| {
+                            lookup_current_ref(
+                                geometry,
+                                read_buffer,
+                                committed_capacity_bytes,
+                                tree,
+                                domain.claim_tree_domain_raw(),
+                                reference.object_id(),
+                            )
+                        });
+                    physical.observe_current_ref_relation(
+                        reference,
+                        object,
+                        supporting_claim.transpose()?,
+                    )?;
                 }
             }
         }
-        physical.close_tree(walker.finish()?)
+        if walker.finish()? != tree {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        physical.close_current_ref_bindings()
     })();
     *walker = RawStoreTreeClosureVerifier::new();
     result
+}
+
+#[cfg(target_os = "scriptos")]
+fn lookup_current_ref(
+    geometry: RawStoreGeometry,
+    read_buffer: RawHandle,
+    committed_capacity_bytes: u64,
+    ref_tree: RawStoreTreeClosure,
+    tree_domain_id: u64,
+    ref_key: [u8; 32],
+) -> Result<RawStoreWalkedRefEntry, RawStoreFormatError> {
+    let mut lookup = RawStoreRefLookupVerifier::new(
+        ref_tree,
+        tree_domain_id,
+        ref_key,
+        committed_capacity_bytes,
+    )?;
+    let mut found = None;
+    while let Some(request) = lookup.next_request()? {
+        read_page_into_owner_buffer(
+            geometry,
+            read_buffer,
+            request.offset(),
+            RawStoreBootstrapFailureStage::RelationRead,
+        );
+        // SAFETY: successful block completion returned custody and the lookup copies the exact
+        // terminal entry before the mapping is reused.
+        if let Some(reference) = lookup.consume(unsafe { &*BLOCK_READ_BUFFER.0.get() })? {
+            if found.replace(reference).is_some() {
+                return Err(RawStoreFormatError::PhysicalPageClaimDuplicate);
+            }
+        }
+    }
+    found.ok_or(RawStoreFormatError::TreeLookupNotFound)
 }
 
 #[cfg(target_os = "scriptos")]

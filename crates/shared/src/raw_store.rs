@@ -2588,6 +2588,58 @@ pub struct RawStorePhysicalPageClosure {
     charged_pages: u64,
 }
 
+/// Complete current Ref/Object relation for one admitted generation.
+///
+/// The two authenticated roots remain the authority for per-domain membership and charge. The
+/// aggregate counts are reconstruction facts, not a mutable charge index or service capability.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreRefRelationClosure {
+    store_id: [u8; 32],
+    anchor_generation: u64,
+    committed_capacity_bytes: u64,
+    object_root: RawStoreRootPair,
+    ref_root: RawStoreRootPair,
+    business_ref_count: u64,
+    object_claim_count: u64,
+    logical_charged_bytes: u64,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreRefRelationClosure {
+    pub const fn store_id(self) -> [u8; 32] {
+        self.store_id
+    }
+
+    pub const fn anchor_generation(self) -> u64 {
+        self.anchor_generation
+    }
+
+    pub const fn committed_capacity_bytes(self) -> u64 {
+        self.committed_capacity_bytes
+    }
+
+    pub const fn object_root(self) -> RawStoreRootPair {
+        self.object_root
+    }
+
+    pub const fn ref_root(self) -> RawStoreRootPair {
+        self.ref_root
+    }
+
+    pub const fn business_ref_count(self) -> u64 {
+        self.business_ref_count
+    }
+
+    pub const fn object_claim_count(self) -> u64 {
+        self.object_claim_count
+    }
+
+    pub const fn logical_charged_bytes(self) -> u64 {
+        self.logical_charged_bytes
+    }
+}
+
 #[cfg(feature = "raw-store-format")]
 impl RawStorePhysicalPageClosure {
     pub const fn store_id(self) -> [u8; 32] {
@@ -2648,6 +2700,21 @@ impl RawStoreAdmittedGeneration<'_> {
 
     pub const fn anchor(&self) -> RawStoreAnchor {
         self.physical.anchor
+    }
+
+    pub const fn ref_relation_closure(&self) -> RawStoreRefRelationClosure {
+        RawStoreRefRelationClosure {
+            store_id: self.physical.anchor.store_id,
+            anchor_generation: self.physical.anchor.anchor_generation,
+            committed_capacity_bytes: self.physical.anchor.committed_capacity_bytes,
+            object_root: self.physical.current_trees
+                [raw_store_tree_index(RawStoreTreeKind::Object)]
+            .root,
+            ref_root: self.physical.current_trees[raw_store_tree_index(RawStoreTreeKind::Ref)].root,
+            business_ref_count: self.physical.observed_current_business_refs,
+            object_claim_count: self.physical.observed_current_object_claims,
+            logical_charged_bytes: self.physical.logical_claimed_bytes,
+        }
     }
 }
 
@@ -2904,6 +2971,9 @@ pub struct RawStorePhysicalPageLedger<'scratch> {
     object_merge_closed: bool,
     expected_current_ref_entries: u64,
     observed_current_ref_bindings: u64,
+    observed_current_business_refs: u64,
+    observed_current_object_claims: u64,
+    logical_claimed_bytes: u64,
     current_ref_bindings_closed: bool,
     last_ref_key: [u8; 40],
     has_ref_key: bool,
@@ -2991,6 +3061,9 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             object_merge_closed: anchor.anchor_generation == 1,
             expected_current_ref_entries: 0,
             observed_current_ref_bindings: 0,
+            observed_current_business_refs: 0,
+            observed_current_object_claims: 0,
+            logical_claimed_bytes: 0,
             current_ref_bindings_closed: current_trees[raw_store_tree_index(RawStoreTreeKind::Ref)]
                 .closed,
             last_ref_key: [0; 40],
@@ -3414,10 +3487,11 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         Ok(())
     }
 
-    pub fn observe_current_ref_binding(
+    pub fn observe_current_ref_relation(
         &mut self,
         reference: RawStoreWalkedRefEntry,
         object: RawStoreWalkedObjectEntry,
+        supporting_claim: Option<RawStoreWalkedRefEntry>,
     ) -> Result<(), RawStoreFormatError> {
         let ref_index = raw_store_tree_index(RawStoreTreeKind::Ref);
         let object_index = raw_store_tree_index(RawStoreTreeKind::Object);
@@ -3428,6 +3502,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
         if !self.selected_transaction_is_present()
             || self.current_ref_bindings_closed
+            || !self.current_trees[ref_index].closed
             || !self.current_trees[object_index].closed
             || !self.current_object_records_closed
             || !self.object_merge_closed
@@ -3441,7 +3516,48 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         {
             return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
         }
+        let business_domain = RawStoreDomainId::new(reference.domain_id());
+        let claim_domain = RawStoreDomainId::from_claim_tree_domain(reference.domain_id());
+        let (next_business_refs, next_object_claims, next_logical_charge) =
+            match (business_domain, claim_domain, supporting_claim) {
+                (Some(domain), None, Some(claim))
+                    if claim.root() == self.current_trees[ref_index].root
+                        && claim.domain_id() == domain.claim_tree_domain_raw()
+                        && claim.ref_key() == reference.object_id()
+                        && claim.object_id() == reference.object_id()
+                        && claim.ref_sequence() == 1 =>
+                {
+                    (
+                        self.observed_current_business_refs
+                            .checked_add(1)
+                            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?,
+                        self.observed_current_object_claims,
+                        self.logical_claimed_bytes,
+                    )
+                }
+                (None, Some(_), None)
+                    if reference.ref_key() == reference.object_id()
+                        && reference.ref_sequence() == 1 =>
+                {
+                    let charge = u64::from(object.record_pages())
+                        .checked_mul(RAW_STORE_PAGE_BYTES as u64)
+                        .ok_or(RawStoreFormatError::AllocationChargeMismatch)?;
+                    (
+                        self.observed_current_business_refs,
+                        self.observed_current_object_claims
+                            .checked_add(1)
+                            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?,
+                        self.logical_claimed_bytes
+                            .checked_add(charge)
+                            .ok_or(RawStoreFormatError::AllocationChargeMismatch)?,
+                    )
+                }
+                _ => return Err(RawStoreFormatError::PhysicalPageClaimMismatch),
+            };
         self.observed_current_ref_bindings = next_observed;
+        self.observed_current_business_refs = next_business_refs;
+        self.observed_current_object_claims = next_object_claims;
+        self.logical_claimed_bytes = next_logical_charge;
         self.last_ref_key = key;
         self.has_ref_key = true;
         Ok(())
@@ -3450,12 +3566,19 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
     pub fn close_current_ref_bindings(&mut self) -> Result<(), RawStoreFormatError> {
         let ref_index = raw_store_tree_index(RawStoreTreeKind::Ref);
         let object_index = raw_store_tree_index(RawStoreTreeKind::Object);
+        let classified = self
+            .observed_current_business_refs
+            .checked_add(self.observed_current_object_claims)
+            .ok_or(RawStoreFormatError::IncompletePhysicalPageClaims)?;
         if self.current_ref_bindings_closed
             || !self.current_trees[ref_index].closed
             || !self.current_trees[object_index].closed
             || !self.current_object_records_closed
             || !self.object_merge_closed
             || self.observed_current_ref_bindings != self.expected_current_ref_entries
+            || classified != self.observed_current_ref_bindings
+            || (self.observed_current_object_claims == 0) != (self.logical_claimed_bytes == 0)
+            || self.logical_claimed_bytes % RAW_STORE_PAGE_BYTES as u64 != 0
         {
             return Err(RawStoreFormatError::IncompletePhysicalPageClaims);
         }
@@ -6137,6 +6260,131 @@ impl RawStoreObjectLookupVerifier {
     }
 }
 
+/// Bounded authenticated lookup of one exact entry in an already closed Ref tree.
+///
+/// This is used both for ordinary Ref reads and for proving that a business Ref has the internal
+/// object claim required by its base domain. It retains only one root-to-leaf request at a time.
+#[cfg(feature = "raw-store-format")]
+pub struct RawStoreRefLookupVerifier {
+    root: RawStoreRootPair,
+    key: [u8; 40],
+    committed_capacity_bytes: u64,
+    pending: Option<RawStoreTreePageRequest>,
+    expected_level: Option<u8>,
+    finished: bool,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreRefLookupVerifier {
+    pub fn new(
+        tree: RawStoreTreeClosure,
+        tree_domain_id: u64,
+        ref_key: [u8; 32],
+        committed_capacity_bytes: u64,
+    ) -> Result<Self, RawStoreFormatError> {
+        let mut key = [0u8; 40];
+        put_u64(&mut key, 0, tree_domain_id);
+        key[8..].copy_from_slice(&ref_key);
+        let root = RawStoreRootPair {
+            offset: tree.root_offset(),
+            digest: tree.root_digest(),
+        };
+        if tree.kind() != RawStoreTreeKind::Ref
+            || (RawStoreDomainId::new(tree_domain_id).is_none()
+                && RawStoreDomainId::from_claim_tree_domain(tree_domain_id).is_none())
+            || digest_is_zero(&ref_key)
+            || !offset_digest_pair_is_valid(
+                root.offset(),
+                root.digest(),
+                committed_capacity_bytes,
+                false,
+            )
+        {
+            return Err(RawStoreFormatError::InvalidRoot);
+        }
+        if compare_tree_keys(RawStoreTreeKind::Ref, &key, &tree.first_key())
+            == core::cmp::Ordering::Less
+            || compare_tree_keys(RawStoreTreeKind::Ref, &key, &tree.last_key())
+                == core::cmp::Ordering::Greater
+        {
+            return Err(RawStoreFormatError::TreeLookupNotFound);
+        }
+        Ok(Self {
+            root,
+            key,
+            committed_capacity_bytes,
+            pending: Some(RawStoreTreePageRequest {
+                offset: root.offset(),
+                digest: root.digest(),
+            }),
+            expected_level: None,
+            finished: false,
+        })
+    }
+
+    pub fn next_request(&self) -> Result<Option<RawStoreTreePageRequest>, RawStoreFormatError> {
+        if self.finished {
+            return Ok(None);
+        }
+        self.pending
+            .map(Some)
+            .ok_or(RawStoreFormatError::TreeLookupWrongState)
+    }
+
+    pub fn consume(
+        &mut self,
+        page: &[u8],
+    ) -> Result<Option<RawStoreWalkedRefEntry>, RawStoreFormatError> {
+        if self.finished {
+            return Err(RawStoreFormatError::TreeLookupWrongState);
+        }
+        let expected = self
+            .pending
+            .ok_or(RawStoreFormatError::TreeLookupWrongState)?;
+        let view = RawStoreTreePageView::parse(page, self.committed_capacity_bytes)?;
+        if view.kind() != RawStoreTreeKind::Ref
+            || view.self_offset() != expected.offset()
+            || !constant_time_eq::constant_time_eq_32(&view.page_digest(), &expected.digest())
+            || self
+                .expected_level
+                .is_some_and(|expected_level| view.level() != expected_level)
+        {
+            return Err(RawStoreFormatError::TreeLookupOutOfOrder);
+        }
+
+        let entry_index = (0..view.entry_count() as usize).find(|index| {
+            compare_tree_keys(RawStoreTreeKind::Ref, view.entry(*index), &self.key)
+                != core::cmp::Ordering::Less
+        });
+        let Some(entry_index) = entry_index else {
+            return Err(RawStoreFormatError::TreeLookupNotFound);
+        };
+        let entry = view.entry(entry_index);
+        if view.level() != 0 {
+            self.pending = Some(RawStoreTreePageRequest {
+                offset: read_u64(entry, 40),
+                digest: read_array(entry, 48),
+            });
+            self.expected_level = Some(view.level() - 1);
+            return Ok(None);
+        }
+        if compare_tree_keys(RawStoreTreeKind::Ref, entry, &self.key) != core::cmp::Ordering::Equal
+        {
+            return Err(RawStoreFormatError::TreeLookupNotFound);
+        }
+
+        self.pending = None;
+        self.finished = true;
+        Ok(Some(RawStoreWalkedRefEntry {
+            root: self.root,
+            domain_id: read_u64(entry, 0),
+            ref_key: read_array(entry, 8),
+            object_id: read_array(entry, 40),
+            ref_sequence: read_u64(entry, 72),
+        }))
+    }
+}
+
 fn validate_session_facts(
     state: RawStoreSessionState,
     session_sequence: u64,
@@ -7568,6 +7816,15 @@ mod tests {
         assert_eq!(physical.segment_count(), SEGMENTS as u64);
         assert_eq!(physical.live_pages(), 1);
         assert_eq!(physical.charged_pages(), SEGMENTS as u64 + 1);
+        let relations = admitted.ref_relation_closure();
+        assert_eq!(relations.store_id(), anchor.store_id);
+        assert_eq!(relations.anchor_generation(), 1);
+        assert_eq!(relations.committed_capacity_bytes(), CAPACITY);
+        assert!(relations.object_root().is_empty());
+        assert!(relations.ref_root().is_empty());
+        assert_eq!(relations.business_ref_count(), 0);
+        assert_eq!(relations.object_claim_count(), 0);
+        assert_eq!(relations.logical_charged_bytes(), 0);
 
         let mut authoring_pages = [RawStoreAllocationAuthoringPage::EMPTY; 1];
         let plan = admitted.plan_boot_session(&mut authoring_pages).unwrap();
@@ -7662,6 +7919,15 @@ mod tests {
         );
         assert_eq!(promoted_closure.live_pages(), 3);
         assert_eq!(promoted_closure.charged_pages(), SEGMENTS as u64 + 3);
+        let promoted_relations = promoted.ref_relation_closure();
+        assert_eq!(promoted_relations.store_id(), anchor.store_id);
+        assert_eq!(promoted_relations.anchor_generation(), 2);
+        assert_eq!(promoted_relations.committed_capacity_bytes(), CAPACITY);
+        assert!(promoted_relations.object_root().is_empty());
+        assert!(promoted_relations.ref_root().is_empty());
+        assert_eq!(promoted_relations.business_ref_count(), 0);
+        assert_eq!(promoted_relations.object_claim_count(), 0);
+        assert_eq!(promoted_relations.logical_charged_bytes(), 0);
         assert_eq!(promoted.physical.active_anchor_index, 1);
         assert_eq!(
             promoted.physical.base_trees[raw_store_tree_index(RawStoreTreeKind::Allocation)].root,
@@ -8167,12 +8433,21 @@ mod tests {
             None,
             &exact_object_entry(object_id, object_header_offset, 16, object_header_digest),
         );
+        let domain = RawStoreDomainId::new(7).unwrap();
+        let mut ref_entries = [0u8; 160];
+        ref_entries[..80].copy_from_slice(&ref_entry(domain.raw(), [0x41; 32], object_id, 1));
+        ref_entries[80..].copy_from_slice(&ref_entry(
+            domain.claim_tree_domain_raw(),
+            object_id,
+            object_id,
+            1,
+        ));
         let ref_tree_page = tree_page_at(
             RawStoreTreeKind::Ref,
             0,
             ref_tree_offset,
             None,
-            &ref_entry(7, [0x41; 32], object_id, 1),
+            &ref_entries,
         );
         let receipt_tree_page = tree_page_at(
             RawStoreTreeKind::Receipt,
@@ -8316,6 +8591,7 @@ mod tests {
         let (walked_ref, ref_closure) =
             walk_single_tree_page(RawStoreTreeKind::Ref, &ref_tree_page);
         let reference = walked_ref.ref_entry(0).unwrap();
+        let claim = walked_ref.ref_entry(1).unwrap();
         ledger.observe_tree_page(walked_ref).unwrap();
         let (walked_object, object_closure) =
             walk_single_tree_page(RawStoreTreeKind::Object, &object_tree_page);
@@ -8348,6 +8624,7 @@ mod tests {
         let lookup_request = object_lookup.next_request().unwrap().unwrap();
         assert_eq!(lookup_request.offset(), object_tree_offset);
         let looked_up_object = object_lookup.consume(&object_tree_page).unwrap().unwrap();
+        ledger.close_tree(ref_closure).unwrap();
         assert_eq!(
             ledger.close_current_ref_bindings(),
             Err(RawStoreFormatError::IncompletePhysicalPageClaims)
@@ -8357,14 +8634,32 @@ mod tests {
             ..reference
         };
         assert_eq!(
-            ledger.observe_current_ref_binding(wrong_reference, looked_up_object),
+            ledger.observe_current_ref_relation(wrong_reference, looked_up_object, Some(claim),),
             Err(RawStoreFormatError::PhysicalPageClaimMismatch)
         );
         assert_eq!(ledger.observed_current_ref_bindings, 0);
+        assert_eq!(
+            ledger.observe_current_ref_relation(reference, looked_up_object, None),
+            Err(RawStoreFormatError::PhysicalPageClaimMismatch)
+        );
+        let wrong_domain_claim = RawStoreWalkedRefEntry {
+            domain_id: RawStoreDomainId::new(8).unwrap().claim_tree_domain_raw(),
+            ..claim
+        };
+        assert_eq!(
+            ledger.observe_current_ref_relation(
+                reference,
+                looked_up_object,
+                Some(wrong_domain_claim),
+            ),
+            Err(RawStoreFormatError::PhysicalPageClaimMismatch)
+        );
         ledger
-            .observe_current_ref_binding(reference, looked_up_object)
+            .observe_current_ref_relation(reference, looked_up_object, Some(claim))
             .unwrap();
-        ledger.close_tree(ref_closure).unwrap();
+        ledger
+            .observe_current_ref_relation(claim, looked_up_object, None)
+            .unwrap();
         ledger.close_current_ref_bindings().unwrap();
 
         let (walked_receipt, receipt_closure) =
@@ -8485,6 +8780,21 @@ mod tests {
             .finish_generation(selected, write_set_closure)
             .unwrap();
         let closure = admitted.physical_closure();
+        let relations = admitted.ref_relation_closure();
+        assert_eq!(relations.store_id(), proposed.store_id);
+        assert_eq!(relations.anchor_generation(), proposed.anchor_generation);
+        assert_eq!(
+            relations.committed_capacity_bytes(),
+            proposed.committed_capacity_bytes
+        );
+        assert_eq!(relations.object_root(), object_root);
+        assert_eq!(relations.ref_root(), ref_root);
+        assert_eq!(relations.business_ref_count(), 1);
+        assert_eq!(relations.object_claim_count(), 1);
+        assert_eq!(
+            relations.logical_charged_bytes(),
+            2 * RAW_STORE_PAGE_BYTES as u64
+        );
         assert_eq!(closure.store_id(), proposed.store_id);
         assert_eq!(closure.anchor_generation(), proposed.anchor_generation);
         assert_eq!(closure.transaction_offset(), transaction_offset);
@@ -8571,6 +8881,24 @@ mod tests {
         );
         assert_eq!(promoted_closure.live_pages(), 8);
         assert_eq!(promoted_closure.charged_pages(), 25);
+        let promoted_relations = promoted.ref_relation_closure();
+        assert_eq!(promoted_relations.store_id(), proposed.store_id);
+        assert_eq!(
+            promoted_relations.anchor_generation(),
+            recovery.proposed_anchor_generation()
+        );
+        assert_eq!(
+            promoted_relations.committed_capacity_bytes(),
+            proposed.committed_capacity_bytes
+        );
+        assert_eq!(promoted_relations.object_root(), object_root);
+        assert_eq!(promoted_relations.ref_root(), ref_root);
+        assert_eq!(promoted_relations.business_ref_count(), 1);
+        assert_eq!(promoted_relations.object_claim_count(), 1);
+        assert_eq!(
+            promoted_relations.logical_charged_bytes(),
+            2 * RAW_STORE_PAGE_BYTES as u64
+        );
         assert_eq!(promoted.physical.active_anchor_index, 0);
         assert_eq!(
             promoted.physical.selected_transaction_offset,
@@ -9064,6 +9392,77 @@ mod tests {
         assert_eq!(lookup.next_request().unwrap(), None);
 
         let mut missing = RawStoreObjectLookupVerifier::new(closure, [2; 32], CAPACITY).unwrap();
+        missing.consume(&root).unwrap();
+        assert_eq!(
+            missing.consume(&second),
+            Err(RawStoreFormatError::TreeLookupNotFound)
+        );
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn ref_lookup_follows_closed_root_and_finds_exact_internal_claim() {
+        const CAPACITY: u64 = 16 * 1024 * 1024;
+        let root_offset = RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64;
+        let first_offset = root_offset + RAW_STORE_PAGE_BYTES as u64;
+        let second_offset = first_offset + RAW_STORE_PAGE_BYTES as u64;
+        let domain = RawStoreDomainId::new(7).unwrap();
+        let business = ref_entry(domain.raw(), [1; 32], [3; 32], 9);
+        let claim = ref_entry(domain.claim_tree_domain_raw(), [3; 32], [3; 32], 1);
+        let second = tree_page_at(RawStoreTreeKind::Ref, 0, second_offset, None, &claim);
+        let second_digest = read_array(&second, RAW_STORE_PAGE_DIGEST_OFFSET);
+        let first = tree_page_at(
+            RawStoreTreeKind::Ref,
+            0,
+            first_offset,
+            Some((second_offset, second_digest)),
+            &business,
+        );
+        let first_digest = read_array(&first, RAW_STORE_PAGE_DIGEST_OFFSET);
+        let mut root_entries = [0u8; 160];
+        root_entries[..80].copy_from_slice(&internal_entry(
+            &business[..40],
+            first_offset,
+            first_digest,
+        ));
+        root_entries[80..].copy_from_slice(&internal_entry(
+            &claim[..40],
+            second_offset,
+            second_digest,
+        ));
+        let root = tree_page_at(RawStoreTreeKind::Ref, 1, root_offset, None, &root_entries);
+        let root_digest = read_array(&root, RAW_STORE_PAGE_DIGEST_OFFSET);
+        let mut walk = Box::new(RawStoreTreeClosureVerifier::new());
+        walk.begin(RawStoreTreeKind::Ref, root_offset, root_digest, CAPACITY)
+            .unwrap();
+        walk.consume(&root).unwrap();
+        walk.consume(&first).unwrap();
+        walk.consume(&second).unwrap();
+        let closure = walk.finish().unwrap();
+
+        let mut lookup = RawStoreRefLookupVerifier::new(
+            closure,
+            domain.claim_tree_domain_raw(),
+            [3; 32],
+            CAPACITY,
+        )
+        .unwrap();
+        assert_eq!(lookup.consume(&root).unwrap(), None);
+        let found = lookup.consume(&second).unwrap().unwrap();
+        assert_eq!(found.domain_id(), domain.claim_tree_domain_raw());
+        assert_eq!(found.ref_key(), [3; 32]);
+        assert_eq!(found.object_id(), [3; 32]);
+        assert_eq!(found.ref_sequence(), 1);
+        assert_eq!(found.root().offset(), root_offset);
+        assert_eq!(lookup.next_request().unwrap(), None);
+
+        let mut missing = RawStoreRefLookupVerifier::new(
+            closure,
+            domain.claim_tree_domain_raw(),
+            [2; 32],
+            CAPACITY,
+        )
+        .unwrap();
         missing.consume(&root).unwrap();
         assert_eq!(
             missing.consume(&second),

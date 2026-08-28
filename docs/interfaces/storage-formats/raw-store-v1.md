@@ -458,13 +458,20 @@ Ref/Object关系门现已进入共享核心。每个Ref leaf由完整root walk�
 接受完整Object tree closure，并沿root/child exact digest与严格递减level读取唯一B+tree路径，最多八页，
 不存在时失败而不是接受局部合法leaf。physical ledger按typed Ref key严格升序消费全部fact，要求lookup结果
 绑定current Object root且RawObjectId全等，并以current Ref leaf实际entry count关闭无缺口门。每张Ref leaf
-可在同一次root walk中逐entry完成lookup，不缓存全量Ref或对象索引，保持M1最坏
-`O(ref_count * tree_height)`；未来缓存不得改变验证结果。
+在完整tree closure后的第二遍root walk中逐entry完成关系lookup，不缓存全量Ref或对象索引，保持M1最坏
+`O(ref_count * tree_height)`和常数额外内存；未来缓存不得改变验证结果。
 
-本轮新增的claim key/value shape已经由leaf parser fail-closed，但“每个business Ref都有同域claim”还没有
-接入上述physical ledger关系门。它是下一mount切片的强制出口：在该关系与按claim重算domain logical charge都
-闭合前，promoted owner仍只能返回`ServiceUnavailable`，不得发布Ready。Release时的反向扫描同样以实际
-business Ref tree为authority，不能用未验证的内存计数绕过。
+claim关系使用同一棵Ref tree而不增加第五棵树，也不要求容量级索引。current Ref tree必须先完成一次完整
+anchor-rooted closure，关系验证再进行第二次完整leaf扫描：business entry通过closed Ref root对
+`(base_domain | 2^63, object_id)`执行exact lookup；internal claim则通过closed Object root执行exact lookup。
+两种lookup都严格重放唯一root-to-leaf digest路径，最多八页。ledger按第二遍的canonical key顺序消费每个entry，
+拒绝缺claim、跨domain claim、claim/object漂移、重复或漏项；每个claim把Object entry的
+`record_pages * 4096`一次性加入checked logical charge。最终relation closure绑定store、anchor generation、
+committed capacity、current Object/Ref root、business entry count、claim count和全domain logical charge
+总和。per-domain分布由Ref root本身承诺，格式不
+新增可漂移charge tree或摘要；运行时查询按domain claim range重算，可丢弃缓存不具authority。空Ref root产生
+双零count/charge。该closure完成以前，promoted owner仍只能返回`ServiceUnavailable`，不得发布Ready。
+Release时的反向扫描同样以实际business Ref tree为authority，不能用未验证的内存计数绕过。
 
 Receipt/transaction关系门也已进入共享核心。完整current Receipt root walk签发root-bound typed entry；
 ledger只在Receipt tree closure完成后消费exact一项，并核对selected transaction的domain、operation id、

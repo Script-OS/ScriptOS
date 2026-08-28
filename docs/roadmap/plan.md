@@ -3372,6 +3372,19 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   system-services 22项host测试及formal host/cross/ELF/debt门通过；Native package revision为
   `55dc0a07dee322c42f38d474fbafec1c58474b0b8060e2ac68023706e2144796`、image为565248 bytes、mapping仍为
   `3,4`。下一独立切片回到business Ref→同域claim关系与logical charge重建。
+- **Decision / Progress（2026-08-29，Ref/claim关系与logical charge closure）**：mount不建立第五棵树或
+  持久charge索引。current Ref tree先完成anchor-rooted closure，随后第二遍按canonical key扫描；每个
+  business Ref用同一closed Ref root对`(base_domain|2^63, object_id)`执行最多八页的exact lookup，每个
+  internal claim则命中closed current Object root并按`record_pages*4096`一次计费。ledger拒绝缺claim、
+  跨domain claim、claim/object漂移、重复/漏项及分类计数漂移；`RawStoreRefRelationClosure`绑定store、anchor
+  generation、committed capacity、Object/Ref roots、business/claim counts与全domain logical charge总和。
+  per-domain分布继续由Ref root承诺，`DescribeCapacity`后续按调用domain的连续claim range重算，可丢弃缓存
+  不具authority。formatter产生空relation closure，Open/RecoverOpen durable promotion保留roots/counts/
+  charge但更新generation。第二十五切片已接入production raw-store root的双遍扫描与typed Ref lookup；shared
+  174、packaging 32、runtime-native 3、system-services 22项host测试及formal host/cross/ELF/debt门通过，
+  Native package revision为
+  `48a6b245b111b36d4a2aedff8491504dd6982eb72e13a898defb15d9922f24a5`、image为573440 bytes、mapping仍为
+  `3,4`。下一切片进入长期generation owner和按需Object/Ref读取，不提前发布Ready。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
