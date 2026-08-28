@@ -258,6 +258,14 @@ anchor页和仅base可达页不进入write-set。这样write-set既不能夹带u
 已经由current root发布的新页；上一generation的base tree在下一次transaction替换以后才退出live并转为
 charged garbage，后续仍要经过reclaim transaction才能返还charge。
 
+共享核心现已实现ledger的第一段：调用方必须提供与committed segment count全等的scratch，每个segment
+entry保持在512-byte硬上限内；allocation verifier不再只看leaf，而是消费绑定selected root的每一个
+walked Allocation page，把实际offset/generation/role写入ledger，再与全部segment header和逐段live count
+闭合。重复current claim、scratch长短漂移、tree/header generation漂移与逐段live缺口都会失败且不能只靠
+全局总数抵消。generation 1 formatter因此可以产出独立physical-page closure；非formatter generation仍须
+接入selected transaction、base/current其他tree与indexed object record，当前fact不能升级为一般mount
+Ready。
+
 B+tree key不能对little-endian原始40 bytes直接做字典序；统一使用tree-specific tuple comparator：数值字段
 按解码后的u64、opaque id/key按bytes比较。页内排序、separator与walker range共享同一实现，确保segment或
 operation跨越255/256时不会把合法顺序误判或接受反序。

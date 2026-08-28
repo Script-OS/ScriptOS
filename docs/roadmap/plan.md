@@ -3235,6 +3235,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   transaction的base trees；`live_pages`是current roots/object records/transaction与base tree pages的并集，
   base-only object record不形成旧snapshot。write-set精确等于current-only tree pages、current/base object
   entry merge得到的新record pages与本generation新header，禁止另建持久manifest或概率集合。
+  ledger第一实现切片已把allocation verifier改为消费exact segment-count caller scratch和selected-root全部
+  internal/leaf walked pages，逐段闭合header generation、实际claim与live count；重复页、scratch漂移、
+  tree/header generation漂移失败。formatter generation 1现可完成physical-page closure；下一切片把
+  selected transaction和base/current其他tree作为typed claim接入，再实现object-entry/header binding。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

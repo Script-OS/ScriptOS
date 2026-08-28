@@ -75,6 +75,10 @@ pub enum RawStoreFormatError {
     AllocationIndexMismatch,
     AllocationHeaderMismatch,
     AllocationChargeMismatch,
+    AllocationScratchMismatch,
+    PhysicalPageClaimMismatch,
+    PhysicalPageClaimDuplicate,
+    IncompletePhysicalPageClaims,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1704,10 +1708,233 @@ impl RawStoreSegmentHeaderView {
 }
 
 #[cfg(feature = "raw-store-format")]
+const RAW_STORE_SEGMENT_DATA_PAGE_COUNT: usize =
+    RAW_STORE_SEGMENT_BYTES as usize / RAW_STORE_PAGE_BYTES - 1;
+#[cfg(feature = "raw-store-format")]
+const RAW_STORE_PAGE_CLAIM_ROLE_MASK: u8 = 0x07;
+#[cfg(feature = "raw-store-format")]
+const RAW_STORE_PAGE_CLAIM_CURRENT: u8 = 0x08;
+#[cfg(feature = "raw-store-format")]
+const RAW_STORE_PAGE_ROLE_ALLOCATION_TREE: u8 = 1;
+
+/// Caller-owned, authority-free scratch for one committed physical segment.
+///
+/// This is an implementation type, not a stable wire layout. Callers may only initialize it with
+/// `EMPTY`; the verifier overwrites every entry before admitting a mount generation.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreSegmentPageLedger {
+    segment_generation: u64,
+    activated_anchor_generation: u64,
+    header_digest: [u8; 32],
+    expected_live_pages: u16,
+    expected_charged_pages: u16,
+    observed_live_pages: u16,
+    state: u8,
+    inventory_present: bool,
+    claims: [u8; RAW_STORE_SEGMENT_DATA_PAGE_COUNT],
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreSegmentPageLedger {
+    pub const EMPTY: Self = Self {
+        segment_generation: 0,
+        activated_anchor_generation: 0,
+        header_digest: [0; 32],
+        expected_live_pages: 0,
+        expected_charged_pages: 0,
+        observed_live_pages: 0,
+        state: 0,
+        inventory_present: false,
+        claims: [0; RAW_STORE_SEGMENT_DATA_PAGE_COUNT],
+    };
+
+    pub const fn segment_generation(&self) -> u64 {
+        self.segment_generation
+    }
+
+    pub const fn expected_live_pages(&self) -> u16 {
+        self.expected_live_pages
+    }
+
+    pub const fn observed_live_pages(&self) -> u16 {
+        self.observed_live_pages
+    }
+}
+
+/// Exact physical-page union for one formatter generation. It is not a mount-ready receipt.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStorePhysicalPageClosure {
+    anchor_generation: u64,
+    segment_count: u64,
+    live_pages: u64,
+    charged_pages: u64,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStorePhysicalPageClosure {
+    pub const fn anchor_generation(self) -> u64 {
+        self.anchor_generation
+    }
+
+    pub const fn segment_count(self) -> u64 {
+        self.segment_count
+    }
+
+    pub const fn live_pages(self) -> u64 {
+        self.live_pages
+    }
+
+    pub const fn charged_pages(self) -> u64 {
+        self.charged_pages
+    }
+}
+
+/// Generation-local physical page ledger. It owns no I/O, memory or mount authority.
+#[cfg(feature = "raw-store-format")]
+pub struct RawStorePhysicalPageLedger<'scratch> {
+    anchor: RawStoreAnchor,
+    segments: &'scratch mut [RawStoreSegmentPageLedger],
+    observed_live_pages: u64,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
+    fn new(
+        anchor: RawStoreAnchor,
+        segments: &'scratch mut [RawStoreSegmentPageLedger],
+    ) -> Result<Self, RawStoreFormatError> {
+        let segment_count =
+            (anchor.committed_capacity_bytes - RAW_STORE_ARENA_OFFSET) / RAW_STORE_SEGMENT_BYTES;
+        if usize::try_from(segment_count).ok() != Some(segments.len()) {
+            return Err(RawStoreFormatError::AllocationScratchMismatch);
+        }
+        segments.fill(RawStoreSegmentPageLedger::EMPTY);
+        Ok(Self {
+            anchor,
+            segments,
+            observed_live_pages: 0,
+        })
+    }
+
+    fn claim_current_allocation_tree(
+        &mut self,
+        page: RawStoreTreePageView<'_>,
+    ) -> Result<(), RawStoreFormatError> {
+        let relative = page
+            .self_offset()
+            .checked_sub(RAW_STORE_ARENA_OFFSET)
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        let segment_index = relative / RAW_STORE_SEGMENT_BYTES;
+        let page_index = (relative % RAW_STORE_SEGMENT_BYTES) / RAW_STORE_PAGE_BYTES as u64;
+        if page_index == 0 || page_index as usize > RAW_STORE_SEGMENT_DATA_PAGE_COUNT {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        let segment = self
+            .segments
+            .get_mut(segment_index as usize)
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        if segment.segment_generation != 0
+            && segment.segment_generation != page.segment_generation()
+        {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        let claim = &mut segment.claims[page_index as usize - 1];
+        if *claim & RAW_STORE_PAGE_CLAIM_ROLE_MASK != 0 {
+            if *claim & RAW_STORE_PAGE_CLAIM_ROLE_MASK != RAW_STORE_PAGE_ROLE_ALLOCATION_TREE {
+                return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+            }
+            return Err(RawStoreFormatError::PhysicalPageClaimDuplicate);
+        }
+        let next_segment_live = segment
+            .observed_live_pages
+            .checked_add(1)
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        if segment.inventory_present && next_segment_live > segment.expected_live_pages {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        let next_total_live = self
+            .observed_live_pages
+            .checked_add(1)
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+
+        segment.segment_generation = page.segment_generation();
+        segment.observed_live_pages = next_segment_live;
+        *claim = RAW_STORE_PAGE_ROLE_ALLOCATION_TREE | RAW_STORE_PAGE_CLAIM_CURRENT;
+        self.observed_live_pages = next_total_live;
+        Ok(())
+    }
+
+    fn record_inventory(
+        &mut self,
+        expected: RawStoreAllocationLeafExpectation,
+        header: RawStoreSegmentHeaderView,
+    ) -> Result<(), RawStoreFormatError> {
+        let segment = self
+            .segments
+            .get_mut(expected.segment_index as usize)
+            .ok_or(RawStoreFormatError::AllocationIndexMismatch)?;
+        if segment.inventory_present
+            || segment.segment_generation != 0
+                && segment.segment_generation != expected.segment_generation
+            || segment.observed_live_pages > expected.live_pages as u16
+        {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+
+        segment.segment_generation = expected.segment_generation;
+        segment.activated_anchor_generation = header.activated_anchor_generation();
+        segment.header_digest = expected.header_digest;
+        segment.expected_live_pages = expected.live_pages as u16;
+        segment.expected_charged_pages = expected.charged_pages as u16;
+        segment.state = expected.state as u8;
+        segment.inventory_present = true;
+        Ok(())
+    }
+
+    pub fn finish_formatter(self) -> Result<RawStorePhysicalPageClosure, RawStoreFormatError> {
+        if self.anchor.anchor_generation != 1
+            || self.anchor.last_transaction_offset != 0
+            || self.anchor.object_root_offset != 0
+            || self.anchor.ref_root_offset != 0
+            || self.anchor.receipt_root_offset != 0
+        {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        let mut charged_pages = 0u64;
+        for segment in self.segments.iter() {
+            if !segment.inventory_present
+                || segment.observed_live_pages != segment.expected_live_pages
+            {
+                return Err(RawStoreFormatError::IncompletePhysicalPageClaims);
+            }
+            charged_pages = charged_pages
+                .checked_add(u64::from(segment.expected_charged_pages))
+                .ok_or(RawStoreFormatError::AllocationChargeMismatch)?;
+        }
+        Ok(RawStorePhysicalPageClosure {
+            anchor_generation: self.anchor.anchor_generation,
+            segment_count: self.segments.len() as u64,
+            live_pages: self.observed_live_pages,
+            charged_pages,
+        })
+    }
+}
+
+#[cfg(feature = "raw-store-format")]
+impl Drop for RawStorePhysicalPageLedger<'_> {
+    fn drop(&mut self) {
+        self.segments.fill(RawStoreSegmentPageLedger::EMPTY);
+    }
+}
+
+#[cfg(feature = "raw-store-format")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RawStoreAllocationLeafExpectation {
     segment_index: u64,
     segment_generation: u64,
+    state: RawStoreSegmentState,
     live_pages: u32,
     charged_pages: u32,
     header_digest: [u8; 32],
@@ -1766,37 +1993,47 @@ impl RawStoreAllocationClosure {
     }
 }
 
-/// Constant-memory join between selected allocation leaves and immutable segment headers.
+/// Fixed-journal join between selected allocation leaves, immutable segment headers and the
+/// caller-owned capacity-bounded physical-page ledger.
 #[cfg(feature = "raw-store-format")]
-pub struct RawStoreAllocationClosureVerifier {
+pub struct RawStoreAllocationClosureVerifier<'scratch> {
     anchor: RawStoreAnchor,
     segment_count: u64,
     next_segment_index: u64,
     total_live_pages: u64,
     total_charged_pages: u64,
+    observed_tree_pages: u64,
+    observed_leaf_pages: u64,
     pending: [Option<RawStoreAllocationLeafExpectation>; RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES],
     pending_count: usize,
     pending_next: usize,
+    physical: RawStorePhysicalPageLedger<'scratch>,
 }
 
 #[cfg(feature = "raw-store-format")]
-impl RawStoreAllocationClosureVerifier {
-    pub fn new(selection: RawStoreAnchorSelection) -> Self {
+impl<'scratch> RawStoreAllocationClosureVerifier<'scratch> {
+    pub fn new(
+        selection: RawStoreAnchorSelection,
+        scratch: &'scratch mut [RawStoreSegmentPageLedger],
+    ) -> Result<Self, RawStoreFormatError> {
         let anchor = selection.anchor();
-        Self {
+        Ok(Self {
             anchor,
             segment_count: (anchor.committed_capacity_bytes - RAW_STORE_ARENA_OFFSET)
                 / RAW_STORE_SEGMENT_BYTES,
             next_segment_index: 0,
             total_live_pages: 0,
             total_charged_pages: 0,
+            observed_tree_pages: 0,
+            observed_leaf_pages: 0,
             pending: [None; RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES],
             pending_count: 0,
             pending_next: 0,
-        }
+            physical: RawStorePhysicalPageLedger::new(anchor, scratch)?,
+        })
     }
 
-    pub fn observe_leaf_page(
+    pub fn observe_tree_page(
         &mut self,
         walked: RawStoreWalkedTreePage<'_>,
     ) -> Result<(), RawStoreFormatError> {
@@ -1810,9 +2047,13 @@ impl RawStoreAllocationClosureVerifier {
                 &self.anchor.allocation_root_digest,
             )
             || page.kind() != RawStoreTreeKind::Allocation
-            || page.level() != 0
         {
             return Err(RawStoreFormatError::AllocationWrongState);
+        }
+        if page.level() != 0 {
+            self.physical.claim_current_allocation_tree(page)?;
+            self.observed_tree_pages += 1;
+            return Ok(());
         }
         let entry_count = page.entry_count() as usize;
         if entry_count > RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES
@@ -1830,19 +2071,24 @@ impl RawStoreAllocationClosureVerifier {
             }
         }
 
-        self.pending.fill(None);
+        let mut pending = [None; RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES];
         for index in 0..entry_count {
             let entry = page.entry(index);
-            self.pending[index] = Some(RawStoreAllocationLeafExpectation {
+            pending[index] = Some(RawStoreAllocationLeafExpectation {
                 segment_index: read_u64(entry, 0),
                 segment_generation: read_u64(entry, 40),
+                state: RawStoreSegmentState::from_raw(entry[48])?,
                 live_pages: read_u32(entry, 56),
                 charged_pages: read_u32(entry, 60),
                 header_digest: read_array(entry, 64),
             });
         }
+        self.physical.claim_current_allocation_tree(page)?;
+        self.pending = pending;
         self.pending_count = entry_count;
         self.pending_next = 0;
+        self.observed_tree_pages += 1;
+        self.observed_leaf_pages += 1;
         Ok(())
     }
 
@@ -1886,6 +2132,7 @@ impl RawStoreAllocationClosureVerifier {
             .total_charged_pages
             .checked_add(u64::from(expected.charged_pages))
             .ok_or(RawStoreFormatError::AllocationChargeMismatch)?;
+        self.physical.record_inventory(expected, header)?;
 
         self.total_live_pages = total_live_pages;
         self.total_charged_pages = total_charged_pages;
@@ -1900,9 +2147,15 @@ impl RawStoreAllocationClosureVerifier {
     }
 
     pub fn finish(
-        &self,
+        self,
         tree: RawStoreTreeClosure,
-    ) -> Result<RawStoreAllocationClosure, RawStoreFormatError> {
+    ) -> Result<
+        (
+            RawStoreAllocationClosure,
+            RawStorePhysicalPageLedger<'scratch>,
+        ),
+        RawStoreFormatError,
+    > {
         if self.pending_next != self.pending_count
             || self.next_segment_index != self.segment_count
             || tree.kind() != RawStoreTreeKind::Allocation
@@ -1911,6 +2164,8 @@ impl RawStoreAllocationClosureVerifier {
                 &tree.root_digest(),
                 &self.anchor.allocation_root_digest,
             )
+            || self.observed_tree_pages != tree.page_count()
+            || self.observed_leaf_pages != tree.leaf_count()
         {
             return Err(RawStoreFormatError::IncompleteTree);
         }
@@ -1927,16 +2182,19 @@ impl RawStoreAllocationClosureVerifier {
         if charged_bytes != self.anchor.charged_bytes {
             return Err(RawStoreFormatError::AllocationChargeMismatch);
         }
-        Ok(RawStoreAllocationClosure {
-            allocation_root: RawStoreRootPair {
-                offset: tree.root_offset(),
-                digest: tree.root_digest(),
+        Ok((
+            RawStoreAllocationClosure {
+                allocation_root: RawStoreRootPair {
+                    offset: tree.root_offset(),
+                    digest: tree.root_digest(),
+                },
+                segment_count: self.segment_count,
+                live_pages: self.total_live_pages,
+                charged_pages: self.total_charged_pages,
+                charged_bytes,
             },
-            segment_count: self.segment_count,
-            live_pages: self.total_live_pages,
-            charged_pages: self.total_charged_pages,
-            charged_bytes,
-        })
+            self.physical,
+        ))
     }
 }
 
@@ -3716,8 +3974,10 @@ mod tests {
         let walked = tree.consume(&root_page).unwrap();
         let tree_closure = tree.finish().unwrap();
 
-        let mut allocation = RawStoreAllocationClosureVerifier::new(selection);
-        allocation.observe_leaf_page(walked).unwrap();
+        let mut scratch = [RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+        let mut allocation =
+            RawStoreAllocationClosureVerifier::new(selection, &mut scratch).unwrap();
+        allocation.observe_tree_page(walked).unwrap();
         let first_request = allocation.next_header_request().unwrap();
         assert_eq!(first_request.offset(), RAW_STORE_ARENA_OFFSET);
         assert_eq!(
@@ -3729,12 +3989,90 @@ mod tests {
             allocation.consume_header(header).unwrap();
         }
         assert_eq!(allocation.next_header_request(), None);
-        let closure = allocation.finish(tree_closure).unwrap();
+        let (closure, physical) = allocation.finish(tree_closure).unwrap();
         assert_eq!(closure.segment_count(), SEGMENTS as u64);
         assert_eq!(closure.live_pages(), 1);
         assert_eq!(closure.charged_pages(), SEGMENTS as u64 + 1);
         assert_eq!(closure.charged_bytes(), anchor.charged_bytes);
         assert_eq!(closure.allocation_root().digest(), root_digest);
+        let physical = physical.finish_formatter().unwrap();
+        assert_eq!(physical.anchor_generation(), 1);
+        assert_eq!(physical.segment_count(), SEGMENTS as u64);
+        assert_eq!(physical.live_pages(), 1);
+        assert_eq!(physical.charged_pages(), SEGMENTS as u64 + 1);
+        assert!(scratch
+            .iter()
+            .all(|segment| *segment == RawStoreSegmentPageLedger::EMPTY));
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn physical_page_ledger_requires_exact_bounded_scratch_and_rejects_duplicate_claims() {
+        assert!(core::mem::size_of::<RawStoreSegmentPageLedger>() <= 512);
+
+        let anchor_page = formatter_anchor().encode().unwrap();
+        let selection =
+            select_newest_anchor(&anchor_page, &[0; RAW_STORE_PAGE_BYTES], geometry()).unwrap();
+        let mut short = [RawStoreSegmentPageLedger::EMPTY; 14];
+        assert!(matches!(
+            RawStoreAllocationClosureVerifier::new(selection, &mut short),
+            Err(RawStoreFormatError::AllocationScratchMismatch)
+        ));
+
+        let page = tree_page(
+            RawStoreTreeKind::Allocation,
+            0,
+            &allocation_entry(0, 1, RawStoreSegmentState::Active, 1, 2, [0x41; 32]),
+        );
+        let view = RawStoreTreePageView::parse(&page, 16 * 1024 * 1024).unwrap();
+        let mut scratch = [RawStoreSegmentPageLedger::EMPTY; 15];
+        let mut ledger = RawStorePhysicalPageLedger::new(formatter_anchor(), &mut scratch).unwrap();
+        ledger.claim_current_allocation_tree(view).unwrap();
+        assert_eq!(
+            ledger.claim_current_allocation_tree(view),
+            Err(RawStoreFormatError::PhysicalPageClaimDuplicate)
+        );
+        assert_eq!(ledger.segments[0].observed_live_pages(), 1);
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn physical_page_ledger_rejects_tree_and_inventory_generation_drift() {
+        let header = segment_header_page([0x51; 32], 0, 1, 0, 1);
+        let entry = allocation_entry(
+            0,
+            1,
+            RawStoreSegmentState::Active,
+            1,
+            2,
+            read_array(&header, RAW_STORE_PAGE_DIGEST_OFFSET),
+        );
+        let mut page = tree_page(RawStoreTreeKind::Allocation, 0, &entry);
+        put_u64(&mut page, 24, 2);
+        let digest = raw_store_tree_page_digest(RawStoreTreeKind::Allocation, &page).unwrap();
+        page[RAW_STORE_PAGE_DIGEST_OFFSET..].copy_from_slice(&digest);
+        let view = RawStoreTreePageView::parse(&page, 16 * 1024 * 1024).unwrap();
+
+        let mut scratch = [RawStoreSegmentPageLedger::EMPTY; 15];
+        let mut ledger = RawStorePhysicalPageLedger::new(formatter_anchor(), &mut scratch).unwrap();
+        ledger.claim_current_allocation_tree(view).unwrap();
+        let expected = RawStoreAllocationLeafExpectation {
+            segment_index: 0,
+            segment_generation: 1,
+            state: RawStoreSegmentState::Active,
+            live_pages: 1,
+            charged_pages: 2,
+            header_digest: read_array(&header, RAW_STORE_PAGE_DIGEST_OFFSET),
+        };
+        assert_eq!(
+            ledger.record_inventory(
+                expected,
+                RawStoreSegmentHeaderView::parse(&header, 16 * 1024 * 1024).unwrap(),
+            ),
+            Err(RawStoreFormatError::PhysicalPageClaimMismatch)
+        );
+        assert_eq!(ledger.segments[0].segment_generation(), 2);
+        assert_eq!(ledger.segments[0].expected_live_pages(), 0);
     }
 
     #[cfg(feature = "raw-store-format")]
@@ -3774,9 +4112,12 @@ mod tests {
         let wrong_root_page = formatter_anchor().encode().unwrap();
         let wrong_root_selection =
             select_newest_anchor(&wrong_root_page, &[0; RAW_STORE_PAGE_BYTES], geometry()).unwrap();
-        let mut wrong_root = RawStoreAllocationClosureVerifier::new(wrong_root_selection);
+        let mut wrong_root_scratch = [RawStoreSegmentPageLedger::EMPTY; 15];
+        let mut wrong_root =
+            RawStoreAllocationClosureVerifier::new(wrong_root_selection, &mut wrong_root_scratch)
+                .unwrap();
         assert_eq!(
-            wrong_root.observe_leaf_page(walked),
+            wrong_root.observe_tree_page(walked),
             Err(RawStoreFormatError::AllocationWrongState)
         );
 
@@ -3785,9 +4126,10 @@ mod tests {
         let anchor_page = anchor.encode().unwrap();
         let selection =
             select_newest_anchor(&anchor_page, &[0; RAW_STORE_PAGE_BYTES], geometry()).unwrap();
-        let mut verifier = RawStoreAllocationClosureVerifier::new(selection);
+        let mut scratch = [RawStoreSegmentPageLedger::EMPTY; 15];
+        let mut verifier = RawStoreAllocationClosureVerifier::new(selection, &mut scratch).unwrap();
         assert_eq!(
-            verifier.observe_leaf_page(walked),
+            verifier.observe_tree_page(walked),
             Err(RawStoreFormatError::AllocationIndexMismatch)
         );
         assert_eq!(verifier.next_header_request(), None);

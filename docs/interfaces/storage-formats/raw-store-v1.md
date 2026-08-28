@@ -366,6 +366,12 @@ base tree page是write-set差分证据并计live；base object leaf中的record�
 offset/digest并集；transaction自身、anchor和base-only page排除。联合账本最终按segment得到的live并集
 必须逐项等于allocation leaf `live_pages`，仅总和相等不构成closure。
 
+当前共享实现已要求allocation verifier取得exact segment-count scratch，并把同一selected-root walk的全部
+Allocation internal/leaf page先按offset与generation登记，再逐segment吸收header/inventory facts；漏页由
+tree closure page/leaf count拒绝，重复claim和tree/header generation drift由physical ledger拒绝。只有
+无transaction、无业务root的formatter generation 1可以在这一阶段完成physical closure；其他generation
+必须等待上述current/base/object typed claim全部进入同一ledger。
+
 cleaning必须先把所有reachable内容复制并建立新roots；新anchor durable后，后续独立transaction才能把
 旧segment转Free。任何root/transaction/reader仍引用旧offset时都不能重用。M1允许只实现分配轮转而不实现
 cleaning，但格式parser与状态机必须保留上述约束，不能把Sealed segment静默覆盖。
