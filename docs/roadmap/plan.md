@@ -3486,10 +3486,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   SYSTEM revision为`8fdc00dc32f6c3247e222ac3311dffceb20206373ba3b2f39c6bfb5d97d96814`、image为
   569344 bytes、mapping仍为`3,4`。尚未分配offset、渲染新页或联动Allocation tree；下一切片由整事务owner
   消费shape并确定所有business tree placement。
-- **Debt（2026-08-29，shared单特性测试cfg）**：`cargo test -p shared --features raw-store-format`会因
-  `system_boot`测试引用仅在`boot-handoff`下存在的raw-store boot-domain symbols而编译失败；生产组合
-  `boot-handoff,raw-store-format`与formal ABI门均为绿色。该项只需独立校正test cfg/feature声明，不改变
-  storage格式或运行时设计，禁止夹带进COW authoring提交。
+- **Progress（2026-08-29，shared单特性测试cfg收口）**：`system_boot`中仅属于`boot-handoff`的
+  raw-store boot-domain断言已精确回收到该feature域；`raw-store-format`单特性158项、
+  `boot-handoff,raw-store-format`组合171项均通过。该修复没有改变storage格式、运行时设计或生产符号。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

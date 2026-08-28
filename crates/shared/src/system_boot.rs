@@ -1035,15 +1035,18 @@ mod tests {
         assert_eq!(C3_IDENTITY_ROOT_INDEX, 7);
         assert_eq!(C3_CREDENTIAL_ROOT_INDEX, 8);
         assert_eq!(C3_BOOTSTRAP_ASSEMBLER_ROOT_INDEX, 9);
-        assert!(raw_store_boot_domain_bindings_are_canonical(
-            &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS
-        ));
-        assert_eq!(RAW_STORE_BOOT_DOMAIN_POLICY_REVISION, 1);
-        assert_eq!(
-            C3_RAW_STORE_BOOT_DOMAIN_BINDINGS
-                .map(|binding| (binding.root_role_id, binding.domain.raw())),
-            [(7, 1), (8, 2), (9, 3), (10, 4)]
-        );
+        #[cfg(feature = "boot-handoff")]
+        {
+            assert!(raw_store_boot_domain_bindings_are_canonical(
+                &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS
+            ));
+            assert_eq!(RAW_STORE_BOOT_DOMAIN_POLICY_REVISION, 1);
+            assert_eq!(
+                C3_RAW_STORE_BOOT_DOMAIN_BINDINGS
+                    .map(|binding| (binding.root_role_id, binding.domain.raw())),
+                [(7, 1), (8, 2), (9, 3), (10, 4)]
+            );
+        }
         assert_eq!(RAW_STORE_BLOCK_READ_PROFILE_KEY.raw(), 1);
         assert_eq!(RAW_STORE_BLOCK_WRITE_PROFILE_KEY.raw(), 2);
         assert_eq!(RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, 1);
