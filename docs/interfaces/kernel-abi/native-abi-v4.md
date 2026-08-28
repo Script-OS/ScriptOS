@@ -940,7 +940,7 @@ schema/digest 做全等复核。窗口必须是 sealed `RO+NX`、仅当前 MM �
 fallback。完整 stream revision/record schema 属于 boot-memory import storage interface，见
 [`memory-service.md`](../../architecture/system-services/memory-service.md)，不得从 Rust struct layout推导。
 
-#### MemoryControl v2（D127）
+#### MemoryControl v3（D127）
 
 `MemoryControl=20` 是 exact SYSTEM MM 的 root-pinned runtime kernel-control capability；它与
 one-shot `BootMemoryHandoff=32` 是两个对象。boot initial-handle storage schema 以独立的
@@ -953,14 +953,16 @@ MemoryControl handle 不能经普通 meta Close/Restrict/Duplicate 操纵，也�
 Move/Delegate/DelegateExact/Borrow。MM 退出走 `ProcessExitDeclare`；generation teardown/replacement由内核先使其
 Revoking、拒绝新 mutation，再完成 layout/pager/device closure。M1 不支持原地 replacement。
 
-v2 interface固定，不保留v1 decoder或operation-set alias：
+v3 interface固定，直接取代v2；不保留v1/v2 decoder或operation-set alias。v3没有把ordinary
+bulk变成ambient map能力，只增加一条由SYSTEM MM提交已经选定之provider projection的联合发布操作：
 
 ```text
-InterfaceId              [0x534f_534d_454d_4354, 0x0000_0000_0000_0002]
-InterfaceRevision        2
-OperationSetId           0x534f_534d_4354_0002
-rights                   Project=bit0, Cancel=bit1, Observe=bit2, Acknowledge=bit3, PublishPinnedDmaWindow=bit4
-known-rights mask        0x0000_0000_0000_001f
+InterfaceId              [0x534f_534d_454d_4354, 0x0000_0000_0000_0003]
+InterfaceRevision        3
+OperationSetId           0x534f_534d_4354_0003
+rights                   Project=bit0, Cancel=bit1, Observe=bit2, Acknowledge=bit3,
+                         PublishPinnedDmaWindow=bit4, PublishBulkBufferWindow=bit5
+known-rights mask        0x0000_0000_0000_003f
 ```
 
 所有 operation 使用 `a7=0 cap_invoke`、Blocking、inline=0、attachment=0、有限
@@ -989,6 +991,7 @@ Snapshot/Close和Endpoint短wait完成`RuntimeContract`预检，但不得调用�
 | `ObserveDeviceLayoutReservation` | 3/bit2 | 2 words：AS identity、reservation | `a1=phase`、`a2=attachment identity`、`a3=DeviceMappingId` |
 | `AcknowledgeDeviceLayoutRelease` | 4/bit3 | 2 words：AS identity、reservation | 全零 |
 | `PublishPinnedDmaWindow` | 5/bit4 | 4 words：target AS identity、target Process identity、request id、`DmaWindowProfileKey` | `a1=provider-local BufferHandle`、`a2=GVA`、`a3=length` |
+| `PublishBulkBufferWindow` | 6/bit5 | 6 words：owner AS identity、owner Process identity、request id、`BulkBufferProfileKey`、provider `VirtualLayoutReservationId`、provider GVA | `a1=provider-local BufferHandle`、`a2=owner GVA`、`a3=length` |
 
 reservation 使用既有 nonzero `slot:32 + generation:32` 编码。Project 的 GVA/length必须4KiB对齐、
 checked range完整，flags除bit0外为零；一次 operation 的 schema units定义为`length/4KiB`，不得超过
@@ -1017,6 +1020,29 @@ ceiling漂移都视为authority state损坏。成功handle属于MM的provider-si
 仅用于IPC DelegateExact的depth=1 `Buffer.BindDma` grant；MM不能读取window，也不能以自己的Process调用
 Device BindDma。MM通过SystemMemory Reply把它DelegateExact给exact sender，result cancel/未Take只释放
 本次reservation，不销毁该pin或MM reference。
+
+`PublishBulkBufferWindow`同样不接受调用应用提供的地址。应用对SystemMemory只提交nonzero request id和
+`BulkBufferProfileKey`；SYSTEM MM从sealed machine profile与active import registry解析owner mapping、
+exact Endpoint client及其唯一live provider Process/AddressSpace，在provider的LayoutWindow中随机选择
+runtime GVA，并先在自己的`VirtualLayoutRegistry`中封存nonzero reservation。随后v3 operation把exact
+owner identity、request/profile和MM已经选定的provider reservation/GVA送入kernel。provider Process、
+AddressSpace、mapping长度、owner mapping、Endpoint generation、custody mode和Buffer rights全部由kernel
+从profile/handle graph重新派生，descriptor不能覆盖；provider reservation只能选择同一派生AddressSpace，
+且必须是页对齐、完整落在其LayoutWindow、与已发布mapping/guard不相交的新generation-local identity。
+
+kernel在同一短生命事务中联合核对owner已驻留页、provider layout、InitialHandleTable中的exact Endpoint
+client、StartAfter ancestry、双方Live StartFact与profile digest；随后才建立provider MappingRecord/PTE
+projection，并铸造绑定该Endpoint generation和`ReadBorrowed`或`WriteTransferred` mode的普通Buffer。
+任一步失败都不能留下单边PTE、mapping、Buffer、handle或custody事实。相同
+`(BootGeneration,owner Process,request id,profile key)`只恢复首次的reservation/GVA/ObjectRef/grant；换
+reservation、provider GVA、profile字段或owner identity必须stale且零副作用。SYSTEM MM对同一请求不得因
+回复丢失重新选址，也不得滚动延长deadline/budget。成功返回的MM-local handle只是一份depth=1
+provisioning reference；MM通过SystemMemory Reply执行`DelegateExact`，不能读取/写入数据或改造grant。
+
+这条operation的存在不让kernel选择地址，也不让SYSTEM MM凭空指定provider。SYSTEM MM是placement policy
+owner，kernel是PTE、resident identity、Endpoint binding与Buffer custody的最终机械执行者；只有二者的
+事实全等时才线性化。若sealed policy target projection尚未进入MM import registry，operation必须
+`WrongState`/fail closed，不能从静态machine table或调用者payload补出第二条旁路。
 
 kernel route 必须先解析 caller table 中 exact type20 object，再全等验证 current sealed caller、Live
 StartFact、MM Process/LifecycleEpoch/AddressSpace、BootGeneration、MemoryControlEpoch 与 Active state，

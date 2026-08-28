@@ -770,7 +770,7 @@ acknowledgement 前，普通 placement
 和 D90 都继续被该 reservation 阻塞。尚未消费的 `DeviceReserved` 只能由 SYSTEM MM 显式取消并先进入
 `Released`，Device/driver 失败路径不得代签释放。
 
-观察/确认同样走MemoryControl v2，而不是读取kernel内部表或相信Device provider回报。`Observe`在
+观察/确认同样走MemoryControl v3，而不是读取kernel内部表或相信Device provider回报。`Observe`在
 Prepared/DeviceLive/DeviceClosing时返回exact attachment+mapping identity，在DeviceReserved/Released
 时返回零identity；ack后同generation丢回复重试由last-release tombstone精确成功。错误AddressSpace、
 reservation generation或control epoch都失败，不得因为raw slot相同而命中。
@@ -870,7 +870,7 @@ MM-backed Buffer 是 MemoryObject 的 exact window；当前内核 inline `Buffer
 M1 boot-critical driver的第一份Buffer不走通用匿名分配，也不从control Buffer升级。block/rng package
 必须各自留出machine policy批准的完整`ZeroedPrivate`专用mapping；driver StartCommit以后、Ready以前，
 它以nonzero request id和`DmaWindowProfileKey`调用SystemMemory `AcquirePinnedDmaWindow`。SYSTEM MM从
-authenticated sender和import registry定位exact mapping，MemoryControl v2再联合resident authority、
+authenticated sender和import registry定位exact mapping，MemoryControl v3再联合resident authority、
 本代唯一DeviceGenerationOwner、target driver/device与HiveBase backing pin铸造DmaWindow Buffer。reply只Delegate
 `Buffer.BindDma`，不传pin id、page list或物理地址。provider保留同一object reference用于result丢失重试，
 所以相同request不会创建第二pin；旧`SOSMMDLY/v1`、caller自报BSS range、boot-private queue backing和

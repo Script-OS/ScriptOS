@@ -268,9 +268,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   crate-private“trusted MM adapter”，不能证明生产caller。直接推进Native ABI到revision 4并分配
   `HandleType::MemoryControl=20`；boot storage另增`BootHandleSourceKind::MemoryControl=9`，必须与唯一
   BootMemoryHandoff同处exact MM root。control object在initial table中Prepared，D115联合MM Ready才
-  激活并绑定registry/control epoch；不可Close/Restrict/transfer，MM death先Revoking。v1只含
-  Project/Cancel/Observe/Acknowledge四项device-layout operation，不授权普通map/protect、MMIO或物理地址。
-  v1–v3均不保留decoder或BootGeneration兼容支路。
+  激活并绑定registry/control epoch；不可Close/Restrict/transfer，MM death先Revoking。当前interface直接为
+  v3：Project/Cancel/Observe/Acknowledge四项device-layout operation、machine-approved pinned DMA
+  publication与MM-selected ordinary bulk publication；它不授权普通map/protect、MMIO或物理地址。
+  旧interface v1/v2、Native ABI v1–v3和旧BootGeneration均不保留decoder或兼容支路。
 - **Progress（2026-08-27，Native ABI v4 wire/type closure）**：Rust单一常量和formal kernel ELF
   assertion已原子推进到revision 4，`HandleType::MemoryControl=20`、四项operation/right、exact
   Buffer word schema、AddressSpace generation selector、reservation observation与runtime typed call/result
@@ -280,7 +281,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   production dispatcher 切片已补齐，但 ordinary boot 仍不会产出可调用实例，不能把 route 存在误报为
   当前系统已经激活 MemoryControl。
 - **Progress（2026-08-27，SOSIHPL3/MemoryControl boot authority）**：InitialHandlePlan 已无兼容分支
-  推进到`SOSIHPL3`，`source_kind=9`只接受MemoryControl v2完整rights、nonzero budget和零resource/source/
+  推进到`SOSIHPL3`，`source_kind=9`只接受MemoryControl v3完整rights、nonzero budget和零resource/source/
   delegation/units；semantic verifier要求全bundle恰好一个、非PM、machine policy批准并与唯一
   BootMemoryHandoff同处exact MM root。materializer现铸造独立bounded control object、以exact MM
   generation/root/role/Process/LifecycleEpoch/AddressSpace/registry绑定，安装进BootStaged table并反绑
@@ -318,6 +319,15 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   预装authority或用静态profile/fixture补洞；SYSTEM MM Acquire在完整顺序
   到达以前仍不可production-reachable，formal op5继续`UnsupportedOperation`。MM artifact内的typed
   Acquire实现不能作为绕过该切换门的可达性证据。
+- **Decision（2026-08-28，SystemMemory bulk publication）**：SystemMemory caller只提交nonzero request id与
+  `BulkBufferProfileKey`；provider、GVA、页集、mode和rights均不能由caller自报。SYSTEM MM从sealed machine
+  profile、active import registry和InitialHandlePlan Endpoint client解析唯一provider，在provider
+  LayoutWindow中随机选择并封存runtime `VirtualLayoutReservationId + GVA`。MemoryControl直接推进为v3并
+  新增op6 `PublishBulkBufferWindow`：descriptor固定owner AS/Process、request/profile key和上述provider
+  reservation/GVA；kernel重新派生provider identity、length/mode/rights，联合owner resident mapping、
+  provider layout/PTE、双方StartFact、Endpoint generation与Buffer custody后一次发布。相同请求只能恢复
+  首次projection/ObjectRef/grant，lost reply不得重选地址或滚动deadline。缺少sealed target projection
+  import时fail closed；禁止由kernel静态resolver、caller payload、第二个Buffer服务或新HandleType补旁路。
 - **Decision（2026-08-27，production IPC dispatcher 原子边界）**：Endpoint Start/Send/Receive 只能由
   一个联合 runtime composite 同时观察 Active BootGeneration、exact generation policy registry、Live
   caller/provider sealed identity、IPC/Object/Wait arenas 与所需 Process-local HandleTable。provider 先由

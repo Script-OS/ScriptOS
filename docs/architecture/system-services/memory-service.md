@@ -870,14 +870,25 @@ Reserve/Release生命周期内保持不变。若调用开始时没有approved输
 approved输出但在提交前无法证明其receipt，则该请求保持Projecting/recovery或失败，不得改用确定性stream
 重选地址。
 
-MemoryControl v2开放`ProjectDeviceLayoutReservation / CancelUnconsumedDeviceLayoutReservation /
-ObserveDeviceLayoutReservation / AcknowledgeDeviceLayoutRelease / PublishPinnedDmaWindow`。第五项只接受
+MemoryControl v3开放`ProjectDeviceLayoutReservation / CancelUnconsumedDeviceLayoutReservation /
+ObserveDeviceLayoutReservation / AcknowledgeDeviceLayoutRelease / PublishPinnedDmaWindow /
+PublishBulkBufferWindow`。第五项只接受
 active machine profile已经绑定的boot-resident专用mapping；它不是普通map/protect/page-in或匿名分配，
 也不把“MemoryControl”解释成任意内核内存管理员。每次调用从current sealed caller、Live StartFact与
 control binding复核exact MM Process/LifecycleEpoch/AddressSpace/BootGeneration/epoch；target AS与
 reservation/Process/profile key只是选择器。Observe无副作用返回projection phase及存在时的attachment/mapping identity，
 使Map/Unmap回复丢失可以按同一identity reconcile，而不另取reservation。具体wire见Native ABI v4；
 boot source kind属于独立storage revision，不能与HandleType数值互换。
+
+第六项是ordinary bulk的唯一kernel执行面，也不是让kernel代替MM选址。SYSTEM MM先从sealed
+`MachineBulkBufferWindowProfile`和active import registry解析owner mapping、InitialHandlePlan中的exact
+Endpoint client及唯一provider，再在provider LayoutWindow中选择并封存一个runtime
+`VirtualLayoutReservationId + GVA`。它随后向MemoryControl提交owner AS/Process、request/profile key和这组
+provider reservation/GVA；kernel重新派生provider identity、长度、mode与rights，联合resident、layout、
+PTE、Endpoint generation和Buffer custody后一次发布。调用应用仍只向SystemMemory提交request id/profile
+key，不能观察或指定provider projection。相同请求只恢复首次projection和Buffer；SYSTEM MM回复丢失时
+不得换reservation/GVA。缺少sealed target projection import时整条操作fail closed，不能让kernel静态表、
+普通IPC descriptor或调用者自报字段成为兼容旁路。
 
 这里的 alignment 是每个 placement group 的真实最终 GVA 对齐，不只是“至少 4KiB”。
 NativeLoadPlan 中同组 member 保持各自声明的相对 offset；因为所有 alignment 都是 2 的

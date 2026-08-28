@@ -522,7 +522,7 @@ production 内核现在已经把 lifecycle、`BootGenerationLedger`、Buffer/Dev
 也不能复制状态跨owner接线。这里解决的是“这一代状态到底由谁持有”，不是新增一个可以绕过
 `StartCommit` 的大权限对象。Process/Thread/HandleTable production tables 仍由 exact-slot
 publication 维护，但与该聚合体共用同一 gate；代码不提供 whole-owner accessor，只允许联合事务
-借用自己需要的互不重叠字段。formal trap的目标契约为Endpoint Start/Send/Receive与MemoryControl v2。
+借用自己需要的互不重叠字段。formal trap的目标契约为Endpoint Start/Send/Receive与MemoryControl v3。
 当前代码已经原位切换v2 wire：四项layout operation继续走窄联合路由，第五项
 `PublishPinnedDmaWindow`已经有同门闭合的kernel-private composite，但formal trap仍明确fail closed。其中
 空槽本身不是owner：artifact init只写`Vacant`，不得预装`ProviderDead`页、假session或可替换token。raw entry
@@ -1257,7 +1257,7 @@ pager/device/layout closure 与最终 Retired/finalize仍是显式后续门。PM
 联合 Ready时死亡，普通 PM child sweep同样必须拒绝，因为它不拥有 Armed handoff、import window、
 materializer与Prepared control的整图teardown权威。
 
-MemoryControl v2 的 production dispatcher 只能是同一 runtime owner 内的短生命联合门。入口先要求
+MemoryControl v3 的 production dispatcher 只能是同一 runtime owner 内的短生命联合门。入口先要求
 BootGeneration ledger=`Active`，再从 current Process 的 Live `StartFact` 证明它是本代 exact SYSTEM MM；
 随后从该 Process 唯一 HandleTable 解析 type-20 capability；`MemoryControlAuthority` 返回的 Active fact
 还必须与 ledger 在 MM Ready 时持久化的 fact/digest 全等，联合重查 object generation、完整 StartFact、
@@ -1266,10 +1266,11 @@ AddressSpace `(slot,generation)` 只是要操作的目标 selector，不是调�
 替代 current MM + active control 的双重证明。Prepared/Revoking/Retired control、pre-Active/Unhealthy
 generation、非 MM caller、旧 raw handle 或不同 lifecycle epoch 均在读取 descriptor 前无副作用拒绝。
 
-五项operation共用immutable Buffer descriptor：kernel在control grant/right/deadline/budget与Buffer
+六项operation共用immutable Buffer descriptor：kernel在control grant/right/deadline/budget与Buffer
 grant/revocation/长度验证后只复制一次 canonical little-endian words，再解码
-canonical `MemoryControlRequest`。`Project`和`PublishPinnedDmaWindow`的operation budget分别等于layout
-page count与machine profile固定的DMA page count；Cancel/Observe/Acknowledge各为1。Project只把MM已选择且
+canonical `MemoryControlRequest`。`Project`、`PublishPinnedDmaWindow`和`PublishBulkBufferWindow`的
+operation budget分别等于layout page count、DMA profile page count和bulk profile page count；
+Cancel/Observe/Acknowledge各为1。Project只把MM已选择且
 page-aligned的GVA reservation投影进exact Live
 AddressSpace，不创建 PTE、不选择物理地址；Cancel 只终结尚未被 Device composite 消费的
 `DeviceReserved`；Acknowledge 只消费 exact `Released` tombstone 并推进 reservation generation。
@@ -1291,6 +1292,15 @@ trusted profile重呈示、boot mapping/resident、target Device和MM HandleTabl
 production-shape证据覆盖容量先验失败、policy漂移、request漂移和lost-success重放。formal
 MemoryControl op5仍返回`UnsupportedOperation`，原因只剩production runtime尚未持有并投影上述唯一
 Device owner/profile/control-page组合；在该owner原子安装前不能据此把driver标成Ready或production-reachable。
+
+op6只接受SYSTEM MM已经在自己的registry封存的provider
+`VirtualLayoutReservationId + GVA`；owner只由authenticated SystemMemory caller和profile解析，provider只由
+profile引用的InitialHandlePlan Endpoint client及live publication解析。kernel联合核对owner resident
+mapping、provider LayoutWindow/guard/overlap、双方StartFact、Endpoint generation、mode与rights，在同一
+事务中发布provider MappingRecord/PTE和普通Buffer；失败不得留下半边projection或handle。相同请求只能
+恢复第一次的reservation/GVA/ObjectRef，MM不能在lost reply后重选地址。尚未把profile target projection
+导入SYSTEM MM时operation fail closed，不能由kernel静态resolver单独完成布局决策。
+
 所有 meta Close/Restrict/Duplicate 继续拒绝 MemoryControl；D90/recovery 不得借 ordinary dispatcher 推进。
 
 production kernel 的 crate 边界不能改变上述所有权。`BootRootMaterializer`、
@@ -1364,7 +1374,7 @@ Native ABI v1 interface与40-byte control-snapshot ceiling，MemoryControl ceili
 digest、bundle签名并由boot verifier接收后，materializer才能据此铸造句柄。
 
 目标producer、shared/runtime wire、MM artifact、machine handle policy与ReadyContract必须以一个无兼容
-切片推进到`mm-v4 + SOSMMPRO/v1 + MemoryControl v2`：SystemMemory policy完整列出Reserve、Release、
+切片推进到`mm-v4 + SOSMMPRO/v1 + MemoryControl v3`：SystemMemory policy完整列出Reserve、Release、
 AcquirePinnedDmaWindow与AcquireBulkBufferWindow四项direct Start；旧InterfaceId、operation set、selector、
 decoder、alias和双provider必须同时消失。当前实现仍停在被取代的mm-v3 artifact，因此这里只固定目标契约，
 不能据此宣称代码已经完成。DMA op5在联合
