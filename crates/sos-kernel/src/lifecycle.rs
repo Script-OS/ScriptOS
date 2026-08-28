@@ -62,7 +62,9 @@ use crate::fault::{
     PagerBinding, PreparedResidentBulkPublication, PreparedResidentBulkReturn,
     ResidentPageAuthority,
 };
-use crate::ipc_core::{IpcReclaimReceipt, PreparedCallerInvocation};
+use crate::ipc_core::{
+    IpcAuthority, IpcReclaimReceipt, PreparedCallerInvocation, ReplyCommit, ReplyRequest,
+};
 use crate::objects::{BootMonotonicClockAccess, ObjectAuthority};
 use crate::vm;
 use crate::wait::{ThreadKey, WaitCore};
@@ -7017,6 +7019,109 @@ impl<
         );
         objects.commit_bulk_buffer_publication(prepared.custody, receipt);
         lease
+    }
+
+    /// Sole Reply terminal composite for an Invocation carrying an MM-backed bulk Buffer. Generic
+    /// Reply remains valid for control/DmaWindow/ordinary capability calls, but must fail closed
+    /// while ObjectAuthority reports a live bulk custody journal for the Invocation.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reply_with_bulk_return<
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const INVOCATIONS: usize,
+        const REPLIES: usize,
+        const IPC_THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+        const PROVIDER_HANDLES: usize,
+        const CALLER_HANDLES: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        ipc: &mut IpcAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            INVOCATIONS,
+            REPLIES,
+            IPC_THREADS,
+            SOURCES,
+            REGISTRATIONS,
+        >,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        reply_handle: RawHandle,
+        request: ReplyRequest,
+    ) -> Result<ReplyCommit<IPC_THREADS>, KernelStatus> {
+        let mut reply = ipc.prepare_reply_attempt(
+            provider_table,
+            caller_table,
+            objects,
+            reply_handle,
+            request,
+        )?;
+        let bulk = match objects.bulk_buffer_for_invocation(reply.invocation()) {
+            Ok(bulk) => bulk,
+            Err(error) => {
+                ipc.abort_reply_attempt(provider_table, caller_table, objects, reply);
+                return Err(error);
+            }
+        };
+        let Some(buffer) = bulk else {
+            ipc.commit_reply_preterminal(provider_table, caller_table, objects, &mut reply);
+            return Ok(ipc.commit_reply_terminal(provider_table, caller_table, objects, reply));
+        };
+        if !reply.terminal_won() {
+            ipc.abort_reply_attempt(provider_table, caller_table, objects, reply);
+            return Err(KernelStatus::WrongState);
+        }
+        let returning = match objects.prepare_bulk_buffer_return(buffer, reply.invocation()) {
+            Ok(returning) => returning,
+            Err(error) => {
+                ipc.abort_reply_attempt(provider_table, caller_table, objects, reply);
+                return Err(error);
+            }
+        };
+        if let Err(error) = objects.preflight_bulk_buffer_return(&returning) {
+            ipc.abort_reply_attempt(provider_table, caller_table, objects, reply);
+            return Err(error);
+        }
+        let execution = match self.current_bulk_execution_projection(returning.binding().provider())
+        {
+            Ok(execution) => execution,
+            Err(error) => {
+                ipc.abort_reply_attempt(provider_table, caller_table, objects, reply);
+                return Err(error);
+            }
+        };
+        let mapping = match self.prepare_bulk_mapping_return(&returning, resident_pages, execution)
+        {
+            Ok(mapping) => mapping,
+            Err(error) => {
+                ipc.abort_reply_attempt(provider_table, caller_table, objects, reply);
+                return Err(error);
+            }
+        };
+
+        // No fallible operation exists below this line. The execution lease blocks either
+        // AddressSpace from becoming runnable until provider PTE/access is gone, owner access is
+        // restored, request BorrowScope is removed and the custody journal is CallerOwned.
+        let (receipt, lease) = self.commit_bulk_mapping_return(mapping, &returning, resident_pages);
+        let restored = objects.commit_bulk_buffer_return(returning, receipt);
+        objects
+            .preflight_finish_bulk_buffer_return(&restored)
+            .expect("mapping return fixed the exact restored bulk custody");
+        ipc.commit_reply_preterminal(provider_table, caller_table, objects, &mut reply);
+        objects.finish_bulk_buffer_return(restored);
+        self.release_bulk_address_space_mutation(lease);
+        Ok(ipc.commit_reply_terminal(provider_table, caller_table, objects, reply))
     }
 
     /// 将一个 Prepared custody operation 与 exact runtime projection、两侧页表和

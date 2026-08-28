@@ -1085,6 +1085,24 @@ result attachment 的 publish/abort，最后才不可失败地消费该 token，
 让调用者直接构造通用 terminal token；SMP 必须由同一 IPC/lifecycle runtime lock 保证 prepare 到 commit
 之间不交错第二个 terminal contender。
 
+Reply 的正式 bulk 路径进一步拆成同一 runtime gate 内的三个机械阶段：首先认证 ReplyHandle、一次复制并
+预留 result attachments、铸造 terminal token，同时只读固定 request reservation/BorrowScope cleanup；
+其次在 provider-current execution projection 下提交 provider-all unmap、resident-all return、owner-all
+restore，把 custody 推进到 `Restored`；随后发布或撤销 result staging、撤下 request BorrowScope，把
+custody 关回 `CallerOwned` 并释放双 AddressSpace mutation lease；最后才消费 terminal token与一次性
+ReplyHandle。任何 mapping 前失败都会撤销不可见 result staging并保持 Invocation Pending；已经进入
+`Returning` 的 custody 由同一 exact Invocation 重试，不能退回另一个 Published generation。若 terminal
+prepare 发现另一竞争者已先获胜，只有在 ObjectAuthority 已不再找到该 Invocation 的 published/returning
+bulk generation 时才允许消费迟到的 ReplyHandle。
+
+普通 `IpcAuthority::reply/cancel/expire_provider_due/provider_died` 与 Receive 内部的 deadline/delivery-failure
+清扫没有 lifecycle/MM authority。真实 ObjectAuthority 因而按 exact Invocation 反查唯一 bulk generation；
+一旦存在，这些便利入口必须在 terminal、FIFO、BorrowScope、Endpoint death 的第一个 effect 前返回
+`UnsupportedOperation`（观察到已 terminal 但 custody 尚未关闭时返回 `WrongState`）。它们不能先终结再把
+cleanup 交给后台。当前已闭合 host-testable provider-current Reply mechanism composite，但尚未接入
+production trap dispatcher；owner-current Cancel 与 quiescent
+deadline/provider-death/D90 必须分别接入同一 return primitive 后才可解除这些 fail-closed 门。
+
 这不是新增 `BufferFactory`、`SharedMutable` 或第二套 IPC。纯控制 Buffer 没有 MemoryObject mapping，
 继续走现有 retain/release；DmaWindow Buffer 由 Device/DMA teardown 管理，不得进入普通 bulk custody。
 generic capability 算法仍负责 handle reservation，production IPC outer gate 只在对象 kind 为 MM-backed

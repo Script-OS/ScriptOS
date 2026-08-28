@@ -846,6 +846,50 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         }
     }
 
+    /// Locate the unique published/returning bulk Buffer owned by one exact Invocation without
+    /// exposing arena slots to IPC. M1 admits at most one; a second match is authority-state
+    /// corruption and must fail closed before terminal or PTE effects.
+    pub(crate) fn bulk_buffer_for_invocation(
+        &self,
+        invocation: ObjectRef,
+    ) -> Result<Option<ObjectRef>, KernelStatus> {
+        if invocation.kind != HandleType::Invocation || invocation.generation == 0 {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        let mut found = None;
+        for (slot, state) in self.slots.iter().copied().enumerate() {
+            let BufferSlot::Live {
+                generation,
+                contents: BufferContents::Bulk { custody, .. },
+                ..
+            } = state
+            else {
+                continue;
+            };
+            let operation = match custody {
+                BulkCustodyState::Published(operation)
+                | BulkCustodyState::Returning(operation)
+                | BulkCustodyState::Restored(operation)
+                    if operation.invocation == invocation =>
+                {
+                    operation
+                }
+                BulkCustodyState::CallerOwned { .. }
+                | BulkCustodyState::Prepared(_)
+                | BulkCustodyState::Published(_)
+                | BulkCustodyState::Returning(_)
+                | BulkCustodyState::Restored(_) => continue,
+            };
+            debug_assert_eq!(operation.invocation, invocation);
+            let object = ObjectRef::new(HandleType::Buffer, slot as u32, generation)
+                .expect("live Buffer generation is nonzero");
+            if found.replace(object).is_some() {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        Ok(found)
+    }
+
     /// Reserve the generation-local custody journal and one invisible internal reference. This
     /// method is effect-free with respect to PTEs and HandleTables; the outer IPC gate must reserve
     /// its target handle slot before calling it and abort both reservations together on failure.
@@ -2178,6 +2222,10 @@ mod tests {
             Ok(BulkBufferCustodyPhase::Published)
         );
         assert_eq!(
+            arena.bulk_buffer_for_invocation(fixture.invocation),
+            Ok(Some(object))
+        );
+        assert_eq!(
             arena
                 .prepare_bulk_custody_return(
                     object,
@@ -2218,6 +2266,10 @@ mod tests {
         assert_eq!(
             arena.bulk_custody_phase(object),
             Ok(BulkBufferCustodyPhase::CallerOwned)
+        );
+        assert_eq!(
+            arena.bulk_buffer_for_invocation(fixture.invocation),
+            Ok(None)
         );
         assert_eq!(arena.buffer_len(object), Err(KernelStatus::WrongHandleType));
     }

@@ -1560,6 +1560,13 @@ return 路径也先预检 journal，提交 mapping closure，最后才撤下Borr
 只能由 lifecycle/VM gate 在逐页核对与 exact-hart shootdown 后形成，不能由普通 kernel 调用点、wire
 字段或 Buffer bytes 构造。
 
+provider 正常 Reply 的host-testable mechanism已形成这一顺序的唯一联合入口：ReplyHandle/result staging/Invocation terminal先只读
+prepare，provider-current execution fact再驱动mapping return，之后才撤request BorrowScope、关闭custody并
+发布terminal readiness；production trap dispatcher仍未接线。普通Reply、Cancel、deadline scan、provider death和Receive错误清扫若反查到exact
+Invocation仍绑定bulk generation，必须在首个effect前fail closed；不得由generic IPC替SYSTEM MM/lifecycle
+代签mapping closure。owner-current与quiescent两类终止组合尚未接线时，这是有意的安全阻断，不是允许后台
+异步补偿的过渡语义。
+
 return 的 mapping 顺序不因终止原因改变。正常 Reply 由 provider-current trap 执行，caller cancel 可由
 owner-current trap 执行，deadline/provider death/D90 只有在 owner/provider 两侧都 inactive 时才能从
 kernel quiescent gate 执行；三者都复用同一 provider-unmap/resident-return/owner-restore composite。

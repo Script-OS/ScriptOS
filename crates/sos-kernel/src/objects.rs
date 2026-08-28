@@ -147,6 +147,13 @@ impl<
         self.buffers.bulk_custody_phase(object)
     }
 
+    pub(crate) fn bulk_buffer_for_invocation(
+        &self,
+        invocation: ObjectRef,
+    ) -> Result<Option<ObjectRef>, KernelStatus> {
+        self.buffers.bulk_buffer_for_invocation(invocation)
+    }
+
     /// Reserve the sole bulk Buffer custody journal after generic IPC has fixed the exact
     /// descriptor-derived attachment and provider route. This remains PTE- and HandleTable-
     /// invisible; the caller must abort it if any later VM/resident prepare fails.
@@ -336,6 +343,13 @@ impl<
         } else {
             Ok(())
         }
+    }
+
+    fn ipc_bulk_buffer_for_invocation(
+        &self,
+        invocation: ObjectRef,
+    ) -> Result<Option<ObjectRef>, KernelStatus> {
+        self.bulk_buffer_for_invocation(invocation)
     }
 
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {

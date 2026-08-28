@@ -84,6 +84,16 @@ pub trait ObjectAccess {
         }
     }
 
+    /// Authorities without MM-backed bulk state have no match. The real ObjectAuthority
+    /// overrides this classifier so generic terminal convenience paths cannot bypass the
+    /// lifecycle/MM return transaction.
+    fn ipc_bulk_buffer_for_invocation(
+        &self,
+        _invocation: ObjectRef,
+    ) -> Result<Option<ObjectRef>, KernelStatus> {
+        Ok(None)
+    }
+
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus>;
 
     fn release(&mut self, object: ObjectRef);
@@ -106,6 +116,21 @@ impl BorrowScopeId {
         } else {
             Some(Self(raw))
         }
+    }
+}
+
+/// Effect-free snapshot of every request reservation/BorrowScope entry that terminal cleanup may
+/// remove for one exact Invocation. Move/Delegate handles already delivered to the provider are
+/// intentionally absent: they are permanent capabilities, not invocation-lifetime loans.
+#[must_use = "prepared request attachment cleanup must commit in the terminal IPC gate"]
+pub(crate) struct PreparedRequestAttachmentRelease {
+    invocation: ObjectRef,
+    expected_released: usize,
+}
+
+impl PreparedRequestAttachmentRelease {
+    pub(crate) const fn invocation(&self) -> ObjectRef {
+        self.invocation
     }
 }
 
@@ -2668,6 +2693,71 @@ pub fn release_request_attachments<O: ObjectAccess, const T: usize>(
     Ok(released)
 }
 
+/// Read-only half of terminal request-scope cleanup. It rejects unpublished staging and fixes the
+/// exact number of undelivered reservations plus occupied BorrowScope entries before any outer
+/// mapping or Invocation terminal effect occurs.
+pub(crate) fn preflight_release_request_attachments<const T: usize>(
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+) -> Result<PreparedRequestAttachmentRelease, KernelStatus> {
+    let scope = borrow_scope_for(invocation)?;
+    let mut expected_released = 0usize;
+    for state in &target.slots {
+        match state {
+            Slot::Reserved {
+                operation,
+                published,
+                ..
+            } if *operation == invocation => {
+                if !published {
+                    return Err(KernelStatus::StalePermit);
+                }
+                expected_released = expected_released
+                    .checked_add(1)
+                    .ok_or(KernelStatus::ResourceExhausted)?;
+            }
+            Slot::Occupied {
+                capability:
+                    Capability {
+                        retention: Retention::Borrowed(found),
+                        ..
+                    },
+                ..
+            } if *found == scope => {
+                expected_released = expected_released
+                    .checked_add(1)
+                    .ok_or(KernelStatus::ResourceExhausted)?;
+            }
+            Slot::Vacant { .. }
+            | Slot::Occupied { .. }
+            | Slot::Escrowed { .. }
+            | Slot::Reserved { .. }
+            | Slot::BootStaged { .. }
+            | Slot::Retired => {}
+        }
+    }
+    Ok(PreparedRequestAttachmentRelease {
+        invocation,
+        expected_released,
+    })
+}
+
+/// Infallible terminal cleanup after the split preflight. The surrounding IPC/lifecycle runtime
+/// gate must prevent table mutation between the two halves.
+pub(crate) fn commit_release_request_attachments<O: ObjectAccess, const T: usize>(
+    target: &mut HandleTable<T>,
+    prepared: PreparedRequestAttachmentRelease,
+    objects: &mut O,
+) -> usize {
+    let released = release_request_attachments(target, prepared.invocation, objects)
+        .expect("request attachment release preflight fixed the exact Invocation scope");
+    assert_eq!(
+        released, prepared.expected_released,
+        "request attachment scope changed inside the IPC terminal gate"
+    );
+    released
+}
+
 fn release_undelivered_invocation_attachments<O: ObjectAccess, const T: usize>(
     target: &mut HandleTable<T>,
     invocation: ObjectRef,
@@ -2715,6 +2805,23 @@ pub(crate) fn publish_result_attachments<const S: usize, const T: usize>(
     invocation: ObjectRef,
 ) -> Result<usize, KernelStatus> {
     publish_invocation_attachments(source, target, invocation, false)
+}
+
+pub(crate) fn preflight_publish_result_attachments<const S: usize, const T: usize>(
+    source: &HandleTable<S>,
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+) -> Result<usize, KernelStatus> {
+    preflight_publish_invocation_attachments(source, target, invocation, false)
+}
+
+pub(crate) fn commit_publish_result_attachments<const S: usize, const T: usize>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    invocation: ObjectRef,
+    expected_count: usize,
+) -> usize {
+    commit_publish_invocation_attachments(source, target, invocation, false, expected_count)
 }
 
 /// Reply 没有赢得 Success terminal 时撤销尚未发布的结果。Move source
@@ -3532,8 +3639,11 @@ mod tests {
             1
         );
         assert!(target.resolve(output[1], HandleType::File, READ).is_ok());
+        let release = preflight_release_request_attachments(&target, invocation).unwrap();
+        assert_eq!(release.invocation(), invocation);
+        assert!(target.resolve(output[1], HandleType::File, READ).is_ok());
         assert_eq!(
-            release_request_attachments(&mut target, invocation, &mut objects).unwrap(),
+            commit_release_request_attachments(&mut target, release, &mut objects),
             1
         );
         assert_eq!(objects.releases, 1);

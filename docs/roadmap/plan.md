@@ -568,6 +568,12 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     后对象仍Pending且waiter不可见。现有Reply/cancel/deadline/provider-death机制已复用该线性化基础，下一
     slice由production outer gate在commit token前联合完成bulk mapping return、BorrowScope撤销与result
     attachment publish/abort，禁止先terminal再异步补PTE cleanup。
+    2026-08-28后续slice已闭合host-testable provider-current Reply mechanism：generic Reply拆为可撤销prepare、preterminal capability
+    commit与最终terminal commit；lifecycle唯一outer按provider-all unmap→resident-all return→owner-all
+    restore→result publish/abort→request BorrowScope撤销→custody CallerOwned→terminal readiness顺序提交。
+    ObjectAuthority可按exact Invocation反查唯一published/returning bulk generation；production trap dispatcher
+    尚未接线。普通Reply、Cancel、due scan、provider death及Receive deadline/delivery-failure清扫在发现bulk时均于首个effect前fail closed。
+    owner-current Cancel与quiescent deadline/provider-death/D90仍是下一slice，未完成前不得解除这些门。
 - **Depends on**：CORE-1、ABI-4。
 - **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、`docs/architecture/kernel/ipc.md` §2.16.3/6、`docs/architecture/kernel/time-and-entropy.md` §2.23.1 / D69/D70/D82/D83/D109。
 - **Goal**：每个 Process 建立 typed local handle table；内核绑定可信 `(UserId,WorkspaceId,PackageInstanceId,ProcessId)`，调用时生成不可由 payload 覆盖的 CallerContext。
