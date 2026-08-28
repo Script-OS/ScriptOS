@@ -141,9 +141,14 @@ Prepared(base anchor + domain + operation + request digest)
   -> DurableReceipt
 ```
 
-transaction page绑定base anchor digest/generation、新roots、allocation cursor、write-set digest、domain、
-operation、request digest和预期新anchor。data flush之前不能写anchor；anchor flush之前不能回复success、
-推进内存root或复用旧segment。write completion、host cache、used ring、transaction page本身都不是提交点。
+transaction page绑定base anchor完整页digest/generation、base/proposed session/capacity/cursor/charge、
+old/new roots、canonical ordered write-set digest、domain、operation、request digest和预期inactive anchor。
+proposed anchor不能反向保存“完整页digest”造成`anchor -> transaction -> anchor`哈希环；它使用专用intent
+digest，只把最终anchor中的transaction digest与派生CRC置零，其余字节和目标A/B槽位全部纳入摘要。
+write-set也不制造没有持久leaf清单的伪Merkle实体，而是对count和严格offset升序的全部`(offset,digest)`
+做域分离流式摘要；transaction自身与anchor排除。data flush之前不能写anchor；anchor flush之前不能回复
+success、推进内存root或复用旧segment。write completion、host cache、used ring、transaction page本身都
+不是提交点。
 
 失败时旧anchor保持唯一权威。无法证明的Write/Flush先经block reset/unknown-effect规则终结；raw store不得
 换inactive anchor、重算operation id或用RAM backend继续。Commit回复丢失后，相同request从receipt tree

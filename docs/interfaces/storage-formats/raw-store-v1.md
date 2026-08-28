@@ -73,10 +73,13 @@ mount/Ready receipt。
 
 ## 3. Page digest与pointer
 
-除anchor外每个metadata/transaction/object-header page都以
-`BLAKE3("ScriptOS RawStore Page v1\0" || page_kind_u16 || exact_4096_bytes_with_digest_field_zero)`
+除anchor外每个metadata/transaction/object-header/payload page都以
+`BLAKE3("ScriptOS RawStore Page v1\0" || page_kind_u16_le || exact_4096_bytes_with_digest_field_zero)`
 寻址。parent entry保存`(child_offset, child_digest)`；root pair保存在anchor。offset相同但digest不同不
 匹配，因此segment重用不能复活stale pointer。
+
+`page_kind_u16`固定为SegmentHeader=1、AllocationTree=2、ObjectTree=3、RefTree=4、ReceiptTree=5、
+Transaction=6、ObjectHeader=7、ObjectPayload=8；`9..=0xffff`保留并拒绝。tree header中的kind只接受2..5。
 
 所有非anchor pointer都不得进入1 MiB format-reserved prefix。四棵tree page共用96-byte header，page
 digest不塞入header，而固定在offset `4064..4096`的trailer；`payload_end..4064`必须全零。header exact布局为：
@@ -158,14 +161,89 @@ header中的whole id与每页digest必须全部通过后才能向caller复制任
 
 ## 6. Transaction page
 
-每次mutation在所有新data/COW page之后追加一个exact transaction page，magic=`SOSRTX01`。它绑定：
+每次mutation在所有新data/COW page之后追加一个exact transaction page，magic=`SOSRTX01`、
+`header_bytes=624`、page kind=6，offset `624..4064`必须全零，`4064..4096`保存§3 page digest。transaction
+page自身和A/B anchor不进入write-set；除此之外，本次提交新写且被proposed closure依赖的每一个arena page
+都必须恰好出现一次。
 
-- base anchor generation与digest；
-- proposed anchor generation、session fields、capacity与allocation cursor；
-- StoreDomainId、operation kind/id、request digest；
-- old/new allocation/object/ref/receipt root pair；
-- canonical ordered write-set page `(offset,digest)` Merkle root；
-- expected inactive anchor index与完整proposed anchor digest。
+| offset | bytes | field | rule |
+|---:|---:|---|---|
+| 0 | 8 | magic | `SOSRTX01` |
+| 8 | 2 | version | 1 |
+| 10 | 2 | header bytes | 624 |
+| 12 | 2 | page kind | 6 |
+| 14 | 2 | operation kind | ObjectPut=1、RefCAS=2、Open=3、RecoverOpen=4、Close=5、Grow=6、CleanSegment=7、ReclaimSegment=8 |
+| 16 | 4 | flags | 0 |
+| 20 | 1 | proposed anchor index | 0=A、1=B；base index为其异或1 |
+| 21 | 1 | base session state | Closed=0、Open=1、RecoveredOpen=2 |
+| 22 | 1 | proposed session state | 同上 |
+| 23 | 1 | reserved | 0 |
+| 24 | 8 | segment generation | transaction self page所在segment的nonzero generation |
+| 32 | 8 | self offset | arena内exact transaction page offset |
+| 40 | 8 | base anchor generation | nonzero，且加1不得溢出 |
+| 48 | 32 | base anchor digest | §6.1 exact base anchor digest，nonzero |
+| 80 | 8 | base session sequence | canonical base fact |
+| 88 | 8 | base clean session sequence | canonical base fact |
+| 96 | 8 | base unclean recovery count | canonical base fact |
+| 104 | 8 | base committed capacity | §1 canonical base fact |
+| 112 | 8 | base allocation cursor | canonical base fact |
+| 120 | 8 | base charged bytes | canonical base fact |
+| 128 | 8 | proposed anchor generation | exact `base+1` |
+| 136 | 8 | proposed session sequence | canonical proposed fact |
+| 144 | 8 | proposed clean session sequence | canonical proposed fact |
+| 152 | 8 | proposed unclean recovery count | canonical proposed fact |
+| 160 | 8 | proposed committed capacity | §1 canonical proposed fact |
+| 168 | 8 | proposed allocation cursor | canonical proposed fact |
+| 176 | 8 | proposed charged bytes | canonical proposed fact |
+| 184 | 8 | StoreDomainId | ObjectPut/RefCAS必须nonzero；其余必须0 |
+| 192 | 8 | operation id | 全部operation均nonzero，exact retry不得换号 |
+| 200 | 32 | request digest | nonzero，绑定完整规范化request |
+| 232 | 40 | base allocation root pair | allocation root始终nonzero |
+| 272 | 40 | proposed allocation root pair | allocation root始终nonzero |
+| 312 | 40 | base object root pair | canonical zero/nonzero pair |
+| 352 | 40 | proposed object root pair | canonical zero/nonzero pair |
+| 392 | 40 | base ref root pair | canonical zero/nonzero pair |
+| 432 | 40 | proposed ref root pair | canonical zero/nonzero pair |
+| 472 | 40 | base receipt root pair | canonical zero/nonzero pair |
+| 512 | 40 | proposed receipt root pair | canonical zero/nonzero pair |
+| 552 | 8 | write-set page count | nonzero，且不超过proposed arena page count减一 |
+| 560 | 32 | write-set digest | §6.2 canonical digest，nonzero |
+| 592 | 32 | proposed anchor intent digest | §6.1 non-circular digest，nonzero |
+
+未知operation、非零reserved/flags、错误domain组合、generation不连续、半零root pair或不合法capacity/cursor/
+charged bytes一律拒绝。ObjectPut/RefCAS只允许在Open/RecoveredOpen中保持session/capacity facts不变；Open只
+允许`Closed -> Open`并把session加1；RecoverOpen只允许`Open|RecoveredOpen -> RecoveredOpen`并把session
+和unclean count各加1；Close只允许`Open|RecoveredOpen -> Closed`并令clean session等于不变的session；
+Grow保持open session facts、只增加完整segment capacity；CleanSegment/ReclaimSegment保持open session与
+capacity facts。所有加法都checked，溢出失败。allocation cursor、charged bytes及root变化再由allocation/
+object/ref/receipt联合closure按operation逐项核对，不能仅凭本页字段接受。
+
+### 6.1 Anchor binding digest
+
+base anchor digest固定为：
+
+`BLAKE3("ScriptOS RawStore Anchor v1\0" || anchor_index_u8 || exact canonical 4096-byte anchor page)`。
+
+proposed anchor不能直接保存“完整页digest”：anchor的`last_transaction_digest`引用transaction，而transaction
+再引用完整anchor digest会形成不可计算的哈希环。v1因此固定proposed anchor intent digest为：
+
+`BLAKE3("ScriptOS RawStore Proposed Anchor v1\0" || proposed_index_u8 || canonical proposed anchor page)`，
+
+其中输入页必须先通过完整anchor parse/CRC/marker校验，再仅把`last_transaction_digest[112..144]`与由它
+派生的CRC字段`[4080..4084]`置零；`last_transaction_offset`、其余全部字段、padding和commit marker均保持
+原值。最终selected anchor必须把transaction的exact `(self offset,page digest)`写入last-transaction pair，
+并且transaction内proposed fields/root pairs必须逐字等于该anchor。这样双方互相绑定但不存在摘要环。
+
+### 6.2 Canonical write-set digest
+
+write-set不建立额外manifest/Merkle实体。所有pair按unsigned byte offset严格升序、无重复，offset必须是
+proposed capacity内arena page且不得等于transaction self offset，digest必须nonzero：
+
+`BLAKE3("ScriptOS RawStore WriteSet v1\0" || page_count_u64_le || concat(offset_u64_le || digest[32]))`。
+
+空集合不合法。commit路径从自己的private append/COW journal流式生成它；mount/recovery从base/new roots、
+object records与allocation变化重建同一ordered set后复算。只持有digest而不能给出exact pair序列，不构成
+write-set closure，也不能证明某页已flush或reachable。
 
 transaction page写完后先Flush全部data/metadata；再写exact inactive anchor并第二次Flush。第二次Flush是
 唯一commit point。recovery只接受selected anchor引用且digest全等的transaction；未被anchor引用的完整或

@@ -3211,8 +3211,12 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   anchor-rooted bounded tree walk与transaction binding。tree walk不建立容量相关visited set，而以strict
   level下降、separator=child exact max、互斥key range、nonempty page和顺序leaf sibling证明cycle/alias
   不可成立；v1最大49 fanout/level 7导出337项固定pending上限。该walker现已完成并覆盖错序重试零推进、
-  two-leaf正向closure、重复child alias、separator range漂移与缺失sibling；下一门是transaction page exact
-  schema及其对selected old/new anchor、四tree closure和canonical write-set的联合binding。
+  two-leaf正向closure、重复child alias、separator range漂移与缺失sibling。transaction的文档前置审计发现
+  “完整proposed anchor digest”与anchor内transaction digest构成不可计算哈希环，且无leaf清单的Merkle
+  root没有恢复价值；v1已改为绑定目标A/B槽的non-circular proposed-anchor intent digest，以及count+严格
+  offset升序pair的流式canonical write-set digest，不新增manifest实体。下一门是该624-byte transaction page
+  的authority-free exact parser、selected-anchor binding与write-set verifier，再进入四tree/allocation/object
+  联合closure。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
