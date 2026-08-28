@@ -849,7 +849,7 @@ pub fn dispatch_current_ipc(
     }
 }
 
-/// The only production composite for MemoryControl v1 device-layout operations.
+/// The production trap composite for the currently implemented MemoryControl v2 operations.
 ///
 /// It jointly holds the Active generation, exact Live SYSTEM MM lifecycle identity, active
 /// MemoryControl authority, caller-local HandleTable and immutable Buffer authority. No reference

@@ -478,14 +478,16 @@ profile digest唯一解析物理资源，StartCommit原地激活同一object gen
 
 boot-critical driver若要在Ready前取得第一份DMA ring/bounce Buffer，还必须由machine-owned
 `MachineDriverDmaWindowProfile`批准。profile不增加BootObject或InitialHandle source kind，而是在exact
-root policy内按nonzero `DmaWindowProfileKey`固定root/package、RootImagePlan digest、一个完整mapping
-index、page count、`DriverPrivateBounce` kind、允许方向、charge owner、Buffer budget/deadline和实例上限。
+root policy内按nonzero `DmaWindowProfileKey`固定一个完整mapping index、page count、
+`DriverPrivateBounce` kind、允许方向和Buffer budget/deadline。root/package、RootImagePlan digest与charge
+policy已由外层root profile唯一绑定，不在子profile重复；v1的实例上限固有为每个profile一个DmaWindow object。
 目标mapping必须是该plan中独立、完整、RW+NX、无source的`ZeroedPrivate`，不能是stack/TLS/startup/env，
 不能与另一profile重复，也不能只圈普通BSS的子range。semantic verifier从canonical RootImagePlan重算这些
 事实；磁盘或driver request都不能提供MemoryObject、VA/GPA/HPA、resident page、pin id或Buffer rights。
 
 该profile随`BootServiceSetPolicyProfile`进入machine-policy digest，并只允许存在于同时持有exact
-DriverMemory Endpoint client与Device intent的root；provider必须位于其StartAfter ancestry。profile本身
+DriverMemory Endpoint client与包含`Device.BindDma` ceiling的唯一Device intent之root；provider必须位于其
+StartAfter ancestry。profile本身
 不是handle或pin permit，只有SYSTEM MM根据authenticated sender调用MemoryControl v2以后，kernel才能把
 对应imported mapping投影为live MM-backed Buffer。缺profile、key重复、mapping形态漂移、client/provider
 不匹配或试图批准非`DriverPrivateBounce`都使generation在任何pin/Buffer effect前fail closed。

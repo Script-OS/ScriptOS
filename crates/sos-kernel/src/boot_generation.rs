@@ -1779,8 +1779,8 @@ mod tests {
         START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_TERMINAL,
     };
     use shared::memory_service::{
-        MmDeviceLayoutRequestId, MmDeviceLayoutSpec, MM_DEVICE_LAYOUT_INTERFACE_ID,
-        MM_DEVICE_LAYOUT_INTERFACE_REVISION, MM_DEVICE_LAYOUT_OPERATION_RESERVE,
+        MmDeviceLayoutSpec, MmDriverMemoryRequestId, MM_DRIVER_MEMORY_INTERFACE_ID,
+        MM_DRIVER_MEMORY_INTERFACE_REVISION, MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
     };
     use shared::startup_abi::{
         STARTUP_ARG_RECORD_BYTES, STARTUP_DATA_FLAG_NO_ENVIRONMENT, STARTUP_DATA_HEADER_BYTES,
@@ -2059,7 +2059,7 @@ mod tests {
                 BootHandleSourceKind::EndpointProvider | BootHandleSourceKind::EndpointClient
             ) && intent.key == LAYOUT_ENDPOINT_KEY
             {
-                put_u32(&mut bytes, record + 20, MM_DEVICE_LAYOUT_INTERFACE_REVISION);
+                put_u32(&mut bytes, record + 20, MM_DRIVER_MEMORY_INTERFACE_REVISION);
                 put_u64(
                     &mut bytes,
                     record + 24,
@@ -2069,8 +2069,8 @@ mod tests {
                         ENDPOINT_RIGHT_INVOKE
                     },
                 );
-                put_u64(&mut bytes, record + 48, MM_DEVICE_LAYOUT_INTERFACE_ID[0]);
-                put_u64(&mut bytes, record + 56, MM_DEVICE_LAYOUT_INTERFACE_ID[1]);
+                put_u64(&mut bytes, record + 48, MM_DRIVER_MEMORY_INTERFACE_ID[0]);
+                put_u64(&mut bytes, record + 56, MM_DRIVER_MEMORY_INTERFACE_ID[1]);
             }
             put_u32(&mut bytes, record + 44, intent.units);
         }
@@ -2687,7 +2687,7 @@ mod tests {
             if request.root_index == 1
                 && request.intent.source_kind == BootHandleSourceKind::EndpointProvider
             {
-                Some(&packaging::qemu_virt_m1_c3::MM_DEVICE_LAYOUT_ENDPOINT_POLICY)
+                Some(&packaging::qemu_virt_m1_c3::MM_DRIVER_MEMORY_ENDPOINT_POLICY)
             } else {
                 ALLOW_ROOTS.endpoint_profile(request)
             }
@@ -2957,6 +2957,7 @@ mod tests {
                 initial_handle_count: root0_handles.len() as u32,
                 launch_timeout_ticks: 100,
                 initial_handles: &root0_handles,
+                driver_dma_windows: &[],
             },
             MachineBootRootProfile {
                 root_role_id: 0x11,
@@ -2982,6 +2983,7 @@ mod tests {
                 initial_handle_count: root1_handles.len() as u32,
                 launch_timeout_ticks: 100,
                 initial_handles: &root1_handles,
+                driver_dma_windows: &[],
             },
         ];
         let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
@@ -3094,6 +3096,7 @@ mod tests {
                 initial_handle_count: 1,
                 launch_timeout_ticks: 100,
                 initial_handles: &pm_handles,
+                driver_dma_windows: &[],
             },
             MachineBootRootProfile {
                 root_role_id: 2,
@@ -3119,6 +3122,7 @@ mod tests {
                 initial_handle_count: 1,
                 launch_timeout_ticks: 100,
                 initial_handles: &mm_handles,
+                driver_dma_windows: &[],
             },
             MachineBootRootProfile {
                 root_role_id: 3,
@@ -3144,6 +3148,7 @@ mod tests {
                 initial_handle_count: 1,
                 launch_timeout_ticks: 100,
                 initial_handles: &driver_handles,
+                driver_dma_windows: &[],
             },
         ];
         let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
@@ -10966,7 +10971,7 @@ mod tests {
         );
 
         let spec = MmDeviceLayoutSpec::new(1, 12, true).unwrap();
-        let request_id = MmDeviceLayoutRequestId::new(1).unwrap();
+        let request_id = MmDriverMemoryRequestId::new(1).unwrap();
         let client_handle = RawHandle::new(4, 1, HandleType::Endpoint).unwrap();
         let provider_handle = RawHandle::new(4, 1, HandleType::Endpoint).unwrap();
         let mut invocations = InvocationArena::<2>::new();
@@ -10993,8 +10998,8 @@ mod tests {
                         caller: driver_process,
                         endpoint: client_handle,
                         request: InvocationRequest {
-                            expected_interface_revision: MM_DEVICE_LAYOUT_INTERFACE_REVISION,
-                            operation: MM_DEVICE_LAYOUT_OPERATION_RESERVE,
+                            expected_interface_revision: MM_DRIVER_MEMORY_INTERFACE_REVISION,
+                            operation: MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
                             inline_count: 2,
                             inline: [request_id.raw(), spec.to_word()],
                             descriptor_word_count: 0,
@@ -11021,7 +11026,7 @@ mod tests {
                 )
                 .unwrap();
             let ReceiveResult::Delivered { reply, .. } = received else {
-                panic!("queued SOSMMDLY Reserve must be delivered to MM")
+                panic!("queued DriverMemory Reserve must be delivered to MM")
             };
             reply
         };

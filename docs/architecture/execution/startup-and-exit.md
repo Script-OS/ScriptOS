@@ -512,9 +512,10 @@ production 内核现在已经把 lifecycle、`BootGenerationLedger`、Buffer/Dev
 也不能复制状态跨owner接线。这里解决的是“这一代状态到底由谁持有”，不是新增一个可以绕过
 `StartCommit` 的大权限对象。Process/Thread/HandleTable production tables 仍由 exact-slot
 publication 维护，但与该聚合体共用同一 gate；代码不提供 whole-owner accessor，只允许联合事务
-借用自己需要的互不重叠字段。formal trap的目标契约为Endpoint Start/Send/Receive与MemoryControl v2；
-当前代码只为v1建立了下述窄联合路由，它属于下一原子切片必须删除的未达生产实现。切换后的v2仍只能按
-相同原则借用exact字段，boot ledger也只在这些exact composite内被借用；ordinary boot尚未发布可达的Active
+借用自己需要的互不重叠字段。formal trap的目标契约为Endpoint Start/Send/Receive与MemoryControl v2。
+当前代码已经原位切换v2 wire：四项layout operation继续走窄联合路由，第五项
+`PublishPinnedDmaWindow`只完成typed descriptor/grant校验并明确fail closed，直到resident/profile/device
+联合事务闭合。v2仍只能按相同原则借用exact字段，boot ledger也只在这些exact composite内被借用；ordinary boot尚未发布可达的Active
 generation、Endpoint/MemoryControl 实例，所以这个 ownership closure 与路由本身都不会让 legacy Process
 获得 BootRoot 身份、Endpoint 或控制 Buffer。
 
@@ -1325,10 +1326,11 @@ Native ABI v1 interface与40-byte control-snapshot ceiling，MemoryControl ceili
 其余三条publication为None。这个产物仍是无权威构建输入；只有完整十root profile进入同一machine-policy
 digest、bundle签名并由boot verifier接收后，materializer才能据此铸造句柄。
 
-当前仓库中的producer仍生成`mm-v2 + SOSMMDLY/v1 + MemoryControl v1`的两operation旧形态。由于它从未
-进入formal production generation，迁移必须直接原位替换package contract、shared/runtime wire、MM
-artifact、machine policy和tests，不保留旧InterfaceId/operation set、decoder、alias或双provider。替换完成
-以前上述五槽目标产物尚不存在，formal路径继续fail closed。
+当前仓库中的producer、shared/runtime wire、MM artifact、machine handle policy与ReadyContract已经原位
+切换到`mm-v3 + SOSMMDRV/v1 + MemoryControl v2`：DriverMemory policy完整列出Reserve、Release与
+AcquirePinnedDmaWindow三项direct Start；旧InterfaceId、operation set、selector、decoder、alias和双provider
+均不存在。这个完成的是目标schema与真实RV64 artifact，不等于DMA已production可用：op5在联合
+pin/publish composite接入前仍明确fail closed，完整十root profile和driver client artifacts也尚未进入raw image。
 
 MM v3 在自己的 BootWired 零页中原地构造有界 private registry：先检查 actual
 root/object/page count，再把 shared verifier 的 owned canonical records填入三个initialized prefix并封存。

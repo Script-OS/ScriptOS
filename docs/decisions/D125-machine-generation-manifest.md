@@ -238,7 +238,7 @@ post-MM StartCommit再联合private gateway完成晚绑定；原capacity前
 BootGeneration机制，不代表legacy runtime获得了ambient device authority；后者仍必须等C7整提交切换，
 不得回退为ambient gateway、固定MMIO地址或“先Ready后激活”的假driver。
 Machine profile还必须在构造时拒绝PM genesis或SYSTEM MM root上的Device publication，并拒绝同一root
-超过一条Device。该约束属于machine-policy schema v2，不仅是SoS运行时检查；多设备以多个driver root
+超过一条Device。该约束属于当前BootServiceSet machine-policy schema v4，不仅是SoS运行时检查；多设备以多个driver root
 和显式DAG边表达。
 
 这里的“纳入BootStaged”不等于提前租设备。source closure前由DeviceAuthority预留最终Device
@@ -247,18 +247,19 @@ ObjectRef并封存到table snapshot，reservation只绑定authenticated profile�
 激活为Live，所以D125/root receipt所绑定的table identity不会因晚绑定物理资源而变化。新增HandleType、
 占位DeviceHandle或closure后改写sealed table都禁止。
 
-## MM 五槽 producer 与机器策略分层（2026-08-27）
+## MM 五槽 producer 与机器策略分层（2026-08-28）
 
-QEMU C3 machine source现在保存`mm-v2`的两类不同事实，但不把它们混成一个disk manifest：
+QEMU C3 machine source现在保存`mm-v3`的两类不同事实，但不把它们混成一个disk manifest：
 
 - `MM_INITIAL_HANDLE_INTENTS`是将进入signed `InitialHandlePlan`的需求，固定dense slot 0..4、
-  `grant_policy_revision=1`、exact interface/right/budget、DeviceLayout symbolic resource key与4-entry provider
+  `grant_policy_revision=2`、exact interface/right/budget、DriverMemory symbolic resource key与4-entry provider
   queue。它不含ObjectRef、deadline absolute instant、EndpointEpoch或runtime authority；
 - `mm_initial_handle_policies(plan_digest)`是machine-owned审批，只接受nonzero exact BootObject digest，按
   record index给出有限generation-lifetime grant window，并只给Clock挂BootMonotonic facet、给slot 4挂
-  DeviceLayout Endpoint profile。其余publication为None。
+  DriverMemory Endpoint profile。其余publication为None。
 
-DeviceLayout policy set只有canonical order的Reserve(1)、Release(2)两条规则。两者都是Own/direct Start，
+DriverMemory policy set按canonical order完整包含ReserveDeviceLayout(1)、ReleaseDeviceLayout(2)与
+AcquirePinnedDmaWindow(3)。三者都是Own/direct Start，
 inline恰为2，descriptor和attachment为0，最大delegation depth为0；每个origin最多一个outstanding，
 maximum call为QEMU 10MHz BootMonotonic上的100ms，CPU reservation为25ms。这里的数值是当前machine
 generation资源策略，不是Native ABI承诺；改变任一值都必须重新计算完整BootServiceSet policy digest并
@@ -267,6 +268,10 @@ generation资源策略，不是Native ABI承诺；改变任一值都必须重新
 `packaging::c3_system_boot::build_mm_initial_handle_artifact`是当前最小真实producer：它用generic canonical
 writer生成plan bytes，按`BootObjectKind::InitialHandlePlan`计算域分离digest，再立即生成上述五条machine
 policy，避免bytes、digest与审批由三个调用点分别拼装。它不创建占位root、不签名bundle，也不提前把这段
-局部闭环写进`MachineGenerationManifest`。剩余原子门仍是：两个真实driver client plans与artifacts、其余
+局部闭环写进`MachineGenerationManifest`。`BootServiceSetPolicy v4`还定义了按profile key严格递增、
+mapping index不重复的`MachineDriverDmaWindowProfile`，并把完整profile进入machine policy digest；
+PM/MM root不得携带该profile，driver root必须恰有一个Device publication。mapping实际形态与Endpoint
+client/provider ancestry仍由后续semantic verifier对canonical RootImagePlan和handle plan交叉核验。
+剩余原子门仍是：两个真实driver client plans与artifacts、其余
 root artifacts、完整十root profile、machine-policy digest、formal kernel、signed bundle和raw image一起
 生成并对账；缺一项时production boot仍不可宣称DeviceLayout可达。

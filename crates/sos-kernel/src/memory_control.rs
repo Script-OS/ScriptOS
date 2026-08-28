@@ -10,16 +10,19 @@ use shared::{
     boot_bundle::MAX_BOOT_ROOTS,
     kernel_abi::{
         CapInvokeRequest, HandleType, InvokeMode, KernelStatus, MemoryControlAddressSpaceIdentity,
-        MemoryControlDeviceLayoutRequest, OperationId, RawHandle, TrapResultWords,
-        MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS,
+        MemoryControlDeviceLayoutRequest, MemoryControlPublishPinnedDmaWindowRequest, OperationId,
+        RawHandle, TrapResultWords, MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS,
         MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
         MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT,
         MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT,
-        MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT, MEMORY_CONTROL_PROJECT_DESCRIPTOR_WORDS,
+        MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT,
+        MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW,
+        MEMORY_CONTROL_PROJECT_DESCRIPTOR_WORDS,
+        MEMORY_CONTROL_PUBLISH_PINNED_DMA_WINDOW_DESCRIPTOR_WORDS,
         MEMORY_CONTROL_RESERVATION_DESCRIPTOR_WORDS,
         MEMORY_CONTROL_RIGHT_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
         MEMORY_CONTROL_RIGHT_CANCEL_DEVICE_LAYOUT, MEMORY_CONTROL_RIGHT_OBSERVE_DEVICE_LAYOUT,
-        MEMORY_CONTROL_RIGHT_PROJECT_DEVICE_LAYOUT,
+        MEMORY_CONTROL_RIGHT_PROJECT_DEVICE_LAYOUT, MEMORY_CONTROL_RIGHT_PUBLISH_PINNED_DMA_WINDOW,
     },
 };
 
@@ -444,7 +447,7 @@ impl MemoryControlAuthority {
         }
     }
 
-    /// Host-testable MemoryControl v1 mechanism used by the production trap composite. The
+    /// Host-testable MemoryControl v2 layout mechanism used by the production trap composite. The
     /// caller must supply the Active ledger generation and current Live StartFact from the same
     /// outer runtime gate; this method then rebinds both to the exact active type-20 object before
     /// it reads the immutable descriptor Buffer.
@@ -561,16 +564,22 @@ impl MemoryControlAuthority {
         if objects.buffer_len(descriptor.object)? != descriptor_bytes {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        let mut bytes =
-            [0u8; MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS * core::mem::size_of::<u64>()];
+        let mut bytes = [0u8; MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS * core::mem::size_of::<u64>()];
         objects.read_buffer_exact(descriptor.object, &mut bytes[..descriptor_bytes])?;
-        let mut words = [0u64; MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS];
+        let mut words = [0u64; MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS];
         for (index, chunk) in bytes[..descriptor_bytes].chunks_exact(8).enumerate() {
             words[index] = u64::from_le_bytes(
                 chunk
                     .try_into()
                     .expect("MemoryControl descriptor words are exact 8-byte chunks"),
             );
+        }
+        if request.control.operation() == MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW {
+            // The v2 wire and grant are intentionally live before the composite mutation. A
+            // canonical descriptor still fails closed until the policy/import/resident/device
+            // transaction can publish the Buffer atomically; no layout or pin effect occurred.
+            MemoryControlPublishPinnedDmaWindowRequest::decode(&words[..descriptor_words])?;
+            return Err(KernelStatus::UnsupportedOperation);
         }
         let decoded = MemoryControlDeviceLayoutRequest::decode(
             request.control.operation(),
@@ -850,6 +859,10 @@ fn operation_contract(operation: OperationId) -> Result<(Rights, usize), KernelS
             MEMORY_CONTROL_RIGHT_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
             MEMORY_CONTROL_RESERVATION_DESCRIPTOR_WORDS,
         ),
+        MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW => (
+            MEMORY_CONTROL_RIGHT_PUBLISH_PINNED_DMA_WINDOW,
+            MEMORY_CONTROL_PUBLISH_PINNED_DMA_WINDOW_DESCRIPTOR_WORDS,
+        ),
         _ => return Err(KernelStatus::UnsupportedOperation),
     };
     Ok((Rights::from_bits(right), words))
@@ -947,9 +960,10 @@ mod tests {
     };
     use security::{GrantBounds, GrantCeiling};
     use shared::kernel_abi::{
-        AbsoluteDeadline, CapInvokeControl, MemoryControlDeviceLayoutObservation,
-        MemoryControlDeviceLayoutPhase, VirtualLayoutReservationId, MEMORY_CONTROL_KNOWN_RIGHTS,
-        MEMORY_CONTROL_PAGE_BYTES,
+        AbsoluteDeadline, CapInvokeControl, DmaWindowProfileKey,
+        MemoryControlDeviceLayoutObservation, MemoryControlDeviceLayoutPhase,
+        MemoryControlProcessIdentity, MemoryControlPublishPinnedDmaWindowRequest,
+        VirtualLayoutReservationId, MEMORY_CONTROL_KNOWN_RIGHTS, MEMORY_CONTROL_PAGE_BYTES,
     };
 
     const REGISTRY: [u8; 32] = [0x5a; 32];
@@ -1051,13 +1065,19 @@ mod tests {
         request: MemoryControlDeviceLayoutRequest,
     ) -> RawHandle {
         let words = request.to_words();
-        let mut bytes = [0u8; MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS * 8];
-        for (index, word) in words[..request.word_count()].iter().enumerate() {
+        issue_descriptor_words(objects, table, &words[..request.word_count()])
+    }
+
+    fn issue_descriptor_words<const N: usize>(
+        objects: &mut Objects,
+        table: &mut HandleTable<N>,
+        words: &[u64],
+    ) -> RawHandle {
+        let mut bytes = [0u8; MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS * 8];
+        for (index, word) in words.iter().enumerate() {
             bytes[index * 8..index * 8 + 8].copy_from_slice(&word.to_le_bytes());
         }
-        let object = objects
-            .mint_buffer(&bytes[..request.word_count() * 8])
-            .unwrap();
+        let object = objects.mint_buffer(&bytes[..words.len() * 8]).unwrap();
         let revocation = objects.current_revocation(object).unwrap();
         table
             .issue(object, grant(BUFFER_READ, 0, revocation))
@@ -1330,6 +1350,83 @@ mod tests {
             Deadline::new(50, 3),
         );
         assert_eq!(replay.words, [KernelStatus::Success as u64, 0, 0, 0]);
+    }
+
+    #[test]
+    fn publish_pinned_dma_wire_is_canonical_but_fails_closed_before_composite_exists() {
+        let mut lifecycle = Life::new(NoopPublication::new());
+        let mut objects = Objects::new();
+        let target = start_live_target(&mut lifecycle, &mut objects);
+        let (mut control, object, _) = prepared_authority();
+        let mm_start = start_fact(17);
+        let activation = control
+            .preflight_activate(object, mm_start, REGISTRY)
+            .unwrap();
+        control.commit_activate(activation);
+
+        let mut table = HandleTable::<8>::new();
+        let control_handle = table
+            .issue(
+                object,
+                grant(
+                    Rights::from_bits(MEMORY_CONTROL_KNOWN_RIGHTS),
+                    8,
+                    control.current_revocation(object).unwrap(),
+                ),
+            )
+            .unwrap();
+        let request = MemoryControlPublishPinnedDmaWindowRequest::new(
+            MemoryControlAddressSpaceIdentity::new(
+                target.address_space.slot,
+                target.address_space.generation,
+            )
+            .unwrap(),
+            MemoryControlProcessIdentity::new(target.process.slot, target.process.generation)
+                .unwrap(),
+            19,
+            DmaWindowProfileKey::new(23).unwrap(),
+        )
+        .unwrap();
+        let words = request.to_words();
+        let descriptor = issue_descriptor_words(&mut objects, &mut table, &words);
+        let result = control.dispatch_device_layout_for_test(
+            BootGenerationId::new(7).unwrap(),
+            &mut lifecycle,
+            mm_start,
+            &table,
+            &objects,
+            invoke_request(
+                control_handle,
+                descriptor,
+                MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW,
+            ),
+            Deadline::new(50, 3),
+        );
+        assert_eq!(
+            result.words,
+            [KernelStatus::UnsupportedOperation as u64, 0, 0, 0]
+        );
+
+        let mut malformed = words;
+        malformed[3] = 0;
+        let malformed_descriptor = issue_descriptor_words(&mut objects, &mut table, &malformed);
+        let malformed_result = control.dispatch_device_layout_for_test(
+            BootGenerationId::new(7).unwrap(),
+            &mut lifecycle,
+            mm_start,
+            &table,
+            &objects,
+            invoke_request(
+                control_handle,
+                malformed_descriptor,
+                MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW,
+            ),
+            Deadline::new(50, 3),
+        );
+        assert_eq!(
+            malformed_result.words,
+            [KernelStatus::InvalidDescriptor as u64, 0, 0, 0]
+        );
     }
 
     #[test]

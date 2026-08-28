@@ -631,14 +631,17 @@ MemoryControl pre-mutation失败可以保留一个有界retryable-abort事实并
 
 `AcquirePinnedDmaWindow`的word0同样是当前Process generation内严格单调的nonzero request id，word1是
 nonzero `DmaWindowProfileKey`。key只是machine policy selector，不是handle、MemoryObject identity或pin
-receipt。成功reply固定三个inline word `[request_id, gva, length]`，并恰好Delegate一个只授予
+receipt。普通Endpoint的result envelope只有两个inline word；request id已经由exact invocation与MM request
+ledger绑定，不能为了重复echo扩张通用IPC ABI。因此成功reply固定为`[gva, length]`，并恰好Delegate一个只授予
 `Buffer.BindDma`的MM-backed Buffer；非Success reply的inline和attachment都必须为空。driver不能提交
 VA/GPA/HPA、page list、MemoryObject、mapping、direction、pin id、Buffer slot或requested rights。
 
-每个允许的key在同一root的`MachineDriverDmaWindowProfile`中绑定exact root/package、RootImagePlan digest、
-一个完整的`ZeroedPrivate` mapping index、page count、`DriverPrivateBounce` kind、允许方向、charge owner、
-Buffer operation budget/deadline和每root实例上限，并作为`BootServiceSetPolicyProfile`的一部分进入machine
-policy digest。这个mapping必须是独立、整页、RW+NX、无source、非stack/TLS/startup/env的专用PT_LOAD；v1
+每个允许的key在同一root的`MachineDriverDmaWindowProfile`中固定一个完整的`ZeroedPrivate` mapping index、
+page count、`DriverPrivateBounce` kind、允许方向与Buffer operation budget/deadline；profile嵌套于exact root，
+所以root/package、RootImagePlan digest与charge policy由外层唯一绑定，不重复放入子profile。v1对每个profile
+固有地只产生一个DmaWindow object，不再增加可漂移的instance-limit字段。完整profile作为
+`BootServiceSetPolicyProfile`的一部分进入machine policy digest。这个mapping必须是独立、整页、RW+NX、
+无source、非stack/TLS/startup/env的专用PT_LOAD；v1
 只允许profile覆盖整个mapping，不能从普通BSS截取一段，也不能把同一mapping同时登记为其它DMA pool。
 driver linker可以用symbol访问该页，provider仍返回最终GVA供启动时全等回验；symbol或返回地址都不构成
 pin authority。
@@ -669,7 +672,8 @@ Close中的任一项都不能单独证明DMA已停止。
 `BootRoot + BootServiceSet`，并要求subject BootGeneration、issuer revision等于MM active generation；
 root role在import registry中唯一，workspace/package必须与该root对象集合一致。请求payload不含Process、PID、
 UserId、workspace、package、role或AddressSpace，MM从通过上述检查的root record取得exact target AddressSpace。
-该Endpoint client只能由BootGeneration装入exact driver InitialHandleTable，grant禁止跨Process
+该Endpoint client只能由BootGeneration装入exact driver InitialHandleTable；同root必须恰有一个包含
+`Device.BindDma` ceiling的Device publication，grant禁止跨Process
 attachment transfer/delegation；持有该handle及其sealed invocation policy是第一道授权。MM接受该root的首个
 合法调用时把layout ledger永久绑定到current_sender exact Process slot/generation，之后的Process漂移、错误
 BootGeneration和跨root目标均拒绝。这个绑定不是payload自报的进程认领协议；Endpoint尚未按上述initial-table
@@ -701,12 +705,12 @@ Release先以caller/request/reservation全等读取本地record或最近tombston
 重试。每次MemoryControl操作都从MM自己的resident words重新Snapshot一个immutable Buffer，并在解释操作
 结果前typed Close；临时Buffer identity从不进入事务键。
 
-当前代码中的artifact、shared wire与adapter仍停在`mm-v2 + SOSMMDLY/v1 + MemoryControl v1`，C3 producer
-也只生成Reserve/Release两条rule。这些只是尚未production-reachable的旧实现形态，不是可保留接口。
-下一原子切片必须把package Entry/Ready contract、Endpoint interface/operation set、MemoryControl、machine
-handle policy、runtime client和host fixtures一起推进到本节`mm-v3 + SOSMMDRV/v1 + MemoryControl v2`，删除旧
-常量、decoder和名称；禁止同时发布两个provider、alias旧InterfaceId或用兼容dispatcher桥接。切换完成前
-formal production router继续fail closed。
+当前artifact、shared wire、runtime client、MM adapter、machine handle policy与C3 producer已经作为一个
+无兼容切片推进到本节`mm-v3 + SOSMMDRV/v1 + MemoryControl v2`。ReadyContract绑定三个DriverMemory
+operation，旧常量、decoder、selector和名称已删除；Acquire reply verifier严格要求`[gva,length]`与exact一个
+Buffer attachment。SYSTEM MM当前对Acquire返回`Unavailable`，kernel对canonical
+`PublishPinnedDmaWindow`返回`UnsupportedOperation`：这是联合pin/publish composite尚未实现时的显式
+fail-closed边界，不是第二套provider或兼容dispatcher。
 
 这仍不等于driver生产可达：完整十root `BootServiceSetPolicyProfile`尚缺其余真实root artifact与driver
 client intents，因而上述MM片段尚未进入唯一machine-policy digest、signed bundle和raw image。每个授权driver

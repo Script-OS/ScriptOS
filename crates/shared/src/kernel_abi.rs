@@ -162,8 +162,8 @@ pub enum HandleType {
     /// exact driver-local device lease projection（D72/DEV-1）。
     Device = 19,
     /// exact SYSTEM MM 的 root-pinned runtime kernel-control capability（D127）。
-    /// v1 只授权 device virtual-layout projection 状态机；普通 map/protect/page-in
-    /// 不因持有该 handle 自动获得授权。
+    /// v2只授权device virtual-layout projection与machine-approved pinned DMA publication；
+    /// 普通map/protect/page-in不因持有该handle自动获得授权。
     MemoryControl = 20,
     /// MM Ready 联合提交前，把 boot materializer 的唯一 registry/accounting
     /// 所有权线性移交给 exact SYSTEM MM。只允许 kernel-private boot producer
@@ -296,33 +296,37 @@ pub const START_PERMIT_OPERATION_COMMIT: OperationId = OperationId(2);
 /// 与 schema revision；它不是 Buffer、MemoryObject 或可转移 authority。
 pub const BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE: OperationId = OperationId(1);
 
-/// D127 MemoryControl v1. This root-pinned authority is distinct from the one-shot
-/// BootMemoryHandoff and only exposes the device virtual-layout projection state machine.
-pub const MEMORY_CONTROL_INTERFACE_ID: [u64; 2] = [0x534f_534d_454d_4354, 0x0000_0000_0000_0001];
-pub const MEMORY_CONTROL_INTERFACE_REVISION: u32 = 1;
-pub const MEMORY_CONTROL_OPERATION_SET_ID: u64 = 0x534f_534d_4354_0001;
+/// D127 MemoryControl v2. This root-pinned authority is distinct from the one-shot
+/// BootMemoryHandoff. It owns both device virtual-layout projection and the trusted publication
+/// of a machine-approved, boot-resident pinned DMA window.
+pub const MEMORY_CONTROL_INTERFACE_ID: [u64; 2] = [0x534f_534d_454d_4354, 0x0000_0000_0000_0002];
+pub const MEMORY_CONTROL_INTERFACE_REVISION: u32 = 2;
+pub const MEMORY_CONTROL_OPERATION_SET_ID: u64 = 0x534f_534d_4354_0002;
 pub const MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT: OperationId = OperationId(1);
 pub const MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT: OperationId = OperationId(2);
 pub const MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT: OperationId = OperationId(3);
 pub const MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE: OperationId = OperationId(4);
+pub const MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW: OperationId = OperationId(5);
 pub const MEMORY_CONTROL_RIGHT_PROJECT_DEVICE_LAYOUT: u64 = 1 << 0;
 pub const MEMORY_CONTROL_RIGHT_CANCEL_DEVICE_LAYOUT: u64 = 1 << 1;
 pub const MEMORY_CONTROL_RIGHT_OBSERVE_DEVICE_LAYOUT: u64 = 1 << 2;
 pub const MEMORY_CONTROL_RIGHT_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE: u64 = 1 << 3;
+pub const MEMORY_CONTROL_RIGHT_PUBLISH_PINNED_DMA_WINDOW: u64 = 1 << 4;
 pub const MEMORY_CONTROL_KNOWN_RIGHTS: u64 = MEMORY_CONTROL_RIGHT_PROJECT_DEVICE_LAYOUT
     | MEMORY_CONTROL_RIGHT_CANCEL_DEVICE_LAYOUT
     | MEMORY_CONTROL_RIGHT_OBSERVE_DEVICE_LAYOUT
-    | MEMORY_CONTROL_RIGHT_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE;
+    | MEMORY_CONTROL_RIGHT_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE
+    | MEMORY_CONTROL_RIGHT_PUBLISH_PINNED_DMA_WINDOW;
 pub const MEMORY_CONTROL_PROJECT_DESCRIPTOR_WORDS: usize = 5;
 pub const MEMORY_CONTROL_RESERVATION_DESCRIPTOR_WORDS: usize = 2;
-pub const MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS: usize =
-    MEMORY_CONTROL_PROJECT_DESCRIPTOR_WORDS;
+pub const MEMORY_CONTROL_PUBLISH_PINNED_DMA_WINDOW_DESCRIPTOR_WORDS: usize = 4;
+pub const MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS: usize = MEMORY_CONTROL_PROJECT_DESCRIPTOR_WORDS;
 pub const MEMORY_CONTROL_DEVICE_LAYOUT_FLAG_WRITABLE: u64 = 1 << 0;
 pub const MEMORY_CONTROL_PAGE_BYTES: u64 = 4096;
 
 pub const fn is_memory_control_operation(operation: OperationId) -> bool {
     operation.0 >= MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT.0
-        && operation.0 <= MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE.0
+        && operation.0 <= MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW.0
 }
 
 /// BootMonotonic Clock v1 is a normal typed Clock interface, not a new authority handle.
@@ -438,7 +442,58 @@ impl MemoryControlAddressSpaceIdentity {
     }
 }
 
-/// Canonical descriptor payload for MemoryControl v1. The fixed register image only references
+/// Descriptor-local selector for one kernel Process generation. It is never a capability; the
+/// active MemoryControl binding and authenticated DriverMemory sender independently validate it.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MemoryControlProcessIdentity(u64);
+
+impl MemoryControlProcessIdentity {
+    pub const fn new(slot: u32, generation: u32) -> Option<Self> {
+        if generation == 0 {
+            None
+        } else {
+            Some(Self(slot as u64 | ((generation as u64) << 32)))
+        }
+    }
+
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        Self::new(raw as u32, (raw >> 32) as u32)
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+
+    pub const fn slot(self) -> u32 {
+        self.0 as u32
+    }
+
+    pub const fn generation(self) -> u32 {
+        (self.0 >> 32) as u32
+    }
+}
+
+/// Non-authoritative selector for one machine-owned driver DMA-window profile.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DmaWindowProfileKey(u64);
+
+impl DmaWindowProfileKey {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+/// Canonical device-layout descriptor payload for MemoryControl v2. The fixed register image only references
 /// an immutable Buffer; this type owns the exact little-endian word interpretation of that Buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryControlDeviceLayoutRequest {
@@ -491,7 +546,7 @@ impl MemoryControlDeviceLayoutRequest {
         }
     }
 
-    pub const fn to_words(self) -> [u64; MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS] {
+    pub const fn to_words(self) -> [u64; MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS] {
         match self {
             Self::Project {
                 address_space,
@@ -581,6 +636,80 @@ impl MemoryControlDeviceLayoutRequest {
             }
             _ => unreachable!("known MemoryControl operation was classified above"),
         }
+    }
+}
+
+/// Canonical descriptor for MemoryControl v2 `PublishPinnedDmaWindow`.
+///
+/// All four words are selectors into facts already owned by the active SYSTEM MM and the sealed
+/// BootGeneration policy. No address, page list, MemoryObject or requested rights cross this ABI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryControlPublishPinnedDmaWindowRequest {
+    address_space: MemoryControlAddressSpaceIdentity,
+    process: MemoryControlProcessIdentity,
+    request_id: u64,
+    profile_key: DmaWindowProfileKey,
+}
+
+impl MemoryControlPublishPinnedDmaWindowRequest {
+    pub const fn new(
+        address_space: MemoryControlAddressSpaceIdentity,
+        process: MemoryControlProcessIdentity,
+        request_id: u64,
+        profile_key: DmaWindowProfileKey,
+    ) -> Option<Self> {
+        if request_id == 0 {
+            None
+        } else {
+            Some(Self {
+                address_space,
+                process,
+                request_id,
+                profile_key,
+            })
+        }
+    }
+
+    pub const fn to_words(
+        self,
+    ) -> [u64; MEMORY_CONTROL_PUBLISH_PINNED_DMA_WINDOW_DESCRIPTOR_WORDS] {
+        [
+            self.address_space.raw(),
+            self.process.raw(),
+            self.request_id,
+            self.profile_key.raw(),
+        ]
+    }
+
+    pub const fn address_space(self) -> MemoryControlAddressSpaceIdentity {
+        self.address_space
+    }
+
+    pub const fn process(self) -> MemoryControlProcessIdentity {
+        self.process
+    }
+
+    pub const fn request_id(self) -> u64 {
+        self.request_id
+    }
+
+    pub const fn profile_key(self) -> DmaWindowProfileKey {
+        self.profile_key
+    }
+
+    pub fn decode(words: &[u64]) -> Result<Self, KernelStatus> {
+        if words.len() != MEMORY_CONTROL_PUBLISH_PINNED_DMA_WINDOW_DESCRIPTOR_WORDS {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::new(
+            MemoryControlAddressSpaceIdentity::from_raw(words[0])
+                .ok_or(KernelStatus::InvalidDescriptor)?,
+            MemoryControlProcessIdentity::from_raw(words[1])
+                .ok_or(KernelStatus::InvalidDescriptor)?,
+            words[2],
+            DmaWindowProfileKey::new(words[3]).ok_or(KernelStatus::InvalidDescriptor)?,
+        )
+        .ok_or(KernelStatus::InvalidDescriptor)
     }
 }
 
@@ -2889,6 +3018,43 @@ mod tests {
         )
         .is_none());
         assert!(MemoryControlDeviceLayoutObservation::from_result_words([1, 1, 0]).is_none());
+    }
+
+    #[test]
+    fn memory_control_v2_pinned_dma_descriptor_contains_only_exact_selectors() {
+        assert_eq!(MEMORY_CONTROL_INTERFACE_REVISION, 2);
+        assert_eq!(MEMORY_CONTROL_KNOWN_RIGHTS, 0x1f);
+        assert!(is_memory_control_operation(
+            MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW
+        ));
+        let request = MemoryControlPublishPinnedDmaWindowRequest::new(
+            MemoryControlAddressSpaceIdentity::new(7, 11).unwrap(),
+            MemoryControlProcessIdentity::new(13, 17).unwrap(),
+            19,
+            DmaWindowProfileKey::new(23).unwrap(),
+        )
+        .unwrap();
+        let words = request.to_words();
+        assert_eq!(
+            MemoryControlPublishPinnedDmaWindowRequest::decode(&words),
+            Ok(request)
+        );
+        assert_eq!(
+            MemoryControlPublishPinnedDmaWindowRequest::decode(&words[..3]),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut malformed = words;
+        malformed[2] = 0;
+        assert_eq!(
+            MemoryControlPublishPinnedDmaWindowRequest::decode(&malformed),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        malformed = words;
+        malformed[3] = 0;
+        assert_eq!(
+            MemoryControlPublishPinnedDmaWindowRequest::decode(&malformed),
+            Err(KernelStatus::InvalidDescriptor)
+        );
     }
 
     #[test]

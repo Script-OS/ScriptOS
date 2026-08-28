@@ -1,6 +1,6 @@
 # SYSTEM MM 运行期内存控制权威（D127）
 
-> 状态：**已确认**（2026-08-27）。本决策直接取代“受信 SYSTEM MM adapter”作为
+> 状态：**已确认**（2026-08-27；2026-08-28无兼容推进至MemoryControl v2/DriverMemory）。本决策直接取代“受信 SYSTEM MM adapter”作为
 > 未具名环境特权的过渡表述。它不改变 D115 的一次性 `BootMemoryHandoff`，也不把
 > SYSTEM 角色名、裸 `AddressSpaceId` 或 MM 自己的 Endpoint 提升为内核授权。
 
@@ -84,10 +84,10 @@ MemoryControl、import window 与 materializer ownership graph；普通 PM child
 不得发布一个泄漏上述权威的伪终态。正式恢复路径必须另以 materializer-aware generation teardown一次
 关闭该图，不能循环调用普通 root exit。
 
-### v1 operation 集
+### v2 operation 集
 
-MemoryControl interface v1 只闭合已经存在的 device virtual-layout projection，不顺带开放普通
-map/protect/page-in。四个 operation 为：
+MemoryControl interface v2闭合既有device virtual-layout projection和machine-approved boot-resident
+pinned DMA window publication，不顺带开放普通map/protect/page-in。五个operation为：
 
 1. `ProjectDeviceLayoutReservation`：把 MM 已在 `VirtualLayoutRegistry` 选择的 exact
    `AddressSpaceId + VirtualLayoutReservationId + GVA + length + permission ceiling` 投影到内核；
@@ -96,6 +96,9 @@ map/protect/page-in。四个 operation 为：
    `DeviceAttachmentId + DeviceMappingId`，用于丢回复和 crash reconciliation；
 4. `AcknowledgeDeviceLayoutRelease`：只确认 exact `Released` terminal fact，随后才允许 projection
    slot 进入下一 generation 或永久 retire。
+5. `PublishPinnedDmaWindow`：只接受target AddressSpace/Process generation、nonzero request id和
+   `DmaWindowProfileKey`四个selector；SYSTEM MM与kernel从sealed profile/import registry/resident ledger/
+   generation-wide Device owner重建其余事实，调用方不得提交地址、页、MemoryObject、pin id或rights。
 
 所有调用都必须从当前 Process 的 handle table 解析 exact `MemoryControl`，再与 kernel-sealed
 current caller、Live StartFact、MM root binding、LifecycleEpoch、BootGeneration、control epoch 和
@@ -110,17 +113,17 @@ target AddressSpace generation 全等复核。payload 中的 process/root/worksp
 range、permissions 或 terminal fact 一律失败且零副作用。`Observe` 是 observation，不是 receipt 或
 capability。它不能返回 HPA/GPA，也不能把已经释放的 attachment 复活。
 
-### mm-v2 service adapter与恢复线性点
+### mm-v3 service adapter与恢复线性点
 
-SYSTEM MM package契约直接推进到`mm-v2`：slot 0 ProcessSelf、slot 1 BootMemoryHandoff、slot 2
-MemoryControl、slot 3 BootMonotonic Clock、slot 4 DeviceLayout provider Endpoint，五者generation均为1。
-Endpoint只带Receive/WaitReceive；ReadyContract digest绑定五个raw handle、DeviceLayout interface/revision/
-operation-set、Reserve/Release operation、provider rights与有限receive window。MM在Ready前必须实际验证Clock、
+SYSTEM MM package契约直接推进到`mm-v3`：slot 0 ProcessSelf、slot 1 BootMemoryHandoff、slot 2
+MemoryControl、slot 3 BootMonotonic Clock、slot 4 DriverMemory provider Endpoint，五者generation均为1。
+Endpoint只带Receive/WaitReceive；ReadyContract digest绑定五个raw handle、DriverMemory interface/revision/
+operation-set、Reserve/Release/Acquire operation、provider rights与有限receive window。MM在Ready前必须实际验证Clock、
 ProcessSelf Snapshot/Buffer Close和Endpoint wait facet；发现pre-Ready request或任何非canonical结果都以
 `RuntimeContract`阶段保持not Ready。MemoryControl仍到Ready composite才从Prepared激活，不能加入这次
 预调用。该槽表是root package与signed BootGeneration计划的联合事实，不是全局ABI固定槽。
 
-DeviceLayout Endpoint adapter不是第二个内存权威。它只负责把kernel-minted direct caller facts、MM私有
+DriverMemory Endpoint adapter不是第二个内存权威。它只负责把kernel-minted direct caller facts、MM私有
 layout ledger与本决策的MemoryControl capability串成一条恢复事务：
 
 ```text
@@ -143,6 +146,10 @@ fail-stop。每次调用都从MM resident private words新建immutable control B
 Close失败、success shape畸形或未知status不能abort/换reservation。只有kernel明确报告mutation前失败时，
 Projecting才可走本地abort；ReleasePending没有abort边。Reply terminal race只允许丢弃exact
 DeadlineExceeded/Cancelled/StaleHandle/AlreadyCompleted观察，不改变已经完成的内部提交。
+
+Acquire采用相同authenticated sender与request ledger；当前wire/artifact已完成，但provider在联合
+pin/publish composite闭合前返回`Unavailable`，kernel op5在canonical descriptor校验后返回
+`UnsupportedOperation`，两处均无pin或Buffer副作用。
 
 该adapter存在于artifact不构成生产可达性证明。BootGeneration producer还必须签名上述五槽
 InitialHandlePlan、slot 4 publication policy与每个授权driver的direct Start grant；缺任一项时router继续

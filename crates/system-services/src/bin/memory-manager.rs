@@ -1,6 +1,6 @@
 //! C3 SYSTEM MM root: import the complete immutable boot registry before publishing Ready.
 //!
-//! The mm-v2 artifact deliberately has one bootstrap/runtime thread and a statically wired registry. It
+//! The mm-v3 artifact deliberately has one bootstrap/runtime thread and a statically wired registry. It
 //! performs no heap allocation, paging, VFS or ordinary IPC before the handoff linearization point.
 
 #![cfg_attr(target_os = "scriptos", no_std)]
@@ -39,16 +39,16 @@ use shared::{
         MemoryControlDeviceLayoutPhase, MemoryControlDeviceLayoutRequest,
         MmInitializationFailureStage, RawHandle, ReceivedCallerIdentity,
         ReceivedInvocationEnvelope, VirtualLayoutReservationId,
-        MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS, RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
+        MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS, RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
     },
     memory_service::{
-        MmDeviceLayoutProviderStatus, MmDeviceLayoutReply, MmDeviceLayoutRequest,
-        MmDeviceLayoutRequestId, MmDeviceLayoutSpec,
+        MmDeviceLayoutSpec, MmDriverMemoryProviderStatus, MmDriverMemoryReply,
+        MmDriverMemoryRequest, MmDriverMemoryRequestId,
     },
     system_boot::{
-        mm_boot_clock_handle, mm_boot_memory_handoff_handle, mm_device_layout_endpoint_handle,
+        mm_boot_clock_handle, mm_boot_memory_handoff_handle, mm_driver_memory_endpoint_handle,
         mm_failure_digest, mm_memory_control_handle, mm_process_self_handle,
-        mm_ready_contract_digest, MM_BOOT_IMPORT_MAX_BYTES, MM_DEVICE_LAYOUT_RECEIVE_WINDOW_TICKS,
+        mm_ready_contract_digest, MM_BOOT_IMPORT_MAX_BYTES, MM_DRIVER_MEMORY_RECEIVE_WINDOW_TICKS,
         MM_ENTRY_CONTRACT_ID,
     },
 };
@@ -57,7 +57,7 @@ use shared::{
 struct RegistryCell(UnsafeCell<C3MmBootRegistry>);
 
 #[cfg(target_os = "scriptos")]
-// SAFETY: mm-v2 has one bootstrap/runtime thread. Future workers must replace this with the MM's
+// SAFETY: mm-v3 has one bootstrap/runtime thread. Future workers must replace this with the MM's
 // own explicit lock before adding another access path.
 unsafe impl Sync for RegistryCell {}
 
@@ -68,7 +68,7 @@ static REGISTRY: RegistryCell = RegistryCell(UnsafeCell::new(C3MmBootRegistry::n
 struct ReceiveBufferCell(UnsafeCell<[u8; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES]>);
 
 #[cfg(target_os = "scriptos")]
-// SAFETY: the mm-v2 service contract has exactly one runtime request thread.
+// SAFETY: the mm-v3 service contract has exactly one runtime request thread.
 unsafe impl Sync for ReceiveBufferCell {}
 
 #[cfg(target_os = "scriptos")]
@@ -76,16 +76,15 @@ static RECEIVE_BUFFER: ReceiveBufferCell =
     ReceiveBufferCell(UnsafeCell::new([0; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES]));
 
 #[cfg(target_os = "scriptos")]
-struct ControlWordsCell(UnsafeCell<[u64; MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS]>);
+struct ControlWordsCell(UnsafeCell<[u64; MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS]>);
 
 #[cfg(target_os = "scriptos")]
 // SAFETY: descriptor bytes are written and synchronously snapshotted by the same sole MM thread.
 unsafe impl Sync for ControlWordsCell {}
 
 #[cfg(target_os = "scriptos")]
-static CONTROL_WORDS: ControlWordsCell = ControlWordsCell(UnsafeCell::new(
-    [0; MEMORY_CONTROL_DEVICE_LAYOUT_DESCRIPTOR_MAX_WORDS],
-));
+static CONTROL_WORDS: ControlWordsCell =
+    ControlWordsCell(UnsafeCell::new([0; MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS]));
 
 #[cfg(target_os = "scriptos")]
 runtime_native::scriptos_native_entry!(mm_main);
@@ -168,12 +167,12 @@ fn mm_main(context: StartupContext<'static>) -> ! {
         }
     }
 
-    serve_device_layout(registry)
+    serve_driver_memory(registry)
 }
 
 #[cfg(target_os = "scriptos")]
 fn private_registry() -> &'static mut C3MmBootRegistry {
-    // SAFETY: `RegistryCell` has a single SYSTEM MM bootstrap/runtime-thread owner in mm-v2.
+    // SAFETY: `RegistryCell` has a single SYSTEM MM bootstrap/runtime-thread owner in mm-v3.
     unsafe { &mut *REGISTRY.0.get() }
 }
 
@@ -186,14 +185,14 @@ fn import_window_description(
     invoke(call).and_then(BootMemoryImportWindowDescription::from_call_success)
 }
 
-/// Prove the complete mm-v2 initial-table contract before publishing Ready. MemoryControl itself
+/// Prove the complete mm-v3 initial-table contract before publishing Ready. MemoryControl itself
 /// remains Prepared until the Ready composite, so this gate exercises only ProcessSelf, the
 /// BootMonotonic Clock and the provider Endpoint wait facet. A request already visible before
 /// Ready proves a broken StartAfter/invocation-policy graph and is not dequeued.
 #[cfg(target_os = "scriptos")]
 fn preflight_runtime_contract() -> Result<(), KernelCallError> {
-    let deadline = service_deadline(MM_DEVICE_LAYOUT_RECEIVE_WINDOW_TICKS)?;
-    // SAFETY: the mm-v2 artifact has one thread and no request can be received before this gate.
+    let deadline = service_deadline(MM_DRIVER_MEMORY_RECEIVE_WINDOW_TICKS)?;
+    // SAFETY: the mm-v3 artifact has one thread and no request can be received before this gate.
     unsafe {
         (*CONTROL_WORDS.0.get())[0] = 0x534f_534d_4d50_5246;
     }
@@ -211,7 +210,7 @@ fn preflight_runtime_contract() -> Result<(), KernelCallError> {
 
     let wait_deadline = service_deadline(1)?;
     let wait =
-        TrapCall::wait_endpoint_request(mm_device_layout_endpoint_handle(), 0, wait_deadline)
+        TrapCall::wait_endpoint_request(mm_driver_memory_endpoint_handle(), 0, wait_deadline)
             .map_err(KernelCallError::Kernel)?;
     match invoke(wait).and_then(IpcWaitResult::from_endpoint_call_success) {
         Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded)) => Ok(()),
@@ -235,23 +234,23 @@ fn close_control_buffer(snapshot: ControlBufferSnapshot) -> Result<(), KernelCal
     invoke(close).and_then(KernelCallSuccess::expect_empty)
 }
 
-/// Serialized provider loop. The Endpoint policy admits only direct Start invocations for the two
-/// DeviceLayout operations, so a missing Reply handle or a noncanonical kernel envelope is an ABI
+/// Serialized provider loop. The Endpoint policy admits only direct Start invocations for the
+/// three DriverMemory operations, so a missing Reply handle or a noncanonical kernel envelope is an ABI
 /// boundary failure rather than a recoverable client protocol error.
 #[cfg(target_os = "scriptos")]
-fn serve_device_layout(registry: &'static mut C3MmBootRegistry) -> ! {
+fn serve_driver_memory(registry: &'static mut C3MmBootRegistry) -> ! {
     let mut expected_sequence = 0;
     loop {
-        let (reply, envelope) = receive_device_layout_request(&mut expected_sequence);
-        let response = match MmDeviceLayoutRequest::decode(envelope) {
-            Ok(MmDeviceLayoutRequest::Reserve { request, spec }) => handle_reserve(
+        let (reply, envelope) = receive_driver_memory_request(&mut expected_sequence);
+        let response = match MmDriverMemoryRequest::decode(envelope) {
+            Ok(MmDriverMemoryRequest::Reserve { request, spec }) => handle_reserve(
                 registry,
                 envelope.current_sender,
                 request,
                 spec,
                 envelope.deadline,
             ),
-            Ok(MmDeviceLayoutRequest::Release {
+            Ok(MmDriverMemoryRequest::Release {
                 request,
                 reservation,
             }) => handle_release(
@@ -261,21 +260,26 @@ fn serve_device_layout(registry: &'static mut C3MmBootRegistry) -> ! {
                 reservation,
                 envelope.deadline,
             ),
-            Err(_) => MmDeviceLayoutReply::Failed(MmDeviceLayoutProviderStatus::InvalidRequest),
+            Ok(MmDriverMemoryRequest::AcquirePinnedDmaWindow { .. }) => {
+                // The v1 wire is intentionally exposed only with a fail-closed provider result
+                // until the MemoryControl pin/publish composite can install the exact Buffer.
+                MmDriverMemoryReply::Failed(MmDriverMemoryProviderStatus::Unavailable)
+            }
+            Err(_) => MmDriverMemoryReply::Failed(MmDriverMemoryProviderStatus::InvalidRequest),
         };
-        commit_device_layout_reply(reply, response);
+        commit_driver_memory_reply(reply, response);
     }
 }
 
 #[cfg(target_os = "scriptos")]
-fn receive_device_layout_request(
+fn receive_driver_memory_request(
     expected_sequence: &mut u64,
 ) -> (RawHandle, ReceivedInvocationEnvelope) {
     loop {
-        let wait_deadline = service_deadline(MM_DEVICE_LAYOUT_RECEIVE_WINDOW_TICKS)
+        let wait_deadline = service_deadline(MM_DRIVER_MEMORY_RECEIVE_WINDOW_TICKS)
             .unwrap_or_else(|_| runtime_native::entry_contract_failure());
         let wait = TrapCall::wait_endpoint_request(
-            mm_device_layout_endpoint_handle(),
+            mm_driver_memory_endpoint_handle(),
             *expected_sequence,
             wait_deadline,
         )
@@ -288,10 +292,10 @@ fn receive_device_layout_request(
             Err(_) => runtime_native::entry_contract_failure(),
         }
 
-        let receive_deadline = service_deadline(MM_DEVICE_LAYOUT_RECEIVE_WINDOW_TICKS)
+        let receive_deadline = service_deadline(MM_DRIVER_MEMORY_RECEIVE_WINDOW_TICKS)
             .unwrap_or_else(|_| runtime_native::entry_contract_failure());
         let receive = TrapCall::endpoint_receive(
-            mm_device_layout_endpoint_handle(),
+            mm_driver_memory_endpoint_handle(),
             RECEIVE_BUFFER.0.get() as u64,
             RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64,
             receive_deadline,
@@ -325,15 +329,15 @@ fn receive_device_layout_request(
 fn handle_reserve(
     registry: &mut C3MmBootRegistry,
     caller: ReceivedCallerIdentity,
-    request: MmDeviceLayoutRequestId,
+    request: MmDriverMemoryRequestId,
     spec: MmDeviceLayoutSpec,
     deadline: AbsoluteDeadline,
-) -> MmDeviceLayoutReply {
+) -> MmDriverMemoryReply {
     let decision = match registry.prepare_degraded_device_layout_reservation(caller, request, spec)
     {
         Ok(decision) => decision,
         Err(error) => {
-            return MmDeviceLayoutReply::Failed(mm_runtime_layout_failure_status(error));
+            return MmDriverMemoryReply::Failed(mm_runtime_layout_failure_status(error));
         }
     };
     match decision {
@@ -348,10 +352,10 @@ fn handle_reserve(
 fn reconcile_or_project(
     registry: &mut C3MmBootRegistry,
     caller: ReceivedCallerIdentity,
-    request: MmDeviceLayoutRequestId,
+    request: MmDriverMemoryRequestId,
     prepared: PreparedMmRuntimeLayoutProjection,
     deadline: AbsoluteDeadline,
-) -> MmDeviceLayoutReply {
+) -> MmDriverMemoryReply {
     let record = prepared.record();
     match observe_device_layout(record, deadline) {
         Ok(Some(observation)) => {
@@ -367,7 +371,7 @@ fn reconcile_or_project(
                     request,
                     published,
                     deadline,
-                    MmDeviceLayoutReply::Failed(MmDeviceLayoutProviderStatus::WrongPhase),
+                    MmDriverMemoryReply::Failed(MmDriverMemoryProviderStatus::WrongPhase),
                 ),
             }
         }
@@ -387,12 +391,12 @@ fn reconcile_or_project(
                     let provider = recoverable_memory_control_status(status)
                         .unwrap_or_else(|| runtime_native::entry_contract_failure());
                     registry.abort_runtime_layout_projection(prepared);
-                    MmDeviceLayoutReply::Failed(provider)
+                    MmDriverMemoryReply::Failed(provider)
                 }
                 Err(_) => runtime_native::entry_contract_failure(),
             }
         }
-        Err(KernelCallError::Kernel(status)) => MmDeviceLayoutReply::Failed(
+        Err(KernelCallError::Kernel(status)) => MmDriverMemoryReply::Failed(
             recoverable_memory_control_status(status)
                 .unwrap_or_else(|| runtime_native::entry_contract_failure()),
         ),
@@ -404,22 +408,22 @@ fn reconcile_or_project(
 fn handle_release(
     registry: &mut C3MmBootRegistry,
     caller: ReceivedCallerIdentity,
-    request: MmDeviceLayoutRequestId,
+    request: MmDriverMemoryRequestId,
     reservation: VirtualLayoutReservationId,
     deadline: AbsoluteDeadline,
-) -> MmDeviceLayoutReply {
+) -> MmDriverMemoryReply {
     let record = match registry.runtime_layout_release_target(caller, request, reservation) {
         Ok(Some(record)) => record,
-        Ok(None) => return MmDeviceLayoutReply::Released { reservation },
+        Ok(None) => return MmDriverMemoryReply::Released { reservation },
         Err(error) => {
-            return MmDeviceLayoutReply::Failed(mm_runtime_layout_failure_status(error));
+            return MmDriverMemoryReply::Failed(mm_runtime_layout_failure_status(error));
         }
     };
     let observation = match observe_device_layout(record, deadline) {
         Ok(Some(observation)) => observation,
         Ok(None) => runtime_native::entry_contract_failure(),
         Err(KernelCallError::Kernel(status)) => {
-            return MmDeviceLayoutReply::Failed(
+            return MmDriverMemoryReply::Failed(
                 recoverable_memory_control_status(status)
                     .unwrap_or_else(|| runtime_native::entry_contract_failure()),
             );
@@ -433,7 +437,7 @@ fn handle_release(
                     .expect_empty()
                     .unwrap_or_else(|_| runtime_native::entry_contract_failure()),
                 Err(KernelCallError::Kernel(status)) => {
-                    return MmDeviceLayoutReply::Failed(
+                    return MmDriverMemoryReply::Failed(
                         recoverable_memory_control_status(status)
                             .unwrap_or_else(|| runtime_native::entry_contract_failure()),
                     );
@@ -450,12 +454,12 @@ fn handle_release(
                         request,
                         record,
                         deadline,
-                        MmDeviceLayoutReply::Released { reservation },
+                        MmDriverMemoryReply::Released { reservation },
                     )
                 }
-                Ok(Some(_)) => MmDeviceLayoutReply::Failed(MmDeviceLayoutProviderStatus::Pending),
+                Ok(Some(_)) => MmDriverMemoryReply::Failed(MmDriverMemoryProviderStatus::Pending),
                 Ok(None) => runtime_native::entry_contract_failure(),
-                Err(KernelCallError::Kernel(status)) => MmDeviceLayoutReply::Failed(
+                Err(KernelCallError::Kernel(status)) => MmDriverMemoryReply::Failed(
                     recoverable_memory_control_status(status)
                         .unwrap_or_else(|| runtime_native::entry_contract_failure()),
                 ),
@@ -465,7 +469,7 @@ fn handle_release(
         MemoryControlDeviceLayoutPhase::Prepared
         | MemoryControlDeviceLayoutPhase::DeviceLive
         | MemoryControlDeviceLayoutPhase::DeviceClosing => {
-            MmDeviceLayoutReply::Failed(MmDeviceLayoutProviderStatus::Pending)
+            MmDriverMemoryReply::Failed(MmDriverMemoryProviderStatus::Pending)
         }
         MemoryControlDeviceLayoutPhase::Released => complete_released_layout(
             registry,
@@ -473,7 +477,7 @@ fn handle_release(
             request,
             record,
             deadline,
-            MmDeviceLayoutReply::Released { reservation },
+            MmDriverMemoryReply::Released { reservation },
         ),
     }
 }
@@ -482,16 +486,16 @@ fn handle_release(
 fn complete_released_layout(
     registry: &mut C3MmBootRegistry,
     caller: ReceivedCallerIdentity,
-    request: MmDeviceLayoutRequestId,
+    request: MmDriverMemoryRequestId,
     record: MmRuntimeLayoutReservation,
     deadline: AbsoluteDeadline,
-    committed_reply: MmDeviceLayoutReply,
-) -> MmDeviceLayoutReply {
+    committed_reply: MmDriverMemoryReply,
+) -> MmDriverMemoryReply {
     let prepared = match registry.prepare_device_layout_release(caller, request, record.id()) {
         Ok(Some(prepared)) => prepared,
         Ok(None) => return committed_reply,
         Err(error) => {
-            return MmDeviceLayoutReply::Failed(mm_runtime_layout_failure_status(error));
+            return MmDriverMemoryReply::Failed(mm_runtime_layout_failure_status(error));
         }
     };
     match invoke_memory_control(acknowledge_release_request(record), deadline) {
@@ -502,7 +506,7 @@ fn complete_released_layout(
             registry.commit_runtime_layout_release_after_ack(prepared);
             committed_reply
         }
-        Err(KernelCallError::Kernel(status)) => MmDeviceLayoutReply::Failed(
+        Err(KernelCallError::Kernel(status)) => MmDriverMemoryReply::Failed(
             recoverable_memory_control_status(status)
                 .unwrap_or_else(|| runtime_native::entry_contract_failure()),
         ),
@@ -578,7 +582,7 @@ fn invoke_memory_control(
 ) -> Result<KernelCallSuccess, KernelCallError> {
     let words = request.to_words();
     let word_count = request.word_count();
-    // SAFETY: the mm-v2 provider has one request thread. The kernel snapshot copies these bytes
+    // SAFETY: the mm-v3 provider has one request thread. The kernel snapshot copies these bytes
     // synchronously before this function can reuse the backing array.
     unsafe {
         let control_words = &mut *CONTROL_WORDS.0.get();
@@ -638,8 +642,8 @@ fn invoke_memory_control(
 }
 
 #[cfg(target_os = "scriptos")]
-fn reserved_reply(record: MmRuntimeLayoutReservation) -> MmDeviceLayoutReply {
-    MmDeviceLayoutReply::Reserved {
+fn reserved_reply(record: MmRuntimeLayoutReservation) -> MmDriverMemoryReply {
+    MmDriverMemoryReply::Reserved {
         reservation: record.id(),
         gva: record.region().start(),
     }
@@ -649,21 +653,21 @@ fn reserved_reply(record: MmRuntimeLayoutReservation) -> MmDeviceLayoutReply {
 /// drift, malformed local descriptors and impossible idempotence results are SYSTEM MM fail-stop
 /// conditions and deliberately return `None`.
 #[cfg(target_os = "scriptos")]
-fn recoverable_memory_control_status(status: KernelStatus) -> Option<MmDeviceLayoutProviderStatus> {
+fn recoverable_memory_control_status(status: KernelStatus) -> Option<MmDriverMemoryProviderStatus> {
     match status {
-        KernelStatus::OperationDenied => Some(MmDeviceLayoutProviderStatus::NotAuthorized),
-        KernelStatus::StaleHandle => Some(MmDeviceLayoutProviderStatus::StaleRequest),
+        KernelStatus::OperationDenied => Some(MmDriverMemoryProviderStatus::NotAuthorized),
+        KernelStatus::StaleHandle => Some(MmDriverMemoryProviderStatus::StaleRequest),
         KernelStatus::DeadlineExceeded
         | KernelStatus::Cancelled
         | KernelStatus::WouldBlock
         | KernelStatus::ClockEpochMismatch
         | KernelStatus::AuditUnavailable
-        | KernelStatus::ReentrantCall => Some(MmDeviceLayoutProviderStatus::Pending),
+        | KernelStatus::ReentrantCall => Some(MmDriverMemoryProviderStatus::Pending),
         KernelStatus::HandleTableFull | KernelStatus::ResourceExhausted => {
-            Some(MmDeviceLayoutProviderStatus::CapacityExceeded)
+            Some(MmDriverMemoryProviderStatus::CapacityExceeded)
         }
         KernelStatus::ProcessExiting | KernelStatus::ProviderDead | KernelStatus::WrongState => {
-            Some(MmDeviceLayoutProviderStatus::Unavailable)
+            Some(MmDriverMemoryProviderStatus::Unavailable)
         }
         KernelStatus::Success
         | KernelStatus::UnknownKernelCall
@@ -679,7 +683,12 @@ fn recoverable_memory_control_status(status: KernelStatus) -> Option<MmDeviceLay
 }
 
 #[cfg(target_os = "scriptos")]
-fn commit_device_layout_reply(reply: RawHandle, response: MmDeviceLayoutReply) {
+fn commit_driver_memory_reply(reply: RawHandle, response: MmDriverMemoryReply) {
+    // Acquire remains fail-closed until the pin/publish composite can construct and Delegate the
+    // exact Buffer atomically. Never degrade a typed success into a success with no attachment.
+    if response.result_attachment().is_some() {
+        runtime_native::entry_contract_failure();
+    }
     let call = TrapCall::reply_commit(
         reply,
         response.provider_status() as u32,

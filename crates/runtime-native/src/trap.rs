@@ -17,13 +17,14 @@ use shared::kernel_abi::{
     INVOCATION_RESULT_ENVELOPE_HEADER_BYTES, INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
     INVOCATION_TERMINAL, MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
     MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT, MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT,
-    MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT, META_OPERATION_CLOSE,
+    MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT,
+    MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW, META_OPERATION_CLOSE,
     PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
     RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES, RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
     REPLY_OPERATION_COMMIT, START_PERMIT_OPERATION_COMMIT, START_PERMIT_READY_COMMIT_ELIGIBLE,
     START_PERMIT_READY_MASK, START_PERMIT_READY_TERMINAL,
 };
-use shared::memory_service::MmDeviceLayoutRequest;
+use shared::memory_service::MmDriverMemoryRequest;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrapCall {
@@ -234,12 +235,12 @@ impl TrapCall {
         )
     }
 
-    /// Start one canonical SYSTEM MM DeviceLayout request. The returned Invocation remains the
+    /// Start one canonical SYSTEM MM DriverMemory request. The returned Invocation remains the
     /// caller's exact completion object; this helper neither waits for it nor treats the request
     /// id or returned reservation as authority.
-    pub fn mm_device_layout_invoke_start(
+    pub fn mm_driver_memory_invoke_start(
         endpoint: RawHandle,
-        request: MmDeviceLayoutRequest,
+        request: MmDriverMemoryRequest,
         deadline: AbsoluteDeadline,
     ) -> Result<Self, KernelStatus> {
         Self::endpoint_invoke_start(
@@ -429,7 +430,7 @@ impl TrapCall {
         })
     }
 
-    fn memory_control_device_layout(
+    fn memory_control_invoke(
         target: RawHandle,
         operation: shared::kernel_abi::OperationId,
         descriptor: RawHandle,
@@ -443,7 +444,7 @@ impl TrapCall {
         Self::cap_invoke(CapInvokeRequest {
             target,
             control: CapInvokeControl::new(operation, InvokeMode::Blocking, 0, 0)
-                .expect("MemoryControl v1 fixed control is canonical"),
+                .expect("MemoryControl v2 fixed control is canonical"),
             deadline,
             inline_words: [0, 0],
             descriptor,
@@ -457,7 +458,7 @@ impl TrapCall {
         descriptor: RawHandle,
         deadline: AbsoluteDeadline,
     ) -> Result<Self, KernelStatus> {
-        Self::memory_control_device_layout(
+        Self::memory_control_invoke(
             target,
             MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT,
             descriptor,
@@ -471,7 +472,7 @@ impl TrapCall {
         descriptor: RawHandle,
         deadline: AbsoluteDeadline,
     ) -> Result<Self, KernelStatus> {
-        Self::memory_control_device_layout(
+        Self::memory_control_invoke(
             target,
             MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT,
             descriptor,
@@ -485,7 +486,7 @@ impl TrapCall {
         descriptor: RawHandle,
         deadline: AbsoluteDeadline,
     ) -> Result<Self, KernelStatus> {
-        Self::memory_control_device_layout(
+        Self::memory_control_invoke(
             target,
             MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT,
             descriptor,
@@ -499,9 +500,24 @@ impl TrapCall {
         descriptor: RawHandle,
         deadline: AbsoluteDeadline,
     ) -> Result<Self, KernelStatus> {
-        Self::memory_control_device_layout(
+        Self::memory_control_invoke(
             target,
             MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
+            descriptor,
+            deadline,
+        )
+    }
+
+    /// Publish one machine-approved, boot-resident pinned DMA window. The descriptor contains
+    /// only the exact target AS/Process, request id and profile key selectors.
+    pub fn memory_control_publish_pinned_dma_window(
+        target: RawHandle,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        Self::memory_control_invoke(
+            target,
+            MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW,
             descriptor,
             deadline,
         )
@@ -979,6 +995,47 @@ impl MemoryControlDeviceLayoutObservation {
     }
 }
 
+/// Authority-free typed success returned by MemoryControl v2 PublishPinnedDmaWindow. The Buffer
+/// handle remains meaningful only in the current SYSTEM MM handle table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryControlPinnedDmaWindowPublication {
+    buffer: RawHandle,
+    gva: u64,
+    length: u64,
+}
+
+impl MemoryControlPinnedDmaWindowPublication {
+    pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
+        let buffer = RawHandle::from_raw_unchecked(result.words[0]);
+        if !matches!(buffer.decode(), Some(parts) if parts.kind == shared::kernel_abi::HandleType::Buffer)
+            || result.words[1] == 0
+            || result.words[1] % shared::boot_root::ROOT_PAGE_BYTES != 0
+            || result.words[2] == 0
+            || result.words[2] % shared::boot_root::ROOT_PAGE_BYTES != 0
+            || result.words[1].checked_add(result.words[2]).is_none()
+        {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        Ok(Self {
+            buffer,
+            gva: result.words[1],
+            length: result.words[2],
+        })
+    }
+
+    pub const fn buffer(self) -> RawHandle {
+        self.buffer
+    }
+
+    pub const fn gva(self) -> u64 {
+        self.gva
+    }
+
+    pub const fn length(self) -> u64 {
+        self.length
+    }
+}
+
 impl BootMemoryImportWindowDescription {
     pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
         let schema_revision = result.words[2] as u32;
@@ -1252,7 +1309,7 @@ mod tests {
     use shared::{
         device_gateway::DmaDirection,
         kernel_abi::{AtomicWidth, HandleType, OperationId, VirtualLayoutReservationId},
-        memory_service::{MmDeviceLayoutRequestId, MmDeviceLayoutSpec},
+        memory_service::{MmDeviceLayoutSpec, MmDriverMemoryRequestId},
     };
 
     #[test]
@@ -1515,12 +1572,12 @@ mod tests {
                 }))
             );
         }
-        let layout_request = MmDeviceLayoutRequest::Reserve {
-            request: MmDeviceLayoutRequestId::new(21).unwrap(),
+        let layout_request = MmDriverMemoryRequest::Reserve {
+            request: MmDriverMemoryRequestId::new(21).unwrap(),
             spec: MmDeviceLayoutSpec::new(1, 12, true).unwrap(),
         };
         let layout_call =
-            TrapCall::mm_device_layout_invoke_start(endpoint, layout_request, invoke_deadline)
+            TrapCall::mm_driver_memory_invoke_start(endpoint, layout_request, invoke_deadline)
                 .unwrap();
         assert_eq!(
             decode_request(layout_call.call() as u64, layout_call.words()),
@@ -2042,6 +2099,32 @@ mod tests {
             }),
             Err(KernelCallError::NonCanonicalSuccess)
         );
+        let dma_buffer = RawHandle::new(12, 3, HandleType::Buffer).unwrap();
+        let publication =
+            MemoryControlPinnedDmaWindowPublication::from_call_success(KernelCallSuccess {
+                words: [dma_buffer.raw(), 0x8000, 0x2000],
+            })
+            .unwrap();
+        assert_eq!(publication.buffer(), dma_buffer);
+        assert_eq!(publication.gva(), 0x8000);
+        assert_eq!(publication.length(), 0x2000);
+        for words in [
+            [0, 0x8000, 0x2000],
+            [
+                RawHandle::new(12, 3, HandleType::Process).unwrap().raw(),
+                0x8000,
+                0x2000,
+            ],
+            [dma_buffer.raw(), 0x8001, 0x2000],
+            [dma_buffer.raw(), 0x8000, 0],
+        ] {
+            assert_eq!(
+                MemoryControlPinnedDmaWindowPublication::from_call_success(KernelCallSuccess {
+                    words,
+                }),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
+        }
         let wait_result = StartPermitWaitResult::from_call_success(KernelCallSuccess {
             words: [0, 13, u64::from(START_PERMIT_READY_COMMIT_ELIGIBLE) << 32],
         })

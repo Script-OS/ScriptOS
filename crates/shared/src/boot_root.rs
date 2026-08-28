@@ -574,7 +574,7 @@ pub enum BootHandleSourceKind {
     /// inventory. It is never a disk-selected physical device.
     Device = 8,
     /// Exact SYSTEM MM root-pinned runtime kernel-control requirement. The plan carries only
-    /// MemoryControl v1 interface/rights/budget intent; every runtime binding is kernel-minted.
+    /// MemoryControl v2 interface/rights/budget intent; every runtime binding is kernel-minted.
     MemoryControl = 9,
 }
 
@@ -1305,7 +1305,7 @@ mod tests {
     }
 
     #[test]
-    fn memory_control_intent_is_exact_root_pinned_v1_and_v2_storage_is_rejected() {
+    fn memory_control_intent_is_exact_root_pinned_v2_and_storage_authority_is_rejected() {
         let record = INITIAL_HANDLE_PLAN_HEADER_BYTES;
         let mut control = valid_handle_plan();
         put_u16(

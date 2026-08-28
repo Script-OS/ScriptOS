@@ -275,7 +275,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   production dispatcher 切片已补齐，但 ordinary boot 仍不会产出可调用实例，不能把 route 存在误报为
   当前系统已经激活 MemoryControl。
 - **Progress（2026-08-27，SOSIHPL3/MemoryControl boot authority）**：InitialHandlePlan 已无兼容分支
-  推进到`SOSIHPL3`，`source_kind=9`只接受MemoryControl v1完整rights、nonzero budget和零resource/source/
+  推进到`SOSIHPL3`，`source_kind=9`只接受MemoryControl v2完整rights、nonzero budget和零resource/source/
   delegation/units；semantic verifier要求全bundle恰好一个、非PM、machine policy批准并与唯一
   BootMemoryHandoff同处exact MM root。materializer现铸造独立bounded control object、以exact MM
   generation/root/role/Process/LifecycleEpoch/AddressSpace/registry绑定，安装进BootStaged table并反绑
@@ -2634,13 +2634,15 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   旁路；现有`ProcessSelf::SnapshotControlBuffer`已由production current-AS uaccess实现，MM在自身resident
   private bytes中编码descriptor后一次性快照。runtime typed client现验证返回的exact Buffer type/byte count/
   reserved word，并提供只适用于Buffer的canonical Close；临时Buffer identity不进入MemoryControl幂等键。
-  `mm-v2` closed-world MM initial table同步固定slot 0 ProcessSelf、slot 1 BootMemoryHandoff、slot 2
-  MemoryControl、slot 3 BootMonotonic Clock、slot 4 DeviceLayout provider Endpoint，均为generation 1；这是
+  该阶段最初以`mm-v2`/DeviceLayout两operation完成layout路径；2026-08-28已由下述无兼容切片原位取代。
+  当前`mm-v3` closed-world MM initial table固定slot 0 ProcessSelf、slot 1 BootMemoryHandoff、slot 2
+  MemoryControl、slot 3 BootMonotonic Clock、slot 4 DriverMemory provider Endpoint，均为generation 1；这是
   SYSTEM MM PackageRevision/BootGeneration契约而非全局ABI槽位。memory-manager现已用该机制实际驱动runtime
   layout ledger，并保证任何control success/failure在解释前先typed Close临时Buffer；但正式signed
   InitialHandlePlan、Endpoint publication和driver invocation policy producer仍未完成，所以生产路径继续
   fail closed。approved runtime entropy不是该接线的启动前置门。
-- **Decision / Progress（2026-08-27，SOSMMDLY/v1）**：driver→MM device-layout接口固定为独立Endpoint
+- **Historical progress（2026-08-27，已由2026-08-28 DriverMemory切片取代）**：最初的driver→MM
+  device-layout接口以`SOSMMDLY/v1`独立Endpoint验证了
   revision 1，Reserve/Release各只用两个inline word，不接收PID/Process/AddressSpace或caller自报身份，也不为
   小控制请求引入Buffer。target由kernel-minted、direct non-delegated current_sender的BootGeneration/root/
   workspace/package在import registry中唯一解析；request id在exact Process generation内严格单调并定义
@@ -2654,7 +2656,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   派生domain-separated确定性stream，保存`entropy_quality = 0`与binding digest，明确作为
   `DegradedNoEntropy`而非ASLR声明；caller不能提交seed或quality，exact abort重试保持同一binding，不同request
   域分离。approved Entropy provider integration只影响后续新reservation，不再阻塞基本接口可达性。
-  `mm-v2` artifact现已接入唯一串行wait/receive/reply loop：Ready前验证Clock、ProcessSelf Snapshot/Close与
+  当时的`mm-v2` artifact接入唯一串行wait/receive/reply loop：Ready前验证Clock、ProcessSelf Snapshot/Close与
   provider Endpoint wait，Ready后Reserve先Observe再Project，Release先Observe且只对Released执行ack；
   noncanonical boundary与Buffer Close失败均fail-stop。C3 producer现已生成canonical五槽
   InitialHandlePlan、BootObject digest以及同digest/record index绑定的五条QEMU machine handle policy；
@@ -2684,11 +2686,23 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   DeviceGenerationOwner与HiveBase backing pin，在MM table铸造可Delegate的DmaWindow Buffer，再经普通IPC
   result attachment交给driver。MM保留provider reference，相同request重试只Delegate同一object，不产生
   第二pin；v1不开放Release/Unpin/Unbind，D90按queue/interrupt reset→device unmap→backing unpin→resident
-  detach逆序回收。当前代码仍是`mm-v2 + SOSMMDLY/v1 + MemoryControl v1`，下一切片必须同时推进shared ABI、
-  MM artifact/runtime、machine policy、ready contract和tests，删除旧常量/decoder/alias，不允许双provider或
-  compatibility dispatcher。完成前formal路径继续fail closed。
-- **Progress（2026-08-27，Native driver wire client）**：`runtime-native`现在只通过typed helper构造
-  `SOSMMDLY/v1` direct Start、Device v1 MapMmio/UnmapMmio，并对成功echo执行exact descriptor/key回验；
+  detach逆序回收。
+- **Progress（2026-08-28，DriverMemory/mm-v3/MemoryControl v2 schema cutover）**：shared ABI、runtime typed
+  client、SYSTEM MM artifact、Entry/Ready contract、C3 machine handle policy、producer selector与host/RV64
+  fixtures已经整提交形态推进到`mm-v3 + SOSMMDRV/v1 + MemoryControl v2`；旧`mm-v2` selector、
+  `SOSMMDLY` InterfaceId/operation set、decoder、alias和双provider均不存在。DriverMemory policy canonical
+  rule set为Reserve/Release/Acquire三项direct Start；普通result envelope保持两个inline word，所以Acquire
+  success固定`[gva,length] + exact one Buffer attachment`，request id只由invocation/MM ledger绑定，不扩张
+  IPC ABI。`BootServiceSetPolicy v4`新增按key严格递增、mapping index不重复的
+  `MachineDriverDmaWindowProfile`，只允许exact一个Device publication的非PM/非MM root，并把kind、方向、
+  page count与Buffer budget/deadline纳入policy digest；root/package/plan/charge由外层唯一绑定，不重复成
+  第二权威。当前SYSTEM MM对Acquire返回`Unavailable`，kernel op5验证完整descriptor/grant后返回
+  `UnsupportedOperation`，明确证明联合pin/publish composite未闭合时零副作用。host shared/packaging/
+  system-services/kernel tests、RV64 cross、ELF和architecture-debt门通过。下一切片是把profile与canonical
+  RootImagePlan/initial-handle ancestry做semantic交叉核验，并实现唯一resident/profile/device联合事务。
+- **Progress（2026-08-28，Native driver wire client）**：`runtime-native`现在只通过typed helper构造
+  `SOSMMDRV/v1` Reserve/Release/Acquire direct Start、Device v1 MapMmio/UnmapMmio，并对layout成功echo及
+  Acquire的exact Buffer attachment/GVA/length执行canonical回验；
   没有开放arbitrary CapInvoke、物理地址字段或把request/reservation当authority。该切片只闭合真实driver的
   wire消费端，不改变production Device trap仍为`UnsupportedOperation`，也不产生可Ready的driver artifact。
   原计划中的“两个真实driver artifact”必须等DMA pin/bind、interrupt delivery、queue quiesce/reset语义闭合后

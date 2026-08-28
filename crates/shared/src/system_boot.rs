@@ -12,9 +12,10 @@ use crate::boot_memory_import::{
 };
 #[cfg(feature = "boot-handoff")]
 use crate::memory_service::{
-    MM_DEVICE_LAYOUT_INTERFACE_ID, MM_DEVICE_LAYOUT_INTERFACE_REVISION,
-    MM_DEVICE_LAYOUT_OPERATION_RELEASE, MM_DEVICE_LAYOUT_OPERATION_RESERVE,
-    MM_DEVICE_LAYOUT_OPERATION_SET_ID,
+    MM_DRIVER_MEMORY_INTERFACE_ID, MM_DRIVER_MEMORY_INTERFACE_REVISION,
+    MM_DRIVER_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+    MM_DRIVER_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT,
+    MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT, MM_DRIVER_MEMORY_OPERATION_SET_ID,
 };
 use crate::{
     kernel_abi::{HandleType, RawHandle, ENDPOINT_RIGHT_RECEIVE, ENDPOINT_RIGHT_WAIT_RECEIVE},
@@ -39,7 +40,7 @@ pub const PM_ENTRY_CONTRACT_ID: EntryContractId = match EntryContractId::new(*b"
     None => panic!("the PM EntryContract identifier must be non-zero"),
 };
 
-pub const MM_ENTRY_CONTRACT_ID: EntryContractId = match EntryContractId::new(*b"SOS.MM.BOOT.v2!!") {
+pub const MM_ENTRY_CONTRACT_ID: EntryContractId = match EntryContractId::new(*b"SOS.MM.BOOT.v3!!") {
     Some(value) => value,
     None => panic!("the SYSTEM MM EntryContract identifier must be non-zero"),
 };
@@ -54,12 +55,12 @@ pub const MM_PROCESS_SELF_SLOT: u32 = 0;
 pub const MM_BOOT_MEMORY_HANDOFF_SLOT: u32 = 1;
 pub const MM_MEMORY_CONTROL_SLOT: u32 = 2;
 pub const MM_BOOT_CLOCK_SLOT: u32 = 3;
-pub const MM_DEVICE_LAYOUT_ENDPOINT_SLOT: u32 = 4;
-pub const MM_DEVICE_LAYOUT_PROVIDER_RIGHTS: u64 =
+pub const MM_DRIVER_MEMORY_ENDPOINT_SLOT: u32 = 4;
+pub const MM_DRIVER_MEMORY_PROVIDER_RIGHTS: u64 =
     ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE;
 /// Finite provider polling window. This is an implementation profile, not a caller deadline or
 /// an Endpoint authority lifetime.
-pub const MM_DEVICE_LAYOUT_RECEIVE_WINDOW_TICKS: u64 = 1_000_000;
+pub const MM_DRIVER_MEMORY_RECEIVE_WINDOW_TICKS: u64 = 1_000_000;
 /// C2/C3 production leaf profile. This is a closed-world implementation ceiling, not a Native
 /// ABI promise; changing it changes the SYSTEM MM package and BootGeneration policy together.
 #[cfg(feature = "boot-handoff")]
@@ -93,8 +94,8 @@ pub const PM_BOOT_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
 
 pub const PM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator ReadyContract v1\0";
 pub const PM_FAILURE_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator Failure v1\0";
-pub const MM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry ReadyContract v2\0";
-pub const MM_FAILURE_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry Failure v2\0";
+pub const MM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry ReadyContract v3\0";
+pub const MM_FAILURE_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry Failure v3\0";
 
 pub const fn pm_process_self_handle() -> RawHandle {
     match RawHandle::new(
@@ -174,14 +175,14 @@ pub const fn mm_boot_clock_handle() -> RawHandle {
     }
 }
 
-pub const fn mm_device_layout_endpoint_handle() -> RawHandle {
+pub const fn mm_driver_memory_endpoint_handle() -> RawHandle {
     match RawHandle::new(
-        MM_DEVICE_LAYOUT_ENDPOINT_SLOT,
+        MM_DRIVER_MEMORY_ENDPOINT_SLOT,
         BOOT_INITIAL_HANDLE_GENERATION,
         HandleType::Endpoint,
     ) {
         Some(value) => value,
-        None => panic!("the canonical SYSTEM MM DeviceLayout Endpoint must be representable"),
+        None => panic!("the canonical SYSTEM MM DriverMemory Endpoint must be representable"),
     }
 }
 
@@ -209,18 +210,31 @@ pub fn mm_ready_contract_digest() -> [u8; 32] {
         mm_boot_memory_handoff_handle(),
         mm_memory_control_handle(),
         mm_boot_clock_handle(),
-        mm_device_layout_endpoint_handle(),
+        mm_driver_memory_endpoint_handle(),
     ] {
         hasher.update(&handle.raw().to_le_bytes());
     }
-    hasher.update(&MM_DEVICE_LAYOUT_INTERFACE_ID[0].to_le_bytes());
-    hasher.update(&MM_DEVICE_LAYOUT_INTERFACE_ID[1].to_le_bytes());
-    hasher.update(&MM_DEVICE_LAYOUT_INTERFACE_REVISION.to_le_bytes());
-    hasher.update(&MM_DEVICE_LAYOUT_OPERATION_SET_ID.to_le_bytes());
-    hasher.update(&MM_DEVICE_LAYOUT_OPERATION_RESERVE.0.to_le_bytes());
-    hasher.update(&MM_DEVICE_LAYOUT_OPERATION_RELEASE.0.to_le_bytes());
-    hasher.update(&MM_DEVICE_LAYOUT_PROVIDER_RIGHTS.to_le_bytes());
-    hasher.update(&MM_DEVICE_LAYOUT_RECEIVE_WINDOW_TICKS.to_le_bytes());
+    hasher.update(&MM_DRIVER_MEMORY_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&MM_DRIVER_MEMORY_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&MM_DRIVER_MEMORY_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&MM_DRIVER_MEMORY_OPERATION_SET_ID.to_le_bytes());
+    hasher.update(
+        &MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
+            .0
+            .to_le_bytes(),
+    );
+    hasher.update(
+        &MM_DRIVER_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT
+            .0
+            .to_le_bytes(),
+    );
+    hasher.update(
+        &MM_DRIVER_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+            .0
+            .to_le_bytes(),
+    );
+    hasher.update(&MM_DRIVER_MEMORY_PROVIDER_RIGHTS.to_le_bytes());
+    hasher.update(&MM_DRIVER_MEMORY_RECEIVE_WINDOW_TICKS.to_le_bytes());
     *hasher.finalize().as_bytes()
 }
 
@@ -283,12 +297,12 @@ mod tests {
         assert_eq!(clock.generation, BOOT_INITIAL_HANDLE_GENERATION);
         assert_eq!(clock.kind, HandleType::Clock);
 
-        let endpoint = mm_device_layout_endpoint_handle().decode().unwrap();
-        assert_eq!(endpoint.slot, MM_DEVICE_LAYOUT_ENDPOINT_SLOT);
+        let endpoint = mm_driver_memory_endpoint_handle().decode().unwrap();
+        assert_eq!(endpoint.slot, MM_DRIVER_MEMORY_ENDPOINT_SLOT);
         assert_eq!(endpoint.generation, BOOT_INITIAL_HANDLE_GENERATION);
         assert_eq!(endpoint.kind, HandleType::Endpoint);
-        assert_eq!(MM_DEVICE_LAYOUT_PROVIDER_RIGHTS, (1 << 2) | (1 << 3));
-        assert_ne!(MM_DEVICE_LAYOUT_RECEIVE_WINDOW_TICKS, 0);
+        assert_eq!(MM_DRIVER_MEMORY_PROVIDER_RIGHTS, (1 << 2) | (1 << 3));
+        assert_ne!(MM_DRIVER_MEMORY_RECEIVE_WINDOW_TICKS, 0);
         assert_eq!(MM_BOOT_IMPORT_MAX_OBJECTS, 128);
         assert_eq!(MM_BOOT_IMPORT_MAX_WORDS, 35_016);
         assert_eq!(MM_BOOT_IMPORT_MAX_BYTES, 280_128);

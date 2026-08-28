@@ -7,16 +7,17 @@
 use crate::{
     boot_root::ROOT_PAGE_BYTES,
     kernel_abi::{
-        InvocationResultEnvelope, KernelStatus, OperationId, ReceivedInvocationEnvelope,
-        VirtualLayoutReservationId,
+        DmaWindowProfileKey, HandleType, InvocationResultEnvelope, KernelStatus, OperationId,
+        RawHandle, ReceivedInvocationEnvelope, VirtualLayoutReservationId,
     },
 };
 
-pub const MM_DEVICE_LAYOUT_INTERFACE_ID: [u64; 2] = [0x534f_534d_4d44_4c59, 0x0000_0000_0000_0001];
-pub const MM_DEVICE_LAYOUT_INTERFACE_REVISION: u32 = 1;
-pub const MM_DEVICE_LAYOUT_OPERATION_SET_ID: u64 = 0x534f_534d_444c_0001;
-pub const MM_DEVICE_LAYOUT_OPERATION_RESERVE: OperationId = OperationId(1);
-pub const MM_DEVICE_LAYOUT_OPERATION_RELEASE: OperationId = OperationId(2);
+pub const MM_DRIVER_MEMORY_INTERFACE_ID: [u64; 2] = [0x534f_534d_4d44_5256, 0x0000_0000_0000_0001];
+pub const MM_DRIVER_MEMORY_INTERFACE_REVISION: u32 = 1;
+pub const MM_DRIVER_MEMORY_OPERATION_SET_ID: u64 = 0x534f_534d_4452_0001;
+pub const MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT: OperationId = OperationId(1);
+pub const MM_DRIVER_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT: OperationId = OperationId(2);
+pub const MM_DRIVER_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW: OperationId = OperationId(3);
 
 pub const MM_DEVICE_LAYOUT_MIN_ALIGNMENT_LOG2: u8 = 12;
 pub const MM_DEVICE_LAYOUT_MAX_ALIGNMENT_LOG2: u8 = 38;
@@ -29,9 +30,9 @@ const SPEC_WRITABLE: u64 = 1 << 40;
 const SPEC_KNOWN_MASK: u64 = SPEC_PAGE_COUNT_MASK | SPEC_ALIGNMENT_MASK | SPEC_WRITABLE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MmDeviceLayoutRequestId(u64);
+pub struct MmDriverMemoryRequestId(u64);
 
-impl MmDeviceLayoutRequestId {
+impl MmDriverMemoryRequestId {
     pub const fn new(raw: u64) -> Option<Self> {
         if raw == 0 {
             None
@@ -111,55 +112,69 @@ impl MmDeviceLayoutSpec {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MmDeviceLayoutRequest {
+pub enum MmDriverMemoryRequest {
     Reserve {
-        request: MmDeviceLayoutRequestId,
+        request: MmDriverMemoryRequestId,
         spec: MmDeviceLayoutSpec,
     },
     Release {
-        request: MmDeviceLayoutRequestId,
+        request: MmDriverMemoryRequestId,
         reservation: VirtualLayoutReservationId,
+    },
+    AcquirePinnedDmaWindow {
+        request: MmDriverMemoryRequestId,
+        profile_key: DmaWindowProfileKey,
     },
 }
 
-impl MmDeviceLayoutRequest {
+impl MmDriverMemoryRequest {
     pub fn decode(
         envelope: ReceivedInvocationEnvelope,
-    ) -> Result<Self, MmDeviceLayoutProtocolError> {
+    ) -> Result<Self, MmDriverMemoryProtocolError> {
         if !envelope.is_well_formed()
             || !envelope.expects_reply
             || envelope.delegated
             || envelope.origin != envelope.current_sender
-            || envelope.interface_revision != MM_DEVICE_LAYOUT_INTERFACE_REVISION
+            || envelope.interface_revision != MM_DRIVER_MEMORY_INTERFACE_REVISION
             || envelope.inline_count != 2
             || envelope.descriptor_word_count != 0
             || envelope.attachment_count != 0
         {
-            return Err(MmDeviceLayoutProtocolError::InvalidShape);
+            return Err(MmDriverMemoryProtocolError::InvalidShape);
         }
-        let request = MmDeviceLayoutRequestId::new(envelope.inline_words[0])
-            .ok_or(MmDeviceLayoutProtocolError::InvalidField)?;
+        let request = MmDriverMemoryRequestId::new(envelope.inline_words[0])
+            .ok_or(MmDriverMemoryProtocolError::InvalidField)?;
         match envelope.operation {
-            MM_DEVICE_LAYOUT_OPERATION_RESERVE => {
+            MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT => {
                 let spec = MmDeviceLayoutSpec::from_word(envelope.inline_words[1])
-                    .ok_or(MmDeviceLayoutProtocolError::InvalidField)?;
+                    .ok_or(MmDriverMemoryProtocolError::InvalidField)?;
                 Ok(Self::Reserve { request, spec })
             }
-            MM_DEVICE_LAYOUT_OPERATION_RELEASE => {
+            MM_DRIVER_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT => {
                 let reservation = VirtualLayoutReservationId::from_raw(envelope.inline_words[1])
-                    .ok_or(MmDeviceLayoutProtocolError::InvalidField)?;
+                    .ok_or(MmDriverMemoryProtocolError::InvalidField)?;
                 Ok(Self::Release {
                     request,
                     reservation,
                 })
             }
-            _ => Err(MmDeviceLayoutProtocolError::UnsupportedOperation),
+            MM_DRIVER_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW => {
+                let profile_key = DmaWindowProfileKey::new(envelope.inline_words[1])
+                    .ok_or(MmDriverMemoryProtocolError::InvalidField)?;
+                Ok(Self::AcquirePinnedDmaWindow {
+                    request,
+                    profile_key,
+                })
+            }
+            _ => Err(MmDriverMemoryProtocolError::UnsupportedOperation),
         }
     }
 
-    pub const fn request_id(self) -> MmDeviceLayoutRequestId {
+    pub const fn request_id(self) -> MmDriverMemoryRequestId {
         match self {
-            Self::Reserve { request, .. } | Self::Release { request, .. } => request,
+            Self::Reserve { request, .. }
+            | Self::Release { request, .. }
+            | Self::AcquirePinnedDmaWindow { request, .. } => request,
         }
     }
 
@@ -170,19 +185,26 @@ impl MmDeviceLayoutRequest {
                 request,
                 reservation,
             } => [request.raw(), reservation.raw()],
+            Self::AcquirePinnedDmaWindow {
+                request,
+                profile_key,
+            } => [request.raw(), profile_key.raw()],
         }
     }
 
     pub const fn operation(self) -> OperationId {
         match self {
-            Self::Reserve { .. } => MM_DEVICE_LAYOUT_OPERATION_RESERVE,
-            Self::Release { .. } => MM_DEVICE_LAYOUT_OPERATION_RELEASE,
+            Self::Reserve { .. } => MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+            Self::Release { .. } => MM_DRIVER_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT,
+            Self::AcquirePinnedDmaWindow { .. } => {
+                MM_DRIVER_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+            }
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MmDeviceLayoutProtocolError {
+pub enum MmDriverMemoryProtocolError {
     InvalidShape,
     InvalidField,
     UnsupportedOperation,
@@ -193,7 +215,7 @@ pub enum MmDeviceLayoutProtocolError {
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MmDeviceLayoutProviderStatus {
+pub enum MmDriverMemoryProviderStatus {
     Success = 0,
     InvalidRequest = 1,
     NotAuthorized = 2,
@@ -204,7 +226,7 @@ pub enum MmDeviceLayoutProviderStatus {
     Unavailable = 7,
 }
 
-impl MmDeviceLayoutProviderStatus {
+impl MmDriverMemoryProviderStatus {
     pub const fn from_raw(raw: u32) -> Option<Self> {
         match raw {
             0 => Some(Self::Success),
@@ -221,7 +243,7 @@ impl MmDeviceLayoutProviderStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MmDeviceLayoutReply {
+pub enum MmDriverMemoryReply {
     Reserved {
         reservation: VirtualLayoutReservationId,
         gva: u64,
@@ -229,69 +251,115 @@ pub enum MmDeviceLayoutReply {
     Released {
         reservation: VirtualLayoutReservationId,
     },
-    Failed(MmDeviceLayoutProviderStatus),
+    PinnedDmaWindow {
+        buffer: RawHandle,
+        gva: u64,
+        length: u64,
+    },
+    Failed(MmDriverMemoryProviderStatus),
 }
 
-impl MmDeviceLayoutReply {
+impl MmDriverMemoryReply {
     pub fn decode(
         operation: OperationId,
         envelope: InvocationResultEnvelope,
-    ) -> Result<Self, MmDeviceLayoutProtocolError> {
-        if operation != MM_DEVICE_LAYOUT_OPERATION_RESERVE
-            && operation != MM_DEVICE_LAYOUT_OPERATION_RELEASE
+    ) -> Result<Self, MmDriverMemoryProtocolError> {
+        if operation != MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
+            && operation != MM_DRIVER_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT
+            && operation != MM_DRIVER_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
         {
-            return Err(MmDeviceLayoutProtocolError::UnsupportedOperation);
+            return Err(MmDriverMemoryProtocolError::UnsupportedOperation);
         }
         if !envelope.is_well_formed() {
-            return Err(MmDeviceLayoutProtocolError::NonCanonicalReply);
+            return Err(MmDriverMemoryProtocolError::NonCanonicalReply);
         }
         if envelope.transport_status != KernelStatus::Success {
-            return Err(MmDeviceLayoutProtocolError::Transport(
+            return Err(MmDriverMemoryProtocolError::Transport(
                 envelope.transport_status,
             ));
         }
         if envelope.delivery_status != KernelStatus::Success {
-            return Err(MmDeviceLayoutProtocolError::Delivery(
+            return Err(MmDriverMemoryProtocolError::Delivery(
                 envelope.delivery_status,
             ));
         }
-        if envelope.result_attachment_count != 0
-            || envelope.delivered_attachment_count != 0
-            || envelope.attachments.iter().any(|handle| handle.raw() != 0)
-        {
-            return Err(MmDeviceLayoutProtocolError::NonCanonicalReply);
-        }
-        let status = MmDeviceLayoutProviderStatus::from_raw(envelope.provider_status)
-            .ok_or(MmDeviceLayoutProtocolError::NonCanonicalReply)?;
-        if status != MmDeviceLayoutProviderStatus::Success {
-            return if envelope.inline_words == [0, 0] {
+        let status = MmDriverMemoryProviderStatus::from_raw(envelope.provider_status)
+            .ok_or(MmDriverMemoryProtocolError::NonCanonicalReply)?;
+        if status != MmDriverMemoryProviderStatus::Success {
+            return if envelope.inline_words == [0, 0]
+                && envelope.result_attachment_count == 0
+                && envelope.delivered_attachment_count == 0
+                && envelope
+                    .attachments
+                    .iter()
+                    .all(|handle| *handle == RawHandle::INVALID)
+            {
                 Ok(Self::Failed(status))
             } else {
-                Err(MmDeviceLayoutProtocolError::NonCanonicalReply)
+                Err(MmDriverMemoryProtocolError::NonCanonicalReply)
             };
         }
-        let reservation = VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
-            .ok_or(MmDeviceLayoutProtocolError::NonCanonicalReply)?;
         match operation {
-            MM_DEVICE_LAYOUT_OPERATION_RESERVE
-                if envelope.inline_words[1] != 0
+            MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
+                if envelope.result_attachment_count == 0
+                    && envelope.delivered_attachment_count == 0
+                    && envelope
+                        .attachments
+                        .iter()
+                        .all(|handle| *handle == RawHandle::INVALID)
+                    && envelope.inline_words[1] != 0
                     && envelope.inline_words[1] % ROOT_PAGE_BYTES == 0 =>
             {
+                let reservation = VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
+                    .ok_or(MmDriverMemoryProtocolError::NonCanonicalReply)?;
                 Ok(Self::Reserved {
                     reservation,
                     gva: envelope.inline_words[1],
                 })
             }
-            MM_DEVICE_LAYOUT_OPERATION_RELEASE if envelope.inline_words[1] == 0 => {
+            MM_DRIVER_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT
+                if envelope.result_attachment_count == 0
+                    && envelope.delivered_attachment_count == 0
+                    && envelope
+                        .attachments
+                        .iter()
+                        .all(|handle| *handle == RawHandle::INVALID)
+                    && envelope.inline_words[1] == 0 =>
+            {
+                let reservation = VirtualLayoutReservationId::from_raw(envelope.inline_words[0])
+                    .ok_or(MmDriverMemoryProtocolError::NonCanonicalReply)?;
                 Ok(Self::Released { reservation })
             }
-            _ => Err(MmDeviceLayoutProtocolError::NonCanonicalReply),
+            MM_DRIVER_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+                if envelope.result_attachment_count == 1
+                    && envelope.delivered_attachment_count == 1
+                    && envelope.inline_words[0] != 0
+                    && envelope.inline_words[0] % ROOT_PAGE_BYTES == 0
+                    && envelope.inline_words[1] != 0
+                    && envelope.inline_words[1] % ROOT_PAGE_BYTES == 0
+                    && envelope.inline_words[0]
+                        .checked_add(envelope.inline_words[1])
+                        .is_some()
+                    && matches!(
+                        envelope.attachments[0].decode(),
+                        Some(parts) if parts.kind == HandleType::Buffer
+                    ) =>
+            {
+                Ok(Self::PinnedDmaWindow {
+                    buffer: envelope.attachments[0],
+                    gva: envelope.inline_words[0],
+                    length: envelope.inline_words[1],
+                })
+            }
+            _ => Err(MmDriverMemoryProtocolError::NonCanonicalReply),
         }
     }
 
-    pub const fn provider_status(self) -> MmDeviceLayoutProviderStatus {
+    pub const fn provider_status(self) -> MmDriverMemoryProviderStatus {
         match self {
-            Self::Reserved { .. } | Self::Released { .. } => MmDeviceLayoutProviderStatus::Success,
+            Self::Reserved { .. } | Self::Released { .. } | Self::PinnedDmaWindow { .. } => {
+                MmDriverMemoryProviderStatus::Success
+            }
             Self::Failed(status) => status,
         }
     }
@@ -300,7 +368,15 @@ impl MmDeviceLayoutReply {
         match self {
             Self::Reserved { reservation, gva } => [reservation.raw(), gva],
             Self::Released { reservation } => [reservation.raw(), 0],
+            Self::PinnedDmaWindow { gva, length, .. } => [gva, length],
             Self::Failed(_) => [0, 0],
+        }
+    }
+
+    pub const fn result_attachment(self) -> Option<RawHandle> {
+        match self {
+            Self::PinnedDmaWindow { buffer, .. } => Some(buffer),
+            Self::Reserved { .. } | Self::Released { .. } | Self::Failed(_) => None,
         }
     }
 }
@@ -331,7 +407,7 @@ mod tests {
         ReceivedInvocationEnvelope {
             expects_reply: true,
             delegated: false,
-            interface_revision: MM_DEVICE_LAYOUT_INTERFACE_REVISION,
+            interface_revision: MM_DRIVER_MEMORY_INTERFACE_REVISION,
             operation,
             inline_count: 2,
             descriptor_word_count: 0,
@@ -350,7 +426,7 @@ mod tests {
         }
     }
 
-    fn result(status: MmDeviceLayoutProviderStatus, words: [u64; 2]) -> InvocationResultEnvelope {
+    fn result(status: MmDriverMemoryProviderStatus, words: [u64; 2]) -> InvocationResultEnvelope {
         InvocationResultEnvelope {
             transport_status: KernelStatus::Success,
             provider_status: status as u32,
@@ -379,40 +455,54 @@ mod tests {
 
     #[test]
     fn requests_use_only_two_inline_words_and_reject_delegation_or_identity_drift() {
-        let request = MmDeviceLayoutRequest::Reserve {
-            request: MmDeviceLayoutRequestId::new(5).unwrap(),
+        let request = MmDriverMemoryRequest::Reserve {
+            request: MmDriverMemoryRequestId::new(5).unwrap(),
             spec: MmDeviceLayoutSpec::new(2, 12, false).unwrap(),
         };
         assert_eq!(
-            MmDeviceLayoutRequest::decode(envelope(request.operation(), request.inline_words())),
+            MmDriverMemoryRequest::decode(envelope(request.operation(), request.inline_words())),
             Ok(request)
         );
         let reservation = VirtualLayoutReservationId::new(2, 3).unwrap();
-        let release = MmDeviceLayoutRequest::Release {
+        let release = MmDriverMemoryRequest::Release {
             request: request.request_id(),
             reservation,
         };
         assert_eq!(
-            MmDeviceLayoutRequest::decode(envelope(release.operation(), release.inline_words())),
+            MmDriverMemoryRequest::decode(envelope(release.operation(), release.inline_words())),
             Ok(release)
+        );
+        let acquire = MmDriverMemoryRequest::AcquirePinnedDmaWindow {
+            request: MmDriverMemoryRequestId::new(6).unwrap(),
+            profile_key: DmaWindowProfileKey::new(7).unwrap(),
+        };
+        assert_eq!(
+            MmDriverMemoryRequest::decode(envelope(acquire.operation(), acquire.inline_words())),
+            Ok(acquire)
+        );
+        let mut zero_key = envelope(acquire.operation(), acquire.inline_words());
+        zero_key.inline_words[1] = 0;
+        assert_eq!(
+            MmDriverMemoryRequest::decode(zero_key),
+            Err(MmDriverMemoryProtocolError::InvalidField)
         );
 
         let mut delegated = envelope(request.operation(), request.inline_words());
         delegated.delegated = true;
         delegated.delegation_depth = 1;
         assert_eq!(
-            MmDeviceLayoutRequest::decode(delegated),
-            Err(MmDeviceLayoutProtocolError::InvalidShape)
+            MmDriverMemoryRequest::decode(delegated),
+            Err(MmDriverMemoryProtocolError::InvalidShape)
         );
         let mut forged = envelope(request.operation(), request.inline_words());
         forged.current_sender.process_generation += 1;
         assert_eq!(
-            MmDeviceLayoutRequest::decode(forged),
-            Err(MmDeviceLayoutProtocolError::InvalidShape)
+            MmDriverMemoryRequest::decode(forged),
+            Err(MmDriverMemoryProtocolError::InvalidShape)
         );
         assert_eq!(
-            MmDeviceLayoutRequest::decode(envelope(OperationId(99), request.inline_words())),
-            Err(MmDeviceLayoutProtocolError::UnsupportedOperation)
+            MmDriverMemoryRequest::decode(envelope(OperationId(99), request.inline_words())),
+            Err(MmDriverMemoryProtocolError::UnsupportedOperation)
         );
     }
 
@@ -420,60 +510,96 @@ mod tests {
     fn replies_keep_provider_failures_separate_and_publish_no_partial_result() {
         let reservation = VirtualLayoutReservationId::new(1, 2).unwrap();
         assert_eq!(
-            MmDeviceLayoutReply::decode(
-                MM_DEVICE_LAYOUT_OPERATION_RESERVE,
+            MmDriverMemoryReply::decode(
+                MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
                 result(
-                    MmDeviceLayoutProviderStatus::Success,
+                    MmDriverMemoryProviderStatus::Success,
                     [reservation.raw(), 0x8000],
                 ),
             ),
-            Ok(MmDeviceLayoutReply::Reserved {
+            Ok(MmDriverMemoryReply::Reserved {
                 reservation,
                 gva: 0x8000,
             })
         );
         assert_eq!(
-            MmDeviceLayoutReply::decode(
-                MM_DEVICE_LAYOUT_OPERATION_RELEASE,
+            MmDriverMemoryReply::decode(
+                MM_DRIVER_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT,
                 result(
-                    MmDeviceLayoutProviderStatus::Success,
+                    MmDriverMemoryProviderStatus::Success,
                     [reservation.raw(), 0],
                 ),
             ),
-            Ok(MmDeviceLayoutReply::Released { reservation })
+            Ok(MmDriverMemoryReply::Released { reservation })
+        );
+        let buffer = RawHandle::new(9, 3, HandleType::Buffer).unwrap();
+        let mut dma_result = result(MmDriverMemoryProviderStatus::Success, [0x9000, 0x2000]);
+        dma_result.result_attachment_count = 1;
+        dma_result.delivered_attachment_count = 1;
+        dma_result.attachments[0] = buffer;
+        assert_eq!(
+            MmDriverMemoryReply::decode(
+                MM_DRIVER_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+                dma_result,
+            ),
+            Ok(MmDriverMemoryReply::PinnedDmaWindow {
+                buffer,
+                gva: 0x9000,
+                length: 0x2000,
+            })
+        );
+        let mut wrong_type = dma_result;
+        wrong_type.attachments[0] = RawHandle::new(9, 3, HandleType::Process).unwrap();
+        assert_eq!(
+            MmDriverMemoryReply::decode(
+                MM_DRIVER_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+                wrong_type,
+            ),
+            Err(MmDriverMemoryProtocolError::NonCanonicalReply)
+        );
+        let mut missing_attachment = dma_result;
+        missing_attachment.result_attachment_count = 0;
+        missing_attachment.delivered_attachment_count = 0;
+        missing_attachment.attachments[0] = RawHandle::INVALID;
+        assert_eq!(
+            MmDriverMemoryReply::decode(
+                MM_DRIVER_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+                missing_attachment,
+            ),
+            Err(MmDriverMemoryProtocolError::NonCanonicalReply)
         );
         assert_eq!(
-            MmDeviceLayoutReply::decode(
-                MM_DEVICE_LAYOUT_OPERATION_RESERVE,
-                result(MmDeviceLayoutProviderStatus::Pending, [0, 0]),
+            MmDriverMemoryReply::decode(
+                MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+                result(MmDriverMemoryProviderStatus::Pending, [0, 0]),
             ),
-            Ok(MmDeviceLayoutReply::Failed(
-                MmDeviceLayoutProviderStatus::Pending
+            Ok(MmDriverMemoryReply::Failed(
+                MmDriverMemoryProviderStatus::Pending
             ))
         );
         assert_eq!(
-            MmDeviceLayoutReply::decode(
-                MM_DEVICE_LAYOUT_OPERATION_RESERVE,
+            MmDriverMemoryReply::decode(
+                MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
                 result(
-                    MmDeviceLayoutProviderStatus::Pending,
+                    MmDriverMemoryProviderStatus::Pending,
                     [reservation.raw(), 0]
                 ),
             ),
-            Err(MmDeviceLayoutProtocolError::NonCanonicalReply)
+            Err(MmDriverMemoryProtocolError::NonCanonicalReply)
         );
         assert_eq!(
-            MmDeviceLayoutReply::decode(
+            MmDriverMemoryReply::decode(
                 OperationId(99),
-                result(MmDeviceLayoutProviderStatus::Pending, [0, 0]),
+                result(MmDriverMemoryProviderStatus::Pending, [0, 0]),
             ),
-            Err(MmDeviceLayoutProtocolError::UnsupportedOperation)
+            Err(MmDriverMemoryProtocolError::UnsupportedOperation)
         );
 
-        let mut failed = result(MmDeviceLayoutProviderStatus::Success, [0, 0]);
+        let mut failed = result(MmDriverMemoryProviderStatus::Success, [0, 0]);
         failed.transport_status = KernelStatus::ProviderDead;
         assert_eq!(
-            MmDeviceLayoutReply::decode(MM_DEVICE_LAYOUT_OPERATION_RESERVE, failed),
-            Err(MmDeviceLayoutProtocolError::Transport(
+            MmDriverMemoryReply::decode(MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT, failed),
+            Err(MmDriverMemoryProtocolError::Transport(
                 KernelStatus::ProviderDead
             ))
         );

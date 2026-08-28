@@ -16,7 +16,7 @@ use shared::{
         BootMemoryImportStreamError, BootMemoryImportStreamView, BOOT_MEMORY_IMPORT_STREAM_REVISION,
     },
     kernel_abi::KernelStatus,
-    memory_service::MmDeviceLayoutProviderStatus,
+    memory_service::MmDriverMemoryProviderStatus,
     system_boot::MM_BOOT_IMPORT_MAX_BYTES,
 };
 
@@ -75,16 +75,16 @@ pub const fn mm_boot_registry_failure_status(error: MmBootRegistryError) -> Kern
 
 pub const fn mm_runtime_layout_failure_status(
     error: MmRuntimeLayoutError,
-) -> MmDeviceLayoutProviderStatus {
+) -> MmDriverMemoryProviderStatus {
     match error {
-        MmRuntimeLayoutError::InvalidRequest => MmDeviceLayoutProviderStatus::InvalidRequest,
-        MmRuntimeLayoutError::UnauthorizedCaller => MmDeviceLayoutProviderStatus::NotAuthorized,
+        MmRuntimeLayoutError::InvalidRequest => MmDriverMemoryProviderStatus::InvalidRequest,
+        MmRuntimeLayoutError::UnauthorizedCaller => MmDriverMemoryProviderStatus::NotAuthorized,
         MmRuntimeLayoutError::StaleRequest | MmRuntimeLayoutError::StaleReservation => {
-            MmDeviceLayoutProviderStatus::StaleRequest
+            MmDriverMemoryProviderStatus::StaleRequest
         }
-        MmRuntimeLayoutError::CapacityExceeded => MmDeviceLayoutProviderStatus::CapacityExceeded,
-        MmRuntimeLayoutError::WrongPhase => MmDeviceLayoutProviderStatus::WrongPhase,
-        MmRuntimeLayoutError::NotActive => MmDeviceLayoutProviderStatus::Unavailable,
+        MmRuntimeLayoutError::CapacityExceeded => MmDriverMemoryProviderStatus::CapacityExceeded,
+        MmRuntimeLayoutError::WrongPhase => MmDriverMemoryProviderStatus::WrongPhase,
+        MmRuntimeLayoutError::NotActive => MmDriverMemoryProviderStatus::Unavailable,
     }
 }
 
@@ -150,15 +150,15 @@ mod tests {
     fn mm_layout_ledger_errors_remain_provider_statuses() {
         assert_eq!(
             mm_runtime_layout_failure_status(MmRuntimeLayoutError::UnauthorizedCaller),
-            MmDeviceLayoutProviderStatus::NotAuthorized
+            MmDriverMemoryProviderStatus::NotAuthorized
         );
         assert_eq!(
             mm_runtime_layout_failure_status(MmRuntimeLayoutError::StaleReservation),
-            MmDeviceLayoutProviderStatus::StaleRequest
+            MmDriverMemoryProviderStatus::StaleRequest
         );
         assert_eq!(
             mm_runtime_layout_failure_status(MmRuntimeLayoutError::NotActive),
-            MmDeviceLayoutProviderStatus::Unavailable
+            MmDriverMemoryProviderStatus::Unavailable
         );
     }
 }

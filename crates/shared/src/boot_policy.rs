@@ -6,10 +6,13 @@
 
 use crate::{
     boot_bundle::MAX_BOOT_ROOTS,
-    boot_root::MAX_INITIAL_HANDLE_ENTRIES,
-    device_gateway::{DeviceClass, DmaIsolation, DEVICE_KNOWN_RIGHTS},
+    boot_root::{MAX_INITIAL_HANDLE_ENTRIES, MAX_ROOT_IMAGE_MAPPINGS},
+    device_gateway::{
+        DeviceClass, DmaDirection, DmaIsolation, PinnedDmaKind, DEVICE_KNOWN_RIGHTS,
+        DEVICE_RIGHT_BIND_DMA,
+    },
     invocation_policy::{invocation_policy_rules_are_canonical, InvocationPolicyRuleProfile},
-    kernel_abi::{ExecutionClass, TrapAbiClass},
+    kernel_abi::{DmaWindowProfileKey, ExecutionClass, TrapAbiClass},
     startup_abi::EntryContractId,
 };
 
@@ -17,7 +20,7 @@ use crate::{
 use crate::invocation_policy::encode_invocation_policy_rule;
 
 #[cfg(feature = "boot-handoff")]
-pub const BOOT_SERVICE_SET_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootServiceSetPolicy v3\0";
+pub const BOOT_SERVICE_SET_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootServiceSetPolicy v4\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MachineEndpointPolicyProfile {
@@ -115,6 +118,32 @@ impl MachineInitialHandlePolicy {
     }
 }
 
+/// Machine-owned approval for one exact boot-resident driver DMA window.
+///
+/// Root/package/image-plan and charge identities are inherited from the containing root profile;
+/// repeating them here would create two authorities for the same fact. Revision 1 always denotes
+/// the complete mapping and exactly one generation-local Buffer object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MachineDriverDmaWindowProfile {
+    pub profile_key: DmaWindowProfileKey,
+    pub mapping_index: u32,
+    pub page_count: u32,
+    pub kind: PinnedDmaKind,
+    pub allowed_direction: DmaDirection,
+    pub buffer_operation_budget: u64,
+    pub buffer_deadline_window_ticks: u64,
+}
+
+impl MachineDriverDmaWindowProfile {
+    fn is_well_formed(self) -> bool {
+        self.mapping_index < MAX_ROOT_IMAGE_MAPPINGS as u32
+            && self.page_count != 0
+            && self.kind == PinnedDmaKind::DriverPrivateBounce
+            && self.buffer_operation_budget != 0
+            && self.buffer_deadline_window_ticks != 0
+    }
+}
+
 /// Exact machine allowlist facts for one root at its canonical root-table index.
 #[derive(Clone, Copy, Debug)]
 pub struct MachineBootRootProfile<'handles> {
@@ -141,6 +170,7 @@ pub struct MachineBootRootProfile<'handles> {
     pub initial_handle_count: u32,
     pub launch_timeout_ticks: u64,
     pub initial_handles: &'handles [MachineInitialHandlePolicy],
+    pub driver_dma_windows: &'handles [MachineDriverDmaWindowProfile],
 }
 
 impl MachineBootRootProfile<'_> {
@@ -167,6 +197,7 @@ impl MachineBootRootProfile<'_> {
             return false;
         }
         let mut device_publications = 0usize;
+        let mut dma_capable_device_publications = 0usize;
         for (index, handle) in self.initial_handles.iter().copied().enumerate() {
             if !handle.is_well_formed()
                 || handle.handle_index != index as u32
@@ -182,10 +213,37 @@ impl MachineBootRootProfile<'_> {
                 MachineHandlePublicationProfile::Device(_)
             ) {
                 device_publications += 1;
+                if matches!(
+                    handle.publication,
+                    MachineHandlePublicationProfile::Device(profile)
+                        if profile.grant_rights & DEVICE_RIGHT_BIND_DMA != 0
+                ) {
+                    dma_capable_device_publications += 1;
+                }
                 if device_publications > 1 {
                     return false;
                 }
             }
+        }
+        let mut previous_profile_key = 0u64;
+        for (index, profile) in self.driver_dma_windows.iter().copied().enumerate() {
+            if !profile.is_well_formed()
+                || (index != 0 && profile.profile_key.raw() <= previous_profile_key)
+                || self.driver_dma_windows[..index]
+                    .iter()
+                    .any(|previous| previous.mapping_index == profile.mapping_index)
+            {
+                return false;
+            }
+            previous_profile_key = profile.profile_key.raw();
+        }
+        if !self.driver_dma_windows.is_empty()
+            && (self.pm_genesis
+                || self.memory_handoff_recipient
+                || device_publications != 1
+                || dma_capable_device_publications != 1)
+        {
+            return false;
         }
         true
     }
@@ -325,6 +383,16 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
                     }
                 }
             }
+            hasher.update(&(root.driver_dma_windows.len() as u32).to_le_bytes());
+            for profile in root.driver_dma_windows {
+                hasher.update(&profile.profile_key.raw().to_le_bytes());
+                hasher.update(&profile.mapping_index.to_le_bytes());
+                hasher.update(&profile.page_count.to_le_bytes());
+                hasher.update(&[profile.kind as u8]);
+                hasher.update(&[profile.allowed_direction as u8]);
+                hasher.update(&profile.buffer_operation_budget.to_le_bytes());
+                hasher.update(&profile.buffer_deadline_window_ticks.to_le_bytes());
+            }
         }
         *hasher.finalize().as_bytes()
     }
@@ -435,6 +503,7 @@ mod tests {
             initial_handle_count: 1,
             launch_timeout_ticks: 100,
             initial_handles: &HANDLES,
+            driver_dma_windows: &[],
         }
     }
 
@@ -553,6 +622,103 @@ mod tests {
     }
 
     #[test]
+    fn driver_dma_profiles_are_canonical_device_bound_and_digest_exact() {
+        let device = MachineDevicePolicyProfile {
+            platform_resource_digest: [0xD3; 32],
+            device_class: DeviceClass::Block,
+            isolation: DmaIsolation::NoIommuBounce,
+            grant_rights: crate::device_gateway::DEVICE_RIGHT_BIND_DMA,
+            activation_policy_revision: 1,
+        };
+        let handles = [MachineInitialHandlePolicy {
+            initial_handle_plan_digest: [3; 32],
+            handle_index: 0,
+            deadline_window_ticks: 10,
+            publication: MachineHandlePublicationProfile::Device(device),
+        }];
+        let windows = [MachineDriverDmaWindowProfile {
+            profile_key: DmaWindowProfileKey::new(7).unwrap(),
+            mapping_index: 2,
+            page_count: 4,
+            kind: PinnedDmaKind::DriverPrivateBounce,
+            allowed_direction: DmaDirection::Bidirectional,
+            buffer_operation_budget: 8,
+            buffer_deadline_window_ticks: 20,
+        }];
+        let mut roots = [
+            root(1, 0, true, false),
+            root(2, 1, false, true),
+            root(3, 2, false, false),
+        ];
+        roots[2].initial_handles = &handles;
+        roots[2].driver_dma_windows = &windows;
+        let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
+        assert_eq!(profile.root(2).unwrap().driver_dma_windows, &windows);
+
+        #[cfg(feature = "boot-handoff")]
+        {
+            let mut changed_windows = windows;
+            changed_windows[0].buffer_operation_budget += 1;
+            let mut changed_roots = roots;
+            changed_roots[2].driver_dma_windows = &changed_windows;
+            assert_ne!(
+                profile.policy_digest(),
+                BootServiceSetPolicyProfile::new(&changed_roots)
+                    .unwrap()
+                    .policy_digest()
+            );
+        }
+
+        let mut missing_device = roots;
+        missing_device[2].initial_handles = &HANDLES;
+        assert!(BootServiceSetPolicyProfile::new(&missing_device).is_none());
+
+        let non_dma_handles = [MachineInitialHandlePolicy {
+            publication: MachineHandlePublicationProfile::Device(MachineDevicePolicyProfile {
+                grant_rights: crate::device_gateway::DEVICE_RIGHT_MAP_MMIO,
+                ..device
+            }),
+            ..handles[0]
+        }];
+        let mut non_dma_roots = roots;
+        non_dma_roots[2].initial_handles = &non_dma_handles;
+        assert!(BootServiceSetPolicyProfile::new(&non_dma_roots).is_none());
+
+        let duplicate_mapping = [
+            windows[0],
+            MachineDriverDmaWindowProfile {
+                profile_key: DmaWindowProfileKey::new(8).unwrap(),
+                ..windows[0]
+            },
+        ];
+        let mut duplicate_roots = roots;
+        duplicate_roots[2].driver_dma_windows = &duplicate_mapping;
+        assert!(BootServiceSetPolicyProfile::new(&duplicate_roots).is_none());
+
+        let noncanonical_order = [
+            MachineDriverDmaWindowProfile {
+                profile_key: DmaWindowProfileKey::new(8).unwrap(),
+                mapping_index: 3,
+                ..windows[0]
+            },
+            windows[0],
+        ];
+        let mut noncanonical_roots = roots;
+        noncanonical_roots[2].driver_dma_windows = &noncanonical_order;
+        assert!(BootServiceSetPolicyProfile::new(&noncanonical_roots).is_none());
+
+        let mut privileged = roots;
+        privileged[1].driver_dma_windows = &windows;
+        assert!(BootServiceSetPolicyProfile::new(&privileged).is_none());
+
+        let mut invalid_kind = windows;
+        invalid_kind[0].kind = PinnedDmaKind::TransferredBuffer;
+        let mut invalid_roots = roots;
+        invalid_roots[2].driver_dma_windows = &invalid_kind;
+        assert!(BootServiceSetPolicyProfile::new(&invalid_roots).is_none());
+    }
+
+    #[test]
     fn endpoint_publication_requires_and_digests_complete_rules() {
         let endpoint_handles = [MachineInitialHandlePolicy {
             publication: MachineHandlePublicationProfile::Endpoint(&ENDPOINT_PROFILE),
@@ -561,6 +727,7 @@ mod tests {
         let mut roots = [root(1, 0, true, false), root(2, 1, false, true)];
         roots[0].initial_handles = &endpoint_handles;
         let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
+        assert_eq!(profile.root(0).unwrap().initial_handles, &endpoint_handles);
 
         let empty_handles = [MachineInitialHandlePolicy {
             publication: MachineHandlePublicationProfile::Endpoint(&EMPTY_ENDPOINT_PROFILE),
