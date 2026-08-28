@@ -395,6 +395,14 @@ generation。merge closure绑定两侧root及current/existing/new计数，并与
 generation现已闭合current/base tree及object record并集，仍必须等待segment-header写集归类、ref/receipt
 语义关系与write-set exact diff进入同一ledger。
 
+write-set exact diff复用physical ledger的天然offset顺序，不分配第二份manifest。逐segment先判断本generation
+新header，再按slot扫描`current && !base`：tree page重读并按role复验digest；new ObjectRecord重读header，
+header digest与其payload digest表依次提供连续record pairs，payload内容仍不读取。扫描流直接进入
+`RawStoreWriteSetVerifier`；transaction/anchor/base-only/existing record不得出现。Ref leaf的RawObjectId通过
+current Object root逐项有界lookup证明存在；ObjectPut/RefCAS的selected transaction还须在current Receipt
+tree命中exact `(domain, operation_id, request_digest, kind, current anchor generation)`。这些关系门和每段
+`observed_live_pages == expected_live_pages`全部完成前，不得签发普通generation physical closure。
+
 cleaning必须先把所有reachable内容复制并建立新roots；新anchor durable后，后续独立transaction才能把
 旧segment转Free。任何root/transaction/reader仍引用旧offset时都不能重用。M1允许只实现分配轮转而不实现
 cleaning，但格式parser与状态机必须保留上述约束，不能把Sealed segment静默覆盖。

@@ -299,6 +299,23 @@ object merge closure最后逐项核对current总数、new/existing计数、两�
 至此current/base object物理集合已经闭合；剩余门是segment header归类、ref/receipt语义关系及canonical
 write-set exact diff，所以仍不能发布一般mount Ready。
 
+write-set闭合不再引入第二个容量相关manifest。physical ledger的segment/slot数组本身已经按物理offset
+全序排列；object merge完成后，mount从segment 0开始只读扫描一次：`activated_anchor_generation ==
+current anchor generation`的segment header直接使用inventory保存的header digest；`current && !base`的tree
+slot按role重读对应page并重新验证envelope/digest；`current && !base && merged`的ObjectRecord先重读header，
+header pair本身入流，其后payload pair直接取header内已认证的digest表，不读取payload bytes。transaction、
+anchor、base-only tree与existing record全部跳过。由此产生的pair天然严格offset升序，可直接输入既有
+`RawStoreWriteSetVerifier`并与transaction count/digest全等比较；任何ledger声称应出现但无法按role重建的
+pair，或transaction夹带ledger未标记的pair，都使mount失败。
+
+ref/receipt也不建立全量反向索引。current Ref leaf逐entry用current Object root执行有界B+tree lookup，证明
+RawObjectId存在；这是固定深度scratch、最坏`O(ref_count * tree_height)`的M1选择，后续缓存只能优化I/O，
+不能改变证明结果。ObjectPut/RefCAS transaction还必须在current Receipt tree找到同domain/operation id的
+exact request digest、operation kind与current anchor generation；系统级Open/Close/Grow/Clean/Reclaim不
+伪造业务receipt。完成这些关系门、write-set摘要与逐segment `observed_live == expected_live`以后，普通
+generation才有资格产生physical-page closure，之后上层mount状态机才能继续session recovery/open，而非
+直接把该closure当Endpoint或Ready authority。
+
 B+tree key不能对little-endian原始40 bytes直接做字典序；统一使用tree-specific tuple comparator：数值字段
 按解码后的u64、opaque id/key按bytes比较。页内排序、separator与walker range共享同一实现，确保segment或
 operation跨越255/256时不会把合法顺序误判或接受反序。
