@@ -1045,6 +1045,10 @@ provisioning reference；MM通过SystemMemory Reply执行`DelegateExact`，不�
 
 这条operation的存在不让kernel选择地址，也不让SYSTEM MM凭空指定provider。SYSTEM MM是placement policy
 owner，kernel是PTE、resident identity、Endpoint binding与Buffer custody的最终机械执行者；只有二者的
+联合结果才能进入MM的generation-local Reserved record。Device与bulk共用同一
+`VirtualLayoutReservationId` namespace，但purpose不可互换：Device Observe/Cancel/Acknowledge必须拒绝bulk
+reservation，bulk在M1没有公开release operation。MM必须把首次op6成功返回的local BufferHandle与首次
+reservation/GVA一起保存；后续exact重放不得再次占HandleTable slot，也不得用另一个等价handle替代。
 事实全等时才线性化。若sealed policy target projection尚未进入MM import registry，operation必须
 `WrongState`/fail closed，不能从静态machine table或调用者payload补出第二条旁路。
 

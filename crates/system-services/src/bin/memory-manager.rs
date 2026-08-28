@@ -28,7 +28,7 @@ use runtime_native::{
 use scriptos_system_services::{
     kernel_call_failure_status, mm_boot_import_failure_status, mm_boot_registry_failure_status,
     mm_registry::{
-        C3MmBootRegistry, MmDeviceLayoutReserveDecision, MmRuntimeLayoutReservation,
+        C3MmBootRegistry, MmRuntimeLayoutReservation, MmRuntimeLayoutReserveDecision,
         PreparedMmRuntimeLayoutProjection,
     },
     mm_runtime_layout_failure_status, verify_boot_memory_import_window,
@@ -277,10 +277,9 @@ fn serve_system_memory(registry: &'static mut C3MmBootRegistry) -> ! {
                 envelope.deadline,
             ),
             Ok(MmSystemMemoryRequest::AcquireBulkBufferWindow { .. }) => {
-                // The public wire and sealed policy are part of mm-v4, but the active import
-                // stream does not yet carry the profile's exact provider projection target.
-                // Returning Unavailable keeps op4 fail closed without inventing a static lookup
-                // or allowing the caller to self-report provider layout facts.
+                // The sealed target and MM-local reservation ledger exist, but production
+                // MemoryControl op6 has not yet joined lifecycle/Endpoint/Buffer publication.
+                // Do not allocate a provider range until that route can consume or reconcile it.
                 MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::Unavailable)
             }
             Err(_) => MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::InvalidRequest),
@@ -359,8 +358,8 @@ fn handle_reserve(
         }
     };
     match decision {
-        MmDeviceLayoutReserveDecision::Ready(record) => reserved_reply(record),
-        MmDeviceLayoutReserveDecision::Project(prepared) => {
+        MmRuntimeLayoutReserveDecision::Ready(record) => reserved_reply(record),
+        MmRuntimeLayoutReserveDecision::Project(prepared) => {
             reconcile_or_project(registry, caller, request, prepared, deadline)
         }
     }
@@ -419,7 +418,7 @@ fn reconcile_or_project(
     let record = prepared.record();
     match observe_device_layout(record, deadline) {
         Ok(Some(observation)) => {
-            let published = registry.commit_runtime_layout_projection(prepared);
+            let published = registry.commit_device_layout_projection(prepared);
             match observation.phase {
                 MemoryControlDeviceLayoutPhase::DeviceReserved
                 | MemoryControlDeviceLayoutPhase::Prepared
@@ -442,7 +441,7 @@ fn reconcile_or_project(
                     result
                         .expect_empty()
                         .unwrap_or_else(|_| runtime_native::entry_contract_failure());
-                    reserved_reply(registry.commit_runtime_layout_projection(prepared))
+                    reserved_reply(registry.commit_device_layout_projection(prepared))
                 }
                 Err(KernelCallError::Kernel(
                     KernelStatus::StalePermit | KernelStatus::AlreadyCompleted,
@@ -603,7 +602,9 @@ fn project_request(record: MmRuntimeLayoutReservation) -> MemoryControlDeviceLay
         reservation: record.id(),
         gva: record.region().start(),
         length: record.region().size(),
-        writable: record.writable(),
+        writable: record
+            .device_writable()
+            .unwrap_or_else(|| runtime_native::entry_contract_failure()),
     }
 }
 

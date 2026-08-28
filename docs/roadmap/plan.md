@@ -3005,10 +3005,19 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   materialization source只在source lease存活期持有有界profile projection，writer从已发布object/layout事实构造
   identity并纳入同一transfer digest；MM Candidate复制并索引这些记录，authenticated caller只能用profile key
   解析owner/provider，不能提交任何地址或对象。codec ceiling同步为37,448 words / 299,584 bytes，actual-count
-  resident admission仍独立计算。由此“缺少provider target import”的债务已关闭；剩余阻塞是SYSTEM MM在provider
+  resident admission仍独立计算。由此“缺少provider target import”的债务已关闭；剩余阻塞当时是SYSTEM MM在provider
   layout中的generation-local reservation/idempotence ledger和MemoryControl op6 composite。
   同时纠正旧文字：op6 provisioning只发布latent provider MappingRecord reservation与Buffer，不能提前安装
   provider PTE；owner限权与provider PTE只在后续Endpoint invocation custody事务内原子生效，否则会绕过IPC授权。
+- **Progress（2026-08-28，ordinary bulk provider reservation ledger）**：SYSTEM MM没有新增第二套allocator；
+  Device与BulkBuffer直接共用generation-local 32-slot `VirtualLayoutReservationId` namespace。record显式固定
+  purpose，owner root持有request high-water，bulk `Shared` range与双侧一页guard登记在sealed profile指定的
+  provider layout；同request换operation/profile/identity/shape全部stale。状态只允许
+  `Vacant -> Projecting -> Reserved`，definitive zero-effect失败才恢复owner high-water并释放range，ambiguous
+  结果保持exact token；Reserved同时保存首次op6返回的MM-local Buffer handle。Device Observe/Release路径拒绝
+  bulk purpose，M1只由generation teardown回收。host回归已覆盖稀疏target slot、跨purpose/profile重放、
+  exact abort重试、provider/owner AddressSpace分离与单handle重放；公开AcquireBulk仍返回Unavailable，因为
+  production MemoryControl op6尚未完成lifecycle/Endpoint/Buffer联合发布，不能提前占用provider range。
 - **Decision（2026-08-27，Native DMA/interrupt最小对象集）**：不新增DmaHandle、InterruptHandle或第二套
   event core。Device v1追加`BindDma=3`与`AcknowledgeInterrupt=4`；Bind只接受exact 40-byte control
   descriptor，其中的local BufferHandle必须解析为SYSTEM MM已经完成live pin且授予`Buffer.BindDma`的

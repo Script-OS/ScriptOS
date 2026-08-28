@@ -894,6 +894,21 @@ key，不能观察或指定provider projection。相同请求只恢复首次proj
 不得换reservation/GVA。缺少sealed target projection import时整条操作fail closed，不能让kernel静态表、
 普通IPC descriptor或调用者自报字段成为兼容旁路。
 
+Device layout与bulk provider projection共用同一generation-local、32-slot
+`VirtualLayoutReservationId` namespace和同一`VirtualLayoutRegistry`集合，不建立第二套bulk reservation
+ledger。每条record显式区分`Device`或`BulkBuffer` purpose；相同owner requester/request id只能恢复首次
+purpose和完整字段，换operation、profile、owner/provider identity或shape一律`StaleRequest`。request高水位
+属于authenticated owner root，bulk range却登记在profile固定的provider AddressSpace；不得把provider
+layout绑定成owner requester，也不得因两者分离而绕开owner的单调request序列。
+
+bulk首次请求在provider `LayoutWindow`内按页对齐选择`Shared` region，并永久保留一页low guard与一页high
+guard；guard只属于MM layout reservation，后续invocation-lifetime provider `MappingRecord`仍只描述中间
+data range。MM本地状态只走`Vacant -> Projecting -> Reserved`：`Projecting`固定reservation/GVA和完整profile
+target，op6 definitive zero-effect failure才可原样abort并恢复owner request高水位；ambiguous result必须以同一
+tuple重试。op6成功后`Reserved`还必须保存首次返回的exact MM-local Buffer handle，lost reply只返回同一
+handle/owner GVA/length。M1不向ordinary caller开放bulk Release；该reservation、Buffer provisioning
+reference与region只由generation teardown终结，不能借Device Release/Observe路径删除或观察。
+
 这里的 alignment 是每个 placement group 的真实最终 GVA 对齐，不只是“至少 4KiB”。
 NativeLoadPlan 中同组 member 保持各自声明的相对 offset；因为所有 alignment 都是 2 的
 幂且 relative offset 已按 member alignment 校验，sealer 必须以组内最大 alignment 选择

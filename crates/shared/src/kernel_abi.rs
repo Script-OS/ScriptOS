@@ -793,7 +793,8 @@ pub struct MemoryControlPublishPinnedDmaWindowRequest {
 ///
 /// The owner and profile are selectors into the sealed machine policy. SYSTEM MM alone chooses
 /// the provider reservation/GVA; the kernel derives the provider Process/AddressSpace and exact
-/// mapping shape from the profile's Endpoint client before publishing either side.
+/// mapping shape from the profile's Endpoint client before publishing the latent reservation and
+/// Buffer. Provider PTE visibility belongs to a later authorized invocation custody transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemoryControlPublishBulkBufferWindowRequest {
     owner_address_space: MemoryControlAddressSpaceIdentity,

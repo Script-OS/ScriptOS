@@ -1304,6 +1304,12 @@ owner。真正的owner限权与provider PTE只由后续exact Endpoint invocation
 地址。尚未把profile target projection导入SYSTEM MM时operation fail closed，不能由kernel静态resolver单独
 完成布局决策。
 
+SYSTEM MM不得为op6建立独立reservation allocator。Device与bulk共享同一generation-local slot/generation
+namespace；bulk request高水位记在owner root，range与双侧guard记在provider layout。首次请求只允许
+`Vacant -> Projecting -> Reserved`，其中Reserved必须同时固定provider reservation/GVA与首次返回的
+MM-local Buffer handle。普通Device Observe/Cancel/Acknowledge不能接收bulk purpose，M1 bulk只在整代teardown
+时回收。这样相同request丢失回复只能恢复同一对象，不会通过另一个allocator产生reservation或handle ABA。
+
 所有 meta Close/Restrict/Duplicate 继续拒绝 MemoryControl；D90/recovery 不得借 ordinary dispatcher 推进。
 
 production kernel 的 crate 边界不能改变上述所有权。`BootRootMaterializer`、
@@ -1384,8 +1390,9 @@ decoder、alias和双provider必须同时消失。当前shared/runtime/MM/machin
 provider ancestry与count/digest纳入`BootRootInput v5`。sealed MM import已推进到`SOSMMI4`并携带
 owner/profile、exact Endpoint client target slot与由InitialHandlePlan派生的provider target projection，
 MM Candidate把它复制进同一active
-registry且不保留source slice。AcquireBulk仍明确fail closed，因为provider runtime reservation ledger和
-MemoryControl op6 composite尚未接线；这不能被解释为bulk publication已经production-ready。
+registry且不保留source slice。当前provider runtime reservation ledger已经完成；AcquireBulk仍明确fail
+closed，因为MemoryControl op6尚未完成lifecycle/Endpoint/Buffer联合发布。这不能被解释为bulk publication
+已经production-ready。
 DMA op5在联合
 pin/publish composite接入前仍明确fail closed，完整十root profile和driver client artifacts也尚未进入raw image。
 
