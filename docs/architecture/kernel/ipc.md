@@ -1003,6 +1003,15 @@ handle 而不关闭旧映射，会让 `WriteTransferred` 仍可被 sender 写入
 6. 任一 mapping mutation 已跨过可回滚点而 shootdown/teardown 未完成时，Buffer 保持 Closing/Revoked，
    调用不得伪装成普通失败或把页交给下一 security scope。清理可按 exact operation 幂等重试。
 
+这里还有一条独立于 TLB shootdown 的执行可见性约束：多页 owner/provider PTE 不能在任一侧仍可
+执行时顺序提交。outer gate 在首个 PTE effect 前必须取得
+[`address-space-and-memory.md` §2.10.3](address-space-and-memory.md) 定义的双 AddressSpace
+mutation lease。M1 要求 owner 只在 current trap hart active、provider 完全 inactive；lease
+存续期间禁止两侧调度切入/切出、fault/mapping、device projection 和 D90。只有 provider 全窗口、
+Buffer custody journal、target handle 与 Invocation visibility 已在同一不可失败尾段发布，才释放
+lease。这样 provider 即使最终得到多页窗口，也不存在“先观察第一页，再等待其余页”的提前可见
+状态。SMP 必须把同一契约实现为 scheduler rendezvous，不得把当前单 hart 条件静默扩张为并发安全。
+
 一份 Buffer generation 只封一个 exact provider binding；授权同一 MemoryObject window 给第二个 provider
 必须由 SYSTEM MM 另铸一个受限 Buffer view，不能在 invoke 时从 provider 列表选择。kernel-local journal
 实际细分为 `CallerOwned -> Prepared -> Published -> Returning -> Restored -> CallerOwned`：`Prepared`
@@ -1044,9 +1053,11 @@ provider 都不能借“大概够长”扩大解析范围。控制 Buffer 的 re
 MemoryObject 的 exact window，并执行上面的 CallerOwned/ReadBorrowed/
 WriteTransferred/Returned 状态机、mapping revoke 和资源计费；不能为了复用当前
 inline storage 而增加第二种公开 Buffer handle 或恢复 SharedMutable 默认语义。当前 arena 已具备
-single-target MM projection 与 generation-local custody journal 的 host-tested 机制，但尚未接入
-production lifecycle/VM mapping closure 和 IPC outer gate；因此 formal attachment 仍须 fail closed，
-不能把“ledger 已存在”解释为 bulk data plane 已可用。Buffer 仍不提供 WaitSource。
+single-target MM projection 与 generation-local custody journal，resident authority 已具备逐页
+custody journal，lifecycle/VM 也已具备双 AddressSpace M1 execution lease；三者仍是彼此分离的
+host-tested mechanism，尚未形成 SYSTEM MM runtime projection、多页 mapping closure 和 IPC outer
+gate。因此 formal attachment 仍须 fail closed，不能把“ledger/lease 已存在”解释为 bulk data plane
+已可用。Buffer 仍不提供 WaitSource。
 
 控制 Buffer 的引导入口固定为 Native ABI v4 `ProcessSelf::SnapshotControlBuffer`，不新增
 `BufferFactory` handle或SYSTEM服务。它只允许当前Live Process把自己当前AddressSpace中的

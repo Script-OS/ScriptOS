@@ -2132,6 +2132,46 @@ impl AddressSpaceSlot {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BulkAddressSpaceMutationIdentity {
+    buffer: ObjectRef,
+    invocation: ObjectRef,
+    operation_sequence: u64,
+}
+
+#[derive(Clone, Copy)]
+enum AddressSpaceMutationSlot {
+    Idle,
+    Bulk {
+        generation: u32,
+        peer: AddressSpaceId,
+        identity: BulkAddressSpaceMutationIdentity,
+    },
+}
+
+/// 两个Live AddressSpace的短生命联合mutation lease。prepare只在owner恰好由
+/// current trap hart执行、provider完全inactive时成功，并阻止新的scheduler activation。
+/// M1在同一全局runtime gate内消费；SMP扩展必须把此类型的prepare替换为rendezvous，
+/// 不能删除lease后直接顺序发布多页PTE。
+#[must_use = "a bulk address-space mutation lease must be released after the outer commit"]
+pub(crate) struct PreparedBulkAddressSpaceMutation {
+    owner: AddressSpaceId,
+    owner_root: vm::TableRef,
+    provider: AddressSpaceId,
+    provider_root: vm::TableRef,
+    identity: BulkAddressSpaceMutationIdentity,
+}
+
+impl PreparedBulkAddressSpaceMutation {
+    pub(crate) const fn owner_root(&self) -> vm::TableRef {
+        self.owner_root
+    }
+
+    pub(crate) const fn provider_root(&self) -> vm::TableRef {
+        self.provider_root
+    }
+}
+
 /// SYSTEM MM `VirtualLayoutRegistry` 的 generation-qualified kernel projection。
 /// 这里不做 placement，也不铸造 reservation identity；它只在 device composite
 /// 期间固定 exact AddressSpace generation/range/perms，并阻止 D90 或范围复用越过
@@ -2290,6 +2330,7 @@ pub struct StartCommitAuthority<
     permits: [PermitSlot; PERMITS],
     tombstones: [SlotTombstone; PROCESSES],
     address_spaces: [AddressSpaceSlot; ADDRESS_SPACES],
+    address_space_mutations: [AddressSpaceMutationSlot; ADDRESS_SPACES],
     device_mappings: [DeviceAddressMappingSlot; PRODUCTION_DEVICE_PTE_MAPPINGS],
     authorities: [LaunchAuthoritySlot; AUTHORITIES],
     /// kernel authority 铸造的下一 lifecycle epoch。0 不使用；每次成功
@@ -2352,6 +2393,8 @@ impl<
             core::ptr::addr_of_mut!((*this).tombstones).write([SlotTombstone::empty(); PROCESSES]);
             core::ptr::addr_of_mut!((*this).address_spaces)
                 .write([AddressSpaceSlot::fresh(); ADDRESS_SPACES]);
+            core::ptr::addr_of_mut!((*this).address_space_mutations)
+                .write([AddressSpaceMutationSlot::Idle; ADDRESS_SPACES]);
             core::ptr::addr_of_mut!((*this).device_mappings)
                 .write([DeviceAddressMappingSlot::fresh(); PRODUCTION_DEVICE_PTE_MAPPINGS]);
             core::ptr::addr_of_mut!((*this).authorities)
@@ -6089,6 +6132,12 @@ impl<
         hart: u8,
     ) -> Result<(), KernelStatus> {
         let slot = self.locate_address_space_object(space)?;
+        if !matches!(
+            self.address_space_mutations[slot],
+            AddressSpaceMutationSlot::Idle
+        ) {
+            return Err(KernelStatus::WouldBlock);
+        }
         let asid = match self.address_spaces[slot] {
             AddressSpaceSlot::Live { asid, .. } => asid,
             _ => return Err(KernelStatus::OperationDenied),
@@ -6104,11 +6153,149 @@ impl<
         hart: u8,
     ) -> Result<(), KernelStatus> {
         let slot = self.locate_address_space_object(space)?;
+        if !matches!(
+            self.address_space_mutations[slot],
+            AddressSpaceMutationSlot::Idle
+        ) {
+            return Err(KernelStatus::WouldBlock);
+        }
         let asid = match self.address_spaces[slot] {
             AddressSpaceSlot::Live { asid, .. } | AddressSpaceSlot::Frozen { asid, .. } => asid,
             _ => return Err(KernelStatus::OperationDenied),
         };
         self.vm.deactivate_asid(asid, hart).map_err(vm_status)
+    }
+
+    /// MM-backed Buffer跨AddressSpace PTE事务的M1 execution gate。caller提供的
+    /// hart值只能来自当前trap；本方法再从VM ledger核对owner exact active set，
+    /// provider必须完全inactive。lease发布后scheduler activation对两侧返回WouldBlock，
+    /// 直到outer Buffer/Invocation transaction完成并释放。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_bulk_address_space_mutation(
+        &mut self,
+        owner: ObjectRef,
+        owner_space: AddressSpaceId,
+        provider: ObjectRef,
+        provider_space: AddressSpaceId,
+        buffer: ObjectRef,
+        invocation: ObjectRef,
+        operation_sequence: u64,
+        current_hart: u8,
+    ) -> Result<PreparedBulkAddressSpaceMutation, KernelStatus> {
+        if owner.kind != HandleType::Process
+            || provider.kind != HandleType::Process
+            || owner == provider
+            || owner_space == provider_space
+            || buffer.kind != HandleType::Buffer
+            || invocation.kind != HandleType::Invocation
+            || operation_sequence == 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let owner_slot = self.locate_address_space(owner_space)?;
+        let provider_slot = self.locate_address_space(provider_space)?;
+        if owner_slot == provider_slot
+            || !matches!(
+                self.address_space_mutations[owner_slot],
+                AddressSpaceMutationSlot::Idle
+            )
+            || !matches!(
+                self.address_space_mutations[provider_slot],
+                AddressSpaceMutationSlot::Idle
+            )
+        {
+            return Err(KernelStatus::WouldBlock);
+        }
+        let owner_root = match self.address_spaces[owner_slot] {
+            AddressSpaceSlot::Live {
+                generation,
+                root,
+                process,
+                ..
+            } if generation == owner_space.generation && process == owner => root,
+            AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        let provider_root = match self.address_spaces[provider_slot] {
+            AddressSpaceSlot::Live {
+                generation,
+                root,
+                process,
+                ..
+            } if generation == provider_space.generation && process == provider => root,
+            AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        let current_bit = 1u64
+            .checked_shl(current_hart as u32)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if self
+            .vm
+            .active_harts_for_root(owner_root)
+            .map_err(vm_status)?
+            != current_bit
+            || self
+                .vm
+                .active_harts_for_root(provider_root)
+                .map_err(vm_status)?
+                != 0
+        {
+            return Err(KernelStatus::WouldBlock);
+        }
+        let identity = BulkAddressSpaceMutationIdentity {
+            buffer,
+            invocation,
+            operation_sequence,
+        };
+        self.address_space_mutations[owner_slot] = AddressSpaceMutationSlot::Bulk {
+            generation: owner_space.generation,
+            peer: provider_space,
+            identity,
+        };
+        self.address_space_mutations[provider_slot] = AddressSpaceMutationSlot::Bulk {
+            generation: provider_space.generation,
+            peer: owner_space,
+            identity,
+        };
+        Ok(PreparedBulkAddressSpaceMutation {
+            owner: owner_space,
+            owner_root,
+            provider: provider_space,
+            provider_root,
+            identity,
+        })
+    }
+
+    /// PTE/Resident/Buffer/Invocation outer commit或effect-free abort后的唯一释放点。
+    pub(crate) fn release_bulk_address_space_mutation(
+        &mut self,
+        prepared: PreparedBulkAddressSpaceMutation,
+    ) {
+        let owner_slot = prepared.owner.slot as usize;
+        let provider_slot = prepared.provider.slot as usize;
+        assert!(owner_slot < ADDRESS_SPACES && provider_slot < ADDRESS_SPACES);
+        assert!(matches!(
+            self.address_space_mutations[owner_slot],
+            AddressSpaceMutationSlot::Bulk {
+                generation,
+                peer,
+                identity,
+            } if generation == prepared.owner.generation
+                && peer == prepared.provider
+                && identity == prepared.identity
+        ));
+        assert!(matches!(
+            self.address_space_mutations[provider_slot],
+            AddressSpaceMutationSlot::Bulk {
+                generation,
+                peer,
+                identity,
+            } if generation == prepared.provider.generation
+                && peer == prepared.owner
+                && identity == prepared.identity
+        ));
+        self.address_space_mutations[owner_slot] = AddressSpaceMutationSlot::Idle;
+        self.address_space_mutations[provider_slot] = AddressSpaceMutationSlot::Idle;
     }
 
     /// AddressSpace 当前相位观察（MM-1 状态机；测试与 PM 观察用）。持有
@@ -6190,6 +6377,12 @@ impl<
         }
 
         let space_slot = self.locate_address_space(space)?;
+        if !matches!(
+            self.address_space_mutations[space_slot],
+            AddressSpaceMutationSlot::Idle
+        ) {
+            return Err(KernelStatus::WouldBlock);
+        }
         let layout = match self.address_spaces[space_slot] {
             AddressSpaceSlot::Live { layout, .. } => layout,
             AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
@@ -6442,6 +6635,12 @@ impl<
         let owner = vm::DevicePteOwner::new(attachment.slot, attachment.generation, mapping.raw())
             .ok_or(KernelStatus::InvalidDescriptor)?;
         let space_slot = self.locate_address_space(space)?;
+        if !matches!(
+            self.address_space_mutations[space_slot],
+            AddressSpaceMutationSlot::Idle
+        ) {
+            return Err(KernelStatus::WouldBlock);
+        }
         let (root, layout) = match self.address_spaces[space_slot] {
             AddressSpaceSlot::Live { root, layout, .. } => (root, layout),
             AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
@@ -6630,6 +6829,12 @@ impl<
         mapping: DeviceMappingId,
     ) -> Result<PreparedAddressSpaceDeviceDetach, KernelStatus> {
         let space_slot = self.locate_address_space(space)?;
+        if !matches!(
+            self.address_space_mutations[space_slot],
+            AddressSpaceMutationSlot::Idle
+        ) {
+            return Err(KernelStatus::WouldBlock);
+        }
         let root = match self.address_spaces[space_slot] {
             AddressSpaceSlot::Live { root, .. } | AddressSpaceSlot::Frozen { root, .. } => root,
             AddressSpaceSlot::Building { .. }
@@ -9531,7 +9736,17 @@ impl<
             ProcessSlot::StartFailed { .. } if cause != TerminationCause::StartFailed => {
                 Err(KernelStatus::InvalidDescriptor)
             }
-            ProcessSlot::Live { .. } | ProcessSlot::StartFailed { .. } => Ok(None),
+            ProcessSlot::Live { fact, .. } => {
+                let space_slot = self.locate_address_space(fact.address_space)?;
+                if !matches!(
+                    self.address_space_mutations[space_slot],
+                    AddressSpaceMutationSlot::Idle
+                ) {
+                    return Err(KernelStatus::WouldBlock);
+                }
+                Ok(None)
+            }
+            ProcessSlot::StartFailed { .. } => Ok(None),
             ProcessSlot::BootReserved { .. }
             | ProcessSlot::Draft { .. }
             | ProcessSlot::Prepared { .. } => Err(KernelStatus::StalePermit),
@@ -16212,6 +16427,150 @@ mod tests {
             auth.address_space_phase(next),
             Ok(AddressSpacePhase::Building)
         );
+    }
+
+    #[test]
+    fn bulk_address_space_mutation_lease_closes_execution_and_is_effect_free_on_failure() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let (owner, _, _, _) = live(&mut auth);
+        let (provider, _, _, _) = live(&mut auth);
+        let owner_space = auth.start_fact(owner).unwrap().address_space;
+        let provider_space = auth.start_fact(provider).unwrap().address_space;
+        let owner_space_object = object(
+            HandleType::AddressSpace,
+            owner_space.slot,
+            owner_space.generation,
+        );
+        let provider_space_object = object(
+            HandleType::AddressSpace,
+            provider_space.slot,
+            provider_space.generation,
+        );
+        let buffer = object(HandleType::Buffer, 7, 3);
+        let invocation = object(HandleType::Invocation, 9, 4);
+
+        auth.adopt_schedulable_harts(0b11).unwrap();
+        auth.address_space_activate(owner_space_object, 0).unwrap();
+
+        // caller/provider identity drift fails before either AS is leased.
+        assert!(matches!(
+            auth.prepare_bulk_address_space_mutation(
+                provider,
+                owner_space,
+                owner,
+                provider_space,
+                buffer,
+                invocation,
+                1,
+                0,
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+        auth.address_space_activate(provider_space_object, 1)
+            .unwrap();
+        auth.address_space_deactivate(provider_space_object, 1)
+            .unwrap();
+
+        let prepared = auth
+            .prepare_bulk_address_space_mutation(
+                owner,
+                owner_space,
+                provider,
+                provider_space,
+                buffer,
+                invocation,
+                1,
+                0,
+            )
+            .unwrap();
+        assert_ne!(prepared.owner_root(), prepared.provider_root());
+
+        // The lease covers both roots. No scheduler activation or competing outer
+        // transaction may observe the sequential multi-page PTE commit.
+        assert_eq!(
+            auth.address_space_activate(owner_space_object, 1),
+            Err(KernelStatus::WouldBlock)
+        );
+        assert_eq!(
+            auth.address_space_activate(provider_space_object, 1),
+            Err(KernelStatus::WouldBlock)
+        );
+        assert_eq!(
+            auth.address_space_deactivate(owner_space_object, 0),
+            Err(KernelStatus::WouldBlock)
+        );
+        assert_eq!(
+            auth.declare_exit(
+                owner,
+                exit_id(),
+                TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf,
+                0,
+            ),
+            Err(KernelStatus::WouldBlock)
+        );
+        assert_eq!(auth.process_lifecycle(owner), Ok(ProcessLifecycle::Live));
+        assert!(matches!(
+            auth.prepare_bulk_address_space_mutation(
+                owner,
+                owner_space,
+                provider,
+                provider_space,
+                buffer,
+                invocation,
+                2,
+                0,
+            ),
+            Err(KernelStatus::WouldBlock)
+        ));
+
+        auth.release_bulk_address_space_mutation(prepared);
+        auth.address_space_activate(provider_space_object, 1)
+            .unwrap();
+        assert!(matches!(
+            auth.prepare_bulk_address_space_mutation(
+                owner,
+                owner_space,
+                provider,
+                provider_space,
+                buffer,
+                invocation,
+                2,
+                0,
+            ),
+            Err(KernelStatus::WouldBlock)
+        ));
+        auth.address_space_deactivate(provider_space_object, 1)
+            .unwrap();
+
+        // current_hart is evidence from the trap path, not payload. A mismatched
+        // value cannot acquire a lease and leaves later acquisition possible.
+        assert!(matches!(
+            auth.prepare_bulk_address_space_mutation(
+                owner,
+                owner_space,
+                provider,
+                provider_space,
+                buffer,
+                invocation,
+                2,
+                1,
+            ),
+            Err(KernelStatus::WouldBlock)
+        ));
+        let prepared = auth
+            .prepare_bulk_address_space_mutation(
+                owner,
+                owner_space,
+                provider,
+                provider_space,
+                buffer,
+                invocation,
+                2,
+                0,
+            )
+            .unwrap();
+        auth.release_bulk_address_space_mutation(prepared);
     }
 
     #[test]

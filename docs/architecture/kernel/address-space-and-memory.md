@@ -242,6 +242,35 @@ shootdown 后可能仍缓存该 ASID translation 的 hart。调度切出只能�
    再做 exact resident 全量 closure；任何 RFENCE 失败都使本 runtime generation
    fail-stop，不能释放 backing、回滚为“未发 fence”或重试覆盖旧请求。
 
+跨两个 AddressSpace 的 Buffer custody 不能把上述规则解释成“分别修改两边页表，各自
+shootdown 一次”。即使每个单页 primitive 都正确，provider 若在多页 PTE 顺序提交期间继续
+执行，仍可在 Invocation 尚未发布时观察到部分窗口；owner 的其它执行 hart 也可能在降权完成前
+继续写入。因此第一个 PTE effect 以前，kernel runtime 必须取得一份同时覆盖 exact owner 与
+provider AddressSpace generation 的短生命联合 mutation lease：
+
+1. lease identity 固定 exact `Buffer ObjectRef`、`Invocation ObjectRef` 和单调 operation
+   sequence；两个 AddressSpace 按 canonical slot 顺序在同一 kernel mutation gate 内占用，
+   调用 payload 不能提交锁、hart mask、root 或 ASID；
+2. M1 单 hart 实现只在 owner 的 `active_harts` **恰好**等于 current trap hart、provider
+   `active_harts = 0` 时成功。`current_hart` 来自 trap frame/调度事实，不来自 descriptor；
+   条件不满足返回 `WouldBlock`，所有已 prepare 的 leaf/capacity token effect-free abort；
+3. lease 存续期间，两侧新的 scheduler activate/deactivate、page fault/install、map/unmap/protect、
+   device projection 变更和 D90 freeze/reclaim 都必须结构化拒绝。顺序写入多页 PTE 可以发生，
+   但没有任一用户执行上下文能够观察中间态；
+4. outer transaction 完成 owner restriction/removal、exact-hart closure、resident attachment
+   转移、provider PTE 发布、Buffer journal 翻转和 Invocation/handle 可见性以后，才可释放 lease。
+   若第一项 PTE effect 之后出现无法确认的 fence/teardown 结果，必须保持 lease 对应的
+   Closing/Revoked 隔离事实并 fail-stop，不能释放 lease 后把调用伪装成普通失败；
+5. SMP 不能沿用“等 provider 自然 inactive”的可用性限制。扩展时要保持同一个 lease 语义，
+   以 scheduler rendezvous 把两个 exact active set 带到安全点并冻结新进入，再执行同一提交；
+   rendezvous 完成前不产生 PTE effect。不得以全局自旋锁、广播请求已发送或删掉 lease 来冒充
+   执行闭包。
+
+当前 kernel mechanism 已保存 per-AddressSpace lease ledger，M1 prepare 会核对 exact VM
+`active_harts`，并在 lease 期间关闭 scheduler、D90 和 device mapping 入口；这只建立执行隔离
+primitive。SYSTEM MM runtime projection、多页 owner/provider VM composite 与 IPC outer visibility
+尚未接线以前，不能由此宣称 MM-backed Buffer 数据面已经可用。
+
 VS kernel 使用标准 SBI RFENCE extension：remote FENCE.I、remote SFENCE.VMA 与 remote
 SFENCE.VMA_ASID。HiveBase 只接受当前 workspace route 内的 virtual-hart mask/base；为每个
 目标发布不可覆盖的 request slot，目标在选定请求的 hgatp/VMID 下执行 `HFENCE.VVMA`，

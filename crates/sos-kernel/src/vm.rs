@@ -823,6 +823,13 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         Ok(())
     }
 
+    /// lifecycle 的跨AddressSpace mutation gate读取exact active set。返回值只在
+    /// 同一kernel mutation lock内有效，不能进入wire或由调用payload覆盖。
+    pub(crate) fn active_harts_for_root(&self, root: TableRef) -> Result<u64, VmError> {
+        let slot = self.asid_slot_for_root(root)?.ok_or(VmError::Corrupt)?;
+        Ok(self.asid_bindings[slot].active_harts)
+    }
+
     /// 对 root/ASID 的 exact resident set 执行同步 translation closure。RFENCE
     /// 返回前不得释放 attachment；确认后 inactive stale holders 被精确清除。
     fn shootdown(&mut self, root: TableRef, start: u64, size: u64) {
