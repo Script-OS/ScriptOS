@@ -66,6 +66,14 @@ pub enum RngBootstrapFailureStage {
     Ready = 10,
 }
 
+/// Stable diagnostics for raw-store bootstrap before it may publish its mount Ready fact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum RawStoreBootstrapFailureStage {
+    EntryContract = 1,
+    MountBootstrapUnavailable = 2,
+}
+
 /// Validate one virtio-rng used-ring element for the single-descriptor queue. Entropy devices may
 /// legally complete only a prefix; the driver accumulates these prefixes until one fixed service
 /// batch is full and never publishes a partial batch.

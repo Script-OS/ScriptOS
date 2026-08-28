@@ -22,6 +22,8 @@ use crate::{
 };
 
 const DRIVER_DMA_START_SYMBOL: &[u8] = b"__scriptos_driver_dma_start";
+const RAW_STORE_READ_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_raw_store_read_buffer_start";
+const RAW_STORE_WRITE_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_raw_store_write_buffer_start";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RootElfBuildPolicy {
@@ -31,6 +33,8 @@ pub struct RootElfBuildPolicy {
     pub entry_contract: EntryContractId,
     /// Require one dedicated zero-file-byte RW+NX load mapping of this many pages.
     pub driver_dma_page_count: Option<u32>,
+    /// Require two distinct dedicated zero-file-byte RW+NX mappings of this many pages each.
+    pub raw_store_bulk_buffer_page_count: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +43,8 @@ pub struct RootElfArtifact {
     pub image: Vec<u8>,
     /// Build-time evidence only. The signed plan remains the runtime authority.
     pub driver_dma_mapping_index: Option<u32>,
+    /// Build-time evidence only, ordered as block-read then block-write.
+    pub raw_store_bulk_mapping_indices: Option<[u32; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +62,7 @@ pub enum RootElfBuildError {
     SegmentOverlap,
     InvalidEntry,
     InvalidDriverDmaWindow,
+    InvalidRawStoreBulkWindows,
     SizeOverflow,
     Plan(BootRootEncodeError),
 }
@@ -96,10 +103,20 @@ pub fn build_root_elf_artifact(
     {
         return Err(RootElfBuildError::InvalidPolicy);
     }
-    let driver_dma_symbol = policy
-        .driver_dma_page_count
-        .map(|_| DRIVER_DMA_START_SYMBOL);
-    let template = build_rv64_pic_page_template(elf, driver_dma_symbol)?;
+    if policy.driver_dma_page_count.is_some() && policy.raw_store_bulk_buffer_page_count.is_some() {
+        return Err(RootElfBuildError::InvalidPolicy);
+    }
+    let required_symbols: &[&[u8]] = if policy.driver_dma_page_count.is_some() {
+        &[DRIVER_DMA_START_SYMBOL]
+    } else if policy.raw_store_bulk_buffer_page_count.is_some() {
+        &[
+            RAW_STORE_READ_BUFFER_START_SYMBOL,
+            RAW_STORE_WRITE_BUFFER_START_SYMBOL,
+        ]
+    } else {
+        &[]
+    };
+    let template = build_rv64_pic_page_template(elf, required_symbols)?;
     if !template.has_non_executable_stack_declaration {
         return Err(RootElfBuildError::UnsupportedProgramHeader);
     }
@@ -113,8 +130,7 @@ pub fn build_root_elf_artifact(
                 .checked_mul(ROOT_PAGE_BYTES)
                 .filter(|bytes| *bytes != 0)
                 .ok_or(RootElfBuildError::InvalidPolicy)?;
-            let declared_start = template
-                .required_absolute_symbol
+            let declared_start = template.required_absolute_symbols[0]
                 .ok_or(RootElfBuildError::InvalidDriverDmaWindow)?;
             let mut exact_mapping = None;
             for (index, mapping) in template.mappings.iter().enumerate() {
@@ -138,6 +154,33 @@ pub fn build_root_elf_artifact(
                 return Err(RootElfBuildError::InvalidDriverDmaWindow);
             }
             Some(u32::try_from(index).map_err(|_| RootElfBuildError::SizeOverflow)?)
+        }
+    };
+    let raw_store_bulk_mapping_indices = match policy.raw_store_bulk_buffer_page_count {
+        None => None,
+        Some(page_count) => {
+            let expected_bytes = u64::from(page_count)
+                .checked_mul(ROOT_PAGE_BYTES)
+                .filter(|bytes| *bytes != 0)
+                .ok_or(RootElfBuildError::InvalidPolicy)?;
+            let read_start = template.required_absolute_symbols[0]
+                .ok_or(RootElfBuildError::InvalidRawStoreBulkWindows)?;
+            let write_start = template.required_absolute_symbols[1]
+                .ok_or(RootElfBuildError::InvalidRawStoreBulkWindows)?;
+            let read_index = zeroed_rw_mapping_at(&template.mappings, read_start, expected_bytes)
+                .ok_or(RootElfBuildError::InvalidRawStoreBulkWindows)?;
+            let write_index = zeroed_rw_mapping_at(&template.mappings, write_start, expected_bytes)
+                .ok_or(RootElfBuildError::InvalidRawStoreBulkWindows)?;
+            if read_index == write_index
+                || read_index == template.entry_mapping_index
+                || write_index == template.entry_mapping_index
+            {
+                return Err(RootElfBuildError::InvalidRawStoreBulkWindows);
+            }
+            Some([
+                u32::try_from(read_index).map_err(|_| RootElfBuildError::SizeOverflow)?,
+                u32::try_from(write_index).map_err(|_| RootElfBuildError::SizeOverflow)?,
+            ])
         }
     };
 
@@ -240,6 +283,24 @@ pub fn build_root_elf_artifact(
         plan,
         image,
         driver_dma_mapping_index,
+        raw_store_bulk_mapping_indices,
+    })
+}
+
+fn zeroed_rw_mapping_at(
+    mappings: &[crate::elf_page_template::ElfLoadMapping],
+    declared_start: u64,
+    expected_bytes: u64,
+) -> Option<usize> {
+    mappings.iter().position(|mapping| {
+        mapping.relative_offset == declared_start
+            && mapping.source_offset == 0
+            && mapping.source_bytes == 0
+            && mapping.read
+            && mapping.write
+            && !mapping.execute
+            && mapping.memory_bytes == expected_bytes
+            && mapping.alignment >= ROOT_PAGE_BYTES
     })
 }
 
@@ -285,6 +346,7 @@ mod tests {
             package_revision_digest: [0xA5; 32],
             entry_contract: EntryContractId::new([0xC3; 16]).unwrap(),
             driver_dma_page_count: None,
+            raw_store_bulk_buffer_page_count: None,
         }
     }
 
@@ -395,6 +457,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn raw_store_bulk_mappings_require_two_distinct_declared_zeroed_loads() {
+        let mut raw_store_policy = policy();
+        raw_store_policy.raw_store_bulk_buffer_page_count = Some(1);
+        let elf = raw_store_fixture_elf();
+        let artifact = build_root_elf_artifact(&elf, raw_store_policy).unwrap();
+        assert_eq!(artifact.raw_store_bulk_mapping_indices, Some([3, 4]));
+        let plan = RootImagePlanView::parse(&artifact.plan).unwrap();
+        for index in [3, 4] {
+            let mapping = plan.mapping(index).unwrap();
+            assert_eq!(mapping.kind, RootImageMappingKind::ZeroedPrivate);
+            assert!(mapping.permissions.read());
+            assert!(mapping.permissions.write());
+            assert!(!mapping.permissions.execute());
+            assert_eq!(mapping.memory_bytes, ROOT_PAGE_BYTES);
+        }
+
+        let mut wrong_size = raw_store_policy;
+        wrong_size.raw_store_bulk_buffer_page_count = Some(2);
+        assert_eq!(
+            build_root_elf_artifact(&elf, wrong_size).unwrap_err(),
+            RootElfBuildError::InvalidRawStoreBulkWindows
+        );
+        assert_eq!(
+            build_root_elf_artifact(&fixture_elf(), raw_store_policy).unwrap_err(),
+            RootElfBuildError::InvalidRawStoreBulkWindows
+        );
+        let mut aliased_symbols = elf.clone();
+        put_u64(&mut aliased_symbols, 0x3138, 0x3000);
+        assert_eq!(
+            build_root_elf_artifact(&aliased_symbols, raw_store_policy).unwrap_err(),
+            RootElfBuildError::InvalidRawStoreBulkWindows
+        );
+
+        let mut conflicting = raw_store_policy;
+        conflicting.driver_dma_page_count = Some(1);
+        assert_eq!(
+            build_root_elf_artifact(&elf, conflicting).unwrap_err(),
+            RootElfBuildError::InvalidPolicy
+        );
+    }
+
     fn driver_fixture_elf() -> Vec<u8> {
         let mut elf = vec![0u8; 0x3200];
         elf[0..4].copy_from_slice(b"\x7fELF");
@@ -446,6 +550,83 @@ mod tests {
         put_u64(&mut elf, 0x3120, 0x3000);
         elf[0x3130..0x3130 + symbol_name.len()].copy_from_slice(symbol_name);
         elf[0x3160..0x3160 + section_names.len()].copy_from_slice(section_names);
+        elf
+    }
+
+    fn raw_store_fixture_elf() -> Vec<u8> {
+        let mut elf = vec![0u8; 0x4300];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2;
+        elf[5] = 1;
+        elf[6] = 1;
+        put_u16(&mut elf, 16, 3);
+        put_u16(&mut elf, 18, 243);
+        put_u32(&mut elf, 20, 1);
+        put_u64(&mut elf, 24, 0);
+        put_u64(&mut elf, 32, ELF_HEADER_BYTES as u64);
+        put_u64(&mut elf, 40, 0x3000);
+        put_u32(&mut elf, 48, 1);
+        put_u16(&mut elf, 52, ELF_HEADER_BYTES as u16);
+        put_u16(&mut elf, 54, PROGRAM_HEADER_BYTES as u16);
+        put_u16(&mut elf, 56, 6);
+        put_u16(&mut elf, 58, 64);
+        put_u16(&mut elf, 60, 4);
+        put_u16(&mut elf, 62, 3);
+        program_header(&mut elf, 0, PT_LOAD, PF_R | PF_X, 0x1000, 0, 4096, 4096);
+        program_header(&mut elf, 1, PT_LOAD, PF_R, 0x2000, 0x1000, 4096, 4096);
+        program_header(&mut elf, 2, PT_LOAD, PF_R | PF_W, 0, 0x2000, 0, 4096);
+        program_header(&mut elf, 3, PT_LOAD, PF_R | PF_W, 0, 0x3000, 0, 4096);
+        program_header(&mut elf, 4, PT_LOAD, PF_R | PF_W, 0, 0x4000, 0, 4096);
+        program_header(&mut elf, 5, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0);
+        elf[0x1000..0x2000].fill(0x13);
+        elf[0x2000..0x3000].fill(0x24);
+
+        section_header(&mut elf, 1, 2, 0x3100, 72, 2, 1, 8, 24);
+        let read_name = b"__scriptos_raw_store_read_buffer_start";
+        let write_name = b"__scriptos_raw_store_write_buffer_start";
+        let mut symbol_names = Vec::new();
+        symbol_names.push(0);
+        symbol_names.extend_from_slice(read_name);
+        symbol_names.push(0);
+        let write_name_offset = symbol_names.len() as u32;
+        symbol_names.extend_from_slice(write_name);
+        symbol_names.push(0);
+        section_header(
+            &mut elf,
+            2,
+            3,
+            0x3148,
+            symbol_names.len() as u64,
+            0,
+            0,
+            1,
+            0,
+        );
+        let section_names = b"\0.symtab\0.strtab\0.shstrtab\0";
+        section_header(
+            &mut elf,
+            3,
+            3,
+            0x31a0,
+            section_names.len() as u64,
+            0,
+            0,
+            1,
+            0,
+        );
+        put_u32(&mut elf, 0x3040, 1);
+        put_u32(&mut elf, 0x3080, 9);
+        put_u32(&mut elf, 0x30c0, 17);
+        put_u32(&mut elf, 0x3118, 1);
+        elf[0x311c] = 0x11;
+        put_u16(&mut elf, 0x311e, 0xfff1);
+        put_u64(&mut elf, 0x3120, 0x3000);
+        put_u32(&mut elf, 0x3130, write_name_offset);
+        elf[0x3134] = 0x11;
+        put_u16(&mut elf, 0x3136, 0xfff1);
+        put_u64(&mut elf, 0x3138, 0x4000);
+        elf[0x3148..0x3148 + symbol_names.len()].copy_from_slice(&symbol_names);
+        elf[0x31a0..0x31a0 + section_names.len()].copy_from_slice(section_names);
         elf
     }
 

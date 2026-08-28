@@ -111,7 +111,12 @@ delegation、origin/current sender漂移、尾部脏word和错误Buffer类型在
 两个不同bulk profile：profile 1把block-read mapping以`WriteTransferred`交给block provider，profile 2把
 block-write mapping以`ReadBorrowed`交给provider；两者都绑定slot 3的exact block client且各为一页。profile
 helper本身不构造Buffer或选择mapping，只有后续root ELF producer证明两个不同的完整`ZeroedPrivate RW+NX`
-mapping后，完整BootServiceSet policy才能接纳它们。本阶段没有raw-store root package或Ready。
+mapping后，完整BootServiceSet policy才能接纳它们。正式producer只接受
+`__scriptos_raw_store_read_buffer_start`与`__scriptos_raw_store_write_buffer_start`两个唯一absolute symbol，
+并要求它们分别命中不同的exact一页zero-file-byte load mapping；driver DMA marker、单一合并mapping、普通
+BSS别名和额外文件内容全部不能替代。`raw-store-v1` Native package及其detached provenance已进入formal ABI
+门，package chain已经证明真实双mapping；当前entry自身只校验EntryContract，随后提交typed pre-Ready
+failure。它没有执行mount，也不发布Ready，因而尚未进入BootServiceSet manifest。
 
 ### 5.1 只读操作
 

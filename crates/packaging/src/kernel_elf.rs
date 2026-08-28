@@ -91,9 +91,8 @@ pub fn build_kernel_elf_artifact(
         return Err(KernelElfBuildError::InvalidPolicy);
     }
 
-    let template = build_rv64_pic_page_template(elf, Some(MIN_STACK_SYMBOL))?;
-    let required_stack_bytes = template
-        .required_absolute_symbol
+    let template = build_rv64_pic_page_template(elf, &[MIN_STACK_SYMBOL])?;
+    let required_stack_bytes = template.required_absolute_symbols[0]
         .ok_or(KernelElfBuildError::InvalidStackRequirement)?;
     if required_stack_bytes < KERNEL_PAGE_BYTES
         || required_stack_bytes % KERNEL_PAGE_BYTES != 0

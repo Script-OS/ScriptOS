@@ -12,8 +12,9 @@ use packaging::system_root_package::{
 };
 use shared::system_boot::{
     block_driver_ready_contract_digest, mm_ready_contract_digest, pm_ready_contract_digest,
-    rng_driver_ready_contract_digest, BLOCK_DRIVER_DMA_PAGE_COUNT, BLOCK_DRIVER_ENTRY_CONTRACT_ID,
-    MM_ENTRY_CONTRACT_ID, PM_ENTRY_CONTRACT_ID, RNG_DRIVER_DMA_PAGE_COUNT,
+    raw_store_ready_contract_digest, rng_driver_ready_contract_digest, BLOCK_DRIVER_DMA_PAGE_COUNT,
+    BLOCK_DRIVER_ENTRY_CONTRACT_ID, MM_ENTRY_CONTRACT_ID, PM_ENTRY_CONTRACT_ID,
+    RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, RAW_STORE_ENTRY_CONTRACT_ID, RNG_DRIVER_DMA_PAGE_COUNT,
     RNG_DRIVER_ENTRY_CONTRACT_ID,
 };
 
@@ -62,6 +63,9 @@ fn run() -> Result<(), String> {
             entry_contract: arguments.system_root_contract.entry_contract(),
             ready_contract_digest: arguments.system_root_contract.ready_contract_digest(),
             driver_dma_page_count: arguments.system_root_contract.driver_dma_page_count(),
+            raw_store_bulk_buffer_page_count: arguments
+                .system_root_contract
+                .raw_store_bulk_buffer_page_count(),
             dependencies: &arguments.dependencies,
         },
         SystemRootBuildProvenance {
@@ -96,14 +100,18 @@ fn run() -> Result<(), String> {
         return Err(error);
     }
     println!(
-        "SYSTEM root package ready: revision={} plan={} bytes image={} bytes provenance={} bytes driver-dma-mapping={}",
+        "SYSTEM root package ready: revision={} plan={} bytes image={} bytes provenance={} bytes driver-dma-mapping={} raw-store-bulk-mappings={}",
         format_digest(artifact.package_revision_digest),
         artifact.plan.len(),
         artifact.image.len(),
         artifact.build_provenance_attestation.len(),
         artifact
             .driver_dma_mapping_index
-            .map_or_else(|| "none".to_owned(), |index| index.to_string())
+            .map_or_else(|| "none".to_owned(), |index| index.to_string()),
+        artifact.raw_store_bulk_mapping_indices.map_or_else(
+            || "none".to_owned(),
+            |indices| format!("{},{}", indices[0], indices[1]),
+        )
     );
     Ok(())
 }
@@ -348,6 +356,7 @@ enum SystemRootContract {
     MmV4,
     BlockV1,
     RngV1,
+    RawStoreV1,
 }
 
 impl SystemRootContract {
@@ -357,6 +366,7 @@ impl SystemRootContract {
             Some("mm-v4") => Ok(Self::MmV4),
             Some("block-v1") => Ok(Self::BlockV1),
             Some("rng-v1") => Ok(Self::RngV1),
+            Some("raw-store-v1") => Ok(Self::RawStoreV1),
             Some(value) => Err(format!("unknown SYSTEM root contract {value}")),
             None => Err("SYSTEM root contract is not UTF-8".into()),
         }
@@ -368,6 +378,7 @@ impl SystemRootContract {
             Self::MmV4 => MM_ENTRY_CONTRACT_ID,
             Self::BlockV1 => BLOCK_DRIVER_ENTRY_CONTRACT_ID,
             Self::RngV1 => RNG_DRIVER_ENTRY_CONTRACT_ID,
+            Self::RawStoreV1 => RAW_STORE_ENTRY_CONTRACT_ID,
         }
     }
 
@@ -377,14 +388,22 @@ impl SystemRootContract {
             Self::MmV4 => mm_ready_contract_digest(),
             Self::BlockV1 => block_driver_ready_contract_digest(),
             Self::RngV1 => rng_driver_ready_contract_digest(),
+            Self::RawStoreV1 => raw_store_ready_contract_digest(),
         }
     }
 
     fn driver_dma_page_count(self) -> Option<u32> {
         match self {
-            Self::PmV1 | Self::MmV4 => None,
+            Self::PmV1 | Self::MmV4 | Self::RawStoreV1 => None,
             Self::BlockV1 => Some(BLOCK_DRIVER_DMA_PAGE_COUNT),
             Self::RngV1 => Some(RNG_DRIVER_DMA_PAGE_COUNT),
+        }
+    }
+
+    fn raw_store_bulk_buffer_page_count(self) -> Option<u32> {
+        match self {
+            Self::RawStoreV1 => Some(RAW_STORE_BLOCK_BUFFER_PAGE_COUNT),
+            Self::PmV1 | Self::MmV4 | Self::BlockV1 | Self::RngV1 => None,
         }
     }
 }
@@ -558,6 +577,26 @@ mod tests {
         assert_eq!(
             contract.driver_dma_page_count(),
             Some(RNG_DRIVER_DMA_PAGE_COUNT)
+        );
+    }
+
+    #[test]
+    fn raw_store_contract_requires_exact_entry_ready_and_two_bulk_mappings() {
+        let contract = SystemRootContract::parse(OsStr::new("raw-store-v1")).unwrap();
+        assert_eq!(contract, SystemRootContract::RawStoreV1);
+        assert_eq!(contract.entry_contract(), RAW_STORE_ENTRY_CONTRACT_ID);
+        assert_eq!(
+            contract.ready_contract_digest(),
+            raw_store_ready_contract_digest()
+        );
+        assert_eq!(contract.driver_dma_page_count(), None);
+        assert_eq!(
+            contract.raw_store_bulk_buffer_page_count(),
+            Some(RAW_STORE_BLOCK_BUFFER_PAGE_COUNT)
+        );
+        assert_eq!(
+            SystemRootContract::PmV1.raw_store_bulk_buffer_page_count(),
+            None
         );
     }
 }

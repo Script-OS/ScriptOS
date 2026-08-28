@@ -3263,10 +3263,13 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   attachment shape、domain不入payload与CAS create canonical规则，并生成canonical root index 4的五槽
   `ProcessSelf / provider / BootMonotonic / block client / SystemMemory client` InitialHandlePlan及machine
   publication policy。两个独立bulk profile只接受从root plan导出的不同mapping index，分别把block-read
-  Buffer设为`WriteTransferred`、block-write Buffer设为`ReadBorrowed`；它们尚未由真实root ELF证明mapping，
-  也未构造Buffer或发布Ready。下一原子切片必须补唯一双mapping ELF admission、真实raw-store package与
-  有权I/O bootstrap；不能把离线文件、pure closure或单独的machine profile helper当作block transport、
-  BootSession recovery或mount Ready证据。
+  Buffer设为`WriteTransferred`、block-write Buffer设为`ReadBorrowed`。第十一切片已增加独立raw-store
+  linker与Native root package：offline producer只接受两个唯一absolute marker各自命中不同的exact一页
+  `ZeroedPrivate RW+NX` load mapping，formal ABI门实际构建ELF、检查marker并经`raw-store-v1` package/
+  provenance producer重验。当前entry明确提交typed pre-Ready failure，尚未向MM申请Buffer、发起block I/O、
+  执行BootSession recovery或进入manifest。下一原子切片必须实现有权I/O bootstrap和mount读取状态机；不能
+  把package admission、离线文件、pure closure或单独的machine profile helper当作block transport或mount
+  Ready证据。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

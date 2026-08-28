@@ -30,3 +30,7 @@ path = "src/bin/block-driver.rs"
 [[bin]]
 name = "scriptos-rng"
 path = "src/bin/rng-driver.rs"
+
+[[bin]]
+name = "scriptos-raw-store"
+path = "src/bin/raw-store.rs"

@@ -21,6 +21,7 @@ FORMAL_PM_ELF="$REPO_ROOT/target/scriptos-rv64/release/scriptos-pm"
 FORMAL_MM_ELF="$REPO_ROOT/target/scriptos-rv64/release/scriptos-mm"
 FORMAL_BLOCK_ELF="$REPO_ROOT/target/scriptos-rv64/release/scriptos-block"
 FORMAL_RNG_ELF="$REPO_ROOT/target/scriptos-rv64/release/scriptos-rng"
+FORMAL_RAW_STORE_ELF="$REPO_ROOT/target/scriptos-rv64/release/scriptos-raw-store"
 FORMAL_NATIVE_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
     -C link-arg=-pie -C link-arg=--no-dynamic-linker \
     -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
@@ -29,6 +30,10 @@ FORMAL_DRIVER_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
     -C link-arg=-pie -C link-arg=--no-dynamic-linker \
     -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
     -C link-arg=-Tcrates/runtime-native/driver-linker.ld"
+FORMAL_RAW_STORE_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
+    -C link-arg=-pie -C link-arg=--no-dynamic-linker \
+    -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
+    -C link-arg=-Tcrates/runtime-native/raw-store-linker.ld"
 FORMAL_NATIVE_CARGO_CONTRACT="-Z json-target-spec; -Z build-std=core,compiler_builtins; -Z build-std-features=compiler-builtins-mem"
 
 if ! command -v rustup >/dev/null 2>&1; then
@@ -191,6 +196,18 @@ env \
     -p scriptos-system-services --release --target "$FORMAL_NATIVE_TARGET" \
     --bin scriptos-block --bin scriptos-rng
 
+# The raw-store root has two separate owner-local CPU mappings. They are ordinary MM bulk-buffer
+# inputs and must never be merged into BSS or treated as driver DMA.
+env \
+    RUSTC="$FORMAL_RUSTC_BIN" \
+    RUSTFLAGS="$FORMAL_RAW_STORE_CODEGEN_CONTRACT" \
+    "$FORMAL_CARGO_BIN" build \
+    -Z json-target-spec \
+    -Z build-std=core,compiler_builtins \
+    -Z build-std-features=compiler-builtins-mem \
+    -p scriptos-system-services --release --target "$FORMAL_NATIVE_TARGET" \
+    --bin scriptos-raw-store
+
 if [ ! -f "$FORMAL_BOOT_ELF" ]; then
     echo "formal C3 boot ELF missing after build: $FORMAL_BOOT_ELF" >&2
     exit 1
@@ -218,6 +235,10 @@ if [ ! -f "$FORMAL_BLOCK_ELF" ]; then
 fi
 if [ ! -f "$FORMAL_RNG_ELF" ]; then
     echo "formal rng SYSTEM root ELF missing after build: $FORMAL_RNG_ELF" >&2
+    exit 1
+fi
+if [ ! -f "$FORMAL_RAW_STORE_ELF" ]; then
+    echo "formal raw-store SYSTEM root ELF missing after build: $FORMAL_RAW_STORE_ELF" >&2
     exit 1
 fi
 FORMAL_KERNEL_HEADER=$($READELF_BIN -h "$FORMAL_KERNEL_ELF")
@@ -270,6 +291,7 @@ verify_native_vu_elf "$FORMAL_PM_ELF" "formal PM SYSTEM root"
 verify_native_vu_elf "$FORMAL_MM_ELF" "formal MM SYSTEM root"
 verify_native_vu_elf "$FORMAL_BLOCK_ELF" "formal block SYSTEM root"
 verify_native_vu_elf "$FORMAL_RNG_ELF" "formal rng SYSTEM root"
+verify_native_vu_elf "$FORMAL_RAW_STORE_ELF" "formal raw-store SYSTEM root"
 for formal_driver_elf in "$FORMAL_BLOCK_ELF" "$FORMAL_RNG_ELF"
 do
     if ! "$NM_BIN" -a "$formal_driver_elf" | rg -q \
@@ -279,13 +301,22 @@ do
         exit 1
     fi
 done
-if "$NM_BIN" -a "$FORMAL_PM_ELF" "$FORMAL_MM_ELF" "$FORMAL_BLOCK_ELF" "$FORMAL_RNG_ELF" | rg -q \
+for raw_store_marker in \
+    __scriptos_raw_store_read_buffer_start \
+    __scriptos_raw_store_write_buffer_start
+do
+    if ! "$NM_BIN" -a "$FORMAL_RAW_STORE_ELF" | rg -q " [aA] $raw_store_marker\$"; then
+        echo "formal raw-store SYSTEM root is missing $raw_store_marker" >&2
+        exit 1
+    fi
+done
+if "$NM_BIN" -a "$FORMAL_PM_ELF" "$FORMAL_MM_ELF" "$FORMAL_BLOCK_ELF" "$FORMAL_RNG_ELF" "$FORMAL_RAW_STORE_ELF" | rg -q \
     'sos_services|service_pm|pid_message|scenario|run_rotation|read_boot_mode|GuestContext'
 then
     echo "formal SYSTEM root retains a frozen legacy runtime symbol" >&2
     exit 1
 fi
-if strings "$FORMAL_PM_ELF" "$FORMAL_MM_ELF" "$FORMAL_BLOCK_ELF" "$FORMAL_RNG_ELF" | rg -q \
+if strings "$FORMAL_PM_ELF" "$FORMAL_MM_ELF" "$FORMAL_BLOCK_ELF" "$FORMAL_RNG_ELF" "$FORMAL_RAW_STORE_ELF" | rg -q \
     'VERIFY|run_rotation|read_boot_mode|guest A|guest B|workspace A|workspace B'
 then
     echo "formal SYSTEM root retains a frozen legacy runtime string" >&2
@@ -414,6 +445,29 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
 test -s "$KERNEL_ARTIFACT_DIR/rng.plan"
 test -s "$KERNEL_ARTIFACT_DIR/rng.image"
 test -s "$KERNEL_ARTIFACT_DIR/rng.provenance"
+env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
+    --bin build-system-root-artifact -- \
+    --elf "$FORMAL_RAW_STORE_ELF" \
+    --plan "$KERNEL_ARTIFACT_DIR/raw-store.plan" \
+    --image "$KERNEL_ARTIFACT_DIR/raw-store.image" \
+    --provenance "$KERNEL_ARTIFACT_DIR/raw-store.provenance" \
+    --root-image-object 5 \
+    --stack-bytes 65536 \
+    --system-root-contract raw-store-v1 \
+    --compiler-contract "$FORMAL_NATIVE_COMPILER_CONTRACT" \
+    --target-spec "$FORMAL_NATIVE_TARGET" \
+    --cargo-contract "$FORMAL_NATIVE_CARGO_CONTRACT" \
+    --codegen-contract "$FORMAL_RAW_STORE_CODEGEN_CONTRACT" \
+    --linker-script crates/runtime-native/raw-store-linker.ld \
+    --source-revision-digest "$FORMAL_SOURCE_REVISION_DIGEST" \
+    --source-content-digest "$FORMAL_SOURCE_CONTENT_DIGEST" \
+    --build-environment-digest "$FORMAL_BUILD_ENVIRONMENT_DIGEST" \
+    --builder-identity "$FORMAL_BUILDER_IDENTITY" \
+    --provenance-trust-policy-epoch 1 \
+    --provenance-signing-key "$FORMAL_PROVENANCE_KEY"
+test -s "$KERNEL_ARTIFACT_DIR/raw-store.plan"
+test -s "$KERNEL_ARTIFACT_DIR/raw-store.image"
+test -s "$KERNEL_ARTIFACT_DIR/raw-store.provenance"
 if "$NM_BIN" "$FORMAL_BOOT_ELF" | rg -n \
     'scenario|run_rotation|read_boot_mode|mode_normal|mode_clean|start_with_dtb'
 then

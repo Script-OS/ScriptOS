@@ -40,7 +40,7 @@ pub(crate) struct ElfPageTemplate {
     pub mappings: Vec<ElfLoadMapping>,
     pub entry_mapping_index: usize,
     pub entry_offset: u64,
-    pub required_absolute_symbol: Option<u64>,
+    pub required_absolute_symbols: Vec<Option<u64>>,
     pub has_non_executable_stack_declaration: bool,
 }
 
@@ -62,7 +62,7 @@ pub(crate) enum ElfPageTemplateError {
 
 pub(crate) fn build_rv64_pic_page_template(
     elf: &[u8],
-    required_absolute_symbol: Option<&[u8]>,
+    required_absolute_symbols: &[&[u8]],
 ) -> Result<ElfPageTemplate, ElfPageTemplateError> {
     let file = object::File::parse(elf).map_err(|_| ElfPageTemplateError::MalformedElf)?;
     if file.format() != BinaryFormat::Elf || !file.is_little_endian() || !file.is_64() {
@@ -100,8 +100,10 @@ pub(crate) fn build_rv64_pic_page_template(
         return Err(ElfPageTemplateError::DynamicImport);
     }
 
-    let required_absolute_symbol =
-        required_absolute_symbol.and_then(|name| unique_absolute_symbol(&file, name));
+    let required_absolute_symbols = required_absolute_symbols
+        .iter()
+        .map(|name| unique_absolute_symbol(&file, name))
+        .collect();
     let mut image = Vec::new();
     let mut mappings = Vec::new();
     let mut previous_end = 0u64;
@@ -215,7 +217,7 @@ pub(crate) fn build_rv64_pic_page_template(
         mappings,
         entry_mapping_index,
         entry_offset,
-        required_absolute_symbol,
+        required_absolute_symbols,
         has_non_executable_stack_declaration,
     })
 }
