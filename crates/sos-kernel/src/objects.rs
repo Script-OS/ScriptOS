@@ -8,14 +8,16 @@
 //! IOMMU-or-bounce backend 与 production generation owner/trap adapter 尚未原子接线。
 
 use crate::buffer::{
-    BufferArena, BulkBufferBinding, PreparedBulkBufferPublication, PreparedDmaWindowPublication,
+    BufferArena, BulkBufferBinding, BulkBufferCustodyPhase, BulkBufferMappingPublicationReceipt,
+    PreparedBulkBufferCustody, PreparedBulkBufferPublication, PreparedDmaWindowPublication,
 };
 use crate::capability::{ObjectAccess, ObjectRef};
 use crate::device::{
     DeviceAuthority, DeviceBinding, DeviceLeaseReceipt, DeviceObjectAccess, DeviceReclaimAccess,
     DmaPinAuthority, DmaPinId, DriverDeviceReclaimReceipt, MmDmaPinPlan, PinnedDmaBufferReceipt,
 };
-use crate::lifecycle::LifecycleEpoch;
+use crate::endpoint::EndpointPublication;
+use crate::lifecycle::{AddressSpaceId, LifecycleEpoch, PageShareMode};
 use crate::wait::{WaitObjectAccess, WaitSourceId};
 use security::Deadline;
 use security::{RevocationStamp, Rights};
@@ -132,6 +134,80 @@ impl<
 
     pub(crate) fn abort_bulk_buffer(&mut self, prepared: PreparedBulkBufferPublication) {
         self.buffers.abort_bulk(prepared);
+    }
+
+    /// Identify the exact live bulk Buffer generation without exposing `BufferArena` or treating
+    /// control/DmaWindow Buffer objects as MM-backed data planes. The IPC outer gate uses
+    /// `WrongHandleType` as the structured "ordinary Buffer" classification result.
+    pub(crate) fn bulk_buffer_custody_phase(
+        &self,
+        object: ObjectRef,
+    ) -> Result<BulkBufferCustodyPhase, KernelStatus> {
+        self.buffers.bulk_custody_phase(object)
+    }
+
+    /// Reserve the sole bulk Buffer custody journal after generic IPC has fixed the exact
+    /// descriptor-derived attachment and provider route. This remains PTE- and HandleTable-
+    /// invisible; the caller must abort it if any later VM/resident prepare fails.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_bulk_buffer_custody(
+        &mut self,
+        object: ObjectRef,
+        caller: ObjectRef,
+        caller_space: AddressSpaceId,
+        invocation: ObjectRef,
+        endpoint: ObjectRef,
+        endpoint_epoch: u64,
+        publication: EndpointPublication,
+        provider: ObjectRef,
+        provider_space: AddressSpaceId,
+        mode: PageShareMode,
+        deadline: Deadline,
+        now: Deadline,
+    ) -> Result<PreparedBulkBufferCustody, KernelStatus> {
+        self.buffers.prepare_bulk_custody(
+            object,
+            caller,
+            caller_space,
+            invocation,
+            endpoint,
+            endpoint_epoch,
+            publication,
+            provider,
+            provider_space,
+            mode,
+            deadline,
+            now,
+        )
+    }
+
+    pub(crate) fn abort_bulk_buffer_custody(
+        &mut self,
+        prepared: PreparedBulkBufferCustody,
+    ) -> Result<(), KernelStatus> {
+        self.buffers.abort_bulk_custody(prepared)
+    }
+
+    /// Last fallible Buffer-ledger check before the lifecycle authority mutates any PTE.
+    pub(crate) fn preflight_bulk_buffer_publication(
+        &self,
+        prepared: &PreparedBulkBufferCustody,
+        now: Deadline,
+    ) -> Result<(), KernelStatus> {
+        self.buffers
+            .preflight_bulk_custody_publication(prepared, now)
+    }
+
+    /// Consume the lifecycle/VM/resident closure receipt at the same outer commit point. All
+    /// ordinary failures were exhausted by the preflight; divergence is a kernel invariant
+    /// failure rather than a recoverable syscall result.
+    pub(crate) fn commit_bulk_buffer_publication(
+        &mut self,
+        prepared: PreparedBulkBufferCustody,
+        receipt: BulkBufferMappingPublicationReceipt,
+    ) {
+        self.buffers
+            .commit_bulk_custody_publication(prepared, receipt);
     }
 
     pub(crate) fn buffer_available(&self) -> usize {

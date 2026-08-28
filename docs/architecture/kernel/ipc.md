@@ -1068,6 +1068,12 @@ Invoke：`Borrow -> ReadBorrowed`、`Move -> WriteTransferred`；Send 与 Delega
 handle/custody/PTE effect 前拒绝。没有这条联合门时，Endpoint policy 即使允许
 Buffer attachment，也必须在任何 handle/PTE effect 前返回 `UnsupportedOperation`。
 
+生产组合只能经 `ObjectAuthority` 的窄 custody 门分类并推进这份 journal；不得投影或借出整个
+`BufferArena`。该门对 control Buffer 与 DmaWindow 返回结构化的“非 bulk”结果，outer gate 继续按普通
+capability 处理前者，并让后者保持 Device/DMA 生命周期约束；它不能把两者升级为 MM-backed 数据面。
+窄门只暴露 exact generation 的 phase、prepare/abort 与最后 preflight/commit，PTE/resident mutation 仍只
+属于 lifecycle/MM composite。这样 IPC 既不能自行伪造 mapping receipt，也不会形成第二份 Buffer 真值。
+
 控制面 descriptor 使用 Buffer 的不可变 snapshot 形态。当前内核机制中的
 `BufferArena<N, BYTES>` 以固定容量槽保存 exact 授权窗口、object generation、
 revocation stamp 与 kernel reference count；创建时只有一个 owned reference，
