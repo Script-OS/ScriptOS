@@ -32,7 +32,7 @@ use shared::device_gateway::{
     DEVICE_RIGHT_MAP_MMIO, DEVICE_WINDOW_LIMIT,
 };
 use shared::kernel_abi::{
-    HandleType, KernelStatus, RawHandle, VirtualLayoutReservationId,
+    DmaWindowProfileKey, HandleType, KernelStatus, RawHandle, VirtualLayoutReservationId,
     DEVICE_READY_INTERRUPT_PENDING, DEVICE_READY_MASK, DEVICE_READY_TERMINAL,
 };
 
@@ -678,6 +678,9 @@ impl DmaPinId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PinnedDmaBufferReceipt {
     pin: DmaPinId,
+    boot_generation: BootGenerationId,
+    request_id: u64,
+    profile_key: DmaWindowProfileKey,
     object: MemoryObjectId,
     custodian: ObjectRef,
     workspace: WorkspaceId,
@@ -696,6 +699,9 @@ impl PinnedDmaBufferReceipt {
     #[allow(clippy::too_many_arguments)]
     pub(crate) const fn from_mm_pin_authority(
         pin: DmaPinId,
+        boot_generation: BootGenerationId,
+        request_id: u64,
+        profile_key: DmaWindowProfileKey,
         object: MemoryObjectId,
         custodian: ObjectRef,
         workspace: WorkspaceId,
@@ -705,7 +711,10 @@ impl PinnedDmaBufferReceipt {
         kind: PinnedDmaKind,
         allowed_direction: DmaDirection,
     ) -> Option<Self> {
-        if custodian.kind as u16 != HandleType::Process as u16
+        if boot_generation.raw() == 0
+            || request_id == 0
+            || profile_key.raw() == 0
+            || custodian.kind as u16 != HandleType::Process as u16
             || custodian.generation == 0
             || length == 0
             || object_offset % DEVICE_PAGE_SIZE != 0
@@ -716,6 +725,9 @@ impl PinnedDmaBufferReceipt {
         }
         Some(Self {
             pin,
+            boot_generation,
+            request_id,
+            profile_key,
             object,
             custodian,
             workspace,
@@ -733,6 +745,9 @@ impl PinnedDmaBufferReceipt {
 /// 自己解析，调用方不能在这里自报 page/guest-physical address。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MmDmaPinPlan {
+    boot_generation: BootGenerationId,
+    request_id: u64,
+    profile_key: DmaWindowProfileKey,
     object: MemoryObjectId,
     custodian: ObjectRef,
     workspace: WorkspaceId,
@@ -746,6 +761,9 @@ pub struct MmDmaPinPlan {
 impl MmDmaPinPlan {
     #[allow(clippy::too_many_arguments)]
     pub(crate) const fn from_system_mm(
+        boot_generation: BootGenerationId,
+        request_id: u64,
+        profile_key: DmaWindowProfileKey,
         object: MemoryObjectId,
         custodian: ObjectRef,
         workspace: WorkspaceId,
@@ -755,7 +773,10 @@ impl MmDmaPinPlan {
         kind: PinnedDmaKind,
         allowed_direction: DmaDirection,
     ) -> Option<Self> {
-        if object.generation == 0
+        if boot_generation.raw() == 0
+            || request_id == 0
+            || profile_key.raw() == 0
+            || object.generation == 0
             || custodian.kind as u16 != HandleType::Process as u16
             || custodian.generation == 0
             || security_scope.raw() == 0
@@ -768,6 +789,9 @@ impl MmDmaPinPlan {
             None
         } else {
             Some(Self {
+                boot_generation,
+                request_id,
+                profile_key,
                 object,
                 custodian,
                 workspace,
@@ -1155,6 +1179,9 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
             dma_pin_backing_facts(pin, plan, &prepared);
         let receipt = PinnedDmaBufferReceipt::from_mm_pin_authority(
             pin,
+            plan.boot_generation,
+            plan.request_id,
+            plan.profile_key,
             plan.object,
             plan.custodian,
             plan.workspace,
@@ -1327,6 +1354,29 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
             | DmaPinSlot::BackingDetached { .. } => Err(KernelStatus::StalePermit),
             DmaPinSlot::Vacant { .. } | DmaPinSlot::Retired => unreachable!(),
         }
+    }
+
+    /// Recover the unique already-published pin for an exact SYSTEM MM plan. This is the
+    /// lost-success path for `PublishPinnedDmaWindow`; it never treats a receipt copy as
+    /// authority and rejects an impossible duplicate live match.
+    pub(crate) fn live_receipt_for_plan(
+        &self,
+        plan: MmDmaPinPlan,
+        resolved_pages: &[crate::vm::ResolvedResidentPage],
+    ) -> Result<Option<PinnedDmaBufferReceipt>, KernelStatus> {
+        let mut found = None;
+        for state in &self.slots {
+            let DmaPinSlot::Live { record, .. } = state else {
+                continue;
+            };
+            if !dma_pin_record_matches_plan(record, plan, resolved_pages) {
+                continue;
+            }
+            if found.replace(record.receipt).is_some() {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        Ok(found)
     }
 
     pub(crate) fn prepare_device_use(
@@ -1647,6 +1697,9 @@ fn dma_pin_record_matches_plan(
     resolved_pages: &[crate::vm::ResolvedResidentPage],
 ) -> bool {
     record.receipt.object == plan.object
+        && record.receipt.boot_generation == plan.boot_generation
+        && record.receipt.request_id == plan.request_id
+        && record.receipt.profile_key == plan.profile_key
         && record.receipt.custodian == plan.custodian
         && record.receipt.workspace == plan.workspace
         && record.receipt.security_scope == plan.security_scope
@@ -4285,6 +4338,7 @@ mod tests {
         AssemblyRevision, ExecutionSubject, PackageInstanceId, PageShareMode, PermitIssuer,
         SealedCaller, UserId,
     };
+    use crate::objects::ObjectAuthority;
     use security::{Deadline, GrantBounds};
     use shared::device_gateway::{
         DeviceGatewayOperationId, DeviceWindowGrant, WorkspaceResourceIdentity,
@@ -4727,6 +4781,9 @@ mod tests {
     fn pin(driver: ObjectRef, kind: PinnedDmaKind) -> PinnedDmaBufferReceipt {
         PinnedDmaBufferReceipt::from_mm_pin_authority(
             DmaPinId::new(2, 4).unwrap(),
+            BootGenerationId::new(1).unwrap(),
+            1,
+            DmaWindowProfileKey::new(1).unwrap(),
             MemoryObjectId {
                 slot: 8,
                 generation: 2,
@@ -4800,7 +4857,21 @@ mod tests {
         kind: PinnedDmaKind,
         direction: DmaDirection,
     ) -> MmDmaPinPlan {
+        pin_plan_with_identity(driver, object, kind, direction, 1, 1)
+    }
+
+    fn pin_plan_with_identity(
+        driver: ObjectRef,
+        object: MemoryObjectId,
+        kind: PinnedDmaKind,
+        direction: DmaDirection,
+        request_id: u64,
+        profile_key: u64,
+    ) -> MmDmaPinPlan {
         MmDmaPinPlan::from_system_mm(
+            BootGenerationId::new(1).unwrap(),
+            request_id,
+            DmaWindowProfileKey::new(profile_key).unwrap(),
             object,
             driver,
             WorkspaceId::new(9).unwrap(),
@@ -5588,6 +5659,140 @@ mod tests {
             gateway.last_pin_operation,
             Some(gateway.live.unwrap().operation())
         );
+    }
+
+    #[test]
+    fn dma_window_publication_reserves_capacity_and_recovers_exact_object() {
+        let driver = process(1);
+        let (mut resident, object, resolved) = resident_dma_pages(PageShareMode::Private);
+        let mut objects = ObjectAuthority::<1, 64, 0, 0>::new();
+        let mut gateway = FakeDmaBackingGateway {
+            fail_commit_once: true,
+            ..FakeDmaBackingGateway::default()
+        };
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(550).unwrap();
+        let plan = pin_plan(
+            driver,
+            object,
+            PinnedDmaKind::DriverPrivateBounce,
+            DmaDirection::Bidirectional,
+        );
+
+        assert_eq!(
+            crate::device_gateway::publish_dma_window(
+                &mut gateway,
+                &mut objects,
+                &mut resident,
+                &mut operations,
+                plan,
+                &resolved,
+            ),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(objects.buffer_available(), 0);
+        assert_eq!(
+            objects.mint_buffer(b"cannot steal reserved capacity"),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        let request_drift = pin_plan_with_identity(
+            driver,
+            object,
+            PinnedDmaKind::DriverPrivateBounce,
+            DmaDirection::Bidirectional,
+            2,
+            1,
+        );
+        assert_eq!(
+            crate::device_gateway::publish_dma_window(
+                &mut gateway,
+                &mut objects,
+                &mut resident,
+                &mut operations,
+                request_drift,
+                &resolved,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let (published, fresh) = crate::device_gateway::publish_dma_window(
+            &mut gateway,
+            &mut objects,
+            &mut resident,
+            &mut operations,
+            plan,
+            &resolved,
+        )
+        .unwrap();
+        assert!(fresh);
+        assert_eq!(published.slot, 0);
+        assert_eq!(published.generation, 1);
+        let (recovered, fresh) = crate::device_gateway::publish_dma_window(
+            &mut gateway,
+            &mut objects,
+            &mut resident,
+            &mut operations,
+            plan,
+            &resolved,
+        )
+        .unwrap();
+        assert_eq!(recovered, published);
+        assert!(!fresh);
+
+        let drifted = pin_plan_with_identity(
+            driver,
+            object,
+            PinnedDmaKind::DriverPrivateBounce,
+            DmaDirection::Bidirectional,
+            1,
+            2,
+        );
+        assert_eq!(
+            crate::device_gateway::publish_dma_window(
+                &mut gateway,
+                &mut objects,
+                &mut resident,
+                &mut operations,
+                drifted,
+                &resolved,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    #[test]
+    fn terminal_dma_pin_abort_releases_unpublished_buffer_capacity() {
+        let driver = process(1);
+        let (mut resident, object, resolved) = resident_dma_pages(PageShareMode::Private);
+        let mut objects = ObjectAuthority::<1, 64, 0, 0>::new();
+        let mut gateway = FakeDmaBackingGateway {
+            terminal_aborted: true,
+            ..FakeDmaBackingGateway::default()
+        };
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(575).unwrap();
+        let plan = pin_plan(
+            driver,
+            object,
+            PinnedDmaKind::DriverPrivateBounce,
+            DmaDirection::Bidirectional,
+        );
+
+        assert_eq!(
+            crate::device_gateway::publish_dma_window(
+                &mut gateway,
+                &mut objects,
+                &mut resident,
+                &mut operations,
+                plan,
+                &resolved,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(objects.buffer_available(), 1);
+        let control = objects
+            .mint_buffer(b"available after terminal abort")
+            .unwrap();
+        assert_eq!(control.slot, 0);
+        assert_eq!(control.generation, 1);
     }
 
     #[test]

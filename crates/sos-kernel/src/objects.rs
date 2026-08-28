@@ -7,11 +7,11 @@
 //! 已有各自的 VS/HS authority composite seam，formal G-stage/MMIO private transport 也已闭合；
 //! IOMMU-or-bounce backend 与 production generation owner/trap adapter 尚未原子接线。
 
-use crate::buffer::BufferArena;
+use crate::buffer::{BufferArena, PreparedDmaWindowPublication};
 use crate::capability::{ObjectAccess, ObjectRef};
 use crate::device::{
     DeviceAuthority, DeviceBinding, DeviceLeaseReceipt, DeviceObjectAccess, DeviceReclaimAccess,
-    DmaPinAuthority, DriverDeviceReclaimReceipt, PinnedDmaBufferReceipt,
+    DmaPinAuthority, DmaPinId, DriverDeviceReclaimReceipt, MmDmaPinPlan, PinnedDmaBufferReceipt,
 };
 use crate::lifecycle::LifecycleEpoch;
 use crate::wait::{WaitObjectAccess, WaitSourceId};
@@ -68,18 +68,6 @@ impl<
         self.buffers.create(bytes)
     }
 
-    /// Project a live SYSTEM MM pin into an MM-backed Buffer. Control snapshots cannot use this
-    /// path, and this object cannot be read as descriptor bytes.
-    pub(crate) fn mint_dma_window(
-        &mut self,
-        receipt: PinnedDmaBufferReceipt,
-    ) -> Result<ObjectRef, KernelStatus> {
-        if self.dma_pins.live_receipt(receipt.pin())? != receipt {
-            return Err(KernelStatus::StalePermit);
-        }
-        self.buffers.create_dma_window(receipt)
-    }
-
     pub(crate) fn dma_window_receipt(
         &self,
         object: ObjectRef,
@@ -89,6 +77,40 @@ impl<
             return Err(KernelStatus::StalePermit);
         }
         Ok(receipt)
+    }
+
+    pub(crate) fn existing_dma_window(
+        &self,
+        plan: MmDmaPinPlan,
+        pages: &[crate::vm::ResolvedResidentPage],
+    ) -> Result<Option<(ObjectRef, PinnedDmaBufferReceipt)>, KernelStatus> {
+        let Some(receipt) = self.dma_pins.live_receipt_for_plan(plan, pages)? else {
+            return Ok(None);
+        };
+        let object = self
+            .buffers
+            .dma_window_object(receipt)?
+            .ok_or(KernelStatus::ProviderDead)?;
+        Ok(Some((object, receipt)))
+    }
+
+    pub(crate) fn reserve_dma_window(
+        &mut self,
+        pin: DmaPinId,
+    ) -> Result<PreparedDmaWindowPublication, KernelStatus> {
+        self.buffers.reserve_dma_window(pin)
+    }
+
+    pub(crate) fn commit_dma_window(
+        &mut self,
+        prepared: PreparedDmaWindowPublication,
+        receipt: PinnedDmaBufferReceipt,
+    ) -> ObjectRef {
+        self.buffers.commit_dma_window(prepared, receipt)
+    }
+
+    pub(crate) fn abort_dma_window(&mut self, prepared: PreparedDmaWindowPublication) {
+        self.buffers.abort_dma_window(prepared);
     }
 
     pub(crate) fn buffer_available(&self) -> usize {
@@ -354,35 +376,6 @@ mod tests {
         assert_eq!(
             objects.resolve_wait_source(buffer, Rights::from_bits(u64::MAX), u32::MAX),
             Err(KernelStatus::UnsupportedOperation)
-        );
-    }
-
-    #[test]
-    fn stale_dma_observation_cannot_mint_a_buffer_window() {
-        use crate::{
-            device::{DmaPinId, PinnedDmaBufferReceipt, PinnedDmaKind},
-            lifecycle::{MemoryObjectId, SecurityScopeId, WorkspaceId},
-        };
-        use shared::device_gateway::DmaDirection;
-
-        let mut objects = ObjectAuthority::<2, 64>::new();
-        let pin = DmaPinId::new(0, 1).unwrap();
-        let process = ObjectRef::new(HandleType::Process, 0, 1).unwrap();
-        let receipt = PinnedDmaBufferReceipt::from_mm_pin_authority(
-            pin,
-            MemoryObjectId::new(1, 1).unwrap(),
-            process,
-            WorkspaceId::new(1).unwrap(),
-            SecurityScopeId::new(1).unwrap(),
-            0,
-            crate::device::DEVICE_PAGE_SIZE,
-            PinnedDmaKind::DriverPrivateBounce,
-            DmaDirection::Bidirectional,
-        )
-        .unwrap();
-        assert_eq!(
-            objects.mint_dma_window(receipt),
-            Err(KernelStatus::InvalidHandle)
         );
     }
 

@@ -825,6 +825,13 @@ authenticated sender和import registry定位exact mapping，MemoryControl v2再�
 所以相同request不会创建第二pin；旧`SOSMMDLY/v1`、caller自报BSS range、boot-private queue backing和
 control snapshot都不能作为替代路径。
 
+pin与Buffer publication不能拆成“先拿receipt、稍后有空再mint object”两步。kernel在任何HiveBase effect
+以前先以exact `DmaPinId`预留一个不可见Buffer槽；这个槽没有可猜测的handle，也不能被普通control Buffer
+占用。gateway不确定时pin/resident/operation和Buffer reservation一起保留，exact request恢复同一组事实；
+只有terminal zero-effect才一起abort。pin变成Live以后，预留槽在同一kernel gate不可失败地变成
+DmaWindow object。请求身份至少绑定`BootGeneration、target Process、request_id、profile_key`，所以相同
+物理mapping但不同request/profile不能被错误折叠。旧的独立`mint_dma_window(receipt)`入口不存在。
+
 DMA attach 的可恢复提交顺序固定为：
 
 1. pin authority 解析 live pin，核对 Device request 的子 window/方向/kind，并预留唯一

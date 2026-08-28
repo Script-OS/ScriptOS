@@ -148,8 +148,12 @@ Projecting才可走本地abort；ReleasePending没有abort边。Reply terminal r
 DeadlineExceeded/Cancelled/StaleHandle/AlreadyCompleted观察，不改变已经完成的内部提交。
 
 Acquire采用相同authenticated sender与request ledger；当前wire/artifact已完成，但provider在联合
-pin/publish composite闭合前返回`Unavailable`，kernel op5在canonical descriptor校验后返回
-`UnsupportedOperation`，两处均无pin或Buffer副作用。Boot semantic gate已经把exact mapping、DriverMemory
+MemoryControl入口闭合前返回`Unavailable`，kernel op5在canonical descriptor校验后返回
+`UnsupportedOperation`，两处均无pin或Buffer副作用。底层pin/publish机制已经把resident reservation、
+HiveBase operation journal和不可见Buffer slot reservation合成一个恢复事务；它以
+`BootGeneration/target Process/request id/profile key`为请求身份，成功前不发布Buffer object，terminal
+abort才释放预留，lost-success只返回同一个object。这个机制不是新的ambient mint入口，旧的receipt后置
+mint路径已经删除。Boot semantic gate已经把exact mapping、DriverMemory
 client、Device BindDma ceiling和StartAfter ancestry交叉验证，并将profile count/set digest写入
 `BootRootInput v4`；op5后续实现必须从受信machine resolver重取profile集合并复算该digest，不能信任request
 中的key以外事实。

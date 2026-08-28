@@ -1855,9 +1855,9 @@ mod tests {
             acknowledge_production_device_interrupt, begin_production_device_lifecycle_revoke,
             bind_production_device_dma, bind_production_device_generation_owner,
             finish_production_device_lifecycle_revoke, freeze_production_inventory,
-            map_production_device_mmio, pin_production_dma_buffer,
-            project_production_mm_device_layout, publish_production_boot_root_ready,
-            publish_production_device_interrupt, unmap_production_device_dma,
+            map_production_device_mmio, project_production_mm_device_layout,
+            publish_production_boot_root_ready, publish_production_device_interrupt,
+            publish_production_dma_window, unmap_production_device_dma,
             ProductionBootGenerationState, ProductionResidentPageState,
         },
         boot_start::{
@@ -11476,6 +11476,9 @@ mod tests {
             .unwrap()
             .0;
         let plan = MmDmaPinPlan::from_system_mm(
+            ledger.generation().unwrap(),
+            1,
+            DmaWindowProfileKey::new(1).unwrap(),
             dma_object,
             driver_process,
             driver_fact.context.workspace,
@@ -11486,7 +11489,7 @@ mod tests {
             DmaDirection::Bidirectional,
         )
         .unwrap();
-        let pin_receipt = pin_production_dma_buffer(
+        let (dma_window, newly_published) = publish_production_dma_window(
             &mut owner,
             &mut objects,
             resident.authority_mut().unwrap(),
@@ -11494,7 +11497,7 @@ mod tests {
             &[dma_page_resolved],
         )
         .expect("MM-backed bounce pages must pin through the generation owner");
-        let dma_window = objects.mint_dma_window(pin_receipt).unwrap();
+        assert!(newly_published);
         assert_eq!(
             objects.buffer_len(dma_window),
             Err(KernelStatus::WrongHandleType)

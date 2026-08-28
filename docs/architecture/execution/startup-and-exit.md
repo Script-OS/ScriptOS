@@ -1254,6 +1254,10 @@ Project/Cancel/Acknowledge 成功返回零 payload，Observe 返回 canonical �
 Buffer并返回provider-local handle/GVA/length。相同generation/driver/request/profile重试返回同一object；
 gateway或result不确定保持原journal，不能改用新的pin、Buffer slot或mapping。MM随后只能通过
 DriverMemory Reply Delegate这个object，不能读取它或替driver BindDma。
+底层pin/Buffer publication现已用不可见slot reservation闭合上述lost-success窗口，并删除receipt后置mint
+旁路；恢复身份同时固定generation、driver、request和profile。这里仍只是联合入口的内部线性化点：在
+trusted profile resolver、boot import mapping、target Device和MM HandleTable发放没有同门接入以前，正式
+MemoryControl op5继续返回`UnsupportedOperation`，不能据此把driver标成Ready或production-reachable。
 所有 meta Close/Restrict/Duplicate 继续拒绝 MemoryControl；D90/recovery 不得借 ordinary dispatcher 推进。
 
 production kernel 的 crate 边界不能改变上述所有权。`BootRootMaterializer`、

@@ -8,7 +8,7 @@
 
 use crate::{
     capability::{map_grant_use_error, HandleTable, ObjectAccess, ObjectRef, BUFFER_READ},
-    device::PinnedDmaBufferReceipt,
+    device::{DmaPinId, PinnedDmaBufferReceipt},
     lifecycle::{
         ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority, StartFact,
     },
@@ -31,6 +31,12 @@ enum BufferSlot<const BYTES: usize> {
     Vacant {
         next_generation: u32,
     },
+    /// Kernel-private capacity reservation paired with one recoverable DMA pin journal. It has no
+    /// ObjectRef or reference count and therefore cannot be observed through a HandleTable.
+    DmaReserved {
+        generation: u32,
+        pin: DmaPinId,
+    },
     Live {
         generation: u32,
         contents: BufferContents<BYTES>,
@@ -39,6 +45,15 @@ enum BufferSlot<const BYTES: usize> {
         terminal_revoked: bool,
     },
     Retired,
+}
+
+/// Move-only witness for one invisible DMA Buffer slot. A retry may reconstruct this witness only
+/// by presenting the same live pin generation retained in the arena journal.
+#[must_use = "a DMA Buffer reservation must be committed or terminally aborted"]
+pub(crate) struct PreparedDmaWindowPublication {
+    slot: usize,
+    generation: u32,
+    pin: DmaPinId,
 }
 
 impl<const BYTES: usize> BufferSlot<BYTES> {
@@ -233,7 +248,9 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             .ok_or(KernelStatus::ResourceExhausted)?;
         let generation = match self.slots[slot] {
             BufferSlot::Vacant { next_generation } => next_generation,
-            BufferSlot::Live { .. } | BufferSlot::Retired => unreachable!(),
+            BufferSlot::DmaReserved { .. } | BufferSlot::Live { .. } | BufferSlot::Retired => {
+                unreachable!()
+            }
         };
         let mut owned = [0u8; BYTES];
         owned[..bytes.len()].copy_from_slice(bytes);
@@ -255,12 +272,34 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         Ok(object)
     }
 
-    /// Associate a live SYSTEM MM pin with a Buffer object. This is not a control snapshot and
-    /// cannot be read as descriptor bytes; BindDma live-resolves the pin instead of trusting bytes.
-    pub(crate) fn create_dma_window(
+    /// Reserve publication capacity before any HiveBase pin effect. If an earlier transport
+    /// outcome was uncertain, the exact same pin reconstructs the witness instead of consuming a
+    /// second Buffer slot.
+    pub(crate) fn reserve_dma_window(
         &mut self,
-        receipt: PinnedDmaBufferReceipt,
-    ) -> Result<ObjectRef, KernelStatus> {
+        pin: DmaPinId,
+    ) -> Result<PreparedDmaWindowPublication, KernelStatus> {
+        if pin.generation == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if let Some((slot, generation)) =
+            self.slots
+                .iter()
+                .enumerate()
+                .find_map(|(slot, state)| match state {
+                    BufferSlot::DmaReserved {
+                        generation,
+                        pin: found,
+                    } if *found == pin => Some((slot, *generation)),
+                    _ => None,
+                })
+        {
+            return Ok(PreparedDmaWindowPublication {
+                slot,
+                generation,
+                pin,
+            });
+        }
         let slot = self
             .slots
             .iter()
@@ -268,21 +307,86 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             .ok_or(KernelStatus::ResourceExhausted)?;
         let generation = match self.slots[slot] {
             BufferSlot::Vacant { next_generation } => next_generation,
-            BufferSlot::Live { .. } | BufferSlot::Retired => unreachable!(),
+            _ => unreachable!("selected DMA Buffer slot must be vacant"),
         };
-        let object = ObjectRef::new(HandleType::Buffer, slot as u32, generation)
-            .expect("live Buffer generation must be non-zero");
+        self.slots[slot] = BufferSlot::DmaReserved { generation, pin };
+        Ok(PreparedDmaWindowPublication {
+            slot,
+            generation,
+            pin,
+        })
+    }
+
+    /// Publish the exact live pin into its pre-reserved Buffer slot. All fallible arena checks were
+    /// completed by `reserve_dma_window`; the external pin commit precedes this infallible local
+    /// visibility point.
+    pub(crate) fn commit_dma_window(
+        &mut self,
+        prepared: PreparedDmaWindowPublication,
+        receipt: PinnedDmaBufferReceipt,
+    ) -> ObjectRef {
+        assert_eq!(receipt.pin(), prepared.pin);
+        assert!(matches!(
+            self.slots[prepared.slot],
+            BufferSlot::DmaReserved { generation, pin }
+                if generation == prepared.generation && pin == prepared.pin
+        ));
+        let object = ObjectRef::new(
+            HandleType::Buffer,
+            prepared.slot as u32,
+            prepared.generation,
+        )
+        .expect("reserved Buffer identity was bounded at arena construction");
         let revocation = RawHandle::new(object.slot, object.generation, object.kind)
             .map(|handle| RevocationStamp::new(handle.raw(), 1))
-            .ok_or(KernelStatus::ResourceExhausted)?;
-        self.slots[slot] = BufferSlot::Live {
-            generation,
+            .expect("reserved Buffer generation fits the Native handle partition");
+        self.slots[prepared.slot] = BufferSlot::Live {
+            generation: prepared.generation,
             contents: BufferContents::DmaWindow { receipt },
             references: 1,
             revocation,
             terminal_revoked: false,
         };
-        Ok(object)
+        object
+    }
+
+    /// Release a reservation only after the paired pin journal proved terminal zero effect.
+    pub(crate) fn abort_dma_window(&mut self, prepared: PreparedDmaWindowPublication) {
+        assert!(matches!(
+            self.slots[prepared.slot],
+            BufferSlot::DmaReserved { generation, pin }
+                if generation == prepared.generation && pin == prepared.pin
+        ));
+        self.slots[prepared.slot] = BufferSlot::Vacant {
+            next_generation: prepared.generation,
+        };
+    }
+
+    pub(crate) fn dma_window_object(
+        &self,
+        receipt: PinnedDmaBufferReceipt,
+    ) -> Result<Option<ObjectRef>, KernelStatus> {
+        let mut found = None;
+        for (slot, state) in self.slots.iter().copied().enumerate() {
+            let BufferSlot::Live {
+                generation,
+                contents: BufferContents::DmaWindow { receipt: existing },
+                terminal_revoked: false,
+                ..
+            } = state
+            else {
+                continue;
+            };
+            if existing != receipt {
+                continue;
+            }
+            let object = ObjectRef::new(HandleType::Buffer, slot as u32, generation)
+                .ok_or(KernelStatus::StalePermit)?;
+            if found.replace(object).is_some() {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        Ok(found)
     }
 
     pub(crate) fn dma_window_receipt(
@@ -304,7 +408,9 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                 contents: BufferContents::Control { .. },
                 ..
             } => Err(KernelStatus::WrongHandleType),
-            BufferSlot::Vacant { .. } | BufferSlot::Retired => unreachable!(),
+            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+                unreachable!()
+            }
         }
     }
 
@@ -320,7 +426,9 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             BufferSlot::Live {
                 revocation: found, ..
             } => *found = revocation,
-            BufferSlot::Vacant { .. } | BufferSlot::Retired => unreachable!(),
+            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+                unreachable!()
+            }
         }
         Ok(object)
     }
@@ -334,7 +442,9 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                 terminal_revoked,
                 ..
             } => (revocation, terminal_revoked),
-            BufferSlot::Vacant { .. } | BufferSlot::Retired => unreachable!(),
+            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+                unreachable!()
+            }
         };
         if *terminal_revoked {
             return Ok(());
@@ -353,7 +463,9 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         let slot = self.locate(object)?;
         match self.slots[slot] {
             BufferSlot::Live { references, .. } => Ok(references),
-            BufferSlot::Vacant { .. } | BufferSlot::Retired => unreachable!(),
+            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+                unreachable!()
+            }
         }
     }
 
@@ -367,8 +479,11 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         }
         match self.slots[slot] {
             BufferSlot::Live { generation, .. } if generation == object.generation => Ok(slot),
-            BufferSlot::Vacant { next_generation: 1 } => Err(KernelStatus::InvalidHandle),
-            BufferSlot::Live { .. } | BufferSlot::Vacant { .. } => Err(KernelStatus::StaleHandle),
+            BufferSlot::Vacant { next_generation: 1 }
+            | BufferSlot::DmaReserved { generation: 1, .. } => Err(KernelStatus::InvalidHandle),
+            BufferSlot::DmaReserved { .. }
+            | BufferSlot::Live { .. }
+            | BufferSlot::Vacant { .. } => Err(KernelStatus::StaleHandle),
             BufferSlot::Retired => Err(KernelStatus::StaleHandle),
         }
     }
@@ -391,7 +506,9 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                 }
                 (*generation, *references == 0)
             }
-            BufferSlot::Vacant { .. } | BufferSlot::Retired => unreachable!(),
+            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+                unreachable!()
+            }
         };
         if destroy {
             self.slots[slot] = if generation as u64 == RawHandle::GENERATION_MASK {
@@ -419,7 +536,9 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
                 terminal_revoked: true,
                 ..
             } => Err(KernelStatus::OperationDenied),
-            BufferSlot::Vacant { .. } | BufferSlot::Retired => unreachable!(),
+            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+                unreachable!()
+            }
         }
     }
 
@@ -440,7 +559,9 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
                 terminal_revoked: true,
                 ..
             } => Err(KernelStatus::OperationDenied),
-            BufferSlot::Vacant { .. } | BufferSlot::Retired => unreachable!(),
+            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+                unreachable!()
+            }
         }
     }
 
@@ -467,7 +588,9 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
                 terminal_revoked: true,
                 ..
             } => Err(KernelStatus::OperationDenied),
-            BufferSlot::Vacant { .. } | BufferSlot::Retired => unreachable!(),
+            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+                unreachable!()
+            }
         }
     }
 
@@ -488,7 +611,9 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
                 terminal_revoked: true,
                 ..
             } => Err(KernelStatus::OperationDenied),
-            BufferSlot::Vacant { .. } | BufferSlot::Retired => unreachable!(),
+            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+                unreachable!()
+            }
         }
     }
 

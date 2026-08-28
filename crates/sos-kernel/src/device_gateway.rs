@@ -241,19 +241,22 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
         )
     }
 
-    pub(crate) fn pin_dma<
-        const PINS: usize,
+    pub(crate) fn publish_dma_window<
+        const BUFFERS: usize,
+        const BUFFER_BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
         const RESIDENTS: usize,
         const RESIDENT_ATTACHMENTS: usize,
     >(
         &mut self,
-        pins: &mut DmaPinAuthority<PINS>,
+        objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
         resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
         plan: MmDmaPinPlan,
         pages: &[crate::vm::ResolvedResidentPage],
-    ) -> Result<crate::device::PinnedDmaBufferReceipt, KernelStatus> {
+    ) -> Result<(ObjectRef, bool), KernelStatus> {
         let (operations, mut transport) = self.split_operations();
-        pin_dma_buffer(&mut transport, pins, resident, operations, plan, pages)
+        publish_dma_window(&mut transport, objects, resident, operations, plan, pages)
     }
 
     pub(crate) fn unmap_dma<const PINS: usize, const DEVICES: usize, const ATTACHMENTS: usize>(
@@ -2198,11 +2201,27 @@ fn dma_backing_request(prepared: &PreparedDmaPinTransaction) -> DmaBackingPinGat
     }
 }
 
-/// SYSTEM MM plan、ResidentPage reservations 与 HS physical backing pin 的
-/// recoverable composite。所有 local fallible checks precede HS commit；grant
-/// 必须 exact-match request 才能发布 live kernel pin。
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn pin_dma_buffer<
+enum DmaPinCompletionError {
+    /// Exact local/HS reconciliation proved that neither a live backing nor a prepared pin
+    /// remains. A paired Buffer reservation may be released.
+    Terminal(KernelStatus),
+    /// The pin journal and its resident reservations remain the sole retry owner.
+    Retryable(KernelStatus),
+}
+
+impl DmaPinCompletionError {
+    const fn status(&self) -> KernelStatus {
+        match self {
+            Self::Terminal(status) | Self::Retryable(status) => *status,
+        }
+    }
+
+    const fn is_terminal(&self) -> bool {
+        matches!(self, Self::Terminal(_))
+    }
+}
+
+fn complete_prepared_dma_pin<
     G: DmaBackingPinGateway,
     const PINS: usize,
     const RESIDENTS: usize,
@@ -2212,10 +2231,8 @@ pub(crate) fn pin_dma_buffer<
     pins: &mut DmaPinAuthority<PINS>,
     resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
     operations: &mut DeviceGatewayOperationAuthority,
-    plan: MmDmaPinPlan,
-    resolved_pages: &[crate::vm::ResolvedResidentPage],
-) -> Result<crate::device::PinnedDmaBufferReceipt, KernelStatus> {
-    let mut prepared = pins.prepare_pin(plan, resolved_pages, resident)?;
+    mut prepared: PreparedDmaPinTransaction,
+) -> Result<crate::device::PinnedDmaBufferReceipt, DmaPinCompletionError> {
     let operation = match prepared.saved_operation() {
         Some(operation) => operation,
         None => match operations.mint() {
@@ -2223,31 +2240,26 @@ pub(crate) fn pin_dma_buffer<
                 if let Err(error) = pins.bind_prepared_pin_operation(&mut prepared, operation) {
                     pins.abort_local_pin(prepared, resident)
                         .expect("fresh DMA pin remains local when operation binding fails");
-                    return Err(error);
+                    return Err(DmaPinCompletionError::Terminal(error));
                 }
                 operation
             }
             Err(error) => {
                 pins.abort_local_pin(prepared, resident)
                     .expect("operation exhaustion precedes every HiveBase DMA pin effect");
-                return Err(error);
+                return Err(DmaPinCompletionError::Terminal(error));
             }
         },
     };
     let request = dma_backing_request(&prepared);
-    let gateway_prepared = match gateway.prepare(&request) {
-        Ok(outcome) => outcome,
-        Err(error) => {
-            // Transport failure does not prove that HiveBase retained no Prepared/Live backing.
-            // The exact pin operation and resident reservation remain the retry owner.
-            return Err(error);
-        }
-    };
+    let gateway_prepared = gateway
+        .prepare(&request)
+        .map_err(DmaPinCompletionError::Retryable)?;
     let grant = match gateway_prepared {
         PreparedDmaBackingOutcome::TerminalAborted => {
             pins.abort_pin_terminal(prepared, operation, resident)
                 .expect("exact terminal abort must match the DMA pin journal");
-            return Err(KernelStatus::StalePermit);
+            return Err(DmaPinCompletionError::Terminal(KernelStatus::StalePermit));
         }
         PreparedDmaBackingOutcome::AlreadyCommitted(grant) => grant,
         PreparedDmaBackingOutcome::Prepared(gateway_prepared) => {
@@ -2258,12 +2270,9 @@ pub(crate) fn pin_dma_buffer<
                     if rollback_succeeded {
                         pins.abort_pin_terminal(prepared, operation, resident)
                             .expect("terminal HiveBase abort must match the DMA pin journal");
+                        return Err(DmaPinCompletionError::Terminal(error));
                     }
-                    return if rollback_succeeded {
-                        Err(error)
-                    } else {
-                        Err(KernelStatus::ProviderDead)
-                    };
+                    return Err(DmaPinCompletionError::Retryable(KernelStatus::ProviderDead));
                 }
             }
         }
@@ -2277,9 +2286,7 @@ pub(crate) fn pin_dma_buffer<
         && grant.operation() == request.operation();
     if !exact || receipt.is_none() {
         gateway.quarantine(grant.backing());
-        // A malformed committed fact is an HS orphan, not proof of zero effect. Keep the exact
-        // local journal/resident reservation for trusted reconciliation.
-        return Err(KernelStatus::ProviderDead);
+        return Err(DmaPinCompletionError::Retryable(KernelStatus::ProviderDead));
     }
     if pins
         .bind_prepared_backing(
@@ -2289,9 +2296,89 @@ pub(crate) fn pin_dma_buffer<
         .is_err()
     {
         gateway.quarantine(grant.backing());
-        return Err(KernelStatus::ProviderDead);
+        return Err(DmaPinCompletionError::Retryable(KernelStatus::ProviderDead));
     }
     pins.commit_pin(prepared, resident)
+        .map_err(DmaPinCompletionError::Retryable)
+}
+
+/// SYSTEM MM plan、ResidentPage reservations 与 HS physical backing pin 的
+/// recoverable composite。所有 local fallible checks precede HS commit；grant
+/// 必须 exact-match request 才能发布 live kernel pin。
+#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
+pub(crate) fn pin_dma_buffer<
+    G: DmaBackingPinGateway,
+    const PINS: usize,
+    const RESIDENTS: usize,
+    const RESIDENT_ATTACHMENTS: usize,
+>(
+    gateway: &mut G,
+    pins: &mut DmaPinAuthority<PINS>,
+    resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+    operations: &mut DeviceGatewayOperationAuthority,
+    plan: MmDmaPinPlan,
+    resolved_pages: &[crate::vm::ResolvedResidentPage],
+) -> Result<crate::device::PinnedDmaBufferReceipt, KernelStatus> {
+    let prepared = pins.prepare_pin(plan, resolved_pages, resident)?;
+    complete_prepared_dma_pin(gateway, pins, resident, operations, prepared)
+        .map_err(|error| error.status())
+}
+
+/// Exact resident pin plus invisible Buffer reservation. A committed pin is published into the
+/// pre-reserved slot in the same kernel gate; uncertain HS outcomes retain both journals for exact
+/// retry, while terminal zero-effect releases both.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn publish_dma_window<
+    G: DmaBackingPinGateway,
+    const BUFFERS: usize,
+    const BUFFER_BYTES: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
+    const RESIDENTS: usize,
+    const RESIDENT_ATTACHMENTS: usize,
+>(
+    gateway: &mut G,
+    objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+    resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+    operations: &mut DeviceGatewayOperationAuthority,
+    plan: MmDmaPinPlan,
+    resolved_pages: &[crate::vm::ResolvedResidentPage],
+) -> Result<(ObjectRef, bool), KernelStatus> {
+    if let Some((object, _)) = objects.existing_dma_window(plan, resolved_pages)? {
+        return Ok((object, false));
+    }
+    let prepared = objects
+        .dma_pins_mut()
+        .prepare_pin(plan, resolved_pages, resident)?;
+    let pin = prepared.pin();
+    let publication = match objects.reserve_dma_window(pin) {
+        Ok(publication) => publication,
+        Err(error) => {
+            if prepared.saved_operation().is_none() {
+                objects
+                    .dma_pins_mut()
+                    .abort_local_pin(prepared, resident)
+                    .expect("fresh pin has no external effect before Buffer reservation");
+            }
+            return Err(error);
+        }
+    };
+    match complete_prepared_dma_pin(
+        gateway,
+        objects.dma_pins_mut(),
+        resident,
+        operations,
+        prepared,
+    ) {
+        Ok(receipt) => Ok((objects.commit_dma_window(publication, receipt), true)),
+        Err(error) => {
+            if error.is_terminal() {
+                objects.abort_dma_window(publication);
+            }
+            Err(error.status())
+        }
+    }
 }
 
 /// device attachment 已删除后执行的 backing unpin composite。HS physical unpin

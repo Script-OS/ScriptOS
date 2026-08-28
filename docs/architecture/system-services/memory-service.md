@@ -709,8 +709,19 @@ Release先以caller/request/reservation全等读取本地record或最近tombston
 无兼容切片推进到本节`mm-v3 + SOSMMDRV/v1 + MemoryControl v2`。ReadyContract绑定三个DriverMemory
 operation，旧常量、decoder、selector和名称已删除；Acquire reply verifier严格要求`[gva,length]`与exact一个
 Buffer attachment。SYSTEM MM当前对Acquire返回`Unavailable`，kernel对canonical
-`PublishPinnedDmaWindow`返回`UnsupportedOperation`：这是联合pin/publish composite尚未实现时的显式
-fail-closed边界，不是第二套provider或兼容dispatcher。
+`PublishPinnedDmaWindow`仍返回`UnsupportedOperation`：底层resident pin与DmaWindow Buffer publication
+已经收束为一个可恢复composite，但是profile/import mapping/target Device重解、MM HandleTable原子发放和
+production owner安装尚未并入同一入口。在这个更大的联合门闭合以前，op5继续显式fail closed；不能用已经
+存在的底层composite绕过MemoryControl，也没有第二套provider或兼容dispatcher。
+
+底层publication本身采用一个kernel-private `DmaReserved` Buffer槽。它在第一次HiveBase backing pin effect
+以前占住容量，但不产生`ObjectRef`、reference count或HandleTable可见事实；因此gateway结果不确定时，控制
+Buffer创建或另一个DMA请求不能偷走这块容量。恢复键必须全等包含
+`BootGeneration + target Process + request_id + DmaWindowProfileKey`，并继续全等比较MemoryObject window、
+workspace/security scope、kind/direction与resident page generations。相同键恢复同一个pin operation和
+reserved slot；request或profile漂移不能借物理页相同而合并。只有HiveBase证明terminal zero-effect以后才能
+同时释放resident pin journal与不可见Buffer reservation；pin提交成功后，kernel才在同一门内把预留槽
+不可失败地翻成唯一DmaWindow object。旧的“先pin得到receipt、再另行mint Buffer”入口已经删除。
 
 Boot语义门现已在释放source之前交叉解释exact `RootImagePlan`、`InitialHandlePlan`与machine profile：每个
 profile必须覆盖完整RW+NX `ZeroedPrivate` mapping，page count全等，且不能指向entry/stack/TLS/startup/env；

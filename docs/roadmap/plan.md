@@ -2707,7 +2707,17 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   graph证明。验证结果不把完整profile复制进高频Copy blueprint，而以profile count +
   `ScriptOS DriverDmaWindowPolicy v1` set digest固化，并进入`BootRootInput v4`；source释放后只能由受信machine
   resolver重新呈示完整集合并复算全等。对抗测试覆盖mapping size漂移、非DMA mapping、缺client和缺Device，
-  kernel 441 tests通过。下一切片只剩唯一resident/profile/device联合pin/publish事务及其D90逆序回收。
+  kernel 441 tests通过。
+- **Progress（2026-08-28，DMA pin/Buffer publication线性化）**：删除“先发布live pin receipt、再另行mint
+  Buffer”的生产形状，只保留一个由generation-local `DeviceGenerationOwner`持有的publication composite。
+  它先按exact `DmaPinId`占用kernel-private、无ObjectRef的Buffer reservation，再跨HiveBase完成recoverable
+  backing pin；uncertain outcome保留resident/pin operation/Buffer reservation供同键重试，terminal
+  zero-effect才联合abort，pin成功后才不可失败地发布唯一DmaWindow object。幂等身份已补齐
+  `BootGeneration + target Process + request_id + DmaWindowProfileKey`，并继续绑定完整MemoryObject window与
+  resident generations；相同物理mapping的不同请求不能互相恢复。host对抗测试覆盖capacity不可被control
+  Buffer窃取、commit lost-success返回同一object、身份漂移拒绝和terminal abort恢复原slot generation。
+  MemoryControl op5仍保持`UnsupportedOperation`：下一切片是trusted profile重新呈示、active root/imported
+  mapping与resident facts、唯一target Device和MM HandleTable grant的联合门，随后才进入D90逆序回收。
 - **Progress（2026-08-28，Native driver wire client）**：`runtime-native`现在只通过typed helper构造
   `SOSMMDRV/v1` Reserve/Release/Acquire direct Start、Device v1 MapMmio/UnmapMmio，并对layout成功echo及
   Acquire的exact Buffer attachment/GVA/length执行canonical回验；
