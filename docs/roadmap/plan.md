@@ -3226,8 +3226,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   root-reachable `live_pages`与包含header/未回收垃圾的物理`charged_pages`，anchor charge必须是全tree
   checked总和。实现连续index门时发现little-endian整数不能使用raw 40-byte lexicographic comparator；v1已
   固定四类tree-specific tuple order，并统一页内/separator/walker range。segment header parser与leaf局部
-  计数门现已完成；下一门实现allocation完整index/header/charge closure，再进入四tree/object/receipt/
-  actual write-page联合closure。
+  计数门现已完成；root walker也改为签发不可由局部parser构造的walked-page fact。allocation inventory
+  closure现已用固定41项journal闭合完整index/header/charge并绑定selected root；下一门是按segment反向核对
+  四tree/object/transaction actual live pages与leaf声明，再完成receipt/ref/object关系及write-set diff。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

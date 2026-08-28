@@ -185,8 +185,10 @@ segment generation、self/sibling pointer、payload、key顺序、tree-specific 
 kind/digest与严格下降level遍历。internal separator是child exact最大key，child range互斥且page nonempty，
 所以cycle/alias由level/range证明直接拒绝，无需按磁盘容量分配visited set；固定337项DFS journal已经覆盖
 v1最大fanout/height。按序leaf还必须逐字闭合right-sibling链，不能用sibling绕过root路径。该walker现已
-进入共享格式核心并返回绑定root、实际page/leaf count及first/last key的closure；这些仍只是后续mount
-联合验证的输入，不是可缓存的Ready或读对象authority。
+进入共享格式核心并返回绑定root、实际page/leaf count及first/last key的closure；每个成功页另返回只有
+root walk才能产生、且绑定该次exact root pair的walked-page fact，tree-specific verifier不能接受任意局部
+page view，也不能混入另一棵合法树的walked page。这些仍只是后续mount联合验证的输入，不是可缓存的Ready
+或读对象authority。
 
 transaction也遵循同一分层：共享核心现已验证624-byte exact page、八类session transition、selected anchor
 的last-transaction/proposed facts/roots/intent双向binding，以及count-bound ordered write-set digest；它只
@@ -218,6 +220,11 @@ checked总和，不能因页面暂时unreachable或cursor前移而提前返还�
 segment header parser和allocation leaf局部计数门现已进入共享核心；完整allocation closure仍必须证明segment
 index从0到committed count无缺口、每个header identity/digest匹配、charge求和不溢出且所有其他tree/object/
 transaction页的segment generation与live归属能被反向解释。
+
+其中前半段inventory closure现已完成：固定41项leaf journal串行核对全部segment header、连续index、store/
+generation/activated-anchor与checked charge，并绑定selected allocation root。剩余联合门是把每个root-
+reachable tree/transaction/object page按物理segment分类，证明其header generation匹配且数量与各leaf的
+`live_pages`恰好相等；inventory fact本身不发布Ready。
 
 B+tree key不能对little-endian原始40 bytes直接做字典序；统一使用tree-specific tuple comparator：数值字段
 按解码后的u64、opaque id/key按bytes比较。页内排序、separator与walker range共享同一实现，确保segment或

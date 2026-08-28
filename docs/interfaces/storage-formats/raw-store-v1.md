@@ -137,7 +137,9 @@ level最大7，因此depth-first pending journal上限固定为`1 + 7 * (49 - 1)
 
 DFS按key顺序消费leaf；上一leaf声明的right sibling `(offset,digest)`必须逐字等于下一leaf，最后leaf必须
 声明零sibling。walker完成时返回的closure绑定tree kind、root offset/digest、实际page/leaf count和
-first/last key；它仍须与allocation tree、selected transaction及其他root联合对账后才有mount含义。
+first/last key；每个成功consume还返回不可由单页parser构造、并绑定exact walk root pair的walked-page
+fact，后续tree-specific verifier只接受该fact，避免把未从anchor root到达的局部合法页或另一棵合法树的
+页混入closure。它仍须与allocation tree、selected transaction及其他root联合对账后才有mount含义。
 
 ## 4. Authenticated COW trees
 
@@ -337,8 +339,10 @@ allocation leaf的index/generation/header digest必须与该页逐字一致。he
 第0页的普通pair；它不能被tree/transaction/object pointer引用。
 
 共享核心现已严格解析segment header的store/index/derived offset/generation predecessor/activated anchor/
-zero tail/page digest，并已把allocation leaf计数规则收紧为上述live/charged语义。该局部header fact尚须由
-allocation-specific完整tree walk按index逐项请求并对账，才能参与anchor charge与mount closure。
+zero tail/page digest，并已把allocation leaf计数规则收紧为上述live/charged语义。allocation verifier只
+接收root walker产生的walked Allocation leaf，以41项固定journal逐个请求
+segment header，要求index覆盖`0..segment_count`无缺口，并checked汇总live/charged与selected anchor；其
+输出仍未证明每一个声明live page都被其他tree/object/transaction closure恰好解释。
 
 cleaning必须先把所有reachable内容复制并建立新roots；新anchor durable后，后续独立transaction才能把
 旧segment转Free。任何root/transaction/reader仍引用旧offset时都不能重用。M1允许只实现分配轮转而不实现
