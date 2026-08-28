@@ -1522,6 +1522,13 @@ slot 1..9   root index 1..9 的 RootStartPermit, generation 1
 slot 10     root-bound BootMonotonicClock, generation 1
 ```
 
+这十一槽现在也有对应的无权威构建产物：QEMU C3 machine source保存canonical
+`SOSIHPL3` intents，host producer在一次调用中返回InitialHandlePlan bytes、它的BootObject digest和
+十一条绑定同一digest/record index的machine handle policy。slot 0与slot 1..9的publication都为
+`None`，只有slot 10挂载与SYSTEM MM共用的BootMonotonic `MachineFacet`；所有record使用同一非零
+generation-lifetime deadline window。这个产物只闭合PM signed plan与machine policy的同源性，不表示
+完整十root profile已经进入`MachineGenerationManifest`，也不表示PM production activation已经接通。
+
 成功发布 Ready 后，PM 按 canonical root index 顺序对每个 permit 执行有 deadline 的
 `WaitOne(CommitEligible | Terminal)`。deadline 到期只重新观察，不改变 permit 的 machine-policy
 lifetime；Terminal 或 ABI 边界破坏是 PM 失败。只有 kernel ledger 发布 CommitEligible 后 PM 才调用

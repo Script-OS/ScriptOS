@@ -2663,6 +2663,14 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   virtio-rng两个真实driver artifact中加入指向该provider的direct client intent，并把PM/MM/driver三root
   子图并入最终十root profile；在完整profile进入machine-policy digest、signed bundle与raw image以前，
   adapter虽存在但接口仍不可达。
+- **Progress（2026-08-28，PM canonical initial-handle artifact）**：QEMU C3 machine source与host producer
+  现已把PM的exact十一槽表生成一个不可拆分的构建产物：slot 0为ProcessSelf，slot 1..9为root index
+  1..9的RootStartPermit，slot 10为BootMonotonic Clock；canonical plan bytes、BootObject digest以及十一条
+  machine handle policy同次返回。全部record绑定同一非零plan digest、稠密record index与有限
+  generation-lifetime deadline，只有clock record挂与MM共用的BootMonotonic `MachineFacet`，其余
+  publication均为None；host测试同时证明PM/MM plan digest不同。该切片没有把
+  `BootServiceSetPolicyProfile`并入`MachineGenerationManifest`，没有生成缺失的其余root artifacts，也没有
+  接通raw producer或PM production activation，因此生产路径继续fail closed。
 - **Progress（2026-08-27，Native driver wire client）**：`runtime-native`现在只通过typed helper构造
   `SOSMMDLY/v1` direct Start、Device v1 MapMmio/UnmapMmio，并对成功echo执行exact descriptor/key回验；
   没有开放arbitrary CapInvoke、物理地址字段或把request/reservation当authority。该切片只闭合真实driver的

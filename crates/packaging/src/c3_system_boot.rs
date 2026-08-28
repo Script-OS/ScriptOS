@@ -6,6 +6,7 @@
 use shared::{
     boot_bundle::{boot_object_digest, BootObjectKind},
     boot_policy::MachineInitialHandlePolicy,
+    system_boot::PM_BOOT_CLOCK_SLOT,
 };
 
 use crate::{
@@ -18,6 +19,29 @@ pub struct C3MmInitialHandleArtifact {
     pub bytes: Vec<u8>,
     pub object_digest: [u8; 32],
     pub machine_handles: [MachineInitialHandlePolicy; 5],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct C3PmInitialHandleArtifact {
+    pub bytes: Vec<u8>,
+    pub object_digest: [u8; 32],
+    pub machine_handles: [MachineInitialHandlePolicy; PM_BOOT_CLOCK_SLOT as usize + 1],
+}
+
+pub fn build_pm_initial_handle_artifact(
+) -> Result<C3PmInitialHandleArtifact, C3SystemBootBuildError> {
+    let bytes = encode_initial_handle_plan(
+        qemu_virt_m1_c3::PM_GRANT_POLICY_REVISION,
+        &qemu_virt_m1_c3::PM_INITIAL_HANDLE_INTENTS,
+    )?;
+    let object_digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &bytes);
+    let machine_handles = qemu_virt_m1_c3::pm_initial_handle_policies(object_digest)
+        .ok_or(C3SystemBootBuildError::ZeroObjectDigest)?;
+    Ok(C3PmInitialHandleArtifact {
+        bytes,
+        object_digest,
+        machine_handles,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,7 +87,10 @@ mod tests {
             PROCESS_SELF_INTERFACE_REVISION,
         },
         memory_service::{MM_DEVICE_LAYOUT_OPERATION_RELEASE, MM_DEVICE_LAYOUT_OPERATION_RESERVE},
-        system_boot::{C3_MM_ROOT_INDEX, MM_DEVICE_LAYOUT_PROVIDER_RIGHTS},
+        system_boot::{
+            C3_MM_ROOT_INDEX, C3_SYSTEM_ROOT_COUNT, MM_DEVICE_LAYOUT_PROVIDER_RIGHTS,
+            PM_BOOT_CLOCK_SLOT, PM_PROCESS_SELF_SLOT,
+        },
     };
 
     #[test]
@@ -164,5 +191,77 @@ mod tests {
     #[test]
     fn machine_policy_rejects_an_unbound_plan_digest() {
         assert!(qemu_virt_m1_c3::mm_initial_handle_policies([0; 32]).is_none());
+        assert!(qemu_virt_m1_c3::pm_initial_handle_policies([0; 32]).is_none());
+    }
+
+    #[test]
+    fn pm_plan_has_exact_root_permit_shape_and_clock_policy() {
+        let artifact = build_pm_initial_handle_artifact().unwrap();
+        let plan = InitialHandlePlanView::parse(&artifact.bytes).unwrap();
+        assert_eq!(plan.header().entry_count, PM_BOOT_CLOCK_SLOT + 1);
+        assert_eq!(
+            plan.header().grant_policy_revision,
+            qemu_virt_m1_c3::PM_GRANT_POLICY_REVISION
+        );
+        assert_eq!(
+            artifact.object_digest,
+            boot_object_digest(BootObjectKind::InitialHandlePlan, &artifact.bytes)
+        );
+        for index in 0..PM_BOOT_CLOCK_SLOT as usize {
+            let intent = plan.intent(index).unwrap();
+            assert_eq!(intent.target_slot, index as u32);
+            if index == PM_PROCESS_SELF_SLOT as usize {
+                assert_eq!(intent.source_kind, BootHandleSourceKind::ProcessSelf);
+                assert_eq!(intent.rights, shared::kernel_abi::PROCESS_KNOWN_RIGHTS);
+                assert_eq!(intent.operation_budget, 1);
+            } else {
+                assert_eq!(intent.source_kind, BootHandleSourceKind::RootStartPermit);
+                assert_eq!(intent.source_root_index, index as u32);
+                assert_eq!(intent.resource_key, 0);
+                assert_eq!(intent.interface_revision, 0);
+                assert_eq!(intent.rights, 0);
+                assert_eq!(intent.operation_budget, 0);
+                assert_eq!(intent.delegation_depth, 0);
+                assert_eq!(intent.resource_units, 0);
+                assert_eq!(intent.interface_id, [0, 0]);
+            }
+            assert_eq!(
+                artifact.machine_handles[index].publication,
+                MachineHandlePublicationProfile::None
+            );
+            assert_eq!(artifact.machine_handles[index].handle_index, index as u32);
+            assert_eq!(
+                artifact.machine_handles[index].initial_handle_plan_digest,
+                artifact.object_digest
+            );
+            assert_ne!(artifact.machine_handles[index].deadline_window_ticks, 0);
+        }
+        let clock = plan.intent(PM_BOOT_CLOCK_SLOT as usize).unwrap();
+        assert_eq!(clock.source_kind, BootHandleSourceKind::BootMonotonicClock);
+        assert_eq!(clock.rights, shared::kernel_abi::CLOCK_RIGHT_READ_NOW);
+        assert_eq!(clock.operation_budget, 1);
+        let clock_policy = artifact.machine_handles[PM_BOOT_CLOCK_SLOT as usize];
+        assert_eq!(clock_policy.handle_index, PM_BOOT_CLOCK_SLOT);
+        assert_eq!(
+            clock_policy.initial_handle_plan_digest,
+            artifact.object_digest
+        );
+        assert_ne!(clock_policy.deadline_window_ticks, 0);
+        let MachineHandlePublicationProfile::MachineFacet(clock_facet) = clock_policy.publication
+        else {
+            panic!("the PM boot clock must publish the canonical machine facet");
+        };
+        assert_eq!(
+            clock_facet.operation_set_id,
+            BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID
+        );
+        assert_eq!(
+            clock_facet.facet_policy_id,
+            qemu_virt_m1_c3::BOOT_CLOCK_FACET_POLICY_ID
+        );
+        assert_eq!(C3_SYSTEM_ROOT_COUNT, PM_BOOT_CLOCK_SLOT);
+
+        let mm_artifact = build_mm_initial_handle_artifact().unwrap();
+        assert_ne!(artifact.object_digest, mm_artifact.object_digest);
     }
 }

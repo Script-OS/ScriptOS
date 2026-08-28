@@ -37,6 +37,8 @@ use shared::platform_resource::{
 use shared::system_boot::{
     C3_MM_ROOT_INDEX, MM_BOOT_CLOCK_SLOT, MM_BOOT_MEMORY_HANDOFF_SLOT,
     MM_DEVICE_LAYOUT_ENDPOINT_SLOT, MM_MEMORY_CONTROL_SLOT, MM_PROCESS_SELF_SLOT,
+    PM_BOOT_CLOCK_SLOT, PM_FIRST_CHILD_PERMIT_SLOT, PM_LAST_CHILD_PERMIT_SLOT,
+    PM_PROCESS_SELF_SLOT,
 };
 
 pub const MACHINE_POLICY_EPOCH: u64 = 1;
@@ -53,11 +55,14 @@ pub const MM_PROCESS_SELF_OPERATION_BUDGET: u64 =
 pub const MM_MEMORY_CONTROL_OPERATION_BUDGET: u64 =
     MM_DEVICE_LAYOUT_MAX_BYTES / MEMORY_CONTROL_PAGE_BYTES;
 pub const MM_BOOT_CLOCK_OPERATION_BUDGET: u64 = 1;
+pub const PM_GRANT_POLICY_REVISION: u32 = 1;
+pub const PM_PROCESS_SELF_OPERATION_BUDGET: u64 = 1;
+pub const PM_BOOT_CLOCK_OPERATION_BUDGET: u64 = 1;
 pub const MM_DEVICE_LAYOUT_PROVIDER_OPERATION_BUDGET: u64 = 1;
 
 pub const MM_DEVICE_LAYOUT_INVOCATION_POLICY_ID: u64 = 0x534f_534d_444c_5001;
 pub const MM_DEVICE_LAYOUT_TRAMPOLINE_ID: u64 = 0x534f_534d_444c_5401;
-pub const MM_BOOT_CLOCK_FACET_POLICY_ID: u64 = 0x534f_5343_4c4b_4601;
+pub const BOOT_CLOCK_FACET_POLICY_ID: u64 = 0x534f_5343_4c4b_4601;
 
 /// QEMU `virt` exposes a 10 MHz BootMonotonic source. Root grants use a finite generation-lifetime
 /// ceiling rather than an operational timeout: generation revocation/D90 owns their normal end.
@@ -193,10 +198,91 @@ pub fn mm_initial_handle_policies(
     handles[MM_BOOT_CLOCK_SLOT as usize].publication =
         MachineHandlePublicationProfile::MachineFacet(MachineFacetPolicyProfile {
             operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
-            facet_policy_id: MM_BOOT_CLOCK_FACET_POLICY_ID,
+            facet_policy_id: BOOT_CLOCK_FACET_POLICY_ID,
         });
     handles[MM_DEVICE_LAYOUT_ENDPOINT_SLOT as usize].publication =
         MachineHandlePublicationProfile::Endpoint(&MM_DEVICE_LAYOUT_ENDPOINT_POLICY);
+    Some(handles)
+}
+
+pub const PM_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; PM_BOOT_CLOCK_SLOT as usize + 1] = {
+    let mut intents = [InitialHandleIntent {
+        target_slot: PM_PROCESS_SELF_SLOT,
+        source_kind: BootHandleSourceKind::RootStartPermit,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: 0,
+        rights: 0,
+        operation_budget: 0,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: [0, 0],
+    }; PM_BOOT_CLOCK_SLOT as usize + 1];
+    intents[PM_PROCESS_SELF_SLOT as usize] = InitialHandleIntent {
+        target_slot: PM_PROCESS_SELF_SLOT,
+        source_kind: BootHandleSourceKind::ProcessSelf,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: PROCESS_SELF_INTERFACE_REVISION,
+        rights: PROCESS_KNOWN_RIGHTS,
+        operation_budget: PM_PROCESS_SELF_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: PROCESS_SELF_INTERFACE_ID,
+    };
+    let mut root = PM_FIRST_CHILD_PERMIT_SLOT;
+    while root <= PM_LAST_CHILD_PERMIT_SLOT {
+        intents[root as usize] = InitialHandleIntent {
+            target_slot: root,
+            source_kind: BootHandleSourceKind::RootStartPermit,
+            resource_key: 0,
+            source_root_index: root,
+            interface_revision: 0,
+            rights: 0,
+            operation_budget: 0,
+            delegation_depth: 0,
+            resource_units: 0,
+            interface_id: [0, 0],
+        };
+        root += 1;
+    }
+    intents[PM_BOOT_CLOCK_SLOT as usize] = InitialHandleIntent {
+        target_slot: PM_BOOT_CLOCK_SLOT,
+        source_kind: BootHandleSourceKind::BootMonotonicClock,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+        rights: CLOCK_RIGHT_READ_NOW,
+        operation_budget: PM_BOOT_CLOCK_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+    };
+    intents
+};
+
+pub fn pm_initial_handle_policies(
+    initial_handle_plan_digest: [u8; 32],
+) -> Option<[MachineInitialHandlePolicy; PM_BOOT_CLOCK_SLOT as usize + 1]> {
+    if initial_handle_plan_digest == [0; 32] {
+        return None;
+    }
+    let mut handles = [MachineInitialHandlePolicy {
+        initial_handle_plan_digest,
+        handle_index: 0,
+        deadline_window_ticks: SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS,
+        publication: MachineHandlePublicationProfile::None,
+    }; PM_BOOT_CLOCK_SLOT as usize + 1];
+    let mut index = 0;
+    while index < handles.len() {
+        handles[index].handle_index = index as u32;
+        index += 1;
+    }
+    handles[PM_BOOT_CLOCK_SLOT as usize].publication =
+        MachineHandlePublicationProfile::MachineFacet(MachineFacetPolicyProfile {
+            operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+            facet_policy_id: BOOT_CLOCK_FACET_POLICY_ID,
+        });
     Some(handles)
 }
 
