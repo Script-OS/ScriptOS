@@ -990,8 +990,10 @@ queue credit 有界；`Read`/`Write`携带exact Buffer window，`Flush`不携带
 占用一个credit并绑定request/queue/lease epoch；禁止以零长度I/O或空handle伪装flush。耗尽返回
 结构化 backpressure，不覆盖 in-flight descriptor。完成只
 接受当前 DeviceLease/queue epoch 下仍 Pending 的 exact request id；重复完成返回
-AlreadyCompleted，旧 epoch completion 只清理/审计，绝不写 client Buffer。driver
-reset/restart 必须推进 queue epoch，并把结果未知的非幂等 write 标为明确的
+AlreadyCompleted，旧 epoch completion 只清理/审计，绝不写 client Buffer。driver transport
+reset/restart 必须在受信硬件 reset 成功后推进 queue epoch，但同一次 PhysicalDeviceLease 仍保持
+原 lease epoch；queue epoch 不能冒充 lease replacement，driver 也不能自行签发新 lease。reset
+transaction 把结果未知的非幂等 write 标为明确的
 `CompletionUnknown`，pending flush同样标记`CompletionUnknown`，不能自动重放。pending read可由
 本地reset transaction终结为`Cancelled`；这两个reset-only结果不能由driver completion payload自报。
 

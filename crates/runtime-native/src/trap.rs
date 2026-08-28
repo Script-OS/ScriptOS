@@ -374,6 +374,22 @@ impl TrapCall {
         })
     }
 
+    /// Close one caller-local Invocation observation after result delivery or explicit abandon.
+    /// Close never cancels an in-flight invocation; callers that require cancellation must first
+    /// use `invocation_cancel`. The kernel retains the object-level one-shot result semantics and
+    /// performs the canonical final-observer cleanup.
+    pub fn close_invocation(invocation: RawHandle) -> Result<Self, KernelStatus> {
+        require_handle_type(invocation, shared::kernel_abi::HandleType::Invocation)?;
+        Self::cap_invoke(CapInvokeRequest {
+            target: invocation,
+            control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                .expect("Close(Invocation) fixed control is canonical"),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
     /// Commit the exact provider reply. The Invocation already owns the only terminal deadline,
     /// so `a2.low32` carries provider status and `a3` stays zero; `a4/a5` remain full-width inline
     /// result words. A descriptor is present exactly when result attachments are present.
@@ -1902,6 +1918,22 @@ mod tests {
                 inline_words: [0xa000, INVOCATION_RESULT_ENVELOPE_MAX_BYTES as u64],
                 descriptor: RawHandle::INVALID,
             }))
+        );
+        let close_invocation = TrapCall::close_invocation(invocation).unwrap();
+        assert_eq!(
+            decode_request(close_invocation.call() as u64, close_invocation.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: invocation,
+                control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0,)
+                    .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        assert_eq!(
+            TrapCall::close_invocation(endpoint),
+            Err(KernelStatus::WrongHandleType)
         );
         let reply = RawHandle::new(15, 2, HandleType::Reply).unwrap();
         let reply_commit =

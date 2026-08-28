@@ -1199,8 +1199,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `scriptos-system-services` 已从冻结的 legacy `sos-services` 接管唯一 block
   LBA/Buffer custody/有界 credit/queue+lease epoch 状态机与 UART/entropy source epoch
   gate；不保留兼容 re-export。block request 直接区分 Read/Write/Flush，adapter-local
-  BufferTransferId 只作 live attachment 关联而不授权；reset 将 read 终结为 Cancelled，
-  write/flush 终结为 CompletionUnknown，driver payload 不能伪造这两个 reset-only 结果。
+  BufferTransferId 只作 live attachment 关联而不授权；同一 DeviceLease 内的 transport reset
+  只推进 queue epoch，将 read 终结为 Cancelled、write/flush 终结为 CompletionUnknown，且
+  driver payload 不能伪造这两个 reset-only 结果；queue reset 不再伪装成 lease replacement。
   D124现代Version=2 MMIO negotiation/config/queue/reset/interrupt机制已从HiveBase adapter抽成
   唯一`no_std` `virtio-block-core`；HiveBase与未来VU driver复用它，但Device/MMIO/DMA/interrupt/
   protected-LBA authority仍只存在于各自外层，冻结的Version=1 `virtio-blk`不兼容重导出。

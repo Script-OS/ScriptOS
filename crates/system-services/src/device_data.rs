@@ -453,11 +453,11 @@ impl<const N: usize> BlockQueue<N> {
         }
     }
 
-    /// Advance the lease and queue epochs without discarding uncertain terminal outcomes.
-    pub fn reset(&mut self, new_lease_epoch: u64) -> Result<BlockResetSummary, BlockDataError> {
-        if new_lease_epoch == 0 || new_lease_epoch <= self.lease_epoch {
-            return Err(BlockDataError::StaleCompletion);
-        }
+    /// Advance the transport queue epoch without changing the owning device lease.
+    ///
+    /// The caller must first complete the trusted hardware reset. Pending reads are then
+    /// cancelled, while writes and flushes retain an explicit unknown-completion result.
+    pub fn reset_transport(&mut self) -> Result<BlockResetSummary, BlockDataError> {
         let new_queue_epoch = self
             .queue_epoch
             .checked_add(1)
@@ -510,7 +510,6 @@ impl<const N: usize> BlockQueue<N> {
             writes_unknown,
             flushes_unknown,
         };
-        self.lease_epoch = new_lease_epoch;
         self.queue_epoch = new_queue_epoch;
         Ok(summary)
     }
@@ -1353,7 +1352,7 @@ mod tests {
         let flush_ticket = queue.submit(BlockRequest::Flush).unwrap();
         assert_eq!(flush_ticket.transfer_bytes(), 0);
         assert_eq!(
-            queue.reset(4).unwrap(),
+            queue.reset_transport().unwrap(),
             BlockResetSummary {
                 previous_queue_epoch: 5,
                 new_queue_epoch: 6,
@@ -1362,6 +1361,8 @@ mod tests {
                 flushes_unknown: 1,
             }
         );
+        assert_eq!(read_ticket.lease_epoch(), 3);
+        assert_eq!(queue.lease_epoch(), 3);
         assert_eq!(
             queue.complete(write_ticket, 3, BlockCompletionOutcome::Success),
             Err(BlockDataError::StaleCompletion)
