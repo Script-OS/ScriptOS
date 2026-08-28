@@ -444,6 +444,18 @@ operation id。`expected=(ZERO,0)`表示create；`desired=ZERO`表示tombstone�
 删除entry后也不丢失ABA防护。CAS conflict不返回当前值；调用方经`ReadRef`重新观察，避免失败
 路径形成数据side channel。
 
+RefCAS的request digest不能替代其语义字段。provider必须把canonical mutation intent、ref key、expected
+object/sequence和desired object封装成同一个authority-free typed fact，再由长期admitted-generation owner
+开始current Ref root的唯一认证下降。下降同时保留最多8页exact root-to-leaf bytes和leaf lower-bound位置；
+present但expected为ZERO或value/sequence不等返回`Conflict`，absent且expected非ZERO返回`NotFound`，两种
+失败都清除路径，只有compare成功或合法create才交出COW source。调用层不得在lookup后另传一个插入位置。
+
+这个source仍不能直接写Ref页。desired非ZERO时，必须另外从同一current Ref root得到
+`(domain|2^63, desired_object)` exact claim，并从同一current Object root得到desired object entry；两者和
+source的store/generation/root/domain/object逐项相等后，才产生authorable source。desired为ZERO时只允许
+两个supporting fact都缺省并执行删除。找不到desired claim或Object entry是`NotFound` terminal，不允许把
+全局content hash知识或其他domain的claim当作授权。
+
 ## 6. 持久事务与线性化点
 
 每个mutation都遵守同一短事务：

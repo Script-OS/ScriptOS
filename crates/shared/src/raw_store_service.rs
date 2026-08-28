@@ -9,13 +9,13 @@ use crate::kernel_abi::{
     ReceivedCallerIdentity, ReceivedInvocationEnvelope, ReceivedIssuerKind, ReceivedSubjectKind,
     BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE,
 };
-#[cfg(feature = "raw-store-format")]
-use crate::raw_store::RawStoreMutationIntent;
 use crate::raw_store::{
     RawStoreDomainId, RawStoreSessionState, RAW_STORE_ARENA_OFFSET, RAW_STORE_FORMAT_VERSION,
     RAW_STORE_MAX_TRANSFER_BYTES, RAW_STORE_MINIMUM_CAPACITY_BYTES,
     RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES, RAW_STORE_PAGE_BYTES, RAW_STORE_SEGMENT_BYTES,
 };
+#[cfg(feature = "raw-store-format")]
+use crate::raw_store::{RawStoreMutationIntent, RawStoreRefCasIntent};
 
 pub const RAW_STORE_SERVICE_INTERFACE_ID: [u64; 2] = [0x534f_5352_4157_5354, 0x0000_0000_0000_0001];
 pub const RAW_STORE_SERVICE_INTERFACE_REVISION: u32 = 1;
@@ -445,7 +445,7 @@ impl RawStoreEndpointRequest {
                 expected_object_id,
                 expected_ref_sequence,
                 desired_object_id,
-            } => RawStoreMutationIntent::ref_compare_exchange(
+            } => RawStoreRefCasIntent::new(
                 store_id,
                 domain,
                 operation_id,
@@ -453,7 +453,8 @@ impl RawStoreEndpointRequest {
                 words_to_id(expected_object_id),
                 expected_ref_sequence,
                 words_to_id(desired_object_id),
-            ),
+            )
+            .map(RawStoreRefCasIntent::mutation_intent),
             Self::ReleaseObject {
                 operation_id,
                 object_id,
@@ -470,6 +471,33 @@ impl RawStoreEndpointRequest {
             | Self::WriteObjectChunk { .. }
             | Self::CommitObjectPut { .. }
             | Self::AbortObjectPut { .. } => None,
+        }
+    }
+
+    /// Preserve the exact RefCAS request fields together with their durable mutation digest.
+    #[cfg(feature = "raw-store-format")]
+    pub fn durable_ref_cas_intent(
+        self,
+        store_id: [u8; 32],
+        domain: RawStoreDomainId,
+    ) -> Option<RawStoreRefCasIntent> {
+        match self {
+            Self::CompareExchangeRef {
+                operation_id,
+                ref_key,
+                expected_object_id,
+                expected_ref_sequence,
+                desired_object_id,
+            } => RawStoreRefCasIntent::new(
+                store_id,
+                domain,
+                operation_id,
+                words_to_id(ref_key),
+                words_to_id(expected_object_id),
+                expected_ref_sequence,
+                words_to_id(desired_object_id),
+            ),
+            _ => None,
         }
     }
 }
@@ -1377,6 +1405,19 @@ mod tests {
             create,
             Ok(RawStoreEndpointRequest::CompareExchangeRef { .. })
         ));
+        #[cfg(feature = "raw-store-format")]
+        {
+            let request = create.unwrap();
+            let typed = request.durable_ref_cas_intent(store_id, domain).unwrap();
+            assert_eq!(typed.ref_key(), words_to_id([1, 2, 3, 4]));
+            assert_eq!(typed.expected_object_id(), [0; 32]);
+            assert_eq!(typed.expected_ref_sequence(), 0);
+            assert_eq!(typed.desired_object_id(), words_to_id([5, 6, 7, 8]));
+            assert_eq!(
+                request.durable_mutation_intent(store_id, domain),
+                Some(typed.mutation_intent())
+            );
+        }
         assert_eq!(
             RawStoreEndpointRequest::decode(envelope(
                 RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
@@ -1697,17 +1738,11 @@ mod tests {
             desired_object_id: [3; 4],
         };
         assert_eq!(
-            RawStoreServiceReply::decode(
-                cas,
-                result(RawStoreProviderStatus::Success, [9, 9]),
-            ),
+            RawStoreServiceReply::decode(cas, result(RawStoreProviderStatus::Success, [9, 9]),),
             Err(RawStoreServiceProtocolError::NonCanonicalReply)
         );
         assert_eq!(
-            RawStoreServiceReply::decode(
-                cas,
-                result(RawStoreProviderStatus::Success, [10, 11]),
-            ),
+            RawStoreServiceReply::decode(cas, result(RawStoreProviderStatus::Success, [10, 11]),),
             Err(RawStoreServiceProtocolError::NonCanonicalReply)
         );
         assert_eq!(RawStoreServiceReply::object_released(10, 1), None);

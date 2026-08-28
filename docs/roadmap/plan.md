@@ -3528,6 +3528,15 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   变化直接作为非canonical请求拒绝；Receipt terminal不再接受调用层选择new sequence。下一RefCAS author必须
   从exact proposed generation派生结果，并在成功前同时证明desired nonzero object的current Object entry与
   同base-domain direct claim。
+- **Progress（2026-08-29，authenticated RefCAS match source）**：shared新增完整语义的typed RefCAS intent，
+  wire request与Receipt mutation digest由同一fact派生；exact admitted owner对current Ref root执行一次有界
+  root-to-leaf descent，同时保留成功COW路径并直接分类compare/create、NotFound与Conflict，失败路径清零。
+  非零desired只有同时绑定同generation/current roots下的same-domain internal claim和Object entry后才成为
+  authorable source；tombstone反向要求两者都缺省。覆盖exact replacement、wrong-domain claim、Conflict、
+  NotFound、tombstone和empty-root create；本切片仍不决定Ref delete/split shape、不分配page或执行I/O。
+  formal ABI门通过（shared 189、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；
+  raw-store SYSTEM revision为`95a835538b7a392130364b0e8c514853db998491e00d166f7372d3ba7562920b`、image仍为
+  573440 bytes、mapping仍为`3,4`。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

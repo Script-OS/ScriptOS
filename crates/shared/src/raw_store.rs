@@ -1468,6 +1468,82 @@ impl RawStoreMutationIntent {
     }
 }
 
+/// Canonical semantic input for one Ref compare-exchange.
+///
+/// The embedded mutation intent is the durable Receipt identity. The remaining fields are kept
+/// with it because an authenticated Ref lookup and later COW author must never recover request
+/// semantics from an unbound descriptor copy.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreRefCasIntent {
+    mutation: RawStoreMutationIntent,
+    ref_key: [u8; 32],
+    expected_object_id: [u8; 32],
+    expected_ref_sequence: u64,
+    desired_object_id: [u8; 32],
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreRefCasIntent {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        store_id: [u8; 32],
+        domain: RawStoreDomainId,
+        operation_id: u64,
+        ref_key: [u8; 32],
+        expected_object_id: [u8; 32],
+        expected_ref_sequence: u64,
+        desired_object_id: [u8; 32],
+    ) -> Option<Self> {
+        Some(Self {
+            mutation: RawStoreMutationIntent::ref_compare_exchange(
+                store_id,
+                domain,
+                operation_id,
+                ref_key,
+                expected_object_id,
+                expected_ref_sequence,
+                desired_object_id,
+            )?,
+            ref_key,
+            expected_object_id,
+            expected_ref_sequence,
+            desired_object_id,
+        })
+    }
+
+    pub const fn mutation_intent(self) -> RawStoreMutationIntent {
+        self.mutation
+    }
+
+    pub const fn domain(self) -> RawStoreDomainId {
+        self.mutation.domain()
+    }
+
+    pub const fn ref_key(self) -> [u8; 32] {
+        self.ref_key
+    }
+
+    pub const fn expected_object_id(self) -> [u8; 32] {
+        self.expected_object_id
+    }
+
+    pub const fn expected_ref_sequence(self) -> u64 {
+        self.expected_ref_sequence
+    }
+
+    pub const fn desired_object_id(self) -> [u8; 32] {
+        self.desired_object_id
+    }
+
+    fn tree_key(self) -> [u8; 40] {
+        let mut key = [0u8; 40];
+        put_u64(&mut key, 0, self.domain().raw());
+        key[8..].copy_from_slice(&self.ref_key);
+        key
+    }
+}
+
 #[cfg(feature = "raw-store-format")]
 fn raw_store_mutation_request_hasher(
     store_id: [u8; 32],
@@ -2967,6 +3043,20 @@ impl RawStoreAdmittedGeneration<'_> {
         RawStoreMutationAdmissionVerifier::new(
             self.anchor(),
             self.current_receipt_tree_closure(),
+            intent,
+            path_scratch,
+        )
+    }
+
+    pub fn begin_ref_cas_match<'path>(
+        &self,
+        intent: RawStoreRefCasIntent,
+        path_scratch: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
+    ) -> Result<RawStoreRefCasVerifier<'path>, RawStoreFormatError> {
+        RawStoreRefCasVerifier::new(
+            self.anchor(),
+            self.current_ref_tree_closure(),
+            self.ref_relation_closure(),
             intent,
             path_scratch,
         )
@@ -9087,6 +9177,416 @@ fn raw_store_receipt_domain_bound(domain: RawStoreDomainId, upper: bool) -> [u8;
     key
 }
 
+/// Authenticated outcome of matching one fresh RefCAS request against the current Ref root.
+///
+/// NotFound and Conflict retain no path bytes. Only `Ready` can continue into desired-object
+/// authorization and COW planning.
+#[cfg(feature = "raw-store-format")]
+#[derive(PartialEq, Eq)]
+pub enum RawStoreRefCasMatch<'path> {
+    Ready(RawStoreRefCowPath<'path>),
+    NotFound,
+    Conflict,
+}
+
+/// Exact current Ref root-to-leaf source for one semantically matched RefCAS.
+///
+/// This value has not yet proved that a nonzero desired object is held by the same domain. The
+/// only transition to an authorable source is `authorize_desired`, which binds both the internal
+/// claim and current Object entry.
+#[cfg(feature = "raw-store-format")]
+#[derive(PartialEq, Eq)]
+pub struct RawStoreRefCowPath<'path> {
+    relation: RawStoreRefRelationClosure,
+    intent: RawStoreRefCasIntent,
+    pages: &'path [[u8; RAW_STORE_PAGE_BYTES]],
+    target_entry_index: u16,
+    replaces_existing: bool,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl<'path> RawStoreRefCowPath<'path> {
+    pub const fn relation(&self) -> RawStoreRefRelationClosure {
+        self.relation
+    }
+
+    pub const fn intent(&self) -> RawStoreRefCasIntent {
+        self.intent
+    }
+
+    pub const fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    pub const fn target_entry_index(&self) -> usize {
+        self.target_entry_index as usize
+    }
+
+    pub const fn replaces_existing(&self) -> bool {
+        self.replaces_existing
+    }
+
+    pub fn deletes_existing(&self) -> bool {
+        self.replaces_existing && digest_is_zero(&self.intent.desired_object_id())
+    }
+
+    pub const fn proposed_anchor_generation(&self) -> u64 {
+        self.relation.anchor_generation() + 1
+    }
+
+    pub fn authorize_desired(
+        self,
+        claim: Option<RawStoreWalkedRefEntry>,
+        object: Option<RawStoreWalkedObjectEntry>,
+    ) -> Result<RawStoreAuthorizedRefCowPath<'path>, RawStoreFormatError> {
+        let desired = self.intent.desired_object_id();
+        if digest_is_zero(&desired) {
+            if claim.is_some() || object.is_some() {
+                return Err(RawStoreFormatError::InvalidEntryValue);
+            }
+            return Ok(RawStoreAuthorizedRefCowPath { path: self });
+        }
+
+        let claim = claim.ok_or(RawStoreFormatError::TreeLookupNotFound)?;
+        let object = object.ok_or(RawStoreFormatError::TreeLookupNotFound)?;
+        if self.relation.ref_root().is_empty()
+            || self.relation.object_root().is_empty()
+            || claim.root() != self.relation.ref_root()
+            || claim.domain_id() != self.intent.domain().claim_tree_domain_raw()
+            || claim.ref_key() != desired
+            || claim.object_id() != desired
+            || claim.ref_sequence() != 1
+            || object.root() != self.relation.object_root()
+            || object.object_id() != desired
+        {
+            return Err(RawStoreFormatError::InvalidEntryValue);
+        }
+        Ok(RawStoreAuthorizedRefCowPath { path: self })
+    }
+}
+
+#[cfg(feature = "raw-store-format")]
+impl core::fmt::Debug for RawStoreRefCowPath<'_> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("RawStoreRefCowPath")
+            .field("relation", &self.relation)
+            .field("intent", &self.intent)
+            .field("page_count", &self.pages.len())
+            .field("target_entry_index", &self.target_entry_index)
+            .field("replaces_existing", &self.replaces_existing)
+            .finish()
+    }
+}
+
+/// RefCAS COW source after exact desired-object authorization.
+#[cfg(feature = "raw-store-format")]
+#[derive(Debug, PartialEq, Eq)]
+pub struct RawStoreAuthorizedRefCowPath<'path> {
+    path: RawStoreRefCowPath<'path>,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreAuthorizedRefCowPath<'_> {
+    pub const fn path(&self) -> &RawStoreRefCowPath<'_> {
+        &self.path
+    }
+
+    pub const fn proposed_anchor_generation(&self) -> u64 {
+        self.path.proposed_anchor_generation()
+    }
+
+    pub const fn new_ref_sequence(&self) -> u64 {
+        self.path.proposed_anchor_generation()
+    }
+}
+
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RawStoreRefCasMatchState {
+    Ready {
+        target_entry_index: u16,
+        replaces_existing: bool,
+    },
+    NotFound,
+    Conflict,
+}
+
+/// Authenticated, bounded current-Ref descent for one RefCAS request.
+///
+/// Construction is restricted to the admitted generation. It copies the exact root-to-leaf path
+/// into caller scratch only for a semantically successful compare; all terminal failures scrub
+/// the visited pages before returning.
+#[cfg(feature = "raw-store-format")]
+pub struct RawStoreRefCasVerifier<'path> {
+    relation: RawStoreRefRelationClosure,
+    intent: RawStoreRefCasIntent,
+    pending: Option<RawStoreTreePageExpectation>,
+    path_scratch: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
+    path_page_count: usize,
+    finished: bool,
+    outcome: Option<RawStoreRefCasMatchState>,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl<'path> RawStoreRefCasVerifier<'path> {
+    fn new(
+        anchor: RawStoreAnchor,
+        ref_tree: Option<RawStoreTreeClosure>,
+        relation: RawStoreRefRelationClosure,
+        intent: RawStoreRefCasIntent,
+        path_scratch: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
+    ) -> Result<Self, RawStoreFormatError> {
+        if path_scratch.len() < RAW_STORE_TREE_PATH_MAX_PAGES {
+            return Err(RawStoreFormatError::TreeWalkCapacity);
+        }
+        path_scratch.fill([0; RAW_STORE_PAGE_BYTES]);
+        let root = RawStoreRootPair {
+            offset: anchor.ref_root_offset,
+            digest: anchor.ref_root_digest,
+        };
+        let _proposed_generation = anchor
+            .anchor_generation
+            .checked_add(1)
+            .filter(|generation| *generation != u64::MAX)
+            .ok_or(RawStoreFormatError::InvalidGeneration)?;
+        if relation.store_id() != anchor.store_id
+            || relation.anchor_generation() != anchor.anchor_generation
+            || relation.committed_capacity_bytes() != anchor.committed_capacity_bytes
+            || relation.object_root()
+                != (RawStoreRootPair {
+                    offset: anchor.object_root_offset,
+                    digest: anchor.object_root_digest,
+                })
+            || relation.ref_root() != root
+            || intent.mutation_intent().store_id() != anchor.store_id
+            || intent.mutation_intent().operation()
+                != RawStoreTransactionOperation::RefCompareExchange
+            || !matches!(
+                anchor.session_state,
+                RawStoreSessionState::Open | RawStoreSessionState::RecoveredOpen
+            )
+        {
+            return Err(RawStoreFormatError::InvalidTransaction);
+        }
+
+        let (pending, finished, outcome) = if root.is_empty() {
+            if ref_tree.is_some() {
+                return Err(RawStoreFormatError::InvalidRoot);
+            }
+            let outcome = if digest_is_zero(&intent.expected_object_id()) {
+                RawStoreRefCasMatchState::Ready {
+                    target_entry_index: 0,
+                    replaces_existing: false,
+                }
+            } else {
+                RawStoreRefCasMatchState::NotFound
+            };
+            (None, true, Some(outcome))
+        } else {
+            let tree = ref_tree.ok_or(RawStoreFormatError::InvalidRoot)?;
+            if tree.kind() != RawStoreTreeKind::Ref
+                || tree.root_offset() != root.offset()
+                || tree.root_digest() != root.digest()
+                || !offset_digest_pair_is_valid(
+                    root.offset(),
+                    root.digest(),
+                    anchor.committed_capacity_bytes,
+                    false,
+                )
+            {
+                return Err(RawStoreFormatError::InvalidRoot);
+            }
+            (
+                Some(RawStoreTreePageExpectation {
+                    offset: root.offset(),
+                    digest: root.digest(),
+                    expected_level: 0,
+                    has_expected_level: false,
+                    lower: [0; 40],
+                    has_lower: false,
+                    upper: [0; 40],
+                    has_upper: false,
+                }),
+                false,
+                None,
+            )
+        };
+        Ok(Self {
+            relation,
+            intent,
+            pending,
+            path_scratch,
+            path_page_count: 0,
+            finished,
+            outcome,
+        })
+    }
+
+    pub fn next_request(&self) -> Result<Option<RawStoreTreePageRequest>, RawStoreFormatError> {
+        if self.finished {
+            return Ok(None);
+        }
+        self.pending
+            .map(|expected| {
+                Some(RawStoreTreePageRequest {
+                    offset: expected.offset,
+                    digest: expected.digest,
+                })
+            })
+            .ok_or(RawStoreFormatError::TreeLookupWrongState)
+    }
+
+    pub fn consume(&mut self, page: &[u8]) -> Result<(), RawStoreFormatError> {
+        if self.finished {
+            return Err(RawStoreFormatError::TreeLookupWrongState);
+        }
+        let expected = self
+            .pending
+            .ok_or(RawStoreFormatError::TreeLookupWrongState)?;
+        let view = RawStoreTreePageView::parse(page, self.relation.committed_capacity_bytes())?;
+        if view.kind() != RawStoreTreeKind::Ref
+            || view.self_offset() != expected.offset
+            || !constant_time_eq::constant_time_eq_32(&view.page_digest(), &expected.digest)
+            || expected.has_expected_level && view.level() != expected.expected_level
+        {
+            return Err(RawStoreFormatError::TreeLookupOutOfOrder);
+        }
+
+        let first_key: [u8; 40] = view.entry(0)[..40]
+            .try_into()
+            .expect("validated entry has a complete key");
+        let last_key: [u8; 40] = view.entry(view.entry_count() as usize - 1)[..40]
+            .try_into()
+            .expect("validated entry has a complete key");
+        if (expected.has_lower
+            && compare_tree_keys(RawStoreTreeKind::Ref, &first_key, &expected.lower)
+                != core::cmp::Ordering::Greater)
+            || expected.has_upper && last_key != expected.upper
+        {
+            return Err(RawStoreFormatError::TreeWalkRange);
+        }
+        if self.path_page_count >= self.path_scratch.len()
+            || self.path_page_count == 0 && usize::from(view.level()) + 1 > self.path_scratch.len()
+        {
+            return Err(RawStoreFormatError::TreeWalkCapacity);
+        }
+
+        let target = self.intent.tree_key();
+        let lower_bound_index = (0..view.entry_count() as usize).find(|index| {
+            compare_tree_keys(RawStoreTreeKind::Ref, view.entry(*index), &target)
+                != core::cmp::Ordering::Less
+        });
+        if view.level() != 0 {
+            let child_index = lower_bound_index.unwrap_or(view.entry_count() as usize - 1);
+            let entry = view.entry(child_index);
+            let (has_lower, child_lower) = if child_index == 0 {
+                (expected.has_lower, expected.lower)
+            } else {
+                (
+                    true,
+                    view.entry(child_index - 1)[..40]
+                        .try_into()
+                        .expect("validated entry has a complete key"),
+                )
+            };
+            let child_upper: [u8; 40] = entry[..40]
+                .try_into()
+                .expect("validated entry has a complete key");
+            self.path_scratch[self.path_page_count].copy_from_slice(page);
+            self.path_page_count += 1;
+            self.pending = Some(RawStoreTreePageExpectation {
+                offset: read_u64(entry, 40),
+                digest: read_array(entry, 48),
+                expected_level: view.level() - 1,
+                has_expected_level: true,
+                lower: child_lower,
+                has_lower,
+                upper: child_upper,
+                has_upper: true,
+            });
+            return Ok(());
+        }
+
+        let target_entry_index = lower_bound_index.unwrap_or(view.entry_count() as usize);
+        let exact = target_entry_index < view.entry_count() as usize
+            && compare_tree_keys(
+                RawStoreTreeKind::Ref,
+                view.entry(target_entry_index),
+                &target,
+            ) == core::cmp::Ordering::Equal;
+        let outcome = if exact {
+            let entry = view.entry(target_entry_index);
+            let current_object = read_array(entry, 40);
+            let current_sequence = read_u64(entry, 72);
+            if digest_is_zero(&self.intent.expected_object_id())
+                || !constant_time_eq::constant_time_eq_32(
+                    &current_object,
+                    &self.intent.expected_object_id(),
+                )
+                || current_sequence != self.intent.expected_ref_sequence()
+                || current_sequence > self.relation.anchor_generation()
+            {
+                RawStoreRefCasMatchState::Conflict
+            } else {
+                RawStoreRefCasMatchState::Ready {
+                    target_entry_index: target_entry_index as u16,
+                    replaces_existing: true,
+                }
+            }
+        } else if digest_is_zero(&self.intent.expected_object_id()) {
+            RawStoreRefCasMatchState::Ready {
+                target_entry_index: target_entry_index as u16,
+                replaces_existing: false,
+            }
+        } else {
+            RawStoreRefCasMatchState::NotFound
+        };
+        self.path_scratch[self.path_page_count].copy_from_slice(page);
+        self.path_page_count += 1;
+        self.pending = None;
+        self.finished = true;
+        self.outcome = Some(outcome);
+        Ok(())
+    }
+
+    pub fn finish(self) -> Result<RawStoreRefCasMatch<'path>, RawStoreFormatError> {
+        if !self.finished || self.pending.is_some() {
+            return Err(RawStoreFormatError::TreeLookupWrongState);
+        }
+        match self
+            .outcome
+            .ok_or(RawStoreFormatError::TreeLookupWrongState)?
+        {
+            RawStoreRefCasMatchState::Ready {
+                target_entry_index,
+                replaces_existing,
+            } => {
+                let page_count = self.path_page_count;
+                Ok(RawStoreRefCasMatch::Ready(RawStoreRefCowPath {
+                    relation: self.relation,
+                    intent: self.intent,
+                    pages: &self.path_scratch[..page_count],
+                    target_entry_index,
+                    replaces_existing,
+                }))
+            }
+            RawStoreRefCasMatchState::NotFound => {
+                for page in self.path_scratch[..self.path_page_count].iter_mut() {
+                    page.fill(0);
+                }
+                Ok(RawStoreRefCasMatch::NotFound)
+            }
+            RawStoreRefCasMatchState::Conflict => {
+                for page in self.path_scratch[..self.path_page_count].iter_mut() {
+                    page.fill(0);
+                }
+                Ok(RawStoreRefCasMatch::Conflict)
+            }
+        }
+    }
+}
+
 /// One borrowed Ref leaf slice containing only the exact internal claims for one base domain.
 ///
 /// The caller must keep the supplied page stable while using this view. The entries are data
@@ -12174,11 +12674,7 @@ mod tests {
             ..reference
         };
         assert_eq!(
-            ledger.observe_current_ref_relation(
-                future_reference,
-                looked_up_object,
-                Some(claim),
-            ),
+            ledger.observe_current_ref_relation(future_reference, looked_up_object, Some(claim),),
             Err(RawStoreFormatError::PhysicalPageClaimMismatch)
         );
         assert_eq!(ledger.observed_current_ref_bindings, 0);
@@ -13285,6 +13781,228 @@ mod tests {
             missing.consume(&second),
             Err(RawStoreFormatError::TreeLookupNotFound)
         );
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn ref_cas_match_retains_only_success_path_and_requires_exact_desired_claim() {
+        const CAPACITY: u64 = 16 * 1024 * 1024;
+        const SEGMENTS: usize = 15;
+        let domain = RawStoreDomainId::new(7).unwrap();
+        let current_object = [0x31; 32];
+        let desired_object = [0x41; 32];
+        let ref_key = [0x21; 32];
+        let root_offset = RAW_STORE_ARENA_OFFSET + 5 * RAW_STORE_PAGE_BYTES as u64;
+        let mut entries = [0u8; 160];
+        entries[..80].copy_from_slice(&ref_entry(domain.raw(), ref_key, current_object, 9));
+        entries[80..].copy_from_slice(&ref_entry(
+            domain.claim_tree_domain_raw(),
+            current_object,
+            current_object,
+            1,
+        ));
+        let root = tree_page_at(RawStoreTreeKind::Ref, 0, root_offset, None, &entries);
+        let (_, closure) = walk_single_tree_page(RawStoreTreeKind::Ref, &root);
+        let mut anchor = committed_anchor(9);
+        anchor.ref_root_offset = root_offset;
+        anchor.ref_root_digest = closure.root_digest();
+        let relation = RawStoreRefRelationClosure {
+            store_id: anchor.store_id,
+            anchor_generation: anchor.anchor_generation,
+            committed_capacity_bytes: CAPACITY,
+            object_root: RawStoreRootPair {
+                offset: anchor.object_root_offset,
+                digest: anchor.object_root_digest,
+            },
+            ref_root: RawStoreRootPair {
+                offset: root_offset,
+                digest: closure.root_digest(),
+            },
+            business_ref_count: 1,
+            object_claim_count: 1,
+            logical_charged_bytes: 2 * RAW_STORE_PAGE_BYTES as u64,
+        };
+        let intent = RawStoreRefCasIntent::new(
+            anchor.store_id,
+            domain,
+            1,
+            ref_key,
+            current_object,
+            9,
+            desired_object,
+        )
+        .unwrap();
+        let mut path_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let mut verifier =
+            RawStoreRefCasVerifier::new(anchor, Some(closure), relation, intent, &mut path_scratch)
+                .unwrap();
+        assert_eq!(
+            verifier.next_request().unwrap().unwrap().offset(),
+            root_offset
+        );
+        verifier.consume(&root).unwrap();
+        let path = match verifier.finish().unwrap() {
+            RawStoreRefCasMatch::Ready(path) => path,
+            _ => panic!("exact current value must match"),
+        };
+        assert_eq!(path.page_count(), 1);
+        assert_eq!(path.target_entry_index(), 0);
+        assert!(path.replaces_existing());
+        assert_eq!(path.proposed_anchor_generation(), 10);
+        let desired_claim = RawStoreWalkedRefEntry {
+            root: relation.ref_root(),
+            domain_id: domain.claim_tree_domain_raw(),
+            ref_key: desired_object,
+            object_id: desired_object,
+            ref_sequence: 1,
+        };
+        let desired_entry = RawStoreWalkedObjectEntry {
+            root: relation.object_root(),
+            object_id: desired_object,
+            header_offset: RAW_STORE_ARENA_OFFSET + 20 * RAW_STORE_PAGE_BYTES as u64,
+            payload_bytes: 0,
+            record_pages: 2,
+            header_digest: [0x51; 32],
+        };
+        let wrong_claim = RawStoreWalkedRefEntry {
+            domain_id: RawStoreDomainId::new(8).unwrap().claim_tree_domain_raw(),
+            ..desired_claim
+        };
+        assert!(matches!(
+            path.authorize_desired(Some(wrong_claim), Some(desired_entry)),
+            Err(RawStoreFormatError::InvalidEntryValue)
+        ));
+
+        let mut authorized_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let mut verifier = RawStoreRefCasVerifier::new(
+            anchor,
+            Some(closure),
+            relation,
+            intent,
+            &mut authorized_scratch,
+        )
+        .unwrap();
+        verifier.consume(&root).unwrap();
+        let path = match verifier.finish().unwrap() {
+            RawStoreRefCasMatch::Ready(path) => path,
+            _ => unreachable!(),
+        };
+        let authorized = path
+            .authorize_desired(Some(desired_claim), Some(desired_entry))
+            .unwrap();
+        assert_eq!(authorized.new_ref_sequence(), 10);
+
+        let conflict_intent = RawStoreRefCasIntent::new(
+            anchor.store_id,
+            domain,
+            2,
+            ref_key,
+            [0x32; 32],
+            9,
+            desired_object,
+        )
+        .unwrap();
+        let mut conflict_scratch = [[0xa5u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let mut conflict = RawStoreRefCasVerifier::new(
+            anchor,
+            Some(closure),
+            relation,
+            conflict_intent,
+            &mut conflict_scratch,
+        )
+        .unwrap();
+        conflict.consume(&root).unwrap();
+        assert!(matches!(
+            conflict.finish().unwrap(),
+            RawStoreRefCasMatch::Conflict
+        ));
+        assert!(conflict_scratch
+            .iter()
+            .all(|page| *page == [0; RAW_STORE_PAGE_BYTES]));
+
+        let missing_intent = RawStoreRefCasIntent::new(
+            anchor.store_id,
+            domain,
+            3,
+            [0x22; 32],
+            current_object,
+            9,
+            desired_object,
+        )
+        .unwrap();
+        let mut missing_scratch = [[0xa5u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let mut missing = RawStoreRefCasVerifier::new(
+            anchor,
+            Some(closure),
+            relation,
+            missing_intent,
+            &mut missing_scratch,
+        )
+        .unwrap();
+        missing.consume(&root).unwrap();
+        assert!(matches!(
+            missing.finish().unwrap(),
+            RawStoreRefCasMatch::NotFound
+        ));
+        assert!(missing_scratch
+            .iter()
+            .all(|page| *page == [0; RAW_STORE_PAGE_BYTES]));
+
+        let tombstone_intent = RawStoreRefCasIntent::new(
+            anchor.store_id,
+            domain,
+            4,
+            ref_key,
+            current_object,
+            9,
+            [0; 32],
+        )
+        .unwrap();
+        let mut tombstone_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let mut tombstone = RawStoreRefCasVerifier::new(
+            anchor,
+            Some(closure),
+            relation,
+            tombstone_intent,
+            &mut tombstone_scratch,
+        )
+        .unwrap();
+        tombstone.consume(&root).unwrap();
+        let tombstone_path = match tombstone.finish().unwrap() {
+            RawStoreRefCasMatch::Ready(path) => path,
+            _ => unreachable!(),
+        };
+        assert!(tombstone_path.deletes_existing());
+        assert!(tombstone_path.authorize_desired(None, None).is_ok());
+
+        let mut empty_anchor = formatter_anchor();
+        empty_anchor.session_state = RawStoreSessionState::Open;
+        empty_anchor.anchor_generation = 2;
+        let create_intent = RawStoreRefCasIntent::new(
+            empty_anchor.store_id,
+            domain,
+            5,
+            ref_key,
+            [0; 32],
+            0,
+            desired_object,
+        )
+        .unwrap();
+        let mut ledger = [RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+        let admitted = admitted_for_receipt_layout(empty_anchor, &mut ledger, None);
+        let mut empty_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let create = admitted
+            .begin_ref_cas_match(create_intent, &mut empty_scratch)
+            .unwrap()
+            .finish()
+            .unwrap();
+        let create_path = match create {
+            RawStoreRefCasMatch::Ready(path) => path,
+            _ => unreachable!(),
+        };
+        assert_eq!(create_path.page_count(), 0);
+        assert!(!create_path.replaces_existing());
+        assert_eq!(create_path.proposed_anchor_generation(), 3);
     }
 
     #[cfg(feature = "raw-store-format")]

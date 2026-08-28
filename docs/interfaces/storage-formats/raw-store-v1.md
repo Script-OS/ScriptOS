@@ -345,6 +345,12 @@ admitted owner并重新核对全部字段，不能接受调用方重建的“fre
 lower bound与exact upper bound；目标大于root maximum时选择最末child，小于minimum时选择首child。Fresh
 路径固定leaf内lower-bound index及是否替换同domain旧receipt；Replay/Stale不得留下可交给author的路径。
 
+RefCAS在Receipt admission之后另做一次current Ref root认证下降，但不重复读取同一Ref路径。request fields与
+mutation digest保存在同一typed intent；下降按exact `(base domain, ref key)`保留最多8页路径，并由leaf事实
+直接分类Ready/NotFound/Conflict。失败清除路径；Ready source若desired非零，还必须绑定同一current Ref root
+的exact internal claim与同一current Object root的exact object entry，desired为零则禁止携带这两个fact。
+只有完成该绑定的source能进入Ref COW shape，caller不能提供target index、current value或new sequence。
+
 Receipt COW在任何物理placement之前先关闭terminal与tree shape。terminal输入只能是ObjectPut New/
 Deduplicated、RefCAS success(new nonzero sequence)、ObjectRelease success(page-aligned domain charge)、或
 RefCAS/ObjectRelease的NotFound/Conflict；RefCAS成功sequence固定取proposed anchor generation，由核心派生
