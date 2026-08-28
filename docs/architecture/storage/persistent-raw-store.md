@@ -319,13 +319,25 @@ receipt编码、C3四项role→domain映射，并使ReadyContract与machine Endp
   store id、format revision、logical block bytes、committed/live capacity、anchor generation、session
   sequence、Open/RecoveredOpen、unclean recovery count、root digests和空间统计；不含physical LBA。
 - `ReadObjectRange`：descriptor=`object_id[4] + object_offset + requested_bytes + buffer_offset`，一个 RW
-  Borrow Buffer。单次最多64 KiB；成功仅在所覆盖payload page digest、object header digest和完整
-  object identity均可验证，并且调用domain持有exact object claim时复制，回复
-  `[total_object_bytes, copied_bytes]`。知道全局content hash本身不授予跨domain读取权。
+  Borrow Buffer。单次最多64 KiB；provider先从长期generation owner保存的current Ref/Object tree closure
+  分别完成同domain internal claim与Object entry的exact lookup，再把entry绑定到exact header。即使只请求
+  一个区间，也必须顺序验证对象全部payload page digest、zero tail与whole-object id；最多把命中的64 KiB
+  暂存在provider-private scratch，全部验证成功并再次核对调用者Buffer local window以后才一次复制。任何失败
+  都不得改变调用者Buffer。`object_offset == total_object_bytes`成功复制0 bytes，超过末尾则是
+  `InvalidRequest`。回复`[total_object_bytes, copied_bytes]`。知道全局content hash本身不授予跨domain读取权。
 - `ReadRef`：descriptor=`ref_key[4] + buffer_offset`，一个 RW Borrow Buffer。成功写入固定
-  `RawStoreRefObservation(object_id, ref_sequence)`，回复`[ref_sequence, observation_bytes]`。
+  `RawStoreRefObservation(object_id, ref_sequence)`，回复`[ref_sequence, observation_bytes]`。lookup key固定为
+  `(caller domain, ref_key)`；返回fact必须绑定长期owner的current Ref root并且是低63位business domain，
+  internal claim永远不能通过这个接口投影。该generation的完整relation closure已经证明每个business Ref都有
+  同域claim，读取路径不得用可漂移反向缓存替代这个closure。
 - `DescribeCapacity`：零 attachment，成功回复`[committed_capacity_bytes, charged_bytes]`。调用方只能
   看到自己domain的charge；system/others/own聚合由上层空间服务生成。
+
+长期generation owner必须保留mount时已经关闭的current Object/Ref tree exact closure，包括root、页/leaf
+计数与canonical首尾key；运行时lookup不得由root pair临时伪造一个缺失range证据的closure，也不得重用base
+tree。closure、entry、header、payload与staged bytes都只是authority-free data fact，调用者身份、Buffer
+custody、I/O Endpoint和最终Reply仍由同一个长期service owner联合持有。这个纯读取机制切片不发布Ready；
+只有十条operation全部装入该owner并通过同一Ready联合门以后，才能开放Endpoint。
 
 ### 5.2 不可变对象流
 

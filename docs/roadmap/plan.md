@@ -3390,6 +3390,20 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   改生产算法，只补exact fixture锁定首个data page、segment最后一页整页贴边、少一byte、跨segment和u64
   overflow；同时以`41 * 49^7`锁定v1最大八层Allocation tree恰好接受，增加一个segment必须返回
   `TreeTooDeep`。这两项保持为provisioner测试证据，不进入mount authority或格式字段。
+- **Decision / Progress（2026-08-29，按需读取的完整认证与零部分发布）**：长期generation owner保留mount时已关闭的
+  current Object/Ref tree closure，运行时lookup不能只凭root pair补造缺失page/leaf/key-range的临时fact。
+  `ReadObjectRange`先证明caller domain的exact internal claim，再绑定current Object entry与header；即使只读
+  一个区间也验证最多256 KiB的全部payload、zero tail和whole-object id，只将命中的最多64 KiB写入provider
+  private staging scratch。全部成功并重新核对caller Buffer local window以后才一次复制，失败不得产生部分
+  client-visible bytes。`ReadRef`只把同一current Ref closure中的exact低63位business Ref转成observation，
+  internal claim不外泄。shared core现已让physical ledger保存closed tree closure并在BootSession晋升中保留
+  Object/Ref closure；`RawStoreObjectRangeVerifier`联合relation、domain claim、Object entry/header和全量
+  payload验证，仅暴露借用的staged prefix且drop清零，late-page corruption、跨页range、EOF零复制、超限与
+  domain/root漂移均有负例；business Ref binding也保存store/generation/root/domain identity。formal shared
+  177、packaging 33、runtime-native 3、system-services 22项测试及host/cross/ELF/debt门通过；Native package
+  revision为`5d5efab34838752aaf04afdbedf9b9847ccab0b37fa9a70a08d1dc01dbcabfdc`、image为573440 bytes、
+  mapping仍为`3,4`。本机制切片仍不接caller Buffer或发布Ready；十项operation继续要求由同一个长期owner
+  一次切换。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

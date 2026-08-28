@@ -473,6 +473,20 @@ committed capacity、current Object/Ref root、business entry count、claim coun
 双零count/charge。该closure完成以前，promoted owner仍只能返回`ServiceUnavailable`，不得发布Ready。
 Release时的反向扫描同样以实际business Ref tree为authority，不能用未验证的内存计数绕过。
 
+admitted generation必须继续保存mount时完成的current Object/Ref tree closure，而不只保存root pair。
+closure包含exact root、page/leaf count与canonical first/last key，使运行时exact lookup只能从已证明的当前key
+区间开始；base tree、调用方拼出的root pair或缺失range的临时fact都不能作为查询输入。BootSession只改
+Allocation root时，Object/Ref closure随同唯一ledger原样晋升；后续mutation生成新root时必须由同一COW事务
+产生并安装新的完整closure。
+
+按需对象读取先用current Ref closure命中`(caller_domain | 2^63, object_id)`并验证canonical claim，再用
+current Object closure命中exact Object entry。entry与header必须在object id、header offset/digest、payload
+bytes、record pages及generation范围上全等。v1对象最多256 KiB，所以range读取仍顺序验证全部payload页、末页
+zero tail和whole-object id；只把请求交集写入最多64 KiB的provider-private staging scratch。完整验证结束前
+不得写调用者Buffer，随后还必须重新验证Buffer mapping/custody，才可一次复制并回复。offset等于对象长度
+得到零字节成功，offset大于长度拒绝。`ReadRef`只能把current Ref closure中exact低63位domain的business
+entry转成observation；internal claim不属于client-visible Ref。上述fact均不授予I/O、Buffer或Ready authority。
+
 Receipt/transaction关系门也已进入共享核心。完整current Receipt root walk签发root-bound typed entry；
 ledger只在Receipt tree closure完成后消费exact一项，并核对selected transaction的domain、operation id、
 request digest、ObjectPut/RefCAS/ObjectRelease kind与current anchor generation。current/base Receipt root相同意味着本代

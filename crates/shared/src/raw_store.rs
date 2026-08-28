@@ -11,6 +11,7 @@ pub const RAW_STORE_FORMAT_VERSION: u16 = 1;
 pub const RAW_STORE_PAGE_BYTES: usize = 4096;
 pub const RAW_STORE_SEGMENT_BYTES: u64 = 1024 * 1024;
 pub const RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES: u64 = 256 * 1024;
+pub const RAW_STORE_MAX_TRANSFER_BYTES: u64 = 64 * 1024;
 pub const RAW_STORE_INTERNAL_CLAIM_DOMAIN_BIT: u64 = 1 << 63;
 /// Current authority-free physical-ledger scratch bytes per committed segment. This is a SYSTEM
 /// root package mechanism value, not an on-disk field or format capacity limit.
@@ -2413,6 +2414,7 @@ struct RawStoreTreeClaimProgress {
     observed_pages: u64,
     observed_leaves: u64,
     closed: bool,
+    closure: Option<RawStoreTreeClosure>,
 }
 
 #[cfg(feature = "raw-store-format")]
@@ -2424,6 +2426,7 @@ impl RawStoreTreeClaimProgress {
             observed_pages: 0,
             observed_leaves: 0,
             closed: root.is_empty(),
+            closure: None,
         }
     }
 
@@ -2458,6 +2461,7 @@ impl RawStoreTreeClaimProgress {
             return Err(RawStoreFormatError::IncompletePhysicalPageClaims);
         }
         self.closed = true;
+        self.closure = Some(tree);
         Ok(())
     }
 }
@@ -2638,6 +2642,77 @@ impl RawStoreRefRelationClosure {
     pub const fn logical_charged_bytes(self) -> u64 {
         self.logical_charged_bytes
     }
+
+    pub fn bind_business_ref(
+        self,
+        domain: RawStoreDomainId,
+        reference: RawStoreWalkedRefEntry,
+    ) -> Result<RawStoreVerifiedRefRead, RawStoreFormatError> {
+        if reference.root() != self.ref_root
+            || reference.domain_id() != domain.raw()
+            || reference.ref_key() == [0; 32]
+            || reference.object_id() == [0; 32]
+            || reference.ref_sequence() == 0
+        {
+            return Err(RawStoreFormatError::InvalidEntryValue);
+        }
+        Ok(RawStoreVerifiedRefRead {
+            store_id: self.store_id,
+            anchor_generation: self.anchor_generation,
+            ref_root: self.ref_root,
+            domain,
+            ref_key: reference.ref_key(),
+            object_id: reference.object_id(),
+            ref_sequence: reference.ref_sequence(),
+        })
+    }
+}
+
+/// One current-generation business Ref proven against the exact mounted Ref root.
+///
+/// It is an authority-free observation. In particular, it cannot authorize access to the
+/// referenced object without the separate same-domain internal claim lookup.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreVerifiedRefRead {
+    store_id: [u8; 32],
+    anchor_generation: u64,
+    ref_root: RawStoreRootPair,
+    domain: RawStoreDomainId,
+    ref_key: [u8; 32],
+    object_id: [u8; 32],
+    ref_sequence: u64,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreVerifiedRefRead {
+    pub const fn store_id(self) -> [u8; 32] {
+        self.store_id
+    }
+
+    pub const fn anchor_generation(self) -> u64 {
+        self.anchor_generation
+    }
+
+    pub const fn ref_root(self) -> RawStoreRootPair {
+        self.ref_root
+    }
+
+    pub const fn domain(self) -> RawStoreDomainId {
+        self.domain
+    }
+
+    pub const fn ref_key(self) -> [u8; 32] {
+        self.ref_key
+    }
+
+    pub const fn object_id(self) -> [u8; 32] {
+        self.object_id
+    }
+
+    pub const fn ref_sequence(self) -> u64 {
+        self.ref_sequence
+    }
 }
 
 #[cfg(feature = "raw-store-format")]
@@ -2715,6 +2790,14 @@ impl RawStoreAdmittedGeneration<'_> {
             object_claim_count: self.physical.observed_current_object_claims,
             logical_charged_bytes: self.physical.logical_claimed_bytes,
         }
+    }
+
+    pub const fn current_object_tree_closure(&self) -> Option<RawStoreTreeClosure> {
+        self.physical.current_trees[raw_store_tree_index(RawStoreTreeKind::Object)].closure
+    }
+
+    pub const fn current_ref_tree_closure(&self) -> Option<RawStoreTreeClosure> {
+        self.physical.current_trees[raw_store_tree_index(RawStoreTreeKind::Ref)].closure
     }
 }
 
@@ -4314,6 +4397,7 @@ fn promote_raw_store_boot_session(
             observed_pages: allocation_pages,
             observed_leaves: allocation_leaves,
             closed: true,
+            closure: None,
         };
     physical.base_trees = old_current_trees;
     physical.expected_current_object_records = old_expected_object_records;
@@ -5789,6 +5873,209 @@ impl<'header> RawStoreObjectRecordVerifier<'header> {
             payload_page_count: self.header.payload_page_count(),
             created_anchor_generation: self.header.created_anchor_generation(),
         })
+    }
+}
+
+/// Full-object verifier for one caller-requested byte range.
+///
+/// Requested bytes are copied only into caller-provided provider-private scratch. The returned
+/// view cannot exist after the verifier is dropped, and drop scrubs every staged byte. Buffer
+/// authority and the final client-visible copy remain responsibilities of the service owner.
+#[cfg(feature = "raw-store-format")]
+pub struct RawStoreObjectRangeVerifier<'header, 'output> {
+    relation: RawStoreRefRelationClosure,
+    domain: RawStoreDomainId,
+    record: RawStoreObjectRecordVerifier<'header>,
+    object_offset: u64,
+    range_end: u64,
+    next_payload_offset: u64,
+    copied_bytes: usize,
+    output: &'output mut [u8],
+}
+
+#[cfg(feature = "raw-store-format")]
+impl<'header, 'output> RawStoreObjectRangeVerifier<'header, 'output> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        relation: RawStoreRefRelationClosure,
+        domain: RawStoreDomainId,
+        claim: RawStoreWalkedRefEntry,
+        object: RawStoreWalkedObjectEntry,
+        header: RawStoreObjectHeaderView<'header>,
+        object_offset: u64,
+        requested_bytes: u64,
+        output: &'output mut [u8],
+    ) -> Result<Self, RawStoreFormatError> {
+        let record_bytes = u64::from(header.record_pages())
+            .checked_mul(RAW_STORE_PAGE_BYTES as u64)
+            .ok_or(RawStoreFormatError::InvalidObjectHeader)?;
+        let record_end = header
+            .self_offset()
+            .checked_add(record_bytes)
+            .ok_or(RawStoreFormatError::InvalidObjectHeader)?;
+        if relation.object_root().is_empty()
+            || relation.ref_root().is_empty()
+            || object.root() != relation.object_root()
+            || claim.root() != relation.ref_root()
+            || claim.domain_id() != domain.claim_tree_domain_raw()
+            || claim.ref_key() != object.object_id()
+            || claim.object_id() != object.object_id()
+            || claim.ref_sequence() != 1
+            || object.header_offset() != header.self_offset()
+            || object.object_id() != header.object_id()
+            || object.payload_bytes() != header.payload_bytes()
+            || object.record_pages() != header.record_pages()
+            || !constant_time_eq::constant_time_eq_32(
+                &object.header_digest(),
+                &header.page_digest(),
+            )
+            || header.created_anchor_generation() > relation.anchor_generation()
+            || record_end > relation.committed_capacity_bytes()
+        {
+            return Err(RawStoreFormatError::InvalidObjectHeader);
+        }
+        if requested_bytes == 0
+            || requested_bytes > RAW_STORE_MAX_TRANSFER_BYTES
+            || object_offset > header.payload_bytes()
+        {
+            return Err(RawStoreFormatError::InvalidObjectPayload);
+        }
+        let range_end = core::cmp::min(
+            object_offset
+                .checked_add(requested_bytes)
+                .ok_or(RawStoreFormatError::InvalidObjectPayload)?,
+            header.payload_bytes(),
+        );
+        let copied_bytes = range_end - object_offset;
+        if copied_bytes > output.len() as u64 {
+            return Err(RawStoreFormatError::InvalidObjectPayload);
+        }
+        Ok(Self {
+            relation,
+            domain,
+            record: RawStoreObjectRecordVerifier::new(header),
+            object_offset,
+            range_end,
+            next_payload_offset: 0,
+            copied_bytes: 0,
+            output,
+        })
+    }
+
+    pub fn next_request(&self) -> Option<RawStoreObjectPageRequest> {
+        self.record.next_request()
+    }
+
+    pub fn consume(&mut self, offset: u64, page: &[u8]) -> Result<(), RawStoreFormatError> {
+        let expected = self
+            .record
+            .next_request()
+            .ok_or(RawStoreFormatError::IncompleteObject)?;
+        if offset != expected.offset() {
+            return Err(RawStoreFormatError::ObjectPageOutOfOrder);
+        }
+        let page_start = self.next_payload_offset;
+        let next_payload_offset = page_start
+            .checked_add(RAW_STORE_PAGE_BYTES as u64)
+            .ok_or(RawStoreFormatError::InvalidObjectPayload)?;
+        let page_end = core::cmp::min(next_payload_offset, self.record.header.payload_bytes());
+        let copy_start = core::cmp::max(page_start, self.object_offset);
+        let copy_end = core::cmp::min(page_end, self.range_end);
+        let copy_plan = if copy_start < copy_end {
+            let source_start = usize::try_from(copy_start - page_start)
+                .map_err(|_| RawStoreFormatError::InvalidObjectPayload)?;
+            let copy_bytes = usize::try_from(copy_end - copy_start)
+                .map_err(|_| RawStoreFormatError::InvalidObjectPayload)?;
+            let destination_end = self
+                .copied_bytes
+                .checked_add(copy_bytes)
+                .ok_or(RawStoreFormatError::InvalidObjectPayload)?;
+            let source_end = source_start
+                .checked_add(copy_bytes)
+                .ok_or(RawStoreFormatError::InvalidObjectPayload)?;
+            if source_end > page.len() || destination_end > self.output.len() {
+                return Err(RawStoreFormatError::InvalidObjectPayload);
+            }
+            Some((source_start, source_end, destination_end))
+        } else {
+            None
+        };
+
+        // No fallible staging work remains after the whole-object verifier advances.
+        self.record.consume(offset, page)?;
+        if let Some((source_start, source_end, destination_end)) = copy_plan {
+            self.output[self.copied_bytes..destination_end]
+                .copy_from_slice(&page[source_start..source_end]);
+            self.copied_bytes = destination_end;
+        }
+        self.next_payload_offset = next_payload_offset;
+        Ok(())
+    }
+
+    pub fn finish(&self) -> Result<RawStoreVerifiedObjectRange<'_>, RawStoreFormatError> {
+        let object = self.record.finish()?;
+        let expected_bytes = usize::try_from(self.range_end - self.object_offset)
+            .map_err(|_| RawStoreFormatError::InvalidObjectPayload)?;
+        if self.copied_bytes != expected_bytes {
+            return Err(RawStoreFormatError::IncompleteObject);
+        }
+        Ok(RawStoreVerifiedObjectRange {
+            store_id: self.relation.store_id(),
+            anchor_generation: self.relation.anchor_generation(),
+            domain: self.domain,
+            object,
+            object_offset: self.object_offset,
+            bytes: &self.output[..self.copied_bytes],
+        })
+    }
+}
+
+#[cfg(feature = "raw-store-format")]
+impl Drop for RawStoreObjectRangeVerifier<'_, '_> {
+    fn drop(&mut self) {
+        self.output[..self.copied_bytes].fill(0);
+    }
+}
+
+/// Fully verified bytes staged for one object-range reply. This view grants no Buffer authority.
+#[cfg(feature = "raw-store-format")]
+pub struct RawStoreVerifiedObjectRange<'output> {
+    store_id: [u8; 32],
+    anchor_generation: u64,
+    domain: RawStoreDomainId,
+    object: RawStoreObjectClosure,
+    object_offset: u64,
+    bytes: &'output [u8],
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreVerifiedObjectRange<'_> {
+    pub const fn store_id(&self) -> [u8; 32] {
+        self.store_id
+    }
+
+    pub const fn anchor_generation(&self) -> u64 {
+        self.anchor_generation
+    }
+
+    pub const fn domain(&self) -> RawStoreDomainId {
+        self.domain
+    }
+
+    pub const fn object(&self) -> RawStoreObjectClosure {
+        self.object
+    }
+
+    pub const fn object_offset(&self) -> u64 {
+        self.object_offset
+    }
+
+    pub const fn total_object_bytes(&self) -> u64 {
+        self.object.payload_bytes()
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        self.bytes
     }
 }
 
@@ -8795,6 +9082,8 @@ mod tests {
             relations.logical_charged_bytes(),
             2 * RAW_STORE_PAGE_BYTES as u64
         );
+        assert_eq!(admitted.current_object_tree_closure(), Some(object_closure));
+        assert_eq!(admitted.current_ref_tree_closure(), Some(ref_closure));
         assert_eq!(closure.store_id(), proposed.store_id);
         assert_eq!(closure.anchor_generation(), proposed.anchor_generation);
         assert_eq!(closure.transaction_offset(), transaction_offset);
@@ -8899,6 +9188,8 @@ mod tests {
             promoted_relations.logical_charged_bytes(),
             2 * RAW_STORE_PAGE_BYTES as u64
         );
+        assert_eq!(promoted.current_object_tree_closure(), Some(object_closure));
+        assert_eq!(promoted.current_ref_tree_closure(), Some(ref_closure));
         assert_eq!(promoted.physical.active_anchor_index, 0);
         assert_eq!(
             promoted.physical.selected_transaction_offset,
@@ -9235,6 +9526,292 @@ mod tests {
         assert_eq!(
             verifier.finish(),
             Err(RawStoreFormatError::InvalidObjectPayload)
+        );
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn object_range_requires_exact_claim_and_full_identity_before_exposing_staging() {
+        const CAPACITY: u64 = 16 * 1024 * 1024;
+        let header_offset = RAW_STORE_ARENA_OFFSET + 80 * RAW_STORE_PAGE_BYTES as u64;
+        let mut first = [0u8; RAW_STORE_PAGE_BYTES];
+        for (index, byte) in first.iter_mut().enumerate() {
+            *byte = index as u8;
+        }
+        let mut second = [0u8; RAW_STORE_PAGE_BYTES];
+        second[..32].fill(0x71);
+        let pages = [first, second];
+        let object_id = object_id_for_pages(4128, &pages);
+        let header_page = object_header_page(header_offset, 4128, &pages, object_id);
+        let header = RawStoreObjectHeaderView::parse(&header_page, CAPACITY).unwrap();
+        let object_root = RawStoreRootPair {
+            offset: RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64,
+            digest: [0x41; 32],
+        };
+        let ref_root = RawStoreRootPair {
+            offset: RAW_STORE_ARENA_OFFSET + 2 * RAW_STORE_PAGE_BYTES as u64,
+            digest: [0x42; 32],
+        };
+        let domain = RawStoreDomainId::new(7).unwrap();
+        let relation = RawStoreRefRelationClosure {
+            store_id: [0x31; 32],
+            anchor_generation: 9,
+            committed_capacity_bytes: CAPACITY,
+            object_root,
+            ref_root,
+            business_ref_count: 1,
+            object_claim_count: 1,
+            logical_charged_bytes: 3 * RAW_STORE_PAGE_BYTES as u64,
+        };
+        let object = RawStoreWalkedObjectEntry {
+            root: object_root,
+            object_id,
+            header_offset,
+            payload_bytes: 4128,
+            record_pages: 3,
+            header_digest: header.page_digest(),
+        };
+        let claim = RawStoreWalkedRefEntry {
+            root: ref_root,
+            domain_id: domain.claim_tree_domain_raw(),
+            ref_key: object_id,
+            object_id,
+            ref_sequence: 1,
+        };
+        let mut staging = [0xa5u8; 64];
+        {
+            let mut verifier = RawStoreObjectRangeVerifier::new(
+                relation,
+                domain,
+                claim,
+                object,
+                header,
+                4080,
+                32,
+                &mut staging,
+            )
+            .unwrap();
+            let first_request = verifier.next_request().unwrap();
+            verifier.consume(first_request.offset(), &pages[0]).unwrap();
+            let second_request = verifier.next_request().unwrap();
+            verifier
+                .consume(second_request.offset(), &pages[1])
+                .unwrap();
+            assert_eq!(verifier.next_request(), None);
+            let verified = verifier.finish().unwrap();
+            assert_eq!(verified.store_id(), relation.store_id());
+            assert_eq!(verified.anchor_generation(), 9);
+            assert_eq!(verified.domain(), domain);
+            assert_eq!(verified.object().object_id(), object_id);
+            assert_eq!(verified.object_offset(), 4080);
+            assert_eq!(verified.total_object_bytes(), 4128);
+            assert_eq!(&verified.bytes()[..16], &pages[0][4080..]);
+            assert_eq!(&verified.bytes()[16..], &pages[1][..16]);
+        }
+        assert_eq!(&staging[..32], &[0; 32]);
+        assert_eq!(&staging[32..], &[0xa5; 32]);
+
+        let wrong_domain_claim = RawStoreWalkedRefEntry {
+            domain_id: RawStoreDomainId::new(8).unwrap().claim_tree_domain_raw(),
+            ..claim
+        };
+        assert!(matches!(
+            RawStoreObjectRangeVerifier::new(
+                relation,
+                domain,
+                wrong_domain_claim,
+                object,
+                header,
+                0,
+                1,
+                &mut staging,
+            ),
+            Err(RawStoreFormatError::InvalidObjectHeader)
+        ));
+        assert!(matches!(
+            RawStoreObjectRangeVerifier::new(
+                relation,
+                domain,
+                claim,
+                object,
+                header,
+                4129,
+                1,
+                &mut staging,
+            ),
+            Err(RawStoreFormatError::InvalidObjectPayload)
+        ));
+        assert!(matches!(
+            RawStoreObjectRangeVerifier::new(
+                relation,
+                domain,
+                claim,
+                object,
+                header,
+                0,
+                RAW_STORE_MAX_TRANSFER_BYTES + 1,
+                &mut staging,
+            ),
+            Err(RawStoreFormatError::InvalidObjectPayload)
+        ));
+
+        let before_eof_read = staging;
+        {
+            let mut verifier = RawStoreObjectRangeVerifier::new(
+                relation,
+                domain,
+                claim,
+                object,
+                header,
+                4128,
+                1,
+                &mut staging,
+            )
+            .unwrap();
+            verifier
+                .consume(verifier.next_request().unwrap().offset(), &pages[0])
+                .unwrap();
+            verifier
+                .consume(verifier.next_request().unwrap().offset(), &pages[1])
+                .unwrap();
+            let verified = verifier.finish().unwrap();
+            assert_eq!(verified.object_offset(), 4128);
+            assert!(verified.bytes().is_empty());
+        }
+        assert_eq!(staging, before_eof_read);
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn object_range_rejects_late_payload_drift_and_scrubs_verified_prefix() {
+        const CAPACITY: u64 = 16 * 1024 * 1024;
+        let header_offset = RAW_STORE_ARENA_OFFSET + 90 * RAW_STORE_PAGE_BYTES as u64;
+        let first = [0x21u8; RAW_STORE_PAGE_BYTES];
+        let mut second = [0u8; RAW_STORE_PAGE_BYTES];
+        second[0] = 0x31;
+        let pages = [first, second];
+        let object_id = object_id_for_pages(4097, &pages);
+        let header_page = object_header_page(header_offset, 4097, &pages, object_id);
+        let header = RawStoreObjectHeaderView::parse(&header_page, CAPACITY).unwrap();
+        let object_root = RawStoreRootPair {
+            offset: RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64,
+            digest: [0x51; 32],
+        };
+        let ref_root = RawStoreRootPair {
+            offset: RAW_STORE_ARENA_OFFSET + 2 * RAW_STORE_PAGE_BYTES as u64,
+            digest: [0x52; 32],
+        };
+        let domain = RawStoreDomainId::new(11).unwrap();
+        let relation = RawStoreRefRelationClosure {
+            store_id: [0x53; 32],
+            anchor_generation: 9,
+            committed_capacity_bytes: CAPACITY,
+            object_root,
+            ref_root,
+            business_ref_count: 0,
+            object_claim_count: 1,
+            logical_charged_bytes: 3 * RAW_STORE_PAGE_BYTES as u64,
+        };
+        let object = RawStoreWalkedObjectEntry {
+            root: object_root,
+            object_id,
+            header_offset,
+            payload_bytes: 4097,
+            record_pages: 3,
+            header_digest: header.page_digest(),
+        };
+        let claim = RawStoreWalkedRefEntry {
+            root: ref_root,
+            domain_id: domain.claim_tree_domain_raw(),
+            ref_key: object_id,
+            object_id,
+            ref_sequence: 1,
+        };
+        let mut staging = [0xa5u8; 16];
+        {
+            let mut verifier = RawStoreObjectRangeVerifier::new(
+                relation,
+                domain,
+                claim,
+                object,
+                header,
+                0,
+                16,
+                &mut staging,
+            )
+            .unwrap();
+            verifier
+                .consume(verifier.next_request().unwrap().offset(), &pages[0])
+                .unwrap();
+            let mut corrupt = pages[1];
+            corrupt[0] ^= 1;
+            assert_eq!(
+                verifier.consume(verifier.next_request().unwrap().offset(), &corrupt),
+                Err(RawStoreFormatError::InvalidObjectPayload)
+            );
+            assert!(matches!(
+                verifier.finish(),
+                Err(RawStoreFormatError::IncompleteObject)
+            ));
+        }
+        assert_eq!(staging, [0; 16]);
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn business_ref_read_is_bound_to_exact_domain_and_current_root() {
+        let domain = RawStoreDomainId::new(7).unwrap();
+        let ref_root = RawStoreRootPair {
+            offset: RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64,
+            digest: [0x61; 32],
+        };
+        let relation = RawStoreRefRelationClosure {
+            store_id: [0x62; 32],
+            anchor_generation: 4,
+            committed_capacity_bytes: 16 * 1024 * 1024,
+            object_root: RawStoreRootPair {
+                offset: RAW_STORE_ARENA_OFFSET + 2 * RAW_STORE_PAGE_BYTES as u64,
+                digest: [0x63; 32],
+            },
+            ref_root,
+            business_ref_count: 1,
+            object_claim_count: 1,
+            logical_charged_bytes: RAW_STORE_PAGE_BYTES as u64,
+        };
+        let reference = RawStoreWalkedRefEntry {
+            root: ref_root,
+            domain_id: domain.raw(),
+            ref_key: [0x64; 32],
+            object_id: [0x65; 32],
+            ref_sequence: 9,
+        };
+        let verified = relation.bind_business_ref(domain, reference).unwrap();
+        assert_eq!(verified.store_id(), relation.store_id());
+        assert_eq!(verified.anchor_generation(), 4);
+        assert_eq!(verified.ref_root(), ref_root);
+        assert_eq!(verified.domain(), domain);
+        assert_eq!(verified.ref_key(), [0x64; 32]);
+        assert_eq!(verified.object_id(), [0x65; 32]);
+        assert_eq!(verified.ref_sequence(), 9);
+
+        let internal_claim = RawStoreWalkedRefEntry {
+            domain_id: domain.claim_tree_domain_raw(),
+            ..reference
+        };
+        assert_eq!(
+            relation.bind_business_ref(domain, internal_claim),
+            Err(RawStoreFormatError::InvalidEntryValue)
+        );
+        let wrong_root = RawStoreWalkedRefEntry {
+            root: RawStoreRootPair {
+                offset: ref_root.offset() + RAW_STORE_PAGE_BYTES as u64,
+                digest: ref_root.digest(),
+            },
+            ..reference
+        };
+        assert_eq!(
+            relation.bind_business_ref(domain, wrong_root),
+            Err(RawStoreFormatError::InvalidEntryValue)
         );
     }
 
