@@ -13,6 +13,7 @@ layout-core = { path = "../layout-core" }
 runtime-native = { path = "../runtime-native" }
 shared = { path = "../shared", features = ["boot-handoff"] }
 virtio-block-core = { path = "../virtio-block-core" }
+virtio-mmio-core = { path = "../virtio-mmio-core" }
 
 [[bin]]
 name = "scriptos-pm"
@@ -25,3 +26,7 @@ path = "src/bin/memory-manager.rs"
 [[bin]]
 name = "scriptos-block"
 path = "src/bin/block-driver.rs"
+
+[[bin]]
+name = "scriptos-rng"
+path = "src/bin/rng-driver.rs"

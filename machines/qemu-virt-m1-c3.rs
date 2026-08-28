@@ -21,6 +21,10 @@ use shared::boot_root::{
 };
 use shared::boot_slot::TrustedBootKey;
 use shared::device_gateway::{DeviceClass, DmaDirection, DmaIsolation, PinnedDmaKind};
+use shared::entropy_source::{
+    ENTROPY_SOURCE_INTERFACE_ID, ENTROPY_SOURCE_INTERFACE_REVISION,
+    ENTROPY_SOURCE_OPERATION_FILL_BATCH, ENTROPY_SOURCE_OPERATION_SET_ID,
+};
 use shared::invocation_policy::{
     InvocationAttachmentPolicyProfile, InvocationBudgetProfile, InvocationCallKind,
     InvocationPolicyDecisionProfile, InvocationPolicyRuleProfile, InvocationTransferModeSet,
@@ -48,9 +52,13 @@ use shared::system_boot::{
     BLOCK_DRIVER_MEMORY_CLIENT_RIGHTS, BLOCK_DRIVER_MEMORY_ENDPOINT_SLOT,
     BLOCK_DRIVER_PROCESS_SELF_SLOT, BLOCK_DRIVER_SERVICE_ENDPOINT_SLOT,
     BLOCK_DRIVER_SERVICE_PROVIDER_RIGHTS, C3_BLOCK_DRIVER_ROOT_INDEX, C3_MM_ROOT_INDEX,
-    MM_BOOT_CLOCK_SLOT, MM_BOOT_MEMORY_HANDOFF_SLOT, MM_DRIVER_MEMORY_ENDPOINT_SLOT,
-    MM_MEMORY_CONTROL_SLOT, MM_PROCESS_SELF_SLOT, PM_BOOT_CLOCK_SLOT, PM_FIRST_CHILD_PERMIT_SLOT,
-    PM_LAST_CHILD_PERMIT_SLOT, PM_PROCESS_SELF_SLOT,
+    C3_RNG_DRIVER_ROOT_INDEX, MM_BOOT_CLOCK_SLOT, MM_BOOT_MEMORY_HANDOFF_SLOT,
+    MM_DRIVER_MEMORY_ENDPOINT_SLOT, MM_MEMORY_CONTROL_SLOT, MM_PROCESS_SELF_SLOT,
+    PM_BOOT_CLOCK_SLOT, PM_FIRST_CHILD_PERMIT_SLOT, PM_LAST_CHILD_PERMIT_SLOT,
+    PM_PROCESS_SELF_SLOT, RNG_DRIVER_BOOT_CLOCK_SLOT, RNG_DRIVER_DEVICE_RIGHTS,
+    RNG_DRIVER_DEVICE_SLOT, RNG_DRIVER_MEMORY_CLIENT_RIGHTS, RNG_DRIVER_MEMORY_ENDPOINT_SLOT,
+    RNG_DRIVER_PROCESS_SELF_SLOT, RNG_DRIVER_SOURCE_ENDPOINT_SLOT,
+    RNG_DRIVER_SOURCE_PROVIDER_RIGHTS,
 };
 
 pub const MACHINE_POLICY_EPOCH: u64 = 1;
@@ -84,11 +92,26 @@ pub const BLOCK_DRIVER_DEVICE_ACTIVATION_POLICY_REVISION: u64 = 1;
 pub const BLOCK_DRIVER_DMA_BUFFER_OPERATION_BUDGET: u64 = 1;
 pub const BLOCK_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS: u64 =
     SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS;
+pub const RNG_DRIVER_GRANT_POLICY_REVISION: u32 = 1;
+pub const RNG_DRIVER_SOURCE_RESOURCE_KEY: u64 = 0x534f_5345_4e54_5201;
+pub const RNG_DRIVER_DEVICE_RESOURCE_KEY: u64 = 0x534f_5352_4e47_4401;
+pub const RNG_DRIVER_SOURCE_ENDPOINT_QUEUE_UNITS: u32 = 2;
+pub const RNG_DRIVER_PROCESS_SELF_OPERATION_BUDGET: u64 = 1;
+pub const RNG_DRIVER_SOURCE_PROVIDER_OPERATION_BUDGET: u64 = 1;
+pub const RNG_DRIVER_BOOT_CLOCK_OPERATION_BUDGET: u64 = 1;
+pub const RNG_DRIVER_DEVICE_OPERATION_BUDGET: u64 = 1;
+pub const RNG_DRIVER_MEMORY_CLIENT_OPERATION_BUDGET: u64 = 1;
+pub const RNG_DRIVER_DEVICE_ACTIVATION_POLICY_REVISION: u64 = 1;
+pub const RNG_DRIVER_DMA_BUFFER_OPERATION_BUDGET: u64 = 1;
+pub const RNG_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS: u64 =
+    SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS;
 
 pub const MM_DRIVER_MEMORY_INVOCATION_POLICY_ID: u64 = 0x534f_534d_4452_5001;
 pub const MM_DRIVER_MEMORY_TRAMPOLINE_ID: u64 = 0x534f_534d_4452_5401;
 pub const BLOCK_DRIVER_SERVICE_INVOCATION_POLICY_ID: u64 = 0x534f_5342_4c4b_5001;
 pub const BLOCK_DRIVER_SERVICE_TRAMPOLINE_ID: u64 = 0x534f_5342_4c4b_5401;
+pub const RNG_DRIVER_SOURCE_INVOCATION_POLICY_ID: u64 = 0x534f_5352_4e47_5001;
+pub const RNG_DRIVER_SOURCE_TRAMPOLINE_ID: u64 = 0x534f_5352_4e47_5401;
 pub const BOOT_CLOCK_FACET_POLICY_ID: u64 = 0x534f_5343_4c4b_4601;
 
 /// QEMU `virt` exposes a 10 MHz BootMonotonic source. Root grants use a finite generation-lifetime
@@ -101,6 +124,8 @@ pub const MM_DRIVER_MEMORY_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND
 pub const MM_DRIVER_MEMORY_CPU_RESERVATION_TICKS: u64 = MM_DRIVER_MEMORY_MAX_CALL_TICKS / 4;
 pub const BLOCK_DRIVER_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND;
 pub const BLOCK_DRIVER_CPU_RESERVATION_TICKS: u64 = BLOCK_DRIVER_MAX_CALL_TICKS / 4;
+pub const RNG_DRIVER_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND;
+pub const RNG_DRIVER_CPU_RESERVATION_TICKS: u64 = RNG_DRIVER_MAX_CALL_TICKS / 4;
 
 pub const BLOCK_DRIVER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
     InitialHandleIntent {
@@ -159,6 +184,69 @@ pub const BLOCK_DRIVER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
         interface_revision: MM_DRIVER_MEMORY_INTERFACE_REVISION,
         rights: BLOCK_DRIVER_MEMORY_CLIENT_RIGHTS,
         operation_budget: BLOCK_DRIVER_MEMORY_CLIENT_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: MM_DRIVER_MEMORY_ENDPOINT_QUEUE_UNITS,
+        interface_id: MM_DRIVER_MEMORY_INTERFACE_ID,
+    },
+];
+
+pub const RNG_DRIVER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
+    InitialHandleIntent {
+        target_slot: RNG_DRIVER_PROCESS_SELF_SLOT,
+        source_kind: BootHandleSourceKind::ProcessSelf,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: PROCESS_SELF_INTERFACE_REVISION,
+        rights: PROCESS_KNOWN_RIGHTS,
+        operation_budget: RNG_DRIVER_PROCESS_SELF_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: PROCESS_SELF_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: RNG_DRIVER_SOURCE_ENDPOINT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointProvider,
+        resource_key: RNG_DRIVER_SOURCE_RESOURCE_KEY,
+        source_root_index: C3_RNG_DRIVER_ROOT_INDEX,
+        interface_revision: ENTROPY_SOURCE_INTERFACE_REVISION,
+        rights: RNG_DRIVER_SOURCE_PROVIDER_RIGHTS,
+        operation_budget: RNG_DRIVER_SOURCE_PROVIDER_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: RNG_DRIVER_SOURCE_ENDPOINT_QUEUE_UNITS,
+        interface_id: ENTROPY_SOURCE_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: RNG_DRIVER_BOOT_CLOCK_SLOT,
+        source_kind: BootHandleSourceKind::BootMonotonicClock,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+        rights: CLOCK_RIGHT_READ_NOW,
+        operation_budget: RNG_DRIVER_BOOT_CLOCK_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: RNG_DRIVER_DEVICE_SLOT,
+        source_kind: BootHandleSourceKind::Device,
+        resource_key: RNG_DRIVER_DEVICE_RESOURCE_KEY,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: shared::device_gateway::DEVICE_INTERFACE_REVISION,
+        rights: RNG_DRIVER_DEVICE_RIGHTS,
+        operation_budget: RNG_DRIVER_DEVICE_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: shared::device_gateway::DEVICE_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: RNG_DRIVER_MEMORY_ENDPOINT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointClient,
+        resource_key: MM_DRIVER_MEMORY_RESOURCE_KEY,
+        source_root_index: C3_MM_ROOT_INDEX,
+        interface_revision: MM_DRIVER_MEMORY_INTERFACE_REVISION,
+        rights: RNG_DRIVER_MEMORY_CLIENT_RIGHTS,
+        operation_budget: RNG_DRIVER_MEMORY_CLIENT_OPERATION_BUDGET,
         delegation_depth: 0,
         resource_units: MM_DRIVER_MEMORY_ENDPOINT_QUEUE_UNITS,
         interface_id: MM_DRIVER_MEMORY_INTERFACE_ID,
@@ -350,6 +438,54 @@ pub static BLOCK_DRIVER_SERVICE_ENDPOINT_POLICY: MachineEndpointPolicyProfile =
         rules: &BLOCK_DRIVER_SERVICE_INVOCATION_RULES,
     };
 
+const RNG_DRIVER_SOURCE_BUDGET: InvocationBudgetProfile = InvocationBudgetProfile::new(
+    RNG_DRIVER_CPU_RESERVATION_TICKS,
+    0,
+    shared::entropy_source::ENTROPY_SOURCE_BATCH_BYTES,
+    1,
+);
+
+const RNG_DRIVER_SOURCE_RULE: InvocationPolicyRuleProfile = {
+    let mut attachments = InvocationPolicyRuleProfile::empty_attachments();
+    attachments[0] = InvocationAttachmentPolicyProfile::new(
+        HandleType::Buffer,
+        InvocationTransferModeSet::BORROW,
+        BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+        0,
+        0,
+    );
+    InvocationPolicyRuleProfile {
+        operation: ENTROPY_SOURCE_OPERATION_FILL_BATCH,
+        mode: InvokeMode::Start,
+        call_kind: InvocationCallKind::Own,
+        minimum_inline_words: 0,
+        maximum_inline_words: 0,
+        minimum_descriptor_words: 1,
+        maximum_descriptor_words: 1,
+        attachment_count: 1,
+        attachments,
+        decision: InvocationPolicyDecisionProfile {
+            operation_units: 1,
+            maximum_call_ticks: RNG_DRIVER_MAX_CALL_TICKS,
+            reservation: RNG_DRIVER_SOURCE_BUDGET,
+            per_origin_outstanding_limit: 1,
+            per_origin_budget_limit: RNG_DRIVER_SOURCE_BUDGET,
+            maximum_delegation_depth: 0,
+        },
+    }
+};
+
+pub static RNG_DRIVER_SOURCE_INVOCATION_RULES: [InvocationPolicyRuleProfile; 1] =
+    [RNG_DRIVER_SOURCE_RULE];
+
+pub static RNG_DRIVER_SOURCE_ENDPOINT_POLICY: MachineEndpointPolicyProfile =
+    MachineEndpointPolicyProfile {
+        operation_set_id: ENTROPY_SOURCE_OPERATION_SET_ID,
+        invocation_policy_id: RNG_DRIVER_SOURCE_INVOCATION_POLICY_ID,
+        trampoline_id: RNG_DRIVER_SOURCE_TRAMPOLINE_ID,
+        rules: &RNG_DRIVER_SOURCE_INVOCATION_RULES,
+    };
+
 pub fn block_driver_initial_handle_policies(
     initial_handle_plan_digest: [u8; 32],
 ) -> Option<[MachineInitialHandlePolicy; 5]> {
@@ -404,6 +540,60 @@ pub const fn block_driver_dma_window_profile(
         allowed_direction: DmaDirection::Bidirectional,
         buffer_operation_budget: BLOCK_DRIVER_DMA_BUFFER_OPERATION_BUDGET,
         buffer_deadline_window_ticks: BLOCK_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS,
+    })
+}
+
+pub fn rng_driver_initial_handle_policies(
+    initial_handle_plan_digest: [u8; 32],
+) -> Option<[MachineInitialHandlePolicy; 5]> {
+    if initial_handle_plan_digest == [0; 32] {
+        return None;
+    }
+    let mut handles = [MachineInitialHandlePolicy {
+        initial_handle_plan_digest,
+        handle_index: 0,
+        deadline_window_ticks: SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS,
+        publication: MachineHandlePublicationProfile::None,
+    }; 5];
+    let mut index = 0;
+    while index < handles.len() {
+        handles[index].handle_index = index as u32;
+        index += 1;
+    }
+    handles[RNG_DRIVER_SOURCE_ENDPOINT_SLOT as usize].publication =
+        MachineHandlePublicationProfile::Endpoint(&RNG_DRIVER_SOURCE_ENDPOINT_POLICY);
+    handles[RNG_DRIVER_BOOT_CLOCK_SLOT as usize].publication =
+        MachineHandlePublicationProfile::MachineFacet(MachineFacetPolicyProfile {
+            operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+            facet_policy_id: BOOT_CLOCK_FACET_POLICY_ID,
+        });
+    handles[RNG_DRIVER_DEVICE_SLOT as usize].publication =
+        MachineHandlePublicationProfile::Device(MachineDevicePolicyProfile {
+            platform_resource_digest: rng_resource_digest(),
+            device_class: DeviceClass::Entropy,
+            isolation: DmaIsolation::NoIommuBounce,
+            grant_rights: RNG_DRIVER_DEVICE_RIGHTS,
+            activation_policy_revision: RNG_DRIVER_DEVICE_ACTIVATION_POLICY_REVISION,
+            normal_block_start_lba: 0,
+            logical_block_bytes: 0,
+        });
+    Some(handles)
+}
+
+pub const fn rng_driver_dma_window_profile(
+    mapping_index: u32,
+) -> Option<MachineDriverDmaWindowProfile> {
+    if mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32 {
+        return None;
+    }
+    Some(MachineDriverDmaWindowProfile {
+        profile_key: shared::system_boot::RNG_DRIVER_DMA_PROFILE_KEY,
+        mapping_index,
+        page_count: shared::system_boot::RNG_DRIVER_DMA_PAGE_COUNT,
+        kind: PinnedDmaKind::DriverPrivateBounce,
+        allowed_direction: DmaDirection::DeviceWrites,
+        buffer_operation_budget: RNG_DRIVER_DMA_BUFFER_OPERATION_BUDGET,
+        buffer_deadline_window_ticks: RNG_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS,
     })
 }
 
@@ -562,6 +752,34 @@ pub const BOOT_BLOCK_RESOURCE: PlatformResourceDigestInput = PlatformResourceDig
         .unwrap(),
     ),
 );
+
+/// Exact second modern VirtIO MMIO transport used by the C3 entropy driver. The future QEMU C3
+/// harness must instantiate the device at this address/IRQ; HiveBase still recomputes the same
+/// D121 digest from the live DTB before any lease can exist.
+pub const RNG_RESOURCE: PlatformResourceDigestInput = PlatformResourceDigestInput::new(
+    PlatformResourceDigestKind::VirtioMmioTransport,
+    0x59a9_6443_622a_5fa0,
+    0x1000_2000,
+    0x1000,
+    Some(
+        PlatformInterruptDigestInput::new(
+            0x68a8_d79b_1ce8_f06a,
+            0x0c00_0000,
+            0x0060_0000,
+            false,
+            1,
+            [
+                2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0,
+            ],
+        )
+        .unwrap(),
+    ),
+);
+
+pub fn rng_resource_digest() -> [u8; 32] {
+    shared::platform_resource::canonical_platform_resource_digest(RNG_RESOURCE)
+}
 
 pub const BOOT_BLOCK_RESOURCE_DIGEST: [u8; 32] = [
     0xab, 0x17, 0xb2, 0x4a, 0xff, 0x52, 0xdb, 0x07, 0x25, 0xd4, 0x05, 0x28, 0x10, 0x89, 0x02, 0x11,

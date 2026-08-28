@@ -356,6 +356,7 @@ dependencies = [
  "runtime-native",
  "shared",
  "virtio-block-core",
+ "virtio-mmio-core",
 ]
 
 [[package]]

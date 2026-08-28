@@ -39,7 +39,9 @@ approved raw source providers
         Native runtime / WASI adapter / authorized SYSTEM consumer
 ```
 
-HiveBase 只负责硬件归属，并可以把平台已经提供的 early seed 作为 sealed 启动输入交给服务；它不因为身处 HS 就自动成为通用 random API。MMIO RNG、virtio-rng 或其他设备来源仍服从 D72：只有被授权的 driver 可以触碰数据面，driver 用 source-ingest capability 向 Entropy Service 提交 sample batch。普通应用提交的字节、时间、PID、地址、调度抖动、日志内容和固定 build seed 一律不计为可信 entropy。
+HiveBase 只负责硬件归属，并可以把平台已经提供的 early seed 作为 sealed 启动输入交给服务；它不因为身处 HS 就自动成为通用 random API。MMIO RNG、virtio-rng 或其他设备来源仍服从 D72：只有被授权的 driver 可以触碰数据面。C3 的 virtio-rng 使用pull形态，driver发布exact `EntropySource` Endpoint，Entropy Service以机器装配的唯一client和一个RW Borrow Buffer请求完整sample batch；RISC-V没有write-only user leaf，RW grant只为匹配实际可写mapping，不增加读取operation。其他平台source可以有自己的typed adapter，但不能绕过同一source admission。普通应用提交的字节、时间、PID、地址、调度抖动、日志内容和固定 build seed 一律不计为可信 entropy。
+
+source业务wire不携带PhysicalDeviceId、DeviceLease或lease epoch。这些事实只存在于driver的Device/HiveBase权威链；Entropy Service从exact Endpoint/Invocation绑定识别provider generation，并只接受driver回复的nonzero `source_epoch + batch_sequence`。transport reset推进source epoch，完整batch推进sequence；旧epoch、重复/跳跃sequence或不完整batch不能进入health/mixer。该分层避免把物理lease变成可序列化的VU bearer token，同时仍让服务对重放和driver换代fail closed。
 
 source health test 只能发现已知的卡死、重复或接口故障，不能证明攻击者未知的熵位数。服务必须记录 source class、provider generation、最后成功 batch sequence 和健康状态，但禁止记录 raw sample、内部 CSPRNG state 或返回给调用者的随机字节。单一 source 失败时可以继续使用仍被批准的其他来源；所有来源都不能满足当前 seed/reseed policy 时进入降级状态，不能把低质量输入悄悄标成 secure。
 
@@ -110,7 +112,7 @@ QEMU 的 secure NORMAL profile 应显式接入宿主支持的 approved RNG sourc
 | 场景 | 必须结果 |
 |---|---|
 | 应用猜测另一个进程的 handle/CallId | typed table + CallerContext 不命中；安全性不依赖随机编号 |
-| 普通进程伪造 raw entropy source | 没有 source-ingest capability，样本不进入 mixer |
+| 普通进程伪造 raw entropy source | 没有approved source Endpoint client，payload也不能自报provider/lease；样本不进入mixer |
 | RNG driver 重放 batch 或设备输出卡死 | source identity/generation + batch sequence + health state 拒绝/降级，不能继续标记 CryptoReady |
 | 所有 source 缺失或启动期尚未 ready | 系统进入 DegradedNoEntropy；基础本地功能继续，secure operation 返回 EntropyUnavailable |
 | 一个应用持续请求大块随机数据 | bounded request、caller quota、output/reseed budget；不能占用 SYSTEM recovery reserve 无限服务 |
@@ -123,5 +125,4 @@ QEMU 的 secure NORMAL profile 应显式接入宿主支持的 approved RNG sourc
 
 ### 2.23.8 实现顺序与未决数值
 
-最小实现先固定 `RandomInterface` schema、状态查询、`RandomFill` 的非幂等语义和 `EntropyUnavailable`，再接一个 QEMU approved source 与一个外部 VERIFY deterministic provider；随后做 service crash、source 卡死、重复 batch、reply 丢失、clone/rollback 和请求洪泛测试。CSPRNG/mixer 算法与版本、seed/reseed 阈值、最大请求、per-caller quota、source health policy、EntropyEpoch 编码和平台 source 列表必须形成独立可测试规格，但这些数值不能改变“单一 SYSTEM 权威、无熵基础系统继续、secure operation fail-closed、provider state 不随 workspace 回滚”的 D109 不变量。
-
+最小实现已经先固定QEMU `SOSENTSR/v1` source wire和真实virtio-rng root artifact：4096-byte完整batch、RW Borrow、partial device completion累计、source epoch/sequence和整批失败语义均已有host/cross/ELF证据，但完整十root BootGeneration仍不可达。下一步在Entropy root中固定 `RandomInterface` schema、状态查询、source health/admission、`RandomFill` 的非幂等语义和 `EntropyUnavailable`，再把该root与一个外部 VERIFY deterministic provider分别纳入各自generation；随后做 service crash、source卡死、重复batch、reply丢失、clone/rollback和请求洪泛测试。CSPRNG/mixer算法与版本、seed/reseed阈值、最大请求、per-caller quota、source health policy、EntropyEpoch编码和平台source列表必须形成独立可测试规格，但这些数值不能改变“单一SYSTEM权威、无熵基础系统继续、secure operation fail-closed、provider state不随workspace回滚”的D109不变量。

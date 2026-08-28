@@ -12,8 +12,9 @@ use packaging::system_root_package::{
 };
 use shared::system_boot::{
     block_driver_ready_contract_digest, mm_ready_contract_digest, pm_ready_contract_digest,
-    BLOCK_DRIVER_DMA_PAGE_COUNT, BLOCK_DRIVER_ENTRY_CONTRACT_ID, MM_ENTRY_CONTRACT_ID,
-    PM_ENTRY_CONTRACT_ID,
+    rng_driver_ready_contract_digest, BLOCK_DRIVER_DMA_PAGE_COUNT, BLOCK_DRIVER_ENTRY_CONTRACT_ID,
+    MM_ENTRY_CONTRACT_ID, PM_ENTRY_CONTRACT_ID, RNG_DRIVER_DMA_PAGE_COUNT,
+    RNG_DRIVER_ENTRY_CONTRACT_ID,
 };
 
 fn main() {
@@ -346,6 +347,7 @@ enum SystemRootContract {
     PmV1,
     MmV3,
     BlockV1,
+    RngV1,
 }
 
 impl SystemRootContract {
@@ -354,6 +356,7 @@ impl SystemRootContract {
             Some("pm-v1") => Ok(Self::PmV1),
             Some("mm-v3") => Ok(Self::MmV3),
             Some("block-v1") => Ok(Self::BlockV1),
+            Some("rng-v1") => Ok(Self::RngV1),
             Some(value) => Err(format!("unknown SYSTEM root contract {value}")),
             None => Err("SYSTEM root contract is not UTF-8".into()),
         }
@@ -364,6 +367,7 @@ impl SystemRootContract {
             Self::PmV1 => PM_ENTRY_CONTRACT_ID,
             Self::MmV3 => MM_ENTRY_CONTRACT_ID,
             Self::BlockV1 => BLOCK_DRIVER_ENTRY_CONTRACT_ID,
+            Self::RngV1 => RNG_DRIVER_ENTRY_CONTRACT_ID,
         }
     }
 
@@ -372,6 +376,7 @@ impl SystemRootContract {
             Self::PmV1 => pm_ready_contract_digest(),
             Self::MmV3 => mm_ready_contract_digest(),
             Self::BlockV1 => block_driver_ready_contract_digest(),
+            Self::RngV1 => rng_driver_ready_contract_digest(),
         }
     }
 
@@ -379,6 +384,7 @@ impl SystemRootContract {
         match self {
             Self::PmV1 | Self::MmV3 => None,
             Self::BlockV1 => Some(BLOCK_DRIVER_DMA_PAGE_COUNT),
+            Self::RngV1 => Some(RNG_DRIVER_DMA_PAGE_COUNT),
         }
     }
 }
@@ -538,5 +544,20 @@ mod tests {
         );
         assert_eq!(SystemRootContract::PmV1.driver_dma_page_count(), None);
         assert_eq!(SystemRootContract::MmV3.driver_dma_page_count(), None);
+    }
+
+    #[test]
+    fn rng_contract_requires_the_exact_entry_ready_and_dma_shape() {
+        let contract = SystemRootContract::parse(OsStr::new("rng-v1")).unwrap();
+        assert_eq!(contract, SystemRootContract::RngV1);
+        assert_eq!(contract.entry_contract(), RNG_DRIVER_ENTRY_CONTRACT_ID);
+        assert_eq!(
+            contract.ready_contract_digest(),
+            rng_driver_ready_contract_digest()
+        );
+        assert_eq!(
+            contract.driver_dma_page_count(),
+            Some(RNG_DRIVER_DMA_PAGE_COUNT)
+        );
     }
 }

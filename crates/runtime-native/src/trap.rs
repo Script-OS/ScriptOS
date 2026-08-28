@@ -6,6 +6,7 @@
 //! operations must first acquire a shared decoder schema and a typed wrapper here.
 
 use shared::block_service::{BlockEndpointRequest, BlockServiceProviderStatus};
+use shared::entropy_source::{EntropySourceProviderStatus, EntropySourceRequest};
 use shared::kernel_abi::{
     decode_request, unpack_wait_observation, AbsoluteDeadline, CapInvokeControl, CapInvokeRequest,
     CurrentExecutionRequest, DecodedKernelRequest, DeviceBlockNamespaceObservation,
@@ -308,6 +309,28 @@ impl TrapCall {
         )
     }
 
+    /// Start one canonical entropy-source batch request. The immutable control Buffer carries the
+    /// exact writable Borrow descriptor; physical source and DMA facts remain kernel/driver-owned.
+    pub fn entropy_source_invoke_start(
+        endpoint: RawHandle,
+        request: EntropySourceRequest,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        if descriptor == RawHandle::INVALID {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::endpoint_invoke_start(
+            endpoint,
+            request.operation(),
+            0,
+            [0, 0],
+            descriptor,
+            1,
+            deadline,
+        )
+    }
+
     /// Enqueue a one-way provider invocation. Success only proves publication; provider completion
     /// remains the Receive linearization point and no caller InvocationHandle is returned.
     pub fn endpoint_send(
@@ -434,6 +457,28 @@ impl TrapCall {
         status: BlockServiceProviderStatus,
     ) -> Result<Self, KernelStatus> {
         Self::reply_commit(reply, status as u32, [0, 0], RawHandle::INVALID, 0)
+    }
+
+    /// Commit one entropy-source result. Only success may publish a nonzero source epoch and
+    /// batch sequence; the shared reply decoder enforces the same canonical rule for clients.
+    pub fn entropy_source_reply_commit(
+        reply: RawHandle,
+        status: EntropySourceProviderStatus,
+        source_epoch: u64,
+        batch_sequence: u64,
+    ) -> Result<Self, KernelStatus> {
+        if matches!(status, EntropySourceProviderStatus::Success)
+            != (source_epoch != 0 && batch_sequence != 0)
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::reply_commit(
+            reply,
+            status as u32,
+            [source_epoch, batch_sequence],
+            RawHandle::INVALID,
+            0,
+        )
     }
 
     /// Construct the only canonical StartPermit `StartCommit` invocation used by assembler/PM.
@@ -1903,6 +1948,39 @@ mod tests {
             ),
             Err(KernelStatus::InvalidDescriptor)
         );
+        let entropy_request = EntropySourceRequest::fill_batch(0, client_buffer).unwrap();
+        let entropy_call = TrapCall::entropy_source_invoke_start(
+            endpoint,
+            entropy_request,
+            block_descriptor,
+            invoke_deadline,
+        )
+        .unwrap();
+        assert_eq!(
+            decode_request(entropy_call.call() as u64, entropy_call.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: endpoint,
+                control: CapInvokeControl::new(
+                    entropy_request.operation(),
+                    InvokeMode::Start,
+                    0,
+                    1,
+                )
+                .unwrap(),
+                deadline: invoke_deadline,
+                inline_words: [0, 0],
+                descriptor: block_descriptor,
+            }))
+        );
+        assert_eq!(
+            TrapCall::entropy_source_invoke_start(
+                endpoint,
+                entropy_request,
+                RawHandle::INVALID,
+                invoke_deadline,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
         assert_eq!(
             TrapCall::endpoint_send(
                 endpoint,
@@ -2003,6 +2081,42 @@ mod tests {
                 inline_words: [0, 0],
                 descriptor: RawHandle::INVALID,
             }))
+        );
+        let entropy_reply = TrapCall::entropy_source_reply_commit(
+            reply,
+            EntropySourceProviderStatus::Success,
+            3,
+            9,
+        )
+        .unwrap();
+        assert_eq!(
+            decode_request(entropy_reply.call() as u64, entropy_reply.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: reply,
+                control: CapInvokeControl::new(REPLY_OPERATION_COMMIT, InvokeMode::Blocking, 2, 0,)
+                    .unwrap(),
+                deadline: AbsoluteDeadline::new(EntropySourceProviderStatus::Success as u64, 0),
+                inline_words: [3, 9],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        assert_eq!(
+            TrapCall::entropy_source_reply_commit(
+                reply,
+                EntropySourceProviderStatus::Success,
+                0,
+                9,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::entropy_source_reply_commit(
+                reply,
+                EntropySourceProviderStatus::Unavailable,
+                3,
+                9,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
         );
         let handoff = RawHandle::new(11, 2, HandleType::BootMemoryHandoff).unwrap();
         let describe = TrapCall::boot_memory_import_window_describe(handoff).unwrap();

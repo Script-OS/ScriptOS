@@ -51,6 +51,37 @@ pub enum BlockBootstrapFailureStage {
     Ready = 11,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum RngBootstrapFailureStage {
+    EntryContract = 1,
+    Clock = 2,
+    MmioLayout = 3,
+    MmioMap = 4,
+    DmaWindow = 5,
+    DmaBind = 6,
+    TransportReset = 7,
+    TransportActivate = 8,
+    RuntimeState = 9,
+    Ready = 10,
+}
+
+/// Validate one virtio-rng used-ring element for the single-descriptor queue. Entropy devices may
+/// legally complete only a prefix; the driver accumulates these prefixes until one fixed service
+/// batch is full and never publishes a partial batch.
+pub const fn validate_rng_completion(remaining: u32, used_id: u32, used_len: u32) -> Option<u32> {
+    if remaining == 0
+        || remaining as u64 > shared::entropy_source::ENTROPY_SOURCE_BATCH_BYTES
+        || used_id != 0
+        || used_len == 0
+        || used_len > remaining
+    {
+        None
+    } else {
+        Some(used_len)
+    }
+}
+
 /// Verify one already-mapped handoff-owned import window without allocating or copying it. `words`
 /// must be the exact immutable prefix described by `exact_byte_count`; the ScriptOS RV64 mapping
 /// is little-endian, so each aligned word is already the canonical decoded LE value.
@@ -178,5 +209,15 @@ mod tests {
             mm_runtime_layout_failure_status(MmRuntimeLayoutError::NotActive),
             MmDriverMemoryProviderStatus::Unavailable
         );
+    }
+
+    #[test]
+    fn rng_completion_accepts_partial_progress_but_never_zero_or_overrun() {
+        assert_eq!(validate_rng_completion(4096, 0, 1024), Some(1024));
+        assert_eq!(validate_rng_completion(3072, 0, 3072), Some(3072));
+        assert_eq!(validate_rng_completion(4096, 0, 0), None);
+        assert_eq!(validate_rng_completion(4096, 1, 4096), None);
+        assert_eq!(validate_rng_completion(4096, 0, 4097), None);
+        assert_eq!(validate_rng_completion(0, 0, 1), None);
     }
 }

@@ -32,6 +32,11 @@ use crate::block_service::{
     BLOCK_SERVICE_OPERATION_READ, BLOCK_SERVICE_OPERATION_SET_ID, BLOCK_SERVICE_OPERATION_WRITE,
 };
 #[cfg(feature = "boot-handoff")]
+use crate::entropy_source::{
+    ENTROPY_SOURCE_BATCH_BYTES, ENTROPY_SOURCE_INTERFACE_ID, ENTROPY_SOURCE_INTERFACE_REVISION,
+    ENTROPY_SOURCE_OPERATION_FILL_BATCH, ENTROPY_SOURCE_OPERATION_SET_ID,
+};
+#[cfg(feature = "boot-handoff")]
 use crate::{
     device_gateway::{DEVICE_INTERFACE_ID, DEVICE_INTERFACE_REVISION},
     kernel_abi::{
@@ -46,6 +51,7 @@ pub const C3_SYSTEM_ROOT_COUNT: u32 = 10;
 pub const C3_PM_ROOT_INDEX: u32 = 0;
 pub const C3_MM_ROOT_INDEX: u32 = 1;
 pub const C3_BLOCK_DRIVER_ROOT_INDEX: u32 = 2;
+pub const C3_RNG_DRIVER_ROOT_INDEX: u32 = 3;
 
 /// Canonical runtime-semantic target profile used by the current Native RV64 SYSTEM roots.
 /// The raw JSON target file and compiler invocation belong to build provenance; this identifier
@@ -70,6 +76,12 @@ pub const BLOCK_DRIVER_ENTRY_CONTRACT_ID: EntryContractId =
     match EntryContractId::new(*b"SOS.BLK.BOOT.v1!") {
         Some(value) => value,
         None => panic!("the block-driver EntryContract identifier must be non-zero"),
+    };
+
+pub const RNG_DRIVER_ENTRY_CONTRACT_ID: EntryContractId =
+    match EntryContractId::new(*b"SOS.RNG.BOOT.v1!") {
+        Some(value) => value,
+        None => panic!("the rng-driver EntryContract identifier must be non-zero"),
     };
 
 pub const PM_PROCESS_SELF_SLOT: u32 = 0;
@@ -145,6 +157,27 @@ pub const BLOCK_DRIVER_MEMORY_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
 pub const BLOCK_DRIVER_RECEIVE_WINDOW_TICKS: u64 = 1_000_000;
 pub const BLOCK_DRIVER_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
 
+pub const RNG_DRIVER_PROCESS_SELF_SLOT: u32 = 0;
+pub const RNG_DRIVER_SOURCE_ENDPOINT_SLOT: u32 = 1;
+pub const RNG_DRIVER_BOOT_CLOCK_SLOT: u32 = 2;
+pub const RNG_DRIVER_DEVICE_SLOT: u32 = 3;
+pub const RNG_DRIVER_MEMORY_ENDPOINT_SLOT: u32 = 4;
+pub const RNG_DRIVER_INITIAL_HANDLE_COUNT: usize = 5;
+pub const RNG_DRIVER_QUEUE_SIZE: u32 = 8;
+pub const RNG_DRIVER_DMA_PROFILE_KEY: DmaWindowProfileKey = match DmaWindowProfileKey::new(1) {
+    Some(value) => value,
+    None => panic!("the rng-driver DMA profile key must be non-zero"),
+};
+pub const RNG_DRIVER_DMA_PAGE_COUNT: u32 = 2;
+pub const RNG_DRIVER_REQUIRED_FEATURES: u64 = 1 << 32;
+pub const RNG_DRIVER_FORBIDDEN_FEATURES: u64 = 0;
+pub const RNG_DRIVER_DEVICE_RIGHTS: u64 = DEVICE_KNOWN_RIGHTS;
+pub const RNG_DRIVER_SOURCE_PROVIDER_RIGHTS: u64 =
+    ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE;
+pub const RNG_DRIVER_MEMORY_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
+pub const RNG_DRIVER_RECEIVE_WINDOW_TICKS: u64 = 1_000_000;
+pub const RNG_DRIVER_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
+
 pub const PM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator ReadyContract v1\0";
 pub const PM_FAILURE_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator Failure v1\0";
 pub const MM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry ReadyContract v3\0";
@@ -152,6 +185,9 @@ pub const MM_FAILURE_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry Failure v
 pub const BLOCK_DRIVER_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS VirtIO Block Driver ReadyContract v1\0";
 pub const BLOCK_DRIVER_FAILURE_DOMAIN: &[u8] = b"ScriptOS VirtIO Block Driver Failure v1\0";
+pub const RNG_DRIVER_READY_CONTRACT_DOMAIN: &[u8] =
+    b"ScriptOS VirtIO RNG Driver ReadyContract v1\0";
+pub const RNG_DRIVER_FAILURE_DOMAIN: &[u8] = b"ScriptOS VirtIO RNG Driver Failure v1\0";
 
 pub const fn pm_process_self_handle() -> RawHandle {
     match RawHandle::new(
@@ -297,6 +333,61 @@ pub const fn block_driver_memory_endpoint_handle() -> RawHandle {
     }
 }
 
+pub const fn rng_driver_process_self_handle() -> RawHandle {
+    match RawHandle::new(
+        RNG_DRIVER_PROCESS_SELF_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Process,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical rng-driver ProcessSelf handle must be representable"),
+    }
+}
+
+pub const fn rng_driver_source_endpoint_handle() -> RawHandle {
+    match RawHandle::new(
+        RNG_DRIVER_SOURCE_ENDPOINT_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Endpoint,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical entropy-source Endpoint handle must be representable"),
+    }
+}
+
+pub const fn rng_driver_boot_clock_handle() -> RawHandle {
+    match RawHandle::new(
+        RNG_DRIVER_BOOT_CLOCK_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Clock,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical rng-driver Clock handle must be representable"),
+    }
+}
+
+pub const fn rng_driver_device_handle() -> RawHandle {
+    match RawHandle::new(
+        RNG_DRIVER_DEVICE_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Device,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical rng-driver Device handle must be representable"),
+    }
+}
+
+pub const fn rng_driver_memory_endpoint_handle() -> RawHandle {
+    match RawHandle::new(
+        RNG_DRIVER_MEMORY_ENDPOINT_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Endpoint,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical rng-driver DriverMemory client must be representable"),
+    }
+}
+
 #[cfg(feature = "boot-handoff")]
 pub fn pm_ready_contract_digest() -> [u8; 32] {
     *blake3::hash(PM_READY_CONTRACT_DOMAIN).as_bytes()
@@ -426,6 +517,66 @@ pub fn block_driver_failure_digest(stage: u32, status: u32) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
+#[cfg(feature = "boot-handoff")]
+pub fn rng_driver_ready_contract_digest() -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(RNG_DRIVER_READY_CONTRACT_DOMAIN);
+    for handle in [
+        rng_driver_process_self_handle(),
+        rng_driver_source_endpoint_handle(),
+        rng_driver_boot_clock_handle(),
+        rng_driver_device_handle(),
+        rng_driver_memory_endpoint_handle(),
+    ] {
+        hasher.update(&handle.raw().to_le_bytes());
+    }
+    hasher.update(&ENTROPY_SOURCE_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&ENTROPY_SOURCE_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&ENTROPY_SOURCE_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&ENTROPY_SOURCE_OPERATION_SET_ID.to_le_bytes());
+    hasher.update(&ENTROPY_SOURCE_OPERATION_FILL_BATCH.0.to_le_bytes());
+    hasher.update(&ENTROPY_SOURCE_BATCH_BYTES.to_le_bytes());
+    hasher.update(&RNG_DRIVER_SOURCE_PROVIDER_RIGHTS.to_le_bytes());
+    hasher.update(&RNG_DRIVER_RECEIVE_WINDOW_TICKS.to_le_bytes());
+    hasher.update(&MM_DRIVER_MEMORY_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&MM_DRIVER_MEMORY_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&MM_DRIVER_MEMORY_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&MM_DRIVER_MEMORY_OPERATION_SET_ID.to_le_bytes());
+    hasher.update(&RNG_DRIVER_MEMORY_CLIENT_RIGHTS.to_le_bytes());
+    hasher.update(&RNG_DRIVER_REQUEST_WINDOW_TICKS.to_le_bytes());
+    hasher.update(&DEVICE_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&DEVICE_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&DEVICE_INTERFACE_REVISION.to_le_bytes());
+    for operation in [
+        DEVICE_OPERATION_MAP_MMIO,
+        DEVICE_OPERATION_BIND_DMA,
+        DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT,
+    ] {
+        hasher.update(&operation.0.to_le_bytes());
+    }
+    hasher.update(&RNG_DRIVER_DEVICE_RIGHTS.to_le_bytes());
+    hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&CLOCK_RIGHT_READ_NOW.to_le_bytes());
+    hasher.update(&RNG_DRIVER_QUEUE_SIZE.to_le_bytes());
+    hasher.update(&RNG_DRIVER_DMA_PROFILE_KEY.raw().to_le_bytes());
+    hasher.update(&RNG_DRIVER_DMA_PAGE_COUNT.to_le_bytes());
+    hasher.update(&RNG_DRIVER_REQUIRED_FEATURES.to_le_bytes());
+    hasher.update(&RNG_DRIVER_FORBIDDEN_FEATURES.to_le_bytes());
+    hasher.update(&(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE).to_le_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn rng_driver_failure_digest(stage: u32, status: u32) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(RNG_DRIVER_FAILURE_DOMAIN);
+    hasher.update(&stage.to_le_bytes());
+    hasher.update(&status.to_le_bytes());
+    *hasher.finalize().as_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,6 +666,14 @@ mod tests {
         assert_ne!(block_failure, first);
         assert_ne!(block_failure, mm_failure);
         assert_ne!(block_failure, block_driver_failure_digest(1, 3));
+
+        let rng_ready = rng_driver_ready_contract_digest();
+        let rng_failure = rng_driver_failure_digest(1, 2);
+        assert_ne!(rng_ready, [0; 32]);
+        assert_ne!(rng_failure, [0; 32]);
+        assert_ne!(rng_ready, block_ready);
+        assert_ne!(rng_failure, block_failure);
+        assert_ne!(rng_failure, rng_driver_failure_digest(1, 3));
     }
 
     #[test]
@@ -545,5 +704,30 @@ mod tests {
         );
         assert_eq!(BLOCK_DRIVER_FORBIDDEN_FEATURES, 1 << 5);
         assert_eq!(BLOCK_DRIVER_DEVICE_RIGHTS, DEVICE_KNOWN_RIGHTS);
+    }
+
+    #[test]
+    fn rng_driver_initial_handles_are_dense_exact_and_fresh() {
+        let handles = [
+            (rng_driver_process_self_handle(), HandleType::Process),
+            (rng_driver_source_endpoint_handle(), HandleType::Endpoint),
+            (rng_driver_boot_clock_handle(), HandleType::Clock),
+            (rng_driver_device_handle(), HandleType::Device),
+            (rng_driver_memory_endpoint_handle(), HandleType::Endpoint),
+        ];
+        assert_eq!(handles.len(), RNG_DRIVER_INITIAL_HANDLE_COUNT);
+        for (slot, (handle, expected_kind)) in handles.into_iter().enumerate() {
+            let parts = handle.decode().unwrap();
+            assert_eq!(parts.slot, slot as u32);
+            assert_eq!(parts.generation, BOOT_INITIAL_HANDLE_GENERATION);
+            assert_eq!(parts.kind, expected_kind);
+        }
+        assert_eq!(C3_RNG_DRIVER_ROOT_INDEX, 3);
+        assert_eq!(RNG_DRIVER_QUEUE_SIZE, 8);
+        assert_eq!(RNG_DRIVER_DMA_PROFILE_KEY.raw(), 1);
+        assert_eq!(RNG_DRIVER_DMA_PAGE_COUNT, 2);
+        assert_eq!(RNG_DRIVER_REQUIRED_FEATURES, 1 << 32);
+        assert_eq!(RNG_DRIVER_FORBIDDEN_FEATURES, 0);
+        assert_eq!(RNG_DRIVER_DEVICE_RIGHTS, DEVICE_KNOWN_RIGHTS);
     }
 }

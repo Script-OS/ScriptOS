@@ -119,7 +119,9 @@ event-index也必须按 `6+2q`/`6+8q`保留完整 available/used allocation。jo
 exact descriptor head、status、`used.len`和 queue reservation epoch对账。polling或 IRQ只决定何时
 再次调用同一个 `poll_completion`，不得产生两套 completion authority。authority-free的checked
 LBA/byte换算、固定`0 -> 1 -> 2`或`0 -> 2` direct descriptor plan和used-entry/status shape校验只在
-`virtio-block-core`实现一次；它不保存request id、queue epoch、journal、DMA ownership或任何capability。
+`virtio-block-core`实现一次；modern MMIO reset、feature negotiation、split-queue activation与interrupt
+closure则由block/rng共同消费唯一`virtio-mmio-core`。两个core都不保存request id、queue epoch、journal、
+DMA ownership或任何capability。
 HiveBase与未来Native driver分别在自己的authority层提交descriptor、执行fence并保留请求生命周期。
 
 D123 policy reader 是该 journal 之上的唯一 protected READ producer。transport 的 production
@@ -1186,11 +1188,48 @@ seat rebind 后的旧字节不能注入新 session。console emergency path 只�
 
 ### 6.3 virtio-rng
 
-virtio-rng driver 持 DeviceHandle，Entropy Service 只获得 source-ingest endpoint 和
-sample Buffer。每个 batch 绑定 exact source id、DeviceLease epoch、source epoch 与健康
-检查序号；旧 source epoch、普通应用提交字节或未授权 provider 一律不能增加已认可熵
-计数。设备授权只证明来源路径，CryptoReady 仍由 Entropy Service 的独立 health/reseed
-policy 决定。
+virtio-rng driver 是直接持有DeviceHandle和pinned DMA window的SYSTEM TCB；Entropy Service不获得
+DeviceHandle、PhysicalDeviceId、DeviceLease、lease epoch、MMIO地址、DMA地址或reset权。C3使用pull
+接口：rng root发布唯一`SOSENTSR/v1` provider Endpoint，后启动的Entropy root只获得指向该exact
+Endpoint的Invoke client。调用者身份由kernel盖章；driver只接受本BootServiceSet中exact Entropy
+`RootRoleId`，并要求`origin == current_sender`、direct Own Start、无delegation。普通应用不能通过
+payload伪造source identity，也不能把另一条Endpoint的结果送入该source ledger。
+
+接口revision 1只有`FillBatch=1`。请求没有inline payload，descriptor中只有一个Buffer offset和一个
+`Borrow + Read|Write` Buffer attachment，固定请求4096字节。RISC-V没有合法的write-only user leaf，bulk
+IPC又要求child grant与sealed mapping access全等，所以RW是当前ISA上最窄可表达的可写窗口；接口语义仍只
+允许driver写入结果，不能把Read权解释成另一个读取operation。reply不返回Buffer、
+Device事实或健康分数：成功固定为`Success + [source_epoch,batch_sequence]`，两项都必须nonzero；所有失败
+固定为`[0,0]`。source epoch在driver实例内从1开始，每次已确认的transport reset后严格增加，sequence在
+新epoch从1重新开始并在每个完整batch后增加。Endpoint/Process generation来自capability graph与IPC
+audit，不复制进业务payload；物理lease始终只在Device/HiveBase账本中。Entropy Service用exact client
+Endpoint、reply epoch和严格递增sequence做本地重放/换代判断，不接受调用者自报driver或lease epoch。
+
+启动与Ready边界固定为：SYSTEM MM Reserve device layout → Device MapMmio → SYSTEM MM
+AcquirePinnedDmaWindow(profile-key 1) → Device BindDma(`DeviceWrites`) → modern VirtIO reset/
+feature negotiation/queue activation → BootRoot Ready。initial handle table是dense五槽：
+`ProcessSelf / SOSENTSR provider / BootMonotonic Clock / entropy Device / SOSMMDRV client`。专用driver
+mapping固定两页RW+NX、`ZeroedPrivate + DriverPrivateBounce`；第一页保存queue，第二页保存私有sample。
+DMA页绝不直接映射给Entropy Service，driver只在设备完成后从私有sample复制到调用方Buffer。
+
+VirtIO entropy设备允许一次completion只填充descriptor前缀，所以driver必须读取used length。每个
+device-writable descriptor只覆盖尚未填充的suffix；`used_id != 0`、`used_len == 0`或
+`used_len > remaining`都使当前transport reset、整批丢弃且返回`DeviceError`。合法partial completion在
+同一Invocation deadline内累计，只有恰好收齐4096字节并第三次确认调用方Buffer的GVA/length/access与
+dispatch前观察全等后，才把整批复制到client并回复成功。deadline/clock epoch失败、transport drift、
+Buffer observation漂移或reset都不得复制partial bytes，也不得推进成功sequence。
+
+rng driver只证明“样本来自该generation授权的设备路径”，不做continuous/randomness health test，不给
+样本记entropy bits，也不发布`CryptoReady`。重复块、全零、启动样本、reseed阈值、降级状态与consumer
+admission全部由Entropy Service按[`time-and-entropy.md`](../kernel/time-and-entropy.md)处理。driver Ready
+因此只表示Device/MMIO/DMA/interrupt/queue和provider Endpoint均可工作，不表示系统已有安全随机数。
+
+截至2026-08-28，`scriptos-rng`已经以ScriptOS Native custom target构建真实RV64 ET_DYN，专用linker和
+`rng-v1` producer共同验证唯一8KiB DMA `PT_LOAD`并生成plan/image/provenance；shared wire、typed runtime
+client/reply、machine handle/Endpoint/Device/DMA policy及partial-completion hostile tests均已落地。它仍只
+是不可达root artifact：完整十root profile尚未原子进入`MachineGenerationManifest`、signed bundle、raw
+image和formal trap route，当前QEMU不能宣称第四root已Ready。禁止为单独演示rng而增加旁路、占位Entropy
+root、物理lease payload或第二套dispatcher。
 
 ## 7. revoke、driver death 与 D90
 
@@ -1257,13 +1296,13 @@ no-IOMMU bounce 限制、driver revoke/stop/reclaim receipt、提前 Close 不�
 receipt gate、per-Device中央operation journal、Revoking期既有attachment解绑、HiveBase
 MMIO/DMA双use计数与exact-idempotent physical lease release墓碑，以及正式
 `scriptos-system-services` 中唯一的 block
-LBA/buffer/credit/completion epoch 和 UART/RNG source epoch；冻结的 legacy
+LBA/buffer/credit/completion epoch，以及真实rng root自己的source epoch/sequence；冻结的 legacy
 `sos-services` 不再导出这份状态机。block request 以封闭类型区分 Read/Write/Flush，
 reset-only Cancelled/CompletionUnknown 不能由 driver completion 伪造，BufferTransferId
 只关联 adapter 已保留的 live Buffer attachment而不单独授权。现代VirtIO MMIO Version=2的
-negotiation/config/split-queue/reset/interrupt纯机制只有`virtio-block-core`一份，HiveBase boot
-adapter和未来VU driver共同消费；单个direct READ/WRITE/FLUSH的checked geometry、descriptor plan与
-completion shape也已收束到该core。该core不持Device/MMIO/DMA/interrupt/LBA authority，不保存
+reset/feature negotiation/split-queue activation/interrupt closure纯机制只有`virtio-mmio-core`一份；
+block config、checked geometry、descriptor plan与completion shape继续只在`virtio-block-core`。
+这些core不持Device/MMIO/DMA/interrupt/LBA authority，不保存
 queue/request epoch或journal，也不向冻结的
 Version=1 `virtio-blk`提供兼容重导出。physical grant 与 kernel driver binding 已拆为不同权威事实：HiveBase bounded
 lease authority、authenticated VS→HS gateway transport、kernel one-shot activation permit、

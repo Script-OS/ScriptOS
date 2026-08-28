@@ -277,6 +277,35 @@ DriverMemory Invoke client、含`Device.BindDma`的Device，并复用通用Endpo
 StartAfter ancestry。验证结果以profile count + domain-separated set digest进入`BootRootBlueprint`和
 `BootRootInput v4`，完整profile不复制为第二份kernel policy；运行期只能由受信machine resolver重新呈示并
 复算全等。
-剩余原子门仍是：两个真实driver client plans与artifacts、其余
-root artifacts、完整十root profile、machine-policy digest、formal kernel、signed bundle和raw image一起
-生成并对账；缺一项时production boot仍不可宣称DeviceLayout可达。
+block与rng两个真实driver client plan、Native ELF、DMA mapping和package artifacts现均已存在。剩余原子门
+收窄为：完成raw-store、Entropy、Package、Identity、Credential和assembler六个root artifact，再把十root
+profile、machine-policy digest、formal kernel、signed bundle和raw image一起生成并对账；缺一项时
+production boot仍不可宣称任何post-MM Device root可达。
+
+## virtio-rng 五槽 producer 与source信任边界（2026-08-28）
+
+第四个canonical root的`InitialHandlePlan`固定为dense slot 0..4：`ProcessSelf / SOSENTSR provider /
+BootMonotonic Clock / entropy Device / SOSMMDRV client`，direct `StartAfter`仅指向SYSTEM MM。machine-owned
+Device profile绑定C3 exact entropy resource digest、`DeviceClass::Entropy + NoIommuBounce`与known rights；
+DMA profile绑定从`rng-v1` ELF唯一8KiB DMA `PT_LOAD`导出的mapping index、profile-key 1、两页
+`DriverPrivateBounce`和`DeviceWrites`。这些事实与block的Bidirectional profile不同，不能共用一个“通用
+driver默认值”。
+
+`SOSENTSR/v1 FillBatch`是driver作为provider、Entropy Service作为client的pull接口。它只允许direct Own
+Start、一个`Borrow + Read|Write` Buffer、4096-byte budget、每origin一个outstanding和零delegation。RW
+来自RISC-V可写leaf必然可读及bulk grant/mapping全等约束，不扩张为读取业务operation。业务reply
+只有driver-local `source_epoch + batch_sequence`；PhysicalDeviceId、DeviceLease和lease epoch不能进入VU
+payload或由Entropy Service自报。exact provider/Endpoint/Process generation由初始handle图、kernel IPC
+identity和audit绑定，物理来源由driver的Device authority闭合。改变Buffer方向、batch大小、queue/DMA
+形态、source sequence规则或Ready边界都会改变ReadyContract和完整machine-policy digest，必须生成新
+machine generation，不允许运行时配置覆盖。
+
+真实`scriptos-rng`只在MM Reserve/Map、AcquirePinnedDmaWindow、Device Bind、modern queue activation全部
+成功后提交Ready。VirtIO允许partial completion，因此driver在同一deadline内按used length累计；仅完整
+4096字节且调用方Buffer三次观察全等时才发布。任何零/越界completion、timeout、reset或Buffer drift都
+整批丢弃，reset推进source epoch，不得用partial bytes或固定填充值降级。rng Ready只证明受权source路径，
+不表示Entropy Service达到`CryptoReady`。
+
+这一局部producer仍不单独写入`MachineGenerationManifest`。完整十root profile进入前，formal verifier只
+构建和验收不可达artifact；禁止临时把rng root接入旧runtime、添加占位Entropy root或为测试开放第二条
+Device/IPC route。

@@ -1200,14 +1200,16 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   receipt 未消费或 handle 未关闭均禁止 slot 复用；`install_device_live` 与 D90 typed
   Device receipt gate 已闭环。普通 Invocation attachment 无法转交 DeviceHandle。
   `scriptos-system-services` 已从冻结的 legacy `sos-services` 接管唯一 block
-  LBA/Buffer custody/有界credit与maximum-transfer/queue epoch状态机及UART/entropy source epoch
-  gate；不保留兼容 re-export。block request 直接区分 Read/Write/Flush，adapter-local
+  LBA/Buffer custody/有界credit与maximum-transfer/queue epoch状态机；不保留兼容 re-export。当时加入但
+  没有production consumer、要求VU携带physical lease epoch的通用UART/entropy source gate，已在真实
+  `SOSENTSR/v1`落地时删除，不能作为第二套source authority。block request 直接区分Read/Write/Flush，adapter-local
   BufferTransferId只作live attachment关联而不授权；物理DeviceLease epoch继续是kernel/HiveBase私有事实，
   不进入VU queue/ticket或completion参数；同一DeviceLease内的transport reset
   只推进 queue epoch，将 read 终结为 Cancelled、write/flush 终结为 CompletionUnknown，且
   driver payload 不能伪造这两个 reset-only 结果；queue reset 不再伪装成 lease replacement。
-  D124现代Version=2 MMIO negotiation/config/queue/reset/interrupt机制已从HiveBase adapter抽成
-  唯一`no_std` `virtio-block-core`；HiveBase与未来VU driver复用它，但Device/MMIO/DMA/interrupt/
+  D124现代Version=2 MMIO机制最初从HiveBase adapter抽入`virtio-block-core`，真实rng root加入后又把两个
+  driver共用的reset/feature/split-queue/interrupt部分收束到唯一`no_std` `virtio-mmio-core`；block config/
+  geometry/request/completion仍只在`virtio-block-core`。HiveBase与VU driver复用纯机制，但Device/MMIO/DMA/interrupt/
   protected-LBA authority仍只存在于各自外层，冻结的Version=1 `virtio-blk`不兼容重导出。
   D121 Frozen receipt中的inclusive resource-operation floor现由`BootGenerationLedger`一次性签发为
   唯一`DeviceGatewayOperationAuthority`；raw-floor production构造不存在，boot与post-start
@@ -2810,7 +2812,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   MM-backed Buffer裁决已经取代“直接生成driver artifact”的顺序：必须先把该旧两operation provider原子
   升级为下述DriverMemory/mm-v3/MemoryControl v2，并形成可签名的DMA window profile；随后才能在block与
   virtio-rng两个真实driver artifact中加入direct client intent和专用ZeroedPrivate mapping，再把
-  PM/MM/driver子图并入最终十root profile。在完整profile进入machine-policy digest、signed bundle与raw
+  PM/MM/driver子图并入最终十root profile。前一项随后已经完成，后一项仍等待其余六root；在完整profile进入machine-policy digest、signed bundle与raw
   image以前，adapter虽存在但接口仍不可达。
 - **Progress（2026-08-28，PM canonical initial-handle artifact）**：QEMU C3 machine source与host producer
   现已把PM的exact十一槽表生成一个不可拆分的构建产物：slot 0为ProcessSelf，slot 1..9为root index
@@ -2878,8 +2880,8 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   Acquire的exact Buffer attachment/GVA/length执行canonical回验；
   没有开放arbitrary CapInvoke、物理地址字段或把request/reservation当authority。该切片只闭合真实driver的
   wire消费端，不改变production Device trap仍为`UnsupportedOperation`，也不产生可Ready的driver artifact。
-  原计划中的“两个真实driver artifact”必须等DMA pin/bind、interrupt delivery、queue quiesce/reset语义闭合后
-  再与唯一DeviceGenerationOwner、初始Device/Buffer handles和trap route整提交；不得先发布只会映射MMIO却
+  该等待条件随后已满足，block/rng artifacts均已生成；它们仍必须与唯一DeviceGenerationOwner、初始
+  Device/Buffer handles和trap route在完整十root profile中整提交，不得先发布只会映射MMIO却
   无法安全完成I/O或中断清理的假Ready root。
 - **Progress（2026-08-28，SOSBLOCK/v1正式数据面wire）**：block resource接口不新增handle或第二套IPC。
   shared现固定direct non-delegated Start的Read/Write/Flush：Read/Write分别携带`[LBA, nonzero u32
@@ -2941,6 +2943,29 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   普通API误触protected prefix，不声称能沙箱恶意授权driver。剩余C3门是让完整BootGeneration producer消费
   第三root package，并与Device/Endpoint/interrupt production route原子开放；在此前QEMU中仍没有可宣称的
   第三root Ready。
+- **Decision / Progress（2026-08-28，真实virtio-rng root artifact）**：第四个canonical root现固定
+  `EntryContract=SOS.RNG.BOOT.v1`与dense五槽`ProcessSelf / SOSENTSR provider / BootMonotonic /
+  entropy Device / SOSMMDRV client`，仅StartAfter SYSTEM MM。machine source分别绑定exact QEMU entropy
+  resource、direct `FillBatch` Endpoint policy和从root ELF唯一DMA mapping派生的profile-key-1两页
+  `DriverPrivateBounce/DeviceWrites` profile；它不把PhysicalDeviceId、DeviceLease或lease epoch交给VU。
+  shared `SOSENTSR/v1`只接受零inline、一个offset word和一个`Borrow + Read|Write` Buffer（RISC-V没有
+  write-only user leaf，grant必须与实际RW mapping全等），success reply只带
+  nonzero `source_epoch + batch_sequence`，失败reply必须`[0,0]`，delegation/caller drift/错误handle与结果
+  side channel均fail closed。
+
+  新`scriptos-rng`经MM Reserve→Device Map、MM AcquirePinnedDmaWindow→Device Bind、modern VirtIO
+  Version=2 queue activation后才Ready；专用DMA页对Entropy Service不可见。对抗复核按VirtIO规范修正了
+  “一次必须填满4096字节”的错误假设：driver读取每个used length，在同一deadline内对未填suffix继续提交，
+  仅累计满4096字节且调用方Buffer dispatch前后/发布前观察全等才整批复制。零长度、越界used entry、
+  timeout、transport reset或Buffer drift整批丢弃；reset推进source epoch，partial bytes和成功sequence均不
+  发布。driver不执行health/reseed、不记entropy bits且不宣称`CryptoReady`。
+
+  block/rng共用的modern MMIO reset、feature、split-queue与interrupt纯机制从block专属实现提取到无权威
+  `virtio-mmio-core`；block config/geometry/request/completion仍只在`virtio-block-core`。formal verifier现
+  cross build `scriptos-rng`并让`rng-v1` producer实际生成plan/image/provenance，host/shared/runtime/
+  packaging/system-services与两个VirtIO core回归均通过。该artifact仍不可达：其余六root、完整十root
+  profile、machine-policy digest、signed bundle/raw image与formal trap route必须一次切换，当前不允许以
+  rng单root旁路声称C3 production进度。
 - **Decision（2026-08-27，Native DMA/interrupt最小对象集）**：不新增DmaHandle、InterruptHandle或第二套
   event core。Device v1追加`BindDma=3`与`AcknowledgeInterrupt=4`；Bind只接受exact 40-byte control
   descriptor，其中的local BufferHandle必须解析为SYSTEM MM已经完成live pin且授予`Buffer.BindDma`的
