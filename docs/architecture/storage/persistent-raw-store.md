@@ -143,7 +143,8 @@ attachment；成功回复按原request operation唯一解释：
 传一个operation id：`ReadObjectRange`只接受`copied=min(requested,total-object_offset)`且
 `object_offset<=total`；Begin回复的total必须等于请求；Write回复的accepted prefix必须等于
 `object_offset+chunk_bytes`；Ref CAS成功sequence必须恰好是expected sequence加一。CAS的desired object id
-必须nonzero，expected sequence不得为`u64::MAX`。这些检查发生在任何业务结果被上层采用之前。
+允许按§5.3取ZERO表示tombstone，expected sequence不得为`u64::MAX`。这些检查发生在任何业务结果被上层采用
+之前。
 
 `DescribeSession`写入exact 256-byte little-endian `RawStoreSessionObservation`：
 

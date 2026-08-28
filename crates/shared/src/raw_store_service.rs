@@ -189,8 +189,7 @@ impl RawStoreEndpointRequest {
                 if scalar_shape(envelope, 1, 13, 0)
                     && !words_are_zero(&words[..4])
                     && object_sequence_pair_is_valid(&words[4..8], words[8])
-                    && words[8] != u64::MAX
-                    && !words_are_zero(&words[9..13]) =>
+                    && words[8] != u64::MAX =>
             {
                 Ok(Self::CompareExchangeRef {
                     operation_id: envelope.inline_words[0],
@@ -301,13 +300,12 @@ impl RawStoreEndpointRequest {
                 ref_key,
                 expected_object_id,
                 expected_ref_sequence,
-                desired_object_id,
+                ..
             } => {
                 operation_id != 0
                     && !words_are_zero(&ref_key)
                     && object_sequence_pair_is_valid(&expected_object_id, expected_ref_sequence)
                     && expected_ref_sequence != u64::MAX
-                    && !words_are_zero(&desired_object_id)
             }
         }
     }
@@ -1202,7 +1200,7 @@ mod tests {
             )),
             Err(RawStoreServiceProtocolError::InvalidShape)
         );
-        assert_eq!(
+        assert!(matches!(
             RawStoreEndpointRequest::decode(envelope(
                 RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
                 [8, 0],
@@ -1210,8 +1208,11 @@ mod tests {
                 &[1, 2, 3, 4, 9, 10, 11, 12, 1, 0, 0, 0, 0],
                 None,
             )),
-            Err(RawStoreServiceProtocolError::InvalidShape)
-        );
+            Ok(RawStoreEndpointRequest::CompareExchangeRef {
+                desired_object_id: [0, 0, 0, 0],
+                ..
+            })
+        ));
         assert_eq!(
             RawStoreEndpointRequest::decode(envelope(
                 RAW_STORE_OPERATION_COMMIT_OBJECT_PUT,
