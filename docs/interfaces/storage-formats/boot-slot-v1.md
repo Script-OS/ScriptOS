@@ -185,6 +185,12 @@ install Candidate、接受 LastGood 或记录失败时，必须先停止新 bloc
 quiesce 与 exact device-lease handback，再由 protected authority执行有界写+flush，之后才能
 重新授予 driver。不存在 HiveBase boot queue 与 driver queue 并行存活的旁路。
 
+M1的具体投影算法是`normal_start = max(end(control[0]), end(control[1]), end(slot[A]),
+end(slot[B]))`；小于`normal_start`的整个prefix都属于SYSTEM reserved，即使中间没有当前格式对象。
+正式driver只经Device v1读取manifest-bound的`normal_start + logical_block_bytes`，再与live config
+核对并导出`normal_capacity = physical_capacity - normal_start`。slot/control字节、各range边界和
+physical capacity均不进入普通block wire。
+
 Package Store/assembler 可以提交已经 sealed、签名且受 policy 批准的 candidate buffer与
 operation id，但不能提交 LBA、key、slot choice 或 control record bytes。HiveBase 只写 policy
 选择的 inactive slot，按 bundle→flush→header→flush→control state→flush 完成。普通 VU、VFS、

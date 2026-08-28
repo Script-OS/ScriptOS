@@ -232,6 +232,28 @@ impl<'keys> MachineGenerationManifest<'keys> {
         self.slots
     }
 
+    /// M1 exports one contiguous normal-data suffix. The complete prefix through the highest
+    /// protected boot range is charged as SYSTEM reserved, including alignment gaps; this avoids
+    /// exposing a sparse physical-LBA map to a VU driver or duplicating protected ranges outside
+    /// the canonical manifest.
+    pub const fn normal_block_namespace_start_lba(self) -> u64 {
+        let protected = [
+            self.control_pages[0],
+            self.control_pages[1],
+            self.slots[0],
+            self.slots[1],
+        ];
+        let mut index = 0;
+        let mut start = 0;
+        while index < protected.len() {
+            if protected[index].end_lba() > start {
+                start = protected[index].end_lba();
+            }
+            index += 1;
+        }
+        start
+    }
+
     pub const fn kernel_bootstrap_profile(self) -> KernelBootstrapPlacementProfile {
         self.kernel_bootstrap_profile
     }
@@ -416,6 +438,7 @@ mod tests {
     fn canonical_manifest_validates_resource_and_roster() {
         let keys = keys();
         assert_eq!(manifest(&keys).validate(), Ok(()));
+        assert_eq!(manifest(&keys).normal_block_namespace_start_lba(), 10_240);
     }
 
     #[test]

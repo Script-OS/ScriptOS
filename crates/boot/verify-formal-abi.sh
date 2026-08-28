@@ -19,10 +19,15 @@ FORMAL_KERNEL_ELF="$REPO_ROOT/target/scriptos-rv64/release/sos-kernel-formal-c3"
 FORMAL_NATIVE_PROBE_ELF="$REPO_ROOT/target/scriptos-rv64/release/scriptos-native-contract-probe"
 FORMAL_PM_ELF="$REPO_ROOT/target/scriptos-rv64/release/scriptos-pm"
 FORMAL_MM_ELF="$REPO_ROOT/target/scriptos-rv64/release/scriptos-mm"
+FORMAL_BLOCK_ELF="$REPO_ROOT/target/scriptos-rv64/release/scriptos-block"
 FORMAL_NATIVE_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
     -C link-arg=-pie -C link-arg=--no-dynamic-linker \
     -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
     -C link-arg=-Tcrates/runtime-native/linker.ld"
+FORMAL_DRIVER_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
+    -C link-arg=-pie -C link-arg=--no-dynamic-linker \
+    -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
+    -C link-arg=-Tcrates/runtime-native/driver-linker.ld"
 FORMAL_NATIVE_CARGO_CONTRACT="-Z json-target-spec; -Z build-std=core,compiler_builtins; -Z build-std-features=compiler-builtins-mem"
 
 if ! command -v rustup >/dev/null 2>&1; then
@@ -173,6 +178,18 @@ env \
     -p scriptos-system-services --release --target "$FORMAL_NATIVE_TARGET" \
     --bin scriptos-pm --bin scriptos-mm
 
+# Device drivers use the same Native target but a stricter linker contract: the dedicated DMA
+# PT_LOAD is producer input and must never be merged into ordinary BSS/data.
+env \
+    RUSTC="$FORMAL_RUSTC_BIN" \
+    RUSTFLAGS="$FORMAL_DRIVER_CODEGEN_CONTRACT" \
+    "$FORMAL_CARGO_BIN" build \
+    -Z json-target-spec \
+    -Z build-std=core,compiler_builtins \
+    -Z build-std-features=compiler-builtins-mem \
+    -p scriptos-system-services --release --target "$FORMAL_NATIVE_TARGET" \
+    --bin scriptos-block
+
 if [ ! -f "$FORMAL_BOOT_ELF" ]; then
     echo "formal C3 boot ELF missing after build: $FORMAL_BOOT_ELF" >&2
     exit 1
@@ -192,6 +209,10 @@ if [ ! -f "$FORMAL_PM_ELF" ]; then
 fi
 if [ ! -f "$FORMAL_MM_ELF" ]; then
     echo "formal MM SYSTEM root ELF missing after build: $FORMAL_MM_ELF" >&2
+    exit 1
+fi
+if [ ! -f "$FORMAL_BLOCK_ELF" ]; then
+    echo "formal block SYSTEM root ELF missing after build: $FORMAL_BLOCK_ELF" >&2
     exit 1
 fi
 FORMAL_KERNEL_HEADER=$($READELF_BIN -h "$FORMAL_KERNEL_ELF")
@@ -242,13 +263,20 @@ verify_native_vu_elf() {
 verify_native_vu_elf "$FORMAL_NATIVE_PROBE_ELF" "formal Native contract probe"
 verify_native_vu_elf "$FORMAL_PM_ELF" "formal PM SYSTEM root"
 verify_native_vu_elf "$FORMAL_MM_ELF" "formal MM SYSTEM root"
-if "$NM_BIN" -a "$FORMAL_PM_ELF" "$FORMAL_MM_ELF" | rg -q \
+verify_native_vu_elf "$FORMAL_BLOCK_ELF" "formal block SYSTEM root"
+if ! "$NM_BIN" -a "$FORMAL_BLOCK_ELF" | rg -q \
+    ' [aA] __scriptos_driver_dma_start$'
+then
+    echo "formal block SYSTEM root is missing the producer-bound DMA marker" >&2
+    exit 1
+fi
+if "$NM_BIN" -a "$FORMAL_PM_ELF" "$FORMAL_MM_ELF" "$FORMAL_BLOCK_ELF" | rg -q \
     'sos_services|service_pm|pid_message|scenario|run_rotation|read_boot_mode|GuestContext'
 then
     echo "formal SYSTEM root retains a frozen legacy runtime symbol" >&2
     exit 1
 fi
-if strings "$FORMAL_PM_ELF" "$FORMAL_MM_ELF" | rg -q \
+if strings "$FORMAL_PM_ELF" "$FORMAL_MM_ELF" "$FORMAL_BLOCK_ELF" | rg -q \
     'VERIFY|run_rotation|read_boot_mode|guest A|guest B|workspace A|workspace B'
 then
     echo "formal SYSTEM root retains a frozen legacy runtime string" >&2
@@ -331,6 +359,29 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
 test -s "$KERNEL_ARTIFACT_DIR/mm.plan"
 test -s "$KERNEL_ARTIFACT_DIR/mm.image"
 test -s "$KERNEL_ARTIFACT_DIR/mm.provenance"
+env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
+    --bin build-system-root-artifact -- \
+    --elf "$FORMAL_BLOCK_ELF" \
+    --plan "$KERNEL_ARTIFACT_DIR/block.plan" \
+    --image "$KERNEL_ARTIFACT_DIR/block.image" \
+    --provenance "$KERNEL_ARTIFACT_DIR/block.provenance" \
+    --root-image-object 3 \
+    --stack-bytes 65536 \
+    --system-root-contract block-v1 \
+    --compiler-contract "$FORMAL_NATIVE_COMPILER_CONTRACT" \
+    --target-spec "$FORMAL_NATIVE_TARGET" \
+    --cargo-contract "$FORMAL_NATIVE_CARGO_CONTRACT" \
+    --codegen-contract "$FORMAL_DRIVER_CODEGEN_CONTRACT" \
+    --linker-script crates/runtime-native/driver-linker.ld \
+    --source-revision-digest "$FORMAL_SOURCE_REVISION_DIGEST" \
+    --source-content-digest "$FORMAL_SOURCE_CONTENT_DIGEST" \
+    --build-environment-digest "$FORMAL_BUILD_ENVIRONMENT_DIGEST" \
+    --builder-identity "$FORMAL_BUILDER_IDENTITY" \
+    --provenance-trust-policy-epoch 1 \
+    --provenance-signing-key "$FORMAL_PROVENANCE_KEY"
+test -s "$KERNEL_ARTIFACT_DIR/block.plan"
+test -s "$KERNEL_ARTIFACT_DIR/block.image"
+test -s "$KERNEL_ARTIFACT_DIR/block.provenance"
 if "$NM_BIN" "$FORMAL_BOOT_ELF" | rg -n \
     'scenario|run_rotation|read_boot_mode|mode_normal|mode_clean|start_with_dtb'
 then
@@ -425,7 +476,8 @@ rustfmt --edition 2021 --check \
     crates/runtime-native/src/bin/contract-probe.rs \
     crates/system-services/src/lib.rs \
     crates/system-services/src/bin/process-manager.rs \
-    crates/system-services/src/bin/memory-manager.rs
+    crates/system-services/src/bin/memory-manager.rs \
+    crates/system-services/src/bin/block-driver.rs
 ./crates/boot/check-architecture-debt.sh
 git diff --check
 

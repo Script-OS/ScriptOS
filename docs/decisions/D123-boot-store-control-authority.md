@@ -36,6 +36,14 @@ block size；其他 geometry 必须由后续明确升级 policy/adapter profile�
    同时驱动一个 queue。该操作只走本决策定义的专用 boot-private handoff，不复用 device
    gateway，也不新增 Native ABI `HandleType`。
 
+M1的普通空间投影固定为一个suffix，不把四段protected range原样交给driver。manifest取两页control
+和A/B slot的最高end LBA，完整较低prefix（包含range之间的gap）统一计作SYSTEM reserved；live
+VirtIO capacity必须严格大于这个起点。machine Device policy对`normal_block_start_lba`和
+`logical_block_bytes`做digest绑定，内核在boot reservation释放前把这两个事实固化进live Device，
+并只允许绑定driver以Device v1 `DescribeBlockNamespace`读取。driver对外LBA 0从该起点开始，容量是
+live config capacity减起点。这里没有磁盘自报range、裸LBA授予或第二个volume对象；未来若需要多个
+普通extent，应由明确的volume manager决策替换v1 suffix，不得静默扩展这条wire。
+
 protected I/O 的最终 production owner 是一个 `PolicyBoundBootStoreIo`，它同时持有 exact admitted
 machine policy 与唯一 D124 bootstrap adapter。reader 和 writer 不是两个 queue owner，也不能把
 adapter 拆出后再由其它模块提交裸请求。底层 transport 的 raw `submit_read/write/flush` 只允许作为

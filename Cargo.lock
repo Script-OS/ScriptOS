@@ -355,6 +355,7 @@ dependencies = [
  "layout-core",
  "runtime-native",
  "shared",
+ "virtio-block-core",
 ]
 
 [[package]]

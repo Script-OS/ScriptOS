@@ -15,7 +15,7 @@ use crate::device::{
     DeviceMappingId, DeviceMmioMappingState, DeviceMmioRequest, DeviceReleasedReceipt,
     DeviceRevokeRequest, DmaBackingPinReceipt, DmaBackingUnpinReceipt, DmaBackingUnpinRequest,
     DmaDeviceQuiesceReceipt, DmaPinAuthority, MmDmaPinPlan, PreparedDmaPinTransaction,
-    PreparedDmaPinUse, DEVICE_BIND_DMA, DEVICE_MAP_MMIO,
+    PreparedDmaPinUse, DEVICE_BIND_DMA, DEVICE_CONTROL, DEVICE_MAP_MMIO,
 };
 use crate::fault::{ResidentDmaBackingFact, ResidentPageAuthority, MAX_RESIDENT_DMA_PIN_PAGES};
 use crate::lifecycle::{ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority};
@@ -39,7 +39,8 @@ use shared::device_gateway::{
 use shared::kernel_abi::{
     AbsoluteDeadline, CapInvokeRequest, DeviceDmaBindDescriptor, DeviceMmioMapDescriptor,
     HandleType, InvokeMode, KernelStatus, RawHandle, TrapResultWords,
-    DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA, DEVICE_OPERATION_MAP_MMIO,
+    DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA,
+    DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE, DEVICE_OPERATION_MAP_MMIO,
     DEVICE_OPERATION_UNMAP_MMIO,
 };
 
@@ -411,6 +412,9 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
             DEVICE_OPERATION_BIND_DMA => {
                 self.route_bind_dma(lifecycle, caller, table, objects, request, now)
             }
+            DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE => {
+                self.route_describe_block_namespace(lifecycle, caller, table, objects, request, now)
+            }
             _ => table
                 .resolve(request.target, HandleType::Device, Rights::NONE)
                 .and(Err(KernelStatus::UnsupportedOperation)),
@@ -423,6 +427,75 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
                 words: [status as u64, 0, 0, 0],
             },
         }
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn route_describe_block_namespace<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const START_PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const BUFFERS: usize,
+        const BUFFER_BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const CALLER_HANDLES: usize,
+    >(
+        &mut self,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            START_PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        caller: ObjectRef,
+        table: &HandleTable<CALLER_HANDLES>,
+        objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> Result<[u64; 3], KernelStatus> {
+        if request.control.mode() != InvokeMode::Blocking
+            || request.control.inline_count() != 0
+            || request.control.attachment_count() != 0
+            || request.inline_words != [0, 0]
+            || request.descriptor != RawHandle::INVALID
+            || request.deadline.clock_epoch == 0
+            || !request.deadline.is_well_formed()
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if request.deadline.clock_epoch != now.clock_epoch {
+            return Err(KernelStatus::ClockEpochMismatch);
+        }
+        if request.deadline.ticks < now.ticks {
+            return Err(KernelStatus::DeadlineExceeded);
+        }
+        let device_capability =
+            *table.resolve(request.target, HandleType::Device, DEVICE_CONTROL)?;
+        let requested_deadline =
+            Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
+        device_capability
+            .grant
+            .permits(
+                DEVICE_CONTROL,
+                requested_deadline,
+                1,
+                objects.current_revocation(device_capability.object)?,
+            )
+            .map_err(map_grant_use_error)?;
+        validate_live_driver(lifecycle, objects, caller, device_capability.object)?;
+        let observation = objects
+            .devices()
+            .block_namespace(device_capability.object)?;
+        Ok(observation.to_result_words())
     }
 
     /// Native Device v1 AcknowledgeInterrupt. WaitCore is required because ack consumes the
@@ -4514,6 +4587,8 @@ mod tests {
                 interface_id: shared::device_gateway::DEVICE_INTERFACE_ID,
                 interface_revision: 1,
                 activation_policy_revision: 4,
+                normal_block_start_lba: 64,
+                logical_block_bytes: 512,
                 driver,
                 driver_lifecycle_epoch: LifecycleEpoch::new(5).unwrap(),
                 workspace: WorkspaceId::new(9).unwrap(),
@@ -4774,6 +4849,175 @@ mod tests {
         .unwrap();
         let device = objects.mint_device(receipt).unwrap();
         (life, objects, driver, device, lease)
+    }
+
+    fn live_boot_block_namespace_fixture() -> (Life, Objects, ObjectRef, ObjectRef, GrantCeiling) {
+        let (life, mut objects, driver, _generic_device, _generic_lease) = live_device_fixture();
+        let fact = life.start_fact(driver).unwrap();
+        let initial_table = HandleTable::<2>::new().snapshot_id();
+        let reserved = objects
+            .devices_mut()
+            .reserve_boot_device(BootDeviceReservationSpec {
+                boot_generation: BootGenerationId::new(8).unwrap(),
+                bundle_digest: [0xB8; 32],
+                boot_attempt: 3,
+                physical_slot_generation: 4,
+                trust_policy_epoch: 5,
+                source_lease_epoch: 9,
+                root_index: 2,
+                root_role: RootRoleId::new(3).unwrap(),
+                initial_handle_plan_digest: [0x38; 32],
+                handle_index: 3,
+                symbolic_resource_key: 0xD8,
+                platform_resource_digest: [0xD8; 32],
+                device_class: DeviceClass::Block,
+                isolation: DmaIsolation::NoIommuBounce,
+                interface_id: shared::device_gateway::DEVICE_INTERFACE_ID,
+                interface_revision: shared::device_gateway::DEVICE_INTERFACE_REVISION,
+                activation_policy_revision: 4,
+                normal_block_start_lba: 67_584,
+                logical_block_bytes: 512,
+                driver,
+                driver_lifecycle_epoch: fact.lifecycle_epoch,
+                workspace: fact.context.workspace,
+                address_space: fact.address_space,
+                grant_bounds: GrantBounds::new(DEVICE_CONTROL, Deadline::new(100, 3), 8, 0),
+            })
+            .unwrap();
+        let device = reserved.device();
+        let ceiling = reserved.grant();
+        objects
+            .devices_mut()
+            .bind_boot_initial_handle_table(device, initial_table)
+            .unwrap();
+        let physical = PhysicalDeviceId::new(9, 1).unwrap();
+        let resolution = PhysicalDeviceResolution::new(
+            [0xD8; 32],
+            physical,
+            11,
+            DeviceClass::Block,
+            DmaIsolation::NoIommuBounce,
+            shared::device_gateway::DEVICE_INTERFACE_REVISION,
+        )
+        .unwrap();
+        objects
+            .devices_mut()
+            .bind_boot_activation_attempt(
+                device,
+                DeviceGatewayOperationId::new(70).unwrap(),
+                resolution,
+            )
+            .unwrap();
+        let prepared = objects.devices().preflight_boot_activation(device).unwrap();
+        let grant = PhysicalDeviceLeaseGrant::new(
+            physical,
+            DeviceLeaseId::new(9, 1).unwrap(),
+            7,
+            11,
+            DeviceClass::Block,
+            DmaIsolation::NoIommuBounce,
+            WorkspaceResourceIdentity::new(2, 1).unwrap(),
+            shared::device_gateway::DEVICE_INTERFACE_REVISION,
+            [
+                DeviceWindowGrant::new(0, 2, true).unwrap(),
+                DeviceWindowGrant::unused(),
+                DeviceWindowGrant::unused(),
+                DeviceWindowGrant::unused(),
+            ],
+        )
+        .unwrap();
+        let receipt = DeviceLeaseReceipt::from_gateway_grant(
+            grant,
+            driver,
+            fact.lifecycle_epoch,
+            fact.context.workspace,
+            fact.address_space,
+            shared::device_gateway::DEVICE_INTERFACE_REVISION,
+            ceiling.revocation,
+        )
+        .unwrap();
+        assert_eq!(
+            objects
+                .devices_mut()
+                .commit_boot_activation(prepared, receipt),
+            device
+        );
+        objects
+            .devices_mut()
+            .commit_boot_process_publication(device, fact, initial_table);
+        (life, objects, driver, device, ceiling)
+    }
+
+    #[test]
+    fn native_block_namespace_survives_boot_publication_and_enforces_call_shape() {
+        let (mut life, mut objects, driver, device, ceiling) = live_boot_block_namespace_fixture();
+        assert_eq!(
+            objects.devices().boot_publication_pending(device),
+            Ok(false)
+        );
+        let mut table = HandleTable::<2>::new();
+        let device_handle = table.issue(device, ceiling).unwrap();
+        let (gateway, _) = fake(false);
+        let mut owner = DeviceGenerationOwner::new(
+            BootGenerationId::new(8).unwrap(),
+            DeviceGatewayOperationAuthority::from_floor_for_test(80).unwrap(),
+            gateway,
+            NoDmaControlPage,
+        );
+        let request = CapInvokeRequest {
+            target: device_handle,
+            control: shared::kernel_abi::CapInvokeControl::new(
+                DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .unwrap(),
+            deadline: AbsoluteDeadline::new(60, 3),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        };
+        assert_eq!(
+            owner
+                .dispatch_mmio(
+                    &mut life,
+                    driver,
+                    &table,
+                    &mut objects,
+                    request,
+                    Deadline::new(50, 3),
+                )
+                .words,
+            [KernelStatus::Success as u64, 67_584, 512, 0]
+        );
+        assert_eq!(
+            owner
+                .dispatch_mmio(
+                    &mut life,
+                    driver,
+                    &table,
+                    &mut objects,
+                    request,
+                    Deadline::new(61, 3),
+                )
+                .words,
+            [KernelStatus::DeadlineExceeded as u64, 0, 0, 0]
+        );
+        let mut malformed = request;
+        malformed.inline_words[0] = 1;
+        assert_eq!(
+            owner
+                .dispatch_mmio(
+                    &mut life,
+                    driver,
+                    &table,
+                    &mut objects,
+                    malformed,
+                    Deadline::new(50, 3),
+                )
+                .words,
+            [KernelStatus::InvalidDescriptor as u64, 0, 0, 0]
+        );
     }
 
     #[test]

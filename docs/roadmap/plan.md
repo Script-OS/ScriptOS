@@ -87,9 +87,11 @@ BootGeneration begin/bind/materialize/PM-first/MM/post-MM/Device 的 production-
 `formal-c3` 仍在建立 bootstrap fact 与 Empty runtime owner 后 fail closed，首次 MM Ready、Device trap、PLIC/VSEIP、
 真实 resident/device private gateway 与 driver Ready 均未接线。第三个root的五项InitialHandlePlan、
 machine Endpoint/Clock/Device publication policy与typed Device Wait client现已形成host artifact；
-`block-v1` producer admission、driver linker专用DMA PT_LOAD和producer-derived mapping index/profile构造也
-已经闭合，但真实block binary、queue主循环和production route仍不存在。因此当前证据只能证明正式路径所需的
-状态机、原子顺序和所有权组合能够闭合，不能写成“正式 BootGeneration producer 已运行”或
+`block-v1` producer admission、driver linker专用DMA PT_LOAD、producer-derived mapping index/profile构造、
+真实block binary及其单in-flight queue/interrupt主循环也已经闭合，并由formal artifact gate构建验证。
+production BootGeneration producer尚未消费第三root package，Device/Endpoint trap仍未随完整root set原子
+开放。因此当前证据只能证明正式路径所需的artifact、状态机、原子顺序和所有权组合能够闭合，不能写成
+“正式 BootGeneration producer 已运行”或
 “第三个 root 已可用”。
 
 production `formal-c3` 已经以不含 legacy PID/queue/watcher/ABI selector 的正式 Process/Thread
@@ -2892,10 +2894,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   Success/DeviceError只来自exact Pending completion，Cancelled/CompletionUnknown只来自reset authority。
   `runtime-native`已有typed Start/Reply构造，`scriptos-system-services`只在trusted adapter呈示
   `BoundBufferWindow`后才进入既有LBA/window/credit ledger，对抗tests覆盖delegation、identity drift、错误shape、
-  Flush混淆和结果side channel。production Endpoint–Buffer adapter、真实queue/interrupt/DMA execution、block
-  root artifact及machine policy仍未接线，因此不改变DEV-1/C3可达性，也不允许用raw handle或fixture window
-  冒充授权。下一切片必须先闭合adapter对exact provider mapping/access shape的受信解析，再把
-  `virtio-block-core`、DeviceGenerationOwner与真实driver主循环组成可D90回收的artifact。
+  Flush混淆和结果side channel。后续切片已经把production-shaped Endpoint–Buffer adapter、真实
+  queue/interrupt/DMA执行与block artifact闭合；完整BootGeneration producer和formal trap原子开放仍未完成，
+  因此不改变DEV-1/C3可达性，也不允许用raw handle或fixture window冒充授权。
 - **Progress（2026-08-28，C3 block root initial-handle contract）**：第三个canonical root现固定
   `EntryContract=SOS.BLK.BOOT.v1`及连续五槽`ProcessSelf / SOSBLOCK provider / BootMonotonic /
   Device / SOSMMDRV client`；machine source以两个不同symbolic key分别绑定service provider和QEMU
@@ -2905,16 +2906,16 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   绑定provider/client rights与时限、Device/Clock、queue size 8、4096-byte传输和2页profile-key-1
   `DriverPrivateBounce/Bidirectional`约束；runtime-native新增只接受Device exact readiness mask的typed
   Wait结果，interrupt ack仍重呈同一Device+sequence。本切片没有虚构DMA `mapping_index`；随后完成的
-  ELF/DMA producer gate已经提供唯一派生机制，但当前仍无block binary、queue/interrupt/DMA主循环、完整
-  root package或formal route，因而不改变C3 production reachability，也不得用这份host artifact提交Ready。
+  ELF/DMA producer gate已经提供唯一派生机制；后续真实block binary与主循环已消费该契约。完整root package
+  尚未进入production BootGeneration，formal route仍未开放，因而不改变C3 production reachability。
 - **Progress（2026-08-28，C3 block ELF/DMA producer gate）**：SYSTEM root producer新增唯一`block-v1`
   selector并绑定既定Entry/Ready contract；driver专用linker以独立PHDR生成exact 8KiB、zero-file-byte、
   RW+NX `PT_LOAD`，并用全局absolute `__scriptos_driver_dma_start`标出起点。root admission只有在该marker
   恰好命中唯一同形mapping时才导出`driver_dma_mapping_index`，缺symbol、错误页数、与普通bss合并或第二个
   同形mapping均fail closed。QEMU C3 machine source只以这个producer结果构造profile-key-1、2页、
   DriverPrivateBounce/Bidirectional且有限Buffer grant的profile；最终BootGeneration verifier仍会再次把它
-  与签名plan交叉核验。当前没有真实block binary、queue/interrupt主循环、完整root package或formal route，
-  因而本切片不发布Ready，也不改变production reachability。
+  与签名plan交叉核验。后续切片已经补齐真实block binary、queue/interrupt主循环及formal artifact消费；
+  仍缺完整BootGeneration package消费和formal route，因而不改变production reachability。
 - **Progress（2026-08-28，block dispatch线性化补口）**：真实driver接线前的对抗复核发现原
   `BlockQueue::submit`会立刻把request视为可能已触达device，导致submit后最终Buffer revalidation失败的
   未发布Write只能经reset误报`CompletionUnknown`。queue现明确拆成`Staged -> Dispatched`：Staged只保留
@@ -2922,6 +2923,24 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `mark_dispatched`再以release fence发布`avail.idx`，此后只允许device completion或已确认hardware reset
   终结。reset对防御性Staged残留只产生Cancelled，只有Dispatched Write/Flush保留unknown effect。该修正
   不新增ABI/object或production route，只把数据面journal的真实副作用线性点补齐。
+- **Decision / Progress（2026-08-28，normal block suffix与真实block root artifact）**：D123的普通块
+  排除从文字不变量落实为唯一typed路径。M1 manifest取两个control page和A/B slot的最高end LBA，将此前
+  整个prefix（含gap）计为SYSTEM reserved；Machine/Boot Device policy与digest新增
+  `normal_block_start_lba + logical_block_bytes`，不接受非Block携带值或Block缺值。Device live record只
+  保留这两个运行期字段，boot reservation在Process publication后照常释放。Device v1 append-only新增
+  `DescribeBlockNamespace=5/Control`：仅exact live driver、零shape、有限同epoch deadline可读取
+  `[start, block_bytes, 0]`，不返回capacity、lease或protected range。真实`scriptos-block`在Ready前把该
+  block size与modern VirtIO config相等核对、要求`capacity>start`，对外只建立`capacity-start`的queue，
+  Read/Write在normal LBA验界后checked-add start，Flush保持无LBA。
+
+  真实root现完成MM Reserve→Device Map、MM pinned DMA→Device Bind、Version=2 feature/queue activation、
+  Ready、受信raw-store caller校验、Buffer双次revalidation、bounce/direct descriptor、
+  `Staged->Dispatched->completion/reset`、Device Wait/interrupt Ack及scalar-free Reply闭环。专用linker输出唯一
+  8KiB zero-file-byte RW+NX DMA `PT_LOAD`；formal ABI脚本以该linker独立cross build，并让`block-v1`
+  producer实际生成plan/image/provenance。这个driver是获准直接MMIO的immutable SYSTEM TCB；suffix约束防止
+  普通API误触protected prefix，不声称能沙箱恶意授权driver。剩余C3门是让完整BootGeneration producer消费
+  第三root package，并与Device/Endpoint/interrupt production route原子开放；在此前QEMU中仍没有可宣称的
+  第三root Ready。
 - **Decision（2026-08-27，Native DMA/interrupt最小对象集）**：不新增DmaHandle、InterruptHandle或第二套
   event core。Device v1追加`BindDma=3`与`AcknowledgeInterrupt=4`；Bind只接受exact 40-byte control
   descriptor，其中的local BufferHandle必须解析为SYSTEM MM已经完成live pin且授予`Buffer.BindDma`的

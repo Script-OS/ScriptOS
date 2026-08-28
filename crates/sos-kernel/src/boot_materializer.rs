@@ -2965,6 +2965,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 interface_id: intent.interface_id,
                 interface_revision: intent.interface_revision,
                 activation_policy_revision: profile.activation_policy_revision,
+                normal_block_start_lba: profile.normal_block_start_lba,
+                logical_block_bytes: profile.logical_block_bytes,
                 driver: draft.process(),
                 driver_lifecycle_epoch: draft.lifecycle_epoch(),
                 workspace: draft.context().workspace,

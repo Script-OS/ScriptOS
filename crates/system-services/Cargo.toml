@@ -12,6 +12,7 @@ blake3 = { version = "1.5", default-features = false }
 layout-core = { path = "../layout-core" }
 runtime-native = { path = "../runtime-native" }
 shared = { path = "../shared", features = ["boot-handoff"] }
+virtio-block-core = { path = "../virtio-block-core" }
 
 [[bin]]
 name = "scriptos-pm"
@@ -20,3 +21,7 @@ path = "src/bin/process-manager.rs"
 [[bin]]
 name = "scriptos-mm"
 path = "src/bin/memory-manager.rs"
+
+[[bin]]
+name = "scriptos-block"
+path = "src/bin/block-driver.rs"

@@ -31,6 +31,7 @@ mod tests {
         assert_eq!(manifest.trusted_keys().len(), 1);
         assert_eq!(manifest.control_pages(), qemu_virt_m1_c3::CONTROL_PAGES);
         assert_eq!(manifest.slots(), qemu_virt_m1_c3::BOOT_SLOTS);
+        assert_eq!(manifest.normal_block_namespace_start_lba(), 67_584);
         assert_eq!(
             qemu_virt_m1_c3::kernel_bootstrap_policy(),
             (

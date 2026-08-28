@@ -381,6 +381,8 @@ pub fn block_driver_initial_handle_policies(
             isolation: DmaIsolation::NoIommuBounce,
             grant_rights: BLOCK_DRIVER_DEVICE_RIGHTS,
             activation_policy_revision: BLOCK_DRIVER_DEVICE_ACTIVATION_POLICY_REVISION,
+            normal_block_start_lba: manifest().normal_block_namespace_start_lba(),
+            logical_block_bytes: LOGICAL_BLOCK_BYTES,
         });
     Some(handles)
 }

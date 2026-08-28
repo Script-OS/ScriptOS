@@ -33,6 +33,24 @@ pub enum PmBootstrapFailureStage {
     PermitClose = 8,
 }
 
+/// Stable diagnostics for the C3 block root's pre-Ready transaction. These values identify the
+/// failed boundary; they do not authorize cleanup or replace the kernel-owned D90 failure fact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum BlockBootstrapFailureStage {
+    EntryContract = 1,
+    Clock = 2,
+    MmioLayout = 3,
+    MmioMap = 4,
+    DmaWindow = 5,
+    DmaBind = 6,
+    TransportReset = 7,
+    TransportActivate = 8,
+    BlockNamespace = 9,
+    RuntimeState = 10,
+    Ready = 11,
+}
+
 /// Verify one already-mapped handoff-owned import window without allocating or copying it. `words`
 /// must be the exact immutable prefix described by `exact_byte_count`; the ScriptOS RV64 mapping
 /// is little-endian, so each aligned word is already the canonical decoded LE value.

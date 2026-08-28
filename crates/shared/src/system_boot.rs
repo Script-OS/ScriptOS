@@ -37,6 +37,8 @@ use crate::{
     kernel_abi::{
         BOOT_MONOTONIC_CLOCK_INTERFACE_ID, BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
         BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE, CLOCK_RIGHT_READ_NOW,
+        DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA,
+        DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE, DEVICE_OPERATION_MAP_MMIO,
     },
 };
 
@@ -392,6 +394,14 @@ pub fn block_driver_ready_contract_digest() -> [u8; 32] {
     hasher.update(&DEVICE_INTERFACE_ID[0].to_le_bytes());
     hasher.update(&DEVICE_INTERFACE_ID[1].to_le_bytes());
     hasher.update(&DEVICE_INTERFACE_REVISION.to_le_bytes());
+    for operation in [
+        DEVICE_OPERATION_MAP_MMIO,
+        DEVICE_OPERATION_BIND_DMA,
+        DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT,
+        DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE,
+    ] {
+        hasher.update(&operation.0.to_le_bytes());
+    }
     hasher.update(&BLOCK_DRIVER_DEVICE_RIGHTS.to_le_bytes());
     hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_ID[0].to_le_bytes());
     hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_ID[1].to_le_bytes());

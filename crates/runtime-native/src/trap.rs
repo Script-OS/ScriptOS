@@ -8,12 +8,13 @@
 use shared::block_service::{BlockEndpointRequest, BlockServiceProviderStatus};
 use shared::kernel_abi::{
     decode_request, unpack_wait_observation, AbsoluteDeadline, CapInvokeControl, CapInvokeRequest,
-    CurrentExecutionRequest, DecodedKernelRequest, DeviceDmaBindDescriptor,
-    DeviceMmioMapDescriptor, InvokeMode, KernelCall, KernelStatus, MmInitializationFailureStage,
-    OperationId, RawHandle, TrapRequestWords, WaitArguments, WaitControlRequest, WaitControlWord,
-    WaitOperation, BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE,
-    BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW, CLOCK_OPERATION_NOW,
-    DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA, DEVICE_OPERATION_MAP_MMIO,
+    CurrentExecutionRequest, DecodedKernelRequest, DeviceBlockNamespaceObservation,
+    DeviceDmaBindDescriptor, DeviceMmioMapDescriptor, InvokeMode, KernelCall, KernelStatus,
+    MmInitializationFailureStage, OperationId, RawHandle, TrapRequestWords, WaitArguments,
+    WaitControlRequest, WaitControlWord, WaitOperation,
+    BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE, BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW,
+    CLOCK_OPERATION_NOW, DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA,
+    DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE, DEVICE_OPERATION_MAP_MMIO,
     DEVICE_OPERATION_UNMAP_MMIO, DEVICE_READY_INTERRUPT_PENDING, DEVICE_READY_MASK,
     DEVICE_READY_TERMINAL, ENDPOINT_OPERATION_RECEIVE, ENDPOINT_REQUEST_AVAILABLE,
     INVOCATION_OPERATION_CANCEL, INVOCATION_OPERATION_TAKE_RESULT,
@@ -660,6 +661,32 @@ impl TrapCall {
             deadline,
             inline_words: [0, 0],
             descriptor,
+        })
+    }
+
+    /// Read the machine-policy projection of the one normal block suffix. The operation returns
+    /// no physical device identity or lease and is available only on the exact live Block Device
+    /// granted to this driver.
+    pub fn device_describe_block_namespace(
+        target: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Device)?;
+        if deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target,
+            control: CapInvokeControl::new(
+                DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .expect("Device::DescribeBlockNamespace fixed control is canonical"),
+            deadline,
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
         })
     }
 
@@ -1408,6 +1435,15 @@ impl KernelCallSuccess {
         }
     }
 
+    /// Decode the exact machine-policy block namespace projection. Capacity remains a live
+    /// VirtIO config fact and is deliberately not invented by this result.
+    pub fn expect_device_block_namespace(
+        self,
+    ) -> Result<DeviceBlockNamespaceObservation, KernelCallError> {
+        DeviceBlockNamespaceObservation::from_result_words(self.words)
+            .ok_or(KernelCallError::NonCanonicalSuccess)
+    }
+
     /// Verify the exact terminal echo for Device::AcknowledgeInterrupt.
     pub fn expect_device_interrupt_ack(
         self,
@@ -2126,6 +2162,23 @@ mod tests {
                 descriptor: device_descriptor,
             }))
         );
+        let namespace = TrapCall::device_describe_block_namespace(device, device_deadline).unwrap();
+        assert_eq!(
+            decode_request(namespace.call() as u64, namespace.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: device,
+                control: CapInvokeControl::new(
+                    DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline: device_deadline,
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
         let ack = TrapCall::device_acknowledge_interrupt(device, 41).unwrap();
         assert_eq!(
             decode_request(ack.call() as u64, ack.words()),
@@ -2288,6 +2341,21 @@ mod tests {
         assert_eq!(
             KernelCallSuccess::from_result_words([KernelStatus::Success as u64, 1, 2, 3]),
             Ok(KernelCallSuccess { words: [1, 2, 3] })
+        );
+        let namespace = DeviceBlockNamespaceObservation::new(67_584, 512).unwrap();
+        assert_eq!(
+            KernelCallSuccess {
+                words: namespace.to_result_words(),
+            }
+            .expect_device_block_namespace(),
+            Ok(namespace)
+        );
+        assert_eq!(
+            KernelCallSuccess {
+                words: [67_584, 512, 1],
+            }
+            .expect_device_block_namespace(),
+            Err(KernelCallError::NonCanonicalSuccess)
         );
         let snapshot_handle = RawHandle::new(6, 2, HandleType::Buffer).unwrap();
         assert_eq!(

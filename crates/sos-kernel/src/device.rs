@@ -32,8 +32,9 @@ use shared::device_gateway::{
     DEVICE_RIGHT_MAP_MMIO, DEVICE_WINDOW_LIMIT,
 };
 use shared::kernel_abi::{
-    DmaWindowProfileKey, HandleType, KernelStatus, RawHandle, VirtualLayoutReservationId,
-    DEVICE_READY_INTERRUPT_PENDING, DEVICE_READY_MASK, DEVICE_READY_TERMINAL,
+    DeviceBlockNamespaceObservation, DmaWindowProfileKey, HandleType, KernelStatus, RawHandle,
+    VirtualLayoutReservationId, DEVICE_READY_INTERRUPT_PENDING, DEVICE_READY_MASK,
+    DEVICE_READY_TERMINAL,
 };
 
 pub const DEVICE_PAGE_SIZE: u64 = DEVICE_PAGE_BYTES;
@@ -67,6 +68,8 @@ pub(crate) struct BootDeviceReservationSpec {
     pub(crate) interface_id: [u64; 2],
     pub(crate) interface_revision: u32,
     pub(crate) activation_policy_revision: u64,
+    pub(crate) normal_block_start_lba: u64,
+    pub(crate) logical_block_bytes: u32,
     pub(crate) driver: ObjectRef,
     pub(crate) driver_lifecycle_epoch: LifecycleEpoch,
     pub(crate) workspace: WorkspaceId,
@@ -76,6 +79,15 @@ pub(crate) struct BootDeviceReservationSpec {
 
 impl BootDeviceReservationSpec {
     fn is_well_formed(self) -> bool {
+        let block_namespace_is_canonical = match self.device_class {
+            DeviceClass::Block => {
+                self.normal_block_start_lba != 0
+                    && self.logical_block_bytes >= 512
+                    && self.logical_block_bytes <= 4096
+                    && self.logical_block_bytes.is_power_of_two()
+            }
+            _ => self.normal_block_start_lba == 0 && self.logical_block_bytes == 0,
+        };
         self.boot_generation.raw() != 0
             && self.bundle_digest != [0; 32]
             && self.boot_attempt != 0
@@ -89,6 +101,7 @@ impl BootDeviceReservationSpec {
             && self.interface_id == shared::device_gateway::DEVICE_INTERFACE_ID
             && self.interface_revision == shared::device_gateway::DEVICE_INTERFACE_REVISION
             && self.activation_policy_revision != 0
+            && block_namespace_is_canonical
             && self.driver.kind == HandleType::Process
             && self.driver.generation != 0
             && self.driver_lifecycle_epoch.raw() != 0
@@ -1944,6 +1957,9 @@ struct DeviceRecord {
     /// Retained only for a boot-reserved object so a crash after local Device publication but
     /// before Process StartCommit can resume against the same sealed table and operation facts.
     boot_reservation: Option<BootDeviceReservation>,
+    /// Minimal runtime projection of the machine-approved normal block suffix. This survives
+    /// BootDeviceReservation cleanup; it is not a lease and carries no physical device identity.
+    block_namespace: Option<DeviceBlockNamespaceObservation>,
     interrupt: DeviceInterruptFacet,
 }
 
@@ -2329,6 +2345,10 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 revocation: prepared.reservation.revocation,
                 mmio_mapping_floor: 0,
                 boot_reservation: Some(prepared.reservation),
+                block_namespace: DeviceBlockNamespaceObservation::new(
+                    spec.normal_block_start_lba,
+                    spec.logical_block_bytes,
+                ),
                 interrupt: DeviceInterruptFacet::Unarmed,
             },
         };
@@ -2502,6 +2522,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                 revocation: receipt.revocation,
                 mmio_mapping_floor: 0,
                 boot_reservation: None,
+                block_namespace: None,
                 interrupt: DeviceInterruptFacet::Unarmed,
             },
         };
@@ -2511,6 +2532,17 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
 
     pub fn binding(&self, device: ObjectRef) -> Result<DeviceBinding, KernelStatus> {
         Ok(self.record(self.locate(device)?)?.binding)
+    }
+
+    /// Return only the runtime machine-policy projection required to translate the normal block
+    /// namespace. Boot provenance remains in the generation ledger and is not retained here.
+    pub(crate) fn block_namespace(
+        &self,
+        device: ObjectRef,
+    ) -> Result<DeviceBlockNamespaceObservation, KernelStatus> {
+        self.record(self.locate(device)?)?
+            .block_namespace
+            .ok_or(KernelStatus::UnsupportedOperation)
     }
 
     /// Create the Device wait facet before the object becomes reachable through Native. This is
@@ -4485,6 +4517,8 @@ mod tests {
             interface_id: shared::device_gateway::DEVICE_INTERFACE_ID,
             interface_revision: shared::device_gateway::DEVICE_INTERFACE_REVISION,
             activation_policy_revision: 4,
+            normal_block_start_lba: 64,
+            logical_block_bytes: 512,
             driver,
             driver_lifecycle_epoch: LifecycleEpoch::new(5).unwrap(),
             workspace: WorkspaceId::new(9).unwrap(),

@@ -140,8 +140,26 @@ semantic write/flush阶段只持有typed ticket，不复制transport request jou
 write/flush重试入口。
 
 普通 block grant 的合法 LBA namespace 必须从设备 capacity 中排除 D123 的两个 control page
-和 A/B slot；不能把完整 capacity 直接交给 VU 后只依赖 driver 自律。运行期 protected boot
-mutation 是同一 physical-device state machine 上的罕见独占操作：停止新提交、quiesce/reset、
+和 A/B slot；不能把完整 capacity 直接交给 VU 后只依赖 driver 自律。M1不向driver投影四段稀疏
+range，而是由canonical machine manifest取所有protected range的最高end LBA，将此前整个prefix
+（包括对齐gap）计作SYSTEM reserved，只导出其后的一个连续normal-data suffix。machine Device
+publication policy把`normal_block_start_lba + logical_block_bytes`绑定进policy digest；BootGeneration
+reservation核对后，内核只把这两个运行期事实保留在live Device record，Process StartCommit仍按原
+事务释放其余boot reservation事实。
+
+Device v1的`DescribeBlockNamespace=5`是这个投影的唯一Native读取路径：要求exact live Block
+Device、绑定driver、Control right、零payload/descriptor和有限同epoch deadline，返回
+`[physical_start_lba, logical_block_bytes, 0]`。它不返回capacity或physical lease，也不允许driver、
+DTB外字段或磁盘内容重述range。driver在Ready前必须把block bytes与一次稳定VirtIO config相等核对，
+证明`physical_capacity > start`，再以`physical_capacity-start`建立对外queue容量；每个Read/Write
+先按normal容量验界，再checked-add start生成transport LBA，Flush不携带LBA。任何mismatch、溢出或
+空suffix都使root Ready失败。
+
+该约束防止普通block API误触protected prefix，但不把已经获准直接映射MMIO的恶意driver变成
+沙箱：M1的immutable、机器策略授权SYSTEM block driver属于设备data-plane TCB。正式安全不变量仍是
+只有被授权driver/resource service能够取得可写MMIO与块数据面；普通VU、raw-store和Package Store只
+见到更窄Endpoint，不能取得DeviceHandle。运行期 protected boot mutation 是同一
+physical-device state machine 上的罕见独占操作：停止新提交、quiesce/reset、
 撤销 interrupt/DMA attachment、归还 exact lease，HiveBase 完成有界写+flush，再以新 operation
 重新授予 driver。任何时刻最多一个 queue owner；protected operation 不新增 Native ABI
 HandleType，也不向 Package Store暴露 LBA/key/control bytes。
@@ -1150,10 +1168,14 @@ publication policy，`runtime-native`提供typed Read/Write/Flush Start、scalar
 构造，`scriptos-system-services`只在受信adapter呈示`BoundBufferWindow`后才把wire转换成既有block queue
 request。root producer的`block-v1` admission现要求driver linker给出唯一8KiB、zero-file-byte、RW+NX
 专用`PT_LOAD`及exact absolute start marker，并导出mapping index；QEMU C3 machine source只从该index构造
-profile-key-1、两页、DriverPrivateBounce/Bidirectional profile，不接受越界index。这个离线闭包尚未被
-真实block binary和完整BootGeneration producer消费，queue主循环与formal trap接线也仍不存在；所以不能
-宣称block root artifact/Ready已经完成，也不能把fixture
-中的window长度、transfer id或host policy object提升成production authority。
+profile-key-1、两页、DriverPrivateBounce/Bidirectional profile，不接受越界index。真实
+`scriptos-block` binary已经消费这个闭包：它经MM服务取得MMIO reservation与exact两页pinned DMA
+window，经Device Map/Bind后激活modern VirtIO queue，查询上述normal suffix，随后才提交Ready；单
+in-flight循环已经把Endpoint caller、Buffer revalidation、bounce、descriptor发布、Wait/Ack、used/status
+核对和reset结果接入同一状态机。formal verifier会交叉构建普通Native ELF与driver linker ELF，并让
+`block-v1` producer实际生成plan/image/provenance。仍未完成的是完整BootGeneration producer对第三root
+package的消费和formal production trap可达性；因此当前证明的是可验收artifact与root机制，不是QEMU中的
+第三root已经启动，更不能用host fixture替代Device/Endpoint authority。
 
 ### 6.2 UART/console
 

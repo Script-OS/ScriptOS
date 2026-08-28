@@ -420,12 +420,72 @@ pub const DEVICE_OPERATION_MAP_MMIO: OperationId = OperationId(1);
 pub const DEVICE_OPERATION_UNMAP_MMIO: OperationId = OperationId(2);
 pub const DEVICE_OPERATION_BIND_DMA: OperationId = OperationId(3);
 pub const DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT: OperationId = OperationId(4);
+pub const DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE: OperationId = OperationId(5);
 pub const DEVICE_MMIO_MAP_DESCRIPTOR_BYTES: usize = 56;
 pub const DEVICE_MMIO_MAP_FLAG_WRITABLE: u32 = 1 << 0;
 pub const DEVICE_DMA_BIND_DESCRIPTOR_BYTES: usize = 40;
 pub const DEVICE_READY_INTERRUPT_PENDING: u32 = 1 << 0;
 pub const DEVICE_READY_TERMINAL: u32 = 1 << 1;
 pub const DEVICE_READY_MASK: u32 = DEVICE_READY_INTERRUPT_PENDING | DEVICE_READY_TERMINAL;
+
+/// Machine-policy projection of the one M1 normal block suffix. The Device operation that
+/// returns this value is read-only; the observation is not a lease, range capability or physical
+/// address. The driver must still compare `logical_block_bytes` with one stable VirtIO config
+/// snapshot and prove `physical_capacity_blocks > physical_start_lba` before publishing Ready.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceBlockNamespaceObservation {
+    physical_start_lba: u64,
+    logical_block_bytes: u32,
+}
+
+impl DeviceBlockNamespaceObservation {
+    pub const fn new(physical_start_lba: u64, logical_block_bytes: u32) -> Option<Self> {
+        if physical_start_lba == 0
+            || logical_block_bytes < 512
+            || logical_block_bytes > 4096
+            || !logical_block_bytes.is_power_of_two()
+        {
+            None
+        } else {
+            Some(Self {
+                physical_start_lba,
+                logical_block_bytes,
+            })
+        }
+    }
+
+    pub const fn physical_start_lba(self) -> u64 {
+        self.physical_start_lba
+    }
+
+    pub const fn logical_block_bytes(self) -> u32 {
+        self.logical_block_bytes
+    }
+
+    pub const fn normal_capacity_blocks(self, physical_capacity_blocks: u64) -> Option<u64> {
+        if physical_capacity_blocks <= self.physical_start_lba {
+            None
+        } else {
+            Some(physical_capacity_blocks - self.physical_start_lba)
+        }
+    }
+
+    pub const fn physical_lba(self, logical_lba: u64) -> Option<u64> {
+        self.physical_start_lba.checked_add(logical_lba)
+    }
+
+    pub const fn to_result_words(self) -> [u64; 3] {
+        [self.physical_start_lba, self.logical_block_bytes as u64, 0]
+    }
+
+    pub const fn from_result_words(words: [u64; 3]) -> Option<Self> {
+        if words[1] > u32::MAX as u64 || words[2] != 0 {
+            None
+        } else {
+            Self::new(words[0], words[1] as u32)
+        }
+    }
+}
 
 /// SYSTEM MM `VirtualLayoutRegistry` 中一次 generation-qualified runtime range reservation。
 ///
@@ -3283,6 +3343,34 @@ mod tests {
         malformed = bytes;
         malformed[16..24].copy_from_slice(&RawHandle::INVALID.raw().to_le_bytes());
         assert!(!DeviceDmaBindDescriptor::from_le_bytes(malformed).is_well_formed());
+    }
+
+    #[test]
+    fn device_block_namespace_observation_is_a_canonical_policy_projection() {
+        let observation = DeviceBlockNamespaceObservation::new(67_584, 512).unwrap();
+        assert_eq!(observation.physical_start_lba(), 67_584);
+        assert_eq!(observation.logical_block_bytes(), 512);
+        assert_eq!(observation.normal_capacity_blocks(100_000), Some(32_416));
+        assert_eq!(observation.normal_capacity_blocks(67_584), None);
+        assert_eq!(observation.physical_lba(0), Some(67_584));
+        assert_eq!(observation.physical_lba(42), Some(67_626));
+        assert_eq!(observation.to_result_words(), [67_584, 512, 0]);
+        assert_eq!(
+            DeviceBlockNamespaceObservation::from_result_words([67_584, 512, 0]),
+            Some(observation)
+        );
+        assert!(DeviceBlockNamespaceObservation::new(0, 512).is_none());
+        assert!(DeviceBlockNamespaceObservation::new(67_584, 768).is_none());
+        assert!(DeviceBlockNamespaceObservation::new(67_584, 8192).is_none());
+        assert!(DeviceBlockNamespaceObservation::from_result_words([67_584, 512, 1]).is_none());
+        assert!(DeviceBlockNamespaceObservation::from_result_words([
+            67_584,
+            u64::from(u32::MAX) + 1,
+            0,
+        ])
+        .is_none());
+        let overflowing = DeviceBlockNamespaceObservation::new(u64::MAX, 512).unwrap();
+        assert_eq!(overflowing.physical_lba(1), None);
     }
 
     #[test]

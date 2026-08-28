@@ -60,14 +60,29 @@ pub struct MachineDevicePolicyProfile {
     pub isolation: DmaIsolation,
     pub grant_rights: u64,
     pub activation_policy_revision: u64,
+    /// First physical LBA in the single normal-data suffix for a Block device. Zero for every
+    /// other device class. This is derived from the D125 manifest, never from disk bytes.
+    pub normal_block_start_lba: u64,
+    /// Manifest-approved logical block bytes paired with `normal_block_start_lba`.
+    pub logical_block_bytes: u32,
 }
 
 impl MachineDevicePolicyProfile {
     pub const fn is_well_formed(self) -> bool {
+        let block_namespace_is_canonical = match self.device_class {
+            DeviceClass::Block => {
+                self.normal_block_start_lba != 0
+                    && self.logical_block_bytes >= 512
+                    && self.logical_block_bytes <= 4096
+                    && self.logical_block_bytes.is_power_of_two()
+            }
+            _ => self.normal_block_start_lba == 0 && self.logical_block_bytes == 0,
+        };
         !digest_is_zero(&self.platform_resource_digest)
             && self.grant_rights != 0
             && self.grant_rights & !DEVICE_KNOWN_RIGHTS == 0
             && self.activation_policy_revision != 0
+            && block_namespace_is_canonical
     }
 }
 
@@ -380,6 +395,8 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
                         hasher.update(&(profile.isolation as u16).to_le_bytes());
                         hasher.update(&profile.grant_rights.to_le_bytes());
                         hasher.update(&profile.activation_policy_revision.to_le_bytes());
+                        hasher.update(&profile.normal_block_start_lba.to_le_bytes());
+                        hasher.update(&profile.logical_block_bytes.to_le_bytes());
                     }
                 }
             }
@@ -557,6 +574,8 @@ mod tests {
                 | crate::device_gateway::DEVICE_RIGHT_BIND_DMA
                 | crate::device_gateway::DEVICE_RIGHT_CONTROL,
             activation_policy_revision: 1,
+            normal_block_start_lba: 64,
+            logical_block_bytes: 512,
         };
         let handles = [MachineInitialHandlePolicy {
             initial_handle_plan_digest: [3; 32],
@@ -629,6 +648,8 @@ mod tests {
             isolation: DmaIsolation::NoIommuBounce,
             grant_rights: crate::device_gateway::DEVICE_RIGHT_BIND_DMA,
             activation_policy_revision: 1,
+            normal_block_start_lba: 64,
+            logical_block_bytes: 512,
         };
         let handles = [MachineInitialHandlePolicy {
             initial_handle_plan_digest: [3; 32],

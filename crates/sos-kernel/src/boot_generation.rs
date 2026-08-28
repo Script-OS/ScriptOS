@@ -377,14 +377,26 @@ pub struct BootDevicePolicyProfile {
     pub isolation: shared::device_gateway::DmaIsolation,
     pub grant_rights: u64,
     pub activation_policy_revision: u64,
+    pub normal_block_start_lba: u64,
+    pub logical_block_bytes: u32,
 }
 
 impl BootDevicePolicyProfile {
     pub(crate) const fn is_well_formed(self) -> bool {
+        let block_namespace_is_canonical = match self.device_class {
+            shared::device_gateway::DeviceClass::Block => {
+                self.normal_block_start_lba != 0
+                    && self.logical_block_bytes >= 512
+                    && self.logical_block_bytes <= 4096
+                    && self.logical_block_bytes.is_power_of_two()
+            }
+            _ => self.normal_block_start_lba == 0 && self.logical_block_bytes == 0,
+        };
         !digest_is_zero(self.platform_resource_digest)
             && self.grant_rights != 0
             && self.grant_rights & !shared::device_gateway::DEVICE_KNOWN_RIGHTS == 0
             && self.activation_policy_revision != 0
+            && block_namespace_is_canonical
     }
 }
 
@@ -903,6 +915,8 @@ impl BootRootPolicy for ManifestBootRootPolicy<'_> {
                 isolation: profile.isolation,
                 grant_rights: profile.grant_rights,
                 activation_policy_revision: profile.activation_policy_revision,
+                normal_block_start_lba: profile.normal_block_start_lba,
+                logical_block_bytes: profile.logical_block_bytes,
             }),
             _ => None,
         }
@@ -3002,6 +3016,8 @@ mod tests {
             | shared::device_gateway::DEVICE_RIGHT_BIND_DMA
             | shared::device_gateway::DEVICE_RIGHT_CONTROL,
         activation_policy_revision: 3,
+        normal_block_start_lba: 64,
+        logical_block_bytes: 512,
     };
     const TEST_DRIVER_DMA_WINDOWS: [MachineDriverDmaWindowProfile; 1] =
         [MachineDriverDmaWindowProfile {
@@ -3303,6 +3319,8 @@ mod tests {
             isolation: shared::device_gateway::DmaIsolation::NoIommuBounce,
             grant_rights: intent.rights,
             activation_policy_revision: 3,
+            normal_block_start_lba: 64,
+            logical_block_bytes: 512,
         };
         let pm_handles = [MachineInitialHandlePolicy {
             initial_handle_plan_digest: [0x30; 32],

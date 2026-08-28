@@ -174,7 +174,7 @@ AddressSpace 16、LaunchAuthority 17、EnvView 18、Device 19、MemoryControl 20
 由 DEV-1 定义；MemoryControl 由 D127/MM-1 定义。新增 type tag 仍需要新的 ABI revision；同一 type 的 provider
 interface 演进使用独立的 InterfaceRevision，不消耗 kernel ABI tag。
 
-Device v1的MapMmio/UnmapMmio、BindDma、interrupt wait/ack wire及其typed runtime result回验由
+Device v1的MapMmio/UnmapMmio、BindDma、block namespace projection、interrupt wait/ack wire及其typed runtime result回验由
 [`device-and-resource.md`](../../architecture/system-services/device-and-resource.md)
 定义。runtime helper只构造已经定稿的CapInvoke schema；它不表示production trap已开放该operation，
 也不授予MMIO、DMA或物理资源。
@@ -227,6 +227,16 @@ Device v1 operation集合固定为：
 | `UnmapMmio` | 2 / ownership closure | Blocking / zero | inline mapping key | key、0、0 |
 | `BindDma` | 3 / BindDma bit1 | Blocking / finite | exact 40-byte control Buffer，内含当前表的MM-backed BufferHandle | binding key、device address、length |
 | `AcknowledgeInterrupt` | 4 / ownership closure | Blocking / zero | inline readiness sequence | sequence、0、0 |
+| `DescribeBlockNamespace` | 5 / Control bit2 | Blocking / finite | 全零 | physical start LBA、logical block bytes、0 |
+
+`DescribeBlockNamespace`只对exact live Block Device及其绑定driver开放。结果是machine manifest在
+Device policy中认证并固化的只读几何投影，不是range capability、physical lease或可由磁盘/driver
+声明的配置。M1只定义一个连续normal-data suffix：`a1`是全部protected boot ranges最高end LBA，
+因此此前完整prefix（包括range之间的gap）都计为SYSTEM reserved；`a2`必须与同一次稳定VirtIO config
+读到的logical block size相等。driver只有在`physical_capacity > a1`时才能Ready，对外capacity固定为
+`physical_capacity-a1`，服务LBA 0固定翻译为physical `a1`。operation不返回physical capacity；capacity
+仍是设备config事实。启动期临时Device reservation在Process publication后会释放，live Device只保留
+这两个运行期字段，不能把整份boot provenance复制成长寿命影子状态。
 
 Device WaitSource interest固定为`InterruptPending=bit0`、`Terminal=bit1`；等待前者要求Control bit2。
 interrupt sequence来自Wait结果，不来自可写Buffer或driver自增计数。v1不定义普通VU可调用的UnbindDma、
