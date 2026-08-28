@@ -163,9 +163,14 @@ kernel-private op5联合入口现已完成这次重取与复算，并在同一�
 BootRoot、exact InitialLayoutSeal/MappingRecord、逐页resident/source lease、唯一target Device、OS/HS
 workspace与MM HandleTable容量。容量、policy或identity失败均早于HiveBase pin；相同请求重放只增加同一
 Buffer object的本地引用，不产生第二pin，不同request id即使指向同一mapping也拒绝合并。formal trap仍
-保持`UnsupportedOperation`，因为唯一production runtime aggregate尚未安装可投影的generation-wide
-`DeviceGenerationOwner`、machine resolver与预绑定DMA control page；该物理owner切片必须与route原子提交，
-不能把host-testable composite当成ambient production入口。
+保持`UnsupportedOperation`。这里不能把剩余工作简化成“给空runtime补一个`DeviceGenerationOwner`
+字段”：当前`formal-c3`只建立bootstrap fact与Empty ledger，尚未消费真实raw BootGeneration，因此根本
+不存在可以合法绑定owner、machine resolver或DMA control page的generation。production可达性的唯一顺序
+是：真实raw entry在同一`ProductionRuntimeAuthority`完成generation begin/bind/materialize，PM-first与
+SYSTEM MM Ready成功，首个post-MM Device root StartCommit使用本代已经用过的gateway session，并把ledger
+operation namespace、同一份受信machine-policy resolver和预绑定DMA control page一起move进generation
+owner，随后才在同一runtime gate开放op5。不存在独立的owner初始化阶段，也不能把host-testable
+composite、空ledger上的预装owner或静态profile常量当成ambient production入口。
 
 该adapter存在于artifact不构成生产可达性证明。BootGeneration producer还必须签名上述五槽
 InitialHandlePlan、slot 4 publication policy与每个授权driver的direct Start grant；缺任一项时router继续

@@ -713,10 +713,13 @@ Buffer attachment。SYSTEM MM当前对Acquire返回`Unavailable`，kernel对cano
 profile并复算blueprint digest，从Active ledger重解started-not-Ready root，核对InitialLayoutSeal、完整
 RW+NX mapping、逐页resident/source lease、唯一Device与同一HiveBase workspace，并在任何pin effect前
 确认MM HandleTable容量；成功后provider-local Buffer handle与pin同门发布。host production-shape证据已覆盖
-容量耗尽、policy漂移、request-id漂移及同一请求重放。剩余缺口不是这些事实仍未校验，而是formal
-`ProductionRuntimeAuthority`尚未安装可投影的本代唯一`DeviceGenerationOwner`、machine resolver和DMA
-control page，故trap route不能安全借到完整对象图。该owner原子安装以前op5继续显式fail closed；不能从
-crate-private入口绕过MemoryControl，也没有第二套provider或兼容dispatcher。
+容量耗尽、policy漂移、request-id漂移及同一请求重放。剩余缺口不是这些事实仍未校验，也不是可以在Empty
+runtime上单独补装一个owner。当前formal artifact尚未消费raw BootGeneration；只有真实generation完成
+PM-first、SYSTEM MM Ready并提交首个post-MM Device root以后，`ProductionRuntimeAuthority`才拥有可合法
+投影的本代唯一`DeviceGenerationOwner`、同一代受信machine-policy resolver和预绑定DMA control page。
+三者必须由这次StartCommit一起move/install，随后才与op5 trap route原子开放。此前op5继续显式fail
+closed；不能从crate-private入口绕过MemoryControl，也没有空ledger预装owner、静态profile旁路、第二套
+provider或兼容dispatcher。
 
 底层publication本身采用一个kernel-private `DmaReserved` Buffer槽。它在第一次HiveBase backing pin effect
 以前占住容量，但不产生`ObjectRef`、reference count或HandleTable可见事实；因此gateway结果不确定时，控制

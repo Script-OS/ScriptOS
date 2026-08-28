@@ -305,9 +305,12 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   Device及其OS/HiveBase workspace；MM HandleTable容量在任何HS effect前确认。pin/resident/operation/
   `DmaReserved`与provider-local Buffer handle由同一恢复事务发布；相同generation/process/request/profile
   重放只返回同一object，不同request id或policy漂移零HS调用失败。旧的boot-runtime直接pin wrapper已删除。
-  formal trap仍保持op5=`UnsupportedOperation`，剩余单一阻塞是把generation-wide
-  `DeviceGenerationOwner + machine resolver + pre-bound DMA control page`装入唯一
-  `ProductionRuntimeAuthority`并与route原子投影；SYSTEM MM Acquire在此之前继续返回`Unavailable`。
+  formal trap仍保持op5=`UnsupportedOperation`。本轮复核纠正了“只差安装owner”的过度表述：
+  `formal-c3`仍是Empty ledger，必须先由真实raw entry在唯一`ProductionRuntimeAuthority`完成generation
+  begin/bind/materialize、PM-first与SYSTEM MM Ready；首个post-MM Device root StartCommit再把本代
+  `DeviceGenerationOwner + 同代machine resolver + pre-bound DMA control page`一起move/install，并与op5
+  route原子开放。禁止在空ledger上预装owner或用静态profile/fixture补洞；SYSTEM MM Acquire在完整顺序
+  到达以前继续返回`Unavailable`。
 - **Decision（2026-08-27，production IPC dispatcher 原子边界）**：Endpoint Start/Send/Receive 只能由
   一个联合 runtime composite 同时观察 Active BootGeneration、exact generation policy registry、Live
   caller/provider sealed identity、IPC/Object/Wait arenas 与所需 Process-local HandleTable。provider 先由

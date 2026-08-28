@@ -514,9 +514,11 @@ production 内核现在已经把 lifecycle、`BootGenerationLedger`、Buffer/Dev
 publication 维护，但与该聚合体共用同一 gate；代码不提供 whole-owner accessor，只允许联合事务
 借用自己需要的互不重叠字段。formal trap的目标契约为Endpoint Start/Send/Receive与MemoryControl v2。
 当前代码已经原位切换v2 wire：四项layout operation继续走窄联合路由，第五项
-`PublishPinnedDmaWindow`已经有同门闭合的kernel-private composite，但formal trap仍明确fail closed，直到
-production aggregate安装本代唯一`DeviceGenerationOwner`、machine profile resolver与预绑定DMA control
-page。该composite先确认MM HandleTable余量，再重解started-not-Ready root、exact seal/mapping、
+`PublishPinnedDmaWindow`已经有同门闭合的kernel-private composite，但formal trap仍明确fail closed。这里
+没有独立的“向空aggregate安装owner”步骤：同一runtime必须先由raw entry形成真实generation并完成PM-first、
+SYSTEM MM Ready；首个post-MM Device root StartCommit才把本代唯一`DeviceGenerationOwner`、同代machine
+profile resolver与预绑定DMA control page一起move/install，并与op5 route原子开放。该composite先确认MM
+HandleTable余量，再重解started-not-Ready root、exact seal/mapping、
 resident/source identity、唯一Device与同一HiveBase `WorkspaceResourceIdentity`，最后才允许pin与provider
 Buffer一起发布；因此它不是可以从其它生产路径直接调用的旁路。v2仍只能按相同原则借用exact字段，boot
 ledger也只在这些exact composite内被借用；ordinary boot尚未发布可达的Active
