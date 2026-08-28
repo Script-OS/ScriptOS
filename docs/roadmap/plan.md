@@ -3450,6 +3450,18 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
   `3c67cc8a491f9159597e62371632e4a287ffa2fd83de70c3925427c4c83a7340`、image降为569344 bytes、mapping仍为
   `3,4`。旧leaf导航格式不兼容也不保留读取分支；下一切片可以在单一Merkle DAG上实现path-copy/split COW。
+- **Architecture correction（2026-08-29，Fresh admission exact binding）**：COW前置复核发现公开
+  `Fresh`标签不足以约束下一步写入。mutation admission现必须返回字段不可由调用方构造的typed fact，绑定
+  store id、anchor generation、committed capacity、current Receipt root与完整canonical intent；后续author
+  只能同时线性消费同一`RawStoreAdmittedGeneration`并逐字段核对该fact。Replay/Stale不产生写规划fact，
+  active RAM mutex也不能补造。该修正与path-copy author一并进入下一pure-core门。
+- **Progress（2026-08-29，Fresh admission exact fact）**：shared core已把`Fresh`收束为私有字段的
+  `RawStoreFreshMutation`，由同一个Receipt root-bound verifier在空树、domain不存在与latest id较小三条路径
+  统一生成，精确绑定store/generation/capacity/root/intent；覆盖字段绑定、空root与三态回归。formal ABI门
+  通过（shared 182、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store
+  SYSTEM revision为`4db76cd083254a951a7221317729a720322d56424c3730461b3a8b0ec3ee7307`、image为
+  569344 bytes、mapping仍为`3,4`。本切片不生成COW placement、不接block I/O或Ready；下一author必须同时消费
+  admitted owner与exact Fresh fact，不能恢复成caller-supplied布尔许可。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

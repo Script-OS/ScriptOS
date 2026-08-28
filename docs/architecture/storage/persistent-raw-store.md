@@ -94,6 +94,9 @@ Receipt closure对`(domain, 1)`做唯一认证下降；空项为Fresh，request 
 Stale，相等时只有operation kind和canonical request digest也全等才是Replay，否则同样拒绝为Stale。
 Replay直接采用该root-bound receipt，不重新观察业务树；Fresh后才允许建立易失in-flight owner。任何RAM
 high-water或active-operation表都只是当前进程内的互斥/加速状态，不能在Receipt读取失败时替代持久裁决。
+Fresh不能退化为布尔值：verifier返回的typed fact必须绑定store id、anchor generation、committed capacity、
+current Receipt root和完整mutation intent，且字段不能由调用方构造。后续COW plan只接受线性消费的同一
+`RawStoreAdmittedGeneration`与逐字段相等的Fresh fact；Replay/Stale不产生可用于规划写入的替代fact。
 
 domain charge与anchor中的physical charged bytes是两本账。前者按该domain持有的distinct object claim计算：
 `record_pages * 4096`，包含一个header页和至少一个payload页；同一domain重复put同一object不重复计费，另一

@@ -6819,9 +6819,46 @@ impl RawStoreRefLookupVerifier {
 #[cfg(feature = "raw-store-format")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RawStoreMutationAdmission {
-    Fresh,
+    Fresh(RawStoreFreshMutation),
     Replay(RawStoreWalkedReceiptEntry),
     Stale,
+}
+
+/// Exact current-generation fact that permits planning one fresh mutation.
+///
+/// It is still authority-free and copyable; only the linearly owned admitted generation can turn
+/// an exact match into a COW plan. Private fields prevent callers from minting a different fact.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreFreshMutation {
+    store_id: [u8; 32],
+    anchor_generation: u64,
+    committed_capacity_bytes: u64,
+    receipt_root: RawStoreRootPair,
+    intent: RawStoreMutationIntent,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreFreshMutation {
+    pub const fn store_id(self) -> [u8; 32] {
+        self.store_id
+    }
+
+    pub const fn anchor_generation(self) -> u64 {
+        self.anchor_generation
+    }
+
+    pub const fn committed_capacity_bytes(self) -> u64 {
+        self.committed_capacity_bytes
+    }
+
+    pub const fn receipt_root(self) -> RawStoreRootPair {
+        self.receipt_root
+    }
+
+    pub const fn intent(self) -> RawStoreMutationIntent {
+        self.intent
+    }
 }
 
 /// Authenticated lookup of one domain's latest terminal Receipt.
@@ -6864,7 +6901,17 @@ impl RawStoreMutationAdmissionVerifier {
             if receipt_tree.is_some() {
                 return Err(RawStoreFormatError::InvalidRoot);
             }
-            (None, true, Some(RawStoreMutationAdmission::Fresh))
+            (
+                None,
+                true,
+                Some(RawStoreMutationAdmission::Fresh(RawStoreFreshMutation {
+                    store_id: anchor.store_id,
+                    anchor_generation: anchor.anchor_generation,
+                    committed_capacity_bytes: anchor.committed_capacity_bytes,
+                    receipt_root: root,
+                    intent,
+                })),
+            )
         } else {
             let tree = receipt_tree.ok_or(RawStoreFormatError::InvalidRoot)?;
             if tree.kind() != RawStoreTreeKind::Receipt
@@ -6886,7 +6933,17 @@ impl RawStoreMutationAdmissionVerifier {
                 || compare_tree_keys(RawStoreTreeKind::Receipt, &tree.first_key(), &upper)
                     == core::cmp::Ordering::Greater
             {
-                (None, true, Some(RawStoreMutationAdmission::Fresh))
+                (
+                    None,
+                    true,
+                    Some(RawStoreMutationAdmission::Fresh(RawStoreFreshMutation {
+                        store_id: anchor.store_id,
+                        anchor_generation: anchor.anchor_generation,
+                        committed_capacity_bytes: anchor.committed_capacity_bytes,
+                        receipt_root: root,
+                        intent,
+                    })),
+                )
             } else {
                 (
                     Some(RawStoreTreePageRequest {
@@ -6943,7 +7000,7 @@ impl RawStoreMutationAdmissionVerifier {
                 != core::cmp::Ordering::Less
         });
         let Some(entry_index) = entry_index else {
-            self.close(RawStoreMutationAdmission::Fresh);
+            self.close_fresh();
             return Ok(());
         };
         let entry = view.entry(entry_index);
@@ -6956,7 +7013,7 @@ impl RawStoreMutationAdmissionVerifier {
             return Ok(());
         }
         if read_u64(entry, 0) != self.intent.domain().raw() {
-            self.close(RawStoreMutationAdmission::Fresh);
+            self.close_fresh();
             return Ok(());
         }
 
@@ -6975,7 +7032,7 @@ impl RawStoreMutationAdmissionVerifier {
             return Err(RawStoreFormatError::InvalidGeneration);
         }
         let admission = match receipt.operation_id().cmp(&self.intent.operation_id()) {
-            core::cmp::Ordering::Less => RawStoreMutationAdmission::Fresh,
+            core::cmp::Ordering::Less => RawStoreMutationAdmission::Fresh(self.fresh_mutation()),
             core::cmp::Ordering::Greater => RawStoreMutationAdmission::Stale,
             core::cmp::Ordering::Equal
                 if receipt.operation() == self.intent.operation()
@@ -7005,6 +7062,20 @@ impl RawStoreMutationAdmissionVerifier {
         self.expected_level = None;
         self.finished = true;
         self.admission = Some(admission);
+    }
+
+    fn close_fresh(&mut self) {
+        self.close(RawStoreMutationAdmission::Fresh(self.fresh_mutation()));
+    }
+
+    fn fresh_mutation(&self) -> RawStoreFreshMutation {
+        RawStoreFreshMutation {
+            store_id: self.intent.store_id(),
+            anchor_generation: self.anchor_generation,
+            committed_capacity_bytes: self.committed_capacity_bytes,
+            receipt_root: self.root,
+            intent: self.intent,
+        }
     }
 }
 
@@ -11432,7 +11503,15 @@ mod tests {
         let mut fresh =
             RawStoreMutationAdmissionVerifier::new(anchor, Some(closure), newer).unwrap();
         fresh.consume(&page).unwrap();
-        assert_eq!(fresh.finish(), Ok(RawStoreMutationAdmission::Fresh));
+        let fresh = match fresh.finish().unwrap() {
+            RawStoreMutationAdmission::Fresh(fresh) => fresh,
+            other => panic!("expected fresh admission, got {other:?}"),
+        };
+        assert_eq!(fresh.store_id(), store_id);
+        assert_eq!(fresh.anchor_generation(), anchor.anchor_generation);
+        assert_eq!(fresh.committed_capacity_bytes(), CAPACITY);
+        assert_eq!(fresh.receipt_root().offset(), root_offset);
+        assert_eq!(fresh.intent(), newer);
 
         let older = RawStoreMutationIntent::object_release(store_id, domain, 8, object_id).unwrap();
         let mut stale =
@@ -11450,7 +11529,13 @@ mod tests {
         let empty_anchor = committed_anchor(12);
         let empty = RawStoreMutationAdmissionVerifier::new(empty_anchor, None, intent).unwrap();
         assert_eq!(empty.next_request().unwrap(), None);
-        assert_eq!(empty.finish(), Ok(RawStoreMutationAdmission::Fresh));
+        assert!(matches!(
+            empty.finish(),
+            Ok(RawStoreMutationAdmission::Fresh(fresh))
+                if fresh.receipt_root().is_empty()
+                    && fresh.anchor_generation() == empty_anchor.anchor_generation
+                    && fresh.intent() == intent
+        ));
         assert!(matches!(
             RawStoreMutationAdmissionVerifier::new(empty_anchor, Some(closure), intent),
             Err(RawStoreFormatError::InvalidRoot)

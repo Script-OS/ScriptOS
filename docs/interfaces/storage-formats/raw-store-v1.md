@@ -337,6 +337,9 @@ expected_sequence_u64_le || desired_object_id[32]`；ObjectRelease字段为`obje
 byte顺序，不能对descriptor word的宿主内存表示直接hash。Receipt tree的latest-only规则使current root中
 `(domain, 1)` lower-bound lookup唯一得到该domain high-water；相同operation id只有kind与digest全等才可
 Replay，较小id或同id漂移均为Stale，更大id才是Fresh。该查找结果只是数据fact，不授予Endpoint或block I/O。
+Fresh结果不是裸枚举标签；它固定携带store id、anchor generation、committed capacity、current Receipt
+root与canonical mutation intent，并只能由上述root-bound verifier构造。COW author必须线性消费同一代
+admitted owner并重新核对全部字段，不能接受调用方重建的“fresh=true”或仅凭operation id开始分配。
 
 ## 7. Session与capacity mutation
 
