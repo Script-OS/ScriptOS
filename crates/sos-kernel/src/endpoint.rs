@@ -41,7 +41,7 @@ pub struct EndpointPublication {
 }
 
 impl EndpointPublication {
-    fn is_well_formed(self) -> bool {
+    pub(crate) fn is_well_formed(self) -> bool {
         self.package_instance_id != [0; 2]
             && self.workspace_id != [0; 2]
             && self.interface_id != [0; 2]

@@ -494,6 +494,25 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     SYSTEM MM 的 ResidentPage/大 Buffer 数据面、pager/真实服务输入、T4/T5 并发
     故障测试，以及 C7 对旧 0–12/runtime 的一次性删除。因此本任务仍是 `ACTIVE`；
     production publication 和 formal trap 已存在不等于 Native ABI runtime 已切换。
+  - **Architecture correction（2026-08-28，MM-backed Buffer custody）**：第三个真实
+    block root不能以“Device/DMA机制已闭合”为由先生成一个只会初始化和Ready的artifact。审计时
+    `BufferArena`只有immutable control与driver-private DmaWindow两种对象，D87要求的普通bulk
+    `CallerOwned -> ReadBorrowed/WriteTransferred -> Returned`没有production authority。正式形态不新增
+    HandleType、Buffer服务、SharedMutable默认或IPC回调MM：SYSTEM MM在铸造bulk Buffer时先把exact
+    MemoryObject window、owner mapping、Endpoint publication、provider Process/AddressSpace和provider侧
+    transfer reservation sealed成一份fact；production IPC outer gate把handle reservation、owner PTE
+    downgrade/unmap、all-hart shootdown、provider mapping publication与Invocation visibility联合提交。
+    Reply/cancel/deadline/provider death/D90按同一journal逆序撤provider mapping并shootdown，再恢复owner
+    mapping和返回handle；清理不确定时保持Closing/Revoked，不能复用页。未实现这条联合门以前，MM-backed
+    bulk Buffer attachment必须在任何handle/PTE effect前fail closed，block/store/rng/terminal数据面不得用
+    control snapshot、裸VA或DmaWindow冒充。2026-08-28机制切片已在现有Buffer generation中实现
+    single-target MM projection、不可见内部reference、单调operation high-water，以及
+    CallerOwned/Prepared/Published/Returning/Restored/Revoked状态；revocation/deadline/route等失败全部位于
+    mapping effect前，mapping receipt后的本地翻转为同一mutation gate内的无失败提交。该切片仍是host-tested
+    mechanism，不是production closure，receipt类型故意没有production constructor：下一步由lifecycle/VM
+    生成绑定逐页resident identity与exact-hart shootdown的opaque receipt，再与generic handle reservation和
+    IPC Invocation visibility组成唯一outer gate。
+    在此之前formal bulk attachment继续fail closed；block Endpoint schema/真实artifact在该联合门之后形成。
 - **Depends on**：CORE-1、ABI-4。
 - **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、`docs/architecture/kernel/ipc.md` §2.16.3/6、`docs/architecture/kernel/time-and-entropy.md` §2.23.1 / D69/D70/D82/D83/D109。
 - **Goal**：每个 Process 建立 typed local handle table；内核绑定可信 `(UserId,WorkspaceId,PackageInstanceId,ProcessId)`，调用时生成不可由 payload 覆盖的 CallerContext。

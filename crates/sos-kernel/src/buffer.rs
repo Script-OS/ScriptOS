@@ -1,29 +1,290 @@
-//! 内核持有的不可变控制 Buffer 对象。
+//! generation-local Buffer 对象与普通 bulk custody ledger。
 //!
-//! 这是 [`ObjectRef`] 后面的第一个真实 typed object arena。每个槽拥有一个 exact
-//! 授权字节窗口、object generation、revocation stamp 和 kernel reference count。
-//! 字节在发布后不可变，因此 descriptor consumer 可以先校验长度再复制有界前缀，
-//! 不与写者竞争。大块共享内存/DMA Buffer 后续仍复用 Buffer handle 契约，但必须由
-//! MM backing 和显式 transfer state 支撑；不能把本控制面 snapshot 弱化成隐式共享写。
+//! 每个槽拥有 exact object generation、revocation stamp 和 kernel reference count。
+//! 控制 snapshot 发布后不可变；DmaWindow 只保存 live pin receipt；普通 bulk view 则绑定
+//! SYSTEM MM sealed 的 MemoryObject/provider 投影，并以显式 custody journal 阻止 handle
+//! transfer 绕过 PTE/TLB 权限。真实页表 mutation 仍属于 lifecycle/VM outer gate；本模块
+//! 不从 receipt、wire 或 Buffer bytes 猜测映射已经完成。
 
 use crate::{
     capability::{map_grant_use_error, HandleTable, ObjectAccess, ObjectRef, BUFFER_READ},
     device::{DmaPinId, PinnedDmaBufferReceipt},
+    endpoint::EndpointPublication,
     lifecycle::{
-        ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority, StartFact,
+        AddressSpaceId, MappingRecord, PageShareMode, ProcessHandleTableAccess,
+        ProcessPublicationAccess, StartCommitAuthority, StartFact,
     },
+    vm,
 };
 use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
 use shared::kernel_abi::{
-    CapInvokeRequest, HandleType, InvokeMode, KernelStatus, RawHandle,
+    CapInvokeRequest, HandleType, InvokeMode, KernelStatus, RawHandle, VirtualLayoutReservationId,
     PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
     PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
 };
 
+/// SYSTEM MM 对一个普通 bulk Buffer 做出的单目标、同 workspace 投影。
+///
+/// 这是 KernelMappingView 的有界派生事实，不是第二份 placement 权威。一个 Buffer generation
+/// 只绑定一个 exact provider；同一 MemoryObject window 若要授权给不同 provider，MM 必须分别
+/// 铸造 Buffer view，避免调用时按服务名或“当前版本”动态选择目标。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BulkBufferBinding {
+    owner: ObjectRef,
+    owner_space: AddressSpaceId,
+    owner_mapping: MappingRecord,
+    window_offset: u64,
+    length: u64,
+    endpoint: ObjectRef,
+    endpoint_epoch: u64,
+    publication: EndpointPublication,
+    provider: ObjectRef,
+    provider_space: AddressSpaceId,
+    provider_reservation: VirtualLayoutReservationId,
+    allow_read_borrowed: bool,
+    allow_write_transferred: bool,
+}
+
+impl BulkBufferBinding {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_mm_authority(
+        owner: ObjectRef,
+        owner_space: AddressSpaceId,
+        owner_mapping: MappingRecord,
+        window_offset: u64,
+        length: u64,
+        endpoint: ObjectRef,
+        endpoint_epoch: u64,
+        publication: EndpointPublication,
+        provider: ObjectRef,
+        provider_space: AddressSpaceId,
+        provider_reservation: VirtualLayoutReservationId,
+        allow_read_borrowed: bool,
+        allow_write_transferred: bool,
+    ) -> Result<Self, KernelStatus> {
+        let window_start = owner_mapping
+            .base
+            .checked_add(window_offset)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let window_end = window_offset
+            .checked_add(length)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let object_page_offset = window_offset / vm::PAGE_SIZE;
+        let mapping_pages = owner_mapping.size / vm::PAGE_SIZE;
+        if owner.kind != HandleType::Process
+            || provider.kind != HandleType::Process
+            || owner == provider
+            || owner_space == provider_space
+            || endpoint.kind != HandleType::Endpoint
+            || endpoint_epoch == 0
+            || owner_mapping.generation == 0
+            || !owner_mapping.read
+            || owner_mapping.execute
+            || window_offset % vm::PAGE_SIZE != 0
+            || window_end > owner_mapping.size
+            || vm::validate_page_range(window_start, length).is_err()
+            || owner_mapping.charge_owner.workspace != owner_mapping.binding.workspace
+            || owner_mapping
+                .binding
+                .object_page_base
+                .checked_add(mapping_pages)
+                .is_none()
+            || owner_mapping
+                .binding
+                .object_page_base
+                .checked_add(object_page_offset)
+                .and_then(|base| base.checked_add(length / vm::PAGE_SIZE))
+                .is_none()
+            || (!allow_read_borrowed && !allow_write_transferred)
+            || (allow_write_transferred && !owner_mapping.write)
+            || !publication.is_well_formed()
+            || publication.workspace_id != [owner_mapping.binding.workspace.raw(), 0]
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Ok(Self {
+            owner,
+            owner_space,
+            owner_mapping,
+            window_offset,
+            length,
+            endpoint,
+            endpoint_epoch,
+            publication,
+            provider,
+            provider_space,
+            provider_reservation,
+            allow_read_borrowed,
+            allow_write_transferred,
+        })
+    }
+
+    const fn permits(self, mode: PageShareMode) -> bool {
+        match mode {
+            PageShareMode::ReadBorrowed => self.allow_read_borrowed,
+            PageShareMode::WriteTransferred => self.allow_write_transferred,
+            PageShareMode::Private => false,
+        }
+    }
+
+    const fn owner_restored_access(self) -> BulkBufferMappingAccess {
+        if self.owner_mapping.write {
+            BulkBufferMappingAccess::ReadWrite
+        } else {
+            BulkBufferMappingAccess::ReadOnly
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BulkCustodyOperation {
+    sequence: u64,
+    invocation: ObjectRef,
+    mode: PageShareMode,
+    deadline: Deadline,
+    revocation: RevocationStamp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BulkCustodyState {
+    CallerOwned { next_sequence: u64 },
+    Prepared(BulkCustodyOperation),
+    Published(BulkCustodyOperation),
+    Returning(BulkCustodyOperation),
+    Restored(BulkCustodyOperation),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BulkBufferCustodyPhase {
+    CallerOwned,
+    Prepared,
+    Published,
+    Returning,
+    Restored,
+    Revoked,
+}
+
+/// Mapping authority 对 custody PTE 状态的机械观察。它不是 Native ABI enum。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BulkBufferMappingAccess {
+    Unmapped,
+    ReadOnly,
+    ReadWrite,
+}
+
+/// Prepare 已固定 exact Buffer/Invocation/provider route，但没有 PTE 或 handle 可见副作用。
+/// token 不可复制；丢失后只能由同一 operation 的 arena journal 恢复。
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "prepared bulk Buffer custody must publish or abort"]
+pub(crate) struct PreparedBulkBufferCustody {
+    buffer: ObjectRef,
+    binding: BulkBufferBinding,
+    operation: BulkCustodyOperation,
+}
+
+/// Owner restriction/shootdown 与 provider mapping/shootdown 已由同一 live mapping authority
+/// 完成的 move-only fact。它不能从 wire 或普通 Buffer bytes 解码。
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "a bulk Buffer mapping publication receipt must be consumed exactly once"]
+pub(crate) struct BulkBufferMappingPublicationReceipt {
+    buffer: ObjectRef,
+    operation: BulkCustodyOperation,
+    owner_mapping: crate::lifecycle::MappingId,
+    owner_mapping_generation: u32,
+    provider_reservation: VirtualLayoutReservationId,
+    owner_access: BulkBufferMappingAccess,
+    provider_access: BulkBufferMappingAccess,
+}
+
+impl BulkBufferMappingPublicationReceipt {
+    /// Host-only state-machine witness. Production deliberately has no constructor until the
+    /// lifecycle/VM outer gate can bind actual resident-page facts and exact-hart closure.
+    #[cfg(test)]
+    fn for_test_after_mapping_closure(prepared: &PreparedBulkBufferCustody) -> Self {
+        let (owner_access, provider_access) = match prepared.operation.mode {
+            PageShareMode::ReadBorrowed => (
+                BulkBufferMappingAccess::ReadOnly,
+                BulkBufferMappingAccess::ReadOnly,
+            ),
+            PageShareMode::WriteTransferred => (
+                BulkBufferMappingAccess::Unmapped,
+                BulkBufferMappingAccess::ReadWrite,
+            ),
+            PageShareMode::Private => {
+                unreachable!("bulk custody Prepare rejects Private share mode")
+            }
+        };
+        Self {
+            buffer: prepared.buffer,
+            operation: prepared.operation,
+            owner_mapping: prepared.binding.owner_mapping.id,
+            owner_mapping_generation: prepared.binding.owner_mapping.generation,
+            provider_reservation: prepared.binding.provider_reservation,
+            owner_access,
+            provider_access,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "prepared bulk Buffer return must close its provider mapping"]
+pub(crate) struct PreparedBulkBufferReturn {
+    buffer: ObjectRef,
+    binding: BulkBufferBinding,
+    operation: BulkCustodyOperation,
+}
+
+/// Provider mapping 已撤销并 shootdown、owner mapping 已按原 ceiling 恢复后的 move-only fact。
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "a bulk Buffer return receipt must be consumed exactly once"]
+pub(crate) struct BulkBufferMappingReturnReceipt {
+    buffer: ObjectRef,
+    operation: BulkCustodyOperation,
+    owner_mapping: crate::lifecycle::MappingId,
+    owner_mapping_generation: u32,
+    provider_reservation: VirtualLayoutReservationId,
+    owner_access: BulkBufferMappingAccess,
+    provider_access: BulkBufferMappingAccess,
+}
+
+impl BulkBufferMappingReturnReceipt {
+    /// Host-only state-machine witness; see the publication receipt above.
+    #[cfg(test)]
+    fn for_test_after_mapping_closure(prepared: &PreparedBulkBufferReturn) -> Self {
+        Self {
+            buffer: prepared.buffer,
+            operation: prepared.operation,
+            owner_mapping: prepared.binding.owner_mapping.id,
+            owner_mapping_generation: prepared.binding.owner_mapping.generation,
+            provider_reservation: prepared.binding.provider_reservation,
+            owner_access: prepared.binding.owner_restored_access(),
+            provider_access: BulkBufferMappingAccess::Unmapped,
+        }
+    }
+}
+
+/// Mapping closure 已完成、provider 已不可见，但 outer IPC gate 尚未发布返回 handle 或解除
+/// owner 写冻结。持有的内部 reference 防止这条 crash-recovery 缝隙提前销毁 Buffer generation。
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "restored bulk Buffer custody must finish after handle publication"]
+pub(crate) struct RestoredBulkBufferCustody {
+    buffer: ObjectRef,
+    operation: BulkCustodyOperation,
+}
+
 #[derive(Clone, Copy)]
 enum BufferContents<const BYTES: usize> {
-    Control { bytes: [u8; BYTES], len: usize },
-    DmaWindow { receipt: PinnedDmaBufferReceipt },
+    Control {
+        bytes: [u8; BYTES],
+        len: usize,
+    },
+    DmaWindow {
+        receipt: PinnedDmaBufferReceipt,
+    },
+    Bulk {
+        binding: BulkBufferBinding,
+        custody: BulkCustodyState,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -62,7 +323,7 @@ impl<const BYTES: usize> BufferSlot<BYTES> {
     }
 }
 
-/// 不可变 Buffer 窗口的固定容量 arena。
+/// Buffer generation 与 custody journal 的固定容量 arena。
 ///
 /// `N` 与 `BYTES` 是 kernel resource-policy 参数，不是 Native ABI 字段。创建 Buffer
 /// 同时建立第一个 owned reference；把该 reference 发布进 HandleTable 是转移而非再加
@@ -236,11 +497,7 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             .count()
     }
 
-    /// 创建一个不可变授权窗口及其初始 owned reference。
-    pub fn create(&mut self, bytes: &[u8]) -> Result<ObjectRef, KernelStatus> {
-        if bytes.len() > BYTES {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
+    fn allocate(&mut self, contents: BufferContents<BYTES>) -> Result<ObjectRef, KernelStatus> {
         let slot = self
             .slots
             .iter()
@@ -252,8 +509,6 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                 unreachable!()
             }
         };
-        let mut owned = [0u8; BYTES];
-        owned[..bytes.len()].copy_from_slice(bytes);
         let object = ObjectRef::new(HandleType::Buffer, slot as u32, generation)
             .expect("live Buffer generation must be non-zero");
         let revocation = RawHandle::new(object.slot, object.generation, object.kind)
@@ -261,15 +516,467 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             .ok_or(KernelStatus::ResourceExhausted)?;
         self.slots[slot] = BufferSlot::Live {
             generation,
-            contents: BufferContents::Control {
-                bytes: owned,
-                len: bytes.len(),
-            },
+            contents,
             references: 1,
             revocation,
             terminal_revoked: false,
         };
         Ok(object)
+    }
+
+    /// 创建一个不可变授权窗口及其初始 owned reference。
+    pub fn create(&mut self, bytes: &[u8]) -> Result<ObjectRef, KernelStatus> {
+        if bytes.len() > BYTES {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mut owned = [0u8; BYTES];
+        owned[..bytes.len()].copy_from_slice(bytes);
+        self.allocate(BufferContents::Control {
+            bytes: owned,
+            len: bytes.len(),
+        })
+    }
+
+    /// SYSTEM MM 已 sealed 的 exact MemoryObject/provider binding 铸造一份普通 bulk
+    /// Buffer view。这里不安装 PTE，也不创建 provider reservation；发布进 HandleTable
+    /// 仍转移 `allocate` 建立的第一个 owned reference。
+    pub(crate) fn create_bulk(
+        &mut self,
+        binding: BulkBufferBinding,
+    ) -> Result<ObjectRef, KernelStatus> {
+        self.allocate(BufferContents::Bulk {
+            binding,
+            custody: BulkCustodyState::CallerOwned { next_sequence: 1 },
+        })
+    }
+
+    pub(crate) fn bulk_custody_phase(
+        &self,
+        object: ObjectRef,
+    ) -> Result<BulkBufferCustodyPhase, KernelStatus> {
+        let slot = self.locate(object)?;
+        match self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { .. },
+                terminal_revoked: true,
+                ..
+            } => Ok(BulkBufferCustodyPhase::Revoked),
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { custody, .. },
+                terminal_revoked: false,
+                ..
+            } => Ok(match custody {
+                BulkCustodyState::CallerOwned { .. } => BulkBufferCustodyPhase::CallerOwned,
+                BulkCustodyState::Prepared(_) => BulkBufferCustodyPhase::Prepared,
+                BulkCustodyState::Published(_) => BulkBufferCustodyPhase::Published,
+                BulkCustodyState::Returning(_) => BulkBufferCustodyPhase::Returning,
+                BulkCustodyState::Restored(_) => BulkBufferCustodyPhase::Restored,
+            }),
+            BufferSlot::Live { .. } => Err(KernelStatus::WrongHandleType),
+            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+                unreachable!()
+            }
+        }
+    }
+
+    /// Reserve the generation-local custody journal and one invisible internal reference. This
+    /// method is effect-free with respect to PTEs and HandleTables; the outer IPC gate must reserve
+    /// its target handle slot before calling it and abort both reservations together on failure.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_bulk_custody(
+        &mut self,
+        object: ObjectRef,
+        caller: ObjectRef,
+        caller_space: AddressSpaceId,
+        invocation: ObjectRef,
+        endpoint: ObjectRef,
+        endpoint_epoch: u64,
+        publication: EndpointPublication,
+        provider: ObjectRef,
+        provider_space: AddressSpaceId,
+        mode: PageShareMode,
+        deadline: Deadline,
+        now: Deadline,
+    ) -> Result<PreparedBulkBufferCustody, KernelStatus> {
+        if invocation.kind != HandleType::Invocation || deadline.clock_epoch == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if deadline.clock_epoch != now.clock_epoch {
+            return Err(KernelStatus::ClockEpochMismatch);
+        }
+        if deadline.ticks < now.ticks {
+            return Err(KernelStatus::DeadlineExceeded);
+        }
+        let slot = self.locate(object)?;
+        let (binding, revocation, custody, terminal_revoked) = match self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { binding, custody },
+                revocation,
+                terminal_revoked,
+                ..
+            } => (binding, revocation, custody, terminal_revoked),
+            BufferSlot::Live { .. } => return Err(KernelStatus::WrongHandleType),
+            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+                unreachable!()
+            }
+        };
+        if terminal_revoked {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if caller != binding.owner
+            || caller_space != binding.owner_space
+            || endpoint != binding.endpoint
+            || endpoint_epoch != binding.endpoint_epoch
+            || publication != binding.publication
+            || provider != binding.provider
+            || provider_space != binding.provider_space
+            || !binding.permits(mode)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if let BulkCustodyState::Prepared(operation) = custody {
+            if operation.invocation == invocation
+                && operation.mode == mode
+                && operation.deadline == deadline
+                && operation.revocation == revocation
+            {
+                return Ok(PreparedBulkBufferCustody {
+                    buffer: object,
+                    binding,
+                    operation,
+                });
+            }
+            return Err(KernelStatus::WrongState);
+        }
+        let BulkCustodyState::CallerOwned { next_sequence } = custody else {
+            return Err(KernelStatus::WrongState);
+        };
+        if next_sequence == u64::MAX {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        let operation = BulkCustodyOperation {
+            sequence: next_sequence,
+            invocation,
+            mode,
+            deadline,
+            revocation,
+        };
+        match &mut self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { custody, .. },
+                references,
+                ..
+            } => {
+                *references = references
+                    .checked_add(1)
+                    .ok_or(KernelStatus::ResourceExhausted)?;
+                *custody = BulkCustodyState::Prepared(operation);
+            }
+            _ => unreachable!("located bulk Buffer must remain live"),
+        }
+        Ok(PreparedBulkBufferCustody {
+            buffer: object,
+            binding,
+            operation,
+        })
+    }
+
+    pub(crate) fn abort_bulk_custody(
+        &mut self,
+        prepared: PreparedBulkBufferCustody,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(prepared.buffer)?;
+        match &mut self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { binding, custody },
+                ..
+            } if *binding == prepared.binding
+                && *custody == BulkCustodyState::Prepared(prepared.operation) =>
+            {
+                *custody = BulkCustodyState::CallerOwned {
+                    next_sequence: prepared.operation.sequence + 1,
+                };
+            }
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { .. },
+                ..
+            } => return Err(KernelStatus::StalePermit),
+            BufferSlot::Live { .. } => return Err(KernelStatus::WrongHandleType),
+            _ => unreachable!("located Buffer must remain live"),
+        }
+        self.release_reference(prepared.buffer)
+    }
+
+    /// Last fallible gate before owner PTE restriction/provider PTE publication. The outer
+    /// transaction must hold the same generation-local mutation lock from this check through VM
+    /// closure and `commit_bulk_custody_publication`.
+    pub(crate) fn preflight_bulk_custody_publication(
+        &self,
+        prepared: &PreparedBulkBufferCustody,
+        now: Deadline,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(prepared.buffer)?;
+        if now.clock_epoch != prepared.operation.deadline.clock_epoch {
+            return Err(KernelStatus::ClockEpochMismatch);
+        }
+        if now.ticks > prepared.operation.deadline.ticks {
+            return Err(KernelStatus::DeadlineExceeded);
+        }
+        match self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { binding, custody },
+                revocation,
+                terminal_revoked: false,
+                ..
+            } if binding == prepared.binding
+                && custody == BulkCustodyState::Prepared(prepared.operation)
+                && revocation == prepared.operation.revocation =>
+            {
+                Ok(())
+            }
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { .. },
+                ..
+            } => Err(KernelStatus::StalePermit),
+            BufferSlot::Live { .. } => Err(KernelStatus::WrongHandleType),
+            _ => unreachable!("located Buffer must remain live"),
+        }
+    }
+
+    /// Consume the already committed mapping closure and cross the sole provider-visibility state
+    /// boundary. Every comparison below was performed by `preflight`; divergence under the same
+    /// outer mutation lock is a kernel invariant failure, not a recoverable syscall error.
+    pub(crate) fn commit_bulk_custody_publication(
+        &mut self,
+        prepared: PreparedBulkBufferCustody,
+        receipt: BulkBufferMappingPublicationReceipt,
+    ) {
+        let slot = self
+            .locate(prepared.buffer)
+            .expect("preflighted bulk Buffer must remain live");
+        let expected_mapping = prepared.binding.owner_mapping;
+        assert_eq!(receipt.buffer, prepared.buffer);
+        assert_eq!(receipt.operation, prepared.operation);
+        assert_eq!(receipt.owner_mapping, expected_mapping.id);
+        assert_eq!(
+            receipt.owner_mapping_generation,
+            expected_mapping.generation
+        );
+        assert_eq!(
+            receipt.provider_reservation,
+            prepared.binding.provider_reservation
+        );
+        let expected_access = match prepared.operation.mode {
+            PageShareMode::ReadBorrowed => (
+                BulkBufferMappingAccess::ReadOnly,
+                BulkBufferMappingAccess::ReadOnly,
+            ),
+            PageShareMode::WriteTransferred => (
+                BulkBufferMappingAccess::Unmapped,
+                BulkBufferMappingAccess::ReadWrite,
+            ),
+            PageShareMode::Private => unreachable!("Prepare rejected Private custody"),
+        };
+        assert_eq!(
+            (receipt.owner_access, receipt.provider_access),
+            expected_access
+        );
+        match &mut self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { binding, custody },
+                revocation,
+                terminal_revoked: false,
+                ..
+            } if *binding == prepared.binding
+                && *custody == BulkCustodyState::Prepared(prepared.operation)
+                && *revocation == prepared.operation.revocation =>
+            {
+                *custody = BulkCustodyState::Published(prepared.operation);
+            }
+            _ => panic!("preflighted bulk publication drifted inside one mutation gate"),
+        }
+    }
+
+    /// Enter the only legal post-publication cleanup path. Exact retry reconstructs the token;
+    /// stale invocation identity cannot cancel another operation after slot reuse.
+    pub(crate) fn prepare_bulk_custody_return(
+        &mut self,
+        object: ObjectRef,
+        invocation: ObjectRef,
+    ) -> Result<PreparedBulkBufferReturn, KernelStatus> {
+        let slot = self.locate(object)?;
+        match &mut self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { binding, custody },
+                ..
+            } => {
+                let operation = match *custody {
+                    BulkCustodyState::Published(operation)
+                        if operation.invocation == invocation =>
+                    {
+                        *custody = BulkCustodyState::Returning(operation);
+                        operation
+                    }
+                    BulkCustodyState::Returning(operation)
+                        if operation.invocation == invocation =>
+                    {
+                        operation
+                    }
+                    _ => return Err(KernelStatus::WrongState),
+                };
+                Ok(PreparedBulkBufferReturn {
+                    buffer: object,
+                    binding: *binding,
+                    operation,
+                })
+            }
+            BufferSlot::Live { .. } => Err(KernelStatus::WrongHandleType),
+            _ => unreachable!("located Buffer must remain live"),
+        }
+    }
+
+    pub(crate) fn preflight_bulk_custody_return(
+        &self,
+        prepared: &PreparedBulkBufferReturn,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(prepared.buffer)?;
+        match self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { binding, custody },
+                ..
+            } if binding == prepared.binding
+                && custody == BulkCustodyState::Returning(prepared.operation) =>
+            {
+                Ok(())
+            }
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { .. },
+                ..
+            } => Err(KernelStatus::StalePermit),
+            BufferSlot::Live { .. } => Err(KernelStatus::WrongHandleType),
+            _ => unreachable!("located Buffer must remain live"),
+        }
+    }
+
+    /// Provider mapping is already gone and the exact owner view is restored. Keep the internal
+    /// reference until the outer IPC gate has closed the provider handle and published the return.
+    pub(crate) fn commit_bulk_custody_return(
+        &mut self,
+        prepared: PreparedBulkBufferReturn,
+        receipt: BulkBufferMappingReturnReceipt,
+    ) -> RestoredBulkBufferCustody {
+        let slot = self
+            .locate(prepared.buffer)
+            .expect("preflighted bulk Buffer must remain live");
+        let expected_mapping = prepared.binding.owner_mapping;
+        assert_eq!(receipt.buffer, prepared.buffer);
+        assert_eq!(receipt.operation, prepared.operation);
+        assert_eq!(receipt.owner_mapping, expected_mapping.id);
+        assert_eq!(
+            receipt.owner_mapping_generation,
+            expected_mapping.generation
+        );
+        assert_eq!(
+            receipt.provider_reservation,
+            prepared.binding.provider_reservation
+        );
+        assert_eq!(
+            receipt.owner_access,
+            prepared.binding.owner_restored_access()
+        );
+        assert_eq!(receipt.provider_access, BulkBufferMappingAccess::Unmapped);
+        match &mut self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { binding, custody },
+                ..
+            } if *binding == prepared.binding
+                && *custody == BulkCustodyState::Returning(prepared.operation) =>
+            {
+                *custody = BulkCustodyState::Restored(prepared.operation);
+            }
+            _ => panic!("preflighted bulk return drifted inside one mutation gate"),
+        }
+        RestoredBulkBufferCustody {
+            buffer: prepared.buffer,
+            operation: prepared.operation,
+        }
+    }
+
+    pub(crate) fn preflight_finish_bulk_custody_return(
+        &self,
+        restored: &RestoredBulkBufferCustody,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(restored.buffer)?;
+        match self.slots[slot] {
+            BufferSlot::Live {
+                contents:
+                    BufferContents::Bulk {
+                        custody: BulkCustodyState::Restored(operation),
+                        ..
+                    },
+                references,
+                ..
+            } if operation == restored.operation && references != 0 => Ok(()),
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { .. },
+                ..
+            } => Err(KernelStatus::StalePermit),
+            BufferSlot::Live { .. } => Err(KernelStatus::WrongHandleType),
+            _ => unreachable!("located Buffer must remain live"),
+        }
+    }
+
+    /// Final local step, called only after the generic capability transaction has published the
+    /// returned handle or removed the borrowed provider handle. This releases the invisible
+    /// custody reference and advances the operation high-water without wrapping.
+    pub(crate) fn finish_bulk_custody_return(&mut self, restored: RestoredBulkBufferCustody) {
+        let slot = self
+            .locate(restored.buffer)
+            .expect("preflighted restored Buffer must remain live");
+        match &mut self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { custody, .. },
+                ..
+            } if *custody == BulkCustodyState::Restored(restored.operation) => {
+                *custody = BulkCustodyState::CallerOwned {
+                    next_sequence: restored.operation.sequence + 1,
+                };
+            }
+            _ => panic!("preflighted restored Buffer drifted before final publication"),
+        }
+        self.release_reference(restored.buffer)
+            .expect("restored custody holds one exact internal reference");
+    }
+
+    /// Mapping mutation crossed a point whose teardown cannot yet be proved. New grants and new
+    /// custody operations fail closed, while the exact in-flight journal and internal reference
+    /// remain available to D90/provider-death recovery.
+    pub(crate) fn quarantine_bulk_custody(
+        &mut self,
+        object: ObjectRef,
+        invocation: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(object)?;
+        match &mut self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { custody, .. },
+                terminal_revoked,
+                ..
+            } => match custody {
+                BulkCustodyState::Prepared(operation)
+                | BulkCustodyState::Published(operation)
+                | BulkCustodyState::Returning(operation)
+                | BulkCustodyState::Restored(operation)
+                    if operation.invocation == invocation =>
+                {
+                    *terminal_revoked = true;
+                    Ok(())
+                }
+                _ => Err(KernelStatus::StalePermit),
+            },
+            BufferSlot::Live { .. } => Err(KernelStatus::WrongHandleType),
+            _ => unreachable!("located Buffer must remain live"),
+        }
     }
 
     /// Reserve publication capacity before any HiveBase pin effect. If an earlier transport
@@ -405,7 +1112,7 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                 ..
             } => Err(KernelStatus::OperationDenied),
             BufferSlot::Live {
-                contents: BufferContents::Control { .. },
+                contents: BufferContents::Control { .. } | BufferContents::Bulk { .. },
                 ..
             } => Err(KernelStatus::WrongHandleType),
             BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
@@ -436,6 +1143,24 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
     /// 推进 exact object 的 revocation epoch，禁止回绕。
     pub fn revoke(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
         let slot = self.locate(object)?;
+        if matches!(
+            self.slots[slot],
+            BufferSlot::Live {
+                contents: BufferContents::Bulk {
+                    custody: BulkCustodyState::Published(_)
+                        | BulkCustodyState::Returning(_)
+                        | BulkCustodyState::Restored(_),
+                    ..
+                },
+                terminal_revoked: false,
+                ..
+            }
+        ) {
+            // A raw mapping outlives handle resolution. Revoking only the grant epoch here would
+            // falsely report closure while provider PTE/TLB access remains live. The caller must
+            // enter the exact custody return/quarantine composite instead.
+            return Err(KernelStatus::WrongState);
+        }
         let (revocation, terminal_revoked) = match &mut self.slots[slot] {
             BufferSlot::Live {
                 revocation,
@@ -500,8 +1225,16 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                 assert!(*references != 0, "live Buffer cannot have zero references");
                 *references -= 1;
                 if *references == 0 {
-                    if let BufferContents::Control { bytes, .. } = contents {
-                        bytes.fill(0);
+                    match contents {
+                        BufferContents::Control { bytes, .. } => bytes.fill(0),
+                        BufferContents::Bulk {
+                            custody: BulkCustodyState::CallerOwned { .. },
+                            ..
+                        }
+                        | BufferContents::DmaWindow { .. } => {}
+                        BufferContents::Bulk { .. } => {
+                            panic!("in-flight bulk custody must retain one internal reference")
+                        }
                     }
                 }
                 (*generation, *references == 0)
@@ -551,7 +1284,7 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
                 ..
             } => Ok(len),
             BufferSlot::Live {
-                contents: BufferContents::DmaWindow { .. },
+                contents: BufferContents::DmaWindow { .. } | BufferContents::Bulk { .. },
                 terminal_revoked: false,
                 ..
             } => Err(KernelStatus::WrongHandleType),
@@ -580,7 +1313,7 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
                 Ok(())
             }
             BufferSlot::Live {
-                contents: BufferContents::DmaWindow { .. },
+                contents: BufferContents::DmaWindow { .. } | BufferContents::Bulk { .. },
                 terminal_revoked: false,
                 ..
             } => Err(KernelStatus::WrongHandleType),
@@ -771,6 +1504,99 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Copy)]
+    struct BulkFixture {
+        owner: ObjectRef,
+        owner_space: AddressSpaceId,
+        endpoint: ObjectRef,
+        publication: EndpointPublication,
+        provider: ObjectRef,
+        provider_space: AddressSpaceId,
+        invocation: ObjectRef,
+        deadline: Deadline,
+        now: Deadline,
+    }
+
+    fn bulk_binding(
+        allow_read_borrowed: bool,
+        allow_write_transferred: bool,
+    ) -> (BulkBufferBinding, BulkFixture) {
+        let owner = ObjectRef::new(HandleType::Process, 10, 1).unwrap();
+        let provider = ObjectRef::new(HandleType::Process, 11, 1).unwrap();
+        let endpoint = ObjectRef::new(HandleType::Endpoint, 12, 1).unwrap();
+        let invocation = ObjectRef::new(HandleType::Invocation, 13, 1).unwrap();
+        let owner_space = AddressSpaceId::new(0, 7).unwrap();
+        let provider_space = AddressSpaceId::new(1, 9).unwrap();
+        let publication = EndpointPublication {
+            package_instance_id: [30, 0],
+            workspace_id: [20, 0],
+            interface_id: [0x4242, 0],
+            interface_revision: 1,
+            operation_set_id: 2,
+            invocation_policy_id: 3,
+        };
+        let owner_mapping = crate::lifecycle::testutil::fixture_layout(
+            LaunchOperationId::new(70).unwrap(),
+            AssemblyRevision::new(80).unwrap(),
+        )
+        .mappings[2]
+            .expect("fixture TLS is one fully mapped RW+NX page");
+        let binding = BulkBufferBinding::from_mm_authority(
+            owner,
+            owner_space,
+            owner_mapping,
+            0,
+            owner_mapping.size,
+            endpoint,
+            5,
+            publication,
+            provider,
+            provider_space,
+            VirtualLayoutReservationId::new(0, 1).unwrap(),
+            allow_read_borrowed,
+            allow_write_transferred,
+        )
+        .unwrap();
+        (
+            binding,
+            BulkFixture {
+                owner,
+                owner_space,
+                endpoint,
+                publication,
+                provider,
+                provider_space,
+                invocation,
+                deadline: Deadline::new(90, 7),
+                now: Deadline::new(10, 7),
+            },
+        )
+    }
+
+    fn prepare_bulk(
+        arena: &mut Arena,
+        object: ObjectRef,
+        fixture: BulkFixture,
+        mode: PageShareMode,
+    ) -> PreparedBulkBufferCustody {
+        arena
+            .prepare_bulk_custody(
+                object,
+                fixture.owner,
+                fixture.owner_space,
+                fixture.invocation,
+                fixture.endpoint,
+                5,
+                fixture.publication,
+                fixture.provider,
+                fixture.provider_space,
+                mode,
+                fixture.deadline,
+                fixture.now,
+            )
+            .unwrap()
+    }
+
     #[test]
     fn immutable_window_reads_bounded_prefix_and_rejects_overrun() {
         let mut arena = Arena::new();
@@ -782,6 +1608,283 @@ mod tests {
         assert_eq!(
             arena.read_buffer_exact(object, &mut [0; 5]),
             Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    #[test]
+    fn bulk_binding_is_single_target_page_exact_and_non_executable() {
+        let (binding, fixture) = bulk_binding(true, true);
+        assert_eq!(binding.owner, fixture.owner);
+        assert_eq!(binding.owner_space, fixture.owner_space);
+        assert_eq!(binding.endpoint, fixture.endpoint);
+        assert_eq!(binding.endpoint_epoch, 5);
+        assert_eq!(binding.publication, fixture.publication);
+        assert_eq!(binding.provider, fixture.provider);
+        assert_eq!(binding.provider_space, fixture.provider_space);
+        assert_eq!(binding.window_offset, 0);
+        assert_eq!(binding.length, vm::PAGE_SIZE);
+
+        let mut wrong_workspace = fixture.publication;
+        wrong_workspace.workspace_id = [21, 0];
+        assert_eq!(
+            BulkBufferBinding::from_mm_authority(
+                fixture.owner,
+                fixture.owner_space,
+                binding.owner_mapping,
+                0,
+                binding.length,
+                fixture.endpoint,
+                5,
+                wrong_workspace,
+                fixture.provider,
+                fixture.provider_space,
+                binding.provider_reservation,
+                true,
+                true,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+
+        let mut executable = binding.owner_mapping;
+        executable.execute = true;
+        executable.write = false;
+        assert_eq!(
+            BulkBufferBinding::from_mm_authority(
+                fixture.owner,
+                fixture.owner_space,
+                executable,
+                0,
+                executable.size,
+                fixture.endpoint,
+                5,
+                fixture.publication,
+                fixture.provider,
+                fixture.provider_space,
+                binding.provider_reservation,
+                true,
+                false,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            BulkBufferBinding::from_mm_authority(
+                fixture.owner,
+                fixture.owner_space,
+                binding.owner_mapping,
+                1,
+                binding.length,
+                fixture.endpoint,
+                5,
+                fixture.publication,
+                fixture.provider,
+                fixture.provider_space,
+                binding.provider_reservation,
+                true,
+                true,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    #[test]
+    fn bulk_prepare_is_effect_free_exact_retry_and_prepublish_abort_is_atomic() {
+        let (binding, fixture) = bulk_binding(true, true);
+        let mut arena = Arena::new();
+        let object = arena.create_bulk(binding).unwrap();
+        assert_eq!(arena.reference_count(object), Ok(1));
+
+        let wrong_provider = ObjectRef::new(HandleType::Process, 99, 1).unwrap();
+        assert_eq!(
+            arena
+                .prepare_bulk_custody(
+                    object,
+                    fixture.owner,
+                    fixture.owner_space,
+                    fixture.invocation,
+                    fixture.endpoint,
+                    5,
+                    fixture.publication,
+                    wrong_provider,
+                    fixture.provider_space,
+                    PageShareMode::ReadBorrowed,
+                    fixture.deadline,
+                    fixture.now,
+                )
+                .err(),
+            Some(KernelStatus::OperationDenied)
+        );
+        assert_eq!(arena.reference_count(object), Ok(1));
+        assert_eq!(
+            arena.bulk_custody_phase(object),
+            Ok(BulkBufferCustodyPhase::CallerOwned)
+        );
+
+        let prepared = prepare_bulk(&mut arena, object, fixture, PageShareMode::ReadBorrowed);
+        let recovered = prepare_bulk(&mut arena, object, fixture, PageShareMode::ReadBorrowed);
+        assert_eq!(arena.reference_count(object), Ok(2));
+        assert_eq!(
+            arena.bulk_custody_phase(object),
+            Ok(BulkBufferCustodyPhase::Prepared)
+        );
+        arena.abort_bulk_custody(prepared).unwrap();
+        assert_eq!(arena.reference_count(object), Ok(1));
+        assert_eq!(
+            arena.abort_bulk_custody(recovered),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            arena.bulk_custody_phase(object),
+            Ok(BulkBufferCustodyPhase::CallerOwned)
+        );
+
+        let prepared = prepare_bulk(&mut arena, object, fixture, PageShareMode::ReadBorrowed);
+        arena.revoke(object).unwrap();
+        assert_eq!(
+            arena.preflight_bulk_custody_publication(&prepared, fixture.now),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            arena.bulk_custody_phase(object),
+            Ok(BulkBufferCustodyPhase::Prepared)
+        );
+        arena.abort_bulk_custody(prepared).unwrap();
+        assert_eq!(arena.reference_count(object), Ok(1));
+    }
+
+    #[test]
+    fn read_borrowed_requires_ro_mapping_closure_and_returns_in_reverse_order() {
+        let (binding, fixture) = bulk_binding(true, true);
+        let mut arena = Arena::new();
+        let object = arena.create_bulk(binding).unwrap();
+        let prepared = prepare_bulk(&mut arena, object, fixture, PageShareMode::ReadBorrowed);
+        assert_eq!(
+            arena.preflight_bulk_custody_publication(
+                &prepared,
+                Deadline::new(fixture.deadline.ticks + 1, fixture.deadline.clock_epoch),
+            ),
+            Err(KernelStatus::DeadlineExceeded)
+        );
+        arena
+            .preflight_bulk_custody_publication(&prepared, fixture.now)
+            .unwrap();
+        let publication =
+            BulkBufferMappingPublicationReceipt::for_test_after_mapping_closure(&prepared);
+        arena.commit_bulk_custody_publication(prepared, publication);
+        assert_eq!(
+            arena.bulk_custody_phase(object),
+            Ok(BulkBufferCustodyPhase::Published)
+        );
+        assert_eq!(
+            arena
+                .prepare_bulk_custody_return(
+                    object,
+                    ObjectRef::new(HandleType::Invocation, 99, 1).unwrap(),
+                )
+                .err(),
+            Some(KernelStatus::WrongState)
+        );
+
+        let returning = arena
+            .prepare_bulk_custody_return(object, fixture.invocation)
+            .unwrap();
+        let recovered = arena
+            .prepare_bulk_custody_return(object, fixture.invocation)
+            .unwrap();
+        assert_eq!(
+            arena.bulk_custody_phase(object),
+            Ok(BulkBufferCustodyPhase::Returning)
+        );
+        assert_eq!(returning.buffer, object);
+        assert_eq!(returning.binding, binding);
+        arena.preflight_bulk_custody_return(&returning).unwrap();
+        let returned = BulkBufferMappingReturnReceipt::for_test_after_mapping_closure(&returning);
+        let restored = arena.commit_bulk_custody_return(returning, returned);
+        assert_eq!(
+            arena.bulk_custody_phase(object),
+            Ok(BulkBufferCustodyPhase::Restored)
+        );
+        assert_eq!(
+            arena.preflight_bulk_custody_return(&recovered),
+            Err(KernelStatus::StalePermit)
+        );
+        arena
+            .preflight_finish_bulk_custody_return(&restored)
+            .unwrap();
+        arena.finish_bulk_custody_return(restored);
+        assert_eq!(arena.reference_count(object), Ok(1));
+        assert_eq!(
+            arena.bulk_custody_phase(object),
+            Ok(BulkBufferCustodyPhase::CallerOwned)
+        );
+        assert_eq!(arena.buffer_len(object), Err(KernelStatus::WrongHandleType));
+    }
+
+    #[test]
+    fn write_transfer_unmaps_owner_before_rw_provider_and_quarantine_blocks_reuse() {
+        let (binding, fixture) = bulk_binding(true, true);
+        let mut arena = Arena::new();
+        let object = arena.create_bulk(binding).unwrap();
+        let prepared = prepare_bulk(&mut arena, object, fixture, PageShareMode::WriteTransferred);
+        arena
+            .preflight_bulk_custody_publication(&prepared, fixture.now)
+            .unwrap();
+        let publication =
+            BulkBufferMappingPublicationReceipt::for_test_after_mapping_closure(&prepared);
+        arena.commit_bulk_custody_publication(prepared, publication);
+        let live_revocation = arena.current_revocation(object).unwrap();
+        assert_eq!(arena.revoke(object), Err(KernelStatus::WrongState));
+        assert_eq!(arena.current_revocation(object), Ok(live_revocation));
+        arena
+            .quarantine_bulk_custody(object, fixture.invocation)
+            .unwrap();
+        assert_eq!(
+            arena.bulk_custody_phase(object),
+            Ok(BulkBufferCustodyPhase::Revoked)
+        );
+        assert_eq!(
+            arena.current_revocation(object),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            arena
+                .prepare_bulk_custody(
+                    object,
+                    fixture.owner,
+                    fixture.owner_space,
+                    fixture.invocation,
+                    fixture.endpoint,
+                    5,
+                    fixture.publication,
+                    fixture.provider,
+                    fixture.provider_space,
+                    PageShareMode::WriteTransferred,
+                    fixture.deadline,
+                    fixture.now,
+                )
+                .err(),
+            Some(KernelStatus::OperationDenied)
+        );
+
+        // Terminal revocation prevents new use but exact D90/provider-death cleanup remains live.
+        let returning = arena
+            .prepare_bulk_custody_return(object, fixture.invocation)
+            .unwrap();
+        arena.preflight_bulk_custody_return(&returning).unwrap();
+        let returned = BulkBufferMappingReturnReceipt::for_test_after_mapping_closure(&returning);
+        let restored = arena.commit_bulk_custody_return(returning, returned);
+        arena
+            .preflight_finish_bulk_custody_return(&restored)
+            .unwrap();
+        arena.finish_bulk_custody_return(restored);
+        assert_eq!(arena.reference_count(object), Ok(1));
+        assert_eq!(
+            arena.bulk_custody_phase(object),
+            Ok(BulkBufferCustodyPhase::Revoked)
+        );
+        arena.release(object);
+        assert_eq!(
+            arena.reference_count(object),
+            Err(KernelStatus::StaleHandle)
         );
     }
 

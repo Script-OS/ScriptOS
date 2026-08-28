@@ -1489,6 +1489,43 @@ MM endpoint 死亡会推进 PagerEpoch，因此默认同时撤销旧 FaultPermit
 
 `SharedRegionHandle`/`BufferHandle` 是对现有 MemoryObject 的受限引用，不增加 `Shared` backing type。共享语义沿用 D87：ReadBorrowed 可以多方只读；WriteTransferred 同时只有一个写 owner；ExplicitMutable 只允许 AssemblyRevision/Grant 明确声明的同信任域，跨信任域默认拒绝。跨 workspace handle 必须由 HiveBase/gateway 重封并建立目标 workspace 的 G-stage mapping，不能传递原 GPA/HPA/VA 数值。
 
+MM-backed bulk Buffer 的转移目标不能到 invocation 到达时才临时求解。SYSTEM MM 在铸造 Buffer 时，
+必须把 exact MemoryObject window 与 caller mapping、允许的 Endpoint publication、provider Process/
+AddressSpace 和 provider 侧 VirtualLayoutReservation 一次绑定。一份 Buffer generation 只允许一个
+exact provider binding；同一 MemoryObject window 若要授权给多个 provider，MM 必须分别铸造多个受限
+Buffer view，且每份 view 都占真实 mapping/attachment/accounting 容量。调用时不得按服务名或“当前
+最新版”动态命中。M1 不提供任意进程间转发：attachment 的实际 provider 若不等于已绑定 target，
+即使 raw handle、HandleType 和 rights 都合法也拒绝。
+
+SYSTEM MM 是 placement/accounting 权威，kernel 是 live PTE、HandleTable、Invocation 与 shootdown
+提交权威。两者的分工不是让 IPC 同步回调 MM：MM 先把 transfer reservation 与最大权限 sealed 进
+Buffer fact；之后 kernel 的 production IPC gate 只机械执行已经批准的
+`CallerOwned -> ReadBorrowed/WriteTransferred -> Returned` 变换。ReadBorrowed 先将 owner mapping
+降为 RO，WriteTransferred 先撤销 owner user mapping；两者都必须在 provider handle/request 可见以前
+完成 all-hart shootdown。返回顺序相反：先撤 provider mapping并shootdown，再恢复 owner mapping，最后
+发布返回 handle/解除冻结。MM checkpoint/reconciliation必须保存 logical Buffer/window/binding 和
+custody operation high-water，但不能保存可重放的 live handle 或假定 PTE 已提交。
+
+kernel custody ledger 的可恢复相位固定为 `CallerOwned -> Prepared -> Published -> Returning ->
+Restored -> CallerOwned`，cleanup 不能证明时从任一在途相位进入外部可见的 `Revoked`。`Prepared` 同时
+占住一个不可见 kernel reference，保证 owner/provider handle 在故障路径关闭后 journal 仍存在；
+`Restored` 表示 provider PTE 已撤销、owner PTE 已恢复，但返回 handle/写冻结尚未发布，不能提前释放该
+reference。所有 object generation、route、mapping generation、revocation、deadline 和容量校验必须在
+PTE mutation 前完成；同一 outer mutation gate 随后提交 PTE/TLB closure，再无失败地翻转 ledger。
+return 路径也先预检 journal，提交 mapping closure，最后才发布 handle 并释放内部 reference。receipt
+只能由 lifecycle/VM gate 在逐页核对与 exact-hart shootdown 后形成，不能由普通 kernel 调用点、wire
+字段或 Buffer bytes 构造。
+
+grant epoch 不是 PTE revoke receipt。bulk ledger 已进入 `Published/Returning/Restored` 后，普通 Buffer
+revocation 入口不得单独成功；它必须让 terminal/D90 composite 先进入 Closing，撤销 provider mapping并
+完成 shootdown。只有 `CallerOwned` 或尚未产生 mapping effect 的 `Prepared` 可以独立推进 grant epoch；
+Prepared 的旧 stamp 随后必须在 publication preflight 被拒绝并走 effect-free abort。
+
+跨 workspace binding 仍必须经过 HiveBase 对目标 workspace 的 G-stage resource re-seal；M1 的 block/
+package pager-critical data plane先限制在SYSTEM control workspace，同 workspace也不因此获得
+SharedMutable。若 cleanup 无法证明旧 mapping/TLB/DMA observation 已关闭，window进入Revoked或
+Quarantined并保留commitment，不能清零后直接复用给另一方。
+
 这里的MM-backed Buffer与最多480 bytes的kernel immutable control snapshot严格分型。后者只由
 `ProcessSelf::SnapshotControlBuffer`从当前进程已存在、已resident的可读mapping一次复制，用于构造
 typed调用descriptor；它不持有MemoryObject window、不能共享写、不能DMA，也不会请求MM扩张或

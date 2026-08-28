@@ -982,6 +982,46 @@ CallerOwned
 - provider 不能在 deadline 后继续访问 borrowed buffer；revocation 必须撤销映射或使后续访问 fault/失败；
 - stream ring 必须有 producer/consumer ownership、credit、序号、关闭 epoch 和损坏检测；满队列施加背压，禁止覆盖未消费数据。
 
+这里的 ownership 不能只由 HandleTable 的 `Borrow/Move` 表示。MM-backed Buffer 同时存在
+MemoryObject window、两侧 MappingRecord、PTE 权限和可能仍驻留在其它 hart TLB 中的旧翻译；只移动
+handle 而不关闭旧映射，会让 `WriteTransferred` 仍可被 sender 写入，只做普通 retain 也会让
+`ReadBorrowed` 绕过“sender 写权限冻结”。M1 因而固定一个联合 custody transaction：
+
+1. Buffer 由 SYSTEM MM 从 exact MemoryObject window 铸造时，先绑定当前 owner、允许的 Endpoint
+   publication、exact provider Process/AddressSpace，以及 provider 侧一个尚未公开的 transfer
+   reservation。调用 payload 不能提交 provider、地址或 MappingRecord；
+2. invocation attachment Prepare 同时预留 target handle slot 与 custody journal，但不改 PTE、不发布
+   provider handle；对象 generation、window、两侧 mapping generation、endpoint publication、deadline、
+   revocation 和 charge 任一不一致都在此阶段零副作用拒绝；
+3. `ReadBorrowed` 在 request 对 provider 可见以前，先把 owner window 降为 RO，完成所需的 all-hart
+   TLB shootdown，再把 provider reservation 发布为 RO。owner 可以继续读，但不能写；
+4. `WriteTransferred` 在 request 对 provider 可见以前，先撤销 owner window 的用户访问并完成
+   shootdown，再把 provider reservation 发布为 RW。sender 的 raw handle 与旧 VA 都不能继续访问；
+5. Reply、cancel、deadline、provider death 和 D90 只能消费同一 custody journal。borrow 结束或
+   transferred Buffer 返回时，先撤 provider mapping并完成shootdown，再恢复/重建owner mapping，最后
+   发布返回 handle 或解除写冻结；不能先把 handle 交回、稍后再补 PTE；
+6. 任一 mapping mutation 已跨过可回滚点而 shootdown/teardown 未完成时，Buffer 保持 Closing/Revoked，
+   调用不得伪装成普通失败或把页交给下一 security scope。清理可按 exact operation 幂等重试。
+
+一份 Buffer generation 只封一个 exact provider binding；授权同一 MemoryObject window 给第二个 provider
+必须由 SYSTEM MM 另铸一个受限 Buffer view，不能在 invoke 时从 provider 列表选择。kernel-local journal
+实际细分为 `CallerOwned -> Prepared -> Published -> Returning -> Restored -> CallerOwned`：`Prepared`
+开始持有不可见内部 reference；`Restored` 已完成 provider unmap/shootdown 和 owner mapping 恢复，但必须等
+outer capability transaction 发布返回 handle或解除写冻结后才能释放该reference。revocation、deadline、
+route 和 mapping identity 等所有普通失败必须发生在 PTE mutation 前；同一 mutation gate 内产生的
+mapping closure receipt 之后，ledger 翻转不得再返回可恢复错误。receipt 只能由 lifecycle/VM 逐页提交
+并完成 exact-hart shootdown 后形成，不能从 wire、Buffer bytes 或任意 nonzero digest 合成。
+普通 `Buffer.Revoke` 也不能只推进 grant epoch 后宣称 bulk access 已关闭：当 ledger 已到
+`Published/Returning/Restored` 时，该窄入口必须返回 `WrongState`，由 invocation terminal、provider
+death、deadline 或 D90 进入同一 mapping cleanup/quarantine composite；只有 `CallerOwned/Prepared`
+尚无 provider PTE effect，才允许单独推进 epoch，且 Prepared publication 会因 stamp 漂移在改 PTE 前失败。
+
+这不是新增 `BufferFactory`、`SharedMutable` 或第二套 IPC。纯控制 Buffer 没有 MemoryObject mapping，
+继续走现有 retain/release；DmaWindow Buffer 由 Device/DMA teardown 管理，不得进入普通 bulk custody。
+generic capability 算法仍负责 handle reservation，production IPC outer gate 只在对象 kind 为 MM-backed
+bulk Buffer 时联合调用这一份 custody authority。没有这条联合门时，Endpoint policy 即使允许
+Buffer attachment，也必须在任何 handle/PTE effect 前返回 `UnsupportedOperation`。
+
 控制面 descriptor 使用 Buffer 的不可变 snapshot 形态。当前内核机制中的
 `BufferArena<N, BYTES>` 以固定容量槽保存 exact 授权窗口、object generation、
 revocation stamp 与 kernel reference count；创建时只有一个 owned reference，
@@ -1000,12 +1040,13 @@ provider 都不能借“大概够长”扩大解析范围。控制 Buffer 的 re
 由 arena 从 exact `Buffer ObjectRef(slot,generation)` 派生；MM-backed Buffer 则只能由
 对应 MemoryObject/provider authority 铸造。两者都不能由 VU payload 自报。
 
-这类 control snapshot 不是 bulk data plane 的替代。MM-backed Buffer 仍应是现有
+这类 control snapshot 不是 bulk data plane 的替代。MM-backed Buffer 仍是现有
 MemoryObject 的 exact window，并执行上面的 CallerOwned/ReadBorrowed/
 WriteTransferred/Returned 状态机、mapping revoke 和资源计费；不能为了复用当前
-inline storage 而增加第二种公开 Buffer handle 或恢复 SharedMutable 默认语义。当前
-arena 尚未由 production StartCommit/operation 铸造 handle，也不提供 WaitSource；它
-只证明真实对象 generation、引用和 descriptor 读取边界已经不再依赖 fake accessor。
+inline storage 而增加第二种公开 Buffer handle 或恢复 SharedMutable 默认语义。当前 arena 已具备
+single-target MM projection 与 generation-local custody journal 的 host-tested 机制，但尚未接入
+production lifecycle/VM mapping closure 和 IPC outer gate；因此 formal attachment 仍须 fail closed，
+不能把“ledger 已存在”解释为 bulk data plane 已可用。Buffer 仍不提供 WaitSource。
 
 控制 Buffer 的引导入口固定为 Native ABI v4 `ProcessSelf::SnapshotControlBuffer`，不新增
 `BufferFactory` handle或SYSTEM服务。它只允许当前Live Process把自己当前AddressSpace中的
