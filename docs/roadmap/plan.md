@@ -3203,7 +3203,12 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   fact，不选择设备、不执行I/O、不自动format、不发布Ready。B+tree/transaction/object closure、offline
   provisioning与root I/O state machine继续作为后续独立切片，禁止用“anchor可解析”冒充mount完成。shared
   core现已实现上述strict codec/selection/stream verifier并覆盖overflow、CRC/padding/marker、pointer越界、
-  半root pair、session漂移、双anchor歧义/历史倒退与保留区缺口；下一门是metadata page与transaction closure。
+  半root pair、session漂移、双anchor歧义/历史倒退与保留区缺口。下一子切片先闭合四棵tree的单页
+  envelope、digest trailer、固定entry/key/value shape；再以selected anchor为根完成跨页closure和transaction
+  对账，不能让一个局部有效page自行成为reachable事实。单页子切片现已完成：shared core严格验证96-byte
+  header、页尾digest、zero tail、level/entry容量、internal child、leaf sibling以及四类key/value固定布局，
+  并拒绝错误kind、重复/倒序key、self child、record page count和receipt reserved漂移；下一门收束为
+  anchor-rooted bounded tree walk与transaction binding。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

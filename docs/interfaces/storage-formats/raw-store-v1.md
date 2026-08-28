@@ -65,8 +65,10 @@ transaction/root pointer。`8192..1 MiB`允许分块读取，但验证器必须�
 结构域内确定最新anchor，再把**已选最新页**与live block size/capacity对账；最新页的committed capacity
 超过live capacity或block size漂移时整体mount失败，绝不能把geometry mismatch降格为“该页无效”后回退旧页。
 
-当前authority-free实现边界只覆盖本节和§1：checked geometry、anchor exact encode/parse/A-B选择与保留
-前缀流式证明。它尚未实现§3–§8的page/tree/transaction/object closure，也不产生mount/Ready receipt。
+当前authority-free实现边界覆盖§1、§2和§3的**单页**部分：checked geometry、anchor exact
+encode/parse/A-B选择、保留前缀流式证明，以及四种tree page的header/digest trailer/hidden tail/fixed
+entry/key/value shape。它尚未实现anchor-rooted跨页tree/transaction/object closure，也不产生mount/Ready
+receipt。
 
 ## 3. Page digest与pointer
 
@@ -75,10 +77,45 @@ transaction/root pointer。`8192..1 MiB`允许分块读取，但验证器必须�
 寻址。parent entry保存`(child_offset, child_digest)`；root pair保存在anchor。offset相同但digest不同不
 匹配，因此segment重用不能复活stale pointer。
 
-所有非anchor pointer都不得进入1 MiB format-reserved prefix。所有metadata page header为96 bytes：
-magic `SOSRPG01`、version、page kind、level、entry count、
-header bytes、segment generation、self offset、right sibling offset/digest、payload bytes、page digest与
-must-be-zero reserved。leaf sibling只用于有界顺序扫描，不参与authority；查找路径始终从anchor root。
+所有非anchor pointer都不得进入1 MiB format-reserved prefix。四棵tree page共用96-byte header，page
+digest不塞入header，而固定在offset `4064..4096`的trailer；`payload_end..4064`必须全零。header exact布局为：
+
+| offset | bytes | field | rule |
+|---:|---:|---|---|
+| 0 | 8 | magic | `SOSRPG01` |
+| 8 | 2 | version | 1 |
+| 10 | 2 | tree kind | Allocation=2、Object=3、Ref=4、Receipt=5；其他拒绝 |
+| 12 | 1 | level | leaf=0；最大7，即tree height最多8 |
+| 13 | 1 | reserved | 0 |
+| 14 | 2 | entry count | nonzero |
+| 16 | 2 | header bytes | 96 |
+| 18 | 6 | reserved | 0 |
+| 24 | 8 | segment generation | nonzero |
+| 32 | 8 | self offset | exact page offset，位于arena且在committed capacity内 |
+| 40 | 8 | right sibling offset | internal必须0；leaf与digest同时为零或nonzero |
+| 48 | 32 | right sibling digest | 同上；只作有界顺序扫描提示，不替代root查找 |
+| 80 | 4 | payload bytes | 必须等于`entry_count * exact_entry_bytes(kind,level)` |
+| 84 | 12 | reserved | 0 |
+| 96 | payload bytes | entries | key严格按40-byte unsigned lexicographic升序、无重复 |
+| 4064 | 32 | page digest | §3 domain hash；计算时本trailer全零 |
+
+internal entry固定80 bytes：40-byte separator key、child offset u64、child digest[32]。leaf entry按tree固定：
+
+- Allocation=96 bytes：key=`segment_index u64 + zero32`；value=`segment_generation u64 + state u8 +
+  zero7 + live_pages u32 + charged_pages u32 + segment_header_digest[32]`；state值1..5依次表示
+  Free/Active/Sealed/Cleaning/Retired，live pages不超过255、charged pages不超过256；
+- Object=96 bytes：key=`zero-domain u64 + RawObjectId[32]`；value=`header_offset u64 + payload_bytes u64 +
+  record_pages u32 + zero u32 + header_digest[32]`，其中`record_pages=1+max(1,ceil(payload/4096))`；
+- Ref=80 bytes：key=`nonzero StoreDomainId u64 + nonzero RefKey[32]`；value=`nonzero RawObjectId[32] +
+  nonzero ref_sequence u64`；tombstone删除entry而不是保存零object；
+- Receipt=104 bytes：key=`nonzero StoreDomainId u64 + nonzero operation_id u64 + zero24`；value=
+  `nonzero request_digest[32] + operation_kind u16 + zero u16 + provider_status u32 + result0 u64 +
+  result1 u64 + nonzero anchor_generation u64`。
+
+leaf sibling只用于有界顺序扫描，不参与authority；查找路径始终从anchor root。internal child和nonzero
+sibling必须是arena内4 KiB page pointer且带nonzero digest；self-reference拒绝。单页parser必须完成上述
+header/digest/tail/entry闭包，但它返回的仍只是page fact；只有从selected anchor root出发的后续遍历才能
+证明跨页level、cycle/alias、separator范围、sibling连续性及完整tree closure。
 
 ## 4. Authenticated COW trees
 

@@ -174,6 +174,11 @@ metadata真实性。真实root必须继续用block Endpoint和两枚sealed bulk 
 tree/transaction可达闭包后才允许消费该fact。离线formatter可以复用同一anchor encoder，但不能把host
 文件写入成功当成runtime mount receipt。
 
+同一共享核心现已能把单个Allocation/Object/Ref/Receipt tree page收束为局部data fact：页类型、level、
+segment generation、self/sibling pointer、payload、key顺序、tree-specific value和BLAKE3 trailer必须完整
+闭合。这个fact没有携带“reachable”含义；mount层仍须从selected anchor的四个root pair开始，按expected
+kind/level/digest遍历并维护全局visited set，才能拒绝cycle、alias、错误separator范围和伪造sibling链。
+
 clean shutdown必须先停止新调用、等待in-flight mutation terminal、flush block路径，再提交Closed
 anchor；Power coordinator只能消费该durable close receipt。超时、driver death或flush uncertainty保留
 Open，下一boot按unclean recovery处理，不能伪造Closed。

@@ -49,6 +49,14 @@ pub enum RawStoreFormatError {
     ReservedPrefixRange,
     NonZeroReservedPrefix,
     IncompleteReservedPrefix,
+    InvalidPageKind,
+    InvalidPageLevel,
+    InvalidPageEntryCount,
+    InvalidPagePayload,
+    InvalidPageDigest,
+    InvalidSibling,
+    InvalidEntryKey,
+    InvalidEntryValue,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -482,6 +490,369 @@ impl Default for RawStoreReservedPrefixVerifier {
     }
 }
 
+#[cfg(feature = "raw-store-format")]
+pub const RAW_STORE_PAGE_DIGEST_DOMAIN: &[u8] = b"ScriptOS RawStore Page v1\0";
+#[cfg(feature = "raw-store-format")]
+pub const RAW_STORE_TREE_HEADER_BYTES: usize = 96;
+#[cfg(feature = "raw-store-format")]
+pub const RAW_STORE_PAGE_DIGEST_OFFSET: usize = RAW_STORE_PAGE_BYTES - 32;
+#[cfg(feature = "raw-store-format")]
+const RAW_STORE_TREE_PAGE_MAGIC: [u8; 8] = *b"SOSRPG01";
+#[cfg(feature = "raw-store-format")]
+const RAW_STORE_MAX_TREE_LEVEL: u8 = 7;
+
+/// Stable page-kind values used both by the tree-page header and the page digest domain.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
+pub enum RawStoreTreeKind {
+    Allocation = 2,
+    Object = 3,
+    Ref = 4,
+    Receipt = 5,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreTreeKind {
+    fn from_raw(raw: u16) -> Result<Self, RawStoreFormatError> {
+        match raw {
+            2 => Ok(Self::Allocation),
+            3 => Ok(Self::Object),
+            4 => Ok(Self::Ref),
+            5 => Ok(Self::Receipt),
+            _ => Err(RawStoreFormatError::InvalidPageKind),
+        }
+    }
+
+    const fn leaf_entry_bytes(self) -> usize {
+        match self {
+            Self::Allocation | Self::Object => 96,
+            Self::Ref => 80,
+            Self::Receipt => 104,
+        }
+    }
+}
+
+/// One locally complete tree-page fact. Cross-page reachability, level transitions, separator
+/// ranges and alias/cycle rejection remain properties of the later anchor-rooted tree walk.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug)]
+pub struct RawStoreTreePageView<'page> {
+    page: &'page [u8],
+    kind: RawStoreTreeKind,
+    level: u8,
+    entry_count: u16,
+    segment_generation: u64,
+    self_offset: u64,
+    right_sibling_offset: u64,
+    right_sibling_digest: [u8; 32],
+    payload_bytes: u32,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl<'page> RawStoreTreePageView<'page> {
+    pub fn parse(
+        page: &'page [u8],
+        committed_capacity_bytes: u64,
+    ) -> Result<Self, RawStoreFormatError> {
+        if page.len() != RAW_STORE_PAGE_BYTES {
+            return Err(RawStoreFormatError::WrongPageLength);
+        }
+        if page[..8] != RAW_STORE_TREE_PAGE_MAGIC {
+            return Err(RawStoreFormatError::InvalidMagic);
+        }
+        let version = read_u16(page, 8);
+        if version != RAW_STORE_FORMAT_VERSION {
+            return Err(RawStoreFormatError::UnsupportedVersion(version));
+        }
+        let kind = RawStoreTreeKind::from_raw(read_u16(page, 10))?;
+        let level = page[12];
+        if level > RAW_STORE_MAX_TREE_LEVEL {
+            return Err(RawStoreFormatError::InvalidPageLevel);
+        }
+        let entry_count = read_u16(page, 14);
+        if entry_count == 0 {
+            return Err(RawStoreFormatError::InvalidPageEntryCount);
+        }
+        if page[13] != 0
+            || read_u16(page, 16) as usize != RAW_STORE_TREE_HEADER_BYTES
+            || page[18..24].iter().any(|byte| *byte != 0)
+            || page[84..RAW_STORE_TREE_HEADER_BYTES]
+                .iter()
+                .any(|byte| *byte != 0)
+        {
+            return Err(RawStoreFormatError::NonZeroReserved);
+        }
+        let segment_generation = read_u64(page, 24);
+        let self_offset = read_u64(page, 32);
+        if segment_generation == 0 || !valid_page_offset(self_offset, committed_capacity_bytes) {
+            return Err(RawStoreFormatError::InvalidHeader);
+        }
+        let right_sibling_offset = read_u64(page, 40);
+        let right_sibling_digest = read_array(page, 48);
+        if level != 0 {
+            if right_sibling_offset != 0 || !digest_is_zero(&right_sibling_digest) {
+                return Err(RawStoreFormatError::InvalidSibling);
+            }
+        } else if !offset_digest_pair_is_valid(
+            right_sibling_offset,
+            right_sibling_digest,
+            committed_capacity_bytes,
+            true,
+        ) || right_sibling_offset == self_offset
+        {
+            return Err(RawStoreFormatError::InvalidSibling);
+        }
+
+        let payload_bytes = read_u32(page, 80);
+        let entry_bytes = if level == 0 {
+            kind.leaf_entry_bytes()
+        } else {
+            80
+        };
+        let expected_payload_bytes = usize::from(entry_count)
+            .checked_mul(entry_bytes)
+            .ok_or(RawStoreFormatError::InvalidPagePayload)?;
+        if payload_bytes as usize != expected_payload_bytes {
+            return Err(RawStoreFormatError::InvalidPagePayload);
+        }
+        let payload_end = RAW_STORE_TREE_HEADER_BYTES
+            .checked_add(expected_payload_bytes)
+            .filter(|end| *end <= RAW_STORE_PAGE_DIGEST_OFFSET)
+            .ok_or(RawStoreFormatError::InvalidPagePayload)?;
+        if page[payload_end..RAW_STORE_PAGE_DIGEST_OFFSET]
+            .iter()
+            .any(|byte| *byte != 0)
+        {
+            return Err(RawStoreFormatError::NonZeroReserved);
+        }
+
+        let expected_digest = raw_store_tree_page_digest(kind, page)?;
+        let actual_digest = read_array(page, RAW_STORE_PAGE_DIGEST_OFFSET);
+        if !constant_time_eq::constant_time_eq_32(&expected_digest, &actual_digest) {
+            return Err(RawStoreFormatError::InvalidPageDigest);
+        }
+
+        let payload = &page[RAW_STORE_TREE_HEADER_BYTES..payload_end];
+        validate_tree_entries(
+            kind,
+            level,
+            payload,
+            entry_bytes,
+            self_offset,
+            committed_capacity_bytes,
+        )?;
+        Ok(Self {
+            page,
+            kind,
+            level,
+            entry_count,
+            segment_generation,
+            self_offset,
+            right_sibling_offset,
+            right_sibling_digest,
+            payload_bytes,
+        })
+    }
+
+    pub const fn kind(self) -> RawStoreTreeKind {
+        self.kind
+    }
+
+    pub const fn level(self) -> u8 {
+        self.level
+    }
+
+    pub const fn entry_count(self) -> u16 {
+        self.entry_count
+    }
+
+    pub const fn segment_generation(self) -> u64 {
+        self.segment_generation
+    }
+
+    pub const fn self_offset(self) -> u64 {
+        self.self_offset
+    }
+
+    pub const fn right_sibling(self) -> Option<(u64, [u8; 32])> {
+        if self.right_sibling_offset == 0 {
+            None
+        } else {
+            Some((self.right_sibling_offset, self.right_sibling_digest))
+        }
+    }
+
+    pub fn payload(self) -> &'page [u8] {
+        &self.page
+            [RAW_STORE_TREE_HEADER_BYTES..RAW_STORE_TREE_HEADER_BYTES + self.payload_bytes as usize]
+    }
+
+    pub fn page_digest(self) -> [u8; 32] {
+        read_array(self.page, RAW_STORE_PAGE_DIGEST_OFFSET)
+    }
+}
+
+#[cfg(feature = "raw-store-format")]
+pub fn raw_store_tree_page_digest(
+    kind: RawStoreTreeKind,
+    page: &[u8],
+) -> Result<[u8; 32], RawStoreFormatError> {
+    if page.len() != RAW_STORE_PAGE_BYTES {
+        return Err(RawStoreFormatError::WrongPageLength);
+    }
+    if read_u16(page, 10) != kind as u16 {
+        return Err(RawStoreFormatError::InvalidPageKind);
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(RAW_STORE_PAGE_DIGEST_DOMAIN);
+    hasher.update(&(kind as u16).to_le_bytes());
+    hasher.update(&page[..RAW_STORE_PAGE_DIGEST_OFFSET]);
+    hasher.update(&[0; 32]);
+    Ok(*hasher.finalize().as_bytes())
+}
+
+#[cfg(feature = "raw-store-format")]
+fn validate_tree_entries(
+    kind: RawStoreTreeKind,
+    level: u8,
+    payload: &[u8],
+    entry_bytes: usize,
+    self_offset: u64,
+    capacity: u64,
+) -> Result<(), RawStoreFormatError> {
+    let mut previous_key: Option<&[u8]> = None;
+    for entry in payload.chunks_exact(entry_bytes) {
+        let key = &entry[..40];
+        if previous_key.is_some_and(|previous| previous >= key) {
+            return Err(RawStoreFormatError::InvalidEntryKey);
+        }
+        validate_tree_key(kind, key)?;
+        if level == 0 {
+            validate_leaf_value(kind, entry, capacity)?;
+        } else {
+            let child_offset = read_u64(entry, 40);
+            let child_digest = read_array(entry, 48);
+            if !offset_digest_pair_is_valid(child_offset, child_digest, capacity, false)
+                || child_offset == self_offset
+            {
+                return Err(RawStoreFormatError::InvalidEntryValue);
+            }
+        }
+        previous_key = Some(key);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "raw-store-format")]
+fn validate_tree_key(kind: RawStoreTreeKind, key: &[u8]) -> Result<(), RawStoreFormatError> {
+    let first = read_u64(key, 0);
+    match kind {
+        RawStoreTreeKind::Allocation => {
+            if key[8..].iter().any(|byte| *byte != 0) {
+                return Err(RawStoreFormatError::InvalidEntryKey);
+            }
+        }
+        RawStoreTreeKind::Object => {
+            if first != 0 || key[8..].iter().all(|byte| *byte == 0) {
+                return Err(RawStoreFormatError::InvalidEntryKey);
+            }
+        }
+        RawStoreTreeKind::Ref => {
+            if first == 0 || key[8..].iter().all(|byte| *byte == 0) {
+                return Err(RawStoreFormatError::InvalidEntryKey);
+            }
+        }
+        RawStoreTreeKind::Receipt => {
+            if first == 0 || read_u64(key, 8) == 0 || key[16..].iter().any(|byte| *byte != 0) {
+                return Err(RawStoreFormatError::InvalidEntryKey);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "raw-store-format")]
+fn validate_leaf_value(
+    kind: RawStoreTreeKind,
+    entry: &[u8],
+    capacity: u64,
+) -> Result<(), RawStoreFormatError> {
+    match kind {
+        RawStoreTreeKind::Allocation => {
+            let segment_generation = read_u64(entry, 40);
+            let state = entry[48];
+            let live_pages = read_u32(entry, 56);
+            let charged_pages = read_u32(entry, 60);
+            let header_digest = read_array(entry, 64);
+            if segment_generation == 0
+                || !(1..=5).contains(&state)
+                || entry[49..56].iter().any(|byte| *byte != 0)
+                || live_pages > 255
+                || charged_pages > 256
+                || digest_is_zero(&header_digest)
+            {
+                return Err(RawStoreFormatError::InvalidEntryValue);
+            }
+        }
+        RawStoreTreeKind::Object => {
+            let header_offset = read_u64(entry, 40);
+            let payload_bytes = read_u64(entry, 48);
+            let record_pages = read_u32(entry, 56);
+            let header_digest = read_array(entry, 64);
+            let payload_pages = if payload_bytes == 0 {
+                1
+            } else {
+                payload_bytes
+                    .checked_add(RAW_STORE_PAGE_BYTES as u64 - 1)
+                    .ok_or(RawStoreFormatError::InvalidEntryValue)?
+                    / RAW_STORE_PAGE_BYTES as u64
+            };
+            let expected_record_pages = payload_pages
+                .checked_add(1)
+                .ok_or(RawStoreFormatError::InvalidEntryValue)?;
+            let record_bytes = expected_record_pages
+                .checked_mul(RAW_STORE_PAGE_BYTES as u64)
+                .ok_or(RawStoreFormatError::InvalidEntryValue)?;
+            if payload_bytes > 256 * 1024
+                || u64::from(record_pages) != expected_record_pages
+                || read_u32(entry, 60) != 0
+                || !offset_digest_pair_is_valid(header_offset, header_digest, capacity, false)
+                || header_offset
+                    .checked_add(record_bytes)
+                    .is_none_or(|end| end > capacity)
+            {
+                return Err(RawStoreFormatError::InvalidEntryValue);
+            }
+        }
+        RawStoreTreeKind::Ref => {
+            if entry[40..72].iter().all(|byte| *byte == 0) || read_u64(entry, 72) == 0 {
+                return Err(RawStoreFormatError::InvalidEntryValue);
+            }
+        }
+        RawStoreTreeKind::Receipt => {
+            if entry[40..72].iter().all(|byte| *byte == 0)
+                || read_u16(entry, 72) == 0
+                || read_u16(entry, 74) != 0
+                || read_u64(entry, 96) == 0
+            {
+                return Err(RawStoreFormatError::InvalidEntryValue);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "raw-store-format")]
+const fn valid_page_offset(offset: u64, capacity: u64) -> bool {
+    offset >= RAW_STORE_ARENA_OFFSET
+        && offset % RAW_STORE_PAGE_BYTES as u64 == 0
+        && match offset.checked_add(RAW_STORE_PAGE_BYTES as u64) {
+            Some(end) => end <= capacity,
+            None => false,
+        }
+}
+
 const fn logical_block_bytes_is_supported(bytes: u32) -> bool {
     matches!(bytes, 512 | 1024 | 2048 | 4096)
 }
@@ -795,6 +1166,167 @@ mod tests {
         assert_eq!(
             out_of_order.observe(RAW_STORE_RESERVED_PREFIX_OFFSET, &nonzero),
             Err(RawStoreFormatError::NonZeroReservedPrefix)
+        );
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    fn tree_page(kind: RawStoreTreeKind, level: u8, entries: &[u8]) -> [u8; RAW_STORE_PAGE_BYTES] {
+        let entry_bytes = if level == 0 {
+            kind.leaf_entry_bytes()
+        } else {
+            80
+        };
+        assert_eq!(entries.len() % entry_bytes, 0);
+        let mut page = [0u8; RAW_STORE_PAGE_BYTES];
+        page[..8].copy_from_slice(&RAW_STORE_TREE_PAGE_MAGIC);
+        put_u16(&mut page, 8, RAW_STORE_FORMAT_VERSION);
+        put_u16(&mut page, 10, kind as u16);
+        page[12] = level;
+        put_u16(&mut page, 14, (entries.len() / entry_bytes) as u16);
+        put_u16(&mut page, 16, RAW_STORE_TREE_HEADER_BYTES as u16);
+        put_u64(&mut page, 24, 1);
+        put_u64(&mut page, 32, RAW_STORE_ARENA_OFFSET);
+        put_u32(&mut page, 80, entries.len() as u32);
+        page[RAW_STORE_TREE_HEADER_BYTES..RAW_STORE_TREE_HEADER_BYTES + entries.len()]
+            .copy_from_slice(entries);
+        let digest = raw_store_tree_page_digest(kind, &page).unwrap();
+        page[RAW_STORE_PAGE_DIGEST_OFFSET..].copy_from_slice(&digest);
+        page
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    fn object_entry(id: u8, header_offset: u64, payload_bytes: u64) -> [u8; 96] {
+        let mut entry = [0u8; 96];
+        entry[8..40].fill(id);
+        put_u64(&mut entry, 40, header_offset);
+        put_u64(&mut entry, 48, payload_bytes);
+        let payload_pages = core::cmp::max(1, payload_bytes.div_ceil(RAW_STORE_PAGE_BYTES as u64));
+        put_u32(&mut entry, 56, (1 + payload_pages) as u32);
+        entry[64..96].fill(id + 0x40);
+        entry
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn tree_page_envelope_and_object_leaf_are_exact() {
+        let mut entries = [0u8; 192];
+        entries[..96].copy_from_slice(&object_entry(1, RAW_STORE_ARENA_OFFSET + 0x1000, 0));
+        entries[96..].copy_from_slice(&object_entry(2, RAW_STORE_ARENA_OFFSET + 0x3000, 4097));
+        let page = tree_page(RawStoreTreeKind::Object, 0, &entries);
+        let view = RawStoreTreePageView::parse(&page, 16 * 1024 * 1024).unwrap();
+        assert_eq!(view.kind(), RawStoreTreeKind::Object);
+        assert_eq!(view.level(), 0);
+        assert_eq!(view.entry_count(), 2);
+        assert_eq!(view.segment_generation(), 1);
+        assert_eq!(view.self_offset(), RAW_STORE_ARENA_OFFSET);
+        assert_eq!(view.right_sibling(), None);
+        assert_eq!(view.payload(), entries);
+        assert_eq!(
+            view.page_digest(),
+            read_array(&page, RAW_STORE_PAGE_DIGEST_OFFSET)
+        );
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn tree_page_rejects_digest_tail_order_and_value_drift() {
+        let entries = object_entry(1, RAW_STORE_ARENA_OFFSET + 0x1000, 0);
+        let canonical = tree_page(RawStoreTreeKind::Object, 0, &entries);
+
+        let mut bad_digest = canonical;
+        bad_digest[2000] = 1;
+        assert_eq!(
+            RawStoreTreePageView::parse(&bad_digest, 16 * 1024 * 1024).unwrap_err(),
+            RawStoreFormatError::NonZeroReserved
+        );
+
+        let mut bad_hash = canonical;
+        bad_hash[RAW_STORE_PAGE_DIGEST_OFFSET] ^= 1;
+        assert_eq!(
+            RawStoreTreePageView::parse(&bad_hash, 16 * 1024 * 1024).unwrap_err(),
+            RawStoreFormatError::InvalidPageDigest
+        );
+
+        let mut duplicate = [0u8; 192];
+        duplicate[..96].copy_from_slice(&entries);
+        duplicate[96..].copy_from_slice(&entries);
+        let duplicate = tree_page(RawStoreTreeKind::Object, 0, &duplicate);
+        assert_eq!(
+            RawStoreTreePageView::parse(&duplicate, 16 * 1024 * 1024).unwrap_err(),
+            RawStoreFormatError::InvalidEntryKey
+        );
+
+        let mut bad_record = entries;
+        put_u32(&mut bad_record, 56, 3);
+        let bad_record = tree_page(RawStoreTreeKind::Object, 0, &bad_record);
+        assert_eq!(
+            RawStoreTreePageView::parse(&bad_record, 16 * 1024 * 1024).unwrap_err(),
+            RawStoreFormatError::InvalidEntryValue
+        );
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn each_leaf_key_and_value_shape_is_closed() {
+        let mut allocation = [0u8; 96];
+        put_u64(&mut allocation, 40, 1);
+        allocation[48] = 1;
+        allocation[64..96].fill(0x31);
+        RawStoreTreePageView::parse(
+            &tree_page(RawStoreTreeKind::Allocation, 0, &allocation),
+            16 * 1024 * 1024,
+        )
+        .unwrap();
+
+        let mut reference = [0u8; 80];
+        put_u64(&mut reference, 0, 7);
+        reference[8..40].fill(0x11);
+        reference[40..72].fill(0x21);
+        put_u64(&mut reference, 72, 1);
+        RawStoreTreePageView::parse(
+            &tree_page(RawStoreTreeKind::Ref, 0, &reference),
+            16 * 1024 * 1024,
+        )
+        .unwrap();
+
+        let mut receipt = [0u8; 104];
+        put_u64(&mut receipt, 0, 7);
+        put_u64(&mut receipt, 8, 1);
+        receipt[40..72].fill(0x41);
+        put_u16(&mut receipt, 72, 1);
+        put_u64(&mut receipt, 96, 2);
+        RawStoreTreePageView::parse(
+            &tree_page(RawStoreTreeKind::Receipt, 0, &receipt),
+            16 * 1024 * 1024,
+        )
+        .unwrap();
+
+        receipt[16] = 1;
+        assert_eq!(
+            RawStoreTreePageView::parse(
+                &tree_page(RawStoreTreeKind::Receipt, 0, &receipt),
+                16 * 1024 * 1024
+            )
+            .unwrap_err(),
+            RawStoreFormatError::InvalidEntryKey
+        );
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn internal_page_accepts_only_bounded_nonself_children() {
+        let mut entry = [0u8; 80];
+        entry[8..40].fill(0x11);
+        put_u64(&mut entry, 40, RAW_STORE_ARENA_OFFSET + 0x1000);
+        entry[48..80].fill(0x51);
+        let page = tree_page(RawStoreTreeKind::Object, 1, &entry);
+        RawStoreTreePageView::parse(&page, 16 * 1024 * 1024).unwrap();
+
+        put_u64(&mut entry, 40, RAW_STORE_ARENA_OFFSET);
+        let self_child = tree_page(RawStoreTreeKind::Object, 1, &entry);
+        assert_eq!(
+            RawStoreTreePageView::parse(&self_child, 16 * 1024 * 1024).unwrap_err(),
+            RawStoreFormatError::InvalidEntryValue
         );
     }
 }

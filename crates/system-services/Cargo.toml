@@ -11,7 +11,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("scripto
 blake3 = { version = "1.5", default-features = false }
 layout-core = { path = "../layout-core" }
 runtime-native = { path = "../runtime-native" }
-shared = { path = "../shared", features = ["boot-handoff"] }
+shared = { path = "../shared", features = ["boot-handoff", "raw-store-format"] }
 virtio-block-core = { path = "../virtio-block-core" }
 virtio-mmio-core = { path = "../virtio-mmio-core" }
 
