@@ -3553,9 +3553,10 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         Ok(())
     }
 
-    /// Bind each imported bulk profile to the exact endpoint ObjectRef staged at its sealed
-    /// target slot. This runtime-only projection is transferred to MemoryControl at MM Ready;
-    /// retaining only the slot would let a later Close/reuse redirect the profile.
+    /// Transfer each complete verified bulk profile, its owner-root set digest and the exact
+    /// Endpoint ObjectRef staged at its sealed target slot into MemoryControl's Prepared journal.
+    /// Retaining only a key/slot projection would lose runtime policy authority and let a later
+    /// Close/reuse redirect the profile.
     fn capture_runtime_bulk_profiles(
         &self,
         transaction: &BootGenerationMaterialization<'_, '_>,

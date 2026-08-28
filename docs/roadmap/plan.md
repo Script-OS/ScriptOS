@@ -3031,8 +3031,25 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   失败原子归还，lost-success按generation/owner/request定位原Buffer并全等核对profile、route、reservation/GVA及
   首次absolute grant后返回唯一原handle。host机制测试覆盖exact endpoint generation/digest、slot复用可见性、
   MappingId分域、latent record拒绝premapped provider和request恢复。公开op6仍不开放：下一门是把production
-  runtime内既有policy、Endpoint、resident、lifecycle、Buffer、MemoryControl owner以一个短生命aggregate接入
-  formal trap，再让MM op4从`Unavailable`切到同一闭环；不得新增bridge、第二dispatcher或兼容路径。
+  Endpoint、resident、lifecycle、Buffer、MemoryControl owner以一个短生命aggregate接入formal trap，再让MM
+  op4从`Unavailable`切到同一闭环；不得新增bridge、第二dispatcher或兼容路径。
+- **Architecture correction（2026-08-28，ordinary bulk runtime policy ownership）**：审阅production aggregate
+  后确认其中不存在且不应新增长期`BootRootPolicy` resolver；上一条“runtime内既有policy”的前提错误。完整已
+  验证`MachineBulkBufferWindowProfile`只在source lease期由materialization source持有，因此现有
+  MemoryControl Prepared journal必须在materializer retirement前接收完整typed profile、owner root的
+  policy-set digest与exact initial Endpoint ObjectRef，而不是只保留key/slot/Endpoint。Ready按root复算集合digest
+  并激活后，MemoryControl成为这些规范化不可变事实的唯一受信运行期所有者；MM registry仍是不受信投影。
+  op6据此删除运行期`BootRootPolicy`参数。该修正不新增对象、store、bridge或ABI实体；完成journal修正、
+  production trap联合借用和SYSTEM MM恢复闭环前，公开AcquireBulk继续fail closed。
+- **Progress（2026-08-28，ordinary bulk production route）**：上一条修正已经完成。MemoryControl journal现
+  保存完整typed profile、每root policy-set digest与exact initial Endpoint ObjectRef；Ready按root复算完整集合，
+  缺项或字段/digest漂移不能激活。formal trap只经唯一`ProductionRuntimeAuthority`联合借用Lifecycle、
+  Endpoint/Wait、resident、Buffer与MemoryControl进入op6，不新增公开dispatcher或policy store。SYSTEM MM op4
+  复用既有generation-local Projecting/Reserved ledger：首次成功保存exact MM-local Buffer handle，service reply
+  以DelegateExact交给authenticated caller；同请求恢复原reservation/GVA/handle，typed零副作用失败才回滚
+  placement，noncanonical结果保留恢复identity并fail-stop。host 473项、ScriptOS cross root artifact、ELF/债务门
+  均通过且债务未增长。剩余C3阻塞回到完整authenticated raw BootGeneration/root graph，而不是op6机制或
+  SYSTEM MM adapter仍未接线。
 - **Decision（2026-08-27，Native DMA/interrupt最小对象集）**：不新增DmaHandle、InterruptHandle或第二套
   event core。Device v1追加`BindDma=3`与`AcknowledgeInterrupt=4`；Bind只接受exact 40-byte control
   descriptor，其中的local BufferHandle必须解析为SYSTEM MM已经完成live pin且授予`Buffer.BindDma`的

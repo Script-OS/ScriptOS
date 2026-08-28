@@ -13,10 +13,13 @@
 
 use core::mem::MaybeUninit;
 
+use security::Deadline;
 use shared::{
     boot_bundle::MAX_BOOT_ROOTS,
     boot_root::MAX_BOOT_ENDPOINT_QUEUE_UNITS,
-    kernel_abi::{MAX_WAIT_SPECS, PROCESS_CONTROL_BUFFER_MAX_BYTES},
+    kernel_abi::{
+        CapInvokeRequest, TrapResultWords, MAX_WAIT_SPECS, PROCESS_CONTROL_BUFFER_MAX_BYTES,
+    },
 };
 
 use crate::{
@@ -25,9 +28,11 @@ use crate::{
     device_gateway::{
         DeviceGenerationOwnerSlot, ProductionDeviceGatewayTransport, ProductionDmaControlPage,
     },
-    endpoint::{EndpointArena, PublicationPermitArena},
+    endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena},
     invocation::InvocationArena,
-    lifecycle::{ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority},
+    lifecycle::{
+        ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority, StartFact,
+    },
     objects::ObjectAuthority,
     reply::ReplyArena,
     vm,
@@ -228,6 +233,48 @@ where
     /// Same contract as [`Self::lifecycle_ptr`].
     pub unsafe fn publication_permits_ptr(target: *mut Self) -> *mut ProductionPublicationPermits {
         unsafe { core::ptr::addr_of_mut!((*target).publication_permits) }
+    }
+
+    /// Enter the only production aggregate for MemoryControl v3 op6.
+    ///
+    /// # Safety
+    ///
+    /// The caller must hold the artifact's unique runtime mutation gate, pass the current sealed
+    /// SYSTEM MM `StartFact`, and create no overlapping field projection for the duration of this
+    /// call. The composite itself borrows each exact disjoint authority only for this operation.
+    pub unsafe fn dispatch_bulk_memory_control(
+        target: *mut Self,
+        current_start: StartFact,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> TrapResultWords {
+        let failure = |status| TrapResultWords {
+            words: [status as u64, 0, 0, 0],
+        };
+        // SAFETY: upheld by the caller. `addr_of_mut!` names disjoint fields of the one initialized
+        // aggregate; no reference escapes this call.
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+        let resident_state = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
+        let resident = match resident_state.authority_mut() {
+            Ok(resident) => &*resident,
+            Err(status) => return failure(status),
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let mut endpoint_authority = EndpointAuthority::new(endpoints, waits);
+        control.publish_bulk_buffer_window(
+            ledger,
+            lifecycle,
+            current_start,
+            &mut endpoint_authority,
+            objects,
+            resident,
+            request,
+            now,
+        )
     }
 }
 

@@ -947,9 +947,12 @@ one-shot `BootMemoryHandoff=32` 是两个对象。boot initial-handle storage sc
 `BootHandleSourceKind::MemoryControl=9` 声明它；两个编号域禁止 cast。每个 BootGeneration 恰好一个
 MemoryControl intent，并与唯一 BootMemoryHandoff intent 位于同一 MM root。control object 在
 materialization 时为 Prepared，只有 D115 联合 MM Ready 提交才能绑定 imported registry digest/
-MemoryControlEpoch并推进 Active。若本代含bulk profile，Prepared journal还按canonical
-`(owner root, profile key)`顺序绑定每个machine target slot的exact initial Endpoint ObjectRef；其digest
-与control activation一起进入ledger。Ready 前调用返回 `WrongState`，不能把 role check 当临时授权。
+MemoryControlEpoch并推进 Active。若本代含bulk profile，materializer在source lease仍存活时把每个完整已
+验证`MachineBulkBufferWindowProfile`、owner root的policy-set digest和machine target slot对应的exact
+initial Endpoint ObjectRef，按canonical `(owner root, profile key)`顺序移交Prepared journal；其整组digest
+与control activation一起进入ledger。Ready预检按root复算canonical policy-set digest；提交后该journal是
+唯一受信运行期profile所有者，materializer retirement擦除临时source副本。Ready前调用返回`WrongState`，
+不能把role check、MM registry或调用者重呈示的profile当临时授权。
 
 MemoryControl handle 不能经普通 meta Close/Restrict/Duplicate 操纵，也不能作为 IPC attachment
 Move/Delegate/DelegateExact/Borrow。MM 退出走 `ProcessExitDeclare`；generation teardown/replacement由内核先使其
@@ -1033,8 +1036,9 @@ AddressSpace、mapping长度、owner mapping、Endpoint generation、custody mod
 且必须是页对齐、完整落在其LayoutWindow、与已发布mapping/guard不相交的新generation-local identity。
 这里的client selector是sealed HandleTable target slot，不是InitialHandlePlan中的record ordinal；kernel必须
 从该slot解析exact live Endpoint generation，稀疏handle plan不能改变这个含义。slot本身不是稳定对象身份：
-owner Close后可在同slot装入另一Endpoint。因此materializer必须在initial producer gate保存该profile的
-exact initial Endpoint ObjectRef，MM Ready把整组binding digest并入Active MemoryControl/ledger；op6要求
+owner Close后可在同slot装入另一Endpoint。因此materializer必须在initial producer gate把完整已验证
+profile、root policy-set digest和exact initial Endpoint ObjectRef一并移交MemoryControl，MM Ready把整组
+binding digest并入Active MemoryControl/ledger；op6要求
 当前slot为`Occupied`、含Invoke right且ObjectRef与初始generation全等。仅slot相同、local handle generation
 推进并不构成新的路由权威：若合法重装的仍是同一Endpoint ObjectRef且grant/live route继续有效可以接受；
 换成另一Endpoint generation或route事实不一致则返回stale，不能以新Endpoint继续旧profile。

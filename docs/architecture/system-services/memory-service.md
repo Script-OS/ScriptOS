@@ -802,11 +802,18 @@ InitialHandlePlan record ordinal；handle intent可以稀疏占槽，任何把or
 MM从active import registry解析owner Process/AddressSpace/MappingRecord与client Endpoint，再从live
 provider Process/AddressSpace选择随机runtime projection，建立同一MemoryObject window的exact provider
 MappingRecord，最后通过kernel-private bulk composite铸造一个永久绑定该Endpoint generation和transfer
-mode的普通Buffer。Buffer本身在调用间保持CallerOwned；每次Invocation的PTE restriction/provider
-publication/return仍由IPC outer transaction完成。相同profile request重放返回同一Buffer object和原grant，
-不能再次建provider mapping或滚动deadline。一个profile只铸造一个Buffer；需要双向协议时必须使用两个
-独立mapping/profile，例如raw store分别使用block-read `WriteTransferred`与block-write
-`ReadBorrowed`，不得把同一generation运行时改mode。
+mode的普通Buffer。这里不存在运行期第二个machine-policy resolver：boot verifier已经接受的完整
+`MachineBulkBufferWindowProfile`在materializer仍持有source lease时，连同owner root的完整policy-set
+digest和exact initial Endpoint ObjectRef一起移交唯一`MemoryControl` Prepared journal；MM Ready联合门验证
+canonical集合后使其Active，materializer retirement同时擦除自己的临时副本。此后`MemoryControl`是这些
+规范化不可变运行期策略事实的唯一受信所有者；SYSTEM MM private registry只是用于选址和服务恢复的投影，
+不能反向定义或覆盖profile。
+
+Buffer本身在调用间保持CallerOwned；每次Invocation的PTE restriction/provider publication/return仍由IPC
+outer transaction完成。相同profile request重放返回同一Buffer object和原grant，不能再次建provider
+mapping或滚动deadline。一个profile只铸造一个Buffer；需要双向协议时必须使用两个独立mapping/profile，
+例如raw store分别使用block-read `WriteTransferred`与block-write `ReadBorrowed`，不得把同一generation
+运行时改mode。
 
 这项扩展不新增HandleType、Buffer服务、Volume对象或InitialHandleSourceKind。它复用既有Buffer、SYSTEM
 MM、Endpoint与bulk custody机制，但为DMA和ordinary bulk保留不同profile/operation/rights，从类型上阻止
@@ -855,10 +862,14 @@ generation。
 
 验证后的`BootRootBlueprint`不复制整份machine profile：它只保存profile count与
 `ScriptOS DriverDmaWindowPolicy v1`集合digest，并把它与ordinary bulk profile的count/
-`ScriptOS BulkBufferWindowPolicy v1` digest共同纳入`BootRootInput v5`。完整profile仍由受信、
-编译进machine generation的policy resolver持有；后续MemoryControl事务必须重新呈示同root的canonical集合并
-与该digest全等后，才可按key选择一项。driver、磁盘bundle或普通IPC都不能提交profile bytes。这个设计避免
-高频Copy的blueprint膨胀，也避免在kernel中形成第二份可漂移的machine policy。
+`ScriptOS BulkBufferWindowPolicy v1` digest共同纳入`BootRootInput v5`。ordinary bulk的完整typed profile
+只在source lease仍存活的materialization source中短暂存在；materializer把它与owner root的policy-set
+digest及exact initial Endpoint ObjectRef一次移交现有`MemoryControl` Prepared journal。Ready预检按root
+重建canonical profile集合并复算blueprint digest，提交后journal成为唯一受信运行期策略所有者，随后
+materializer retirement擦除source副本。op6直接从Active journal按key解析profile，不接受调用者、SYSTEM MM
+registry、磁盘bundle或普通IPC重新呈示profile bytes，也不要求production aggregate再持有一个
+`BootRootPolicy`。这既避免blueprint膨胀，也避免建立第二个可漂移的runtime policy store。driver DMA profile
+的后续production接线仍按其独立op5门处理，不能借ordinary bulk journal旁路。
 
 这仍不等于driver生产可达：完整十root `BootServiceSetPolicyProfile`尚缺其余真实root artifact与driver
 client intents，因而上述MM片段尚未进入唯一machine-policy digest、signed bundle和raw image。每个授权driver
@@ -907,24 +918,30 @@ key，不能观察或指定provider projection。相同请求只恢复首次proj
 profile中的`endpoint_client_slot`不能单独成为长期授权事实。owner可以合法Close初始Endpoint并让同一
 slot以更高local handle generation装入另一个Endpoint；若op6只按slot取当前对象，machine profile就会被
 静默重定向。materializer因此在初始producer仍受控时解析该slot对应的exact initial Endpoint ObjectRef，
-把`(owner root, profile key, target slot, exact Endpoint generation)`按canonical顺序暂存到唯一
-MemoryControl Prepared journal。journal声明的总数在mint时固定；缺项、重复、乱序或超额都使Ready失败，
+把`(owner root, complete typed profile, root policy-set digest, exact Endpoint ObjectRef)`按canonical顺序
+暂存到唯一MemoryControl Prepared journal。journal声明的总数在mint时固定；缺项、重复、乱序、profile
+字段漂移、root集合digest不符或超额都使Ready失败，
 Prepared generation回滚则整体擦除。MM Ready的不可失败尾部把这组事实的域分离digest与registry digest、
 StartFact和control epoch一起激活并写入BootGeneration ledger。op6每次仍从owner当前HandleTable的sealed
 target slot取`Occupied Endpoint + Invoke grant`，但只有ObjectRef与初始generation全等才继续；关闭后复用
 同一slot必然`StalePermit`。这里无需要求整个HandleTable永远等于initial snapshot，因而不妨碍其它合法
 handle生命周期，也不会复制Endpoint route/provider权威；provider始终从这个exact Endpoint的live route派生。
 
-op6的首次发布事务固定先完成全部可失败预检：active MemoryControl/ledger、完整profile重呈示、exact
-Endpoint generation与grant、owner/provider Live StartFact、owner全部boot-resident页、provider range/
+op6的首次发布事务固定先完成全部可失败预检：active MemoryControl/ledger、Active journal内完整profile与
+blueprint policy-set digest全等、exact Endpoint generation与grant、owner/provider Live StartFact、
+owner全部boot-resident页、provider range/
 guard/PTE空洞、MM HandleTable容量和Buffer arena容量。随后只允许
 `invisible Buffer reserve -> latent runtime MappingRecord projection -> Buffer Live -> exact MM-local handle`
 这一条不可失败提交尾；projection失败必须把invisible Buffer以同generation原样归还，不得留下range、
 Buffer或handle的半边事实。恢复键为`(BootGeneration, owner Process generation, request id)`，再次调用要用
 当前profile/route/reservation/GVA重建完整binding并与首次事实全等，还要找到唯一MM-local handle及首次
 absolute deadline/budget/depth；缺失、重复、漂移或试图以`now + window`续期均是authority损坏，不得mint替代品。
-joint composite已作为kernel-private production-shaped机制存在；在production runtime尚未把policy、Endpoint
-与resident owners以同一短生命借用接入formal op6 router以前，公开路径仍必须`UnsupportedOperation`。
+joint composite现已由唯一`ProductionRuntimeAuthority`在formal op6 router内短生命联合借用Lifecycle、
+Endpoint/Wait、resident、Buffer和Active MemoryControl；它不再要求或持有第二个runtime policy resolver。
+SYSTEM MM的AcquireBulk adapter复用现有Projecting reservation，调用op6成功后不可失败地保存首次MM-local
+Buffer handle，重放直接返回该handle；typed零副作用失败才释放本地placement，非canonical结果保持Projecting
+并fail-stop。这里的“已接线”只表示完整authenticated BootGeneration一旦激活即可到达同一机制，不表示当前
+尚未闭合的完整raw generation/root graph已经production-ready。
 
 Device layout与bulk provider projection共用同一generation-local、32-slot
 `VirtualLayoutReservationId` namespace和同一`VirtualLayoutRegistry`集合，不建立第二套bulk reservation

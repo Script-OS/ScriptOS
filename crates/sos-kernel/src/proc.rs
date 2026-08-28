@@ -867,15 +867,25 @@ pub fn dispatch_current_memory_control(
         None => return failure(KernelStatus::InvalidHandle),
     };
     let runtime = production_runtime_authority_ptr();
-    // SAFETY: formal trap execution owns the unique single-hart runtime gate. Lifecycle is the
-    // only mutated field; ledger, MemoryControl, ObjectAuthority and the caller table are exact
-    // disjoint immutable projections for the duration of this operation.
+    // SAFETY: formal trap execution owns the unique single-hart runtime gate. Every raw projection
+    // below names one disjoint aggregate field. op6 exclusively joins lifecycle, Endpoint/Wait,
+    // Buffer and resident authorities for one short transaction; the ordinary layout operations
+    // keep only lifecycle mutable and never overlap the caller table projection.
     let lifecycle = unsafe { &mut *ProductionRuntimeAuthority::lifecycle_ptr(runtime) };
     let ledger = unsafe { &*ProductionRuntimeAuthority::boot_generation_ptr(runtime) };
     let fact = match active_runtime_caller(lifecycle, ledger, caller) {
         Ok(fact) => fact,
         Err(status) => return failure(status),
     };
+    if request.control.operation()
+        == shared::kernel_abi::MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW
+    {
+        // SAFETY: this formal trap holds the same unique runtime gate used for the projections
+        // above; no other aggregate field reference survives into the composite call.
+        return unsafe {
+            ProductionRuntimeAuthority::dispatch_bulk_memory_control(runtime, fact, request, now)
+        };
+    }
     let control = unsafe { &*ProductionRuntimeAuthority::memory_control_ptr(runtime) };
     let objects = unsafe { &*ProductionRuntimeAuthority::objects_ptr(runtime) };
     let table = unsafe { &*core::ptr::addr_of!((*production_process_ptr(process_slot)).handles) };

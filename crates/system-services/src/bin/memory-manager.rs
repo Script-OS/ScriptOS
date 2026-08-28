@@ -39,10 +39,10 @@ use shared::{
         encode_exact_delegate_descriptor, AbsoluteDeadline, KernelStatus,
         MemoryControlAddressSpaceIdentity, MemoryControlDeviceLayoutPhase,
         MemoryControlDeviceLayoutRequest, MemoryControlProcessIdentity,
-        MemoryControlPublishPinnedDmaWindowRequest, MmInitializationFailureStage, RawHandle,
-        ReceivedCallerIdentity, ReceivedInvocationEnvelope, VirtualLayoutReservationId,
-        EXACT_DELEGATE_DESCRIPTOR_BYTES, MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS,
-        RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
+        MemoryControlPublishBulkBufferWindowRequest, MemoryControlPublishPinnedDmaWindowRequest,
+        MmInitializationFailureStage, RawHandle, ReceivedCallerIdentity,
+        ReceivedInvocationEnvelope, VirtualLayoutReservationId, EXACT_DELEGATE_DESCRIPTOR_BYTES,
+        MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS, RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
     },
     memory_service::{
         MmDeviceLayoutSpec, MmSystemMemoryProviderStatus, MmSystemMemoryReply,
@@ -276,12 +276,16 @@ fn serve_system_memory(registry: &'static mut C3MmBootRegistry) -> ! {
                 profile_key,
                 envelope.deadline,
             ),
-            Ok(MmSystemMemoryRequest::AcquireBulkBufferWindow { .. }) => {
-                // The sealed target and MM-local reservation ledger exist, but production
-                // MemoryControl op6 has not yet joined lifecycle/Endpoint/Buffer publication.
-                // Do not allocate a provider range until that route can consume or reconcile it.
-                MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::Unavailable)
-            }
+            Ok(MmSystemMemoryRequest::AcquireBulkBufferWindow {
+                request,
+                profile_key,
+            }) => handle_acquire_bulk_buffer_window(
+                registry,
+                envelope.current_sender,
+                request,
+                profile_key,
+                envelope.deadline,
+            ),
             Err(_) => MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::InvalidRequest),
         };
         commit_system_memory_reply(reply, response);
@@ -404,6 +408,79 @@ fn handle_acquire_pinned_dma_window(
                 .unwrap_or_else(|| runtime_native::entry_contract_failure()),
         ),
         Err(_) => runtime_native::entry_contract_failure(),
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn handle_acquire_bulk_buffer_window(
+    registry: &mut C3MmBootRegistry,
+    caller: ReceivedCallerIdentity,
+    request: MmSystemMemoryRequestId,
+    profile_key: shared::kernel_abi::BulkBufferProfileKey,
+    deadline: AbsoluteDeadline,
+) -> MmSystemMemoryReply {
+    let decision = match registry.prepare_degraded_bulk_buffer_window_reservation(
+        caller,
+        request,
+        profile_key,
+    ) {
+        Ok(decision) => decision,
+        Err(error) => {
+            return MmSystemMemoryReply::Failed(mm_runtime_layout_failure_status(error));
+        }
+    };
+    match decision {
+        MmRuntimeLayoutReserveDecision::Ready(record) => bulk_buffer_reply(record),
+        MmRuntimeLayoutReserveDecision::Project(prepared) => {
+            let record = prepared.record();
+            let target = record
+                .bulk_buffer_target()
+                .unwrap_or_else(|| runtime_native::entry_contract_failure());
+            let requester = target.requester().process();
+            let owner_address_space = target.owner_address_space();
+            let profile = target.profile();
+            let descriptor = MemoryControlPublishBulkBufferWindowRequest::new(
+                MemoryControlAddressSpaceIdentity::new(
+                    owner_address_space.slot,
+                    owner_address_space.generation,
+                )
+                .unwrap_or_else(|| runtime_native::entry_contract_failure()),
+                MemoryControlProcessIdentity::new(requester.slot, requester.generation)
+                    .unwrap_or_else(|| runtime_native::entry_contract_failure()),
+                record.request().raw(),
+                shared::kernel_abi::BulkBufferProfileKey::new(profile.profile_key)
+                    .unwrap_or_else(|| runtime_native::entry_contract_failure()),
+                record.id(),
+                record.region().start(),
+            )
+            .unwrap_or_else(|| runtime_native::entry_contract_failure());
+            match invoke_bulk_buffer_window(descriptor, deadline) {
+                Ok(publication) => {
+                    if publication.gva() != target.owner_gva()
+                        || publication.length() != target.length()
+                    {
+                        runtime_native::entry_contract_failure();
+                    }
+                    let published = registry.commit_bulk_buffer_window_publication(
+                        prepared,
+                        publication.buffer(),
+                        publication.gva(),
+                        publication.length(),
+                    );
+                    bulk_buffer_reply(published)
+                }
+                Err(KernelCallError::Kernel(status)) => {
+                    let provider = recoverable_memory_control_status(status)
+                        .unwrap_or_else(|| runtime_native::entry_contract_failure());
+                    // The kernel op6 contract returns errors only after either zero mutation or
+                    // complete rollback of its invisible reservation. The local provider range
+                    // can therefore be released only on this typed status path.
+                    registry.abort_runtime_layout_projection(prepared);
+                    MmSystemMemoryReply::Failed(provider)
+                }
+                Err(_) => runtime_native::entry_contract_failure(),
+            }
+        }
     }
 }
 
@@ -712,6 +789,30 @@ fn invoke_pinned_dma_window(
 }
 
 #[cfg(target_os = "scriptos")]
+fn invoke_bulk_buffer_window(
+    request: MemoryControlPublishBulkBufferWindowRequest,
+    deadline: AbsoluteDeadline,
+) -> Result<MemoryControlBufferWindowPublication, KernelCallError> {
+    let words = request.to_words();
+    let snapshot = snapshot_control_words(&words, deadline)?;
+    let call = match TrapCall::memory_control_publish_bulk_buffer_window(
+        mm_memory_control_handle(),
+        snapshot.handle(),
+        deadline,
+    ) {
+        Ok(call) => call,
+        Err(status) => {
+            close_control_buffer(snapshot)
+                .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+            return Err(KernelCallError::Kernel(status));
+        }
+    };
+    let result = invoke(call).and_then(MemoryControlBufferWindowPublication::from_call_success);
+    close_control_buffer(snapshot).unwrap_or_else(|_| runtime_native::entry_contract_failure());
+    result
+}
+
+#[cfg(target_os = "scriptos")]
 fn snapshot_control_words(
     words: &[u64],
     deadline: AbsoluteDeadline,
@@ -768,6 +869,21 @@ fn reserved_reply(record: MmRuntimeLayoutReservation) -> MmSystemMemoryReply {
     MmSystemMemoryReply::Reserved {
         reservation: record.id(),
         gva: record.region().start(),
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn bulk_buffer_reply(record: MmRuntimeLayoutReservation) -> MmSystemMemoryReply {
+    let target = record
+        .bulk_buffer_target()
+        .unwrap_or_else(|| runtime_native::entry_contract_failure());
+    let buffer = record
+        .bulk_buffer_handle()
+        .unwrap_or_else(|| runtime_native::entry_contract_failure());
+    MmSystemMemoryReply::BulkBufferWindow {
+        buffer,
+        gva: target.owner_gva(),
+        length: target.length(),
     }
 }
 

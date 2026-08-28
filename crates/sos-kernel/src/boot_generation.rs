@@ -2116,7 +2116,7 @@ mod tests {
             terminate_boot_root_ready_failed, BootRootStartError,
         },
         capability::{
-            HandleTable, ObjectAccess, ObjectRef, BUFFER_BIND_DMA, BUFFER_READ,
+            HandleTable, ObjectAccess, ObjectRef, BUFFER_BIND_DMA, BUFFER_READ, BUFFER_READ_WRITE,
             MAX_HANDLES_PER_PROCESS,
         },
         device::{
@@ -2198,13 +2198,15 @@ mod tests {
         DeviceDmaBindDescriptor, DeviceMmioMapDescriptor, DmaWindowProfileKey, ExecutionClass,
         InvokeMode, KernelStatus, MemoryControlAddressSpaceIdentity,
         MemoryControlDeviceLayoutPhase, MemoryControlProcessIdentity,
-        MemoryControlPublishPinnedDmaWindowRequest, MmInitializationFailureStage, OperationId,
-        RawHandle, TrapAbiClass, VirtualLayoutReservationId, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+        MemoryControlPublishBulkBufferWindowRequest, MemoryControlPublishPinnedDmaWindowRequest,
+        MmInitializationFailureStage, OperationId, RawHandle, TrapAbiClass,
+        VirtualLayoutReservationId, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
         BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT,
         DEVICE_OPERATION_BIND_DMA, DEVICE_OPERATION_MAP_MMIO, DEVICE_OPERATION_UNMAP_MMIO,
         DEVICE_READY_INTERRUPT_PENDING, DEVICE_READY_TERMINAL, ENDPOINT_RIGHT_INVOKE,
         ENDPOINT_RIGHT_RECEIVE, ENDPOINT_RIGHT_WAIT_RECEIVE, MEMORY_CONTROL_INTERFACE_ID,
         MEMORY_CONTROL_INTERFACE_REVISION, MEMORY_CONTROL_KNOWN_RIGHTS,
+        MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW,
         MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW, PROCESS_KNOWN_RIGHTS,
         PROCESS_SELF_INTERFACE_ID, PROCESS_SELF_INTERFACE_REVISION,
         START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_TERMINAL,
@@ -2739,21 +2741,26 @@ mod tests {
     }
 
     fn semantic_three_root_bundle_with_device(include_device: bool) -> Vec<u8> {
-        semantic_three_root_bundle_with_options(include_device, false, false)
+        semantic_three_root_bundle_with_options(include_device, false, false, false)
     }
 
     fn semantic_three_root_layout_device_bundle() -> Vec<u8> {
-        semantic_three_root_bundle_with_options(true, true, false)
+        semantic_three_root_bundle_with_options(true, true, false, false)
     }
 
     fn semantic_three_root_dma_bundle() -> Vec<u8> {
-        semantic_three_root_bundle_with_options(true, true, true)
+        semantic_three_root_bundle_with_options(true, true, true, false)
+    }
+
+    fn semantic_three_root_bulk_bundle() -> Vec<u8> {
+        semantic_three_root_bundle_with_options(true, true, true, true)
     }
 
     fn semantic_three_root_bundle_with_options(
         include_device: bool,
         include_layout: bool,
         include_dma_mapping: bool,
+        include_bulk_client: bool,
     ) -> Vec<u8> {
         let package_digest = [0xA5; 32];
         let pm_intents = [
@@ -2877,6 +2884,15 @@ mod tests {
                 kind: BootHandleSourceKind::EndpointClient,
                 key: LAYOUT_ENDPOINT_KEY,
                 source_root: 1,
+                units: 4,
+            });
+        }
+        if include_bulk_client {
+            service_intents.push(TestIntent {
+                slot: 5,
+                kind: BootHandleSourceKind::EndpointClient,
+                key: 99,
+                source_root: 0,
                 units: 4,
             });
         }
@@ -3105,6 +3121,7 @@ mod tests {
 
     struct ThreeRootPolicy {
         driver_dma_windows: &'static [MachineDriverDmaWindowProfile],
+        bulk_buffer_windows: &'static [MachineBulkBufferWindowProfile],
     }
 
     impl BootRootPolicy for ThreeRootPolicy {
@@ -3203,10 +3220,14 @@ mod tests {
 
         fn bulk_buffer_windows(
             &self,
-            _root_index: u32,
-            _root_role_id: u64,
+            root_index: u32,
+            root_role_id: u64,
         ) -> &[MachineBulkBufferWindowProfile] {
-            &[]
+            if root_index == 2 && root_role_id == 0x12 {
+                self.bulk_buffer_windows
+            } else {
+                &[]
+            }
         }
 
         fn launch_timeout_ticks(&self, root_index: u32, root_role_id: u64) -> Option<u64> {
@@ -3286,13 +3307,30 @@ mod tests {
             page_count: 3,
             ..TEST_DRIVER_DMA_WINDOWS[0]
         }];
+    const TEST_BULK_BUFFER_WINDOWS: [MachineBulkBufferWindowProfile; 1] =
+        [MachineBulkBufferWindowProfile {
+            profile_key: BulkBufferProfileKey::new(17).unwrap(),
+            owner_mapping_index: 2,
+            endpoint_client_slot: 5,
+            page_count: 2,
+            mode: MachineBulkBufferMode::WriteTransferred,
+            buffer_operation_budget: 8,
+            buffer_deadline_window_ticks: 100,
+        }];
 
     const NO_DRIVER_DMA_WINDOWS: &[MachineDriverDmaWindowProfile] = &[];
+    const NO_BULK_BUFFER_WINDOWS: &[MachineBulkBufferWindowProfile] = &[];
     const THREE_ROOT_POLICY: ThreeRootPolicy = ThreeRootPolicy {
         driver_dma_windows: NO_DRIVER_DMA_WINDOWS,
+        bulk_buffer_windows: NO_BULK_BUFFER_WINDOWS,
     };
     const THREE_ROOT_DMA_POLICY: ThreeRootPolicy = ThreeRootPolicy {
         driver_dma_windows: &TEST_DRIVER_DMA_WINDOWS,
+        bulk_buffer_windows: NO_BULK_BUFFER_WINDOWS,
+    };
+    const THREE_ROOT_BULK_POLICY: ThreeRootPolicy = ThreeRootPolicy {
+        driver_dma_windows: NO_DRIVER_DMA_WINDOWS,
+        bulk_buffer_windows: &TEST_BULK_BUFFER_WINDOWS,
     };
 
     const ALLOW_ROOTS: TestBootRootPolicy = TestBootRootPolicy {
@@ -3730,6 +3768,7 @@ mod tests {
 
         let wrong_size_policy = ThreeRootPolicy {
             driver_dma_windows: &WRONG_SIZE_DRIVER_DMA_WINDOWS,
+            bulk_buffer_windows: NO_BULK_BUFFER_WINDOWS,
         };
         assert_eq!(
             verify_boot_root_plans(authenticated, &wrong_size_policy).unwrap_err(),
@@ -3738,8 +3777,8 @@ mod tests {
 
         for malformed in [
             semantic_three_root_layout_device_bundle(),
-            semantic_three_root_bundle_with_options(true, false, true),
-            semantic_three_root_bundle_with_options(false, true, true),
+            semantic_three_root_bundle_with_options(true, false, true, false),
+            semantic_three_root_bundle_with_options(false, true, true, false),
         ] {
             let authenticated =
                 verify_authenticated_boot_bundle(&malformed, receipt(&malformed)).unwrap();
@@ -10385,6 +10424,14 @@ mod tests {
         freeze_production_three_root_boot_with_dma(true)
     }
 
+    fn freeze_production_three_root_bulk_boot() -> FrozenProductionThreeRootBoot {
+        freeze_production_three_root_boot_with_source(
+            semantic_three_root_bulk_bundle(),
+            &THREE_ROOT_BULK_POLICY,
+            false,
+        )
+    }
+
     fn freeze_production_three_root_boot_with_dma(
         include_dma: bool,
     ) -> FrozenProductionThreeRootBoot {
@@ -10396,6 +10443,14 @@ mod tests {
                 &THREE_ROOT_POLICY,
             )
         };
+        freeze_production_three_root_boot_with_source(bytes, policy, include_dma)
+    }
+
+    fn freeze_production_three_root_boot_with_source(
+        bytes: Vec<u8>,
+        policy: &ThreeRootPolicy,
+        dma_workspace: bool,
+    ) -> FrozenProductionThreeRootBoot {
         let presented = presented_page_for(&bytes);
         let mut ledger = heap_ledger();
         let mut boot = ProductionBootGenerationState::heap_new();
@@ -10417,7 +10472,7 @@ mod tests {
         let mut publication_permits = PublicationPermitArena::<3>::new();
         let mut memory_control = heap_memory_control();
         let mut objects = ObjectAuthority::<4, 64, 1, 2>::new();
-        let mut gateway = if include_dma {
+        let mut gateway = if dma_workspace {
             FixtureBootResidentGateway::for_workspace(WorkspaceResourceIdentity::new(4, 5).unwrap())
         } else {
             FixtureBootResidentGateway::new()
@@ -11581,6 +11636,370 @@ mod tests {
                 .find(|identity| identity.process == process)
                 .ok_or(KernelStatus::InvalidHandle)
         }
+    }
+
+    #[test]
+    fn production_bulk_window_publish_is_atomic_and_exactly_replayable() {
+        let FrozenProductionThreeRootBoot {
+            mut ledger,
+            mut boot,
+            mut resident,
+            mut lifecycle,
+            mut endpoint_arena,
+            mut endpoint_waits,
+            mut publication_permits,
+            mut memory_control,
+            mut objects,
+        } = freeze_production_three_root_bulk_boot();
+        let generation = ledger.generation().unwrap();
+        let pm_process = boot.initial_handle_object(0, 0).unwrap();
+        let owner_permit = boot.initial_handle_object(0, 2).unwrap();
+        let mm_process = boot.initial_handle_object(1, 0).unwrap();
+        let owner_process = boot.initial_handle_object(2, 0).unwrap();
+        let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        let (transport, _calls) = FixtureBootDeviceGateway::new();
+        let mut device_owner = DeviceGenerationOwnerSlot::vacant();
+        device_owner
+            .arm(
+                generation,
+                ledger.issue_device_gateway_operations().unwrap(),
+                DeviceGatewaySession::new(transport),
+                SharedDmaControlPage(Rc::new(RefCell::new([0u8; DMA_CONTROL_PAGE_BYTES]))),
+            )
+            .unwrap();
+
+        boot.start_production_pm(
+            &mut ledger,
+            lifecycle.as_mut(),
+            &mut endpoints,
+            &mut publication_permits,
+            &mut memory_control,
+            objects.devices_mut(),
+            Deadline::new(1_001, 9),
+        )
+        .unwrap();
+        let _ = publish_production_boot_root_ready(
+            &mut ledger,
+            lifecycle.as_mut(),
+            endpoints.wait_core_mut(),
+            pm_process,
+            [0x72; 32],
+        )
+        .unwrap();
+        let _ = boot
+            .start_production_mm(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                objects.devices_mut(),
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        let _ = boot
+            .commit_production_mm_ready(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut resident,
+                &mut memory_control,
+                endpoints.wait_core_mut(),
+                &mut FixtureBootResidentGateway::new(),
+                mm_process,
+                [0x73; 32],
+            )
+            .unwrap();
+        let _ = boot
+            .start_production_post_mm_root(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                objects.devices_mut(),
+                &mut device_owner,
+                pm_process,
+                owner_permit,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+
+        let mm_start = lifecycle.start_fact(mm_process).unwrap();
+        let owner_start = lifecycle.start_fact(owner_process).unwrap();
+        let memory_control_handle = RawHandle::new(3, 1, HandleType::MemoryControl).unwrap();
+        let reservation = VirtualLayoutReservationId::new(0, 1).unwrap();
+        let provider_gva = 0x0000_6000_0000;
+        let request = MemoryControlPublishBulkBufferWindowRequest::new(
+            MemoryControlAddressSpaceIdentity::new(
+                owner_start.address_space.slot,
+                owner_start.address_space.generation,
+            )
+            .unwrap(),
+            MemoryControlProcessIdentity::new(owner_process.slot, owner_process.generation)
+                .unwrap(),
+            1,
+            BulkBufferProfileKey::new(17).unwrap(),
+            reservation,
+            provider_gva,
+        )
+        .unwrap();
+        let encode = |request: MemoryControlPublishBulkBufferWindowRequest| {
+            let mut bytes = [0u8; 48];
+            for (encoded, word) in bytes.chunks_exact_mut(8).zip(request.to_words()) {
+                encoded.copy_from_slice(&word.to_le_bytes());
+            }
+            bytes
+        };
+        let descriptor_object = objects.mint_buffer(&encode(request)).unwrap();
+        let descriptor_revocation = objects.current_revocation(descriptor_object).unwrap();
+        let descriptor = lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .issue(
+                descriptor_object,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0),
+                    descriptor_revocation,
+                ),
+            )
+            .unwrap();
+        let invoke = |descriptor| CapInvokeRequest {
+            target: memory_control_handle,
+            control: CapInvokeControl::new(
+                MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .unwrap(),
+            deadline: AbsoluteDeadline::new(1_100, 9),
+            inline_words: [0, 0],
+            descriptor,
+        };
+
+        let mut capacity_handles = [RawHandle::INVALID; 2];
+        for (index, handle) in capacity_handles.iter_mut().enumerate() {
+            let object = objects.mint_buffer(&[index as u8]).unwrap();
+            let revocation = objects.current_revocation(object).unwrap();
+            *handle = lifecycle
+                .live_handles(mm_process)
+                .unwrap()
+                .issue(
+                    object,
+                    GrantCeiling::new(
+                        GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0),
+                        revocation,
+                    ),
+                )
+                .unwrap();
+        }
+        assert_eq!(lifecycle.handles(mm_process).unwrap().available(), 0);
+        let capacity_rejected = memory_control.publish_bulk_buffer_window(
+            &ledger,
+            lifecycle.as_mut(),
+            mm_start,
+            &mut endpoints,
+            &mut objects,
+            resident.authority_mut().unwrap(),
+            invoke(descriptor),
+            Deadline::new(1_050, 9),
+        );
+        assert_eq!(
+            capacity_rejected.words[0],
+            KernelStatus::HandleTableFull as u64
+        );
+        assert!(objects
+            .bulk_buffer_for_request(generation, owner_process, 1)
+            .unwrap()
+            .is_none());
+        for handle in capacity_handles {
+            lifecycle
+                .live_handles(mm_process)
+                .unwrap()
+                .close(handle, &mut objects)
+                .unwrap();
+        }
+
+        let invalid_request = MemoryControlPublishBulkBufferWindowRequest::new(
+            request.owner_address_space(),
+            request.owner_process(),
+            request.request_id(),
+            request.profile_key(),
+            request.provider_reservation(),
+            crate::vm::PAGE_SIZE,
+        )
+        .unwrap();
+        let invalid_object = objects.mint_buffer(&encode(invalid_request)).unwrap();
+        let invalid_revocation = objects.current_revocation(invalid_object).unwrap();
+        let invalid_descriptor = lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .issue(
+                invalid_object,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0),
+                    invalid_revocation,
+                ),
+            )
+            .unwrap();
+        let invalid = memory_control.publish_bulk_buffer_window(
+            &ledger,
+            lifecycle.as_mut(),
+            mm_start,
+            &mut endpoints,
+            &mut objects,
+            resident.authority_mut().unwrap(),
+            invoke(invalid_descriptor),
+            Deadline::new(1_050, 9),
+        );
+        assert_eq!(invalid.words[0], KernelStatus::OperationDenied as u64);
+        assert!(objects
+            .bulk_buffer_for_request(generation, owner_process, 1)
+            .unwrap()
+            .is_none());
+        lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .close(invalid_descriptor, &mut objects)
+            .unwrap();
+
+        let published = memory_control.publish_bulk_buffer_window(
+            &ledger,
+            lifecycle.as_mut(),
+            mm_start,
+            &mut endpoints,
+            &mut objects,
+            resident.authority_mut().unwrap(),
+            invoke(descriptor),
+            Deadline::new(1_050, 9),
+        );
+        assert_eq!(published.words[0], KernelStatus::Success as u64);
+        assert_eq!(published.words[3], 2 * crate::vm::PAGE_SIZE);
+        let provider_buffer_handle = RawHandle::from_raw_unchecked(published.words[1]);
+        let provider_buffer_capability = *lifecycle
+            .handles(mm_process)
+            .unwrap()
+            .resolve(
+                provider_buffer_handle,
+                HandleType::Buffer,
+                BUFFER_READ_WRITE,
+            )
+            .unwrap();
+        assert_eq!(
+            provider_buffer_capability.grant.bounds.deadline,
+            Deadline::new(1_150, 9)
+        );
+        assert_eq!(
+            provider_buffer_capability
+                .grant
+                .bounds
+                .operation_budget_ceiling,
+            8
+        );
+        assert_eq!(provider_buffer_capability.grant.bounds.delegation_depth, 1);
+        let (buffer, binding) = objects
+            .bulk_buffer_for_request(generation, owner_process, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(buffer, provider_buffer_capability.object);
+        assert_eq!(binding.owner_mapping().base, published.words[2]);
+        assert_eq!(binding.provider_mapping().base, provider_gva);
+        assert_eq!(binding.provider_reservation(), reservation);
+        let projection = lifecycle
+            .bulk_layout_reservation(buffer, reservation)
+            .unwrap();
+        assert_eq!(projection.owner_mapping().base, published.words[2]);
+        assert_eq!(projection.provider_mapping().base, provider_gva);
+
+        let replay_filler_object = objects.mint_buffer(&[0x5a]).unwrap();
+        let replay_filler_revocation = objects.current_revocation(replay_filler_object).unwrap();
+        let replay_filler = lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .issue(
+                replay_filler_object,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0),
+                    replay_filler_revocation,
+                ),
+            )
+            .unwrap();
+        assert_eq!(lifecycle.handles(mm_process).unwrap().available(), 0);
+        let occupied_before_replay = lifecycle.handles(mm_process).unwrap().occupied();
+        let replayed = memory_control.publish_bulk_buffer_window(
+            &ledger,
+            lifecycle.as_mut(),
+            mm_start,
+            &mut endpoints,
+            &mut objects,
+            resident.authority_mut().unwrap(),
+            invoke(descriptor),
+            Deadline::new(1_060, 9),
+        );
+        assert_eq!(replayed.words, published.words);
+        assert_eq!(
+            lifecycle.handles(mm_process).unwrap().occupied(),
+            occupied_before_replay
+        );
+        lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .close(replay_filler, &mut objects)
+            .unwrap();
+        lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .close(descriptor, &mut objects)
+            .unwrap();
+
+        let drifted_request = MemoryControlPublishBulkBufferWindowRequest::new(
+            request.owner_address_space(),
+            request.owner_process(),
+            request.request_id(),
+            request.profile_key(),
+            VirtualLayoutReservationId::new(1, 1).unwrap(),
+            request.provider_gva(),
+        )
+        .unwrap();
+        let drifted_object = objects.mint_buffer(&encode(drifted_request)).unwrap();
+        let drifted_revocation = objects.current_revocation(drifted_object).unwrap();
+        let drifted_descriptor = lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .issue(
+                drifted_object,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0),
+                    drifted_revocation,
+                ),
+            )
+            .unwrap();
+        let drifted = memory_control.publish_bulk_buffer_window(
+            &ledger,
+            lifecycle.as_mut(),
+            mm_start,
+            &mut endpoints,
+            &mut objects,
+            resident.authority_mut().unwrap(),
+            invoke(drifted_descriptor),
+            Deadline::new(1_060, 9),
+        );
+        assert_eq!(drifted.words[0], KernelStatus::StalePermit as u64);
+        assert_eq!(
+            objects
+                .bulk_buffer_for_request(generation, owner_process, 1)
+                .unwrap()
+                .unwrap(),
+            (buffer, binding)
+        );
+        lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .close(drifted_descriptor, &mut objects)
+            .unwrap();
+
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b011);
+        core::mem::forget(boot);
+        core::mem::forget(resident);
     }
 
     #[test]

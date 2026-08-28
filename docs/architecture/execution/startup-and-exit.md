@@ -1251,9 +1251,11 @@ Prepared、root-pinned runtime control object，binding固定同一generation/ro
 LifecycleEpoch/AddressSpace与InitialHandleTable snapshot。boot semantic verifier必须证明
 MemoryControl和BootMemoryHandoff intent恰好各一个且同root，不能由PM、磁盘resource key或普通
 Endpoint补出。联合MM Ready gate在handoff consume和registry接管后才激活MemoryControl并绑定
-registry digest/control epoch。bulk profile target在producer gate解析为exact initial Endpoint ObjectRef并
-暂存于同一个Prepared control；Ready以canonical profile-binding digest一次激活并写入ledger，不给
-materializer或MM registry保留第二份runtime权威。Ready前所有runtime operation均拒绝。MM退出时由generation/lifecycle
+registry digest/control epoch。materializer在source lease仍存活时把完整已验证bulk typed profile、owner
+root policy-set digest和producer gate解析出的exact initial Endpoint ObjectRef，一次移交同一个Prepared
+control；Ready按root复算canonical policy-set digest并以完整profile-binding digest激活、写入ledger，随后
+materializer retirement擦除临时source副本，不给MM registry或另一个resolver保留第二份runtime权威。
+Ready前所有runtime operation均拒绝。MM退出时由generation/lifecycle
 closure撤销它，不能借普通Close或transfer绕过清理。
 
 该 closure 不是 ordinary started-root D90 的一个隐式分支。ledger 必须拒绝 SYSTEM MM 进入通用
@@ -1303,8 +1305,9 @@ op6只接受SYSTEM MM已经在自己的registry封存的provider
 `VirtualLayoutReservationId + GVA`；owner只由authenticated SystemMemory caller和profile解析，provider只由
 profile引用的InitialHandlePlan Endpoint client target slot及live publication解析。该slot是sealed
 HandleTable本地身份，不是handle record ordinal。kernel联合核对owner resident mapping、provider
-LayoutWindow/guard/overlap、双方StartFact、Endpoint generation、mode与rights。target slot在Ready时已与
-exact initial Endpoint ObjectRef封存；op6要求owner当前slot仍为Occupied、含Invoke grant且ObjectRef全等，
+LayoutWindow/guard/overlap、双方StartFact、Endpoint generation、mode与rights。完整profile、owner root的
+policy-set digest及target slot对应的exact initial Endpoint ObjectRef已在Ready时封存进唯一MemoryControl；
+op6不接收第二份runtime policy。它要求owner当前slot仍为Occupied、含Invoke grant且ObjectRef全等，
 Close后以新Endpoint复用同slot不能重定向profile。provider仍只从该exact Endpoint的live route派生，不复制
 第二份route权威。在同一事务中只发布`MappingPopulation::CustodyLatent`的
 provider MappingRecord reservation和普通Buffer；provisioning阶段不得安装provider PTE，也不得提前限制
@@ -1402,9 +1405,11 @@ provider ancestry与count/digest纳入`BootRootInput v5`。sealed MM import已�
 owner/profile、exact Endpoint client target slot与由InitialHandlePlan派生的provider target projection，
 MM Candidate把它复制进同一active
 registry且不保留source slice。provider runtime reservation ledger与kernel-private op6联合发布机制已经
-完成；AcquireBulk仍明确fail closed，因为production runtime尚未把machine policy、Endpoint、resident、
-lifecycle、Buffer与MemoryControl在formal router中形成唯一短生命联合借用。这不能被解释为bulk publication
-已经production-ready。
+完成；formal router现通过唯一`ProductionRuntimeAuthority`短生命联合借用Endpoint/Wait、resident、
+lifecycle、Buffer与Active MemoryControl，完整machine bulk profile由MemoryControl journal独占而非另设policy
+owner。SYSTEM MM AcquireBulk也已从`Unavailable`切换为Projecting/Reserved恢复闭环。这个机制仍只在真实
+authenticated BootGeneration完成materialization、MM Ready和相关roots Start后可达；它不能被解释为尚未
+闭合的完整raw generation/root graph已经production-ready。
 DMA op5在联合
 pin/publish composite接入前仍明确fail closed，完整十root profile和driver client artifacts也尚未进入raw image。
 
