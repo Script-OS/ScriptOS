@@ -1564,8 +1564,10 @@ provider 正常 Reply 的host-testable mechanism已形成这一顺序的唯一�
 prepare，provider-current execution fact再驱动mapping return，之后才撤request BorrowScope、关闭custody并
 发布terminal readiness；production trap dispatcher仍未接线。普通Reply、Cancel、deadline scan、provider death和Receive错误清扫若反查到exact
 Invocation仍绑定bulk generation，必须在首个effect前fail closed；不得由generic IPC替SYSTEM MM/lifecycle
-代签mapping closure。owner-current Cancel的host-testable mechanism已使用同一return primitive，production
-dispatcher与quiescent终止组合尚未接线时仍保持安全阻断；这不是允许后台异步补偿的过渡语义。
+代签mapping closure。owner-current Cancel与exact deadline的host-testable mechanism已使用同一return
+primitive；deadline的`Quiescent`投影只在独占lifecycle/VM gate内构造，且由VM active-set零值与双mutation
+slot复核/占用，不接受外部bool或hart mask。production dispatcher/timer driver以及provider-death/D90尚未
+接线时仍保持安全阻断；这不是允许后台异步补偿的过渡语义。
 
 return 的 mapping 顺序不因终止原因改变。正常 Reply 由 provider-current trap 执行，caller cancel 可由
 owner-current trap 执行，deadline/provider death/D90 只有在 owner/provider 两侧都 inactive 时才能从

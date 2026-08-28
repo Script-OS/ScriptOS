@@ -587,6 +587,22 @@ impl PreparedCancelAttempt {
     }
 }
 
+/// Kernel-timer-selected, exact due Invocation. It is structurally identical to Cancel after
+/// authorization, but its terminal result is derived solely from the Invocation deadline.
+#[must_use = "a prepared deadline terminal must commit inside one IPC authority gate"]
+pub(crate) struct PreparedExpireAttempt {
+    invocation: ObjectRef,
+    terminal: PreparedInvocationTerminal,
+    request_release: Option<PreparedRequestAttachmentRelease>,
+    preterminal_committed: bool,
+}
+
+impl PreparedExpireAttempt {
+    pub(crate) const fn invocation(&self) -> ObjectRef {
+        self.invocation
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct TakeResultCommit {
     pub result: InvocationResult,
@@ -2888,6 +2904,61 @@ impl<
         caller_table.close(invocation_handle, &mut objects)
     }
 
+    pub(crate) fn prepare_expire_attempt<const PROVIDER_HANDLES: usize>(
+        &mut self,
+        provider_table: &HandleTable<PROVIDER_HANDLES>,
+        invocation: ObjectRef,
+        now: Deadline,
+    ) -> Result<PreparedExpireAttempt, KernelStatus> {
+        let request = InvocationAuthority::new(self.invocations, self.waits).request(invocation)?;
+        let terminal = InvocationAuthority::new(self.invocations, self.waits)
+            .prepare_expire_if_due(invocation, now)?;
+        let request_release = if request.attachment_count != 0 {
+            Some(preflight_release_request_attachments(
+                provider_table,
+                invocation,
+            )?)
+        } else {
+            None
+        };
+        Ok(PreparedExpireAttempt {
+            invocation,
+            terminal,
+            request_release,
+            preterminal_committed: false,
+        })
+    }
+
+    pub(crate) fn commit_expire_preterminal<O: ObjectAccess, const PROVIDER_HANDLES: usize>(
+        &mut self,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        prepared: &mut PreparedExpireAttempt,
+    ) {
+        assert!(!prepared.preterminal_committed);
+        if let Some(release) = prepared.request_release.take() {
+            debug_assert_eq!(release.invocation(), prepared.invocation);
+            let mut objects = IpcObjectRouter {
+                endpoints: self.endpoints,
+                invocations: self.invocations,
+                replies: self.replies,
+                waits: self.waits,
+                external: external_objects,
+            };
+            commit_release_request_attachments(provider_table, release, &mut objects);
+        }
+        prepared.preterminal_committed = true;
+    }
+
+    pub(crate) fn commit_expire_terminal(
+        &mut self,
+        prepared: PreparedExpireAttempt,
+    ) -> WakeBatch<THREADS> {
+        assert!(prepared.preterminal_committed);
+        debug_assert_eq!(prepared.terminal.object(), prepared.invocation);
+        InvocationAuthority::new(self.invocations, self.waits).commit_terminal(prepared.terminal)
+    }
+
     /// production deadline driver 按 exact provider table 调用；同一 provider 的所有
     /// due Invocation terminal 与 request attachment cleanup 位于一个 composite gate。
     pub fn expire_provider_due<O: ObjectAccess, const HANDLES: usize>(
@@ -2919,25 +2990,12 @@ impl<
         let mut expired = 0;
         let mut wakes = WakeBatch::new();
         for invocation in invocations[..count].iter().flatten() {
-            let request =
-                InvocationAuthority::new(self.invocations, self.waits).request(*invocation)?;
-            match InvocationAuthority::new(self.invocations, self.waits)
-                .expire_if_due(*invocation, now)
-            {
-                Ok(found_wakes) => {
+            match self.prepare_expire_attempt(provider_table, *invocation, now) {
+                Ok(mut prepared) => {
+                    self.commit_expire_preterminal(provider_table, external_objects, &mut prepared);
+                    let found_wakes = self.commit_expire_terminal(prepared);
                     wakes.extend(found_wakes);
                     expired += 1;
-                    if request.attachment_count != 0 {
-                        let mut objects = IpcObjectRouter {
-                            endpoints: self.endpoints,
-                            invocations: self.invocations,
-                            replies: self.replies,
-                            waits: self.waits,
-                            external: external_objects,
-                        };
-                        release_request_attachments(provider_table, *invocation, &mut objects)
-                            .expect("deadline terminal must release request attachments");
-                    }
                 }
                 Err(KernelStatus::WouldBlock | KernelStatus::AlreadyCompleted) => {}
                 Err(error) => return Err(error),
@@ -5512,17 +5570,26 @@ mod tests {
             )
             .unwrap();
 
-        let (expired, _) = ipc
-            .expire_provider_due(
-                provider,
-                &mut provider_table,
-                &mut objects,
-                Deadline::new(100, 1),
-            )
+        let invocation = caller_table
+            .resolve(started.invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .unwrap()
+            .object;
+        let mut expired = ipc
+            .prepare_expire_attempt(&provider_table, invocation, Deadline::new(100, 1))
             .unwrap();
-        assert_eq!(expired, 1);
+        assert_eq!(expired.invocation(), invocation);
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+        ipc.commit_expire_preterminal(&mut provider_table, &mut objects, &mut expired);
         assert_eq!(provider_table.pending(), 0);
         assert_eq!(objects.releases, 1);
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+        ipc.commit_expire_terminal(expired);
         assert_eq!(
             caller_table.resolve(moved, HandleType::File, Rights::from_bits(1)),
             Err(KernelStatus::StaleHandle)

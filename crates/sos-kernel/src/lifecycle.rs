@@ -7186,6 +7186,67 @@ impl<
         Ok(ipc.commit_cancel_terminal(cancel))
     }
 
+    /// Exact deadline winner when neither owner nor provider AddressSpace is active. The private
+    /// Quiescent projection is constructed and consumed entirely inside this lifecycle/VM gate;
+    /// no caller supplies a hart mask or boolean. `prepare_bulk_address_space_mutation` rechecks
+    /// both VM active sets and reserves both mutation slots before returning.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn expire_with_bulk_return_quiescent<
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const INVOCATIONS: usize,
+        const REPLIES: usize,
+        const IPC_THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+        const PROVIDER_HANDLES: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        ipc: &mut IpcAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            INVOCATIONS,
+            REPLIES,
+            IPC_THREADS,
+            SOURCES,
+            REGISTRATIONS,
+        >,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        invocation: ObjectRef,
+        now: Deadline,
+    ) -> Result<crate::wait::WakeBatch<IPC_THREADS>, KernelStatus> {
+        let mut expired = ipc.prepare_expire_attempt(provider_table, invocation, now)?;
+        let Some(buffer) = objects.bulk_buffer_for_invocation(expired.invocation())? else {
+            ipc.commit_expire_preterminal(provider_table, objects, &mut expired);
+            return Ok(ipc.commit_expire_terminal(expired));
+        };
+        let returning = objects.prepare_bulk_buffer_return(buffer, expired.invocation())?;
+        objects.preflight_bulk_buffer_return(&returning)?;
+        let execution = BulkAddressSpaceExecutionProjection {
+            kind: BulkAddressSpaceExecutionKind::Quiescent,
+        };
+        let mapping = self.prepare_bulk_mapping_return(&returning, resident_pages, execution)?;
+
+        let (receipt, lease) = self.commit_bulk_mapping_return(mapping, &returning, resident_pages);
+        let restored = objects.commit_bulk_buffer_return(returning, receipt);
+        objects
+            .preflight_finish_bulk_buffer_return(&restored)
+            .expect("deadline mapping return fixed the restored custody");
+        ipc.commit_expire_preterminal(provider_table, objects, &mut expired);
+        objects.finish_bulk_buffer_return(restored);
+        self.release_bulk_address_space_mutation(lease);
+        Ok(ipc.commit_expire_terminal(expired))
+    }
+
     /// 将一个 Prepared custody operation 与 exact runtime projection、两侧页表和
     /// ResidentPageAuthority 联合预留。全部步骤只产生不可见 reservation/Retiring 状态；
     /// 任一页失败都会逆序回滚，并释放双 AddressSpace execution lease。

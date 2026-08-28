@@ -1103,8 +1103,10 @@ cleanup 交给后台。当前已闭合 host-testable provider-current Reply mech
 production trap dispatcher。owner-current Cancel 的host-testable mechanism也已复用同一三段事务：caller
 Invocation cancel right只读铸造terminal token，owner-current execution完成mapping return，随后撤
 provider BorrowScope、关闭custody，最后发布Cancelled readiness；普通Cancel的bulk fail-closed门仍保留给
-尚未接线的production dispatcher。quiescent deadline/provider-death/D90必须接入同一return primitive后才可
-解除其余安全阻断。
+尚未接线的production dispatcher。exact due Invocation的host-testable deadline mechanism也在同一
+lifecycle/VM独占借用中私有构造并立即消费`Quiescent`投影；双方VM active set必须为零，双mutation slot随即
+阻止新activation，mapping/capability/custody闭合后才发布DeadlineExceeded。production timer driver仍未接线；
+provider-death/D90必须接入同一return primitive后才可解除其余安全阻断。
 
 这不是新增 `BufferFactory`、`SharedMutable` 或第二套 IPC。纯控制 Buffer 没有 MemoryObject mapping，
 继续走现有 retain/release；DmaWindow Buffer 由 Device/DMA teardown 管理，不得进入普通 bulk custody。
