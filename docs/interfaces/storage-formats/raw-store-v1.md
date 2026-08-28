@@ -393,7 +393,8 @@ generation。merge closure绑定两侧root及current/existing/new计数，并与
 
 只有无transaction、无业务root的formatter generation 1可以在这一阶段完成physical closure；普通
 generation现已闭合current/base tree及object record并集，并能从同一ledger重建segment-header、tree与new
-record的canonical write-set；仍必须等待ref/receipt语义关系进入同一closure。
+record的canonical write-set，并逐项证明current Ref target存在于current Object root；仍必须等待
+receipt/transaction语义关系进入同一closure。
 
 write-set exact diff复用physical ledger的天然offset顺序，不分配第二份manifest。逐segment先判断本generation
 新header，再按slot扫描`current && !base`：tree page重读并按role复验digest；new ObjectRecord重读header，
@@ -409,6 +410,13 @@ new record只重读header并原子消费其header/payload digest序列。请求�
 部分更新hash；完整扫描后仍由transaction内的count/digest作最终相等门。其输出只是后续关系门可消费的
 authority-free closure，并绑定store id、anchor generation及exact transaction offset/page digest，不是
 mount Ready。
+
+Ref/Object关系门现已进入共享核心。每个Ref leaf由完整root walk签发root-bound typed fact；Object lookup只
+接受完整Object tree closure，并沿root/child exact digest与严格递减level读取唯一B+tree路径，最多八页，
+不存在时失败而不是接受局部合法leaf。physical ledger按typed Ref key严格升序消费全部fact，要求lookup结果
+绑定current Object root且RawObjectId全等，并以current Ref leaf实际entry count关闭无缺口门。每张Ref leaf
+可在同一次root walk中逐entry完成lookup，不缓存全量Ref或对象索引，保持M1最坏
+`O(ref_count * tree_height)`；未来缓存不得改变验证结果。
 
 cleaning必须先把所有reachable内容复制并建立新roots；新anchor durable后，后续独立transaction才能把
 旧segment转Free。任何root/transaction/reader仍引用旧offset时都不能重用。M1允许只实现分配轮转而不实现

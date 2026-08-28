@@ -61,6 +61,9 @@ pub enum RawStoreFormatError {
     TreeWalkCapacity,
     TreeWalkRange,
     IncompleteTree,
+    TreeLookupWrongState,
+    TreeLookupOutOfOrder,
+    TreeLookupNotFound,
     InvalidOperationKind,
     InvalidAnchorBinding,
     InvalidWriteSet,
@@ -644,6 +647,47 @@ pub struct RawStoreWalkedObjectEntry {
     header_digest: [u8; 32],
 }
 
+/// One ref-leaf entry reached by an exact ref-tree walk.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreWalkedRefEntry {
+    root: RawStoreRootPair,
+    domain_id: u64,
+    ref_key: [u8; 32],
+    object_id: [u8; 32],
+    ref_sequence: u64,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreWalkedRefEntry {
+    pub const fn root(self) -> RawStoreRootPair {
+        self.root
+    }
+
+    pub const fn domain_id(self) -> u64 {
+        self.domain_id
+    }
+
+    pub const fn ref_key(self) -> [u8; 32] {
+        self.ref_key
+    }
+
+    pub const fn object_id(self) -> [u8; 32] {
+        self.object_id
+    }
+
+    pub const fn ref_sequence(self) -> u64 {
+        self.ref_sequence
+    }
+
+    fn tree_key(self) -> [u8; 40] {
+        let mut key = [0u8; 40];
+        put_u64(&mut key, 0, self.domain_id);
+        key[8..].copy_from_slice(&self.ref_key);
+        key
+    }
+}
+
 #[cfg(feature = "raw-store-format")]
 impl RawStoreWalkedObjectEntry {
     pub const fn root(self) -> RawStoreRootPair {
@@ -696,6 +740,23 @@ impl<'page> RawStoreWalkedTreePage<'page> {
             payload_bytes: read_u64(entry, 48),
             record_pages: read_u32(entry, 56),
             header_digest: read_array(entry, 64),
+        })
+    }
+
+    pub fn ref_entry(self, index: usize) -> Option<RawStoreWalkedRefEntry> {
+        if self.view.kind() != RawStoreTreeKind::Ref
+            || self.view.level() != 0
+            || index >= self.view.entry_count() as usize
+        {
+            return None;
+        }
+        let entry = self.view.entry(index);
+        Some(RawStoreWalkedRefEntry {
+            root: self.root,
+            domain_id: read_u64(entry, 0),
+            ref_key: read_array(entry, 8),
+            object_id: read_array(entry, 40),
+            ref_sequence: read_u64(entry, 72),
         })
     }
 }
@@ -2347,6 +2408,11 @@ pub struct RawStorePhysicalPageLedger<'scratch> {
     observed_existing_object_records: u64,
     observed_new_object_records: u64,
     object_merge_closed: bool,
+    expected_current_ref_entries: u64,
+    observed_current_ref_bindings: u64,
+    current_ref_bindings_closed: bool,
+    last_ref_key: [u8; 40],
+    has_ref_key: bool,
 }
 
 #[cfg(feature = "raw-store-format")]
@@ -2425,6 +2491,12 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             observed_existing_object_records: 0,
             observed_new_object_records: 0,
             object_merge_closed: anchor.anchor_generation == 1,
+            expected_current_ref_entries: 0,
+            observed_current_ref_bindings: 0,
+            current_ref_bindings_closed: current_trees[raw_store_tree_index(RawStoreTreeKind::Ref)]
+                .closed,
+            last_ref_key: [0; 40],
+            has_ref_key: false,
         })
     }
 
@@ -2595,6 +2667,16 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             } else {
                 None
             };
+        let next_expected_current_ref_entries =
+            if current && page.kind() == RawStoreTreeKind::Ref && page.level() == 0 {
+                Some(
+                    self.expected_current_ref_entries
+                        .checked_add(u64::from(page.entry_count()))
+                        .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?,
+                )
+            } else {
+                None
+            };
         self.claim_page(
             page.self_offset(),
             page.segment_generation(),
@@ -2609,6 +2691,9 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         }
         if let Some(next) = next_expected_current_object_records {
             self.expected_current_object_records = next;
+        }
+        if let Some(next) = next_expected_current_ref_entries {
+            self.expected_current_ref_entries = next;
         }
         Ok(())
     }
@@ -2804,6 +2889,55 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         Ok(())
     }
 
+    pub fn observe_current_ref_binding(
+        &mut self,
+        reference: RawStoreWalkedRefEntry,
+        object: RawStoreWalkedObjectEntry,
+    ) -> Result<(), RawStoreFormatError> {
+        let ref_index = raw_store_tree_index(RawStoreTreeKind::Ref);
+        let object_index = raw_store_tree_index(RawStoreTreeKind::Object);
+        let key = reference.tree_key();
+        let next_observed = self
+            .observed_current_ref_bindings
+            .checked_add(1)
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        if !self.selected_transaction
+            || self.current_ref_bindings_closed
+            || !self.current_trees[object_index].closed
+            || !self.current_object_records_closed
+            || !self.object_merge_closed
+            || next_observed > self.expected_current_ref_entries
+            || reference.root() != self.current_trees[ref_index].root
+            || object.root() != self.current_trees[object_index].root
+            || reference.object_id() != object.object_id()
+            || self.has_ref_key
+                && compare_tree_keys(RawStoreTreeKind::Ref, &self.last_ref_key, &key)
+                    != core::cmp::Ordering::Less
+        {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        self.observed_current_ref_bindings = next_observed;
+        self.last_ref_key = key;
+        self.has_ref_key = true;
+        Ok(())
+    }
+
+    pub fn close_current_ref_bindings(&mut self) -> Result<(), RawStoreFormatError> {
+        let ref_index = raw_store_tree_index(RawStoreTreeKind::Ref);
+        let object_index = raw_store_tree_index(RawStoreTreeKind::Object);
+        if self.current_ref_bindings_closed
+            || !self.current_trees[ref_index].closed
+            || !self.current_trees[object_index].closed
+            || !self.current_object_records_closed
+            || !self.object_merge_closed
+            || self.observed_current_ref_bindings != self.expected_current_ref_entries
+        {
+            return Err(RawStoreFormatError::IncompletePhysicalPageClaims);
+        }
+        self.current_ref_bindings_closed = true;
+        Ok(())
+    }
+
     fn mark_object_record_merged(
         &mut self,
         header: RawStoreObjectHeaderView<'_>,
@@ -2888,6 +3022,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             || self.current_trees.iter().any(|tree| !tree.closed)
             || !self.current_object_records_closed
             || !self.object_merge_closed
+            || !self.current_ref_bindings_closed
         {
             return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
         }
@@ -4124,6 +4259,130 @@ impl Default for RawStoreTreeClosureVerifier {
     }
 }
 
+/// Bounded authenticated lookup of one exact entry in an already closed Object tree.
+///
+/// The full-tree closure remains the source of separator/range completeness. This verifier only
+/// replays the unique root-to-leaf digest path, so each Ref entry costs at most eight page reads
+/// and no capacity-sized cache.
+#[cfg(feature = "raw-store-format")]
+pub struct RawStoreObjectLookupVerifier {
+    root: RawStoreRootPair,
+    object_id: [u8; 32],
+    committed_capacity_bytes: u64,
+    pending: Option<RawStoreTreePageRequest>,
+    expected_level: Option<u8>,
+    finished: bool,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreObjectLookupVerifier {
+    pub fn new(
+        tree: RawStoreTreeClosure,
+        object_id: [u8; 32],
+        committed_capacity_bytes: u64,
+    ) -> Result<Self, RawStoreFormatError> {
+        let mut key = [0u8; 40];
+        key[8..].copy_from_slice(&object_id);
+        let root = RawStoreRootPair {
+            offset: tree.root_offset(),
+            digest: tree.root_digest(),
+        };
+        if tree.kind() != RawStoreTreeKind::Object
+            || digest_is_zero(&object_id)
+            || !offset_digest_pair_is_valid(
+                root.offset(),
+                root.digest(),
+                committed_capacity_bytes,
+                false,
+            )
+        {
+            return Err(RawStoreFormatError::InvalidRoot);
+        }
+        if compare_tree_keys(RawStoreTreeKind::Object, &key, &tree.first_key())
+            == core::cmp::Ordering::Less
+            || compare_tree_keys(RawStoreTreeKind::Object, &key, &tree.last_key())
+                == core::cmp::Ordering::Greater
+        {
+            return Err(RawStoreFormatError::TreeLookupNotFound);
+        }
+        Ok(Self {
+            root,
+            object_id,
+            committed_capacity_bytes,
+            pending: Some(RawStoreTreePageRequest {
+                offset: root.offset(),
+                digest: root.digest(),
+            }),
+            expected_level: None,
+            finished: false,
+        })
+    }
+
+    pub fn next_request(&self) -> Result<Option<RawStoreTreePageRequest>, RawStoreFormatError> {
+        if self.finished {
+            return Ok(None);
+        }
+        self.pending
+            .map(Some)
+            .ok_or(RawStoreFormatError::TreeLookupWrongState)
+    }
+
+    pub fn consume(
+        &mut self,
+        page: &[u8],
+    ) -> Result<Option<RawStoreWalkedObjectEntry>, RawStoreFormatError> {
+        if self.finished {
+            return Err(RawStoreFormatError::TreeLookupWrongState);
+        }
+        let expected = self
+            .pending
+            .ok_or(RawStoreFormatError::TreeLookupWrongState)?;
+        let view = RawStoreTreePageView::parse(page, self.committed_capacity_bytes)?;
+        if view.kind() != RawStoreTreeKind::Object
+            || view.self_offset() != expected.offset()
+            || !constant_time_eq::constant_time_eq_32(&view.page_digest(), &expected.digest())
+            || self
+                .expected_level
+                .is_some_and(|expected_level| view.level() != expected_level)
+        {
+            return Err(RawStoreFormatError::TreeLookupOutOfOrder);
+        }
+
+        let mut key = [0u8; 40];
+        key[8..].copy_from_slice(&self.object_id);
+        let entry_index = (0..view.entry_count() as usize).find(|index| {
+            compare_tree_keys(RawStoreTreeKind::Object, view.entry(*index), &key)
+                != core::cmp::Ordering::Less
+        });
+        let Some(entry_index) = entry_index else {
+            return Err(RawStoreFormatError::TreeLookupNotFound);
+        };
+        let entry = view.entry(entry_index);
+        if view.level() != 0 {
+            self.pending = Some(RawStoreTreePageRequest {
+                offset: read_u64(entry, 40),
+                digest: read_array(entry, 48),
+            });
+            self.expected_level = Some(view.level() - 1);
+            return Ok(None);
+        }
+        if compare_tree_keys(RawStoreTreeKind::Object, entry, &key) != core::cmp::Ordering::Equal {
+            return Err(RawStoreFormatError::TreeLookupNotFound);
+        }
+
+        self.pending = None;
+        self.finished = true;
+        Ok(Some(RawStoreWalkedObjectEntry {
+            root: self.root,
+            object_id: read_array(entry, 8),
+            header_offset: read_u64(entry, 40),
+            payload_bytes: read_u64(entry, 48),
+            record_pages: read_u32(entry, 56),
+            header_digest: read_array(entry, 64),
+        }))
+    }
+}
+
 fn validate_session_facts(
     state: RawStoreSessionState,
     session_sequence: u64,
@@ -4579,6 +4838,21 @@ mod tests {
         let payload_pages = core::cmp::max(1, payload_bytes.div_ceil(RAW_STORE_PAGE_BYTES as u64));
         put_u32(&mut entry, 56, (1 + payload_pages) as u32);
         entry[64..96].copy_from_slice(&header_digest);
+        entry
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    fn ref_entry(
+        domain_id: u64,
+        ref_key: [u8; 32],
+        object_id: [u8; 32],
+        ref_sequence: u64,
+    ) -> [u8; 80] {
+        let mut entry = [0u8; 80];
+        put_u64(&mut entry, 0, domain_id);
+        entry[8..40].copy_from_slice(&ref_key);
+        entry[40..72].copy_from_slice(&object_id);
+        put_u64(&mut entry, 72, ref_sequence);
         entry
     }
 
@@ -5761,6 +6035,7 @@ mod tests {
         let current_allocation_offset = RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64;
         let base_allocation_offset = current_allocation_offset + RAW_STORE_PAGE_BYTES as u64;
         let object_tree_offset = base_allocation_offset + RAW_STORE_PAGE_BYTES as u64;
+        let ref_tree_offset = object_tree_offset + RAW_STORE_PAGE_BYTES as u64;
         let transaction_offset = RAW_STORE_ARENA_OFFSET + 5 * RAW_STORE_PAGE_BYTES as u64;
         let object_header_offset = RAW_STORE_ARENA_OFFSET + 10 * RAW_STORE_PAGE_BYTES as u64;
 
@@ -5785,7 +6060,7 @@ mod tests {
                 if index == 0 { 2 } else { 1 },
             );
             let (state, live, charged) = if index == 0 {
-                (RawStoreSegmentState::Active, 6, 7)
+                (RawStoreSegmentState::Active, 7, 8)
             } else {
                 (RawStoreSegmentState::Free, 0, 1)
             };
@@ -5835,6 +6110,13 @@ mod tests {
             None,
             &exact_object_entry(object_id, object_header_offset, 16, object_header_digest),
         );
+        let ref_tree_page = tree_page_at(
+            RawStoreTreeKind::Ref,
+            0,
+            ref_tree_offset,
+            None,
+            &ref_entry(7, [0x41; 32], object_id, 1),
+        );
 
         let current_allocation_root = RawStoreRootPair {
             offset: current_allocation_offset,
@@ -5847,6 +6129,10 @@ mod tests {
         let object_root = RawStoreRootPair {
             offset: object_tree_offset,
             digest: read_array(&object_tree_page, RAW_STORE_PAGE_DIGEST_OFFSET),
+        };
+        let ref_root = RawStoreRootPair {
+            offset: ref_tree_offset,
+            digest: read_array(&ref_tree_page, RAW_STORE_PAGE_DIGEST_OFFSET),
         };
         let write_set = [
             (
@@ -5872,7 +6158,9 @@ mod tests {
         base.allocation_root_digest = base_allocation_root.digest();
         base.object_root_offset = 0;
         base.object_root_digest = [0; 32];
-        base.charged_bytes = 17 * RAW_STORE_PAGE_BYTES as u64;
+        base.ref_root_offset = ref_root.offset();
+        base.ref_root_digest = ref_root.digest();
+        base.charged_bytes = 18 * RAW_STORE_PAGE_BYTES as u64;
         let base_anchor_page = base.encode().unwrap();
         let mut proposed = RawStoreAnchor {
             anchor_generation: 3,
@@ -5883,7 +6171,7 @@ mod tests {
             allocation_root_digest: current_allocation_root.digest(),
             object_root_offset: object_root.offset(),
             object_root_digest: object_root.digest(),
-            charged_bytes: 21 * RAW_STORE_PAGE_BYTES as u64,
+            charged_bytes: 22 * RAW_STORE_PAGE_BYTES as u64,
             ..base
         };
         let transaction_page = transaction_page(
@@ -5925,6 +6213,10 @@ mod tests {
             walk_single_tree_page(RawStoreTreeKind::Allocation, &base_allocation_page);
         ledger.observe_tree_page(walked_base_allocation).unwrap();
         ledger.close_tree(base_allocation_closure).unwrap();
+        let (walked_ref, ref_closure) =
+            walk_single_tree_page(RawStoreTreeKind::Ref, &ref_tree_page);
+        let reference = walked_ref.ref_entry(0).unwrap();
+        ledger.observe_tree_page(walked_ref).unwrap();
         let (walked_object, object_closure) =
             walk_single_tree_page(RawStoreTreeKind::Object, &object_tree_page);
         let object_entry = walked_object.object_entry(0).unwrap();
@@ -5947,6 +6239,33 @@ mod tests {
             .unwrap();
         assert_eq!(merge.next_record().unwrap(), None);
         ledger.close_object_merge(merge.finish().unwrap()).unwrap();
+        let mut object_lookup = RawStoreObjectLookupVerifier::new(
+            object_closure,
+            reference.object_id(),
+            proposed.committed_capacity_bytes,
+        )
+        .unwrap();
+        let lookup_request = object_lookup.next_request().unwrap().unwrap();
+        assert_eq!(lookup_request.offset(), object_tree_offset);
+        let looked_up_object = object_lookup.consume(&object_tree_page).unwrap().unwrap();
+        assert_eq!(
+            ledger.close_current_ref_bindings(),
+            Err(RawStoreFormatError::IncompletePhysicalPageClaims)
+        );
+        let wrong_reference = RawStoreWalkedRefEntry {
+            object_id: [0x91; 32],
+            ..reference
+        };
+        assert_eq!(
+            ledger.observe_current_ref_binding(wrong_reference, looked_up_object),
+            Err(RawStoreFormatError::PhysicalPageClaimMismatch)
+        );
+        assert_eq!(ledger.observed_current_ref_bindings, 0);
+        ledger
+            .observe_current_ref_binding(reference, looked_up_object)
+            .unwrap();
+        ledger.close_tree(ref_closure).unwrap();
+        ledger.close_current_ref_bindings().unwrap();
 
         let mut verifier = RawStorePhysicalWriteSetVerifier::new(&ledger, selected).unwrap();
         let allocation_request = verifier.next_request().unwrap().unwrap();
@@ -6396,6 +6715,84 @@ mod tests {
         assert_eq!(closure.leaf_count(), 2);
         assert_eq!(closure.first_key(), first_entry[..40]);
         assert_eq!(closure.last_key(), second_entry[..40]);
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn object_lookup_follows_one_authenticated_path_and_rejects_missing_keys() {
+        const CAPACITY: u64 = 16 * 1024 * 1024;
+        let root_offset = RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64;
+        let first_offset = root_offset + RAW_STORE_PAGE_BYTES as u64;
+        let second_offset = first_offset + RAW_STORE_PAGE_BYTES as u64;
+        let first_entry = object_entry(1, root_offset + 0x8000, 0);
+        let second_entry = object_entry(3, root_offset + 0xa000, 0);
+        let second = tree_page_at(
+            RawStoreTreeKind::Object,
+            0,
+            second_offset,
+            None,
+            &second_entry,
+        );
+        let second_digest = read_array(&second, RAW_STORE_PAGE_DIGEST_OFFSET);
+        let first = tree_page_at(
+            RawStoreTreeKind::Object,
+            0,
+            first_offset,
+            Some((second_offset, second_digest)),
+            &first_entry,
+        );
+        let first_digest = read_array(&first, RAW_STORE_PAGE_DIGEST_OFFSET);
+        let mut root_entries = [0u8; 160];
+        root_entries[..80].copy_from_slice(&internal_entry(
+            &first_entry[..40],
+            first_offset,
+            first_digest,
+        ));
+        root_entries[80..].copy_from_slice(&internal_entry(
+            &second_entry[..40],
+            second_offset,
+            second_digest,
+        ));
+        let root = tree_page_at(
+            RawStoreTreeKind::Object,
+            1,
+            root_offset,
+            None,
+            &root_entries,
+        );
+        let root_digest = read_array(&root, RAW_STORE_PAGE_DIGEST_OFFSET);
+        let mut walk = Box::new(RawStoreTreeClosureVerifier::new());
+        walk.begin(RawStoreTreeKind::Object, root_offset, root_digest, CAPACITY)
+            .unwrap();
+        walk.consume(&root).unwrap();
+        walk.consume(&first).unwrap();
+        walk.consume(&second).unwrap();
+        let closure = walk.finish().unwrap();
+
+        let mut lookup = RawStoreObjectLookupVerifier::new(closure, [3; 32], CAPACITY).unwrap();
+        let root_request = lookup.next_request().unwrap().unwrap();
+        assert_eq!(root_request.offset(), root_offset);
+        assert_eq!(
+            lookup.consume(&first),
+            Err(RawStoreFormatError::TreeLookupOutOfOrder)
+        );
+        assert_eq!(lookup.next_request().unwrap(), Some(root_request));
+        assert_eq!(lookup.consume(&root).unwrap(), None);
+        assert_eq!(
+            lookup.next_request().unwrap().unwrap().offset(),
+            second_offset
+        );
+        let found = lookup.consume(&second).unwrap().unwrap();
+        assert_eq!(found.object_id(), [3; 32]);
+        assert_eq!(found.root().offset(), root_offset);
+        assert_eq!(lookup.next_request().unwrap(), None);
+
+        let mut missing = RawStoreObjectLookupVerifier::new(closure, [2; 32], CAPACITY).unwrap();
+        missing.consume(&root).unwrap();
+        assert_eq!(
+            missing.consume(&second),
+            Err(RawStoreFormatError::TreeLookupNotFound)
+        );
     }
 
     #[cfg(feature = "raw-store-format")]

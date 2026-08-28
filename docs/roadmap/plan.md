@@ -3246,9 +3246,11 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   merged位和三类计数拒绝跳过/重放。第五切片已从这个完成态ledger按物理offset重建canonical write-set：
   新segment header消费inventory digest，current-only tree按exact kind/offset/generation重读，new record只重读
   header并从认证digest表原子加入payload pairs；不增manifest、不读取payload内容，错误request与count不足均
-  零推进，最终仍与selected transaction count/digest全等。formatter generation 1可完成physical-page closure；
-  下一切片闭合Ref/Object悬空关系与Receipt/transaction exact关系，随后才把write-set closure和逐段live exact
-  联合成普通generation physical closure。
+  零推进，最终仍与selected transaction count/digest全等。第六切片已实现Ref/Object悬空关系：root-bound
+  Ref entry逐项驱动current Object closure上的最多八层exact digest lookup，ledger按typed Ref key严格升序和
+  actual leaf entry count拒绝悬空、跳过、重放与跨root fact，不建立全量反向索引。formatter generation 1可
+  完成physical-page closure；下一切片闭合Receipt/transaction exact关系，随后才把write-set closure和逐段
+  live exact联合成普通generation physical closure。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

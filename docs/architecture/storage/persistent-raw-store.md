@@ -318,7 +318,14 @@ count/digest的中间closure；它不是mount Ready，也不能绕过后续Ref/O
 
 ref/receipt也不建立全量反向索引。current Ref leaf逐entry用current Object root执行有界B+tree lookup，证明
 RawObjectId存在；这是固定深度scratch、最坏`O(ref_count * tree_height)`的M1选择，后续缓存只能优化I/O，
-不能改变证明结果。ObjectPut/RefCAS transaction还必须在current Receipt tree找到同domain/operation id的
+不能改变证明结果。共享核心现已实现这条路径：lookup只接受完整Object tree closure，从exact root
+offset/digest开始，每层按typed key comparator选择唯一separator并要求child level严格减一，最多读取八页；
+成功只签发绑定同一Object root的entry fact。physical ledger同时统计全部current Ref leaf entry，按
+`(StoreDomainId, RefKey)`严格升序逐项消费root-bound Ref fact与Object lookup fact，要求target id全等、数量
+无缺口，并且Object record/header merge已经关闭；Ref walker每产出一个leaf即可立即完成这些lookup，不要求
+保留全量entry或再走第二遍。跳过、重放、跨root fact或悬空target都不能关闭关系门。
+
+ObjectPut/RefCAS transaction还必须在current Receipt tree找到同domain/operation id的
 exact request digest、operation kind与current anchor generation；系统级Open/Close/Grow/Clean/Reclaim不
 伪造业务receipt。完成这些关系门、write-set摘要与逐segment `observed_live == expected_live`以后，普通
 generation才有资格产生physical-page closure，之后上层mount状态机才能继续session recovery/open，而非
@@ -335,8 +342,8 @@ payload digest和末页zero tail，最后只对真实payload bytes复算RawObjec
 
 上述header/record verifier现已进入共享格式核心并保持失败零推进；它返回绑定header offset/digest、segment
 generation、object id、actual payload/page count与created generation的data fact。mount physical ledger已经
-把Object entry、header record slots及transaction write-set联合起来，但Ref/Object和Receipt/transaction
-关系仍未闭合，因此当前实现仍不能发布对象可读或mount Ready。
+把Object entry、header record slots、Ref/Object有界存在性及transaction write-set联合起来，但
+Receipt/transaction关系仍未闭合，因此当前实现仍不能发布对象可读或mount Ready。
 
 object/ref/receipt/index page均按domain与record计费。immutable object可被多个domain ref共享，但物理
 bytes只计一次SYSTEM object pool；各domain另计logical retained reference。用户UI的system/others/own
