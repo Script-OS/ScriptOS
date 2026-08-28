@@ -3291,9 +3291,14 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   每个current entry在existing/new分类后读取并strict解析exact object header，用同一fact同时登记连续
   header/payload物理槽与merge归属；不预读payload内容，也不建立全量对象索引。current header计数、两侧tree
   closure、逐段generation/live预算及merge closure全部闭合后，root仍以`MountClosureUnavailable`失败并scrub
-  ledger；current/base Ref/Receipt、悬空Ref lookup、transaction receipt、write-set和BootSession尚未闭合。
-  下一原子切片从Ref/Receipt关系继续复用受权read scheduler；不能重建第二套ledger或把Object前缀当作mount
-  Ready证据。
+  ledger。第十六切片关闭Ref/Receipt关系：current Ref walker用一页4 KiB稳定副本保留leaf facts，每条Ref都从
+  已闭合current Object root启动最多八层exact digest lookup，只有全部object id存在且entry数与tree closure
+  全等才关闭ref-binding；base Ref异根只补physical union，同根不重读。current Receipt walker同样只保留一页
+  和唯一matching entry，业务transaction必须在完整tree closure后由ledger重核domain/operation/request/
+  generation以及current/base root变化；非业务transaction保持root不变，异根不会被receipt entry洗白。base
+  Receipt异根也完整遍历。当前root随后仍以`MountClosureUnavailable`失败并scrub ledger；physical write-set、
+  最终逐段live exact和BootSession尚未闭合。下一原子切片直接用同一ledger驱动canonical write-set replay和
+  `finish_generation`，不能另建manifest或把关系闭包单独当作mount Ready。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

@@ -1,10 +1,11 @@
 //! C3 persistent raw-store root artifact boundary.
 //!
 //! This target artifact proves the exact Native entry contract, acquires the two owner-local block
-//! buffers from SYSTEM MM, observes the live normal namespace and admits both anchors plus the
-//! reserved prefix through the authorized block Endpoint. It deliberately publishes a typed boot
-//! failure until tree closure and durable BootSession recovery are complete; early format
-//! admission is not mount readiness.
+//! buffers from SYSTEM MM, then drives anchor, reserved-prefix, allocation, transaction,
+//! current/base object, Ref and Receipt admission through the authorized block Endpoint and the
+//! shared physical ledger. It deliberately publishes a typed boot failure until write-set closure
+//! and durable BootSession recovery are complete; every admitted prefix remains short of mount
+//! readiness.
 
 #![cfg_attr(target_os = "scriptos", no_std)]
 #![cfg_attr(target_os = "scriptos", no_main)]
@@ -45,12 +46,14 @@ use shared::{
     raw_store::{
         bind_selected_raw_store_transaction, select_newest_anchor,
         RawStoreAllocationClosureVerifier, RawStoreFormatError, RawStoreGeometry,
-        RawStoreMergedObjectEntry, RawStoreObjectHeaderView, RawStoreObjectMergeVerifier,
-        RawStorePhysicalPageLedger, RawStoreReservedPrefixVerifier, RawStoreRootPair,
-        RawStoreSegmentPageLedger, RawStoreSelectedTransaction, RawStoreTreeClosureVerifier,
-        RawStoreTreeKind, RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET,
-        RAW_STORE_ARENA_OFFSET, RAW_STORE_PAGE_BYTES, RAW_STORE_RESERVED_PREFIX_OFFSET,
-        RAW_STORE_SEGMENT_BYTES, RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES,
+        RawStoreMergedObjectEntry, RawStoreObjectHeaderView, RawStoreObjectLookupVerifier,
+        RawStoreObjectMergeVerifier, RawStorePhysicalPageLedger, RawStoreReservedPrefixVerifier,
+        RawStoreRootPair, RawStoreSegmentPageLedger, RawStoreSelectedTransaction,
+        RawStoreTransactionOperation, RawStoreTreeClosure, RawStoreTreeClosureVerifier,
+        RawStoreTreeKind, RawStoreWalkedObjectEntry, RawStoreWalkedReceiptEntry,
+        RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET, RAW_STORE_ARENA_OFFSET,
+        RAW_STORE_PAGE_BYTES, RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES,
+        RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES,
     },
     system_boot::{
         raw_store_block_endpoint_handle, raw_store_boot_clock_handle, raw_store_failure_digest,
@@ -317,15 +320,37 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
                 )
             });
         }
-        verify_object_closure(geometry, read_buffer, selected, &mut physical).unwrap_or_else(
+        let current_object_tree =
+            verify_object_closure(geometry, read_buffer, selected, &mut physical).unwrap_or_else(
+                |_| {
+                    fail_before_ready(
+                        RawStoreBootstrapFailureStage::ObjectClosure,
+                        KernelStatus::InvalidDescriptor,
+                    )
+                },
+            );
+        verify_ref_relations(
+            geometry,
+            read_buffer,
+            selected,
+            current_object_tree,
+            &mut physical,
+        )
+        .unwrap_or_else(|_| {
+            fail_before_ready(
+                RawStoreBootstrapFailureStage::RelationClosure,
+                KernelStatus::InvalidDescriptor,
+            )
+        });
+        verify_receipt_relation(geometry, read_buffer, selected, &mut physical).unwrap_or_else(
             |_| {
                 fail_before_ready(
-                    RawStoreBootstrapFailureStage::ObjectClosure,
+                    RawStoreBootstrapFailureStage::RelationClosure,
                     KernelStatus::InvalidDescriptor,
                 )
             },
         );
-        // The remaining Ref/Receipt relations and physical write-set are the next mount slices.
+        // The physical write-set and BootSession transition are the next mount slices.
         // Dropping the ledger here scrubs the exact segment prefix before the typed failure.
         drop(physical);
     }
@@ -374,7 +399,7 @@ fn verify_object_closure(
     read_buffer: RawHandle,
     selected: RawStoreSelectedTransaction<'_>,
     physical: &mut RawStorePhysicalPageLedger<'_>,
-) -> Result<(), RawStoreFormatError> {
+) -> Result<Option<RawStoreTreeClosure>, RawStoreFormatError> {
     let current_root = selected
         .transaction()
         .proposed_root(RawStoreTreeKind::Object);
@@ -415,7 +440,7 @@ fn verify_object_closure_with_walkers(
     same_root: bool,
     current_walker: &mut RawStoreTreeClosureVerifier,
     base_walker: &mut RawStoreTreeClosureVerifier,
-) -> Result<(), RawStoreFormatError> {
+) -> Result<Option<RawStoreTreeClosure>, RawStoreFormatError> {
     let capacity = selected.anchor().committed_capacity_bytes;
     if !current_root.is_empty() {
         current_walker.begin(
@@ -438,6 +463,7 @@ fn verify_object_closure_with_walkers(
     let mut current_closed = current_root.is_empty();
     let mut base_closed = base_root.is_empty();
     let mut current_remaining = 0usize;
+    let mut current_closure = None;
 
     while !current_closed {
         if current_remaining == 0 {
@@ -449,8 +475,9 @@ fn verify_object_closure_with_walkers(
                 &mut merge,
                 true,
             )? {
-                Some(entries) => current_remaining = entries,
-                None => {
+                ObjectTreeAdvance::Leaf(entries) => current_remaining = entries,
+                ObjectTreeAdvance::Closed(closure) => {
+                    current_closure = Some(closure);
                     current_closed = true;
                     if same_root {
                         base_closed = true;
@@ -481,8 +508,8 @@ fn verify_object_closure_with_walkers(
                 &mut merge,
                 false,
             )? {
-                Some(_) => {}
-                None => base_closed = true,
+                ObjectTreeAdvance::Leaf(_) => {}
+                ObjectTreeAdvance::Closed(_) => base_closed = true,
             }
         }
     }
@@ -499,12 +526,19 @@ fn verify_object_closure_with_walkers(
             &mut merge,
             false,
         )? {
-            Some(_) => {}
-            None => base_closed = true,
+            ObjectTreeAdvance::Leaf(_) => {}
+            ObjectTreeAdvance::Closed(_) => base_closed = true,
         }
     }
     let closure = merge.finish()?;
-    physical.close_object_merge(closure)
+    physical.close_object_merge(closure)?;
+    Ok(current_closure)
+}
+
+#[cfg(target_os = "scriptos")]
+enum ObjectTreeAdvance {
+    Leaf(usize),
+    Closed(RawStoreTreeClosure),
 }
 
 #[cfg(target_os = "scriptos")]
@@ -515,7 +549,7 @@ fn advance_object_tree(
     physical: &mut RawStorePhysicalPageLedger<'_>,
     merge: &mut RawStoreObjectMergeVerifier,
     current: bool,
-) -> Result<Option<usize>, RawStoreFormatError> {
+) -> Result<ObjectTreeAdvance, RawStoreFormatError> {
     while let Some(request) = walker.next_request()? {
         read_page_into_owner_buffer(
             geometry,
@@ -534,7 +568,7 @@ fn advance_object_tree(
             } else {
                 merge.observe_base_leaf(walked)?;
             }
-            return Ok(Some(entries));
+            return Ok(ObjectTreeAdvance::Leaf(entries));
         }
     }
     let closure = walker.finish()?;
@@ -544,7 +578,7 @@ fn advance_object_tree(
     } else {
         merge.close_base(closure)?;
     }
-    Ok(None)
+    Ok(ObjectTreeAdvance::Closed(closure))
 }
 
 #[cfg(target_os = "scriptos")]
@@ -569,6 +603,213 @@ fn consume_merged_object_record(
     )?;
     physical.observe_current_object_record(merged.entry(), header)?;
     physical.observe_object_merge_record(merged, header)
+}
+
+#[cfg(target_os = "scriptos")]
+fn verify_ref_relations(
+    geometry: RawStoreGeometry,
+    read_buffer: RawHandle,
+    selected: RawStoreSelectedTransaction<'_>,
+    current_object_tree: Option<RawStoreTreeClosure>,
+    physical: &mut RawStorePhysicalPageLedger<'_>,
+) -> Result<(), RawStoreFormatError> {
+    let current_root = selected.transaction().proposed_root(RawStoreTreeKind::Ref);
+    let base_root = selected.transaction().base_root(RawStoreTreeKind::Ref);
+    if !current_root.is_empty() {
+        verify_current_ref_tree(
+            geometry,
+            read_buffer,
+            selected.anchor().committed_capacity_bytes,
+            current_root,
+            current_object_tree,
+            physical,
+        )?;
+        physical.close_current_ref_bindings()?;
+    }
+    if !base_root.is_empty() && base_root != current_root {
+        verify_one_tree(
+            geometry,
+            read_buffer,
+            RawStoreTreeKind::Ref,
+            base_root,
+            selected.anchor().committed_capacity_bytes,
+            physical,
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "scriptos")]
+fn verify_current_ref_tree(
+    geometry: RawStoreGeometry,
+    read_buffer: RawHandle,
+    committed_capacity_bytes: u64,
+    root: RawStoreRootPair,
+    current_object_tree: Option<RawStoreTreeClosure>,
+    physical: &mut RawStorePhysicalPageLedger<'_>,
+) -> Result<(), RawStoreFormatError> {
+    // SAFETY: this is the sole serial pre-Ready consumer of the primary journal.
+    let walker = unsafe { &mut *TREE_WALKER.0.get() };
+    *walker = RawStoreTreeClosureVerifier::new();
+    let result = (|| {
+        walker.begin(
+            RawStoreTreeKind::Ref,
+            root.offset(),
+            root.digest(),
+            committed_capacity_bytes,
+        )?;
+        let mut page_copy = [0u8; RAW_STORE_PAGE_BYTES];
+        while let Some(request) = walker.next_request()? {
+            read_page(
+                geometry,
+                read_buffer,
+                request.offset(),
+                &mut page_copy,
+                RawStoreBootstrapFailureStage::RelationRead,
+            );
+            let walked = walker.consume(&page_copy)?;
+            physical.observe_tree_page(walked)?;
+            if walked.view().level() == 0 {
+                let object_tree =
+                    current_object_tree.ok_or(RawStoreFormatError::IncompletePhysicalPageClaims)?;
+                for index in 0..walked.view().entry_count() as usize {
+                    let reference = walked
+                        .ref_entry(index)
+                        .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+                    let object = lookup_current_object(
+                        geometry,
+                        read_buffer,
+                        committed_capacity_bytes,
+                        object_tree,
+                        reference.object_id(),
+                    )?;
+                    physical.observe_current_ref_binding(reference, object)?;
+                }
+            }
+        }
+        physical.close_tree(walker.finish()?)
+    })();
+    *walker = RawStoreTreeClosureVerifier::new();
+    result
+}
+
+#[cfg(target_os = "scriptos")]
+fn lookup_current_object(
+    geometry: RawStoreGeometry,
+    read_buffer: RawHandle,
+    committed_capacity_bytes: u64,
+    object_tree: RawStoreTreeClosure,
+    object_id: [u8; 32],
+) -> Result<RawStoreWalkedObjectEntry, RawStoreFormatError> {
+    let mut lookup =
+        RawStoreObjectLookupVerifier::new(object_tree, object_id, committed_capacity_bytes)?;
+    let mut found = None;
+    while let Some(request) = lookup.next_request()? {
+        read_page_into_owner_buffer(
+            geometry,
+            read_buffer,
+            request.offset(),
+            RawStoreBootstrapFailureStage::RelationRead,
+        );
+        // SAFETY: successful block completion returned custody and the lookup copies the exact
+        // terminal entry before the mapping is reused.
+        if let Some(object) = lookup.consume(unsafe { &*BLOCK_READ_BUFFER.0.get() })? {
+            if found.replace(object).is_some() {
+                return Err(RawStoreFormatError::PhysicalPageClaimDuplicate);
+            }
+        }
+    }
+    found.ok_or(RawStoreFormatError::TreeLookupNotFound)
+}
+
+#[cfg(target_os = "scriptos")]
+fn verify_receipt_relation(
+    geometry: RawStoreGeometry,
+    read_buffer: RawHandle,
+    selected: RawStoreSelectedTransaction<'_>,
+    physical: &mut RawStorePhysicalPageLedger<'_>,
+) -> Result<(), RawStoreFormatError> {
+    let transaction = selected.transaction();
+    let current_root = transaction.proposed_root(RawStoreTreeKind::Receipt);
+    let base_root = transaction.base_root(RawStoreTreeKind::Receipt);
+    let business = matches!(
+        transaction.operation(),
+        RawStoreTransactionOperation::ObjectPut | RawStoreTransactionOperation::RefCompareExchange
+    );
+    let receipt = if current_root.is_empty() {
+        None
+    } else {
+        verify_current_receipt_tree(geometry, read_buffer, selected, current_root, physical)?
+    };
+    if business {
+        physical.observe_transaction_receipt(
+            selected,
+            receipt.ok_or(RawStoreFormatError::IncompletePhysicalPageClaims)?,
+        )?;
+    }
+    if !base_root.is_empty() && base_root != current_root {
+        verify_one_tree(
+            geometry,
+            read_buffer,
+            RawStoreTreeKind::Receipt,
+            base_root,
+            selected.anchor().committed_capacity_bytes,
+            physical,
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "scriptos")]
+fn verify_current_receipt_tree(
+    geometry: RawStoreGeometry,
+    read_buffer: RawHandle,
+    selected: RawStoreSelectedTransaction<'_>,
+    root: RawStoreRootPair,
+    physical: &mut RawStorePhysicalPageLedger<'_>,
+) -> Result<Option<RawStoreWalkedReceiptEntry>, RawStoreFormatError> {
+    // SAFETY: this is the sole serial pre-Ready consumer of the primary journal.
+    let walker = unsafe { &mut *TREE_WALKER.0.get() };
+    *walker = RawStoreTreeClosureVerifier::new();
+    let result = (|| {
+        walker.begin(
+            RawStoreTreeKind::Receipt,
+            root.offset(),
+            root.digest(),
+            selected.anchor().committed_capacity_bytes,
+        )?;
+        let transaction = selected.transaction();
+        let mut matching = None;
+        let mut page_copy = [0u8; RAW_STORE_PAGE_BYTES];
+        while let Some(request) = walker.next_request()? {
+            read_page(
+                geometry,
+                read_buffer,
+                request.offset(),
+                &mut page_copy,
+                RawStoreBootstrapFailureStage::RelationRead,
+            );
+            let walked = walker.consume(&page_copy)?;
+            physical.observe_tree_page(walked)?;
+            if walked.view().level() == 0 {
+                for index in 0..walked.view().entry_count() as usize {
+                    let receipt = walked
+                        .receipt_entry(index)
+                        .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+                    if receipt.domain_id() == transaction.store_domain_id()
+                        && receipt.operation_id() == transaction.operation_id()
+                        && matching.replace(receipt).is_some()
+                    {
+                        return Err(RawStoreFormatError::PhysicalPageClaimDuplicate);
+                    }
+                }
+            }
+        }
+        physical.close_tree(walker.finish()?)?;
+        Ok(matching)
+    })();
+    *walker = RawStoreTreeClosureVerifier::new();
+    result
 }
 
 #[cfg(target_os = "scriptos")]

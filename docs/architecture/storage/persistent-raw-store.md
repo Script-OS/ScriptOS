@@ -155,10 +155,21 @@ existing/new merge归属。mount阶段不预读payload：header内逐页digest�
 但record的连续性、segment generation、created generation、跨role alias与逐段live预算已经闭合。
 
 current tree关闭且实际header数与leaf entry数全等后才能关闭current-record门；base tree也走到closure、全部
-current entry完成分类后，merge closure才进入同一physical ledger。当前entry在这里仍以
-`MountClosureUnavailable`提交typed failure：current/base Ref与Receipt tree、悬空Ref lookup、transaction
-receipt、write-set和BootSession recovery尚未接入，因此还不能进入BootServiceSet manifest。此前所有事实
-都只是联合mount receipt的严格前缀，不得单独解释为mount Ready。
+current entry完成分类后，merge closure才进入同一physical ledger。随后current Ref tree逐页复制到唯一4 KiB
+栈scratch再交walker，因而leaf fact在复用block Buffer执行lookup期间仍然稳定。每个current Ref entry都必须以
+已经闭合的current Object tree closure创建`RawStoreObjectLookupVerifier`，从root开始重读最多八层exact
+offset/digest path并返回同一object id的root-bound entry；不存在、越界、路径摘要漂移或把base-only object
+冒充current对象都会失败。只有current Ref tree closure和实际entry lookup数全等后才关闭ref-binding门；base
+Ref异根随后只为physical current/base union完整遍历，同根由current walk一次关闭双方。
+
+Receipt采用相同的一页稳定副本遍历current tree，但业务transaction的receipt fact必须延迟到完整current tree
+closure之后提交。walker只暂存与`(store_domain_id, operation_id)`精确匹配的一条root-bound entry；B+tree key
+唯一性与本地duplicate门排除第二条，ledger随后再核对request digest、operation kind、anchor generation及
+current/base Receipt root确实发生了业务提交要求的变化。非业务transaction不消费receipt entry，只接受共享
+核心已固定的current/base root不变关系；base异根仍需完整遍历并最终会在联合finish失败。当前entry在Ref和
+Receipt关系闭合后仍以`MountClosureUnavailable`提交typed failure：physical write-set、最终逐段live exact与
+BootSession recovery尚未接入，因此还不能进入BootServiceSet manifest。此前所有事实都只是联合mount
+receipt的严格前缀，不得单独解释为mount Ready。
 
 ### 5.1 只读操作
 
