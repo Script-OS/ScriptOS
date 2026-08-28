@@ -3,9 +3,10 @@
 //! This target artifact proves the exact Native entry contract, acquires the two owner-local block
 //! buffers from SYSTEM MM, then drives anchor, reserved-prefix, allocation, transaction,
 //! current/base object, Ref and Receipt admission through the authorized block Endpoint and the
-//! shared physical ledger through the canonical write-set replay and final physical closure. It
-//! deliberately publishes a typed boot failure until durable BootSession recovery is complete;
-//! the physical closure alone remains short of mount readiness.
+//! shared physical ledger through canonical write-set replay, final physical closure and the
+//! two-Flush BootSession commit. It deliberately publishes a typed boot failure until the durable
+//! proposed generation is promoted into the long-lived service owner; neither the base physical
+//! closure nor the authoring plan alone is mount readiness.
 
 #![cfg_attr(target_os = "scriptos", no_std)]
 #![cfg_attr(target_os = "scriptos", no_main)]
@@ -45,9 +46,10 @@ use shared::{
     },
     raw_store::{
         bind_selected_raw_store_transaction, select_newest_anchor, RawStoreAdmittedGeneration,
-        RawStoreAllocationClosureVerifier, RawStoreFormatError, RawStoreGeometry,
-        RawStoreMergedObjectEntry, RawStoreObjectHeaderView, RawStoreObjectLookupVerifier,
-        RawStoreObjectMergeVerifier, RawStorePhysicalPageLedger, RawStorePhysicalWriteSetVerifier,
+        RawStoreAllocationAuthoringPage, RawStoreAllocationClosureVerifier,
+        RawStoreBootSessionPlan, RawStoreFormatError, RawStoreGeometry, RawStoreMergedObjectEntry,
+        RawStoreObjectHeaderView, RawStoreObjectLookupVerifier, RawStoreObjectMergeVerifier,
+        RawStorePhysicalPageLedger, RawStorePhysicalWriteSetVerifier,
         RawStoreReservedPrefixVerifier, RawStoreRootPair, RawStoreSegmentPageLedger,
         RawStoreSelectedTransaction, RawStoreTransactionOperation, RawStoreTreeClosure,
         RawStoreTreeClosureVerifier, RawStoreTreeKind, RawStoreWalkedObjectEntry,
@@ -60,6 +62,7 @@ use shared::{
         raw_store_memory_endpoint_handle, raw_store_process_self_handle,
         RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, RAW_STORE_BLOCK_READ_PROFILE_KEY,
         RAW_STORE_BLOCK_WRITE_PROFILE_KEY, RAW_STORE_ENTRY_CONTRACT_ID,
+        RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES,
         RAW_STORE_MOUNT_MAX_COMMITTED_CAPACITY_BYTES, RAW_STORE_MOUNT_MAX_SEGMENT_COUNT,
         RAW_STORE_REQUEST_WINDOW_TICKS,
     },
@@ -124,6 +127,13 @@ static SEGMENT_LEDGER: SingleThreadState<
     [RawStoreSegmentPageLedger; RAW_STORE_MOUNT_MAX_SEGMENT_COUNT],
 > = SingleThreadState(UnsafeCell::new(
     [RawStoreSegmentPageLedger::EMPTY; RAW_STORE_MOUNT_MAX_SEGMENT_COUNT],
+));
+
+#[cfg(target_os = "scriptos")]
+static ALLOCATION_AUTHORING: SingleThreadState<
+    [RawStoreAllocationAuthoringPage; RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES],
+> = SingleThreadState(UnsafeCell::new(
+    [RawStoreAllocationAuthoringPage::EMPTY; RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES],
 ));
 
 #[cfg(target_os = "scriptos")]
@@ -261,7 +271,7 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
             )
         });
 
-    let _physical_closure = if selection.anchor().last_transaction_offset == 0 {
+    let admitted = if selection.anchor().last_transaction_offset == 0 {
         physical.finish_formatter().unwrap_or_else(|_| {
             fail_before_ready(
                 RawStoreBootstrapFailureStage::PhysicalClosure,
@@ -358,11 +368,69 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
         })
     };
 
-    let _write_buffer = write_buffer;
+    // SAFETY: the admitted-generation owner still holds the only pre-Ready borrow of the segment
+    // ledger. This distinct metadata scratch is likewise private to the sole root thread.
+    let authoring = unsafe { &mut *ALLOCATION_AUTHORING.0.get() };
+    let plan = admitted.plan_boot_session(authoring).unwrap_or_else(|_| {
+        fail_before_ready(
+            RawStoreBootstrapFailureStage::SessionPlan,
+            KernelStatus::InvalidDescriptor,
+        )
+    });
+    commit_boot_session(geometry, write_buffer, &plan);
     fail_before_ready(
         RawStoreBootstrapFailureStage::MountClosureUnavailable,
         KernelStatus::UnsupportedOperation,
     )
+}
+
+#[cfg(target_os = "scriptos")]
+fn commit_boot_session(
+    geometry: RawStoreGeometry,
+    write_buffer: RawHandle,
+    plan: &RawStoreBootSessionPlan<'_, '_>,
+) {
+    for ordinal in 0..plan.write_set_page_count() {
+        // SAFETY: this is the sole root thread, the provider only receives a scoped ReadBorrowed
+        // view after rendering completes, and the next render cannot occur before terminal reply.
+        let output = unsafe { &mut *BLOCK_WRITE_BUFFER.0.get() };
+        let authored = plan
+            .render_write_set_page(ordinal, output)
+            .unwrap_or_else(|_| {
+                fail_before_ready(
+                    RawStoreBootstrapFailureStage::SessionPlan,
+                    KernelStatus::InvalidDescriptor,
+                )
+            });
+        write_owner_buffer_page(
+            geometry,
+            write_buffer,
+            authored.offset(),
+            RawStoreBootstrapFailureStage::WriteSetWrite,
+        );
+    }
+
+    // SAFETY: no write invocation is live; the transaction bytes remain unchanged until the
+    // terminal provider reply returns the invocation-scoped ReadBorrowed view.
+    unsafe { (&mut *BLOCK_WRITE_BUFFER.0.get()).copy_from_slice(plan.transaction_page()) };
+    write_owner_buffer_page(
+        geometry,
+        write_buffer,
+        plan.transaction_offset(),
+        RawStoreBootstrapFailureStage::TransactionWrite,
+    );
+    flush_block(RawStoreBootstrapFailureStage::DataFlush);
+
+    // SAFETY: the first Flush is terminal and successful. Only now may the sole root thread stage
+    // the exact inactive anchor in the owner mapping.
+    unsafe { (&mut *BLOCK_WRITE_BUFFER.0.get()).copy_from_slice(plan.inactive_anchor_page()) };
+    write_owner_buffer_page(
+        geometry,
+        write_buffer,
+        plan.inactive_anchor_offset(),
+        RawStoreBootstrapFailureStage::AnchorWrite,
+    );
+    flush_block(RawStoreBootstrapFailureStage::AnchorFlush);
 }
 
 #[cfg(target_os = "scriptos")]
@@ -933,17 +1001,7 @@ fn read_page_into_owner_buffer(
     absolute_offset: u64,
     stage: RawStoreBootstrapFailureStage,
 ) {
-    let block_bytes = u64::from(geometry.logical_block_bytes());
-    let end = absolute_offset
-        .checked_add(RAW_STORE_PAGE_BYTES as u64)
-        .unwrap_or_else(|| fail_before_ready(stage, KernelStatus::ResourceExhausted));
-    if absolute_offset % block_bytes != 0 || end > geometry.live_capacity_bytes() {
-        fail_before_ready(stage, KernelStatus::InvalidDescriptor);
-    }
-    let lba = absolute_offset / block_bytes;
-    let block_count = u32::try_from(RAW_STORE_PAGE_BYTES as u64 / block_bytes)
-        .ok()
-        .filter(|count| *count != 0)
+    let (lba, block_count) = page_block_range(geometry, absolute_offset)
         .unwrap_or_else(|| fail_before_ready(stage, KernelStatus::InvalidDescriptor));
     let request = BlockEndpointRequest::read(lba, block_count, 0, buffer)
         .unwrap_or_else(|| fail_before_ready(stage, KernelStatus::AbiRevisionMismatch));
@@ -974,6 +1032,80 @@ fn read_page_into_owner_buffer(
             Err(error) => fail_before_ready(stage, kernel_call_failure_status(error)),
         }
     }
+}
+
+#[cfg(target_os = "scriptos")]
+fn write_owner_buffer_page(
+    geometry: RawStoreGeometry,
+    buffer: RawHandle,
+    absolute_offset: u64,
+    stage: RawStoreBootstrapFailureStage,
+) {
+    let (lba, block_count) = page_block_range(geometry, absolute_offset)
+        .unwrap_or_else(|| fail_before_ready(stage, KernelStatus::InvalidDescriptor));
+    let request = BlockEndpointRequest::write(lba, block_count, 0, buffer)
+        .unwrap_or_else(|| fail_before_ready(stage, KernelStatus::AbiRevisionMismatch));
+    loop {
+        let deadline = service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS).unwrap_or_else(|error| {
+            fail_before_ready(
+                RawStoreBootstrapFailureStage::Clock,
+                kernel_call_failure_status(error),
+            )
+        });
+        match call_block_once(request, deadline) {
+            Ok(reply) if reply.status() == BlockServiceProviderStatus::Success => return,
+            Ok(reply)
+                if matches!(
+                    reply.status(),
+                    BlockServiceProviderStatus::QueueExhausted
+                        | BlockServiceProviderStatus::Cancelled
+                ) =>
+            {
+                yield_once()
+            }
+            Ok(reply) => fail_before_ready(stage, block_provider_failure_status(reply.status())),
+            Err(error) => fail_before_ready(stage, kernel_call_failure_status(error)),
+        }
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn flush_block(stage: RawStoreBootstrapFailureStage) {
+    loop {
+        let deadline = service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS).unwrap_or_else(|error| {
+            fail_before_ready(
+                RawStoreBootstrapFailureStage::Clock,
+                kernel_call_failure_status(error),
+            )
+        });
+        match call_block_once(BlockEndpointRequest::Flush, deadline) {
+            Ok(reply) if reply.status() == BlockServiceProviderStatus::Success => return,
+            Ok(reply)
+                if matches!(
+                    reply.status(),
+                    BlockServiceProviderStatus::QueueExhausted
+                        | BlockServiceProviderStatus::Cancelled
+                ) =>
+            {
+                yield_once()
+            }
+            Ok(reply) => fail_before_ready(stage, block_provider_failure_status(reply.status())),
+            Err(error) => fail_before_ready(stage, kernel_call_failure_status(error)),
+        }
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn page_block_range(geometry: RawStoreGeometry, absolute_offset: u64) -> Option<(u64, u32)> {
+    let block_bytes = u64::from(geometry.logical_block_bytes());
+    let end = absolute_offset.checked_add(RAW_STORE_PAGE_BYTES as u64)?;
+    if absolute_offset % block_bytes != 0 || end > geometry.live_capacity_bytes() {
+        return None;
+    }
+    let block_count = u32::try_from(RAW_STORE_PAGE_BYTES as u64 / block_bytes)
+        .ok()
+        .filter(|count| *count != 0)?;
+    Some((absolute_offset / block_bytes, block_count))
 }
 
 #[cfg(target_os = "scriptos")]
@@ -1066,8 +1198,9 @@ fn describe_namespace() -> BlockNamespaceReply {
             kernel_call_failure_status(error),
         )
     });
-    let invocation = start_block_invocation(BlockEndpointRequest::DescribeNamespace, deadline)
-        .unwrap_or_else(|error| fail_before_ready(stage, kernel_call_failure_status(error)));
+    let (invocation, snapshot_close_error) =
+        start_block_invocation(BlockEndpointRequest::DescribeNamespace, deadline)
+            .unwrap_or_else(|error| fail_before_ready(stage, kernel_call_failure_status(error)));
     let result = take_invocation_result(invocation, deadline).and_then(|envelope| {
         match BlockNamespaceReply::decode(envelope) {
             Ok(reply) => Ok(reply),
@@ -1078,7 +1211,7 @@ fn describe_namespace() -> BlockNamespaceReply {
             Err(_) => Err(KernelCallError::NonCanonicalSuccess),
         }
     });
-    close_invocation_result(invocation, result)
+    finish_block_invocation(invocation, snapshot_close_error, result)
         .unwrap_or_else(|error| fail_before_ready(stage, kernel_call_failure_status(error)))
 }
 
@@ -1087,7 +1220,7 @@ fn call_block_once(
     request: BlockEndpointRequest,
     deadline: AbsoluteDeadline,
 ) -> Result<BlockServiceReply, KernelCallError> {
-    let invocation = start_block_invocation(request, deadline)?;
+    let (invocation, snapshot_close_error) = start_block_invocation(request, deadline)?;
     let result = take_invocation_result(invocation, deadline).and_then(|envelope| {
         match BlockServiceReply::decode(envelope) {
             Ok(reply) => Ok(reply),
@@ -1098,14 +1231,14 @@ fn call_block_once(
             Err(_) => Err(KernelCallError::NonCanonicalSuccess),
         }
     });
-    close_invocation_result(invocation, result)
+    finish_block_invocation(invocation, snapshot_close_error, result)
 }
 
 #[cfg(target_os = "scriptos")]
 fn start_block_invocation(
     request: BlockEndpointRequest,
     deadline: AbsoluteDeadline,
-) -> Result<RawHandle, KernelCallError> {
+) -> Result<(RawHandle, Option<KernelCallError>), KernelCallError> {
     let snapshot = match request.encode_buffer_descriptor(deadline) {
         Some(bytes) => Some(snapshot_control(&bytes)?),
         None if request.attachment_count() == 0 => None,
@@ -1130,9 +1263,22 @@ fn start_block_invocation(
         None => Ok(()),
     };
     match (result, close_result) {
-        (Ok(invocation), Ok(())) => Ok(invocation),
-        (Err(error), _) => Err(error),
-        (Ok(_), Err(error)) => Err(error),
+        (Ok(invocation), close_result) => Ok((invocation, close_result.err())),
+        (Err(error), Ok(())) => Err(error),
+        (Err(_), Err(_)) => Err(KernelCallError::NonCanonicalSuccess),
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn finish_block_invocation<T>(
+    invocation: RawHandle,
+    snapshot_close_error: Option<KernelCallError>,
+    result: Result<T, KernelCallError>,
+) -> Result<T, KernelCallError> {
+    let result = close_invocation_result(invocation, result);
+    match (result, snapshot_close_error) {
+        (Ok(value), None) => Ok(value),
+        (Err(error), _) | (Ok(_), Some(error)) => Err(error),
     }
 }
 

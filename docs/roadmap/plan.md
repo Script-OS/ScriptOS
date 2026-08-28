@@ -3313,7 +3313,15 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   页与exact inactive anchor分成三个阶段，离线formatter对16/64 MiB单leaf/多leaf镜像重新构造、复算write-set
   并完成新anchor/transaction binding。该切片不持有block authority且未改变production failure：下一切片
   才在真实root中按`write-set + transaction -> Flush -> inactive anchor -> Flush`接入Write/Flush和durable
-  receipt，在此之前仍必须返回`MountClosureUnavailable`。
+  receipt，在此之前仍必须返回`MountClosureUnavailable`。第二十切片完成这条真实block执行路径：M1
+  1023-segment ceiling机械导出并纳入Ready contract的exact 26项authoring scratch；root用profile 2
+  ReadBorrowed Buffer逐页写严格有序write-set与transaction，第一次Flush成功后才写inactive anchor，第二次
+  Flush是唯一磁盘线性化点。只有provider明确QueueExhausted/Cancelled才重试，CompletionUnknown及所有其他
+  不确定终结均fail closed；若descriptor snapshot关闭失败但Invocation已创建，仍先settle/TakeResult/Close
+  该调用，禁止遗失可能的设备效果。正式Native package保持零重定位和mapping 3/4，镜像增至552960 bytes，
+  formal host/cross/ELF/debt门通过。当前第二次Flush后仍刻意报告`MountClosureUnavailable`：base ledger尚未
+  原子晋升为proposed service owner，所以下一切片必须先闭合这一内存线性化点，再发布Ready/进入只读服务；
+  不得直接拿旧owner或authoring plan冒充mounted generation。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

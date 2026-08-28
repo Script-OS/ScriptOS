@@ -180,11 +180,19 @@ ledger，供下一代allocation COW/session authoring使用，不能清掉后再
 同样只由`finish_formatter`产生这个owner，其closure使用对应的零transaction/write-set pair。任一失败或owner
 最终drop都会清零exact segment scratch，不能留下部分可复用mount事实。
 
-当前entry取得physical closure后仍以`MountClosureUnavailable`提交typed failure：共享核心已经能从保留
-exact ledger的`RawStoreAdmittedGeneration`生成唯一BootSession Open/RecoverOpen COW计划，但真实block
-Write/Flush执行、durable提交receipt与service owner尚未接入，因此还不能进入BootServiceSet manifest。
-physical closure和authoring plan都只是联合mount receipt的严格前缀，不授权读对象、修改store或发布mount
-Ready。
+当前entry已经从保留exact ledger的`RawStoreAdmittedGeneration`生成唯一BootSession Open/RecoverOpen COW
+计划，并用write Buffer的`ReadBorrowed`投影执行真实block提交：严格offset升序写全部write-set页、写
+transaction、第一次Flush、写exact inactive anchor、第二次Flush。每次Write/Flush只有typed Success才推进；
+仅provider明确返回QueueExhausted或Cancelled时重试同一请求，CompletionUnknown、device error、malformed
+reply、snapshot/invocation关闭不确定或其他kernel错误均在当前阶段失败，不换slot、generation、operation id或
+request digest。若control snapshot关闭失败但Invocation已经创建，root会先等待、TakeResult并关闭该
+Invocation，再报告失败，不能丢弃一个可能产生设备效果的调用。
+
+第二次Flush成功目前仍以`MountClosureUnavailable`提交typed failure：磁盘上的新BootSession已经durable，
+但generation-local physical ledger仍描述base，尚未由同一线性化点晋升成可长期持有的proposed service
+owner。此时不得把authoring plan、旧owner或“Flush调用返回过”单独当成mount Ready。下一切片必须先让
+trusted commit executor原子产生proposed owner（或以等价强度重新验证新generation），再发布Ready并进入
+service循环；不能让每次root重启都只追加RecoverOpen而永远不提供服务。
 
 ### 5.1 只读操作
 
@@ -293,7 +301,9 @@ physical ledger的`RawStoreAdmittedGeneration`和有界metadata scratch，并机
 只能按三个显式阶段消费：先顺序写write-set页，再写transaction并第一次Flush；随后写inactive anchor并
 第二次Flush。前一阶段未成功或效果未知时不得进入后一阶段；只有第二次Flush成功才形成durable
 Open/RecoveredOpen receipt。离线formatter verifier会在单leaf与多leaf镜像上完整构造并复验该计划，但这只
-证明算法闭包，不替代目标设备上的Write/Flush。
+证明算法闭包，不替代目标设备上的Write/Flush。M1 1 GiB package-bound上限对应1023个segment、25个
+Allocation leaf和1个internal root，因此正式root只预留exact 26项authoring metadata scratch；该计数进入
+Ready contract digest，不能退化成按segment数过量预留或无界分配。
 
 authority-free mount admission核心只负责上述第1步的checked geometry、第2步的两页strict parse/选择，
 以及第一个1 MiB中保留前缀的流式全零证明。它接收调用方已经读取的bytes并返回data fact，不持有Endpoint、

@@ -498,9 +498,7 @@ impl Default for RawStoreReservedPrefixVerifier {
 
 #[cfg(feature = "raw-store-format")]
 pub const RAW_STORE_PAGE_DIGEST_DOMAIN: &[u8] = b"ScriptOS RawStore Page v1\0";
-#[cfg(feature = "raw-store-format")]
 pub const RAW_STORE_TREE_HEADER_BYTES: usize = 96;
-#[cfg(feature = "raw-store-format")]
 pub const RAW_STORE_PAGE_DIGEST_OFFSET: usize = RAW_STORE_PAGE_BYTES - 32;
 #[cfg(feature = "raw-store-format")]
 pub const RAW_STORE_TREE_WALK_MAX_PENDING: usize = 337;
@@ -512,10 +510,8 @@ pub const RAW_STORE_OBJECT_HEADER_BYTES: usize = 2144;
 pub const RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES: u64 = 256 * 1024;
 #[cfg(feature = "raw-store-format")]
 pub const RAW_STORE_SEGMENT_HEADER_BYTES: usize = 96;
-#[cfg(feature = "raw-store-format")]
 pub const RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES: usize =
     (RAW_STORE_PAGE_DIGEST_OFFSET - RAW_STORE_TREE_HEADER_BYTES) / 96;
-#[cfg(feature = "raw-store-format")]
 pub const RAW_STORE_TREE_INTERNAL_MAX_ENTRIES: usize =
     (RAW_STORE_PAGE_DIGEST_OFFSET - RAW_STORE_TREE_HEADER_BYTES) / 80;
 #[cfg(feature = "raw-store-format")]

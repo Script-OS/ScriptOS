@@ -93,6 +93,12 @@ pub enum RawStoreBootstrapFailureStage {
     WriteSetRead = 21,
     PhysicalClosure = 22,
     MountClosureUnavailable = 23,
+    SessionPlan = 24,
+    WriteSetWrite = 25,
+    TransactionWrite = 26,
+    DataFlush = 27,
+    AnchorWrite = 28,
+    AnchorFlush = 29,
 }
 
 /// Validate one virtio-rng used-ring element for the single-descriptor queue. Entropy devices may

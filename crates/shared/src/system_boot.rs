@@ -41,7 +41,8 @@ use crate::entropy_source::{
 };
 #[cfg(feature = "boot-handoff")]
 use crate::raw_store::{
-    RAW_STORE_ARENA_OFFSET, RAW_STORE_SEGMENT_BYTES, RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES,
+    RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES, RAW_STORE_ARENA_OFFSET, RAW_STORE_SEGMENT_BYTES,
+    RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES, RAW_STORE_TREE_INTERNAL_MAX_ENTRIES,
 };
 #[cfg(feature = "boot-handoff")]
 use crate::raw_store_service::{
@@ -234,6 +235,19 @@ pub const RAW_STORE_MOUNT_MAX_SEGMENT_COUNT: usize = ((RAW_STORE_MOUNT_MAX_COMMI
 #[cfg(feature = "boot-handoff")]
 pub const RAW_STORE_MOUNT_SEGMENT_LEDGER_BYTES: usize =
     RAW_STORE_MOUNT_MAX_SEGMENT_COUNT * RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES;
+#[cfg(feature = "boot-handoff")]
+const RAW_STORE_MOUNT_MAX_ALLOCATION_LEAF_PAGES: usize =
+    RAW_STORE_MOUNT_MAX_SEGMENT_COUNT.div_ceil(RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES);
+/// Exact metadata-page scratch budget for rewriting the M1 maximum Allocation tree. The current
+/// M1 ceiling needs one internal root above its bounded leaf set.
+#[cfg(feature = "boot-handoff")]
+pub const RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES: usize =
+    RAW_STORE_MOUNT_MAX_ALLOCATION_LEAF_PAGES + 1;
+#[cfg(feature = "boot-handoff")]
+const _: () = assert!(
+    RAW_STORE_MOUNT_MAX_ALLOCATION_LEAF_PAGES > 1
+        && RAW_STORE_MOUNT_MAX_ALLOCATION_LEAF_PAGES <= RAW_STORE_TREE_INTERNAL_MAX_ENTRIES
+);
 pub const RAW_STORE_BLOCK_READ_PROFILE_KEY: BulkBufferProfileKey =
     match BulkBufferProfileKey::new(1) {
         Some(value) => value,
@@ -772,6 +786,7 @@ pub fn raw_store_ready_contract_digest() -> [u8; 32] {
     hasher.update(&RAW_STORE_MOUNT_MAX_COMMITTED_CAPACITY_BYTES.to_le_bytes());
     hasher.update(&(RAW_STORE_MOUNT_MAX_SEGMENT_COUNT as u64).to_le_bytes());
     hasher.update(&(RAW_STORE_MOUNT_SEGMENT_LEDGER_BYTES as u64).to_le_bytes());
+    hasher.update(&(RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES as u64).to_le_bytes());
     hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_ID[0].to_le_bytes());
     hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_ID[1].to_le_bytes());
     hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION.to_le_bytes());
@@ -975,6 +990,7 @@ mod tests {
         {
             assert_eq!(RAW_STORE_MOUNT_MAX_COMMITTED_CAPACITY_BYTES, 1 << 30);
             assert_eq!(RAW_STORE_MOUNT_MAX_SEGMENT_COUNT, 1023);
+            assert_eq!(RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES, 26);
             assert_eq!(RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES, 312);
             assert!(RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES <= 512);
             assert_eq!(
