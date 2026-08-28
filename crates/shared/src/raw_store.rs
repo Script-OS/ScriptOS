@@ -111,7 +111,6 @@ pub enum RawStoreFormatError {
     InvalidPageEntryCount,
     InvalidPagePayload,
     InvalidPageDigest,
-    InvalidSibling,
     InvalidEntryKey,
     InvalidEntryValue,
     TreeWalkWrongState,
@@ -684,8 +683,6 @@ pub struct RawStoreTreePageView<'page> {
     entry_count: u16,
     segment_generation: u64,
     self_offset: u64,
-    right_sibling_offset: u64,
-    right_sibling_digest: [u8; 32],
     payload_bytes: u32,
 }
 
@@ -938,20 +935,8 @@ impl<'page> RawStoreTreePageView<'page> {
         {
             return Err(RawStoreFormatError::InvalidHeader);
         }
-        let right_sibling_offset = read_u64(page, 40);
-        let right_sibling_digest = read_array(page, 48);
-        if level != 0 {
-            if right_sibling_offset != 0 || !digest_is_zero(&right_sibling_digest) {
-                return Err(RawStoreFormatError::InvalidSibling);
-            }
-        } else if !offset_digest_pair_is_valid(
-            right_sibling_offset,
-            right_sibling_digest,
-            committed_capacity_bytes,
-            true,
-        ) || right_sibling_offset == self_offset
-        {
-            return Err(RawStoreFormatError::InvalidSibling);
+        if page[40..80].iter().any(|byte| *byte != 0) {
+            return Err(RawStoreFormatError::NonZeroReserved);
         }
 
         let payload_bytes = read_u32(page, 80);
@@ -999,8 +984,6 @@ impl<'page> RawStoreTreePageView<'page> {
             entry_count,
             segment_generation,
             self_offset,
-            right_sibling_offset,
-            right_sibling_digest,
             payload_bytes,
         })
     }
@@ -1023,14 +1006,6 @@ impl<'page> RawStoreTreePageView<'page> {
 
     pub const fn self_offset(self) -> u64 {
         self.self_offset
-    }
-
-    pub const fn right_sibling(self) -> Option<(u64, [u8; 32])> {
-        if self.right_sibling_offset == 0 {
-            None
-        } else {
-            Some((self.right_sibling_offset, self.right_sibling_digest))
-        }
     }
 
     pub fn payload(self) -> &'page [u8] {
@@ -4973,18 +4948,6 @@ fn encode_raw_store_session_allocation_page(
     )?;
     put_u64(output, 24, segment.segment_generation);
     put_u64(output, 32, page.offset);
-    if page.level == 0
-        && tree_pages
-            .get(page_index + 1)
-            .is_some_and(|next| next.level == 0)
-    {
-        let sibling = tree_pages[page_index + 1];
-        if digest_is_zero(&sibling.digest) {
-            return Err(RawStoreFormatError::InvalidSibling);
-        }
-        put_u64(output, 40, sibling.offset);
-        output[48..80].copy_from_slice(&sibling.digest);
-    }
     put_u32(output, 80, (source_count * entry_bytes) as u32);
     for entry_index in 0..source_count {
         let output_offset = RAW_STORE_TREE_HEADER_BYTES + entry_index * entry_bytes;
@@ -6381,7 +6344,6 @@ pub struct RawStoreTreeClosureVerifier {
     leaf_count: u64,
     first_key: Option<[u8; 40]>,
     last_key: Option<[u8; 40]>,
-    pending_sibling: Option<(u64, [u8; 32])>,
     last_receipt_domain: Option<u64>,
 }
 
@@ -6401,7 +6363,6 @@ impl RawStoreTreeClosureVerifier {
             leaf_count: 0,
             first_key: None,
             last_key: None,
-            pending_sibling: None,
             last_receipt_domain: None,
         }
     }
@@ -6450,7 +6411,6 @@ impl RawStoreTreeClosureVerifier {
         self.leaf_count = 0;
         self.first_key = None;
         self.last_key = None;
-        self.pending_sibling = None;
         self.last_receipt_domain = None;
         Ok(())
     }
@@ -6524,17 +6484,6 @@ impl RawStoreTreeClosureVerifier {
         {
             return Err(RawStoreFormatError::TreeWalkCapacity);
         }
-        if view.level() == 0 && self.leaf_count != 0 {
-            let Some((offset, digest)) = self.pending_sibling else {
-                return Err(RawStoreFormatError::TreeWalkOutOfOrder);
-            };
-            if offset != view.self_offset()
-                || !constant_time_eq::constant_time_eq_32(&digest, &view.page_digest())
-            {
-                return Err(RawStoreFormatError::TreeWalkOutOfOrder);
-            }
-        }
-
         // Every check above is effect-free. The remaining mutation is an infallible replacement
         // of the exact top expectation with its canonical children.
         self.pending_count -= 1;
@@ -6547,7 +6496,6 @@ impl RawStoreTreeClosureVerifier {
             if self.kind == RawStoreTreeKind::Receipt {
                 self.last_receipt_domain = Some(read_u64(&last_key, 0));
             }
-            self.pending_sibling = view.right_sibling();
             self.leaf_count += 1;
         } else {
             for child_index in (0..view.entry_count() as usize).rev() {
@@ -6594,11 +6542,7 @@ impl RawStoreTreeClosureVerifier {
         if !self.active {
             return Err(RawStoreFormatError::TreeWalkWrongState);
         }
-        if self.pending_count != 0
-            || self.pending_sibling.is_some()
-            || self.page_count == 0
-            || self.leaf_count == 0
-        {
+        if self.pending_count != 0 || self.page_count == 0 || self.leaf_count == 0 {
             return Err(RawStoreFormatError::IncompleteTree);
         }
         let closure = RawStoreTreeClosure {
@@ -7109,17 +7053,54 @@ impl RawStoreDomainClaimLeaf<'_> {
     }
 }
 
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy)]
+struct RawStoreTreeCursorFrame {
+    parent: RawStoreTreePageRequest,
+    level: u8,
+    child_index: u16,
+    child: RawStoreTreePageRequest,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreTreeCursorFrame {
+    const EMPTY: Self = Self {
+        parent: RawStoreTreePageRequest {
+            offset: 0,
+            digest: [0; 32],
+        },
+        level: 0,
+        child_index: 0,
+        child: RawStoreTreePageRequest {
+            offset: 0,
+            digest: [0; 32],
+        },
+    };
+}
+
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RawStoreTreeCursorMode {
+    LowerBound,
+    Leftmost,
+    Ascend,
+}
+
 /// Authenticated per-domain claim range and logical-charge verifier.
 ///
-/// It descends once from the already closed current Ref root, follows only the exact leaf sibling
-/// chain needed for the selected internal claim domain, and requires every discovered claim to be
-/// paired with its exact current Object entry before the charge can close.
+/// It descends from the already closed current Ref root and retains a bounded root path. At each
+/// leaf boundary it re-authenticates the nearest parent with a remaining child, then descends that
+/// child's left edge. Every discovered claim must be paired with its exact current Object entry
+/// before the charge can close.
 #[cfg(feature = "raw-store-format")]
 pub struct RawStoreDomainChargeVerifier {
     relation: RawStoreRefRelationClosure,
     domain: RawStoreDomainId,
     pending: Option<RawStoreTreePageRequest>,
     expected_level: Option<u8>,
+    frames: [RawStoreTreeCursorFrame; RAW_STORE_MAX_TREE_LEVEL as usize],
+    frame_count: usize,
+    cursor_mode: RawStoreTreeCursorMode,
     traversal_finished: bool,
     discovered_claims: u64,
     observed_claims: u64,
@@ -7188,6 +7169,9 @@ impl RawStoreDomainChargeVerifier {
             domain,
             pending,
             expected_level: None,
+            frames: [RawStoreTreeCursorFrame::EMPTY; RAW_STORE_MAX_TREE_LEVEL as usize],
+            frame_count: 0,
+            cursor_mode: RawStoreTreeCursorMode::LowerBound,
             traversal_finished,
             discovered_claims: 0,
             observed_claims: 0,
@@ -7232,22 +7216,82 @@ impl RawStoreDomainChargeVerifier {
         let tree_domain_id = self.domain.claim_tree_domain_raw();
         let lower = raw_store_ref_domain_bound(tree_domain_id, false);
         if view.level() != 0 {
-            let child_index = (0..view.entry_count() as usize).find(|index| {
-                compare_tree_keys(RawStoreTreeKind::Ref, view.entry(*index), &lower)
-                    != core::cmp::Ordering::Less
-            });
+            if self.cursor_mode == RawStoreTreeCursorMode::Ascend {
+                let frame_index = self
+                    .frame_count
+                    .checked_sub(1)
+                    .ok_or(RawStoreFormatError::TreeLookupWrongState)?;
+                let frame = self.frames[frame_index];
+                let current_index = usize::from(frame.child_index);
+                if current_index >= view.entry_count() as usize {
+                    return Err(RawStoreFormatError::TreeLookupWrongState);
+                }
+                let current_entry = view.entry(current_index);
+                if frame.parent != expected
+                    || frame.level != view.level()
+                    || read_u64(current_entry, 40) != frame.child.offset()
+                    || !constant_time_eq::constant_time_eq_32(
+                        &read_array(current_entry, 48),
+                        &frame.child.digest(),
+                    )
+                {
+                    return Err(RawStoreFormatError::TreeLookupOutOfOrder);
+                }
+                let next_index = current_index + 1;
+                if next_index < view.entry_count() as usize {
+                    let entry = view.entry(next_index);
+                    let child = RawStoreTreePageRequest {
+                        offset: read_u64(entry, 40),
+                        digest: read_array(entry, 48),
+                    };
+                    self.frames[frame_index].child_index = next_index as u16;
+                    self.frames[frame_index].child = child;
+                    self.pending = Some(child);
+                    self.expected_level = Some(view.level() - 1);
+                    self.cursor_mode = RawStoreTreeCursorMode::Leftmost;
+                } else {
+                    self.frames[frame_index] = RawStoreTreeCursorFrame::EMPTY;
+                    self.frame_count = frame_index;
+                    self.schedule_successor();
+                }
+                return Ok(None);
+            }
+
+            let child_index = match self.cursor_mode {
+                RawStoreTreeCursorMode::LowerBound => {
+                    (0..view.entry_count() as usize).find(|index| {
+                        compare_tree_keys(RawStoreTreeKind::Ref, view.entry(*index), &lower)
+                            != core::cmp::Ordering::Less
+                    })
+                }
+                RawStoreTreeCursorMode::Leftmost => Some(0),
+                RawStoreTreeCursorMode::Ascend => unreachable!("handled above"),
+            };
             let Some(child_index) = child_index else {
-                self.pending = None;
-                self.traversal_finished = true;
+                self.close_traversal();
                 return Ok(None);
             };
+            if self.frame_count >= self.frames.len() {
+                return Err(RawStoreFormatError::TreeWalkCapacity);
+            }
             let entry = view.entry(child_index);
-            self.pending = Some(RawStoreTreePageRequest {
+            let child = RawStoreTreePageRequest {
                 offset: read_u64(entry, 40),
                 digest: read_array(entry, 48),
-            });
+            };
+            self.frames[self.frame_count] = RawStoreTreeCursorFrame {
+                parent: expected,
+                level: view.level(),
+                child_index: child_index as u16,
+                child,
+            };
+            self.frame_count += 1;
+            self.pending = Some(child);
             self.expected_level = Some(view.level() - 1);
             return Ok(None);
+        }
+        if self.cursor_mode == RawStoreTreeCursorMode::Ascend {
+            return Err(RawStoreFormatError::TreeLookupOutOfOrder);
         }
 
         let entry_count = view.entry_count() as usize;
@@ -7265,21 +7309,15 @@ impl RawStoreDomainChargeVerifier {
         if next_discovered > self.relation.object_claim_count() {
             return Err(RawStoreFormatError::InvalidChargedBytes);
         }
-        let (next_pending, traversal_finished) = if end < entry_count {
-            (None, true)
-        } else if let Some((offset, digest)) = view.right_sibling() {
-            (Some(RawStoreTreePageRequest { offset, digest }), false)
-        } else {
-            (None, true)
-        };
-
         for index in start..end {
             raw_store_hash_domain_claim(&mut self.discovered_hasher, view.entry(index));
         }
         self.discovered_claims = next_discovered;
-        self.pending = next_pending;
-        self.expected_level = if traversal_finished { None } else { Some(0) };
-        self.traversal_finished = traversal_finished;
+        if end < entry_count {
+            self.close_traversal();
+        } else {
+            self.schedule_successor();
+        }
         Ok((count != 0).then_some(RawStoreDomainClaimLeaf {
             page: view,
             root: self.relation.ref_root(),
@@ -7287,6 +7325,26 @@ impl RawStoreDomainChargeVerifier {
             start,
             count,
         }))
+    }
+
+    fn schedule_successor(&mut self) {
+        if self.frame_count == 0 {
+            self.close_traversal();
+            return;
+        }
+        let frame = self.frames[self.frame_count - 1];
+        self.pending = Some(frame.parent);
+        self.expected_level = Some(frame.level);
+        self.cursor_mode = RawStoreTreeCursorMode::Ascend;
+        self.traversal_finished = false;
+    }
+
+    fn close_traversal(&mut self) {
+        self.frames.fill(RawStoreTreeCursorFrame::EMPTY);
+        self.frame_count = 0;
+        self.pending = None;
+        self.expected_level = None;
+        self.traversal_finished = true;
     }
 
     pub fn observe_claim_object(
@@ -7333,6 +7391,7 @@ impl RawStoreDomainChargeVerifier {
         let observed_digest = *self.observed_hasher.finalize().as_bytes();
         if !self.traversal_finished
             || self.pending.is_some()
+            || self.frame_count != 0
             || self.discovered_claims != self.observed_claims
             || !constant_time_eq::constant_time_eq_32(&discovered_digest, &observed_digest)
         {
@@ -7955,7 +8014,7 @@ mod tests {
         kind: RawStoreTreeKind,
         level: u8,
         self_offset: u64,
-        right_sibling: Option<(u64, [u8; 32])>,
+        reserved_navigation: Option<(u64, [u8; 32])>,
         entries: &[u8],
     ) -> [u8; RAW_STORE_PAGE_BYTES] {
         let entry_bytes = if level == 0 {
@@ -7973,7 +8032,7 @@ mod tests {
         put_u16(&mut page, 16, RAW_STORE_TREE_HEADER_BYTES as u16);
         put_u64(&mut page, 24, 1);
         put_u64(&mut page, 32, self_offset);
-        if let Some((offset, digest)) = right_sibling {
+        if let Some((offset, digest)) = reserved_navigation {
             put_u64(&mut page, 40, offset);
             page[48..80].copy_from_slice(&digest);
         }
@@ -8374,7 +8433,7 @@ mod tests {
             view.self_offset(),
             RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64
         );
-        assert_eq!(view.right_sibling(), None);
+        assert!(page[40..80].iter().all(|byte| *byte == 0));
         assert_eq!(view.payload(), entries);
         assert_eq!(
             view.page_digest(),
@@ -8400,6 +8459,21 @@ mod tests {
         assert_eq!(
             RawStoreTreePageView::parse(&bad_hash, 16 * 1024 * 1024).unwrap_err(),
             RawStoreFormatError::InvalidPageDigest
+        );
+
+        let obsolete_navigation = tree_page_at(
+            RawStoreTreeKind::Object,
+            0,
+            RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64,
+            Some((
+                RAW_STORE_ARENA_OFFSET + 2 * RAW_STORE_PAGE_BYTES as u64,
+                [0x5a; 32],
+            )),
+            &entries,
+        );
+        assert_eq!(
+            RawStoreTreePageView::parse(&obsolete_navigation, 16 * 1024 * 1024).unwrap_err(),
+            RawStoreFormatError::NonZeroReserved
         );
 
         let mut duplicate = [0u8; 192];
@@ -10638,7 +10712,7 @@ mod tests {
 
     #[cfg(feature = "raw-store-format")]
     #[test]
-    fn anchor_rooted_walk_closes_ranges_levels_and_leaf_siblings() {
+    fn anchor_rooted_walk_closes_ranges_and_levels_from_internal_dag() {
         const CAPACITY: u64 = 16 * 1024 * 1024;
         let root_offset = RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64;
         let first_offset = root_offset + 0x1000;
@@ -10658,7 +10732,7 @@ mod tests {
             RawStoreTreeKind::Object,
             0,
             first_offset,
-            Some((second_offset, second_digest)),
+            None,
             &first_entry,
         );
         let first_digest = read_array(&first, RAW_STORE_PAGE_DIGEST_OFFSET);
@@ -10740,7 +10814,7 @@ mod tests {
             RawStoreTreeKind::Object,
             0,
             first_offset,
-            Some((second_offset, second_digest)),
+            None,
             &first_entry,
         );
         let first_digest = read_array(&first, RAW_STORE_PAGE_DIGEST_OFFSET);
@@ -10809,13 +10883,7 @@ mod tests {
         let claim = ref_entry(domain.claim_tree_domain_raw(), [3; 32], [3; 32], 1);
         let second = tree_page_at(RawStoreTreeKind::Ref, 0, second_offset, None, &claim);
         let second_digest = read_array(&second, RAW_STORE_PAGE_DIGEST_OFFSET);
-        let first = tree_page_at(
-            RawStoreTreeKind::Ref,
-            0,
-            first_offset,
-            Some((second_offset, second_digest)),
-            &business,
-        );
+        let first = tree_page_at(RawStoreTreeKind::Ref, 0, first_offset, None, &business);
         let first_digest = read_array(&first, RAW_STORE_PAGE_DIGEST_OFFSET);
         let mut root_entries = [0u8; 160];
         root_entries[..80].copy_from_slice(&internal_entry(
@@ -10873,7 +10941,9 @@ mod tests {
     fn domain_charge_scans_only_exact_claim_range_and_binds_every_object() {
         const CAPACITY: u64 = 16 * 1024 * 1024;
         let root_offset = RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64;
-        let first_offset = root_offset + RAW_STORE_PAGE_BYTES as u64;
+        let left_internal_offset = root_offset + RAW_STORE_PAGE_BYTES as u64;
+        let right_internal_offset = left_internal_offset + RAW_STORE_PAGE_BYTES as u64;
+        let first_offset = right_internal_offset + RAW_STORE_PAGE_BYTES as u64;
         let second_offset = first_offset + RAW_STORE_PAGE_BYTES as u64;
         let third_offset = second_offset + RAW_STORE_PAGE_BYTES as u64;
         let domain = RawStoreDomainId::new(7).unwrap();
@@ -10903,49 +10973,62 @@ mod tests {
 
         let third = tree_page_at(RawStoreTreeKind::Ref, 0, third_offset, None, &third_claim);
         let third_digest = read_array(&third, RAW_STORE_PAGE_DIGEST_OFFSET);
-        let second = tree_page_at(
-            RawStoreTreeKind::Ref,
-            0,
-            second_offset,
-            Some((third_offset, third_digest)),
-            &second_claim,
-        );
+        let second = tree_page_at(RawStoreTreeKind::Ref, 0, second_offset, None, &second_claim);
         let second_digest = read_array(&second, RAW_STORE_PAGE_DIGEST_OFFSET);
         let mut first_entries = [0u8; 160];
         first_entries[..80].copy_from_slice(&business);
         first_entries[80..].copy_from_slice(&first_claim);
-        let first = tree_page_at(
-            RawStoreTreeKind::Ref,
-            0,
-            first_offset,
-            Some((second_offset, second_digest)),
-            &first_entries,
-        );
+        let first = tree_page_at(RawStoreTreeKind::Ref, 0, first_offset, None, &first_entries);
         let first_digest = read_array(&first, RAW_STORE_PAGE_DIGEST_OFFSET);
-        let mut root_entries = [0u8; 240];
-        root_entries[..80].copy_from_slice(&internal_entry(
+        let mut left_entries = [0u8; 160];
+        left_entries[..80].copy_from_slice(&internal_entry(
             &first_claim[..40],
             first_offset,
             first_digest,
         ));
-        root_entries[80..160].copy_from_slice(&internal_entry(
+        left_entries[80..].copy_from_slice(&internal_entry(
             &second_claim[..40],
             second_offset,
             second_digest,
         ));
-        root_entries[160..].copy_from_slice(&internal_entry(
-            &third_claim[..40],
-            third_offset,
-            third_digest,
+        let left_internal = tree_page_at(
+            RawStoreTreeKind::Ref,
+            1,
+            left_internal_offset,
+            None,
+            &left_entries,
+        );
+        let left_internal_digest = read_array(&left_internal, RAW_STORE_PAGE_DIGEST_OFFSET);
+        let right_entry = internal_entry(&third_claim[..40], third_offset, third_digest);
+        let right_internal = tree_page_at(
+            RawStoreTreeKind::Ref,
+            1,
+            right_internal_offset,
+            None,
+            &right_entry,
+        );
+        let right_internal_digest = read_array(&right_internal, RAW_STORE_PAGE_DIGEST_OFFSET);
+        let mut root_entries = [0u8; 160];
+        root_entries[..80].copy_from_slice(&internal_entry(
+            &second_claim[..40],
+            left_internal_offset,
+            left_internal_digest,
         ));
-        let root = tree_page_at(RawStoreTreeKind::Ref, 1, root_offset, None, &root_entries);
+        root_entries[80..].copy_from_slice(&internal_entry(
+            &third_claim[..40],
+            right_internal_offset,
+            right_internal_digest,
+        ));
+        let root = tree_page_at(RawStoreTreeKind::Ref, 2, root_offset, None, &root_entries);
         let root_digest = read_array(&root, RAW_STORE_PAGE_DIGEST_OFFSET);
         let mut walk = Box::new(RawStoreTreeClosureVerifier::new());
         walk.begin(RawStoreTreeKind::Ref, root_offset, root_digest, CAPACITY)
             .unwrap();
         walk.consume(&root).unwrap();
+        walk.consume(&left_internal).unwrap();
         walk.consume(&first).unwrap();
         walk.consume(&second).unwrap();
+        walk.consume(&right_internal).unwrap();
         walk.consume(&third).unwrap();
         let ref_closure = walk.finish().unwrap();
 
@@ -10993,6 +11076,7 @@ mod tests {
         ));
         assert_eq!(verifier.next_request().unwrap(), Some(root_request));
         assert!(verifier.consume(&root).unwrap().is_none());
+        assert!(verifier.consume(&left_internal).unwrap().is_none());
 
         let first_leaf = verifier.consume(&first).unwrap().unwrap();
         assert_eq!(first_leaf.claim_count(), 1);
@@ -11013,12 +11097,25 @@ mod tests {
             .observe_claim_object(observed_first_claim, first_object_entry)
             .unwrap();
 
+        assert_eq!(
+            verifier.next_request().unwrap().unwrap().offset(),
+            left_internal_offset
+        );
+        assert!(matches!(
+            verifier.consume(&second),
+            Err(RawStoreFormatError::TreeLookupOutOfOrder)
+        ));
+        assert!(verifier.consume(&left_internal).unwrap().is_none());
         let second_leaf = verifier.consume(&second).unwrap().unwrap();
         assert_eq!(second_leaf.claim_count(), 1);
         let observed_second_claim = second_leaf.claim(0).unwrap();
         verifier
             .observe_claim_object(observed_second_claim, second_object_entry)
             .unwrap();
+        assert!(verifier.consume(&left_internal).unwrap().is_none());
+        assert_eq!(verifier.next_request().unwrap(), Some(root_request));
+        assert!(verifier.consume(&root).unwrap().is_none());
+        assert!(verifier.consume(&right_internal).unwrap().is_none());
         assert!(verifier.consume(&third).unwrap().is_none());
         assert_eq!(verifier.next_request().unwrap(), None);
         let charge = verifier.finish().unwrap();
@@ -11038,11 +11135,16 @@ mod tests {
         let mut skipped =
             RawStoreDomainChargeVerifier::new(relation, domain, Some(ref_closure)).unwrap();
         skipped.consume(&root).unwrap();
+        skipped.consume(&left_internal).unwrap();
         let leaf = skipped.consume(&first).unwrap().unwrap();
         skipped
             .observe_claim_object(leaf.claim(0).unwrap(), first_object_entry)
             .unwrap();
+        skipped.consume(&left_internal).unwrap();
         skipped.consume(&second).unwrap();
+        skipped.consume(&left_internal).unwrap();
+        skipped.consume(&root).unwrap();
+        skipped.consume(&right_internal).unwrap();
         skipped.consume(&third).unwrap();
         assert_eq!(
             skipped.finish(),
@@ -11112,7 +11214,7 @@ mod tests {
 
     #[cfg(feature = "raw-store-format")]
     #[test]
-    fn tree_walk_rejects_alias_range_drift_and_missing_sibling() {
+    fn tree_walk_rejects_alias_range_drift_without_leaf_cross_edges() {
         const CAPACITY: u64 = 16 * 1024 * 1024;
         let root_offset = RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64;
         let leaf_offset = root_offset + 0x1000;
@@ -11165,40 +11267,38 @@ mod tests {
             &upper_entry,
         );
         let second_digest = read_array(&second, RAW_STORE_PAGE_DIGEST_OFFSET);
-        let mut sibling_entries = [0u8; 160];
-        sibling_entries[..80].copy_from_slice(&internal_entry(
+        let mut two_leaf_entries = [0u8; 160];
+        two_leaf_entries[..80].copy_from_slice(&internal_entry(
             &leaf_entry[..40],
             leaf_offset,
             leaf_digest,
         ));
-        sibling_entries[80..].copy_from_slice(&internal_entry(
+        two_leaf_entries[80..].copy_from_slice(&internal_entry(
             &upper_entry[..40],
             second_offset,
             second_digest,
         ));
-        let sibling_root = tree_page_at(
+        let two_leaf_root = tree_page_at(
             RawStoreTreeKind::Object,
             1,
             root_offset,
             None,
-            &sibling_entries,
+            &two_leaf_entries,
         );
-        let sibling_root_digest = read_array(&sibling_root, RAW_STORE_PAGE_DIGEST_OFFSET);
+        let two_leaf_root_digest = read_array(&two_leaf_root, RAW_STORE_PAGE_DIGEST_OFFSET);
         let mut verifier = Box::new(RawStoreTreeClosureVerifier::new());
         verifier
             .begin(
                 RawStoreTreeKind::Object,
                 root_offset,
-                sibling_root_digest,
+                two_leaf_root_digest,
                 CAPACITY,
             )
             .unwrap();
-        verifier.consume(&sibling_root).unwrap();
+        verifier.consume(&two_leaf_root).unwrap();
         verifier.consume(&leaf).unwrap();
-        assert_eq!(
-            verifier.consume(&second),
-            Err(RawStoreFormatError::TreeWalkOutOfOrder)
-        );
+        verifier.consume(&second).unwrap();
+        assert_eq!(verifier.finish().unwrap().leaf_count(), 2);
     }
 
     #[cfg(feature = "raw-store-format")]
@@ -11242,13 +11342,7 @@ mod tests {
         let second_offset = first_offset + RAW_STORE_PAGE_BYTES as u64;
         let second_leaf = tree_page_at(RawStoreTreeKind::Receipt, 0, second_offset, None, &second);
         let second_digest = read_array(&second_leaf, RAW_STORE_PAGE_DIGEST_OFFSET);
-        let first_leaf = tree_page_at(
-            RawStoreTreeKind::Receipt,
-            0,
-            first_offset,
-            Some((second_offset, second_digest)),
-            &first,
-        );
+        let first_leaf = tree_page_at(RawStoreTreeKind::Receipt, 0, first_offset, None, &first);
         let first_digest = read_array(&first_leaf, RAW_STORE_PAGE_DIGEST_OFFSET);
         let mut internal = [0u8; 160];
         internal[..80].copy_from_slice(&internal_entry(&first[..40], first_offset, first_digest));

@@ -3206,12 +3206,12 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   半root pair、session漂移、双anchor歧义/历史倒退与保留区缺口。下一子切片先闭合四棵tree的单页
   envelope、digest trailer、固定entry/key/value shape；再以selected anchor为根完成跨页closure和transaction
   对账，不能让一个局部有效page自行成为reachable事实。单页子切片现已完成：shared core严格验证96-byte
-  header、页尾digest、zero tail、level/entry容量、internal child、leaf sibling以及四类key/value固定布局，
+  header、页尾digest、zero tail、level/entry容量、internal child、全零导航保留区以及四类key/value固定布局，
   并拒绝错误kind、重复/倒序key、self child、record page count和receipt reserved漂移；下一门收束为
   anchor-rooted bounded tree walk与transaction binding。tree walk不建立容量相关visited set，而以strict
-  level下降、separator=child exact max、互斥key range、nonempty page和顺序leaf sibling证明cycle/alias
+  level下降、separator=child exact max、互斥key range、nonempty page和internal child全序证明cycle/alias
   不可成立；v1最大49 fanout/level 7导出337项固定pending上限。该walker现已完成并覆盖错序重试零推进、
-  two-leaf正向closure、重复child alias、separator range漂移与缺失sibling。transaction的文档前置审计发现
+  two-leaf正向closure、重复child alias与separator range漂移。transaction的文档前置审计发现
   “完整proposed anchor digest”与anchor内transaction digest构成不可计算哈希环，且无leaf清单的Merkle
   root没有恢复价值；v1已改为绑定目标A/B槽的non-circular proposed-anchor intent digest，以及count+严格
   offset升序pair的流式canonical write-set digest，不新增manifest实体。该624-byte transaction page的
@@ -3406,13 +3406,13 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   一次切换。
 - **Decision（2026-08-29，per-domain charge连续区间）**：`DescribeCapacity`不建立第五棵charge tree，也不
   每次重走全部Ref。它从closed current Ref closure对`domain|2^63`下界做唯一root-to-leaf descent，只沿
-  authenticated leaf sibling链读取该domain的连续claim区间，越过domain立即结束；空区间charge为0。每个
+  root-bound parent cursor读取该domain的连续claim区间，越过domain立即结束；空区间charge为0。每个
   claim用current Object closure exact lookup并按`record_pages*4096`累加。扫描claim集合与完成Object绑定
   集合分别做canonical digest，finish要求count/digest全等，防止调用层跳项或跨domain补项。leaf view借用
   provider-private稳定4 KiB副本；任何未来缓存都必须绑定store/generation/Object+Ref roots/domain/claim-set
   digest，且不成为authority或Release判定来源。本切片仍只补pure core，不接Buffer/Reply或Ready。
 - **Progress（2026-08-29，per-domain charge pure core）**：shared core已实现上述lower-bound descent、连续
-  sibling traversal、claim/Object双digest闭合与checked charge累加，并保留绑定store/generation/capacity/
+  authenticated successor traversal、claim/Object双digest闭合与checked charge累加，并保留绑定store/generation/capacity/
   Object+Ref roots/domain的closure；覆盖跨leaf同domain、下一domain停止、错误page不推进、错误Object root
   可重试、漏绑claim拒绝、domain不存在与empty relation等测试。formal ABI门通过（shared 179、packaging 33、
   runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
@@ -3435,6 +3435,21 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `46f6605a5f6e54cea93aa0aa03d0e990189d46a2a2c4619469bb852ea0ecd0ef`、image为573440 bytes、mapping仍为
   `3,4`。下一切片才建立caller-owned scratch上的canonical COW authoring与Receipt latest replacement；本切片
   仍未接生产receive loop、Buffer或Ready publication。
+- **Architecture correction（2026-08-29，删除leaf cross-Merkle edge）**：COW前置复核确认，把right sibling
+  offset/digest写入leaf并纳入page digest，会使目标leaf换址后连锁改写全部前驱leaf，与点COW目标冲突；该边
+  也与internal root对全部leaf的认证重复。由于不保留旧格式，raw-store v1把tree header `40..80`固定为全零
+  reserved，完整walk只使用internal child DAG。范围扫描改为最多七项的root-bound parent frame：保存exact
+  parent offset/digest、level、已选child index与child pair，leaf耗尽后重读最近可前进的parent，再沿下一child
+  的最左路径下降；不缓存页、不接受调用方提供的next pointer。先完成parser/walker/provisioner与domain-charge
+  cursor的一致切换，再实现path-copy/split COW，禁止暂时保留两套leaf导航规则。
+- **Progress（2026-08-29，root-bound successor cursor cutover）**：shared parser现将tree header `40..80`
+  统一解释为reserved并拒绝非零值，full-tree walker只依赖internal child DAG；BootSession Allocation author与
+  host provisioner不再生成cross-leaf edge。domain-charge verifier用最多七项private frame保存exact parent/
+  selected-child identity，在leaf边界重读parent；覆盖两层树内同parent前进、child耗尽后回退grandparent、
+  下一branch最左下降、错误后继页零推进和旧导航字段拒绝。formal ABI门通过（shared 182、packaging 33、
+  runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
+  `3c67cc8a491f9159597e62371632e4a287ffa2fd83de70c3925427c4c83a7340`、image降为569344 bytes、mapping仍为
+  `3,4`。旧leaf导航格式不兼容也不保留读取分支；下一切片可以在单一Merkle DAG上实现path-copy/split COW。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

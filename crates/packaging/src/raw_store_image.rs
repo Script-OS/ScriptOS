@@ -164,8 +164,7 @@ impl FormatterLayout {
         let mut page_base = 0usize;
         let leaf_count = level_counts[0];
         let mut leaves = Vec::with_capacity(leaf_count);
-        let mut right_sibling = None;
-        for leaf_index in (0..leaf_count).rev() {
+        for leaf_index in 0..leaf_count {
             let first = leaf_index * RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES;
             let end = core::cmp::min(
                 first + RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES,
@@ -181,17 +180,15 @@ impl FormatterLayout {
                 ));
             }
             let offset = page_offsets[page_base + leaf_index];
-            let bytes = encode_tree_page(0, offset, right_sibling, &entries)?;
+            let bytes = encode_tree_page(0, offset, &entries)?;
             let page = FormatterPage {
                 offset,
                 digest: read_digest(&bytes),
                 maximum_key: allocation_key((end - 1) as u64),
                 bytes,
             };
-            right_sibling = Some((page.offset, page.digest));
             leaves.push(page);
         }
-        leaves.reverse();
         levels.push(leaves);
         page_base += leaf_count;
 
@@ -208,7 +205,7 @@ impl FormatterLayout {
                     entries.extend_from_slice(&encode_internal_entry(child));
                 }
                 let offset = page_offsets[page_base + node_index];
-                let bytes = encode_tree_page(level as u8, offset, None, &entries)?;
+                let bytes = encode_tree_page(level as u8, offset, &entries)?;
                 nodes.push(FormatterPage {
                     offset,
                     digest: read_digest(&bytes),
@@ -351,7 +348,6 @@ fn encode_internal_entry(child: &FormatterPage) -> [u8; INTERNAL_ENTRY_BYTES] {
 fn encode_tree_page(
     level: u8,
     offset: u64,
-    right_sibling: Option<(u64, [u8; 32])>,
     entries: &[u8],
 ) -> Result<[u8; RAW_STORE_PAGE_BYTES], RawStoreImageBuildError> {
     let entry_bytes = if level == 0 { 96 } else { INTERNAL_ENTRY_BYTES };
@@ -364,10 +360,6 @@ fn encode_tree_page(
     put_u16(&mut page, 16, RAW_STORE_TREE_HEADER_BYTES as u16);
     put_u64(&mut page, 24, 1);
     put_u64(&mut page, 32, offset);
-    if let Some((sibling_offset, sibling_digest)) = right_sibling {
-        put_u64(&mut page, 40, sibling_offset);
-        page[48..80].copy_from_slice(&sibling_digest);
-    }
     put_u32(&mut page, 80, entries.len() as u32);
     page[RAW_STORE_TREE_HEADER_BYTES..RAW_STORE_TREE_HEADER_BYTES + entries.len()]
         .copy_from_slice(entries);

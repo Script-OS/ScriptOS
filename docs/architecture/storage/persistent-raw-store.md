@@ -104,8 +104,8 @@ object前，都必须证明同一base domain的claim已经存在；tombstone只�
 domain的实际business Ref集合，证明没有entry仍指向目标后才能删除claim。实现可以维护从已验证claim/ref
 重建的反向缓存，但缓存、计数或摘要都不是释放authority；这样不会制造一份可能和Ref tree漂移的第二真相。
 
-mount同样不建立持久计费索引。current Ref tree先完成一次anchor-rooted全树关闭，使root、separator range、
-sibling链和first/last key成为完整事实；随后第二遍按key顺序扫描leaf。每个business Ref都以已经关闭的同一
+mount同样不建立持久计费索引。current Ref tree先完成一次anchor-rooted全树关闭，使root、separator range和
+first/last key成为完整事实；随后第二遍按key顺序扫描leaf。每个business Ref都以已经关闭的同一
 Ref root执行exact lookup，要求存在`(base_domain | 2^63, referenced_object_id)`；lookup路径最多八页，
 返回的claim必须与business Ref属于同一base domain并逐字绑定同一object。每个内部claim只计一次，必须命中
 已经关闭的current Object root，logical charge使用Object leaf中已经验证过的`record_pages * 4096`。
@@ -339,8 +339,8 @@ receipt编码、C3四项role→domain映射，并使ReadyContract与machine Endp
   同域claim，读取路径不得用可漂移反向缓存替代这个closure。
 - `DescribeCapacity`：零 attachment，成功回复`[committed_capacity_bytes, charged_bytes]`。调用方只能
   看到自己domain的charge；system/others/own聚合由上层空间服务生成。provider从已关闭的current Ref
-  closure对`caller_domain | 2^63`的最小key做一次认证root-to-leaf descent，然后只沿exact leaf sibling
-  digest链扫描该domain的连续claim区间；越过domain立即结束，空区间返回0。每个claim再从current Object
+  closure对`caller_domain | 2^63`的最小key做一次认证root-to-leaf descent；读完leaf仍未越过domain时，
+  通过固定深度parent path重读exact internal页并下降到后继leaf。越过domain立即结束，空区间返回0。每个claim再从current Object
   closure exact lookup并按`record_pages * 4096`checked累加。区间扫描发现的canonical object-id集合与完成
   Object绑定的集合分别摘要，count/digest必须全等，调用层不能跳过中间claim或拿另一domain的对象补数。
 
@@ -479,11 +479,11 @@ core仍只接收已完成I/O后的bytes。实现仍停在步骤4之前，不能�
 `SOSRAWST/v1`服务或发布BootRoot Ready。
 
 同一共享核心现已能把单个Allocation/Object/Ref/Receipt tree page收束为局部data fact：页类型、level、
-segment generation、self/sibling pointer、payload、key顺序、tree-specific value和BLAKE3 trailer必须完整
+segment generation、self pointer、全零导航保留区、payload、key顺序、tree-specific value和BLAKE3 trailer必须完整
 闭合。这个fact没有携带“reachable”含义；mount层仍须从selected anchor的四个root pair开始，按expected
 kind/digest与严格下降level遍历。internal separator是child exact最大key，child range互斥且page nonempty，
 所以cycle/alias由level/range证明直接拒绝，无需按磁盘容量分配visited set；固定337项DFS journal已经覆盖
-v1最大fanout/height。按序leaf还必须逐字闭合right-sibling链，不能用sibling绕过root路径。该walker现已
+v1最大fanout/height。按序leaf只由internal child DAG给出，不能用页外导航提示绕过root路径。该walker现已
 进入共享格式核心并返回绑定root、实际page/leaf count及first/last key的closure；每个成功页另返回只有
 root walk才能产生、且绑定该次exact root pair的walked-page fact，tree-specific verifier不能接受任意局部
 page view，也不能混入另一棵合法树的walked page。这些仍只是后续mount联合验证的输入，不是可缓存的Ready

@@ -15,7 +15,7 @@
   live namespace尾部可以不足一个page或segment，但不得被anchor承诺或分配。
 - 所有page/extent pointer都是normal namespace内byte offset，必须4096对齐、checked end不越
   committed capacity，且不能指向anchor pages。每个arena segment的第0页只由其隐式
-  `segment_index -> segment header offset`定位；tree/transaction/object header/payload/root/sibling pointer
+  `segment_index -> segment header offset`定位；tree/transaction/object header/payload/root pointer
   和allocation cursor均不得落在segment第0页。allocation cursor可等于committed capacity表示无下一页。
 
 ## 2. Anchor page
@@ -68,7 +68,7 @@ transaction/root pointer。`8192..1 MiB`允许分块读取，但验证器必须�
 超过live capacity或block size漂移时整体mount失败，绝不能把geometry mismatch降格为“该页无效”后回退旧页。
 
 当前authority-free实现边界已经覆盖checked geometry、anchor exact encode/parse/A-B选择、保留前缀流式
-证明、四种tree page的单页规则与337项固定journal的anchor-rooted level/range/sibling closure。624-byte
+证明、四种tree page的单页规则与337项固定journal的anchor-rooted level/range closure。624-byte
 transaction parser、selected-anchor双向binding、Allocation/segment inventory、current/base四树物理并集、
 Object record/merge、Ref/Object与Receipt/transaction关系、canonical write-set重放及逐segment live/charged
 exact也已进入同一共享核心。最终`RawStoreAdmittedGeneration`继续独占生成这些事实的ledger scratch并只导出
@@ -112,8 +112,7 @@ digest不塞入header，而固定在offset `4064..4096`的trailer；`payload_end
 | 18 | 6 | reserved | 0 |
 | 24 | 8 | segment generation | nonzero |
 | 32 | 8 | self offset | exact page offset，位于arena且在committed capacity内 |
-| 40 | 8 | right sibling offset | internal必须0；leaf与digest同时为零或nonzero |
-| 48 | 32 | right sibling digest | 同上；只作有界顺序扫描提示，不替代root查找 |
+| 40 | 40 | reserved | 全零；v1不保存leaf sibling交叉边 |
 | 80 | 4 | payload bytes | 必须等于`entry_count * exact_entry_bytes(kind,level)` |
 | 84 | 12 | reserved | 0 |
 | 96 | payload bytes | entries | key按§4 tree-specific comparator严格升序、无重复 |
@@ -141,10 +140,10 @@ internal entry固定80 bytes：40-byte separator key、child offset u64、child 
   `result0 == anchor_generation`，ObjectPut的result1只允许New=1/Deduplicated=2，
   RefCAS要求nonzero新sequence，ObjectRelease要求page-aligned且不超过committed capacity的domain charge；
 
-leaf sibling只用于有界顺序扫描，不参与authority；查找路径始终从anchor root。internal child和nonzero
-sibling必须是arena内4 KiB page pointer且带nonzero digest；self-reference拒绝。单页parser必须完成上述
-header/digest/tail/entry闭包，但它返回的仍只是page fact；只有从selected anchor root出发的后续遍历才能
-证明完整tree closure。
+v1禁止leaf sibling交叉边：root/internal child已经形成唯一Merkle DAG，额外把下一leaf offset/digest写进页
+摘要，会使一次COW点更新递归改变全部前驱leaf，退化为前缀全树重写。范围扫描必须保存root-bound parent
+path；到达leaf末尾后重新认证最近仍有下一child的parent，再沿该child的最左路径下降。单页parser只完成
+header/digest/tail/entry闭包；只有从selected anchor root出发的遍历才能证明完整tree closure。
 
 internal separator key定义为对应child subtree的**exact最大key**。parent给child的合法范围依次为
 `(parent lower bound, separator0]`、`(separator0, separator1]`……；child leaf/internal page的全部key必须
@@ -153,8 +152,8 @@ page/entry nonempty。由此cycle会因level不可能严格下降而失败，同
 或重复separator失败，不需要按磁盘容量建立无界visited set。4 KiB页最多容纳49个80-byte internal entry，
 level最大7，因此depth-first pending journal上限固定为`1 + 7 * (49 - 1) = 337`项；超过即格式失败。
 
-DFS按key顺序消费leaf；上一leaf声明的right sibling `(offset,digest)`必须逐字等于下一leaf，最后leaf必须
-声明零sibling。walker完成时返回的closure绑定tree kind、root offset/digest、实际page/leaf count和
+DFS通过internal child按key顺序消费leaf，不接受页外导航提示。walker完成时返回的closure绑定tree kind、
+root offset/digest、实际page/leaf count和
 first/last key；每个成功consume还返回不可由单页parser构造、并绑定exact walk root pair的walked-page
 fact，后续tree-specific verifier只接受该fact，避免把未从anchor root到达的局部合法页或另一棵合法树的
 页混入closure。它仍须与allocation tree、selected transaction及其他root联合对账后才有mount含义。
@@ -163,7 +162,7 @@ fact，后续tree-specific verifier只接受该fact，避免把未从anchor root
 
 三棵业务tree与一棵allocation tree均为4 KiB COW B+tree。key严格升序、无重复；internal node每项保存
 40-byte separator key、child offset与child digest；root/child level必须每层减一，leaf level=0；高度
-上限8。parser拒绝cycle、alias page、越界entry、hidden tail、错误sibling与非canonical空root。
+上限8。parser拒绝cycle、alias page、越界entry、hidden tail、非零保留导航字段与非canonical空root。
 
 所有key字段仍按全格式规则little-endian编码，但**禁止**直接比较其40-byte编码。唯一comparator按tree类型
 解释canonical tuple：Allocation=`segment_index`数值升序；Object=`RawObjectId[32]`byte升序（domain固定0）；
@@ -500,8 +499,10 @@ zero tail和whole-object id；只把请求交集写入最多64 KiB的provider-pr
 entry转成observation；internal claim不属于client-visible Ref。上述fact均不授予I/O、Buffer或Ready authority。
 
 per-domain charge不遍历无关domain，也不增加持久索引。verifier用claim-domain下界从closed current Ref tree
-下降到唯一leaf，再沿该页认证的right-sibling `(offset,digest)`读取，直到出现更大domain或链结束；closed tree
-的canonical range已经证明同domain entry不会在之后重新出现。每个命中的internal claim保持原leaf页借用fact，
+下降到唯一leaf；读完当前leaf仍未越过domain时，使用固定深度parent frame重读exact internal页，选择下一个
+child并沿最左路径下降到后继leaf，直到出现更大domain或root-bound cursor耗尽。frame只保存parent
+offset/digest、level和已选child index，不缓存页bytes；每次重读仍须验证exact digest与原child绑定。每个命中
+的internal claim保持原leaf页借用fact，
 调用方在复用I/O Buffer前必须复制该页到4 KiB稳定scratch；随后按claim的RawObjectId从closed current Object
 tree exact lookup。verifier对扫描到的claim序列和实际完成Object绑定的序列使用同一domain-separated canonical
 digest，最终要求count/digest全等，并核对每个Object entry的root/id及`record_pages * 4096` charge可由
@@ -523,7 +524,7 @@ CleanSegment/ReclaimSegment只允许current/base Receipt root全等，不能借�
 host offline formatter必须生成同一v1 canonical bytes，不能定义宽松的“builder格式”。当前
 `provision-raw-store`以normal namespace geometry构造generation 1：Anchor A有效、Anchor B和reserved prefix
 全零；每个committed segment有generation=1/previous=0/activated=1的header；Allocation tree可按41-entry
-leaf、49-entry internal fanout扩展到v1高度上限，internal sibling固定0、leaf sibling形成完整顺序链。只有实际
+leaf、49-entry internal fanout扩展到v1高度上限，全部40-byte导航保留区为零。只有实际
 承载tree page的segment为Active，`live_pages=tree pages in segment`、`charged_pages=live+header`；其他segment
 为Free且`live=0,charged=1`。allocation cursor跳过segment header并指向下一个data slot，anchor charged bytes
 是全部segment header与tree page的checked总和。
