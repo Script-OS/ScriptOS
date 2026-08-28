@@ -71,6 +71,10 @@ pub enum RawStoreFormatError {
     ObjectPageOutOfOrder,
     IncompleteObject,
     InvalidSegmentHeader,
+    AllocationWrongState,
+    AllocationIndexMismatch,
+    AllocationHeaderMismatch,
+    AllocationChargeMismatch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -498,6 +502,9 @@ pub const RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES: u64 = 256 * 1024;
 #[cfg(feature = "raw-store-format")]
 pub const RAW_STORE_SEGMENT_HEADER_BYTES: usize = 96;
 #[cfg(feature = "raw-store-format")]
+pub const RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES: usize =
+    (RAW_STORE_PAGE_DIGEST_OFFSET - RAW_STORE_TREE_HEADER_BYTES) / 96;
+#[cfg(feature = "raw-store-format")]
 const RAW_STORE_TREE_PAGE_MAGIC: [u8; 8] = *b"SOSRPG01";
 #[cfg(feature = "raw-store-format")]
 const RAW_STORE_TRANSACTION_PAGE_MAGIC: [u8; 8] = *b"SOSRTX01";
@@ -540,6 +547,31 @@ pub enum RawStoreTreeKind {
     Object = 3,
     Ref = 4,
     Receipt = 5,
+}
+
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RawStoreSegmentState {
+    Free = 1,
+    Active = 2,
+    Sealed = 3,
+    Cleaning = 4,
+    Retired = 5,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreSegmentState {
+    fn from_raw(raw: u8) -> Result<Self, RawStoreFormatError> {
+        match raw {
+            1 => Ok(Self::Free),
+            2 => Ok(Self::Active),
+            3 => Ok(Self::Sealed),
+            4 => Ok(Self::Cleaning),
+            5 => Ok(Self::Retired),
+            _ => Err(RawStoreFormatError::InvalidEntryValue),
+        }
+    }
 }
 
 #[cfg(feature = "raw-store-format")]
@@ -793,7 +825,9 @@ fn validate_tree_entries(
     let mut previous_key: Option<&[u8]> = None;
     for entry in payload.chunks_exact(entry_bytes) {
         let key = &entry[..40];
-        if previous_key.is_some_and(|previous| previous >= key) {
+        if previous_key.is_some_and(|previous| {
+            compare_tree_keys(kind, previous, key) != core::cmp::Ordering::Less
+        }) {
             return Err(RawStoreFormatError::InvalidEntryKey);
         }
         validate_tree_key(kind, key)?;
@@ -811,6 +845,17 @@ fn validate_tree_entries(
         previous_key = Some(key);
     }
     Ok(())
+}
+
+#[cfg(feature = "raw-store-format")]
+fn compare_tree_keys(kind: RawStoreTreeKind, left: &[u8], right: &[u8]) -> core::cmp::Ordering {
+    let first = read_u64(left, 0).cmp(&read_u64(right, 0));
+    match kind {
+        RawStoreTreeKind::Allocation => first,
+        RawStoreTreeKind::Object => left[8..40].cmp(&right[8..40]),
+        RawStoreTreeKind::Ref => first.then_with(|| left[8..40].cmp(&right[8..40])),
+        RawStoreTreeKind::Receipt => first.then_with(|| read_u64(left, 8).cmp(&read_u64(right, 8))),
+    }
 }
 
 #[cfg(feature = "raw-store-format")]
@@ -850,19 +895,21 @@ fn validate_leaf_value(
     match kind {
         RawStoreTreeKind::Allocation => {
             let segment_generation = read_u64(entry, 40);
-            let state = entry[48];
+            let state = RawStoreSegmentState::from_raw(entry[48])?;
             let live_pages = read_u32(entry, 56);
             let charged_pages = read_u32(entry, 60);
             let header_digest = read_array(entry, 64);
             let valid_counts = match state {
-                1 | 5 => live_pages == 0 && charged_pages == 1,
-                2..=4 => live_pages
+                RawStoreSegmentState::Free | RawStoreSegmentState::Retired => {
+                    live_pages == 0 && charged_pages == 1
+                }
+                RawStoreSegmentState::Active
+                | RawStoreSegmentState::Sealed
+                | RawStoreSegmentState::Cleaning => live_pages
                     .checked_add(1)
                     .is_some_and(|minimum| charged_pages >= minimum),
-                _ => false,
             };
             if segment_generation == 0
-                || !(1..=5).contains(&state)
                 || entry[49..56].iter().any(|byte| *byte != 0)
                 || live_pages > 255
                 || charged_pages > 256
@@ -2150,16 +2197,20 @@ impl RawStoreTreeClosureVerifier {
         let last_key: [u8; 40] = view.entry(view.entry_count() as usize - 1)[..40]
             .try_into()
             .expect("validated entry has a complete key");
-        if expected.has_lower && first_key <= expected.lower {
+        if expected.has_lower
+            && compare_tree_keys(self.kind, &first_key, &expected.lower)
+                != core::cmp::Ordering::Greater
+        {
             return Err(RawStoreFormatError::TreeWalkRange);
         }
         if expected.has_upper && last_key != expected.upper {
             return Err(RawStoreFormatError::TreeWalkRange);
         }
-        if self
-            .last_key
-            .is_some_and(|previous| view.level() == 0 && first_key <= previous)
-        {
+        if self.last_key.is_some_and(|previous| {
+            view.level() == 0
+                && compare_tree_keys(self.kind, &first_key, &previous)
+                    != core::cmp::Ordering::Greater
+        }) {
             return Err(RawStoreFormatError::TreeWalkRange);
         }
         let child_count = if view.level() == 0 {
@@ -3331,6 +3382,46 @@ mod tests {
             )
             .unwrap_err(),
             RawStoreFormatError::InvalidEntryValue
+        );
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn tree_key_order_decodes_little_endian_numeric_components() {
+        const CAPACITY: u64 = 16 * 1024 * 1024;
+        let receipt = |operation_id: u64| {
+            let mut entry = [0u8; 104];
+            put_u64(&mut entry, 0, 7);
+            put_u64(&mut entry, 8, operation_id);
+            entry[40..72].fill(0x41);
+            put_u16(
+                &mut entry,
+                72,
+                RawStoreTransactionOperation::ObjectPut as u16,
+            );
+            put_u64(&mut entry, 96, 3);
+            entry
+        };
+        let lower = receipt(255);
+        let upper = receipt(256);
+        assert!(lower[..40] > upper[..40]);
+
+        let mut ordered = [0u8; 208];
+        ordered[..104].copy_from_slice(&lower);
+        ordered[104..].copy_from_slice(&upper);
+        RawStoreTreePageView::parse(&tree_page(RawStoreTreeKind::Receipt, 0, &ordered), CAPACITY)
+            .unwrap();
+
+        let mut reversed = [0u8; 208];
+        reversed[..104].copy_from_slice(&upper);
+        reversed[104..].copy_from_slice(&lower);
+        assert_eq!(
+            RawStoreTreePageView::parse(
+                &tree_page(RawStoreTreeKind::Receipt, 0, &reversed),
+                CAPACITY,
+            )
+            .unwrap_err(),
+            RawStoreFormatError::InvalidEntryKey
         );
     }
 

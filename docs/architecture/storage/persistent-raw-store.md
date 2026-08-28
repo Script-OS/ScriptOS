@@ -219,6 +219,10 @@ segment header parser和allocation leaf局部计数门现已进入共享核心�
 index从0到committed count无缺口、每个header identity/digest匹配、charge求和不溢出且所有其他tree/object/
 transaction页的segment generation与live归属能被反向解释。
 
+B+tree key不能对little-endian原始40 bytes直接做字典序；统一使用tree-specific tuple comparator：数值字段
+按解码后的u64、opaque id/key按bytes比较。页内排序、separator与walker range共享同一实现，确保segment或
+operation跨越255/256时不会把合法顺序误判或接受反序。
+
 object header固定为96-byte facts加64槽payload digest表；payload offset由header位置与page index唯一推导，
 不再建立第二套extent pointer表。读取时先验证header pair/envelope，再按物理offset顺序验证每个完整4 KiB
 payload digest和末页zero tail，最后只对真实payload bytes复算RawObjectId；整个closure完成前不得向调用方

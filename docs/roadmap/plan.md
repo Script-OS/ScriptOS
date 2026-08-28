@@ -3224,8 +3224,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   authority-free header/record verifier现已实现，覆盖empty object、跨segment、unused digest、错offset重试、
   末页脏tail与whole-id漂移。allocation前置审计又固定96-byte immutable segment-generation header，区分
   root-reachable `live_pages`与包含header/未回收垃圾的物理`charged_pages`，anchor charge必须是全tree
-  checked总和。segment header parser与leaf局部计数门现已完成；下一门实现allocation完整index/header/charge
-  closure，再进入四tree/object/receipt/actual write-page联合closure。
+  checked总和。实现连续index门时发现little-endian整数不能使用raw 40-byte lexicographic comparator；v1已
+  固定四类tree-specific tuple order，并统一页内/separator/walker range。segment header parser与leaf局部
+  计数门现已完成；下一门实现allocation完整index/header/charge closure，再进入四tree/object/receipt/
+  actual write-page联合closure。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

@@ -105,7 +105,7 @@ digest不塞入header，而固定在offset `4064..4096`的trailer；`payload_end
 | 48 | 32 | right sibling digest | 同上；只作有界顺序扫描提示，不替代root查找 |
 | 80 | 4 | payload bytes | 必须等于`entry_count * exact_entry_bytes(kind,level)` |
 | 84 | 12 | reserved | 0 |
-| 96 | payload bytes | entries | key严格按40-byte unsigned lexicographic升序、无重复 |
+| 96 | payload bytes | entries | key按§4 tree-specific comparator严格升序、无重复 |
 | 4064 | 32 | page digest | §3 domain hash；计算时本trailer全零 |
 
 internal entry固定80 bytes：40-byte separator key、child offset u64、child digest[32]。leaf entry按tree固定：
@@ -144,6 +144,12 @@ first/last key；它仍须与allocation tree、selected transaction及其他root
 三棵业务tree与一棵allocation tree均为4 KiB COW B+tree。key严格升序、无重复；internal node每项保存
 40-byte separator key、child offset与child digest；root/child level必须每层减一，leaf level=0；高度
 上限8。parser拒绝cycle、alias page、越界entry、hidden tail、错误sibling与非canonical空root。
+
+所有key字段仍按全格式规则little-endian编码，但**禁止**直接比较其40-byte编码。唯一comparator按tree类型
+解释canonical tuple：Allocation=`segment_index`数值升序；Object=`RawObjectId[32]`byte升序（domain固定0）；
+Ref=`(StoreDomainId数值, RefKey[32] bytes)`；Receipt=`(StoreDomainId数值, operation_id数值)`。leaf页内排序、
+internal separator、跨页range和全tree first/last必须调用同一comparator；否则little-endian的255/256边界
+会产生错误顺序。
 
 - object tree key=`[domain=0 u64, RawObjectId 32]`；value=`header_offset u64 + payload_bytes u64 +
   record_pages u32 + reserved u32 + header_digest[32]`；
