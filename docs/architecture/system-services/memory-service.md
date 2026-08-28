@@ -783,12 +783,19 @@ profile并复算blueprint digest，从Active ledger重解started-not-Ready root�
 RW+NX mapping、逐页resident/source lease、唯一Device与同一HiveBase workspace，并在任何pin effect前
 确认MM HandleTable容量；成功后provider-local Buffer handle与pin同门发布。host production-shape证据已覆盖
 容量耗尽、policy漂移、request-id漂移及同一请求重放。剩余缺口不是这些事实仍未校验，也不是可以在Empty
-runtime上单独补装一个owner。当前formal artifact尚未消费raw BootGeneration；只有真实generation完成
-PM-first、SYSTEM MM Ready并提交首个post-MM Device root以后，`ProductionRuntimeAuthority`才拥有可合法
-投影的本代唯一`DeviceGenerationOwner`、同一代受信machine-policy resolver和预绑定DMA control page。
-三者必须由这次StartCommit一起move/install，随后才与op5 trap route原子开放。此前op5继续显式fail
-closed；不能从crate-private入口绕过MemoryControl，也没有空ledger预装owner、静态profile旁路、第二套
-provider或兼容dispatcher。
+runtime上单独补装authority。`ProductionRuntimeAuthority`虽长期包含Device槽，artifact init只得到无权
+`Vacant`；当前formal artifact尚未消费raw BootGeneration，因而还没有合法`Armed/Live` owner。真实generation
+必须先以Frozen ledger一次装入operation/session/control token，再完成PM-first、SYSTEM MM Ready并由首个实际
+发布Device的post-MM StartCommit转为`Live`。同代machine-policy resolver由boot子状态保留，op5 trap route
+必须与`Live` owner联合开放。此前op5继续显式fail closed；不能从crate-private入口绕过MemoryControl，也没有
+空ledger预装authority、静态profile旁路、第二套provider或兼容dispatcher。
+
+production device子状态的精确顺序为`Vacant → Armed → Live`。`Vacant`不持有任何DMA权限；Frozen inventory
+后才从ledger一次性取得operation namespace，并与同代private session、固定第三页的move-only control token
+一起进入`Armed`。无Device的post-MM root不会使其Live；首个实际发布Device的StartCommit成功后才不可失败
+转换。`Live` owner保存exact `BootGenerationId`，所以op5生成的`MmDmaPinPlan`若来自另一代，会在Buffer/resident/
+gateway任何副作用前被拒绝。当前缺口由此收缩为formal raw generation对该状态机的真实驱动、op5 trap route与
+driver artifact/Ready的原子开放，不再是缺少production owner或control-page类型。
 
 底层publication本身采用一个kernel-private `DmaReserved` Buffer槽。它在第一次HiveBase backing pin effect
 以前占住容量，但不产生`ObjectRef`、reference count或HandleTable可见事实；因此gateway结果不确定时，控制

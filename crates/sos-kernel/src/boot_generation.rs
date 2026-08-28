@@ -1852,8 +1852,8 @@ mod tests {
             BootPrivateBindExchange,
         },
         boot_runtime::{
-            acknowledge_production_device_interrupt, begin_production_device_lifecycle_revoke,
-            bind_production_device_dma, bind_production_device_generation_owner,
+            acknowledge_production_device_interrupt, arm_production_device_generation,
+            begin_production_device_lifecycle_revoke, bind_production_device_dma,
             finish_production_device_lifecycle_revoke, freeze_production_inventory,
             map_production_device_mmio, project_production_mm_device_layout,
             publish_production_boot_root_ready, publish_production_device_interrupt,
@@ -5792,7 +5792,7 @@ mod tests {
         assert_eq!(ledger.health().unwrap().ready_mask, 0b011);
 
         let mut device_operations = ledger.issue_device_gateway_operations().unwrap();
-        let started = start_post_mm_root(
+        let (started, device_started) = start_post_mm_root(
             &mut ledger,
             &mut lifecycle,
             &mut endpoint_authority,
@@ -5807,6 +5807,7 @@ mod tests {
             Deadline::new(1_001, 9),
         )
         .unwrap();
+        assert!(!device_started);
         assert!(started.wakes().as_slice().is_empty());
         assert_eq!(started.value().process, service_process);
         assert_eq!(ledger.health().unwrap().started_mask, 0b111);
@@ -6231,7 +6232,7 @@ mod tests {
         assert_eq!(calls.get(), activation_calls);
         assert!(devices.boot_publication_pending(service_device).unwrap());
 
-        let started = start_post_mm_root(
+        let (started, device_started) = start_post_mm_root(
             &mut ledger,
             &mut lifecycle,
             &mut endpoint_authority,
@@ -6246,6 +6247,7 @@ mod tests {
             Deadline::new(1_001, 9),
         )
         .unwrap();
+        assert!(device_started);
         assert_eq!(calls.get(), activation_calls);
         assert_eq!(started.value().process, service_process);
         assert_eq!(ledger.health().unwrap().started_mask, 0b111);
@@ -10569,12 +10571,15 @@ mod tests {
         );
         let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
         let (transport, _calls) = FixtureBootDeviceGateway::new();
-        let mut device_gateway = Some(DeviceGatewaySession::new(transport));
-        let mut device_operations = Some(ledger.issue_device_gateway_operations().unwrap());
-        let mut dma_control = Some(SharedDmaControlPage(Rc::new(RefCell::new(
-            [0u8; DMA_CONTROL_PAGE_BYTES],
-        ))));
         let mut device_owner = DeviceGenerationOwnerSlot::vacant();
+        device_owner
+            .arm(
+                ledger.generation().unwrap(),
+                ledger.issue_device_gateway_operations().unwrap(),
+                DeviceGatewaySession::new(transport),
+                SharedDmaControlPage(Rc::new(RefCell::new([0u8; DMA_CONTROL_PAGE_BYTES]))),
+            )
+            .unwrap();
 
         assert_eq!(
             boot.start_production_post_mm_root(
@@ -10583,9 +10588,6 @@ mod tests {
                 &mut endpoints,
                 &mut publication_permits,
                 objects.devices_mut(),
-                &mut device_operations,
-                &mut device_gateway,
-                &mut dma_control,
                 &mut device_owner,
                 pm_process,
                 driver_permit,
@@ -10595,7 +10597,7 @@ mod tests {
             .error(),
             BootRootStartError::LedgerRejected(BootGenerationLedgerError::WrongPhase)
         );
-        assert!(!device_owner.is_bound());
+        assert!(device_owner.is_armed());
 
         boot.start_production_pm(
             &mut ledger,
@@ -10635,9 +10637,6 @@ mod tests {
                 &mut endpoints,
                 &mut publication_permits,
                 objects.devices_mut(),
-                &mut device_operations,
-                &mut device_gateway,
-                &mut dma_control,
                 &mut device_owner,
                 pm_process,
                 driver_permit,
@@ -10647,7 +10646,7 @@ mod tests {
             .error(),
             BootRootStartError::LedgerRejected(BootGenerationLedgerError::DependencyNotReady)
         );
-        assert!(!device_owner.is_bound());
+        assert!(device_owner.is_armed());
 
         let mm_ready = boot
             .commit_production_mm_ready(
@@ -10677,9 +10676,6 @@ mod tests {
                 &mut endpoints,
                 &mut publication_permits,
                 objects.devices_mut(),
-                &mut device_operations,
-                &mut device_gateway,
-                &mut dma_control,
                 &mut device_owner,
                 pm_process,
                 driver_permit,
@@ -10687,9 +10683,6 @@ mod tests {
             )
             .expect("MM Ready must admit the post-MM Device root");
         assert!(device_owner.is_bound());
-        assert!(device_operations.is_none());
-        assert!(device_gateway.is_none());
-        assert!(dma_control.is_none());
         assert!(started.wakes().as_slice().is_empty());
         assert_eq!(started.value().process, driver_process);
         assert_eq!(ledger.health().unwrap().started_mask, 0b111);
@@ -10744,9 +10737,6 @@ mod tests {
                 &mut endpoints,
                 &mut publication_permits,
                 objects.devices_mut(),
-                &mut device_operations,
-                &mut device_gateway,
-                &mut dma_control,
                 &mut device_owner,
                 pm_process,
                 driver_permit,
@@ -10759,16 +10749,43 @@ mod tests {
         assert!(device_owner.is_bound());
         let (second_transport, _) = FixtureBootDeviceGateway::new();
         assert_eq!(
-            bind_production_device_generation_owner(
-                &mut device_owner,
-                DeviceGatewayOperationAuthority::from_floor_for_test(1).unwrap(),
-                DeviceGatewaySession::new(second_transport),
-                SharedDmaControlPage(Rc::new(RefCell::new([0u8; DMA_CONTROL_PAGE_BYTES]))),
-            )
-            .err(),
+            device_owner
+                .arm(
+                    ledger.generation().unwrap(),
+                    DeviceGatewayOperationAuthority::from_floor_for_test(1).unwrap(),
+                    DeviceGatewaySession::new(second_transport),
+                    SharedDmaControlPage(Rc::new(RefCell::new([0u8; DMA_CONTROL_PAGE_BYTES]))),
+                )
+                .err(),
             Some(KernelStatus::AlreadyCompleted)
         );
         assert_eq!(ledger.health().unwrap().ready_mask, 0b011);
+        core::mem::forget(boot);
+        core::mem::forget(resident);
+    }
+
+    #[test]
+    fn frozen_generation_arms_the_exact_production_device_owner_once() {
+        let FrozenProductionThreeRootBoot {
+            mut ledger,
+            boot,
+            resident,
+            ..
+        } = freeze_production_three_root_boot();
+        let generation = ledger.generation().unwrap();
+        let mut owner = DeviceGenerationOwnerSlot::vacant();
+
+        arm_production_device_generation(&mut ledger, &mut owner).unwrap();
+        assert!(owner.is_armed());
+        assert_eq!(
+            arm_production_device_generation(&mut ledger, &mut owner),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        assert_eq!(
+            ledger.issue_device_gateway_operations().err(),
+            Some(BootGenerationLedgerError::WrongPhase)
+        );
+        assert_eq!(ledger.generation(), Some(generation));
         core::mem::forget(boot);
         core::mem::forget(resident);
     }
@@ -10793,12 +10810,15 @@ mod tests {
         let driver_device = boot.initial_handle_object(2, 3).unwrap();
         let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
         let (transport, _calls) = FixtureBootDeviceGateway::with_interrupt();
-        let mut device_gateway = Some(DeviceGatewaySession::new(transport));
-        let mut device_operations = Some(ledger.issue_device_gateway_operations().unwrap());
-        let mut dma_control = Some(SharedDmaControlPage(Rc::new(RefCell::new(
-            [0u8; DMA_CONTROL_PAGE_BYTES],
-        ))));
         let mut device_owner = DeviceGenerationOwnerSlot::vacant();
+        device_owner
+            .arm(
+                ledger.generation().unwrap(),
+                ledger.issue_device_gateway_operations().unwrap(),
+                DeviceGatewaySession::new(transport),
+                SharedDmaControlPage(Rc::new(RefCell::new([0u8; DMA_CONTROL_PAGE_BYTES]))),
+            )
+            .unwrap();
         let _ = boot
             .start_production_pm(
                 &mut ledger,
@@ -10848,9 +10868,6 @@ mod tests {
                 &mut endpoints,
                 &mut publication_permits,
                 objects.devices_mut(),
-                &mut device_operations,
-                &mut device_gateway,
-                &mut dma_control,
                 &mut device_owner,
                 pm_process,
                 driver_permit,
@@ -10977,12 +10994,15 @@ mod tests {
         let driver_device = boot.initial_handle_object(2, 3).unwrap();
         let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
         let (transport, _calls) = FixtureBootDeviceGateway::new();
-        let mut device_gateway = Some(DeviceGatewaySession::new(transport));
-        let mut device_operations = Some(ledger.issue_device_gateway_operations().unwrap());
-        let mut dma_control = Some(SharedDmaControlPage(Rc::new(RefCell::new(
-            [0u8; DMA_CONTROL_PAGE_BYTES],
-        ))));
         let mut device_owner = DeviceGenerationOwnerSlot::vacant();
+        device_owner
+            .arm(
+                ledger.generation().unwrap(),
+                ledger.issue_device_gateway_operations().unwrap(),
+                DeviceGatewaySession::new(transport),
+                SharedDmaControlPage(Rc::new(RefCell::new([0u8; DMA_CONTROL_PAGE_BYTES]))),
+            )
+            .unwrap();
         let _ = boot
             .start_production_pm(
                 &mut ledger,
@@ -11032,9 +11052,6 @@ mod tests {
                 &mut endpoints,
                 &mut publication_permits,
                 objects.devices_mut(),
-                &mut device_operations,
-                &mut device_gateway,
-                &mut dma_control,
                 &mut device_owner,
                 pm_process,
                 driver_permit,
@@ -11206,10 +11223,15 @@ mod tests {
         let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
         let dma_page = Rc::new(RefCell::new([0u8; DMA_CONTROL_PAGE_BYTES]));
         let (transport, calls) = FixtureBootDeviceGateway::with_dma(dma_page.clone());
-        let mut device_gateway = Some(DeviceGatewaySession::new(transport));
-        let mut device_operations = Some(ledger.issue_device_gateway_operations().unwrap());
-        let mut dma_control = Some(SharedDmaControlPage(dma_page));
         let mut device_owner = DeviceGenerationOwnerSlot::vacant();
+        device_owner
+            .arm(
+                ledger.generation().unwrap(),
+                ledger.issue_device_gateway_operations().unwrap(),
+                DeviceGatewaySession::new(transport),
+                SharedDmaControlPage(dma_page),
+            )
+            .unwrap();
         boot.start_production_pm(
             &mut ledger,
             lifecycle.as_mut(),
@@ -11261,9 +11283,6 @@ mod tests {
                 &mut endpoints,
                 &mut publication_permits,
                 objects.devices_mut(),
-                &mut device_operations,
-                &mut device_gateway,
-                &mut dma_control,
                 &mut device_owner,
                 pm_process,
                 driver_permit,

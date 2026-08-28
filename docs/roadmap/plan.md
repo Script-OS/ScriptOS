@@ -307,9 +307,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   重放只返回同一object，不同request id或policy漂移零HS调用失败。旧的boot-runtime直接pin wrapper已删除。
   formal trap仍保持op5=`UnsupportedOperation`。本轮复核纠正了“只差安装owner”的过度表述：
   `formal-c3`仍是Empty ledger，必须先由真实raw entry在唯一`ProductionRuntimeAuthority`完成generation
-  begin/bind/materialize、PM-first与SYSTEM MM Ready；首个post-MM Device root StartCommit再把本代
-  `DeviceGenerationOwner + 同代machine resolver + pre-bound DMA control page`一起move/install，并与op5
-  route原子开放。禁止在空ledger上预装owner或用静态profile/fixture补洞；SYSTEM MM Acquire在完整顺序
+  begin/bind/materialize并把Frozen generation的operation/session/control token一次放入aggregate的`Armed`
+  槽，再完成PM-first与SYSTEM MM Ready；首个实际发布Device的post-MM root StartCommit只负责把同一槽转为
+  `Live`。同代machine resolver继续从boot子状态联合借用，随后才与op5 route原子开放。禁止在空ledger上
+  预装authority或用静态profile/fixture补洞；SYSTEM MM Acquire在完整顺序
   到达以前仍不可production-reachable，formal op5继续`UnsupportedOperation`。MM artifact内的typed
   Acquire实现不能作为绕过该切换门的可达性证据。
 - **Decision（2026-08-27，production IPC dispatcher 原子边界）**：Endpoint Start/Send/Receive 只能由
@@ -2664,25 +2665,22 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `StaleHandle`、InterruptPending resolve 为 `UnsupportedOperation`、D90
   `finish_driver_revoke` 计 1、`ready_mask` 仍为 `0b011`。未开 Device trap/PLIC、未 Ready
   driver、未接线 `formal-c3`。Live MMIO/DMA 仍须先 unmap，不能跳过 attachment 闭包。
-- **Progress（2026-08-27，DeviceGenerationOwner unique-bind mechanism；2026-08-28审计修正）**：host
-  production-shaped 闭环中同一 BootGeneration 只有一个 `DeviceGenerationOwnerSlot`。post-MM Device Live 之后，
-  `bind_production_device_generation_owner` 把 ledger 签发的唯一 operation namespace 与
-  StartCommit 已用过的 gateway session 连同 generation-local DMA control page 一次性移入
-  该槽；第二次 bind 为 `AlreadyCompleted`。MapMmio/DMA/interrupt/stop 复合体从
-  该槽取 owner，不再在 StartCommit 之后另构一份。审计删除了曾拟放入
-  `ProductionRuntimeAuthority` 的永久 `ProviderDead` DMA page/owner 占位字段：一次性 owner 只能
-  接受真实 BootGeneration 预绑定 control page，不能先绑定假页再期待未来替换。host 证据覆盖 Live 后
-  slot bound、二次 bind 拒绝、`ready_mask` 仍为
-  `0b011`。未开 Device trap/PLIC、未 Ready driver、未接线 `formal-c3`。
-- **Progress（2026-08-27，production-shaped post-MM StartCommit consumes Device owner）**：
-  `start_production_post_mm_root` 现为 unique bind 的生产调用方。vacant 槽要求 issued
-  operations、gateway session 与 DMA control page 均在；失败（WrongPhase/
-  DependencyNotReady）不 take。首次 Live 成功后不可失败移入 slot。已 bound 的后续
-  StartCommit 从 owner 取出同一 operation/session，不再接受第二份 namespace；同 root
-  重复仍是 ledger `RootAlreadyStarted`。MapMmio/DMA/interrupt/stop 只从该槽
-  `get_mut`。host 证据覆盖失败后 vacant、成功后 issued token 为空、二次 bind
-  `AlreadyCompleted`、`ready_mask` 仍为 `0b011`。未开 Device trap/PLIC、未 Ready
-  driver、未接线 `formal-c3`。Live MMIO/DMA 仍须先 unmap。
+- **Progress（2026-08-27，DeviceGenerationOwner unique-bind mechanism；2026-08-28生产所有权收口）**：同一
+  BootGeneration的`DeviceGenerationOwnerSlot`已收束为`Vacant → Armed → Live`并进入唯一
+  `ProductionRuntimeAuthority`。artifact init的`Vacant`不含任何authority或占位页；Frozen inventory后才把
+  ledger一次签发的operation namespace、唯一private session和绑定exact generation的固定DMA page token一起
+  安装为`Armed`。post-MM StartCommit失败保留原值，且只有本次确实发布Device才不可失败转`Live`；普通service
+  root不会提前激活。旧的三个外部`Option`、事后`bind_production_device_generation_owner`及永久
+  `ProviderDead`占位模型均已删除，不保留兼容入口。owner保存BootGenerationId并在任何pin/Buffer/HS副作用前
+  拒绝跨代`MmDmaPinPlan`。host证据覆盖一次arm、失败保持、Device成功消费、无Device启动事实、二次arm拒绝和
+  跨代DMA拒绝；未开Device trap/PLIC、未Ready driver、未接线formal raw BootGeneration producer。
+- **Progress（2026-08-27，production-shaped post-MM StartCommit consumes Device owner；
+  2026-08-28时序修正）**：`start_production_post_mm_root`只从`Armed/Live`槽借用同一
+  operation/session。WrongPhase、DependencyNotReady或Device reconciliation失败都保留exact Armed值；成功
+  结果现在显式携带“本次是否实际发布Device”这一内部事实，只有该事实为真才把Armed不可失败转Live。无Device
+  的post-MM root不会误消费owner，已Live的后续Device StartCommit复用同一session，同root重复仍由ledger返回
+  `RootAlreadyStarted`。MapMmio/DMA/interrupt/stop只接受`get_mut()`取得的Live owner。未开Device trap/PLIC、
+  未Ready driver、未接线formal-c3；Live MMIO/DMA仍须先unmap。
 - **Progress（2026-08-27，production Live MMIO/DMA unmap before stop）**：BeginRevoke 会把
   generation transport journal 占成 Stop 直到 function 24，因此 Native UnmapMmio 与
   lifecycle DMA unmap 必须在 Idle 时、BeginRevoke 之前完成；function 24 仍要求
@@ -2691,7 +2689,8 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   覆盖 MapMmio+BindDma 后 function 24 为 `StalePermit`、UnmapMmio echo mapping key 且
   Observe 为 `Released`、仍留 DMA 时 function 24 拒绝、unmap 后 begin/function 24/
   `finish_driver_revoke` 成功、`ready_mask` 仍为 `0b011`。未开 Device trap/PLIC、未 Ready
-  driver、未接线 `formal-c3`。真实 production DMA page 与 generation owner 仍未接入聚合体。
+  driver、未接线`formal-c3`。真实production DMA page token与generation owner槽随后已接入聚合体，但formal
+  raw producer尚未驱动它，因而本条机制仍不可达。
 
 - **Audit correction（2026-08-28，production reachability）**：本节 2026-08-27 新增的
   begin/bind/resident/PM/MM/post-MM/Device composite 均已通过 host closed loop，但全仓 caller 审计只发现
@@ -2699,8 +2698,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   “production”只表示输入、身份与事务形状按最终生产契约构造，不表示运行时已接线。正式接线必须同时
   从唯一runtime owner与真实machine facet取得所有authority，不能逐项开放或用假global/占位page过渡。
   resident commit的caller-injected gateway/entropy/clock已按上一条收口；尚未完成的是让raw entry从唯一
-  production owner推进begin/bind/resident/PM/MM全链，以及在首个post-MM Device root StartCommit中随
-  generation owner一并安装真实pre-bound DMA control page。二者完成前仍保持fail closed。
+  production owner推进begin/bind/resident全链、从Frozen ledger把真实pre-bound DMA control token安装为
+  `Armed`，再完成PM/MM并由首个实际Device StartCommit转`Live`。三态owner机制和aggregate字段已经完成，尚缺
+  formal raw producer对整条顺序的真实驱动；完成前仍保持fail closed。
 - **Progress（2026-08-27，formal BootMonotonic internal source）**：M1固定
   `ClockEpoch = checked_u32(durable boot_attempt)`，复用HiveBase已经通过boot-control WRITE+FLUSH提交的
   machine-generation序列，不新增clock counter、SBI function或wire字段。`u32::MAX`是最后可启动attempt；
@@ -2914,9 +2914,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `DeviceGenerationOwner`直接实现kernel内部DMA gateway trait，只保存一个generation-local transport journal；
   畸形或丢失response后只允许同一request重试，terminal/commit完成后才scrub control page。MMIO的
   `reconciliation_operation`与private transport journal双向互斥，不能在同一owner中并存两条不确定事务。该机制已有shared、
-  HiveBase authority fixture与kernel hostile-wire host证据，但尚未接入formal production dispatcher；
-  BootGeneration也尚未保留并预绑定实际control page。因此production Device trap继续fail closed，下一切片仍是
-  interrupt claim/WaitSource，而不是提前发布Device handle。
+  HiveBase authority fixture与kernel hostile-wire host证据。后续切片已接入formal HiveBase dispatcher并把
+  BootGeneration control token纳入SoS aggregate三态owner；production Device trap仍fail closed的原因现已
+  收缩为formal raw producer、初始handle、op5/Device route与driver artifact尚未原子可达。
 - **Progress（2026-08-28，formal HiveBase DMA backing/binding endpoint）**：boot-private control backing
   现固定前三个4KiB页分别为SBH1 mailbox、resident scratch和generation-local DMA control；formal VS
   bootstrap只映射这三页为U=0/RW/NX，第三页之后保持unmapped。HiveBase唯一formal owner现直接持有bounded
@@ -2924,10 +2924,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   resident arena：prepare以resource workspace、GPA和Acquire operation重解ContentLive semantic页，Prepared/
   Live pin硬阻断Scrub与reuse，exact unpin后才解除。QEMU NoIommu backend只接受连续
   DriverPrivateBounce并从HS-owned arena backing生成binding-scoped device address；IOMMU不得走该路径。
-  formal host/cross/ELF/debt门通过且债务未增长。这个切片只闭合HiveBase endpoint；SoS production仍未持有
-  generation page token/DeviceGenerationOwner，MemoryControl op5、Native Device trap、driver artifact和Ready
-  继续fail closed，下一门仍是把真实BootGeneration的control token、gateway session和operation namespace
-  一次移入唯一production aggregate，而不是再造fixture或占位owner。
+  formal host/cross/ELF/debt门通过且债务未增长。随后SoS production已按上一条把generation page token、
+  gateway session和operation namespace纳入唯一aggregate三态owner；MemoryControl op5、Native Device trap、
+  driver artifact和Ready仍fail closed，下一门是让formal raw BootGeneration producer实际驱动Frozen arm与
+  PM/MM/Device启动链，而不是再造fixture、占位owner或第二套dispatcher。
 - **Progress（2026-08-27，interrupt claim/WaitSource mechanism）**：shared新增opaque generational
   `DeviceInterruptRouteId`与exact claim grant，普通claim拒绝0和`u64::MAX`。HiveBase现按每个live physical
   lease至多一个route保存独立route epoch、单调claim sequence、`Claimed/Delivered` pending和最后一个completion
@@ -2956,9 +2956,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   普通claim不可接续、function 24脏回复、Native ack关闭和source generation推进；formal host/cross/ELF/debt门
   通过。真实platform backend、BootGeneration owner publication和trap cutover完成前function 22–24继续fail closed。
   Device 独立机制到此结束；后续 host composite 已让 `PRODUCTION_WAIT_SOURCES` 计入四个 Device
-  WaitSource，并使 `ObjectAuthority` 委派 exact Device wait，但 `DeviceGenerationOwner` 仍不是
-  `ProductionRuntimeAuthority` 字段。真实预绑定 DMA control page、Frozen generation owner与初始
-  Device handle必须整提交时一次收口，不能单独开放 PLIC/IMSIC 或 Device trap。
+  WaitSource，并使 `ObjectAuthority` 委派 exact Device wait。`DeviceGenerationOwnerSlot`与真实预绑定DMA page
+  token现已成为`ProductionRuntimeAuthority`字段，但formal raw producer和初始Device handle仍须整提交时一次
+  收口；不能据此单独开放PLIC/IMSIC或Device trap。
 - **Progress（2026-08-27，SYSTEM MM最终private registry Candidate）**：shared verifier现把通过canonical
   stream校验的header/root/object/page投影为不含borrow/capability的owned records，并新增root/object/page
   跨记录identity、range、source/content policy、resident uniqueness与namespace high-water闭环。SYSTEM MM

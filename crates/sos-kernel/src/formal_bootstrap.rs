@@ -15,8 +15,8 @@ use shared::boot_kernel::{
 };
 use shared::boot_private_handoff::{
     BootPrivateHandoffError, BootPrivateHandoffPage, HandoffOperation, HandoffOwner, HandoffStatus,
-    BOOT_PRIVATE_CONTROL_SCRATCH_BASE, BOOT_PRIVATE_CONTROL_WINDOW_BASE,
-    BOOT_PRIVATE_DMA_CONTROL_BASE, BOOT_PRIVATE_DMA_CONTROL_BYTES, BOOT_PRIVATE_HANDOFF_PAGE_BYTES,
+    BOOT_PRIVATE_CONTROL_WINDOW_BASE, BOOT_PRIVATE_DMA_CONTROL_BASE,
+    BOOT_PRIVATE_DMA_CONTROL_BYTES, BOOT_PRIVATE_HANDOFF_PAGE_BYTES,
     BOOT_PRIVATE_SOURCE_WINDOW_BASE, BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES,
 };
 
@@ -889,8 +889,11 @@ mod tests {
             PTE_R | PTE_W
         );
         assert_eq!(
-            leaf(&arena, 0x7000_0000, BOOT_PRIVATE_CONTROL_SCRATCH_BASE)
-                & (PTE_R | PTE_W | PTE_X | PTE_U),
+            leaf(
+                &arena,
+                0x7000_0000,
+                shared::boot_private_handoff::BOOT_PRIVATE_CONTROL_SCRATCH_BASE,
+            ) & (PTE_R | PTE_W | PTE_X | PTE_U),
             PTE_R | PTE_W
         );
         assert_eq!(

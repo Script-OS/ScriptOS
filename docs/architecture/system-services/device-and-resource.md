@@ -424,12 +424,20 @@ descriptor Buffer与finite deadline；`Device::UnmapMmio`只传DeviceHandle与no
 不携带attachment，AcquirePinnedDmaWindow success则必须TakeResult取得exact Delegate Buffer；runtime helper不融合这三步，
 不把request id或reservation升级为capability。typed construction可用不等于production Device route已经开放。
 
-同一BootGeneration只能有一个`DeviceGenerationOwner`：它move持有ledger签发的唯一
-`DeviceGatewayOperationAuthority`和唯一private gateway session。lease activation、MMIO以及后续DMA/
-stop都必须借用这一session；MMIO畸形回复造成的generation quarantine必须同时封闭lease与所有后续
-Device function，不能各实例化一个带局部`quarantined`布尔值的wrapper。这个owner只有在production
-BootGeneration owner、live SYSTEM driver、初始Device/Buffer handles与formal trap router同一原子切换
-中才可达；在此之前Native `Device=19`非meta operation继续返回`UnsupportedOperation`。
+同一BootGeneration只能有一个`DeviceGenerationOwnerSlot`，其状态严格为`Vacant → Armed → Live`。
+`Vacant`只是production aggregate内的空槽，不含page token、session或operation authority，因而不能作为
+占位owner使用。inventory Frozen以后，kernel从同一ledger一次性签发唯一
+`DeviceGatewayOperationAuthority`，建立唯一private gateway session，并以本代`BootGenerationId`创建固定
+第三control page的move-only token；三者必须一次放入`Armed`。签发后不得丢弃、重发或用另一session补洞。
+
+`Armed`只允许post-MM StartCommit composite借用operation/session完成boot Device activation，普通Device、
+MMIO、DMA、interrupt和stop入口都不能取得owner。只有本次成功StartCommit实际发布了一个Device，槽才在
+同一kernel gate中不可失败地转为`Live`；不含Device的post-MM service root不会提前消费这次转换。
+`Live` owner显式保存本代`BootGenerationId`，后续SYSTEM MM提交的`MmDmaPinPlan`必须与之全等，跨代plan在
+Buffer reservation、resident pin或HS调用前返回`StalePermit`。owner随后move持有唯一operation namespace、
+同一private gateway session和DMA page token；lease、MMIO、DMA、interrupt与stop共享一个quarantine域，
+不能各实例化带局部`quarantined`状态的wrapper。formal trap router、真实driver和初始handle尚未整提交前，
+Native `Device=19`非meta operation继续返回`UnsupportedOperation`。
 
 ### 3.3 Native DMA bind 与 interrupt wait
 
@@ -558,10 +566,12 @@ Scrub/reuse必须失败，直到exact unpin commit。当前QEMU machine的`NoIom
 计算page-aligned `DmaDeviceAddress`。该数值只是exact binding generation的descriptor execution value，
 不是HPA capability；它不能授权映射、pin或跨binding重放。IOMMU模式尚未实现时不得复用这个backend。
 
-这项接线只闭合HiveBase formal endpoint，不开放Native Device trap：SoS
-`ProductionRuntimeAuthority`仍须从真实BootGeneration取得唯一DMA page token、把已经使用过的gateway
-session与operation namespace移入`DeviceGenerationOwner`，再和MemoryControl op5、初始Device/Buffer
-handles及driver StartCommit整提交。缺少这一上半闭包时，VU `BindDma`仍必须fail closed。
+SoS端现已把上述三态槽作为`ProductionRuntimeAuthority`的长期字段，并提供真实RISC-V固定页token：token
+没有地址输入或复制接口，只能volatile读写/擦除formal bootstrap已映射的第三页；非RISC-V production类型
+保持`ProviderDead`，host测试不得冒充机器页。Frozen ledger的一次性签发与`Armed`安装已有production-shaped
+证据，Device root StartCommit失败保持同一`Armed`值，成功且确实发布Device后才转`Live`。这仍不开放Native
+Device trap：formal raw BootGeneration producer、MemoryControl op5 route、初始Device/Buffer handles、真实
+driver artifact与Ready必须继续整提交。缺少这些上层可达性时，VU `BindDma`仍必须fail closed。
 
 `DeviceGenerationOwner`内部最多一个`Idle | Backing | BackingClosure | Binding |
 BindingClosure | InterruptRead | InterruptCompletion | Stop`transport journal。它不是第二份资源权威，只保存恢复同一
@@ -1196,9 +1206,9 @@ private session的`DeviceGenerationOwner`已有host证据；同key Live/Released
 driver身份还额外绑定StartFact lifecycle epoch与AddressSpace。descriptor中的非零
 `VirtualLayoutReservationId`现在必须全等消费SYSTEM MM已投影的AddressSpace generation、GVA、length与
 permissions；projection随Map/Unmap推进并在MM acknowledgement前持续阻止D90/ABA。48-byte decoder已删除。
-该owner仍故意尚不可从production trap到达。
-当前尚未获得production
-BootGeneration owner对Frozen receipt/唯一operation authority的持续持有。formal raw-boot owner现已
+该owner仍故意尚不可从production trap到达。production aggregate现已有`Vacant → Armed → Live`槽，可从
+Frozen ledger一次持续持有唯一operation authority、session与control token；当前缺失的是formal raw producer
+真正驱动这次arm以及后续PM/MM/Device StartCommit，而不是再定义一份owner。formal raw-boot owner现已
 持有manifest-bound Device GPA profile与预留L1/L0 target，代码也已有尚不可达的真实4KiB leaf
 backend、generation-scoped residency/shootdown authority与formal private MMIO transport；但
 IOMMU-or-bounce implementation、production SYSTEM resource-service/Memory/Buffer Endpoint adapter、

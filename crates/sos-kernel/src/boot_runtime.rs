@@ -32,7 +32,7 @@ use crate::{
     boot_generation_ledger::{
         BootGenerationHealth, BootGenerationLedger, BootGenerationLedgerError,
         BootGenerationMaterialization, BootGenerationWaitCommit,
-        BootResidentMaterializationReceipt, DeviceGatewayOperationAuthority,
+        BootResidentMaterializationReceipt,
     },
     boot_layout::{
         prepare_boot_root_layout, BootLayoutDomain, BootLayoutEntropyDecision,
@@ -58,7 +58,8 @@ use crate::{
     device::{DeviceAttachmentId, DeviceAuthority, DmaDeviceQuiesceReceipt},
     device_gateway::{
         DeviceGatewaySession, DeviceGatewayTransport, DeviceGenerationOwner,
-        DeviceGenerationOwnerSlot, DmaControlPageAccess,
+        DeviceGenerationOwnerSlot, DmaControlPageAccess, ProductionDeviceGatewayTransport,
+        ProductionDmaControlPage,
     },
     endpoint::{EndpointAuthority, PublicationPermitArena},
     fault::{ProductionResidentPageAuthority, ResidentCapabilityKey, ResidentPageAuthority},
@@ -847,9 +848,6 @@ impl ProductionBootGenerationState {
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
-        device_operations: &mut Option<DeviceGatewayOperationAuthority>,
-        device_gateway: &mut Option<DeviceGatewaySession<T>>,
-        dma_control: &mut Option<P>,
         device_owner: &mut DeviceGenerationOwnerSlot<T, P>,
         coordinator: ObjectRef,
         permit: ObjectRef,
@@ -859,41 +857,11 @@ impl ProductionBootGenerationState {
         if !self.initialized {
             return Err(BootRootStartError::AuthorityRejected(KernelStatus::WrongState).into());
         }
-        if device_owner.is_bound() {
-            let owner = device_owner
-                .get_mut()
-                .expect("bound Device owner slot yields the generation owner");
-            let (operations, gateway) = owner.operation_session();
-            return start_post_mm_root(
-                ledger,
-                lifecycle,
-                endpoints,
-                publication_permits,
-                &mut self.handoff,
-                &mut self.machine_facets,
-                devices,
-                operations,
-                gateway,
-                coordinator,
-                permit,
-                now,
-            );
-        }
-        let operations =
-            device_operations
-                .as_mut()
-                .ok_or(BootRootStartError::AuthorityRejected(
-                    KernelStatus::WrongState,
-                ))?;
-        let gateway = device_gateway
-            .as_mut()
-            .ok_or(BootRootStartError::AuthorityRejected(
-                KernelStatus::WrongState,
-            ))?;
-        if dma_control.is_none() {
-            return Err(BootRootStartError::AuthorityRejected(KernelStatus::WrongState).into());
-        }
-        let started = start_post_mm_root(
+        let first_start = device_owner.is_armed();
+        let (operations, gateway) = device_owner
+            .operation_session()
+            .map_err(BootRootStartError::AuthorityRejected)?;
+        let (started, device_started) = start_post_mm_root(
             ledger,
             lifecycle,
             endpoints,
@@ -907,19 +875,11 @@ impl ProductionBootGenerationState {
             permit,
             now,
         )?;
-        bind_production_device_generation_owner(
-            device_owner,
-            device_operations
-                .take()
-                .expect("vacant Device start retains the issued operation namespace"),
-            device_gateway
-                .take()
-                .expect("vacant Device start retains the gateway session"),
-            dma_control
-                .take()
-                .expect("vacant Device start admitted a DMA control page"),
-        )
-        .expect("vacant Device owner slot bind after Live is infallible");
+        if first_start && device_started {
+            device_owner
+                .commit_started()
+                .expect("successful first Device StartCommit consumes the armed owner");
+        }
         Ok(started)
     }
 
@@ -1193,19 +1153,36 @@ pub(crate) fn project_production_mm_device_layout<
     )
 }
 
-/// Production-shaped move of the ledger-issued operation namespace and the already-used StartCommit gateway session
-/// into the unique generation Device owner. A second bind is rejected. This does not open Device
-/// trap, DMA, interrupt delivery, or driver Ready.
-pub(crate) fn bind_production_device_generation_owner<
-    T: DeviceGatewayTransport,
-    P: DmaControlPageAccess,
->(
-    slot: &mut DeviceGenerationOwnerSlot<T, P>,
-    operations: DeviceGatewayOperationAuthority,
-    gateway: DeviceGatewaySession<T>,
-    dma_control: P,
-) -> Result<&mut DeviceGenerationOwner<T, P>, KernelStatus> {
-    slot.bind(operations, gateway, dma_control)
+/// Arm the one production Device owner from the exact Frozen BootGeneration.
+///
+/// Slot/page preflight happens before the ledger's one-shot operation namespace is issued. Once
+/// issuance succeeds, installing all three move-only values into the vacant slot is infallible
+/// under the runtime's unique mutation gate. This does not start a root, open a trap route or mark
+/// the driver Ready.
+pub(crate) fn arm_production_device_generation(
+    ledger: &mut BootGenerationLedger,
+    slot: &mut DeviceGenerationOwnerSlot<
+        ProductionDeviceGatewayTransport,
+        ProductionDmaControlPage,
+    >,
+) -> Result<(), KernelStatus> {
+    if !slot.is_vacant() {
+        return Err(KernelStatus::AlreadyCompleted);
+    }
+    let generation = ledger.generation().ok_or(KernelStatus::WrongState)?;
+    let dma_control = ProductionDmaControlPage::for_generation(generation);
+    debug_assert_eq!(dma_control.generation(), generation);
+    let operations = ledger
+        .issue_device_gateway_operations()
+        .map_err(ledger_begin_status)?;
+    slot.arm(
+        generation,
+        operations,
+        DeviceGatewaySession::new(ProductionDeviceGatewayTransport),
+        dma_control,
+    )
+    .expect("vacant Device owner slot remains vacant under the unique runtime gate");
+    Ok(())
 }
 
 /// Production-shaped Device v1 MapMmio/UnmapMmio after a layout reservation is projected.

@@ -1085,7 +1085,10 @@ pub(crate) fn start_post_mm_root<
     coordinator: ObjectRef,
     permit: ObjectRef,
     now: Deadline,
-) -> Result<BootGenerationWaitCommit<StartFact, WAIT_THREADS>, BootRootStartFailure<WAIT_THREADS>> {
+) -> Result<
+    (BootGenerationWaitCommit<StartFact, WAIT_THREADS>, bool),
+    BootRootStartFailure<WAIT_THREADS>,
+> {
     let ledger_plan = ledger
         .preflight_permit_start_with_wait(coordinator, permit, endpoints.wait_core_mut())
         .map_err(|error| BootRootStartError::LedgerRejected(error))?;
@@ -1445,9 +1448,12 @@ pub(crate) fn start_post_mm_root<
             ));
         },
     );
-    Ok(BootGenerationWaitCommit::new(
-        fact,
-        committed_wakes.expect("boot root ledger commit must run before Process publication"),
+    Ok((
+        BootGenerationWaitCommit::new(
+            fact,
+            committed_wakes.expect("boot root ledger commit must run before Process publication"),
+        ),
+        boot_device.is_some(),
     ))
 }
 

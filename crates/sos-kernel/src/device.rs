@@ -806,6 +806,10 @@ impl MmDmaPinPlan {
             })
         }
     }
+
+    pub(crate) const fn boot_generation(self) -> BootGenerationId {
+        self.boot_generation
+    }
 }
 
 /// authenticated HS gateway 对 exact resident backing set 的提交事实。digest

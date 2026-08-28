@@ -66,57 +66,132 @@ pub struct DeviceGatewaySession<T> {
 /// HiveBase session move together so lease, MMIO, DMA, interrupt and revoke transactions cannot
 /// accidentally continue through different quarantine domains.
 ///
-/// Install only through [`DeviceGenerationOwnerSlot`]: ledger-issued operations and the
-/// already-used gateway session move in together after post-MM Device StartCommit. The owner is
-/// deliberately not installed in the production trap router yet. Until the unique runtime owner,
-/// live driver, initial Device/Buffer handles and formal trap route cut over together, Device
-/// provider operations remain `UnsupportedOperation` at the trap.
+/// Install only through [`DeviceGenerationOwnerSlot`]: ledger-issued operations, the exact
+/// generation session and the fixed page token first move into `Armed`; the first successful
+/// StartCommit which actually publishes a Device turns that exact state into this live owner.
+/// The owner is deliberately not installed in the production trap router yet. Until the live
+/// driver, initial Device/Buffer handles and formal trap route cut over together, Device provider
+/// operations remain `UnsupportedOperation` at the trap.
 #[must_use = "the generation-local gateway owner must remain live with its BootGeneration"]
 pub(crate) struct DeviceGenerationOwner<T, P> {
+    generation: crate::lifecycle::BootGenerationId,
     operations: DeviceGatewayOperationAuthority,
     gateway: DeviceGatewaySession<T>,
     dma_control: P,
     transport_journal: DeviceTransportJournal,
 }
 
-/// Vacant-until-once-bound home for the generation-local Device owner.
+/// One physical home for the generation-local Device owner.
 ///
-/// A BootGeneration has exactly one of these. The second bind is rejected so a later composite
-/// cannot construct a second quarantine domain from a leftover session. This is not a trap route
-/// and does not Ready the driver.
-pub(crate) struct DeviceGenerationOwnerSlot<T, P> {
-    owner: Option<DeviceGenerationOwner<T, P>>,
+/// `Vacant` owns nothing. `Armed` retains the one Frozen-generation operation namespace, session
+/// and page token while StartCommit is still fallible. `Live` is published only after a Device was
+/// actually committed. A second arm is rejected so a later composite cannot construct another
+/// quarantine domain. None of these states opens a trap route or marks the driver Ready.
+pub(crate) enum DeviceGenerationOwnerSlot<T, P> {
+    Vacant,
+    Armed {
+        generation: crate::lifecycle::BootGenerationId,
+        operations: DeviceGatewayOperationAuthority,
+        gateway: DeviceGatewaySession<T>,
+        dma_control: P,
+    },
+    Live(DeviceGenerationOwner<T, P>),
 }
 
 impl<T, P> DeviceGenerationOwnerSlot<T, P> {
     pub(crate) const fn vacant() -> Self {
-        Self { owner: None }
+        Self::Vacant
+    }
+
+    pub(crate) const fn is_vacant(&self) -> bool {
+        matches!(self, Self::Vacant)
+    }
+
+    pub(crate) const fn is_armed(&self) -> bool {
+        matches!(self, Self::Armed { .. })
     }
 
     pub(crate) const fn is_bound(&self) -> bool {
-        self.owner.is_some()
+        matches!(self, Self::Live(_))
     }
 }
 
 impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwnerSlot<T, P> {
-    pub(crate) fn bind(
+    pub(crate) fn arm(
         &mut self,
+        generation: crate::lifecycle::BootGenerationId,
         operations: DeviceGatewayOperationAuthority,
         gateway: DeviceGatewaySession<T>,
         dma_control: P,
-    ) -> Result<&mut DeviceGenerationOwner<T, P>, KernelStatus> {
-        if self.owner.is_some() {
+    ) -> Result<(), KernelStatus> {
+        if !self.is_vacant() {
             return Err(KernelStatus::AlreadyCompleted);
         }
-        self.owner = Some(DeviceGenerationOwner::new(operations, gateway, dma_control));
-        Ok(self
-            .owner
-            .as_mut()
-            .expect("bind just published the generation Device owner"))
+        *self = Self::Armed {
+            generation,
+            operations,
+            gateway,
+            dma_control,
+        };
+        Ok(())
+    }
+
+    /// Narrow StartCommit-only projection. `Armed` may activate the first boot Device; `Live`
+    /// reuses the same session for any later Device root. Ordinary runtime operations must use
+    /// [`Self::get_mut`] and therefore cannot observe `Armed`.
+    pub(crate) fn operation_session(
+        &mut self,
+    ) -> Result<
+        (
+            &mut DeviceGatewayOperationAuthority,
+            &mut DeviceGatewaySession<T>,
+        ),
+        KernelStatus,
+    > {
+        match self {
+            Self::Armed {
+                operations,
+                gateway,
+                ..
+            } => Ok((operations, gateway)),
+            Self::Live(owner) => Ok(owner.operation_session()),
+            Self::Vacant => Err(KernelStatus::WrongState),
+        }
+    }
+
+    pub(crate) fn commit_started(
+        &mut self,
+    ) -> Result<&mut DeviceGenerationOwner<T, P>, KernelStatus> {
+        if !self.is_armed() {
+            return Err(if self.is_bound() {
+                KernelStatus::AlreadyCompleted
+            } else {
+                KernelStatus::WrongState
+            });
+        }
+        let Self::Armed {
+            generation,
+            operations,
+            gateway,
+            dma_control,
+        } = core::mem::replace(self, Self::Vacant)
+        else {
+            unreachable!("armed Device owner slot changed inside the unique kernel gate")
+        };
+        *self = Self::Live(DeviceGenerationOwner::new(
+            generation,
+            operations,
+            gateway,
+            dma_control,
+        ));
+        self.get_mut()
     }
 
     pub(crate) fn get_mut(&mut self) -> Result<&mut DeviceGenerationOwner<T, P>, KernelStatus> {
-        self.owner.as_mut().ok_or(KernelStatus::WrongState)
+        match self {
+            Self::Live(owner) => Ok(owner),
+            Self::Vacant | Self::Armed { .. } => Err(KernelStatus::WrongState),
+        }
     }
 }
 
@@ -193,12 +268,14 @@ pub(crate) struct TransportPreparedDmaBinding {
 }
 
 impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T, P> {
-    pub(crate) const fn new(
+    const fn new(
+        generation: crate::lifecycle::BootGenerationId,
         operations: DeviceGatewayOperationAuthority,
         gateway: DeviceGatewaySession<T>,
         dma_control: P,
     ) -> Self {
         Self {
+            generation,
             operations,
             gateway,
             dma_control,
@@ -255,6 +332,9 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
         plan: MmDmaPinPlan,
         pages: &[crate::vm::ResolvedResidentPage],
     ) -> Result<(ObjectRef, bool), KernelStatus> {
+        if plan.boot_generation() != self.generation {
+            return Err(KernelStatus::StalePermit);
+        }
         let (operations, mut transport) = self.split_operations();
         publish_dma_window(&mut transport, objects, resident, operations, plan, pages)
     }
@@ -3552,6 +3632,85 @@ fn map_status(raw: u64) -> KernelStatus {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProductionDeviceGatewayTransport;
 
+/// Move-only view of the one DMA transport page already mapped into the formal VS kernel.
+///
+/// The token contains no caller-selected address and cannot mint another mapping. It is created
+/// only while arming the exact Frozen BootGeneration, then moves into that generation's Device
+/// owner on the first successful post-MM Device StartCommit.
+pub(crate) struct ProductionDmaControlPage {
+    generation: crate::lifecycle::BootGenerationId,
+}
+
+impl ProductionDmaControlPage {
+    pub(crate) const fn for_generation(generation: crate::lifecycle::BootGenerationId) -> Self {
+        Self { generation }
+    }
+
+    pub(crate) const fn generation(&self) -> crate::lifecycle::BootGenerationId {
+        self.generation
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+impl DmaControlPageAccess for ProductionDmaControlPage {
+    fn write_page(&mut self, page: &[u8; DMA_CONTROL_PAGE_BYTES]) -> Result<(), KernelStatus> {
+        const WORD_BYTES: usize = core::mem::size_of::<u64>();
+        const WORDS: usize = DMA_CONTROL_PAGE_BYTES / WORD_BYTES;
+        let base = shared::boot_private_handoff::BOOT_PRIVATE_DMA_CONTROL_BASE as *mut u64;
+        for index in 0..WORDS {
+            let offset = index * WORD_BYTES;
+            let word = u64::from_le_bytes(
+                page[offset..offset + WORD_BYTES]
+                    .try_into()
+                    .expect("fixed DMA page chunk is one word"),
+            );
+            // SAFETY: formal bootstrap maps exactly this kernel-only third control page RW+NX;
+            // the move-only generation token serializes every access through one owner.
+            unsafe { base.add(index).write_volatile(word) };
+        }
+        Ok(())
+    }
+
+    fn read_page(&mut self, page: &mut [u8; DMA_CONTROL_PAGE_BYTES]) -> Result<(), KernelStatus> {
+        const WORD_BYTES: usize = core::mem::size_of::<u64>();
+        const WORDS: usize = DMA_CONTROL_PAGE_BYTES / WORD_BYTES;
+        let base = shared::boot_private_handoff::BOOT_PRIVATE_DMA_CONTROL_BASE as *const u64;
+        for index in 0..WORDS {
+            // SAFETY: same exact mapping and exclusive token contract as `write_page`.
+            let word = unsafe { base.add(index).read_volatile() };
+            let offset = index * WORD_BYTES;
+            page[offset..offset + WORD_BYTES].copy_from_slice(&word.to_le_bytes());
+        }
+        Ok(())
+    }
+
+    fn scrub_page(&mut self) -> Result<(), KernelStatus> {
+        const WORDS: usize = DMA_CONTROL_PAGE_BYTES / core::mem::size_of::<u64>();
+        let base = shared::boot_private_handoff::BOOT_PRIVATE_DMA_CONTROL_BASE as *mut u64;
+        for index in 0..WORDS {
+            // SAFETY: same exact mapping and exclusive token contract as `write_page`.
+            unsafe { base.add(index).write_volatile(0) };
+        }
+        fence(Ordering::Release);
+        Ok(())
+    }
+}
+
+#[cfg(not(target_arch = "riscv64"))]
+impl DmaControlPageAccess for ProductionDmaControlPage {
+    fn write_page(&mut self, _page: &[u8; DMA_CONTROL_PAGE_BYTES]) -> Result<(), KernelStatus> {
+        Err(KernelStatus::ProviderDead)
+    }
+
+    fn read_page(&mut self, _page: &mut [u8; DMA_CONTROL_PAGE_BYTES]) -> Result<(), KernelStatus> {
+        Err(KernelStatus::ProviderDead)
+    }
+
+    fn scrub_page(&mut self) -> Result<(), KernelStatus> {
+        Err(KernelStatus::ProviderDead)
+    }
+}
+
 #[cfg(target_arch = "riscv64")]
 impl DeviceGatewayTransport for ProductionDeviceGatewayTransport {
     fn call(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8] {
@@ -3638,20 +3797,29 @@ mod tests {
     }
 
     #[test]
-    fn device_generation_owner_slot_binds_once() {
+    fn device_generation_owner_slot_arms_then_commits_once() {
         let mut slot = DeviceGenerationOwnerSlot::vacant();
+        let generation = BootGenerationId::new(1).unwrap();
+        assert!(slot.is_vacant());
         assert!(!slot.is_bound());
         assert_eq!(slot.get_mut().err(), Some(KernelStatus::WrongState));
-        assert!(bind_slot(
-            &mut slot,
+        slot.arm(
+            generation,
             DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap(),
+            DeviceGatewaySession::new(SlotTestTransport),
+            NoDmaControlPage,
         )
-        .is_ok());
+        .unwrap();
+        assert!(slot.is_armed());
+        assert_eq!(slot.get_mut().err(), Some(KernelStatus::WrongState));
+        assert_eq!(slot.commit_started().unwrap().generation, generation);
         assert!(slot.is_bound());
         assert_eq!(
-            bind_slot(
-                &mut slot,
+            slot.arm(
+                generation,
                 DeviceGatewayOperationAuthority::from_floor_for_test(21).unwrap(),
+                DeviceGatewaySession::new(SlotTestTransport),
+                NoDmaControlPage,
             )
             .err(),
             Some(KernelStatus::AlreadyCompleted)
@@ -3659,15 +3827,41 @@ mod tests {
         assert!(slot.get_mut().is_ok());
     }
 
-    fn bind_slot(
-        slot: &mut DeviceGenerationOwnerSlot<SlotTestTransport, NoDmaControlPage>,
-        operations: DeviceGatewayOperationAuthority,
-    ) -> Result<&mut DeviceGenerationOwner<SlotTestTransport, NoDmaControlPage>, KernelStatus> {
-        slot.bind(
-            operations,
+    #[test]
+    fn device_generation_owner_rejects_cross_generation_dma_before_effects() {
+        let mut owner = DeviceGenerationOwner::new(
+            BootGenerationId::new(1).unwrap(),
+            DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap(),
             DeviceGatewaySession::new(SlotTestTransport),
             NoDmaControlPage,
+        );
+        let mut objects = ObjectAuthority::<1, 1, 1, 1>::new();
+        let mut resident =
+            ResidentPageAuthority::<1, 1>::new(crate::fault::ResidentCapabilityKey::for_test());
+        let plan = MmDmaPinPlan::from_system_mm(
+            BootGenerationId::new(2).unwrap(),
+            1,
+            shared::kernel_abi::DmaWindowProfileKey::new(1).unwrap(),
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            crate::lifecycle::MemoryObjectId::new(0, 1).unwrap(),
+            ObjectRef {
+                kind: HandleType::Process,
+                slot: 0,
+                generation: 1,
+            },
+            WorkspaceId::new(1).unwrap(),
+            crate::lifecycle::SecurityScopeId::new(1).unwrap(),
+            0,
+            crate::device::DEVICE_PAGE_SIZE,
+            shared::device_gateway::PinnedDmaKind::DriverPrivateBounce,
+            DmaDirection::Bidirectional,
         )
+        .unwrap();
+
+        assert_eq!(
+            owner.publish_dma_window(&mut objects, &mut resident, plan, &[]),
+            Err(KernelStatus::StalePermit)
+        );
     }
 
     #[derive(Clone)]
@@ -4629,6 +4823,7 @@ mod tests {
             stops: 0,
         };
         let mut owner = DeviceGenerationOwner::new(
+            BootGenerationId::new(1).unwrap(),
             DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap(),
             DeviceGatewaySession::new(transport),
             NoDmaControlPage,
@@ -5161,6 +5356,7 @@ mod tests {
         session.transport.workspace = WorkspaceResourceIdentity::new(2, 1).unwrap();
         session.transport.mapping_operation = DeviceGatewayOperationId::new(20).unwrap();
         let mut owner = DeviceGenerationOwner::new(
+            BootGenerationId::new(1).unwrap(),
             DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap(),
             session,
             NoDmaControlPage,
@@ -5355,6 +5551,7 @@ mod tests {
             live_binding: false,
         };
         let mut owner = DeviceGenerationOwner::new(
+            BootGenerationId::new(1).unwrap(),
             DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap(),
             DeviceGatewaySession::new(transport),
             SharedDmaControlPage(Rc::clone(&shared_page)),

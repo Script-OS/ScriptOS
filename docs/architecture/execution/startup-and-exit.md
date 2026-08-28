@@ -516,7 +516,7 @@ receipt 缺失时 D90 finalize 必须保持 Reclaiming。完整顺序见
 [`system-services/device-and-resource.md`](../system-services/device-and-resource.md) §7。
 
 production 内核现在已经把 lifecycle、`BootGenerationLedger`、Buffer/Device、IPC arenas、
-`WaitCore`、root-pinned `MemoryControl` 和 Endpoint publication permits 放入同一个
+`WaitCore`、root-pinned `MemoryControl`、generation-local `DeviceGenerationOwnerSlot` 和 Endpoint publication permits 放入同一个
 `ProductionRuntimeAuthority`。聚合体类型与逐字段初始化协议属于kernel机制库，每个实际boot artifact
 只能建立一个静态实例；legacy回归artifact与formal artifact互斥装载，不能在同一内核中用selector并存，
 也不能复制状态跨owner接线。这里解决的是“这一代状态到底由谁持有”，不是新增一个可以绕过
@@ -524,10 +524,13 @@ production 内核现在已经把 lifecycle、`BootGenerationLedger`、Buffer/Dev
 publication 维护，但与该聚合体共用同一 gate；代码不提供 whole-owner accessor，只允许联合事务
 借用自己需要的互不重叠字段。formal trap的目标契约为Endpoint Start/Send/Receive与MemoryControl v2。
 当前代码已经原位切换v2 wire：四项layout operation继续走窄联合路由，第五项
-`PublishPinnedDmaWindow`已经有同门闭合的kernel-private composite，但formal trap仍明确fail closed。这里
-没有独立的“向空aggregate安装owner”步骤：同一runtime必须先由raw entry形成真实generation并完成PM-first、
-SYSTEM MM Ready；首个post-MM Device root StartCommit才把本代唯一`DeviceGenerationOwner`、同代machine
-profile resolver与预绑定DMA control page一起move/install，并与op5 route原子开放。该composite先确认MM
+`PublishPinnedDmaWindow`已经有同门闭合的kernel-private composite，但formal trap仍明确fail closed。其中
+空槽本身不是owner：artifact init只写`Vacant`，不得预装`ProviderDead`页、假session或可替换token。raw entry
+形成真实generation并取得Frozen inventory以后，同一runtime才一次性签发operation namespace，并把它与
+private session、绑定本代identity的固定DMA page token放入`Armed`。PM-first和SYSTEM MM Ready不改变这一
+设备状态；只有成功StartCommit确实发布Device的post-MM root，才把三者不可失败地转入`Live` owner。普通
+post-MM service root即使先启动也必须保持`Armed`。同代machine profile resolver仍由boot子状态持有，后续
+MemoryControl op5 composite必须在同一gate借用它与`Live` owner，不能复制进第二个运行时服务。该composite先确认MM
 HandleTable余量，再重解started-not-Ready root、exact seal/mapping、
 resident/source identity、唯一Device与同一HiveBase `WorkspaceResourceIdentity`，最后才允许pin与provider
 Buffer一起发布；因此它不是可以从其它生产路径直接调用的旁路。v2仍只能按相同原则借用exact字段，boot
@@ -1730,7 +1733,8 @@ physical-immobility子状态。function 12先以trap派生的resource workspace�
 重解整组semantic页；全组验证成功才进入Prepared，commit后Scrub/reuse被硬阻断，exact unpin后才解除。
 No-IOMMU只允许driver-private bounce的连续arena页，并只把page-aligned device address作为binding-scoped
 执行值返回。这个HS闭包不等于SoS runtime已经安装`DeviceGenerationOwner`，也不使Native Device调用可达；
-后者仍必须随首个post-MM Device root与真实generation page token原子接线。
+后者的`Vacant → Armed → Live`所有权现已进入production aggregate；但formal raw generation producer尚未
+驱动这条状态机，Native Device/op5 route也仍未开放，因此不能把HS endpoint存在解释为driver可达。
 
 生产dispatch只在boot source session已经`Bound`且仍持有authenticated source lease时接受function 1；它在
 同一次trap provenance检查中联合decision hart、workspace generation、current hgatp、kernel execution record、

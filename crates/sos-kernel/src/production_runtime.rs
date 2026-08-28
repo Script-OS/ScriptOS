@@ -22,6 +22,9 @@ use shared::{
 use crate::{
     boot_generation_ledger::{BootGenerationLedger, BOOT_GENERATION_POLICY_SETS},
     capability::MAX_HANDLES_PER_PROCESS,
+    device_gateway::{
+        DeviceGenerationOwnerSlot, ProductionDeviceGatewayTransport, ProductionDmaControlPage,
+    },
     endpoint::{EndpointArena, PublicationPermitArena},
     invocation::InvocationArena,
     lifecycle::{ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority},
@@ -65,6 +68,8 @@ pub type ProductionEndpoints = EndpointArena<PRODUCTION_ENDPOINTS, PRODUCTION_EN
 pub type ProductionInvocations = InvocationArena<PRODUCTION_INVOCATIONS>;
 pub type ProductionReplies = ReplyArena<PRODUCTION_REPLIES>;
 pub type ProductionPublicationPermits = PublicationPermitArena<PRODUCTION_PUBLICATION_PERMITS>;
+pub(crate) type ProductionDeviceGenerationOwner =
+    DeviceGenerationOwnerSlot<ProductionDeviceGatewayTransport, ProductionDmaControlPage>;
 pub type ProductionLifeAuthority<PUB> = StartCommitAuthority<
     PRODUCTION_PROCESS_SLOTS,
     PRODUCTION_THREAD_SLOTS,
@@ -92,6 +97,7 @@ where
     waits: ProductionWaitCore,
     objects: ProductionObjects,
     memory_control: MemoryControlAuthority,
+    device_generation: ProductionDeviceGenerationOwner,
     endpoints: ProductionEndpoints,
     invocations: ProductionInvocations,
     replies: ProductionReplies,
@@ -130,6 +136,10 @@ where
             core::ptr::addr_of_mut!((*target).waits).write(ProductionWaitCore::new());
             core::ptr::addr_of_mut!((*target).objects).write(ProductionObjects::new());
             core::ptr::addr_of_mut!((*target).memory_control).write(MemoryControlAuthority::new());
+            // Vacant is storage only: it owns no Device operation namespace, gateway session or
+            // DMA page token until the exact Frozen BootGeneration arms it.
+            core::ptr::addr_of_mut!((*target).device_generation)
+                .write(ProductionDeviceGenerationOwner::vacant());
             core::ptr::addr_of_mut!((*target).endpoints).write(ProductionEndpoints::new());
             core::ptr::addr_of_mut!((*target).invocations).write(ProductionInvocations::new());
             core::ptr::addr_of_mut!((*target).replies).write(ProductionReplies::new());
@@ -184,6 +194,14 @@ where
 
     /// # Safety
     /// Same contract as [`Self::lifecycle_ptr`].
+    pub(crate) unsafe fn device_generation_ptr(
+        target: *mut Self,
+    ) -> *mut ProductionDeviceGenerationOwner {
+        unsafe { core::ptr::addr_of_mut!((*target).device_generation) }
+    }
+
+    /// # Safety
+    /// Same contract as [`Self::lifecycle_ptr`].
     pub unsafe fn endpoints_ptr(target: *mut Self) -> *mut ProductionEndpoints {
         unsafe { core::ptr::addr_of_mut!((*target).endpoints) }
     }
@@ -228,6 +246,9 @@ mod tests {
         // complete in-place initialization returns.
         unsafe { TestOwner::init_in_place(owner, TestPublication::new()) };
 
+        // SAFETY: initialization is complete and no mutable projection is live.
+        assert!(unsafe { &*TestOwner::device_generation_ptr(owner) }.is_vacant());
+
         // SAFETY: the owner is initialized and the test only compares field addresses. It does
         // not create references or mutate any authority.
         let addresses = unsafe {
@@ -239,6 +260,7 @@ mod tests {
                 TestOwner::waits_ptr(owner).cast::<u8>() as usize,
                 TestOwner::objects_ptr(owner).cast::<u8>() as usize,
                 TestOwner::memory_control_ptr(owner).cast::<u8>() as usize,
+                TestOwner::device_generation_ptr(owner).cast::<u8>() as usize,
                 TestOwner::endpoints_ptr(owner).cast::<u8>() as usize,
                 TestOwner::invocations_ptr(owner).cast::<u8>() as usize,
                 TestOwner::replies_ptr(owner).cast::<u8>() as usize,
