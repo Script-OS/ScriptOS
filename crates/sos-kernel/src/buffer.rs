@@ -257,6 +257,28 @@ pub(crate) struct PreparedBulkBufferCustody {
     operation: BulkCustodyOperation,
 }
 
+impl PreparedBulkBufferCustody {
+    pub(crate) const fn buffer(&self) -> ObjectRef {
+        self.buffer
+    }
+
+    pub(crate) const fn binding(&self) -> BulkBufferBinding {
+        self.binding
+    }
+
+    pub(crate) const fn invocation(&self) -> ObjectRef {
+        self.operation.invocation
+    }
+
+    pub(crate) const fn operation_sequence(&self) -> u64 {
+        self.operation.sequence
+    }
+
+    pub(crate) const fn mode(&self) -> PageShareMode {
+        self.operation.mode
+    }
+}
+
 /// Owner restriction/shootdown 与 provider mapping/shootdown 已由同一 live mapping authority
 /// 完成的 move-only fact。它不能从 wire 或普通 Buffer bytes 解码。
 #[derive(Debug, PartialEq, Eq)]
@@ -269,13 +291,21 @@ pub(crate) struct BulkBufferMappingPublicationReceipt {
     provider_reservation: VirtualLayoutReservationId,
     owner_access: BulkBufferMappingAccess,
     provider_access: BulkBufferMappingAccess,
+    page_count: u32,
+    resident_set_digest: [u8; 32],
 }
 
 impl BulkBufferMappingPublicationReceipt {
-    /// Host-only state-machine witness. Production deliberately has no constructor until the
-    /// lifecycle/VM outer gate can bind actual resident-page facts and exact-hart closure.
-    #[cfg(test)]
-    fn for_test_after_mapping_closure(prepared: &PreparedBulkBufferCustody) -> Self {
+    /// lifecycle/VM/resident composite 完成 exact-hart translation closure 后的唯一
+    /// production 构造面。digest 绑定 canonical resident identity 顺序，不接受 wire
+    /// 或 Buffer 内容提供的声明。
+    pub(crate) fn from_lifecycle_mapping_closure(
+        prepared: &PreparedBulkBufferCustody,
+        page_count: u32,
+        resident_set_digest: [u8; 32],
+    ) -> Self {
+        assert!(page_count > 0);
+        assert!(resident_set_digest.iter().any(|byte| *byte != 0));
         let (owner_access, provider_access) = match prepared.operation.mode {
             PageShareMode::ReadBorrowed => (
                 BulkBufferMappingAccess::ReadOnly,
@@ -297,7 +327,19 @@ impl BulkBufferMappingPublicationReceipt {
             provider_reservation: prepared.binding.provider_reservation,
             owner_access,
             provider_access,
+            page_count,
+            resident_set_digest,
         }
+    }
+
+    /// Host fixture 复用正式 receipt shape；production 只能调用上面的 lifecycle closure 构造面。
+    #[cfg(test)]
+    fn for_test_after_mapping_closure(prepared: &PreparedBulkBufferCustody) -> Self {
+        Self::from_lifecycle_mapping_closure(
+            prepared,
+            (prepared.binding.length / vm::PAGE_SIZE) as u32,
+            [0x5a; 32],
+        )
     }
 }
 
@@ -307,6 +349,28 @@ pub(crate) struct PreparedBulkBufferReturn {
     buffer: ObjectRef,
     binding: BulkBufferBinding,
     operation: BulkCustodyOperation,
+}
+
+impl PreparedBulkBufferReturn {
+    pub(crate) const fn buffer(&self) -> ObjectRef {
+        self.buffer
+    }
+
+    pub(crate) const fn binding(&self) -> BulkBufferBinding {
+        self.binding
+    }
+
+    pub(crate) const fn invocation(&self) -> ObjectRef {
+        self.operation.invocation
+    }
+
+    pub(crate) const fn operation_sequence(&self) -> u64 {
+        self.operation.sequence
+    }
+
+    pub(crate) const fn mode(&self) -> PageShareMode {
+        self.operation.mode
+    }
 }
 
 /// Provider mapping 已撤销并 shootdown、owner mapping 已按原 ceiling 恢复后的 move-only fact。
@@ -320,12 +384,18 @@ pub(crate) struct BulkBufferMappingReturnReceipt {
     provider_reservation: VirtualLayoutReservationId,
     owner_access: BulkBufferMappingAccess,
     provider_access: BulkBufferMappingAccess,
+    page_count: u32,
+    resident_set_digest: [u8; 32],
 }
 
 impl BulkBufferMappingReturnReceipt {
-    /// Host-only state-machine witness; see the publication receipt above.
-    #[cfg(test)]
-    fn for_test_after_mapping_closure(prepared: &PreparedBulkBufferReturn) -> Self {
+    pub(crate) fn from_lifecycle_mapping_closure(
+        prepared: &PreparedBulkBufferReturn,
+        page_count: u32,
+        resident_set_digest: [u8; 32],
+    ) -> Self {
+        assert!(page_count > 0);
+        assert!(resident_set_digest.iter().any(|byte| *byte != 0));
         Self {
             buffer: prepared.buffer,
             operation: prepared.operation,
@@ -334,7 +404,19 @@ impl BulkBufferMappingReturnReceipt {
             provider_reservation: prepared.binding.provider_reservation,
             owner_access: prepared.binding.owner_restored_access(),
             provider_access: BulkBufferMappingAccess::Unmapped,
+            page_count,
+            resident_set_digest,
         }
+    }
+
+    /// Host-only state-machine witness; see the publication receipt above.
+    #[cfg(test)]
+    fn for_test_after_mapping_closure(prepared: &PreparedBulkBufferReturn) -> Self {
+        Self::from_lifecycle_mapping_closure(
+            prepared,
+            (prepared.binding.length / vm::PAGE_SIZE) as u32,
+            [0xa5; 32],
+        )
     }
 }
 
@@ -975,6 +1057,11 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             (receipt.owner_access, receipt.provider_access),
             expected_access
         );
+        assert_eq!(
+            receipt.page_count as u64 * vm::PAGE_SIZE,
+            prepared.binding.length
+        );
+        assert!(receipt.resident_set_digest.iter().any(|byte| *byte != 0));
         match &mut self.slots[slot] {
             BufferSlot::Live {
                 contents: BufferContents::Bulk { binding, custody },
@@ -1079,6 +1166,11 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             prepared.binding.owner_restored_access()
         );
         assert_eq!(receipt.provider_access, BulkBufferMappingAccess::Unmapped);
+        assert_eq!(
+            receipt.page_count as u64 * vm::PAGE_SIZE,
+            prepared.binding.length
+        );
+        assert!(receipt.resident_set_digest.iter().any(|byte| *byte != 0));
         match &mut self.slots[slot] {
             BufferSlot::Live {
                 contents: BufferContents::Bulk { binding, custody },

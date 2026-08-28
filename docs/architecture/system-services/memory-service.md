@@ -566,8 +566,15 @@ SYSTEM MM 观察 exact terminal fact并提交 acknowledgement 后，kernel才推
 尚不可见的 exact Buffer ObjectRef 一次绑定为 `BulkReserved`。provider record 的 object/page offset、
 kind、security scope、workspace、content seal 和 charge 必须与 owner window 全等，MappingId/generation
 独立；跨 AddressSpace 可以选择相同 GVA，地址唯一性从来不是全系统条件。Buffer 只允许整页、有限页数，
-provider PTE 在 projection 时仍必须不存在。若同一 MemoryObject window 要给第二个 provider，MM 另铸
+provider PTE 在 projection 时仍必须不存在。provider record 的 `write` 是 ceiling，不是每次 invocation
+的实际 PTE：ReadBorrowed 永远派生 RO，WriteTransferred 只有在 owner 与 provider ceiling 都 writable 时
+派生 RW。若同一 MemoryObject window 要给第二个 provider，MM 另铸
 Buffer view并取得另一 runtime reservation，不能改写既有记录的 target。
+
+kernel projection 的持久状态只使用 `BulkReserved <-> BulkPublished`。`BulkPublished` 绑定 exact
+Buffer/Invocation/operation sequence、mode、actual page count 与 canonical resident-set digest；普通 return
+在 provider closure 和 owner restoration 完成后回到同一 `BulkReserved`，不会释放 SYSTEM MM placement。
+Returning/Restored 是短生命 custody/outer visibility 事务，不得写成 MM registry 的第三、第四份状态权威。
 
 Buffer ObjectRef 必须先在 generation-local Buffer arena 中进入不可见 `BulkReserved` 槽，再由 kernel
 projection绑定该 exact slot/generation；projection 成功以后 Buffer `Live` 提交不可失败。任何 HandleTable
@@ -1552,7 +1559,7 @@ return 路径也先预检 journal，提交 mapping closure，最后才发布 han
 只能由 lifecycle/VM gate 在逐页核对与 exact-hart shootdown 后形成，不能由普通 kernel 调用点、wire
 字段或 Buffer bytes 构造。
 
-grant epoch 不是 PTE revoke receipt。bulk ledger 已进入 `Published/Returning/Restored` 后，普通 Buffer
+grant epoch 不是 PTE revoke receipt。Buffer custody journal 已进入 `Published/Returning/Restored` 后，普通 Buffer
 revocation 入口不得单独成功；它必须让 terminal/D90 composite 先进入 Closing，撤销 provider mapping并
 完成 shootdown。只有 `CallerOwned` 或尚未产生 mapping effect 的 `Prepared` 可以独立推进 grant epoch；
 Prepared 的旧 stamp 随后必须在 publication preflight 被拒绝并走 effect-free abort。

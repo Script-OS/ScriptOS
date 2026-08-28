@@ -509,25 +509,30 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     single-target MM projection、不可见内部reference、单调operation high-water，以及
     CallerOwned/Prepared/Published/Returning/Restored/Revoked状态；revocation/deadline/route等失败全部位于
     mapping effect前，mapping receipt后的本地翻转为同一mutation gate内的无失败提交。该切片仍是host-tested
-    mechanism，不是production closure，receipt类型故意没有production constructor：下一步由lifecycle/VM
-    生成绑定逐页resident identity与exact-hart shootdown的opaque receipt，再与generic handle reservation和
-    IPC Invocation visibility组成唯一outer gate。作为该closure的第一项机械前置，VM resident protect现已与
+    mechanism，不是production closure。lifecycle/VM/resident现已成为receipt唯一production构造面并绑定逐页
+    resident identity与exact-hart shootdown；下一步把该receipt与generic handle reservation和IPC Invocation
+    visibility组成唯一outer gate。作为该closure的机械前置，VM resident protect现已与
     map/unmap一致收束为move-only Prepare/Commit/Abort：prepare只占住exact leaf并保持原PTE，整批预检失败可
     无shootdown回滚，commit才改权限并完成exact-hart closure；ordinary protect不再保留即时PTE旁路。resident
     page authority也已增加同一页的custody journal：publication逐页要求exact owner是唯一attachment且无DMA/
     并发install，ReadBorrowed增加provider attachment，WriteTransferred线性替换owner；return再逆转，期间普通
     install/release/pin/recycle和旧authorization全部fail closed。lifecycle现另有双AddressSpace短生命
-    mutation lease：M1仅在owner exact current trap hart active、provider inactive时取得，lease期间两侧
+    mutation lease：M1 publication仅在owner exact current trap hart active、provider inactive时取得，
+    return对称要求provider current、owner inactive；lease期间两侧
     activate/deactivate、D90和device mapping入口全部fail closed；identity绑定exact Buffer/Invocation/单调
-    operation sequence。它关闭了多页PTE顺序提交被provider提前观察的执行窗口，但还没有形成mapping receipt。
-    SMP必须以scheduler rendezvous保留同一lease语义，不能删除gate或把全局锁当成跨hart安全点。下一步仍是
+    operation sequence。它关闭了多页PTE顺序提交被provider提前观察的执行窗口。
+    SMP必须以scheduler rendezvous保留同一lease语义，不能删除gate或把全局锁当成跨hart安全点。
     lifecycle现已把原Device-only数组收束为唯一runtime layout ledger：Device/Bulk共享
     `VirtualLayoutReservationId` slot/generation，bulk projection绑定exact invisible Buffer generation、
     owner window和provider MappingRecord；相同identity跨用途重解释、provider区间重叠及两份Buffer消费
     同一reservation均拒绝，且D90按owner/provider双侧查询。Buffer arena也已增加不可见reserve/commit/abort，
-    projection成功后的Live发布不再有失败边。下一步仍是多页VM composite；不能把page journal、execution
-    lease或`BulkReserved`单独解释成PTE closure receipt。
-    在此之前formal bulk attachment继续fail closed；block Endpoint schema/真实artifact在该联合门之后形成。
+    projection成功后的Live发布不再有失败边。多页VM/resident composite现已对ReadBorrowed与
+    WriteTransferred实现双向prepare/abort/commit：publication按owner-all -> resident-all -> provider-all，
+    return按provider-all -> resident-all -> owner-all；runtime只保留`BulkReserved <-> BulkPublished`，
+    published fact与receipt绑定ordered ResidentPageId/GVA set digest、actual page count及exact operation，
+    return重算并constant-time核对。mapping commit后execution lease继续作为move-only token留给outer gate。
+    下一步是IPC HandleTable/Invocation visibility联合门与provider-death/deadline recovery；在此之前formal bulk
+    attachment继续fail closed，不能把独立mapping closure解释为生产数据面已开放。
 - **Depends on**：CORE-1、ABI-4。
 - **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、`docs/architecture/kernel/ipc.md` §2.16.3/6、`docs/architecture/kernel/time-and-entropy.md` §2.23.1 / D69/D70/D82/D83/D109。
 - **Goal**：每个 Process 建立 typed local handle table；内核绑定可信 `(UserId,WorkspaceId,PackageInstanceId,ProcessId)`，调用时生成不可由 payload 覆盖的 CallerContext。

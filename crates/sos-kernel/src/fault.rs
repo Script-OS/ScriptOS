@@ -3792,8 +3792,8 @@ fn bulk_resident_attachments(
         || owner_record.execute
         || !provider_record.read
         || provider_record.execute
-        || provider_record.write != (mode == PageShareMode::WriteTransferred)
-        || (mode == PageShareMode::WriteTransferred && !owner_record.write)
+        || (mode == PageShareMode::WriteTransferred
+            && (!owner_record.write || !provider_record.write))
         || owner_record.binding.object != provider_record.binding.object
         || owner_record.binding.kind != provider_record.binding.kind
         || owner_record.binding.share != provider_record.binding.share

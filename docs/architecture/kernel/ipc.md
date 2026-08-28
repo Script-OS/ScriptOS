@@ -1005,10 +1005,18 @@ handle 而不关闭旧映射，会让 `WriteTransferred` 仍可被 sender 写入
 6. 任一 mapping mutation 已跨过可回滚点而 shootdown/teardown 未完成时，Buffer 保持 Closing/Revoked，
    调用不得伪装成普通失败或把页交给下一 security scope。清理可按 exact operation 幂等重试。
 
+多页提交不是逐页完成上述完整循环。publication 必须先 prepare 全部 owner mutation、provider leaf path
+和 resident custody；commit 固定为“全部 owner 限权/撤销并 shootdown -> 全部 resident attachment 转移 ->
+全部 provider PTE 发布并 shootdown”。return 固定为“全部 provider PTE 撤销 -> 全部 resident attachment
+归还 -> 全部 owner PTE/权限恢复”。因此不会出现第一页已交给 provider、最后一页仍可被 owner 写入的
+跨页中间态。provider MappingRecord 的 `write` 是 SYSTEM MM 批准的权限 ceiling：ReadBorrowed 即使使用
+RW ceiling 也只能发布 RO PTE，WriteTransferred 则要求 ceiling 与 owner 原 mapping 都允许写。
+
 这里还有一条独立于 TLB shootdown 的执行可见性约束：多页 owner/provider PTE 不能在任一侧仍可
 执行时顺序提交。outer gate 在首个 PTE effect 前必须取得
 [`address-space-and-memory.md` §2.10.3](address-space-and-memory.md) 定义的双 AddressSpace
-mutation lease。M1 要求 owner 只在 current trap hart active、provider 完全 inactive；lease
+mutation lease。M1 publication 要求 owner 只在 current trap hart active、provider 完全 inactive；
+return 对称要求 provider 是 current trap hart、owner inactive。lease
 存续期间禁止两侧调度切入/切出、fault/mapping、device projection 和 D90。只有 provider 全窗口、
 Buffer custody journal、target handle 与 Invocation visibility 已在同一不可失败尾段发布，才释放
 lease。这样 provider 即使最终得到多页窗口，也不存在“先观察第一页，再等待其余页”的提前可见
@@ -1021,7 +1029,10 @@ lease。这样 provider 即使最终得到多页窗口，也不存在“先观�
 outer capability transaction 发布返回 handle或解除写冻结后才能释放该reference。revocation、deadline、
 route 和 mapping identity 等所有普通失败必须发生在 PTE mutation 前；同一 mutation gate 内产生的
 mapping closure receipt 之后，ledger 翻转不得再返回可恢复错误。receipt 只能由 lifecycle/VM 逐页提交
-并完成 exact-hart shootdown 后形成，不能从 wire、Buffer bytes 或任意 nonzero digest 合成。
+并完成 exact-hart shootdown 后形成，不能从 wire、Buffer bytes 或任意 nonzero digest 合成。receipt 与
+runtime `BulkPublished` fact 共同绑定 ordered ResidentPageId set、两侧 GVA、实际页数、Buffer/Invocation/
+operation sequence、mode 与 mapping generations；return 必须重算同一 domain 并 constant-time 比较，
+换页或重排一律在首个 return PTE effect 前拒绝。
 普通 `Buffer.Revoke` 也不能只推进 grant epoch 后宣称 bulk access 已关闭：当 ledger 已到
 `Published/Returning/Restored` 时，该窄入口必须返回 `WrongState`，由 invocation terminal、provider
 death、deadline 或 D90 进入同一 mapping cleanup/quarantine composite；只有 `CallerOwned/Prepared`
@@ -1056,11 +1067,11 @@ MemoryObject 的 exact window，并执行上面的 CallerOwned/ReadBorrowed/
 WriteTransferred/Returned 状态机、mapping revoke 和资源计费；不能为了复用当前
 inline storage 而增加第二种公开 Buffer handle 或恢复 SharedMutable 默认语义。当前 arena 已具备
 single-target MM projection 与 generation-local custody journal，resident authority 已具备逐页
-custody journal，lifecycle/VM 也已具备双 AddressSpace M1 execution lease；三者仍是彼此分离的
-host-tested mechanism。kernel runtime layout ledger 现已统一 Device/Bulk reservation 名字空间，
-并能把 exact invisible Buffer generation、owner window 与 provider MappingRecord 记录为
-`BulkReserved`；尚未形成多页 mapping closure 和 IPC outer gate。因此 formal attachment 仍须 fail
-closed，不能把“ledger/lease 已存在”解释为 bulk data plane
+custody journal，kernel runtime layout ledger 已统一 Device/Bulk reservation 名字空间；lifecycle/VM 现已
+把两页以上的 publication/return、ordered resident-set digest、exact-hart closure 与 execution lease 组成
+一份双向 mapping composite，并将 runtime 状态收束为 `BulkReserved <-> BulkPublished`。尚未形成 IPC
+HandleTable/Invocation outer gate，因此 formal attachment 仍须 fail closed，不能把“mapping composite 已存在”
+解释为 bulk data plane
 已可用。Buffer 仍不提供 WaitSource。
 
 控制 Buffer 的引导入口固定为 Native ABI v4 `ProcessSelf::SnapshotControlBuffer`，不新增

@@ -202,9 +202,12 @@ Device attachment slot/generation 与 MappingId；它不是 page handle，也不
   generation 不存在上述任一状态；`DeviceClosing/Released` 已无 PTE，单靠页表扫描无法发现。
 
   bulk Buffer projection 先绑定 exact invisible Buffer generation、owner MappingRecord window 与
-  provider MappingRecord，进入 `BulkReserved`；后续 Published/Returning/Restored 状态只能由
-  §2.16.9 的 custody composite 推进。任一 bulk 状态同时阻止 owner 和 provider D90 reclaim，不能只按
-  provider range 查询。Device 与 bulk 在同一 AddressSpace 的投影区间必须互斥。
+  provider MappingRecord，进入 `BulkReserved`。runtime mapping ledger 只保存
+  `BulkReserved <-> BulkPublished`：前者表示 provider PTE 不存在、owner 保持原 ceiling，后者绑定 exact
+  Buffer/Invocation/operation sequence、mode、实际页数和 canonical resident-set digest。短生命
+  Returning/Restored 只存在于 move-only VM token 与 Buffer custody journal，不能再复制一份长期 ledger
+  状态。任一 bulk 状态同时阻止 owner 和 provider D90 reclaim，不能只按 provider range 查询。Device 与
+  bulk 在同一 AddressSpace 的投影区间必须互斥。
 
 该分域不是第二份设备策略权威：SYSTEM MM 独占 placement policy 与
 `VirtualLayoutRegistry`，Device authority 保存 driver/lease/window 与 attachment，AddressSpace
@@ -257,9 +260,10 @@ provider AddressSpace generation 的短生命联合 mutation lease：
 1. lease identity 固定 exact `Buffer ObjectRef`、`Invocation ObjectRef` 和单调 operation
    sequence；两个 AddressSpace 按 canonical slot 顺序在同一 kernel mutation gate 内占用，
    调用 payload 不能提交锁、hart mask、root 或 ASID；
-2. M1 单 hart 实现只在 owner 的 `active_harts` **恰好**等于 current trap hart、provider
-   `active_harts = 0` 时成功。`current_hart` 来自 trap frame/调度事实，不来自 descriptor；
-   条件不满足返回 `WouldBlock`，所有已 prepare 的 leaf/capacity token effect-free abort；
+2. M1 单 hart publication 只在 owner 的 `active_harts` **恰好**等于 current trap hart、provider
+   `active_harts = 0` 时成功；return 对称地要求 provider 是 exact current trap hart、owner inactive。
+   `current_hart/current_space` 来自 trap frame/调度事实，不来自 descriptor；条件不满足返回
+   `WouldBlock`，所有已 prepare 的 leaf/capacity token effect-free abort；
 3. lease 存续期间，两侧新的 scheduler activate/deactivate、page fault/install、map/unmap/protect、
    device projection 变更和 D90 freeze/reclaim 都必须结构化拒绝。顺序写入多页 PTE 可以发生，
    但没有任一用户执行上下文能够观察中间态；
@@ -273,11 +277,14 @@ provider AddressSpace generation 的短生命联合 mutation lease：
    执行闭包。
 
 当前 kernel mechanism 已保存 per-AddressSpace lease ledger，M1 prepare 会核对 exact VM
-`active_harts`，并在 lease 期间关闭 scheduler、D90 和 device mapping 入口；这只建立执行隔离
-primitive。SYSTEM MM runtime projection、多页 owner/provider VM composite 与 IPC outer visibility
-尚未接线以前，不能由此宣称 MM-backed Buffer 数据面已经可用。runtime layout 的 kernel ledger
-现已统一 Device/Bulk slot generation，并能把一个尚不可见的 Buffer ObjectRef 与 exact owner/provider
-MappingRecord 投影成 `BulkReserved`；它仍没有发布任何 provider PTE。
+`active_harts`，并在 lease 期间关闭 scheduler、D90 和 device mapping 入口。runtime layout ledger 已统一
+Device/Bulk slot generation；多页 composite 先为全部 owner/provider leaf 与 resident attachment 完成
+effect-free prepare，再按“全部 owner 限权/撤销 -> 全部 resident attachment 转移 -> 全部 provider PTE
+发布”的顺序不可失败提交，return 按完全逆序闭合。publication/return receipt 绑定 canonical page order、
+exact ResidentPageId、两侧 GVA、Buffer/Invocation/operation 与 mapping generations。execution lease 被作为
+move-only token交回 outer gate，在 provider request handle 或 caller return handle 真正可见以前不能释放。
+当前仍未接入 IPC outer HandleTable/Invocation visibility，因此 formal bulk attachment 继续 fail closed；
+不能把独立 mechanism test 解释为生产数据面已开放。
 
 VS kernel 使用标准 SBI RFENCE extension：remote FENCE.I、remote SFENCE.VMA 与 remote
 SFENCE.VMA_ASID。HiveBase 只接受当前 workspace route 内的 virtual-hart mask/base；为每个

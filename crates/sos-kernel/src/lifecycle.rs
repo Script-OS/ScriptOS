@@ -39,7 +39,10 @@
 use core::{marker::PhantomData, mem::MaybeUninit};
 
 use crate::boot_generation_ledger::BootRootStartPlan;
-use crate::buffer::{BulkBufferBinding, PreparedBulkBufferPublication};
+use crate::buffer::{
+    BulkBufferBinding, BulkBufferMappingPublicationReceipt, BulkBufferMappingReturnReceipt,
+    PreparedBulkBufferCustody, PreparedBulkBufferPublication, PreparedBulkBufferReturn,
+};
 use crate::capability::{
     commit_abort_initial_handles, commit_boot_initial_handles, dispatch_cap_invoke,
     for_each_staged_grant, map_grant_use_error, pin_boot_staged_start_permits,
@@ -54,7 +57,10 @@ use crate::device::{
     DeviceActivationPrincipal, DeviceAttachmentId, DeviceAttachmentKind, DeviceMappingId,
     DeviceObjectAccess, DeviceReclaimAccess, DriverDeviceReclaimReceipt,
 };
-use crate::fault::PagerBinding;
+use crate::fault::{
+    PagerBinding, PreparedResidentBulkPublication, PreparedResidentBulkReturn,
+    ResidentPageAuthority,
+};
 use crate::ipc_core::IpcReclaimReceipt;
 use crate::objects::BootMonotonicClockAccess;
 use crate::vm;
@@ -2177,6 +2183,53 @@ impl PreparedBulkAddressSpaceMutation {
     }
 }
 
+enum PreparedBulkOwnerPublication {
+    ReadRestrict(vm::PreparedPageProtect),
+    WriteUnmap(vm::PreparedPageUnmap),
+}
+
+struct PreparedBulkPublicationPage {
+    owner: Option<PreparedBulkOwnerPublication>,
+    resident: Option<PreparedResidentBulkPublication>,
+    provider: Option<vm::PreparedPageMap>,
+}
+
+/// exact bulk runtime projection、双 AddressSpace execution lease、每页 VM reservation 与
+/// resident custody reservation 的联合 prepare。所有字段均不可复制；调用方必须在同一
+/// kernel mutation gate 内 commit 或 abort。
+#[must_use = "a prepared bulk mapping publication must commit or abort"]
+pub(crate) struct PreparedBulkMappingPublication {
+    lease: PreparedBulkAddressSpaceMutation,
+    slot: usize,
+    projection: BulkVirtualLayoutReservation,
+    mode: PageShareMode,
+    pages: [Option<PreparedBulkPublicationPage>; MAX_BULK_BUFFER_MAPPING_PAGES],
+    page_count: usize,
+    resident_set_digest: [u8; 32],
+}
+
+enum PreparedBulkOwnerReturn {
+    ReadRestore(vm::PreparedPageProtect),
+    WriteMap(vm::PreparedPageMap),
+}
+
+struct PreparedBulkReturnPage {
+    provider: Option<vm::PreparedPageUnmap>,
+    resident: Option<PreparedResidentBulkReturn>,
+    owner: Option<PreparedBulkOwnerReturn>,
+}
+
+/// provider-side unmap、resident custody handback 与 owner-side restoration 的联合
+/// prepare。provider 当前 trap hart 是唯一 active side，owner 必须 inactive。
+#[must_use = "a prepared bulk mapping return must commit or abort"]
+pub(crate) struct PreparedBulkMappingReturn {
+    lease: PreparedBulkAddressSpaceMutation,
+    slot: usize,
+    mapping: BulkAddressMapping,
+    pages: [Option<PreparedBulkReturnPage>; MAX_BULK_BUFFER_MAPPING_PAGES],
+    page_count: usize,
+}
+
 /// SYSTEM MM `VirtualLayoutRegistry` 的 generation-qualified Device projection。
 /// 这里不做 placement，也不铸造 reservation identity。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2186,6 +2239,15 @@ struct DeviceVirtualLayoutReservation {
     gva: u64,
     length: u64,
     writable: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BulkAddressMapping {
+    reservation: BulkVirtualLayoutReservation,
+    identity: BulkAddressSpaceMutationIdentity,
+    mode: PageShareMode,
+    page_count: u32,
+    resident_set_digest: [u8; 32],
 }
 
 /// 普通 MM-backed Buffer 的 provider-side runtime projection。它与 exact Buffer
@@ -2291,6 +2353,9 @@ enum RuntimeAddressMappingSlot {
     DeviceClosing(DeviceAddressMapping),
     /// SYSTEM MM 已投影并绑定 exact Buffer generation；provider PTE 尚未发布。
     BulkReserved(BulkVirtualLayoutReservation),
+    /// owner restriction、resident attachment 与 provider PTE 已完成同一多页 closure；
+    /// execution lease 仍由 outer IPC gate 持有，直到 provider handle 可见。
+    BulkPublished(BulkAddressMapping),
     /// 对应用途的 mapping/attachment 已终止；SYSTEM MM 尚未确认观察，因此
     /// reservation generation、range 和 AddressSpace D90 仍不可复用。
     Released(RuntimeVirtualLayoutReservation),
@@ -2315,6 +2380,9 @@ impl RuntimeAddressMappingSlot {
             }
             Self::BulkReserved(reservation) => {
                 Some(RuntimeVirtualLayoutReservation::Bulk(reservation))
+            }
+            Self::BulkPublished(mapping) => {
+                Some(RuntimeVirtualLayoutReservation::Bulk(mapping.reservation))
             }
             Self::Released(reservation) => Some(reservation),
             Self::Vacant { .. } | Self::Retired(_) => None,
@@ -6255,8 +6323,9 @@ impl<
     }
 
     /// MM-backed Buffer跨AddressSpace PTE事务的M1 execution gate。caller提供的
-    /// hart值只能来自当前trap；本方法再从VM ledger核对owner exact active set，
-    /// provider必须完全inactive。lease发布后scheduler activation对两侧返回WouldBlock，
+    /// hart/space只能来自当前trap；本方法再从VM ledger核对current side的exact active set，
+    /// peer必须完全inactive。publication由owner触发，return由provider触发。lease发布后
+    /// scheduler activation对两侧返回WouldBlock，
     /// 直到outer Buffer/Invocation transaction完成并释放。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_bulk_address_space_mutation(
@@ -6268,6 +6337,7 @@ impl<
         buffer: ObjectRef,
         invocation: ObjectRef,
         operation_sequence: u64,
+        current_space: AddressSpaceId,
         current_hart: u8,
     ) -> Result<PreparedBulkAddressSpaceMutation, KernelStatus> {
         if owner.kind != HandleType::Process
@@ -6277,6 +6347,7 @@ impl<
             || buffer.kind != HandleType::Buffer
             || invocation.kind != HandleType::Invocation
             || operation_sequence == 0
+            || (current_space != owner_space && current_space != provider_space)
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -6317,17 +6388,20 @@ impl<
         let current_bit = 1u64
             .checked_shl(current_hart as u32)
             .ok_or(KernelStatus::InvalidDescriptor)?;
-        if self
+        let owner_active = self
             .vm
             .active_harts_for_root(owner_root)
-            .map_err(vm_status)?
-            != current_bit
-            || self
-                .vm
-                .active_harts_for_root(provider_root)
-                .map_err(vm_status)?
-                != 0
-        {
+            .map_err(vm_status)?;
+        let provider_active = self
+            .vm
+            .active_harts_for_root(provider_root)
+            .map_err(vm_status)?;
+        let active_sets_match = if current_space == owner_space {
+            owner_active == current_bit && provider_active == 0
+        } else {
+            provider_active == current_bit && owner_active == 0
+        };
+        if !active_sets_match {
             return Err(KernelStatus::WouldBlock);
         }
         let identity = BulkAddressSpaceMutationIdentity {
@@ -6578,6 +6652,702 @@ impl<
             }
             _ => Err(KernelStatus::StalePermit),
         }
+    }
+
+    /// 将一个 Prepared custody operation 与 exact runtime projection、两侧页表和
+    /// ResidentPageAuthority 联合预留。全部步骤只产生不可见 reservation/Retiring 状态；
+    /// 任一页失败都会逆序回滚，并释放双 AddressSpace execution lease。
+    pub(crate) fn prepare_bulk_mapping_publication<
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        prepared_buffer: &PreparedBulkBufferCustody,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        current_hart: u8,
+    ) -> Result<PreparedBulkMappingPublication, KernelStatus> {
+        let binding = prepared_buffer.binding();
+        let reservation = binding.provider_reservation();
+        let slot = reservation.slot() as usize;
+        let projection = match self.runtime_mappings.get(slot).copied() {
+            Some(RuntimeAddressMappingSlot::BulkReserved(found))
+                if found.id == reservation
+                    && found.buffer == prepared_buffer.buffer()
+                    && found.owner_space == binding.owner_space()
+                    && found.owner_mapping == binding.owner_mapping()
+                    && found.owner_window_offset == binding.window_offset()
+                    && found.provider_space == binding.provider_space()
+                    && found.provider_mapping == binding.provider_mapping() =>
+            {
+                found
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        let page_count = usize::try_from(binding.length() / vm::PAGE_SIZE)
+            .map_err(|_| KernelStatus::ResourceExhausted)?;
+        if page_count == 0 || page_count > MAX_BULK_BUFFER_MAPPING_PAGES {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        let mode = prepared_buffer.mode();
+        let lease = self.prepare_bulk_address_space_mutation(
+            binding.owner(),
+            binding.owner_space(),
+            binding.provider(),
+            binding.provider_space(),
+            prepared_buffer.buffer(),
+            prepared_buffer.invocation(),
+            prepared_buffer.operation_sequence(),
+            binding.owner_space(),
+            current_hart,
+        )?;
+        let mut pages: [Option<PreparedBulkPublicationPage>; MAX_BULK_BUFFER_MAPPING_PAGES] =
+            core::array::from_fn(|_| None);
+        let owner_permissions = vm::PagePerms {
+            read: binding.owner_mapping().read,
+            write: binding.owner_mapping().write,
+            execute: binding.owner_mapping().execute,
+        };
+        let provider_permissions = vm::PagePerms {
+            read: true,
+            write: mode == PageShareMode::WriteTransferred,
+            execute: false,
+        };
+        let mut resident_digest = begin_bulk_resident_set_digest(
+            prepared_buffer.buffer(),
+            prepared_buffer.invocation(),
+            prepared_buffer.operation_sequence(),
+            binding,
+            mode,
+            page_count as u32,
+        );
+
+        let prepare_result = (|| {
+            for (step, page_slot) in pages.iter_mut().enumerate().take(page_count) {
+                let page_offset = step as u64 * vm::PAGE_SIZE;
+                let owner_gva = binding
+                    .owner_mapping()
+                    .base
+                    .checked_add(binding.window_offset())
+                    .and_then(|base| base.checked_add(page_offset))
+                    .ok_or(KernelStatus::InvalidDescriptor)?;
+                let provider_gva = binding
+                    .provider_mapping()
+                    .base
+                    .checked_add(page_offset)
+                    .ok_or(KernelStatus::InvalidDescriptor)?;
+                if self
+                    .vm
+                    .query_perms(lease.owner_root, owner_gva)
+                    .map_err(vm_status)?
+                    != Some(owner_permissions)
+                {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                let resident = self
+                    .vm
+                    .query_resident(lease.owner_root, owner_gva)
+                    .map_err(vm_status)?
+                    .ok_or(KernelStatus::OperationDenied)?;
+                let resident_plan = resident_pages.prepare_bulk_publication(
+                    resident,
+                    binding.owner_space(),
+                    binding.owner_mapping(),
+                    owner_gva,
+                    binding.provider_space(),
+                    binding.provider_mapping(),
+                    provider_gva,
+                    mode,
+                )?;
+                let owner_plan = match mode {
+                    PageShareMode::ReadBorrowed => self
+                        .vm
+                        .prepare_protect_resident_4k(
+                            lease.owner_root,
+                            owner_gva,
+                            Some(resident),
+                            vm::PagePerms {
+                                read: true,
+                                write: false,
+                                execute: false,
+                            },
+                        )
+                        .map(PreparedBulkOwnerPublication::ReadRestrict),
+                    PageShareMode::WriteTransferred => self
+                        .vm
+                        .prepare_unmap_resident_4k(lease.owner_root, owner_gva, resident)
+                        .map(PreparedBulkOwnerPublication::WriteUnmap),
+                    PageShareMode::Private => unreachable!("Buffer Prepare rejected Private"),
+                };
+                let owner_plan = match owner_plan {
+                    Ok(owner) => owner,
+                    Err(error) => {
+                        resident_pages.abort_bulk_publication(resident_plan);
+                        return Err(vm_status(error));
+                    }
+                };
+                let provider_plan = match self.vm.prepare_map_resident_4k(
+                    lease.provider_root,
+                    provider_gva,
+                    resident_plan.resolved(),
+                    provider_permissions,
+                ) {
+                    Ok(provider) => provider,
+                    Err(error) => {
+                        match owner_plan {
+                            PreparedBulkOwnerPublication::ReadRestrict(owner) => {
+                                self.vm.abort_prepared_protect(owner)
+                            }
+                            PreparedBulkOwnerPublication::WriteUnmap(owner) => {
+                                self.vm.abort_prepared_unmap(owner)
+                            }
+                        }
+                        resident_pages.abort_bulk_publication(resident_plan);
+                        return Err(vm_status(error));
+                    }
+                };
+                resident_digest.update(&(step as u32).to_le_bytes());
+                resident_digest.update(&resident.slot_for_authority().to_le_bytes());
+                resident_digest.update(&resident.generation_for_authority().to_le_bytes());
+                resident_digest.update(&owner_gva.to_le_bytes());
+                resident_digest.update(&provider_gva.to_le_bytes());
+                *page_slot = Some(PreparedBulkPublicationPage {
+                    owner: Some(owner_plan),
+                    resident: Some(resident_plan),
+                    provider: Some(provider_plan),
+                });
+            }
+            Ok(())
+        })();
+        if let Err(status) = prepare_result {
+            for page in pages.iter_mut().take(page_count).rev().flatten() {
+                if let Some(provider) = page.provider.take() {
+                    self.vm.abort_prepared_map(provider);
+                }
+                if let Some(owner) = page.owner.take() {
+                    match owner {
+                        PreparedBulkOwnerPublication::ReadRestrict(owner) => {
+                            self.vm.abort_prepared_protect(owner)
+                        }
+                        PreparedBulkOwnerPublication::WriteUnmap(owner) => {
+                            self.vm.abort_prepared_unmap(owner)
+                        }
+                    }
+                }
+                if let Some(resident) = page.resident.take() {
+                    resident_pages.abort_bulk_publication(resident);
+                }
+            }
+            self.release_bulk_address_space_mutation(lease);
+            return Err(status);
+        }
+        let resident_set_digest = *resident_digest.finalize().as_bytes();
+        debug_assert!(resident_set_digest.iter().any(|byte| *byte != 0));
+        Ok(PreparedBulkMappingPublication {
+            lease,
+            slot,
+            projection,
+            mode,
+            pages,
+            page_count,
+            resident_set_digest,
+        })
+    }
+
+    /// 放弃未发布的整批 VM/resident plans。逆序撤销 provider path，随后恢复 owner
+    /// attachment 与 resident mutation 位；runtime projection 始终停留在 BulkReserved。
+    pub(crate) fn abort_bulk_mapping_publication<
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        mut prepared: PreparedBulkMappingPublication,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    ) {
+        assert!(matches!(
+            self.runtime_mappings[prepared.slot],
+            RuntimeAddressMappingSlot::BulkReserved(found) if found == prepared.projection
+        ));
+        for page in prepared
+            .pages
+            .iter_mut()
+            .take(prepared.page_count)
+            .rev()
+            .flatten()
+        {
+            self.vm.abort_prepared_map(
+                page.provider
+                    .take()
+                    .expect("every prepared provider page must exist"),
+            );
+            match page
+                .owner
+                .take()
+                .expect("every prepared owner page must exist")
+            {
+                PreparedBulkOwnerPublication::ReadRestrict(owner) => {
+                    self.vm.abort_prepared_protect(owner)
+                }
+                PreparedBulkOwnerPublication::WriteUnmap(owner) => {
+                    self.vm.abort_prepared_unmap(owner)
+                }
+            }
+            resident_pages.abort_bulk_publication(
+                page.resident
+                    .take()
+                    .expect("every prepared resident page must exist"),
+            );
+        }
+        self.release_bulk_address_space_mutation(prepared.lease);
+    }
+
+    /// 多页 publication 的不可失败线性化：先关闭全部 owner 写/映射，再推进全部
+    /// resident attachment，最后发布 provider PTE。返回 execution lease，outer IPC
+    /// 必须在 Buffer custody 与 provider handle 同时可见之后才释放。
+    pub(crate) fn commit_bulk_mapping_publication<
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        mut prepared: PreparedBulkMappingPublication,
+        prepared_buffer: &PreparedBulkBufferCustody,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    ) -> (
+        BulkBufferMappingPublicationReceipt,
+        PreparedBulkAddressSpaceMutation,
+    ) {
+        assert_eq!(prepared.projection.buffer, prepared_buffer.buffer());
+        assert_eq!(
+            prepared.projection.id,
+            prepared_buffer.binding().provider_reservation()
+        );
+        assert_eq!(prepared.mode, prepared_buffer.mode());
+        assert!(matches!(
+            self.runtime_mappings[prepared.slot],
+            RuntimeAddressMappingSlot::BulkReserved(found) if found == prepared.projection
+        ));
+        for page in prepared
+            .pages
+            .iter_mut()
+            .take(prepared.page_count)
+            .flatten()
+        {
+            match page
+                .owner
+                .take()
+                .expect("every prepared owner page must exist")
+            {
+                PreparedBulkOwnerPublication::ReadRestrict(owner) => {
+                    self.vm.commit_prepared_protect(owner)
+                }
+                PreparedBulkOwnerPublication::WriteUnmap(owner) => {
+                    self.vm.commit_prepared_unmap(owner);
+                }
+            }
+        }
+        for page in prepared
+            .pages
+            .iter_mut()
+            .take(prepared.page_count)
+            .flatten()
+        {
+            let expected = page
+                .resident
+                .as_ref()
+                .expect("every prepared resident page must exist")
+                .resolved();
+            assert_eq!(
+                resident_pages.commit_bulk_publication(
+                    page.resident
+                        .take()
+                        .expect("every prepared resident page must exist"),
+                ),
+                expected
+            );
+        }
+        for page in prepared
+            .pages
+            .iter_mut()
+            .take(prepared.page_count)
+            .flatten()
+        {
+            self.vm.commit_prepared_map(
+                page.provider
+                    .take()
+                    .expect("every prepared provider page must exist"),
+            );
+        }
+        let mapping = BulkAddressMapping {
+            reservation: prepared.projection,
+            identity: prepared.lease.identity,
+            mode: prepared.mode,
+            page_count: prepared.page_count as u32,
+            resident_set_digest: prepared.resident_set_digest,
+        };
+        self.runtime_mappings[prepared.slot] = RuntimeAddressMappingSlot::BulkPublished(mapping);
+        let receipt = BulkBufferMappingPublicationReceipt::from_lifecycle_mapping_closure(
+            prepared_buffer,
+            mapping.page_count,
+            mapping.resident_set_digest,
+        );
+        (receipt, prepared.lease)
+    }
+
+    /// Return 的 effect-free prepare。provider 必须是 current trap side，owner 已因
+    /// blocking invocation 停止执行；逐页精确复核 publication 保存的 resident-set
+    /// digest，拒绝任何换页、别名或 mapping generation 漂移。
+    pub(crate) fn prepare_bulk_mapping_return<
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        prepared_buffer: &PreparedBulkBufferReturn,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        current_hart: u8,
+    ) -> Result<PreparedBulkMappingReturn, KernelStatus> {
+        let binding = prepared_buffer.binding();
+        let reservation = binding.provider_reservation();
+        let slot = reservation.slot() as usize;
+        let mapping = match self.runtime_mappings.get(slot).copied() {
+            Some(RuntimeAddressMappingSlot::BulkPublished(found))
+                if found.reservation.id == reservation
+                    && found.reservation.buffer == prepared_buffer.buffer()
+                    && found.reservation.owner_space == binding.owner_space()
+                    && found.reservation.owner_mapping == binding.owner_mapping()
+                    && found.reservation.owner_window_offset == binding.window_offset()
+                    && found.reservation.provider_space == binding.provider_space()
+                    && found.reservation.provider_mapping == binding.provider_mapping()
+                    && found.identity.buffer == prepared_buffer.buffer()
+                    && found.identity.invocation == prepared_buffer.invocation()
+                    && found.identity.operation_sequence
+                        == prepared_buffer.operation_sequence()
+                    && found.mode == prepared_buffer.mode() =>
+            {
+                found
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        let page_count = usize::try_from(binding.length() / vm::PAGE_SIZE)
+            .map_err(|_| KernelStatus::ResourceExhausted)?;
+        if page_count == 0
+            || page_count > MAX_BULK_BUFFER_MAPPING_PAGES
+            || mapping.page_count != page_count as u32
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let lease = self.prepare_bulk_address_space_mutation(
+            binding.owner(),
+            binding.owner_space(),
+            binding.provider(),
+            binding.provider_space(),
+            prepared_buffer.buffer(),
+            prepared_buffer.invocation(),
+            prepared_buffer.operation_sequence(),
+            binding.provider_space(),
+            current_hart,
+        )?;
+        let mode = prepared_buffer.mode();
+        let provider_permissions = vm::PagePerms {
+            read: true,
+            write: mode == PageShareMode::WriteTransferred,
+            execute: false,
+        };
+        let restored_owner_permissions = vm::PagePerms {
+            read: binding.owner_mapping().read,
+            write: binding.owner_mapping().write,
+            execute: binding.owner_mapping().execute,
+        };
+        let mut pages: [Option<PreparedBulkReturnPage>; MAX_BULK_BUFFER_MAPPING_PAGES] =
+            core::array::from_fn(|_| None);
+        let mut resident_digest = begin_bulk_resident_set_digest(
+            prepared_buffer.buffer(),
+            prepared_buffer.invocation(),
+            prepared_buffer.operation_sequence(),
+            binding,
+            mode,
+            page_count as u32,
+        );
+        let prepare_result = (|| {
+            for (step, page_slot) in pages.iter_mut().enumerate().take(page_count) {
+                let page_offset = step as u64 * vm::PAGE_SIZE;
+                let owner_gva = binding
+                    .owner_mapping()
+                    .base
+                    .checked_add(binding.window_offset())
+                    .and_then(|base| base.checked_add(page_offset))
+                    .ok_or(KernelStatus::InvalidDescriptor)?;
+                let provider_gva = binding
+                    .provider_mapping()
+                    .base
+                    .checked_add(page_offset)
+                    .ok_or(KernelStatus::InvalidDescriptor)?;
+                if self
+                    .vm
+                    .query_perms(lease.provider_root, provider_gva)
+                    .map_err(vm_status)?
+                    != Some(provider_permissions)
+                {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                let resident = self
+                    .vm
+                    .query_resident(lease.provider_root, provider_gva)
+                    .map_err(vm_status)?
+                    .ok_or(KernelStatus::OperationDenied)?;
+                let expected_owner = if mode == PageShareMode::ReadBorrowed {
+                    Some(vm::PagePerms {
+                        read: true,
+                        write: false,
+                        execute: false,
+                    })
+                } else {
+                    None
+                };
+                if self
+                    .vm
+                    .query_perms(lease.owner_root, owner_gva)
+                    .map_err(vm_status)?
+                    != expected_owner
+                {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                if mode == PageShareMode::ReadBorrowed
+                    && self
+                        .vm
+                        .query_resident(lease.owner_root, owner_gva)
+                        .map_err(vm_status)?
+                        != Some(resident)
+                {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                let resident_plan = resident_pages.prepare_bulk_return(
+                    resident,
+                    binding.owner_space(),
+                    binding.owner_mapping(),
+                    owner_gva,
+                    binding.provider_space(),
+                    binding.provider_mapping(),
+                    provider_gva,
+                    mode,
+                )?;
+                let provider_plan = match self.vm.prepare_unmap_resident_4k(
+                    lease.provider_root,
+                    provider_gva,
+                    resident,
+                ) {
+                    Ok(provider) => provider,
+                    Err(error) => {
+                        resident_pages.abort_bulk_return(resident_plan);
+                        return Err(vm_status(error));
+                    }
+                };
+                let owner_plan = match mode {
+                    PageShareMode::ReadBorrowed => self
+                        .vm
+                        .prepare_protect_resident_4k(
+                            lease.owner_root,
+                            owner_gva,
+                            Some(resident),
+                            restored_owner_permissions,
+                        )
+                        .map(PreparedBulkOwnerReturn::ReadRestore),
+                    PageShareMode::WriteTransferred => self
+                        .vm
+                        .prepare_map_resident_4k(
+                            lease.owner_root,
+                            owner_gva,
+                            resident_plan.resolved(),
+                            restored_owner_permissions,
+                        )
+                        .map(PreparedBulkOwnerReturn::WriteMap),
+                    PageShareMode::Private => unreachable!("Buffer Prepare rejected Private"),
+                };
+                let owner_plan = match owner_plan {
+                    Ok(owner) => owner,
+                    Err(error) => {
+                        self.vm.abort_prepared_unmap(provider_plan);
+                        resident_pages.abort_bulk_return(resident_plan);
+                        return Err(vm_status(error));
+                    }
+                };
+                resident_digest.update(&(step as u32).to_le_bytes());
+                resident_digest.update(&resident.slot_for_authority().to_le_bytes());
+                resident_digest.update(&resident.generation_for_authority().to_le_bytes());
+                resident_digest.update(&owner_gva.to_le_bytes());
+                resident_digest.update(&provider_gva.to_le_bytes());
+                *page_slot = Some(PreparedBulkReturnPage {
+                    provider: Some(provider_plan),
+                    resident: Some(resident_plan),
+                    owner: Some(owner_plan),
+                });
+            }
+            Ok(())
+        })();
+        let digest_matches = prepare_result.is_ok()
+            && constant_time_eq::constant_time_eq_32(
+                resident_digest.finalize().as_bytes(),
+                &mapping.resident_set_digest,
+            );
+        if !digest_matches {
+            for page in pages.iter_mut().take(page_count).rev().flatten() {
+                if let Some(owner) = page.owner.take() {
+                    match owner {
+                        PreparedBulkOwnerReturn::ReadRestore(owner) => {
+                            self.vm.abort_prepared_protect(owner)
+                        }
+                        PreparedBulkOwnerReturn::WriteMap(owner) => {
+                            self.vm.abort_prepared_map(owner)
+                        }
+                    }
+                }
+                if let Some(provider) = page.provider.take() {
+                    self.vm.abort_prepared_unmap(provider);
+                }
+                if let Some(resident) = page.resident.take() {
+                    resident_pages.abort_bulk_return(resident);
+                }
+            }
+            self.release_bulk_address_space_mutation(lease);
+            return Err(prepare_result
+                .err()
+                .unwrap_or(KernelStatus::OperationDenied));
+        }
+        Ok(PreparedBulkMappingReturn {
+            lease,
+            slot,
+            mapping,
+            pages,
+            page_count,
+        })
+    }
+
+    pub(crate) fn abort_bulk_mapping_return<
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        mut prepared: PreparedBulkMappingReturn,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    ) {
+        assert!(matches!(
+            self.runtime_mappings[prepared.slot],
+            RuntimeAddressMappingSlot::BulkPublished(found) if found == prepared.mapping
+        ));
+        for page in prepared
+            .pages
+            .iter_mut()
+            .take(prepared.page_count)
+            .rev()
+            .flatten()
+        {
+            match page
+                .owner
+                .take()
+                .expect("every prepared owner restoration must exist")
+            {
+                PreparedBulkOwnerReturn::ReadRestore(owner) => {
+                    self.vm.abort_prepared_protect(owner)
+                }
+                PreparedBulkOwnerReturn::WriteMap(owner) => self.vm.abort_prepared_map(owner),
+            }
+            self.vm.abort_prepared_unmap(
+                page.provider
+                    .take()
+                    .expect("every prepared provider unmap must exist"),
+            );
+            resident_pages.abort_bulk_return(
+                page.resident
+                    .take()
+                    .expect("every prepared resident return must exist"),
+            );
+        }
+        self.release_bulk_address_space_mutation(prepared.lease);
+    }
+
+    /// Return 的不可失败线性化：先撤销全部 provider PTE 并完成 shootdown，再把
+    /// resident attachment 归还 owner，最后恢复全部 owner PTE/权限。execution lease
+    /// 必须保留到 provider handle 已关闭且 caller return visibility 已发布。
+    pub(crate) fn commit_bulk_mapping_return<
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        mut prepared: PreparedBulkMappingReturn,
+        prepared_buffer: &PreparedBulkBufferReturn,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    ) -> (
+        BulkBufferMappingReturnReceipt,
+        PreparedBulkAddressSpaceMutation,
+    ) {
+        assert_eq!(
+            prepared.mapping.reservation.buffer,
+            prepared_buffer.buffer()
+        );
+        assert_eq!(
+            prepared.mapping.identity.invocation,
+            prepared_buffer.invocation()
+        );
+        assert_eq!(prepared.mapping.mode, prepared_buffer.mode());
+        assert!(matches!(
+            self.runtime_mappings[prepared.slot],
+            RuntimeAddressMappingSlot::BulkPublished(found) if found == prepared.mapping
+        ));
+        for page in prepared
+            .pages
+            .iter_mut()
+            .take(prepared.page_count)
+            .flatten()
+        {
+            self.vm.commit_prepared_unmap(
+                page.provider
+                    .take()
+                    .expect("every prepared provider unmap must exist"),
+            );
+        }
+        for page in prepared
+            .pages
+            .iter_mut()
+            .take(prepared.page_count)
+            .flatten()
+        {
+            let expected = page
+                .resident
+                .as_ref()
+                .expect("every prepared resident return must exist")
+                .resolved();
+            assert_eq!(
+                resident_pages.commit_bulk_return(
+                    page.resident
+                        .take()
+                        .expect("every prepared resident return must exist"),
+                ),
+                expected
+            );
+        }
+        for page in prepared
+            .pages
+            .iter_mut()
+            .take(prepared.page_count)
+            .flatten()
+        {
+            match page
+                .owner
+                .take()
+                .expect("every prepared owner restoration must exist")
+            {
+                PreparedBulkOwnerReturn::ReadRestore(owner) => {
+                    self.vm.commit_prepared_protect(owner)
+                }
+                PreparedBulkOwnerReturn::WriteMap(owner) => self.vm.commit_prepared_map(owner),
+            }
+        }
+        self.runtime_mappings[prepared.slot] =
+            RuntimeAddressMappingSlot::BulkReserved(prepared.mapping.reservation);
+        let receipt = BulkBufferMappingReturnReceipt::from_lifecycle_mapping_closure(
+            prepared_buffer,
+            prepared.mapping.page_count,
+            prepared.mapping.resident_set_digest,
+        );
+        (receipt, prepared.lease)
     }
 
     /// 受信 SYSTEM MM adapter 把 `VirtualLayoutRegistry` 已完成 placement 的 exact
@@ -11634,6 +12404,35 @@ fn range_overlaps(a: (u64, u64), b: (u64, u64)) -> bool {
     a.0 < b.1 && b.0 < a.1
 }
 
+fn begin_bulk_resident_set_digest(
+    buffer: ObjectRef,
+    invocation: ObjectRef,
+    operation_sequence: u64,
+    binding: BulkBufferBinding,
+    mode: PageShareMode,
+    page_count: u32,
+) -> blake3::Hasher {
+    let mut digest = blake3::Hasher::new();
+    digest.update(b"ScriptOS Bulk Resident Set v1\0");
+    digest.update(&buffer.slot.to_le_bytes());
+    digest.update(&buffer.generation.to_le_bytes());
+    digest.update(&invocation.slot.to_le_bytes());
+    digest.update(&invocation.generation.to_le_bytes());
+    digest.update(&operation_sequence.to_le_bytes());
+    digest.update(&binding.provider_reservation().raw().to_le_bytes());
+    digest.update(&binding.owner_space().slot.to_le_bytes());
+    digest.update(&binding.owner_space().generation.to_le_bytes());
+    digest.update(&binding.provider_space().slot.to_le_bytes());
+    digest.update(&binding.provider_space().generation.to_le_bytes());
+    digest.update(&binding.owner_mapping().id.raw().to_le_bytes());
+    digest.update(&binding.owner_mapping().generation.to_le_bytes());
+    digest.update(&binding.provider_mapping().id.raw().to_le_bytes());
+    digest.update(&binding.provider_mapping().generation.to_le_bytes());
+    digest.update(&[mode as u8]);
+    digest.update(&page_count.to_le_bytes());
+    digest
+}
+
 /// record 在 seal 时实际 population 的全部 4KiB 页基址（调用方保证 record
 /// 已通过 initial_mapped_range/validate_page_range）。
 fn record_pages(record: &MappingRecord) -> impl Iterator<Item = u64> + '_ {
@@ -13140,6 +13939,7 @@ mod tests {
         DEVICE_CONTROL,
     };
     use crate::device_gateway::{activate_device, DeviceGatewaySession, DeviceGatewayTransport};
+    use crate::fault::{ResidentBackingReceipt, ResidentCapabilityKey, ResidentPageSource};
     use crate::lifecycle::testutil::{fixture_charge_owner, fixture_mapping_binding};
     use crate::objects::ObjectAuthority;
     use crate::wait::{WaitCommit, WaitCore, WaitStart};
@@ -16711,6 +17511,7 @@ mod tests {
                 buffer,
                 invocation,
                 1,
+                owner_space,
                 0,
             ),
             Err(KernelStatus::OperationDenied)
@@ -16729,6 +17530,7 @@ mod tests {
                 buffer,
                 invocation,
                 1,
+                owner_space,
                 0,
             )
             .unwrap();
@@ -16768,6 +17570,7 @@ mod tests {
                 buffer,
                 invocation,
                 2,
+                owner_space,
                 0,
             ),
             Err(KernelStatus::WouldBlock)
@@ -16785,6 +17588,7 @@ mod tests {
                 buffer,
                 invocation,
                 2,
+                owner_space,
                 0,
             ),
             Err(KernelStatus::WouldBlock)
@@ -16803,6 +17607,7 @@ mod tests {
                 buffer,
                 invocation,
                 2,
+                owner_space,
                 1,
             ),
             Err(KernelStatus::WouldBlock)
@@ -16816,6 +17621,7 @@ mod tests {
                 buffer,
                 invocation,
                 2,
+                owner_space,
                 0,
             )
             .unwrap();
@@ -16940,6 +17746,404 @@ mod tests {
         let buffer = buffers.commit_bulk(prepared_buffer, binding);
         assert_eq!(buffer, projected.buffer());
         assert_eq!(buffers.reference_count(buffer), Ok(1));
+    }
+
+    #[test]
+    fn bulk_mapping_publication_is_multi_page_atomic_and_holds_execution_until_outer_visibility() {
+        for mode in [PageShareMode::ReadBorrowed, PageShareMode::WriteTransferred] {
+            let mut auth = Auth::new(NoopPublication::new());
+            let mut owner_layout = testutil::fixture_layout(launch(), assembly());
+            let original_tls = owner_layout.mappings[2].expect("fixture TLS mapping");
+            let bulk_base = (owner_layout.seal.layout_window_start
+                ..owner_layout.seal.layout_window_end)
+                .step_by(vm::PAGE_SIZE as usize)
+                .find(|base| {
+                    let range = (*base, *base + 2 * vm::PAGE_SIZE);
+                    owner_layout
+                        .mappings
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| *index != 2)
+                        .filter_map(|(_, record)| *record)
+                        .all(|record| {
+                            let guards = guard_ranges(&record).unwrap();
+                            let occupied = (
+                                guards.0.map_or(record.base, |guard| guard.0),
+                                guards.1.map_or(record.base + record.size, |guard| guard.1),
+                            );
+                            !range_overlaps(range, occupied)
+                        })
+                })
+                .expect("owner layout must retain a two-page bulk mapping");
+            let owner_mapping = MappingRecord {
+                base: bulk_base,
+                size: 2 * vm::PAGE_SIZE,
+                alignment: vm::PAGE_SIZE,
+                ..original_tls
+            };
+            owner_layout.mappings[2] = Some(owner_mapping);
+            owner_layout.seal.mapping_set_digest =
+                testutil::layout_mapping_digest(&owner_layout.mappings);
+            let owner_space_object = auth.address_space_begin().unwrap();
+            let owner_space =
+                AddressSpaceId::new(owner_space_object.slot, owner_space_object.generation)
+                    .unwrap();
+            owner_layout
+                .seal
+                .pager
+                .bind_fixture_address_space(owner_space);
+            // Use two exact resident identities in both authorities instead of the lifecycle
+            // fixture's synthetic VA-derived pages.
+            let mut resident_pages: ResidentPageAuthority<2, 6> =
+                ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+            let mut resolved_pages = [None; 2];
+            for (step, resolved) in resolved_pages.iter_mut().enumerate() {
+                let backing = ResidentBackingReceipt::from_hivebase(
+                    owner_mapping.binding.workspace,
+                    WorkspaceResourceIdentity::new(1, 1).unwrap(),
+                    0x0000_0002_2000_0000 + step as u64 * vm::PAGE_SIZE,
+                    ResidentPageSource::FreshExclusiveUninitialized,
+                    81 + step as u64,
+                )
+                .unwrap();
+                *resolved = Some(
+                    resident_pages
+                        .register_backing(
+                            backing,
+                            owner_mapping.binding.object,
+                            owner_mapping.binding.object_page_base + step as u64,
+                            owner_mapping.binding.share,
+                            owner_mapping.binding.security_scope,
+                        )
+                        .unwrap()
+                        .0,
+                );
+            }
+            for record in owner_layout.mappings.iter().flatten().copied() {
+                if record.id == owner_mapping.id {
+                    let mut resident_installs = core::array::from_fn::<_, 2, _>(|_| None);
+                    for (step, install) in resident_installs.iter_mut().enumerate() {
+                        *install = Some(
+                            resident_pages
+                                .prepare_initial_install(
+                                    resolved_pages[step].unwrap(),
+                                    owner_space,
+                                    record,
+                                    record.base + step as u64 * vm::PAGE_SIZE,
+                                )
+                                .unwrap(),
+                        );
+                    }
+                    auth.address_space_map_with(owner_space_object, record, |step, _| {
+                        Ok(resolved_pages[step as usize].unwrap())
+                    })
+                    .unwrap();
+                    for (step, install) in resident_installs.into_iter().enumerate() {
+                        assert_eq!(
+                            resident_pages.commit_fault_install(install.unwrap()),
+                            resolved_pages[step].unwrap()
+                        );
+                    }
+                } else {
+                    auth.address_space_map(owner_space_object, record).unwrap();
+                }
+            }
+            auth.address_space_seal(owner_space_object, owner_layout.seal)
+                .unwrap();
+            let mut owner_source: HandleTable<4> = HandleTable::new();
+            let owner_authority = auth
+                .mint_launch_authority(testutil::fixture_scope(package()))
+                .unwrap();
+            let owner_launch = testutil::prepare_launch(
+                &mut auth,
+                &mut owner_source,
+                owner_authority,
+                owner_space_object,
+                &testutil::fixture_words(launch(), assembly(), package()),
+            )
+            .unwrap();
+            let owner =
+                testutil::resolve_ref(&owner_source, owner_launch.process, HandleType::Process)
+                    .unwrap();
+            let owner_permit =
+                testutil::resolve_ref(&owner_source, owner_launch.permit, HandleType::StartPermit)
+                    .unwrap();
+            commit(
+                &mut auth,
+                &mut owner_source,
+                owner_permit,
+                &mut FakeObjects::new(),
+            )
+            .unwrap();
+
+            let (provider, _, _, _) = live(&mut auth);
+            let provider_space = auth.start_fact(provider).unwrap().address_space;
+            let provider_layout = match auth.address_spaces[provider_space.slot as usize] {
+                AddressSpaceSlot::Live { layout, .. } => layout,
+                _ => unreachable!(),
+            };
+            let provider_base = (provider_layout.seal.layout_window_start
+                ..provider_layout.seal.layout_window_end)
+                .step_by(vm::PAGE_SIZE as usize)
+                .find(|base| {
+                    let range = (*base, *base + owner_mapping.size);
+                    provider_layout.mappings.iter().flatten().all(|record| {
+                        let guards = guard_ranges(record).unwrap();
+                        let occupied = (
+                            guards.0.map_or(record.base, |guard| guard.0),
+                            guards.1.map_or(record.base + record.size, |guard| guard.1),
+                        );
+                        !range_overlaps(range, occupied)
+                    })
+                })
+                .expect("provider layout must retain one runtime page");
+            let mut provider_mapping = owner_mapping;
+            provider_mapping.id = MappingId::new(0x901).unwrap();
+            provider_mapping.generation = 7;
+            provider_mapping.base = provider_base;
+            provider_mapping.write = true; // ceiling; ReadBorrowed still publishes RO.
+            provider_mapping.alignment = vm::PAGE_SIZE;
+            provider_mapping.guard_low_size = 0;
+            provider_mapping.guard_high_size = 0;
+            let publication = crate::endpoint::EndpointPublication {
+                package_instance_id: [30, 0],
+                workspace_id: [20, 0],
+                interface_id: [0x4242, 0],
+                interface_revision: 1,
+                operation_set_id: 2,
+                invocation_policy_id: 3,
+            };
+            let endpoint = object(HandleType::Endpoint, 12, 1);
+            let reservation = VirtualLayoutReservationId::new(0, 1).unwrap();
+            let binding = BulkBufferBinding::from_mm_authority(
+                owner,
+                owner_space,
+                owner_mapping,
+                0,
+                owner_mapping.size,
+                endpoint,
+                5,
+                publication,
+                provider,
+                provider_space,
+                reservation,
+                provider_mapping,
+                true,
+                true,
+            )
+            .unwrap();
+            let mut buffers = crate::buffer::BufferArena::<2, 64>::new();
+            let invisible = buffers.reserve_bulk(reservation).unwrap();
+            auth.project_bulk_layout_reservation(&invisible, binding)
+                .unwrap();
+            let buffer = buffers.commit_bulk(invisible, binding);
+            let invocation = object(HandleType::Invocation, 9, 4);
+            let deadline = Deadline::new(90, 3);
+            let now = Deadline::new(50, 3);
+
+            auth.adopt_schedulable_harts(0b11).unwrap();
+            auth.address_space_activate(owner_space_object, 0).unwrap();
+            let first = buffers
+                .prepare_bulk_custody(
+                    buffer,
+                    owner,
+                    owner_space,
+                    invocation,
+                    endpoint,
+                    5,
+                    publication,
+                    provider,
+                    provider_space,
+                    mode,
+                    deadline,
+                    now,
+                )
+                .unwrap();
+            buffers
+                .preflight_bulk_custody_publication(&first, now)
+                .unwrap();
+            let prepared = auth
+                .prepare_bulk_mapping_publication(&first, &mut resident_pages, 0)
+                .unwrap();
+            // Prepare has no PTE-visible effect and can reverse every reservation.
+            let owner_root = prepared.lease.owner_root;
+            let provider_root = prepared.lease.provider_root;
+            for step in 0..2 {
+                assert_eq!(
+                    auth.vm
+                        .query_perms(owner_root, owner_mapping.base + step * vm::PAGE_SIZE,),
+                    Ok(Some(vm::PagePerms {
+                        read: true,
+                        write: true,
+                        execute: false,
+                    }))
+                );
+                assert_eq!(
+                    auth.vm
+                        .query_perms(provider_root, provider_base + step * vm::PAGE_SIZE),
+                    Ok(None)
+                );
+            }
+            auth.abort_bulk_mapping_publication(prepared, &mut resident_pages);
+            buffers.abort_bulk_custody(first).unwrap();
+            for step in 0..2 {
+                assert_eq!(
+                    auth.vm
+                        .query_perms(owner_root, owner_mapping.base + step * vm::PAGE_SIZE,),
+                    Ok(Some(vm::PagePerms {
+                        read: true,
+                        write: true,
+                        execute: false,
+                    }))
+                );
+                assert_eq!(
+                    auth.vm
+                        .query_perms(provider_root, provider_base + step * vm::PAGE_SIZE),
+                    Ok(None)
+                );
+            }
+
+            let prepared_buffer = buffers
+                .prepare_bulk_custody(
+                    buffer,
+                    owner,
+                    owner_space,
+                    invocation,
+                    endpoint,
+                    5,
+                    publication,
+                    provider,
+                    provider_space,
+                    mode,
+                    deadline,
+                    now,
+                )
+                .unwrap();
+            buffers
+                .preflight_bulk_custody_publication(&prepared_buffer, now)
+                .unwrap();
+            let prepared = auth
+                .prepare_bulk_mapping_publication(&prepared_buffer, &mut resident_pages, 0)
+                .unwrap();
+            let (receipt, lease) = auth.commit_bulk_mapping_publication(
+                prepared,
+                &prepared_buffer,
+                &mut resident_pages,
+            );
+            let expected_owner = if mode == PageShareMode::ReadBorrowed {
+                Some(vm::PagePerms {
+                    read: true,
+                    write: false,
+                    execute: false,
+                })
+            } else {
+                None
+            };
+            for step in 0..2 {
+                assert_eq!(
+                    auth.vm
+                        .query_perms(lease.owner_root, owner_mapping.base + step * vm::PAGE_SIZE,),
+                    Ok(expected_owner)
+                );
+                assert_eq!(
+                    auth.vm
+                        .query_perms(lease.provider_root, provider_base + step * vm::PAGE_SIZE,),
+                    Ok(Some(vm::PagePerms {
+                        read: true,
+                        write: mode == PageShareMode::WriteTransferred,
+                        execute: false,
+                    }))
+                );
+            }
+            let provider_space_object = object(
+                HandleType::AddressSpace,
+                provider_space.slot,
+                provider_space.generation,
+            );
+            assert_eq!(
+                auth.address_space_activate(provider_space_object, 1),
+                Err(KernelStatus::WouldBlock),
+                "mapping closure alone must not expose provider memory before outer visibility"
+            );
+            buffers.commit_bulk_custody_publication(prepared_buffer, receipt);
+            assert_eq!(
+                buffers.bulk_custody_phase(buffer),
+                Ok(crate::buffer::BulkBufferCustodyPhase::Published)
+            );
+            // This point stands in for the later IPC handle-table publication. Only then may
+            // the scheduler observe the provider PTEs.
+            auth.release_bulk_address_space_mutation(lease);
+            auth.address_space_activate(provider_space_object, 1)
+                .unwrap();
+
+            // Blocking caller is no longer executing while provider returns the invocation.
+            auth.address_space_deactivate(owner_space_object, 0)
+                .unwrap();
+            let returning = buffers
+                .prepare_bulk_custody_return(buffer, invocation)
+                .unwrap();
+            buffers.preflight_bulk_custody_return(&returning).unwrap();
+            let prepared_return = auth
+                .prepare_bulk_mapping_return(&returning, &mut resident_pages, 1)
+                .unwrap();
+            // Return prepare is also PTE-effect-free and retryable with the same Buffer journal.
+            for step in 0..2 {
+                assert_eq!(
+                    auth.vm.query_perms(
+                        prepared_return.lease.provider_root,
+                        provider_base + step * vm::PAGE_SIZE,
+                    ),
+                    Ok(Some(vm::PagePerms {
+                        read: true,
+                        write: mode == PageShareMode::WriteTransferred,
+                        execute: false,
+                    }))
+                );
+            }
+            auth.abort_bulk_mapping_return(prepared_return, &mut resident_pages);
+            let prepared_return = auth
+                .prepare_bulk_mapping_return(&returning, &mut resident_pages, 1)
+                .unwrap();
+            let (return_receipt, return_lease) =
+                auth.commit_bulk_mapping_return(prepared_return, &returning, &mut resident_pages);
+            for step in 0..2 {
+                assert_eq!(
+                    auth.vm.query_perms(
+                        return_lease.provider_root,
+                        provider_base + step * vm::PAGE_SIZE,
+                    ),
+                    Ok(None)
+                );
+                assert_eq!(
+                    auth.vm.query_perms(
+                        return_lease.owner_root,
+                        owner_mapping.base + step * vm::PAGE_SIZE,
+                    ),
+                    Ok(Some(vm::PagePerms {
+                        read: true,
+                        write: true,
+                        execute: false,
+                    }))
+                );
+            }
+            assert_eq!(
+                auth.address_space_activate(owner_space_object, 0),
+                Err(KernelStatus::WouldBlock),
+                "restored PTEs stay unobservable until returned handle visibility closes"
+            );
+            let restored = buffers.commit_bulk_custody_return(returning, return_receipt);
+            buffers
+                .preflight_finish_bulk_custody_return(&restored)
+                .unwrap();
+            // This point stands in for provider-handle close + caller result-handle publish.
+            buffers.finish_bulk_custody_return(restored);
+            auth.release_bulk_address_space_mutation(return_lease);
+            assert_eq!(
+                buffers.bulk_custody_phase(buffer),
+                Ok(crate::buffer::BulkBufferCustodyPhase::CallerOwned)
+            );
+            auth.address_space_activate(owner_space_object, 0).unwrap();
+        }
     }
 
     #[test]
