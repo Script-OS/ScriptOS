@@ -608,6 +608,12 @@ generation 1沿同一fact shape使用全零transaction/write-set pair，但
 只能走独立formatter finish门。两条路径都不拥有I/O、Endpoint或mount Ready authority，上层不得用
 “physical closure已完成”跳过BootSession恢复与真实block transport。
 
+这里的“同一selected transaction”不是“后来传入的transaction也能和anchor对上”。physical ledger在首次
+`observe_selected_transaction`时必须保存exact transaction offset/page digest，之后write-set rescan、Receipt
+关系门与final closure都直接和这对已保存identity比较；formatter要求该pair严格全零。ledger不能只保存一个
+`selected=true`布尔值，再依赖调用方重新提供相似对象完成换绑。BootSession durable promotion生成新transaction
+时也必须把ledger中的pair原子替换为新offset/digest，不能继承上一代identity。
+
 离线provisioning现由独立host-only `provision-raw-store`完成，输出是一个exact normal-namespace artifact，
 不与protected boot-slot builder、legacy lore store或运行时recovery root合并。调用方显式给出capacity blocks、
 logical block bytes、nonzero store id和全新输出路径；工具按geometry的最大整segment committed capacity构造

@@ -2890,7 +2890,8 @@ pub struct RawStorePhysicalPageLedger<'scratch> {
     anchor: RawStoreAnchor,
     segments: &'scratch mut [RawStoreSegmentPageLedger],
     observed_live_pages: u64,
-    selected_transaction: bool,
+    selected_transaction_offset: u64,
+    selected_transaction_digest: [u8; 32],
     current_trees: [RawStoreTreeClaimProgress; 4],
     base_trees: [RawStoreTreeClaimProgress; 4],
     expected_current_object_records: u64,
@@ -2945,7 +2946,8 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             anchor,
             segments,
             observed_live_pages: 0,
-            selected_transaction: false,
+            selected_transaction_offset: 0,
+            selected_transaction_digest: [0; 32],
             current_trees,
             base_trees: [
                 RawStoreTreeClaimProgress::new(
@@ -2995,6 +2997,25 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             has_ref_key: false,
             transaction_receipt_closed: anchor.anchor_generation == 1,
         })
+    }
+
+    fn selected_transaction_is_absent(&self) -> bool {
+        self.selected_transaction_offset == 0 && digest_is_zero(&self.selected_transaction_digest)
+    }
+
+    fn selected_transaction_is_present(&self) -> bool {
+        self.selected_transaction_offset != 0 && !digest_is_zero(&self.selected_transaction_digest)
+    }
+
+    fn selected_transaction_matches(&self, selected: RawStoreSelectedTransaction<'_>) -> bool {
+        let transaction = selected.transaction();
+        self.selected_transaction_is_present()
+            && selected.anchor() == self.anchor
+            && transaction.self_offset() == self.selected_transaction_offset
+            && constant_time_eq::constant_time_eq_32(
+                &transaction.page_digest(),
+                &self.selected_transaction_digest,
+            )
     }
 
     fn claim_page(
@@ -3084,7 +3105,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         selected: RawStoreSelectedTransaction<'_>,
     ) -> Result<(), RawStoreFormatError> {
         let allocation_index = raw_store_tree_index(RawStoreTreeKind::Allocation);
-        if self.selected_transaction
+        if !self.selected_transaction_is_absent()
             || selected.anchor() != self.anchor
             || !self.current_trees[allocation_index].closed
         {
@@ -3137,7 +3158,8 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             self.current_trees[receipt_index].root,
             self.base_trees[receipt_index].root,
         );
-        self.selected_transaction = true;
+        self.selected_transaction_offset = transaction.self_offset();
+        self.selected_transaction_digest = transaction.page_digest();
         Ok(())
     }
 
@@ -3145,7 +3167,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         &mut self,
         walked: RawStoreWalkedTreePage<'_>,
     ) -> Result<(), RawStoreFormatError> {
-        if !self.selected_transaction {
+        if !self.selected_transaction_is_present() {
             return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
         }
         let page = walked.view();
@@ -3202,7 +3224,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
     }
 
     pub fn close_tree(&mut self, tree: RawStoreTreeClosure) -> Result<(), RawStoreFormatError> {
-        if !self.selected_transaction {
+        if !self.selected_transaction_is_present() {
             return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
         }
         let index = raw_store_tree_index(tree.kind());
@@ -3234,7 +3256,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             .observed_current_object_records
             .checked_add(1)
             .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
-        if !self.selected_transaction
+        if !self.selected_transaction_is_present()
             || self.current_object_records_closed
             || entry.root() != self.current_trees[object_index].root
             || entry.header_offset() != header.self_offset()
@@ -3253,7 +3275,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
 
     pub fn close_current_object_records(&mut self) -> Result<(), RawStoreFormatError> {
         let object_index = raw_store_tree_index(RawStoreTreeKind::Object);
-        if !self.selected_transaction
+        if !self.selected_transaction_is_present()
             || self.current_object_records_closed
             || !self.current_trees[object_index].closed
             || self.observed_current_object_records != self.expected_current_object_records
@@ -3346,7 +3368,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             self.observed_new_object_records.checked_add(1)
         }
         .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
-        if !self.selected_transaction
+        if !self.selected_transaction_is_present()
             || self.object_merge_closed
             || merged.current_root != self.current_trees[object_index].root
             || merged.base_root != self.base_trees[object_index].root
@@ -3404,7 +3426,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             .observed_current_ref_bindings
             .checked_add(1)
             .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
-        if !self.selected_transaction
+        if !self.selected_transaction_is_present()
             || self.current_ref_bindings_closed
             || !self.current_trees[object_index].closed
             || !self.current_object_records_closed
@@ -3448,9 +3470,8 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
     ) -> Result<(), RawStoreFormatError> {
         let receipt_index = raw_store_tree_index(RawStoreTreeKind::Receipt);
         let transaction = selected.transaction();
-        if !self.selected_transaction
+        if !self.selected_transaction_matches(selected)
             || self.transaction_receipt_closed
-            || selected.anchor() != self.anchor
             || !matches!(
                 transaction.operation(),
                 RawStoreTransactionOperation::ObjectPut
@@ -3578,7 +3599,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             || self.anchor.object_root_offset != 0
             || self.anchor.ref_root_offset != 0
             || self.anchor.receipt_root_offset != 0
-            || self.selected_transaction
+            || !self.selected_transaction_is_absent()
             || self.current_trees.iter().any(|tree| !tree.closed)
             || !self.current_object_records_closed
             || !self.object_merge_closed
@@ -3638,7 +3659,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         if self.anchor.anchor_generation == 1
             || self.anchor.last_transaction_offset == 0
             || selected.anchor() != self.anchor
-            || !self.selected_transaction
+            || !self.selected_transaction_matches(selected)
             || self.current_trees.iter().any(|tree| !tree.closed)
             || self.base_trees.iter().any(|tree| !tree.closed)
             || !self.current_object_records_closed
@@ -4160,7 +4181,8 @@ fn promote_raw_store_boot_session(
     physical.active_anchor_index ^= 1;
     physical.anchor = proposed_anchor;
     physical.observed_live_pages = proposed_live_pages;
-    physical.selected_transaction = true;
+    physical.selected_transaction_offset = transaction.self_offset();
+    physical.selected_transaction_digest = transaction.page_digest();
     physical.current_trees = old_current_trees;
     physical.current_trees[raw_store_tree_index(RawStoreTreeKind::Allocation)] =
         RawStoreTreeClaimProgress {
@@ -4871,11 +4893,8 @@ impl<'ledger> RawStorePhysicalWriteSetVerifier<'ledger> {
         ledger: &'ledger RawStorePhysicalPageLedger<'_>,
         selected: RawStoreSelectedTransaction<'_>,
     ) -> Result<Self, RawStoreFormatError> {
-        // `RawStoreSelectedTransaction` is only minted after its offset and page digest match
-        // the selected anchor's last-transaction pair. Exact anchor equality therefore also
-        // proves that this is the transaction already admitted by the ledger.
-        if selected.anchor() != ledger.anchor
-            || !ledger.selected_transaction
+        let transaction = selected.transaction();
+        if !ledger.selected_transaction_matches(selected)
             || ledger.current_trees.iter().any(|tree| !tree.closed)
             || ledger.base_trees.iter().any(|tree| !tree.closed)
             || !ledger.current_object_records_closed
@@ -4887,7 +4906,6 @@ impl<'ledger> RawStorePhysicalWriteSetVerifier<'ledger> {
         {
             return Err(RawStoreFormatError::IncompletePhysicalPageClaims);
         }
-        let transaction = selected.transaction();
         Ok(Self {
             segments: ledger.segments,
             store_id: ledger.anchor.store_id,
@@ -7803,7 +7821,6 @@ mod tests {
             &transaction_page,
         )
         .unwrap();
-
         let (walked_allocation, allocation_closure) =
             walk_single_tree_page(RawStoreTreeKind::Allocation, &allocation_page);
         let mut scratch = [RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
@@ -8257,6 +8274,20 @@ mod tests {
             &transaction_page,
         )
         .unwrap();
+        let mut rebound_transaction_page = transaction_page;
+        rebound_transaction_page[200] ^= 1;
+        let rebound_digest =
+            raw_store_page_digest(RawStorePageKind::Transaction, &rebound_transaction_page)
+                .unwrap();
+        rebound_transaction_page[RAW_STORE_PAGE_DIGEST_OFFSET..].copy_from_slice(&rebound_digest);
+        let rebound_selected = RawStoreSelectedTransaction {
+            anchor: selected.anchor(),
+            transaction: RawStoreTransactionPageView::parse(
+                &rebound_transaction_page,
+                proposed.committed_capacity_bytes,
+            )
+            .unwrap(),
+        };
 
         let (walked_current_allocation, current_allocation_closure) =
             walk_single_tree_page(RawStoreTreeKind::Allocation, &current_allocation_page);
@@ -8271,6 +8302,12 @@ mod tests {
         }
         let (_, mut ledger) = allocation.finish(current_allocation_closure).unwrap();
         ledger.observe_selected_transaction(selected).unwrap();
+        assert_eq!(ledger.selected_transaction_offset, transaction_offset);
+        assert_eq!(
+            ledger.selected_transaction_digest,
+            read_array(&transaction_page, RAW_STORE_PAGE_DIGEST_OFFSET)
+        );
+        assert!(!ledger.selected_transaction_matches(rebound_selected));
 
         let (walked_base_allocation, base_allocation_closure) =
             walk_single_tree_page(RawStoreTreeKind::Allocation, &base_allocation_page);
@@ -8342,6 +8379,10 @@ mod tests {
             Err(RawStoreFormatError::PhysicalPageClaimMismatch)
         );
         ledger.close_tree(receipt_closure).unwrap();
+        assert_eq!(
+            ledger.observe_transaction_receipt(rebound_selected, receipt),
+            Err(RawStoreFormatError::PhysicalPageClaimMismatch)
+        );
         let wrong_receipt = RawStoreWalkedReceiptEntry {
             request_digest: [0x53; 32],
             ..receipt
@@ -8358,6 +8399,10 @@ mod tests {
             Err(RawStoreFormatError::PhysicalPageClaimMismatch)
         );
 
+        assert!(matches!(
+            RawStorePhysicalWriteSetVerifier::new(&ledger, rebound_selected),
+            Err(RawStoreFormatError::IncompletePhysicalPageClaims)
+        ));
         let mut verifier = RawStorePhysicalWriteSetVerifier::new(&ledger, selected).unwrap();
         let allocation_request = verifier.next_request().unwrap().unwrap();
         assert_eq!(allocation_request.offset(), current_allocation_offset);
@@ -8423,6 +8468,10 @@ mod tests {
         };
         assert_eq!(
             ledger.validate_generation_closure(selected, wrong_write_set),
+            Err(RawStoreFormatError::PhysicalPageClaimMismatch)
+        );
+        assert_eq!(
+            ledger.validate_generation_closure(rebound_selected, write_set_closure),
             Err(RawStoreFormatError::PhysicalPageClaimMismatch)
         );
         ledger.segments[0].expected_charged_pages += 1;
@@ -8523,6 +8572,14 @@ mod tests {
         assert_eq!(promoted_closure.live_pages(), 8);
         assert_eq!(promoted_closure.charged_pages(), 25);
         assert_eq!(promoted.physical.active_anchor_index, 0);
+        assert_eq!(
+            promoted.physical.selected_transaction_offset,
+            recovery.self_offset()
+        );
+        assert_eq!(
+            promoted.physical.selected_transaction_digest,
+            recovery.page_digest()
+        );
         drop(promoted);
         assert!(scratch
             .iter()

@@ -3361,6 +3361,17 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `752b5119352070cb54a0e95d50a1eb4ba24a2d254302ad1e7113cc611db04b1f`、image仍为561152 bytes、mapping仍为
   `3,4`。下一切片必须先给mount ledger补business Ref→同域claim关系与按claim重算logical charge，再进入
   Object/Ref运行时walker；这两项未闭合前继续保持`ServiceUnavailable`。
+- **Decision（2026-08-29，selected transaction exact identity）**：只读对抗复核确认final physical closure
+  的内容检查成立，但ledger只保存`selected_transaction=true`，write-set和finish再次接受调用方传入的
+  `RawStoreSelectedTransaction`，类型层没有直接证明它就是ledger此前消费的页。下一独立切片删除该冗余布尔
+  状态，改为保存exact transaction offset/page digest；首次observe、BootSession durable promotion、write-set
+  rescan、Receipt关系和final closure都必须读写/核对同一pair，并新增换绑负例。这个修正不引入新状态机或
+  第二份manifest，也不与claim关系实现混做。第二十四切片已经删除bool并完成上述pair的全路径接线；负例
+  构造同anchor但改变request digest并重算page digest的第二张合法transaction page，Receipt、write-set与final
+  closure均拒绝换绑，BootSession durable promotion也断言原子替换为新pair。shared 173、packaging 32、
+  system-services 22项host测试及formal host/cross/ELF/debt门通过；Native package revision为
+  `55dc0a07dee322c42f38d474fbafec1c58474b0b8060e2ac68023706e2144796`、image为565248 bytes、mapping仍为
+  `3,4`。下一独立切片回到business Ref→同域claim关系与logical charge重建。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

@@ -443,6 +443,10 @@ current Object root逐项有界lookup证明存在；每个business Ref还必须�
 tree命中exact `(domain, operation_id, request_digest, kind, current anchor generation)`。这些关系门和每段
 `observed_live_pages == expected_live_pages`全部完成前，不得签发普通generation physical closure。
 
+physical ledger首次接受selected transaction时保存其exact `(self_offset, page_digest)`；后续write-set verifier、
+Receipt关系与final closure必须逐项重绑这对ledger-owned identity。selected anchor的last-transaction pair只是
+首次admission的必要证据，不能替代ledger对“自己实际消费的是哪一页”的记忆；formatter对应pair必须全零。
+
 共享核心的write-set rescan现已实现：构造时先要求全部tree/object/merge closure与逐段live exact成立；扫描
 按segment/slot天然顺序推进，新header直接消费inventory digest，tree请求必须重读exact kind/offset/generation，
 new record只重读header并原子消费其header/payload digest序列。请求失败不推进游标，record剩余count不足时不
