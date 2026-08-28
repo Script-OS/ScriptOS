@@ -2449,11 +2449,20 @@ impl RawStoreSegmentPageLedger {
     }
 }
 
-/// Exact physical-page union for one formatter generation. It is not a mount-ready receipt.
+/// Exact physical-page union for one admitted raw-store generation.
+///
+/// This authority-free fact binds either the formatter generation (zero transaction/write-set
+/// pair) or one ordinary generation's exact selected transaction and reconstructed write-set. It
+/// is still not a mount endpoint or Ready authority.
 #[cfg(feature = "raw-store-format")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RawStorePhysicalPageClosure {
+    store_id: [u8; 32],
     anchor_generation: u64,
+    transaction_offset: u64,
+    transaction_digest: [u8; 32],
+    write_set_page_count: u64,
+    write_set_digest: [u8; 32],
     segment_count: u64,
     live_pages: u64,
     charged_pages: u64,
@@ -2461,8 +2470,28 @@ pub struct RawStorePhysicalPageClosure {
 
 #[cfg(feature = "raw-store-format")]
 impl RawStorePhysicalPageClosure {
+    pub const fn store_id(self) -> [u8; 32] {
+        self.store_id
+    }
+
     pub const fn anchor_generation(self) -> u64 {
         self.anchor_generation
+    }
+
+    pub const fn transaction_offset(self) -> u64 {
+        self.transaction_offset
+    }
+
+    pub const fn transaction_digest(self) -> [u8; 32] {
+        self.transaction_digest
+    }
+
+    pub const fn write_set_page_count(self) -> u64 {
+        self.write_set_page_count
+    }
+
+    pub const fn write_set_digest(self) -> [u8; 32] {
+        self.write_set_digest
     }
 
     pub const fn segment_count(self) -> u64 {
@@ -3140,6 +3169,27 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         Ok(())
     }
 
+    fn finish_inventory(&self) -> Result<u64, RawStoreFormatError> {
+        let mut charged_pages = 0u64;
+        for segment in self.segments.iter() {
+            if !segment.inventory_present
+                || segment.observed_live_pages != segment.expected_live_pages
+            {
+                return Err(RawStoreFormatError::IncompletePhysicalPageClaims);
+            }
+            charged_pages = charged_pages
+                .checked_add(u64::from(segment.expected_charged_pages))
+                .ok_or(RawStoreFormatError::AllocationChargeMismatch)?;
+        }
+        if charged_pages
+            .checked_mul(RAW_STORE_PAGE_BYTES as u64)
+            .is_none_or(|bytes| bytes != self.anchor.charged_bytes)
+        {
+            return Err(RawStoreFormatError::AllocationChargeMismatch);
+        }
+        Ok(charged_pages)
+    }
+
     pub fn finish_formatter(self) -> Result<RawStorePhysicalPageClosure, RawStoreFormatError> {
         if self.anchor.anchor_generation != 1
             || self.anchor.last_transaction_offset != 0
@@ -3155,23 +3205,77 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         {
             return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
         }
-        let mut charged_pages = 0u64;
-        for segment in self.segments.iter() {
-            if !segment.inventory_present
-                || segment.observed_live_pages != segment.expected_live_pages
-            {
-                return Err(RawStoreFormatError::IncompletePhysicalPageClaims);
-            }
-            charged_pages = charged_pages
-                .checked_add(u64::from(segment.expected_charged_pages))
-                .ok_or(RawStoreFormatError::AllocationChargeMismatch)?;
-        }
+        let charged_pages = self.finish_inventory()?;
         Ok(RawStorePhysicalPageClosure {
+            store_id: self.anchor.store_id,
             anchor_generation: self.anchor.anchor_generation,
+            transaction_offset: 0,
+            transaction_digest: [0; 32],
+            write_set_page_count: 0,
+            write_set_digest: [0; 32],
             segment_count: self.segments.len() as u64,
             live_pages: self.observed_live_pages,
             charged_pages,
         })
+    }
+
+    pub fn finish_generation(
+        self,
+        selected: RawStoreSelectedTransaction<'_>,
+        write_set: RawStorePhysicalWriteSetClosure,
+    ) -> Result<RawStorePhysicalPageClosure, RawStoreFormatError> {
+        let charged_pages = self.validate_generation_closure(selected, write_set)?;
+        let transaction = selected.transaction();
+        Ok(RawStorePhysicalPageClosure {
+            store_id: self.anchor.store_id,
+            anchor_generation: self.anchor.anchor_generation,
+            transaction_offset: transaction.self_offset(),
+            transaction_digest: transaction.page_digest(),
+            write_set_page_count: write_set.page_count(),
+            write_set_digest: write_set.digest(),
+            segment_count: self.segments.len() as u64,
+            live_pages: self.observed_live_pages,
+            charged_pages,
+        })
+    }
+
+    fn validate_generation_closure(
+        &self,
+        selected: RawStoreSelectedTransaction<'_>,
+        write_set: RawStorePhysicalWriteSetClosure,
+    ) -> Result<u64, RawStoreFormatError> {
+        let transaction = selected.transaction();
+        if self.anchor.anchor_generation == 1
+            || self.anchor.last_transaction_offset == 0
+            || selected.anchor() != self.anchor
+            || !self.selected_transaction
+            || self.current_trees.iter().any(|tree| !tree.closed)
+            || self.base_trees.iter().any(|tree| !tree.closed)
+            || !self.current_object_records_closed
+            || !self.object_merge_closed
+            || !self.current_ref_bindings_closed
+            || !self.transaction_receipt_closed
+            || transaction.self_offset() != self.anchor.last_transaction_offset
+            || !constant_time_eq::constant_time_eq_32(
+                &transaction.page_digest(),
+                &self.anchor.last_transaction_digest,
+            )
+            || write_set.store_id() != self.anchor.store_id
+            || write_set.anchor_generation() != self.anchor.anchor_generation
+            || write_set.transaction_offset() != transaction.self_offset()
+            || !constant_time_eq::constant_time_eq_32(
+                &write_set.transaction_digest(),
+                &transaction.page_digest(),
+            )
+            || write_set.page_count() != transaction.write_set_page_count()
+            || !constant_time_eq::constant_time_eq_32(
+                &write_set.digest(),
+                &transaction.write_set_digest(),
+            )
+        {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        self.finish_inventory()
     }
 }
 
@@ -5826,7 +5930,12 @@ mod tests {
         assert_eq!(closure.charged_bytes(), anchor.charged_bytes);
         assert_eq!(closure.allocation_root().digest(), root_digest);
         let physical = physical.finish_formatter().unwrap();
+        assert_eq!(physical.store_id(), anchor.store_id);
         assert_eq!(physical.anchor_generation(), 1);
+        assert_eq!(physical.transaction_offset(), 0);
+        assert_eq!(physical.transaction_digest(), [0; 32]);
+        assert_eq!(physical.write_set_page_count(), 0);
+        assert_eq!(physical.write_set_digest(), [0; 32]);
         assert_eq!(physical.segment_count(), SEGMENTS as u64);
         assert_eq!(physical.live_pages(), 1);
         assert_eq!(physical.charged_pages(), SEGMENTS as u64 + 1);
@@ -6548,7 +6657,45 @@ mod tests {
             .consume(object_header_request, &object_header_page)
             .unwrap();
         assert_eq!(verifier.next_request().unwrap(), None);
-        let closure = verifier.finish().unwrap();
+        let write_set_closure = verifier.finish().unwrap();
+        assert_eq!(write_set_closure.store_id(), proposed.store_id);
+        assert_eq!(
+            write_set_closure.anchor_generation(),
+            proposed.anchor_generation
+        );
+        assert_eq!(write_set_closure.transaction_offset(), transaction_offset);
+        assert_eq!(
+            write_set_closure.transaction_digest(),
+            read_array(&transaction_page, RAW_STORE_PAGE_DIGEST_OFFSET)
+        );
+        assert_eq!(write_set_closure.page_count(), write_set.len() as u64);
+        assert_eq!(write_set_closure.digest(), write_set_digest(&write_set));
+        drop(verifier);
+
+        ledger.transaction_receipt_closed = false;
+        assert_eq!(
+            ledger.validate_generation_closure(selected, write_set_closure),
+            Err(RawStoreFormatError::PhysicalPageClaimMismatch)
+        );
+        ledger.transaction_receipt_closed = true;
+        let wrong_write_set = RawStorePhysicalWriteSetClosure {
+            digest: [0x81; 32],
+            ..write_set_closure
+        };
+        assert_eq!(
+            ledger.validate_generation_closure(selected, wrong_write_set),
+            Err(RawStoreFormatError::PhysicalPageClaimMismatch)
+        );
+        ledger.segments[0].expected_charged_pages += 1;
+        assert_eq!(
+            ledger.validate_generation_closure(selected, write_set_closure),
+            Err(RawStoreFormatError::AllocationChargeMismatch)
+        );
+        ledger.segments[0].expected_charged_pages -= 1;
+
+        let closure = ledger
+            .finish_generation(selected, write_set_closure)
+            .unwrap();
         assert_eq!(closure.store_id(), proposed.store_id);
         assert_eq!(closure.anchor_generation(), proposed.anchor_generation);
         assert_eq!(closure.transaction_offset(), transaction_offset);
@@ -6556,8 +6703,14 @@ mod tests {
             closure.transaction_digest(),
             read_array(&transaction_page, RAW_STORE_PAGE_DIGEST_OFFSET)
         );
-        assert_eq!(closure.page_count(), write_set.len() as u64);
-        assert_eq!(closure.digest(), write_set_digest(&write_set));
+        assert_eq!(closure.write_set_page_count(), write_set.len() as u64);
+        assert_eq!(closure.write_set_digest(), write_set_digest(&write_set));
+        assert_eq!(closure.segment_count(), SEGMENTS as u64);
+        assert_eq!(closure.live_pages(), 8);
+        assert_eq!(closure.charged_pages(), 23);
+        assert!(scratch
+            .iter()
+            .all(|segment| *segment == RawStoreSegmentPageLedger::EMPTY));
     }
 
     #[cfg(feature = "raw-store-format")]

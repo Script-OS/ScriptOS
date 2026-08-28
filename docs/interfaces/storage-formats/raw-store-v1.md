@@ -391,10 +391,12 @@ existing。每个分类fact必须恰好消费一次已经登记的current record
 current-only，二者都写一次性merged位防重放；existing header的created generation不得晚于transaction base
 generation。merge closure绑定两侧root及current/existing/new计数，并与ledger逐项对账。
 
-只有无transaction、无业务root的formatter generation 1可以在这一阶段完成physical closure；普通
-generation现已闭合current/base tree及object record并集，并能从同一ledger重建segment-header、tree与new
-record的canonical write-set，并逐项证明current Ref target存在于current Object root；仍必须等待
-receipt/transaction语义关系进入同一closure。
+formatter generation 1与普通generation使用同一physical closure shape，但只能走两个互斥finish门。
+formatter要求无transaction与业务root，并编码全零transaction/write-set pair。普通generation要求同一
+ledger上的全部current/base tree、object record/merge、Ref/Object、Receipt/transaction和write-set门均已
+关闭；final preflight逐项重绑store id、anchor generation、selected transaction offset/page digest、write-set
+count/digest，并按segment核对actual live，checked求和charged pages后与anchor charged bytes全等。成功fact
+携带这些identity与总量且不授予I/O或mount authority；失败随ledger析构清空caller scratch。
 
 write-set exact diff复用physical ledger的天然offset顺序，不分配第二份manifest。逐segment先判断本generation
 新header，再按slot扫描`current && !base`：tree page重读并按role复验digest；new ObjectRecord重读header，
@@ -425,6 +427,10 @@ request digest、ObjectPut/RefCAS kind与current anchor generation。current/bas
 CleanSegment/ReclaimSegment只允许current/base Receipt root全等，不能借系统事务写入业务receipt。
 `provider_status/result0/result1`保留为provider业务结果，v1 mount关系门不解释它们，只依赖leaf parser已经
 完成的canonical value校验。typed fact重复消费、跨root复用或任一identity漂移都不能关闭最终关系门。
+
+上述关系门现已由普通generation final physical closure统一消费；任何缺门、write-set换绑、transaction换绑、
+逐段live缺口或charge总和漂移都不能签发该fact。该结论只完成authority-free磁盘结构闭包，不等于block读取
+已经接线，也不等于BootSession已恢复或mount Ready。
 
 cleaning必须先把所有reachable内容复制并建立新roots；新anchor durable后，后续独立transaction才能把
 旧segment转Free。任何root/transaction/reader仍引用旧offset时都不能重用。M1允许只实现分配轮转而不实现

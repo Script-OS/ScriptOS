@@ -339,6 +339,15 @@ business transaction的current Receipt root必须区别于base root；重复消�
 完全相同时自动关闭，任何系统事务修改Receipt root都会使最终physical closure失败。`provider_status/result*`
 仍是上层provider的业务结果，本格式门只验证其canonical编码，不在mount core中发明第二套状态语义。
 
+普通generation的final physical closure现已实现为physical ledger的唯一消费门。它重新核对同一selected
+anchor/transaction、全部current/base tree closure、Object record/merge、Ref/Object与Receipt/transaction
+关系门，以及write-set closure内的store id、anchor generation、transaction offset/page digest、page count/
+digest；随后逐segment要求inventory存在且`observed_live == expected_live`，并把checked charged-page总和换算
+为bytes与anchor `charged_bytes`全等。成功fact同时携带store id、generation、exact transaction pair、exact
+write-set pair和live/charge总量；ledger析构会清空caller scratch。generation 1沿同一fact shape使用全零
+transaction/write-set pair，但只能走独立formatter finish门。两条路径都不拥有I/O、Endpoint或mount Ready
+authority，上层不得用“physical closure已完成”跳过BootSession恢复与真实block transport。
+
 B+tree key不能对little-endian原始40 bytes直接做字典序；统一使用tree-specific tuple comparator：数值字段
 按解码后的u64、opaque id/key按bytes比较。页内排序、separator与walker range共享同一实现，确保segment或
 operation跨越255/256时不会把合法顺序误判或接受反序。
@@ -351,8 +360,8 @@ payload digest和末页zero tail，最后只对真实payload bytes复算RawObjec
 上述header/record verifier现已进入共享格式核心并保持失败零推进；它返回绑定header offset/digest、segment
 generation、object id、actual payload/page count与created generation的data fact。mount physical ledger已经
 把Object entry、header record slots、Ref/Object有界存在性、Receipt/transaction关系及transaction write-set
-联合起来；当前剩余门是把这些关系、write-set closure与逐segment live/charge exact联合成普通generation
-physical closure。在该最终data fact产生前仍不能发布对象可读或mount Ready。
+联合起来，并已产出普通generation final physical closure。在上层真实I/O state machine消费该fact并闭合
+BootSession恢复之前，仍不能发布对象可读或mount Ready。
 
 object/ref/receipt/index page均按domain与record计费。immutable object可被多个domain ref共享，但物理
 bytes只计一次SYSTEM object pool；各domain另计logical retained reference。用户UI的system/others/own

@@ -3252,8 +3252,11 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   完成physical-page closure。第七切片已闭合Receipt/transaction exact关系：root-bound Receipt fact只能在
   current tree关闭后与selected transaction的domain、operation id、request digest、business kind及current
   anchor generation全等消费；系统事务只允许current/base Receipt root不变，provider结果语义不下沉到格式
-  core。下一切片只把write-set closure、全部关系门与逐段live/charge exact联合成普通generation physical
-  closure。
+  core。第八切片已用唯一final finish门把write-set closure、全部关系门与逐段live/charge exact联合成普通
+  generation physical closure：它重绑store/generation/transaction/write-set全部identity，checked charge与
+  anchor bytes全等，成功后清空segment scratch；formatter沿同一fact shape使用全零transaction/write-set pair
+  但保持独立入口。至此authority-free mount admission格式核心闭合；下一原子切片转向显式离线provisioning，
+  不能把pure closure当作真实block I/O、BootSession recovery或mount Ready证据。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
