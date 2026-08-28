@@ -511,7 +511,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     mapping effect前，mapping receipt后的本地翻转为同一mutation gate内的无失败提交。该切片仍是host-tested
     mechanism，不是production closure，receipt类型故意没有production constructor：下一步由lifecycle/VM
     生成绑定逐页resident identity与exact-hart shootdown的opaque receipt，再与generic handle reservation和
-    IPC Invocation visibility组成唯一outer gate。
+    IPC Invocation visibility组成唯一outer gate。作为该closure的第一项机械前置，VM resident protect现已与
+    map/unmap一致收束为move-only Prepare/Commit/Abort：prepare只占住exact leaf并保持原PTE，整批预检失败可
+    无shootdown回滚，commit才改权限并完成exact-hart closure；ordinary protect不再保留即时PTE旁路。
     在此之前formal bulk attachment继续fail closed；block Endpoint schema/真实artifact在该联合门之后形成。
 - **Depends on**：CORE-1、ABI-4。
 - **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、`docs/architecture/kernel/ipc.md` §2.16.3/6、`docs/architecture/kernel/time-and-entropy.md` §2.23.1 / D69/D70/D82/D83/D109。

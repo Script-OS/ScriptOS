@@ -171,6 +171,13 @@ unmap、device detach 或任何会改写同一 leaf 的路径必须 fail closed�
 ordinary `unmap_4k` 也必须复用这一 prepare/commit primitive，不保留另一条绕过
 `Retiring` 的 immediate path。
 
+权限变更遵守同一纪律。`prepare_protect_resident_4k`必须在改写PTE以前核对exact root、VA、
+PTE原文、可选的exact `ResidentPageId`和leaf-ledger槽，并把attachment暂置`Retiring`；这样
+Buffer custody等多页事务可以先完成整批owner/provider/resident/capacity预检，再产生第一项
+PTE effect。abort只恢复attachment状态，不需要shootdown；commit改写权限、完成exact-hart
+shootdown，若新增X再完成I-cache closure，最后才解除`Retiring`。ordinary `protect_4k`也只能
+复用这条线性primitive。不存在一条“单页较简单，所以直接改PTE”的旁路。
+
 ### 2.10.2 Resident leaf 与 Device leaf 是不同所有权域
 
 `LeafAttachment` 的 owner 是带 tag 的 `Resident(ResidentPageId)` 或

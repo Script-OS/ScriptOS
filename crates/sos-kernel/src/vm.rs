@@ -279,6 +279,32 @@ impl PreparedPageUnmap {
     }
 }
 
+/// address-space mutation gate 内对一个已发布 resident leaf 的精确权限变更计划。
+/// prepare 只把 exact attachment 置为 Retiring，PTE 仍保持原权限；因此外层可以先把
+/// 整批 owner/provider leaf、resident attachment 与 handle capacity 全部预检完成，再
+/// 选择 commit 或逐项 abort。token 不实现 Copy/Clone，不能跨 mutation gate 保存。
+#[must_use = "a prepared resident protect must be committed or aborted in the same mutation gate"]
+pub(crate) struct PreparedPageProtect {
+    root: TableRef,
+    va: u64,
+    leaf_table: usize,
+    leaf_slot: usize,
+    resident: ResidentPageId,
+    old_pte: u64,
+    new_perms: PagePerms,
+    attachment_index: usize,
+}
+
+impl PreparedPageProtect {
+    pub(crate) const fn va(&self) -> u64 {
+        self.va
+    }
+
+    pub(crate) const fn resident(&self) -> ResidentPageId {
+        self.resident
+    }
+}
+
 /// Device authority 为一个 device-only PTE attachment 铸造的 owner identity。
 /// 它只在内核 mutation gate 中流动，不是 Handle、wire 或物理地址。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1411,8 +1437,24 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         Ok(owner)
     }
 
-    /// 改写一个 4KiB leaf 的 R/W/X（帧身份不变）。W+X 一律拒绝。
+    /// 改写一个 4KiB leaf 的 R/W/X（帧身份不变）。ordinary 单页入口也复用
+    /// prepare/commit primitive，不能保留绕过 Retiring reservation 的即时路径。
     pub fn protect_4k(&mut self, root: TableRef, va: u64, perms: PagePerms) -> Result<(), VmError> {
+        let prepared = self.prepare_protect_resident_4k(root, va, None, perms)?;
+        self.commit_prepared_protect(prepared);
+        Ok(())
+    }
+
+    /// 权限变更的唯一可失败阶段。`expected=None` 供 lifecycle 已按 MappingRecord
+    /// 锁定整条 mapping 的 ordinary protect 使用；跨 AddressSpace/Buffer composite
+    /// 必须传 exact ResidentPageId，避免只凭 VA 改写错误 generation 的 leaf。
+    pub(crate) fn prepare_protect_resident_4k(
+        &mut self,
+        root: TableRef,
+        va: u64,
+        expected: Option<ResidentPageId>,
+        perms: PagePerms,
+    ) -> Result<PreparedPageProtect, VmError> {
         if perms.write && perms.execute {
             return Err(VmError::WxForbidden);
         }
@@ -1424,21 +1466,68 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         if !leaf_pte_is_live(entry)? {
             return Err(VmError::NotMapped);
         }
-        match self.leaf_owner(table, slot)? {
-            Some((index, LeafOwner::Resident(_)))
-                if !self.leaf_attachments[index].is_retiring() => {}
+        let (attachment_index, resident) = match self.leaf_owner(table, slot)? {
+            Some((index, LeafOwner::Resident(resident))) => (index, resident),
             Some((_, LeafOwner::Device(_))) => return Err(VmError::LeafOwnerMismatch),
-            Some((_, LeafOwner::Resident(_))) | Some((_, LeafOwner::Empty)) | None => {
-                return Err(VmError::Corrupt)
-            }
+            Some((_, LeafOwner::Empty)) | None => return Err(VmError::Corrupt),
+        };
+        if self.leaf_attachments[attachment_index].is_retiring() {
+            return Err(VmError::Corrupt);
         }
-        let gained_execute = perms.execute && entry & PTE_X == 0;
-        self.pages[table][slot] = (entry & !PTE_PERM_MASK) | perms.pte_bits();
-        self.shootdown(root, va, PAGE_SIZE);
+        if expected.is_some_and(|expected| expected != resident) {
+            return Err(VmError::LeafOwnerMismatch);
+        }
+        self.leaf_attachments[attachment_index] = self.leaf_attachments[attachment_index].retire();
+        Ok(PreparedPageProtect {
+            root,
+            va,
+            leaf_table: table,
+            leaf_slot: slot,
+            resident,
+            old_pte: entry,
+            new_perms: perms,
+            attachment_index,
+        })
+    }
+
+    /// effect-free prepare 的回滚。PTE 尚未变化，因此无需 shootdown。
+    pub(crate) fn abort_prepared_protect(&mut self, prepared: PreparedPageProtect) {
+        assert_eq!(
+            self.pages[prepared.leaf_table][prepared.leaf_slot], prepared.old_pte,
+            "aborted protect must still observe its exact original PTE"
+        );
+        let retiring = self.leaf_attachments[prepared.attachment_index];
+        assert!(
+            retiring.is_retiring()
+                && retiring.owner == LeafOwner::Resident(prepared.resident)
+                && retiring.matches(prepared.leaf_table, prepared.leaf_slot),
+            "aborted protect must retain its exact resident attachment"
+        );
+        self.leaf_attachments[prepared.attachment_index] = retiring.resume();
+    }
+
+    /// 无失败提交：改写 PTE 后完成 exact resident-hart closure，最后才解除
+    /// Retiring reservation。获得 X 权限还必须完成 I-cache closure。
+    pub(crate) fn commit_prepared_protect(&mut self, prepared: PreparedPageProtect) {
+        assert_eq!(
+            self.pages[prepared.leaf_table][prepared.leaf_slot], prepared.old_pte,
+            "prepared protect PTE drifted inside one mutation gate"
+        );
+        let retiring = self.leaf_attachments[prepared.attachment_index];
+        assert!(
+            retiring.is_retiring()
+                && retiring.owner == LeafOwner::Resident(prepared.resident)
+                && retiring.matches(prepared.leaf_table, prepared.leaf_slot),
+            "prepared protect attachment drifted inside one mutation gate"
+        );
+        let gained_execute = prepared.new_perms.execute && prepared.old_pte & PTE_X == 0;
+        self.pages[prepared.leaf_table][prepared.leaf_slot] =
+            (prepared.old_pte & !PTE_PERM_MASK) | prepared.new_perms.pte_bits();
+        self.shootdown(prepared.root, prepared.va, PAGE_SIZE);
         if gained_execute {
-            self.sync_icache(root);
+            self.sync_icache(prepared.root);
         }
-        Ok(())
+        self.leaf_attachments[prepared.attachment_index] = retiring.resume();
     }
 
     /// 查询单页权限。返回 `Ok(None)` = 未映射（含未建立中间表）；
@@ -2174,6 +2263,11 @@ mod tests {
         write: true,
         execute: false,
     };
+    const RO: PagePerms = PagePerms {
+        read: true,
+        write: false,
+        execute: false,
+    };
 
     fn alloc_space<const POOL: usize, const ATTACHMENTS: usize, const ASIDS: usize>(
         core: &mut VmCore<POOL, ATTACHMENTS, ASIDS>,
@@ -2621,6 +2715,46 @@ mod tests {
         assert_eq!(core.test_translation_closures(), shootdowns);
         core.protect_4k(root, va, RX).unwrap();
         assert_eq!(core.query_perms(root, va), Ok(Some(RX)));
+    }
+
+    #[test]
+    fn prepared_protect_is_identity_exact_effect_free_and_linear() {
+        let mut core = Core::new();
+        let (root, _) = alloc_space(&mut core);
+        let va = 0x4000_0000;
+        let page = ResolvedResidentPage::for_test(0x518);
+        core.map_resident_4k(root, va, page, RW).unwrap();
+        let shootdowns = core.test_translation_closures();
+
+        let prepared = core
+            .prepare_protect_resident_4k(root, va, Some(page.id), RO)
+            .unwrap();
+        assert_eq!(prepared.va(), va);
+        assert_eq!(prepared.resident(), page.id);
+        assert_eq!(core.query_perms(root, va), Ok(Some(RW)));
+        assert_eq!(core.test_translation_closures(), shootdowns);
+        assert!(matches!(
+            core.prepare_protect_resident_4k(root, va, Some(page.id), RX),
+            Err(VmError::Corrupt)
+        ));
+        assert_eq!(core.unmap_4k(root, va), Err(VmError::Corrupt));
+
+        core.abort_prepared_protect(prepared);
+        assert_eq!(core.query_perms(root, va), Ok(Some(RW)));
+        assert_eq!(core.test_translation_closures(), shootdowns);
+        let wrong = ResolvedResidentPage::for_test(0x519);
+        assert!(matches!(
+            core.prepare_protect_resident_4k(root, va, Some(wrong.id), RO),
+            Err(VmError::LeafOwnerMismatch)
+        ));
+
+        let prepared = core
+            .prepare_protect_resident_4k(root, va, Some(page.id), RO)
+            .unwrap();
+        core.commit_prepared_protect(prepared);
+        assert_eq!(core.query_perms(root, va), Ok(Some(RO)));
+        assert_eq!(core.query_resident(root, va), Ok(Some(page.id)));
+        assert_eq!(core.test_translation_closures(), shootdowns + 1);
     }
 
     #[test]
