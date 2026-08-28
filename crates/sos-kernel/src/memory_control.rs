@@ -11,19 +11,24 @@ use shared::{
     boot_policy::MachineDriverDmaWindowProfile,
     kernel_abi::{
         CapInvokeRequest, HandleType, InvokeMode, KernelStatus, MemoryControlAddressSpaceIdentity,
-        MemoryControlDeviceLayoutRequest, MemoryControlPublishPinnedDmaWindowRequest, OperationId,
-        RawHandle, TrapResultWords, MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS,
+        MemoryControlDeviceLayoutRequest, MemoryControlPublishBulkBufferWindowRequest,
+        MemoryControlPublishPinnedDmaWindowRequest, OperationId, RawHandle, TrapResultWords,
+        MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS,
         MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
         MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT,
         MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT,
         MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT,
+        MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW,
         MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW,
         MEMORY_CONTROL_PROJECT_DESCRIPTOR_WORDS,
+        MEMORY_CONTROL_PUBLISH_BULK_BUFFER_WINDOW_DESCRIPTOR_WORDS,
         MEMORY_CONTROL_PUBLISH_PINNED_DMA_WINDOW_DESCRIPTOR_WORDS,
         MEMORY_CONTROL_RESERVATION_DESCRIPTOR_WORDS,
         MEMORY_CONTROL_RIGHT_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
         MEMORY_CONTROL_RIGHT_CANCEL_DEVICE_LAYOUT, MEMORY_CONTROL_RIGHT_OBSERVE_DEVICE_LAYOUT,
-        MEMORY_CONTROL_RIGHT_PROJECT_DEVICE_LAYOUT, MEMORY_CONTROL_RIGHT_PUBLISH_PINNED_DMA_WINDOW,
+        MEMORY_CONTROL_RIGHT_PROJECT_DEVICE_LAYOUT,
+        MEMORY_CONTROL_RIGHT_PUBLISH_BULK_BUFFER_WINDOW,
+        MEMORY_CONTROL_RIGHT_PUBLISH_PINNED_DMA_WINDOW,
     },
 };
 
@@ -453,7 +458,7 @@ impl MemoryControlAuthority {
         }
     }
 
-    /// Host-testable MemoryControl v2 layout mechanism used by the production trap composite. The
+    /// Host-testable MemoryControl v3 layout mechanism used by the production trap composite. The
     /// caller must supply the Active ledger generation and current Live StartFact from the same
     /// outer runtime gate; this method then rebinds both to the exact active type-20 object before
     /// it reads the immutable descriptor Buffer.
@@ -507,7 +512,7 @@ impl MemoryControlAuthority {
         }
     }
 
-    /// Host-testable half of MemoryControl v2 `PublishPinnedDmaWindow`. This is deliberately a
+    /// Host-testable half of MemoryControl v3 `PublishPinnedDmaWindow`. This is deliberately a
     /// separate route from `dispatch_device_layout`: production may install it only when the
     /// trusted machine-policy resolver, resident owner and unique DeviceGenerationOwner are
     /// borrowed in the same runtime gate.
@@ -897,10 +902,16 @@ impl MemoryControlAuthority {
             now,
         )?;
         if request.control.operation() == MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW {
-            // The v2 wire and grant are intentionally live before the composite mutation. A
+            // The v3 wire and grant are intentionally live before the composite mutation. A
             // canonical descriptor still fails closed until the policy/import/resident/device
             // transaction can publish the Buffer atomically; no layout or pin effect occurred.
             MemoryControlPublishPinnedDmaWindowRequest::decode(&words[..descriptor_words])?;
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        if request.control.operation() == MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW {
+            // The target projection has to come from SYSTEM MM's sealed profile import. Until
+            // that bridge is wired into this production owner, canonical op6 remains effect-free.
+            MemoryControlPublishBulkBufferWindowRequest::decode(&words[..descriptor_words])?;
             return Err(KernelStatus::UnsupportedOperation);
         }
         let decoded = MemoryControlDeviceLayoutRequest::decode(
@@ -1184,6 +1195,10 @@ fn operation_contract(operation: OperationId) -> Result<(Rights, usize), KernelS
         MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW => (
             MEMORY_CONTROL_RIGHT_PUBLISH_PINNED_DMA_WINDOW,
             MEMORY_CONTROL_PUBLISH_PINNED_DMA_WINDOW_DESCRIPTOR_WORDS,
+        ),
+        MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW => (
+            MEMORY_CONTROL_RIGHT_PUBLISH_BULK_BUFFER_WINDOW,
+            MEMORY_CONTROL_PUBLISH_BULK_BUFFER_WINDOW_DESCRIPTOR_WORDS,
         ),
         _ => return Err(KernelStatus::UnsupportedOperation),
     };
@@ -1809,6 +1824,62 @@ mod tests {
         );
         assert_eq!(
             malformed_result.words,
+            [KernelStatus::InvalidDescriptor as u64, 0, 0, 0]
+        );
+
+        let bulk = MemoryControlPublishBulkBufferWindowRequest::new(
+            MemoryControlAddressSpaceIdentity::new(
+                target.address_space.slot,
+                target.address_space.generation,
+            )
+            .unwrap(),
+            MemoryControlProcessIdentity::new(target.process.slot, target.process.generation)
+                .unwrap(),
+            29,
+            shared::kernel_abi::BulkBufferProfileKey::new(31).unwrap(),
+            VirtualLayoutReservationId::new(37, 41).unwrap(),
+            0x6000_0000,
+        )
+        .unwrap();
+        let bulk_words = bulk.to_words();
+        let bulk_descriptor = issue_descriptor_words(&mut objects, &mut table, &bulk_words);
+        let bulk_result = control.dispatch_device_layout_for_test(
+            BootGenerationId::new(7).unwrap(),
+            &mut lifecycle,
+            mm_start,
+            &table,
+            &objects,
+            invoke_request(
+                control_handle,
+                bulk_descriptor,
+                MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW,
+            ),
+            Deadline::new(50, 3),
+        );
+        assert_eq!(
+            bulk_result.words,
+            [KernelStatus::UnsupportedOperation as u64, 0, 0, 0]
+        );
+
+        let mut malformed_bulk = bulk_words;
+        malformed_bulk[4] = 0;
+        let malformed_bulk_descriptor =
+            issue_descriptor_words(&mut objects, &mut table, &malformed_bulk);
+        let malformed_bulk_result = control.dispatch_device_layout_for_test(
+            BootGenerationId::new(7).unwrap(),
+            &mut lifecycle,
+            mm_start,
+            &table,
+            &objects,
+            invoke_request(
+                control_handle,
+                malformed_bulk_descriptor,
+                MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW,
+            ),
+            Deadline::new(50, 3),
+        );
+        assert_eq!(
+            malformed_bulk_result.words,
             [KernelStatus::InvalidDescriptor as u64, 0, 0, 0]
         );
     }

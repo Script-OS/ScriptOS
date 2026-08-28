@@ -102,7 +102,7 @@ impl From<BootRootEncodeError> for C3SystemBootBuildError {
     }
 }
 
-/// Produce the exact `mm-v3` signed-plan bytes and matching QEMU C3 machine-owned handle policy.
+/// Produce the exact `mm-v4` signed-plan bytes and matching QEMU C3 machine-owned handle policy.
 pub fn build_mm_initial_handle_artifact(
 ) -> Result<C3MmInitialHandleArtifact, C3SystemBootBuildError> {
     let bytes = encode_initial_handle_plan(
@@ -133,22 +133,23 @@ mod tests {
             PROCESS_SELF_INTERFACE_ID, PROCESS_SELF_INTERFACE_REVISION,
         },
         memory_service::{
-            MM_DRIVER_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
-            MM_DRIVER_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT,
-            MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+            MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+            MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+            MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT,
+            MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
         },
         system_boot::{
             BLOCK_DRIVER_BOOT_CLOCK_SLOT, BLOCK_DRIVER_DEVICE_SLOT,
             BLOCK_DRIVER_MEMORY_ENDPOINT_SLOT, BLOCK_DRIVER_SERVICE_ENDPOINT_SLOT,
             C3_BLOCK_DRIVER_ROOT_INDEX, C3_MM_ROOT_INDEX, C3_RNG_DRIVER_ROOT_INDEX,
-            C3_SYSTEM_ROOT_COUNT, MM_DRIVER_MEMORY_PROVIDER_RIGHTS, PM_BOOT_CLOCK_SLOT,
+            C3_SYSTEM_ROOT_COUNT, MM_SYSTEM_MEMORY_PROVIDER_RIGHTS, PM_BOOT_CLOCK_SLOT,
             PM_PROCESS_SELF_SLOT, RNG_DRIVER_BOOT_CLOCK_SLOT, RNG_DRIVER_DEVICE_SLOT,
             RNG_DRIVER_MEMORY_ENDPOINT_SLOT, RNG_DRIVER_SOURCE_ENDPOINT_SLOT,
         },
     };
 
     #[test]
-    fn mm_v3_plan_and_machine_policy_are_one_exact_product() {
+    fn mm_v4_plan_and_machine_policy_are_one_exact_product() {
         let artifact = build_mm_initial_handle_artifact().unwrap();
         let plan = InitialHandlePlanView::parse(&artifact.bytes).unwrap();
         assert_eq!(plan.header().entry_count, 5);
@@ -187,14 +188,14 @@ mod tests {
         let endpoint = plan.intent(4).unwrap();
         assert_eq!(endpoint.source_kind, BootHandleSourceKind::EndpointProvider);
         assert_eq!(endpoint.source_root_index, C3_MM_ROOT_INDEX);
-        assert_eq!(endpoint.rights, MM_DRIVER_MEMORY_PROVIDER_RIGHTS);
+        assert_eq!(endpoint.rights, MM_SYSTEM_MEMORY_PROVIDER_RIGHTS);
         assert_eq!(
             endpoint.rights,
             ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE
         );
         assert_eq!(
             endpoint.resource_units,
-            qemu_virt_m1_c3::MM_DRIVER_MEMORY_ENDPOINT_QUEUE_UNITS
+            qemu_virt_m1_c3::MM_SYSTEM_MEMORY_ENDPOINT_QUEUE_UNITS
         );
 
         for index in 0..3 {
@@ -216,21 +217,25 @@ mod tests {
         let MachineHandlePublicationProfile::Endpoint(profile) =
             artifact.machine_handles[4].publication
         else {
-            panic!("slot 4 must publish the DriverMemory Endpoint");
+            panic!("slot 4 must publish the SystemMemory Endpoint");
         };
         assert!(invocation_policy_rules_are_canonical(profile.rules));
-        assert_eq!(profile.rules.len(), 3);
+        assert_eq!(profile.rules.len(), 4);
         assert_eq!(
             profile.rules[0].operation,
-            MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
+            MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
         );
         assert_eq!(
             profile.rules[1].operation,
-            MM_DRIVER_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT
+            MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT
         );
         assert_eq!(
             profile.rules[2].operation,
-            MM_DRIVER_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+            MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+        );
+        assert_eq!(
+            profile.rules[3].operation,
+            MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
         );
         for rule in profile.rules {
             assert_eq!(rule.mode, InvokeMode::Start);
@@ -369,7 +374,7 @@ mod tests {
         assert_eq!(memory.source_root_index, C3_MM_ROOT_INDEX);
         assert_eq!(
             memory.resource_key,
-            qemu_virt_m1_c3::MM_DRIVER_MEMORY_RESOURCE_KEY
+            qemu_virt_m1_c3::MM_SYSTEM_MEMORY_RESOURCE_KEY
         );
         assert_eq!(
             artifact.machine_handles[BLOCK_DRIVER_MEMORY_ENDPOINT_SLOT as usize].publication,
@@ -479,7 +484,7 @@ mod tests {
         assert_eq!(memory.source_root_index, C3_MM_ROOT_INDEX);
         assert_eq!(
             memory.resource_key,
-            qemu_virt_m1_c3::MM_DRIVER_MEMORY_RESOURCE_KEY
+            qemu_virt_m1_c3::MM_SYSTEM_MEMORY_RESOURCE_KEY
         );
 
         let dma = qemu_virt_m1_c3::rng_driver_dma_window_profile(4).unwrap();

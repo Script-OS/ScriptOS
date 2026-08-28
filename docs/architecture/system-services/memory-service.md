@@ -843,7 +843,8 @@ interface/resource全等及传递StartAfter ancestry。任一漂移都在residen
 generation。
 
 验证后的`BootRootBlueprint`不复制整份machine profile：它只保存profile count与
-`ScriptOS DriverDmaWindowPolicy v1`集合digest，并把两者纳入`BootRootInput v4`。完整profile仍由受信、
+`ScriptOS DriverDmaWindowPolicy v1`集合digest，并把它与ordinary bulk profile的count/
+`ScriptOS BulkBufferWindowPolicy v1` digest共同纳入`BootRootInput v5`。完整profile仍由受信、
 编译进machine generation的policy resolver持有；后续MemoryControl事务必须重新呈示同root的canonical集合并
 与该digest全等后，才可按key选择一项。driver、磁盘bundle或普通IPC都不能提交profile bytes。这个设计避免
 高频Copy的blueprint膨胀，也避免在kernel中形成第二份可漂移的machine policy。

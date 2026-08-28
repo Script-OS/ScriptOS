@@ -493,9 +493,20 @@ StartAfter ancestry。profile本身
 不匹配或试图批准非`DriverPrivateBounce`都使generation在任何pin/Buffer effect前fail closed。
 
 SoS语义验证成功后不会把完整profile复制进高频Copy的root blueprint。blueprint只保留canonical profile
-count与domain-separated set digest；`BootRootInput v4`再把这两个事实与root/plan/package/handle digest联合
+count与domain-separated set digest；`BootRootInput v5`再把DMA与ordinary bulk两组count/digest事实和
+root/plan/package/handle digest联合
 绑定。source释放后的pin事务只能从受信machine-policy resolver重新取得完整profile集合并复算全等digest，
 不能从BootBundle、driver payload或普通IPC恢复/替代该集合。
+
+ordinary bulk同样不增加BootObject或InitialHandle source kind。machine-owned
+`MachineBulkBufferWindowProfile`按nonzero `BulkBufferProfileKey`固定owner完整`ZeroedPrivate` mapping、
+page count、同root InitialHandlePlan中的exact Endpoint client index、`ReadBorrowed`或
+`WriteTransferred` mode以及Buffer budget/deadline。owner mapping必须满足与DMA window相同的整页RW+NX、
+零source、非stack/TLS/startup/env条件，且不能与DMA或另一bulk profile复用；client必须是Invoke-only、
+nondelegated、非SystemMemory的EndpointClient，并通过通用Endpoint graph证明唯一provider和StartAfter
+ancestry。PM与SYSTEM MM不能持有bulk profile；普通root无需Device。完整集合只存在于受信machine policy，
+blueprint仅保存count与`ScriptOS BulkBufferWindowPolicy v1` digest。任何磁盘字段、caller payload或
+SystemMemory request都不能提交provider Process/AddressSpace、GVA、mode、rights或profile bytes。
 
 #### 2.8.1 machine grant proof 与 exact-or-reject
 

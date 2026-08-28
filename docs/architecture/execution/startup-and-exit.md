@@ -1376,8 +1376,11 @@ digest、bundle签名并由boot verifier接收后，materializer才能据此铸�
 目标producer、shared/runtime wire、MM artifact、machine handle policy与ReadyContract必须以一个无兼容
 切片推进到`mm-v4 + SOSMMPRO/v1 + MemoryControl v3`：SystemMemory policy完整列出Reserve、Release、
 AcquirePinnedDmaWindow与AcquireBulkBufferWindow四项direct Start；旧InterfaceId、operation set、selector、
-decoder、alias和双provider必须同时消失。当前实现仍停在被取代的mm-v3 artifact，因此这里只固定目标契约，
-不能据此宣称代码已经完成。DMA op5在联合
+decoder、alias和双provider必须同时消失。当前shared/runtime/MM/machine producer已经完成这次closed-world
+切换，BootGeneration语义门也会把bulk profile的owner mapping、exact非SystemMemory Endpoint client、
+provider ancestry与count/digest纳入`BootRootInput v5`。但MM import stream尚未携带provider target projection，
+所以AcquireBulk与MemoryControl op6仍明确fail closed；这不能被解释为bulk publication已经production-ready。
+DMA op5在联合
 pin/publish composite接入前仍明确fail closed，完整十root profile和driver client artifacts也尚未进入raw image。
 
 MM v4 在自己的 BootWired 零页中原地构造有界 private registry：先检查 actual

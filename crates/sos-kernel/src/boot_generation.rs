@@ -16,8 +16,8 @@ use shared::boot_kernel::{
     kernel_bootstrap_binding_digest, KernelBootstrapPlanError, KernelBootstrapPlanView,
 };
 use shared::boot_policy::{
-    BootServiceSetPolicyProfile, MachineDriverDmaWindowProfile, MachineEndpointPolicyProfile,
-    MachineHandlePublicationProfile,
+    BootServiceSetPolicyProfile, MachineBulkBufferMode, MachineBulkBufferWindowProfile,
+    MachineDriverDmaWindowProfile, MachineEndpointPolicyProfile, MachineHandlePublicationProfile,
 };
 
 use shared::boot_root::{
@@ -29,12 +29,13 @@ use shared::device_gateway::DEVICE_RIGHT_BIND_DMA;
 use shared::kernel_abi::{
     BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, ENDPOINT_RIGHT_INVOKE, KERNEL_ABI_REVISION,
 };
-use shared::memory_service::{MM_DRIVER_MEMORY_INTERFACE_ID, MM_DRIVER_MEMORY_INTERFACE_REVISION};
+use shared::memory_service::{MM_SYSTEM_MEMORY_INTERFACE_ID, MM_SYSTEM_MEMORY_INTERFACE_REVISION};
 use shared::startup_abi::{EntryContractId, StartupDataHeader};
 
 use crate::lifecycle::RootRoleId;
 
 const DRIVER_DMA_WINDOW_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS DriverDmaWindowPolicy v1\0";
+const BULK_BUFFER_WINDOW_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BulkBufferWindowPolicy v1\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootGenerationVerificationError {
@@ -95,6 +96,9 @@ pub enum BootGenerationVerificationError {
         handle_index: u32,
     },
     DriverDmaWindowPolicyDenied {
+        root_index: u32,
+    },
+    BulkBufferWindowPolicyDenied {
         root_index: u32,
     },
     LaunchTimeoutPolicyDenied {
@@ -178,6 +182,8 @@ pub struct SemanticallyVerifiedBootBundle<'a> {
     device_profiles: [Option<(u32, BootDevicePolicyProfile)>; MAX_BOOT_ROOTS],
     driver_dma_window_counts: [u32; MAX_BOOT_ROOTS],
     driver_dma_window_policy_digests: [[u8; 32]; MAX_BOOT_ROOTS],
+    bulk_buffer_window_counts: [u32; MAX_BOOT_ROOTS],
+    bulk_buffer_window_policy_digests: [[u8; 32]; MAX_BOOT_ROOTS],
 }
 
 impl<'a> SemanticallyVerifiedBootBundle<'a> {
@@ -536,6 +542,8 @@ pub struct BootRootBlueprint {
     /// trusted machine-policy resolver and reproduce both fields.
     pub(crate) driver_dma_window_count: u32,
     pub(crate) driver_dma_window_policy_digest: [u8; 32],
+    pub(crate) bulk_buffer_window_count: u32,
+    pub(crate) bulk_buffer_window_policy_digest: [u8; 32],
 }
 
 impl BootRootBlueprint {
@@ -549,6 +557,14 @@ impl BootRootBlueprint {
 
     pub const fn driver_dma_window_policy_digest(self) -> [u8; 32] {
         self.driver_dma_window_policy_digest
+    }
+
+    pub const fn bulk_buffer_window_count(self) -> u32 {
+        self.bulk_buffer_window_count
+    }
+
+    pub const fn bulk_buffer_window_policy_digest(self) -> [u8; 32] {
+        self.bulk_buffer_window_policy_digest
     }
 }
 
@@ -654,6 +670,15 @@ pub trait BootRootPolicy {
         root_index: u32,
         root_role_id: u64,
     ) -> &[MachineDriverDmaWindowProfile];
+
+    /// Return the complete canonical machine allowlist for ordinary Endpoint-bound bulk Buffer
+    /// windows of one root. The verifier binds owner mappings and exact Endpoint clients before
+    /// retaining only count+digest in the source-independent blueprint.
+    fn bulk_buffer_windows(
+        &self,
+        root_index: u32,
+        root_role_id: u64,
+    ) -> &[MachineBulkBufferWindowProfile];
 
     /// Return the finite relative BootMonotonic launch window approved for this exact root.
     /// `None` and zero fail semantic verification. Absolute time is deliberately unavailable at
@@ -933,6 +958,17 @@ impl BootRootPolicy for ManifestBootRootPolicy<'_> {
             .map_or(&[], |profile| profile.driver_dma_windows)
     }
 
+    fn bulk_buffer_windows(
+        &self,
+        root_index: u32,
+        root_role_id: u64,
+    ) -> &[MachineBulkBufferWindowProfile] {
+        self.profile
+            .root(root_index as usize)
+            .filter(|profile| profile.root_role_id == root_role_id)
+            .map_or(&[], |profile| profile.bulk_buffer_windows)
+    }
+
     fn launch_timeout_ticks(&self, root_index: u32, root_role_id: u64) -> Option<u64> {
         self.profile
             .root(root_index as usize)
@@ -1029,7 +1065,9 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     let mut device_profiles = [None; MAX_BOOT_ROOTS];
     let mut driver_dma_window_counts = [0u32; MAX_BOOT_ROOTS];
     let mut driver_dma_window_policy_digests = [[0u8; 32]; MAX_BOOT_ROOTS];
-    let mut driver_memory_provider_roots = [None; MAX_BOOT_ROOTS];
+    let mut bulk_buffer_window_counts = [0u32; MAX_BOOT_ROOTS];
+    let mut bulk_buffer_window_policy_digests = [[0u8; 32]; MAX_BOOT_ROOTS];
+    let mut system_memory_provider_roots = [None; MAX_BOOT_ROOTS];
 
     for root_index in 0..header.root_count as usize {
         let root = view.root(root_index)?;
@@ -1091,6 +1129,26 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                 },
             );
         }
+        let root_bulk_windows = policy.bulk_buffer_windows(root_index as u32, root.root_role_id);
+        if !bulk_buffer_windows_match_image(image_plan, root_dma_windows, root_bulk_windows) {
+            return Err(
+                BootGenerationVerificationError::BulkBufferWindowPolicyDenied {
+                    root_index: root_index as u32,
+                },
+            );
+        }
+        bulk_buffer_window_counts[root_index] = root_bulk_windows.len() as u32;
+        bulk_buffer_window_policy_digests[root_index] =
+            bulk_buffer_window_policy_digest(root_bulk_windows);
+        if !root_bulk_windows.is_empty()
+            && digest_is_zero(bulk_buffer_window_policy_digests[root_index])
+        {
+            return Err(
+                BootGenerationVerificationError::BulkBufferWindowPolicyDenied {
+                    root_index: root_index as u32,
+                },
+            );
+        }
 
         let context = parse_execution_context(view, root_index)?;
         if context.root_role_id != root.root_role_id {
@@ -1127,7 +1185,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                 root_index: root_index as u32,
             })?;
         launch_timeout_ticks[root_index] = timeout;
-        let mut driver_memory_provider_root = None;
+        let mut system_memory_provider_root = None;
         for handle_index in 0..handles.header().entry_count as usize {
             let intent = handles.intent(handle_index).map_err(|error| {
                 BootGenerationVerificationError::RootPlan {
@@ -1189,20 +1247,28 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                             resource_key: intent.resource_key,
                         });
                     }
-                    if intent.interface_id == MM_DRIVER_MEMORY_INTERFACE_ID
-                        && intent.interface_revision == MM_DRIVER_MEMORY_INTERFACE_REVISION
+                    if intent.interface_id == MM_SYSTEM_MEMORY_INTERFACE_ID
+                        && intent.interface_revision == MM_SYSTEM_MEMORY_INTERFACE_REVISION
                     {
                         if intent.rights != ENDPOINT_RIGHT_INVOKE
                             || intent.delegation_depth != 0
-                            || driver_memory_provider_root
+                            || system_memory_provider_root
                                 .replace(intent.source_root_index)
                                 .is_some()
                         {
-                            return Err(
+                            return Err(if !root_bulk_windows.is_empty() {
+                                BootGenerationVerificationError::BulkBufferWindowPolicyDenied {
+                                    root_index: root_index as u32,
+                                }
+                            } else if !root_dma_windows.is_empty() {
                                 BootGenerationVerificationError::DriverDmaWindowPolicyDenied {
                                     root_index: root_index as u32,
-                                },
-                            );
+                                }
+                            } else {
+                                BootGenerationVerificationError::HandlePlanPolicyDenied {
+                                    root_index: root_index as u32,
+                                }
+                            });
                         }
                     }
                 }
@@ -1286,14 +1352,26 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
         if !root_dma_windows.is_empty() {
             let has_dma_device = device_profiles[root_index]
                 .is_some_and(|(_, profile)| profile.grant_rights & DEVICE_RIGHT_BIND_DMA != 0);
-            if !has_dma_device || driver_memory_provider_root.is_none() {
+            if !has_dma_device || system_memory_provider_root.is_none() {
                 return Err(
                     BootGenerationVerificationError::DriverDmaWindowPolicyDenied {
                         root_index: root_index as u32,
                     },
                 );
             }
-            driver_memory_provider_roots[root_index] = driver_memory_provider_root;
+            system_memory_provider_roots[root_index] = system_memory_provider_root;
+        }
+        if !root_bulk_windows.is_empty() {
+            if system_memory_provider_root.is_none()
+                || !bulk_buffer_windows_match_handles(root_index as u32, handles, root_bulk_windows)
+            {
+                return Err(
+                    BootGenerationVerificationError::BulkBufferWindowPolicyDenied {
+                        root_index: root_index as u32,
+                    },
+                );
+            }
+            system_memory_provider_roots[root_index] = system_memory_provider_root;
         }
     }
 
@@ -1310,10 +1388,19 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
 
     for root_index in 0..header.root_count as usize {
         if driver_dma_window_counts[root_index] != 0
-            && driver_memory_provider_roots[root_index] != Some(memory_handoff_root)
+            && system_memory_provider_roots[root_index] != Some(memory_handoff_root)
         {
             return Err(
                 BootGenerationVerificationError::DriverDmaWindowPolicyDenied {
+                    root_index: root_index as u32,
+                },
+            );
+        }
+        if bulk_buffer_window_counts[root_index] != 0
+            && system_memory_provider_roots[root_index] != Some(memory_handoff_root)
+        {
+            return Err(
+                BootGenerationVerificationError::BulkBufferWindowPolicyDenied {
                     root_index: root_index as u32,
                 },
             );
@@ -1337,6 +1424,8 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
         device_profiles,
         driver_dma_window_counts,
         driver_dma_window_policy_digests,
+        bulk_buffer_window_counts,
+        bulk_buffer_window_policy_digests,
     })
 }
 
@@ -1361,6 +1450,27 @@ pub(crate) fn driver_dma_window_policy_digest(
     *hasher.finalize().as_bytes()
 }
 
+pub(crate) fn bulk_buffer_window_policy_digest(
+    profiles: &[MachineBulkBufferWindowProfile],
+) -> [u8; 32] {
+    if profiles.is_empty() {
+        return [0; 32];
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BULK_BUFFER_WINDOW_POLICY_DIGEST_DOMAIN);
+    hasher.update(&(profiles.len() as u32).to_le_bytes());
+    for profile in profiles {
+        hasher.update(&profile.profile_key.raw().to_le_bytes());
+        hasher.update(&profile.owner_mapping_index.to_le_bytes());
+        hasher.update(&profile.endpoint_client_handle_index.to_le_bytes());
+        hasher.update(&profile.page_count.to_le_bytes());
+        hasher.update(&[profile.mode as u8]);
+        hasher.update(&profile.buffer_operation_budget.to_le_bytes());
+        hasher.update(&profile.buffer_deadline_window_ticks.to_le_bytes());
+    }
+    *hasher.finalize().as_bytes()
+}
+
 fn driver_dma_windows_match_image(
     image_plan: RootImagePlanView<'_>,
     profiles: &[MachineDriverDmaWindowProfile],
@@ -1371,12 +1481,6 @@ fn driver_dma_windows_match_image(
     let header = image_plan.header();
     let mut previous_key = 0u64;
     for (index, profile) in profiles.iter().copied().enumerate() {
-        let Some(expected_bytes) = (profile.page_count as u64).checked_mul(ROOT_PAGE_BYTES) else {
-            return false;
-        };
-        let Ok(mapping) = image_plan.mapping(profile.mapping_index as usize) else {
-            return false;
-        };
         if profile.page_count == 0
             || profile.buffer_operation_budget == 0
             || profile.buffer_deadline_window_ticks == 0
@@ -1385,26 +1489,98 @@ fn driver_dma_windows_match_image(
             || profiles[..index]
                 .iter()
                 .any(|previous| previous.mapping_index == profile.mapping_index)
-            || profile.mapping_index == header.entry_mapping_index
-            || profile.mapping_index == header.stack_mapping_index
-            || profile.mapping_index == header.tls_mapping_index
-            || profile.mapping_index == header.startup_mapping_index
-            || profile.mapping_index == header.env_mapping_index
-            || mapping.kind != RootImageMappingKind::ZeroedPrivate
-            || !mapping.permissions.read()
-            || !mapping.permissions.write()
-            || mapping.permissions.execute()
-            || mapping.memory_bytes != expected_bytes
-            || mapping.source_offset != 0
-            || mapping.source_bytes != 0
-            || mapping.guard_low_bytes != 0
-            || mapping.guard_high_bytes != 0
+            || !boot_resident_window_mapping_matches(
+                image_plan,
+                header,
+                profile.mapping_index,
+                profile.page_count,
+            )
         {
             return false;
         }
         previous_key = profile.profile_key.raw();
     }
     true
+}
+
+fn bulk_buffer_windows_match_image(
+    image_plan: RootImagePlanView<'_>,
+    dma_profiles: &[MachineDriverDmaWindowProfile],
+    profiles: &[MachineBulkBufferWindowProfile],
+) -> bool {
+    if profiles.len() > MAX_ROOT_IMAGE_MAPPINGS {
+        return false;
+    }
+    let header = image_plan.header();
+    let mut previous_key = 0u64;
+    for (index, profile) in profiles.iter().copied().enumerate() {
+        if profile.page_count == 0
+            || profile.buffer_operation_budget == 0
+            || profile.buffer_deadline_window_ticks == 0
+            || (index != 0 && profile.profile_key.raw() <= previous_key)
+            || profiles[..index]
+                .iter()
+                .any(|previous| previous.owner_mapping_index == profile.owner_mapping_index)
+            || dma_profiles
+                .iter()
+                .any(|dma| dma.mapping_index == profile.owner_mapping_index)
+            || !boot_resident_window_mapping_matches(
+                image_plan,
+                header,
+                profile.owner_mapping_index,
+                profile.page_count,
+            )
+        {
+            return false;
+        }
+        previous_key = profile.profile_key.raw();
+    }
+    true
+}
+
+fn boot_resident_window_mapping_matches(
+    image_plan: RootImagePlanView<'_>,
+    header: RootImagePlanHeader,
+    mapping_index: u32,
+    page_count: u32,
+) -> bool {
+    let Some(expected_bytes) = (page_count as u64).checked_mul(ROOT_PAGE_BYTES) else {
+        return false;
+    };
+    let Ok(mapping) = image_plan.mapping(mapping_index as usize) else {
+        return false;
+    };
+    mapping_index != header.entry_mapping_index
+        && mapping_index != header.stack_mapping_index
+        && mapping_index != header.tls_mapping_index
+        && mapping_index != header.startup_mapping_index
+        && mapping_index != header.env_mapping_index
+        && mapping.kind == RootImageMappingKind::ZeroedPrivate
+        && mapping.permissions.read()
+        && mapping.permissions.write()
+        && !mapping.permissions.execute()
+        && mapping.memory_bytes == expected_bytes
+        && mapping.source_offset == 0
+        && mapping.source_bytes == 0
+        && mapping.guard_low_bytes == 0
+        && mapping.guard_high_bytes == 0
+}
+
+fn bulk_buffer_windows_match_handles(
+    root_index: u32,
+    handles: InitialHandlePlanView<'_>,
+    profiles: &[MachineBulkBufferWindowProfile],
+) -> bool {
+    profiles.iter().copied().all(|profile| {
+        let Ok(intent) = handles.intent(profile.endpoint_client_handle_index as usize) else {
+            return false;
+        };
+        intent.source_kind == BootHandleSourceKind::EndpointClient
+            && intent.source_root_index != root_index
+            && intent.interface_id != MM_SYSTEM_MEMORY_INTERFACE_ID
+            && intent.rights == ENDPOINT_RIGHT_INVOKE
+            && intent.delegation_depth == 0
+    })
 }
 
 /// Bind the bounded preflight projection to the exact borrowed source needed by materialization.
@@ -1595,6 +1771,9 @@ fn derive_boot_generation_blueprint(
             zeroed_private_pages,
             driver_dma_window_count: semantic.driver_dma_window_counts[root_index],
             driver_dma_window_policy_digest: semantic.driver_dma_window_policy_digests[root_index],
+            bulk_buffer_window_count: semantic.bulk_buffer_window_counts[root_index],
+            bulk_buffer_window_policy_digest: semantic.bulk_buffer_window_policy_digests
+                [root_index],
         });
     }
 
@@ -1958,12 +2137,12 @@ mod tests {
     };
     use shared::kernel_abi::HandleType;
     use shared::kernel_abi::{
-        AbsoluteDeadline, CapInvokeControl, CapInvokeRequest, DeviceDmaBindDescriptor,
-        DeviceMmioMapDescriptor, DmaWindowProfileKey, ExecutionClass, InvokeMode, KernelStatus,
-        MemoryControlAddressSpaceIdentity, MemoryControlDeviceLayoutPhase,
-        MemoryControlProcessIdentity, MemoryControlPublishPinnedDmaWindowRequest,
-        MmInitializationFailureStage, OperationId, RawHandle, TrapAbiClass,
-        VirtualLayoutReservationId, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+        AbsoluteDeadline, BulkBufferProfileKey, CapInvokeControl, CapInvokeRequest,
+        DeviceDmaBindDescriptor, DeviceMmioMapDescriptor, DmaWindowProfileKey, ExecutionClass,
+        InvokeMode, KernelStatus, MemoryControlAddressSpaceIdentity,
+        MemoryControlDeviceLayoutPhase, MemoryControlProcessIdentity,
+        MemoryControlPublishPinnedDmaWindowRequest, MmInitializationFailureStage, OperationId,
+        RawHandle, TrapAbiClass, VirtualLayoutReservationId, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
         BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT,
         DEVICE_OPERATION_BIND_DMA, DEVICE_OPERATION_MAP_MMIO, DEVICE_OPERATION_UNMAP_MMIO,
         DEVICE_READY_INTERRUPT_PENDING, DEVICE_READY_TERMINAL, ENDPOINT_RIGHT_INVOKE,
@@ -1974,8 +2153,8 @@ mod tests {
         START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_TERMINAL,
     };
     use shared::memory_service::{
-        MmDeviceLayoutSpec, MmDriverMemoryRequestId, MM_DRIVER_MEMORY_INTERFACE_ID,
-        MM_DRIVER_MEMORY_INTERFACE_REVISION, MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+        MmDeviceLayoutSpec, MmSystemMemoryRequestId, MM_SYSTEM_MEMORY_INTERFACE_ID,
+        MM_SYSTEM_MEMORY_INTERFACE_REVISION, MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
     };
     use shared::startup_abi::{
         STARTUP_ARG_RECORD_BYTES, STARTUP_DATA_FLAG_NO_ENVIRONMENT, STARTUP_DATA_HEADER_BYTES,
@@ -2275,7 +2454,7 @@ mod tests {
                 BootHandleSourceKind::EndpointProvider | BootHandleSourceKind::EndpointClient
             ) && intent.key == LAYOUT_ENDPOINT_KEY
             {
-                put_u32(&mut bytes, record + 20, MM_DRIVER_MEMORY_INTERFACE_REVISION);
+                put_u32(&mut bytes, record + 20, MM_SYSTEM_MEMORY_INTERFACE_REVISION);
                 put_u64(
                     &mut bytes,
                     record + 24,
@@ -2285,8 +2464,8 @@ mod tests {
                         ENDPOINT_RIGHT_INVOKE
                     },
                 );
-                put_u64(&mut bytes, record + 48, MM_DRIVER_MEMORY_INTERFACE_ID[0]);
-                put_u64(&mut bytes, record + 56, MM_DRIVER_MEMORY_INTERFACE_ID[1]);
+                put_u64(&mut bytes, record + 48, MM_SYSTEM_MEMORY_INTERFACE_ID[0]);
+                put_u64(&mut bytes, record + 56, MM_SYSTEM_MEMORY_INTERFACE_ID[1]);
             }
             put_u32(&mut bytes, record + 44, intent.units);
         }
@@ -2850,6 +3029,14 @@ mod tests {
             &[]
         }
 
+        fn bulk_buffer_windows(
+            &self,
+            _root_index: u32,
+            _root_role_id: u64,
+        ) -> &[MachineBulkBufferWindowProfile] {
+            &[]
+        }
+
         fn launch_timeout_ticks(&self, _root_index: u32, _root_role_id: u64) -> Option<u64> {
             self.launch_timeout_ticks
         }
@@ -2918,7 +3105,7 @@ mod tests {
             if request.root_index == 1
                 && request.intent.source_kind == BootHandleSourceKind::EndpointProvider
             {
-                Some(&packaging::qemu_virt_m1_c3::MM_DRIVER_MEMORY_ENDPOINT_POLICY)
+                Some(&packaging::qemu_virt_m1_c3::MM_SYSTEM_MEMORY_ENDPOINT_POLICY)
             } else {
                 ALLOW_ROOTS.endpoint_profile(request)
             }
@@ -2955,6 +3142,14 @@ mod tests {
             } else {
                 &[]
             }
+        }
+
+        fn bulk_buffer_windows(
+            &self,
+            _root_index: u32,
+            _root_role_id: u64,
+        ) -> &[MachineBulkBufferWindowProfile] {
+            &[]
         }
 
         fn launch_timeout_ticks(&self, root_index: u32, root_role_id: u64) -> Option<u64> {
@@ -3226,6 +3421,7 @@ mod tests {
                 launch_timeout_ticks: 100,
                 initial_handles: &root0_handles,
                 driver_dma_windows: &[],
+                bulk_buffer_windows: &[],
             },
             MachineBootRootProfile {
                 root_role_id: 0x11,
@@ -3252,6 +3448,7 @@ mod tests {
                 launch_timeout_ticks: 100,
                 initial_handles: &root1_handles,
                 driver_dma_windows: &[],
+                bulk_buffer_windows: &[],
             },
         ];
         let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
@@ -3367,6 +3564,7 @@ mod tests {
                 launch_timeout_ticks: 100,
                 initial_handles: &pm_handles,
                 driver_dma_windows: &[],
+                bulk_buffer_windows: &[],
             },
             MachineBootRootProfile {
                 root_role_id: 2,
@@ -3393,6 +3591,7 @@ mod tests {
                 launch_timeout_ticks: 100,
                 initial_handles: &mm_handles,
                 driver_dma_windows: &[],
+                bulk_buffer_windows: &[],
             },
             MachineBootRootProfile {
                 root_role_id: 3,
@@ -3419,6 +3618,7 @@ mod tests {
                 launch_timeout_ticks: 100,
                 initial_handles: &driver_handles,
                 driver_dma_windows: &[],
+                bulk_buffer_windows: &[],
             },
         ];
         let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
@@ -3491,6 +3691,88 @@ mod tests {
                 BootGenerationVerificationError::DriverDmaWindowPolicyDenied { root_index: 2 }
             );
         }
+    }
+
+    #[test]
+    fn bulk_profile_binds_owner_mapping_exact_non_mm_endpoint_and_root_input() {
+        let image_bytes = root_image_plan_with_dma(11, [0xA5; 32], true);
+        let image = RootImagePlanView::parse(&image_bytes).unwrap();
+        let handle_bytes = handle_plan(&[
+            TestIntent {
+                slot: 0,
+                kind: BootHandleSourceKind::ProcessSelf,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            },
+            TestIntent {
+                slot: 1,
+                kind: BootHandleSourceKind::EndpointClient,
+                key: 100,
+                source_root: 0,
+                units: 4,
+            },
+        ]);
+        let handles = InitialHandlePlanView::parse(&handle_bytes).unwrap();
+        let profiles = [MachineBulkBufferWindowProfile {
+            profile_key: BulkBufferProfileKey::new(17).unwrap(),
+            owner_mapping_index: 2,
+            endpoint_client_handle_index: 1,
+            page_count: 2,
+            mode: MachineBulkBufferMode::WriteTransferred,
+            buffer_operation_budget: 8,
+            buffer_deadline_window_ticks: 100,
+        }];
+        assert!(bulk_buffer_windows_match_image(image, &[], &profiles));
+        assert!(bulk_buffer_windows_match_handles(2, handles, &profiles));
+        assert_ne!(bulk_buffer_window_policy_digest(&profiles), [0; 32]);
+
+        let mut wrong_handle = profiles;
+        wrong_handle[0].endpoint_client_handle_index = 0;
+        assert!(!bulk_buffer_windows_match_handles(
+            2,
+            handles,
+            &wrong_handle
+        ));
+
+        let mm_handle_bytes = handle_plan(&[
+            TestIntent {
+                slot: 0,
+                kind: BootHandleSourceKind::ProcessSelf,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            },
+            TestIntent {
+                slot: 1,
+                kind: BootHandleSourceKind::EndpointClient,
+                key: LAYOUT_ENDPOINT_KEY,
+                source_root: 1,
+                units: 4,
+            },
+        ]);
+        assert!(!bulk_buffer_windows_match_handles(
+            2,
+            InitialHandlePlanView::parse(&mm_handle_bytes).unwrap(),
+            &profiles
+        ));
+        assert!(!bulk_buffer_windows_match_image(
+            image,
+            &TEST_DRIVER_DMA_WINDOWS,
+            &profiles
+        ));
+
+        let bytes = semantic_three_root_dma_bundle();
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_DMA_POLICY).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut blueprint = source.blueprint().root(2).unwrap();
+        blueprint.bulk_buffer_window_count = 1;
+        blueprint.bulk_buffer_window_policy_digest = bulk_buffer_window_policy_digest(&profiles);
+        let input = boot_root_input_digest(blueprint);
+        blueprint.bulk_buffer_window_policy_digest[0] ^= 1;
+        assert_ne!(boot_root_input_digest(blueprint), input);
     }
 
     fn source_lease(bytes: &[u8]) -> BootBundleSourceLeaseReceipt {
@@ -11334,7 +11616,7 @@ mod tests {
         );
 
         let spec = MmDeviceLayoutSpec::new(1, 12, true).unwrap();
-        let request_id = MmDriverMemoryRequestId::new(1).unwrap();
+        let request_id = MmSystemMemoryRequestId::new(1).unwrap();
         let client_handle = RawHandle::new(4, 1, HandleType::Endpoint).unwrap();
         let provider_handle = RawHandle::new(4, 1, HandleType::Endpoint).unwrap();
         let mut invocations = InvocationArena::<2>::new();
@@ -11361,8 +11643,8 @@ mod tests {
                         caller: driver_process,
                         endpoint: client_handle,
                         request: InvocationRequest {
-                            expected_interface_revision: MM_DRIVER_MEMORY_INTERFACE_REVISION,
-                            operation: MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+                            expected_interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+                            operation: MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
                             inline_count: 2,
                             inline: [request_id.raw(), spec.to_word()],
                             descriptor_word_count: 0,
@@ -11389,7 +11671,7 @@ mod tests {
                 )
                 .unwrap();
             let ReceiveResult::Delivered { reply, .. } = received else {
-                panic!("queued DriverMemory Reserve must be delivered to MM")
+                panic!("queued SystemMemory Reserve must be delivered to MM")
             };
             reply
         };

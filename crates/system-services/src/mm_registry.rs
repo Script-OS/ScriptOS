@@ -13,7 +13,7 @@ use shared::{
     kernel_abi::{
         ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind, VirtualLayoutReservationId,
     },
-    memory_service::{MmDeviceLayoutSpec, MmDriverMemoryRequestId},
+    memory_service::{MmDeviceLayoutSpec, MmSystemMemoryRequestId},
     system_boot::{MM_LAYOUT_REGIONS_PER_ROOT, MM_RUNTIME_LAYOUT_MAX_RESERVATIONS},
 };
 
@@ -62,7 +62,7 @@ impl MmLayoutOperationId {
 /// Exact kernel-minted caller facts retained by SYSTEM MM for one driver layout lifecycle.
 /// This is an authorization audit fact, not a capability and not caller-constructible input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MmDriverMemoryRequester {
+pub struct MmSystemMemoryRequester {
     process: BootMemoryImportIdentity,
     boot_generation: u64,
     root_role: u64,
@@ -70,7 +70,7 @@ pub struct MmDriverMemoryRequester {
     package_instance: u64,
 }
 
-impl MmDriverMemoryRequester {
+impl MmSystemMemoryRequester {
     pub const fn process(self) -> BootMemoryImportIdentity {
         self.process
     }
@@ -108,8 +108,8 @@ pub enum MmDeviceLayoutReserveDecision {
 pub struct MmRuntimeLayoutReservation {
     id: VirtualLayoutReservationId,
     operation: MmLayoutOperationId,
-    requester: MmDriverMemoryRequester,
-    request: MmDriverMemoryRequestId,
+    requester: MmSystemMemoryRequester,
+    request: MmSystemMemoryRequestId,
     previous_request_high_water: u64,
     boot_generation: u64,
     address_space: BootMemoryImportIdentity,
@@ -129,11 +129,11 @@ impl MmRuntimeLayoutReservation {
         self.operation
     }
 
-    pub const fn requester(self) -> MmDriverMemoryRequester {
+    pub const fn requester(self) -> MmSystemMemoryRequester {
         self.requester
     }
 
-    pub const fn request(self) -> MmDriverMemoryRequestId {
+    pub const fn request(self) -> MmSystemMemoryRequestId {
         self.request
     }
 
@@ -228,7 +228,7 @@ pub struct MmAddressSpaceLayout {
     window_start: u64,
     window_end: u64,
     initial_region_count: usize,
-    requester: Option<MmDriverMemoryRequester>,
+    requester: Option<MmSystemMemoryRequester>,
     request_high_water: u64,
     retryable_abort: Option<MmRuntimeLayoutReservation>,
     regions: VirtualLayoutRegistry<MM_LAYOUT_REGIONS_PER_ROOT>,
@@ -476,7 +476,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
     pub fn driver_dma_window_target(
         &self,
         caller: ReceivedCallerIdentity,
-    ) -> Result<(MmDriverMemoryRequester, BootMemoryImportIdentity), MmRuntimeLayoutError> {
+    ) -> Result<(MmSystemMemoryRequester, BootMemoryImportIdentity), MmRuntimeLayoutError> {
         if self.phase != MmBootRegistryPhase::Active {
             return Err(MmRuntimeLayoutError::NotActive);
         }
@@ -499,7 +499,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
     pub fn prepare_degraded_device_layout_reservation(
         &mut self,
         caller: ReceivedCallerIdentity,
-        request: MmDriverMemoryRequestId,
+        request: MmSystemMemoryRequestId,
         spec: MmDeviceLayoutSpec,
     ) -> Result<MmDeviceLayoutReserveDecision, MmRuntimeLayoutError> {
         if self.phase != MmBootRegistryPhase::Active {
@@ -679,7 +679,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
     pub fn prepare_device_layout_release(
         &mut self,
         caller: ReceivedCallerIdentity,
-        request: MmDriverMemoryRequestId,
+        request: MmSystemMemoryRequestId,
         reservation: VirtualLayoutReservationId,
     ) -> Result<Option<PreparedMmRuntimeLayoutRelease>, MmRuntimeLayoutError> {
         if self.phase != MmBootRegistryPhase::Active {
@@ -826,7 +826,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
     pub fn runtime_layout_release_target(
         &self,
         caller: ReceivedCallerIdentity,
-        request: MmDriverMemoryRequestId,
+        request: MmSystemMemoryRequestId,
         reservation: VirtualLayoutReservationId,
     ) -> Result<Option<MmRuntimeLayoutReservation>, MmRuntimeLayoutError> {
         if self.phase != MmBootRegistryPhase::Active {
@@ -893,7 +893,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
     fn resolve_device_layout_requester(
         &self,
         caller: ReceivedCallerIdentity,
-    ) -> Result<(usize, MmDriverMemoryRequester), MmRuntimeLayoutError> {
+    ) -> Result<(usize, MmSystemMemoryRequester), MmRuntimeLayoutError> {
         let header = self.header.ok_or(MmRuntimeLayoutError::NotActive)?;
         if !caller.is_well_formed()
             || caller.subject_kind != ReceivedSubjectKind::BootRoot
@@ -943,7 +943,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             return Err(MmRuntimeLayoutError::WrongPhase);
         }
 
-        let requester = MmDriverMemoryRequester {
+        let requester = MmSystemMemoryRequester {
             process: BootMemoryImportIdentity {
                 slot: caller.process_slot,
                 generation: caller.process_generation,
@@ -993,8 +993,8 @@ fn runtime_request_matches(record: MmRuntimeLayoutReservation, spec: MmDeviceLay
 /// property only and always carries entropy quality zero.
 fn degraded_layout_rng(
     header: BootMemoryImportStreamHeader,
-    requester: MmDriverMemoryRequester,
-    request: MmDriverMemoryRequestId,
+    requester: MmSystemMemoryRequester,
+    request: MmSystemMemoryRequestId,
     spec: MmDeviceLayoutSpec,
     address_space: BootMemoryImportIdentity,
     layout_generation: u32,
@@ -1110,8 +1110,8 @@ mod tests {
         }
     }
 
-    fn request(raw: u64) -> MmDriverMemoryRequestId {
-        MmDriverMemoryRequestId::new(raw).unwrap()
+    fn request(raw: u64) -> MmSystemMemoryRequestId {
+        MmSystemMemoryRequestId::new(raw).unwrap()
     }
 
     fn spec(page_count: u32, alignment_log2: u8, writable: bool) -> MmDeviceLayoutSpec {

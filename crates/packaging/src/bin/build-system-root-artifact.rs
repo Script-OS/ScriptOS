@@ -345,7 +345,7 @@ fn hex_nibble(byte: u8, name: &str) -> Result<u8, String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SystemRootContract {
     PmV1,
-    MmV3,
+    MmV4,
     BlockV1,
     RngV1,
 }
@@ -354,7 +354,7 @@ impl SystemRootContract {
     fn parse(value: &OsStr) -> Result<Self, String> {
         match value.to_str() {
             Some("pm-v1") => Ok(Self::PmV1),
-            Some("mm-v3") => Ok(Self::MmV3),
+            Some("mm-v4") => Ok(Self::MmV4),
             Some("block-v1") => Ok(Self::BlockV1),
             Some("rng-v1") => Ok(Self::RngV1),
             Some(value) => Err(format!("unknown SYSTEM root contract {value}")),
@@ -365,7 +365,7 @@ impl SystemRootContract {
     fn entry_contract(self) -> shared::startup_abi::EntryContractId {
         match self {
             Self::PmV1 => PM_ENTRY_CONTRACT_ID,
-            Self::MmV3 => MM_ENTRY_CONTRACT_ID,
+            Self::MmV4 => MM_ENTRY_CONTRACT_ID,
             Self::BlockV1 => BLOCK_DRIVER_ENTRY_CONTRACT_ID,
             Self::RngV1 => RNG_DRIVER_ENTRY_CONTRACT_ID,
         }
@@ -374,7 +374,7 @@ impl SystemRootContract {
     fn ready_contract_digest(self) -> [u8; 32] {
         match self {
             Self::PmV1 => pm_ready_contract_digest(),
-            Self::MmV3 => mm_ready_contract_digest(),
+            Self::MmV4 => mm_ready_contract_digest(),
             Self::BlockV1 => block_driver_ready_contract_digest(),
             Self::RngV1 => rng_driver_ready_contract_digest(),
         }
@@ -382,7 +382,7 @@ impl SystemRootContract {
 
     fn driver_dma_page_count(self) -> Option<u32> {
         match self {
-            Self::PmV1 | Self::MmV3 => None,
+            Self::PmV1 | Self::MmV4 => None,
             Self::BlockV1 => Some(BLOCK_DRIVER_DMA_PAGE_COUNT),
             Self::RngV1 => Some(RNG_DRIVER_DMA_PAGE_COUNT),
         }
@@ -522,8 +522,8 @@ mod tests {
 
     #[test]
     fn mm_contract_selects_the_exact_entry_and_ready_contracts() {
-        let contract = SystemRootContract::parse(OsStr::new("mm-v3")).unwrap();
-        assert_eq!(contract, SystemRootContract::MmV3);
+        let contract = SystemRootContract::parse(OsStr::new("mm-v4")).unwrap();
+        assert_eq!(contract, SystemRootContract::MmV4);
         assert_eq!(contract.entry_contract(), MM_ENTRY_CONTRACT_ID);
         assert_eq!(contract.ready_contract_digest(), mm_ready_contract_digest());
         assert!(SystemRootContract::parse(OsStr::new("mm-v2")).is_err());
@@ -543,7 +543,7 @@ mod tests {
             Some(BLOCK_DRIVER_DMA_PAGE_COUNT)
         );
         assert_eq!(SystemRootContract::PmV1.driver_dma_page_count(), None);
-        assert_eq!(SystemRootContract::MmV3.driver_dma_page_count(), None);
+        assert_eq!(SystemRootContract::MmV4.driver_dma_page_count(), None);
     }
 
     #[test]

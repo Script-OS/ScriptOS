@@ -25,13 +25,14 @@ use shared::kernel_abi::{
     INVOCATION_TERMINAL, MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
     MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT, MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT,
     MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT,
+    MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW,
     MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW, META_OPERATION_CLOSE,
     PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
     RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES, RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
     REPLY_OPERATION_COMMIT, START_PERMIT_OPERATION_COMMIT, START_PERMIT_READY_COMMIT_ELIGIBLE,
     START_PERMIT_READY_MASK, START_PERMIT_READY_TERMINAL,
 };
-use shared::memory_service::MmDriverMemoryRequest;
+use shared::memory_service::MmSystemMemoryRequest;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrapCall {
@@ -268,12 +269,12 @@ impl TrapCall {
         )
     }
 
-    /// Start one canonical SYSTEM MM DriverMemory request. The returned Invocation remains the
+    /// Start one canonical SYSTEM MM SystemMemory request. The returned Invocation remains the
     /// caller's exact completion object; this helper neither waits for it nor treats the request
     /// id or returned reservation as authority.
-    pub fn mm_driver_memory_invoke_start(
+    pub fn mm_system_memory_invoke_start(
         endpoint: RawHandle,
-        request: MmDriverMemoryRequest,
+        request: MmSystemMemoryRequest,
         deadline: AbsoluteDeadline,
     ) -> Result<Self, KernelStatus> {
         Self::endpoint_invoke_start(
@@ -586,7 +587,7 @@ impl TrapCall {
         Self::cap_invoke(CapInvokeRequest {
             target,
             control: CapInvokeControl::new(operation, InvokeMode::Blocking, 0, 0)
-                .expect("MemoryControl v2 fixed control is canonical"),
+                .expect("MemoryControl v3 fixed control is canonical"),
             deadline,
             inline_words: [0, 0],
             descriptor,
@@ -660,6 +661,22 @@ impl TrapCall {
         Self::memory_control_invoke(
             target,
             MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW,
+            descriptor,
+            deadline,
+        )
+    }
+
+    /// Publish one machine-approved ordinary bulk Buffer. SYSTEM MM has already selected and
+    /// sealed the provider reservation/GVA encoded by the descriptor; the kernel derives the
+    /// provider identity and exact mapping shape from the profile.
+    pub fn memory_control_publish_bulk_buffer_window(
+        target: RawHandle,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        Self::memory_control_invoke(
+            target,
+            MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW,
             descriptor,
             deadline,
         )
@@ -1197,16 +1214,16 @@ impl BufferLocalWindowObservation {
     }
 }
 
-/// Authority-free typed success returned by MemoryControl v2 PublishPinnedDmaWindow. The Buffer
-/// handle remains meaningful only in the current SYSTEM MM handle table.
+/// Authority-free typed success returned by a MemoryControl v3 Buffer-window publication. The
+/// Buffer handle remains meaningful only in the current SYSTEM MM handle table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MemoryControlPinnedDmaWindowPublication {
+pub struct MemoryControlBufferWindowPublication {
     buffer: RawHandle,
     gva: u64,
     length: u64,
 }
 
-impl MemoryControlPinnedDmaWindowPublication {
+impl MemoryControlBufferWindowPublication {
     pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
         let buffer = RawHandle::from_raw_unchecked(result.words[0]);
         if !matches!(buffer.decode(), Some(parts) if parts.kind == shared::kernel_abi::HandleType::Buffer)
@@ -1562,7 +1579,7 @@ mod tests {
         block_service::BlockEndpointRequest,
         device_gateway::DmaDirection,
         kernel_abi::{AtomicWidth, HandleType, OperationId, VirtualLayoutReservationId},
-        memory_service::{MmDeviceLayoutSpec, MmDriverMemoryRequestId},
+        memory_service::{MmDeviceLayoutSpec, MmSystemMemoryRequestId},
     };
 
     #[test]
@@ -1889,12 +1906,12 @@ mod tests {
                 }))
             );
         }
-        let layout_request = MmDriverMemoryRequest::Reserve {
-            request: MmDriverMemoryRequestId::new(21).unwrap(),
+        let layout_request = MmSystemMemoryRequest::Reserve {
+            request: MmSystemMemoryRequestId::new(21).unwrap(),
             spec: MmDeviceLayoutSpec::new(1, 12, true).unwrap(),
         };
         let layout_call =
-            TrapCall::mm_driver_memory_invoke_start(endpoint, layout_request, invoke_deadline)
+            TrapCall::mm_system_memory_invoke_start(endpoint, layout_request, invoke_deadline)
                 .unwrap();
         assert_eq!(
             decode_request(layout_call.call() as u64, layout_call.words()),
@@ -2672,7 +2689,7 @@ mod tests {
         );
         let dma_buffer = RawHandle::new(12, 3, HandleType::Buffer).unwrap();
         let publication =
-            MemoryControlPinnedDmaWindowPublication::from_call_success(KernelCallSuccess {
+            MemoryControlBufferWindowPublication::from_call_success(KernelCallSuccess {
                 words: [dma_buffer.raw(), 0x8000, 0x2000],
             })
             .unwrap();
@@ -2690,7 +2707,7 @@ mod tests {
             [dma_buffer.raw(), 0x8000, 0],
         ] {
             assert_eq!(
-                MemoryControlPinnedDmaWindowPublication::from_call_success(KernelCallSuccess {
+                MemoryControlBufferWindowPublication::from_call_success(KernelCallSuccess {
                     words,
                 }),
                 Err(KernelCallError::NonCanonicalSuccess)

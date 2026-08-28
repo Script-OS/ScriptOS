@@ -2986,6 +2986,17 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   mapping/profile。该裁决不新增HandleType、VolumeHandle、Buffer服务或boot临时Buffer源。当前权威文档
   已更新，shared/runtime/MM/machine producer/kernel composite尚未改名/实现，债务必须以一个closed-world
   原子切片归零后才可进入raw-store root。
+- **Progress（2026-08-28，SystemMemory/mm-v4 schema与boot语义门）**：旧代码名、selector、InterfaceId与
+  operation set已整提交形态切到`mm-v4 + SOSMMPRO/v1`；ReadyContract和machine Endpoint policy绑定四项
+  direct Start，shared/runtime typed request/reply严格区分DMA与ordinary bulk success。MemoryControl直接
+  推进为v3/六项rights并新增六字descriptor的op6；SYSTEM MM仍是唯一provider placement owner，调用应用只
+  提交profile key。`BootServiceSetPolicy v5`现纳入canonical `MachineBulkBufferWindowProfile`，语义门验证
+  owner完整RW+NX ZeroedPrivate mapping、与DMA/其它bulk不重叠、exact非SystemMemory Endpoint client及
+  provider ancestry，并把count/`ScriptOS BulkBufferWindowPolicy v1` digest写入`BootRootInput v5`。host
+  shared/runtime/system-services/packaging与kernel 469项测试通过。当前active import schema尚未携带profile的
+  provider target projection，故MM op4返回`Unavailable`、kernel canonical op6返回
+  `UnsupportedOperation`且零副作用；下一切片必须扩展sealed import/registry并接入现有bulk
+  projection/custody composite，禁止用静态resolver或caller自报地址绕过。
 - **Decision（2026-08-27，Native DMA/interrupt最小对象集）**：不新增DmaHandle、InterruptHandle或第二套
   event core。Device v1追加`BindDma=3`与`AcknowledgeInterrupt=4`；Bind只接受exact 40-byte control
   descriptor，其中的local BufferHandle必须解析为SYSTEM MM已经完成live pin且授予`Buffer.BindDma`的

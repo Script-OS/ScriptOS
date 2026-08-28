@@ -12,7 +12,7 @@ use crate::{
         DEVICE_RIGHT_BIND_DMA,
     },
     invocation_policy::{invocation_policy_rules_are_canonical, InvocationPolicyRuleProfile},
-    kernel_abi::{DmaWindowProfileKey, ExecutionClass, TrapAbiClass},
+    kernel_abi::{BulkBufferProfileKey, DmaWindowProfileKey, ExecutionClass, TrapAbiClass},
     startup_abi::EntryContractId,
 };
 
@@ -20,7 +20,7 @@ use crate::{
 use crate::invocation_policy::encode_invocation_policy_rule;
 
 #[cfg(feature = "boot-handoff")]
-pub const BOOT_SERVICE_SET_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootServiceSetPolicy v4\0";
+pub const BOOT_SERVICE_SET_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootServiceSetPolicy v5\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MachineEndpointPolicyProfile {
@@ -159,6 +159,40 @@ impl MachineDriverDmaWindowProfile {
     }
 }
 
+/// Endpoint-bound custody mode for one ordinary bulk Buffer profile.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineBulkBufferMode {
+    ReadBorrowed = 1,
+    WriteTransferred = 2,
+}
+
+/// Machine-owned approval for one boot-resident ordinary bulk Buffer window.
+///
+/// The owner mapping and exact Endpoint client are selectors into the same root's authenticated
+/// RootImagePlan and InitialHandlePlan. The provider identity is therefore derived, not copied
+/// into this profile or supplied by a caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MachineBulkBufferWindowProfile {
+    pub profile_key: BulkBufferProfileKey,
+    pub owner_mapping_index: u32,
+    pub endpoint_client_handle_index: u32,
+    pub page_count: u32,
+    pub mode: MachineBulkBufferMode,
+    pub buffer_operation_budget: u64,
+    pub buffer_deadline_window_ticks: u64,
+}
+
+impl MachineBulkBufferWindowProfile {
+    fn is_well_formed(self, initial_handle_count: usize) -> bool {
+        self.owner_mapping_index < MAX_ROOT_IMAGE_MAPPINGS as u32
+            && self.endpoint_client_handle_index < initial_handle_count as u32
+            && self.page_count != 0
+            && self.buffer_operation_budget != 0
+            && self.buffer_deadline_window_ticks != 0
+    }
+}
+
 /// Exact machine allowlist facts for one root at its canonical root-table index.
 #[derive(Clone, Copy, Debug)]
 pub struct MachineBootRootProfile<'handles> {
@@ -186,6 +220,7 @@ pub struct MachineBootRootProfile<'handles> {
     pub launch_timeout_ticks: u64,
     pub initial_handles: &'handles [MachineInitialHandlePolicy],
     pub driver_dma_windows: &'handles [MachineDriverDmaWindowProfile],
+    pub bulk_buffer_windows: &'handles [MachineBulkBufferWindowProfile],
 }
 
 impl MachineBootRootProfile<'_> {
@@ -257,6 +292,31 @@ impl MachineBootRootProfile<'_> {
                 || self.memory_handoff_recipient
                 || device_publications != 1
                 || dma_capable_device_publications != 1)
+        {
+            return false;
+        }
+        let mut previous_bulk_profile_key = 0u64;
+        for (index, profile) in self.bulk_buffer_windows.iter().copied().enumerate() {
+            if !profile.is_well_formed(self.initial_handles.len())
+                || (index != 0 && profile.profile_key.raw() <= previous_bulk_profile_key)
+                || self.bulk_buffer_windows[..index]
+                    .iter()
+                    .any(|previous| previous.owner_mapping_index == profile.owner_mapping_index)
+                || self
+                    .driver_dma_windows
+                    .iter()
+                    .any(|dma| dma.mapping_index == profile.owner_mapping_index)
+                || !matches!(
+                    self.initial_handles[profile.endpoint_client_handle_index as usize].publication,
+                    MachineHandlePublicationProfile::None
+                )
+            {
+                return false;
+            }
+            previous_bulk_profile_key = profile.profile_key.raw();
+        }
+        if !self.bulk_buffer_windows.is_empty()
+            && (self.pm_genesis || self.memory_handoff_recipient)
         {
             return false;
         }
@@ -410,6 +470,16 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
                 hasher.update(&profile.buffer_operation_budget.to_le_bytes());
                 hasher.update(&profile.buffer_deadline_window_ticks.to_le_bytes());
             }
+            hasher.update(&(root.bulk_buffer_windows.len() as u32).to_le_bytes());
+            for profile in root.bulk_buffer_windows {
+                hasher.update(&profile.profile_key.raw().to_le_bytes());
+                hasher.update(&profile.owner_mapping_index.to_le_bytes());
+                hasher.update(&profile.endpoint_client_handle_index.to_le_bytes());
+                hasher.update(&profile.page_count.to_le_bytes());
+                hasher.update(&[profile.mode as u8]);
+                hasher.update(&profile.buffer_operation_budget.to_le_bytes());
+                hasher.update(&profile.buffer_deadline_window_ticks.to_le_bytes());
+            }
         }
         *hasher.finalize().as_bytes()
     }
@@ -521,6 +591,7 @@ mod tests {
             launch_timeout_ticks: 100,
             initial_handles: &HANDLES,
             driver_dma_windows: &[],
+            bulk_buffer_windows: &[],
         }
     }
 
@@ -737,6 +808,88 @@ mod tests {
         let mut invalid_roots = roots;
         invalid_roots[2].driver_dma_windows = &invalid_kind;
         assert!(BootServiceSetPolicyProfile::new(&invalid_roots).is_none());
+
+        let bulk_collision = [MachineBulkBufferWindowProfile {
+            profile_key: BulkBufferProfileKey::new(31).unwrap(),
+            owner_mapping_index: windows[0].mapping_index,
+            endpoint_client_handle_index: 0,
+            page_count: 1,
+            mode: MachineBulkBufferMode::ReadBorrowed,
+            buffer_operation_budget: 1,
+            buffer_deadline_window_ticks: 10,
+        }];
+        let mut collision_roots = roots;
+        collision_roots[2].bulk_buffer_windows = &bulk_collision;
+        assert!(BootServiceSetPolicyProfile::new(&collision_roots).is_none());
+    }
+
+    #[test]
+    fn ordinary_bulk_profiles_are_canonical_digest_bound_and_non_privileged() {
+        let windows = [
+            MachineBulkBufferWindowProfile {
+                profile_key: BulkBufferProfileKey::new(7).unwrap(),
+                owner_mapping_index: 2,
+                endpoint_client_handle_index: 0,
+                page_count: 4,
+                mode: MachineBulkBufferMode::WriteTransferred,
+                buffer_operation_budget: 8,
+                buffer_deadline_window_ticks: 20,
+            },
+            MachineBulkBufferWindowProfile {
+                profile_key: BulkBufferProfileKey::new(8).unwrap(),
+                owner_mapping_index: 3,
+                endpoint_client_handle_index: 0,
+                page_count: 4,
+                mode: MachineBulkBufferMode::ReadBorrowed,
+                buffer_operation_budget: 8,
+                buffer_deadline_window_ticks: 20,
+            },
+        ];
+        let mut roots = [
+            root(1, 0, true, false),
+            root(2, 1, false, true),
+            root(3, 2, false, false),
+        ];
+        roots[2].bulk_buffer_windows = &windows;
+        let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
+        assert_eq!(profile.root(2).unwrap().bulk_buffer_windows, &windows);
+
+        #[cfg(feature = "boot-handoff")]
+        {
+            let mut changed_windows = windows;
+            changed_windows[0].buffer_operation_budget += 1;
+            let mut changed_roots = roots;
+            changed_roots[2].bulk_buffer_windows = &changed_windows;
+            assert_ne!(
+                profile.policy_digest(),
+                BootServiceSetPolicyProfile::new(&changed_roots)
+                    .unwrap()
+                    .policy_digest()
+            );
+        }
+
+        let duplicate_mapping = [
+            windows[0],
+            MachineBulkBufferWindowProfile {
+                profile_key: BulkBufferProfileKey::new(9).unwrap(),
+                ..windows[0]
+            },
+        ];
+        let mut duplicate_roots = roots;
+        duplicate_roots[2].bulk_buffer_windows = &duplicate_mapping;
+        assert!(BootServiceSetPolicyProfile::new(&duplicate_roots).is_none());
+
+        let noncanonical = [windows[1], windows[0]];
+        let mut noncanonical_roots = roots;
+        noncanonical_roots[2].bulk_buffer_windows = &noncanonical;
+        assert!(BootServiceSetPolicyProfile::new(&noncanonical_roots).is_none());
+
+        let mut pm = roots;
+        pm[0].bulk_buffer_windows = &windows;
+        assert!(BootServiceSetPolicyProfile::new(&pm).is_none());
+        let mut mm = roots;
+        mm[1].bulk_buffer_windows = &windows;
+        assert!(BootServiceSetPolicyProfile::new(&mm).is_none());
     }
 
     #[test]

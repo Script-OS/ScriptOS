@@ -1104,7 +1104,7 @@ pub(crate) fn publish_production_boot_root_ready<
         .map_err(ledger_begin_status)
 }
 
-/// Production-shaped MM-side kernel half of DriverMemory Reserve after MemoryControl is Active.
+/// Production-shaped MM-side kernel half of SystemMemory Reserve after MemoryControl is Active.
 ///
 /// The driver reaches this mutation only through MM's DeviceLayout Endpoint; this function does
 /// not accept a driver-held MemoryControl handle and does not map MMIO or Ready the driver.

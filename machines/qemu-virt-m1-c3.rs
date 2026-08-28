@@ -40,10 +40,11 @@ use shared::kernel_abi::{
 };
 use shared::machine_generation::{MachineBootRange, MachineGenerationManifest};
 use shared::memory_service::{
-    MM_DEVICE_LAYOUT_MAX_BYTES, MM_DRIVER_MEMORY_INTERFACE_ID, MM_DRIVER_MEMORY_INTERFACE_REVISION,
-    MM_DRIVER_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
-    MM_DRIVER_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT,
-    MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT, MM_DRIVER_MEMORY_OPERATION_SET_ID,
+    MM_DEVICE_LAYOUT_MAX_BYTES, MM_SYSTEM_MEMORY_INTERFACE_ID, MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+    MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT,
+    MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT, MM_SYSTEM_MEMORY_OPERATION_SET_ID,
 };
 use shared::platform_resource::{
     PlatformInterruptDigestInput, PlatformResourceDigestInput, PlatformResourceDigestKind,
@@ -54,7 +55,7 @@ use shared::system_boot::{
     BLOCK_DRIVER_PROCESS_SELF_SLOT, BLOCK_DRIVER_SERVICE_ENDPOINT_SLOT,
     BLOCK_DRIVER_SERVICE_PROVIDER_RIGHTS, C3_BLOCK_DRIVER_ROOT_INDEX, C3_MM_ROOT_INDEX,
     C3_RNG_DRIVER_ROOT_INDEX, MM_BOOT_CLOCK_SLOT, MM_BOOT_MEMORY_HANDOFF_SLOT,
-    MM_DRIVER_MEMORY_ENDPOINT_SLOT, MM_MEMORY_CONTROL_SLOT, MM_PROCESS_SELF_SLOT,
+    MM_MEMORY_CONTROL_SLOT, MM_PROCESS_SELF_SLOT, MM_SYSTEM_MEMORY_ENDPOINT_SLOT,
     PM_BOOT_CLOCK_SLOT, PM_FIRST_CHILD_PERMIT_SLOT, PM_LAST_CHILD_PERMIT_SLOT,
     PM_PROCESS_SELF_SLOT, RNG_DRIVER_BOOT_CLOCK_SLOT, RNG_DRIVER_DEVICE_RIGHTS,
     RNG_DRIVER_DEVICE_SLOT, RNG_DRIVER_MEMORY_CLIENT_RIGHTS, RNG_DRIVER_MEMORY_ENDPOINT_SLOT,
@@ -66,11 +67,11 @@ pub const MACHINE_POLICY_EPOCH: u64 = 1;
 pub const LOGICAL_BLOCK_BYTES: u32 = 512;
 pub const CANDIDATE_ATTEMPT_CEILING: u32 = 3;
 
-/// Exact deployment contract for the `mm-v3` initial table. These values are signed plan and
+/// Exact deployment contract for the `mm-v4` initial table. These values are signed plan and
 /// machine-policy inputs; they are not global Native ABI slots or runtime-minted authority.
-pub const MM_GRANT_POLICY_REVISION: u32 = 2;
-pub const MM_DRIVER_MEMORY_RESOURCE_KEY: u64 = 0x534f_534d_4452_5201;
-pub const MM_DRIVER_MEMORY_ENDPOINT_QUEUE_UNITS: u32 = 4;
+pub const MM_GRANT_POLICY_REVISION: u32 = 3;
+pub const MM_SYSTEM_MEMORY_RESOURCE_KEY: u64 = 0x534f_534d_5052_5201;
+pub const MM_SYSTEM_MEMORY_ENDPOINT_QUEUE_UNITS: u32 = 4;
 pub const MM_PROCESS_SELF_OPERATION_BUDGET: u64 =
     (MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS * core::mem::size_of::<u64>()) as u64;
 pub const MM_MEMORY_CONTROL_OPERATION_BUDGET: u64 =
@@ -79,7 +80,7 @@ pub const MM_BOOT_CLOCK_OPERATION_BUDGET: u64 = 1;
 pub const PM_GRANT_POLICY_REVISION: u32 = 1;
 pub const PM_PROCESS_SELF_OPERATION_BUDGET: u64 = 1;
 pub const PM_BOOT_CLOCK_OPERATION_BUDGET: u64 = 1;
-pub const MM_DRIVER_MEMORY_PROVIDER_OPERATION_BUDGET: u64 = 1;
+pub const MM_SYSTEM_MEMORY_PROVIDER_OPERATION_BUDGET: u64 = 1;
 pub const BLOCK_DRIVER_GRANT_POLICY_REVISION: u32 = 1;
 pub const BLOCK_DRIVER_SERVICE_RESOURCE_KEY: u64 = 0x534f_5342_4c4b_5201;
 pub const BLOCK_DRIVER_DEVICE_RESOURCE_KEY: u64 = 0x534f_5342_4c4b_4401;
@@ -107,8 +108,8 @@ pub const RNG_DRIVER_DMA_BUFFER_OPERATION_BUDGET: u64 = 1;
 pub const RNG_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS: u64 =
     SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS;
 
-pub const MM_DRIVER_MEMORY_INVOCATION_POLICY_ID: u64 = 0x534f_534d_4452_5001;
-pub const MM_DRIVER_MEMORY_TRAMPOLINE_ID: u64 = 0x534f_534d_4452_5401;
+pub const MM_SYSTEM_MEMORY_INVOCATION_POLICY_ID: u64 = 0x534f_534d_5052_5001;
+pub const MM_SYSTEM_MEMORY_TRAMPOLINE_ID: u64 = 0x534f_534d_5052_5401;
 pub const BLOCK_DRIVER_SERVICE_INVOCATION_POLICY_ID: u64 = 0x534f_5342_4c4b_5001;
 pub const BLOCK_DRIVER_SERVICE_TRAMPOLINE_ID: u64 = 0x534f_5342_4c4b_5401;
 pub const RNG_DRIVER_SOURCE_INVOCATION_POLICY_ID: u64 = 0x534f_5352_4e47_5001;
@@ -121,8 +122,8 @@ pub const BOOT_CLOCK_FACET_POLICY_ID: u64 = 0x534f_5343_4c4b_4601;
 /// inventing an unimplemented periodic root-grant renewal protocol.
 pub const BOOT_MONOTONIC_TICKS_PER_SECOND: u64 = 10_000_000;
 pub const SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
-pub const MM_DRIVER_MEMORY_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND / 10;
-pub const MM_DRIVER_MEMORY_CPU_RESERVATION_TICKS: u64 = MM_DRIVER_MEMORY_MAX_CALL_TICKS / 4;
+pub const MM_SYSTEM_MEMORY_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND / 10;
+pub const MM_SYSTEM_MEMORY_CPU_RESERVATION_TICKS: u64 = MM_SYSTEM_MEMORY_MAX_CALL_TICKS / 4;
 pub const BLOCK_DRIVER_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND;
 pub const BLOCK_DRIVER_CPU_RESERVATION_TICKS: u64 = BLOCK_DRIVER_MAX_CALL_TICKS / 4;
 pub const RNG_DRIVER_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND;
@@ -180,14 +181,14 @@ pub const BLOCK_DRIVER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
     InitialHandleIntent {
         target_slot: BLOCK_DRIVER_MEMORY_ENDPOINT_SLOT,
         source_kind: BootHandleSourceKind::EndpointClient,
-        resource_key: MM_DRIVER_MEMORY_RESOURCE_KEY,
+        resource_key: MM_SYSTEM_MEMORY_RESOURCE_KEY,
         source_root_index: C3_MM_ROOT_INDEX,
-        interface_revision: MM_DRIVER_MEMORY_INTERFACE_REVISION,
+        interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
         rights: BLOCK_DRIVER_MEMORY_CLIENT_RIGHTS,
         operation_budget: BLOCK_DRIVER_MEMORY_CLIENT_OPERATION_BUDGET,
         delegation_depth: 0,
-        resource_units: MM_DRIVER_MEMORY_ENDPOINT_QUEUE_UNITS,
-        interface_id: MM_DRIVER_MEMORY_INTERFACE_ID,
+        resource_units: MM_SYSTEM_MEMORY_ENDPOINT_QUEUE_UNITS,
+        interface_id: MM_SYSTEM_MEMORY_INTERFACE_ID,
     },
 ];
 
@@ -243,14 +244,14 @@ pub const RNG_DRIVER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
     InitialHandleIntent {
         target_slot: RNG_DRIVER_MEMORY_ENDPOINT_SLOT,
         source_kind: BootHandleSourceKind::EndpointClient,
-        resource_key: MM_DRIVER_MEMORY_RESOURCE_KEY,
+        resource_key: MM_SYSTEM_MEMORY_RESOURCE_KEY,
         source_root_index: C3_MM_ROOT_INDEX,
-        interface_revision: MM_DRIVER_MEMORY_INTERFACE_REVISION,
+        interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
         rights: RNG_DRIVER_MEMORY_CLIENT_RIGHTS,
         operation_budget: RNG_DRIVER_MEMORY_CLIENT_OPERATION_BUDGET,
         delegation_depth: 0,
-        resource_units: MM_DRIVER_MEMORY_ENDPOINT_QUEUE_UNITS,
-        interface_id: MM_DRIVER_MEMORY_INTERFACE_ID,
+        resource_units: MM_SYSTEM_MEMORY_ENDPOINT_QUEUE_UNITS,
+        interface_id: MM_SYSTEM_MEMORY_INTERFACE_ID,
     },
 ];
 
@@ -304,23 +305,23 @@ pub const MM_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
         interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
     },
     InitialHandleIntent {
-        target_slot: MM_DRIVER_MEMORY_ENDPOINT_SLOT,
+        target_slot: MM_SYSTEM_MEMORY_ENDPOINT_SLOT,
         source_kind: BootHandleSourceKind::EndpointProvider,
-        resource_key: MM_DRIVER_MEMORY_RESOURCE_KEY,
+        resource_key: MM_SYSTEM_MEMORY_RESOURCE_KEY,
         source_root_index: C3_MM_ROOT_INDEX,
-        interface_revision: MM_DRIVER_MEMORY_INTERFACE_REVISION,
-        rights: shared::system_boot::MM_DRIVER_MEMORY_PROVIDER_RIGHTS,
-        operation_budget: MM_DRIVER_MEMORY_PROVIDER_OPERATION_BUDGET,
+        interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        rights: shared::system_boot::MM_SYSTEM_MEMORY_PROVIDER_RIGHTS,
+        operation_budget: MM_SYSTEM_MEMORY_PROVIDER_OPERATION_BUDGET,
         delegation_depth: 0,
-        resource_units: MM_DRIVER_MEMORY_ENDPOINT_QUEUE_UNITS,
-        interface_id: MM_DRIVER_MEMORY_INTERFACE_ID,
+        resource_units: MM_SYSTEM_MEMORY_ENDPOINT_QUEUE_UNITS,
+        interface_id: MM_SYSTEM_MEMORY_INTERFACE_ID,
     },
 ];
 
-const MM_DRIVER_MEMORY_BUDGET: InvocationBudgetProfile =
-    InvocationBudgetProfile::new(MM_DRIVER_MEMORY_CPU_RESERVATION_TICKS, 0, 0, 0);
+const MM_SYSTEM_MEMORY_BUDGET: InvocationBudgetProfile =
+    InvocationBudgetProfile::new(MM_SYSTEM_MEMORY_CPU_RESERVATION_TICKS, 0, 0, 0);
 
-const fn mm_driver_memory_rule(
+const fn mm_system_memory_rule(
     operation: shared::kernel_abi::OperationId,
 ) -> InvocationPolicyRuleProfile {
     InvocationPolicyRuleProfile {
@@ -335,27 +336,28 @@ const fn mm_driver_memory_rule(
         attachments: InvocationPolicyRuleProfile::empty_attachments(),
         decision: InvocationPolicyDecisionProfile {
             operation_units: 1,
-            maximum_call_ticks: MM_DRIVER_MEMORY_MAX_CALL_TICKS,
-            reservation: MM_DRIVER_MEMORY_BUDGET,
+            maximum_call_ticks: MM_SYSTEM_MEMORY_MAX_CALL_TICKS,
+            reservation: MM_SYSTEM_MEMORY_BUDGET,
             per_origin_outstanding_limit: 1,
-            per_origin_budget_limit: MM_DRIVER_MEMORY_BUDGET,
+            per_origin_budget_limit: MM_SYSTEM_MEMORY_BUDGET,
             maximum_delegation_depth: 0,
         },
     }
 }
 
-pub static MM_DRIVER_MEMORY_INVOCATION_RULES: [InvocationPolicyRuleProfile; 3] = [
-    mm_driver_memory_rule(MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT),
-    mm_driver_memory_rule(MM_DRIVER_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT),
-    mm_driver_memory_rule(MM_DRIVER_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW),
+pub static MM_SYSTEM_MEMORY_INVOCATION_RULES: [InvocationPolicyRuleProfile; 4] = [
+    mm_system_memory_rule(MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT),
+    mm_system_memory_rule(MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT),
+    mm_system_memory_rule(MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW),
+    mm_system_memory_rule(MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW),
 ];
 
-pub static MM_DRIVER_MEMORY_ENDPOINT_POLICY: MachineEndpointPolicyProfile =
+pub static MM_SYSTEM_MEMORY_ENDPOINT_POLICY: MachineEndpointPolicyProfile =
     MachineEndpointPolicyProfile {
-        operation_set_id: MM_DRIVER_MEMORY_OPERATION_SET_ID,
-        invocation_policy_id: MM_DRIVER_MEMORY_INVOCATION_POLICY_ID,
-        trampoline_id: MM_DRIVER_MEMORY_TRAMPOLINE_ID,
-        rules: &MM_DRIVER_MEMORY_INVOCATION_RULES,
+        operation_set_id: MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+        invocation_policy_id: MM_SYSTEM_MEMORY_INVOCATION_POLICY_ID,
+        trampoline_id: MM_SYSTEM_MEMORY_TRAMPOLINE_ID,
+        rules: &MM_SYSTEM_MEMORY_INVOCATION_RULES,
     };
 
 const BLOCK_DRIVER_IO_BUDGET: InvocationBudgetProfile = InvocationBudgetProfile::new(
@@ -601,7 +603,7 @@ pub const fn rng_driver_dma_window_profile(
     })
 }
 
-/// Complete machine-owned half of the five exact `mm-v3` initial grants. The caller must pass the
+/// Complete machine-owned half of the five exact `mm-v4` initial grants. The caller must pass the
 /// BootObject digest of the canonical plan bytes; a zero digest is rejected before profile use.
 pub fn mm_initial_handle_policies(
     initial_handle_plan_digest: [u8; 32],
@@ -625,8 +627,8 @@ pub fn mm_initial_handle_policies(
             operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
             facet_policy_id: BOOT_CLOCK_FACET_POLICY_ID,
         });
-    handles[MM_DRIVER_MEMORY_ENDPOINT_SLOT as usize].publication =
-        MachineHandlePublicationProfile::Endpoint(&MM_DRIVER_MEMORY_ENDPOINT_POLICY);
+    handles[MM_SYSTEM_MEMORY_ENDPOINT_SLOT as usize].publication =
+        MachineHandlePublicationProfile::Endpoint(&MM_SYSTEM_MEMORY_ENDPOINT_POLICY);
     Some(handles)
 }
 

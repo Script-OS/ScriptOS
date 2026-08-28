@@ -47,8 +47,8 @@ use shared::{
         RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
     },
     memory_service::{
-        MmDeviceLayoutSpec, MmDriverMemoryProtocolError, MmDriverMemoryProviderStatus,
-        MmDriverMemoryReply, MmDriverMemoryRequest, MmDriverMemoryRequestId,
+        MmDeviceLayoutSpec, MmSystemMemoryProtocolError, MmSystemMemoryProviderStatus,
+        MmSystemMemoryReply, MmSystemMemoryRequest, MmSystemMemoryRequestId,
     },
     system_boot::{
         rng_driver_boot_clock_handle, rng_driver_device_handle, rng_driver_failure_digest,
@@ -141,23 +141,23 @@ fn rng_main(context: StartupContext<'static>) -> ! {
             KernelStatus::AbiRevisionMismatch,
         )
     });
-    let reserve_request = MmDriverMemoryRequest::Reserve {
+    let reserve_request = MmSystemMemoryRequest::Reserve {
         request: request_id(1),
         spec: mmio_spec,
     };
     let (mmio_reservation, mmio_gva) =
         match call_mm_until_terminal(reserve_request, RngBootstrapFailureStage::MmioLayout) {
-            MmDriverMemoryReply::Reserved { reservation, gva } => (reservation, gva),
-            MmDriverMemoryReply::Failed(status) => fail_before_ready(
+            MmSystemMemoryReply::Reserved { reservation, gva } => (reservation, gva),
+            MmSystemMemoryReply::Failed(status) => fail_before_ready(
                 RngBootstrapFailureStage::MmioLayout,
                 mm_provider_failure_status(status),
             ),
-            MmDriverMemoryReply::Released { .. } | MmDriverMemoryReply::PinnedDmaWindow { .. } => {
-                fail_before_ready(
-                    RngBootstrapFailureStage::MmioLayout,
-                    KernelStatus::AbiRevisionMismatch,
-                )
-            }
+            MmSystemMemoryReply::Released { .. }
+            | MmSystemMemoryReply::PinnedDmaWindow { .. }
+            | MmSystemMemoryReply::BulkBufferWindow { .. } => fail_before_ready(
+                RngBootstrapFailureStage::MmioLayout,
+                KernelStatus::AbiRevisionMismatch,
+            ),
         };
 
     let mmio_descriptor = DeviceMmioMapDescriptor::new(
@@ -182,27 +182,27 @@ fn rng_main(context: StartupContext<'static>) -> ! {
         )
     });
 
-    let dma_request = MmDriverMemoryRequest::AcquirePinnedDmaWindow {
+    let dma_request = MmSystemMemoryRequest::AcquirePinnedDmaWindow {
         request: request_id(2),
         profile_key: RNG_DRIVER_DMA_PROFILE_KEY,
     };
     let (dma_buffer, dma_gva, dma_length) =
         match call_mm_until_terminal(dma_request, RngBootstrapFailureStage::DmaWindow) {
-            MmDriverMemoryReply::PinnedDmaWindow {
+            MmSystemMemoryReply::PinnedDmaWindow {
                 buffer,
                 gva,
                 length,
             } => (buffer, gva, length),
-            MmDriverMemoryReply::Failed(status) => fail_before_ready(
+            MmSystemMemoryReply::Failed(status) => fail_before_ready(
                 RngBootstrapFailureStage::DmaWindow,
                 mm_provider_failure_status(status),
             ),
-            MmDriverMemoryReply::Reserved { .. } | MmDriverMemoryReply::Released { .. } => {
-                fail_before_ready(
-                    RngBootstrapFailureStage::DmaWindow,
-                    KernelStatus::AbiRevisionMismatch,
-                )
-            }
+            MmSystemMemoryReply::Reserved { .. }
+            | MmSystemMemoryReply::Released { .. }
+            | MmSystemMemoryReply::BulkBufferWindow { .. } => fail_before_ready(
+                RngBootstrapFailureStage::DmaWindow,
+                KernelStatus::AbiRevisionMismatch,
+            ),
         };
     if dma_gva != dma_cpu_base() || dma_length != DMA_BYTES as u64 {
         fail_before_ready(
@@ -605,21 +605,21 @@ impl ModernMmioRegisterAccess for MmioRegisters {
 }
 
 #[cfg(target_os = "scriptos")]
-fn request_id(raw: u64) -> MmDriverMemoryRequestId {
-    MmDriverMemoryRequestId::new(raw).unwrap_or_else(|| runtime_native::entry_contract_failure())
+fn request_id(raw: u64) -> MmSystemMemoryRequestId {
+    MmSystemMemoryRequestId::new(raw).unwrap_or_else(|| runtime_native::entry_contract_failure())
 }
 
 #[cfg(target_os = "scriptos")]
 fn call_mm_until_terminal(
-    request: MmDriverMemoryRequest,
+    request: MmSystemMemoryRequest,
     stage: RngBootstrapFailureStage,
-) -> MmDriverMemoryReply {
+) -> MmSystemMemoryReply {
     loop {
         let deadline = service_deadline(RNG_DRIVER_REQUEST_WINDOW_TICKS).unwrap_or_else(|_| {
             fail_before_ready(RngBootstrapFailureStage::Clock, KernelStatus::WrongState)
         });
         match call_mm_once(request, deadline) {
-            Ok(MmDriverMemoryReply::Failed(MmDriverMemoryProviderStatus::Pending))
+            Ok(MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::Pending))
             | Err(KernelCallError::Kernel(
                 KernelStatus::Cancelled
                 | KernelStatus::DeadlineExceeded
@@ -633,10 +633,10 @@ fn call_mm_until_terminal(
 
 #[cfg(target_os = "scriptos")]
 fn call_mm_once(
-    request: MmDriverMemoryRequest,
+    request: MmSystemMemoryRequest,
     deadline: AbsoluteDeadline,
-) -> Result<MmDriverMemoryReply, KernelCallError> {
-    let start = TrapCall::mm_driver_memory_invoke_start(
+) -> Result<MmSystemMemoryReply, KernelCallError> {
+    let start = TrapCall::mm_system_memory_invoke_start(
         rng_driver_memory_endpoint_handle(),
         request,
         deadline,
@@ -646,11 +646,11 @@ fn call_mm_once(
         .and_then(InvocationStartResult::from_call_success)?
         .invocation();
     let result = take_invocation_result(invocation, deadline).and_then(|envelope| {
-        match MmDriverMemoryReply::decode(request.operation(), envelope) {
+        match MmSystemMemoryReply::decode(request.operation(), envelope) {
             Ok(reply) => Ok(reply),
             Err(
-                MmDriverMemoryProtocolError::Transport(status)
-                | MmDriverMemoryProtocolError::Delivery(status),
+                MmSystemMemoryProtocolError::Transport(status)
+                | MmSystemMemoryProtocolError::Delivery(status),
             ) => Err(KernelCallError::Kernel(status)),
             Err(_) => Err(KernelCallError::NonCanonicalSuccess),
         }
@@ -840,16 +840,16 @@ fn commit_reply(
 }
 
 #[cfg(target_os = "scriptos")]
-fn mm_provider_failure_status(status: MmDriverMemoryProviderStatus) -> KernelStatus {
+fn mm_provider_failure_status(status: MmSystemMemoryProviderStatus) -> KernelStatus {
     match status {
-        MmDriverMemoryProviderStatus::InvalidRequest => KernelStatus::InvalidDescriptor,
-        MmDriverMemoryProviderStatus::NotAuthorized => KernelStatus::OperationDenied,
-        MmDriverMemoryProviderStatus::CapacityExceeded => KernelStatus::ResourceExhausted,
-        MmDriverMemoryProviderStatus::Pending => KernelStatus::WouldBlock,
-        MmDriverMemoryProviderStatus::StaleRequest
-        | MmDriverMemoryProviderStatus::WrongPhase
-        | MmDriverMemoryProviderStatus::Unavailable => KernelStatus::WrongState,
-        MmDriverMemoryProviderStatus::Success => KernelStatus::AbiRevisionMismatch,
+        MmSystemMemoryProviderStatus::InvalidRequest => KernelStatus::InvalidDescriptor,
+        MmSystemMemoryProviderStatus::NotAuthorized => KernelStatus::OperationDenied,
+        MmSystemMemoryProviderStatus::CapacityExceeded => KernelStatus::ResourceExhausted,
+        MmSystemMemoryProviderStatus::Pending => KernelStatus::WouldBlock,
+        MmSystemMemoryProviderStatus::StaleRequest
+        | MmSystemMemoryProviderStatus::WrongPhase
+        | MmSystemMemoryProviderStatus::Unavailable => KernelStatus::WrongState,
+        MmSystemMemoryProviderStatus::Success => KernelStatus::AbiRevisionMismatch,
     }
 }
 

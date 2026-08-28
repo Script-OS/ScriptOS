@@ -296,37 +296,42 @@ pub const START_PERMIT_OPERATION_COMMIT: OperationId = OperationId(2);
 /// 与 schema revision；它不是 Buffer、MemoryObject 或可转移 authority。
 pub const BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE: OperationId = OperationId(1);
 
-/// D127 MemoryControl v2. This root-pinned authority is distinct from the one-shot
+/// D127 MemoryControl v3. This root-pinned authority is distinct from the one-shot
 /// BootMemoryHandoff. It owns both device virtual-layout projection and the trusted publication
-/// of a machine-approved, boot-resident pinned DMA window.
-pub const MEMORY_CONTROL_INTERFACE_ID: [u64; 2] = [0x534f_534d_454d_4354, 0x0000_0000_0000_0002];
-pub const MEMORY_CONTROL_INTERFACE_REVISION: u32 = 2;
-pub const MEMORY_CONTROL_OPERATION_SET_ID: u64 = 0x534f_534d_4354_0002;
+/// of machine-approved pinned DMA and ordinary bulk Buffer windows.
+pub const MEMORY_CONTROL_INTERFACE_ID: [u64; 2] = [0x534f_534d_454d_4354, 0x0000_0000_0000_0003];
+pub const MEMORY_CONTROL_INTERFACE_REVISION: u32 = 3;
+pub const MEMORY_CONTROL_OPERATION_SET_ID: u64 = 0x534f_534d_4354_0003;
 pub const MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT: OperationId = OperationId(1);
 pub const MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT: OperationId = OperationId(2);
 pub const MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT: OperationId = OperationId(3);
 pub const MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE: OperationId = OperationId(4);
 pub const MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW: OperationId = OperationId(5);
+pub const MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW: OperationId = OperationId(6);
 pub const MEMORY_CONTROL_RIGHT_PROJECT_DEVICE_LAYOUT: u64 = 1 << 0;
 pub const MEMORY_CONTROL_RIGHT_CANCEL_DEVICE_LAYOUT: u64 = 1 << 1;
 pub const MEMORY_CONTROL_RIGHT_OBSERVE_DEVICE_LAYOUT: u64 = 1 << 2;
 pub const MEMORY_CONTROL_RIGHT_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE: u64 = 1 << 3;
 pub const MEMORY_CONTROL_RIGHT_PUBLISH_PINNED_DMA_WINDOW: u64 = 1 << 4;
+pub const MEMORY_CONTROL_RIGHT_PUBLISH_BULK_BUFFER_WINDOW: u64 = 1 << 5;
 pub const MEMORY_CONTROL_KNOWN_RIGHTS: u64 = MEMORY_CONTROL_RIGHT_PROJECT_DEVICE_LAYOUT
     | MEMORY_CONTROL_RIGHT_CANCEL_DEVICE_LAYOUT
     | MEMORY_CONTROL_RIGHT_OBSERVE_DEVICE_LAYOUT
     | MEMORY_CONTROL_RIGHT_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE
-    | MEMORY_CONTROL_RIGHT_PUBLISH_PINNED_DMA_WINDOW;
+    | MEMORY_CONTROL_RIGHT_PUBLISH_PINNED_DMA_WINDOW
+    | MEMORY_CONTROL_RIGHT_PUBLISH_BULK_BUFFER_WINDOW;
 pub const MEMORY_CONTROL_PROJECT_DESCRIPTOR_WORDS: usize = 5;
 pub const MEMORY_CONTROL_RESERVATION_DESCRIPTOR_WORDS: usize = 2;
 pub const MEMORY_CONTROL_PUBLISH_PINNED_DMA_WINDOW_DESCRIPTOR_WORDS: usize = 4;
-pub const MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS: usize = MEMORY_CONTROL_PROJECT_DESCRIPTOR_WORDS;
+pub const MEMORY_CONTROL_PUBLISH_BULK_BUFFER_WINDOW_DESCRIPTOR_WORDS: usize = 6;
+pub const MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS: usize =
+    MEMORY_CONTROL_PUBLISH_BULK_BUFFER_WINDOW_DESCRIPTOR_WORDS;
 pub const MEMORY_CONTROL_DEVICE_LAYOUT_FLAG_WRITABLE: u64 = 1 << 0;
 pub const MEMORY_CONTROL_PAGE_BYTES: u64 = 4096;
 
 pub const fn is_memory_control_operation(operation: OperationId) -> bool {
     operation.0 >= MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT.0
-        && operation.0 <= MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW.0
+        && operation.0 <= MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW.0
 }
 
 /// BootMonotonic Clock v1 is a normal typed Clock interface, not a new authority handle.
@@ -556,7 +561,7 @@ impl MemoryControlAddressSpaceIdentity {
 }
 
 /// Descriptor-local selector for one kernel Process generation. It is never a capability; the
-/// active MemoryControl binding and authenticated DriverMemory sender independently validate it.
+/// active MemoryControl binding and authenticated SystemMemory sender independently validate it.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MemoryControlProcessIdentity(u64);
@@ -606,7 +611,26 @@ impl DmaWindowProfileKey {
     }
 }
 
-/// Canonical device-layout descriptor payload for MemoryControl v2. The fixed register image only references
+/// Non-authoritative selector for one machine-owned ordinary bulk Buffer profile.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BulkBufferProfileKey(u64);
+
+impl BulkBufferProfileKey {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+/// Canonical device-layout descriptor payload for MemoryControl v3. The fixed register image only references
 /// an immutable Buffer; this type owns the exact little-endian word interpretation of that Buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryControlDeviceLayoutRequest {
@@ -677,6 +701,7 @@ impl MemoryControlDeviceLayoutRequest {
                 } else {
                     0
                 },
+                0,
             ],
             Self::Cancel {
                 address_space,
@@ -689,7 +714,7 @@ impl MemoryControlDeviceLayoutRequest {
             | Self::AcknowledgeRelease {
                 address_space,
                 reservation,
-            } => [address_space.raw(), reservation.raw(), 0, 0, 0],
+            } => [address_space.raw(), reservation.raw(), 0, 0, 0, 0],
         }
     }
 
@@ -752,7 +777,7 @@ impl MemoryControlDeviceLayoutRequest {
     }
 }
 
-/// Canonical descriptor for MemoryControl v2 `PublishPinnedDmaWindow`.
+/// Canonical descriptor for MemoryControl v3 `PublishPinnedDmaWindow`.
 ///
 /// All four words are selectors into facts already owned by the active SYSTEM MM and the sealed
 /// BootGeneration policy. No address, page list, MemoryObject or requested rights cross this ABI.
@@ -762,6 +787,100 @@ pub struct MemoryControlPublishPinnedDmaWindowRequest {
     process: MemoryControlProcessIdentity,
     request_id: u64,
     profile_key: DmaWindowProfileKey,
+}
+
+/// Canonical descriptor for MemoryControl v3 `PublishBulkBufferWindow`.
+///
+/// The owner and profile are selectors into the sealed machine policy. SYSTEM MM alone chooses
+/// the provider reservation/GVA; the kernel derives the provider Process/AddressSpace and exact
+/// mapping shape from the profile's Endpoint client before publishing either side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryControlPublishBulkBufferWindowRequest {
+    owner_address_space: MemoryControlAddressSpaceIdentity,
+    owner_process: MemoryControlProcessIdentity,
+    request_id: u64,
+    profile_key: BulkBufferProfileKey,
+    provider_reservation: VirtualLayoutReservationId,
+    provider_gva: u64,
+}
+
+impl MemoryControlPublishBulkBufferWindowRequest {
+    pub const fn new(
+        owner_address_space: MemoryControlAddressSpaceIdentity,
+        owner_process: MemoryControlProcessIdentity,
+        request_id: u64,
+        profile_key: BulkBufferProfileKey,
+        provider_reservation: VirtualLayoutReservationId,
+        provider_gva: u64,
+    ) -> Option<Self> {
+        if request_id == 0 || provider_gva == 0 || provider_gva % MEMORY_CONTROL_PAGE_BYTES != 0 {
+            None
+        } else {
+            Some(Self {
+                owner_address_space,
+                owner_process,
+                request_id,
+                profile_key,
+                provider_reservation,
+                provider_gva,
+            })
+        }
+    }
+
+    pub const fn to_words(
+        self,
+    ) -> [u64; MEMORY_CONTROL_PUBLISH_BULK_BUFFER_WINDOW_DESCRIPTOR_WORDS] {
+        [
+            self.owner_address_space.raw(),
+            self.owner_process.raw(),
+            self.request_id,
+            self.profile_key.raw(),
+            self.provider_reservation.raw(),
+            self.provider_gva,
+        ]
+    }
+
+    pub const fn owner_address_space(self) -> MemoryControlAddressSpaceIdentity {
+        self.owner_address_space
+    }
+
+    pub const fn owner_process(self) -> MemoryControlProcessIdentity {
+        self.owner_process
+    }
+
+    pub const fn request_id(self) -> u64 {
+        self.request_id
+    }
+
+    pub const fn profile_key(self) -> BulkBufferProfileKey {
+        self.profile_key
+    }
+
+    pub const fn provider_reservation(self) -> VirtualLayoutReservationId {
+        self.provider_reservation
+    }
+
+    pub const fn provider_gva(self) -> u64 {
+        self.provider_gva
+    }
+
+    pub fn decode(words: &[u64]) -> Result<Self, KernelStatus> {
+        if words.len() != MEMORY_CONTROL_PUBLISH_BULK_BUFFER_WINDOW_DESCRIPTOR_WORDS {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::new(
+            MemoryControlAddressSpaceIdentity::from_raw(words[0])
+                .ok_or(KernelStatus::InvalidDescriptor)?,
+            MemoryControlProcessIdentity::from_raw(words[1])
+                .ok_or(KernelStatus::InvalidDescriptor)?,
+            words[2],
+            BulkBufferProfileKey::new(words[3]).ok_or(KernelStatus::InvalidDescriptor)?,
+            VirtualLayoutReservationId::from_raw(words[4])
+                .ok_or(KernelStatus::InvalidDescriptor)?,
+            words[5],
+        )
+        .ok_or(KernelStatus::InvalidDescriptor)
+    }
 }
 
 impl MemoryControlPublishPinnedDmaWindowRequest {
@@ -3134,7 +3253,10 @@ mod tests {
         assert_eq!(project.word_count(), 5);
         assert_eq!(project.operation_units(), 3);
         assert_eq!(
-            MemoryControlDeviceLayoutRequest::decode(project.operation(), &words),
+            MemoryControlDeviceLayoutRequest::decode(
+                project.operation(),
+                &words[..project.word_count()],
+            ),
             Ok(project)
         );
         assert_eq!(
@@ -3212,9 +3334,9 @@ mod tests {
     }
 
     #[test]
-    fn memory_control_v2_pinned_dma_descriptor_contains_only_exact_selectors() {
-        assert_eq!(MEMORY_CONTROL_INTERFACE_REVISION, 2);
-        assert_eq!(MEMORY_CONTROL_KNOWN_RIGHTS, 0x1f);
+    fn memory_control_v3_window_descriptors_contain_only_exact_selectors() {
+        assert_eq!(MEMORY_CONTROL_INTERFACE_REVISION, 3);
+        assert_eq!(MEMORY_CONTROL_KNOWN_RIGHTS, 0x3f);
         assert!(is_memory_control_operation(
             MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW
         ));
@@ -3244,6 +3366,40 @@ mod tests {
         malformed[3] = 0;
         assert_eq!(
             MemoryControlPublishPinnedDmaWindowRequest::decode(&malformed),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+
+        let bulk = MemoryControlPublishBulkBufferWindowRequest::new(
+            MemoryControlAddressSpaceIdentity::new(29, 31).unwrap(),
+            MemoryControlProcessIdentity::new(37, 41).unwrap(),
+            43,
+            BulkBufferProfileKey::new(47).unwrap(),
+            VirtualLayoutReservationId::new(53, 59).unwrap(),
+            0x8000_0000,
+        )
+        .unwrap();
+        let bulk_words = bulk.to_words();
+        assert_eq!(
+            MemoryControlPublishBulkBufferWindowRequest::decode(&bulk_words),
+            Ok(bulk)
+        );
+        assert!(is_memory_control_operation(
+            MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW
+        ));
+        assert_eq!(
+            MemoryControlPublishBulkBufferWindowRequest::decode(&bulk_words[..5]),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut malformed_bulk = bulk_words;
+        malformed_bulk[4] = 0;
+        assert_eq!(
+            MemoryControlPublishBulkBufferWindowRequest::decode(&malformed_bulk),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        malformed_bulk = bulk_words;
+        malformed_bulk[5] += 1;
+        assert_eq!(
+            MemoryControlPublishBulkBufferWindowRequest::decode(&malformed_bulk),
             Err(KernelStatus::InvalidDescriptor)
         );
     }
