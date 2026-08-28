@@ -117,7 +117,10 @@ bootstrap request engine固定为单 in-flight、非阻塞 journal，而不是�
 event-index也必须按 `6+2q`/`6+8q`保留完整 available/used allocation。journal在发布
 `avail.idx`和观察`used.idx`后分别执行DMA release/acquire barrier，并以 free-running 16-bit idx、
 exact descriptor head、status、`used.len`和 queue reservation epoch对账。polling或 IRQ只决定何时
-再次调用同一个 `poll_completion`，不得产生两套 completion authority。
+再次调用同一个 `poll_completion`，不得产生两套 completion authority。authority-free的checked
+LBA/byte换算、固定`0 -> 1 -> 2`或`0 -> 2` direct descriptor plan和used-entry/status shape校验只在
+`virtio-block-core`实现一次；它不保存request id、queue epoch、journal、DMA ownership或任何capability。
+HiveBase与未来Native driver分别在自己的authority层提交descriptor、执行fence并保留请求生命周期。
 
 D123 policy reader 是该 journal 之上的唯一 protected READ producer。transport 的 production
 入口不接受裸 LBA/block count，只接受由 exact machine policy生成的 typed plan；plan只能表示双
@@ -1049,7 +1052,9 @@ LBA/buffer/credit/completion epoch 和 UART/RNG source epoch；冻结的 legacy
 reset-only Cancelled/CompletionUnknown 不能由 driver completion 伪造，BufferTransferId
 只关联 adapter 已保留的 live Buffer attachment而不单独授权。现代VirtIO MMIO Version=2的
 negotiation/config/split-queue/reset/interrupt纯机制只有`virtio-block-core`一份，HiveBase boot
-adapter和未来VU driver共同消费；该core不持Device/MMIO/DMA/interrupt/LBA authority，也不向冻结的
+adapter和未来VU driver共同消费；单个direct READ/WRITE/FLUSH的checked geometry、descriptor plan与
+completion shape也已收束到该core。该core不持Device/MMIO/DMA/interrupt/LBA authority，不保存
+queue/request epoch或journal，也不向冻结的
 Version=1 `virtio-blk`提供兼容重导出。physical grant 与 kernel driver binding 已拆为不同权威事实：HiveBase bounded
 lease authority、authenticated VS→HS gateway transport、kernel one-shot activation permit、
 live `SealedCaller`/AddressSpace 联结、失败回滚与幂等 consumed result 已有 host/cross

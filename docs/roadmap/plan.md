@@ -1400,6 +1400,14 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   已由下述切片接线；policy-bounded reader/writer已直接收窄该journal，但仍缺private gateway与
   启动编排，这些闭合前不得触发
   raw boot I/O。
+- **Progress（2026-08-28，D124 shared direct request mechanism）**：单个modern READ/WRITE/FLUSH的
+  checked geometry、logical-LBA到512-byte sector换算、固定direct descriptor plan与used-entry/status
+  shape校验已从HiveBase journal抽入唯一`virtio-block-core`，HiveBase改为直接消费该plan，不再保留第二份
+  request wire算法。FLUSH保持`0 -> 2`固定槽位，成功completion要求exact writable length；typed
+  `IOERR/UNSUPP`仍要求非零且不超过writable上限。core不持request id、queue epoch、journal、DMA
+  ownership、fence或capability；因此本切片既不开放Device trap，也不产生可Ready的Native block artifact。
+  下一步仍是由正式BootGeneration profile、SYSTEM MM DMA window、Device/interrupt authority与lifecycle
+  closure共同构造真实driver root，不能把共享wire机制当成driver接线完成。
 - **Decision（2026-08-25，D124 boot-reserved memory authority）**：D121 `FrameLedger`保持唯一
   HPA容量真值；其上新增的boot reservation层只管理typed lifecycle，不形成第二allocator。
   exact 8KiB queue view内部独占一个2MiB backing extent，未暴露尾部保持HiveBase-private；selected

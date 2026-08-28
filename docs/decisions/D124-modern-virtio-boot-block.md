@@ -21,11 +21,13 @@ C7 与旧 runtime 一起删除。
 
 现代 transport 的协议机制只有一份，位于无权威、`no_std` 的
 `virtio-block-core`。它只处理 Version=2 身份检查、feature negotiation、稳定 geometry
-snapshot、split-queue register publication、DRIVER_OK、reset、queue notify与interrupt closure；
+snapshot、split-queue register publication、DRIVER_OK、reset、queue notify、interrupt closure，以及
+单个 direct READ/WRITE/FLUSH 的 checked geometry、descriptor plan 与 completion shape；
 输入只有调用方已选择的 policy、exact device-visible queue addresses和一个借用的MMIO register
 adapter。它不发现设备、不映射MMIO、不分配或pin DMA、不持有DeviceHandle/PhysicalDeviceId、
-不解释protected LBA，也不产生lease/quiesce/durability receipt。HiveBase boot adapter与未来VU
-block driver必须复用这份机制，各自在外层保留自己的Device、memory、interrupt和request-lifetime
+不解释protected LBA，不保存queue/request epoch或journal，也不产生lease/quiesce/durability receipt。
+传入core的地址只是wire value，不能反向证明调用方持有DMA mapping。HiveBase boot adapter与未来VU
+block driver必须复用这份机制，各自在外层保留自己的Device、memory、interrupt、fence和request-lifetime
 authority。冻结的`crates/virtio-blk`不重导出或调用该核心，避免把legacy runtime变成兼容入口。
 
 ## 1. 设备准入与 feature 契约
@@ -69,7 +71,10 @@ M1 adapter 使用 queue 0、8-entry split virtqueue，任一时刻至多一个 i
 journal 本身是非阻塞状态机：`submit -> QueueNotify(0) -> poll_completion -> retire`；timer deadline
 polling或 IRQ wake 只是上层完成策略，不得复制 descriptor/request 状态机。READ/WRITE 各使用
 三个 direct descriptor（16-byte request header、data、1-byte status）；FLUSH 的 `sector=0`且不带
-data，只使用 header+status 两个 direct descriptor。不使用 indirect descriptor。
+data，只使用 header+status 两个 direct descriptor。不使用 indirect descriptor。ScriptOS 固定
+descriptor 0为header、descriptor 1为READ/WRITE data、descriptor 2为status；FLUSH使用`0 -> 2`，
+descriptor 1不进入该chain。core只给出这个形状，descriptor table写入、DMA fence、`avail.idx`发布、
+request id与queue epoch仍由外层journal负责。
 
 queue、request与 bounce 固定来自一个 exact 8KiB、4KiB aligned 的 boot-reserved reservation：
 descriptor table 为 128 bytes，available ring按现代 split-ring完整尺寸 `6 + 2*q = 22` bytes，
@@ -176,7 +181,9 @@ completion必须同时核对当前 queue epoch、当前唯一 request、`used.id
 `data_len + 1`，WRITE/FLUSH成功必须恰为1；短写、超长、未知status、陈旧/重复或跳跃 completion
 全部使 journal fail-closed，不能提交 control state、复制 source data或把 write解释为 durable。
 这里的“成功长度必须 exact”是ScriptOS对固定 direct-descriptor boot profile的加严准入，不是把
-VirtIO对一般 writable buffer的文字改写成新协议。
+VirtIO对一般 writable buffer的文字改写成新协议。若status是`IOERR`或`UNSUPP`，core只在
+`used.len`非零且不超过本请求writable上限时返回对应typed device error；零长、超界或未知status仍是
+completion shape错误。这样设备错误不会被误写成成功，畸形used entry也不能借错误status绕过边界检查。
 
 由 logical LBA 到 VirtIO sector 的转换固定为：
 

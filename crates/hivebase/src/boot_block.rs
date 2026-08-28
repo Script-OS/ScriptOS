@@ -23,9 +23,10 @@ use virtio_block_core::{
     close_interrupt_path as close_modern_interrupt_path,
     ensure_operational as ensure_modern_transport_operational, notify_queue as notify_modern_queue,
     reset_device, reset_modern_device, ModernBlockPolicy,
-    ModernBlockRegisterAccess as VirtioMmioRegisters, ModernBlockTransportError,
-    SplitQueuePlacement, VIRTIO_BLK_F_BLK_SIZE, VIRTIO_BLK_F_FLUSH, VIRTIO_BLK_F_RO,
-    VIRTIO_F_VERSION_1, VIRTIO_MMIO_REQUIRED_BYTES,
+    ModernBlockRegisterAccess as VirtioMmioRegisters, ModernBlockRequestError,
+    ModernBlockRequestKind, ModernBlockRequestPlan, ModernBlockTransportError, SplitQueuePlacement,
+    VIRTIO_BLK_F_BLK_SIZE, VIRTIO_BLK_F_FLUSH, VIRTIO_BLK_F_RO, VIRTIO_F_VERSION_1,
+    VIRTIO_MMIO_REQUIRED_BYTES,
 };
 #[cfg(test)]
 use virtio_block_core::{
@@ -69,16 +70,21 @@ const _: () = {
     assert!(BOOT_REQUEST_STATUS_OFFSET + BOOT_REQUEST_STATUS_BYTES <= BOOT_BOUNCE_OFFSET);
     assert!(BOOT_BOUNCE_OFFSET + BOOT_BOUNCE_BYTES as u64 <= BOOT_VIRTQUEUE_RESERVATION_BYTES);
 };
+#[cfg(test)]
 const VIRTQ_DESC_F_NEXT: u16 = 1;
+#[cfg(test)]
 const VIRTQ_DESC_F_WRITE: u16 = 2;
+#[cfg(test)]
 const VIRTIO_BLK_T_IN: u32 = 0;
-const VIRTIO_BLK_T_OUT: u32 = 1;
+#[cfg(test)]
 const VIRTIO_BLK_T_FLUSH: u32 = 4;
+#[cfg(test)]
 const VIRTIO_BLK_S_OK: u8 = 0;
+#[cfg(test)]
 const VIRTIO_BLK_S_IOERR: u8 = 1;
+#[cfg(test)]
 const VIRTIO_BLK_S_UNSUPP: u8 = 2;
 const VIRTIO_BLK_S_SENTINEL: u8 = u8::MAX;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootBlockTransportError {
     InvalidMmioResource,
@@ -437,20 +443,12 @@ impl BootBlockResourceFact {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BootBlockRequestKind {
-    Read,
-    Write,
-    Flush,
-}
+pub(crate) type BootBlockRequestKind = ModernBlockRequestKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BootBlockRequestRecord {
     request_id: u64,
-    kind: BootBlockRequestKind,
-    logical_lba: u64,
-    logical_blocks: u32,
-    byte_len: u32,
+    plan: ModernBlockRequestPlan,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -690,28 +688,12 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
         let used_offset = BOOT_DEVICE_RING_OFFSET + 4 + used_slot * 8;
         let descriptor_head = self.queue.read_u32(used_offset);
         let used_len = self.queue.read_u32(used_offset + 4);
-        if descriptor_head != 0 {
-            return self.fail_completion(BootBlockTransportError::CompletionMismatch);
-        }
-
-        let max_writable = match request.kind {
-            BootBlockRequestKind::Read => request.byte_len.saturating_add(1),
-            BootBlockRequestKind::Write | BootBlockRequestKind::Flush => 1,
-        };
-        if used_len == 0 || used_len > max_writable {
-            return self.fail_completion(BootBlockTransportError::CompletionMismatch);
-        }
         let status = self.queue.read_u8(BOOT_REQUEST_STATUS_OFFSET);
-        let status_error = match status {
-            VIRTIO_BLK_S_OK if used_len == max_writable => None,
-            VIRTIO_BLK_S_OK | VIRTIO_BLK_S_SENTINEL => {
-                Some(BootBlockTransportError::CompletionMismatch)
-            }
-            VIRTIO_BLK_S_IOERR => Some(BootBlockTransportError::DeviceIoError),
-            VIRTIO_BLK_S_UNSUPP => Some(BootBlockTransportError::UnsupportedRequest),
-            _ => Some(BootBlockTransportError::CompletionMismatch),
-        };
-        if let Some(error) = status_error {
+        if let Err(error) = request
+            .plan
+            .validate_completion(0, descriptor_head, used_len, status)
+            .map_err(map_request_error)
+        {
             return self.fail_completion(error);
         }
 
@@ -730,7 +712,7 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
         let request = match self.request_state {
             BootBlockRequestState::Completed(request)
                 if request.request_id == request_id
-                    && request.kind == BootBlockRequestKind::Read =>
+                    && request.plan.kind() == BootBlockRequestKind::Read =>
             {
                 request
             }
@@ -739,7 +721,7 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
             }
             _ => return Err(BootBlockTransportError::InvalidRequest),
         };
-        if destination.len() != request.byte_len as usize {
+        if destination.len() != request.plan.byte_len() as usize {
             return Err(BootBlockTransportError::InvalidRequest);
         }
         dma_acquire_fence();
@@ -794,42 +776,32 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
             return Err(error);
         }
 
-        let (byte_len, sector) = match kind {
-            BootBlockRequestKind::Read | BootBlockRequestKind::Write => {
-                if logical_blocks == 0 {
-                    return Err(BootBlockTransportError::InvalidRequest);
-                }
-                let end = logical_lba
-                    .checked_add(u64::from(logical_blocks))
-                    .ok_or(BootBlockTransportError::RequestOutOfRange)?;
-                if end > self.resource.capacity_blocks {
-                    return Err(BootBlockTransportError::RequestOutOfRange);
-                }
-                let byte_len = usize::try_from(logical_blocks)
-                    .ok()
-                    .and_then(|count| count.checked_mul(self.resource.logical_block_bytes as usize))
-                    .ok_or(BootBlockTransportError::InvalidRequest)?;
-                if byte_len == 0 || byte_len > BOOT_BOUNCE_BYTES {
-                    return Err(BootBlockTransportError::InvalidRequest);
-                }
-                let sectors_per_block = u64::from(self.resource.logical_block_bytes / 512);
-                let sector = logical_lba
-                    .checked_mul(sectors_per_block)
-                    .ok_or(BootBlockTransportError::RequestOutOfRange)?;
-                (byte_len, sector)
-            }
-            BootBlockRequestKind::Flush => {
-                if logical_lba != 0 || logical_blocks != 0 || write_data.is_some() {
-                    return Err(BootBlockTransportError::InvalidRequest);
-                }
-                (0, 0)
-            }
+        let data_bytes = match kind {
+            ModernBlockRequestKind::Read => Some(
+                u64::from(logical_blocks)
+                    .checked_mul(u64::from(self.resource.logical_block_bytes))
+                    .ok_or(BootBlockTransportError::InvalidRequest)?,
+            ),
+            ModernBlockRequestKind::Write => write_data.map(|data| data.len() as u64),
+            ModernBlockRequestKind::Flush => None,
         };
+        let plan = ModernBlockRequestPlan::new(
+            self.resource.capacity_blocks,
+            self.resource.logical_block_bytes,
+            kind,
+            logical_lba,
+            logical_blocks,
+            data_bytes,
+            BOOT_BOUNCE_BYTES as u64,
+        )
+        .map_err(map_request_error)?;
+        let byte_len = plan.byte_len();
+        let sector = plan.sector();
         if self.next_request_id == u64::MAX {
             return Err(BootBlockTransportError::RequestIdExhausted);
         }
         match (kind, write_data) {
-            (BootBlockRequestKind::Write, Some(data)) if data.len() == byte_len => {
+            (BootBlockRequestKind::Write, Some(data)) if data.len() == byte_len as usize => {
                 self.queue.copy_to_bounce(data);
             }
             (BootBlockRequestKind::Read | BootBlockRequestKind::Flush, None) => {}
@@ -838,56 +810,34 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
 
         let request_id = self.next_request_id;
         self.next_request_id += 1;
-        let request = BootBlockRequestRecord {
-            request_id,
-            kind,
-            logical_lba,
-            logical_blocks,
-            byte_len: byte_len as u32,
-        };
+        let request = BootBlockRequestRecord { request_id, plan };
 
-        self.queue.write_u32(
-            BOOT_REQUEST_HEADER_OFFSET,
-            match kind {
-                BootBlockRequestKind::Read => VIRTIO_BLK_T_IN,
-                BootBlockRequestKind::Write => VIRTIO_BLK_T_OUT,
-                BootBlockRequestKind::Flush => VIRTIO_BLK_T_FLUSH,
-            },
-        );
+        self.queue
+            .write_u32(BOOT_REQUEST_HEADER_OFFSET, plan.wire_type());
         self.queue.write_u32(BOOT_REQUEST_HEADER_OFFSET + 4, 0);
         self.queue.write_u64(BOOT_REQUEST_HEADER_OFFSET + 8, sector);
         self.queue
             .write_u8(BOOT_REQUEST_STATUS_OFFSET, VIRTIO_BLK_S_SENTINEL);
 
-        let data_descriptor = kind != BootBlockRequestKind::Flush;
-        self.write_descriptor(
-            0,
-            self.queue.request_header_address(),
-            BOOT_REQUEST_HEADER_BYTES as u32,
-            VIRTQ_DESC_F_NEXT,
-            if data_descriptor { 1 } else { 2 },
-        );
-        if data_descriptor {
+        let descriptors = plan
+            .descriptors(
+                self.queue.request_header_address(),
+                (plan.kind() != ModernBlockRequestKind::Flush).then(|| self.queue.bounce_address()),
+                self.queue.request_status_address(),
+            )
+            .map_err(map_request_error)?;
+        for index in 0..usize::from(descriptors.count()) {
+            let descriptor = descriptors
+                .get(index)
+                .expect("descriptor count must expose every direct descriptor");
             self.write_descriptor(
-                1,
-                self.queue.bounce_address(),
-                byte_len as u32,
-                VIRTQ_DESC_F_NEXT
-                    | if kind == BootBlockRequestKind::Read {
-                        VIRTQ_DESC_F_WRITE
-                    } else {
-                        0
-                    },
-                2,
+                descriptor.index(),
+                descriptor.address(),
+                descriptor.length(),
+                descriptor.flags(),
+                descriptor.next(),
             );
         }
-        self.write_descriptor(
-            2,
-            self.queue.request_status_address(),
-            BOOT_REQUEST_STATUS_BYTES as u32,
-            VIRTQ_DESC_F_WRITE,
-            0,
-        );
 
         let available_slot = u64::from(self.available_index % BOOT_VIRTQUEUE_SIZE as u16);
         self.queue
@@ -934,10 +884,10 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
         BootBlockCompletion {
             request_id: request.request_id,
             queue_reservation_epoch: self.queue.reservation_epoch(),
-            kind: request.kind,
-            logical_lba: request.logical_lba,
-            logical_blocks: request.logical_blocks,
-            transferred_bytes: request.byte_len,
+            kind: request.plan.kind(),
+            logical_lba: request.plan.logical_lba(),
+            logical_blocks: request.plan.logical_blocks(),
+            transferred_bytes: request.plan.byte_len(),
         }
     }
 
@@ -1043,6 +993,26 @@ impl<R: VirtioMmioRegisters> ReadyModernVirtioBlock<R> {
             .registers
             .take()
             .expect("reset test adapter must retain its register bank"))
+    }
+}
+
+fn map_request_error(error: ModernBlockRequestError) -> BootBlockTransportError {
+    match error {
+        ModernBlockRequestError::RequestOutOfRange | ModernBlockRequestError::SectorOverflow => {
+            BootBlockTransportError::RequestOutOfRange
+        }
+        ModernBlockRequestError::DeviceIoError => BootBlockTransportError::DeviceIoError,
+        ModernBlockRequestError::UnsupportedRequest => BootBlockTransportError::UnsupportedRequest,
+        ModernBlockRequestError::UsedIdMismatch
+        | ModernBlockRequestError::UsedLengthMismatch
+        | ModernBlockRequestError::InvalidCompletionStatus => {
+            BootBlockTransportError::CompletionMismatch
+        }
+        ModernBlockRequestError::InvalidRequest
+        | ModernBlockRequestError::DataBufferMissing
+        | ModernBlockRequestError::DataBufferLengthMismatch
+        | ModernBlockRequestError::DataBufferCeilingExceeded
+        | ModernBlockRequestError::InvalidAddress => BootBlockTransportError::InvalidRequest,
     }
 }
 
