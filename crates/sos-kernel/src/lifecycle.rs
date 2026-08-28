@@ -7124,6 +7124,68 @@ impl<
         Ok(ipc.commit_reply_terminal(provider_table, caller_table, objects, reply))
     }
 
+    /// Caller-current sibling of `reply_with_bulk_return`. The Invocation cancel right authenticates
+    /// the winner; owner-current execution closes the provider mapping before the request
+    /// BorrowScope disappears or terminal readiness wakes the caller.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn cancel_with_bulk_return<
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const INVOCATIONS: usize,
+        const REPLIES: usize,
+        const IPC_THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        ipc: &mut IpcAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            INVOCATIONS,
+            REPLIES,
+            IPC_THREADS,
+            SOURCES,
+            REGISTRATIONS,
+        >,
+        caller_table: &HandleTable<CALLER_HANDLES>,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        invocation_handle: RawHandle,
+        now: Deadline,
+    ) -> Result<crate::wait::WakeBatch<IPC_THREADS>, KernelStatus> {
+        let mut cancel =
+            ipc.prepare_cancel_attempt(caller_table, provider_table, invocation_handle, now)?;
+        let Some(buffer) = objects.bulk_buffer_for_invocation(cancel.invocation())? else {
+            ipc.commit_cancel_preterminal(provider_table, objects, &mut cancel);
+            return Ok(ipc.commit_cancel_terminal(cancel));
+        };
+        let returning = objects.prepare_bulk_buffer_return(buffer, cancel.invocation())?;
+        objects.preflight_bulk_buffer_return(&returning)?;
+        let execution = self.current_bulk_execution_projection(returning.binding().owner())?;
+        let mapping = self.prepare_bulk_mapping_return(&returning, resident_pages, execution)?;
+
+        // All remaining operations are mechanical commits under the same runtime gate.
+        let (receipt, lease) = self.commit_bulk_mapping_return(mapping, &returning, resident_pages);
+        let restored = objects.commit_bulk_buffer_return(returning, receipt);
+        objects
+            .preflight_finish_bulk_buffer_return(&restored)
+            .expect("cancel mapping return fixed the restored custody");
+        ipc.commit_cancel_preterminal(provider_table, objects, &mut cancel);
+        objects.finish_bulk_buffer_return(restored);
+        self.release_bulk_address_space_mutation(lease);
+        Ok(ipc.commit_cancel_terminal(cancel))
+    }
+
     /// 将一个 Prepared custody operation 与 exact runtime projection、两侧页表和
     /// ResidentPageAuthority 联合预留。全部步骤只产生不可见 reservation/Retiring 状态；
     /// 任一页失败都会逆序回滚，并释放双 AddressSpace execution lease。

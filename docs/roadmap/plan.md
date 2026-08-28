@@ -573,7 +573,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     restore→result publish/abort→request BorrowScope撤销→custody CallerOwned→terminal readiness顺序提交。
     ObjectAuthority可按exact Invocation反查唯一published/returning bulk generation；production trap dispatcher
     尚未接线。普通Reply、Cancel、due scan、provider death及Receive deadline/delivery-failure清扫在发现bulk时均于首个effect前fail closed。
-    owner-current Cancel与quiescent deadline/provider-death/D90仍是下一slice，未完成前不得解除这些门。
+    owner-current Cancel的host-testable mechanism随后也拆成授权prepare、mapping return、BorrowScope/custody
+    closure和terminal commit，复用同一primitive；production dispatcher仍未接线，generic Cancel门不解除。
+    quiescent deadline/provider-death/D90仍是下一slice，未完成前不得解除其余门。
 - **Depends on**：CORE-1、ABI-4。
 - **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、`docs/architecture/kernel/ipc.md` §2.16.3/6、`docs/architecture/kernel/time-and-entropy.md` §2.23.1 / D69/D70/D82/D83/D109。
 - **Goal**：每个 Process 建立 typed local handle table；内核绑定可信 `(UserId,WorkspaceId,PackageInstanceId,ProcessId)`，调用时生成不可由 payload 覆盖的 CallerContext。

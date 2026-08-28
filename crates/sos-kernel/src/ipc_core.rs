@@ -570,6 +570,23 @@ impl PreparedReplyAttempt {
     }
 }
 
+/// Split caller-authorized Cancel. It has no result staging or one-shot Reply object, but request
+/// BorrowScope cleanup must still be delayed until the lifecycle/MM outer gate has restored a bulk
+/// Buffer mapping.
+#[must_use = "a prepared Cancel must commit inside one IPC authority gate"]
+pub(crate) struct PreparedCancelAttempt {
+    invocation: ObjectRef,
+    terminal: PreparedInvocationTerminal,
+    request_release: Option<PreparedRequestAttachmentRelease>,
+    preterminal_committed: bool,
+}
+
+impl PreparedCancelAttempt {
+    pub(crate) const fn invocation(&self) -> ObjectRef {
+        self.invocation
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct TakeResultCommit {
     pub result: InvocationResult,
@@ -2640,6 +2657,28 @@ impl<
         invocation_handle: RawHandle,
         now: Deadline,
     ) -> Result<WakeBatch<THREADS>, KernelStatus> {
+        let mut prepared =
+            self.prepare_cancel_attempt(caller_table, provider_table, invocation_handle, now)?;
+        if external_objects
+            .ipc_bulk_buffer_for_invocation(prepared.invocation())?
+            .is_some()
+        {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        self.commit_cancel_preterminal(provider_table, external_objects, &mut prepared);
+        Ok(self.commit_cancel_terminal(prepared))
+    }
+
+    pub(crate) fn prepare_cancel_attempt<
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &HandleTable<CALLER_HANDLES>,
+        provider_table: &HandleTable<PROVIDER_HANDLES>,
+        invocation_handle: RawHandle,
+        now: Deadline,
+    ) -> Result<PreparedCancelAttempt, KernelStatus> {
         let capability =
             *caller_table.resolve(invocation_handle, HandleType::Invocation, INVOCATION_CANCEL)?;
         let revocation = self.invocations.current_revocation(capability.object)?;
@@ -2647,17 +2686,35 @@ impl<
             .grant
             .permits(INVOCATION_CANCEL, now, 1, revocation)
             .map_err(map_grant_use_error)?;
-        if external_objects
-            .ipc_bulk_buffer_for_invocation(capability.object)?
-            .is_some()
-        {
-            return Err(KernelStatus::UnsupportedOperation);
-        }
         let request =
             InvocationAuthority::new(self.invocations, self.waits).request(capability.object)?;
-        let wakes = InvocationAuthority::new(self.invocations, self.waits)
-            .cancel(capability.object, now)?;
-        if request.attachment_count != 0 {
+        let terminal = InvocationAuthority::new(self.invocations, self.waits)
+            .prepare_cancel(capability.object, now)?;
+        let request_release = if request.attachment_count != 0 {
+            Some(preflight_release_request_attachments(
+                provider_table,
+                capability.object,
+            )?)
+        } else {
+            None
+        };
+        Ok(PreparedCancelAttempt {
+            invocation: capability.object,
+            terminal,
+            request_release,
+            preterminal_committed: false,
+        })
+    }
+
+    pub(crate) fn commit_cancel_preterminal<O: ObjectAccess, const PROVIDER_HANDLES: usize>(
+        &mut self,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        prepared: &mut PreparedCancelAttempt,
+    ) {
+        assert!(!prepared.preterminal_committed);
+        if let Some(release) = prepared.request_release.take() {
+            debug_assert_eq!(release.invocation(), prepared.invocation);
             let mut objects = IpcObjectRouter {
                 endpoints: self.endpoints,
                 invocations: self.invocations,
@@ -2665,10 +2722,18 @@ impl<
                 waits: self.waits,
                 external: external_objects,
             };
-            release_request_attachments(provider_table, capability.object, &mut objects)
-                .expect("winning Cancel must release request attachments");
+            commit_release_request_attachments(provider_table, release, &mut objects);
         }
-        Ok(wakes)
+        prepared.preterminal_committed = true;
+    }
+
+    pub(crate) fn commit_cancel_terminal(
+        &mut self,
+        prepared: PreparedCancelAttempt,
+    ) -> WakeBatch<THREADS> {
+        assert!(prepared.preterminal_committed);
+        debug_assert_eq!(prepared.terminal.object(), prepared.invocation);
+        InvocationAuthority::new(self.invocations, self.waits).commit_terminal(prepared.terminal)
     }
 
     pub fn invocation_result<const HANDLES: usize>(
@@ -4926,14 +4991,24 @@ mod tests {
                 Deadline::new(1, 1),
             )
             .unwrap();
-        ipc.cancel(
-            &caller_table,
-            &mut provider_table,
-            &mut objects,
-            started.invocation,
-            Deadline::new(2, 1),
-        )
-        .unwrap();
+        let mut cancel = ipc
+            .prepare_cancel_attempt(
+                &caller_table,
+                &provider_table,
+                started.invocation,
+                Deadline::new(2, 1),
+            )
+            .unwrap();
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+        ipc.commit_cancel_preterminal(&mut provider_table, &mut objects, &mut cancel);
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+        ipc.commit_cancel_terminal(cancel);
         assert!(matches!(
             ipc.receive(
                 &mut provider_table,
