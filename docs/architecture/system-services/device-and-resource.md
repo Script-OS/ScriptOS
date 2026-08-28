@@ -416,8 +416,9 @@ composite控制，不由VU伪造取消。
 Native runtime只提供这份schema的typed construction：`Device::MapMmio`必须传入DeviceHandle、immutable
 descriptor Buffer与finite deadline；`Device::UnmapMmio`只传DeviceHandle与nonzero mapping key。成功结果
 也必须逐字回验为`[mapping_key,gva,length]`或`[mapping_key,0,0]`，不能忽略noncanonical尾字，也不能把返回
-值扩张解释为aperture、lease或物理地址。SYSTEM MM DeviceLayout client同样只能以direct reply-bearing
-`Start`发送canonical两字请求，后续wait/take-result仍使用普通InvocationHandle；runtime helper不融合这三步，
+值扩张解释为aperture、lease或物理地址。SYSTEM MM DriverMemory client同样只能以direct reply-bearing
+`Start`发送canonical两字请求，后续wait/take-result仍使用普通InvocationHandle；layout reserve/release
+不携带attachment，AcquirePinnedDmaWindow success则必须TakeResult取得exact Delegate Buffer；runtime helper不融合这三步，
 不把request id或reservation升级为capability。typed construction可用不等于production Device route已经开放。
 
 同一BootGeneration只能有一个`DeviceGenerationOwner`：它move持有ledger签发的唯一
@@ -622,14 +623,15 @@ DeviceHandle 指定 `window_index、layout reservation、window offset、长度�
 只在当前 lease/resource revision 内有意义；最终 GVA 只能取自 exact reservation。调用不得携带
 HPA/GPA，也不得请求超出 HiveBase receipt ceiling 的子窗口。
 
-当前M1的driver必须直接调用`SOSMMDLY/v1` Endpoint；请求不携带PID、Process或AddressSpace selector，
+当前M1的driver必须直接调用`SOSMMDRV/v1` Endpoint；请求不携带PID、Process或AddressSpace selector，
 SYSTEM MM从kernel-minted current_sender BootGeneration/root/workspace/package事实解析driver自己的exact
 AddressSpace。v1禁止delegation和resource-service代调。Reserve/Release共用driver单调request id定义同一
 reservation生命周期，回复丢失只能重放同key同字段；完整inline wire、provider status与recovery规则见
-[`memory-service.md` §DeviceLayout Endpoint v1](memory-service.md#devicelayout-endpoint-v1)。这条Endpoint
+[`memory-service.md` §DriverMemory Endpoint v1](memory-service.md#drivermemory-endpoint-v1)。这条Endpoint
 client由BootGeneration直接装入exact driver InitialHandleTable且禁止跨Process transfer/delegation；MM在首个
-合法调用上绑定exact Process generation。该capability只允许请求虚拟布局，不授予Device、MMIO、DMA或
-MemoryControl。
+合法调用上绑定exact Process generation。该Endpoint capability只允许发起machine policy列出的布局/DMA
+window请求，本身不授予Device、MMIO、pin或MemoryControl；Acquire成功后另行Delegate的Buffer也只授予
+`BindDma`，仍须与exact DeviceHandle联合提交。
 
 boot-critical block与virtio-rng driver可能早于Entropy Service `CryptoReady`申请该布局。此时SYSTEM MM
 必须把reservation明确标为`DegradedNoEntropy`，用绑定active BootGeneration、exact driver/request/spec和
@@ -717,7 +719,7 @@ acknowledgement 前，普通 placement
 和 D90 都继续被该 reservation 阻塞。尚未消费的 `DeviceReserved` 只能由 SYSTEM MM 显式取消并先进入
 `Released`，Device/driver 失败路径不得代签释放。
 
-观察/确认同样走MemoryControl v1，而不是读取kernel内部表或相信Device provider回报。`Observe`在
+观察/确认同样走MemoryControl v2，而不是读取kernel内部表或相信Device provider回报。`Observe`在
 Prepared/DeviceLive/DeviceClosing时返回exact attachment+mapping identity，在DeviceReserved/Released
 时返回零identity；ack后同generation丢回复重试由last-release tombstone精确成功。错误AddressSpace、
 reservation generation或control epoch都失败，不得因为raw slot相同而命中。
@@ -813,6 +815,15 @@ MM-backed Buffer 是 MemoryObject 的 exact window；当前内核 inline `Buffer
 槽，并在最终发布前再次确认 pin 仍为 Live。receipt 是缓存观察，不是离线授权；旧 receipt
 不能在 unpin/slot reuse 后重放。完整 pin authority、resident backing 与逆序 unpin 契约见
 [`memory-service.md`](memory-service.md)“DMA pin 的联合权威与线性化”。
+
+M1 boot-critical driver的第一份Buffer不走通用匿名分配，也不从control Buffer升级。block/rng package
+必须各自留出machine policy批准的完整`ZeroedPrivate`专用mapping；driver StartCommit以后、Ready以前，
+它以nonzero request id和`DmaWindowProfileKey`调用DriverMemory `AcquirePinnedDmaWindow`。SYSTEM MM从
+authenticated sender和import registry定位exact mapping，MemoryControl v2再联合resident authority、
+本代唯一DeviceGenerationOwner、target driver/device与HiveBase backing pin铸造DmaWindow Buffer。reply只Delegate
+`Buffer.BindDma`，不传pin id、page list或物理地址。provider保留同一object reference用于result丢失重试，
+所以相同request不会创建第二pin；旧`SOSMMDLY/v1`、caller自报BSS range、boot-private queue backing和
+control snapshot都不能作为替代路径。
 
 DMA attach 的可恢复提交顺序固定为：
 

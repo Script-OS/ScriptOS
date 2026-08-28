@@ -512,8 +512,9 @@ production 内核现在已经把 lifecycle、`BootGenerationLedger`、Buffer/Dev
 也不能复制状态跨owner接线。这里解决的是“这一代状态到底由谁持有”，不是新增一个可以绕过
 `StartCommit` 的大权限对象。Process/Thread/HandleTable production tables 仍由 exact-slot
 publication 维护，但与该聚合体共用同一 gate；代码不提供 whole-owner accessor，只允许联合事务
-借用自己需要的互不重叠字段。formal trap 已为 Endpoint Start/Send/Receive 与 MemoryControl v1 建立
-下述窄联合路由，boot ledger 也只在这些 exact composite 内被借用；ordinary boot 尚未发布可达的 Active
+借用自己需要的互不重叠字段。formal trap的目标契约为Endpoint Start/Send/Receive与MemoryControl v2；
+当前代码只为v1建立了下述窄联合路由，它属于下一原子切片必须删除的未达生产实现。切换后的v2仍只能按
+相同原则借用exact字段，boot ledger也只在这些exact composite内被借用；ordinary boot尚未发布可达的Active
 generation、Endpoint/MemoryControl 实例，所以这个 ownership closure 与路由本身都不会让 legacy Process
 获得 BootRoot 身份、Endpoint 或控制 Buffer。
 
@@ -1226,7 +1227,7 @@ pager/device/layout closure 与最终 Retired/finalize仍是显式后续门。PM
 联合 Ready时死亡，普通 PM child sweep同样必须拒绝，因为它不拥有 Armed handoff、import window、
 materializer与Prepared control的整图teardown权威。
 
-MemoryControl v1 的 production dispatcher 只能是同一 runtime owner 内的短生命联合门。入口先要求
+MemoryControl v2 的 production dispatcher 只能是同一 runtime owner 内的短生命联合门。入口先要求
 BootGeneration ledger=`Active`，再从 current Process 的 Live `StartFact` 证明它是本代 exact SYSTEM MM；
 随后从该 Process 唯一 HandleTable 解析 type-20 capability；`MemoryControlAuthority` 返回的 Active fact
 还必须与 ledger 在 MM Ready 时持久化的 fact/digest 全等，联合重查 object generation、完整 StartFact、
@@ -1235,16 +1236,23 @@ AddressSpace `(slot,generation)` 只是要操作的目标 selector，不是调�
 替代 current MM + active control 的双重证明。Prepared/Revoking/Retired control、pre-Active/Unhealthy
 generation、非 MM caller、旧 raw handle 或不同 lifecycle epoch 均在读取 descriptor 前无副作用拒绝。
 
-四项 operation 共用 immutable Buffer descriptor：kernel 在 control grant/right/deadline/budget 与 Buffer
+五项operation共用immutable Buffer descriptor：kernel在control grant/right/deadline/budget与Buffer
 grant/revocation/长度验证后只复制一次 canonical little-endian words，再解码
-`MemoryControlDeviceLayoutRequest`。`Project` 的 operation budget 等于 page count；Cancel/Observe/
-Acknowledge 各为 1。Project 只把 MM 已选择且 page-aligned 的 GVA reservation 投影进 exact Live
+canonical `MemoryControlRequest`。`Project`和`PublishPinnedDmaWindow`的operation budget分别等于layout
+page count与machine profile固定的DMA page count；Cancel/Observe/Acknowledge各为1。Project只把MM已选择且
+page-aligned的GVA reservation投影进exact Live
 AddressSpace，不创建 PTE、不选择物理地址；Cancel 只终结尚未被 Device composite 消费的
 `DeviceReserved`；Acknowledge 只消费 exact `Released` tombstone 并推进 reservation generation。
 Observe 是 lost-result recovery 的唯一只读面，必须从 lifecycle 中同一 generational slot 返回
 `DeviceReserved | Prepared | DeviceLive | DeviceClosing | Released`，后三个非终态映射状态同时返回 exact
 DeviceAttachment `(slot,generation)` 与 nonzero mapping id；不得从 caller payload补填这些事实。
 Project/Cancel/Acknowledge 成功返回零 payload，Observe 返回 canonical 三个 observation words。
+`PublishPinnedDmaWindow`只允许exact started-not-ready boot driver和machine policy批准的完整
+`ZeroedPrivate` mapping：它从import registry与resident authority解析页面，以该driver已经绑定的唯一
+`DeviceGenerationOwner`完成backing pin，再在MM HandleTable容量已经预留的前提下铸造同一DmaWindow
+Buffer并返回provider-local handle/GVA/length。相同generation/driver/request/profile重试返回同一object；
+gateway或result不确定保持原journal，不能改用新的pin、Buffer slot或mapping。MM随后只能通过
+DriverMemory Reply Delegate这个object，不能读取它或替driver BindDma。
 所有 meta Close/Restrict/Duplicate 继续拒绝 MemoryControl；D90/recovery 不得借 ordinary dispatcher 推进。
 
 production kernel 的 crate 边界不能改变上述所有权。`BootRootMaterializer`、
@@ -1297,27 +1305,32 @@ InitialHandleTable snapshot与registry digest。`ImportWindowDescribe`和Ready c
 任何一层都不能由MM payload补报。读取发生在Ready以前，因此stream也不携带或预言
 `ready_contract_digest`和`import_operation_digest`。
 
-SYSTEM MM v2 的唯一 bootstrap/runtime Thread 直接顺序读取 RO window，用有界 parser 与少量 BootWired
+SYSTEM MM v3 的唯一 bootstrap/runtime Thread 直接顺序读取 RO window，用有界 parser 与少量 BootWired
 scratch 完成容量、顺序、reserved、digest、W^X、identity/source-policy 全量校验，并构造自己的最终
 private candidate registry；它不使用 heap、pager、VFS，也不接收普通 IPC，不为 serialized maximum 固定
 预留整份 staging `.bss`。成功后 registry 已位于 MM 自己的最终私有内存，但仍不可被依赖 root发现。
 其sealed initial table固定slot 0 ProcessSelf、slot 1 BootMemoryHandoff、slot 2 MemoryControl、slot 3
-BootMonotonic Clock、slot 4 DeviceLayout provider Endpoint，五者generation均为1。MM在Ready前用Clock、
+BootMonotonic Clock、slot 4 DriverMemory provider Endpoint，五者generation均为1。MM在Ready前用Clock、
 ProcessSelf Snapshot/Buffer Close及Endpoint短wait验证完整runtime contract；短wait若观察到request，说明
 StartAfter/policy错误开放，必须以`RuntimeContract`阶段保持not Ready且不dequeue。Prepared MemoryControl
-不得在该预检中提前调用。随后MM用既有 `CurrentExecution::BootRootReady` 提交绑定五槽、DeviceLayout
+不得在该预检中提前调用。随后MM用既有 `CurrentExecution::BootRootReady` 提交绑定五槽、DriverMemory
 interface/operation set/provider rights与receive window的exact package ready-contract digest。production router 只能从当前 sealed `StartFact` 识别 SYSTEM MM，
 解析其 initial table 中唯一 handoff，再进入专用 composite；ordinary Ready helper 继续硬拒绝 MM。
 
 五槽生产输入不由MM二次描述。QEMU C3 machine source现在保存exact `SOSIHPL3` intents：ProcessSelf固定
-Native ABI v1 interface与40-byte control-snapshot ceiling，MemoryControl ceiling覆盖DeviceLayout允许的
+Native ABI v1 interface与40-byte control-snapshot ceiling，MemoryControl ceiling覆盖DriverMemory允许的
 最大页数，Clock与provider各为一单位，Endpoint symbolic resource key和queue容量固定为4；host producer
 用canonical writer生成plan bytes与BootObject digest后，在同一次返回中生成按该digest和record index绑定的
-五条machine handle policy。Clock record唯一挂MachineFacet，slot 4唯一挂DeviceLayout Endpoint policy，
+五条machine handle policy。Clock record唯一挂MachineFacet，slot 4唯一挂DriverMemory Endpoint policy，
 其余三条publication为None。这个产物仍是无权威构建输入；只有完整十root profile进入同一machine-policy
 digest、bundle签名并由boot verifier接收后，materializer才能据此铸造句柄。
 
-MM v2 在自己的 BootWired 零页中原地构造有界 private registry：先检查 actual
+当前仓库中的producer仍生成`mm-v2 + SOSMMDLY/v1 + MemoryControl v1`的两operation旧形态。由于它从未
+进入formal production generation，迁移必须直接原位替换package contract、shared/runtime wire、MM
+artifact、machine policy和tests，不保留旧InterfaceId/operation set、decoder、alias或双provider。替换完成
+以前上述五槽目标产物尚不存在，formal路径继续fail closed。
+
+MM v3 在自己的 BootWired 零页中原地构造有界 private registry：先检查 actual
 root/object/page count，再把 shared verifier 的 owned canonical records填入三个initialized prefix并封存。
 它不保留window slice，不复制serialized maximum，也不在bootstrap stack上形成最大临时registry。
 Candidate封存后，Ready调用返回普通错误不能触发清空或重新解析，因为同一错误面无法区分pre-close拒绝与

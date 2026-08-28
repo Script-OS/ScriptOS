@@ -574,16 +574,16 @@ last-release tombstone并推进slot generation。ack失败或回复不明保持R
 当前 M1 的 MemoryControlEpoch由kernel-owned object generation派生，与PagerEpoch是不同编号域；调用方
 不能提交或选择该epoch。Ready ledger同时保存handoff与control activation摘要，避免只提交一半权威。
 
-closed-world SYSTEM MM package契约直接推进为`mm-v2`，不保留`mm-v1`兼容入口。它要求sealed
+closed-world SYSTEM MM package契约直接推进为`mm-v3`，不保留`mm-v1/mm-v2`兼容入口。它要求sealed
 InitialHandlePlan安装五条连续、generation均为1的exact handle：slot 0=`ProcessSelf`，slot 1=one-shot
 `BootMemoryHandoff`，slot 2=root-pinned `MemoryControl`，slot 3=`BootMonotonic Clock`，slot 4=
-DeviceLayout provider `Endpoint`。Endpoint只授予`Receive | WaitReceive`，不授予Invoke/Send；其sealed
-invocation policy只接受本节revision 1的Reserve/Release、direct Start、inline恰为2、零descriptor、零
+DriverMemory provider `Endpoint`。Endpoint只授予`Receive | WaitReceive`，不授予Invoke/Send；其sealed
+invocation policy只接受本节revision 1的Reserve/Release/AcquirePinnedDmaWindow、direct Start、inline恰为2、零descriptor、零
 attachment与零delegation。这里的槽位属于SYSTEM MM PackageRevision与BootGeneration联合装配契约，
 不是Native ABI全局保留槽；MM不扫描类型、不接受argv/env提示，也不在运行时猜测槽位。
 
-`mm-v2` ReadyContract digest同时绑定import schema revision、五个raw handle、DeviceLayout InterfaceId/
-InterfaceRevision/OperationSetId、两个operation id、provider rights与有限receive window。Candidate完成后，
+`mm-v3` ReadyContract digest同时绑定import schema revision、五个raw handle、DriverMemory InterfaceId/
+InterfaceRevision/OperationSetId、三个operation id、provider rights与有限receive window。Candidate完成后，
 MM在Ready前先用Clock构造有限deadline，以ProcessSelf对一字resident private memory执行一次
 `SnapshotControlBuffer + Close(Buffer)`，再对slot 4执行一次短deadline的Endpoint wait。该wait只能以
 `DeadlineExceeded`结束；若已经观察到request，说明StartAfter或invocation policy在MM Ready前错误开放，
@@ -600,19 +600,21 @@ descriptor。MemoryControl 的重试 identity 是 AddressSpace + reservation + e
 success shape 或 Close 失败，MM request adapter 必须停止推进该请求并进入自身 unhealthy/恢复路径，不能
 把可能泄漏的本地 handle 当成下一次调用的输入。
 
-##### DeviceLayout Endpoint v1
+##### DriverMemory Endpoint v1
 
-driver 到 SYSTEM MM 的设备布局控制面使用独立 Endpoint interface，而不是调用 MemoryControl、提交
-AddressSpaceId 或复用普通 heap/pager operation：
+driver到SYSTEM MM的设备布局与boot-resident DMA控制面使用同一个Endpoint interface，而不是调用
+MemoryControl、提交AddressSpaceId或复用普通heap/pager operation。这个合并只表示两类请求由同一个
+SYSTEM MM policy/identity ledger处理，不把MMIO virtual reservation与DMA backing pin合成同一对象：
 
 ```text
-InterfaceId       [0x534f_534d_4d44_4c59, 0x0000_0000_0000_0001] # SOSMMDLY/v1
+InterfaceId       [0x534f_534d_4d44_5256, 0x0000_0000_0000_0001] # SOSMMDRV/v1
 InterfaceRevision 1
 operation 1       ReserveDeviceLayout
 operation 2       ReleaseDeviceLayout
+operation 3       AcquirePinnedDmaWindow
 ```
 
-两项 operation 都只接受 expects-reply、非 delegated、`origin == current_sender`、inline=2、descriptor=0、
+三项operation都只接受expects-reply、非delegated、`origin == current_sender`、inline=2、descriptor=0、
 attachment=0 与有限 deadline。`Reserve` 的 word0 是 driver 在当前 exact Process generation 内严格单调的
 nonzero request id；word1 的 low32 是 page count，bits32..39 是 alignment log2（当前只接受12..38），
 bit40 是 writable ceiling，其余位必须为0。`Release` 的 word0 仍是创建该 reservation 的同一 request id，
@@ -627,6 +629,42 @@ reservation三者全等时才进入；terminal tombstone使同一Release回复�
 MemoryControl pre-mutation失败可以保留一个有界retryable-abort事实并重试同key，但不得让修改后的字段借旧key
 重新选址；ambiguous结果始终保留Projecting并reconcile。
 
+`AcquirePinnedDmaWindow`的word0同样是当前Process generation内严格单调的nonzero request id，word1是
+nonzero `DmaWindowProfileKey`。key只是machine policy selector，不是handle、MemoryObject identity或pin
+receipt。成功reply固定三个inline word `[request_id, gva, length]`，并恰好Delegate一个只授予
+`Buffer.BindDma`的MM-backed Buffer；非Success reply的inline和attachment都必须为空。driver不能提交
+VA/GPA/HPA、page list、MemoryObject、mapping、direction、pin id、Buffer slot或requested rights。
+
+每个允许的key在同一root的`MachineDriverDmaWindowProfile`中绑定exact root/package、RootImagePlan digest、
+一个完整的`ZeroedPrivate` mapping index、page count、`DriverPrivateBounce` kind、允许方向、charge owner、
+Buffer operation budget/deadline和每root实例上限，并作为`BootServiceSetPolicyProfile`的一部分进入machine
+policy digest。这个mapping必须是独立、整页、RW+NX、无source、非stack/TLS/startup/env的专用PT_LOAD；v1
+只允许profile覆盖整个mapping，不能从普通BSS截取一段，也不能把同一mapping同时登记为其它DMA pool。
+driver linker可以用symbol访问该页，provider仍返回最终GVA供启动时全等回验；symbol或返回地址都不构成
+pin authority。
+
+这条限制不是永久禁止动态DMA内存，而是把M1 boot-critical block/rng的第一块ring/bounce backing固定在
+已经由BootRootMaterializer驻留、并由SYSTEM MM import registry接管的MemoryObject上。这样SYSTEM MM Ready后
+不需要先存在普通anonymous allocation、pager或第二个resident gateway。普通post-boot driver的动态池必须
+等runtime fresh-backing/commitment路径闭合后用新的DriverMemory revision替换v1，不能放宽v1让driver自报页。
+
+MM收到Acquire后先从kernel-minted sender解析exact root/Process/AddressSpace，再以profile定位imported
+MappingRecord和所有live resident pages；随后通过同一个root-pinned `MemoryControl`提交
+`PublishPinnedDmaWindow`。kernel再次全等验证active generation、profile、driver StartFact、专用mapping、
+resident identities、本代唯一`DeviceGenerationOwner`和target Device，完成backing pin后在generation-local Buffer arena铸造
+唯一DmaWindow object，并把一个可Delegate、depth=1的provider-local handle原子装入MM table。MM不能读取
+这份Buffer bytes，也不能把它用于自己的Device；它只保留一份provisioning reference，然后以IPC result
+attachment的`Delegate`把同一object交给driver。使用Delegate而不是Move，使cancel、deadline、caller table
+full或`TakeResult`失败只释放本次result reservation，MM仍能对相同request重放同一object；字段漂移或换
+profile必须拒绝。重复成功可能在driver表中产生同一object的多个local handle，但不会产生第二个pin，所有
+引用仍受同一revocation和D90清理。
+
+v1不提供`ReleasePinnedDmaWindow`，也不把unpin/unbind/reset暴露给VU。driver Ready以后这块pool与exact
+Process/Device generation同寿命；退出、fault或generation revoke先封闭新BindDma并撤销Buffer，再按
+queue/interrupt reset → device-domain unmap → backing unpin → resident detach的既定逆序闭包回收，最后
+释放MM保留的provisioning reference和driver全部local handles。MM request ledger、Buffer引用或driver
+Close中的任一项都不能单独证明DMA已停止。
+
 身份字段全部来自kernel-minted Receive envelope。当前M1只接受
 `BootRoot + BootServiceSet`，并要求subject BootGeneration、issuer revision等于MM active generation；
 root role在import registry中唯一，workspace/package必须与该root对象集合一致。请求payload不含Process、PID、
@@ -639,8 +677,8 @@ BootGeneration和跨root目标均拒绝。这个绑定不是payload自报的进�
 显式delegation interface/policy revision，不能放宽v1的`origin == current_sender`。
 
 provider status是service protocol而非KernelStatus：0 Success、1 InvalidRequest、2 NotAuthorized、
-3 StaleRequest、4 Pending、5 CapacityExceeded、6 WrongPhase、7 Unavailable。非Success回复的两个inline word
-必须全零；transport/delivery failure继续由InvocationResult envelope的KernelStatus表达，不能折叠为provider
+3 StaleRequest、4 Pending、5 CapacityExceeded、6 WrongPhase、7 Unavailable。非Success回复的全部inline word
+必须为零且不能携带attachment；transport/delivery failure继续由InvocationResult envelope的KernelStatus表达，不能折叠为provider
 status。MM Ready成功后由唯一bootstrap thread转入串行receive/reply循环；它只从kernel-minted Receive
 envelope取得current_sender与deadline，结构损坏、缺Reply handle、未知kernel success shape或provider侧
 Buffer Close失败均使MM fail-stop，不能伪装成client InvalidRequest。只有wire本身canonical而接口revision、
@@ -663,12 +701,12 @@ Release先以caller/request/reservation全等读取本地record或最近tombston
 重试。每次MemoryControl操作都从MM自己的resident words重新Snapshot一个immutable Buffer，并在解释操作
 结果前typed Close；临时Buffer identity从不进入事务键。
 
-当前artifact、shared wire与上述adapter已经使用同一`mm-v2`词汇。C3 producer现能从QEMU machine source
-生成exact五槽InitialHandlePlan、BootObject digest及与digest/record index逐项绑定的machine handle policy；
-slot 3唯一挂Clock facet，slot 4唯一挂Receive/WaitReceive Endpoint publication。DeviceLayout complete rule
-set固定为Reserve/Release、direct Start、inline恰为2、零descriptor/attachment/delegation、per-origin最多一个
-outstanding call，provider queue为4；caller不能从bundle改写这些机器策略。`ProcessSelf` decoder也已从
-“任意非零interface”收紧为唯一Native ABI v1 id/revision/known-rights。
+当前代码中的artifact、shared wire与adapter仍停在`mm-v2 + SOSMMDLY/v1 + MemoryControl v1`，C3 producer
+也只生成Reserve/Release两条rule。这些只是尚未production-reachable的旧实现形态，不是可保留接口。
+下一原子切片必须把package Entry/Ready contract、Endpoint interface/operation set、MemoryControl、machine
+handle policy、runtime client和host fixtures一起推进到本节`mm-v3 + SOSMMDRV/v1 + MemoryControl v2`，删除旧
+常量、decoder和名称；禁止同时发布两个provider、alias旧InterfaceId或用兼容dispatcher桥接。切换完成前
+formal production router继续fail closed。
 
 这仍不等于driver生产可达：完整十root `BootServiceSetPolicyProfile`尚缺其余真实root artifact与driver
 client intents，因而上述MM片段尚未进入唯一machine-policy digest、signed bundle和raw image。每个授权driver
@@ -677,7 +715,7 @@ MemoryControl activation前的projection namespace终态reset/handoff也仍需�
 以前production router继续fail closed，host test或artifact内存在receive loop不能替代装配证据。
 
 C3存在不可回避的启动依赖：block与virtio-rng driver本身可能先要取得device virtual layout，Entropy
-Service才能通过后者达到`CryptoReady`。因此approved entropy不是DeviceLayout Endpoint的启动前置门。
+Service才能通过后者达到`CryptoReady`。因此approved entropy不是DriverMemory Endpoint的启动前置门。
 M1在SYSTEM Entropy尚未`CryptoReady`时明确采用`DegradedNoEntropy`：SYSTEM MM从active import的
 generation/bundle/registry/transfer identity、exact requester Process/root/workspace/package、request、spec、
 AddressSpace与layout generation派生domain-separated确定性placement stream，并把完整binding digest和
@@ -692,11 +730,12 @@ Reserve/Release生命周期内保持不变。若调用开始时没有approved输
 approved输出但在提交前无法证明其receipt，则该请求保持Projecting/recovery或失败，不得改用确定性stream
 重选地址。
 
-MemoryControl v1只开放`ProjectDeviceLayoutReservation / CancelUnconsumedDeviceLayoutReservation /
-ObserveDeviceLayoutReservation / AcknowledgeDeviceLayoutRelease`。它不开放普通map/protect/page-in，
+MemoryControl v2开放`ProjectDeviceLayoutReservation / CancelUnconsumedDeviceLayoutReservation /
+ObserveDeviceLayoutReservation / AcknowledgeDeviceLayoutRelease / PublishPinnedDmaWindow`。第五项只接受
+active machine profile已经绑定的boot-resident专用mapping；它不是普通map/protect/page-in或匿名分配，
 也不把“MemoryControl”解释成任意内核内存管理员。每次调用从current sealed caller、Live StartFact与
 control binding复核exact MM Process/LifecycleEpoch/AddressSpace/BootGeneration/epoch；target AS与
-reservation只是选择器。Observe无副作用返回projection phase及存在时的attachment/mapping identity，
+reservation/Process/profile key只是选择器。Observe无副作用返回projection phase及存在时的attachment/mapping identity，
 使Map/Unmap回复丢失可以按同一identity reconcile，而不另取reservation。具体wire见Native ABI v4；
 boot source kind属于独立storage revision，不能与HandleType数值互换。
 
@@ -934,7 +973,7 @@ storage按“最多8条初始mapping + 最坏情况下整代32条runtime reserva
 M1实现profile，不进入Native ABI，也不允许每个root各自消费32条：运行期分配必须经过整代唯一计数器。
 当前实现已经完成generation-wide slot、代际reservation、Projecting/Reserved/ReleasePending、
 abort/ack后回收与最近tombstone；direct caller/target authorization、严格request ledger、启动所需的
-`DegradedNoEntropy` domain-separated placement以及串行DeviceLayout receive/reply adapter均已进入最终
+`DegradedNoEntropy` domain-separated placement以及现有待替换的串行DeviceLayout receive/reply adapter均已进入
 private registry/artifact路径。adapter以Observe-first恢复Project结果，以Released-first释放，并实际驱动
 `SnapshotControlBuffer -> MemoryControl -> Close(Buffer)`。尚未闭合的是BootGeneration对五槽initial table、
 provider Endpoint及driver invocation policy的正式签名生产，approved entropy provider也是后续增强。现有kernel projection slot还必须在下一次

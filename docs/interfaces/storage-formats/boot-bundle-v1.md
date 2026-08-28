@@ -432,7 +432,7 @@ record：
 | 6 | BootMonotonicClock | 无 source root/resource key；只能声明 Clock v1 exact interface/revision 与 `ReadNow` bit0，generation-scoped ClockEpoch 由实际 boot snapshot 绑定而非磁盘提供 |
 | 7 | BootMemoryHandoff | 只允许 exact SYSTEM MM root；无 source root/resource/interface/rights/budget/delegation/units。bundle 全局恰有一条，kernel 从该 signed intent 铸造绑定本地 generation/process/start sequence/snapshot digest 的线性 permit |
 | 8 | Device | 只允许 machine policy 明确批准的 boot driver root；`resource_key` 是 generation-local symbolic request，不是 PhysicalDeviceId/MMIO/LBA；无 source root，interface 必须是 Device v1，rights 是 `MapMmio/BindDma/Control` 的非空 exact 子集，budget nonzero，delegation/units 为 0 |
-| 9 | MemoryControl | 只允许 exact SYSTEM MM root；无 source root/resource key，interface 必须是 MemoryControl v1，rights 必须是四项 v1 operation 的完整集合，budget nonzero，delegation/units 为 0。bundle 全局恰有一条，且必须与唯一 BootMemoryHandoff 位于同一 root；它只声明 Prepared runtime control object 的需求，不携带 registry/control epoch |
+| 9 | MemoryControl | 只允许 exact SYSTEM MM root；无 source root/resource key，interface 必须是 MemoryControl v2，rights 必须是五项 v2 operation 的完整集合，budget nonzero，delegation/units 为 0。bundle 全局恰有一条，且必须与唯一 BootMemoryHandoff 位于同一 root；它只声明 Prepared runtime control object 的需求，不携带 registry/control epoch |
 
 当前 kernel/machine `BootRootPolicy` 必须审批完整 root role/StartAfter 集与每个完整
 InitialHandlePlan，因而既核对 `grant_policy_revision, root, kind, interface, rights, budget,
@@ -446,7 +446,7 @@ workspace、accounting profile、rights 或 gateway facet。Endpoint provider
 
 MemoryControl 不新增 machine publication profile：它必须使用 `publication=None`，并复用 machine
 policy 已选出的唯一 memory-handoff recipient 作为 exact MM root。semantic verifier独立检查全局唯一、
-同 root 与完整 v1 interface/right shape；signed budget仍由该 root/handle index 的
+同 root 与完整v2 interface/right shape；signed budget仍由该root/handle index的
 `MachineInitialHandlePolicy`给出有限 deadline window。磁盘不能借 `resource_key`、source root 或
 publication payload 选择另一个 MM/control provider。
 
@@ -475,6 +475,20 @@ SoS在source closure前仅据此向DeviceAuthority预留最终Device ObjectRef�
 table；预留态不含物理id/lease且不可调用。table snapshot封存后，HiveBase只在Frozen inventory中按
 profile digest唯一解析物理资源，StartCommit原地激活同一object generation。因而该disk格式既不需要
 占位HandleType，也不能授权closure后替换table entry。
+
+boot-critical driver若要在Ready前取得第一份DMA ring/bounce Buffer，还必须由machine-owned
+`MachineDriverDmaWindowProfile`批准。profile不增加BootObject或InitialHandle source kind，而是在exact
+root policy内按nonzero `DmaWindowProfileKey`固定root/package、RootImagePlan digest、一个完整mapping
+index、page count、`DriverPrivateBounce` kind、允许方向、charge owner、Buffer budget/deadline和实例上限。
+目标mapping必须是该plan中独立、完整、RW+NX、无source的`ZeroedPrivate`，不能是stack/TLS/startup/env，
+不能与另一profile重复，也不能只圈普通BSS的子range。semantic verifier从canonical RootImagePlan重算这些
+事实；磁盘或driver request都不能提供MemoryObject、VA/GPA/HPA、resident page、pin id或Buffer rights。
+
+该profile随`BootServiceSetPolicyProfile`进入machine-policy digest，并只允许存在于同时持有exact
+DriverMemory Endpoint client与Device intent的root；provider必须位于其StartAfter ancestry。profile本身
+不是handle或pin permit，只有SYSTEM MM根据authenticated sender调用MemoryControl v2以后，kernel才能把
+对应imported mapping投影为live MM-backed Buffer。缺profile、key重复、mapping形态漂移、client/provider
+不匹配或试图批准非`DriverPrivateBounce`都使generation在任何pin/Buffer effect前fail closed。
 
 #### 2.8.1 machine grant proof 与 exact-or-reject
 

@@ -901,7 +901,7 @@ schema/digest 做全等复核。窗口必须是 sealed `RO+NX`、仅当前 MM �
 fallback。完整 stream revision/record schema 属于 boot-memory import storage interface，见
 [`memory-service.md`](../../architecture/system-services/memory-service.md)，不得从 Rust struct layout推导。
 
-#### MemoryControl v1（D127）
+#### MemoryControl v2（D127）
 
 `MemoryControl=20` 是 exact SYSTEM MM 的 root-pinned runtime kernel-control capability；它与
 one-shot `BootMemoryHandoff=32` 是两个对象。boot initial-handle storage schema 以独立的
@@ -914,14 +914,14 @@ MemoryControl handle 不能经普通 meta Close/Restrict/Duplicate 操纵，也�
 Move/Delegate/Borrow。MM 退出走 `ProcessExitDeclare`；generation teardown/replacement由内核先使其
 Revoking、拒绝新 mutation，再完成 layout/pager/device closure。M1 不支持原地 replacement。
 
-v1 interface 固定：
+v2 interface固定，不保留v1 decoder或operation-set alias：
 
 ```text
-InterfaceId              [0x534f_534d_454d_4354, 0x0000_0000_0000_0001]
-InterfaceRevision        1
-OperationSetId           0x534f_534d_4354_0001
-rights                   Project=bit0, Cancel=bit1, Observe=bit2, Acknowledge=bit3
-known-rights mask        0x0000_0000_0000_000f
+InterfaceId              [0x534f_534d_454d_4354, 0x0000_0000_0000_0002]
+InterfaceRevision        2
+OperationSetId           0x534f_534d_4354_0002
+rights                   Project=bit0, Cancel=bit1, Observe=bit2, Acknowledge=bit3, PublishPinnedDmaWindow=bit4
+known-rights mask        0x0000_0000_0000_001f
 ```
 
 所有 operation 使用 `a7=0 cap_invoke`、Blocking、inline=0、attachment=0、有限
@@ -933,12 +933,12 @@ SYSTEM MM 不得直接把 provider/driver 的 Buffer 用作 `a6`。它在自己�
 descriptor，再通过 `ProcessSelf::SnapshotControlBuffer` 取得 caller-local immutable Buffer；success
 必须返回 exact Buffer type、exact requested byte count 与零保留结果字。每次 MemoryControl 返回后，
 caller 以 canonical zero-deadline `Close(Buffer)` 释放该本地 entry。descriptor 的语义重放按下表中的
-reservation identity 与字段判断，临时 Buffer handle 不进入幂等键，也不得缓存、转移或作为结果返回。
-当前`mm-v2` SYSTEM MM的sealed root-package/BootGeneration契约是
+reservation identity 与字段判断，临时descriptor Buffer handle不进入幂等键，也不得缓存、转移或作为结果返回。
+当前权威`mm-v3` SYSTEM MM的sealed root-package/BootGeneration契约是
 `ProcessSelf=slot 0`、`BootMemoryHandoff=slot 1`、`MemoryControl=slot 2`、
-`BootMonotonic Clock=slot 3`、`DeviceLayout provider Endpoint=slot 4`，五者generation均为1；它们不是
+`BootMonotonic Clock=slot 3`、`DriverMemory provider Endpoint=slot 4`，五者generation均为1；它们不是
 所有Native进程共享的ABI槽位。Endpoint只授予Receive/WaitReceive，并由sealed policy把provider侧调用面
-限制为DeviceLayout revision 1的Reserve/Release direct Start。MM ReadyContract digest绑定这五个raw
+限制为DriverMemory revision 1的Reserve/Release/AcquirePinnedDmaWindow direct Start。MM ReadyContract digest绑定这五个raw
 handle和完整interface/operation-set/provider-rights/receive-window词汇；Ready前以Clock、ProcessSelf
 Snapshot/Close和Endpoint短wait完成`RuntimeContract`预检，但不得调用仍为Prepared的MemoryControl。
 
@@ -948,6 +948,7 @@ Snapshot/Close和Endpoint短wait完成`RuntimeContract`预检，但不得调用�
 | `CancelUnconsumedDeviceLayoutReservation` | 2/bit1 | 2 words：AS identity、reservation | 全零 |
 | `ObserveDeviceLayoutReservation` | 3/bit2 | 2 words：AS identity、reservation | `a1=phase`、`a2=attachment identity`、`a3=DeviceMappingId` |
 | `AcknowledgeDeviceLayoutRelease` | 4/bit3 | 2 words：AS identity、reservation | 全零 |
+| `PublishPinnedDmaWindow` | 5/bit4 | 4 words：target AS identity、target Process identity、request id、`DmaWindowProfileKey` | `a1=provider-local BufferHandle`、`a2=GVA`、`a3=length` |
 
 reservation 使用既有 nonzero `slot:32 + generation:32` 编码。Project 的 GVA/length必须4KiB对齐、
 checked range完整，flags除bit0外为零；一次 operation 的 schema units定义为`length/4KiB`，不得超过
@@ -959,6 +960,21 @@ Released=5`。`a2` 在存在 attachment 时编码`low32=slot, high32=generation`
 DeviceReserved/Released 的 `a2=a3=0`。ack 后对旧 exact reservation 的观察仍从 last-release tombstone
 返回 Released；错误 AddressSpace或generation返回 stale。Observation只是恢复信息，不是 capability、
 terminal receipt或新授权，也不返回GPA/HPA。
+
+`PublishPinnedDmaWindow`的target Process identity同样使用`low32=slot, high32=generation`，request id和
+profile key都必须非零。kernel不把这四个word当authority：它从active BootServiceSet policy按exact
+target root/package/profile定位唯一完整`ZeroedPrivate` mapping，重查target Process/AddressSpace/
+StartFact、imported MappingRecord、全部resident page、本代唯一`DeviceGenerationOwner`及target Device。profile固定
+page count、direction、`DriverPrivateBounce` kind、quota/charge、Buffer deadline/budget；payload不能覆盖。
+operation units等于profile page count，handle grant必须在任何resident reservation、HiveBase pin或Buffer
+slot effect前完成budget与MM HandleTable容量预检。
+
+同一`(BootGeneration,target Process,request id,profile key)`必须exact-idempotent：已经Live时返回同一个
+Buffer ObjectRef对应的MM本地handle/GVA/length，字段漂移返回stale且零副作用；gateway结果不确定时保留
+同一pin/resident/operation journal并由同一调用重试，不能另铸造object。成功handle属于MM的provider-side
+provisioning reference，具有仅用于IPC Delegate的depth=1 `Buffer.BindDma` grant；MM不能读取window，也
+不能以自己的Process调用Device BindDma。MM通过DriverMemory Reply把它Delegate给exact sender，result
+cancel/未Take只释放本次reservation，不销毁该pin或MM reference。
 
 kernel route 必须先解析 caller table 中 exact type20 object，再全等验证 current sealed caller、Live
 StartFact、MM Process/LifecycleEpoch/AddressSpace、BootGeneration、MemoryControlEpoch 与 Active state，
@@ -1236,7 +1252,7 @@ cancel、revoke、provider death 和 readiness 以同一 WaitId terminal CAS 竞
 
 除上述MM-specialized failure report外，status/reason的高32必须为0。Ready/ReadyFailed digest必须
 非零；MM failure digest必须域分离绑定exact stage/status与有界detail digest，不能用opaque digest代替
-结构化stage/status。MM v2 stage值固定为：
+结构化stage/status。MM v3 stage值固定为：
 
 | value | stage |
 |---:|---|
@@ -1244,7 +1260,7 @@ cancel、revoke、provider death 和 readiness 以同一 WaitId terminal CAS 竞
 | 2 | `ImportWindowDescribe` |
 | 3 | `ImportWindowVerify` |
 | 4 | `CandidateRegistryBuild` |
-| 5 | `RuntimeContract`（Clock、ProcessSelf control snapshot 与 DeviceLayout provider Endpoint 的 pre-Ready 句柄/操作预检） |
+| 5 | `RuntimeContract`（Clock、ProcessSelf control snapshot 与 DriverMemory provider Endpoint 的 pre-Ready 句柄/操作预检） |
 | 6 | `ReadyPrepare` |
 
 stage 0与其它值保留并拒绝；MM status也必须是已定义且非`Success`的`KernelStatus`。Ready可能已经提交后的boundary failure只能走`ProcessExitDeclare`，不得再报告

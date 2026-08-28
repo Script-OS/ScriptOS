@@ -577,7 +577,7 @@ build product，不是同一runtime内的双轨；迁移期允许它们各自使
 production publication tables中，因为`StartCommit`必须对exact slot做不重叠publication；当前legacy
 回归artifact的实现位于`proc`模块，formal artifact不得把PID queue/watcher一并带入。这些table不是第二个
 runtime owner。聚合体本身没有 ambient `&mut` 入口；formal trap 的 Endpoint Start/Send/Receive 与
-MemoryControl v1 路由均在同一单 hart gate 下只借用实际需要的互不重叠字段，并把 ledger/current
+MemoryControl v2 路由均在同一单 hart gate 下只借用实际需要的互不重叠字段，并把 ledger/current
 StartFact/Process-local HandleTable 与各自 authority 组成短生命 composite。ordinary boot 尚未发布可达的
 Active generation 与 Endpoint/MemoryControl 实例，因此这些路由继续无副作用 fail closed。后续 composite
 也不能先把整个聚合体借出去，再从另一个全局补拿 Process HandleTable 或 publication。

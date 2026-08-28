@@ -2659,10 +2659,12 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   noncanonical boundary与Buffer Close失败均fail-stop。C3 producer现已生成canonical五槽
   InitialHandlePlan、BootObject digest以及同digest/record index绑定的五条QEMU machine handle policy；
   ProcessSelf exact v1、Clock facet、slot 4 Receive/WaitReceive publication、4-entry queue和Reserve/Release
-  complete direct-Start rule set均有host闭环，且不把部署grant塞进PackageRevision。下一切片必须在block与
-  virtio-rng两个真实driver artifact中加入指向该provider的direct client intent，并把PM/MM/driver三root
-  子图并入最终十root profile；在完整profile进入machine-policy digest、signed bundle与raw image以前，
-  adapter虽存在但接口仍不可达。
+  complete direct-Start rule set均有host闭环，且不把部署grant塞进PackageRevision。2026-08-28的首个
+  MM-backed Buffer裁决已经取代“直接生成driver artifact”的顺序：必须先把该旧两operation provider原子
+  升级为下述DriverMemory/mm-v3/MemoryControl v2，并形成可签名的DMA window profile；随后才能在block与
+  virtio-rng两个真实driver artifact中加入direct client intent和专用ZeroedPrivate mapping，再把
+  PM/MM/driver子图并入最终十root profile。在完整profile进入machine-policy digest、signed bundle与raw
+  image以前，adapter虽存在但接口仍不可达。
 - **Progress（2026-08-28，PM canonical initial-handle artifact）**：QEMU C3 machine source与host producer
   现已把PM的exact十一槽表生成一个不可拆分的构建产物：slot 0为ProcessSelf，slot 1..9为root index
   1..9的RootStartPermit，slot 10为BootMonotonic Clock；canonical plan bytes、BootObject digest以及十一条
@@ -2671,6 +2673,20 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   publication均为None；host测试同时证明PM/MM plan digest不同。该切片没有把
   `BootServiceSetPolicyProfile`并入`MachineGenerationManifest`，没有生成缺失的其余root artifacts，也没有
   接通raw producer或PM production activation，因此生产路径继续fail closed。
+- **Decision（2026-08-28，首个MM-backed DMA Buffer闭包）**：不新增Buffer服务、DmaHandle、boot-only
+  layout handle或caller page-list入口。尚未production-reachable的`SOSMMDLY/v1`原位由
+  `SOSMMDRV/v1` DriverMemory Endpoint取代：Reserve/Release继续处理MMIO虚拟布局，新增
+  `AcquirePinnedDmaWindow(request_id,DmaWindowProfileKey)`。每个profile在exact root/package/
+  RootImagePlan下绑定一个完整、独立、RW+NX、无source的`ZeroedPrivate` mapping以及page count、
+  `DriverPrivateBounce` kind、方向、charge和Buffer grant，并进入`BootServiceSetPolicyProfile`；driver不能
+  提交VA/GPA/HPA、MemoryObject、page list、pin id或rights。SYSTEM MM从authenticated sender/import registry
+  定位mapping，使用同一root-pinned MemoryControl v2的`PublishPinnedDmaWindow`联合resident ledger、exact
+  DeviceGenerationOwner与HiveBase backing pin，在MM table铸造可Delegate的DmaWindow Buffer，再经普通IPC
+  result attachment交给driver。MM保留provider reference，相同request重试只Delegate同一object，不产生
+  第二pin；v1不开放Release/Unpin/Unbind，D90按queue/interrupt reset→device unmap→backing unpin→resident
+  detach逆序回收。当前代码仍是`mm-v2 + SOSMMDLY/v1 + MemoryControl v1`，下一切片必须同时推进shared ABI、
+  MM artifact/runtime、machine policy、ready contract和tests，删除旧常量/decoder/alias，不允许双provider或
+  compatibility dispatcher。完成前formal路径继续fail closed。
 - **Progress（2026-08-27，Native driver wire client）**：`runtime-native`现在只通过typed helper构造
   `SOSMMDLY/v1` direct Start、Device v1 MapMmio/UnmapMmio，并对成功echo执行exact descriptor/key回验；
   没有开放arbitrary CapInvoke、物理地址字段或把request/reservation当authority。该切片只闭合真实driver的
