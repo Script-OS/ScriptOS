@@ -375,11 +375,12 @@ pub const DEVICE_READY_INTERRUPT_PENDING: u32 = 1 << 0;
 pub const DEVICE_READY_TERMINAL: u32 = 1 << 1;
 pub const DEVICE_READY_MASK: u32 = DEVICE_READY_INTERRUPT_PENDING | DEVICE_READY_TERMINAL;
 
-/// SYSTEM MM `VirtualLayoutRegistry` 中一次 generation-qualified device range reservation。
+/// SYSTEM MM `VirtualLayoutRegistry` 中一次 generation-qualified runtime range reservation。
 ///
 /// 这个值只定位 kernel 已从受信 MM adapter 投影的记录，不是 capability，也不授予映射
-/// 权。低 32 位是 registry slot，高 32 位是 generation；generation 0 永不签发，耗尽的
-/// slot 必须退役而不能回绕。
+/// 权。Device MMIO、MM-backed Buffer 等用途共享同一 slot/generation 名字空间，不能把
+/// 同一 identity 按另一用途重新解释。低 32 位是 registry slot，高 32 位是 generation；
+/// generation 0 永不签发，耗尽的 slot 必须退役而不能回绕。
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct VirtualLayoutReservationId(u64);

@@ -193,16 +193,22 @@ Device attachment slot/generation 与 MappingId；它不是 page handle，也不
   MappingRecord、page cache、file/anonymous pager、swap 或 resident charge；
 - device unmap 必须 exact owner 全页 preflight，清 PTE/parent、完成 `sfence.vma` 后才释放
   leaf owner；错误 attachment generation 或 MappingId 无副作用；
-- AddressSpace 以同一个有界 ledger 保存 SYSTEM MM layout reservation 的 kernel projection
-  与 device-only PTE owner，状态固定为
+- AddressSpace 以同一个有界 runtime layout ledger 保存 SYSTEM MM reservation 的 kernel projection；
+  Device 与 MM-backed Buffer 共用 `VirtualLayoutReservationId(slot,generation)` 名字空间，不能各自
+  维护数组或把同一 identity 按另一用途解释。Device 状态固定为
   `DeviceReserved -> Prepared -> DeviceLive -> DeviceClosing -> Released`。`Released` 只证明
   Device attachment、VS PTE 与 HS aperture 已终止；SYSTEM MM 对 exact slot+generation 确认后
   才推进 projection generation 并允许复用。D90 在遍历 resident leaf 前必须证明当前 AS
   generation 不存在上述任一状态；`DeviceClosing/Released` 已无 PTE，单靠页表扫描无法发现。
 
+  bulk Buffer projection 先绑定 exact invisible Buffer generation、owner MappingRecord window 与
+  provider MappingRecord，进入 `BulkReserved`；后续 Published/Returning/Restored 状态只能由
+  §2.16.9 的 custody composite 推进。任一 bulk 状态同时阻止 owner 和 provider D90 reclaim，不能只按
+  provider range 查询。Device 与 bulk 在同一 AddressSpace 的投影区间必须互斥。
+
 该分域不是第二份设备策略权威：SYSTEM MM 独占 placement policy 与
 `VirtualLayoutRegistry`，Device authority 保存 driver/lease/window 与 attachment，AddressSpace
-ledger 只保存 MM reservation 的代际投影及 PTE 撤销所需派生事实，HiveBase 独占 HPA/G-stage
+runtime ledger 只保存 MM reservation 的代际/用途投影及 PTE 撤销所需派生事实，HiveBase 独占 HPA/G-stage
 事实。四者只能由 device mapping composite 按
 [`device-and-resource.md` §4](../system-services/device-and-resource.md) 的顺序联合推进。
 
@@ -269,7 +275,9 @@ provider AddressSpace generation 的短生命联合 mutation lease：
 当前 kernel mechanism 已保存 per-AddressSpace lease ledger，M1 prepare 会核对 exact VM
 `active_harts`，并在 lease 期间关闭 scheduler、D90 和 device mapping 入口；这只建立执行隔离
 primitive。SYSTEM MM runtime projection、多页 owner/provider VM composite 与 IPC outer visibility
-尚未接线以前，不能由此宣称 MM-backed Buffer 数据面已经可用。
+尚未接线以前，不能由此宣称 MM-backed Buffer 数据面已经可用。runtime layout 的 kernel ledger
+现已统一 Device/Bulk slot generation，并能把一个尚不可见的 Buffer ObjectRef 与 exact owner/provider
+MappingRecord 投影成 `BulkReserved`；它仍没有发布任何 provider PTE。
 
 VS kernel 使用标准 SBI RFENCE extension：remote FENCE.I、remote SFENCE.VMA 与 remote
 SFENCE.VMA_ASID。HiveBase 只接受当前 workspace route 内的 virtual-hart mask/base；为每个

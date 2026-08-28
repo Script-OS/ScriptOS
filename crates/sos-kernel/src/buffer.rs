@@ -41,6 +41,7 @@ pub(crate) struct BulkBufferBinding {
     provider: ObjectRef,
     provider_space: AddressSpaceId,
     provider_reservation: VirtualLayoutReservationId,
+    provider_mapping: MappingRecord,
     allow_read_borrowed: bool,
     allow_write_transferred: bool,
 }
@@ -59,6 +60,7 @@ impl BulkBufferBinding {
         provider: ObjectRef,
         provider_space: AddressSpaceId,
         provider_reservation: VirtualLayoutReservationId,
+        provider_mapping: MappingRecord,
         allow_read_borrowed: bool,
         allow_write_transferred: bool,
     ) -> Result<Self, KernelStatus> {
@@ -71,6 +73,14 @@ impl BulkBufferBinding {
             .ok_or(KernelStatus::InvalidDescriptor)?;
         let object_page_offset = window_offset / vm::PAGE_SIZE;
         let mapping_pages = owner_mapping.size / vm::PAGE_SIZE;
+        let provider_alignment_valid = provider_mapping.alignment == 0
+            || (provider_mapping.alignment >= vm::PAGE_SIZE
+                && provider_mapping.alignment.is_power_of_two()
+                && provider_mapping.base & (provider_mapping.alignment - 1) == 0);
+        let expected_provider_object_page = owner_mapping
+            .binding
+            .object_page_base
+            .checked_add(object_page_offset);
         if owner.kind != HandleType::Process
             || provider.kind != HandleType::Process
             || owner == provider
@@ -80,6 +90,11 @@ impl BulkBufferBinding {
             || owner_mapping.generation == 0
             || !owner_mapping.read
             || owner_mapping.execute
+            || vm::validate_page_range(owner_mapping.base, owner_mapping.size).is_err()
+            || !matches!(
+                owner_mapping.initial_population,
+                crate::lifecycle::InitialMappingPopulation::FullyMapped
+            )
             || window_offset % vm::PAGE_SIZE != 0
             || window_end > owner_mapping.size
             || vm::validate_page_range(window_start, length).is_err()
@@ -95,6 +110,29 @@ impl BulkBufferBinding {
                 .checked_add(object_page_offset)
                 .and_then(|base| base.checked_add(length / vm::PAGE_SIZE))
                 .is_none()
+            || provider_mapping.id == owner_mapping.id
+            || provider_mapping.generation == 0
+            || !provider_mapping.read
+            || provider_mapping.write != allow_write_transferred
+            || provider_mapping.execute
+            || provider_mapping.content_sealed != owner_mapping.content_sealed
+            || provider_mapping.size != length
+            || vm::validate_page_range(provider_mapping.base, provider_mapping.size).is_err()
+            || !provider_alignment_valid
+            || provider_mapping.guard_low_size != 0
+            || provider_mapping.guard_high_size != 0
+            || !matches!(
+                provider_mapping.initial_population,
+                crate::lifecycle::InitialMappingPopulation::FullyMapped
+            )
+            || provider_mapping.binding.object != owner_mapping.binding.object
+            || Some(provider_mapping.binding.object_page_base) != expected_provider_object_page
+            || provider_mapping.binding.kind != owner_mapping.binding.kind
+            || provider_mapping.binding.share != owner_mapping.binding.share
+            || provider_mapping.binding.security_scope != owner_mapping.binding.security_scope
+            || provider_mapping.binding.workspace != owner_mapping.binding.workspace
+            || provider_mapping.charge_owner != owner_mapping.charge_owner
+            || provider_mapping.charge_owner.workspace != provider_mapping.binding.workspace
             || (!allow_read_borrowed && !allow_write_transferred)
             || (allow_write_transferred && !owner_mapping.write)
             || !publication.is_well_formed()
@@ -114,9 +152,46 @@ impl BulkBufferBinding {
             provider,
             provider_space,
             provider_reservation,
+            provider_mapping,
             allow_read_borrowed,
             allow_write_transferred,
         })
+    }
+
+    pub(crate) const fn owner(self) -> ObjectRef {
+        self.owner
+    }
+
+    pub(crate) const fn owner_space(self) -> AddressSpaceId {
+        self.owner_space
+    }
+
+    pub(crate) const fn owner_mapping(self) -> MappingRecord {
+        self.owner_mapping
+    }
+
+    pub(crate) const fn window_offset(self) -> u64 {
+        self.window_offset
+    }
+
+    pub(crate) const fn length(self) -> u64 {
+        self.length
+    }
+
+    pub(crate) const fn provider(self) -> ObjectRef {
+        self.provider
+    }
+
+    pub(crate) const fn provider_space(self) -> AddressSpaceId {
+        self.provider_space
+    }
+
+    pub(crate) const fn provider_reservation(self) -> VirtualLayoutReservationId {
+        self.provider_reservation
+    }
+
+    pub(crate) const fn provider_mapping(self) -> MappingRecord {
+        self.provider_mapping
     }
 
     const fn permits(self, mode: PageShareMode) -> bool {
@@ -298,6 +373,12 @@ enum BufferSlot<const BYTES: usize> {
         generation: u32,
         pin: DmaPinId,
     },
+    /// SYSTEM MM bulk composite 已预留 exact Buffer identity，但对象尚未发布。
+    /// 同一 token 随后绑定唯一 runtime layout projection 并不可失败地提交 Live。
+    BulkReserved {
+        generation: u32,
+        reservation: VirtualLayoutReservationId,
+    },
     Live {
         generation: u32,
         contents: BufferContents<BYTES>,
@@ -315,6 +396,27 @@ pub(crate) struct PreparedDmaWindowPublication {
     slot: usize,
     generation: u32,
     pin: DmaPinId,
+}
+
+/// Move-only invisible bulk Buffer identity。Lifecycle runtime projection 必须引用
+/// 这份 token 的 exact ObjectRef/reservation，而不能接受调用者自报 Buffer slot。
+#[must_use = "a bulk Buffer reservation must be committed or aborted"]
+pub(crate) struct PreparedBulkBufferPublication {
+    slot: usize,
+    generation: u32,
+    reservation: VirtualLayoutReservationId,
+    object: ObjectRef,
+    revocation: RevocationStamp,
+}
+
+impl PreparedBulkBufferPublication {
+    pub(crate) const fn object(&self) -> ObjectRef {
+        self.object
+    }
+
+    pub(crate) const fn reservation(&self) -> VirtualLayoutReservationId {
+        self.reservation
+    }
 }
 
 impl<const BYTES: usize> BufferSlot<BYTES> {
@@ -505,7 +607,10 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             .ok_or(KernelStatus::ResourceExhausted)?;
         let generation = match self.slots[slot] {
             BufferSlot::Vacant { next_generation } => next_generation,
-            BufferSlot::DmaReserved { .. } | BufferSlot::Live { .. } | BufferSlot::Retired => {
+            BufferSlot::DmaReserved { .. }
+            | BufferSlot::BulkReserved { .. }
+            | BufferSlot::Live { .. }
+            | BufferSlot::Retired => {
                 unreachable!()
             }
         };
@@ -537,17 +642,100 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         })
     }
 
-    /// SYSTEM MM 已 sealed 的 exact MemoryObject/provider binding 铸造一份普通 bulk
-    /// Buffer view。这里不安装 PTE，也不创建 provider reservation；发布进 HandleTable
-    /// 仍转移 `allocate` 建立的第一个 owned reference。
+    /// 为 SYSTEM MM bulk composite 预留一个尚不可观察的 Buffer ObjectRef。reservation
+    /// 已由同一 VirtualLayoutRegistry 产生；重复 reservation 即使占不同 Buffer 槽也拒绝。
+    pub(crate) fn reserve_bulk(
+        &mut self,
+        reservation: VirtualLayoutReservationId,
+    ) -> Result<PreparedBulkBufferPublication, KernelStatus> {
+        if self.slots.iter().any(|slot| match slot {
+            BufferSlot::BulkReserved {
+                reservation: found, ..
+            } => *found == reservation,
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { binding, .. },
+                ..
+            } => binding.provider_reservation == reservation,
+            _ => false,
+        }) {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        let slot = self
+            .slots
+            .iter()
+            .position(|slot| matches!(slot, BufferSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let generation = match self.slots[slot] {
+            BufferSlot::Vacant { next_generation } => next_generation,
+            _ => unreachable!("selected bulk Buffer slot must be vacant"),
+        };
+        let object = ObjectRef::new(HandleType::Buffer, slot as u32, generation)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let revocation = RawHandle::new(object.slot, object.generation, object.kind)
+            .map(|handle| RevocationStamp::new(handle.raw(), 1))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        self.slots[slot] = BufferSlot::BulkReserved {
+            generation,
+            reservation,
+        };
+        Ok(PreparedBulkBufferPublication {
+            slot,
+            generation,
+            reservation,
+            object,
+            revocation,
+        })
+    }
+
+    /// Runtime layout projection 已绑定 exact reserved Buffer 后的不可失败发布。
+    pub(crate) fn commit_bulk(
+        &mut self,
+        prepared: PreparedBulkBufferPublication,
+        binding: BulkBufferBinding,
+    ) -> ObjectRef {
+        assert_eq!(binding.provider_reservation, prepared.reservation);
+        assert!(matches!(
+            self.slots[prepared.slot],
+            BufferSlot::BulkReserved {
+                generation,
+                reservation,
+            } if generation == prepared.generation && reservation == prepared.reservation
+        ));
+        self.slots[prepared.slot] = BufferSlot::Live {
+            generation: prepared.generation,
+            contents: BufferContents::Bulk {
+                binding,
+                custody: BulkCustodyState::CallerOwned { next_sequence: 1 },
+            },
+            references: 1,
+            revocation: prepared.revocation,
+            terminal_revoked: false,
+        };
+        prepared.object
+    }
+
+    /// Projection 明确失败且尚无外部 effect 时，归还同 generation 的 invisible slot。
+    pub(crate) fn abort_bulk(&mut self, prepared: PreparedBulkBufferPublication) {
+        assert!(matches!(
+            self.slots[prepared.slot],
+            BufferSlot::BulkReserved {
+                generation,
+                reservation,
+            } if generation == prepared.generation && reservation == prepared.reservation
+        ));
+        self.slots[prepared.slot] = BufferSlot::Vacant {
+            next_generation: prepared.generation,
+        };
+    }
+
+    /// Host/mechanism helper：完整复用正式 reserve/commit primitive，不保留立即
+    /// allocate 的第二条 bulk publication 路径。
     pub(crate) fn create_bulk(
         &mut self,
         binding: BulkBufferBinding,
     ) -> Result<ObjectRef, KernelStatus> {
-        self.allocate(BufferContents::Bulk {
-            binding,
-            custody: BulkCustodyState::CallerOwned { next_sequence: 1 },
-        })
+        let prepared = self.reserve_bulk(binding.provider_reservation)?;
+        Ok(self.commit_bulk(prepared, binding))
     }
 
     pub(crate) fn bulk_custody_phase(
@@ -573,7 +761,10 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                 BulkCustodyState::Restored(_) => BulkBufferCustodyPhase::Restored,
             }),
             BufferSlot::Live { .. } => Err(KernelStatus::WrongHandleType),
-            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+            BufferSlot::DmaReserved { .. }
+            | BufferSlot::BulkReserved { .. }
+            | BufferSlot::Vacant { .. }
+            | BufferSlot::Retired => {
                 unreachable!()
             }
         }
@@ -616,7 +807,10 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                 ..
             } => (binding, revocation, custody, terminal_revoked),
             BufferSlot::Live { .. } => return Err(KernelStatus::WrongHandleType),
-            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+            BufferSlot::DmaReserved { .. }
+            | BufferSlot::BulkReserved { .. }
+            | BufferSlot::Vacant { .. }
+            | BufferSlot::Retired => {
                 unreachable!()
             }
         };
@@ -1115,7 +1309,10 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                 contents: BufferContents::Control { .. } | BufferContents::Bulk { .. },
                 ..
             } => Err(KernelStatus::WrongHandleType),
-            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+            BufferSlot::DmaReserved { .. }
+            | BufferSlot::BulkReserved { .. }
+            | BufferSlot::Vacant { .. }
+            | BufferSlot::Retired => {
                 unreachable!()
             }
         }
@@ -1133,7 +1330,10 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             BufferSlot::Live {
                 revocation: found, ..
             } => *found = revocation,
-            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+            BufferSlot::DmaReserved { .. }
+            | BufferSlot::BulkReserved { .. }
+            | BufferSlot::Vacant { .. }
+            | BufferSlot::Retired => {
                 unreachable!()
             }
         }
@@ -1167,7 +1367,10 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                 terminal_revoked,
                 ..
             } => (revocation, terminal_revoked),
-            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+            BufferSlot::DmaReserved { .. }
+            | BufferSlot::BulkReserved { .. }
+            | BufferSlot::Vacant { .. }
+            | BufferSlot::Retired => {
                 unreachable!()
             }
         };
@@ -1188,7 +1391,10 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         let slot = self.locate(object)?;
         match self.slots[slot] {
             BufferSlot::Live { references, .. } => Ok(references),
-            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+            BufferSlot::DmaReserved { .. }
+            | BufferSlot::BulkReserved { .. }
+            | BufferSlot::Vacant { .. }
+            | BufferSlot::Retired => {
                 unreachable!()
             }
         }
@@ -1205,8 +1411,10 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         match self.slots[slot] {
             BufferSlot::Live { generation, .. } if generation == object.generation => Ok(slot),
             BufferSlot::Vacant { next_generation: 1 }
-            | BufferSlot::DmaReserved { generation: 1, .. } => Err(KernelStatus::InvalidHandle),
+            | BufferSlot::DmaReserved { generation: 1, .. }
+            | BufferSlot::BulkReserved { generation: 1, .. } => Err(KernelStatus::InvalidHandle),
             BufferSlot::DmaReserved { .. }
+            | BufferSlot::BulkReserved { .. }
             | BufferSlot::Live { .. }
             | BufferSlot::Vacant { .. } => Err(KernelStatus::StaleHandle),
             BufferSlot::Retired => Err(KernelStatus::StaleHandle),
@@ -1239,7 +1447,10 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                 }
                 (*generation, *references == 0)
             }
-            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+            BufferSlot::DmaReserved { .. }
+            | BufferSlot::BulkReserved { .. }
+            | BufferSlot::Vacant { .. }
+            | BufferSlot::Retired => {
                 unreachable!()
             }
         };
@@ -1269,7 +1480,10 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
                 terminal_revoked: true,
                 ..
             } => Err(KernelStatus::OperationDenied),
-            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+            BufferSlot::DmaReserved { .. }
+            | BufferSlot::BulkReserved { .. }
+            | BufferSlot::Vacant { .. }
+            | BufferSlot::Retired => {
                 unreachable!()
             }
         }
@@ -1292,7 +1506,10 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
                 terminal_revoked: true,
                 ..
             } => Err(KernelStatus::OperationDenied),
-            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+            BufferSlot::DmaReserved { .. }
+            | BufferSlot::BulkReserved { .. }
+            | BufferSlot::Vacant { .. }
+            | BufferSlot::Retired => {
                 unreachable!()
             }
         }
@@ -1321,7 +1538,10 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
                 terminal_revoked: true,
                 ..
             } => Err(KernelStatus::OperationDenied),
-            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+            BufferSlot::DmaReserved { .. }
+            | BufferSlot::BulkReserved { .. }
+            | BufferSlot::Vacant { .. }
+            | BufferSlot::Retired => {
                 unreachable!()
             }
         }
@@ -1344,7 +1564,10 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
                 terminal_revoked: true,
                 ..
             } => Err(KernelStatus::OperationDenied),
-            BufferSlot::DmaReserved { .. } | BufferSlot::Vacant { .. } | BufferSlot::Retired => {
+            BufferSlot::DmaReserved { .. }
+            | BufferSlot::BulkReserved { .. }
+            | BufferSlot::Vacant { .. }
+            | BufferSlot::Retired => {
                 unreachable!()
             }
         }
@@ -1541,6 +1764,14 @@ mod tests {
         )
         .mappings[2]
             .expect("fixture TLS is one fully mapped RW+NX page");
+        let mut provider_mapping = owner_mapping;
+        provider_mapping.id = crate::lifecycle::MappingId::new(0x900).unwrap();
+        provider_mapping.generation = 3;
+        provider_mapping.base = 0x5000_0000;
+        provider_mapping.write = allow_write_transferred;
+        provider_mapping.alignment = vm::PAGE_SIZE;
+        provider_mapping.guard_low_size = 0;
+        provider_mapping.guard_high_size = 0;
         let binding = BulkBufferBinding::from_mm_authority(
             owner,
             owner_space,
@@ -1553,6 +1784,7 @@ mod tests {
             provider,
             provider_space,
             VirtualLayoutReservationId::new(0, 1).unwrap(),
+            provider_mapping,
             allow_read_borrowed,
             allow_write_transferred,
         )
@@ -1624,6 +1856,50 @@ mod tests {
         assert_eq!(binding.window_offset, 0);
         assert_eq!(binding.length, vm::PAGE_SIZE);
 
+        // Address uniqueness is per AddressSpace. Equal owner/provider GVA is valid and must
+        // not be rejected by a cross-process global-address assumption.
+        let mut same_gva_provider = binding.provider_mapping;
+        same_gva_provider.base = binding.owner_mapping.base;
+        assert!(BulkBufferBinding::from_mm_authority(
+            fixture.owner,
+            fixture.owner_space,
+            binding.owner_mapping,
+            0,
+            binding.length,
+            fixture.endpoint,
+            5,
+            fixture.publication,
+            fixture.provider,
+            fixture.provider_space,
+            binding.provider_reservation,
+            same_gva_provider,
+            true,
+            true,
+        )
+        .is_ok());
+
+        let mut forged_object_page = binding.provider_mapping;
+        forged_object_page.binding.object_page_base += 1;
+        assert_eq!(
+            BulkBufferBinding::from_mm_authority(
+                fixture.owner,
+                fixture.owner_space,
+                binding.owner_mapping,
+                0,
+                binding.length,
+                fixture.endpoint,
+                5,
+                fixture.publication,
+                fixture.provider,
+                fixture.provider_space,
+                binding.provider_reservation,
+                forged_object_page,
+                true,
+                true,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+
         let mut wrong_workspace = fixture.publication;
         wrong_workspace.workspace_id = [21, 0];
         assert_eq!(
@@ -1639,6 +1915,7 @@ mod tests {
                 fixture.provider,
                 fixture.provider_space,
                 binding.provider_reservation,
+                binding.provider_mapping,
                 true,
                 true,
             ),
@@ -1661,6 +1938,11 @@ mod tests {
                 fixture.provider,
                 fixture.provider_space,
                 binding.provider_reservation,
+                {
+                    let mut provider = binding.provider_mapping;
+                    provider.write = false;
+                    provider
+                },
                 true,
                 false,
             ),
@@ -1679,11 +1961,35 @@ mod tests {
                 fixture.provider,
                 fixture.provider_space,
                 binding.provider_reservation,
+                binding.provider_mapping,
                 true,
                 true,
             ),
             Err(KernelStatus::InvalidDescriptor)
         );
+    }
+
+    #[test]
+    fn bulk_buffer_reservation_is_invisible_unique_and_abort_reuses_exact_generation() {
+        let (binding, _) = bulk_binding(true, true);
+        let mut arena = Arena::new();
+        let first = arena.reserve_bulk(binding.provider_reservation).unwrap();
+        assert_eq!(
+            arena.reference_count(first.object()),
+            Err(KernelStatus::InvalidHandle)
+        );
+        assert_eq!(
+            arena.reserve_bulk(binding.provider_reservation).err(),
+            Some(KernelStatus::AlreadyCompleted)
+        );
+        let first_object = first.object();
+        arena.abort_bulk(first);
+
+        let retry = arena.reserve_bulk(binding.provider_reservation).unwrap();
+        assert_eq!(retry.object(), first_object);
+        let object = arena.commit_bulk(retry, binding);
+        assert_eq!(object, first_object);
+        assert_eq!(arena.reference_count(object), Ok(1));
     }
 
     #[test]

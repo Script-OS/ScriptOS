@@ -7,7 +7,9 @@
 //! 已有各自的 VS/HS authority composite seam，formal G-stage/MMIO private transport 也已闭合；
 //! IOMMU-or-bounce backend 与 production generation owner/trap adapter 尚未原子接线。
 
-use crate::buffer::{BufferArena, PreparedDmaWindowPublication};
+use crate::buffer::{
+    BufferArena, BulkBufferBinding, PreparedBulkBufferPublication, PreparedDmaWindowPublication,
+};
 use crate::capability::{ObjectAccess, ObjectRef};
 use crate::device::{
     DeviceAuthority, DeviceBinding, DeviceLeaseReceipt, DeviceObjectAccess, DeviceReclaimAccess,
@@ -17,7 +19,7 @@ use crate::lifecycle::LifecycleEpoch;
 use crate::wait::{WaitObjectAccess, WaitSourceId};
 use security::Deadline;
 use security::{RevocationStamp, Rights};
-use shared::kernel_abi::{HandleType, KernelStatus};
+use shared::kernel_abi::{HandleType, KernelStatus, VirtualLayoutReservationId};
 
 /// Typed object-router facet for the generation-local BootMonotonic Clock view. The caller
 /// supplies the one kernel-owned snapshot already used by the dispatch gate; implementations
@@ -111,6 +113,25 @@ impl<
 
     pub(crate) fn abort_dma_window(&mut self, prepared: PreparedDmaWindowPublication) {
         self.buffers.abort_dma_window(prepared);
+    }
+
+    pub(crate) fn reserve_bulk_buffer(
+        &mut self,
+        reservation: VirtualLayoutReservationId,
+    ) -> Result<PreparedBulkBufferPublication, KernelStatus> {
+        self.buffers.reserve_bulk(reservation)
+    }
+
+    pub(crate) fn commit_bulk_buffer(
+        &mut self,
+        prepared: PreparedBulkBufferPublication,
+        binding: BulkBufferBinding,
+    ) -> ObjectRef {
+        self.buffers.commit_bulk(prepared, binding)
+    }
+
+    pub(crate) fn abort_bulk_buffer(&mut self, prepared: PreparedBulkBufferPublication) {
+        self.buffers.abort_bulk(prepared);
     }
 
     pub(crate) fn buffer_available(&self) -> usize {

@@ -521,8 +521,12 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     activate/deactivate、D90和device mapping入口全部fail closed；identity绑定exact Buffer/Invocation/单调
     operation sequence。它关闭了多页PTE顺序提交被provider提前观察的执行窗口，但还没有形成mapping receipt。
     SMP必须以scheduler rendezvous保留同一lease语义，不能删除gate或把全局锁当成跨hart安全点。下一步仍是
-    lifecycle对两侧AddressSpace的统一runtime projection与多页VM composite；不能把page journal或execution
-    lease单独解释成PTE closure receipt。
+    lifecycle现已把原Device-only数组收束为唯一runtime layout ledger：Device/Bulk共享
+    `VirtualLayoutReservationId` slot/generation，bulk projection绑定exact invisible Buffer generation、
+    owner window和provider MappingRecord；相同identity跨用途重解释、provider区间重叠及两份Buffer消费
+    同一reservation均拒绝，且D90按owner/provider双侧查询。Buffer arena也已增加不可见reserve/commit/abort，
+    projection成功后的Live发布不再有失败边。下一步仍是多页VM composite；不能把page journal、execution
+    lease或`BulkReserved`单独解释成PTE closure receipt。
     在此之前formal bulk attachment继续fail closed；block Endpoint schema/真实artifact在该联合门之后形成。
 - **Depends on**：CORE-1、ABI-4。
 - **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、`docs/architecture/kernel/ipc.md` §2.16.3/6、`docs/architecture/kernel/time-and-entropy.md` §2.23.1 / D69/D70/D82/D83/D109。

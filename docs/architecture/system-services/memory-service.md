@@ -510,7 +510,7 @@ VirtualLayoutRegistry(AddressSpaceId, Generation)
 ├── heap reservations
 ├── ThreadStackReservation[]
 ├── shared mappings
-├── device virtual-range reservations
+├── runtime projections（device / MM-backed Buffer / typed shared window）
 └── guard / reserved gaps
 ```
 
@@ -534,11 +534,17 @@ stream v3 获得同一窗口和 layout generation；后续 code/heap/stack/share
 任何越过 seal window 的 range，即使该 range 当前没有 PTE、没有与初始 mapping 重叠。禁止让 MM、kernel
 或 machine profile 各自维护一份不相等的隐式用户地址上限。
 
+运行期投影不因用途不同而获得第二套地址或 identity 权威。Device MMIO、MM-backed Buffer provider
+window 和以后显式批准的 typed shared window 都必须由同一 per-AddressSpace
+`VirtualLayoutRegistry` 选择区间，并消费同一个 generation-wide runtime reservation slot 数组。
+`VirtualLayoutReservationId` 是 opaque `u64(slot+generation)`；同一 identity 只能有一个 purpose，
+绝不能同时存在 `DeviceReserved` 与 `BulkReserved`，也不得新增 `BufferLayoutReservationId` 或另一份
+平行数组。该整数不是 capability，不授予 PTE、MemoryObject、MMIO 或 Buffer 访问权。
+
 MMIO 的物理授权属于 Device/HiveBase，但它在用户 AddressSpace 中占用的虚拟区间不是布局例外。
-driver 只能向 SYSTEM MM 提交长度、对齐、属性和可选 placement hint；SYSTEM MM 在同一
-`VirtualLayoutRegistry` 中选择并登记 exact GVA，再通过既有AddressSpace mechanism建立kernel-projected
-reservation，返回opaque `u64`（slot+generation）的`VirtualLayoutReservationId`。该整数本身不是
-capability；只有同一current Process/AddressSpace、live DeviceHandle与kernel projection全等时才能消费。
+driver 只能向 SYSTEM MM 提交长度、对齐、属性和可选 placement hint；SYSTEM MM 在上述唯一 registry
+中选择并登记 exact GVA，再通过既有AddressSpace mechanism建立kernel-projected reservation。
+只有同一current Process/AddressSpace、live DeviceHandle与kernel projection全等时才能消费。
 M1中每个独立device window由MM策略强制保留一页低端guard和一页高端guard，driver不能在payload中
 关闭或缩小；kernel projection只覆盖实际window，guard继续由MM的唯一registry占位。placement使用的
 随机流必须来自MM认可的entropy来源，或明确记录为Degraded的系统策略，driver不能提交seed或quality。
@@ -553,6 +559,25 @@ reservation并令其进入 `Released`。正常 Unmap 必须把同一 reservation
 SYSTEM MM 观察 exact terminal fact并提交 acknowledgement 后，kernel才推进该slot generation并允许
 复用区间；ack回复丢失后的同generation重试幂等成功。该 identity 不是新 handle、
 不授权 MMIO/HPA/GPA，也不把普通 `MappingRecord<MemoryObject>` 冒充 device attachment。
+
+普通 MM-backed Buffer 使用同一 identity 空间，但投影内容不同：owner 侧必须已经存在一条 exact
+`MappingRecord<MemoryObject>`；SYSTEM MM 为 exact provider AddressSpace 生成另一条覆盖 Buffer window
+的 RW ceiling / NX `MappingRecord`，并将 owner window、provider record、Endpoint publication 与一个
+尚不可见的 exact Buffer ObjectRef 一次绑定为 `BulkReserved`。provider record 的 object/page offset、
+kind、security scope、workspace、content seal 和 charge 必须与 owner window 全等，MappingId/generation
+独立；跨 AddressSpace 可以选择相同 GVA，地址唯一性从来不是全系统条件。Buffer 只允许整页、有限页数，
+provider PTE 在 projection 时仍必须不存在。若同一 MemoryObject window 要给第二个 provider，MM 另铸
+Buffer view并取得另一 runtime reservation，不能改写既有记录的 target。
+
+Buffer ObjectRef 必须先在 generation-local Buffer arena 中进入不可见 `BulkReserved` 槽，再由 kernel
+projection绑定该 exact slot/generation；projection 成功以后 Buffer `Live` 提交不可失败。任何 HandleTable
+之外的创建期检查失败都必须使两份 reservation 一并 effect-free abort；不能先公开一个没有 runtime
+projection 的 Buffer，也不能让另一个 Buffer 消费该 projection。Buffer 进入 `Live` 后可以等待以后独立的
+IPC invocation；该 invocation 自己的 HandleTable 容量、Endpoint policy、resident page、PTE path 和 outer
+IPC 容量必须在它的 mapping/visibility commit 前完成预检，失败不销毁仍处于 caller-owned 的 Buffer。
+projection 一旦存在，就同时阻止 owner/provider AddressSpace 的 D90 reclaim，直到 Buffer terminal
+revocation、provider range release 与 SYSTEM MM ack 全部完成；一次普通 custody return 只恢复 caller
+ownership，不释放仍由该 Buffer generation 持有的 projection。
 
 MM本地reservation事务固定为：
 

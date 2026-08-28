@@ -39,6 +39,7 @@
 use core::{marker::PhantomData, mem::MaybeUninit};
 
 use crate::boot_generation_ledger::BootRootStartPlan;
+use crate::buffer::{BulkBufferBinding, PreparedBulkBufferPublication};
 use crate::capability::{
     commit_abort_initial_handles, commit_boot_initial_handles, dispatch_cap_invoke,
     for_each_staged_grant, map_grant_use_error, pin_boot_staged_start_permits,
@@ -766,14 +767,18 @@ impl ThreadSlot {
 /// C1 的 sealed AddressSpace 布局固定上限（实现参数，不属于 Native ABI）。
 pub const MAX_LAYOUT_MAPPINGS: usize = 8;
 
-/// C2 resource profile：一个 kernel authority 同时跟踪的 post-start device
-/// mappings，以及单次原子映射事务可覆盖的 4KiB 页数。二者是受
-/// BootGeneration 联合核算约束的机制 ceiling，不进入 Native ABI；当前值覆盖
-/// QEMU virtio 的单页 MMIO window。扩大 profile 必须同时核算页表 attachment
-/// ledger、HiveBase aperture 与 trap 栈预算。
-pub const PRODUCTION_DEVICE_PTE_MAPPINGS: usize =
+/// 一个 kernel authority 同时跟踪的 post-start SYSTEM MM runtime layout
+/// reservations。Device MMIO 与普通 MM-backed Buffer 必须共享这一 slot/generation
+/// 名字空间；它是 BootGeneration 联合核算的机制 ceiling，不进入 Native ABI。
+pub const PRODUCTION_RUNTIME_LAYOUT_RESERVATIONS: usize =
     shared::system_boot::MM_RUNTIME_LAYOUT_MAX_RESERVATIONS;
+/// 单次 Device MMIO 原子映射事务可覆盖的 4KiB 页数。当前值覆盖 QEMU virtio
+/// 的单页 window；扩大 profile 必须同时核算页表 attachment、HiveBase aperture
+/// 与 trap 栈预算。
 pub const MAX_DEVICE_MAPPING_PAGES: usize = 16;
+/// 单个 ordinary MM-backed Buffer view 的有界 4KiB 页数。它是 M1
+/// resource profile，不是 Native ABI 长度上限。
+pub const MAX_BULK_BUFFER_MAPPING_PAGES: usize = 16;
 
 /// MM backing 对象的 exact identity。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2172,10 +2177,8 @@ impl PreparedBulkAddressSpaceMutation {
     }
 }
 
-/// SYSTEM MM `VirtualLayoutRegistry` 的 generation-qualified kernel projection。
-/// 这里不做 placement，也不铸造 reservation identity；它只在 device composite
-/// 期间固定 exact AddressSpace generation/range/perms，并阻止 D90 或范围复用越过
-/// 尚未闭合的 VS/HS 事务。
+/// SYSTEM MM `VirtualLayoutRegistry` 的 generation-qualified Device projection。
+/// 这里不做 placement，也不铸造 reservation identity。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DeviceVirtualLayoutReservation {
     id: VirtualLayoutReservationId,
@@ -2183,6 +2186,82 @@ struct DeviceVirtualLayoutReservation {
     gva: u64,
     length: u64,
     writable: bool,
+}
+
+/// 普通 MM-backed Buffer 的 provider-side runtime projection。它与 exact Buffer
+/// generation 绑定；provider MappingRecord 是 SYSTEM MM placement 的 kernel-derived
+/// view，不是调用 payload 提交的地址或权限。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BulkVirtualLayoutReservation {
+    id: VirtualLayoutReservationId,
+    buffer: ObjectRef,
+    owner_space: AddressSpaceId,
+    owner_mapping: MappingRecord,
+    owner_window_offset: u64,
+    provider_space: AddressSpaceId,
+    provider_mapping: MappingRecord,
+}
+
+impl BulkVirtualLayoutReservation {
+    pub(crate) const fn buffer(self) -> ObjectRef {
+        self.buffer
+    }
+
+    pub(crate) const fn owner_space(self) -> AddressSpaceId {
+        self.owner_space
+    }
+
+    pub(crate) const fn owner_mapping(self) -> MappingRecord {
+        self.owner_mapping
+    }
+
+    pub(crate) const fn owner_window_offset(self) -> u64 {
+        self.owner_window_offset
+    }
+
+    pub(crate) const fn provider_space(self) -> AddressSpaceId {
+        self.provider_space
+    }
+
+    pub(crate) const fn provider_mapping(self) -> MappingRecord {
+        self.provider_mapping
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RuntimeVirtualLayoutReservation {
+    Device(DeviceVirtualLayoutReservation),
+    Bulk(BulkVirtualLayoutReservation),
+}
+
+impl RuntimeVirtualLayoutReservation {
+    const fn space(self) -> AddressSpaceId {
+        match self {
+            Self::Device(record) => record.space,
+            Self::Bulk(record) => record.provider_space,
+        }
+    }
+
+    const fn gva(self) -> u64 {
+        match self {
+            Self::Device(record) => record.gva,
+            Self::Bulk(record) => record.provider_mapping.base,
+        }
+    }
+
+    const fn length(self) -> u64 {
+        match self {
+            Self::Device(record) => record.length,
+            Self::Bulk(record) => record.provider_mapping.size,
+        }
+    }
+
+    fn touches_space(self, space: AddressSpaceId) -> bool {
+        match self {
+            Self::Device(record) => record.space == space,
+            Self::Bulk(record) => record.owner_space == space || record.provider_space == space,
+        }
+    }
 }
 
 /// AddressSpace authority 保存的 device-only PTE binding。它与初始
@@ -2196,10 +2275,10 @@ struct DeviceAddressMapping {
 }
 
 #[derive(Clone, Copy)]
-enum DeviceAddressMappingSlot {
+enum RuntimeAddressMappingSlot {
     Vacant {
         next_generation: u32,
-        last_release: Option<DeviceVirtualLayoutReservation>,
+        last_release: Option<RuntimeVirtualLayoutReservation>,
     },
     /// SYSTEM MM 已完成 placement，kernel 只保存 exact generation projection。
     DeviceReserved(DeviceVirtualLayoutReservation),
@@ -2210,13 +2289,15 @@ enum DeviceAddressMappingSlot {
     /// VS PTE 已撤下并完成 sfence；必须等 HiveBase HS unmap/hfence receipt
     /// 后才能删除 record、允许 AddressSpace D90 回收。
     DeviceClosing(DeviceAddressMapping),
-    /// Device attachment 与 HS aperture 已终止；SYSTEM MM 尚未确认观察，因此
-    /// reservation generation 和 AddressSpace D90 仍不可复用。
-    Released(DeviceVirtualLayoutReservation),
-    Retired(DeviceVirtualLayoutReservation),
+    /// SYSTEM MM 已投影并绑定 exact Buffer generation；provider PTE 尚未发布。
+    BulkReserved(BulkVirtualLayoutReservation),
+    /// 对应用途的 mapping/attachment 已终止；SYSTEM MM 尚未确认观察，因此
+    /// reservation generation、range 和 AddressSpace D90 仍不可复用。
+    Released(RuntimeVirtualLayoutReservation),
+    Retired(RuntimeVirtualLayoutReservation),
 }
 
-impl DeviceAddressMappingSlot {
+impl RuntimeAddressMappingSlot {
     const fn fresh() -> Self {
         Self::Vacant {
             next_generation: 1,
@@ -2224,12 +2305,18 @@ impl DeviceAddressMappingSlot {
         }
     }
 
-    const fn reservation(self) -> Option<DeviceVirtualLayoutReservation> {
+    const fn reservation(self) -> Option<RuntimeVirtualLayoutReservation> {
         match self {
-            Self::DeviceReserved(reservation) | Self::Released(reservation) => Some(reservation),
-            Self::Prepared(record) | Self::DeviceLive(record) | Self::DeviceClosing(record) => {
-                Some(record.reservation)
+            Self::DeviceReserved(reservation) => {
+                Some(RuntimeVirtualLayoutReservation::Device(reservation))
             }
+            Self::Prepared(record) | Self::DeviceLive(record) | Self::DeviceClosing(record) => {
+                Some(RuntimeVirtualLayoutReservation::Device(record.reservation))
+            }
+            Self::BulkReserved(reservation) => {
+                Some(RuntimeVirtualLayoutReservation::Bulk(reservation))
+            }
+            Self::Released(reservation) => Some(reservation),
             Self::Vacant { .. } | Self::Retired(_) => None,
         }
     }
@@ -2331,7 +2418,7 @@ pub struct StartCommitAuthority<
     tombstones: [SlotTombstone; PROCESSES],
     address_spaces: [AddressSpaceSlot; ADDRESS_SPACES],
     address_space_mutations: [AddressSpaceMutationSlot; ADDRESS_SPACES],
-    device_mappings: [DeviceAddressMappingSlot; PRODUCTION_DEVICE_PTE_MAPPINGS],
+    runtime_mappings: [RuntimeAddressMappingSlot; PRODUCTION_RUNTIME_LAYOUT_RESERVATIONS],
     authorities: [LaunchAuthoritySlot; AUTHORITIES],
     /// kernel authority 铸造的下一 lifecycle epoch。0 不使用；每次成功
     /// StartPrepare 消费一个，失败/abort/finalize 都不回收，防止旧 attachment
@@ -2395,8 +2482,9 @@ impl<
                 .write([AddressSpaceSlot::fresh(); ADDRESS_SPACES]);
             core::ptr::addr_of_mut!((*this).address_space_mutations)
                 .write([AddressSpaceMutationSlot::Idle; ADDRESS_SPACES]);
-            core::ptr::addr_of_mut!((*this).device_mappings)
-                .write([DeviceAddressMappingSlot::fresh(); PRODUCTION_DEVICE_PTE_MAPPINGS]);
+            core::ptr::addr_of_mut!((*this).runtime_mappings).write(
+                [RuntimeAddressMappingSlot::fresh(); PRODUCTION_RUNTIME_LAYOUT_RESERVATIONS],
+            );
             core::ptr::addr_of_mut!((*this).authorities)
                 .write([LaunchAuthoritySlot::fresh(); AUTHORITIES]);
             core::ptr::addr_of_mut!((*this).next_lifecycle_epoch).write(1);
@@ -5805,10 +5893,10 @@ impl<
             .filter(|_| termination.exit == exit)
             .ok_or(KernelStatus::StalePermit)?;
         if self
-            .device_mappings
+            .runtime_mappings
             .iter()
             .filter_map(|entry| entry.reservation())
-            .any(|record| record.space == address_space)
+            .any(|record| record.touches_space(address_space))
         {
             return Err(KernelStatus::OperationDenied);
         }
@@ -6336,6 +6424,162 @@ impl<
         }
     }
 
+    /// 将 SYSTEM MM 已选择的 provider MappingRecord 投影进唯一 runtime layout
+    /// ledger，并绑定一个尚不可见的 exact Buffer generation。此处不发布 PTE；
+    /// 成功后 caller 对 Buffer slot 的 commit 不再包含可失败步骤。
+    pub(crate) fn project_bulk_layout_reservation(
+        &mut self,
+        prepared_buffer: &PreparedBulkBufferPublication,
+        binding: BulkBufferBinding,
+    ) -> Result<BulkVirtualLayoutReservation, KernelStatus> {
+        if prepared_buffer.reservation() != binding.provider_reservation()
+            || prepared_buffer.object().kind != HandleType::Buffer
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let reservation = binding.provider_reservation();
+        let projection_slot = reservation.slot() as usize;
+        if projection_slot >= self.runtime_mappings.len() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let page_count = usize::try_from(binding.length() / vm::PAGE_SIZE)
+            .map_err(|_| KernelStatus::ResourceExhausted)?;
+        if page_count == 0 || page_count > MAX_BULK_BUFFER_MAPPING_PAGES {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        let record = BulkVirtualLayoutReservation {
+            id: reservation,
+            buffer: prepared_buffer.object(),
+            owner_space: binding.owner_space(),
+            owner_mapping: binding.owner_mapping(),
+            owner_window_offset: binding.window_offset(),
+            provider_space: binding.provider_space(),
+            provider_mapping: binding.provider_mapping(),
+        };
+        match self.runtime_mappings[projection_slot] {
+            RuntimeAddressMappingSlot::BulkReserved(found) if found == record => return Ok(found),
+            RuntimeAddressMappingSlot::Vacant {
+                next_generation, ..
+            } if next_generation == reservation.generation() => {}
+            RuntimeAddressMappingSlot::Vacant { .. } => return Err(KernelStatus::StaleHandle),
+            RuntimeAddressMappingSlot::Retired(_) => return Err(KernelStatus::ResourceExhausted),
+            _ => return Err(KernelStatus::AlreadyCompleted),
+        }
+
+        let owner_slot = self.locate_address_space(binding.owner_space())?;
+        let provider_slot = self.locate_address_space(binding.provider_space())?;
+        if owner_slot == provider_slot
+            || !matches!(
+                self.address_space_mutations[owner_slot],
+                AddressSpaceMutationSlot::Idle
+            )
+            || !matches!(
+                self.address_space_mutations[provider_slot],
+                AddressSpaceMutationSlot::Idle
+            )
+        {
+            return Err(KernelStatus::WouldBlock);
+        }
+        let (owner_root, owner_layout) = match self.address_spaces[owner_slot] {
+            AddressSpaceSlot::Live {
+                root,
+                layout,
+                process,
+                ..
+            } if process == binding.owner() => (root, layout),
+            AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        let (provider_root, provider_layout) = match self.address_spaces[provider_slot] {
+            AddressSpaceSlot::Live {
+                root,
+                layout,
+                process,
+                ..
+            } if process == binding.provider() => (root, layout),
+            AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        if !owner_layout
+            .mappings
+            .iter()
+            .any(|candidate| *candidate == Some(binding.owner_mapping()))
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.verify_record_pages(owner_root, &binding.owner_mapping())?;
+
+        let provider_mapping = binding.provider_mapping();
+        let provider_end = provider_mapping
+            .base
+            .checked_add(provider_mapping.size)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if provider_mapping.base < provider_layout.seal.layout_window_start
+            || provider_end > provider_layout.seal.layout_window_end
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let provider_range = (provider_mapping.base, provider_end);
+        for initial in provider_layout.mappings.iter().flatten() {
+            if initial.id == provider_mapping.id {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let guards = guard_ranges(initial)?;
+            let occupied = (
+                guards.0.map_or(initial.base, |guard| guard.0),
+                guards
+                    .1
+                    .map_or(initial.base + initial.size, |guard| guard.1),
+            );
+            if range_overlaps(provider_range, occupied) {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        for existing in self
+            .runtime_mappings
+            .iter()
+            .filter_map(|slot| slot.reservation())
+            .filter(|existing| existing.space() == binding.provider_space())
+        {
+            let existing_range = (existing.gva(), existing.gva() + existing.length());
+            if range_overlaps(provider_range, existing_range) {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        for gva in (provider_mapping.base..provider_end).step_by(vm::PAGE_SIZE as usize) {
+            if self
+                .vm
+                .query_perms(provider_root, gva)
+                .map_err(vm_status)?
+                .is_some()
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        self.runtime_mappings[projection_slot] = RuntimeAddressMappingSlot::BulkReserved(record);
+        Ok(record)
+    }
+
+    pub(crate) fn bulk_layout_reservation(
+        &self,
+        buffer: ObjectRef,
+        reservation: VirtualLayoutReservationId,
+    ) -> Result<BulkVirtualLayoutReservation, KernelStatus> {
+        let state = self
+            .runtime_mappings
+            .get(reservation.slot() as usize)
+            .copied()
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        match state {
+            RuntimeAddressMappingSlot::BulkReserved(record)
+                if record.id == reservation && record.buffer == buffer =>
+            {
+                Ok(record)
+            }
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
     /// 受信 SYSTEM MM adapter 把 `VirtualLayoutRegistry` 已完成 placement 的 exact
     /// device reservation 投影进 kernel。该入口不选择地址、不铸造 id，也不发布 PTE；普通
     /// Device CapInvoke 只能引用已经存在的投影。
@@ -6354,7 +6598,7 @@ impl<
             return Err(KernelStatus::ResourceExhausted);
         }
         let projection_slot = reservation.slot() as usize;
-        if projection_slot >= self.device_mappings.len() {
+        if projection_slot >= self.runtime_mappings.len() {
             return Err(KernelStatus::InvalidDescriptor);
         }
         let reservation_record = DeviceVirtualLayoutReservation {
@@ -6364,15 +6608,15 @@ impl<
             length,
             writable,
         };
-        match self.device_mappings[projection_slot] {
-            DeviceAddressMappingSlot::DeviceReserved(found) if found == reservation_record => {
+        match self.runtime_mappings[projection_slot] {
+            RuntimeAddressMappingSlot::DeviceReserved(found) if found == reservation_record => {
                 return Ok(())
             }
-            DeviceAddressMappingSlot::Vacant {
+            RuntimeAddressMappingSlot::Vacant {
                 next_generation, ..
             } if next_generation == reservation.generation() => {}
-            DeviceAddressMappingSlot::Vacant { .. } => return Err(KernelStatus::StaleHandle),
-            DeviceAddressMappingSlot::Retired(_) => return Err(KernelStatus::ResourceExhausted),
+            RuntimeAddressMappingSlot::Vacant { .. } => return Err(KernelStatus::StaleHandle),
+            RuntimeAddressMappingSlot::Retired(_) => return Err(KernelStatus::ResourceExhausted),
             _ => return Err(KernelStatus::AlreadyCompleted),
         }
 
@@ -6415,18 +6659,18 @@ impl<
             }
         }
         for existing in self
-            .device_mappings
+            .runtime_mappings
             .iter()
             .filter_map(|slot| slot.reservation())
-            .filter(|existing| existing.space == space)
+            .filter(|existing| existing.space() == space)
         {
-            let existing_range = (existing.gva, existing.gva + existing.length);
+            let existing_range = (existing.gva(), existing.gva() + existing.length());
             if range_overlaps(range, existing_range) {
                 return Err(KernelStatus::OperationDenied);
             }
         }
-        self.device_mappings[projection_slot] =
-            DeviceAddressMappingSlot::DeviceReserved(reservation_record);
+        self.runtime_mappings[projection_slot] =
+            RuntimeAddressMappingSlot::DeviceReserved(reservation_record);
         Ok(())
     }
 
@@ -6440,12 +6684,12 @@ impl<
     ) -> Result<MemoryControlDeviceLayoutObservation, KernelStatus> {
         let slot = reservation.slot() as usize;
         let state = self
-            .device_mappings
+            .runtime_mappings
             .get(slot)
             .copied()
             .ok_or(KernelStatus::InvalidDescriptor)?;
         let observation = match state {
-            DeviceAddressMappingSlot::DeviceReserved(found)
+            RuntimeAddressMappingSlot::DeviceReserved(found)
                 if found.id == reservation && found.space == space =>
             {
                 MemoryControlDeviceLayoutObservation::new(
@@ -6455,22 +6699,22 @@ impl<
                     None,
                 )
             }
-            DeviceAddressMappingSlot::Prepared(found)
+            RuntimeAddressMappingSlot::Prepared(found)
                 if found.reservation.id == reservation && found.reservation.space == space =>
             {
                 mapping_observation(MemoryControlDeviceLayoutPhase::Prepared, found)
             }
-            DeviceAddressMappingSlot::DeviceLive(found)
+            RuntimeAddressMappingSlot::DeviceLive(found)
                 if found.reservation.id == reservation && found.reservation.space == space =>
             {
                 mapping_observation(MemoryControlDeviceLayoutPhase::DeviceLive, found)
             }
-            DeviceAddressMappingSlot::DeviceClosing(found)
+            RuntimeAddressMappingSlot::DeviceClosing(found)
                 if found.reservation.id == reservation && found.reservation.space == space =>
             {
                 mapping_observation(MemoryControlDeviceLayoutPhase::DeviceClosing, found)
             }
-            DeviceAddressMappingSlot::Released(found)
+            RuntimeAddressMappingSlot::Released(RuntimeVirtualLayoutReservation::Device(found))
                 if found.id == reservation && found.space == space =>
             {
                 MemoryControlDeviceLayoutObservation::new(
@@ -6480,9 +6724,9 @@ impl<
                     None,
                 )
             }
-            DeviceAddressMappingSlot::Vacant {
+            RuntimeAddressMappingSlot::Vacant {
                 next_generation,
-                last_release: Some(found),
+                last_release: Some(RuntimeVirtualLayoutReservation::Device(found)),
             } if reservation.generation().checked_add(1) == Some(next_generation)
                 && found.id == reservation
                 && found.space == space =>
@@ -6494,7 +6738,7 @@ impl<
                     None,
                 )
             }
-            DeviceAddressMappingSlot::Retired(found)
+            RuntimeAddressMappingSlot::Retired(RuntimeVirtualLayoutReservation::Device(found))
                 if found.id == reservation && found.space == space =>
             {
                 MemoryControlDeviceLayoutObservation::new(
@@ -6518,32 +6762,34 @@ impl<
     ) -> Result<(), KernelStatus> {
         let slot = reservation.slot() as usize;
         let state = self
-            .device_mappings
+            .runtime_mappings
             .get(slot)
             .copied()
             .ok_or(KernelStatus::InvalidDescriptor)?;
         match state {
-            DeviceAddressMappingSlot::DeviceReserved(found)
+            RuntimeAddressMappingSlot::DeviceReserved(found)
                 if found.id == reservation && found.space == space =>
             {
-                self.device_mappings[slot] = DeviceAddressMappingSlot::Released(found);
+                self.runtime_mappings[slot] = RuntimeAddressMappingSlot::Released(
+                    RuntimeVirtualLayoutReservation::Device(found),
+                );
                 Ok(())
             }
-            DeviceAddressMappingSlot::Released(found)
+            RuntimeAddressMappingSlot::Released(RuntimeVirtualLayoutReservation::Device(found))
                 if found.id == reservation && found.space == space =>
             {
                 Ok(())
             }
-            DeviceAddressMappingSlot::Vacant {
+            RuntimeAddressMappingSlot::Vacant {
                 next_generation,
-                last_release: Some(found),
+                last_release: Some(RuntimeVirtualLayoutReservation::Device(found)),
             } if reservation.generation().checked_add(1) == Some(next_generation)
                 && found.id == reservation
                 && found.space == space =>
             {
                 Ok(())
             }
-            DeviceAddressMappingSlot::Retired(found)
+            RuntimeAddressMappingSlot::Retired(RuntimeVirtualLayoutReservation::Device(found))
                 if found.id == reservation && found.space == space =>
             {
                 Ok(())
@@ -6561,34 +6807,36 @@ impl<
     ) -> Result<(), KernelStatus> {
         let slot = reservation.slot() as usize;
         let state = self
-            .device_mappings
+            .runtime_mappings
             .get(slot)
             .copied()
             .ok_or(KernelStatus::InvalidDescriptor)?;
         match state {
-            DeviceAddressMappingSlot::Released(found)
+            RuntimeAddressMappingSlot::Released(RuntimeVirtualLayoutReservation::Device(found))
                 if found.id == reservation && found.space == space =>
             {
-                self.device_mappings[slot] = if reservation.generation() == u32::MAX {
-                    DeviceAddressMappingSlot::Retired(found)
+                self.runtime_mappings[slot] = if reservation.generation() == u32::MAX {
+                    RuntimeAddressMappingSlot::Retired(RuntimeVirtualLayoutReservation::Device(
+                        found,
+                    ))
                 } else {
-                    DeviceAddressMappingSlot::Vacant {
+                    RuntimeAddressMappingSlot::Vacant {
                         next_generation: reservation.generation() + 1,
-                        last_release: Some(found),
+                        last_release: Some(RuntimeVirtualLayoutReservation::Device(found)),
                     }
                 };
                 Ok(())
             }
-            DeviceAddressMappingSlot::Vacant {
+            RuntimeAddressMappingSlot::Vacant {
                 next_generation,
-                last_release: Some(found),
+                last_release: Some(RuntimeVirtualLayoutReservation::Device(found)),
             } if reservation.generation().checked_add(1) == Some(next_generation)
                 && found.id == reservation
                 && found.space == space =>
             {
                 Ok(())
             }
-            DeviceAddressMappingSlot::Retired(found)
+            RuntimeAddressMappingSlot::Retired(RuntimeVirtualLayoutReservation::Device(found))
                 if found.id == reservation && found.space == space =>
             {
                 Ok(())
@@ -6620,8 +6868,8 @@ impl<
             return Err(KernelStatus::ResourceExhausted);
         }
         let projection_slot = reservation.slot() as usize;
-        let reservation_record = match self.device_mappings.get(projection_slot).copied() {
-            Some(DeviceAddressMappingSlot::DeviceReserved(found))
+        let reservation_record = match self.runtime_mappings.get(projection_slot).copied() {
+            Some(RuntimeAddressMappingSlot::DeviceReserved(found))
                 if found.id == reservation
                     && found.space == space
                     && found.gva == gva
@@ -6688,7 +6936,7 @@ impl<
         }
         // VM reservations 全部成功后才发布 outer Prepared record；此前任何失败
         // 对设备 mapping ledger 都是零效果。
-        self.device_mappings[projection_slot] = DeviceAddressMappingSlot::Prepared(record);
+        self.runtime_mappings[projection_slot] = RuntimeAddressMappingSlot::Prepared(record);
         Ok(PreparedAddressSpaceDeviceMap {
             slot: projection_slot,
             record,
@@ -6705,8 +6953,8 @@ impl<
         gpa_base: u64,
     ) -> Result<ResolvedAddressSpaceDeviceMap, KernelStatus> {
         if !matches!(
-            self.device_mappings.get(prepared.slot),
-            Some(DeviceAddressMappingSlot::Prepared(record)) if *record == prepared.record
+            self.runtime_mappings.get(prepared.slot),
+            Some(RuntimeAddressMappingSlot::Prepared(record)) if *record == prepared.record
         ) {
             return Err(KernelStatus::StalePermit);
         }
@@ -6740,8 +6988,8 @@ impl<
     ) {
         assert_eq!(prepared.page_count, resolved.page_count);
         assert!(matches!(
-            self.device_mappings[prepared.slot],
-            DeviceAddressMappingSlot::Prepared(record) if record == prepared.record
+            self.runtime_mappings[prepared.slot],
+            RuntimeAddressMappingSlot::Prepared(record) if record == prepared.record
         ));
         let PreparedAddressSpaceDeviceMap {
             slot,
@@ -6757,7 +7005,7 @@ impl<
                 resolved_page.expect("every resolved device page must exist"),
             );
         }
-        self.device_mappings[slot] = DeviceAddressMappingSlot::DeviceLive(record);
+        self.runtime_mappings[slot] = RuntimeAddressMappingSlot::DeviceLive(record);
     }
 
     /// Device `AlreadyLive` retry must still join the exact SYSTEM MM projection rather than
@@ -6774,12 +7022,12 @@ impl<
         writable: bool,
     ) -> Result<(), KernelStatus> {
         let state = self
-            .device_mappings
+            .runtime_mappings
             .get(reservation.slot() as usize)
             .copied()
             .ok_or(KernelStatus::InvalidDescriptor)?;
         match state {
-            DeviceAddressMappingSlot::DeviceLive(record)
+            RuntimeAddressMappingSlot::DeviceLive(record)
                 if record.reservation
                     == (DeviceVirtualLayoutReservation {
                         id: reservation,
@@ -6804,8 +7052,8 @@ impl<
         prepared: PreparedAddressSpaceDeviceMap,
     ) {
         assert!(matches!(
-            self.device_mappings[prepared.slot],
-            DeviceAddressMappingSlot::Prepared(record) if record == prepared.record
+            self.runtime_mappings[prepared.slot],
+            RuntimeAddressMappingSlot::Prepared(record) if record == prepared.record
         ));
         for prepared_page in prepared
             .pages
@@ -6815,8 +7063,8 @@ impl<
         {
             self.vm.abort_prepared_device_map(prepared_page);
         }
-        self.device_mappings[prepared.slot] =
-            DeviceAddressMappingSlot::DeviceReserved(prepared.record.reservation);
+        self.runtime_mappings[prepared.slot] =
+            RuntimeAddressMappingSlot::DeviceReserved(prepared.record.reservation);
     }
 
     /// Effect-free revoke preflight. Live/Frozen AddressSpaces both allow detach; Frozen blocks new
@@ -6849,12 +7097,12 @@ impl<
         };
         let slot = reservation.slot() as usize;
         let state = self
-            .device_mappings
+            .runtime_mappings
             .get(slot)
             .copied()
             .ok_or(KernelStatus::InvalidDescriptor)?;
         let record = match state {
-            DeviceAddressMappingSlot::DeviceLive(record)
+            RuntimeAddressMappingSlot::DeviceLive(record)
                 if record.reservation.id == reservation
                     && record.reservation.space == space
                     && record.attachment == attachment
@@ -6862,7 +7110,7 @@ impl<
             {
                 record
             }
-            DeviceAddressMappingSlot::DeviceClosing(record)
+            RuntimeAddressMappingSlot::DeviceClosing(record)
                 if record.reservation.id == reservation
                     && record.reservation.space == space
                     && record.attachment == attachment
@@ -6905,14 +7153,14 @@ impl<
         let PreparedAddressSpaceDeviceDetach { slot, record, root } = prepared;
         let Some(root) = root else {
             assert!(matches!(
-                self.device_mappings[slot],
-                DeviceAddressMappingSlot::DeviceClosing(found) if found == record
+                self.runtime_mappings[slot],
+                RuntimeAddressMappingSlot::DeviceClosing(found) if found == record
             ));
             return DeviceClosingAddressSpaceDeviceMap { slot, record };
         };
         assert!(matches!(
-            self.device_mappings[slot],
-            DeviceAddressMappingSlot::DeviceLive(found) if found == record
+            self.runtime_mappings[slot],
+            RuntimeAddressMappingSlot::DeviceLive(found) if found == record
         ));
         for step in 0..record.reservation.length / vm::PAGE_SIZE {
             let va = record.reservation.gva + step * vm::PAGE_SIZE;
@@ -6920,7 +7168,7 @@ impl<
                 .unmap_device_4k(root, va, record.owner)
                 .expect("full device leaf preflight fixed every detach target");
         }
-        self.device_mappings[slot] = DeviceAddressMappingSlot::DeviceClosing(record);
+        self.runtime_mappings[slot] = RuntimeAddressMappingSlot::DeviceClosing(record);
         DeviceClosingAddressSpaceDeviceMap { slot, record }
     }
 
@@ -6931,11 +7179,12 @@ impl<
         detached: DeviceClosingAddressSpaceDeviceMap,
     ) {
         assert!(matches!(
-            self.device_mappings.get(detached.slot),
-            Some(DeviceAddressMappingSlot::DeviceClosing(record)) if *record == detached.record
+            self.runtime_mappings.get(detached.slot),
+            Some(RuntimeAddressMappingSlot::DeviceClosing(record)) if *record == detached.record
         ));
-        self.device_mappings[detached.slot] =
-            DeviceAddressMappingSlot::Released(detached.record.reservation);
+        self.runtime_mappings[detached.slot] = RuntimeAddressMappingSlot::Released(
+            RuntimeVirtualLayoutReservation::Device(detached.record.reservation),
+        );
     }
 
     /// 测试 fixture：按 SealedLayout 真实化铸造（Building 逐 record 装
@@ -10863,10 +11112,10 @@ impl<
         // 都是尚未由 SYSTEM MM 完成观察确认的外部事务。尤其 DeviceClosing/Released
         // 已无 PTE，不能依赖页表遍历发现。
         if self
-            .device_mappings
+            .runtime_mappings
             .iter()
             .filter_map(|slot| slot.reservation())
-            .any(|record| record.space == space)
+            .any(|record| record.touches_space(space))
         {
             return Err(KernelStatus::OperationDenied);
         }
@@ -16571,6 +16820,126 @@ mod tests {
             )
             .unwrap();
         auth.release_bulk_address_space_mutation(prepared);
+    }
+
+    #[test]
+    fn runtime_layout_slot_is_shared_by_device_and_exact_reserved_bulk_buffer() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let (owner, _, _, _) = live(&mut auth);
+        let (provider, _, _, _) = live(&mut auth);
+        let owner_space = auth.start_fact(owner).unwrap().address_space;
+        let provider_space = auth.start_fact(provider).unwrap().address_space;
+        let owner_layout = match auth.address_spaces[owner_space.slot as usize] {
+            AddressSpaceSlot::Live { layout, .. } => layout,
+            _ => unreachable!(),
+        };
+        let provider_layout = match auth.address_spaces[provider_space.slot as usize] {
+            AddressSpaceSlot::Live { layout, .. } => layout,
+            _ => unreachable!(),
+        };
+        let owner_mapping = owner_layout.mappings[2].expect("fixture TLS is fully resident RW+NX");
+        let provider_base = (provider_layout.seal.layout_window_start
+            ..provider_layout.seal.layout_window_end)
+            .step_by(vm::PAGE_SIZE as usize)
+            .find(|base| {
+                let range = (*base, *base + owner_mapping.size);
+                provider_layout.mappings.iter().flatten().all(|record| {
+                    let guards = guard_ranges(record).unwrap();
+                    let occupied = (
+                        guards.0.map_or(record.base, |guard| guard.0),
+                        guards.1.map_or(record.base + record.size, |guard| guard.1),
+                    );
+                    !range_overlaps(range, occupied)
+                })
+            })
+            .expect("fixture layout must retain one runtime page");
+        let mut provider_mapping = owner_mapping;
+        provider_mapping.id = MappingId::new(0x900).unwrap();
+        provider_mapping.generation = 3;
+        provider_mapping.base = provider_base;
+        provider_mapping.write = true;
+        provider_mapping.alignment = vm::PAGE_SIZE;
+        provider_mapping.guard_low_size = 0;
+        provider_mapping.guard_high_size = 0;
+
+        let publication = crate::endpoint::EndpointPublication {
+            package_instance_id: [30, 0],
+            workspace_id: [20, 0],
+            interface_id: [0x4242, 0],
+            interface_revision: 1,
+            operation_set_id: 2,
+            invocation_policy_id: 3,
+        };
+        let reservation = VirtualLayoutReservationId::new(0, 1).unwrap();
+        let binding = BulkBufferBinding::from_mm_authority(
+            owner,
+            owner_space,
+            owner_mapping,
+            0,
+            owner_mapping.size,
+            object(HandleType::Endpoint, 12, 1),
+            5,
+            publication,
+            provider,
+            provider_space,
+            reservation,
+            provider_mapping,
+            true,
+            true,
+        )
+        .unwrap();
+        let mut buffers = crate::buffer::BufferArena::<2, 64>::new();
+        let prepared_buffer = buffers.reserve_bulk(reservation).unwrap();
+        let projected = auth
+            .project_bulk_layout_reservation(&prepared_buffer, binding)
+            .unwrap();
+        assert_eq!(projected.buffer(), prepared_buffer.object());
+        assert_eq!(projected.owner_space(), owner_space);
+        assert_eq!(projected.owner_mapping(), owner_mapping);
+        assert_eq!(projected.owner_window_offset(), 0);
+        assert_eq!(projected.provider_space(), provider_space);
+        assert_eq!(projected.provider_mapping(), provider_mapping);
+        assert_eq!(
+            auth.bulk_layout_reservation(prepared_buffer.object(), reservation),
+            Ok(projected)
+        );
+        assert_eq!(
+            auth.preflight_reclaim_address_space(owner_space, &TestResidentPageLifecycle),
+            Err(KernelStatus::OperationDenied),
+            "bulk projection must pin its owner AddressSpace generation"
+        );
+        assert_eq!(
+            auth.preflight_reclaim_address_space(provider_space, &TestResidentPageLifecycle),
+            Err(KernelStatus::OperationDenied),
+            "bulk projection must pin its provider AddressSpace generation"
+        );
+
+        // One slot/generation has exactly one purpose. Device cannot reinterpret the bulk
+        // reservation, and another runtime slot cannot overlap its provider range.
+        assert_eq!(
+            auth.project_device_layout_reservation(
+                provider_space,
+                reservation,
+                provider_mapping.base,
+                provider_mapping.size,
+                false,
+            ),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        assert_eq!(
+            auth.project_device_layout_reservation(
+                provider_space,
+                VirtualLayoutReservationId::new(1, 1).unwrap(),
+                provider_mapping.base,
+                provider_mapping.size,
+                false,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let buffer = buffers.commit_bulk(prepared_buffer, binding);
+        assert_eq!(buffer, projected.buffer());
+        assert_eq!(buffers.reference_count(buffer), Ok(1));
     }
 
     #[test]

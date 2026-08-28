@@ -989,7 +989,9 @@ handle 而不关闭旧映射，会让 `WriteTransferred` 仍可被 sender 写入
 
 1. Buffer 由 SYSTEM MM 从 exact MemoryObject window 铸造时，先绑定当前 owner、允许的 Endpoint
    publication、exact provider Process/AddressSpace，以及 provider 侧一个尚未公开的 transfer
-   reservation。调用 payload 不能提交 provider、地址或 MappingRecord；
+   reservation。Device 与 Buffer 共用同一 `VirtualLayoutReservationId` slot/generation 空间；同一
+   identity 不能被另一用途解释。Buffer ObjectRef 先做不可见容量预留，随后才与两侧 MappingRecord
+   原子绑定；调用 payload 不能提交 provider、地址或 MappingRecord；
 2. invocation attachment Prepare 同时预留 target handle slot 与 custody journal，但不改 PTE、不发布
    provider handle；对象 generation、window、两侧 mapping generation、endpoint publication、deadline、
    revocation 和 charge 任一不一致都在此阶段零副作用拒绝；
@@ -1055,8 +1057,10 @@ WriteTransferred/Returned 状态机、mapping revoke 和资源计费；不能为
 inline storage 而增加第二种公开 Buffer handle 或恢复 SharedMutable 默认语义。当前 arena 已具备
 single-target MM projection 与 generation-local custody journal，resident authority 已具备逐页
 custody journal，lifecycle/VM 也已具备双 AddressSpace M1 execution lease；三者仍是彼此分离的
-host-tested mechanism，尚未形成 SYSTEM MM runtime projection、多页 mapping closure 和 IPC outer
-gate。因此 formal attachment 仍须 fail closed，不能把“ledger/lease 已存在”解释为 bulk data plane
+host-tested mechanism。kernel runtime layout ledger 现已统一 Device/Bulk reservation 名字空间，
+并能把 exact invisible Buffer generation、owner window 与 provider MappingRecord 记录为
+`BulkReserved`；尚未形成多页 mapping closure 和 IPC outer gate。因此 formal attachment 仍须 fail
+closed，不能把“ledger/lease 已存在”解释为 bulk data plane
 已可用。Buffer 仍不提供 WaitSource。
 
 控制 Buffer 的引导入口固定为 Native ABI v4 `ProcessSelf::SnapshotControlBuffer`，不新增
