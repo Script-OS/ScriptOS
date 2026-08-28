@@ -1042,6 +1042,13 @@ pub struct ResidentAttachment {
     pub(crate) charge_owner: ChargeOwner,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ResidentBulkCustody {
+    owner: ResidentAttachment,
+    provider: ResidentAttachment,
+    mode: PageShareMode,
+}
+
 #[derive(Clone, Copy)]
 enum ResidentPageSlot<const ATTACHMENTS: usize> {
     Vacant {
@@ -1107,6 +1114,10 @@ enum ResidentPageSlot<const ATTACHMENTS: usize> {
         /// 已由上层 composite 消费。
         dma_pin_prepared: Option<DmaPinId>,
         dma_pin: Option<DmaPinId>,
+        /// 普通 install/release/DMA pin 不能越过 MM-backed Buffer 的 live custody。
+        /// 该 journal 只保存 exact attachment identities；PTE/TLB相位由 lifecycle/VM
+        /// 与 Buffer generation 的同一 outer transaction 保存。
+        bulk_custody: Option<ResidentBulkCustody>,
         private_owner: Option<AddressSpaceId>,
         attachments: [Option<ResidentAttachment>; ATTACHMENTS],
     },
@@ -1379,6 +1390,52 @@ pub struct PreparedResidentRelease {
     generation: u32,
     attachment_index: usize,
     attachment: ResidentAttachment,
+}
+
+/// MM-backed Buffer publication 对一页 resident attachment 的线性计划。
+/// prepare 只占住 page-authority mutation 位，不改变任何 attachment；outer gate
+/// 完成 owner PTE restriction/unmap 后才能 commit，并必须在 provider PTE 的 V 位
+/// 发布以前完成。token 不可复制，不能跨 mutation gate 保存。
+#[must_use = "prepared bulk resident custody must commit or abort before PTE publication"]
+pub(crate) struct PreparedResidentBulkPublication {
+    page_slot: usize,
+    generation: u32,
+    authorization_epoch: u32,
+    claims: ResidentPageClaims,
+    resolved: vm::ResolvedResidentPage,
+    owner_attachment_index: usize,
+    provider_attachment_index: usize,
+    owner_attachment: ResidentAttachment,
+    provider_attachment: ResidentAttachment,
+    mode: PageShareMode,
+}
+
+impl PreparedResidentBulkPublication {
+    pub(crate) const fn resolved(&self) -> vm::ResolvedResidentPage {
+        self.resolved
+    }
+}
+
+/// provider PTE closure 后，把 resident attachment 精确恢复给 owner 的线性计划。
+/// prepare 不改变 attachment；commit 必须先于 owner PTE 重新发布。
+#[must_use = "prepared bulk resident return must commit or abort before owner PTE restoration"]
+pub(crate) struct PreparedResidentBulkReturn {
+    page_slot: usize,
+    generation: u32,
+    authorization_epoch: u32,
+    claims: ResidentPageClaims,
+    resolved: vm::ResolvedResidentPage,
+    owner_attachment_index: usize,
+    provider_attachment_index: usize,
+    owner_attachment: ResidentAttachment,
+    provider_attachment: ResidentAttachment,
+    mode: PageShareMode,
+}
+
+impl PreparedResidentBulkReturn {
+    pub(crate) const fn resolved(&self) -> vm::ResolvedResidentPage {
+        self.resolved
+    }
 }
 
 impl PreparedResidentRelease {
@@ -2198,6 +2255,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             install_prepared: false,
             dma_pin_prepared: None,
             dma_pin: None,
+            bulk_custody: None,
             private_owner: None,
             attachments: [None; ATTACHMENTS],
         };
@@ -2353,6 +2411,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             install_prepared: false,
             dma_pin_prepared: None,
             dma_pin: None,
+            bulk_custody: None,
             private_owner: None,
             attachments: [None; ATTACHMENTS],
         };
@@ -2372,6 +2431,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             authorization_epoch,
             claims,
             install_prepared,
+            bulk_custody,
             ..
         }) = self.pages.get(slot)
         else {
@@ -2380,6 +2440,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         if *generation != page.generation_for_authority()
             || *authorization_epoch == u32::MAX
             || *install_prepared
+            || bulk_custody.is_some()
         {
             return Err(KernelStatus::StaleHandle);
         }
@@ -2449,6 +2510,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             claims,
             resolved,
             install_prepared,
+            bulk_custody,
             private_owner,
             attachments,
             ..
@@ -2478,7 +2540,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         {
             return Err(KernelStatus::OperationDenied);
         }
-        if *install_prepared {
+        if *install_prepared || bulk_custody.is_some() {
             return Err(KernelStatus::AlreadyCompleted);
         }
         if request.charge_owner.workspace != request.expected_workspace {
@@ -2704,6 +2766,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         let Some(ResidentPageSlot::Live {
             generation,
             install_prepared,
+            bulk_custody,
             attachments,
             ..
         }) = self.pages.get(page_slot)
@@ -2713,7 +2776,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         if *generation != page.generation_for_authority() {
             return Err(KernelStatus::StaleHandle);
         }
-        if *install_prepared {
+        if *install_prepared || bulk_custody.is_some() {
             return Err(KernelStatus::OperationDenied);
         }
         let Some(attachment_index) = attachments
@@ -2745,6 +2808,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         let Some(ResidentPageSlot::Live {
             generation,
             install_prepared,
+            bulk_custody,
             attachments,
             ..
         }) = self.pages.get(page_slot)
@@ -2754,7 +2818,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         if *generation != page.generation_for_authority() {
             return Err(KernelStatus::StaleHandle);
         }
-        if *install_prepared {
+        if *install_prepared || bulk_custody.is_some() {
             return Err(KernelStatus::OperationDenied);
         }
         let mut matches = attachments.iter().enumerate().filter(|(_, item)| {
@@ -2791,6 +2855,400 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             Some(prepared.attachment)
         );
         attachments[prepared.attachment_index] = None;
+    }
+
+    /// MM-backed Buffer 的resident half。调用方必须从同一 lifecycle projection传入
+    /// owner/provider MappingRecord；本authority仍按自己的live claims和exact owner
+    /// attachment逐项重查。任何别名、DMA pin或并发install都在PTE mutation前拒绝。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_bulk_publication(
+        &mut self,
+        page: vm::ResidentPageId,
+        owner_space: AddressSpaceId,
+        owner_record: MappingRecord,
+        owner_gva: u64,
+        provider_space: AddressSpaceId,
+        provider_record: MappingRecord,
+        provider_gva: u64,
+        mode: PageShareMode,
+    ) -> Result<PreparedResidentBulkPublication, KernelStatus> {
+        let (owner_attachment, provider_attachment, object_page_index) = bulk_resident_attachments(
+            owner_space,
+            owner_record,
+            owner_gva,
+            provider_space,
+            provider_record,
+            provider_gva,
+            mode,
+        )?;
+        let page_slot = page.slot_for_authority() as usize;
+        let Some(ResidentPageSlot::Live {
+            generation,
+            authorization_epoch,
+            claims,
+            resolved,
+            install_prepared,
+            dma_pin_prepared,
+            dma_pin,
+            bulk_custody,
+            private_owner,
+            attachments,
+            ..
+        }) = self.pages.get(page_slot).copied()
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if generation != page.generation_for_authority() {
+            return Err(KernelStatus::StaleHandle);
+        }
+        if authorization_epoch == u32::MAX
+            || install_prepared
+            || dma_pin_prepared.is_some()
+            || dma_pin.is_some()
+            || bulk_custody.is_some()
+            || claims.object != owner_record.binding.object
+            || claims.object_page_index != object_page_index
+            || claims.share != owner_record.binding.share
+            || claims.security_scope != owner_record.binding.security_scope
+            || claims.workspace != owner_record.binding.workspace
+            || (mode == PageShareMode::WriteTransferred
+                && claims.source == ResidentPageSource::VerifiedImmutable)
+            || (claims.share == PageShareMode::Private && private_owner != Some(owner_space))
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let mut owner_matches = attachments
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.is_some_and(|attachment| attachment == owner_attachment));
+        let Some((owner_attachment_index, _)) = owner_matches.next() else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        if owner_matches.next().is_some() || attachments.iter().flatten().count() != 1 {
+            // 任一额外alias都可能保留写权限；不能只冻结调用方报告的那一张mapping。
+            return Err(KernelStatus::OperationDenied);
+        }
+        let provider_attachment_index = match mode {
+            PageShareMode::ReadBorrowed => attachments
+                .iter()
+                .position(Option::is_none)
+                .ok_or(KernelStatus::ResourceExhausted)?,
+            PageShareMode::WriteTransferred => owner_attachment_index,
+            PageShareMode::Private => return Err(KernelStatus::InvalidDescriptor),
+        };
+        let ResidentPageSlot::Live {
+            generation: current_generation,
+            authorization_epoch: current_authorization_epoch,
+            claims: current_claims,
+            install_prepared: current_install_prepared,
+            bulk_custody: current_bulk_custody,
+            attachments: current_attachments,
+            ..
+        } = &mut self.pages[page_slot]
+        else {
+            unreachable!("bulk publication preflight fixed a live resident page")
+        };
+        assert_eq!(*current_generation, generation);
+        assert_eq!(*current_authorization_epoch, authorization_epoch);
+        assert_eq!(*current_claims, claims);
+        assert!(!*current_install_prepared);
+        assert!(current_bulk_custody.is_none());
+        assert_eq!(*current_attachments, attachments);
+        *current_install_prepared = true;
+        Ok(PreparedResidentBulkPublication {
+            page_slot,
+            generation,
+            authorization_epoch,
+            claims,
+            resolved,
+            owner_attachment_index,
+            provider_attachment_index,
+            owner_attachment,
+            provider_attachment,
+            mode,
+        })
+    }
+
+    pub(crate) fn abort_bulk_publication(&mut self, prepared: PreparedResidentBulkPublication) {
+        let ResidentPageSlot::Live {
+            generation,
+            authorization_epoch,
+            claims,
+            install_prepared,
+            bulk_custody,
+            attachments,
+            ..
+        } = &mut self.pages[prepared.page_slot]
+        else {
+            unreachable!("bulk publication abort requires its exact live page")
+        };
+        assert_eq!(*generation, prepared.generation);
+        assert_eq!(*authorization_epoch, prepared.authorization_epoch);
+        assert_eq!(*claims, prepared.claims);
+        assert!(*install_prepared);
+        assert!(bulk_custody.is_none());
+        assert_eq!(
+            attachments[prepared.owner_attachment_index],
+            Some(prepared.owner_attachment)
+        );
+        if prepared.mode == PageShareMode::ReadBorrowed {
+            assert!(attachments[prepared.provider_attachment_index].is_none());
+        }
+        *install_prepared = false;
+    }
+
+    /// owner PTE已经按mode完成restriction/unmap后调用，provider PTE尚未发布。
+    /// attachment先于PTE V位发布，避免硬件观察到没有resident owner的leaf。
+    pub(crate) fn commit_bulk_publication(
+        &mut self,
+        prepared: PreparedResidentBulkPublication,
+    ) -> vm::ResolvedResidentPage {
+        let ResidentPageSlot::Live {
+            generation,
+            authorization_epoch,
+            claims,
+            install_prepared,
+            dma_pin_prepared,
+            dma_pin,
+            bulk_custody,
+            attachments,
+            ..
+        } = &mut self.pages[prepared.page_slot]
+        else {
+            unreachable!("bulk publication commit requires its exact live page")
+        };
+        assert_eq!(*generation, prepared.generation);
+        assert_eq!(*authorization_epoch, prepared.authorization_epoch);
+        assert_eq!(*claims, prepared.claims);
+        assert!(*install_prepared);
+        assert!(dma_pin_prepared.is_none() && dma_pin.is_none());
+        assert!(bulk_custody.is_none());
+        assert_eq!(
+            attachments[prepared.owner_attachment_index],
+            Some(prepared.owner_attachment)
+        );
+        match prepared.mode {
+            PageShareMode::ReadBorrowed => {
+                assert!(attachments[prepared.provider_attachment_index].is_none());
+                attachments[prepared.provider_attachment_index] =
+                    Some(prepared.provider_attachment);
+            }
+            PageShareMode::WriteTransferred => {
+                assert_eq!(
+                    prepared.provider_attachment_index,
+                    prepared.owner_attachment_index
+                );
+                attachments[prepared.owner_attachment_index] = Some(prepared.provider_attachment);
+            }
+            PageShareMode::Private => unreachable!("bulk prepare rejects Private mode"),
+        }
+        *bulk_custody = Some(ResidentBulkCustody {
+            owner: prepared.owner_attachment,
+            provider: prepared.provider_attachment,
+            mode: prepared.mode,
+        });
+        *install_prepared = false;
+        *authorization_epoch = authorization_epoch
+            .checked_add(1)
+            .expect("bulk preflight rejected terminal authorization epoch");
+        prepared.resolved
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_bulk_return(
+        &mut self,
+        page: vm::ResidentPageId,
+        owner_space: AddressSpaceId,
+        owner_record: MappingRecord,
+        owner_gva: u64,
+        provider_space: AddressSpaceId,
+        provider_record: MappingRecord,
+        provider_gva: u64,
+        mode: PageShareMode,
+    ) -> Result<PreparedResidentBulkReturn, KernelStatus> {
+        let (owner_attachment, provider_attachment, object_page_index) = bulk_resident_attachments(
+            owner_space,
+            owner_record,
+            owner_gva,
+            provider_space,
+            provider_record,
+            provider_gva,
+            mode,
+        )?;
+        let page_slot = page.slot_for_authority() as usize;
+        let Some(ResidentPageSlot::Live {
+            generation,
+            authorization_epoch,
+            claims,
+            resolved,
+            install_prepared,
+            dma_pin_prepared,
+            dma_pin,
+            bulk_custody,
+            attachments,
+            ..
+        }) = self.pages.get(page_slot).copied()
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if generation != page.generation_for_authority() {
+            return Err(KernelStatus::StaleHandle);
+        }
+        let expected_custody = ResidentBulkCustody {
+            owner: owner_attachment,
+            provider: provider_attachment,
+            mode,
+        };
+        if authorization_epoch == u32::MAX
+            || install_prepared
+            || dma_pin_prepared.is_some()
+            || dma_pin.is_some()
+            || bulk_custody != Some(expected_custody)
+            || claims.object != owner_record.binding.object
+            || claims.object_page_index != object_page_index
+            || claims.share != owner_record.binding.share
+            || claims.security_scope != owner_record.binding.security_scope
+            || claims.workspace != owner_record.binding.workspace
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let provider_attachment_index = attachments
+            .iter()
+            .position(|item| *item == Some(provider_attachment))
+            .ok_or(KernelStatus::OperationDenied)?;
+        let owner_attachment_index = match mode {
+            PageShareMode::ReadBorrowed => attachments
+                .iter()
+                .position(|item| *item == Some(owner_attachment))
+                .filter(|owner| *owner != provider_attachment_index)
+                .ok_or(KernelStatus::OperationDenied)?,
+            PageShareMode::WriteTransferred => provider_attachment_index,
+            PageShareMode::Private => return Err(KernelStatus::InvalidDescriptor),
+        };
+        let expected_count = if mode == PageShareMode::ReadBorrowed {
+            2
+        } else {
+            1
+        };
+        if attachments.iter().flatten().count() != expected_count {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let ResidentPageSlot::Live {
+            install_prepared: current_install_prepared,
+            bulk_custody: current_bulk_custody,
+            attachments: current_attachments,
+            ..
+        } = &mut self.pages[page_slot]
+        else {
+            unreachable!("bulk return preflight fixed a live resident page")
+        };
+        assert!(!*current_install_prepared);
+        assert_eq!(*current_bulk_custody, Some(expected_custody));
+        assert_eq!(*current_attachments, attachments);
+        *current_install_prepared = true;
+        Ok(PreparedResidentBulkReturn {
+            page_slot,
+            generation,
+            authorization_epoch,
+            claims,
+            resolved,
+            owner_attachment_index,
+            provider_attachment_index,
+            owner_attachment,
+            provider_attachment,
+            mode,
+        })
+    }
+
+    pub(crate) fn abort_bulk_return(&mut self, prepared: PreparedResidentBulkReturn) {
+        let ResidentPageSlot::Live {
+            generation,
+            authorization_epoch,
+            claims,
+            install_prepared,
+            bulk_custody,
+            attachments,
+            ..
+        } = &mut self.pages[prepared.page_slot]
+        else {
+            unreachable!("bulk return abort requires its exact live page")
+        };
+        assert_eq!(*generation, prepared.generation);
+        assert_eq!(*authorization_epoch, prepared.authorization_epoch);
+        assert_eq!(*claims, prepared.claims);
+        assert!(*install_prepared);
+        assert_eq!(
+            *bulk_custody,
+            Some(ResidentBulkCustody {
+                owner: prepared.owner_attachment,
+                provider: prepared.provider_attachment,
+                mode: prepared.mode,
+            })
+        );
+        assert_eq!(
+            attachments[prepared.provider_attachment_index],
+            Some(prepared.provider_attachment)
+        );
+        *install_prepared = false;
+    }
+
+    /// provider PTE已撤销并shootdown后调用；WriteTransferred随后才能重新发布
+    /// owner PTE，ReadBorrowed则随后恢复owner原权限。
+    pub(crate) fn commit_bulk_return(
+        &mut self,
+        prepared: PreparedResidentBulkReturn,
+    ) -> vm::ResolvedResidentPage {
+        let ResidentPageSlot::Live {
+            generation,
+            authorization_epoch,
+            claims,
+            install_prepared,
+            bulk_custody,
+            attachments,
+            ..
+        } = &mut self.pages[prepared.page_slot]
+        else {
+            unreachable!("bulk return commit requires its exact live page")
+        };
+        assert_eq!(*generation, prepared.generation);
+        assert_eq!(*authorization_epoch, prepared.authorization_epoch);
+        assert_eq!(*claims, prepared.claims);
+        assert!(*install_prepared);
+        assert_eq!(
+            *bulk_custody,
+            Some(ResidentBulkCustody {
+                owner: prepared.owner_attachment,
+                provider: prepared.provider_attachment,
+                mode: prepared.mode,
+            })
+        );
+        assert_eq!(
+            attachments[prepared.provider_attachment_index],
+            Some(prepared.provider_attachment)
+        );
+        match prepared.mode {
+            PageShareMode::ReadBorrowed => {
+                assert_eq!(
+                    attachments[prepared.owner_attachment_index],
+                    Some(prepared.owner_attachment)
+                );
+                attachments[prepared.provider_attachment_index] = None;
+            }
+            PageShareMode::WriteTransferred => {
+                assert_eq!(
+                    prepared.provider_attachment_index,
+                    prepared.owner_attachment_index
+                );
+                attachments[prepared.owner_attachment_index] = Some(prepared.owner_attachment);
+            }
+            PageShareMode::Private => unreachable!("bulk prepare rejects Private mode"),
+        }
+        *bulk_custody = None;
+        *install_prepared = false;
+        *authorization_epoch = authorization_epoch
+            .checked_add(1)
+            .expect("bulk return preflight rejected terminal authorization epoch");
+        prepared.resolved
     }
 
     /// SYSTEM MM 已固定 object window 后，resident authority 只按自己的 live
@@ -2836,6 +3294,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 install_prepared,
                 dma_pin_prepared,
                 dma_pin,
+                bulk_custody,
                 ..
             }) = self.pages.get(page_slot)
             else {
@@ -2856,6 +3315,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 || *install_prepared
                 || dma_pin_prepared.is_some()
                 || dma_pin.is_some()
+                || bulk_custody.is_some()
             {
                 return Err(KernelStatus::OperationDenied);
             }
@@ -2932,6 +3392,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 install_prepared,
                 dma_pin_prepared,
                 dma_pin,
+                bulk_custody,
                 ..
             }) = self.pages.get(page_slot)
             else {
@@ -2952,6 +3413,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 || *install_prepared
                 || *dma_pin_prepared != Some(pin)
                 || dma_pin.is_some()
+                || bulk_custody.is_some()
             {
                 return Err(KernelStatus::OperationDenied);
             }
@@ -3043,6 +3505,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 install_prepared,
                 dma_pin_prepared,
                 dma_pin,
+                bulk_custody,
                 ..
             }) = self.pages.get(page_slot)
             else {
@@ -3052,6 +3515,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 || *install_prepared
                 || dma_pin_prepared.is_some()
                 || *dma_pin != Some(pin)
+                || bulk_custody.is_some()
             {
                 return Err(KernelStatus::OperationDenied);
             }
@@ -3107,6 +3571,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             install_prepared,
             dma_pin_prepared,
             dma_pin,
+            bulk_custody,
             attachments,
             ..
         }) = self.pages.get(page_slot)
@@ -3122,6 +3587,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         if *install_prepared
             || dma_pin_prepared.is_some()
             || dma_pin.is_some()
+            || bulk_custody.is_some()
             || attachments.iter().any(Option::is_some)
         {
             return Err(KernelStatus::OperationDenied);
@@ -3147,6 +3613,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             backing_operation,
             dma_pin_prepared,
             dma_pin,
+            bulk_custody,
             attachments,
             ..
         } = &self.pages[prepared.page_slot]
@@ -3159,6 +3626,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         assert_eq!(scrubbed.backing_operation, prepared.backing_operation);
         assert!(dma_pin_prepared.is_none());
         assert!(dma_pin.is_none());
+        assert!(bulk_custody.is_none());
         assert!(attachments.iter().all(Option::is_none));
         self.pages[prepared.page_slot] = match prepared.next_generation {
             Some(next_generation) => ResidentPageSlot::Vacant { next_generation },
@@ -3303,6 +3771,96 @@ impl ResidentInstallRequest {
             charge_owner: request.charge_owner,
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bulk_resident_attachments(
+    owner_space: AddressSpaceId,
+    owner_record: MappingRecord,
+    owner_gva: u64,
+    provider_space: AddressSpaceId,
+    provider_record: MappingRecord,
+    provider_gva: u64,
+    mode: PageShareMode,
+) -> Result<(ResidentAttachment, ResidentAttachment, u64), KernelStatus> {
+    if mode == PageShareMode::Private
+        || owner_space == provider_space
+        || owner_record.id == provider_record.id
+        || owner_record.generation == 0
+        || provider_record.generation == 0
+        || !owner_record.read
+        || owner_record.execute
+        || !provider_record.read
+        || provider_record.execute
+        || provider_record.write != (mode == PageShareMode::WriteTransferred)
+        || (mode == PageShareMode::WriteTransferred && !owner_record.write)
+        || owner_record.binding.object != provider_record.binding.object
+        || owner_record.binding.kind != provider_record.binding.kind
+        || owner_record.binding.share != provider_record.binding.share
+        || owner_record.binding.security_scope != provider_record.binding.security_scope
+        || owner_record.binding.workspace != provider_record.binding.workspace
+        || owner_record.content_sealed != provider_record.content_sealed
+        || owner_record.charge_owner.workspace != owner_record.binding.workspace
+        || provider_record.charge_owner.workspace != provider_record.binding.workspace
+        || !matches!(
+            provider_record.initial_population,
+            crate::lifecycle::InitialMappingPopulation::FullyMapped
+        )
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    vm::validate_page_range(owner_record.base, owner_record.size)
+        .map_err(|_| KernelStatus::InvalidDescriptor)?;
+    vm::validate_page_range(provider_record.base, provider_record.size)
+        .map_err(|_| KernelStatus::InvalidDescriptor)?;
+    if owner_gva & (vm::PAGE_SIZE - 1) != 0 || provider_gva & (vm::PAGE_SIZE - 1) != 0 {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let owner_end = owner_record
+        .base
+        .checked_add(owner_record.size)
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    let provider_end = provider_record
+        .base
+        .checked_add(provider_record.size)
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    if owner_gva < owner_record.base
+        || owner_gva >= owner_end
+        || provider_gva < provider_record.base
+        || provider_gva >= provider_end
+    {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let owner_object_page = owner_record
+        .binding
+        .object_page_base
+        .checked_add((owner_gva - owner_record.base) / vm::PAGE_SIZE)
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    let provider_object_page = provider_record
+        .binding
+        .object_page_base
+        .checked_add((provider_gva - provider_record.base) / vm::PAGE_SIZE)
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    if owner_object_page != provider_object_page {
+        return Err(KernelStatus::OperationDenied);
+    }
+    Ok((
+        ResidentAttachment {
+            address_space: owner_space,
+            mapping: owner_record.id,
+            mapping_epoch: owner_record.generation,
+            gva: owner_gva,
+            charge_owner: owner_record.charge_owner,
+        },
+        ResidentAttachment {
+            address_space: provider_space,
+            mapping: provider_record.id,
+            mapping_epoch: provider_record.generation,
+            gva: provider_gva,
+            charge_owner: provider_record.charge_owner,
+        },
+        owner_object_page,
+    ))
 }
 
 impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageLifecycle
@@ -5334,6 +5892,70 @@ mod tests {
         }
     }
 
+    fn bulk_record(
+        view: KernelMappingView,
+        mapping: u64,
+        generation: u32,
+        base: u64,
+        write: bool,
+    ) -> MappingRecord {
+        MappingRecord {
+            id: MappingId::new(mapping).unwrap(),
+            generation,
+            binding: crate::lifecycle::MappingObjectBinding {
+                object: view.object,
+                object_page_base: view.object_page_base,
+                kind: view.kind,
+                share: view.share,
+                security_scope: view.security_scope,
+                workspace: view.workspace,
+            },
+            charge_owner: view.charge_owner,
+            read: true,
+            write,
+            execute: false,
+            content_sealed: false,
+            base,
+            size: PAGE,
+            initial_population: crate::lifecycle::InitialMappingPopulation::FullyMapped,
+            alignment: PAGE,
+            guard_low_size: 0,
+            guard_high_size: 0,
+        }
+    }
+
+    fn installed_private_bulk_page() -> (
+        ResidentPageAuthority<1, 3>,
+        vm::ResolvedResidentPage,
+        MappingRecord,
+    ) {
+        let mut pages = ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let view = stack_view();
+        let owner_record = bulk_record(view, 700, 4, STACK_BASE, true);
+        let receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_1000_0000,
+            ResidentPageSource::FreshExclusiveUninitialized,
+            71,
+        )
+        .unwrap();
+        let (resolved, _) = pages
+            .register_backing(
+                receipt,
+                view.object,
+                view.object_page_base,
+                view.share,
+                view.security_scope,
+            )
+            .unwrap();
+        let prepared = pages
+            .prepare_initial_install(resolved, space_id(), owner_record, owner_record.base)
+            .unwrap();
+        pages.commit_fault_install(prepared);
+        (pages, resolved, owner_record)
+    }
+
     #[test]
     fn boot_resident_is_uninstallable_until_typed_seal_receipt_commits() {
         let mut pages: ResidentPageAuthority<1, 1> =
@@ -5777,6 +6399,164 @@ mod tests {
         assert!(matches!(
             pages.prepare_fault_install(&foreign),
             Err(KernelStatus::OperationDenied | KernelStatus::StaleHandle)
+        ));
+    }
+
+    #[test]
+    fn bulk_resident_custody_is_exact_linear_and_blocks_ambient_page_operations() {
+        let provider_space = AddressSpaceId::new(1, 1).unwrap();
+
+        for mode in [PageShareMode::ReadBorrowed, PageShareMode::WriteTransferred] {
+            let (mut pages, resolved, owner_record) = installed_private_bulk_page();
+            let page = resolved.resident_id();
+            let provider_record = bulk_record(
+                stack_view(),
+                701,
+                9,
+                0x5000_0000,
+                mode == PageShareMode::WriteTransferred,
+            );
+            let prepared = pages
+                .prepare_bulk_publication(
+                    page,
+                    space_id(),
+                    owner_record,
+                    owner_record.base,
+                    provider_space,
+                    provider_record,
+                    provider_record.base,
+                    mode,
+                )
+                .unwrap();
+            assert_eq!(prepared.resolved(), resolved);
+            assert_eq!(pages.attachment_count(page), 1);
+            assert_eq!(
+                pages.authorize_install(page),
+                Err(KernelStatus::StaleHandle)
+            );
+            pages.abort_bulk_publication(prepared);
+            assert!(pages.authorize_install(page).is_ok());
+
+            let prepared = pages
+                .prepare_bulk_publication(
+                    page,
+                    space_id(),
+                    owner_record,
+                    owner_record.base,
+                    provider_space,
+                    provider_record,
+                    provider_record.base,
+                    mode,
+                )
+                .unwrap();
+            assert_eq!(pages.commit_bulk_publication(prepared), resolved);
+            assert_eq!(
+                pages.attachment_count(page),
+                if mode == PageShareMode::ReadBorrowed {
+                    2
+                } else {
+                    1
+                }
+            );
+            assert_eq!(
+                pages.authorize_install(page),
+                Err(KernelStatus::StaleHandle)
+            );
+            assert!(matches!(
+                pages.prepare_release_at(page, space_id(), owner_record.base),
+                Err(KernelStatus::OperationDenied)
+            ));
+            assert!(matches!(
+                pages.prepare_dma_pin(
+                    DmaPinId {
+                        slot: 0,
+                        generation: 1,
+                    },
+                    owner_record.binding.object,
+                    owner_record.binding.object_page_base,
+                    owner_record.binding.workspace,
+                    owner_record.binding.security_scope,
+                    owner_record.binding.share,
+                    &[resolved],
+                ),
+                Err(KernelStatus::OperationDenied)
+            ));
+
+            let returning = pages
+                .prepare_bulk_return(
+                    page,
+                    space_id(),
+                    owner_record,
+                    owner_record.base,
+                    provider_space,
+                    provider_record,
+                    provider_record.base,
+                    mode,
+                )
+                .unwrap();
+            assert_eq!(returning.resolved(), resolved);
+            pages.abort_bulk_return(returning);
+            let returning = pages
+                .prepare_bulk_return(
+                    page,
+                    space_id(),
+                    owner_record,
+                    owner_record.base,
+                    provider_space,
+                    provider_record,
+                    provider_record.base,
+                    mode,
+                )
+                .unwrap();
+            assert_eq!(pages.commit_bulk_return(returning), resolved);
+            assert_eq!(pages.attachment_count(page), 1);
+            assert!(pages.authorize_install(page).is_ok());
+            assert!(pages
+                .prepare_release_at(page, space_id(), owner_record.base)
+                .is_ok());
+        }
+    }
+
+    #[test]
+    fn bulk_resident_custody_rejects_aliases_and_forged_provider_projection() {
+        let (mut pages, resolved, owner_record) = installed_private_bulk_page();
+        let page = resolved.resident_id();
+        let provider_space = AddressSpaceId::new(1, 1).unwrap();
+        let mut provider_record = bulk_record(stack_view(), 701, 9, 0x5000_0000, false);
+        provider_record.binding.object_page_base = 1;
+        assert!(matches!(
+            pages.prepare_bulk_publication(
+                page,
+                space_id(),
+                owner_record,
+                owner_record.base,
+                provider_space,
+                provider_record,
+                provider_record.base,
+                PageShareMode::ReadBorrowed,
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+
+        let alias = bulk_record(stack_view(), 702, 5, STACK_BASE + 2 * PAGE, true);
+        let alias_install = pages
+            .prepare_initial_install(resolved, space_id(), alias, alias.base)
+            .unwrap();
+        pages.commit_fault_install(alias_install);
+        assert_eq!(pages.attachment_count(page), 2);
+        let provider_record = bulk_record(stack_view(), 701, 9, 0x5000_0000, false);
+        assert!(matches!(
+            pages.prepare_bulk_publication(
+                page,
+                space_id(),
+                owner_record,
+                owner_record.base,
+                provider_space,
+                provider_record,
+                provider_record.base,
+                PageShareMode::ReadBorrowed,
+            ),
+            Err(KernelStatus::OperationDenied)
         ));
     }
 

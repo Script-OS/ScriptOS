@@ -237,6 +237,17 @@ exact AddressSpace generation，普通 unmap 后也不解除；`ReadBorrowed` �
 可有多个有界 attachment；`WriteTransferred` 同时只能有一个 attachment。跨地址空间
 复用 private bytes 必须销毁旧 page identity，不能重新 mint 一个 handle 绕过 owner。
 
+MM-backed Buffer custody是上述普通install规则之上的受信、短生命周期例外，不是把Private
+page改名为Shared。publication prepare必须逐页证明当前只有Buffer声明的exact owner attachment，
+没有同AS alias、其它AS attachment、DMA pin或并发install；任一额外alias都可能保留写权限，整批
+事务必须在第一项PTE effect以前拒绝。ReadBorrowed commit保留owner attachment并增加exact RO
+provider attachment；WriteTransferred commit在owner PTE撤销后把唯一attachment线性替换为provider。
+两者都保存page-local custody journal并推进install authorization epoch，因此普通install、release、
+pin、recycle和旧resident handle在custody期间全部fail closed。return在provider PTE撤销后执行逆变换：
+ReadBorrowed删除provider attachment，WriteTransferred把同一槽替换回owner；随后owner PTE才可恢复。
+这份journal不替代Buffer/Invocation相位，也不保存PTE真值，只阻止其它page-authority入口越过live
+custody。
+
 页回收顺序固定为：阻止新 install → 清 PTE → 完成所有 hart 的 TLB closure → 释放
 全部 exact attachment → HiveBase 撤销旧 backing operation 并整页 scrub → 返回绑定
 exact ResidentPageId generation 与旧 operation 的 `ScrubbedResidentReceipt` → kernel

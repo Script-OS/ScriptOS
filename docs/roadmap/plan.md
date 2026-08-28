@@ -513,7 +513,11 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     生成绑定逐页resident identity与exact-hart shootdown的opaque receipt，再与generic handle reservation和
     IPC Invocation visibility组成唯一outer gate。作为该closure的第一项机械前置，VM resident protect现已与
     map/unmap一致收束为move-only Prepare/Commit/Abort：prepare只占住exact leaf并保持原PTE，整批预检失败可
-    无shootdown回滚，commit才改权限并完成exact-hart closure；ordinary protect不再保留即时PTE旁路。
+    无shootdown回滚，commit才改权限并完成exact-hart closure；ordinary protect不再保留即时PTE旁路。resident
+    page authority也已增加同一页的custody journal：publication逐页要求exact owner是唯一attachment且无DMA/
+    并发install，ReadBorrowed增加provider attachment，WriteTransferred线性替换owner；return再逆转，期间普通
+    install/release/pin/recycle和旧authorization全部fail closed。下一步仍是lifecycle对两侧AddressSpace的统一
+    runtime projection与多页VM composite；不能把page journal单独解释成PTE closure receipt。
     在此之前formal bulk attachment继续fail closed；block Endpoint schema/真实artifact在该联合门之后形成。
 - **Depends on**：CORE-1、ABI-4。
 - **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、`docs/architecture/kernel/ipc.md` §2.16.3/6、`docs/architecture/kernel/time-and-entropy.md` §2.23.1 / D69/D70/D82/D83/D109。
