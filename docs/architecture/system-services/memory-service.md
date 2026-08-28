@@ -1566,8 +1566,14 @@ prepare，provider-current execution fact再驱动mapping return，之后才撤r
 Invocation仍绑定bulk generation，必须在首个effect前fail closed；不得由generic IPC替SYSTEM MM/lifecycle
 代签mapping closure。owner-current Cancel与exact deadline的host-testable mechanism已使用同一return
 primitive；deadline的`Quiescent`投影只在独占lifecycle/VM gate内构造，且由VM active-set零值与双mutation
-slot复核/占用，不接受外部bool或hart mask。production dispatcher/timer driver以及provider-death/D90尚未
-接线时仍保持安全阻断；这不是允许后台异步补偿的过渡语义。
+slot复核/占用，不接受外部bool或hart mask。provider-death/D90现也复用这一primitive：D90先冻结provider
+AddressSpace，Endpoint单调进入Closing，之后每个短事务最多归还一份Invocation的bulk mapping。
+quiescent mapping return接受exact Live或Frozen AddressSpace，但仍要求两侧VM active set都为零；Current
+投影绝不接受Frozen。这样多个bulk Invocation不会为了同时占同一provider mutation slot而死锁，也不需要
+增加即时unmap旁路。最终IPC receipt只有在全部Invocation terminal、request BorrowScope为空、bulk journal
+已回CallerOwned且Closing Endpoint的FIFO reference全部释放后才能形成。当前这是host-testable D90
+mechanism；production dispatcher/timer driver、D90 coordinator与scheduler rendezvous尚未接线，generic
+bulk入口继续fail closed；这不是允许后台异步补偿的过渡语义。
 
 return 的 mapping 顺序不因终止原因改变。正常 Reply 由 provider-current trap 执行，caller cancel 可由
 owner-current trap 执行，deadline/provider death/D90 只有在 owner/provider 两侧都 inactive 时才能从

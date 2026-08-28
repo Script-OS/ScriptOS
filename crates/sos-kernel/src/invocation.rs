@@ -1503,6 +1503,51 @@ impl<
         Ok(())
     }
 
+    /// Effect-free terminal plan for one exact provider-owned Invocation. D90 uses this narrow
+    /// form because bulk mapping return may have to progress one Invocation at a time while the
+    /// provider Endpoint set is already closed to new work.
+    pub(crate) fn prepare_provider_dead(
+        &self,
+        object: ObjectRef,
+        provider: ObjectRef,
+        now: Deadline,
+    ) -> Result<PreparedInvocationTerminal, KernelStatus> {
+        validate_typed_ref(provider, HandleType::Process)?;
+        let live = *self.locate(object)?;
+        if live.provider != provider {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if live.state != InvocationState::Pending {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        self.prepare_terminal(
+            object,
+            InvocationResult::transport(KernelStatus::ProviderDead),
+            now,
+        )
+    }
+
+    pub(crate) fn next_pending_provider_invocation(
+        &self,
+        provider: ObjectRef,
+    ) -> Result<Option<ObjectRef>, KernelStatus> {
+        validate_typed_ref(provider, HandleType::Process)?;
+        for (slot, state) in self.arena.slots.iter().enumerate() {
+            let InvocationSlot::Live(live) = state else {
+                continue;
+            };
+            if live.provider != provider || live.state != InvocationState::Pending {
+                continue;
+            }
+            return Ok(ObjectRef::new(
+                HandleType::Invocation,
+                slot as u32,
+                live.generation,
+            ));
+        }
+        Ok(None)
+    }
+
     pub(crate) fn commit_provider_died(
         &mut self,
         provider: ObjectRef,

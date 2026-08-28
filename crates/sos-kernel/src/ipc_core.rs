@@ -603,6 +603,23 @@ impl PreparedExpireAttempt {
     }
 }
 
+/// One exact ProviderDead terminal prepared after D90 has closed the provider to new execution.
+/// Endpoint closure is durable and may span retries; this token keeps one Invocation Pending until
+/// its request scope and any MM-backed bulk projection have been returned.
+#[must_use = "a prepared provider-death Invocation must commit inside one IPC/D90 gate"]
+pub(crate) struct PreparedProviderDeadAttempt {
+    invocation: ObjectRef,
+    terminal: PreparedInvocationTerminal,
+    request_release: Option<PreparedRequestAttachmentRelease>,
+    preterminal_committed: bool,
+}
+
+impl PreparedProviderDeadAttempt {
+    pub(crate) const fn invocation(&self) -> ObjectRef {
+        self.invocation
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct TakeResultCommit {
     pub result: InvocationResult,
@@ -3004,6 +3021,178 @@ impl<
         Ok((expired, wakes))
     }
 
+    /// Monotonic first half of provider death. All still-open Endpoints are changed to Closing in
+    /// one preflighted gate, so no new Invoke/Receive can race later per-Invocation cleanup. Their
+    /// queue references remain retained until [`Self::finish_provider_death`].
+    pub(crate) fn begin_provider_death(
+        &mut self,
+        provider: ObjectRef,
+    ) -> Result<(usize, WakeBatch<THREADS>), KernelStatus> {
+        validate_process(provider)?;
+        let (endpoints, endpoint_count) =
+            EndpointAuthority::new(self.endpoints, self.waits).provider_endpoints(provider)?;
+        for endpoint in endpoints[..endpoint_count].iter().flatten() {
+            EndpointAuthority::new(self.endpoints, self.waits)
+                .preflight_provider_died(*endpoint, provider)?;
+        }
+        let mut wakes = WakeBatch::new();
+        for endpoint in endpoints[..endpoint_count].iter().flatten() {
+            wakes.extend(
+                EndpointAuthority::new(self.endpoints, self.waits)
+                    .begin_provider_death(*endpoint, provider)
+                    .expect("provider-death preflight fixed every Endpoint and WaitSource"),
+            );
+        }
+        Ok((endpoint_count, wakes))
+    }
+
+    pub(crate) fn next_pending_provider_invocation(
+        &mut self,
+        provider: ObjectRef,
+    ) -> Result<Option<ObjectRef>, KernelStatus> {
+        InvocationAuthority::new(self.invocations, self.waits)
+            .next_pending_provider_invocation(provider)
+    }
+
+    pub(crate) fn prepare_provider_dead_attempt<const PROVIDER_HANDLES: usize>(
+        &mut self,
+        provider_table: &HandleTable<PROVIDER_HANDLES>,
+        provider: ObjectRef,
+        invocation: ObjectRef,
+        now: Deadline,
+    ) -> Result<PreparedProviderDeadAttempt, KernelStatus> {
+        let request = InvocationAuthority::new(self.invocations, self.waits).request(invocation)?;
+        let terminal = InvocationAuthority::new(self.invocations, self.waits)
+            .prepare_provider_dead(invocation, provider, now)?;
+        let request_release = if request.attachment_count != 0 {
+            Some(preflight_release_request_attachments(
+                provider_table,
+                invocation,
+            )?)
+        } else {
+            None
+        };
+        Ok(PreparedProviderDeadAttempt {
+            invocation,
+            terminal,
+            request_release,
+            preterminal_committed: false,
+        })
+    }
+
+    pub(crate) fn commit_provider_dead_preterminal<
+        O: ObjectAccess,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        prepared: &mut PreparedProviderDeadAttempt,
+    ) {
+        assert!(!prepared.preterminal_committed);
+        if let Some(release) = prepared.request_release.take() {
+            debug_assert_eq!(release.invocation(), prepared.invocation);
+            let mut objects = IpcObjectRouter {
+                endpoints: self.endpoints,
+                invocations: self.invocations,
+                replies: self.replies,
+                waits: self.waits,
+                external: external_objects,
+            };
+            commit_release_request_attachments(provider_table, release, &mut objects);
+        }
+        prepared.preterminal_committed = true;
+    }
+
+    pub(crate) fn commit_provider_dead_terminal(
+        &mut self,
+        prepared: PreparedProviderDeadAttempt,
+    ) -> WakeBatch<THREADS> {
+        assert!(prepared.preterminal_committed);
+        debug_assert_eq!(prepared.terminal.object(), prepared.invocation);
+        InvocationAuthority::new(self.invocations, self.waits).commit_terminal(prepared.terminal)
+    }
+
+    /// Close every retained dead-Endpoint queue reference and mint the opaque D90 receipt. This
+    /// final half refuses any Pending Invocation, residual request BorrowScope or live bulk
+    /// projection before the first effect; therefore `IpcReclaimReceipt` still proves the whole
+    /// Endpoint+Invocation+request-scope post-condition rather than merely Endpoint invalidation.
+    pub(crate) fn finish_provider_death<O: ObjectAccess, const PROVIDER_HANDLES: usize>(
+        &mut self,
+        provider: ObjectRef,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        external_objects: &mut O,
+    ) -> Result<IpcProviderDeath<THREADS>, KernelStatus> {
+        validate_process(provider)?;
+        if InvocationAuthority::new(self.invocations, self.waits)
+            .next_pending_provider_invocation(provider)?
+            .is_some()
+        {
+            return Err(KernelStatus::WouldBlock);
+        }
+        let (open, open_count) =
+            EndpointAuthority::new(self.endpoints, self.waits).provider_endpoints(provider)?;
+        debug_assert!(open[..open_count].iter().all(Option::is_some));
+        if open_count != 0 {
+            return Err(KernelStatus::WouldBlock);
+        }
+        let (invocations, invocation_count) =
+            InvocationAuthority::new(self.invocations, self.waits)
+                .provider_invocations(provider)?;
+        let mut request_releases: [Option<PreparedRequestAttachmentRelease>; INVOCATIONS] =
+            core::array::from_fn(|_| None);
+        for (index, invocation) in invocations[..invocation_count].iter().flatten().enumerate() {
+            if external_objects
+                .ipc_bulk_buffer_for_invocation(*invocation)?
+                .is_some()
+            {
+                return Err(KernelStatus::WouldBlock);
+            }
+            let release = preflight_release_request_attachments(provider_table, *invocation)?;
+            if !release.is_empty() {
+                return Err(KernelStatus::WrongState);
+            }
+            request_releases[index] = Some(release);
+        }
+        let (closing, closing_count) = EndpointAuthority::new(self.endpoints, self.waits)
+            .provider_closing_endpoints(provider)?;
+        for endpoint in closing[..closing_count].iter().flatten() {
+            EndpointAuthority::new(self.endpoints, self.waits)
+                .preflight_finish_provider_death(*endpoint, provider)?;
+        }
+
+        // No fallible mutation exists below this line.
+        for (index, _invocation) in invocations[..invocation_count].iter().flatten().enumerate() {
+            let release = request_releases[index]
+                .take()
+                .expect("provider-death preflight fixed every request scope");
+            let mut objects = IpcObjectRouter {
+                endpoints: self.endpoints,
+                invocations: self.invocations,
+                replies: self.replies,
+                waits: self.waits,
+                external: external_objects,
+            };
+            commit_release_request_attachments(provider_table, release, &mut objects);
+        }
+        let mut drained_total = 0;
+        for endpoint in closing[..closing_count].iter().flatten() {
+            let death = EndpointAuthority::new(self.endpoints, self.waits)
+                .finish_provider_death(*endpoint, provider)
+                .expect("provider-death final preflight fixed every Closing Endpoint");
+            drained_total += death.count();
+            for invocation in death.invocations().iter().flatten() {
+                InvocationAuthority::new(self.invocations, self.waits).release(*invocation);
+            }
+        }
+        Ok(IpcProviderDeath {
+            invalidated_endpoints: 0,
+            drained_invocations: drained_total,
+            wakes: WakeBatch::new(),
+            receipt: IpcReclaimReceipt { provider },
+        })
+    }
+
     pub fn provider_died<O: ObjectAccess, const HANDLES: usize>(
         &mut self,
         provider: ObjectRef,
@@ -3026,78 +3215,54 @@ impl<
                 return Err(KernelStatus::UnsupportedOperation);
             }
         }
-        let mut has_attachments = [false; INVOCATIONS];
+        let mut request_releases: [Option<PreparedRequestAttachmentRelease>; INVOCATIONS] =
+            core::array::from_fn(|_| None);
         for (index, invocation) in provider_invocations[..provider_invocation_count]
             .iter()
             .flatten()
             .enumerate()
         {
-            has_attachments[index] = InvocationAuthority::new(self.invocations, self.waits)
-                .request(*invocation)?
-                .attachment_count
-                != 0;
-        }
-        let (endpoints, endpoint_count) =
-            EndpointAuthority::new(self.endpoints, self.waits).provider_endpoints(provider)?;
-        for endpoint in endpoints[..endpoint_count].iter().flatten() {
-            EndpointAuthority::new(self.endpoints, self.waits)
-                .preflight_provider_died(*endpoint, provider)?;
+            let request =
+                InvocationAuthority::new(self.invocations, self.waits).request(*invocation)?;
+            if request.attachment_count != 0 {
+                request_releases[index] = Some(preflight_release_request_attachments(
+                    provider_table,
+                    *invocation,
+                )?);
+            }
         }
         InvocationAuthority::new(self.invocations, self.waits).preflight_provider_died(provider)?;
 
-        // No fallible mutation may occur below this line. A failed preflight leaves every queue,
-        // WaitSource, Invocation and request reservation untouched, so a dead Endpoint can never
-        // strand queue references that a retry can no longer enumerate.
-        let mut drained = [[None; QUEUE]; ENDPOINTS];
-        let mut drained_counts = [0usize; ENDPOINTS];
-        let mut drained_total = 0;
-        let mut wakes = WakeBatch::new();
-        for (index, endpoint) in endpoints[..endpoint_count].iter().flatten().enumerate() {
-            let death = EndpointAuthority::new(self.endpoints, self.waits)
-                .provider_died(*endpoint, provider)
-                .expect("provider-death preflight fixed every Endpoint and WaitSource");
-            drained_counts[index] = death.count();
-            drained[index][..death.count()].copy_from_slice(death.invocations());
-            drained_total += death.count();
-            wakes.extend(death.wakes);
+        // Closing Endpoints retain queue references while request BorrowScopes disappear and each
+        // Invocation becomes terminal. Generic non-bulk provider death still completes in this
+        // one authority gate; D90 bulk cleanup uses the same phases across explicit retries.
+        let (invalidated_endpoints, mut wakes) = self.begin_provider_death(provider)?;
+        for (index, _invocation) in provider_invocations[..provider_invocation_count]
+            .iter()
+            .flatten()
+            .enumerate()
+        {
+            if let Some(release) = request_releases[index].take() {
+                let mut objects = IpcObjectRouter {
+                    endpoints: self.endpoints,
+                    invocations: self.invocations,
+                    replies: self.replies,
+                    waits: self.waits,
+                    external: external_objects,
+                };
+                commit_release_request_attachments(provider_table, release, &mut objects);
+            }
         }
         wakes.extend(
             InvocationAuthority::new(self.invocations, self.waits)
                 .commit_provider_died(provider, now),
         );
-        for (index, invocation) in provider_invocations[..provider_invocation_count]
-            .iter()
-            .flatten()
-            .enumerate()
-        {
-            if !has_attachments[index] {
-                continue;
-            }
-            let mut objects = IpcObjectRouter {
-                endpoints: self.endpoints,
-                invocations: self.invocations,
-                replies: self.replies,
-                waits: self.waits,
-                external: external_objects,
-            };
-            release_request_attachments(provider_table, *invocation, &mut objects)
-                .expect("provider death must release every request attachment scope");
-        }
-        for endpoint in 0..endpoint_count {
-            for invocation in drained[endpoint][..drained_counts[endpoint]]
-                .iter()
-                .flatten()
-            {
-                // release exact queue reference after terminalization; caller/Reply refs remain.
-                InvocationAuthority::new(self.invocations, self.waits).release(*invocation);
-            }
-        }
-        Ok(IpcProviderDeath {
-            invalidated_endpoints: endpoint_count,
-            drained_invocations: drained_total,
-            wakes,
-            receipt: IpcReclaimReceipt { provider },
-        })
+        let mut death = self
+            .finish_provider_death(provider, provider_table, external_objects)
+            .expect("generic provider-death preflight fixed the final IPC post-condition");
+        death.invalidated_endpoints = invalidated_endpoints;
+        death.wakes = wakes;
+        Ok(death)
     }
 }
 
@@ -3459,6 +3624,7 @@ fn map_grant_use_error(error: GrantUseError) -> KernelStatus {
 mod tests {
     use super::*;
     use crate::endpoint::{EndpointAuthority, ENDPOINT_WAIT_RECEIVE};
+    use crate::fault::{ResidentCapabilityKey, ResidentPageAuthority};
     use crate::lifecycle::{ExitOperationId, ReclaimDomain, TerminationActor, TerminationCause};
     use crate::objects::ObjectAuthority;
     use core::cell::Cell;
@@ -6986,7 +7152,9 @@ mod tests {
         let mut invocations = Invocations::new();
         let mut replies = Replies::new();
         let mut waits = Core::new();
-        let mut objects = NoExternalObjects;
+        let mut objects = ObjectAuthority::<1, 64, 1, 1>::new();
+        let mut resident_pages =
+            ResidentPageAuthority::<1, 1>::new(ResidentCapabilityKey::for_test());
         let mut life = Life::new(crate::lifecycle::NoopPublication::new());
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
@@ -7062,15 +7230,45 @@ mod tests {
             life.finalize(provider, exit, &mut ipc),
             Err(KernelStatus::StalePermit)
         );
-        let death = {
-            let provider_table = life.reclaim_table(provider).unwrap();
-            ipc.provider_died(provider, provider_table, &mut objects, Deadline::new(4, 1))
-                .unwrap()
-        };
-        assert_eq!(death.invalidated_endpoints, 1);
-        assert_eq!(death.drained_invocations, 1);
-        life.record_ipc_reclaim_receipt(provider, exit, death.receipt())
+        let closed = life
+            .reclaim_provider_ipc_step(
+                &mut ipc,
+                &mut objects,
+                &mut resident_pages,
+                provider,
+                exit,
+                Deadline::new(4, 1),
+            )
             .unwrap();
+        assert_eq!(closed.invalidated_endpoints, 1);
+        assert_eq!(closed.terminalized_invocations, 0);
+        assert!(closed.wakes.as_slice().is_empty());
+        assert!(!closed.complete);
+        let terminal = life
+            .reclaim_provider_ipc_step(
+                &mut ipc,
+                &mut objects,
+                &mut resident_pages,
+                provider,
+                exit,
+                Deadline::new(4, 1),
+            )
+            .unwrap();
+        assert_eq!(terminal.terminalized_invocations, 1);
+        assert!(terminal.wakes.as_slice().is_empty());
+        assert!(!terminal.complete);
+        let completed = life
+            .reclaim_provider_ipc_step(
+                &mut ipc,
+                &mut objects,
+                &mut resident_pages,
+                provider,
+                exit,
+                Deadline::new(4, 1),
+            )
+            .unwrap();
+        assert_eq!(completed.drained_invocations, 1);
+        assert!(completed.complete);
         let finalized = life.finalize(provider, exit, &mut ipc).unwrap();
         assert_eq!(finalized.handles_closed, 1);
         assert!(life.completion_record(provider).unwrap().ipc_reclaimed);

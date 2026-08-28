@@ -513,19 +513,19 @@ Endpoint generation/epoch 在 terminal/consume/Close 前失败。Reply object �
 provider 的旧 ReplyHandle 仍能确定性观察 AlreadyCompleted，而不是悬空指针或命中新
 generation。
 
-当前 composite provider-death 只接受 exact provider Process，不接受调用者任选一个
-endpoint 代替进程死亡事实。它先枚举该 Process 的全部 Unpublished/Published
-Endpoint，使它们全部进入 Dead、推进各自 epoch并 destroy receive source；随后所有该
-provider 的 Pending Invocation 竞争 ProviderDead terminal，最后逐项释放各 endpoint
-drain 出的 queue refs。in-flight Reply object 保留其 own ref，稍后由 D90
-HandleTable teardown 关闭；即使 Reply 数值泄漏也不能越过 endpoint epoch 或 provider
-ExecutionContext 校验完成调用。
+provider-death 只接受 exact provider Process，不接受调用者任选一个 endpoint 代替进程死亡事实。
+它先全量 preflight 该 Process 的全部 Unpublished/Published Endpoint，再把它们一并推进到
+`Closing`、推进各自 epoch并 destroy receive source。`Closing` 已拒绝一切新route/Invoke/Receive，
+但仍由death-journal reference保住Endpoint及原FIFO；不能在Invocation terminal以前清空queue后指望
+retry重新枚举。随后D90以有界短事务逐份完成该provider的Pending Invocation，最后统一drain queue refs
+并推进Dead。in-flight Reply object保留其own ref，稍后由D90 HandleTable teardown关闭；即使Reply数值
+泄漏也不能越过endpoint epoch或provider ExecutionContext校验完成调用。
 
-上述枚举也是 provider-death 的全局 preflight，不是边改边找。特别是，不能先杀死一个
-Endpoint、再因另一个坏 WaitSource 返回错误：前一个 queue 已经交出而 retry 又会跳过 Dead
-Endpoint，这会永久丢失 queue reference。所有 fallible check 必须在首个 Endpoint mutation 前
-完成；commit 后的 terminal、request reservation/BorrowScope release 和 queue-ref release 都是
-不可失败动作。完成证据由 IPC authority 私有构造，lifecycle 的
+Endpoint open->Closing 的枚举是全局 preflight，不是边改边找。特别是，不能先关闭一个 Endpoint、
+再因另一个坏 WaitSource 返回错误。跨阶段以后允许的只是单调 Closing 和一份份完整 terminal；每一份
+Invocation 的 terminal/request-scope/bulk mapping prepare仍必须在该份首个effect前完成，最终
+Closing->Dead也必须先证明无Pending Invocation、无bulk journal和无BorrowScope。完成证据由IPC authority
+私有构造，lifecycle 的
 `record_ipc_reclaim_receipt` 还要重查 exact Process/ExitOperation 与 `requires_ipc`，普通
 `record_reclaim_receipt` 只处理 HandleTable/AddressSpace，不能表达 IPC 完成。
 
@@ -1106,7 +1106,42 @@ provider BorrowScope、关闭custody，最后发布Cancelled readiness；普通C
 尚未接线的production dispatcher。exact due Invocation的host-testable deadline mechanism也在同一
 lifecycle/VM独占借用中私有构造并立即消费`Quiescent`投影；双方VM active set必须为零，双mutation slot随即
 阻止新activation，mapping/capability/custody闭合后才发布DeadlineExceeded。production timer driver仍未接线；
-provider-death/D90必须接入同一return primitive后才可解除其余安全阻断。
+provider-death/D90现已接入同一return primitive，但production D90 coordinator仍未接线，generic bulk门不得因此解除。
+
+provider death 不能被实现为“枚举全部 Invocation，然后假定一次调用同时拿住所有 mapping lease”。同一个
+provider 可以拥有多份 bulk Invocation，而这些 Invocation 会竞争同一 provider AddressSpace mutation slot；
+强行全量 prepare 要么永久 `WouldBlock`，要么诱使实现绕过执行可见性门。D90 因而采用一套有界、单调且
+可恢复的内核阶段，不新增 ABI 对象：
+
+1. lifecycle 已先发布 exact `TerminationFact`，冻结 provider 全部 Thread/Wait，并把其 AddressSpace 置为
+   `Frozen`；只有进入同一 ExitOperation 的 `Reclaiming` 且 attachment snapshot 明确要求 IPC reclaim 时，
+   才能启动下列阶段；
+2. IPC 在一次全量 preflight 后把 provider 所有仍开放的 Endpoint 从
+   `Unpublished|Published -> Closing`。`Closing` 对 route、Invoke、Receive、wait 和用户观察立即等同
+   `ProviderDead`，endpoint epoch 单调推进，WaitSource 被销毁；但 FIFO 中的 exact Invocation reference
+   不被提前丢弃。原 publication reference 原子转成内部 death-journal reference；未发布 Endpoint 则显式
+   取得同类 reference，所以最后一个普通 handle 此时关闭也不能回收 Endpoint 槽；
+3. 后续每个短事务最多处理一份 Pending Invocation。它先铸造 exact `ProviderDead`
+   `PreparedInvocationTerminal` 并固定 request-scope cleanup；若存在 bulk，则只在 owner/provider 两侧
+   VM active set 都为零时取得 quiescent 双 AddressSpace lease。这里允许 exact provider 或 owner
+   AddressSpace 已为 `Frozen`，但 `Current` 投影仍只接受 `Live`；随后仍按 provider-all unmap ->
+   resident-all return -> owner-all restore -> BorrowScope removal -> custody CallerOwned -> terminal
+   readiness 的唯一顺序提交。条件不满足返回 `WouldBlock`，Endpoint 保持 Closing、Invocation 保持
+   Pending，协调者等待 scheduler rendezvous 后重试；
+4. 只有 provider 已无 Pending Invocation、ObjectAuthority 对其全部 Invocation 均找不到
+   `Published|Returning|Restored` bulk journal、provider HandleTable 中没有残留 request reservation/
+   BorrowScope，且所有 Endpoint 都已 Closing 时，最终短事务才把 retained FIFO references 逐项 release、
+   推进 `Closing -> Dead`、释放 death-journal reference并铸造 `IpcReclaimReceipt`；lifecycle 在同一调用
+   中把 receipt 记入 exact Process/ExitOperation。任一条件不成立都在最终 drain 的首个 effect 前拒绝，
+   PM、普通 reclaim enum 或 nonzero digest 不能代签。
+
+每个阶段一旦返回 progress 就可能携带 WaitSource/Invocation wakes，调用者必须交给调度器，不能因为尚未
+取得最终 receipt 而丢弃。一个短事务内部仍保持“全部 fallible prepare 在前、mutation 以后无普通错误”；
+跨短事务允许的唯一部分进度是 Endpoint Closing 或已经完整终结的一份 Invocation，不存在半张 mapping、
+半个 BorrowScope 或已经 Ready 但 custody 未归还的状态。无 bulk 的 `provider_died` 便利入口可在一个
+authority gate 内连续消费同样三阶段；发现 bulk 时仍在 Endpoint/terminal/HandleTable 首个 effect 前
+`UnsupportedOperation`。当前代码提供 host-testable D90逐步推进与 receipt 记录机制；production fault/
+exit coordinator、scheduler rendezvous 和 wake delivery 尚未接线，不得把机制测试解释为 runtime 已开放。
 
 这不是新增 `BufferFactory`、`SharedMutable` 或第二套 IPC。纯控制 Buffer 没有 MemoryObject mapping，
 继续走现有 retain/release；DmaWindow Buffer 由 Device/DMA teardown 管理，不得进入普通 bulk custody。

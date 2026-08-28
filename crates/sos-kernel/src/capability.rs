@@ -132,6 +132,10 @@ impl PreparedRequestAttachmentRelease {
     pub(crate) const fn invocation(&self) -> ObjectRef {
         self.invocation
     }
+
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.expected_released == 0
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

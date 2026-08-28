@@ -463,6 +463,10 @@ enum EndpointState {
         publication: EndpointPublication,
         policy_set_digest: PolicySetDigest,
     },
+    /// Provider death has won publication and receive, but queued Invocation references are
+    /// retained until their terminal/resource cleanup has completed. This is a durable retry
+    /// point for D90; it is externally indistinguishable from `Dead`.
+    Closing,
     Dead,
 }
 
@@ -540,7 +544,7 @@ impl<const N: usize, const QUEUE: usize> EndpointArena<N, QUEUE> {
         match live.state {
             EndpointState::Published { .. } => {}
             EndpointState::Unpublished => return Err(KernelStatus::OperationDenied),
-            EndpointState::Dead => return Err(KernelStatus::ProviderDead),
+            EndpointState::Closing | EndpointState::Dead => return Err(KernelStatus::ProviderDead),
         }
         if !granted_rights.contains(ENDPOINT_RECEIVE)
             || !granted_rights.contains(ENDPOINT_WAIT_RECEIVE)
@@ -823,7 +827,7 @@ impl<
         match self.locate(endpoint)?.state {
             EndpointState::Published { publication, .. } => Ok(publication),
             EndpointState::Unpublished => Err(KernelStatus::OperationDenied),
-            EndpointState::Dead => Err(KernelStatus::ProviderDead),
+            EndpointState::Closing | EndpointState::Dead => Err(KernelStatus::ProviderDead),
         }
     }
 
@@ -842,7 +846,9 @@ impl<
             let EndpointSlot::Live(live) = state else {
                 continue;
             };
-            if live.provider != provider || live.state == EndpointState::Dead {
+            if live.provider != provider
+                || matches!(live.state, EndpointState::Closing | EndpointState::Dead)
+            {
                 continue;
             }
             endpoints[count] = ObjectRef::new(HandleType::Endpoint, slot as u32, live.generation);
@@ -998,24 +1004,92 @@ impl<
         if live.provider != provider {
             return Err(KernelStatus::OperationDenied);
         }
-        if live.state == EndpointState::Dead {
+        if matches!(live.state, EndpointState::Closing | EndpointState::Dead) {
             return Err(KernelStatus::AlreadyCompleted);
+        }
+        if live.state == EndpointState::Unpublished && live.references == u32::MAX {
+            return Err(KernelStatus::ResourceExhausted);
         }
         self.waits.preflight_destroy_source(live.wait_source)
     }
 
-    pub fn provider_died(
+    /// First monotonic provider-death half. It closes route/receive publication and destroys the
+    /// WaitSource, but deliberately retains the exact queue references. The D90 coordinator may
+    /// then terminalize bulk Invocations one at a time without losing the only reference that
+    /// identifies an undelivered one-way call.
+    pub(crate) fn begin_provider_death(
+        &mut self,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+    ) -> Result<WakeBatch<THREADS>, KernelStatus> {
+        self.preflight_provider_died(endpoint, provider)?;
+        let live = *self.locate(endpoint)?;
+        let wakes = self.waits.destroy_source(live.wait_source)?;
+        let mut closing = live;
+        closing.source_live = false;
+        closing.endpoint_epoch = closing.endpoint_epoch.saturating_add(1);
+        let was_published = matches!(closing.state, EndpointState::Published { .. });
+        closing.state = EndpointState::Closing;
+        if !was_published {
+            // Published endpoints convert their existing publication reference into this
+            // death-journal reference without changing the count. An unpublished endpoint must
+            // acquire the same internal lifetime explicitly. Either way Closing cannot vanish
+            // while queued Invocation references still need deterministic release.
+            closing.references = closing
+                .references
+                .checked_add(1)
+                .expect("provider-death preflight fixed closing-reference capacity");
+        }
+        self.arena.slots[endpoint.slot as usize] = EndpointSlot::Live(closing);
+        Ok(wakes)
+    }
+
+    pub(crate) fn provider_closing_endpoints(
+        &self,
+        provider: ObjectRef,
+    ) -> Result<([Option<ObjectRef>; ENDPOINTS], usize), KernelStatus> {
+        validate_ref(provider, HandleType::Process)?;
+        let mut endpoints = [None; ENDPOINTS];
+        let mut count = 0;
+        for (slot, state) in self.arena.slots.iter().enumerate() {
+            let EndpointSlot::Live(live) = state else {
+                continue;
+            };
+            if live.provider != provider || live.state != EndpointState::Closing {
+                continue;
+            }
+            endpoints[count] = ObjectRef::new(HandleType::Endpoint, slot as u32, live.generation);
+            count += 1;
+        }
+        Ok((endpoints, count))
+    }
+
+    pub(crate) fn preflight_finish_provider_death(
+        &self,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        let live = *self.locate(endpoint)?;
+        if live.provider != provider {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if live.state != EndpointState::Closing || live.source_live {
+            return Err(KernelStatus::WrongState);
+        }
+        Ok(())
+    }
+
+    /// Final provider-death half after every provider Invocation is terminal and request scopes
+    /// are closed. Only here are retained queue references handed back for local release and the
+    /// Endpoint allowed to reach its final `Dead` state.
+    pub(crate) fn finish_provider_death(
         &mut self,
         endpoint: ObjectRef,
         provider: ObjectRef,
     ) -> Result<EndpointDeath<QUEUE, THREADS>, KernelStatus> {
-        self.preflight_provider_died(endpoint, provider)?;
+        self.preflight_finish_provider_death(endpoint, provider)?;
         let live = *self.locate(endpoint)?;
-        let wakes = self.waits.destroy_source(live.wait_source)?;
         let mut dead = live;
-        dead.source_live = false;
-        dead.endpoint_epoch = dead.endpoint_epoch.saturating_add(1);
-        let was_published = matches!(dead.state, EndpointState::Published { .. });
         dead.state = EndpointState::Dead;
         let mut invocations = [None; QUEUE];
         let count = dead.queue_len;
@@ -1024,23 +1098,32 @@ impl<
             dead.queue_head = (dead.queue_head + 1) % QUEUE;
         }
         dead.queue_len = 0;
-        if was_published {
-            dead.references = dead
-                .references
-                .checked_sub(1)
-                .expect("published endpoint owns publication reference");
-        }
+        dead.references = dead
+            .references
+            .checked_sub(1)
+            .expect("Closing Endpoint owns one death-journal reference");
         let slot = endpoint.slot as usize;
         self.arena.slots[slot] = EndpointSlot::Live(dead);
         if dead.references == 0 {
             self.destroy_zero_ref(slot)
-                .expect("dead zero-ref endpoint must be locally destroyable");
+                .expect("closed zero-ref endpoint must be locally destroyable");
         }
         Ok(EndpointDeath {
             invocations,
             count,
-            wakes,
+            wakes: WakeBatch::new(),
         })
+    }
+
+    pub fn provider_died(
+        &mut self,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+    ) -> Result<EndpointDeath<QUEUE, THREADS>, KernelStatus> {
+        let wakes = self.begin_provider_death(endpoint, provider)?;
+        let mut death = self.finish_provider_death(endpoint, provider)?;
+        death.wakes = wakes;
+        Ok(death)
     }
 
     fn locate(&self, endpoint: ObjectRef) -> Result<&LiveEndpoint<QUEUE>, KernelStatus> {
@@ -1060,7 +1143,7 @@ impl<
         match live.state {
             EndpointState::Published { .. } => Ok(live),
             EndpointState::Unpublished => Err(KernelStatus::OperationDenied),
-            EndpointState::Dead => Err(KernelStatus::ProviderDead),
+            EndpointState::Closing | EndpointState::Dead => Err(KernelStatus::ProviderDead),
         }
     }
 
@@ -1517,6 +1600,39 @@ mod tests {
         assert_eq!(
             authority.waits.take_result(death_wait).unwrap().status,
             KernelStatus::ProviderDead
+        );
+    }
+
+    #[test]
+    fn provider_death_closing_reference_preserves_fifo_after_last_handle_close() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let invocation = object(HandleType::Invocation, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority.create_unpublished(provider, 1).unwrap();
+        authority
+            .publish_fixture(endpoint, provider, publication())
+            .unwrap();
+        authority
+            .enqueue_bound_invocation(endpoint, invocation)
+            .unwrap();
+
+        authority.begin_provider_death(endpoint, provider).unwrap();
+        // Drop the provider's ordinary root handle. The converted publication/death-journal
+        // reference must keep the Closing Endpoint and its queue reference alive.
+        authority.release(endpoint);
+        assert_eq!(authority.queue_len(endpoint), Ok(1));
+        assert_eq!(
+            authority.receive(endpoint, provider, 1),
+            Err(KernelStatus::ProviderDead)
+        );
+
+        let death = authority.finish_provider_death(endpoint, provider).unwrap();
+        assert_eq!(death.invocations(), &[Some(invocation)]);
+        assert_eq!(
+            authority.current_revocation(endpoint),
+            Err(KernelStatus::StaleHandle)
         );
     }
 

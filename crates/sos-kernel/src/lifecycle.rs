@@ -67,7 +67,7 @@ use crate::ipc_core::{
 };
 use crate::objects::{BootMonotonicClockAccess, ObjectAuthority};
 use crate::vm;
-use crate::wait::{ThreadKey, WaitCore};
+use crate::wait::{ThreadKey, WaitCore, WakeBatch};
 use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
 use shared::boot_root::MAX_INITIAL_HANDLE_ENTRIES;
 use shared::kernel_abi::{
@@ -448,6 +448,19 @@ pub struct CompletionRecord {
     pub address_space_reclaimed: bool,
     pub ipc_reclaimed: bool,
     pub device_reclaimed: bool,
+}
+
+/// One bounded D90 IPC reclaim step. Provider Endpoint closure and each Invocation terminal are
+/// deliberately separate retry points: a single Process may own multiple bulk calls that cannot
+/// simultaneously hold the same AddressSpace mutation lease. This is kernel-local progress, not
+/// a wire status or a second lifecycle authority.
+#[must_use = "D90 IPC reclaim wakes and completion must be consumed"]
+pub(crate) struct D90IpcReclaimProgress<const THREADS: usize> {
+    pub(crate) invalidated_endpoints: usize,
+    pub(crate) terminalized_invocations: usize,
+    pub(crate) drained_invocations: usize,
+    pub(crate) wakes: WakeBatch<THREADS>,
+    pub(crate) complete: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6555,6 +6568,17 @@ impl<
                 process,
                 ..
             } if generation == owner_space.generation && process == owner => root,
+            AddressSpaceSlot::Frozen {
+                generation,
+                root,
+                process,
+                ..
+            } if generation == owner_space.generation
+                && process == owner
+                && matches!(execution.kind, BulkAddressSpaceExecutionKind::Quiescent) =>
+            {
+                root
+            }
             AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
             _ => return Err(KernelStatus::OperationDenied),
         };
@@ -6565,6 +6589,17 @@ impl<
                 process,
                 ..
             } if generation == provider_space.generation && process == provider => root,
+            AddressSpaceSlot::Frozen {
+                generation,
+                root,
+                process,
+                ..
+            } if generation == provider_space.generation
+                && process == provider
+                && matches!(execution.kind, BulkAddressSpaceExecutionKind::Quiescent) =>
+            {
+                root
+            }
             AddressSpaceSlot::Frozen { .. } => return Err(KernelStatus::ProcessExiting),
             _ => return Err(KernelStatus::OperationDenied),
         };
@@ -7245,6 +7280,141 @@ impl<
         objects.finish_bulk_buffer_return(restored);
         self.release_bulk_address_space_mutation(lease);
         Ok(ipc.commit_expire_terminal(expired))
+    }
+
+    /// Advance one bounded provider-death/D90 IPC step. The Process must already be Frozen and in
+    /// `Reclaiming`; this method never invents a death fact. First it monotonically closes all
+    /// provider Endpoints to new work. Later calls terminalize at most one Invocation, returning an
+    /// MM-backed bulk projection under a quiescent dual-AddressSpace lease when present. Only a
+    /// final call with no Pending Invocation or residual request scope consumes the opaque IPC
+    /// receipt into the exact D90 record.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reclaim_provider_ipc_step<
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const INVOCATIONS: usize,
+        const REPLIES: usize,
+        const IPC_THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        ipc: &mut IpcAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            INVOCATIONS,
+            REPLIES,
+            IPC_THREADS,
+            SOURCES,
+            REGISTRATIONS,
+        >,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        provider: ObjectRef,
+        exit: ExitOperationId,
+        now: Deadline,
+    ) -> Result<D90IpcReclaimProgress<IPC_THREADS>, KernelStatus> {
+        let process_slot = self.locate_process(provider)?;
+        let already_complete = match self.processes[process_slot] {
+            ProcessSlot::Reclaiming { exit: record, .. } if record.operation == exit => {
+                if !record.requires_ipc {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+                record.ipc_receipt
+            }
+            ProcessSlot::Reclaiming { .. } => return Err(KernelStatus::AlreadyCompleted),
+            ProcessSlot::ExitPending { .. } => return Err(KernelStatus::StalePermit),
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if already_complete {
+            return Ok(D90IpcReclaimProgress {
+                invalidated_endpoints: 0,
+                terminalized_invocations: 0,
+                drained_invocations: 0,
+                wakes: WakeBatch::new(),
+                complete: true,
+            });
+        }
+
+        let (invalidated_endpoints, wakes) = ipc.begin_provider_death(provider)?;
+        if invalidated_endpoints != 0 {
+            return Ok(D90IpcReclaimProgress {
+                invalidated_endpoints,
+                terminalized_invocations: 0,
+                drained_invocations: 0,
+                wakes,
+                complete: false,
+            });
+        }
+
+        if let Some(invocation) = ipc.next_pending_provider_invocation(provider)? {
+            let mut prepared = {
+                let provider_table = self.reclaim_table(provider)?;
+                ipc.prepare_provider_dead_attempt(provider_table, provider, invocation, now)?
+            };
+            let bulk = objects.bulk_buffer_for_invocation(prepared.invocation())?;
+            if let Some(buffer) = bulk {
+                let returning =
+                    objects.prepare_bulk_buffer_return(buffer, prepared.invocation())?;
+                objects.preflight_bulk_buffer_return(&returning)?;
+                let execution = BulkAddressSpaceExecutionProjection {
+                    kind: BulkAddressSpaceExecutionKind::Quiescent,
+                };
+                let mapping =
+                    self.prepare_bulk_mapping_return(&returning, resident_pages, execution)?;
+
+                // From the mapping commit onward every operation is infallible. Provider PTEs and
+                // resident custody close before BorrowScope removal and terminal readiness.
+                let (receipt, lease) =
+                    self.commit_bulk_mapping_return(mapping, &returning, resident_pages);
+                let restored = objects.commit_bulk_buffer_return(returning, receipt);
+                objects
+                    .preflight_finish_bulk_buffer_return(&restored)
+                    .expect("D90 mapping return fixed the restored bulk custody");
+                {
+                    let provider_table = self
+                        .reclaim_table(provider)
+                        .expect("D90 reclaim table remains bound until finalize");
+                    ipc.commit_provider_dead_preterminal(provider_table, objects, &mut prepared);
+                }
+                objects.finish_bulk_buffer_return(restored);
+                self.release_bulk_address_space_mutation(lease);
+            } else {
+                let provider_table = self
+                    .reclaim_table(provider)
+                    .expect("D90 reclaim table remains bound until finalize");
+                ipc.commit_provider_dead_preterminal(provider_table, objects, &mut prepared);
+            }
+            let wakes = ipc.commit_provider_dead_terminal(prepared);
+            return Ok(D90IpcReclaimProgress {
+                invalidated_endpoints: 0,
+                terminalized_invocations: 1,
+                drained_invocations: 0,
+                wakes,
+                complete: false,
+            });
+        }
+
+        let death = {
+            let provider_table = self.reclaim_table(provider)?;
+            ipc.finish_provider_death(provider, provider_table, objects)?
+        };
+        self.record_ipc_reclaim_receipt(provider, exit, death.receipt())
+            .expect("D90 provider-death step fixed the exact Reclaiming receipt target");
+        Ok(D90IpcReclaimProgress {
+            invalidated_endpoints: death.invalidated_endpoints,
+            terminalized_invocations: 0,
+            drained_invocations: death.drained_invocations,
+            wakes: death.wakes,
+            complete: true,
+        })
     }
 
     /// 将一个 Prepared custody operation 与 exact runtime projection、两侧页表和
@@ -18779,9 +18949,19 @@ mod tests {
                         BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 0)
                     }
                     _ => {
-                        // Deadline/provider-death/D90 cleanup after both sides are quiescent.
+                        // Provider D90 freezes its AddressSpace before IPC reclaim. The
+                        // quiescent return gate must accept that exact Frozen identity while
+                        // continuing to reject any current-execution projection for it.
                         auth.switch_address_space(Some(owner_space_object), None, 0, |_| {})
                             .unwrap();
+                        auth.declare_exit(
+                            provider,
+                            exit_id(),
+                            TerminationCause::Fault,
+                            TerminationActor::Kernel,
+                            1,
+                        )
+                        .unwrap();
                         BulkAddressSpaceExecutionProjection::for_test_quiescent()
                     }
                 };

@@ -554,8 +554,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     formal publication现已把同一scheduler快照中的Running Process/Thread/satp与bootstrap导入的不可变
     decision-vHart合成强`CurrentHartExecutionProjection`；lifecycle反查Live slots、root/ASID、satp与exact
     VM active bit后才铸造opaque bulk projection，legacy/no-scheduler固定返回None。outer production prepare
-    只在发现真实bulk attachment后取这份强事实，普通capability调用不受影响。下一步随formal scheduler接入
-    Reply/cancel/provider-death/deadline/D90 return；scheduler active-AS 不再用可分离的
+    只在发现真实bulk attachment后取这份强事实，普通capability调用不受影响。Reply/cancel/deadline/
+    provider-death/D90的mechanism现已分别消费current或quiescent投影；production下一步把这些入口接入
+    formal trap/timer/D90 coordinator。scheduler active-AS 不再用可分离的
     activate/deactivate 半边，而是先做target translation/I-cache closure、不可失败写`satp`、再一次提交
     old→target active归属的唯一composite；同时补齐可信current virtual-hart与formal scheduler接线。
     在此之前formal bulk
@@ -565,9 +566,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     Reply result attachment也在任何reservation/terminal effect前执行同一门，不能从反向附件绕过typed outer transaction。
     Invocation唯一terminal现已拆为effect-free、move-only `PreparedInvocationTerminal`与不可失败commit：
     token固定exact generation/CallId/result/time并预检audit、charge、parent、WaitSource和零引用销毁；prepare
-    后对象仍Pending且waiter不可见。现有Reply/cancel/deadline/provider-death机制已复用该线性化基础，下一
-    slice由production outer gate在commit token前联合完成bulk mapping return、BorrowScope撤销与result
-    attachment publish/abort，禁止先terminal再异步补PTE cleanup。
+    后对象仍Pending且waiter不可见。Reply/cancel/deadline/provider-death机制已复用该线性化基础，typed
+    outer gate在commit token前联合完成bulk mapping return、BorrowScope撤销与必要的result attachment
+    publish/abort；production路由未接线前继续禁止先terminal再异步补PTE cleanup。
     2026-08-28后续slice已闭合host-testable provider-current Reply mechanism：generic Reply拆为可撤销prepare、preterminal capability
     commit与最终terminal commit；lifecycle唯一outer按provider-all unmap→resident-all return→owner-all
     restore→result publish/abort→request BorrowScope撤销→custody CallerOwned→terminal readiness顺序提交。
@@ -578,7 +579,13 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     exact due Invocation的host-testable mechanism也加入quiescent outer：`Quiescent`只在独占lifecycle/VM
     borrow内私有构造，VM核对双方active set为零并占双mutation slot后，按相同顺序归还mapping并最后发布
     DeadlineExceeded；generic due scan已改用split terminal，但bulk门和production timer接线仍不解除。
-    provider-death/D90仍是下一slice，未完成前不得解除其余门。
+    provider-death/D90 mechanism随后改为有界、单调progress：D90 Frozen/Reclaiming provider先把全部Endpoint
+    从open推进Closing并用death-journal reference保留FIFO；后续每次最多终结一份Invocation，bulk按双方
+    inactive的quiescent gate归还，且允许exact Frozen AddressSpace参与但拒绝Frozen current投影；最终只有
+    Pending/bulk journal/BorrowScope均清空后才drain queue、推进Dead并把opaque IPC receipt记入exact
+    ExitOperation。host回归覆盖Endpoint关闭、单Invocation terminal、receipt三步和Frozen provider mapping
+    return。下一slice是production fault/exit coordinator、scheduler rendezvous与wake delivery接线；完成前
+    generic bulk provider-death及其它便利门继续fail closed。
 - **Depends on**：CORE-1、ABI-4。
 - **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、`docs/architecture/kernel/ipc.md` §2.16.3/6、`docs/architecture/kernel/time-and-entropy.md` §2.23.1 / D69/D70/D82/D83/D109。
 - **Goal**：每个 Process 建立 typed local handle table；内核绑定可信 `(UserId,WorkspaceId,PackageInstanceId,ProcessId)`，调用时生成不可由 payload 覆盖的 CallerContext。

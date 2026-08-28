@@ -497,6 +497,16 @@ Thread wait binding 和 production reservation，再按 shootdown -> resident re
 Live 动态 handle install 与 freeze 继续线性化；Endpoint provider 仍要求先完成全量
 `IpcAuthority::provider_died`，并向 lifecycle 提交其 opaque、绑定 exact Process generation 的
 `IpcReclaimReceipt`。普通 reclaim 枚举值不能表示 IPC 完成，内核也不代替 PM 伪造回收事实。
+这里的“全量”是最终后置条件，不要求一个不可恢复的大事务同时锁住所有 Invocation。正式 D90 IPC
+reclaim 已拆成有界 progress：`Frozen/Reclaiming` provider先把全部Endpoint单调关闭为`Closing`并保留
+death-journal/FIFO reference；之后每次至多为一个 Pending Invocation准备`ProviderDead` terminal，必要时
+在owner/provider双方inactive的quiescent门中完成bulk provider-unmap、resident handback、owner-restore，
+再撤BorrowScope并发布terminal；最后才drain FIFO、推进Endpoint Dead并铸造receipt。provider AddressSpace
+已Frozen是这条路径的正常输入，不是`ProcessExiting`错误；但Frozen只允许quiescent投影，不能伪装成current
+执行。阶段间失败保留Closing或完整已终结Invocation以便exact retry，单阶段内部仍保持mutation后的不可失败
+提交；所有progress wakes都必须交给scheduler。当前host测试已经覆盖Closing -> 单Invocation terminal ->
+receipt的三步推进及Frozen provider的bulk mapping return，production D90 coordinator/scheduler rendezvous
+仍待接线，因此generic bulk provider-death继续fail closed。
 DEV-1 的 post-start DeviceHandle install 还会在同一 gate 标记
 `device_reclaim_required`；driver 退出后，只有 Device authority 在 exact
 Process/ExitOperation 下完成 lease revoke、hardware stop 和全部 MMIO/DMA detach 才能
