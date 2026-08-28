@@ -3537,6 +3537,15 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   formal ABI门通过（shared 189、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；
   raw-store SYSTEM revision为`95a835538b7a392130364b0e8c514853db998491e00d166f7372d3ba7562920b`、image仍为
   573440 bytes、mapping仍为`3,4`。
+- **Progress（2026-08-29，canonical Ref COW shape）**：authorable Ref source现能在任何placement前推导唯一
+  sparse B+tree shape。leaf/internal统一49项上限，50项固定25/25并逐层split；tombstone删除entry，空层以
+  0-page removal向上传播，非root unary internal保留，最终unary root直接collapse到sole child，empty root
+  使用zero pair。shape按old path level编码0/1/2页输出并单列Empty/Replaced/Collapsed/Split root disposition，
+  root split额外计一张new root；覆盖普通replace/delete、满leaf split和删除sole leaf后的root collapse。
+  formal ABI门通过（shared 190、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；
+  raw-store SYSTEM revision为`877a0871f8de4d897a0c791b1775351b14b184b937a2388857797eb587cd91a6`、image仍为
+  573440 bytes、mapping仍为`3,4`。当前仍不分配offset、不渲染页；下一切片从同一admitted owner派生
+  bottom-up Ref layout并与Receipt layout合并进入完整RefCAS generation。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

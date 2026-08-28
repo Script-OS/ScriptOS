@@ -351,6 +351,12 @@ mutation digest保存在同一typed intent；下降按exact `(base domain, ref k
 的exact internal claim与同一current Object root的exact object entry，desired为零则禁止携带这两个fact。
 只有完成该绑定的source能进入Ref COW shape，caller不能提供target index、current value或new sequence。
 
+Ref COW shape使用每个old path level的输出页数`0/1/2`和独立root disposition表达，不把空页或unary root
+伪装成正常输出。leaf/internal容量均为49；50项固定25/25。删除使某层为0时向父层传播child removal；非root
+单child internal保留，最终root单child则collapse到该child，最终0项变empty root pair。root split额外产生
+唯一高一级root；除此以外不做borrow、merge或跨层重平衡。shape只消费已经绑定desired claim/Object的source，
+仍不决定offset、segment generation、digest或write authority。
+
 Receipt COW在任何物理placement之前先关闭terminal与tree shape。terminal输入只能是ObjectPut New/
 Deduplicated、RefCAS success(new nonzero sequence)、ObjectRelease success(page-aligned domain charge)、或
 RefCAS/ObjectRelease的NotFound/Conflict；RefCAS成功sequence固定取proposed anchor generation，由核心派生

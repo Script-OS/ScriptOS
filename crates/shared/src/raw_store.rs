@@ -569,6 +569,9 @@ pub const RAW_STORE_TREE_INTERNAL_MAX_ENTRIES: usize =
 const RAW_STORE_RECEIPT_LEAF_MAX_ENTRIES: usize =
     (RAW_STORE_PAGE_DIGEST_OFFSET - RAW_STORE_TREE_HEADER_BYTES) / 104;
 #[cfg(feature = "raw-store-format")]
+const RAW_STORE_REF_LEAF_MAX_ENTRIES: usize =
+    (RAW_STORE_PAGE_DIGEST_OFFSET - RAW_STORE_TREE_HEADER_BYTES) / 80;
+#[cfg(feature = "raw-store-format")]
 const RAW_STORE_TREE_PAGE_MAGIC: [u8; 8] = *b"SOSRPG01";
 #[cfg(feature = "raw-store-format")]
 const RAW_STORE_TRANSACTION_PAGE_MAGIC: [u8; 8] = *b"SOSRTX01";
@@ -582,6 +585,8 @@ const RAW_STORE_MAX_TREE_LEVEL: u8 = 7;
 pub const RAW_STORE_TREE_PATH_MAX_PAGES: usize = RAW_STORE_MAX_TREE_LEVEL as usize + 1;
 #[cfg(feature = "raw-store-format")]
 pub const RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES: usize = 2 * RAW_STORE_TREE_PATH_MAX_PAGES + 1;
+#[cfg(feature = "raw-store-format")]
+pub const RAW_STORE_REF_COW_MAX_AUTHORED_PAGES: usize = 2 * RAW_STORE_TREE_PATH_MAX_PAGES + 1;
 #[cfg(feature = "raw-store-format")]
 const RAW_STORE_ANCHOR_DIGEST_DOMAIN: &[u8] = b"ScriptOS RawStore Anchor v1\0";
 #[cfg(feature = "raw-store-format")]
@@ -9287,7 +9292,7 @@ pub struct RawStoreAuthorizedRefCowPath<'path> {
 }
 
 #[cfg(feature = "raw-store-format")]
-impl RawStoreAuthorizedRefCowPath<'_> {
+impl<'path> RawStoreAuthorizedRefCowPath<'path> {
     pub const fn path(&self) -> &RawStoreRefCowPath<'_> {
         &self.path
     }
@@ -9299,6 +9304,303 @@ impl RawStoreAuthorizedRefCowPath<'_> {
     pub const fn new_ref_sequence(&self) -> u64 {
         self.path.proposed_anchor_generation()
     }
+
+    pub fn plan_shape(self) -> Result<RawStoreRefCowShape<'path>, RawStoreFormatError> {
+        RawStoreRefCowShape::new(self)
+    }
+}
+
+/// Canonical final-root treatment for one Ref path-copy.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RawStoreRefCowRootDisposition {
+    Empty,
+    Replaced,
+    Collapsed,
+    Split,
+}
+
+/// Placement-free canonical Ref COW shape.
+///
+/// Two bits per original path level record the number of newly authored pages at that level.
+/// Empty propagation and root collapse therefore allocate no synthetic empty or unary root page;
+/// the root disposition disambiguates those cases.
+#[cfg(feature = "raw-store-format")]
+#[derive(Debug, PartialEq, Eq)]
+pub struct RawStoreRefCowShape<'path> {
+    source: RawStoreAuthorizedRefCowPath<'path>,
+    level_output_counts: u16,
+    authored_page_count: u8,
+    proposed_root_level: u8,
+    root_disposition: RawStoreRefCowRootDisposition,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl<'path> RawStoreRefCowShape<'path> {
+    fn new(
+        source: RawStoreAuthorizedRefCowPath<'path>,
+    ) -> Result<RawStoreRefCowShape<'path>, RawStoreFormatError> {
+        let path = &source.path;
+        let relation = path.relation;
+        let proposed_generation = relation
+            .anchor_generation()
+            .checked_add(1)
+            .filter(|generation| *generation != u64::MAX)
+            .ok_or(RawStoreFormatError::InvalidGeneration)?;
+        if proposed_generation != source.new_ref_sequence()
+            || path.pages.len() > RAW_STORE_TREE_PATH_MAX_PAGES
+        {
+            return Err(RawStoreFormatError::TreeWalkCapacity);
+        }
+
+        if path.pages.is_empty() {
+            if !relation.ref_root().is_empty()
+                || path.target_entry_index != 0
+                || path.replaces_existing
+                || digest_is_zero(&path.intent.desired_object_id())
+            {
+                return Err(RawStoreFormatError::TreeLookupWrongState);
+            }
+            return Ok(Self {
+                source,
+                level_output_counts: 1,
+                authored_page_count: 1,
+                proposed_root_level: 0,
+                root_disposition: RawStoreRefCowRootDisposition::Replaced,
+            });
+        }
+
+        if relation.ref_root().is_empty() {
+            return Err(RawStoreFormatError::InvalidRoot);
+        }
+        let root = RawStoreTreePageView::parse(
+            path.pages[0].as_slice(),
+            relation.committed_capacity_bytes(),
+        )?;
+        if root.kind() != RawStoreTreeKind::Ref
+            || root.self_offset() != relation.ref_root().offset()
+            || !constant_time_eq::constant_time_eq_32(
+                &root.page_digest(),
+                &relation.ref_root().digest(),
+            )
+            || usize::from(root.level()) + 1 != path.pages.len()
+        {
+            return Err(RawStoreFormatError::TreeLookupOutOfOrder);
+        }
+
+        let target = path.intent.tree_key();
+        let mut level_output_counts = 0u16;
+        let mut authored_page_count = 0usize;
+        let mut child_output_count = 0usize;
+        let mut root_disposition = RawStoreRefCowRootDisposition::Empty;
+        let mut proposed_root_level = u8::MAX;
+
+        for distance_from_leaf in 0..path.pages.len() {
+            let source_index = path.pages.len() - 1 - distance_from_leaf;
+            let page = RawStoreTreePageView::parse(
+                path.pages[source_index].as_slice(),
+                relation.committed_capacity_bytes(),
+            )?;
+            if page.kind() != RawStoreTreeKind::Ref || page.level() as usize != distance_from_leaf {
+                return Err(RawStoreFormatError::TreeLookupOutOfOrder);
+            }
+
+            let total_entries = if distance_from_leaf == 0 {
+                let entry_count = page.entry_count() as usize;
+                if path.target_entry_index as usize > entry_count {
+                    return Err(RawStoreFormatError::TreeLookupOutOfOrder);
+                }
+                let exact = path.target_entry_index as usize != entry_count
+                    && compare_tree_keys(
+                        RawStoreTreeKind::Ref,
+                        page.entry(path.target_entry_index as usize),
+                        &target,
+                    ) == core::cmp::Ordering::Equal;
+                if exact != path.replaces_existing {
+                    return Err(RawStoreFormatError::TreeLookupOutOfOrder);
+                }
+                if exact {
+                    let entry = page.entry(path.target_entry_index as usize);
+                    if !constant_time_eq::constant_time_eq_32(
+                        &read_array(entry, 40),
+                        &path.intent.expected_object_id(),
+                    ) || read_u64(entry, 72) != path.intent.expected_ref_sequence()
+                    {
+                        return Err(RawStoreFormatError::TreeLookupOutOfOrder);
+                    }
+                }
+                if path.deletes_existing() {
+                    entry_count
+                        .checked_sub(1)
+                        .ok_or(RawStoreFormatError::InvalidPageEntryCount)?
+                } else {
+                    entry_count
+                        .checked_add(usize::from(!path.replaces_existing))
+                        .ok_or(RawStoreFormatError::CapacityOverflow)?
+                }
+            } else {
+                let child = RawStoreTreePageView::parse(
+                    path.pages[source_index + 1].as_slice(),
+                    relation.committed_capacity_bytes(),
+                )?;
+                let replacement_index = raw_store_ref_child_index(page, &target)?;
+                let child_entry = page.entry(replacement_index);
+                if child.level().checked_add(1) != Some(page.level())
+                    || read_u64(child_entry, 40) != child.self_offset()
+                    || !constant_time_eq::constant_time_eq_32(
+                        &read_array(child_entry, 48),
+                        &child.page_digest(),
+                    )
+                {
+                    return Err(RawStoreFormatError::TreeLookupOutOfOrder);
+                }
+                (page.entry_count() as usize)
+                    .checked_sub(1)
+                    .and_then(|count| count.checked_add(child_output_count))
+                    .ok_or(RawStoreFormatError::CapacityOverflow)?
+            };
+
+            let is_root = source_index == 0;
+            let max_entries = if page.level() == 0 {
+                RAW_STORE_REF_LEAF_MAX_ENTRIES
+            } else {
+                RAW_STORE_TREE_INTERNAL_MAX_ENTRIES
+            };
+            let output_count = if total_entries == 0 {
+                0
+            } else if total_entries > max_entries {
+                2
+            } else {
+                1
+            };
+            if output_count > 2 {
+                return Err(RawStoreFormatError::InvalidPageEntryCount);
+            }
+
+            if is_root {
+                match (total_entries, page.level(), output_count) {
+                    (0, _, _) => {
+                        root_disposition = RawStoreRefCowRootDisposition::Empty;
+                    }
+                    (1, level, 1) if level != 0 => {
+                        root_disposition = RawStoreRefCowRootDisposition::Collapsed;
+                        proposed_root_level = level - 1;
+                    }
+                    (_, level, 2) => {
+                        if level == RAW_STORE_MAX_TREE_LEVEL {
+                            return Err(RawStoreFormatError::InvalidPageLevel);
+                        }
+                        raw_store_set_ref_level_output_count(
+                            &mut level_output_counts,
+                            distance_from_leaf,
+                            2,
+                        )?;
+                        authored_page_count = authored_page_count
+                            .checked_add(3)
+                            .ok_or(RawStoreFormatError::CapacityOverflow)?;
+                        root_disposition = RawStoreRefCowRootDisposition::Split;
+                        proposed_root_level = level + 1;
+                    }
+                    (_, level, 1) => {
+                        raw_store_set_ref_level_output_count(
+                            &mut level_output_counts,
+                            distance_from_leaf,
+                            1,
+                        )?;
+                        authored_page_count = authored_page_count
+                            .checked_add(1)
+                            .ok_or(RawStoreFormatError::CapacityOverflow)?;
+                        root_disposition = RawStoreRefCowRootDisposition::Replaced;
+                        proposed_root_level = level;
+                    }
+                    _ => return Err(RawStoreFormatError::InvalidPageEntryCount),
+                }
+            } else {
+                raw_store_set_ref_level_output_count(
+                    &mut level_output_counts,
+                    distance_from_leaf,
+                    output_count,
+                )?;
+                authored_page_count = authored_page_count
+                    .checked_add(output_count)
+                    .ok_or(RawStoreFormatError::CapacityOverflow)?;
+            }
+            child_output_count = output_count;
+        }
+
+        if authored_page_count > RAW_STORE_REF_COW_MAX_AUTHORED_PAGES
+            || root_disposition == RawStoreRefCowRootDisposition::Empty
+                && proposed_root_level != u8::MAX
+            || root_disposition != RawStoreRefCowRootDisposition::Empty
+                && proposed_root_level == u8::MAX
+        {
+            return Err(RawStoreFormatError::TreeWalkCapacity);
+        }
+        Ok(Self {
+            source,
+            level_output_counts,
+            authored_page_count: authored_page_count as u8,
+            proposed_root_level,
+            root_disposition,
+        })
+    }
+
+    pub const fn source(&self) -> &RawStoreAuthorizedRefCowPath<'path> {
+        &self.source
+    }
+
+    pub const fn authored_page_count(&self) -> usize {
+        self.authored_page_count as usize
+    }
+
+    pub const fn root_disposition(&self) -> RawStoreRefCowRootDisposition {
+        self.root_disposition
+    }
+
+    pub const fn proposed_root_level(&self) -> Option<u8> {
+        if self.proposed_root_level == u8::MAX {
+            None
+        } else {
+            Some(self.proposed_root_level)
+        }
+    }
+
+    pub const fn level_output_page_count(&self, distance_from_leaf: usize) -> usize {
+        if distance_from_leaf >= RAW_STORE_TREE_PATH_MAX_PAGES {
+            0
+        } else {
+            ((self.level_output_counts >> (distance_from_leaf * 2)) & 0x3) as usize
+        }
+    }
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_set_ref_level_output_count(
+    counts: &mut u16,
+    distance_from_leaf: usize,
+    output_count: usize,
+) -> Result<(), RawStoreFormatError> {
+    if distance_from_leaf >= RAW_STORE_TREE_PATH_MAX_PAGES || output_count > 2 {
+        return Err(RawStoreFormatError::TreeWalkCapacity);
+    }
+    *counts |= (output_count as u16) << (distance_from_leaf * 2);
+    Ok(())
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_ref_child_index(
+    parent: RawStoreTreePageView<'_>,
+    target: &[u8; 40],
+) -> Result<usize, RawStoreFormatError> {
+    if parent.kind() != RawStoreTreeKind::Ref || parent.level() == 0 || parent.entry_count() == 0 {
+        return Err(RawStoreFormatError::TreeLookupOutOfOrder);
+    }
+    Ok((0..parent.entry_count() as usize)
+        .find(|index| {
+            compare_tree_keys(RawStoreTreeKind::Ref, parent.entry(*index), target)
+                != core::cmp::Ordering::Less
+        })
+        .unwrap_or(parent.entry_count() as usize - 1))
 }
 
 #[cfg(feature = "raw-store-format")]
@@ -13891,6 +14193,14 @@ mod tests {
             .authorize_desired(Some(desired_claim), Some(desired_entry))
             .unwrap();
         assert_eq!(authorized.new_ref_sequence(), 10);
+        let replacement_shape = authorized.plan_shape().unwrap();
+        assert_eq!(replacement_shape.authored_page_count(), 1);
+        assert_eq!(replacement_shape.level_output_page_count(0), 1);
+        assert_eq!(replacement_shape.proposed_root_level(), Some(0));
+        assert_eq!(
+            replacement_shape.root_disposition(),
+            RawStoreRefCowRootDisposition::Replaced
+        );
 
         let conflict_intent = RawStoreRefCasIntent::new(
             anchor.store_id,
@@ -13973,7 +14283,17 @@ mod tests {
             _ => unreachable!(),
         };
         assert!(tombstone_path.deletes_existing());
-        assert!(tombstone_path.authorize_desired(None, None).is_ok());
+        let tombstone_shape = tombstone_path
+            .authorize_desired(None, None)
+            .unwrap()
+            .plan_shape()
+            .unwrap();
+        assert_eq!(tombstone_shape.authored_page_count(), 1);
+        assert_eq!(tombstone_shape.level_output_page_count(0), 1);
+        assert_eq!(
+            tombstone_shape.root_disposition(),
+            RawStoreRefCowRootDisposition::Replaced
+        );
 
         let mut empty_anchor = formatter_anchor();
         empty_anchor.session_state = RawStoreSessionState::Open;
@@ -14003,6 +14323,196 @@ mod tests {
         assert_eq!(create_path.page_count(), 0);
         assert!(!create_path.replaces_existing());
         assert_eq!(create_path.proposed_anchor_generation(), 3);
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn ref_cow_shape_splits_full_leaf_and_collapses_unary_root() {
+        const CAPACITY: u64 = 16 * 1024 * 1024;
+        let domain = RawStoreDomainId::new(7).unwrap();
+        let object_root = RawStoreRootPair {
+            offset: RAW_STORE_ARENA_OFFSET + 100 * RAW_STORE_PAGE_BYTES as u64,
+            digest: [0x71; 32],
+        };
+
+        let full_offset = RAW_STORE_ARENA_OFFSET + 10 * RAW_STORE_PAGE_BYTES as u64;
+        let mut full_entries = [0u8; RAW_STORE_REF_LEAF_MAX_ENTRIES * 80];
+        for index in 0..RAW_STORE_REF_LEAF_MAX_ENTRIES {
+            let key = [(index + 1) as u8; 32];
+            full_entries[index * 80..(index + 1) * 80].copy_from_slice(&ref_entry(
+                domain.raw(),
+                key,
+                [0x31; 32],
+                1,
+            ));
+        }
+        let full_leaf = tree_page_at(RawStoreTreeKind::Ref, 0, full_offset, None, &full_entries);
+        let (_, full_closure) = walk_single_tree_page(RawStoreTreeKind::Ref, &full_leaf);
+        let mut full_anchor = committed_anchor(9);
+        full_anchor.object_root_offset = object_root.offset();
+        full_anchor.object_root_digest = object_root.digest();
+        full_anchor.ref_root_offset = full_offset;
+        full_anchor.ref_root_digest = full_closure.root_digest();
+        let full_relation = RawStoreRefRelationClosure {
+            store_id: full_anchor.store_id,
+            anchor_generation: 9,
+            committed_capacity_bytes: CAPACITY,
+            object_root,
+            ref_root: RawStoreRootPair {
+                offset: full_offset,
+                digest: full_closure.root_digest(),
+            },
+            business_ref_count: RAW_STORE_REF_LEAF_MAX_ENTRIES as u64,
+            object_claim_count: 1,
+            logical_charged_bytes: 2 * RAW_STORE_PAGE_BYTES as u64,
+        };
+        let desired = [0x81; 32];
+        let insert_intent = RawStoreRefCasIntent::new(
+            full_anchor.store_id,
+            domain,
+            1,
+            [0xff; 32],
+            [0; 32],
+            0,
+            desired,
+        )
+        .unwrap();
+        let mut insert_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let mut insert = RawStoreRefCasVerifier::new(
+            full_anchor,
+            Some(full_closure),
+            full_relation,
+            insert_intent,
+            &mut insert_scratch,
+        )
+        .unwrap();
+        insert.consume(&full_leaf).unwrap();
+        let insert_path = match insert.finish().unwrap() {
+            RawStoreRefCasMatch::Ready(path) => path,
+            _ => unreachable!(),
+        };
+        let desired_claim = RawStoreWalkedRefEntry {
+            root: full_relation.ref_root(),
+            domain_id: domain.claim_tree_domain_raw(),
+            ref_key: desired,
+            object_id: desired,
+            ref_sequence: 1,
+        };
+        let desired_entry = RawStoreWalkedObjectEntry {
+            root: object_root,
+            object_id: desired,
+            header_offset: object_root.offset() + RAW_STORE_PAGE_BYTES as u64,
+            payload_bytes: 0,
+            record_pages: 2,
+            header_digest: [0x72; 32],
+        };
+        let split = insert_path
+            .authorize_desired(Some(desired_claim), Some(desired_entry))
+            .unwrap()
+            .plan_shape()
+            .unwrap();
+        assert_eq!(split.level_output_page_count(0), 2);
+        assert_eq!(split.authored_page_count(), 3);
+        assert_eq!(split.proposed_root_level(), Some(1));
+        assert_eq!(
+            split.root_disposition(),
+            RawStoreRefCowRootDisposition::Split
+        );
+
+        let business_object = [0x41; 32];
+        let business_key = [0x21; 32];
+        let claim = ref_entry(
+            domain.claim_tree_domain_raw(),
+            business_object,
+            business_object,
+            1,
+        );
+        let left_offset = RAW_STORE_ARENA_OFFSET + 20 * RAW_STORE_PAGE_BYTES as u64;
+        let right_offset = left_offset + RAW_STORE_PAGE_BYTES as u64;
+        let root_offset = right_offset + RAW_STORE_PAGE_BYTES as u64;
+        let business = ref_entry(domain.raw(), business_key, business_object, 9);
+        let left = tree_page_at(RawStoreTreeKind::Ref, 0, left_offset, None, &business);
+        let right = tree_page_at(RawStoreTreeKind::Ref, 0, right_offset, None, &claim);
+        let mut root_entries = [0u8; 160];
+        root_entries[..80].copy_from_slice(&internal_entry(
+            &business[..40],
+            left_offset,
+            read_array(&left, RAW_STORE_PAGE_DIGEST_OFFSET),
+        ));
+        root_entries[80..].copy_from_slice(&internal_entry(
+            &claim[..40],
+            right_offset,
+            read_array(&right, RAW_STORE_PAGE_DIGEST_OFFSET),
+        ));
+        let root = tree_page_at(RawStoreTreeKind::Ref, 1, root_offset, None, &root_entries);
+        let mut walk = Box::new(RawStoreTreeClosureVerifier::new());
+        walk.begin(
+            RawStoreTreeKind::Ref,
+            root_offset,
+            read_array(&root, RAW_STORE_PAGE_DIGEST_OFFSET),
+            CAPACITY,
+        )
+        .unwrap();
+        walk.consume(&root).unwrap();
+        walk.consume(&left).unwrap();
+        walk.consume(&right).unwrap();
+        let collapse_closure = walk.finish().unwrap();
+        let mut collapse_anchor = committed_anchor(9);
+        collapse_anchor.object_root_offset = object_root.offset();
+        collapse_anchor.object_root_digest = object_root.digest();
+        collapse_anchor.ref_root_offset = root_offset;
+        collapse_anchor.ref_root_digest = collapse_closure.root_digest();
+        let collapse_relation = RawStoreRefRelationClosure {
+            store_id: collapse_anchor.store_id,
+            anchor_generation: 9,
+            committed_capacity_bytes: CAPACITY,
+            object_root,
+            ref_root: RawStoreRootPair {
+                offset: root_offset,
+                digest: collapse_closure.root_digest(),
+            },
+            business_ref_count: 1,
+            object_claim_count: 1,
+            logical_charged_bytes: 2 * RAW_STORE_PAGE_BYTES as u64,
+        };
+        let delete_intent = RawStoreRefCasIntent::new(
+            collapse_anchor.store_id,
+            domain,
+            2,
+            business_key,
+            business_object,
+            9,
+            [0; 32],
+        )
+        .unwrap();
+        let mut delete_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let mut delete = RawStoreRefCasVerifier::new(
+            collapse_anchor,
+            Some(collapse_closure),
+            collapse_relation,
+            delete_intent,
+            &mut delete_scratch,
+        )
+        .unwrap();
+        delete.consume(&root).unwrap();
+        delete.consume(&left).unwrap();
+        let delete_path = match delete.finish().unwrap() {
+            RawStoreRefCasMatch::Ready(path) => path,
+            _ => unreachable!(),
+        };
+        let collapsed = delete_path
+            .authorize_desired(None, None)
+            .unwrap()
+            .plan_shape()
+            .unwrap();
+        assert_eq!(collapsed.level_output_page_count(0), 0);
+        assert_eq!(collapsed.level_output_page_count(1), 0);
+        assert_eq!(collapsed.authored_page_count(), 0);
+        assert_eq!(collapsed.proposed_root_level(), Some(0));
+        assert_eq!(
+            collapsed.root_disposition(),
+            RawStoreRefCowRootDisposition::Collapsed
+        );
     }
 
     #[cfg(feature = "raw-store-format")]

@@ -456,6 +456,14 @@ source的store/generation/root/domain/object逐项相等后，才产生authorabl
 两个supporting fact都缺省并执行删除。找不到desired claim或Object entry是`NotFound` terminal，不允许把
 全局content hash知识或其他domain的claim当作授权。
 
+Ref COW在placement前采用唯一的稀疏B+tree规范形态。Ref leaf与internal页上限都为49项；insert得到50项时
+固定分成25/25并向父层传播，root split才新增高一级root。replace不改变entry数。tombstone从leaf删除entry；
+某层删到0项时不写空页，而是从父层删除对应child并继续向上传播。非root internal只要仍非空就不做borrow/
+merge，也允许保留单child，因为跨层折叠会破坏同级child level；root若最终只剩一个child则直接把该child
+提升为new root，不另写unary root，root最终0项则使用empty root pair。这样删除可能产生零张新Ref页，但仍须
+和Receipt、Allocation、transaction、anchor组成完整一代；旧Ref页只是在new root下不可达，不能提前改写或
+回收。level 7 root需要继续split时在分配前失败。
+
 ## 6. 持久事务与线性化点
 
 每个mutation都遵守同一短事务：
