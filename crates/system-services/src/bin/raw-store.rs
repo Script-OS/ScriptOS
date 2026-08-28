@@ -1,8 +1,9 @@
 //! C3 persistent raw-store root artifact boundary.
 //!
-//! This first target artifact proves the exact Native entry contract and two owner-local block
-//! buffers. It deliberately publishes a typed boot failure until the authorized block/MM mount
-//! state machine is complete; build admission is not mount readiness.
+//! This target artifact proves the exact Native entry contract, acquires the two owner-local block
+//! buffers from SYSTEM MM and observes the live normal namespace through the authorized block
+//! Endpoint. It deliberately publishes a typed boot failure until anchor selection, tree closure
+//! and durable BootSession recovery are complete; build admission is not mount readiness.
 
 #![cfg_attr(target_os = "scriptos", no_std)]
 #![cfg_attr(target_os = "scriptos", no_main)]
@@ -15,14 +16,37 @@ compile_error!("the ScriptOS raw-store root requires a 64-bit target");
 #[cfg(target_os = "scriptos")]
 use core::cell::UnsafeCell;
 #[cfg(target_os = "scriptos")]
-use runtime_native::{trap::invoke, StartupContext};
+use core::hint::spin_loop;
 #[cfg(target_os = "scriptos")]
-use scriptos_system_services::RawStoreBootstrapFailureStage;
+use runtime_native::{
+    trap::{
+        invoke, BootMonotonicInstant, InvocationStartResult, InvocationTakeResultDelivery,
+        IpcWaitResult, KernelCallError, KernelCallSuccess, TrapCall,
+    },
+    StartupContext,
+};
+#[cfg(target_os = "scriptos")]
+use scriptos_system_services::{kernel_call_failure_status, RawStoreBootstrapFailureStage};
 #[cfg(target_os = "scriptos")]
 use shared::{
-    kernel_abi::KernelStatus,
+    block_service::{
+        BlockEndpointRequest, BlockNamespaceReply, BlockServiceProtocolError,
+        BlockServiceProviderStatus,
+    },
+    kernel_abi::{
+        AbsoluteDeadline, InvocationResultEnvelope, KernelStatus, RawHandle,
+        INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
+    },
+    memory_service::{
+        MmSystemMemoryProtocolError, MmSystemMemoryProviderStatus, MmSystemMemoryReply,
+        MmSystemMemoryRequest, MmSystemMemoryRequestId,
+    },
+    raw_store::RawStoreGeometry,
     system_boot::{
-        raw_store_failure_digest, RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, RAW_STORE_ENTRY_CONTRACT_ID,
+        raw_store_block_endpoint_handle, raw_store_boot_clock_handle, raw_store_failure_digest,
+        raw_store_memory_endpoint_handle, RAW_STORE_BLOCK_BUFFER_PAGE_COUNT,
+        RAW_STORE_BLOCK_READ_PROFILE_KEY, RAW_STORE_BLOCK_WRITE_PROFILE_KEY,
+        RAW_STORE_ENTRY_CONTRACT_ID, RAW_STORE_REQUEST_WINDOW_TICKS,
     },
 };
 
@@ -41,16 +65,25 @@ struct RawStoreBlockBuffer(UnsafeCell<[u8; BLOCK_BUFFER_BYTES]>);
 unsafe impl Sync for RawStoreBlockBuffer {}
 
 #[cfg(target_os = "scriptos")]
+struct Scratch<const N: usize>(UnsafeCell<[u8; N]>);
+
+#[cfg(target_os = "scriptos")]
+// SAFETY: raw-store-v1 has one thread and consumes each delivered result before scratch reuse.
+unsafe impl<const N: usize> Sync for Scratch<N> {}
+
+#[cfg(target_os = "scriptos")]
 #[link_section = ".scriptos.raw_store.read"]
-#[no_mangle]
 static BLOCK_READ_BUFFER: RawStoreBlockBuffer =
     RawStoreBlockBuffer(UnsafeCell::new([0; BLOCK_BUFFER_BYTES]));
 
 #[cfg(target_os = "scriptos")]
 #[link_section = ".scriptos.raw_store.write"]
-#[no_mangle]
 static BLOCK_WRITE_BUFFER: RawStoreBlockBuffer =
     RawStoreBlockBuffer(UnsafeCell::new([0; BLOCK_BUFFER_BYTES]));
+
+#[cfg(target_os = "scriptos")]
+static RESULT_BYTES: Scratch<INVOCATION_RESULT_ENVELOPE_MAX_BYTES> =
+    Scratch(UnsafeCell::new([0; INVOCATION_RESULT_ENVELOPE_MAX_BYTES]));
 
 #[cfg(target_os = "scriptos")]
 runtime_native::scriptos_native_entry!(raw_store_main);
@@ -63,11 +96,287 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
             KernelStatus::AbiRevisionMismatch,
         );
     }
-    let _ = (BLOCK_READ_BUFFER.0.get(), BLOCK_WRITE_BUFFER.0.get());
+    let _ = now().unwrap_or_else(|error| {
+        fail_before_ready(
+            RawStoreBootstrapFailureStage::Clock,
+            kernel_call_failure_status(error),
+        )
+    });
+
+    let read_request = MmSystemMemoryRequest::AcquireBulkBufferWindow {
+        request: request_id(1),
+        profile_key: RAW_STORE_BLOCK_READ_PROFILE_KEY,
+    };
+    let read_buffer = acquire_bulk_buffer(
+        read_request,
+        BLOCK_READ_BUFFER.0.get() as u64,
+        RawStoreBootstrapFailureStage::ReadBuffer,
+    );
+
+    let write_request = MmSystemMemoryRequest::AcquireBulkBufferWindow {
+        request: request_id(2),
+        profile_key: RAW_STORE_BLOCK_WRITE_PROFILE_KEY,
+    };
+    let write_buffer = acquire_bulk_buffer(
+        write_request,
+        BLOCK_WRITE_BUFFER.0.get() as u64,
+        RawStoreBootstrapFailureStage::WriteBuffer,
+    );
+
+    let namespace = describe_namespace();
+    let capacity_blocks = namespace.normal_capacity_blocks().unwrap_or_else(|| {
+        fail_before_ready(
+            RawStoreBootstrapFailureStage::BlockNamespace,
+            block_provider_failure_status(namespace.status()),
+        )
+    });
+    let logical_block_bytes = namespace.logical_block_bytes().unwrap_or_else(|| {
+        fail_before_ready(
+            RawStoreBootstrapFailureStage::BlockNamespace,
+            KernelStatus::AbiRevisionMismatch,
+        )
+    });
+    let _geometry = RawStoreGeometry::from_blocks(capacity_blocks, logical_block_bytes)
+        .unwrap_or_else(|_| {
+            fail_before_ready(
+                RawStoreBootstrapFailureStage::BlockNamespace,
+                KernelStatus::InvalidDescriptor,
+            )
+        });
+    let _buffers = (read_buffer, write_buffer);
     fail_before_ready(
-        RawStoreBootstrapFailureStage::MountBootstrapUnavailable,
+        RawStoreBootstrapFailureStage::MountScanUnavailable,
         KernelStatus::UnsupportedOperation,
     )
+}
+
+#[cfg(target_os = "scriptos")]
+fn request_id(raw: u64) -> MmSystemMemoryRequestId {
+    MmSystemMemoryRequestId::new(raw).unwrap_or_else(|| runtime_native::entry_contract_failure())
+}
+
+#[cfg(target_os = "scriptos")]
+fn acquire_bulk_buffer(
+    request: MmSystemMemoryRequest,
+    expected_gva: u64,
+    stage: RawStoreBootstrapFailureStage,
+) -> RawHandle {
+    match call_mm_until_terminal(request, stage) {
+        MmSystemMemoryReply::BulkBufferWindow {
+            buffer,
+            gva,
+            length,
+        } if gva == expected_gva && length == BLOCK_BUFFER_BYTES as u64 => buffer,
+        MmSystemMemoryReply::Failed(status) => {
+            fail_before_ready(stage, mm_provider_failure_status(status))
+        }
+        MmSystemMemoryReply::Reserved { .. }
+        | MmSystemMemoryReply::Released { .. }
+        | MmSystemMemoryReply::PinnedDmaWindow { .. }
+        | MmSystemMemoryReply::BulkBufferWindow { .. } => {
+            fail_before_ready(stage, KernelStatus::AbiRevisionMismatch)
+        }
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn call_mm_until_terminal(
+    request: MmSystemMemoryRequest,
+    stage: RawStoreBootstrapFailureStage,
+) -> MmSystemMemoryReply {
+    loop {
+        let deadline = service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS).unwrap_or_else(|_| {
+            fail_before_ready(
+                RawStoreBootstrapFailureStage::Clock,
+                KernelStatus::WrongState,
+            )
+        });
+        match call_mm_once(request, deadline) {
+            Ok(MmSystemMemoryReply::Failed(MmSystemMemoryProviderStatus::Pending))
+            | Err(KernelCallError::Kernel(
+                KernelStatus::Cancelled
+                | KernelStatus::DeadlineExceeded
+                | KernelStatus::ClockEpochMismatch,
+            )) => yield_once(),
+            Ok(reply) => return reply,
+            Err(error) => fail_before_ready(stage, kernel_call_failure_status(error)),
+        }
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn call_mm_once(
+    request: MmSystemMemoryRequest,
+    deadline: AbsoluteDeadline,
+) -> Result<MmSystemMemoryReply, KernelCallError> {
+    let start = TrapCall::mm_system_memory_invoke_start(
+        raw_store_memory_endpoint_handle(),
+        request,
+        deadline,
+    )
+    .map_err(KernelCallError::Kernel)?;
+    let invocation = invoke(start)
+        .and_then(InvocationStartResult::from_call_success)?
+        .invocation();
+    let result = take_invocation_result(invocation, deadline).and_then(|envelope| {
+        match MmSystemMemoryReply::decode(request.operation(), envelope) {
+            Ok(reply) => Ok(reply),
+            Err(
+                MmSystemMemoryProtocolError::Transport(status)
+                | MmSystemMemoryProtocolError::Delivery(status),
+            ) => Err(KernelCallError::Kernel(status)),
+            Err(_) => Err(KernelCallError::NonCanonicalSuccess),
+        }
+    });
+    close_invocation_result(invocation, result)
+}
+
+#[cfg(target_os = "scriptos")]
+fn describe_namespace() -> BlockNamespaceReply {
+    let stage = RawStoreBootstrapFailureStage::BlockNamespace;
+    let deadline = service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS).unwrap_or_else(|error| {
+        fail_before_ready(
+            RawStoreBootstrapFailureStage::Clock,
+            kernel_call_failure_status(error),
+        )
+    });
+    let start = TrapCall::block_service_invoke_start(
+        raw_store_block_endpoint_handle(),
+        BlockEndpointRequest::DescribeNamespace,
+        RawHandle::INVALID,
+        deadline,
+    )
+    .unwrap_or_else(|status| fail_before_ready(stage, status));
+    let invocation = invoke(start)
+        .and_then(InvocationStartResult::from_call_success)
+        .unwrap_or_else(|error| fail_before_ready(stage, kernel_call_failure_status(error)))
+        .invocation();
+    let result = take_invocation_result(invocation, deadline).and_then(|envelope| {
+        match BlockNamespaceReply::decode(envelope) {
+            Ok(reply) => Ok(reply),
+            Err(
+                BlockServiceProtocolError::Transport(status)
+                | BlockServiceProtocolError::Delivery(status),
+            ) => Err(KernelCallError::Kernel(status)),
+            Err(_) => Err(KernelCallError::NonCanonicalSuccess),
+        }
+    });
+    close_invocation_result(invocation, result)
+        .unwrap_or_else(|error| fail_before_ready(stage, kernel_call_failure_status(error)))
+}
+
+#[cfg(target_os = "scriptos")]
+fn close_invocation_result<T>(
+    invocation: RawHandle,
+    result: Result<T, KernelCallError>,
+) -> Result<T, KernelCallError> {
+    let close = TrapCall::close_invocation(invocation).map_err(KernelCallError::Kernel);
+    let close_result = close
+        .and_then(invoke)
+        .and_then(KernelCallSuccess::expect_empty);
+    match (result, close_result) {
+        (Ok(value), Ok(())) => Ok(value),
+        (Err(error), _) => Err(error),
+        (Ok(_), Err(error)) => Err(error),
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn take_invocation_result(
+    invocation: RawHandle,
+    initial_deadline: AbsoluteDeadline,
+) -> Result<InvocationResultEnvelope, KernelCallError> {
+    let mut deadline = initial_deadline;
+    let mut cancelled = false;
+    loop {
+        let wait = TrapCall::wait_invocation_terminal(invocation, 0, deadline)
+            .map_err(KernelCallError::Kernel)?;
+        match invoke(wait).and_then(IpcWaitResult::from_invocation_call_success) {
+            Ok(_) => break,
+            Err(KernelCallError::Kernel(
+                KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
+            )) => {
+                if !cancelled {
+                    let cancel =
+                        TrapCall::invocation_cancel(invocation).map_err(KernelCallError::Kernel)?;
+                    match invoke(cancel).and_then(KernelCallSuccess::expect_empty) {
+                        Ok(())
+                        | Err(KernelCallError::Kernel(
+                            KernelStatus::AlreadyCompleted | KernelStatus::Cancelled,
+                        )) => {}
+                        Err(error) => return Err(error),
+                    }
+                    cancelled = true;
+                }
+                deadline = service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS)?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let take = TrapCall::invocation_take_result(
+        invocation,
+        RESULT_BYTES.0.get() as u64,
+        INVOCATION_RESULT_ENVELOPE_MAX_BYTES as u64,
+    )
+    .map_err(KernelCallError::Kernel)?;
+    let delivery = invoke(take).and_then(InvocationTakeResultDelivery::from_call_success)?;
+    // SAFETY: TakeResult copied this bounded prefix and the sole root thread consumes it before
+    // another result delivery.
+    let bytes = unsafe { &(&*RESULT_BYTES.0.get())[..delivery.envelope_bytes()] };
+    InvocationResultEnvelope::decode(bytes).map_err(|_| KernelCallError::NonCanonicalSuccess)
+}
+
+#[cfg(target_os = "scriptos")]
+fn mm_provider_failure_status(status: MmSystemMemoryProviderStatus) -> KernelStatus {
+    match status {
+        MmSystemMemoryProviderStatus::InvalidRequest => KernelStatus::InvalidDescriptor,
+        MmSystemMemoryProviderStatus::NotAuthorized => KernelStatus::OperationDenied,
+        MmSystemMemoryProviderStatus::CapacityExceeded => KernelStatus::ResourceExhausted,
+        MmSystemMemoryProviderStatus::Pending => KernelStatus::WouldBlock,
+        MmSystemMemoryProviderStatus::StaleRequest
+        | MmSystemMemoryProviderStatus::WrongPhase
+        | MmSystemMemoryProviderStatus::Unavailable => KernelStatus::WrongState,
+        MmSystemMemoryProviderStatus::Success => KernelStatus::AbiRevisionMismatch,
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn block_provider_failure_status(status: BlockServiceProviderStatus) -> KernelStatus {
+    match status {
+        BlockServiceProviderStatus::InvalidRequest => KernelStatus::InvalidDescriptor,
+        BlockServiceProviderStatus::NotAuthorized => KernelStatus::OperationDenied,
+        BlockServiceProviderStatus::QueueExhausted => KernelStatus::ResourceExhausted,
+        BlockServiceProviderStatus::Cancelled => KernelStatus::Cancelled,
+        BlockServiceProviderStatus::DeviceError
+        | BlockServiceProviderStatus::CompletionUnknown
+        | BlockServiceProviderStatus::Unavailable => KernelStatus::WrongState,
+        BlockServiceProviderStatus::Success => KernelStatus::AbiRevisionMismatch,
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn now() -> Result<BootMonotonicInstant, KernelCallError> {
+    let call =
+        TrapCall::clock_now(raw_store_boot_clock_handle()).map_err(KernelCallError::Kernel)?;
+    invoke(call).and_then(BootMonotonicInstant::from_call_success)
+}
+
+#[cfg(target_os = "scriptos")]
+fn service_deadline(relative_ticks: u64) -> Result<AbsoluteDeadline, KernelCallError> {
+    now()?
+        .checked_add_ticks(relative_ticks)
+        .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
+}
+
+#[cfg(target_os = "scriptos")]
+fn yield_once() {
+    match invoke(TrapCall::yield_now()).and_then(KernelCallSuccess::expect_empty) {
+        Ok(()) => {}
+        Err(_) => {
+            spin_loop();
+            runtime_native::entry_contract_failure();
+        }
+    }
 }
 
 #[cfg(target_os = "scriptos")]

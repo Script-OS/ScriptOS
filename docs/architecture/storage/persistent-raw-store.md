@@ -35,9 +35,9 @@ handle table 固定为：
 4. block resource client Endpoint；
 5. SYSTEM MM memory-projection client Endpoint。
 
-root 不持有 DeviceHandle、MMIO、DMA、physical lease、MemoryControl 或 HiveBase gateway。启动时它先从
-block Endpoint 取得 logical namespace observation，再按 machine-approved profile key 向 SYSTEM MM
-取得两枚 owner-local Buffer：
+root 不持有 DeviceHandle、MMIO、DMA、physical lease、MemoryControl 或 HiveBase gateway。启动时它先验证
+BootMonotonic Clock，并按 machine-approved profile key 向 SYSTEM MM 取得两枚 owner-local Buffer；随后从
+block Endpoint 取得 logical namespace observation：
 
 - block-read Buffer：owner RW，调用 block `Read` 时 provider 获得 exact `WriteTransferred` RW
   projection；
@@ -115,8 +115,21 @@ mapping后，完整BootServiceSet policy才能接纳它们。正式producer只�
 `__scriptos_raw_store_read_buffer_start`与`__scriptos_raw_store_write_buffer_start`两个唯一absolute symbol，
 并要求它们分别命中不同的exact一页zero-file-byte load mapping；driver DMA marker、单一合并mapping、普通
 BSS别名和额外文件内容全部不能替代。`raw-store-v1` Native package及其detached provenance已进入formal ABI
-门，package chain已经证明真实双mapping；当前entry自身只校验EntryContract，随后提交typed pre-Ready
-failure。它没有执行mount，也不发布Ready，因而尚未进入BootServiceSet manifest。
+门，package chain已经证明真实双mapping。正式entry现按以下fail-before-Ready顺序执行受权bootstrap：
+
+1. 校验EntryContract并读取BootMonotonic；
+2. 以不同的nonzero request id和profile key向SYSTEM MM申请read/write Buffer；Pending、调用deadline与
+   clock epoch换代只重试同一request，其他失败终止本root；
+3. 逐枚要求typed success返回的Buffer handle、owner GVA和长度分别精确等于producer验证过的两个mapping
+   与一页长度；返回另一种MM结果、交换/合并GVA或大小漂移全部按ABI错误失败；
+4. 通过slot 3的exact block Endpoint发起无descriptor/attachment的`DescribeNamespace`，只接受typed
+   success，并用`RawStoreGeometry`执行块大小、checked容量乘法与16 MiB最小容量门。
+
+两枚映射符号保持ELF-local，linker只发布用于offline producer的absolute start/end marker，因而真实调用
+代码不会为Buffer地址引入GOT或runtime relocation；formal ABI门同时检查System V OSABI、PIE、零重定位、
+双mapping与package重建。当前entry在上述bootstrap完成后仍以`MountScanUnavailable`提交typed pre-Ready
+failure：它尚未发起anchor/reserved-prefix块读取、执行完整mount/BootSession recovery或发布Ready，因而尚未
+进入BootServiceSet manifest。Buffer与namespace bootstrap只证明I/O authority可达，不是mount receipt。
 
 ### 5.1 只读操作
 

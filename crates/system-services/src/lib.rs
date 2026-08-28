@@ -71,7 +71,11 @@ pub enum RngBootstrapFailureStage {
 #[repr(u32)]
 pub enum RawStoreBootstrapFailureStage {
     EntryContract = 1,
-    MountBootstrapUnavailable = 2,
+    Clock = 2,
+    ReadBuffer = 3,
+    WriteBuffer = 4,
+    BlockNamespace = 5,
+    MountScanUnavailable = 6,
 }
 
 /// Validate one virtio-rng used-ring element for the single-descriptor queue. Entropy devices may

@@ -3266,10 +3266,16 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   Buffer设为`WriteTransferred`、block-write Buffer设为`ReadBorrowed`。第十一切片已增加独立raw-store
   linker与Native root package：offline producer只接受两个唯一absolute marker各自命中不同的exact一页
   `ZeroedPrivate RW+NX` load mapping，formal ABI门实际构建ELF、检查marker并经`raw-store-v1` package/
-  provenance producer重验。当前entry明确提交typed pre-Ready failure，尚未向MM申请Buffer、发起block I/O、
-  执行BootSession recovery或进入manifest。下一原子切片必须实现有权I/O bootstrap和mount读取状态机；不能
-  把package admission、离线文件、pure closure或单独的machine profile helper当作block transport或mount
-  Ready证据。
+  provenance producer重验。第十二切片已把真实entry接到BootMonotonic、SYSTEM MM与block Endpoint：它用
+  两个stable request id取得profile 1/2的typed BulkBufferWindow，逐项核对返回Buffer的owner GVA和exact一页
+  长度，再发起scalar-free `DescribeNamespace`并以`RawStoreGeometry`关闭块大小、容量overflow与16 MiB下限。
+  MM Pending/调用deadline/clock epoch换代只重试原request；任何错误reply kind、GVA/长度漂移、provider拒绝或
+  noncanonical结果都在Ready前失败。为保持正式Native ELF零重定位，双Buffer对象是ELF-local symbol，offline
+  package只依赖linker发布的absolute markers；完整formal ABI/cross/ELF/debt门已验证System V PIE、无runtime
+  relocation和双mapping `3,4`。当前entry在几何验证后仍明确提交typed `MountScanUnavailable`，尚未读取
+  anchor/reserved prefix、执行tree/transaction closure与BootSession recovery，也未进入manifest。下一原子
+  切片必须用read Buffer经block Endpoint读取并严格验证anchor A/B及reserved prefix，再逐步接入已完成的pure
+  closure；不能把Buffer取得、Describe成功、package admission或离线文件当作mount Ready证据。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
