@@ -3272,10 +3272,15 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   MM Pending/调用deadline/clock epoch换代只重试原request；任何错误reply kind、GVA/长度漂移、provider拒绝或
   noncanonical结果都在Ready前失败。为保持正式Native ELF零重定位，双Buffer对象是ELF-local symbol，offline
   package只依赖linker发布的absolute markers；完整formal ABI/cross/ELF/debt门已验证System V PIE、无runtime
-  relocation和双mapping `3,4`。当前entry在几何验证后仍明确提交typed `MountScanUnavailable`，尚未读取
-  anchor/reserved prefix、执行tree/transaction closure与BootSession recovery，也未进入manifest。下一原子
-  切片必须用read Buffer经block Endpoint读取并严格验证anchor A/B及reserved prefix，再逐步接入已完成的pure
-  closure；不能把Buffer取得、Describe成功、package admission或离线文件当作mount Ready证据。
+  relocation和双mapping `3,4`。第十三切片已完成第一段真实mount读取：root将4 KiB绝对offset按live
+  logical block size checked换算为LBA/count，每页用read Buffer的canonical Borrow descriptor执行Start，只有
+  terminal typed Success、TakeResult、Close与`WriteTransferred` custody归还后才观察owner bytes；调用
+  timeout/cancel/QueueExhausted只在归还后重试同一只读页。Anchor A/B分别复制到两个独立栈页后执行strict
+  newest selection，`8192..1 MiB`再按254个递增4 KiB读取流式完成全零证明。当前entry随后仍明确提交typed
+  `MountClosureUnavailable`，尚未读取selected transaction、完成tree/object/receipt/physical-page closure、
+  执行BootSession recovery或进入manifest。下一原子切片必须从selected anchor的last-transaction与
+  allocation root开始，用bounded read scheduler驱动既有pure verifiers；不能把early format admission成功
+  当作mount Ready证据。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

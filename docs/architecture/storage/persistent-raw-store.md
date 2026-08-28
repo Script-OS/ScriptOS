@@ -127,9 +127,17 @@ BSS别名和额外文件内容全部不能替代。`raw-store-v1` Native package
 
 两枚映射符号保持ELF-local，linker只发布用于offline producer的absolute start/end marker，因而真实调用
 代码不会为Buffer地址引入GOT或runtime relocation；formal ABI门同时检查System V OSABI、PIE、零重定位、
-双mapping与package重建。当前entry在上述bootstrap完成后仍以`MountScanUnavailable`提交typed pre-Ready
-failure：它尚未发起anchor/reserved-prefix块读取、执行完整mount/BootSession recovery或发布Ready，因而尚未
-进入BootServiceSet manifest。Buffer与namespace bootstrap只证明I/O authority可达，不是mount receipt。
+双mapping与package重建。bootstrap之后，正式entry以live geometry把每个4 KiB绝对offset checked换算为
+logical LBA与block count，用read Buffer的canonical Borrow descriptor逐页执行block `Read`。每次页面只有在
+Invocation terminal、typed scalar-free Success、TakeResult和Close全部完成、`WriteTransferred` custody回到
+owner后才可观察；timeout/cancel/QueueExhausted只可在归还后重试同一只读页。Anchor A/B先分别复制到独立
+4 KiB栈页再做strict newest selection，避免复用Buffer覆盖选择输入；随后`[8192, 1 MiB)`恰好按254个递增
+4 KiB页流式通过`RawStoreReservedPrefixVerifier`，任何缺页、越界、乱序或非零byte均失败。
+
+当前entry在完成上述早期format admission后仍以`MountClosureUnavailable`提交typed pre-Ready failure：它尚未
+读取selected transaction、执行四树/object/receipt/physical-page联合闭包、提交BootSession recovery或发布
+Ready，因而尚未进入BootServiceSet manifest。Buffer取得、namespace observation、anchor选择和reserved-prefix
+零证明都只是后续mount的必要data facts，不是mount receipt。
 
 ### 5.1 只读操作
 
@@ -224,6 +232,11 @@ Buffer、block session或Store authority；因此不能自行重读、选择设�
 metadata真实性。真实root必须继续用block Endpoint和两枚sealed bulk Buffer驱动I/O，并在完成第4步全部
 tree/transaction可达闭包后才允许消费该fact。离线formatter可以复用同一anchor encoder，但不能把host
 文件写入成功当成runtime mount receipt。
+
+正式root现已把这个核心的早期输入接到真实block数据面：Anchor A/B与reserved prefix全部来自slot 3的
+authorized Endpoint，并且每页复用slot 3绑定的profile 1 read Buffer。这个接线不扩张pure core的authority；
+core仍只接收已完成I/O后的bytes。实现仍停在步骤4之前，不能因为early admission成功而读取对象、提供
+`SOSRAWST/v1`服务或发布BootRoot Ready。
 
 同一共享核心现已能把单个Allocation/Object/Ref/Receipt tree page收束为局部data fact：页类型、level、
 segment generation、self/sibling pointer、payload、key顺序、tree-specific value和BLAKE3 trailer必须完整
