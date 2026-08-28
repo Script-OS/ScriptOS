@@ -345,6 +345,14 @@ admitted owner并重新核对全部字段，不能接受调用方重建的“fre
 lower bound与exact upper bound；目标大于root maximum时选择最末child，小于minimum时选择首child。Fresh
 路径固定leaf内lower-bound index及是否替换同domain旧receipt；Replay/Stale不得留下可交给author的路径。
 
+Receipt COW在任何物理placement之前先关闭terminal与tree shape。terminal输入只能是ObjectPut New/
+Deduplicated、RefCAS success(new nonzero sequence)、ObjectRelease success(page-aligned domain charge)、或
+RefCAS/ObjectRelease的NotFound/Conflict；由核心派生provider status、proposed anchor generation与result words，
+不接受调用方直接填写四个线级字段。replace不增加leaf entry；insert使entry count加一。超过leaf 38或internal
+49项时按canonical `left_count=ceil(total/2), right_count=total-left_count`分裂，因此39项leaf固定20/19，
+50项internal固定25/25；split逐层向root传播，root split新增唯一高一层root。level 7 root仍需split时必须在
+分配前失败，不能写出level 8或临时非canonical页。
+
 ## 7. Session与capacity mutation
 
 formatter先把两个anchor及其间的format-reserved prefix清零，再写canonical allocation tree，最后只写

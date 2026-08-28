@@ -3474,6 +3474,18 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `ab72541c90fa473b1e9a24ef45e2b48e1ba7a7cea9f937863828780bf3e88444`、image为569344 bytes、mapping仍为
   `3,4`。当前仍不分配新page、不渲染replacement/split page、不更新Allocation tree/transaction/anchor；
   下一pure-core切片从该私有路径推导canonical path-copy/split输出。
+- **Decision（2026-08-29，typed Receipt terminal与pre-placement shape）**：Receipt author不接受raw
+  provider status/result words。Fresh path只接受ObjectPut New/Deduplicated、RefCAS nonzero new sequence、
+  ObjectRelease aligned domain charge及后两者的NotFound/Conflict，并由core派生next generation与线级结果。
+  placement前从leaf向root计算split；39项leaf固定20/19、50项internal固定25/25，root split新增一级，level 7
+  overflow无副作用拒绝。shape只记录私有path、terminal、split bits/page count/root level，不携带物理authority。
+- **Progress（2026-08-29，Receipt COW terminal/shape pure core）**：shared已实现operation/terminal闭集、result
+  canonical复用验证、insert/replace计数和最大17页的split传播上界；覆盖两层无split、满38项leaf append形成
+  3页新root、replacement不split、durable failure零result及错误terminal/零sequence拒绝。formal ABI门通过
+  （shared 184、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store
+  SYSTEM revision为`8fdc00dc32f6c3247e222ac3311dffceb20206373ba3b2f39c6bfb5d97d96814`、image为
+  569344 bytes、mapping仍为`3,4`。尚未分配offset、渲染新页或联动Allocation tree；下一切片由整事务owner
+  消费shape并确定所有business tree placement。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

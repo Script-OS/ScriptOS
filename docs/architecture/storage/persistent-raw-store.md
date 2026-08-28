@@ -101,6 +101,11 @@ current Receipt root和完整mutation intent，且字段不能由调用方构造
 caller-owned scratch；即使目标domain位于current key range之外，也必须下降到实际首/末叶，不能根据closure
 范围直接伪造插入点。Fresh返回值借用这条私有路径并固定leaf entry index与insert/replace判定；Replay/Stale
 清除已捕获路径。后续author只能消费该路径，不能再次接受caller提供的offset、digest、child index或entry index。
+路径进入placement前还要形成placement-free shape：只接受按operation区分的terminal语义，核心自行派生
+status/result/next generation；从leaf向root计算replace/insert后的entry count、逐层split bit、authored page
+总数和proposed root level。分裂采用左侧ceil-half、右侧余数的唯一规则；旧root处于level 7且仍需split时
+无副作用失败。这个shape不含offset、segment generation或write authority，必须由同一admitted owner的后续
+整事务author分配实际位置，不能被误当作已提交root。
 
 domain charge与anchor中的physical charged bytes是两本账。前者按该domain持有的distinct object claim计算：
 `record_pages * 4096`，包含一个header页和至少一个payload页；同一domain重复put同一object不重复计费，另一
