@@ -9,6 +9,7 @@ members = [
     "crates/boot",
     "crates/fs",
     "crates/virtio-blk",
+    "crates/virtio-mmio-core",
     "crates/virtio-block-core",
     "crates/hivebase",
     "crates/layout-core",

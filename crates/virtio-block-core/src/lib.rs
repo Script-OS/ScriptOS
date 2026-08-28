@@ -7,57 +7,27 @@
 
 #![no_std]
 
+pub use virtio_mmio_core::{
+    ModernMmioRegisterAccess as ModernBlockRegisterAccess, SplitQueuePlacement,
+    REG_CONFIG_GENERATION, REG_DEVICE_FEATURES, REG_DEVICE_FEATURES_SEL, REG_DEVICE_ID,
+    REG_DRIVER_FEATURES, REG_DRIVER_FEATURES_SEL, REG_INTERRUPT_ACK, REG_INTERRUPT_STATUS,
+    REG_MAGIC_VALUE, REG_QUEUE_NUM_MAX, REG_QUEUE_READY, REG_STATUS, REG_VENDOR_ID, REG_VERSION,
+    STATUS_ACKNOWLEDGE, STATUS_DEVICE_NEEDS_RESET, STATUS_DRIVER, STATUS_DRIVER_OK, STATUS_FAILED,
+    STATUS_FEATURES_OK, VIRTIO_F_VERSION_1, VIRTIO_MMIO_MAGIC, VIRTIO_MMIO_VERSION_MODERN,
+};
+use virtio_mmio_core::{ModernTransportError, ModernTransportPolicy};
+
 pub const VIRTIO_MMIO_REQUIRED_BYTES: u64 = 0x118;
-pub const VIRTIO_F_VERSION_1: u64 = 1 << 32;
 pub const VIRTIO_BLK_F_RO: u64 = 1 << 5;
 pub const VIRTIO_BLK_F_BLK_SIZE: u64 = 1 << 6;
 pub const VIRTIO_BLK_F_FLUSH: u64 = 1 << 9;
 
-pub const REG_MAGIC_VALUE: u32 = 0x000;
-pub const REG_VERSION: u32 = 0x004;
-pub const REG_DEVICE_ID: u32 = 0x008;
-pub const REG_VENDOR_ID: u32 = 0x00c;
-pub const REG_DEVICE_FEATURES: u32 = 0x010;
-pub const REG_DEVICE_FEATURES_SEL: u32 = 0x014;
-pub const REG_DRIVER_FEATURES: u32 = 0x020;
-pub const REG_DRIVER_FEATURES_SEL: u32 = 0x024;
-pub const REG_QUEUE_SEL: u32 = 0x030;
-pub const REG_QUEUE_NUM_MAX: u32 = 0x034;
-pub const REG_QUEUE_NUM: u32 = 0x038;
-pub const REG_QUEUE_READY: u32 = 0x044;
-pub const REG_QUEUE_NOTIFY: u32 = 0x050;
-pub const REG_INTERRUPT_STATUS: u32 = 0x060;
-pub const REG_INTERRUPT_ACK: u32 = 0x064;
-pub const REG_STATUS: u32 = 0x070;
-pub const REG_QUEUE_DESC_LOW: u32 = 0x080;
-pub const REG_QUEUE_DESC_HIGH: u32 = 0x084;
-pub const REG_QUEUE_DRIVER_LOW: u32 = 0x090;
-pub const REG_QUEUE_DRIVER_HIGH: u32 = 0x094;
-pub const REG_QUEUE_DEVICE_LOW: u32 = 0x0a0;
-pub const REG_QUEUE_DEVICE_HIGH: u32 = 0x0a4;
-pub const REG_CONFIG_GENERATION: u32 = 0x0fc;
 pub const REG_CONFIG_CAPACITY_LOW: u32 = 0x100;
 pub const REG_CONFIG_CAPACITY_HIGH: u32 = 0x104;
 pub const REG_CONFIG_BLOCK_SIZE: u32 = 0x114;
 
-pub const STATUS_ACKNOWLEDGE: u32 = 1;
-pub const STATUS_DRIVER: u32 = 2;
-pub const STATUS_DRIVER_OK: u32 = 4;
-pub const STATUS_FEATURES_OK: u32 = 8;
-pub const STATUS_DEVICE_NEEDS_RESET: u32 = 64;
-pub const STATUS_FAILED: u32 = 128;
-
-const VIRTIO_MMIO_MAGIC: u32 = 0x7472_6976;
-const VIRTIO_MMIO_VERSION_MODERN: u32 = 2;
 const VIRTIO_DEVICE_BLOCK: u32 = 2;
-const RESET_POLL_LIMIT: usize = 64;
 const CONFIG_SNAPSHOT_LIMIT: usize = 8;
-const MAX_SPLIT_QUEUE_SIZE: u32 = 32_768;
-
-pub trait ModernBlockRegisterAccess {
-    fn read32(&mut self, offset: u32) -> u32;
-    fn write32(&mut self, offset: u32, value: u32);
-}
 
 /// Caller-selected transport policy. It contains no device or resource identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,13 +47,15 @@ impl ModernBlockPolicy {
         optional_features: u64,
         forbidden_features: u64,
     ) -> Option<Self> {
-        if queue_size == 0
-            || queue_size > MAX_SPLIT_QUEUE_SIZE
-            || !queue_size.is_power_of_two()
-            || required_features & VIRTIO_F_VERSION_1 == 0
-            || required_features & optional_features != 0
-            || required_features & forbidden_features != 0
-            || optional_features & forbidden_features != 0
+        if ModernTransportPolicy::new(
+            VIRTIO_DEVICE_BLOCK,
+            queue_index,
+            queue_size,
+            required_features,
+            optional_features,
+            forbidden_features,
+        )
+        .is_none()
         {
             return None;
         }
@@ -114,45 +86,6 @@ impl ModernBlockPolicy {
 
     pub const fn forbidden_features(self) -> u64 {
         self.forbidden_features
-    }
-}
-
-/// Exact device-visible addresses for one already pinned split queue.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SplitQueuePlacement {
-    descriptor_table: u64,
-    driver_ring: u64,
-    device_ring: u64,
-}
-
-impl SplitQueuePlacement {
-    pub const fn new(descriptor_table: u64, driver_ring: u64, device_ring: u64) -> Option<Self> {
-        if descriptor_table == 0
-            || !descriptor_table.is_multiple_of(16)
-            || driver_ring == 0
-            || !driver_ring.is_multiple_of(2)
-            || device_ring == 0
-            || !device_ring.is_multiple_of(4)
-        {
-            return None;
-        }
-        Some(Self {
-            descriptor_table,
-            driver_ring,
-            device_ring,
-        })
-    }
-
-    pub const fn descriptor_table(self) -> u64 {
-        self.descriptor_table
-    }
-
-    pub const fn driver_ring(self) -> u64 {
-        self.driver_ring
-    }
-
-    pub const fn device_ring(self) -> u64 {
-        self.device_ring
     }
 }
 
@@ -529,13 +462,7 @@ pub enum ModernBlockTransportError {
 pub fn reset_device<R: ModernBlockRegisterAccess>(
     registers: &mut R,
 ) -> Result<(), ModernBlockTransportError> {
-    registers.write32(REG_STATUS, 0);
-    for _ in 0..RESET_POLL_LIMIT {
-        if registers.read32(REG_STATUS) == 0 {
-            return Ok(());
-        }
-    }
-    Err(ModernBlockTransportError::DeviceResetFailed)
+    virtio_mmio_core::reset_device(registers).map_err(map_transport_error)
 }
 
 /// Reset a device already proven to be modern and verify that queue zero is no longer Ready.
@@ -543,13 +470,7 @@ pub fn reset_modern_device<R: ModernBlockRegisterAccess>(
     registers: &mut R,
     queue_index: u16,
 ) -> Result<(), ModernBlockTransportError> {
-    reset_device(registers)?;
-    registers.write32(REG_QUEUE_SEL, u32::from(queue_index));
-    if registers.read32(REG_QUEUE_READY) == 0 {
-        Ok(())
-    } else {
-        Err(ModernBlockTransportError::DeviceResetFailed)
-    }
+    virtio_mmio_core::reset_modern_device(registers, queue_index).map_err(map_transport_error)
 }
 
 /// Activate after the caller has reset the device and initialized its exclusively owned queue
@@ -559,93 +480,24 @@ pub fn activate_after_reset<R: ModernBlockRegisterAccess>(
     policy: ModernBlockPolicy,
     queue: SplitQueuePlacement,
 ) -> Result<ModernBlockConfiguration, ModernBlockTransportError> {
-    if !queue_spans_are_disjoint(policy.queue_size, queue) {
-        return Err(ModernBlockTransportError::InvalidQueuePlacement);
-    }
-    if registers.read32(REG_MAGIC_VALUE) != VIRTIO_MMIO_MAGIC {
-        return Err(ModernBlockTransportError::WrongMagic);
-    }
-    if registers.read32(REG_VERSION) != VIRTIO_MMIO_VERSION_MODERN {
-        return Err(ModernBlockTransportError::UnsupportedTransportVersion);
-    }
-    if registers.read32(REG_DEVICE_ID) != VIRTIO_DEVICE_BLOCK {
-        return Err(ModernBlockTransportError::WrongDevice);
-    }
-    let vendor_id = registers.read32(REG_VENDOR_ID);
-
-    write_status(registers, STATUS_ACKNOWLEDGE)?;
-    write_status(registers, STATUS_ACKNOWLEDGE | STATUS_DRIVER)?;
-
-    let offered_features = read_device_features(registers);
-    if offered_features & policy.required_features != policy.required_features {
-        return Err(ModernBlockTransportError::MissingRequiredFeature);
-    }
-    if offered_features & policy.forbidden_features != 0 {
-        return Err(ModernBlockTransportError::ForbiddenFeature);
-    }
-    let negotiated_features =
-        policy.required_features | (offered_features & policy.optional_features);
-    write_driver_features(registers, negotiated_features);
-    registers.write32(
-        REG_STATUS,
-        STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK,
-    );
-    let feature_status = registers.read32(REG_STATUS);
-    if feature_status & (STATUS_DEVICE_NEEDS_RESET | STATUS_FAILED) != 0 {
-        return Err(ModernBlockTransportError::DriverActivationFailed);
-    }
-    if feature_status & STATUS_FEATURES_OK == 0 {
-        return Err(ModernBlockTransportError::FeatureNegotiationRejected);
-    }
-    if feature_status & (STATUS_ACKNOWLEDGE | STATUS_DRIVER) != STATUS_ACKNOWLEDGE | STATUS_DRIVER {
-        return Err(ModernBlockTransportError::DriverActivationFailed);
-    }
-
-    registers.write32(REG_QUEUE_SEL, u32::from(policy.queue_index));
-    if registers.read32(REG_QUEUE_READY) != 0 {
-        return Err(ModernBlockTransportError::QueueAlreadyActive);
-    }
-    let queue_size_max = registers.read32(REG_QUEUE_NUM_MAX);
-    if queue_size_max < policy.queue_size {
-        return Err(ModernBlockTransportError::QueueTooSmall);
-    }
+    let transport_policy = ModernTransportPolicy::new(
+        VIRTIO_DEVICE_BLOCK,
+        policy.queue_index,
+        policy.queue_size,
+        policy.required_features,
+        policy.optional_features,
+        policy.forbidden_features,
+    )
+    .ok_or(ModernBlockTransportError::InvalidQueuePlacement)?;
+    let transport = virtio_mmio_core::activate_after_reset(registers, transport_policy, queue)
+        .map_err(map_transport_error)?;
     let (capacity_sectors, logical_block_bytes, capacity_blocks) =
-        read_stable_block_config(registers, negotiated_features)?;
-
-    registers.write32(REG_QUEUE_NUM, policy.queue_size);
-    write_u64(
-        registers,
-        REG_QUEUE_DESC_LOW,
-        REG_QUEUE_DESC_HIGH,
-        queue.descriptor_table,
-    );
-    write_u64(
-        registers,
-        REG_QUEUE_DRIVER_LOW,
-        REG_QUEUE_DRIVER_HIGH,
-        queue.driver_ring,
-    );
-    write_u64(
-        registers,
-        REG_QUEUE_DEVICE_LOW,
-        REG_QUEUE_DEVICE_HIGH,
-        queue.device_ring,
-    );
-    registers.write32(REG_QUEUE_READY, 1);
-    if registers.read32(REG_QUEUE_READY) != 1 {
-        return Err(ModernBlockTransportError::QueueActivationFailed);
-    }
-
-    write_status(
-        registers,
-        STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK,
-    )?;
-    ensure_operational(registers)?;
+        read_stable_block_config(registers, transport.negotiated_features())?;
     Ok(ModernBlockConfiguration {
-        vendor_id,
-        offered_features,
-        negotiated_features,
-        queue_size_max,
+        vendor_id: transport.vendor_id(),
+        offered_features: transport.offered_features(),
+        negotiated_features: transport.negotiated_features(),
+        queue_size_max: transport.queue_size_max(),
         logical_block_bytes,
         capacity_sectors,
         capacity_blocks,
@@ -655,61 +507,50 @@ pub fn activate_after_reset<R: ModernBlockRegisterAccess>(
 pub fn ensure_operational<R: ModernBlockRegisterAccess>(
     registers: &mut R,
 ) -> Result<(), ModernBlockTransportError> {
-    let status = registers.read32(REG_STATUS);
-    let required = STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK;
-    if status & required != required || status & (STATUS_DEVICE_NEEDS_RESET | STATUS_FAILED) != 0 {
-        Err(ModernBlockTransportError::TransportFailed)
-    } else {
-        Ok(())
-    }
+    virtio_mmio_core::ensure_operational(registers).map_err(map_transport_error)
 }
 
 pub fn notify_queue<R: ModernBlockRegisterAccess>(registers: &mut R, queue_index: u16) {
-    registers.write32(REG_QUEUE_NOTIFY, u32::from(queue_index));
+    virtio_mmio_core::notify_queue(registers, queue_index);
 }
 
 pub fn close_interrupt_path<R: ModernBlockRegisterAccess>(
     registers: &mut R,
 ) -> Result<(), ModernBlockTransportError> {
-    let pending = registers.read32(REG_INTERRUPT_STATUS);
-    if pending & !0b11 != 0 {
-        return Err(ModernBlockTransportError::InterruptClosureFailed);
-    }
-    if pending != 0 {
-        registers.write32(REG_INTERRUPT_ACK, pending);
-    }
-    if registers.read32(REG_INTERRUPT_STATUS) != 0 {
-        return Err(ModernBlockTransportError::InterruptClosureFailed);
-    }
-    Ok(())
+    virtio_mmio_core::close_interrupt_path(registers).map_err(map_transport_error)
 }
 
-fn write_status<R: ModernBlockRegisterAccess>(
-    registers: &mut R,
-    status: u32,
-) -> Result<(), ModernBlockTransportError> {
-    registers.write32(REG_STATUS, status);
-    let actual = registers.read32(REG_STATUS);
-    if actual & status != status || actual & (STATUS_DEVICE_NEEDS_RESET | STATUS_FAILED) != 0 {
-        Err(ModernBlockTransportError::DriverActivationFailed)
-    } else {
-        Ok(())
+const fn map_transport_error(error: ModernTransportError) -> ModernBlockTransportError {
+    match error {
+        ModernTransportError::InvalidQueuePlacement => {
+            ModernBlockTransportError::InvalidQueuePlacement
+        }
+        ModernTransportError::DeviceResetFailed => ModernBlockTransportError::DeviceResetFailed,
+        ModernTransportError::WrongMagic => ModernBlockTransportError::WrongMagic,
+        ModernTransportError::UnsupportedTransportVersion => {
+            ModernBlockTransportError::UnsupportedTransportVersion
+        }
+        ModernTransportError::WrongDevice => ModernBlockTransportError::WrongDevice,
+        ModernTransportError::MissingRequiredFeature => {
+            ModernBlockTransportError::MissingRequiredFeature
+        }
+        ModernTransportError::ForbiddenFeature => ModernBlockTransportError::ForbiddenFeature,
+        ModernTransportError::FeatureNegotiationRejected => {
+            ModernBlockTransportError::FeatureNegotiationRejected
+        }
+        ModernTransportError::QueueAlreadyActive => ModernBlockTransportError::QueueAlreadyActive,
+        ModernTransportError::QueueTooSmall => ModernBlockTransportError::QueueTooSmall,
+        ModernTransportError::QueueActivationFailed => {
+            ModernBlockTransportError::QueueActivationFailed
+        }
+        ModernTransportError::DriverActivationFailed => {
+            ModernBlockTransportError::DriverActivationFailed
+        }
+        ModernTransportError::TransportFailed => ModernBlockTransportError::TransportFailed,
+        ModernTransportError::InterruptClosureFailed => {
+            ModernBlockTransportError::InterruptClosureFailed
+        }
     }
-}
-
-fn read_device_features<R: ModernBlockRegisterAccess>(registers: &mut R) -> u64 {
-    registers.write32(REG_DEVICE_FEATURES_SEL, 0);
-    let low = u64::from(registers.read32(REG_DEVICE_FEATURES));
-    registers.write32(REG_DEVICE_FEATURES_SEL, 1);
-    let high = u64::from(registers.read32(REG_DEVICE_FEATURES));
-    low | (high << 32)
-}
-
-fn write_driver_features<R: ModernBlockRegisterAccess>(registers: &mut R, features: u64) {
-    registers.write32(REG_DRIVER_FEATURES_SEL, 0);
-    registers.write32(REG_DRIVER_FEATURES, features as u32);
-    registers.write32(REG_DRIVER_FEATURES_SEL, 1);
-    registers.write32(REG_DRIVER_FEATURES, (features >> 32) as u32);
 }
 
 fn read_stable_block_config<R: ModernBlockRegisterAccess>(
@@ -745,47 +586,6 @@ fn read_stable_block_config<R: ModernBlockRegisterAccess>(
         return Ok((capacity_sectors, logical_block_bytes, capacity_blocks));
     }
     Err(ModernBlockTransportError::UnstableConfiguration)
-}
-
-fn write_u64<R: ModernBlockRegisterAccess>(registers: &mut R, low: u32, high: u32, value: u64) {
-    registers.write32(low, value as u32);
-    registers.write32(high, (value >> 32) as u32);
-}
-
-fn queue_spans_are_disjoint(queue_size: u32, placement: SplitQueuePlacement) -> bool {
-    let descriptor_bytes = u64::from(queue_size) * 16;
-    // Split rings retain their trailing event field even when EVENT_IDX is not negotiated.
-    let driver_bytes = 6 + u64::from(queue_size) * 2;
-    let device_bytes = 6 + u64::from(queue_size) * 8;
-    let Some(descriptor_end) = placement.descriptor_table.checked_add(descriptor_bytes) else {
-        return false;
-    };
-    let Some(driver_end) = placement.driver_ring.checked_add(driver_bytes) else {
-        return false;
-    };
-    let Some(device_end) = placement.device_ring.checked_add(device_bytes) else {
-        return false;
-    };
-    ranges_disjoint(
-        placement.descriptor_table,
-        descriptor_end,
-        placement.driver_ring,
-        driver_end,
-    ) && ranges_disjoint(
-        placement.descriptor_table,
-        descriptor_end,
-        placement.device_ring,
-        device_end,
-    ) && ranges_disjoint(
-        placement.driver_ring,
-        driver_end,
-        placement.device_ring,
-        device_end,
-    )
-}
-
-const fn ranges_disjoint(left_start: u64, left_end: u64, right_start: u64, right_end: u64) -> bool {
-    left_end <= right_start || right_end <= left_start
 }
 
 const fn valid_logical_block_size(bytes: u32) -> bool {

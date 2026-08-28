@@ -471,6 +471,13 @@ version = "0.1.0"
 [[package]]
 name = "virtio-block-core"
 version = "0.1.0"
+dependencies = [
+ "virtio-mmio-core",
+]
+
+[[package]]
+name = "virtio-mmio-core"
+version = "0.1.0"
 
 [[package]]
 name = "zeroize"

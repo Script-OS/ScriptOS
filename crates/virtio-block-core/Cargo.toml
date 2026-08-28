@@ -6,3 +6,6 @@ description = "Authority-free modern VirtIO MMIO block transport mechanism for S
 
 [lib]
 name = "virtio_block_core"
+
+[dependencies]
+virtio-mmio-core = { path = "../virtio-mmio-core" }
