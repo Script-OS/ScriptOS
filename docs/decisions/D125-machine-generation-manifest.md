@@ -249,17 +249,18 @@ ObjectRef并封存到table snapshot，reservation只绑定authenticated profile�
 
 ## MM 五槽 producer 与机器策略分层（2026-08-28）
 
-QEMU C3 machine source现在保存`mm-v3`的两类不同事实，但不把它们混成一个disk manifest：
+closed-world package契约直接推进为`mm-v4`，不保留`mm-v3` selector、InterfaceId或兼容decoder。QEMU C3
+machine source保存两类不同事实，但不把它们混成一个disk manifest：
 
 - `MM_INITIAL_HANDLE_INTENTS`是将进入signed `InitialHandlePlan`的需求，固定dense slot 0..4、
-  `grant_policy_revision=2`、exact interface/right/budget、DriverMemory symbolic resource key与4-entry provider
+  `grant_policy_revision=2`、exact interface/right/budget、SystemMemory symbolic resource key与4-entry provider
   queue。它不含ObjectRef、deadline absolute instant、EndpointEpoch或runtime authority；
 - `mm_initial_handle_policies(plan_digest)`是machine-owned审批，只接受nonzero exact BootObject digest，按
   record index给出有限generation-lifetime grant window，并只给Clock挂BootMonotonic facet、给slot 4挂
-  DriverMemory Endpoint profile。其余publication为None。
+  SystemMemory Endpoint profile。其余publication为None。
 
-DriverMemory policy set按canonical order完整包含ReserveDeviceLayout(1)、ReleaseDeviceLayout(2)与
-AcquirePinnedDmaWindow(3)。三者都是Own/direct Start，
+SystemMemory `SOSMMPRO/v1` policy set按canonical order完整包含ReserveDeviceLayout(1)、
+ReleaseDeviceLayout(2)、AcquirePinnedDmaWindow(3)与AcquireBulkBufferWindow(4)。四者都是Own/direct Start，
 inline恰为2，descriptor和attachment为0，最大delegation depth为0；每个origin最多一个outstanding，
 maximum call为QEMU 10MHz BootMonotonic上的100ms，CPU reservation为25ms。这里的数值是当前machine
 generation资源策略，不是Native ABI承诺；改变任一值都必须重新计算完整BootServiceSet policy digest并
@@ -268,12 +269,17 @@ generation资源策略，不是Native ABI承诺；改变任一值都必须重新
 `packaging::c3_system_boot::build_mm_initial_handle_artifact`是当前最小真实producer：它用generic canonical
 writer生成plan bytes，按`BootObjectKind::InitialHandlePlan`计算域分离digest，再立即生成上述五条machine
 policy，避免bytes、digest与审批由三个调用点分别拼装。它不创建占位root、不签名bundle，也不提前把这段
-局部闭环写进`MachineGenerationManifest`。`BootServiceSetPolicy v4`还定义了按profile key严格递增、
-mapping index不重复的`MachineDriverDmaWindowProfile`，并把完整profile进入machine policy digest；
-PM/MM root不得携带该profile，driver root必须恰有一个Device publication。mapping实际形态与Endpoint
+局部闭环写进`MachineGenerationManifest`。`BootServiceSetPolicy`定义两类不可互换的profile：按key严格
+递增、mapping index不重复的`MachineDriverDmaWindowProfile`，以及供非driver SYSTEM service取得普通IPC
+bulk投影的`MachineBulkBufferWindowProfile`；两者都把完整profile进入machine policy digest。后者绑定
+exact owner root、完整独占`ZeroedPrivate` mapping、exact Endpoint client/provider generation、固定
+`ReadBorrowed`或`WriteTransferred`方向、page/byte ceiling与grant；它不产生pin、DMA address或Device
+attachment。raw-store root必须具有两条不同mapping/profile，分别服务block Read与Write，不能用一枚RW
+Buffer或DMA profile兼任两个方向。调用wire只携带typed key，不接受GVA、page list、provider或rights自报。
+PM/MM root不得携带上述profile，driver root必须恰有一个Device publication。mapping实际形态与Endpoint
 client/provider ancestry现由SoS semantic verifier对canonical RootImagePlan和handle plan交叉核验：要求
 完整RW+NX `ZeroedPrivate` mapping、exact page count、非stack/TLS/startup/env、唯一non-delegated
-DriverMemory Invoke client、含`Device.BindDma`的Device，并复用通用Endpoint graph证明provider位于
+SystemMemory Invoke client、含`Device.BindDma`的Device，并复用通用Endpoint graph证明provider位于
 StartAfter ancestry。验证结果以profile count + domain-separated set digest进入`BootRootBlueprint`和
 `BootRootInput v4`，完整profile不复制为第二份kernel policy；运行期只能由受信machine resolver重新呈示并
 复算全等。
@@ -285,7 +291,7 @@ production boot仍不可宣称任何post-MM Device root可达。
 ## virtio-rng 五槽 producer 与source信任边界（2026-08-28）
 
 第四个canonical root的`InitialHandlePlan`固定为dense slot 0..4：`ProcessSelf / SOSENTSR provider /
-BootMonotonic Clock / entropy Device / SOSMMDRV client`，direct `StartAfter`仅指向SYSTEM MM。machine-owned
+BootMonotonic Clock / entropy Device / SOSMMPRO client`，direct `StartAfter`仅指向SYSTEM MM。machine-owned
 Device profile绑定C3 exact entropy resource digest、`DeviceClass::Entropy + NoIommuBounce`与known rights；
 DMA profile绑定从`rng-v1` ELF唯一8KiB DMA `PT_LOAD`导出的mapping index、profile-key 1、两页
 `DriverPrivateBounce`和`DeviceWrites`。这些事实与block的Bidirectional profile不同，不能共用一个“通用

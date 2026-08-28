@@ -14,7 +14,7 @@
 
 ### D115 的运行期 DeviceLayout 熵依赖补充（2026-08-27）
 
-`CryptoReady`不是运行期DriverMemory Endpoint的启动前置条件。block与virtio-rng driver自身可能先于
+`CryptoReady`不是运行期SystemMemory Endpoint的启动前置条件。block与virtio-rng driver自身可能先于
 Entropy Service取得device virtual layout；若反向等待approved entropy，会构成driver→MM→Entropy→
 virtio-rng driver的启动环。SYSTEM MM在approved provider尚不可用时必须显式选择
 `DegradedNoEntropy`，从active BootGeneration/import identity、exact requester/request/spec、目标

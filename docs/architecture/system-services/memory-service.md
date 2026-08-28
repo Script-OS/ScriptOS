@@ -629,16 +629,16 @@ last-release tombstone并推进slot generation。ack失败或回复不明保持R
 当前 M1 的 MemoryControlEpoch由kernel-owned object generation派生，与PagerEpoch是不同编号域；调用方
 不能提交或选择该epoch。Ready ledger同时保存handoff与control activation摘要，避免只提交一半权威。
 
-closed-world SYSTEM MM package契约直接推进为`mm-v3`，不保留`mm-v1/mm-v2`兼容入口。它要求sealed
+closed-world SYSTEM MM package契约直接推进为`mm-v4`，不保留`mm-v1/mm-v2/mm-v3`兼容入口。它要求sealed
 InitialHandlePlan安装五条连续、generation均为1的exact handle：slot 0=`ProcessSelf`，slot 1=one-shot
 `BootMemoryHandoff`，slot 2=root-pinned `MemoryControl`，slot 3=`BootMonotonic Clock`，slot 4=
-DriverMemory provider `Endpoint`。Endpoint只授予`Receive | WaitReceive`，不授予Invoke/Send；其sealed
-invocation policy只接受本节revision 1的Reserve/Release/AcquirePinnedDmaWindow、direct Start、inline恰为2、零descriptor、零
+SystemMemory provider `Endpoint`。Endpoint只授予`Receive | WaitReceive`，不授予Invoke/Send；其sealed
+invocation policy只接受本节revision 1的Reserve/Release/AcquirePinnedDmaWindow/AcquireBulkBufferWindow、direct Start、inline恰为2、零descriptor、零
 attachment与零delegation。这里的槽位属于SYSTEM MM PackageRevision与BootGeneration联合装配契约，
 不是Native ABI全局保留槽；MM不扫描类型、不接受argv/env提示，也不在运行时猜测槽位。
 
-`mm-v3` ReadyContract digest同时绑定import schema revision、五个raw handle、DriverMemory InterfaceId/
-InterfaceRevision/OperationSetId、三个operation id、provider rights与有限receive window。Candidate完成后，
+`mm-v4` ReadyContract digest同时绑定import schema revision、五个raw handle、SystemMemory InterfaceId/
+InterfaceRevision/OperationSetId、四个operation id、provider rights与有限receive window。Candidate完成后，
 MM在Ready前先用Clock构造有限deadline，以ProcessSelf对一字resident private memory执行一次
 `SnapshotControlBuffer + Close(Buffer)`，再对slot 4执行一次短deadline的Endpoint wait。该wait只能以
 `DeadlineExceeded`结束；若已经观察到request，说明StartAfter或invocation policy在MM Ready前错误开放，
@@ -655,21 +655,23 @@ descriptor。MemoryControl 的重试 identity 是 AddressSpace + reservation + e
 success shape 或 Close 失败，MM request adapter 必须停止推进该请求并进入自身 unhealthy/恢复路径，不能
 把可能泄漏的本地 handle 当成下一次调用的输入。
 
-##### DriverMemory Endpoint v1
+##### SystemMemory Endpoint v1
 
-driver到SYSTEM MM的设备布局与boot-resident DMA控制面使用同一个Endpoint interface，而不是调用
-MemoryControl、提交AddressSpaceId或复用普通heap/pager operation。这个合并只表示两类请求由同一个
-SYSTEM MM policy/identity ledger处理，不把MMIO virtual reservation与DMA backing pin合成同一对象：
+boot SYSTEM root到SYSTEM MM的policy-keyed memory projection使用同一个Endpoint interface，而不是调用
+MemoryControl、提交AddressSpaceId或复用普通heap/pager operation。device layout、boot-resident DMA与
+Endpoint-bound ordinary bulk Buffer仍是三类分型对象；共用Endpoint只表示它们由同一MM identity/policy
+ledger解析，不把reservation、pin和bulk custody合成同一生命周期：
 
 ```text
-InterfaceId       [0x534f_534d_4d44_5256, 0x0000_0000_0000_0001] # SOSMMDRV/v1
+InterfaceId       [0x534f_534d_4d50_524f, 0x0000_0000_0000_0001] # SOSMMPRO/v1
 InterfaceRevision 1
 operation 1       ReserveDeviceLayout
 operation 2       ReleaseDeviceLayout
 operation 3       AcquirePinnedDmaWindow
+operation 4       AcquireBulkBufferWindow
 ```
 
-三项operation都只接受expects-reply、非delegated、`origin == current_sender`、inline=2、descriptor=0、
+四项operation都只接受expects-reply、非delegated、`origin == current_sender`、inline=2、descriptor=0、
 attachment=0 与有限 deadline。`Reserve` 的 word0 是 driver 在当前 exact Process generation 内严格单调的
 nonzero request id；word1 的 low32 是 page count，bits32..39 是 alignment log2（当前只接受12..38），
 bit40 是 writable ceiling，其余位必须为0。`Release` 的 word0 仍是创建该 reservation 的同一 request id，
@@ -711,7 +713,7 @@ pin authority。
 这条限制不是永久禁止动态DMA内存，而是把M1 boot-critical block/rng的第一块ring/bounce backing固定在
 已经由BootRootMaterializer驻留、并由SYSTEM MM import registry接管的MemoryObject上。这样SYSTEM MM Ready后
 不需要先存在普通anonymous allocation、pager或第二个resident gateway。普通post-boot driver的动态池必须
-等runtime fresh-backing/commitment路径闭合后用新的DriverMemory revision替换v1，不能放宽v1让driver自报页。
+等runtime fresh-backing/commitment路径闭合后用新的SystemMemory revision替换v1，不能放宽v1让driver自报页。
 
 MM收到Acquire后先从kernel-minted sender解析exact root/Process/AddressSpace，再以profile定位imported
 MappingRecord和所有live resident pages；随后通过同一个root-pinned `MemoryControl`提交
@@ -726,7 +728,7 @@ caller table full或`TakeResult`失败只释放本次result reservation，MM仍�
 op5的lost-success恢复必须返回首次提交时的同一个MM local handle和逐字相同的source grant。kernel不得为
 同一pin再次retain/issue table entry，也不得用重试时的`now + window`滚动延长absolute deadline；若唯一
 source handle缺失、出现第二个同object handle、grant字段漂移或已经过期，一律stale/deadline失败而不是
-重签。新的DriverMemory Invocation可以再次从这一个source形成depth=0 child，因此调用者在“先前结果其实
+重签。新的SystemMemory Invocation可以再次从这一个source形成depth=0 child，因此调用者在“先前结果其实
 已Take、却错误地重新发起同request”时可能持有同object的多个local observation；它们共享同一object、
 revocation与原absolute deadline，不产生第二个pin或续期。client应优先恢复原Invocation结果，不把重发
 当作权限刷新。
@@ -774,8 +776,34 @@ Release先以caller/request/reservation全等读取本地record或最近tombston
 重试。每次MemoryControl操作都从MM自己的resident words重新Snapshot一个immutable Buffer，并在解释操作
 结果前typed Close；临时Buffer identity从不进入事务键。
 
-当前artifact、shared wire、runtime client、MM adapter、machine handle policy与C3 producer已经作为一个
-无兼容切片推进到本节`mm-v3 + SOSMMDRV/v1 + MemoryControl v2`。ReadyContract绑定三个DriverMemory
+`AcquireBulkBufferWindow`的word0同样是current Process generation内严格单调的request id，word1是
+nonzero `BulkBufferProfileKey`。成功reply与DMA acquire一样固定为`[gva,length] + exact one Buffer`
+attachment，但两个operation不能互换：bulk结果只带profile规定的`Buffer.Read`或
+`Buffer.Read|Write`，绝不带`BindDma`；provider status、失败零shape和`DelegateExact` lost-reply
+规则相同。
+
+每个bulk key由同root的`MachineBulkBufferWindowProfile`固定owner完整`ZeroedPrivate` mapping index、
+page count、InitialHandlePlan中的exact Endpoint client index、`ReadBorrowed`或`WriteTransferred`、
+Buffer operation budget/deadline。owner mapping必须整页、RW+NX、无source、非stack/TLS/startup/env且被
+profile完整覆盖；Endpoint client必须指向StartAfter ancestry中的唯一provider。caller不能提交provider、
+GVA、page list、access mode或workspace。
+
+MM从active import registry解析owner Process/AddressSpace/MappingRecord与client Endpoint，再从live
+provider Process/AddressSpace选择随机runtime projection，建立同一MemoryObject window的exact provider
+MappingRecord，最后通过kernel-private bulk composite铸造一个永久绑定该Endpoint generation和transfer
+mode的普通Buffer。Buffer本身在调用间保持CallerOwned；每次Invocation的PTE restriction/provider
+publication/return仍由IPC outer transaction完成。相同profile request重放返回同一Buffer object和原grant，
+不能再次建provider mapping或滚动deadline。一个profile只铸造一个Buffer；需要双向协议时必须使用两个
+独立mapping/profile，例如raw store分别使用block-read `WriteTransferred`与block-write
+`ReadBorrowed`，不得把同一generation运行时改mode。
+
+这项扩展不新增HandleType、Buffer服务、Volume对象或InitialHandleSourceKind。它复用既有Buffer、SYSTEM
+MM、Endpoint与bulk custody机制，但为DMA和ordinary bulk保留不同profile/operation/rights，从类型上阻止
+raw-store Buffer被拿去BindDma，也阻止driver DMA pool被当作跨服务数据面。
+
+**迁移事实（2026-08-28，已由mm-v4/SystemMemory裁决取代）**：artifact、shared wire、runtime client、
+MM adapter、machine handle policy与C3 producer曾作为一个无兼容切片推进到
+`mm-v3 + SOSMMDRV/v1 + MemoryControl v2`。当时ReadyContract绑定三个DriverMemory
 operation，旧常量、decoder、selector和名称已删除；Acquire reply verifier严格要求`[gva,length]`与exact一个
 Buffer attachment。SYSTEM MM当前对Acquire返回`Unavailable`，kernel对canonical
 `PublishPinnedDmaWindow`仍返回`UnsupportedOperation`。kernel-private联合入口已经重呈示exact machine
@@ -809,7 +837,7 @@ reserved slot；request或profile漂移不能借物理页相同而合并。只�
 
 Boot语义门现已在释放source之前交叉解释exact `RootImagePlan`、`InitialHandlePlan`与machine profile：每个
 profile必须覆盖完整RW+NX `ZeroedPrivate` mapping，page count全等，且不能指向entry/stack/TLS/startup/env；
-同root实际plan必须恰有一个只授予Invoke、delegation depth为0的DriverMemory client和一个含
+同root实际plan必须恰有一个只授予Invoke、delegation depth为0的SystemMemory client和一个含
 `Device.BindDma` ceiling的Device。client必须指向唯一SYSTEM MM root，通用Endpoint graph继续证明provider
 interface/resource全等及传递StartAfter ancestry。任一漂移都在resident pin或Buffer effect前拒绝整个
 generation。
@@ -827,7 +855,7 @@ namespace终态reset/handoff也仍需闭合。在这些事实进入真实generat
 以前production router继续fail closed，host test或artifact内存在receive loop不能替代装配证据。
 
 C3存在不可回避的启动依赖：block与virtio-rng driver本身可能先要取得device virtual layout，Entropy
-Service才能通过后者达到`CryptoReady`。因此approved entropy不是DriverMemory Endpoint的启动前置门。
+Service才能通过后者达到`CryptoReady`。因此approved entropy不是SystemMemory Endpoint的启动前置门。
 M1在SYSTEM Entropy尚未`CryptoReady`时明确采用`DegradedNoEntropy`：SYSTEM MM从active import的
 generation/bundle/registry/transfer identity、exact requester Process/root/workspace/package、request、spec、
 AddressSpace与layout generation派生domain-separated确定性placement stream，并把完整binding digest和

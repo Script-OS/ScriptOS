@@ -1,0 +1,195 @@
+# Persistent raw store
+
+> 状态：**权威架构**。磁盘线级格式见
+> [`raw-store-v1.md`](../../interfaces/storage-formats/raw-store-v1.md)，普通块设备边界见
+> [`device-and-resource.md`](../system-services/device-and-resource.md)，启动顺序见
+> [`boot-and-initialization.md`](../lifecycle/boot-and-initialization.md)。
+
+## 1. 职责与非职责
+
+persistent raw store 是 normal block namespace 上唯一的持久对象与引用原语。它负责：
+
+- 不可变 byte object 的内容寻址、去重、读回校验与有界流式写入；
+- 按持久 `StoreDomainId` 隔离的 reference head、CAS、operation receipt 与空间计费；
+- durable `Open / RecoveredOpen / Closed` BootSession；
+- live namespace capacity 复核、只增不减的持久扩容与显式 shrink failure；
+- COW metadata、flush 后 anchor 提交、掉电恢复与后续 segment cleaning 的唯一磁盘事实。
+
+它不理解 PackageRevision、用户、凭据、workspace 文件、AssemblyRevision 或 VFS 路径。Package
+Store、Identity、Credential、assembler、VFS 等服务各自把完整的业务记录编码为不可变对象，再以自己
+domain 下的 reference head 发布。raw store 不因为保存这些字节就取得相应业务 authority，也不能把多项
+服务事务合并成一个“系统数据库”。
+
+raw store 不是 boot protected store owner。HiveBase 仍独占 D123 control/A/B ranges；block driver
+交给 raw-store root 的 LBA 0 已经是 normal suffix 的第一个逻辑块。raw store 永远看不到
+`normal_block_start_lba`、physical capacity、slot LBA 或 boot-control bytes。
+
+## 2. 唯一 authority 与 root 拓扑
+
+C3 canonical root index 4、role 5 是唯一 raw-store root，direct `StartAfter(block)`。默认 initial
+handle table 固定为：
+
+1. `ProcessSelf`；
+2. `SOSRAWST/v1` provider Endpoint；
+3. `BootMonotonic` Clock；
+4. block resource client Endpoint；
+5. SYSTEM MM memory-projection client Endpoint。
+
+root 不持有 DeviceHandle、MMIO、DMA、physical lease、MemoryControl 或 HiveBase gateway。启动时它先从
+block Endpoint 取得 logical namespace observation，再按 machine-approved profile key 向 SYSTEM MM
+取得两枚 owner-local Buffer：
+
+- block-read Buffer：owner RW，调用 block `Read` 时 provider 获得 exact `WriteTransferred` RW
+  projection；
+- block-write Buffer：owner RW，调用 block `Write` 时 provider 获得 exact `ReadBorrowed` RO
+  projection。
+
+两枚 Buffer 分别绑定 raw-store root 中两个独立、完整、RW+NX、`ZeroedPrivate` mapping，以及 exact
+block Endpoint/provider generation。它们不是 DMA window，不带 `BindDma`，不能换绑另一个 Endpoint，
+也不能由调用方提交 GVA、provider、access 或 page list。SYSTEM MM 只接受 profile key，并从已导入的
+BootServiceSet policy、live Process/AddressSpace、InitialHandlePlan 与 MappingRecord 导出全部事实。
+
+## 3. Block namespace observation
+
+block interface revision 1 追加 `DescribeNamespace`。请求为 direct Own Start、零 inline、零 descriptor、
+零 attachment；只有 exact raw-store BootRoot caller 可达。成功回复固定为：
+
+```text
+[normal_capacity_blocks, logical_block_bytes]
+```
+
+两项非零，块大小只能是 `512/1024/2048/4096`。该 observation 只描述当前 provider generation 的逻辑
+namespace；它不是 Device capability，也不允许反推 protected prefix。driver reset 后若 live geometry
+变化，driver fail-stop，不在同一 generation 滚动 observation。provider restart 由 Endpoint/Process
+generation 换代，raw store 必须重新 mount，不能把旧 observation 当作新设备事实。
+
+Read/Write/Flush 的成功与失败回复继续 scalar-free。`DescribeNamespace` 使用独立 typed reply decoder，
+不能让任一 I/O completion 携带容量，也不能让失败回复泄漏 stale geometry。
+
+## 4. Store domain 与调用身份
+
+`StoreDomainId` 是格式化时/机器 provisioning 固定的持久非零标识，不是 RawHandle、RootRoleId、PID、
+package hash或workspace quota。C3 root 以 kernel-minted `ReceivedCallerIdentity` 选择 machine-approved
+domain：Package、Identity、Credential、assembler 等 root 即使升级 PackageRevision，仍落在同一持久
+domain；未知 role、User subject、另一 BootGeneration 或 caller drift 全部拒绝。
+
+业务 payload 不能提交 `StoreDomainId`。未来 normal workspace 接入时，由 assembler/MM 生成的 exact
+Endpoint client与 sealed workspace identity 决定 domain；不得退化为调用方传 workspace number。
+
+每个 domain 同时最多一个 mutation。`StoreOperationId` 在 domain 内严格递增；相同 id + 相同 request
+digest 返回持久 receipt，相同 id + 不同请求拒绝，较小 id 为 stale。M1 每个 domain 只需持久保存最新
+terminal receipt，因为收到更新 id 已证明调用方不再需要更旧结果；不能以进程内缓存代替该持久事实。
+
+## 5. `SOSRAWST/v1` 最小接口
+
+接口只使用 direct non-delegated Start。所有 hash/key 是四个 little-endian descriptor words；所有未用
+word、attachment、reserved bit 必须为零。bulk Buffer 的 local mapping由kernel密封，provider对每次
+调用都在副作用前观察、dispatch前重查、发布前/回复前终查。
+
+### 5.1 只读操作
+
+- `DescribeSession`：一个 RW Borrow Buffer，写入 canonical `RawStoreSessionObservation`。内容包括
+  store id、format revision、logical block bytes、committed/live capacity、anchor generation、session
+  sequence、Open/RecoveredOpen、unclean recovery count、root digests和空间统计；不含physical LBA。
+- `ReadObjectRange`：descriptor=`object_id[4] + object_offset + requested_bytes + buffer_offset`，一个 RW
+  Borrow Buffer。单次最多64 KiB；成功仅在所覆盖payload page digest、object header digest和完整
+  object identity均可验证时复制，回复`[total_object_bytes, copied_bytes]`。
+- `ReadRef`：descriptor=`ref_key[4] + buffer_offset`，一个 RW Borrow Buffer。成功写入固定
+  `RawStoreRefObservation(object_id, ref_sequence)`，回复`[ref_sequence, observation_bytes]`。
+- `DescribeCapacity`：零 attachment，成功回复`[committed_capacity_bytes, charged_bytes]`。调用方只能
+  看到自己domain的charge；system/others/own聚合由上层空间服务生成。
+
+### 5.2 不可变对象流
+
+对象最大256 KiB，地址固定为
+`BLAKE3("ScriptOS RawStore Object v1\0" || exact payload bytes)`。上层对象类型必须在payload自身做
+canonical domain separation；raw store不维护第二套可扩展kind registry。
+
+- `BeginObjectPut(operation, expected_object_id, total_bytes)`：`total_bytes <= 256 KiB`，建立唯一
+  in-flight append owner，不产生durable成功；
+- `WriteObjectChunk(operation, object_offset, bytes, buffer_offset, ReadBorrowed Buffer)`：offset必须等于
+  当前前缀，单次最多64 KiB。相同offset/length/content digest重试返回同一前缀，漂移拒绝；
+- `CommitObjectPut(operation)`：完整长度、whole-object hash、每4 KiB payload digest、zero tail与磁盘
+  读回全部一致后，构造object header、COW object index、operation receipt和transaction page。只有
+  data/metadata flush成功且inactive anchor再次写入并flush后才回复
+  `[anchor_generation, disposition]`，其中disposition只允许`New`或`Deduplicated`；
+- `AbortObjectPut(operation)`：仅关闭未提交owner。已经durable的operation返回原receipt，不能删除对象。
+
+Begin/Chunk回复只描述易失进度，不是持久receipt。provider或driver失效后调用方必须以新operation重新
+Begin；只有Commit retry可以跨回复丢失恢复exact terminal结果。
+
+### 5.3 Reference CAS
+
+`CompareExchangeRef` descriptor固定为
+`ref_key[4] + expected_object_id[4] + expected_ref_sequence + desired_object_id[4]`，inline只携带非零
+operation id。`expected=(ZERO,0)`表示create；`desired=ZERO`表示tombstone。非零desired必须已经存在于
+同一committed object index。成功把COW ref tree、operation receipt和anchor作为一个事务提交，并回复
+`[anchor_generation,new_ref_sequence]`。CAS conflict不返回当前值；调用方经`ReadRef`重新观察，避免失败
+路径形成数据side channel。
+
+## 6. 持久事务与线性化点
+
+每个mutation都遵守同一短事务：
+
+```text
+Prepared(base anchor + domain + operation + request digest)
+  -> Appending(private segment pages / COW paths)
+  -> TransactionPageWritten
+  -> DataFlushed
+  -> InactiveAnchorWritten
+  -> AnchorFlushed        # 唯一持久线性化点
+  -> DurableReceipt
+```
+
+transaction page绑定base anchor digest/generation、新roots、allocation cursor、write-set digest、domain、
+operation、request digest和预期新anchor。data flush之前不能写anchor；anchor flush之前不能回复success、
+推进内存root或复用旧segment。write completion、host cache、used ring、transaction page本身都不是提交点。
+
+失败时旧anchor保持唯一权威。无法证明的Write/Flush先经block reset/unknown-effect规则终结；raw store不得
+换inactive anchor、重算operation id或用RAM backend继续。Commit回复丢失后，相同request从receipt tree
+返回同一结果，不执行第二次写。
+
+## 7. Mount、recovery 与 BootSession
+
+未知magic、全零介质或旧`LORE_DISK_MAGIC`一律进入`Unformatted/Unsupported` recovery；NORMAL root绝不
+自动format。格式化只允许离线builder或持maintenance authority的独立recovery generation执行。
+
+mount顺序固定为：
+
+1. `DescribeNamespace`并验证块大小、最小容量和checked字节换算；
+2. 分别严格解析两个anchor，选择唯一最高generation；同generation双有效、双无效、digest/marker错误
+   均失败；
+3. 要求live capacity不小于committed capacity；shrink直接失败；
+4. 验证last transaction、allocation root及object/ref/receipt metadata tree的完整可达闭包、排序、指针
+   digest、segment generation、bounds和无环；object payload按需验证，不在Ready前全盘读取；
+5. 忽略旧anchor未引用的尾部/partial pages；它们不进入free set，直到同一恢复事务安全回收；
+6. 若旧session为Open，记录unclean recovery并完成metadata恢复；若live capacity更大，在同一受控阶段
+   持久加入完整新segment；
+7. 提交新的Open或RecoveredOpen anchor，flush成功后才发布BootRoot Ready。
+
+clean shutdown必须先停止新调用、等待in-flight mutation terminal、flush block路径，再提交Closed
+anchor；Power coordinator只能消费该durable close receipt。超时、driver death或flush uncertainty保留
+Open，下一boot按unclean recovery处理，不能伪造Closed。
+
+## 8. 容量、扩容与回收
+
+两个4 KiB anchor与其后的format-reserved prefix合计占用第一个1 MiB；segment arena从1 MiB边界开始，
+其后空间按1 MiB segment管理。anchor只承诺完整segment组成的
+`committed_capacity_bytes`；live namespace尾部不足一个segment时保持不可分配但计入物理可见容量。增长
+只新增Free segment，不移动已有offset；shrink不支持且fail closed。
+
+object/ref/receipt/index page均按domain与record计费。immutable object可被多个domain ref共享，但物理
+bytes只计一次SYSTEM object pool；各domain另计logical retained reference。用户UI的system/others/own
+视图由Space/Workspace服务在授权后聚合，raw store不泄漏其他domain明细。
+
+segment cleaning使用同一COW transaction：复制仍live的object/metadata、切换全部root、flush+anchor后，
+旧segment才变Free并递增segment generation。offset重用必须由parent/anchor保存的page digest与segment
+generation共同防ABA。M1首个root至少实现Free->Active->Sealed轮转和out-of-space；GC/compaction未完成前
+不得把容量回收或长期可使用性标为VERIFIED。
+
+## 9. 旧实现边界
+
+`lore-store::DiskBackend`、`SectorIo`、half claim、512-byte superblock、自动写magic、内存Vec索引和
+legacy PID/Message store服务只保留host机制证据。它们不解析raw-store v1，不接production block
+Endpoint，不进入raw image，也不作为兼容fallback。正式root可以复用lore的FastCDC/上层对象语义，但
+磁盘authority、session、transaction、index和wire只能来自本章与raw-store v1格式。

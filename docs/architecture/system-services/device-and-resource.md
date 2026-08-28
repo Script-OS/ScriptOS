@@ -439,7 +439,7 @@ composite控制，不由VU伪造取消。
 Native runtime只提供这份schema的typed construction：`Device::MapMmio`必须传入DeviceHandle、immutable
 descriptor Buffer与finite deadline；`Device::UnmapMmio`只传DeviceHandle与nonzero mapping key。成功结果
 也必须逐字回验为`[mapping_key,gva,length]`或`[mapping_key,0,0]`，不能忽略noncanonical尾字，也不能把返回
-值扩张解释为aperture、lease或物理地址。SYSTEM MM DriverMemory client同样只能以direct reply-bearing
+值扩张解释为aperture、lease或物理地址。SYSTEM MM SystemMemory client同样只能以direct reply-bearing
 `Start`发送canonical两字请求，后续wait/take-result仍使用普通InvocationHandle；layout reserve/release
 不携带attachment，AcquirePinnedDmaWindow success则必须TakeResult取得exact Delegate Buffer；runtime helper不融合这三步，
 不把request id或reservation升级为capability。typed construction可用不等于production Device route已经开放。
@@ -674,11 +674,11 @@ DeviceHandle 指定 `window_index、layout reservation、window offset、长度�
 只在当前 lease/resource revision 内有意义；最终 GVA 只能取自 exact reservation。调用不得携带
 HPA/GPA，也不得请求超出 HiveBase receipt ceiling 的子窗口。
 
-当前M1的driver必须直接调用`SOSMMDRV/v1` Endpoint；请求不携带PID、Process或AddressSpace selector，
+当前M1的driver必须直接调用`SOSMMPRO/v1` Endpoint；请求不携带PID、Process或AddressSpace selector，
 SYSTEM MM从kernel-minted current_sender BootGeneration/root/workspace/package事实解析driver自己的exact
 AddressSpace。v1禁止delegation和resource-service代调。Reserve/Release共用driver单调request id定义同一
 reservation生命周期，回复丢失只能重放同key同字段；完整inline wire、provider status与recovery规则见
-[`memory-service.md` §DriverMemory Endpoint v1](memory-service.md#drivermemory-endpoint-v1)。这条Endpoint
+[`memory-service.md` §SystemMemory Endpoint v1](memory-service.md#systemmemory-endpoint-v1)。这条Endpoint
 client由BootGeneration直接装入exact driver InitialHandleTable且禁止跨Process transfer/delegation；MM在首个
 合法调用上绑定exact Process generation。该Endpoint capability只允许发起machine policy列出的布局/DMA
 window请求，本身不授予Device、MMIO、pin或MemoryControl；Acquire成功后另行Delegate的Buffer也只授予
@@ -869,7 +869,7 @@ MM-backed Buffer 是 MemoryObject 的 exact window；当前内核 inline `Buffer
 
 M1 boot-critical driver的第一份Buffer不走通用匿名分配，也不从control Buffer升级。block/rng package
 必须各自留出machine policy批准的完整`ZeroedPrivate`专用mapping；driver StartCommit以后、Ready以前，
-它以nonzero request id和`DmaWindowProfileKey`调用DriverMemory `AcquirePinnedDmaWindow`。SYSTEM MM从
+它以nonzero request id和`DmaWindowProfileKey`调用SystemMemory `AcquirePinnedDmaWindow`。SYSTEM MM从
 authenticated sender和import registry定位exact mapping，MemoryControl v2再联合resident authority、
 本代唯一DeviceGenerationOwner、target driver/device与HiveBase backing pin铸造DmaWindow Buffer。reply只Delegate
 `Buffer.BindDma`，不传pin id、page list或物理地址。provider保留同一object reference用于result丢失重试，
@@ -1033,7 +1033,15 @@ OperationSetId    0x534f_5342_4c4b_0001
 Read              OperationId(1)
 Write             OperationId(2)
 Flush             OperationId(3)
+DescribeNamespace OperationId(4)
 ```
+
+`DescribeNamespace`是normal namespace的窄provider observation，不是另一个Device config接口。请求固定为
+零inline、零descriptor、零attachment；machine policy只把它发布给exact raw-store root。成功回复固定为
+`[normal_capacity_blocks, logical_block_bytes]`，两者均非零，且block bytes只能是
+512/1024/2048/4096。它不返回physical start LBA、PhysicalDeviceId、DeviceLease、lease epoch、protected
+prefix或原始VirtIO sector capacity。driver只能从Ready前核对过的一次稳定config与D123 normal suffix派生
+该值；同一provider generation内几何变化必须fail-stop，不能滚动回复。
 
 #### C3 block driver root deployment contract
 
@@ -1048,19 +1056,19 @@ driver 共用的全局 fd 表：
 | 1 | block provider Endpoint | 当前 root | `SOSBLOCK/v1`，只含 Receive/WaitReceive |
 | 2 | BootMonotonic Clock | machine facet | Clock v1，只含 ReadNow |
 | 3 | Device | Frozen HiveBase inventory | QEMU boot block resource，Block、NoIommuBounce，MapMmio/BindDma/Control |
-| 4 | DriverMemory client Endpoint | MM root | `SOSMMDRV/v1`，只含 Invoke |
+| 4 | SystemMemory client Endpoint | MM root | `SOSMMPRO/v1`，只含 Invoke |
 
 Endpoint provider 与 Device 使用两个不同 symbolic resource key；前者标识 bundle 内唯一
 `SOSBLOCK/v1` provider，后者只供 machine policy 把 signed intent exact-or-reject 地绑定到
-`BOOT_BLOCK_RESOURCE_DIGEST`，二者不得因都指向“块设备”而混成一个命名权威。DriverMemory
+`BOOT_BLOCK_RESOURCE_DIGEST`，二者不得因都指向“块设备”而混成一个命名权威。SystemMemory
 client 必须精确指向 MM root 已发布的 provider key、interface revision 和 queue units，不能运行期
 按名字搜索 MM，也不能由 driver payload 自报 source root。
 
 machine invocation policy 只接受 direct、non-delegated、reply-bearing `Start`。Read/Write 的
 transport shape 精确为 2 inline words、1 descriptor word和1枚 Borrow Buffer；Read 的最大 child
-rights 是 `Read|Write`，Write 是 `Read`；Flush 精确为全零 shape。三个 operation 的
+rights 是 `Read|Write`，Write 是 `Read`；Flush与DescribeNamespace精确为全零shape。四个operation的
 `operation_units=1`、per-origin outstanding ceiling=1，资源 reservation 分别绑定最大 4096-byte
-I/O 和一个 queue entry；这不是物理 queue depth，也不能被 payload 放大。provider Endpoint 的
+I/O、一个queue entry或零字节geometry observation；这不是物理 queue depth，也不能被 payload 放大。provider Endpoint 的
 有界 queue units、每次调用时限和 BootGeneration-lifetime handle deadline属于 machine policy，
 不由 service 在 Ready 时协商。
 
@@ -1080,7 +1088,7 @@ queue初始化、interrupt Wait/Ack路径、首轮config快照和D90逆序清理
 Native runtime 提供的typed Device Wait只解码`InterruptPending|Terminal`及sequence观察；ack仍须
 重新呈示同一Device handle和观察到的exact sequence，Wait结果本身不是中断capability。
 
-三项operation都只能由sealed policy允许为direct、non-delegated、reply-bearing `Start`。调用者身份只取
+四项operation都只能由sealed policy允许为direct、non-delegated、reply-bearing `Start`。调用者身份只取
 kernel-minted `ReceivedCallerIdentity`；request中没有PID、Process、Workspace、package或“代表谁调用”字段。
 provider必须在占用credit前用自身assembly/resource policy校验origin，不得把raw handle、CallId或
 request payload当身份。
@@ -1106,6 +1114,8 @@ effect前拒绝。
 
 `Flush`的canonical request严格为零inline、零descriptor word、零attachment；它没有LBA和Buffer，仍占用
 一个queue credit。零长度Read/Write不能冒充Flush，带空Buffer的Flush也不是另一个合法编码。
+`DescribeNamespace`使用相同零shape，但由不同OperationId和只对raw-store发布的machine rule区分；它不进入
+virtqueue、不占用block request credit，也不能被普通block client探测。
 
 caller提交的control Buffer只承载上述一个offset word与一条Borrow attachment记录。Receive后，client侧
 raw Buffer handle已经转换成provider table中的Invocation-scoped local handle；两者数值没有跨进程相等
@@ -1160,13 +1170,16 @@ caller resource-policy认证；production block root必须把这两个真实事�
 
 provider status固定为`Success=0、InvalidRequest=1、NotAuthorized=2、QueueExhausted=3、DeviceError=4、
 Cancelled=5、CompletionUnknown=6、Unavailable=7`。reply的两个inline word必须全0，不能返回Buffer、ticket、
-LBA或“实际字节数”作为第二权威；exact Invocation已经是client侧唯一相关对象。transport/delivery
+LBA或“实际字节数”作为第二权威；该规则适用于Read/Write/Flush以及DescribeNamespace失败。
+DescribeNamespace成功是唯一例外，必须由独立typed decoder只接受上述两个geometry word且无attachment。
+exact Invocation已经是client侧唯一相关对象。transport/delivery
 KernelStatus仍与provider status分域，不能把ProviderDead、DeadlineExceeded或attachment delivery失败伪装成
 设备业务错误。
 
-截至2026-08-28，shared已包含这份authority-free codec、C3 root/slot/ReadyContract常量与对抗解码；
+截至2026-08-28，Read/Write/Flush的shared authority-free codec、C3 root/slot/ReadyContract常量与对抗解码
+已经存在；DescribeNamespace及SystemMemory命名是下一原子实现切片，不能用本文已定格式冒充代码可达。
 machine source和packaging已能从同一typed输入生成exact五项InitialHandlePlan及其Endpoint/Clock/Device
-publication policy，`runtime-native`提供typed Read/Write/Flush Start、scalar-free Reply和Device Wait/Ack
+publication policy，`runtime-native`目前提供typed Read/Write/Flush Start、scalar-free Reply和Device Wait/Ack
 构造，`scriptos-system-services`只在受信adapter呈示`BoundBufferWindow`后才把wire转换成既有block queue
 request。root producer的`block-v1` admission现要求driver linker给出唯一8KiB、zero-file-byte、RW+NX
 专用`PT_LOAD`及exact absolute start marker，并导出mapping index；QEMU C3 machine source只从该index构造
@@ -1208,7 +1221,7 @@ Endpoint、reply epoch和严格递增sequence做本地重放/换代判断，不�
 启动与Ready边界固定为：SYSTEM MM Reserve device layout → Device MapMmio → SYSTEM MM
 AcquirePinnedDmaWindow(profile-key 1) → Device BindDma(`DeviceWrites`) → modern VirtIO reset/
 feature negotiation/queue activation → BootRoot Ready。initial handle table是dense五槽：
-`ProcessSelf / SOSENTSR provider / BootMonotonic Clock / entropy Device / SOSMMDRV client`。专用driver
+`ProcessSelf / SOSENTSR provider / BootMonotonic Clock / entropy Device / SOSMMPRO client`。专用driver
 mapping固定两页RW+NX、`ZeroedPrivate + DriverPrivateBounce`；第一页保存queue，第二页保存私有sample。
 DMA页绝不直接映射给Entropy Service，driver只在设备完成后从私有sample复制到调用方Buffer。
 

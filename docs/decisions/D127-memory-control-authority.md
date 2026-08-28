@@ -1,6 +1,6 @@
 # SYSTEM MM 运行期内存控制权威（D127）
 
-> 状态：**已确认**（2026-08-27；2026-08-28无兼容推进至MemoryControl v2/DriverMemory）。本决策直接取代“受信 SYSTEM MM adapter”作为
+> 状态：**已确认**（2026-08-27；2026-08-28无兼容推进至MemoryControl v2/SystemMemory）。本决策直接取代“受信 SYSTEM MM adapter”作为
 > 未具名环境特权的过渡表述。它不改变 D115 的一次性 `BootMemoryHandoff`，也不把
 > SYSTEM 角色名、裸 `AddressSpaceId` 或 MM 自己的 Endpoint 提升为内核授权。
 
@@ -113,17 +113,18 @@ target AddressSpace generation 全等复核。payload 中的 process/root/worksp
 range、permissions 或 terminal fact 一律失败且零副作用。`Observe` 是 observation，不是 receipt 或
 capability。它不能返回 HPA/GPA，也不能把已经释放的 attachment 复活。
 
-### mm-v3 service adapter与恢复线性点
+### mm-v4 service adapter与恢复线性点
 
-SYSTEM MM package契约直接推进到`mm-v3`：slot 0 ProcessSelf、slot 1 BootMemoryHandoff、slot 2
-MemoryControl、slot 3 BootMonotonic Clock、slot 4 DriverMemory provider Endpoint，五者generation均为1。
-Endpoint只带Receive/WaitReceive；ReadyContract digest绑定五个raw handle、DriverMemory interface/revision/
-operation-set、Reserve/Release/Acquire operation、provider rights与有限receive window。MM在Ready前必须实际验证Clock、
+SYSTEM MM package契约直接推进到`mm-v4`：slot 0 ProcessSelf、slot 1 BootMemoryHandoff、slot 2
+MemoryControl、slot 3 BootMonotonic Clock、slot 4 SystemMemory provider Endpoint，五者generation均为1。
+Endpoint只带Receive/WaitReceive；ReadyContract digest绑定五个raw handle、SystemMemory interface/revision/
+operation-set、Reserve/Release/AcquirePinnedDmaWindow/AcquireBulkBufferWindow四项operation、provider rights与
+有限receive window。MM在Ready前必须实际验证Clock、
 ProcessSelf Snapshot/Buffer Close和Endpoint wait facet；发现pre-Ready request或任何非canonical结果都以
 `RuntimeContract`阶段保持not Ready。MemoryControl仍到Ready composite才从Prepared激活，不能加入这次
 预调用。该槽表是root package与signed BootGeneration计划的联合事实，不是全局ABI固定槽。
 
-DriverMemory Endpoint adapter不是第二个内存权威。它只负责把kernel-minted direct caller facts、MM私有
+SystemMemory Endpoint adapter不是第二个内存权威。它只负责把kernel-minted direct caller facts、MM私有
 layout ledger与本决策的MemoryControl capability串成一条恢复事务：
 
 ```text
@@ -153,11 +154,19 @@ owner与联合MemoryControl route安装前返回`Unavailable`，kernel op5在can
 HiveBase operation journal和不可见Buffer slot reservation合成一个恢复事务；它以
 `BootGeneration/target Process/request id/profile key`为请求身份，成功前不发布Buffer object，terminal
 abort才释放预留，lost-success只返回同一个object。这个机制不是新的ambient mint入口，旧的receipt后置
-mint路径已经删除。Boot semantic gate已经把exact mapping、DriverMemory
+mint路径已经删除。Boot semantic gate已经把exact mapping、SystemMemory
 client、Device BindDma ceiling和StartAfter ancestry交叉验证，并将profile count/set digest写入
 `BootRootInput v4`；op5联合入口必须从受信machine resolver重取profile集合并复算该digest，不能信任request
 中的key以外事实。当前kernel-private入口已经遵守这项约束；formal route不能在owner缺失时改用另一份
 profile或静态常量旁路。
+
+AcquireBulk采用同一认证与幂等骨架，但不调用MemoryControl的DMA operation，也不产生pin、Device
+attachment或`BindDma` grant。`BulkBufferProfileKey`只选择machine-sealed
+`MachineBulkBufferWindowProfile`：它绑定owner完整`ZeroedPrivate` mapping、exact Endpoint client/provider、
+固定`ReadBorrowed`或`WriteTransferred`、page/byte ceiling与grant。MM从active import registry和Endpoint
+graph重建全部事实，通过kernel-private bulk composite建立exact provider projection并铸造普通Buffer；
+相同key重放返回同一object，任何GVA、page list、provider、access或rights自报都拒绝。raw-store必须以
+两条profile分别取得block-read与block-write Buffer，不能复用DMA profile或把一枚RW Buffer运行时换向。
 
 kernel-private op5联合入口现已完成这次重取与复算，并在同一短事务中重解Active、started-not-Ready
 BootRoot、exact InitialLayoutSeal/MappingRecord、逐页resident/source lease、唯一target Device、OS/HS

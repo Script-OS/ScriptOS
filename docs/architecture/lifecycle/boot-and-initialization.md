@@ -90,7 +90,10 @@ owner 开始 raw generation transaction，不能复制 host composite、回接 l
    teardown；kernel 复用正常 D90、IPC、AddressSpace/PTE、resident、Device 与 handoff closure，
    materializer只交付其 journal。资源在 exact terminal receipt 前不得复用，且不在同一
    BootGeneration 替换 MM；不保留 `MmReadyFailure*` 专用整代状态机；
-5. PM 在 MM Ready 后继续按 DAG 启动其余 bootstrap roots；block 服务建立唯一受控的数据面，挂载并验证 persistent raw store；
+5. PM 在 MM Ready 后继续按 DAG 启动其余 bootstrap roots；block服务建立唯一受控的数据面并向exact
+   raw-store root发布normal namespace geometry。raw-store按
+   [`raw-store-v1`](../../interfaces/storage-formats/raw-store-v1.md)选择anchor、验证metadata闭包，提交
+   durable `Open/RecoveredOpen` 后才发布Ready；未知或空介质不得由NORMAL启动路径自动format；
 6. SYSTEM Package Store 恢复对象索引、引用账本与 sealed cache；Identity/Credential Service 恢复各自 SYSTEM-reserved store并发布 ready epoch；Entropy Service 恢复时不得重放旧 DRBG state，只有 approved source 通过 health policy 后才发布 CryptoReady；
 7. 对需登录的 normal workspace，Identity Service 验证认证会话与 membership并签发 WorkspaceAdmissionHandle；bootstrap assembler 读取目标 workspace 的 AssemblyHead/AssemblyRevision，构造最终 NamespaceRevision；
 8. 对最终 root 执行原子 pivot；bootfs 从普通 namespace 隐藏并在不再被 bootstrap 引用时回收，`/tmp` 重新建立而不是继承 bootfs 内容。

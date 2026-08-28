@@ -89,7 +89,7 @@ Package Store可用前由[`immutable-package-store.md` §2.12.5](../storage/immu
 offline producer完成同一revision重算并输出detached signed provenance。
 
 closed-world目标工具链以同一custom target产出真实SYSTEM root：`scriptos-pm`对应`pm-v1`，
-`scriptos-mm`对应`mm-v3`，block driver对应`block-v1`，virtio-rng driver对应`rng-v1`；旧`mm-v2`已
+`scriptos-mm`对应`mm-v4`，block driver对应`block-v1`，virtio-rng driver对应`rng-v1`；旧`mm-v2/mm-v3`已
 删除且没有alias。所有root都必须是
 zero-entry、无 interpreter、无 runtime
 relocation、无 W+X `PT_LOAD` 的 RV64 ET_DYN；MM 使用 handoff-owned `RO+NX` import window顺序解析

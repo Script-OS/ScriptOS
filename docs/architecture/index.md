@@ -27,6 +27,7 @@
 | §2.1 分层结构、§2.5 内核机制、§2.6 网络与分布式 | [`system-model/layer-model.md`](system-model/layer-model.md) |
 | §2.2 核心抽象 Workspace | [`workspace/lifecycle.md`](workspace/lifecycle.md) |
 | §2.3 存储与同步底座 lore | [`storage/hivebase-layout.md`](storage/hivebase-layout.md) |
+| persistent raw store authority、BootSession 与服务 wire | [`storage/persistent-raw-store.md`](storage/persistent-raw-store.md) |
 | §2.4 安全模型 | [`system-model/capability-model.md`](system-model/capability-model.md) |
 | §2.7 进程模型 | [`system-model/object-and-identity-model.md`](system-model/object-and-identity-model.md) |
 | §2.8 历史设计意图吸收清单 | [`foundations/philosophy.md`](foundations/philosophy.md) |

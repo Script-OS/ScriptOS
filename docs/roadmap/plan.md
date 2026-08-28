@@ -2966,6 +2966,16 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   packaging/system-services与两个VirtIO core回归均通过。该artifact仍不可达：其余六root、完整十root
   profile、machine-policy digest、signed bundle/raw image与formal trap route必须一次切换，当前不允许以
   rng单root旁路声称C3 production进度。
+- **Decision（2026-08-28，SystemMemory/mm-v4与ordinary bulk profile）**：尚未production-reachable的
+  `mm-v3 + SOSMMDRV/v1`直接由`mm-v4 + SOSMMPRO/v1`取代，不保留selector、InterfaceId、decoder或package
+  兼容分支。前三项device-layout/DMA operation保持语义，append operation 4
+  `AcquireBulkBufferWindow(request_id,BulkBufferProfileKey)`；它从
+  `MachineBulkBufferWindowProfile`重建owner完整ZeroedPrivate mapping、exact Endpoint client/provider、
+  fixed ReadBorrowed/WriteTransferred、page/byte/grant ceiling，并返回普通Buffer，绝不产生pin、Device
+  attachment或BindDma right。DMA与ordinary bulk仍为两类profile；raw-store的block读/写必须是两条不同
+  mapping/profile。该裁决不新增HandleType、VolumeHandle、Buffer服务或boot临时Buffer源。当前权威文档
+  已更新，shared/runtime/MM/machine producer/kernel composite尚未改名/实现，债务必须以一个closed-world
+  原子切片归零后才可进入raw-store root。
 - **Decision（2026-08-27，Native DMA/interrupt最小对象集）**：不新增DmaHandle、InterruptHandle或第二套
   event core。Device v1追加`BindDma=3`与`AcknowledgeInterrupt=4`；Bind只接受exact 40-byte control
   descriptor，其中的local BufferHandle必须解析为SYSTEM MM已经完成live pin且授予`Buffer.BindDma`的
@@ -3075,14 +3085,27 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 ### STORE-1 persistent raw store 与 BootSession
 
 - **Status**：`ACTIVE`
+- **Architecture**：`docs/architecture/storage/persistent-raw-store.md`；线级格式为
+  `docs/interfaces/storage-formats/raw-store-v1.md`。
 - **Evidence limit**：当前 `DiskBackend` 仅存在 host 去重/分区/重挂载机制证据（QEMU 生产接入已于 2026-08-23 撤回）；尚未证明 typed block data plane、单一权威、boot recovery 与 durable receipt，因此不是 `VERIFIED`。
 - **Progress（2026-08-23，生产接入撤回）**：按用户裁决撤回 37e2bb1 的 raw virtio DiskBackend 生产接入（service-store/service-blk 接线与 run.sh 第二台 lore raw 盘），`pid_message_ipc` 债务回落至基线；lore raw disk 仅保留 host 侧机制证据（lore-store host tests），正式路径（EndpointHandle + DeviceHandle/BufferHandle）完成前不再进入生产 QEMU 服务链。
+- **Decision（2026-08-28，raw-store v1 authority/format/root closure）**：NORMAL绝不自动format未知介质；
+  raw store只消费block provider发布的normal namespace，且只能通过只对exact raw-store root开放的
+  `DescribeNamespace`取得`[capacity_blocks,logical_block_bytes]`，不接触physical start、Device或boot
+  protected prefix。disk v1固定4 KiB page、1 MiB对齐segment arena、双anchor、authenticated COW
+  allocation/object/ref/receipt trees、两次Flush提交与durable Open/RecoveredOpen/Closed BootSession；
+  object上限256 KiB、chunk上限64 KiB。旧`DiskBackend`的autoformat/half claim/512-byte superblock/
+  RAM index不进入生产格式。raw-store root经SystemMemory的两条独立
+  `MachineBulkBufferWindowProfile`取得block-read WriteTransferred与block-write ReadBorrowed Buffer；
+  不新增VolumeHandle、Buffer服务或DMA旁路。当前仅完成权威手册，代码门依次为Block Describe、mm-v4
+  bulk profile/composite、pure raw format core、离线provisioning、真实root/artifact与掉电矩阵。
 - **Depends on**：DEV-1、BOOT-1。
-- **Goal**：raw store 承载 immutable objects、workspace data、journals、refs 和 BootSession；
+- **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
+  由VFS/assembler等上层编码，不进入raw store权威；
   它消费 DEV-1 发布的 exact device/capacity fact，不以分区表、静态常量或 workspace
   quota 猜物理设备容量。RAM backend 仅显式 recovery/test，不能静默 NORMAL fallback。
-- **Required gates**：T1–T6；不同设备容量下挂载范围不越界且能识别全部物理容量；
-  断电点、journal replay、corruption、两 workspace 隔离、flush/barrier、open/closed
+- **Required gates**：T1–T6；不同设备容量下挂载范围不越界且能识别全部normal逻辑容量；
+  断电点、anchor选择、未引用尾部、corruption、两StoreDomain隔离、flush/barrier、open/closed
   session、重挂载对象与引用一致。
 
 ### RNG-1 SYSTEM Entropy Service 与 QEMU approved source

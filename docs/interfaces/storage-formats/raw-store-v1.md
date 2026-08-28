@@ -1,0 +1,134 @@
+# Persistent raw store v1
+
+> 状态：**versioned normative specification**。本文只固定normal block namespace中的持久格式；
+> D123 protected boot prefix不在该namespace内，也不由本文描述或选择。
+
+## 1. Geometry
+
+- 全部整数little-endian；format revision=`1`；page=`4096` bytes；segment=`1 MiB`（256 pages）。
+- logical block bytes只能是512/1024/2048/4096且必须整除4096。
+- namespace offset 0/4096是Anchor A/B；offset 8192到1 MiB是format-reserved prefix，formatter
+  必须写零，mount必须拒绝任一非零byte。segment arena从exact 1 MiB开始，因此每个segment的起点都
+  1 MiB对齐；arena尾部不足完整segment的bytes永不分配。
+- committed capacity至少16 MiB、按4096对齐且不超过live logical namespace capacity。
+- 所有page/extent pointer都是normal namespace内byte offset，必须4096对齐、checked end不越
+  committed capacity，且不能指向anchor pages。
+
+## 2. Anchor page
+
+每页exact 4096 bytes，`header_bytes=320`；offset 320..4080必须全零，4080保存CRC32C
+Castagnoli(`[0,4080)`)，4084..4088为零，4088..4096是`SOSRCM1!`。
+
+| offset | bytes | field | rule |
+|---:|---:|---|---|
+| 0 | 8 | magic | `SOSRST01` |
+| 8 | 2 | version | 1 |
+| 10 | 2 | header_bytes | 320 |
+| 12 | 4 | page_bytes | 4096 |
+| 16 | 4 | logical_block_bytes | 512/1024/2048/4096 |
+| 20 | 4 | flags | bit0 Open、bit1 RecoveredOpen；其余0，二者不能同时置位 |
+| 24 | 32 | store_id | nonzero opaque persistent id |
+| 56 | 8 | anchor_generation | nonzero，durable commit严格递增 |
+| 64 | 8 | session_sequence | formatter可为0；每次Open严格递增 |
+| 72 | 8 | clean_session_sequence | Closed时等于session；Open时严格小于session |
+| 80 | 8 | unclean_recovery_count | saturating禁止；溢出失败 |
+| 88 | 8 | committed_capacity_bytes | §1范围 |
+| 96 | 8 | allocation_cursor | next append page offset；不得小于1 MiB |
+| 104 | 8 | last_transaction_offset | formatter anchor可0，否则nonzero |
+| 112 | 32 | last_transaction_digest | offset为0时全零，否则nonzero |
+| 144 | 8 | allocation_root_offset | empty不允许；formatter必须建立allocation root |
+| 152 | 32 | allocation_root_digest | nonzero |
+| 184 | 8 | object_root_offset | empty可0 |
+| 192 | 32 | object_root_digest | 与offset同时零或nonzero |
+| 224 | 8 | ref_root_offset | empty可0 |
+| 232 | 32 | ref_root_digest | 与offset同时零或nonzero |
+| 264 | 8 | receipt_root_offset | empty可0 |
+| 272 | 32 | receipt_root_digest | 与offset同时零或nonzero |
+| 304 | 8 | charged_bytes | 所有reachable非Free data/metadata page的精确和 |
+| 312 | 8 | reserved | 0 |
+
+选择规则与boot-control相同：一个有效取它；两个有效取唯一较高generation；同generation双有效、双无效、
+generation overflow均recovery failure。CRC只检测torn/random corruption，不是认证；metadata/page digest
+负责内容闭包。
+
+## 3. Page digest与pointer
+
+除anchor外每个metadata/transaction/object-header page都以
+`BLAKE3("ScriptOS RawStore Page v1\0" || page_kind_u16 || exact_4096_bytes_with_digest_field_zero)`
+寻址。parent entry保存`(child_offset, child_digest)`；root pair保存在anchor。offset相同但digest不同不
+匹配，因此segment重用不能复活stale pointer。
+
+所有非anchor pointer都不得进入1 MiB format-reserved prefix。所有metadata page header为96 bytes：
+magic `SOSRPG01`、version、page kind、level、entry count、
+header bytes、segment generation、self offset、right sibling offset/digest、payload bytes、page digest与
+must-be-zero reserved。leaf sibling只用于有界顺序扫描，不参与authority；查找路径始终从anchor root。
+
+## 4. Authenticated COW trees
+
+三棵业务tree与一棵allocation tree均为4 KiB COW B+tree。key严格升序、无重复；internal node每项保存
+40-byte separator key、child offset与child digest；root/child level必须每层减一，leaf level=0；高度
+上限8。parser拒绝cycle、alias page、越界entry、hidden tail、错误sibling与非canonical空root。
+
+- object tree key=`[domain=0 u64, RawObjectId 32]`；value=`header_offset u64 + payload_bytes u64 +
+  record_pages u32 + reserved u32 + header_digest[32]`；
+- ref tree key=`[StoreDomainId u64, RefKey 32]`；value=`RawObjectId 32 + ref_sequence u64`；
+- receipt tree key=`[StoreDomainId u64, operation_id encoded in key[0..8], key[8..32]=0]`；value保存
+  request digest、operation kind、provider status、两个result words、anchor generation；
+- allocation tree key=`[segment_index u64, zero32]`；value保存segment generation、Free/Active/Sealed/
+  Cleaning状态、live/charged pages与header digest。
+
+`StoreDomainId=0`只保留给全局object pool/allocation；业务ref/receipt必须nonzero。
+
+## 5. Object record
+
+对象payload最大256 KiB（64 pages）。record为一个4 KiB header page加1..64个payload page；空对象仍有
+一个全零payload page且`payload_bytes=0`。header magic=`SOSROBJ1`，保存RawObjectId、payload bytes、
+payload page count、record pages、created anchor generation，以及64槽page-digest表；未使用digest槽和
+header tail全零。
+
+payload最后一页超出payload bytes的tail必须为零；每个page digest覆盖完整4 KiB。RawObjectId必须等于
+`BLAKE3("ScriptOS RawStore Object v1\0" || exact payload bytes)`。object tree leaf中的header digest、
+header中的whole id与每页digest必须全部通过后才能向caller复制任何字节。
+
+## 6. Transaction page
+
+每次mutation在所有新data/COW page之后追加一个exact transaction page，magic=`SOSRTX01`。它绑定：
+
+- base anchor generation与digest；
+- proposed anchor generation、session fields、capacity与allocation cursor；
+- StoreDomainId、operation kind/id、request digest；
+- old/new allocation/object/ref/receipt root pair；
+- canonical ordered write-set page `(offset,digest)` Merkle root；
+- expected inactive anchor index与完整proposed anchor digest。
+
+transaction page写完后先Flush全部data/metadata；再写exact inactive anchor并第二次Flush。第二次Flush是
+唯一commit point。recovery只接受selected anchor引用且digest全等的transaction；未被anchor引用的完整或
+残缺transaction/page都不重放，也不立即视为Free。
+
+## 7. Session与capacity mutation
+
+formatter先把两个anchor及其间的format-reserved prefix清零，再写canonical allocation tree，最后只写
+Anchor A generation 1、Closed/session 0与empty业务roots；Anchor B保持全零。NORMAL mount不得创建该状态。
+
+Open、RecoveredOpen、Closed、Grow都是内部StoreDomain操作，也必须经过§6。旧anchor Open时，新session
+递增session sequence和unclean count并写RecoveredOpen；旧anchor Closed时写Open。Closed commit仅在全部
+外部mutation terminal、block Flush成功后允许。live capacity小于committed capacity拒绝；大于时只把
+完整新segment以Grow transaction加入Free set，尾部余数不入账。
+
+## 8. Segment lifecycle
+
+arena中的每个segment第0页是generation header，其余255页承载record/tree/transaction。状态单向为
+`Free(g) -> Active(g+1) -> Sealed(g+1) -> Cleaning(g+1) -> Free(g+1)`；generation溢出永久Retired。
+一个transaction可以封存旧Active并激活一个Free，但anchor提交前两者仍按旧allocation root解释。
+
+cleaning必须先把所有reachable内容复制并建立新roots；新anchor durable后，后续独立transaction才能把
+旧segment转Free。任何root/transaction/reader仍引用旧offset时都不能重用。M1允许只实现分配轮转而不实现
+cleaning，但格式parser与状态机必须保留上述约束，不能把Sealed segment静默覆盖。
+
+## 9. Failure matrix
+
+必须拒绝wrong magic/version/page/block size、unknown flag、nonzero reserved/padding、CRC/marker、双anchor
+同generation、capacity shrink/overflow、root pair半零、pointer进入anchor/越界、tree cycle/alias/order/
+level错误、segment generation漂移、transaction base/proposed/anchor/write-set不匹配、object header/page/
+whole hash错误、ref悬空、receipt request drift、session counter overflow、Flush unsupported/失败与
+uncertain block completion。任一失败不得发布Ready、durable receipt、对象字节、reference新值或Closed。

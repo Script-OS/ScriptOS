@@ -1283,7 +1283,7 @@ Project/Cancel/Acknowledge 成功返回零 payload，Observe 返回 canonical �
 `DeviceGenerationOwner`完成backing pin，再在MM HandleTable容量已经预留的前提下铸造同一DmaWindow
 Buffer并返回provider-local handle/GVA/length。相同generation/driver/request/profile重试返回同一object；
 gateway或result不确定保持原journal，不能改用新的pin、Buffer slot或mapping。MM随后只能通过
-DriverMemory Reply以DelegateExact转交这个object，不能读取它或替driver BindDma；相同op5重试只能返回首次
+SystemMemory Reply以DelegateExact转交这个object，不能读取它或替driver BindDma；相同op5重试只能返回首次
 签发的同一个MM local handle和原absolute grant，禁止再次占槽或滚动续期。
 底层pin/Buffer publication现已用不可见slot reservation闭合上述lost-success窗口，并删除receipt后置mint
 旁路；恢复身份同时固定generation、driver、request、profile与HiveBase workspace。联合入口本身现已把
@@ -1343,33 +1343,34 @@ InitialHandleTable snapshot与registry digest。`ImportWindowDescribe`和Ready c
 任何一层都不能由MM payload补报。读取发生在Ready以前，因此stream也不携带或预言
 `ready_contract_digest`和`import_operation_digest`。
 
-SYSTEM MM v3 的唯一 bootstrap/runtime Thread 直接顺序读取 RO window，用有界 parser 与少量 BootWired
+SYSTEM MM v4 的唯一 bootstrap/runtime Thread 直接顺序读取 RO window，用有界 parser 与少量 BootWired
 scratch 完成容量、顺序、reserved、digest、W^X、identity/source-policy 全量校验，并构造自己的最终
 private candidate registry；它不使用 heap、pager、VFS，也不接收普通 IPC，不为 serialized maximum 固定
 预留整份 staging `.bss`。成功后 registry 已位于 MM 自己的最终私有内存，但仍不可被依赖 root发现。
 其sealed initial table固定slot 0 ProcessSelf、slot 1 BootMemoryHandoff、slot 2 MemoryControl、slot 3
-BootMonotonic Clock、slot 4 DriverMemory provider Endpoint，五者generation均为1。MM在Ready前用Clock、
+BootMonotonic Clock、slot 4 SystemMemory provider Endpoint，五者generation均为1。MM在Ready前用Clock、
 ProcessSelf Snapshot/Buffer Close及Endpoint短wait验证完整runtime contract；短wait若观察到request，说明
 StartAfter/policy错误开放，必须以`RuntimeContract`阶段保持not Ready且不dequeue。Prepared MemoryControl
-不得在该预检中提前调用。随后MM用既有 `CurrentExecution::BootRootReady` 提交绑定五槽、DriverMemory
+不得在该预检中提前调用。随后MM用既有 `CurrentExecution::BootRootReady` 提交绑定五槽、SystemMemory
 interface/operation set/provider rights与receive window的exact package ready-contract digest。production router 只能从当前 sealed `StartFact` 识别 SYSTEM MM，
 解析其 initial table 中唯一 handoff，再进入专用 composite；ordinary Ready helper 继续硬拒绝 MM。
 
 五槽生产输入不由MM二次描述。QEMU C3 machine source现在保存exact `SOSIHPL3` intents：ProcessSelf固定
-Native ABI v1 interface与40-byte control-snapshot ceiling，MemoryControl ceiling覆盖DriverMemory允许的
+Native ABI v1 interface与40-byte control-snapshot ceiling，MemoryControl ceiling覆盖SystemMemory允许的
 最大页数，Clock与provider各为一单位，Endpoint symbolic resource key和queue容量固定为4；host producer
 用canonical writer生成plan bytes与BootObject digest后，在同一次返回中生成按该digest和record index绑定的
-五条machine handle policy。Clock record唯一挂MachineFacet，slot 4唯一挂DriverMemory Endpoint policy，
+五条machine handle policy。Clock record唯一挂MachineFacet，slot 4唯一挂SystemMemory Endpoint policy，
 其余三条publication为None。这个产物仍是无权威构建输入；只有完整十root profile进入同一machine-policy
 digest、bundle签名并由boot verifier接收后，materializer才能据此铸造句柄。
 
-当前仓库中的producer、shared/runtime wire、MM artifact、machine handle policy与ReadyContract已经原位
-切换到`mm-v3 + SOSMMDRV/v1 + MemoryControl v2`：DriverMemory policy完整列出Reserve、Release与
-AcquirePinnedDmaWindow三项direct Start；旧InterfaceId、operation set、selector、decoder、alias和双provider
-均不存在。这个完成的是目标schema与真实RV64 artifact，不等于DMA已production可用：op5在联合
+目标producer、shared/runtime wire、MM artifact、machine handle policy与ReadyContract必须以一个无兼容
+切片推进到`mm-v4 + SOSMMPRO/v1 + MemoryControl v2`：SystemMemory policy完整列出Reserve、Release、
+AcquirePinnedDmaWindow与AcquireBulkBufferWindow四项direct Start；旧InterfaceId、operation set、selector、
+decoder、alias和双provider必须同时消失。当前实现仍停在被取代的mm-v3 artifact，因此这里只固定目标契约，
+不能据此宣称代码已经完成。DMA op5在联合
 pin/publish composite接入前仍明确fail closed，完整十root profile和driver client artifacts也尚未进入raw image。
 
-MM v3 在自己的 BootWired 零页中原地构造有界 private registry：先检查 actual
+MM v4 在自己的 BootWired 零页中原地构造有界 private registry：先检查 actual
 root/object/page count，再把 shared verifier 的 owned canonical records填入三个initialized prefix并封存。
 它不保留window slice，不复制serialized maximum，也不在bootstrap stack上形成最大临时registry。
 Candidate封存后，Ready调用返回普通错误不能触发清空或重新解析，因为同一错误面无法区分pre-close拒绝与

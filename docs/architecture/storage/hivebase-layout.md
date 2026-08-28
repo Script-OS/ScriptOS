@@ -8,6 +8,11 @@
 - **复用 [lore](https://github.com/EpicGames/lore) 的对象语义与 host 侧能力**（内容寻址 + Merkle 树 + 不可变修订链 + 分块去重 + 稀疏物化 + 轻量分支）。系统内按 D35 实现 no_std 语义子集（blake3 + 自研 FastCDC 分块器），lore 本体经 CLI/server 二进制定位 host 侧；不再声称将 lore crate 直接嵌入系统。
 - **统一底座**：软件包仓库与 workspace 数据同步**共用同一套 lore 存储原语**（去重、只读共享、按需物化天然满足"包只读共享不占额外硬盘"）。
 - **persistent raw store 是权威介质**：QEMU 挂载的 raw 磁盘承载 lore 对象、manifest、不可变包版本、依赖对象、workspace 数据和引用账本。FAT `/disk` 仅是经授权的普通/可移除数据面，不承载系统二进制权威。
+- **正式 data 格式与服务边界**：normal suffix 使用
+  [`raw-store v1`](../../interfaces/storage-formats/raw-store-v1.md)；mount/recovery、BootSession、
+  StoreDomain、对象流、reference CAS 与 block/MM Buffer 边界见
+  [`persistent-raw-store.md`](persistent-raw-store.md)。旧 `DiskBackend` 的512-byte superblock、
+  half claim、自动format和内存索引不属于兼容输入。
 - **boot protected set 先于普通 store namespace**：同一 raw 介质中的 A/B boot slot 与双页
   boot-control state 由 HiveBase machine generation 的 `BootMachinePolicy` 固定并从普通 block
   namespace 永久排除；磁盘 superblock 只能描述/校验普通 store，不得重新解释、覆盖或扩大

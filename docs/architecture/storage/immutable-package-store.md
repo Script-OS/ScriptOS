@@ -107,7 +107,7 @@ D125 profile 和 `root_input_digest` 固定。这个分界使同一个 exact 包
 静态链接的PM v1与MM v3都没有运行时PackageRevision dependency；Rust crate dependency已经
 成为各自 exact ELF 内容，不伪造成 `/deps` 边。PM 的 package contract固定 entry/Ready vocabulary；
 MM的package contract还通过shared boot-memory stream revision、supported import profile与
-`MM_ENTRY_CONTRACT_ID` 固定其 bootstrap 行为。host producer只能选择canonical `pm-v1`或`mm-v3`；旧
+`MM_ENTRY_CONTRACT_ID` 固定其 bootstrap 行为。host producer只能选择canonical `pm-v1`或`mm-v4`；旧
 `mm-v2` selector已经删除，不存在并存或alias。调用方不能手填
 EntryContract/Ready digest；同一ELF以不同system-root contract生产时必须得到
 不同 PackageRevision并在 admission 时按 exact role拒绝错配。

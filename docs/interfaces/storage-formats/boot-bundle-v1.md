@@ -486,7 +486,7 @@ policy已由外层root profile唯一绑定，不在子profile重复；v1的实�
 事实；磁盘或driver request都不能提供MemoryObject、VA/GPA/HPA、resident page、pin id或Buffer rights。
 
 该profile随`BootServiceSetPolicyProfile`进入machine-policy digest，并只允许存在于同时持有exact
-DriverMemory Endpoint client与包含`Device.BindDma` ceiling的唯一Device intent之root；provider必须位于其
+SystemMemory Endpoint client与包含`Device.BindDma` ceiling的唯一Device intent之root；provider必须位于其
 StartAfter ancestry。profile本身
 不是handle或pin permit，只有SYSTEM MM根据authenticated sender调用MemoryControl v2以后，kernel才能把
 对应imported mapping投影为live MM-backed Buffer。缺profile、key重复、mapping形态漂移、client/provider
