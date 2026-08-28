@@ -41,10 +41,14 @@
 - R11 共享设备初始化一次性（hart 0），per-hart 资源各自初始化。
 
 **AddressSpace 切换顺序**：调度所有权和 translation residency 必须在同一个 trap mutation
-gate 中推进。切入顺序固定为 `选定 Live Thread/AddressSpace -> exact-hart activation
-closure -> 登记 active/resident -> 写 satp -> sret`；切出顺序固定为 `进入 trap -> 切到
-kernel/下一地址空间，使硬件离开旧 satp -> 清旧 active（resident 保留）-> 发布新的
-current`。ProcessExitDeclare 可以先冻结当前 Process，但 trap 返回前必须走切出边；Frozen
+gate 中推进。一个 hart 的 active ASID 是单值真值，不能用两个可分离的
+`activate/deactivate` 调用拼接切换。唯一顺序是 `选定 Live Thread/AddressSpace ->
+预检 old/target exact generation 与 mutation gate -> 对 target 完成 exact-hart translation +
+I-cache closure -> 不可失败地写 satp -> 一次提交 hart active 归属 old→target（旧
+resident 保留）-> 发布新 current -> sret`。切到 kernel/idle domain 是同一条边的
+`target=None`，不是只换栈后继续在旧用户 `satp` 下 WFI。同 AddressSpace 的 Thread 切换
+不重写 `satp`，也不清 active/resident。ProcessExitDeclare 可以先冻结当前 Process，但 trap
+返回前必须走切出边；Frozen
 AddressSpace 只开放 deactivation。D90 即使已收齐其它 receipt，只要 `active_harts != 0`
 仍不能释放任何页表/ASID。完整页表 mutation/ACK 顺序见
 [`address-space-and-memory.md` §2.10.3](address-space-and-memory.md)。

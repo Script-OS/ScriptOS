@@ -541,7 +541,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     Dispatched audit，abort恢复Move exact raw generation并释放retain/queue ref/charge/audit/wait source；新增
     host回归证明prepare期间provider不可Receive且abort逐字恢复table/FIFO。下一步把production Start路径改为
     消费该token，在generic visibility前联合提交bulk Buffer/PTE/resident/custody并保持execution lease，然后接入
-    Reply/cancel/provider-death/deadline/D90 return；同时补齐可信current virtual-hart与scheduler active-AS登记。
+    Reply/cancel/provider-death/deadline/D90 return；scheduler active-AS 不再用可分离的
+    activate/deactivate 半边，而是先做target translation/I-cache closure、不可失败写`satp`、再一次提交
+    old→target active归属的唯一composite；同时补齐可信current virtual-hart与formal scheduler接线。
     在此之前formal bulk
     attachment继续fail closed，不能把独立mapping closure解释为生产数据面已开放。
 - **Depends on**：CORE-1、ABI-4。

@@ -235,13 +235,16 @@ shootdown 后可能仍缓存该 ASID translation 的 hart。调度切出只能�
 
 1. BootGeneration 一次安装 immutable `schedulable_harts`；零集合、二次安装、domain 外
    hart 都失败。这个输入不是用户可调用接口。
-2. 调度切入 Live AddressSpace 时，先对进入 hart 完成该 ASID 的全量 translation closure
-   和 `fence.i`，ACK 后登记 `active+resident`，最后才由 trap scheduler 发布目标 `satp`。
-   首次执行也必须 `fence.i`：executable mapping 可能在该 hart inactive 时安装，I-cache
-   不以“从未 active 于此 ASID”自动证明新鲜。
-3. 调度切出先使硬件离开旧 `satp`，再清旧 ASID 的 `active`；`resident` 保留。退出事务
-   可以先把当前 AddressSpace 冻结，再在同一 trap 的调度尾部执行这条 deactivation；
-   Frozen 只允许切出，绝不允许重新切入。
+2. 调度切换必须是一个持有唯一 scheduler/VM gate 的 composite，不存在独立公开的
+   activate/deactivate 半边。composite 先核对该 hart 的当前 ASID 与 old exact generation，
+   再对 target hart 完成目标 ASID 的全量 translation closure 和 `fence.i`。首次执行也
+   必须 `fence.i`：executable mapping 可能在该 hart inactive 时安装，I-cache 不以“从未
+   active 于此 ASID”自动证明新鲜。
+3. 上述 closure 成功后，composite 不可失败地写目标 `satp`，随即以一个提交点把
+   `hart_active_asid` 和两个 ASID 的 active set 从 old 改为 target；旧 `resident` 保留，目标
+   `resident` 加入该 hart。硬件写入后禁止任何新的 Result/分配/IPC 步骤，避免硬件真值与
+   ledger 分裂。退出可以先冻结 AddressSpace，但 Frozen 只允许作为 old 切到
+   kernel/另一 Live target，绝不允许作为 target 重新切入。
 4. map/unmap/protect 先完成全部可失败 preflight，再以 PTE/parent 的最终写作为发布点，
    随后对 mutation 前捕获的 exact `resident_harts` 发 ASID+range RFENCE。invalid→valid
    也必须 fence，因为 RISC-V 允许缓存失败的页表遍历。只有全部 ACK 后才能把 inactive
@@ -279,7 +282,9 @@ provider AddressSpace generation 的短生命联合 mutation lease：
    rendezvous 完成前不产生 PTE effect。不得以全局自旋锁、广播请求已发送或删掉 lease 来冒充
    执行闭包。
 
-当前 kernel mechanism 已保存 per-AddressSpace lease ledger，M1 prepare 会核对 exact VM
+当前 kernel mechanism 已用唯一 `switch_address_space` composite 线性化
+target closure、硬件 `satp` 边与 old→target active 归属，并保存 per-AddressSpace lease ledger；
+M1 bulk prepare 会核对 exact VM
 `active_harts`，并在 lease 期间关闭 scheduler、D90 和 device mapping 入口。runtime layout ledger 已统一
 Device/Bulk slot generation；多页 composite 先为全部 owner/provider leaf 与 resident attachment 完成
 effect-free prepare，再按“全部 owner 限权/撤销 -> 全部 resident attachment 转移 -> 全部 provider PTE

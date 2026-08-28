@@ -6290,46 +6290,60 @@ impl<
         self.vm.adopt_schedulable_harts(harts).map_err(vm_status)
     }
 
-    /// 调度器在发布目标 `satp` 前登记 exact AddressSpace/hart residency。
-    /// 仅 Live AddressSpace 可执行；Building/Draft/Frozen 都不能进入 CPU。
-    pub fn address_space_activate(
+    /// 调度器在唯一 trap/VM mutation gate 内完成 AddressSpace 切换。
+    ///
+    /// `old` 只能是当前 exact Live/Frozen AddressSpace，`target` 只能是 Live。
+    /// `None` 表示 kernel/idle domain。所有可失败的 identity/mutation/translation
+    /// preflight 都在 `switch_hardware` 以前完成；closure 只能不可失败地写入
+    /// 参数中的目标 `satp`（`None` 时写 kernel root）。返回时 VM ledger 已以
+    /// 一个提交点把 exact hart 从 old 转到 target；resident 位不因切出清除。
+    pub(crate) fn switch_address_space(
         &mut self,
-        space: ObjectRef,
+        old: Option<ObjectRef>,
+        target: Option<ObjectRef>,
         hart: u8,
+        switch_hardware: impl FnOnce(Option<usize>),
     ) -> Result<(), KernelStatus> {
-        let slot = self.locate_address_space_object(space)?;
-        if !matches!(
-            self.address_space_mutations[slot],
-            AddressSpaceMutationSlot::Idle
-        ) {
-            return Err(KernelStatus::WouldBlock);
-        }
-        let asid = match self.address_spaces[slot] {
-            AddressSpaceSlot::Live { asid, .. } => asid,
-            _ => return Err(KernelStatus::OperationDenied),
+        let old_asid = match old {
+            Some(space) => {
+                let slot = self.locate_address_space_object(space)?;
+                if !matches!(
+                    self.address_space_mutations[slot],
+                    AddressSpaceMutationSlot::Idle
+                ) {
+                    return Err(KernelStatus::WouldBlock);
+                }
+                match self.address_spaces[slot] {
+                    AddressSpaceSlot::Live { asid, .. } | AddressSpaceSlot::Frozen { asid, .. } => {
+                        Some(asid)
+                    }
+                    _ => return Err(KernelStatus::OperationDenied),
+                }
+            }
+            None => None,
         };
-        self.vm.activate_asid(asid, hart).map_err(vm_status)
-    }
-
-    /// 调度器已使硬件离开目标 `satp` 后撤销 active 位。resident 位仍保留到
-    /// 下一次成功 shootdown，因此“暂时未运行”不会绕过 stale-TLB closure。
-    pub fn address_space_deactivate(
-        &mut self,
-        space: ObjectRef,
-        hart: u8,
-    ) -> Result<(), KernelStatus> {
-        let slot = self.locate_address_space_object(space)?;
-        if !matches!(
-            self.address_space_mutations[slot],
-            AddressSpaceMutationSlot::Idle
-        ) {
-            return Err(KernelStatus::WouldBlock);
-        }
-        let asid = match self.address_spaces[slot] {
-            AddressSpaceSlot::Live { asid, .. } | AddressSpaceSlot::Frozen { asid, .. } => asid,
-            _ => return Err(KernelStatus::OperationDenied),
+        let (target_asid, target_satp) = match target {
+            Some(space) => {
+                let slot = self.locate_address_space_object(space)?;
+                if !matches!(
+                    self.address_space_mutations[slot],
+                    AddressSpaceMutationSlot::Idle
+                ) {
+                    return Err(KernelStatus::WouldBlock);
+                }
+                match self.address_spaces[slot] {
+                    AddressSpaceSlot::Live { asid, root, .. } => {
+                        let root_gpa = self.vm.root_gpa(root).map_err(vm_status)?;
+                        (Some(asid), Some(vm::satp_encode(asid, root_gpa >> 12)))
+                    }
+                    _ => return Err(KernelStatus::OperationDenied),
+                }
+            }
+            None => (None, None),
         };
-        self.vm.deactivate_asid(asid, hart).map_err(vm_status)
+        self.vm
+            .switch_asid(old_asid, target_asid, hart, || switch_hardware(target_satp))
+            .map_err(vm_status)
     }
 
     /// MM-backed Buffer跨AddressSpace PTE事务的M1 execution gate。Current投影只能
@@ -17423,10 +17437,11 @@ mod tests {
         assert_eq!(auth.address_space_phase(space), Ok(AddressSpacePhase::Live));
         auth.adopt_schedulable_harts(0b0101).unwrap();
         assert_eq!(
-            auth.address_space_activate(space, 1),
+            auth.switch_address_space(None, Some(space), 1, |_| {}),
             Err(KernelStatus::InvalidDescriptor)
         );
-        auth.address_space_activate(space, 0).unwrap();
+        auth.switch_address_space(None, Some(space), 0, |_| {})
+            .unwrap();
 
         // D90：freeze -> Frozen；reclaim receipts -> finalize -> Reclaimed。
         auth.declare_exit(
@@ -17442,13 +17457,14 @@ mod tests {
             Ok(AddressSpacePhase::Frozen)
         );
         assert_eq!(
-            auth.address_space_activate(space, 2),
+            auth.switch_address_space(None, Some(space), 2, |_| {}),
             Err(KernelStatus::OperationDenied),
             "Frozen AddressSpace cannot re-enter a CPU"
         );
         // Exit declaration may freeze the current process before the trap scheduler writes
         // the replacement satp. Frozen therefore permits only the exact switch-out edge.
-        auth.address_space_deactivate(space, 0).unwrap();
+        auth.switch_address_space(Some(space), None, 0, |_| {})
+            .unwrap();
         auth.begin_reclaim(process, exit_id()).unwrap();
         auth.record_reclaim_receipt(process, exit_id(), ReclaimDomain::HandleTable)
             .unwrap();
@@ -17521,7 +17537,8 @@ mod tests {
         let invocation = object(HandleType::Invocation, 9, 4);
 
         auth.adopt_schedulable_harts(0b11).unwrap();
-        auth.address_space_activate(owner_space_object, 0).unwrap();
+        auth.switch_address_space(None, Some(owner_space_object), 0, |_| {})
+            .unwrap();
 
         // caller/provider identity drift fails before either AS is leased.
         assert!(matches!(
@@ -17540,9 +17557,9 @@ mod tests {
             ),
             Err(KernelStatus::OperationDenied)
         ));
-        auth.address_space_activate(provider_space_object, 1)
+        auth.switch_address_space(None, Some(provider_space_object), 1, |_| {})
             .unwrap();
-        auth.address_space_deactivate(provider_space_object, 1)
+        auth.switch_address_space(Some(provider_space_object), None, 1, |_| {})
             .unwrap();
 
         let prepared = auth
@@ -17565,15 +17582,15 @@ mod tests {
         // The lease covers both roots. No scheduler activation or competing outer
         // transaction may observe the sequential multi-page PTE commit.
         assert_eq!(
-            auth.address_space_activate(owner_space_object, 1),
+            auth.switch_address_space(None, Some(owner_space_object), 1, |_| {}),
             Err(KernelStatus::WouldBlock)
         );
         assert_eq!(
-            auth.address_space_activate(provider_space_object, 1),
+            auth.switch_address_space(None, Some(provider_space_object), 1, |_| {}),
             Err(KernelStatus::WouldBlock)
         );
         assert_eq!(
-            auth.address_space_deactivate(owner_space_object, 0),
+            auth.switch_address_space(Some(owner_space_object), None, 0, |_| {}),
             Err(KernelStatus::WouldBlock)
         );
         assert_eq!(
@@ -17605,7 +17622,7 @@ mod tests {
         ));
 
         auth.release_bulk_address_space_mutation(prepared);
-        auth.address_space_activate(provider_space_object, 1)
+        auth.switch_address_space(None, Some(provider_space_object), 1, |_| {})
             .unwrap();
         assert!(matches!(
             auth.prepare_bulk_address_space_mutation(
@@ -17623,7 +17640,7 @@ mod tests {
             ),
             Err(KernelStatus::WouldBlock)
         ));
-        auth.address_space_deactivate(provider_space_object, 1)
+        auth.switch_address_space(Some(provider_space_object), None, 1, |_| {})
             .unwrap();
 
         // current_hart is evidence from the trap path, not payload. A mismatched
@@ -17980,7 +17997,8 @@ mod tests {
                 let now = Deadline::new(50, 3);
 
                 auth.adopt_schedulable_harts(0b11).unwrap();
-                auth.address_space_activate(owner_space_object, 0).unwrap();
+                auth.switch_address_space(None, Some(owner_space_object), 0, |_| {})
+                    .unwrap();
                 let first = buffers
                     .prepare_bulk_custody(
                         buffer,
@@ -18101,7 +18119,7 @@ mod tests {
                     provider_space.generation,
                 );
                 assert_eq!(
-                    auth.address_space_activate(provider_space_object, 1),
+                    auth.switch_address_space(None, Some(provider_space_object), 1, |_| {}),
                     Err(KernelStatus::WouldBlock),
                     "mapping closure alone must not expose provider memory before outer visibility"
                 );
@@ -18116,13 +18134,16 @@ mod tests {
                 let return_execution = match return_case {
                     0 => {
                         // Normal Reply: provider is current and the blocked owner is inactive.
-                        auth.address_space_activate(provider_space_object, 1)
-                            .unwrap();
-                        auth.address_space_deactivate(owner_space_object, 0)
-                            .unwrap();
+                        auth.switch_address_space(
+                            Some(owner_space_object),
+                            Some(provider_space_object),
+                            0,
+                            |_| {},
+                        )
+                        .unwrap();
                         BulkAddressSpaceExecutionProjection::Current {
                             space: provider_space,
-                            hart: 1,
+                            hart: 0,
                         }
                     }
                     1 => {
@@ -18134,7 +18155,7 @@ mod tests {
                     }
                     _ => {
                         // Deadline/provider-death/D90 cleanup after both sides are quiescent.
-                        auth.address_space_deactivate(owner_space_object, 0)
+                        auth.switch_address_space(Some(owner_space_object), None, 0, |_| {})
                             .unwrap();
                         BulkAddressSpaceExecutionProjection::Quiescent
                     }
@@ -18190,7 +18211,7 @@ mod tests {
                     );
                 }
                 assert_eq!(
-                    auth.address_space_activate(owner_space_object, 0),
+                    auth.switch_address_space(None, Some(owner_space_object), 0, |_| {}),
                     Err(KernelStatus::WouldBlock),
                     "restored PTEs stay unobservable until returned handle visibility closes"
                 );
@@ -18206,7 +18227,13 @@ mod tests {
                     Ok(crate::buffer::BulkBufferCustodyPhase::CallerOwned)
                 );
                 if return_case != 1 {
-                    auth.address_space_activate(owner_space_object, 0).unwrap();
+                    let old = if return_case == 0 {
+                        Some(provider_space_object)
+                    } else {
+                        None
+                    };
+                    auth.switch_address_space(old, Some(owner_space_object), 0, |_| {})
+                        .unwrap();
                 }
             }
         }

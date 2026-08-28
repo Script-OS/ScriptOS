@@ -782,44 +782,76 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         Ok(())
     }
 
-    /// 调度切入的唯一登记点：必须在发布目标 `satp` 以前调用。一个 hart 只能
-    /// active 于一个 ASID；首次/再次切入先对该 hart 完成 translation 与
-    /// I-cache closure，避免此前 inactive 期间安装的 executable mapping 被旧
-    /// I-cache 内容污染。resident 位在切出时保留，直到 shootdown 确认。
-    pub fn activate_asid(&mut self, asid: u16, hart: u8) -> Result<(), VmError> {
+    /// 在唯一 scheduler/VM mutation gate 内完成一次 exact-hart ASID 切换。
+    ///
+    /// 目标 translation 与 I-cache closure 在硬件切换前完成；`switch_hardware`
+    /// 返回后不再执行任何可失败操作，而是立即把该 hart 的 active
+    /// 归属从 `old_asid` 一次性改为 `target_asid`。`None` 表示 kernel/idle
+    /// domain；它不是 ASID 0 的可执行 AddressSpace。
+    ///
+    /// 不能把这条边拆成公开 activate/deactivate：那会在旧 `satp` 尚在执行
+    /// 时提前清 active，或伪造“一个 hart 同时 active 于两个 ASID”。调用方
+    /// 必须持有排他 gate，且 closure 只能不可失败地写入已预检的
+    /// `satp`（或 kernel root）。
+    pub(crate) fn switch_asid(
+        &mut self,
+        old_asid: Option<u16>,
+        target_asid: Option<u16>,
+        hart: u8,
+        switch_hardware: impl FnOnce(),
+    ) -> Result<(), VmError> {
         if self.schedulable_harts == 0 {
             return Err(VmError::HartDomainUninitialized);
         }
         let bit = 1u64.checked_shl(hart as u32).ok_or(VmError::InvalidHart)?;
-        if self.schedulable_harts & bit == 0 || self.hart_active_asids[hart as usize] != 0 {
+        if self.schedulable_harts & bit == 0 {
             return Err(VmError::InvalidHart);
         }
-        let slot = self.asid_live_slot(asid)?.ok_or(VmError::Corrupt)?;
-        if !remote_sfence_vma_asid(bit, 0, 0, asid) || !remote_fence_i(bit) {
-            translation_sync_failed();
-        }
-        self.translation_closures = self.translation_closures.wrapping_add(1);
-        self.icache_syncs = self.icache_syncs.wrapping_add(1);
-        self.last_shootdown_harts = bit;
-        self.last_icache_harts = bit;
-        self.hart_active_asids[hart as usize] = asid;
-        self.asid_bindings[slot].active_harts |= bit;
-        self.asid_bindings[slot].resident_harts |= bit;
-        Ok(())
-    }
 
-    /// 调度切出的唯一登记点：调用前硬件必须已离开目标 `satp`。resident 位故意
-    /// 保留，防止“当前不运行”被错误解释成“该 hart 不再有 stale TLB”。
-    pub fn deactivate_asid(&mut self, asid: u16, hart: u8) -> Result<(), VmError> {
-        let bit = 1u64.checked_shl(hart as u32).ok_or(VmError::InvalidHart)?;
-        let slot = self.asid_live_slot(asid)?.ok_or(VmError::Corrupt)?;
-        if self.hart_active_asids[hart as usize] != asid
-            || self.asid_bindings[slot].active_harts & bit == 0
-        {
-            return Err(VmError::InvalidHart);
+        let current = self.hart_active_asids[hart as usize];
+        let old_slot = match old_asid {
+            Some(asid) => {
+                let slot = self.asid_live_slot(asid)?.ok_or(VmError::Corrupt)?;
+                if current != asid || self.asid_bindings[slot].active_harts & bit == 0 {
+                    return Err(VmError::InvalidHart);
+                }
+                Some(slot)
+            }
+            None if current == 0 => None,
+            None => return Err(VmError::InvalidHart),
+        };
+        let target_slot = match target_asid {
+            Some(asid) => Some(self.asid_live_slot(asid)?.ok_or(VmError::Corrupt)?),
+            None => None,
+        };
+
+        if old_asid == target_asid {
+            return Ok(());
         }
-        self.hart_active_asids[hart as usize] = 0;
-        self.asid_bindings[slot].active_harts &= !bit;
+
+        if let (Some(asid), Some(slot)) = (target_asid, target_slot) {
+            if !remote_sfence_vma_asid(bit, 0, 0, asid) || !remote_fence_i(bit) {
+                translation_sync_failed();
+            }
+            self.translation_closures = self.translation_closures.wrapping_add(1);
+            self.icache_syncs = self.icache_syncs.wrapping_add(1);
+            self.last_shootdown_harts = bit;
+            self.last_icache_harts = bit;
+            debug_assert_eq!(self.asid_bindings[slot].asid, asid);
+        }
+
+        switch_hardware();
+
+        // Hardware 已离开 old satp。以下提交只做已预检的定长数组写入，
+        // 不得再引入 Result/IPC/分配，否则会在硬件真值与 ledger 之间留下裂缝。
+        if let Some(slot) = old_slot {
+            self.asid_bindings[slot].active_harts &= !bit;
+        }
+        self.hart_active_asids[hart as usize] = target_asid.unwrap_or(0);
+        if let Some(slot) = target_slot {
+            self.asid_bindings[slot].active_harts |= bit;
+            self.asid_bindings[slot].resident_harts |= bit;
+        }
         Ok(())
     }
 
@@ -3064,20 +3096,23 @@ mod tests {
         let (root, asid) = alloc_space(&mut core);
 
         assert_eq!(
-            core.activate_asid(asid, 0),
+            core.switch_asid(None, Some(asid), 0, || {}),
             Err(VmError::HartDomainUninitialized)
         );
         assert_eq!(core.adopt_schedulable_harts(0b0101), Ok(()));
         assert_eq!(core.adopt_schedulable_harts(0b0101), Err(VmError::Corrupt));
-        assert_eq!(core.activate_asid(asid, 1), Err(VmError::InvalidHart));
+        assert_eq!(
+            core.switch_asid(None, Some(asid), 1, || {}),
+            Err(VmError::InvalidHart)
+        );
 
-        core.activate_asid(asid, 0).unwrap();
-        core.activate_asid(asid, 2).unwrap();
+        core.switch_asid(None, Some(asid), 0, || {}).unwrap();
+        core.switch_asid(None, Some(asid), 2, || {}).unwrap();
         assert_eq!(core.asid_bindings[0].active_harts, 0b0101);
         assert_eq!(core.asid_bindings[0].resident_harts, 0b0101);
         assert_eq!(core.free_root(root), Err(VmError::AddressSpaceActive));
 
-        core.deactivate_asid(asid, 2).unwrap();
+        core.switch_asid(Some(asid), None, 2, || {}).unwrap();
         assert_eq!(core.asid_bindings[0].active_harts, 0b0001);
         assert_eq!(
             core.asid_bindings[0].resident_harts, 0b0101,
@@ -3091,12 +3126,62 @@ mod tests {
             "successful acknowledgement closes inactive residency only"
         );
 
-        core.deactivate_asid(asid, 0).unwrap();
+        core.switch_asid(Some(asid), None, 0, || {}).unwrap();
         core.unmap_4k(root, 0x4000_0000).unwrap();
         assert_eq!(core.test_last_shootdown_harts(), 0b0001);
         assert_eq!(core.asid_bindings[0].resident_harts, 0);
         core.free_root(root).unwrap();
         core.release_asid(asid).unwrap();
+    }
+
+    #[test]
+    fn direct_asid_switch_has_one_hardware_edge_and_one_active_owner() {
+        let mut core = Core::new();
+        let (first_root, first_asid) = alloc_space(&mut core);
+        let (second_root, second_asid) = alloc_space(&mut core);
+        core.adopt_schedulable_harts(0b1).unwrap();
+
+        let mut hardware_edges = 0;
+        core.switch_asid(None, Some(first_asid), 0, || hardware_edges += 1)
+            .unwrap();
+        assert_eq!(hardware_edges, 1);
+        assert_eq!(core.hart_active_asids[0], first_asid);
+
+        core.switch_asid(Some(first_asid), Some(second_asid), 0, || {
+            hardware_edges += 1
+        })
+        .unwrap();
+        assert_eq!(hardware_edges, 2);
+        let first_slot = core.asid_live_slot(first_asid).unwrap().unwrap();
+        let second_slot = core.asid_live_slot(second_asid).unwrap().unwrap();
+        assert_eq!(core.asid_bindings[first_slot].active_harts, 0);
+        assert_eq!(core.asid_bindings[first_slot].resident_harts, 0b1);
+        assert_eq!(core.asid_bindings[second_slot].active_harts, 0b1);
+        assert_eq!(core.asid_bindings[second_slot].resident_harts, 0b1);
+        assert_eq!(core.hart_active_asids[0], second_asid);
+
+        assert_eq!(
+            core.switch_asid(Some(first_asid), None, 0, || hardware_edges += 1),
+            Err(VmError::InvalidHart)
+        );
+        assert_eq!(hardware_edges, 2, "failed preflight must not touch satp");
+        core.switch_asid(Some(second_asid), Some(second_asid), 0, || {
+            hardware_edges += 1
+        })
+        .unwrap();
+        assert_eq!(
+            hardware_edges, 2,
+            "same-AS Thread switch does not rewrite satp"
+        );
+
+        core.switch_asid(Some(second_asid), None, 0, || hardware_edges += 1)
+            .unwrap();
+        assert_eq!(hardware_edges, 3);
+        assert_eq!(core.hart_active_asids[0], 0);
+        core.free_root(first_root).unwrap();
+        core.release_asid(first_asid).unwrap();
+        core.free_root(second_root).unwrap();
+        core.release_asid(second_asid).unwrap();
     }
 
     #[test]
@@ -3109,10 +3194,10 @@ mod tests {
         // target set. First activation must still fence the entering hart.
         core.map_4k(root, 0x4000_0000, RX).unwrap();
         assert_eq!(core.test_last_icache_harts(), 0);
-        core.activate_asid(asid, 2).unwrap();
+        core.switch_asid(None, Some(asid), 2, || {}).unwrap();
         assert_eq!(core.test_last_icache_harts(), 0b0100);
 
-        core.deactivate_asid(asid, 2).unwrap();
+        core.switch_asid(Some(asid), None, 2, || {}).unwrap();
         core.protect_4k(root, 0x4000_0000, RW).unwrap();
         assert_eq!(core.test_last_shootdown_harts(), 0b0100);
         core.unmap_4k(root, 0x4000_0000).unwrap();
