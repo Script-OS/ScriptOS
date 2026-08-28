@@ -563,6 +563,11 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     现会在generic prepare后调用对象权威的fail-closed transfer分类：默认拒绝Buffer，真实authority只放行
     immutable control与受既有Device/DMA闭包约束的DmaWindow，bulk精确abort并返回`UnsupportedOperation`；
     Reply result attachment也在任何reservation/terminal effect前执行同一门，不能从反向附件绕过typed outer transaction。
+    Invocation唯一terminal现已拆为effect-free、move-only `PreparedInvocationTerminal`与不可失败commit：
+    token固定exact generation/CallId/result/time并预检audit、charge、parent、WaitSource和零引用销毁；prepare
+    后对象仍Pending且waiter不可见。现有Reply/cancel/deadline/provider-death机制已复用该线性化基础，下一
+    slice由production outer gate在commit token前联合完成bulk mapping return、BorrowScope撤销与result
+    attachment publish/abort，禁止先terminal再异步补PTE cleanup。
 - **Depends on**：CORE-1、ABI-4。
 - **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、`docs/architecture/kernel/ipc.md` §2.16.3/6、`docs/architecture/kernel/time-and-entropy.md` §2.23.1 / D69/D70/D82/D83/D109。
 - **Goal**：每个 Process 建立 typed local handle table；内核绑定可信 `(UserId,WorkspaceId,PackageInstanceId,ProcessId)`，调用时生成不可由 payload 覆盖的 CallerContext。

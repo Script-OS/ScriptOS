@@ -1075,6 +1075,16 @@ Reply、cancel、deadline、provider death 和 D90 共享完全相同的
 provider-all -> resident-all -> owner-all mapping return；差异仅在上述受信 execution projection，不能
 为“后台清理”保留一条不检查 active/resident hart 的即时 unmap 旁路。
 
+Invocation terminal 本身也必须参与这份联合事务，不能在 mapping return 之前先写入 `Terminal`，再把
+PTE cleanup 当作事后工作。唯一 Invocation authority 先铸造 move-only
+`PreparedInvocationTerminal`：它固定 exact Invocation generation/CallId、最终 transport result、terminal
+时刻，并只读证明 audit、charge、parent、WaitSource readiness 与零引用销毁容量全部可提交；prepare 后
+Invocation 仍为 `Pending`，waiter 不可观察。outer gate 随后完成 bulk return、request BorrowScope 撤销及
+result attachment 的 publish/abort，最后才不可失败地消费该 token，原子写 terminal audit、归还 charge、
+发布 readiness 并解除 continuation。Reply/cancel/deadline/provider death 只能用各自受信入口生成结果，不能
+让调用者直接构造通用 terminal token；SMP 必须由同一 IPC/lifecycle runtime lock 保证 prepare 到 commit
+之间不交错第二个 terminal contender。
+
 这不是新增 `BufferFactory`、`SharedMutable` 或第二套 IPC。纯控制 Buffer 没有 MemoryObject mapping，
 继续走现有 retain/release；DmaWindow Buffer 由 Device/DMA teardown 管理，不得进入普通 bulk custody。
 generic capability 算法仍负责 handle reservation，production IPC outer gate 只在对象 kind 为 MM-backed

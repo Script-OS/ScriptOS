@@ -529,6 +529,28 @@ enum InvocationState {
     Terminal(InvocationResult),
 }
 
+/// Effect-free proof that one exact Pending Invocation may cross its unique terminal transition.
+/// The token is deliberately move-only: an IPC/lifecycle outer transaction may prepare result
+/// attachments and MM-backed Buffer return around it, then publish the terminal fact exactly once
+/// after every fallible check has completed.
+#[must_use = "a prepared Invocation terminal must be committed inside the same IPC authority gate"]
+pub(crate) struct PreparedInvocationTerminal {
+    object: ObjectRef,
+    call: CallId,
+    result: InvocationResult,
+    now: Deadline,
+}
+
+impl PreparedInvocationTerminal {
+    pub(crate) const fn object(&self) -> ObjectRef {
+        self.object
+    }
+
+    pub(crate) const fn result(&self) -> InvocationResult {
+        self.result
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct InvocationChargeKey {
     owner: ChargeOwner,
@@ -1350,6 +1372,29 @@ impl<
         inline: [u64; 2],
         attachment_count: u8,
     ) -> Result<WakeBatch<THREADS>, KernelStatus> {
+        let prepared = self.prepare_reply(
+            object,
+            authority,
+            now,
+            provider_status,
+            inline,
+            attachment_count,
+        )?;
+        Ok(self.commit_terminal(prepared))
+    }
+
+    /// Reply half of the split terminal transaction. It authenticates the exact provider route,
+    /// decides provider-vs-deadline outcome, and proves audit/charge/wait publication capacity
+    /// without changing Invocation or WaitCore state.
+    pub(crate) fn prepare_reply(
+        &self,
+        object: ObjectRef,
+        authority: ReplyAuthority,
+        now: Deadline,
+        provider_status: u32,
+        inline: [u64; 2],
+        attachment_count: u8,
+    ) -> Result<PreparedInvocationTerminal, KernelStatus> {
         let live = *self.locate(object)?;
         if !live.expects_reply
             || live.provider != authority.provider
@@ -1361,7 +1406,7 @@ impl<
         let result = deadline_result(live.deadline, now).unwrap_or_else(|| {
             InvocationResult::provider(provider_status, inline, attachment_count)
         });
-        self.terminal(object, result, now)
+        self.prepare_terminal(object, result, now)
     }
 
     /// 权限检查在 HandleTable dispatcher 完成；这里提交 exact Invocation generation
@@ -1371,7 +1416,16 @@ impl<
         object: ObjectRef,
         now: Deadline,
     ) -> Result<WakeBatch<THREADS>, KernelStatus> {
-        self.terminal(
+        let prepared = self.prepare_cancel(object, now)?;
+        Ok(self.commit_terminal(prepared))
+    }
+
+    pub(crate) fn prepare_cancel(
+        &self,
+        object: ObjectRef,
+        now: Deadline,
+    ) -> Result<PreparedInvocationTerminal, KernelStatus> {
+        self.prepare_terminal(
             object,
             InvocationResult::transport(KernelStatus::Cancelled),
             now,
@@ -1507,12 +1561,21 @@ impl<
         object: ObjectRef,
         now: Deadline,
     ) -> Result<WakeBatch<THREADS>, KernelStatus> {
+        let prepared = self.prepare_expire_if_due(object, now)?;
+        Ok(self.commit_terminal(prepared))
+    }
+
+    pub(crate) fn prepare_expire_if_due(
+        &self,
+        object: ObjectRef,
+        now: Deadline,
+    ) -> Result<PreparedInvocationTerminal, KernelStatus> {
         let live = *self.locate(object)?;
         if live.state != InvocationState::Pending {
             return Err(KernelStatus::AlreadyCompleted);
         }
         let result = deadline_result(live.deadline, now).ok_or(KernelStatus::WouldBlock)?;
-        self.terminal(object, result, now)
+        self.prepare_terminal(object, result, now)
     }
 
     pub fn next_deadline(&self) -> Result<Option<Deadline>, KernelStatus> {
@@ -1542,8 +1605,42 @@ impl<
         result: InvocationResult,
         now: Deadline,
     ) -> Result<WakeBatch<THREADS>, KernelStatus> {
+        let prepared = self.prepare_terminal(object, result, now)?;
+        Ok(self.commit_terminal(prepared))
+    }
+
+    fn prepare_terminal(
+        &self,
+        object: ObjectRef,
+        result: InvocationResult,
+        now: Deadline,
+    ) -> Result<PreparedInvocationTerminal, KernelStatus> {
         self.preflight_terminal(object, result)?;
         let live = *self.locate(object)?;
+        Ok(PreparedInvocationTerminal {
+            object,
+            call: live.call,
+            result,
+            now,
+        })
+    }
+
+    /// Infallible half of the split terminal transaction. The caller must keep InvocationArena,
+    /// WaitCore and every outer resource authority inside one non-interleaved runtime gate between
+    /// prepare and commit.
+    pub(crate) fn commit_terminal(
+        &mut self,
+        prepared: PreparedInvocationTerminal,
+    ) -> WakeBatch<THREADS> {
+        self.preflight_terminal(prepared.object, prepared.result)
+            .expect("prepared Invocation terminal must remain committable in one authority gate");
+        let object = prepared.object;
+        let result = prepared.result;
+        let now = prepared.now;
+        let live = *self
+            .locate(object)
+            .expect("prepared Invocation generation must remain live until commit");
+        assert_eq!(live.call, prepared.call);
         let audit = match self.arena.audit_slots[live.audit_slot] {
             InvocationAuditSlot::Dispatched(audit) if audit.draft.context.call == live.call => {
                 audit
@@ -1551,13 +1648,16 @@ impl<
             InvocationAuditSlot::Vacant
             | InvocationAuditSlot::Reserved(_)
             | InvocationAuditSlot::Dispatched(_)
-            | InvocationAuditSlot::Terminal(_) => return Err(KernelStatus::OperationDenied),
+            | InvocationAuditSlot::Terminal(_) => {
+                unreachable!("prepared Invocation audit slot changed inside authority gate")
+            }
         };
         // 首次 terminal publish 把 source sequence 从 0 推到 1；所有可失败验证均已
         // 在此前完成。联合 gate 使 waiter 不会观察到“ready 但对象仍 Pending”。
         let mut wakes = self
             .waits
-            .publish_readiness(live.wait_source, INVOCATION_TERMINAL)?;
+            .publish_readiness(live.wait_source, INVOCATION_TERMINAL)
+            .expect("terminal preflight fixed Invocation readiness publication");
         let slot = object.slot as usize;
         let mut terminal = live;
         terminal.state = InvocationState::Terminal(result);
@@ -1597,9 +1697,12 @@ impl<
         self.commit_parent_release(live);
 
         if terminal.references == 0 {
-            wakes.extend(self.destroy_zero_ref(slot)?);
+            wakes.extend(
+                self.destroy_zero_ref(slot)
+                    .expect("terminal preflight fixed zero-reference source destruction"),
+            );
         }
-        Ok(wakes)
+        wakes
     }
 
     fn preflight_terminal(
@@ -1982,21 +2085,22 @@ mod tests {
             Ok(WaitCommit::Waiting)
         );
 
-        assert_eq!(
-            authority
-                .reply(
-                    invocation,
-                    reply_authority(provider, endpoint, 7),
-                    Deadline::new(10, 4),
-                    12,
-                    [0xAA, 0xBB],
-                    0,
-                )
-                .unwrap()
-                .as_slice(),
-            &[wait]
-        );
         let expected = InvocationResult::provider(12, [0xAA, 0xBB], 0);
+        let prepared = authority
+            .prepare_reply(
+                invocation,
+                reply_authority(provider, endpoint, 7),
+                Deadline::new(10, 4),
+                12,
+                [0xAA, 0xBB],
+                0,
+            )
+            .unwrap();
+        assert_eq!(prepared.object(), invocation);
+        assert_eq!(prepared.result(), expected);
+        assert_eq!(authority.is_pending(invocation), Ok(true));
+        assert_eq!(authority.result(invocation), Err(KernelStatus::WouldBlock));
+        assert_eq!(authority.commit_terminal(prepared).as_slice(), &[wait]);
         assert_eq!(authority.result(invocation), Ok(expected));
         assert_eq!(authority.waits.take_result(wait).unwrap().user_key, 44);
         assert_eq!(
