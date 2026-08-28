@@ -5,9 +5,10 @@
 //! 不能授权任何运行期 mutation。普通 capability retain/transfer/meta Close 均不能推进
 //! 该状态机。
 
-use security::{Deadline, RevocationStamp, Rights};
+use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
 use shared::{
     boot_bundle::MAX_BOOT_ROOTS,
+    boot_policy::MachineDriverDmaWindowProfile,
     kernel_abi::{
         CapInvokeRequest, HandleType, InvokeMode, KernelStatus, MemoryControlAddressSpaceIdentity,
         MemoryControlDeviceLayoutRequest, MemoryControlPublishPinnedDmaWindowRequest, OperationId,
@@ -27,16 +28,21 @@ use shared::{
 };
 
 use crate::{
+    boot_generation::{driver_dma_window_policy_digest, BootRootPolicy},
     boot_generation_ledger::BootGenerationLedger,
     capability::{
         map_grant_use_error, HandleTable, HandleTableSnapshotId, ObjectAccess, ObjectRef,
-        BUFFER_READ,
+        BUFFER_BIND_DMA, BUFFER_READ,
     },
+    device::{MmDmaPinPlan, DEVICE_BIND_DMA},
+    device_gateway::{DeviceGatewayTransport, DeviceGenerationOwner, DmaControlPageAccess},
+    fault::{ResidentPageAuthority, ResidentPageSource, MAX_RESIDENT_DMA_PIN_PAGES},
     lifecycle::{
         AddressSpaceId, BootGenerationId, ExecutionSubject, LifecycleEpoch, PermitIssuer,
         ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId, StartCommitAuthority,
         StartFact,
     },
+    objects::ObjectAuthority,
 };
 
 const MEMORY_CONTROL_SLOT: u32 = 0;
@@ -501,6 +507,288 @@ impl MemoryControlAuthority {
         }
     }
 
+    /// Host-testable half of MemoryControl v2 `PublishPinnedDmaWindow`. This is deliberately a
+    /// separate route from `dispatch_device_layout`: production may install it only when the
+    /// trusted machine-policy resolver, resident owner and unique DeviceGenerationOwner are
+    /// borrowed in the same runtime gate.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) fn publish_pinned_dma_window<
+        POLICY: BootRootPolicy,
+        T: DeviceGatewayTransport,
+        P: DmaControlPageAccess,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const BUFFERS: usize,
+        const BUFFER_BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENTS: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &self,
+        ledger: &BootGenerationLedger,
+        policy: &POLICY,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        current_start: StartFact,
+        objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+        device_owner: &mut DeviceGenerationOwner<T, P>,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> TrapResultWords {
+        match self.publish_pinned_dma_window_inner(
+            ledger,
+            policy,
+            lifecycle,
+            current_start,
+            objects,
+            resident,
+            device_owner,
+            request,
+            now,
+        ) {
+            Ok(words) => TrapResultWords {
+                words: [KernelStatus::Success as u64, words[0], words[1], words[2]],
+            },
+            Err(status) => TrapResultWords {
+                words: [status as u64, 0, 0, 0],
+            },
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn publish_pinned_dma_window_inner<
+        POLICY: BootRootPolicy,
+        T: DeviceGatewayTransport,
+        P: DmaControlPageAccess,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const BUFFERS: usize,
+        const BUFFER_BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENTS: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &self,
+        ledger: &BootGenerationLedger,
+        policy: &POLICY,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        current_start: StartFact,
+        objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+        device_owner: &mut DeviceGenerationOwner<T, P>,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> Result<[u64; 3], KernelStatus> {
+        validate_request_shape(request, now)?;
+        if request.control.operation() != MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        let required = Rights::from_bits(MEMORY_CONTROL_RIGHT_PUBLISH_PINNED_DMA_WINDOW);
+        let requested_deadline =
+            Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
+        let (control_capability, descriptor_words) = {
+            let table = lifecycle.handles(current_start.process)?;
+            if table.available() == 0 {
+                return Err(KernelStatus::HandleTableFull);
+            }
+            let control_capability =
+                *table.resolve(request.target, HandleType::MemoryControl, required)?;
+            let current_revocation = self.current_revocation_for(control_capability.object)?;
+            control_capability
+                .grant
+                .permits(required, requested_deadline, 0, current_revocation)
+                .map_err(map_grant_use_error)?;
+            let active = self.active_fact(control_capability.object, current_start)?;
+            ledger.validate_active_memory_control(active)?;
+            let words = read_descriptor_words(
+                table,
+                &*objects,
+                request.descriptor,
+                MEMORY_CONTROL_PUBLISH_PINNED_DMA_WINDOW_DESCRIPTOR_WORDS,
+                now,
+            )?;
+            (control_capability, words)
+        };
+        let decoded = MemoryControlPublishPinnedDmaWindowRequest::decode(
+            &descriptor_words[..MEMORY_CONTROL_PUBLISH_PINNED_DMA_WINDOW_DESCRIPTOR_WORDS],
+        )?;
+        let target = process_object(decoded.process())?;
+        let target_address_space = address_space_id(decoded.address_space())?;
+        let target_start = lifecycle.start_fact(target)?;
+        if target_start.address_space != target_address_space || target == current_start.process {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let (root_blueprint, root_receipt) =
+            ledger.active_pre_ready_root_runtime_facts(target_start)?;
+        if root_receipt.address_space() != target_address_space {
+            return Err(KernelStatus::StalePermit);
+        }
+        let profiles =
+            policy.driver_dma_windows(root_blueprint.root_index, root_blueprint.role.raw());
+        if profiles.len() != root_blueprint.driver_dma_window_count() as usize
+            || driver_dma_window_policy_digest(profiles)
+                != root_blueprint.driver_dma_window_policy_digest()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let profile = exact_dma_profile(profiles, decoded.profile_key())?;
+        let page_count =
+            usize::try_from(profile.page_count).map_err(|_| KernelStatus::InvalidDescriptor)?;
+        if page_count == 0 || page_count > MAX_RESIDENT_DMA_PIN_PAGES {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        control_capability
+            .grant
+            .permits(
+                required,
+                requested_deadline,
+                u64::from(profile.page_count),
+                self.current_revocation_for(control_capability.object)?,
+            )
+            .map_err(map_grant_use_error)?;
+        let buffer_deadline = Deadline::new(
+            now.ticks
+                .checked_add(profile.buffer_deadline_window_ticks)
+                .ok_or(KernelStatus::ResourceExhausted)?,
+            now.clock_epoch,
+        );
+
+        let device_capability = lifecycle
+            .handles(target)?
+            .unique_occupied_capability(HandleType::Device, DEVICE_BIND_DMA)?;
+        let device_revocation = objects
+            .devices()
+            .current_revocation(device_capability.object)?;
+        device_capability
+            .grant
+            .permits(DEVICE_BIND_DMA, now, 0, device_revocation)
+            .map_err(map_grant_use_error)?;
+        let device_binding = objects.devices().binding(device_capability.object)?;
+        if device_binding.driver != target
+            || device_binding.driver_lifecycle_epoch != target_start.lifecycle_epoch
+            || device_binding.workspace != target_start.context.workspace
+            || device_binding.address_space != target_address_space
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+
+        let mut page_views = [None; MAX_RESIDENT_DMA_PIN_PAGES];
+        let mapping = lifecycle.resolve_boot_dma_window(
+            target_start,
+            target_address_space,
+            root_receipt.final_layout_digest(),
+            profile.mapping_index,
+            page_count,
+            &mut page_views,
+        )?;
+        if mapping.binding.workspace != target_start.context.workspace {
+            return Err(KernelStatus::StalePermit);
+        }
+        let first_resident = page_views[0].ok_or(KernelStatus::StalePermit)?;
+        let first_page = resident
+            .boot_fact(first_resident)
+            .ok_or(KernelStatus::StalePermit)?
+            .page();
+        let mut resolved_pages = [first_page; MAX_RESIDENT_DMA_PIN_PAGES];
+        for page_index in 0..page_count {
+            let resident_id = page_views[page_index].ok_or(KernelStatus::StalePermit)?;
+            let fact = resident
+                .boot_fact(resident_id)
+                .ok_or(KernelStatus::StalePermit)?;
+            let resolved = fact.page();
+            let identity = fact.identity();
+            if resolved.resident_id() != resident_id
+                || fact.source() != ResidentPageSource::OwnedInitialized
+                || identity.generation() != root_receipt.generation()
+                || identity.root_index() != root_blueprint.root_index
+                || identity.mapping_index() != profile.mapping_index
+                || identity.page_index() as usize != page_index
+                || identity.source_lease_epoch() != root_receipt.source_lease_epoch()
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            resolved_pages[page_index] = resolved;
+        }
+        let object_offset = mapping
+            .binding
+            .object_page_base
+            .checked_mul(crate::device::DEVICE_PAGE_SIZE)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let plan = MmDmaPinPlan::from_system_mm(
+            root_receipt.generation(),
+            decoded.request_id(),
+            decoded.profile_key(),
+            device_binding.hivebase_workspace,
+            mapping.binding.object,
+            target,
+            mapping.binding.workspace,
+            mapping.binding.security_scope,
+            object_offset,
+            mapping.size,
+            profile.kind,
+            profile.allowed_direction,
+        )
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+        let (buffer, fresh) = device_owner.publish_dma_window(
+            objects,
+            resident,
+            plan,
+            &resolved_pages[..page_count],
+        )?;
+        let buffer_revocation = objects
+            .current_revocation(buffer)
+            .expect("published DmaWindow must expose its exact revocation stamp");
+        if !fresh {
+            objects.retain(buffer)?;
+        }
+        let grant = GrantCeiling::new(
+            GrantBounds::new(
+                BUFFER_BIND_DMA,
+                buffer_deadline,
+                profile.buffer_operation_budget,
+                1,
+            ),
+            buffer_revocation,
+        );
+        let handle = lifecycle
+            .live_handles(current_start.process)?
+            .issue(buffer, grant)
+            .expect("MM HandleTable capacity was fixed before the external pin effect");
+        Ok([handle.raw(), mapping.base, mapping.size])
+    }
+
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn dispatch_device_layout_inner<
         O: ObjectAccess,
@@ -547,33 +835,13 @@ impl MemoryControlAuthority {
         let active = self.active_fact(capability.object, current_start)?;
         validate_active(active)?;
 
-        let descriptor =
-            *caller_table.resolve(request.descriptor, HandleType::Buffer, BUFFER_READ)?;
-        descriptor
-            .grant
-            .permits(
-                BUFFER_READ,
-                now,
-                0,
-                objects.current_revocation(descriptor.object)?,
-            )
-            .map_err(map_grant_use_error)?;
-        let descriptor_bytes = descriptor_words
-            .checked_mul(core::mem::size_of::<u64>())
-            .ok_or(KernelStatus::InvalidDescriptor)?;
-        if objects.buffer_len(descriptor.object)? != descriptor_bytes {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        let mut bytes = [0u8; MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS * core::mem::size_of::<u64>()];
-        objects.read_buffer_exact(descriptor.object, &mut bytes[..descriptor_bytes])?;
-        let mut words = [0u64; MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS];
-        for (index, chunk) in bytes[..descriptor_bytes].chunks_exact(8).enumerate() {
-            words[index] = u64::from_le_bytes(
-                chunk
-                    .try_into()
-                    .expect("MemoryControl descriptor words are exact 8-byte chunks"),
-            );
-        }
+        let words = read_descriptor_words(
+            caller_table,
+            objects,
+            request.descriptor,
+            descriptor_words,
+            now,
+        )?;
         if request.control.operation() == MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW {
             // The v2 wire and grant are intentionally live before the composite mutation. A
             // canonical descriptor still fails closed until the policy/import/resident/device
@@ -866,6 +1134,68 @@ fn operation_contract(operation: OperationId) -> Result<(Rights, usize), KernelS
         _ => return Err(KernelStatus::UnsupportedOperation),
     };
     Ok((Rights::from_bits(right), words))
+}
+
+fn read_descriptor_words<O: ObjectAccess, const HANDLES: usize>(
+    table: &HandleTable<HANDLES>,
+    objects: &O,
+    descriptor_handle: RawHandle,
+    descriptor_words: usize,
+    now: Deadline,
+) -> Result<[u64; MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS], KernelStatus> {
+    if descriptor_words == 0 || descriptor_words > MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let descriptor = *table.resolve(descriptor_handle, HandleType::Buffer, BUFFER_READ)?;
+    descriptor
+        .grant
+        .permits(
+            BUFFER_READ,
+            now,
+            0,
+            objects.current_revocation(descriptor.object)?,
+        )
+        .map_err(map_grant_use_error)?;
+    let descriptor_bytes = descriptor_words
+        .checked_mul(core::mem::size_of::<u64>())
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    if objects.buffer_len(descriptor.object)? != descriptor_bytes {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let mut bytes = [0u8; MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS * core::mem::size_of::<u64>()];
+    objects.read_buffer_exact(descriptor.object, &mut bytes[..descriptor_bytes])?;
+    let mut words = [0u64; MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS];
+    for (index, chunk) in bytes[..descriptor_bytes].chunks_exact(8).enumerate() {
+        words[index] = u64::from_le_bytes(
+            chunk
+                .try_into()
+                .expect("MemoryControl descriptor words are exact 8-byte chunks"),
+        );
+    }
+    Ok(words)
+}
+
+fn exact_dma_profile(
+    profiles: &[MachineDriverDmaWindowProfile],
+    key: shared::kernel_abi::DmaWindowProfileKey,
+) -> Result<MachineDriverDmaWindowProfile, KernelStatus> {
+    let mut found = None;
+    for profile in profiles.iter().copied() {
+        if profile.profile_key != key {
+            continue;
+        }
+        if found.replace(profile).is_some() {
+            return Err(KernelStatus::OperationDenied);
+        }
+    }
+    found.ok_or(KernelStatus::StalePermit)
+}
+
+fn process_object(
+    identity: shared::kernel_abi::MemoryControlProcessIdentity,
+) -> Result<ObjectRef, KernelStatus> {
+    ObjectRef::new(HandleType::Process, identity.slot(), identity.generation())
+        .ok_or(KernelStatus::InvalidDescriptor)
 }
 
 fn address_space_id(

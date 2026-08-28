@@ -514,8 +514,12 @@ production 内核现在已经把 lifecycle、`BootGenerationLedger`、Buffer/Dev
 publication 维护，但与该聚合体共用同一 gate；代码不提供 whole-owner accessor，只允许联合事务
 借用自己需要的互不重叠字段。formal trap的目标契约为Endpoint Start/Send/Receive与MemoryControl v2。
 当前代码已经原位切换v2 wire：四项layout operation继续走窄联合路由，第五项
-`PublishPinnedDmaWindow`只完成typed descriptor/grant校验并明确fail closed，直到resident/profile/device
-联合事务闭合。v2仍只能按相同原则借用exact字段，boot ledger也只在这些exact composite内被借用；ordinary boot尚未发布可达的Active
+`PublishPinnedDmaWindow`已经有同门闭合的kernel-private composite，但formal trap仍明确fail closed，直到
+production aggregate安装本代唯一`DeviceGenerationOwner`、machine profile resolver与预绑定DMA control
+page。该composite先确认MM HandleTable余量，再重解started-not-Ready root、exact seal/mapping、
+resident/source identity、唯一Device与同一HiveBase `WorkspaceResourceIdentity`，最后才允许pin与provider
+Buffer一起发布；因此它不是可以从其它生产路径直接调用的旁路。v2仍只能按相同原则借用exact字段，boot
+ledger也只在这些exact composite内被借用；ordinary boot尚未发布可达的Active
 generation、Endpoint/MemoryControl 实例，所以这个 ownership closure 与路由本身都不会让 legacy Process
 获得 BootRoot 身份、Endpoint 或控制 Buffer。
 
@@ -1249,15 +1253,18 @@ Observe 是 lost-result recovery 的唯一只读面，必须从 lifecycle 中同
 DeviceAttachment `(slot,generation)` 与 nonzero mapping id；不得从 caller payload补填这些事实。
 Project/Cancel/Acknowledge 成功返回零 payload，Observe 返回 canonical 三个 observation words。
 `PublishPinnedDmaWindow`只允许exact started-not-ready boot driver和machine policy批准的完整
-`ZeroedPrivate` mapping：它从import registry与resident authority解析页面，以该driver已经绑定的唯一
+`ZeroedPrivate` mapping：它从import registry与resident authority解析页面，重算当前
+`InitialLayoutSeal` digest并核对每页BootGeneration/root/mapping/page/source-lease identity，以该driver已经绑定的唯一
 `DeviceGenerationOwner`完成backing pin，再在MM HandleTable容量已经预留的前提下铸造同一DmaWindow
 Buffer并返回provider-local handle/GVA/length。相同generation/driver/request/profile重试返回同一object；
 gateway或result不确定保持原journal，不能改用新的pin、Buffer slot或mapping。MM随后只能通过
 DriverMemory Reply Delegate这个object，不能读取它或替driver BindDma。
 底层pin/Buffer publication现已用不可见slot reservation闭合上述lost-success窗口，并删除receipt后置mint
-旁路；恢复身份同时固定generation、driver、request和profile。这里仍只是联合入口的内部线性化点：在
-trusted profile resolver、boot import mapping、target Device和MM HandleTable发放没有同门接入以前，正式
-MemoryControl op5继续返回`UnsupportedOperation`，不能据此把driver标成Ready或production-reachable。
+旁路；恢复身份同时固定generation、driver、request、profile与HiveBase workspace。联合入口本身现已把
+trusted profile重呈示、boot mapping/resident、target Device和MM HandleTable发放放入同一短事务，host
+production-shape证据覆盖容量先验失败、policy漂移、request漂移和lost-success重放。formal
+MemoryControl op5仍返回`UnsupportedOperation`，原因只剩production runtime尚未持有并投影上述唯一
+Device owner/profile/control-page组合；在该owner原子安装前不能据此把driver标成Ready或production-reachable。
 所有 meta Close/Restrict/Duplicate 继续拒绝 MemoryControl；D90/recovery 不得借 ordinary dispatcher 推进。
 
 production kernel 的 crate 边界不能改变上述所有权。`BootRootMaterializer`、

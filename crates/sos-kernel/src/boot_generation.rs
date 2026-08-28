@@ -1857,8 +1857,8 @@ mod tests {
             finish_production_device_lifecycle_revoke, freeze_production_inventory,
             map_production_device_mmio, project_production_mm_device_layout,
             publish_production_boot_root_ready, publish_production_device_interrupt,
-            publish_production_dma_window, unmap_production_device_dma,
-            ProductionBootGenerationState, ProductionResidentPageState,
+            unmap_production_device_dma, ProductionBootGenerationState,
+            ProductionResidentPageState,
         },
         boot_start::{
             abandon_post_mm_root, observe_committed_boot_mm_ready, start_post_mm_root,
@@ -1870,8 +1870,8 @@ mod tests {
             MAX_HANDLES_PER_PROCESS,
         },
         device::{
-            DeviceAuthority, DmaDeviceQuiesceReceipt, MmDmaPinPlan, PinnedDmaKind, DEVICE_BIND_DMA,
-            DEVICE_CONTROL, DEVICE_MAP_MMIO, DEVICE_PAGE_SIZE,
+            DeviceAuthority, DmaDeviceQuiesceReceipt, DEVICE_BIND_DMA, DEVICE_CONTROL,
+            DEVICE_MAP_MMIO, DEVICE_PAGE_SIZE,
         },
         device_gateway::{
             activate_boot_reserved_device, DeviceGatewaySession, DeviceGatewayTransport,
@@ -1880,19 +1880,17 @@ mod tests {
         endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena},
         fault::{
             BootResidentBackingReceipt, BootResidentContentPolicy, BootTransportBackingReceipt,
-            BootTransportContentReceipt, ResidentBackingReceipt, ResidentCapabilityKey,
-            ResidentContentReceipt, ResidentPageAuthority, ResidentPageSource,
-            ResidentScrubRequest, ScrubbedResidentReceipt,
+            BootTransportContentReceipt, ResidentCapabilityKey, ResidentContentReceipt,
+            ResidentPageAuthority, ResidentScrubRequest, ScrubbedResidentReceipt,
         },
         invocation::{InvocationArena, InvocationRequest},
         ipc_core::{InvokeStartRequest, IpcAuthority, ReceiveResult, ReplyRequest},
         lifecycle::{
             AddressSpaceId, AddressSpacePhase, BootGenerationId, BoundExecutionContext,
             CallerIdentityAccess, ExitOperationId, InitialGrantDigest, LaunchOperationId,
-            LifecycleEpoch, MappingObjectKind, MemoryObjectId, NoopPublication, PackageInstanceId,
-            PageShareMode, PermitIssuer, ProcessLifecycle, SealedCaller, SecurityScopeId,
-            StartCommitAuthority, StartFact, TerminationActor, TerminationCause, TerminationFact,
-            WorkspaceId,
+            LifecycleEpoch, MappingObjectKind, NoopPublication, PackageInstanceId, PageShareMode,
+            PermitIssuer, ProcessLifecycle, SealedCaller, StartCommitAuthority, StartFact,
+            TerminationActor, TerminationCause, TerminationFact, WorkspaceId,
         },
         memory_control::{MemoryControlAuthority, MemoryControlPhase},
         objects::ObjectAuthority,
@@ -1948,13 +1946,16 @@ mod tests {
     use shared::kernel_abi::{
         AbsoluteDeadline, CapInvokeControl, CapInvokeRequest, DeviceDmaBindDescriptor,
         DeviceMmioMapDescriptor, DmaWindowProfileKey, ExecutionClass, InvokeMode, KernelStatus,
-        MemoryControlDeviceLayoutPhase, MmInitializationFailureStage, OperationId, RawHandle,
-        TrapAbiClass, VirtualLayoutReservationId, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+        MemoryControlAddressSpaceIdentity, MemoryControlDeviceLayoutPhase,
+        MemoryControlProcessIdentity, MemoryControlPublishPinnedDmaWindowRequest,
+        MmInitializationFailureStage, OperationId, RawHandle, TrapAbiClass,
+        VirtualLayoutReservationId, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
         BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT,
         DEVICE_OPERATION_BIND_DMA, DEVICE_OPERATION_MAP_MMIO, DEVICE_OPERATION_UNMAP_MMIO,
         DEVICE_READY_INTERRUPT_PENDING, DEVICE_READY_TERMINAL, ENDPOINT_RIGHT_INVOKE,
         ENDPOINT_RIGHT_RECEIVE, ENDPOINT_RIGHT_WAIT_RECEIVE, MEMORY_CONTROL_INTERFACE_ID,
-        MEMORY_CONTROL_INTERFACE_REVISION, MEMORY_CONTROL_KNOWN_RIGHTS, PROCESS_KNOWN_RIGHTS,
+        MEMORY_CONTROL_INTERFACE_REVISION, MEMORY_CONTROL_KNOWN_RIGHTS,
+        MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW, PROCESS_KNOWN_RIGHTS,
         PROCESS_SELF_INTERFACE_ID, PROCESS_SELF_INTERFACE_REVISION,
         START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_TERMINAL,
     };
@@ -4310,6 +4311,7 @@ mod tests {
     }
 
     struct FixtureBootResidentGateway {
+        workspace: WorkspaceResourceIdentity,
         next_operation: u64,
         backing_calls: usize,
         content_calls: usize,
@@ -4324,6 +4326,7 @@ mod tests {
     impl FixtureBootResidentGateway {
         const fn new() -> Self {
             Self {
+                workspace: WorkspaceResourceIdentity::new(1, 1).unwrap(),
                 next_operation: 1,
                 backing_calls: 0,
                 content_calls: 0,
@@ -4333,6 +4336,13 @@ mod tests {
                 import_window_bytes: Vec::new(),
                 duplicate_gpa: false,
                 fail_scrub_on_call: None,
+            }
+        }
+
+        fn for_workspace(workspace: WorkspaceResourceIdentity) -> Self {
+            Self {
+                workspace,
+                ..Self::new()
             }
         }
 
@@ -4374,7 +4384,7 @@ mod tests {
                 request.identity(),
                 request.page(),
                 request.workspace(),
-                WorkspaceResourceIdentity::new(1, 1).unwrap(),
+                self.workspace,
                 gpa,
                 operation,
             )
@@ -9980,7 +9990,24 @@ mod tests {
     }
 
     fn freeze_production_three_root_boot() -> FrozenProductionThreeRootBoot {
-        let bytes = semantic_three_root_layout_device_bundle();
+        freeze_production_three_root_boot_with_dma(false)
+    }
+
+    fn freeze_production_three_root_dma_boot() -> FrozenProductionThreeRootBoot {
+        freeze_production_three_root_boot_with_dma(true)
+    }
+
+    fn freeze_production_three_root_boot_with_dma(
+        include_dma: bool,
+    ) -> FrozenProductionThreeRootBoot {
+        let (bytes, policy) = if include_dma {
+            (semantic_three_root_dma_bundle(), &THREE_ROOT_DMA_POLICY)
+        } else {
+            (
+                semantic_three_root_layout_device_bundle(),
+                &THREE_ROOT_POLICY,
+            )
+        };
         let presented = presented_page_for(&bytes);
         let mut ledger = Box::new(BootGenerationLedger::new());
         let mut boot = ProductionBootGenerationState::heap_new();
@@ -9992,7 +10019,7 @@ mod tests {
                 &mut resident,
                 &bytes,
                 presented_view,
-                &THREE_ROOT_POLICY,
+                policy,
                 &mut CorrelatingBindExchange,
             )
             .unwrap();
@@ -10002,7 +10029,11 @@ mod tests {
         let mut publication_permits = PublicationPermitArena::<3>::new();
         let mut memory_control = MemoryControlAuthority::new();
         let mut objects = ObjectAuthority::<4, 64, 1, 2>::new();
-        let mut gateway = FixtureBootResidentGateway::new();
+        let mut gateway = if include_dma {
+            FixtureBootResidentGateway::for_workspace(WorkspaceResourceIdentity::new(4, 5).unwrap())
+        } else {
+            FixtureBootResidentGateway::new()
+        };
         let mut entropy = DegradedBootEntropy;
         let mut clock = FixtureBootMonotonic {
             calls: 0,
@@ -11161,7 +11192,7 @@ mod tests {
             mut publication_permits,
             mut memory_control,
             mut objects,
-        } = freeze_production_three_root_boot();
+        } = freeze_production_three_root_dma_boot();
         let pm_process = boot.initial_handle_object(0, 0).unwrap();
         let driver_permit = boot.initial_handle_object(0, 2).unwrap();
         let mm_process = boot.initial_handle_object(1, 0).unwrap();
@@ -11174,7 +11205,7 @@ mod tests {
         assert_eq!(driver_device.kind, HandleType::Device);
         let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
         let dma_page = Rc::new(RefCell::new([0u8; DMA_CONTROL_PAGE_BYTES]));
-        let (transport, _calls) = FixtureBootDeviceGateway::with_dma(dma_page.clone());
+        let (transport, calls) = FixtureBootDeviceGateway::with_dma(dma_page.clone());
         let mut device_gateway = Some(DeviceGatewaySession::new(transport));
         let mut device_operations = Some(ledger.issue_device_gateway_operations().unwrap());
         let mut dma_control = Some(SharedDmaControlPage(dma_page));
@@ -11447,61 +11478,259 @@ mod tests {
             )
             .is_ok());
 
-        let driver_fact = lifecycle.start_fact(driver_process).unwrap();
-        let hivebase = objects
-            .devices()
-            .binding(driver_device)
-            .unwrap()
-            .hivebase_workspace;
-        let dma_object = MemoryObjectId::new(20, 1).unwrap();
-        let dma_scope = SecurityScopeId::new(1).unwrap();
-        let dma_gpa = 0x3000_0000;
-        let dma_page_resolved = resident
-            .authority_mut()
-            .unwrap()
-            .register_backing(
-                ResidentBackingReceipt::from_hivebase(
-                    driver_fact.context.workspace,
-                    hivebase,
-                    dma_gpa,
-                    ResidentPageSource::OwnedInitialized,
-                    31,
-                )
+        let mm_fact = lifecycle.start_fact(mm_process).unwrap();
+        let publish_request = MemoryControlPublishPinnedDmaWindowRequest::new(
+            MemoryControlAddressSpaceIdentity::new(driver_as.slot, driver_as.generation).unwrap(),
+            MemoryControlProcessIdentity::new(driver_process.slot, driver_process.generation)
                 .unwrap(),
-                dma_object,
-                0,
-                PageShareMode::Private,
-                dma_scope,
-            )
-            .unwrap()
-            .0;
-        let plan = MmDmaPinPlan::from_system_mm(
-            ledger.generation().unwrap(),
             1,
             DmaWindowProfileKey::new(1).unwrap(),
-            dma_object,
-            driver_process,
-            driver_fact.context.workspace,
-            dma_scope,
-            0,
-            DEVICE_PAGE_SIZE,
-            PinnedDmaKind::DriverPrivateBounce,
-            DmaDirection::Bidirectional,
         )
         .unwrap();
-        let (dma_window, newly_published) = publish_production_dma_window(
-            &mut owner,
+        let mut publish_descriptor_bytes = [0u8; 32];
+        for (encoded, word) in publish_descriptor_bytes
+            .chunks_exact_mut(8)
+            .zip(publish_request.to_words())
+        {
+            encoded.copy_from_slice(&word.to_le_bytes());
+        }
+        let publish_descriptor_object = objects.mint_buffer(&publish_descriptor_bytes).unwrap();
+        let publish_descriptor_revocation = objects
+            .current_revocation(publish_descriptor_object)
+            .unwrap();
+        let publish_descriptor = lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .issue(
+                publish_descriptor_object,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0),
+                    publish_descriptor_revocation,
+                ),
+            )
+            .unwrap();
+        let memory_control_handle = RawHandle::new(3, 1, HandleType::MemoryControl).unwrap();
+        let publish_invoke = CapInvokeRequest {
+            target: memory_control_handle,
+            control: CapInvokeControl::new(
+                MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .unwrap(),
+            deadline: AbsoluteDeadline::new(1_100, 9),
+            inline_words: [0, 0],
+            descriptor: publish_descriptor,
+        };
+
+        let mut capacity_handles = [RawHandle::INVALID; 2];
+        for (index, handle) in capacity_handles.iter_mut().enumerate() {
+            let object = objects.mint_buffer(&[index as u8]).unwrap();
+            let revocation = objects.current_revocation(object).unwrap();
+            *handle = lifecycle
+                .live_handles(mm_process)
+                .unwrap()
+                .issue(
+                    object,
+                    GrantCeiling::new(
+                        GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0),
+                        revocation,
+                    ),
+                )
+                .unwrap();
+        }
+        let capacity_calls = calls.get();
+        let capacity_rejected = memory_control.publish_pinned_dma_window(
+            &ledger,
+            &THREE_ROOT_DMA_POLICY,
+            lifecycle.as_mut(),
+            mm_fact,
             &mut objects,
             resident.authority_mut().unwrap(),
-            plan,
-            &[dma_page_resolved],
-        )
-        .expect("MM-backed bounce pages must pin through the generation owner");
-        assert!(newly_published);
+            &mut owner,
+            publish_invoke,
+            Deadline::new(1_050, 9),
+        );
+        assert_eq!(
+            capacity_rejected.words[0],
+            KernelStatus::HandleTableFull as u64
+        );
+        assert_eq!(calls.get(), capacity_calls);
+        for handle in capacity_handles {
+            lifecycle
+                .live_handles(mm_process)
+                .unwrap()
+                .close(handle, &mut objects)
+                .unwrap();
+        }
+
+        let wrong_policy_calls = calls.get();
+        let wrong_policy = memory_control.publish_pinned_dma_window(
+            &ledger,
+            &THREE_ROOT_POLICY,
+            lifecycle.as_mut(),
+            mm_fact,
+            &mut objects,
+            resident.authority_mut().unwrap(),
+            &mut owner,
+            publish_invoke,
+            Deadline::new(1_050, 9),
+        );
+        assert_eq!(wrong_policy.words[0], KernelStatus::StalePermit as u64);
+        assert_eq!(calls.get(), wrong_policy_calls);
+
+        let calls_before_publish = calls.get();
+        let published = memory_control.publish_pinned_dma_window(
+            &ledger,
+            &THREE_ROOT_DMA_POLICY,
+            lifecycle.as_mut(),
+            mm_fact,
+            &mut objects,
+            resident.authority_mut().unwrap(),
+            &mut owner,
+            publish_invoke,
+            Deadline::new(1_050, 9),
+        );
+        assert_eq!(published.words[0], KernelStatus::Success as u64);
+        assert_eq!(calls.get(), calls_before_publish + 2);
+        assert_eq!(published.words[3], 2 * DEVICE_PAGE_SIZE);
+        let provider_dma_handle = RawHandle::from_raw_unchecked(published.words[1]);
+        let dma_window = lifecycle
+            .handles(mm_process)
+            .unwrap()
+            .resolve(provider_dma_handle, HandleType::Buffer, BUFFER_BIND_DMA)
+            .unwrap()
+            .object;
         assert_eq!(
             objects.buffer_len(dma_window),
             Err(KernelStatus::WrongHandleType)
         );
+        lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .close(publish_descriptor, &mut objects)
+            .unwrap();
+
+        let drift_request = MemoryControlPublishPinnedDmaWindowRequest::new(
+            MemoryControlAddressSpaceIdentity::new(driver_as.slot, driver_as.generation).unwrap(),
+            MemoryControlProcessIdentity::new(driver_process.slot, driver_process.generation)
+                .unwrap(),
+            2,
+            DmaWindowProfileKey::new(1).unwrap(),
+        )
+        .unwrap();
+        let mut drift_descriptor_bytes = [0u8; 32];
+        for (encoded, word) in drift_descriptor_bytes
+            .chunks_exact_mut(8)
+            .zip(drift_request.to_words())
+        {
+            encoded.copy_from_slice(&word.to_le_bytes());
+        }
+        let drift_descriptor_object = objects.mint_buffer(&drift_descriptor_bytes).unwrap();
+        let drift_descriptor_revocation =
+            objects.current_revocation(drift_descriptor_object).unwrap();
+        let drift_descriptor = lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .issue(
+                drift_descriptor_object,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0),
+                    drift_descriptor_revocation,
+                ),
+            )
+            .unwrap();
+        let drift_calls = calls.get();
+        let drifted = memory_control.publish_pinned_dma_window(
+            &ledger,
+            &THREE_ROOT_DMA_POLICY,
+            lifecycle.as_mut(),
+            mm_fact,
+            &mut objects,
+            resident.authority_mut().unwrap(),
+            &mut owner,
+            CapInvokeRequest {
+                target: memory_control_handle,
+                control: CapInvokeControl::new(
+                    MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(1_100, 9),
+                inline_words: [0, 0],
+                descriptor: drift_descriptor,
+            },
+            Deadline::new(1_050, 9),
+        );
+        assert_eq!(drifted.words[0], KernelStatus::OperationDenied as u64);
+        assert_eq!(calls.get(), drift_calls);
+        lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .close(drift_descriptor, &mut objects)
+            .unwrap();
+
+        let replay_descriptor_object = objects.mint_buffer(&publish_descriptor_bytes).unwrap();
+        let replay_descriptor_revocation = objects
+            .current_revocation(replay_descriptor_object)
+            .unwrap();
+        let replay_descriptor = lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .issue(
+                replay_descriptor_object,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0),
+                    replay_descriptor_revocation,
+                ),
+            )
+            .unwrap();
+        let replay_calls = calls.get();
+        let replayed = memory_control.publish_pinned_dma_window(
+            &ledger,
+            &THREE_ROOT_DMA_POLICY,
+            lifecycle.as_mut(),
+            mm_fact,
+            &mut objects,
+            resident.authority_mut().unwrap(),
+            &mut owner,
+            CapInvokeRequest {
+                target: memory_control_handle,
+                control: CapInvokeControl::new(
+                    MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(1_100, 9),
+                inline_words: [0, 0],
+                descriptor: replay_descriptor,
+            },
+            Deadline::new(1_050, 9),
+        );
+        assert_eq!(replayed.words[0], KernelStatus::Success as u64);
+        assert_eq!(replayed.words[2..], published.words[2..]);
+        assert_eq!(calls.get(), replay_calls);
+        let replayed_dma_handle = RawHandle::from_raw_unchecked(replayed.words[1]);
+        assert_eq!(
+            lifecycle
+                .handles(mm_process)
+                .unwrap()
+                .resolve(replayed_dma_handle, HandleType::Buffer, BUFFER_BIND_DMA)
+                .unwrap()
+                .object,
+            dma_window
+        );
+        lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .close(replay_descriptor, &mut objects)
+            .unwrap();
+
         let mut bind_scratch = HandleTable::<8>::new();
         let device_cap = *lifecycle
             .handles(driver_process)
@@ -11511,15 +11740,13 @@ mod tests {
         let scratch_bind_device = bind_scratch
             .issue(device_cap.object, device_cap.grant)
             .unwrap();
-        let dma_window_revocation = objects.current_revocation(dma_window).unwrap();
+        let dma_window_cap = *lifecycle
+            .handles(mm_process)
+            .unwrap()
+            .resolve(provider_dma_handle, HandleType::Buffer, BUFFER_BIND_DMA)
+            .unwrap();
         let scratch_dma_window = bind_scratch
-            .issue(
-                dma_window,
-                GrantCeiling::new(
-                    GrantBounds::new(BUFFER_BIND_DMA, Deadline::new(1_100, 9), 1, 0),
-                    dma_window_revocation,
-                ),
-            )
+            .issue(dma_window_cap.object, dma_window_cap.grant)
             .unwrap();
         let bind_descriptor = DeviceDmaBindDescriptor::new(
             1,
@@ -11567,6 +11794,22 @@ mod tests {
         assert_eq!(bound.words[2], 0x9000_0000);
         assert_eq!(bound.words[3], DEVICE_PAGE_SIZE);
         assert_eq!(ledger.health().unwrap().ready_mask, 0b011);
+
+        let driver_ready = publish_production_boot_root_ready(
+            &mut ledger,
+            lifecycle.as_mut(),
+            &mut endpoint_waits,
+            driver_process,
+            [0x74; 32],
+        )
+        .unwrap();
+        assert_eq!(driver_ready.value().ready_mask, 0b111);
+        let post_ready_dma = ledger
+            .active_pre_ready_root_runtime_facts(lifecycle.start_fact(driver_process).unwrap());
+        assert!(
+            matches!(post_ready_dma, Err(KernelStatus::StalePermit)),
+            "post-Ready DMA gate returned {post_ready_dma:?}"
+        );
 
         let exit = ExitOperationId::new(70).unwrap();
         assert_eq!(
@@ -11679,7 +11922,7 @@ mod tests {
                 .device_count(),
             1
         );
-        assert_eq!(ledger.health().unwrap().ready_mask, 0b011);
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b111);
         core::mem::forget(boot);
         core::mem::forget(resident);
     }

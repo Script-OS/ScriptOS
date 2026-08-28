@@ -748,6 +748,7 @@ pub struct MmDmaPinPlan {
     boot_generation: BootGenerationId,
     request_id: u64,
     profile_key: DmaWindowProfileKey,
+    hivebase_workspace: WorkspaceResourceIdentity,
     object: MemoryObjectId,
     custodian: ObjectRef,
     workspace: WorkspaceId,
@@ -764,6 +765,7 @@ impl MmDmaPinPlan {
         boot_generation: BootGenerationId,
         request_id: u64,
         profile_key: DmaWindowProfileKey,
+        hivebase_workspace: WorkspaceResourceIdentity,
         object: MemoryObjectId,
         custodian: ObjectRef,
         workspace: WorkspaceId,
@@ -792,6 +794,7 @@ impl MmDmaPinPlan {
                 boot_generation,
                 request_id,
                 profile_key,
+                hivebase_workspace,
                 object,
                 custodian,
                 workspace,
@@ -1139,7 +1142,8 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
             )?;
             let (hivebase_workspace, page_set_digest, pages) =
                 dma_pin_backing_facts(pin, plan, &prepared);
-            if hivebase_workspace != record.hivebase_workspace
+            if hivebase_workspace != plan.hivebase_workspace
+                || hivebase_workspace != record.hivebase_workspace
                 || page_set_digest != record.page_set_digest
                 || pages != record.pages
             {
@@ -1177,6 +1181,10 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
         )?;
         let (hivebase_workspace, page_set_digest, pages) =
             dma_pin_backing_facts(pin, plan, &prepared);
+        if hivebase_workspace != plan.hivebase_workspace {
+            resident.abort_dma_pin(prepared);
+            return Err(KernelStatus::StalePermit);
+        }
         let receipt = PinnedDmaBufferReceipt::from_mm_pin_authority(
             pin,
             plan.boot_generation,
@@ -1700,6 +1708,7 @@ fn dma_pin_record_matches_plan(
         && record.receipt.boot_generation == plan.boot_generation
         && record.receipt.request_id == plan.request_id
         && record.receipt.profile_key == plan.profile_key
+        && record.hivebase_workspace == plan.hivebase_workspace
         && record.receipt.custodian == plan.custodian
         && record.receipt.workspace == plan.workspace
         && record.receipt.security_scope == plan.security_scope
@@ -4872,6 +4881,7 @@ mod tests {
             BootGenerationId::new(1).unwrap(),
             request_id,
             DmaWindowProfileKey::new(profile_key).unwrap(),
+            WorkspaceResourceIdentity::new(9, 1).unwrap(),
             object,
             driver,
             WorkspaceId::new(9).unwrap(),

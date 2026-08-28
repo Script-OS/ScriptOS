@@ -9053,6 +9053,114 @@ impl<
         })
     }
 
+    /// Resolve one complete boot-wired ZeroedPrivate mapping into its exact live resident page
+    /// identities. The machine profile selects only the canonical mapping index; every remaining
+    /// fact is re-read from the Live Process/AddressSpace/VM owners in this gate.
+    pub(crate) fn resolve_boot_dma_window(
+        &self,
+        start: StartFact,
+        address_space: AddressSpaceId,
+        expected_layout_seal_digest: [u8; 32],
+        mapping_index: u32,
+        page_count: usize,
+        pages: &mut [Option<vm::ResidentPageId>],
+    ) -> Result<MappingRecord, KernelStatus> {
+        pages.fill(None);
+        if page_count == 0 || page_count > pages.len() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let process_slot = self.locate_process(start.process)?;
+        let (boot_generation, boot_role) = match start.context.subject {
+            ExecutionSubject::BootRoot { generation, role } => (generation, role),
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if !matches!(
+            self.processes[process_slot],
+            ProcessSlot::Live { fact, .. } if fact == start
+        ) || start.context.process != start.process
+            || start.address_space != address_space
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let address_space_slot = self.locate_address_space(address_space)?;
+        let (root, layout) = match self.address_spaces[address_space_slot] {
+            AddressSpaceSlot::Live {
+                generation,
+                root,
+                layout,
+                process,
+                ..
+            } if generation == address_space.generation && process == start.process => {
+                (root, layout)
+            }
+            AddressSpaceSlot::Frozen { .. } | AddressSpaceSlot::TerminalRollback { .. } => {
+                return Err(KernelStatus::ProcessExiting)
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        let mapping_index =
+            usize::try_from(mapping_index).map_err(|_| KernelStatus::InvalidDescriptor)?;
+        if layout.seal.pager
+            != (InitialPagerMode::BootWired {
+                generation: boot_generation,
+                role: boot_role,
+            })
+            || initial_layout_seal_digest(&layout.seal) != expected_layout_seal_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let record = layout
+            .mappings
+            .get(mapping_index)
+            .copied()
+            .flatten()
+            .ok_or(KernelStatus::StalePermit)?;
+        let expected_bytes = (page_count as u64)
+            .checked_mul(vm::PAGE_SIZE)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if record.generation != layout.seal.layout_generation
+            || record.binding.kind != MappingObjectKind::Anonymous
+            || record.binding.share != PageShareMode::Private
+            || !record.read
+            || !record.write
+            || record.execute
+            || record.content_sealed
+            || record.initial_population != InitialMappingPopulation::FullyMapped
+            || record.guard_low_size != 0
+            || record.guard_high_size != 0
+            || record.size != expected_bytes
+            || record.base & (vm::PAGE_SIZE - 1) != 0
+            || record
+                .binding
+                .object_page_base
+                .checked_add(page_count as u64)
+                .is_none()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let expected_permissions = vm::PagePerms {
+            read: true,
+            write: true,
+            execute: false,
+        };
+        for (page_index, output) in pages.iter_mut().enumerate().take(page_count) {
+            let page_va = record
+                .base
+                .checked_add((page_index as u64) * vm::PAGE_SIZE)
+                .ok_or(KernelStatus::InvalidDescriptor)?;
+            let (permissions, resident) = self
+                .vm
+                .query_user_resident(root, page_va)
+                .map_err(|_| KernelStatus::StalePermit)?
+                .ok_or(KernelStatus::StalePermit)?;
+            if permissions != expected_permissions {
+                return Err(KernelStatus::StalePermit);
+            }
+            *output = Some(resident);
+        }
+        Ok(record)
+    }
+
     pub fn start_failed_launch(
         &self,
         process: ObjectRef,

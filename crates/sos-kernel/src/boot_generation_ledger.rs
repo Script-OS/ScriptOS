@@ -282,6 +282,10 @@ impl BootRootMaterializationReceipt {
         self.generation
     }
 
+    pub(crate) const fn source_lease_epoch(self) -> u64 {
+        self.source_lease_epoch
+    }
+
     pub(crate) const fn root_index(self) -> u32 {
         self.root_index
     }
@@ -1165,6 +1169,51 @@ impl BootGenerationLedger {
             return Err(KernelStatus::StalePermit);
         }
         Ok(())
+    }
+
+    /// Re-resolve one started-but-not-Ready BootRoot from the Active generation. This is a
+    /// provenance view for pre-Ready runtime composites, not launch authority: the caller must
+    /// still validate the live lifecycle, mapping, resident and resource facts owned by their
+    /// respective authorities.
+    pub(crate) fn active_pre_ready_root_runtime_facts(
+        &self,
+        start: StartFact,
+    ) -> Result<(BootRootBlueprint, BootRootMaterializationReceipt), KernelStatus> {
+        let generation = self.active_runtime_generation()?;
+        let blueprint = self.blueprint.ok_or(KernelStatus::StalePermit)?;
+        let root_index = self
+            .roots
+            .iter()
+            .take(blueprint.root_count as usize)
+            .position(|root| root.is_some_and(|root| root.process == start.process))
+            .ok_or(KernelStatus::OperationDenied)?;
+        let root = self.roots[root_index].ok_or(KernelStatus::StalePermit)?;
+        let root_blueprint = blueprint
+            .root(root_index)
+            .ok_or(KernelStatus::StalePermit)?;
+        let root_bit = 1u16 << root_index;
+        if self.started_mask & root_bit == 0
+            || self.ready_mask & root_bit != 0
+            || self.root_termination_facts[root_index].is_some()
+            || self.start_lifecycle_epochs[root_index] != Some(start.lifecycle_epoch)
+            || root.generation() != generation
+            || root.root_index() as usize != root_index
+            || root.role() != root_blueprint.role
+            || root.process() != start.process
+            || root.thread() != start.thread
+            || root.address_space() != start.address_space
+            || root.expected_context() != start.context
+            || start.context.process != start.process
+            || start.context.subject
+                != (ExecutionSubject::BootRoot {
+                    generation,
+                    role: root_blueprint.role,
+                })
+            || start.issuer != (PermitIssuer::BootServiceSet { generation })
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok((root_blueprint, root))
     }
 
     pub fn begin<'source>(

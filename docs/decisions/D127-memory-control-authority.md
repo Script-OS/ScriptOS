@@ -147,16 +147,25 @@ Close失败、success shape畸形或未知status不能abort/换reservation。只
 Projecting才可走本地abort；ReleasePending没有abort边。Reply terminal race只允许丢弃exact
 DeadlineExceeded/Cancelled/StaleHandle/AlreadyCompleted观察，不改变已经完成的内部提交。
 
-Acquire采用相同authenticated sender与request ledger；当前wire/artifact已完成，但provider在联合
-MemoryControl入口闭合前返回`Unavailable`，kernel op5在canonical descriptor校验后返回
+Acquire采用相同authenticated sender与request ledger；当前wire/artifact已完成，但provider在production
+owner与联合MemoryControl route安装前返回`Unavailable`，kernel op5在canonical descriptor校验后返回
 `UnsupportedOperation`，两处均无pin或Buffer副作用。底层pin/publish机制已经把resident reservation、
 HiveBase operation journal和不可见Buffer slot reservation合成一个恢复事务；它以
 `BootGeneration/target Process/request id/profile key`为请求身份，成功前不发布Buffer object，terminal
 abort才释放预留，lost-success只返回同一个object。这个机制不是新的ambient mint入口，旧的receipt后置
 mint路径已经删除。Boot semantic gate已经把exact mapping、DriverMemory
 client、Device BindDma ceiling和StartAfter ancestry交叉验证，并将profile count/set digest写入
-`BootRootInput v4`；op5后续实现必须从受信machine resolver重取profile集合并复算该digest，不能信任request
-中的key以外事实。
+`BootRootInput v4`；op5联合入口必须从受信machine resolver重取profile集合并复算该digest，不能信任request
+中的key以外事实。当前kernel-private入口已经遵守这项约束；formal route不能在owner缺失时改用另一份
+profile或静态常量旁路。
+
+kernel-private op5联合入口现已完成这次重取与复算，并在同一短事务中重解Active、started-not-Ready
+BootRoot、exact InitialLayoutSeal/MappingRecord、逐页resident/source lease、唯一target Device、OS/HS
+workspace与MM HandleTable容量。容量、policy或identity失败均早于HiveBase pin；相同请求重放只增加同一
+Buffer object的本地引用，不产生第二pin，不同request id即使指向同一mapping也拒绝合并。formal trap仍
+保持`UnsupportedOperation`，因为唯一production runtime aggregate尚未安装可投影的generation-wide
+`DeviceGenerationOwner`、machine resolver与预绑定DMA control page；该物理owner切片必须与route原子提交，
+不能把host-testable composite当成ambient production入口。
 
 该adapter存在于artifact不构成生产可达性证明。BootGeneration producer还必须签名上述五槽
 InitialHandlePlan、slot 4 publication policy与每个授权driver的direct Start grant；缺任一项时router继续

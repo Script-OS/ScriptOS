@@ -527,6 +527,32 @@ impl<const N: usize> HandleTable<N> {
         Ok(capability)
     }
 
+    /// Resolve the one user-visible capability of a given type/right in this table without
+    /// accepting a caller-selected raw handle. Boot policy uses this only where semantic
+    /// verification already proved exact cardinality (for example, one DMA-capable Device in a
+    /// driver root); absence or a second matching capability is authority drift.
+    pub(crate) fn unique_occupied_capability(
+        &self,
+        expected: HandleType,
+        required: Rights,
+    ) -> Result<Capability, KernelStatus> {
+        let mut found = None;
+        for slot in &self.slots {
+            let Slot::Occupied { capability, .. } = slot else {
+                continue;
+            };
+            if capability.object.kind != expected
+                || !capability.grant.bounds.rights.contains(required)
+            {
+                continue;
+            }
+            if found.replace(*capability).is_some() {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        found.ok_or(KernelStatus::OperationDenied)
+    }
+
     /// 本地关闭只摘除 exact slot/generation；不查询 provider/object 存活性。
     /// table mutation 与不可失败的 kernel-local release hook 位于同一 authority
     /// gate，调用成功后不会留下“handle 已消失但引用未释放”的中间状态。

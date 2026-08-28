@@ -54,7 +54,7 @@ use crate::{
         BootRootStartFailure,
     },
     capability::{map_grant_use_error, HandleTable, ObjectAccess, ObjectRef},
-    device::{DeviceAttachmentId, DeviceAuthority, DmaDeviceQuiesceReceipt, MmDmaPinPlan},
+    device::{DeviceAttachmentId, DeviceAuthority, DmaDeviceQuiesceReceipt},
     device_gateway::{
         DeviceGatewaySession, DeviceGatewayTransport, DeviceGenerationOwner,
         DeviceGenerationOwnerSlot, DmaControlPageAccess,
@@ -1087,29 +1087,6 @@ pub(crate) fn map_production_device_mmio<
     now: Deadline,
 ) -> TrapResultWords {
     owner.dispatch_mmio(lifecycle, driver, table, objects, request, now)
-}
-
-/// Production-shaped SYSTEM MM publication through the generation-local Device owner. The pin,
-/// resident reservations and invisible Buffer capacity become one recoverable transaction; no
-/// raw pin receipt crosses this seam.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn publish_production_dma_window<
-    T: DeviceGatewayTransport,
-    P: DmaControlPageAccess,
-    const BUFFERS: usize,
-    const BUFFER_BYTES: usize,
-    const DEVICES: usize,
-    const DEVICE_ATTACHMENTS: usize,
-    const RESIDENTS: usize,
-    const RESIDENT_ATTACHMENTS: usize,
->(
-    owner: &mut DeviceGenerationOwner<T, P>,
-    objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
-    resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
-    plan: MmDmaPinPlan,
-    pages: &[crate::vm::ResolvedResidentPage],
-) -> Result<(ObjectRef, bool), KernelStatus> {
-    owner.publish_dma_window(objects, resident, plan, pages)
 }
 
 /// Production-shaped Device v1 BindDma after SYSTEM MM has published a live pin and an

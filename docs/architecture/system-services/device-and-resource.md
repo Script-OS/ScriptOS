@@ -830,7 +830,9 @@ pin与Buffer publication不能拆成“先拿receipt、稍后有空再mint objec
 占用。gateway不确定时pin/resident/operation和Buffer reservation一起保留，exact request恢复同一组事实；
 只有terminal zero-effect才一起abort。pin变成Live以后，预留槽在同一kernel gate不可失败地变成
 DmaWindow object。请求身份至少绑定`BootGeneration、target Process、request_id、profile_key`，所以相同
-物理mapping但不同request/profile不能被错误折叠。旧的独立`mint_dma_window(receipt)`入口不存在。
+物理mapping但不同request/profile不能被错误折叠。plan还必须把target Device lease的
+`WorkspaceResourceIdentity`与每个resident backing的同一身份全等绑定；OS `WorkspaceId`相等不能替代这项
+HS代际检查。旧的独立`mint_dma_window(receipt)`入口不存在。
 
 DMA attach 的可恢复提交顺序固定为：
 

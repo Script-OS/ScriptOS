@@ -299,6 +299,15 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   未增加synthetic control或测试激活旁路。D127/ABI-4继续保持`ACTIVE`，随后补齐Revoking后的pager/device/layout
   receipts与Retired/finalize gate，以及materializer-aware的“PM在MM Started但未Ready时死亡”整图teardown；
   这些完成前不得把generic D90、role check、普通Close或直接函数调用当兼容桥。
+- **Progress（2026-08-28，D127 boot DMA联合发布门）**：MemoryControl op5的kernel-private composite现从
+  Active ledger重解started-not-Ready driver，重呈示machine profile并复算blueprint集合digest，再联合核对
+  exact InitialLayoutSeal、完整RW+NX ZeroedPrivate mapping、逐页resident/source-lease identity、唯一
+  Device及其OS/HiveBase workspace；MM HandleTable容量在任何HS effect前确认。pin/resident/operation/
+  `DmaReserved`与provider-local Buffer handle由同一恢复事务发布；相同generation/process/request/profile
+  重放只返回同一object，不同request id或policy漂移零HS调用失败。旧的boot-runtime直接pin wrapper已删除。
+  formal trap仍保持op5=`UnsupportedOperation`，剩余单一阻塞是把generation-wide
+  `DeviceGenerationOwner + machine resolver + pre-bound DMA control page`装入唯一
+  `ProductionRuntimeAuthority`并与route原子投影；SYSTEM MM Acquire在此之前继续返回`Unavailable`。
 - **Decision（2026-08-27，production IPC dispatcher 原子边界）**：Endpoint Start/Send/Receive 只能由
   一个联合 runtime composite 同时观察 Active BootGeneration、exact generation policy registry、Live
   caller/provider sealed identity、IPC/Object/Wait arenas 与所需 Process-local HandleTable。provider 先由
