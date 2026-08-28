@@ -3385,6 +3385,11 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   Native package revision为
   `48a6b245b111b36d4a2aedff8491504dd6982eb72e13a898defb15d9922f24a5`、image为573440 bytes、mapping仍为
   `3,4`。下一切片进入长期generation owner和按需Object/Ref读取，不提前发布Ready。
+- **Verification（2026-08-29，provisioner边界复核）**：只读审计提出的page尾越界风险经源码复核为误报：
+  `data_page_offset`自`0083613b`起已经对`offset + 4096 <= committed`使用checked门，不只检查起点。本轮不
+  改生产算法，只补exact fixture锁定首个data page、segment最后一页整页贴边、少一byte、跨segment和u64
+  overflow；同时以`41 * 49^7`锁定v1最大八层Allocation tree恰好接受，增加一个segment必须返回
+  `TreeTooDeep`。这两项保持为provisioner测试证据，不进入mount authority或格式字段。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

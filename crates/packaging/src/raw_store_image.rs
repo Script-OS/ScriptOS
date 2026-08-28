@@ -587,6 +587,41 @@ mod tests {
             allocation_level_counts(41 * 49 + 1).unwrap(),
             vec![50, 2, 1]
         );
+
+        let maximum_segments = RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES
+            .checked_mul(RAW_STORE_TREE_INTERNAL_MAX_ENTRIES.pow(7))
+            .unwrap();
+        let maximum = allocation_level_counts(maximum_segments).unwrap();
+        assert_eq!(maximum.len(), 8);
+        assert_eq!(maximum[7], 1);
+        assert!(matches!(
+            allocation_level_counts(maximum_segments + 1),
+            Err(RawStoreImageBuildError::TreeTooDeep)
+        ));
+    }
+
+    #[test]
+    fn data_page_offsets_bind_the_complete_page_to_committed_capacity() {
+        let one_segment_end = RAW_STORE_ARENA_OFFSET + RAW_STORE_SEGMENT_BYTES;
+        assert_eq!(
+            data_page_offset(0, one_segment_end).unwrap(),
+            RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64
+        );
+        let final_ordinal = SEGMENT_DATA_PAGES - 1;
+        let final_offset = data_page_offset(final_ordinal, one_segment_end).unwrap();
+        assert_eq!(final_offset + RAW_STORE_PAGE_BYTES as u64, one_segment_end);
+        assert!(matches!(
+            data_page_offset(final_ordinal, one_segment_end - 1),
+            Err(RawStoreImageBuildError::AddressOverflow)
+        ));
+        assert!(matches!(
+            data_page_offset(SEGMENT_DATA_PAGES, one_segment_end),
+            Err(RawStoreImageBuildError::AddressOverflow)
+        ));
+        assert!(matches!(
+            data_page_offset(u64::MAX, one_segment_end),
+            Err(RawStoreImageBuildError::AddressOverflow)
+        ));
     }
 
     #[test]
