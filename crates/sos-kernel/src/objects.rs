@@ -11,7 +11,7 @@ use crate::buffer::BufferArena;
 use crate::capability::{ObjectAccess, ObjectRef};
 use crate::device::{
     DeviceAuthority, DeviceBinding, DeviceLeaseReceipt, DeviceObjectAccess, DeviceReclaimAccess,
-    DmaPinAuthority, DriverDeviceReclaimReceipt,
+    DmaPinAuthority, DriverDeviceReclaimReceipt, PinnedDmaBufferReceipt,
 };
 use crate::lifecycle::LifecycleEpoch;
 use crate::wait::{WaitObjectAccess, WaitSourceId};
@@ -68,6 +68,29 @@ impl<
         self.buffers.create(bytes)
     }
 
+    /// Project a live SYSTEM MM pin into an MM-backed Buffer. Control snapshots cannot use this
+    /// path, and this object cannot be read as descriptor bytes.
+    pub(crate) fn mint_dma_window(
+        &mut self,
+        receipt: PinnedDmaBufferReceipt,
+    ) -> Result<ObjectRef, KernelStatus> {
+        if self.dma_pins.live_receipt(receipt.pin())? != receipt {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.buffers.create_dma_window(receipt)
+    }
+
+    pub(crate) fn dma_window_receipt(
+        &self,
+        object: ObjectRef,
+    ) -> Result<PinnedDmaBufferReceipt, KernelStatus> {
+        let receipt = self.buffers.dma_window_receipt(object)?;
+        if self.dma_pins.live_receipt(receipt.pin())? != receipt {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(receipt)
+    }
+
     pub(crate) fn buffer_available(&self) -> usize {
         self.buffers.available()
     }
@@ -99,6 +122,15 @@ impl<
 
     pub fn dma_pins_mut(&mut self) -> &mut DmaPinAuthority<PRODUCTION_DMA_PINS> {
         &mut self.dma_pins
+    }
+
+    pub(crate) fn dma_bind_parts_mut(
+        &mut self,
+    ) -> (
+        &mut DmaPinAuthority<PRODUCTION_DMA_PINS>,
+        &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    ) {
+        (&mut self.dma_pins, &mut self.devices)
     }
 }
 
@@ -191,11 +223,9 @@ impl<
     }
 }
 
-/// 生产接线：本 authority 只拥有不可变控制 Buffer，而控制
-/// Buffer 不是 WaitSource（AUTH-1 纪律）。第一个 waitable typed arena
-/// （Endpoint/Invocation composite）接入 production 时在此按 exact
-/// interface 解释 Wait right 与 interest mask；此前一律结构化拒绝，不伪造
-/// source，也不把普通 Buffer 冒充 waitable 对象。
+/// 生产接线：控制 Buffer 不是 WaitSource（AUTH-1）。Device interrupt WaitSource
+/// 由 `DeviceAuthority::interrupt_wait_source` 解释 CONTROL 与 interest mask；
+/// Endpoint/Invocation 仍在 IPC composite。其它 kind 结构化拒绝，不伪造 source。
 impl<
         const BUFFERS: usize,
         const BYTES: usize,
@@ -209,8 +239,13 @@ impl<
         granted_rights: Rights,
         interests: u32,
     ) -> Result<WaitSourceId, KernelStatus> {
-        let _ = (object, granted_rights, interests);
-        Err(KernelStatus::UnsupportedOperation)
+        match object.kind {
+            HandleType::Device => {
+                self.devices
+                    .interrupt_wait_source(object, granted_rights, interests)
+            }
+            _ => Err(KernelStatus::UnsupportedOperation),
+        }
     }
 }
 
@@ -319,6 +354,52 @@ mod tests {
         assert_eq!(
             objects.resolve_wait_source(buffer, Rights::from_bits(u64::MAX), u32::MAX),
             Err(KernelStatus::UnsupportedOperation)
+        );
+    }
+
+    #[test]
+    fn stale_dma_observation_cannot_mint_a_buffer_window() {
+        use crate::{
+            device::{DmaPinId, PinnedDmaBufferReceipt, PinnedDmaKind},
+            lifecycle::{MemoryObjectId, SecurityScopeId, WorkspaceId},
+        };
+        use shared::device_gateway::DmaDirection;
+
+        let mut objects = ObjectAuthority::<2, 64>::new();
+        let pin = DmaPinId::new(0, 1).unwrap();
+        let process = ObjectRef::new(HandleType::Process, 0, 1).unwrap();
+        let receipt = PinnedDmaBufferReceipt::from_mm_pin_authority(
+            pin,
+            MemoryObjectId::new(1, 1).unwrap(),
+            process,
+            WorkspaceId::new(1).unwrap(),
+            SecurityScopeId::new(1).unwrap(),
+            0,
+            crate::device::DEVICE_PAGE_SIZE,
+            PinnedDmaKind::DriverPrivateBounce,
+            DmaDirection::Bidirectional,
+        )
+        .unwrap();
+        assert_eq!(
+            objects.mint_dma_window(receipt),
+            Err(KernelStatus::InvalidHandle)
+        );
+    }
+
+    #[test]
+    fn vacant_device_wait_is_delegated_not_structurally_rejected() {
+        use crate::wait::WaitObjectAccess;
+        use shared::kernel_abi::DEVICE_READY_INTERRUPT_PENDING;
+
+        let objects = Objects::new();
+        let device = ObjectRef::new(HandleType::Device, 0, 1).unwrap();
+        assert_eq!(
+            objects.resolve_wait_source(
+                device,
+                crate::device::DEVICE_CONTROL,
+                DEVICE_READY_INTERRUPT_PENDING,
+            ),
+            Err(KernelStatus::InvalidHandle)
         );
     }
 

@@ -1649,7 +1649,7 @@ mod tests {
             BootGenerationLedger, BootGenerationLedgerError, BootGenerationMaterialization,
             BootGenerationPhase, BootGenerationRollbackReceipt, BootGenerationUnhealthyReason,
             BootPmHandoffReceipt, BootRootMaterializationReceipt, BootRootReadyFailureReceipt,
-            BootRootReadyReceipt,
+            BootRootReadyReceipt, DeviceGatewayOperationAuthority,
         },
         boot_import_window::{
             BootImportWindowPageRequest, BootImportWindowPhase, BootImportWindowSealReceipt,
@@ -1669,33 +1669,55 @@ mod tests {
         boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase},
         boot_private_handoff::{
             BootInventoryBoundReceipt, BootInventoryFailedReceipt, BootInventoryFrozenReceipt,
+            BootPrivateBindExchange,
+        },
+        boot_runtime::{
+            acknowledge_production_device_interrupt, begin_production_device_lifecycle_revoke,
+            bind_production_device_dma, bind_production_device_generation_owner,
+            finish_production_device_lifecycle_revoke, freeze_production_inventory,
+            map_production_device_mmio, pin_production_dma_buffer,
+            project_production_mm_device_layout, publish_production_boot_root_ready,
+            publish_production_device_interrupt, unmap_production_device_dma,
+            ProductionBootGenerationState, ProductionResidentPageState,
         },
         boot_start::{
             abandon_post_mm_root, observe_committed_boot_mm_ready, start_post_mm_root,
             terminate_boot_mm, terminate_boot_pm, terminate_boot_root,
-            terminate_boot_root_ready_failed,
+            terminate_boot_root_ready_failed, BootRootStartError,
         },
-        capability::{HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS},
-        device::DeviceAuthority,
+        capability::{
+            HandleTable, ObjectAccess, ObjectRef, BUFFER_BIND_DMA, BUFFER_READ,
+            MAX_HANDLES_PER_PROCESS,
+        },
+        device::{
+            DeviceAuthority, DmaDeviceQuiesceReceipt, MmDmaPinPlan, PinnedDmaKind, DEVICE_BIND_DMA,
+            DEVICE_CONTROL, DEVICE_MAP_MMIO, DEVICE_PAGE_SIZE,
+        },
         device_gateway::{
             activate_boot_reserved_device, DeviceGatewaySession, DeviceGatewayTransport,
+            DeviceGenerationOwnerSlot, DmaControlPageAccess,
         },
         endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena},
         fault::{
             BootResidentBackingReceipt, BootResidentContentPolicy, BootTransportBackingReceipt,
-            BootTransportContentReceipt, ResidentCapabilityKey, ResidentContentReceipt,
-            ResidentPageAuthority, ResidentScrubRequest, ScrubbedResidentReceipt,
+            BootTransportContentReceipt, ResidentBackingReceipt, ResidentCapabilityKey,
+            ResidentContentReceipt, ResidentPageAuthority, ResidentPageSource,
+            ResidentScrubRequest, ScrubbedResidentReceipt,
         },
+        invocation::{InvocationArena, InvocationRequest},
+        ipc_core::{InvokeStartRequest, IpcAuthority, ReceiveResult, ReplyRequest},
         lifecycle::{
             AddressSpaceId, AddressSpacePhase, BootGenerationId, BoundExecutionContext,
-            ExitOperationId, InitialGrantDigest, LaunchOperationId, LifecycleEpoch,
-            MappingObjectKind, NoopPublication, PackageInstanceId, PageShareMode, PermitIssuer,
-            ProcessLifecycle, StartCommitAuthority, StartFact, TerminationActor, TerminationCause,
-            TerminationFact, WorkspaceId,
+            CallerIdentityAccess, ExitOperationId, InitialGrantDigest, LaunchOperationId,
+            LifecycleEpoch, MappingObjectKind, MemoryObjectId, NoopPublication, PackageInstanceId,
+            PageShareMode, PermitIssuer, ProcessLifecycle, SealedCaller, SecurityScopeId,
+            StartCommitAuthority, StartFact, TerminationActor, TerminationCause, TerminationFact,
+            WorkspaceId,
         },
         memory_control::{MemoryControlAuthority, MemoryControlPhase},
         objects::ObjectAuthority,
-        wait::{ThreadKey, WaitCommit, WaitCore, WaitSpec, WaitStart},
+        reply::ReplyArena,
+        wait::{ThreadKey, WaitCommit, WaitCore, WaitObjectAccess, WaitSpec, WaitStart},
     };
     use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
     use shared::boot_bundle::{
@@ -1717,7 +1739,11 @@ mod tests {
         MachineEndpointPolicyProfile, MachineFacetPolicyProfile, MachineHandlePublicationProfile,
         MachineInitialHandlePolicy,
     };
-    use shared::boot_private_handoff::BootInventoryBindingFacts;
+    use shared::boot_private_handoff::{
+        boot_private_handoff_success_receipt_digest, BootInventoryBindingFacts,
+        BootPrivateHandoffPage, BootPrivateHandoffParts, HandoffOperation, HandoffOwner,
+        HandoffStatus, BOOT_PRIVATE_HANDOFF_PAGE_BYTES,
+    };
     use shared::boot_root::{
         BOOT_EXECUTION_CONTEXT_BYTES, BOOT_EXECUTION_CONTEXT_FLAG_SYSTEM_ROOT,
         BOOT_EXECUTION_CONTEXT_MAGIC, BOOT_EXECUTION_CONTEXT_VERSION,
@@ -1728,8 +1754,11 @@ mod tests {
         ROOT_STARTUP_ABI_REVISION,
     };
     use shared::device_gateway::{
-        DeviceClass, DeviceGatewayFunction, DeviceGatewayStatus, DeviceLeaseId, DmaIsolation,
-        PhysicalDeviceId, WorkspaceResourceIdentity,
+        DeviceApertureId, DeviceClass, DeviceGatewayFunction, DeviceGatewayOperationId,
+        DeviceGatewayStatus, DeviceInterruptClaimGrant, DeviceInterruptRouteId, DeviceLeaseId,
+        DmaBackingControlBlock, DmaBackingPinId, DmaDeviceAddress, DmaDeviceBindingId,
+        DmaDirection, DmaIsolation, PhysicalDeviceId, WorkspaceResourceIdentity,
+        DMA_CONTROL_PAGE_BYTES,
     };
     use shared::invocation_policy::{
         InvocationBudgetProfile, InvocationCallKind, InvocationPolicyDecisionProfile,
@@ -1737,18 +1766,30 @@ mod tests {
     };
     use shared::kernel_abi::HandleType;
     use shared::kernel_abi::{
-        ExecutionClass, InvokeMode, KernelStatus, MmInitializationFailureStage, OperationId,
-        TrapAbiClass, BOOT_MONOTONIC_CLOCK_INTERFACE_ID, BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
-        MEMORY_CONTROL_INTERFACE_ID, MEMORY_CONTROL_INTERFACE_REVISION,
-        MEMORY_CONTROL_KNOWN_RIGHTS, PROCESS_KNOWN_RIGHTS, PROCESS_SELF_INTERFACE_ID,
-        PROCESS_SELF_INTERFACE_REVISION, START_PERMIT_READY_COMMIT_ELIGIBLE,
-        START_PERMIT_READY_TERMINAL,
+        AbsoluteDeadline, CapInvokeControl, CapInvokeRequest, DeviceDmaBindDescriptor,
+        DeviceMmioMapDescriptor, ExecutionClass, InvokeMode, KernelStatus,
+        MemoryControlDeviceLayoutPhase, MmInitializationFailureStage, OperationId, RawHandle,
+        TrapAbiClass, VirtualLayoutReservationId, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+        BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT,
+        DEVICE_OPERATION_BIND_DMA, DEVICE_OPERATION_MAP_MMIO, DEVICE_OPERATION_UNMAP_MMIO,
+        DEVICE_READY_INTERRUPT_PENDING, DEVICE_READY_TERMINAL, ENDPOINT_RIGHT_INVOKE,
+        ENDPOINT_RIGHT_RECEIVE, ENDPOINT_RIGHT_WAIT_RECEIVE, MEMORY_CONTROL_INTERFACE_ID,
+        MEMORY_CONTROL_INTERFACE_REVISION, MEMORY_CONTROL_KNOWN_RIGHTS, PROCESS_KNOWN_RIGHTS,
+        PROCESS_SELF_INTERFACE_ID, PROCESS_SELF_INTERFACE_REVISION,
+        START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_TERMINAL,
+    };
+    use shared::memory_service::{
+        MmDeviceLayoutRequestId, MmDeviceLayoutSpec, MM_DEVICE_LAYOUT_INTERFACE_ID,
+        MM_DEVICE_LAYOUT_INTERFACE_REVISION, MM_DEVICE_LAYOUT_OPERATION_RESERVE,
     };
     use shared::startup_abi::{
         STARTUP_ARG_RECORD_BYTES, STARTUP_DATA_FLAG_NO_ENVIRONMENT, STARTUP_DATA_HEADER_BYTES,
         STARTUP_DATA_MAGIC,
     };
+    use std::boxed::Box;
+    use std::cell::RefCell;
     use std::mem::{ManuallyDrop, MaybeUninit};
+    use std::rc::Rc;
     use std::vec;
     use std::vec::Vec;
 
@@ -1936,6 +1977,8 @@ mod tests {
         bytes
     }
 
+    const LAYOUT_ENDPOINT_KEY: u64 = 0x534f_534d_444c_5201;
+
     fn handle_plan(intents: &[TestIntent]) -> Vec<u8> {
         let mut bytes = vec![
             0u8;
@@ -1991,7 +2034,8 @@ mod tests {
                     &mut bytes,
                     record + 24,
                     shared::device_gateway::DEVICE_RIGHT_MAP_MMIO
-                        | shared::device_gateway::DEVICE_RIGHT_BIND_DMA,
+                        | shared::device_gateway::DEVICE_RIGHT_BIND_DMA
+                        | shared::device_gateway::DEVICE_RIGHT_CONTROL,
                 );
                 put_u64(
                     &mut bytes,
@@ -2009,6 +2053,24 @@ mod tests {
                 put_u64(&mut bytes, record + 24, MEMORY_CONTROL_KNOWN_RIGHTS);
                 put_u64(&mut bytes, record + 48, MEMORY_CONTROL_INTERFACE_ID[0]);
                 put_u64(&mut bytes, record + 56, MEMORY_CONTROL_INTERFACE_ID[1]);
+            }
+            if matches!(
+                intent.kind,
+                BootHandleSourceKind::EndpointProvider | BootHandleSourceKind::EndpointClient
+            ) && intent.key == LAYOUT_ENDPOINT_KEY
+            {
+                put_u32(&mut bytes, record + 20, MM_DEVICE_LAYOUT_INTERFACE_REVISION);
+                put_u64(
+                    &mut bytes,
+                    record + 24,
+                    if intent.kind == BootHandleSourceKind::EndpointProvider {
+                        ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE
+                    } else {
+                        ENDPOINT_RIGHT_INVOKE
+                    },
+                );
+                put_u64(&mut bytes, record + 48, MM_DEVICE_LAYOUT_INTERFACE_ID[0]);
+                put_u64(&mut bytes, record + 56, MM_DEVICE_LAYOUT_INTERFACE_ID[1]);
             }
             put_u32(&mut bytes, record + 44, intent.units);
         }
@@ -2225,6 +2287,17 @@ mod tests {
     }
 
     fn semantic_three_root_bundle_with_device(include_device: bool) -> Vec<u8> {
+        semantic_three_root_bundle_with_options(include_device, false)
+    }
+
+    fn semantic_three_root_layout_device_bundle() -> Vec<u8> {
+        semantic_three_root_bundle_with_options(true, true)
+    }
+
+    fn semantic_three_root_bundle_with_options(
+        include_device: bool,
+        include_layout: bool,
+    ) -> Vec<u8> {
         let package_digest = [0xA5; 32];
         let pm_intents = [
             TestIntent {
@@ -2270,7 +2343,7 @@ mod tests {
                 units: 0,
             },
         ];
-        let mm_intents = [
+        let mut mm_intents = vec![
             TestIntent {
                 slot: 0,
                 kind: BootHandleSourceKind::ProcessSelf,
@@ -2300,6 +2373,15 @@ mod tests {
                 units: 0,
             },
         ];
+        if include_layout {
+            mm_intents.push(TestIntent {
+                slot: 4,
+                kind: BootHandleSourceKind::EndpointProvider,
+                key: LAYOUT_ENDPOINT_KEY,
+                source_root: 1,
+                units: 4,
+            });
+        }
         let mut service_intents = vec![
             TestIntent {
                 slot: 0,
@@ -2330,6 +2412,15 @@ mod tests {
                 key: 0xD3,
                 source_root: NO_ROOT_INDEX,
                 units: 0,
+            });
+        }
+        if include_layout {
+            service_intents.push(TestIntent {
+                slot: if include_device { 4 } else { 3 },
+                kind: BootHandleSourceKind::EndpointClient,
+                key: LAYOUT_ENDPOINT_KEY,
+                source_root: 1,
+                units: 4,
             });
         }
         let objects = [
@@ -2432,6 +2523,7 @@ mod tests {
         bytes
     }
 
+    #[derive(Clone, Copy)]
     struct TestBootRootPolicy {
         root_set: bool,
         image: bool,
@@ -2592,7 +2684,13 @@ mod tests {
             &self,
             request: BootInitialHandleGrantRequest,
         ) -> Option<BootEndpointPolicyProfile> {
-            ALLOW_ROOTS.endpoint_profile(request)
+            if request.root_index == 1
+                && request.intent.source_kind == BootHandleSourceKind::EndpointProvider
+            {
+                Some(&packaging::qemu_virt_m1_c3::MM_DEVICE_LAYOUT_ENDPOINT_POLICY)
+            } else {
+                ALLOW_ROOTS.endpoint_profile(request)
+            }
         }
 
         fn machine_facet_profile(
@@ -2672,7 +2770,8 @@ mod tests {
         device_class: DeviceClass::Block,
         isolation: DmaIsolation::NoIommuBounce,
         grant_rights: shared::device_gateway::DEVICE_RIGHT_MAP_MMIO
-            | shared::device_gateway::DEVICE_RIGHT_BIND_DMA,
+            | shared::device_gateway::DEVICE_RIGHT_BIND_DMA
+            | shared::device_gateway::DEVICE_RIGHT_CONTROL,
         activation_policy_revision: 3,
     };
 
@@ -3554,11 +3653,30 @@ mod tests {
         }
     }
 
+    struct FixtureDmaWire {
+        page: Rc<RefCell<[u8; DMA_CONTROL_PAGE_BYTES]>>,
+        backing: DmaBackingPinId,
+        binding: DmaDeviceBindingId,
+        device_address: DmaDeviceAddress,
+        backing_live: bool,
+        binding_operation: Option<DeviceGatewayOperationId>,
+        live_binding: bool,
+    }
+
+    struct FixtureInterruptWire {
+        pending: Option<DeviceInterruptClaimGrant>,
+        completed: Option<DeviceInterruptClaimGrant>,
+    }
+
     struct FixtureBootDeviceGateway {
         calls: std::rc::Rc<std::cell::Cell<usize>>,
         physical: PhysicalDeviceId,
         lease: DeviceLeaseId,
         workspace: WorkspaceResourceIdentity,
+        aperture: DeviceApertureId,
+        mmio_operation: u64,
+        dma: Option<FixtureDmaWire>,
+        interrupt: Option<FixtureInterruptWire>,
     }
 
     impl FixtureBootDeviceGateway {
@@ -3570,9 +3688,47 @@ mod tests {
                     physical: PhysicalDeviceId::new(1, 2).unwrap(),
                     lease: DeviceLeaseId::new(2, 3).unwrap(),
                     workspace: WorkspaceResourceIdentity::new(4, 5).unwrap(),
+                    aperture: DeviceApertureId::new(4, 5).unwrap(),
+                    mmio_operation: 0,
+                    dma: None,
+                    interrupt: None,
                 },
                 calls,
             )
+        }
+
+        fn with_interrupt() -> (Self, std::rc::Rc<std::cell::Cell<usize>>) {
+            let (mut gateway, calls) = Self::new();
+            let claim = DeviceInterruptClaimGrant::new(
+                DeviceInterruptRouteId::new(1, 1).unwrap(),
+                gateway.physical,
+                gateway.lease,
+                7,
+                1,
+                1,
+            )
+            .unwrap();
+            gateway.interrupt = Some(FixtureInterruptWire {
+                pending: Some(claim),
+                completed: None,
+            });
+            (gateway, calls)
+        }
+
+        fn with_dma(
+            page: Rc<RefCell<[u8; DMA_CONTROL_PAGE_BYTES]>>,
+        ) -> (Self, std::rc::Rc<std::cell::Cell<usize>>) {
+            let (mut gateway, calls) = Self::new();
+            gateway.dma = Some(FixtureDmaWire {
+                page,
+                backing: DmaBackingPinId::new(3, 1).unwrap(),
+                binding: DmaDeviceBindingId::new(4, 1).unwrap(),
+                device_address: DmaDeviceAddress::new(0x9000_0000).unwrap(),
+                backing_live: false,
+                binding_operation: None,
+                live_binding: false,
+            });
+            (gateway, calls)
         }
 
         fn header(&self) -> [u64; 8] {
@@ -3586,6 +3742,161 @@ mod tests {
                 DeviceClass::Block as u64 | ((DmaIsolation::NoIommuBounce as u64) << 16),
                 shared::device_gateway::DEVICE_INTERFACE_REVISION as u64,
             ]
+        }
+    }
+
+    impl FixtureBootDeviceGateway {
+        fn dma_call(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8] {
+            let Some(dma) = self.dma.as_mut() else {
+                let mut words = [0; 8];
+                words[0] = DeviceGatewayStatus::WrongState as u64;
+                return words;
+            };
+            match function {
+                DeviceGatewayFunction::PrepareDmaBacking => {
+                    let request = DmaBackingControlBlock::decode_page(&dma.page.borrow()).unwrap();
+                    let response = if dma.backing_live {
+                        request.committed_response(dma.backing).unwrap()
+                    } else {
+                        request.prepared_response(dma.backing).unwrap()
+                    };
+                    response.encode_page(&mut dma.page.borrow_mut());
+                    [0; 8]
+                }
+                DeviceGatewayFunction::CommitDmaBacking => {
+                    let request = DmaBackingControlBlock::decode_page(&dma.page.borrow()).unwrap();
+                    dma.backing_live = true;
+                    request
+                        .committed_response(dma.backing)
+                        .unwrap()
+                        .encode_page(&mut dma.page.borrow_mut());
+                    [0; 8]
+                }
+                DeviceGatewayFunction::AbortDmaBacking => {
+                    let request = DmaBackingControlBlock::decode_page(&dma.page.borrow()).unwrap();
+                    dma.backing_live = false;
+                    request
+                        .terminal_aborted_response(dma.backing)
+                        .unwrap()
+                        .encode_page(&mut dma.page.borrow_mut());
+                    [0; 8]
+                }
+                DeviceGatewayFunction::PrepareDmaBinding => {
+                    dma.binding_operation = Some(DeviceGatewayOperationId::new(args[5]).unwrap());
+                    if dma.live_binding {
+                        [
+                            DeviceGatewayStatus::Success as u64,
+                            dma.binding.packed(),
+                            self.lease.packed(),
+                            7,
+                            dma.backing.packed(),
+                            args[5],
+                            dma.device_address.raw(),
+                            0,
+                        ]
+                    } else {
+                        [
+                            DeviceGatewayStatus::Success as u64,
+                            dma.binding.packed(),
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                        ]
+                    }
+                }
+                DeviceGatewayFunction::CommitDmaBinding => {
+                    dma.live_binding = true;
+                    [
+                        DeviceGatewayStatus::Success as u64,
+                        dma.binding.packed(),
+                        self.lease.packed(),
+                        7,
+                        dma.backing.packed(),
+                        dma.binding_operation.unwrap().raw(),
+                        dma.device_address.raw(),
+                        0,
+                    ]
+                }
+                DeviceGatewayFunction::AbortDmaBinding => {
+                    dma.live_binding = false;
+                    [0; 8]
+                }
+                DeviceGatewayFunction::UnmapDmaBinding => {
+                    assert_eq!(args[0], dma.binding.packed());
+                    dma.live_binding = false;
+                    [
+                        DeviceGatewayStatus::Success as u64,
+                        dma.binding.packed(),
+                        self.lease.packed(),
+                        7,
+                        dma.backing.packed(),
+                        dma.binding_operation.unwrap().raw(),
+                        args[1],
+                        0,
+                    ]
+                }
+                DeviceGatewayFunction::ReleaseDmaBinding => [0; 8],
+                _ => {
+                    let mut words = [0; 8];
+                    words[0] = DeviceGatewayStatus::WrongState as u64;
+                    words
+                }
+            }
+        }
+
+        fn interrupt_call(&mut self, function: DeviceGatewayFunction, args: [u64; 6]) -> [u64; 8] {
+            let Some(interrupt) = self.interrupt.as_mut() else {
+                let mut words = [0; 8];
+                words[0] = DeviceGatewayStatus::WrongState as u64;
+                return words;
+            };
+            match function {
+                DeviceGatewayFunction::ReadInterruptClaim => {
+                    assert_eq!(args, [0; 6]);
+                    let Some(claim) = interrupt.pending else {
+                        let mut words = [0; 8];
+                        words[0] = DeviceGatewayStatus::Busy as u64;
+                        return words;
+                    };
+                    [
+                        DeviceGatewayStatus::Success as u64,
+                        claim.route().packed(),
+                        claim.physical_device().packed(),
+                        claim.lease().packed(),
+                        claim.lease_epoch(),
+                        claim.route_epoch(),
+                        claim.claim_sequence(),
+                        0,
+                    ]
+                }
+                DeviceGatewayFunction::CompleteInterruptClaim => {
+                    let claim = interrupt.pending.or(interrupt.completed).unwrap();
+                    assert_eq!(
+                        args,
+                        [
+                            claim.route().packed(),
+                            claim.physical_device().packed(),
+                            claim.lease().packed(),
+                            claim.lease_epoch(),
+                            claim.route_epoch(),
+                            claim.claim_sequence(),
+                        ]
+                    );
+                    if interrupt.pending == Some(claim) {
+                        interrupt.pending = None;
+                        interrupt.completed = Some(claim);
+                    }
+                    [0; 8]
+                }
+                _ => {
+                    let mut words = [0; 8];
+                    words[0] = DeviceGatewayStatus::WrongState as u64;
+                    words
+                }
+            }
         }
     }
 
@@ -3615,31 +3926,78 @@ mod tests {
                 DeviceGatewayFunction::ReadWindow => {
                     let mut words = [0; 8];
                     words[4] = 7;
+                    if args[1] == 0 {
+                        words[1] = 0;
+                        words[2] = 2;
+                        words[3] = 1;
+                    }
                     words
                 }
-                DeviceGatewayFunction::AbortLease | DeviceGatewayFunction::BeginRevoke => [0; 8],
-                DeviceGatewayFunction::PrepareMmio
-                | DeviceGatewayFunction::CommitMmio
-                | DeviceGatewayFunction::AbortMmio
-                | DeviceGatewayFunction::UnmapMmio
-                | DeviceGatewayFunction::ReleaseMmio
-                | DeviceGatewayFunction::PrepareDmaBacking
+                DeviceGatewayFunction::AbortLease => [0; 8],
+                DeviceGatewayFunction::BeginRevoke => [
+                    DeviceGatewayStatus::Success as u64,
+                    args[0],
+                    args[1],
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                DeviceGatewayFunction::StopAndReleaseDevice => [
+                    DeviceGatewayStatus::Success as u64,
+                    args[0],
+                    args[1],
+                    args[2],
+                    args[3],
+                    args[4],
+                    0,
+                    0,
+                ],
+                DeviceGatewayFunction::PrepareMmio => {
+                    assert_eq!(args[0], self.lease.packed());
+                    self.mmio_operation = args[5];
+                    [0, self.aperture.packed(), 0, 0, 0, 0, 0, 0]
+                }
+                DeviceGatewayFunction::CommitMmio => [
+                    0,
+                    self.aperture.packed(),
+                    self.lease.packed(),
+                    7,
+                    self.workspace.packed(),
+                    args[1],
+                    0x2000_0000,
+                    1 | (1u64 << 32),
+                ],
+                DeviceGatewayFunction::AbortMmio | DeviceGatewayFunction::ReleaseMmio => [0; 8],
+                DeviceGatewayFunction::UnmapMmio => [
+                    0,
+                    self.aperture.packed(),
+                    self.lease.packed(),
+                    7,
+                    self.mmio_operation,
+                    args[1],
+                    0,
+                    0,
+                ],
+                DeviceGatewayFunction::PrepareDmaBacking
                 | DeviceGatewayFunction::CommitDmaBacking
                 | DeviceGatewayFunction::AbortDmaBacking
-                | DeviceGatewayFunction::UnpinDmaBacking
-                | DeviceGatewayFunction::ReleaseDmaBacking
                 | DeviceGatewayFunction::PrepareDmaBinding
                 | DeviceGatewayFunction::CommitDmaBinding
-                | DeviceGatewayFunction::AbortDmaBinding
-                | DeviceGatewayFunction::UnmapDmaBinding
-                | DeviceGatewayFunction::ReleaseDmaBinding
-                | DeviceGatewayFunction::ReadInterruptClaim
-                | DeviceGatewayFunction::CompleteInterruptClaim
-                | DeviceGatewayFunction::StopAndReleaseDevice => {
+                | DeviceGatewayFunction::AbortDmaBinding => self.dma_call(function, args),
+                DeviceGatewayFunction::ReadInterruptClaim
+                | DeviceGatewayFunction::CompleteInterruptClaim => {
+                    self.interrupt_call(function, args)
+                }
+                DeviceGatewayFunction::UnpinDmaBacking
+                | DeviceGatewayFunction::ReleaseDmaBacking => {
                     let mut words = [0; 8];
                     words[0] = DeviceGatewayStatus::WrongState as u64;
                     words
                 }
+                DeviceGatewayFunction::UnmapDmaBinding
+                | DeviceGatewayFunction::ReleaseDmaBinding => self.dma_call(function, args),
             }
         }
     }
@@ -8784,5 +9142,2242 @@ mod tests {
                 provider_index: 0,
             }
         );
+    }
+
+    fn presented_page_for(bytes: &[u8]) -> [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES] {
+        let lease = source_lease(bytes);
+        let authenticity = receipt(bytes);
+        BootPrivateHandoffPage::new(BootPrivateHandoffParts {
+            owner: HandoffOwner::HiveBase,
+            operation: HandoffOperation::SourcePresented,
+            status: HandoffStatus::Success,
+            sequence: 1,
+            correlation_digest: [0; 32],
+            boot_attempt: lease.boot_attempt(),
+            physical_slot_generation: lease.physical_slot_generation(),
+            source_lease_epoch: lease.source_lease_epoch(),
+            bundle_bytes: lease.bundle_bytes(),
+            generation_sequence: authenticity.generation_sequence(),
+            trust_policy_epoch: authenticity.trust_policy_epoch(),
+            source_window_id: 1,
+            source_window_bytes: lease.bundle_bytes().next_multiple_of(4096),
+            boot_generation: 0,
+            resource_operation_floor: 9,
+            inventory_transition_sequence: 10,
+            bundle_digest: lease.bundle_digest(),
+            machine_policy_digest: [0x41; 32],
+            block_resource_digest: [0x42; 32],
+            inventory_digest: [0x43; 32],
+            binding_digest: [0; 32],
+            operation_digest: [0; 32],
+            receipt_digest: [0; 32],
+            failure_reason: 0,
+            root_set_digest: [0; 32],
+        })
+        .unwrap()
+        .encode()
+        .unwrap()
+    }
+
+    struct CorrelatingBindExchange;
+
+    impl BootPrivateBindExchange for CorrelatingBindExchange {
+        fn exchange(
+            &mut self,
+            request: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        ) -> Option<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]> {
+            let request_page = BootPrivateHandoffPage::parse_digest_verified(request)
+                .ok()?
+                .page();
+            if request_page.owner() != HandoffOwner::SoS
+                || request_page.operation() != HandoffOperation::BindGeneration
+                || request_page.status() != HandoffStatus::Request
+            {
+                return None;
+            }
+            let facts = BootInventoryBindingFacts::new(
+                request_page.boot_generation(),
+                request_page.boot_attempt(),
+                request_page.physical_slot_generation(),
+                request_page.source_lease_epoch(),
+                request_page.bundle_digest(),
+                request_page.machine_policy_digest(),
+                request_page.block_resource_digest(),
+                request_page.inventory_digest(),
+                request_page.resource_operation_floor(),
+                request_page
+                    .inventory_transition_sequence()
+                    .checked_add(1)?,
+            )?;
+            let mut response = request_page.parts();
+            response.owner = HandoffOwner::HiveBase;
+            response.status = HandoffStatus::Success;
+            response.correlation_digest = request_page.message_digest();
+            response.inventory_transition_sequence = facts.inventory_transition_sequence();
+            response.binding_digest = facts.binding_digest();
+            response.receipt_digest = boot_private_handoff_success_receipt_digest(response)
+                .unwrap()
+                .bytes();
+            BootPrivateHandoffPage::new(response).ok()?.encode().ok()
+        }
+    }
+
+    struct RejectingBindExchange;
+
+    impl BootPrivateBindExchange for RejectingBindExchange {
+        fn exchange(
+            &mut self,
+            _request: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        ) -> Option<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]> {
+            None
+        }
+    }
+
+    struct UncorrelatedBindExchange;
+
+    impl BootPrivateBindExchange for UncorrelatedBindExchange {
+        fn exchange(
+            &mut self,
+            request: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        ) -> Option<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]> {
+            let request_page = BootPrivateHandoffPage::parse_digest_verified(request)
+                .ok()?
+                .page();
+            let facts = BootInventoryBindingFacts::new(
+                request_page.boot_generation(),
+                request_page.boot_attempt(),
+                request_page.physical_slot_generation(),
+                request_page.source_lease_epoch(),
+                request_page.bundle_digest(),
+                request_page.machine_policy_digest(),
+                request_page.block_resource_digest(),
+                request_page.inventory_digest(),
+                request_page.resource_operation_floor(),
+                request_page
+                    .inventory_transition_sequence()
+                    .checked_add(1)?,
+            )?;
+            let mut response = request_page.parts();
+            response.owner = HandoffOwner::HiveBase;
+            response.status = HandoffStatus::Success;
+            response.correlation_digest = request_page.message_digest();
+            response.inventory_transition_sequence = facts.inventory_transition_sequence();
+            response.binding_digest = facts.binding_digest();
+            response.binding_digest[0] ^= 1;
+            response.receipt_digest = boot_private_handoff_success_receipt_digest(response)
+                .unwrap()
+                .bytes();
+            BootPrivateHandoffPage::new(response).ok()?.encode().ok()
+        }
+    }
+
+    fn begin_production(
+        bytes: &[u8],
+        presented: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        policy: &TestBootRootPolicy,
+        exchange: &mut impl BootPrivateBindExchange,
+    ) -> (
+        Box<BootGenerationLedger>,
+        Box<ProductionBootGenerationState>,
+        Box<ProductionResidentPageState>,
+        Result<BootGenerationId, KernelStatus>,
+    ) {
+        let mut ledger = Box::new(BootGenerationLedger::new());
+        let mut boot = ProductionBootGenerationState::heap_new();
+        let mut resident = ProductionResidentPageState::heap_new();
+        let presented_view = BootPrivateHandoffPage::parse_digest_verified(presented).unwrap();
+        let result = boot.begin_production_generation(
+            &mut ledger,
+            &mut resident,
+            bytes,
+            presented_view,
+            policy,
+            exchange,
+        );
+        let result = match result {
+            Ok(transaction) => {
+                let generation = transaction.generation();
+                drop(transaction);
+                Ok(generation)
+            }
+            Err(status) => Err(status),
+        };
+        (ledger, boot, resident, result)
+    }
+
+    #[test]
+    fn production_boot_producer_binds_inventory_and_publishes_materializer() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let presented = presented_page_for(&bytes);
+        let (ledger, boot, resident, result) = begin_production(
+            &bytes,
+            &presented,
+            &ALLOW_ROOTS,
+            &mut CorrelatingBindExchange,
+        );
+        let generation = result.expect("producer must bind one authenticated generation");
+        assert_eq!(generation.raw(), 1);
+        assert_eq!(ledger.phase(), BootGenerationPhase::InventoryBound);
+        assert_eq!(resident.initialized_generation(), Some(generation));
+        assert!(boot.is_published());
+        core::mem::forget(boot);
+        core::mem::forget(resident);
+    }
+
+    #[test]
+    fn production_boot_producer_rejects_source_bytes_that_do_not_match_presented_digest() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let presented = presented_page_for(&bytes);
+        let mut wrong = bytes.clone();
+        let last = wrong.len() - 1;
+        wrong[last] ^= 1;
+        let (ledger, boot, resident, result) = begin_production(
+            &wrong,
+            &presented,
+            &ALLOW_ROOTS,
+            &mut CorrelatingBindExchange,
+        );
+        assert_eq!(result, Err(KernelStatus::StalePermit));
+        assert_eq!(ledger.phase(), BootGenerationPhase::Empty);
+        assert!(!boot.is_published());
+        assert!(resident.initialized_generation().is_none());
+    }
+
+    #[test]
+    fn production_boot_producer_rejects_policy_before_begin() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let presented = presented_page_for(&bytes);
+        let deny = TestBootRootPolicy {
+            root_set: false,
+            ..ALLOW_ROOTS
+        };
+        let (ledger, boot, resident, result) =
+            begin_production(&bytes, &presented, &deny, &mut CorrelatingBindExchange);
+        assert_eq!(result, Err(KernelStatus::OperationDenied));
+        assert_eq!(ledger.phase(), BootGenerationPhase::Empty);
+        assert!(!boot.is_published());
+        assert!(resident.initialized_generation().is_none());
+    }
+
+    #[test]
+    fn production_boot_producer_bind_failure_leaves_generation_busy() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let presented = presented_page_for(&bytes);
+        let (mut ledger, mut boot, mut resident, result) =
+            begin_production(&bytes, &presented, &ALLOW_ROOTS, &mut RejectingBindExchange);
+        assert_eq!(result, Err(KernelStatus::ProviderDead));
+        assert_eq!(ledger.phase(), BootGenerationPhase::BlueprintDerived);
+        assert!(!boot.is_published());
+        assert!(resident.initialized_generation().is_none());
+
+        let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
+        let retry = boot.begin_production_generation(
+            &mut *ledger,
+            &mut *resident,
+            &bytes,
+            presented_view,
+            &ALLOW_ROOTS,
+            &mut CorrelatingBindExchange,
+        );
+        assert_eq!(retry.err(), Some(KernelStatus::AlreadyCompleted));
+    }
+
+    #[test]
+    fn production_boot_producer_rejects_uncorrelated_bind_response() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let presented = presented_page_for(&bytes);
+        let (ledger, boot, _resident, result) = begin_production(
+            &bytes,
+            &presented,
+            &ALLOW_ROOTS,
+            &mut UncorrelatedBindExchange,
+        );
+        assert_eq!(result, Err(KernelStatus::StalePermit));
+        assert_eq!(ledger.phase(), BootGenerationPhase::BlueprintDerived);
+        assert!(!boot.is_published());
+    }
+
+    #[test]
+    fn production_boot_producer_cannot_initialize_the_same_owner_twice() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let presented = presented_page_for(&bytes);
+        let (ledger, mut boot, mut resident, result) = begin_production(
+            &bytes,
+            &presented,
+            &ALLOW_ROOTS,
+            &mut CorrelatingBindExchange,
+        );
+        let generation = result.unwrap();
+        assert!(boot.is_published());
+
+        let second_bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let mut second_ledger = BootGenerationLedger::new();
+        let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
+        let second = boot.begin_production_generation(
+            &mut second_ledger,
+            &mut resident,
+            &second_bytes,
+            presented_view,
+            &ALLOW_ROOTS,
+            &mut CorrelatingBindExchange,
+        );
+        assert_eq!(second.err(), Some(KernelStatus::AlreadyCompleted));
+        assert_eq!(resident.initialized_generation(), Some(generation));
+        assert_eq!(ledger.phase(), BootGenerationPhase::InventoryBound);
+        core::mem::forget(boot);
+        core::mem::forget(resident);
+    }
+
+    struct CorrelatingFreezeExchange;
+
+    impl BootPrivateBindExchange for CorrelatingFreezeExchange {
+        fn exchange(
+            &mut self,
+            request: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        ) -> Option<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]> {
+            let request_page = BootPrivateHandoffPage::parse_digest_verified(request)
+                .ok()?
+                .page();
+            if request_page.owner() != HandoffOwner::SoS
+                || request_page.operation() != HandoffOperation::CommitMaterialized
+                || request_page.status() != HandoffStatus::Request
+            {
+                return None;
+            }
+            let mut response = request_page.parts();
+            response.owner = HandoffOwner::HiveBase;
+            response.status = HandoffStatus::Success;
+            response.correlation_digest = request_page.message_digest();
+            response.inventory_transition_sequence = request_page
+                .inventory_transition_sequence()
+                .checked_add(1)?;
+            response.receipt_digest = boot_private_handoff_success_receipt_digest(response)
+                .unwrap()
+                .bytes();
+            BootPrivateHandoffPage::new(response).ok()?.encode().ok()
+        }
+    }
+
+    fn production_layout_policy() -> BootLayoutPolicy {
+        BootLayoutPolicy::new(0x0000_4000_0000, 0x0000_8000_0000, 0x100).unwrap()
+    }
+
+    fn heap_lifecycle() -> Box<MaterializerAuth> {
+        let mut boxed = Box::<MaterializerAuth>::new_uninit();
+        MaterializerAuth::init_into(&mut *boxed, NoopPublication::<2, 8>::new());
+        unsafe { boxed.assume_init() }
+    }
+
+    fn heap_three_root_lifecycle() -> Box<ThreeRootMaterializerAuth> {
+        let mut boxed = Box::<ThreeRootMaterializerAuth>::new_uninit();
+        ThreeRootMaterializerAuth::init_into(&mut *boxed, NoopPublication::<3, 8>::new());
+        unsafe { boxed.assume_init() }
+    }
+
+    #[test]
+    fn unpublished_boot_state_cannot_commit_residents() {
+        let mut boot = ProductionBootGenerationState::heap_new();
+        let mut resident = ProductionResidentPageState::heap_new();
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let presented = presented_page_for(&bytes);
+        let mut ledger = Box::new(BootGenerationLedger::new());
+        let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
+        let mut transaction = boot
+            .begin_production_generation(
+                &mut ledger,
+                &mut resident,
+                &bytes,
+                presented_view,
+                &ALLOW_ROOTS,
+                &mut CorrelatingBindExchange,
+            )
+            .unwrap();
+        core::mem::forget(boot);
+        let mut unpublished = ProductionBootGenerationState::heap_new();
+        let mut lifecycle = heap_lifecycle();
+        let mut endpoint_arena = EndpointArena::<1, 4>::new();
+        let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
+        let mut publication_permits = PublicationPermitArena::<1>::new();
+        let mut memory_control = MemoryControlAuthority::new();
+        let mut devices = DeviceAuthority::<0, 0>::new();
+        let mut gateway = FixtureBootResidentGateway::new();
+        let mut entropy = DegradedBootEntropy;
+        let mut clock = FixtureBootMonotonic {
+            calls: 0,
+            result: Ok(Deadline::new(1_000, 9)),
+        };
+        let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        assert_eq!(
+            unpublished.commit_production_residents(
+                &mut transaction,
+                &mut resident,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                &mut devices,
+                production_layout_policy(),
+                &mut entropy,
+                &mut clock,
+                &mut gateway,
+            ),
+            Err(KernelStatus::WrongState)
+        );
+        drop(transaction);
+        core::mem::forget(resident);
+    }
+
+    #[test]
+    fn freeze_without_resident_set_is_rejected() {
+        let mut ledger = BootGenerationLedger::new();
+        assert_eq!(
+            freeze_production_inventory(&mut ledger, &mut CorrelatingFreezeExchange),
+            Err(KernelStatus::WrongState)
+        );
+    }
+
+    #[test]
+    fn production_resident_commit_and_freeze_reach_roots_materialized() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let presented = presented_page_for(&bytes);
+        let mut ledger = Box::new(BootGenerationLedger::new());
+        let mut boot = ProductionBootGenerationState::heap_new();
+        let mut resident = ProductionResidentPageState::heap_new();
+        let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
+        let mut transaction = boot
+            .begin_production_generation(
+                &mut ledger,
+                &mut resident,
+                &bytes,
+                presented_view,
+                &ALLOW_ROOTS,
+                &mut CorrelatingBindExchange,
+            )
+            .unwrap();
+        let mut lifecycle = heap_lifecycle();
+        let mut endpoint_arena = EndpointArena::<1, 4>::new();
+        let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
+        let mut publication_permits = PublicationPermitArena::<1>::new();
+        let mut memory_control = MemoryControlAuthority::new();
+        let mut devices = DeviceAuthority::<0, 0>::new();
+        let mut gateway = FixtureBootResidentGateway::new();
+        let mut entropy = DegradedBootEntropy;
+        let mut clock = FixtureBootMonotonic {
+            calls: 0,
+            result: Ok(Deadline::new(1_000, 9)),
+        };
+        let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        let receipt = boot
+            .commit_production_residents(
+                &mut transaction,
+                &mut resident,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                &mut devices,
+                production_layout_policy(),
+                &mut entropy,
+                &mut clock,
+                &mut gateway,
+            )
+            .expect("published materializer must commit the resident set");
+        drop(transaction);
+        assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
+        assert_eq!(ledger.pending_source_release(), Some(receipt));
+        freeze_production_inventory(&mut ledger, &mut CorrelatingFreezeExchange)
+            .expect("Frozen must consume the exact pending resident receipt");
+        assert_eq!(ledger.phase(), BootGenerationPhase::RootsMaterialized);
+        assert_eq!(ledger.pending_source_release(), None);
+        core::mem::forget(boot);
+        core::mem::forget(resident);
+    }
+
+    struct FrozenProductionBoot {
+        ledger: Box<BootGenerationLedger>,
+        boot: Box<ProductionBootGenerationState>,
+        resident: Box<ProductionResidentPageState>,
+        lifecycle: Box<MaterializerAuth>,
+        endpoint_arena: EndpointArena<1, 4>,
+        endpoint_waits: WaitCore<2, 2, 0>,
+        publication_permits: PublicationPermitArena<1>,
+        memory_control: MemoryControlAuthority,
+        devices: DeviceAuthority<0, 0>,
+    }
+
+    fn freeze_production_boot() -> FrozenProductionBoot {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let presented = presented_page_for(&bytes);
+        let mut ledger = Box::new(BootGenerationLedger::new());
+        let mut boot = ProductionBootGenerationState::heap_new();
+        let mut resident = ProductionResidentPageState::heap_new();
+        let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
+        let mut transaction = boot
+            .begin_production_generation(
+                &mut ledger,
+                &mut resident,
+                &bytes,
+                presented_view,
+                &ALLOW_ROOTS,
+                &mut CorrelatingBindExchange,
+            )
+            .unwrap();
+        let mut lifecycle = heap_lifecycle();
+        let mut endpoint_arena = EndpointArena::<1, 4>::new();
+        let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
+        let mut publication_permits = PublicationPermitArena::<1>::new();
+        let mut memory_control = MemoryControlAuthority::new();
+        let mut devices = DeviceAuthority::<0, 0>::new();
+        let mut gateway = FixtureBootResidentGateway::new();
+        let mut entropy = DegradedBootEntropy;
+        let mut clock = FixtureBootMonotonic {
+            calls: 0,
+            result: Ok(Deadline::new(1_000, 9)),
+        };
+        {
+            let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+            boot.commit_production_residents(
+                &mut transaction,
+                &mut resident,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                &mut devices,
+                production_layout_policy(),
+                &mut entropy,
+                &mut clock,
+                &mut gateway,
+            )
+            .expect("published materializer must commit the resident set");
+        }
+        drop(transaction);
+        freeze_production_inventory(&mut ledger, &mut CorrelatingFreezeExchange)
+            .expect("Frozen must consume the exact pending resident receipt");
+        FrozenProductionBoot {
+            ledger,
+            boot,
+            resident,
+            lifecycle,
+            endpoint_arena,
+            endpoint_waits,
+            publication_permits,
+            memory_control,
+            devices,
+        }
+    }
+
+    struct FrozenProductionThreeRootBoot {
+        ledger: Box<BootGenerationLedger>,
+        boot: Box<ProductionBootGenerationState>,
+        resident: Box<ProductionResidentPageState>,
+        lifecycle: Box<ThreeRootMaterializerAuth>,
+        endpoint_arena: EndpointArena<3, 4>,
+        endpoint_waits: WaitCore<3, 12, 4>,
+        publication_permits: PublicationPermitArena<3>,
+        memory_control: MemoryControlAuthority,
+        objects: ObjectAuthority<4, 64, 1, 2>,
+    }
+
+    fn freeze_production_three_root_boot() -> FrozenProductionThreeRootBoot {
+        let bytes = semantic_three_root_layout_device_bundle();
+        let presented = presented_page_for(&bytes);
+        let mut ledger = Box::new(BootGenerationLedger::new());
+        let mut boot = ProductionBootGenerationState::heap_new();
+        let mut resident = ProductionResidentPageState::heap_new();
+        let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
+        let mut transaction = boot
+            .begin_production_generation(
+                &mut ledger,
+                &mut resident,
+                &bytes,
+                presented_view,
+                &ThreeRootPolicy,
+                &mut CorrelatingBindExchange,
+            )
+            .unwrap();
+        let mut lifecycle = heap_three_root_lifecycle();
+        let mut endpoint_arena = EndpointArena::<3, 4>::new();
+        let mut endpoint_waits = WaitCore::<3, 12, 4>::new();
+        let mut publication_permits = PublicationPermitArena::<3>::new();
+        let mut memory_control = MemoryControlAuthority::new();
+        let mut objects = ObjectAuthority::<4, 64, 1, 2>::new();
+        let mut gateway = FixtureBootResidentGateway::new();
+        let mut entropy = DegradedBootEntropy;
+        let mut clock = FixtureBootMonotonic {
+            calls: 0,
+            result: Ok(Deadline::new(1_000, 9)),
+        };
+        {
+            let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+            boot.commit_production_residents(
+                &mut transaction,
+                &mut resident,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                objects.devices_mut(),
+                production_layout_policy(),
+                &mut entropy,
+                &mut clock,
+                &mut gateway,
+            )
+            .expect("published three-root materializer must commit the resident set");
+        }
+        drop(transaction);
+        freeze_production_inventory(&mut ledger, &mut CorrelatingFreezeExchange)
+            .expect("Frozen must consume the exact pending resident receipt");
+        FrozenProductionThreeRootBoot {
+            ledger,
+            boot,
+            resident,
+            lifecycle,
+            endpoint_arena,
+            endpoint_waits,
+            publication_permits,
+            memory_control,
+            objects,
+        }
+    }
+
+    #[test]
+    fn production_pm_start_before_frozen_is_rejected() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let presented = presented_page_for(&bytes);
+        let mut ledger = Box::new(BootGenerationLedger::new());
+        let mut boot = ProductionBootGenerationState::heap_new();
+        let mut resident = ProductionResidentPageState::heap_new();
+        let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
+        let mut transaction = boot
+            .begin_production_generation(
+                &mut ledger,
+                &mut resident,
+                &bytes,
+                presented_view,
+                &ALLOW_ROOTS,
+                &mut CorrelatingBindExchange,
+            )
+            .unwrap();
+        let mut lifecycle = heap_lifecycle();
+        let mut endpoint_arena = EndpointArena::<1, 4>::new();
+        let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
+        let mut publication_permits = PublicationPermitArena::<1>::new();
+        let mut memory_control = MemoryControlAuthority::new();
+        let mut devices = DeviceAuthority::<0, 0>::new();
+        let mut gateway = FixtureBootResidentGateway::new();
+        let mut entropy = DegradedBootEntropy;
+        let mut clock = FixtureBootMonotonic {
+            calls: 0,
+            result: Ok(Deadline::new(1_000, 9)),
+        };
+        {
+            let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+            boot.commit_production_residents(
+                &mut transaction,
+                &mut resident,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                &mut devices,
+                production_layout_policy(),
+                &mut entropy,
+                &mut clock,
+                &mut gateway,
+            )
+            .unwrap();
+        }
+        drop(transaction);
+        let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        assert_eq!(
+            boot.start_production_pm(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                &mut devices,
+                Deadline::new(1_001, 9),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
+        core::mem::forget(boot);
+        core::mem::forget(resident);
+    }
+
+    #[test]
+    fn production_pm_first_start_publishes_pm_without_activating_memory_control() {
+        let FrozenProductionBoot {
+            mut ledger,
+            mut boot,
+            resident,
+            mut lifecycle,
+            mut endpoint_arena,
+            mut endpoint_waits,
+            mut publication_permits,
+            mut memory_control,
+            mut devices,
+        } = freeze_production_boot();
+        let endpoint = boot.initial_handle_object(0, 2).unwrap();
+        let gateway_facet = boot.initial_handle_object(0, 3).unwrap();
+        let clock_facet = boot.initial_handle_object(0, 4).unwrap();
+        let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        assert_eq!(
+            endpoints.publication(endpoint),
+            Err(KernelStatus::OperationDenied)
+        );
+        let fact = boot
+            .start_production_pm(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                &mut devices,
+                Deadline::new(1_001, 9),
+            )
+            .expect("Frozen generation must StartCommit PM first");
+        assert_eq!(ledger.phase(), BootGenerationPhase::Active);
+        assert_eq!(ledger.health().unwrap().started_mask, 1);
+        assert_eq!(fact.process, boot.initial_handle_object(0, 0).unwrap());
+        assert!(endpoints.publication(endpoint).is_ok());
+        assert_eq!(
+            boot.machine_facets().active_start_sequence(gateway_facet),
+            Some(fact.start_commit_sequence)
+        );
+        assert_eq!(
+            boot.machine_facets().active_start_sequence(clock_facet),
+            Some(fact.start_commit_sequence)
+        );
+        assert_eq!(boot.handoff_phase(), BootMemoryHandoffPhase::Prepared);
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
+        let caller = lifecycle.sealed_caller(fact.process).unwrap();
+        assert_eq!(caller.process, fact.process);
+        assert_eq!(
+            caller.issuer,
+            PermitIssuer::BootServiceSet {
+                generation: ledger.generation().unwrap(),
+            }
+        );
+        assert_eq!(
+            boot.start_production_pm(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                &mut devices,
+                Deadline::new(1_002, 9),
+            ),
+            Err(KernelStatus::WrongState)
+        );
+        core::mem::forget(boot);
+        core::mem::forget(resident);
+    }
+
+    #[test]
+    fn production_pm_ready_then_mm_start_arms_handoff_without_activating_memory_control() {
+        let FrozenProductionBoot {
+            mut ledger,
+            mut boot,
+            resident,
+            mut lifecycle,
+            mut endpoint_arena,
+            mut endpoint_waits,
+            mut publication_permits,
+            mut memory_control,
+            mut devices,
+        } = freeze_production_boot();
+        let pm_process = boot.initial_handle_object(0, 0).unwrap();
+        let mm_process = boot.initial_handle_object(1, 0).unwrap();
+        let handoff_object = boot.initial_handle_object(1, 2).unwrap();
+        let memory_control_object = boot.initial_handle_object(1, 3).unwrap();
+        assert_eq!(handoff_object.kind, HandleType::BootMemoryHandoff);
+        assert_eq!(memory_control_object.kind, HandleType::MemoryControl);
+        let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+
+        assert_eq!(
+            publish_production_boot_root_ready(
+                &mut ledger,
+                lifecycle.as_mut(),
+                endpoints.wait_core_mut(),
+                pm_process,
+                [0x72; 32],
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            boot.start_production_mm(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                &mut devices,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap_err()
+            .error(),
+            BootMaterializerError::WrongPhase
+        );
+
+        let pm_fact = boot
+            .start_production_pm(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                &mut devices,
+                Deadline::new(1_001, 9),
+            )
+            .expect("Frozen generation must StartCommit PM first");
+        assert_eq!(pm_fact.process, pm_process);
+        assert_eq!(
+            boot.start_production_mm(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                &mut devices,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap_err()
+            .error(),
+            BootMaterializerError::LedgerRejected(BootGenerationLedgerError::DependencyNotReady)
+        );
+        assert_eq!(boot.handoff_phase(), BootMemoryHandoffPhase::Prepared);
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
+        assert_eq!(
+            publish_production_boot_root_ready(
+                &mut ledger,
+                lifecycle.as_mut(),
+                endpoints.wait_core_mut(),
+                mm_process,
+                [0x72; 32],
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let ready = publish_production_boot_root_ready(
+            &mut ledger,
+            lifecycle.as_mut(),
+            endpoints.wait_core_mut(),
+            pm_process,
+            [0x72; 32],
+        )
+        .expect("Live PM must publish ordinary Ready");
+        assert_eq!(ready.value().ready_mask, 0b01);
+        assert!(ready.wakes().as_slice().is_empty());
+        let ready_again = publish_production_boot_root_ready(
+            &mut ledger,
+            lifecycle.as_mut(),
+            endpoints.wait_core_mut(),
+            pm_process,
+            [0x72; 32],
+        )
+        .expect("identical Ready digest is idempotent");
+        assert_eq!(ready_again.value().ready_mask, 0b01);
+        assert_eq!(
+            publish_production_boot_root_ready(
+                &mut ledger,
+                lifecycle.as_mut(),
+                endpoints.wait_core_mut(),
+                pm_process,
+                [0x73; 32],
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let mm_commit = boot
+            .start_production_mm(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                &mut devices,
+                Deadline::new(1_001, 9),
+            )
+            .expect("PM Ready must admit SYSTEM MM StartCommit");
+        assert!(mm_commit.wakes().as_slice().is_empty());
+        let mm_fact = *mm_commit.value();
+        assert_eq!(mm_fact.process, mm_process);
+        assert_eq!(ledger.health().unwrap().started_mask, 0b11);
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b01);
+        assert_eq!(boot.handoff_phase(), BootMemoryHandoffPhase::Armed);
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
+        assert_eq!(
+            memory_control.active_fact(memory_control_object, mm_fact),
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(lifecycle.start_fact(mm_process).unwrap(), mm_fact);
+        assert_eq!(
+            publish_production_boot_root_ready(
+                &mut ledger,
+                lifecycle.as_mut(),
+                endpoints.wait_core_mut(),
+                mm_process,
+                [0x72; 32],
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            boot.start_production_mm(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                &mut devices,
+                Deadline::new(1_002, 9),
+            )
+            .unwrap_err()
+            .error(),
+            BootMaterializerError::WrongPhase
+        );
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
+        core::mem::forget(boot);
+        core::mem::forget(resident);
+    }
+
+    #[test]
+    fn production_mm_ready_activates_root_pinned_memory_control() {
+        let FrozenProductionBoot {
+            mut ledger,
+            mut boot,
+            mut resident,
+            mut lifecycle,
+            mut endpoint_arena,
+            mut endpoint_waits,
+            mut publication_permits,
+            mut memory_control,
+            mut devices,
+        } = freeze_production_boot();
+        let pm_process = boot.initial_handle_object(0, 0).unwrap();
+        let mm_process = boot.initial_handle_object(1, 0).unwrap();
+        let memory_control_object = boot.initial_handle_object(1, 3).unwrap();
+        let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        boot.start_production_pm(
+            &mut ledger,
+            lifecycle.as_mut(),
+            &mut endpoints,
+            &mut publication_permits,
+            &mut memory_control,
+            &mut devices,
+            Deadline::new(1_001, 9),
+        )
+        .unwrap();
+        let pm_ready = publish_production_boot_root_ready(
+            &mut ledger,
+            lifecycle.as_mut(),
+            endpoints.wait_core_mut(),
+            pm_process,
+            [0x72; 32],
+        )
+        .unwrap();
+        assert_eq!(pm_ready.value().ready_mask, 0b01);
+        assert!(pm_ready.wakes().as_slice().is_empty());
+        let mm_fact = *boot
+            .start_production_mm(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                &mut devices,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap()
+            .value();
+        assert_eq!(
+            boot.observe_committed_mm_ready(
+                &ledger,
+                &memory_control,
+                mm_fact,
+                lifecycle.handles(mm_process).unwrap(),
+                [0x73; 32],
+            ),
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(
+            boot.commit_production_mm_ready(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut resident,
+                &mut memory_control,
+                endpoints.wait_core_mut(),
+                &mut FixtureBootResidentGateway::new(),
+                pm_process,
+                [0x73; 32],
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            boot.commit_production_mm_ready(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut resident,
+                &mut memory_control,
+                endpoints.wait_core_mut(),
+                &mut FixtureBootResidentGateway::new(),
+                mm_process,
+                [0; 32],
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+
+        let health = boot
+            .commit_production_mm_ready(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut resident,
+                &mut memory_control,
+                endpoints.wait_core_mut(),
+                &mut FixtureBootResidentGateway::new(),
+                mm_process,
+                [0x73; 32],
+            )
+            .expect("Armed MM must first-commit Ready through the production import adapter");
+        assert!(health.wakes().as_slice().is_empty());
+        assert_eq!(health.value().started_mask, 0b11);
+        assert_eq!(health.value().ready_mask, 0b11);
+        assert_eq!(boot.handoff_phase(), BootMemoryHandoffPhase::Committed);
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Active);
+        let active_control = memory_control
+            .active_fact(memory_control_object, mm_fact)
+            .unwrap();
+        assert_eq!(
+            ledger.validate_active_memory_control(active_control),
+            Ok(())
+        );
+        assert_eq!(
+            boot.observe_committed_mm_ready(
+                &ledger,
+                &memory_control,
+                mm_fact,
+                lifecycle.handles(mm_process).unwrap(),
+                [0x73; 32],
+            ),
+            Ok(*health.value())
+        );
+        assert_eq!(
+            boot.observe_committed_mm_ready(
+                &ledger,
+                &memory_control,
+                mm_fact,
+                lifecycle.handles(mm_process).unwrap(),
+                [0x74; 32],
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(boot.initial_handle_object(1, 0), None);
+        assert_eq!(
+            publish_production_boot_root_ready(
+                &mut ledger,
+                lifecycle.as_mut(),
+                endpoints.wait_core_mut(),
+                mm_process,
+                [0x73; 32],
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            boot.commit_production_mm_ready(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut resident,
+                &mut memory_control,
+                endpoints.wait_core_mut(),
+                &mut FixtureBootResidentGateway::new(),
+                mm_process,
+                [0x73; 32],
+            ),
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Active);
+        core::mem::forget(boot);
+        core::mem::forget(resident);
+    }
+
+    #[test]
+    fn production_post_mm_device_root_starts_after_mm_ready_without_driver_ready() {
+        let FrozenProductionThreeRootBoot {
+            mut ledger,
+            mut boot,
+            mut resident,
+            mut lifecycle,
+            mut endpoint_arena,
+            mut endpoint_waits,
+            mut publication_permits,
+            mut memory_control,
+            mut objects,
+        } = freeze_production_three_root_boot();
+        let pm_process = boot.initial_handle_object(0, 0).unwrap();
+        let driver_permit = boot.initial_handle_object(0, 2).unwrap();
+        let mm_process = boot.initial_handle_object(1, 0).unwrap();
+        let driver_process = boot.initial_handle_object(2, 0).unwrap();
+        let driver_endpoint = boot.initial_handle_object(2, 1).unwrap();
+        let driver_device = boot.initial_handle_object(2, 3).unwrap();
+        assert_eq!(driver_permit.kind, HandleType::StartPermit);
+        assert_eq!(driver_device.kind, HandleType::Device);
+        assert_eq!(
+            objects.devices().binding(driver_device),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            objects.resolve_wait_source(
+                driver_device,
+                DEVICE_CONTROL,
+                DEVICE_READY_INTERRUPT_PENDING,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        let (transport, _calls) = FixtureBootDeviceGateway::new();
+        let mut device_gateway = Some(DeviceGatewaySession::new(transport));
+        let mut device_operations = Some(ledger.issue_device_gateway_operations().unwrap());
+        let mut dma_control = Some(SharedDmaControlPage(Rc::new(RefCell::new(
+            [0u8; DMA_CONTROL_PAGE_BYTES],
+        ))));
+        let mut device_owner = DeviceGenerationOwnerSlot::vacant();
+
+        assert_eq!(
+            boot.start_production_post_mm_root(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                objects.devices_mut(),
+                &mut device_operations,
+                &mut device_gateway,
+                &mut dma_control,
+                &mut device_owner,
+                pm_process,
+                driver_permit,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap_err()
+            .error(),
+            BootRootStartError::LedgerRejected(BootGenerationLedgerError::WrongPhase)
+        );
+        assert!(!device_owner.is_bound());
+
+        boot.start_production_pm(
+            &mut ledger,
+            lifecycle.as_mut(),
+            &mut endpoints,
+            &mut publication_permits,
+            &mut memory_control,
+            objects.devices_mut(),
+            Deadline::new(1_001, 9),
+        )
+        .unwrap();
+        let pm_ready = publish_production_boot_root_ready(
+            &mut ledger,
+            lifecycle.as_mut(),
+            endpoints.wait_core_mut(),
+            pm_process,
+            [0x72; 32],
+        )
+        .unwrap();
+        assert_eq!(pm_ready.value().ready_mask, 0b001);
+        let mm_fact = *boot
+            .start_production_mm(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                objects.devices_mut(),
+                Deadline::new(1_001, 9),
+            )
+            .unwrap()
+            .value();
+        assert_eq!(
+            boot.start_production_post_mm_root(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                objects.devices_mut(),
+                &mut device_operations,
+                &mut device_gateway,
+                &mut dma_control,
+                &mut device_owner,
+                pm_process,
+                driver_permit,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap_err()
+            .error(),
+            BootRootStartError::LedgerRejected(BootGenerationLedgerError::DependencyNotReady)
+        );
+        assert!(!device_owner.is_bound());
+
+        let mm_ready = boot
+            .commit_production_mm_ready(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut resident,
+                &mut memory_control,
+                endpoints.wait_core_mut(),
+                &mut FixtureBootResidentGateway::new(),
+                mm_process,
+                [0x73; 32],
+            )
+            .unwrap();
+        assert_eq!(mm_ready.value().ready_mask, 0b011);
+        assert!(mm_ready.wakes().as_slice().is_empty());
+        assert_eq!(boot.initial_handle_object(2, 0), None);
+        assert_eq!(
+            lifecycle.start_fact(mm_process).unwrap().process,
+            mm_process
+        );
+        assert_eq!(mm_fact.process, mm_process);
+
+        let started = boot
+            .start_production_post_mm_root(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                objects.devices_mut(),
+                &mut device_operations,
+                &mut device_gateway,
+                &mut dma_control,
+                &mut device_owner,
+                pm_process,
+                driver_permit,
+                Deadline::new(1_001, 9),
+            )
+            .expect("MM Ready must admit the post-MM Device root");
+        assert!(device_owner.is_bound());
+        assert!(device_operations.is_none());
+        assert!(device_gateway.is_none());
+        assert!(dma_control.is_none());
+        assert!(started.wakes().as_slice().is_empty());
+        assert_eq!(started.value().process, driver_process);
+        assert_eq!(ledger.health().unwrap().started_mask, 0b111);
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b011);
+        assert_eq!(boot.handoff_phase(), BootMemoryHandoffPhase::Committed);
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Active);
+        assert!(endpoints.publication(driver_endpoint).is_ok());
+        assert_eq!(
+            objects.devices().boot_publication_pending(driver_device),
+            Ok(false)
+        );
+        assert!(objects.devices().binding(driver_device).is_ok());
+        assert_eq!(objects.devices().reference_count(driver_device), Ok(1));
+        assert_eq!(
+            objects.resolve_wait_source(
+                driver_device,
+                DEVICE_MAP_MMIO,
+                DEVICE_READY_INTERRUPT_PENDING,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        let interrupt_source = objects
+            .resolve_wait_source(
+                driver_device,
+                DEVICE_CONTROL,
+                DEVICE_READY_INTERRUPT_PENDING,
+            )
+            .expect("Live Device must publish its interrupt WaitSource");
+        let device_handle = RawHandle::new(3, 1, HandleType::Device).unwrap();
+        let granted = *lifecycle
+            .handles(driver_process)
+            .unwrap()
+            .resolve(device_handle, HandleType::Device, DEVICE_CONTROL)
+            .unwrap();
+        assert_eq!(granted.object, driver_device);
+        assert_eq!(
+            objects.resolve_wait_source(
+                granted.object,
+                granted.grant.bounds.rights,
+                DEVICE_READY_INTERRUPT_PENDING,
+            ),
+            Ok(interrupt_source)
+        );
+        assert_eq!(
+            lifecycle.start_fact(driver_process).unwrap(),
+            *started.value()
+        );
+        assert_eq!(
+            boot.start_production_post_mm_root(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                objects.devices_mut(),
+                &mut device_operations,
+                &mut device_gateway,
+                &mut dma_control,
+                &mut device_owner,
+                pm_process,
+                driver_permit,
+                Deadline::new(1_002, 9),
+            )
+            .unwrap_err()
+            .error(),
+            BootRootStartError::LedgerRejected(BootGenerationLedgerError::RootAlreadyStarted)
+        );
+        assert!(device_owner.is_bound());
+        let (second_transport, _) = FixtureBootDeviceGateway::new();
+        assert_eq!(
+            bind_production_device_generation_owner(
+                &mut device_owner,
+                DeviceGatewayOperationAuthority::from_floor_for_test(1).unwrap(),
+                DeviceGatewaySession::new(second_transport),
+                SharedDmaControlPage(Rc::new(RefCell::new([0u8; DMA_CONTROL_PAGE_BYTES]))),
+            )
+            .err(),
+            Some(KernelStatus::AlreadyCompleted)
+        );
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b011);
+        core::mem::forget(boot);
+        core::mem::forget(resident);
+    }
+
+    #[test]
+    fn production_driver_interrupt_claim_publishes_and_acks_without_ready() {
+        let FrozenProductionThreeRootBoot {
+            mut ledger,
+            mut boot,
+            mut resident,
+            mut lifecycle,
+            mut endpoint_arena,
+            mut endpoint_waits,
+            mut publication_permits,
+            mut memory_control,
+            mut objects,
+        } = freeze_production_three_root_boot();
+        let pm_process = boot.initial_handle_object(0, 0).unwrap();
+        let driver_permit = boot.initial_handle_object(0, 2).unwrap();
+        let mm_process = boot.initial_handle_object(1, 0).unwrap();
+        let driver_process = boot.initial_handle_object(2, 0).unwrap();
+        let driver_device = boot.initial_handle_object(2, 3).unwrap();
+        let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        let (transport, _calls) = FixtureBootDeviceGateway::with_interrupt();
+        let mut device_gateway = Some(DeviceGatewaySession::new(transport));
+        let mut device_operations = Some(ledger.issue_device_gateway_operations().unwrap());
+        let mut dma_control = Some(SharedDmaControlPage(Rc::new(RefCell::new(
+            [0u8; DMA_CONTROL_PAGE_BYTES],
+        ))));
+        let mut device_owner = DeviceGenerationOwnerSlot::vacant();
+        let _ = boot
+            .start_production_pm(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                objects.devices_mut(),
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        let _ = publish_production_boot_root_ready(
+            &mut ledger,
+            lifecycle.as_mut(),
+            endpoints.wait_core_mut(),
+            pm_process,
+            [0x72; 32],
+        )
+        .unwrap();
+        let _ = boot
+            .start_production_mm(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                objects.devices_mut(),
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        let _ = boot
+            .commit_production_mm_ready(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut resident,
+                &mut memory_control,
+                endpoints.wait_core_mut(),
+                &mut FixtureBootResidentGateway::new(),
+                mm_process,
+                [0x73; 32],
+            )
+            .unwrap();
+        let _ = boot
+            .start_production_post_mm_root(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                objects.devices_mut(),
+                &mut device_operations,
+                &mut device_gateway,
+                &mut dma_control,
+                &mut device_owner,
+                pm_process,
+                driver_permit,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        let source = objects
+            .resolve_wait_source(
+                driver_device,
+                DEVICE_CONTROL,
+                DEVICE_READY_INTERRUPT_PENDING,
+            )
+            .unwrap();
+        assert_eq!(
+            endpoints.wait_core_mut().source_snapshot(source),
+            Ok((0, 0))
+        );
+
+        let mut owner = device_owner
+            .get_mut()
+            .expect("Live Device StartCommit must install the unique generation owner");
+        let device_handle = RawHandle::new(3, 1, HandleType::Device).unwrap();
+        let ack_before = acknowledge_production_device_interrupt(
+            &mut owner,
+            &*lifecycle,
+            &mut objects,
+            endpoints.wait_core_mut(),
+            driver_process,
+            lifecycle.handles(driver_process).unwrap(),
+            CapInvokeRequest {
+                target: device_handle,
+                control: CapInvokeControl::new(
+                    DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT,
+                    InvokeMode::Blocking,
+                    1,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [1, 0],
+                descriptor: RawHandle::INVALID,
+            },
+        );
+        assert_eq!(ack_before.words[0], KernelStatus::StalePermit as u64);
+
+        let delivery = publish_production_device_interrupt(
+            &mut owner,
+            objects.devices_mut(),
+            endpoints.wait_core_mut(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(delivery.device, driver_device);
+        assert_eq!(delivery.source, source);
+        assert!(!delivery.already_published);
+        assert_eq!(
+            endpoints.wait_core_mut().source_snapshot(source),
+            Ok((1, DEVICE_READY_INTERRUPT_PENDING))
+        );
+        let replay = publish_production_device_interrupt(
+            &mut owner,
+            objects.devices_mut(),
+            endpoints.wait_core_mut(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(replay.already_published);
+        assert_eq!(
+            endpoints.wait_core_mut().source_snapshot(source),
+            Ok((1, DEVICE_READY_INTERRUPT_PENDING))
+        );
+
+        let acked = acknowledge_production_device_interrupt(
+            &mut owner,
+            &*lifecycle,
+            &mut objects,
+            endpoints.wait_core_mut(),
+            driver_process,
+            lifecycle.handles(driver_process).unwrap(),
+            CapInvokeRequest {
+                target: device_handle,
+                control: CapInvokeControl::new(
+                    DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT,
+                    InvokeMode::Blocking,
+                    1,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [1, 0],
+                descriptor: RawHandle::INVALID,
+            },
+        );
+        assert_eq!(acked.words[0], KernelStatus::Success as u64);
+        assert_eq!(acked.words[1], 1);
+        assert_eq!(acked.words[2], 0);
+        assert_eq!(acked.words[3], 0);
+        assert_eq!(
+            endpoints.wait_core_mut().source_snapshot(source),
+            Ok((1, 0))
+        );
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b011);
+        core::mem::forget(boot);
+        core::mem::forget(resident);
+    }
+
+    #[test]
+    fn production_driver_stop_releases_wait_source_without_ready() {
+        let FrozenProductionThreeRootBoot {
+            mut ledger,
+            mut boot,
+            mut resident,
+            mut lifecycle,
+            mut endpoint_arena,
+            mut endpoint_waits,
+            mut publication_permits,
+            mut memory_control,
+            mut objects,
+        } = freeze_production_three_root_boot();
+        let pm_process = boot.initial_handle_object(0, 0).unwrap();
+        let driver_permit = boot.initial_handle_object(0, 2).unwrap();
+        let mm_process = boot.initial_handle_object(1, 0).unwrap();
+        let driver_process = boot.initial_handle_object(2, 0).unwrap();
+        let driver_device = boot.initial_handle_object(2, 3).unwrap();
+        let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        let (transport, _calls) = FixtureBootDeviceGateway::new();
+        let mut device_gateway = Some(DeviceGatewaySession::new(transport));
+        let mut device_operations = Some(ledger.issue_device_gateway_operations().unwrap());
+        let mut dma_control = Some(SharedDmaControlPage(Rc::new(RefCell::new(
+            [0u8; DMA_CONTROL_PAGE_BYTES],
+        ))));
+        let mut device_owner = DeviceGenerationOwnerSlot::vacant();
+        let _ = boot
+            .start_production_pm(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                objects.devices_mut(),
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        let _ = publish_production_boot_root_ready(
+            &mut ledger,
+            lifecycle.as_mut(),
+            endpoints.wait_core_mut(),
+            pm_process,
+            [0x72; 32],
+        )
+        .unwrap();
+        let _ = boot
+            .start_production_mm(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                objects.devices_mut(),
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        let _ = boot
+            .commit_production_mm_ready(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut resident,
+                &mut memory_control,
+                endpoints.wait_core_mut(),
+                &mut FixtureBootResidentGateway::new(),
+                mm_process,
+                [0x73; 32],
+            )
+            .unwrap();
+        let _ = boot
+            .start_production_post_mm_root(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                objects.devices_mut(),
+                &mut device_operations,
+                &mut device_gateway,
+                &mut dma_control,
+                &mut device_owner,
+                pm_process,
+                driver_permit,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        let source = objects
+            .resolve_wait_source(
+                driver_device,
+                DEVICE_CONTROL,
+                DEVICE_READY_INTERRUPT_PENDING,
+            )
+            .unwrap();
+        let mut owner = device_owner
+            .get_mut()
+            .expect("Live Device StartCommit must install the unique generation owner");
+        let exit = ExitOperationId::new(70).unwrap();
+        assert_eq!(
+            finish_production_device_lifecycle_revoke(
+                &mut owner,
+                objects.devices_mut(),
+                endpoints.wait_core_mut(),
+                driver_device,
+                driver_process,
+                exit,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+
+        let (_, wakes) = begin_production_device_lifecycle_revoke(
+            &mut owner,
+            objects.devices_mut(),
+            endpoints.wait_core_mut(),
+            driver_device,
+            driver_process,
+            exit,
+        )
+        .unwrap();
+        assert!(wakes.as_slice().is_empty());
+        assert_eq!(
+            endpoints.wait_core_mut().source_snapshot(source),
+            Ok((u64::MAX, DEVICE_READY_TERMINAL))
+        );
+        assert_eq!(
+            objects.resolve_wait_source(
+                driver_device,
+                DEVICE_CONTROL,
+                DEVICE_READY_INTERRUPT_PENDING,
+            ),
+            Err(KernelStatus::ProviderDead)
+        );
+        let device_handle = RawHandle::new(3, 1, HandleType::Device).unwrap();
+        let acked = acknowledge_production_device_interrupt(
+            &mut owner,
+            &*lifecycle,
+            &mut objects,
+            endpoints.wait_core_mut(),
+            driver_process,
+            lifecycle.handles(driver_process).unwrap(),
+            CapInvokeRequest {
+                target: device_handle,
+                control: CapInvokeControl::new(
+                    DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT,
+                    InvokeMode::Blocking,
+                    1,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [1, 0],
+                descriptor: RawHandle::INVALID,
+            },
+        );
+        assert_eq!(acked.words[0], KernelStatus::ProviderDead as u64);
+
+        finish_production_device_lifecycle_revoke(
+            &mut owner,
+            objects.devices_mut(),
+            endpoints.wait_core_mut(),
+            driver_device,
+            driver_process,
+            exit,
+        )
+        .unwrap();
+        assert_eq!(
+            endpoints.wait_core_mut().source_snapshot(source),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            objects.resolve_wait_source(
+                driver_device,
+                DEVICE_CONTROL,
+                DEVICE_READY_INTERRUPT_PENDING,
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            objects
+                .devices_mut()
+                .finish_driver_revoke(driver_process, exit)
+                .unwrap()
+                .device_count(),
+            1
+        );
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b011);
+        core::mem::forget(boot);
+        core::mem::forget(resident);
+    }
+
+    struct SharedDmaControlPage(Rc<RefCell<[u8; DMA_CONTROL_PAGE_BYTES]>>);
+
+    impl DmaControlPageAccess for SharedDmaControlPage {
+        fn write_page(&mut self, page: &[u8; DMA_CONTROL_PAGE_BYTES]) -> Result<(), KernelStatus> {
+            *self.0.borrow_mut() = *page;
+            Ok(())
+        }
+
+        fn read_page(
+            &mut self,
+            page: &mut [u8; DMA_CONTROL_PAGE_BYTES],
+        ) -> Result<(), KernelStatus> {
+            *page = *self.0.borrow();
+            Ok(())
+        }
+
+        fn scrub_page(&mut self) -> Result<(), KernelStatus> {
+            self.0.borrow_mut().fill(0);
+            Ok(())
+        }
+    }
+
+    struct LayoutCallers {
+        driver: SealedCaller,
+        mm: SealedCaller,
+    }
+
+    impl CallerIdentityAccess for LayoutCallers {
+        fn sealed_caller(&self, process: ObjectRef) -> Result<SealedCaller, KernelStatus> {
+            [self.driver, self.mm]
+                .into_iter()
+                .find(|identity| identity.process == process)
+                .ok_or(KernelStatus::InvalidHandle)
+        }
+    }
+
+    #[test]
+    fn production_driver_maps_mmio_from_layout_reservation_without_ready() {
+        let FrozenProductionThreeRootBoot {
+            mut ledger,
+            mut boot,
+            mut resident,
+            mut lifecycle,
+            mut endpoint_arena,
+            mut endpoint_waits,
+            mut publication_permits,
+            mut memory_control,
+            mut objects,
+        } = freeze_production_three_root_boot();
+        let pm_process = boot.initial_handle_object(0, 0).unwrap();
+        let driver_permit = boot.initial_handle_object(0, 2).unwrap();
+        let mm_process = boot.initial_handle_object(1, 0).unwrap();
+        let mm_layout_endpoint = boot.initial_handle_object(1, 4).unwrap();
+        let driver_process = boot.initial_handle_object(2, 0).unwrap();
+        let driver_device = boot.initial_handle_object(2, 3).unwrap();
+        let driver_layout_client = boot.initial_handle_object(2, 4).unwrap();
+        assert_eq!(mm_layout_endpoint.kind, HandleType::Endpoint);
+        assert_eq!(driver_layout_client.kind, HandleType::Endpoint);
+        assert_eq!(driver_device.kind, HandleType::Device);
+        let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        let dma_page = Rc::new(RefCell::new([0u8; DMA_CONTROL_PAGE_BYTES]));
+        let (transport, _calls) = FixtureBootDeviceGateway::with_dma(dma_page.clone());
+        let mut device_gateway = Some(DeviceGatewaySession::new(transport));
+        let mut device_operations = Some(ledger.issue_device_gateway_operations().unwrap());
+        let mut dma_control = Some(SharedDmaControlPage(dma_page));
+        let mut device_owner = DeviceGenerationOwnerSlot::vacant();
+        boot.start_production_pm(
+            &mut ledger,
+            lifecycle.as_mut(),
+            &mut endpoints,
+            &mut publication_permits,
+            &mut memory_control,
+            objects.devices_mut(),
+            Deadline::new(1_001, 9),
+        )
+        .unwrap();
+        let pm_ready = publish_production_boot_root_ready(
+            &mut ledger,
+            lifecycle.as_mut(),
+            endpoints.wait_core_mut(),
+            pm_process,
+            [0x72; 32],
+        )
+        .unwrap();
+        assert_eq!(pm_ready.value().ready_mask, 0b001);
+        let mm_started = boot
+            .start_production_mm(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                objects.devices_mut(),
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        assert_eq!(mm_started.value().process, mm_process);
+        let mm_ready = boot
+            .commit_production_mm_ready(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut resident,
+                &mut memory_control,
+                endpoints.wait_core_mut(),
+                &mut FixtureBootResidentGateway::new(),
+                mm_process,
+                [0x73; 32],
+            )
+            .unwrap();
+        assert_eq!(mm_ready.value().ready_mask, 0b011);
+        let driver_started = boot
+            .start_production_post_mm_root(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                objects.devices_mut(),
+                &mut device_operations,
+                &mut device_gateway,
+                &mut dma_control,
+                &mut device_owner,
+                pm_process,
+                driver_permit,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        assert_eq!(driver_started.value().process, driver_process);
+        drop(endpoints);
+
+        let identities = LayoutCallers {
+            driver: lifecycle.sealed_caller(driver_process).unwrap(),
+            mm: lifecycle.sealed_caller(mm_process).unwrap(),
+        };
+        let driver_as = lifecycle.start_fact(driver_process).unwrap().address_space;
+        let reservation = VirtualLayoutReservationId::new(0, 1).unwrap();
+        let gva = 0x0000_6000_0000;
+        let length = crate::vm::PAGE_SIZE;
+        assert_eq!(
+            project_production_mm_device_layout(
+                &ledger,
+                lifecycle.as_mut(),
+                &memory_control,
+                driver_process,
+                driver_as,
+                reservation,
+                gva,
+                length,
+                true,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let spec = MmDeviceLayoutSpec::new(1, 12, true).unwrap();
+        let request_id = MmDeviceLayoutRequestId::new(1).unwrap();
+        let client_handle = RawHandle::new(4, 1, HandleType::Endpoint).unwrap();
+        let provider_handle = RawHandle::new(4, 1, HandleType::Endpoint).unwrap();
+        let mut invocations = InvocationArena::<2>::new();
+        let mut replies = ReplyArena::<2>::new();
+        let mut ipc_objects = ObjectAuthority::<4, 64, 0, 0>::new();
+        let reply = {
+            let mut ipc = IpcAuthority::new(
+                &mut endpoint_arena,
+                &mut invocations,
+                &mut replies,
+                &mut endpoint_waits,
+            );
+            let (driver_table, mm_table) = lifecycle
+                .live_tables_mut(driver_process, mm_process)
+                .unwrap();
+            let started = ipc
+                .invoke_start(
+                    driver_table,
+                    mm_table,
+                    &mut ipc_objects,
+                    &*ledger,
+                    &identities,
+                    InvokeStartRequest {
+                        caller: driver_process,
+                        endpoint: client_handle,
+                        request: InvocationRequest {
+                            expected_interface_revision: MM_DEVICE_LAYOUT_INTERFACE_REVISION,
+                            operation: MM_DEVICE_LAYOUT_OPERATION_RESERVE,
+                            inline_count: 2,
+                            inline: [request_id.raw(), spec.to_word()],
+                            descriptor_word_count: 0,
+                            descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS
+                                as usize],
+                            attachment_count: 0,
+                        },
+                        descriptor: RawHandle::INVALID,
+                        deadline: Deadline::new(1_100, 9),
+                        invocation_revocation: RevocationStamp::new(1, 1),
+                    },
+                    Deadline::new(1_001, 9),
+                )
+                .expect("Live driver must Start Reserve on the MM DeviceLayout Endpoint");
+            assert!(started.wakes.as_slice().is_empty());
+            let received = ipc
+                .receive(
+                    mm_table,
+                    &mut ipc_objects,
+                    provider_handle,
+                    mm_process,
+                    Deadline::new(1_002, 9),
+                    RevocationStamp::new(2, 1),
+                )
+                .unwrap();
+            let ReceiveResult::Delivered { reply, .. } = received else {
+                panic!("queued SOSMMDLY Reserve must be delivered to MM")
+            };
+            reply
+        };
+        project_production_mm_device_layout(
+            &ledger,
+            lifecycle.as_mut(),
+            &memory_control,
+            mm_process,
+            driver_as,
+            reservation,
+            gva,
+            length,
+            true,
+        )
+        .expect("Active MemoryControl must project the driver layout reservation");
+        let observed = lifecycle
+            .observe_device_layout_reservation(driver_as, reservation)
+            .unwrap();
+        assert_eq!(
+            observed.to_result_words()[0],
+            MemoryControlDeviceLayoutPhase::DeviceReserved as u64
+        );
+
+        let mut ipc = IpcAuthority::new(
+            &mut endpoint_arena,
+            &mut invocations,
+            &mut replies,
+            &mut endpoint_waits,
+        );
+        let (driver_table, mm_table) = lifecycle
+            .live_tables_mut(driver_process, mm_process)
+            .unwrap();
+        ipc.reply(
+            mm_table,
+            driver_table,
+            &mut ipc_objects,
+            reply,
+            ReplyRequest {
+                provider: mm_process,
+                now: Deadline::new(1_003, 9),
+                provider_status: 0,
+                inline: [reservation.raw(), gva],
+                descriptor: RawHandle::INVALID,
+                attachment_count: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b011);
+
+        let mut owner = device_owner
+            .get_mut()
+            .expect("Live Device StartCommit must install the unique generation owner");
+        let descriptor =
+            DeviceMmioMapDescriptor::new(0, 40, reservation, 0, gva, length, true).unwrap();
+        let descriptor_object = objects.mint_buffer(&descriptor.to_le_bytes()).unwrap();
+        let descriptor_revocation = objects.current_revocation(descriptor_object).unwrap();
+        let descriptor_handle = {
+            let table = lifecycle.live_handles(driver_process).unwrap();
+            table
+                .issue(
+                    descriptor_object,
+                    GrantCeiling::new(
+                        GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0),
+                        descriptor_revocation,
+                    ),
+                )
+                .unwrap()
+        };
+        let device_handle = RawHandle::new(3, 1, HandleType::Device).unwrap();
+        let mut scratch = HandleTable::<8>::new();
+        let (scratch_device, scratch_descriptor) = {
+            let table = lifecycle.handles(driver_process).unwrap();
+            let device_cap = *table
+                .resolve(device_handle, HandleType::Device, DEVICE_MAP_MMIO)
+                .unwrap();
+            let descriptor_cap = *table
+                .resolve(descriptor_handle, HandleType::Buffer, BUFFER_READ)
+                .unwrap();
+            (
+                scratch.issue(device_cap.object, device_cap.grant).unwrap(),
+                scratch
+                    .issue(descriptor_cap.object, descriptor_cap.grant)
+                    .unwrap(),
+            )
+        };
+        let mapped = map_production_device_mmio(
+            &mut owner,
+            lifecycle.as_mut(),
+            &mut objects,
+            driver_process,
+            &scratch,
+            CapInvokeRequest {
+                target: scratch_device,
+                control: CapInvokeControl::new(
+                    DEVICE_OPERATION_MAP_MMIO,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(1_100, 9),
+                inline_words: [0, 0],
+                descriptor: scratch_descriptor,
+            },
+            Deadline::new(1_050, 9),
+        );
+        assert_eq!(mapped.words[0], KernelStatus::Success as u64);
+        assert_eq!(mapped.words[1], 40);
+        assert_eq!(mapped.words[2], gva);
+        let live = lifecycle
+            .observe_device_layout_reservation(driver_as, reservation)
+            .unwrap();
+        assert_eq!(
+            live.to_result_words()[0],
+            MemoryControlDeviceLayoutPhase::DeviceLive as u64
+        );
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b011);
+        assert!(objects
+            .resolve_wait_source(
+                driver_device,
+                DEVICE_CONTROL,
+                DEVICE_READY_INTERRUPT_PENDING,
+            )
+            .is_ok());
+
+        let driver_fact = lifecycle.start_fact(driver_process).unwrap();
+        let hivebase = objects
+            .devices()
+            .binding(driver_device)
+            .unwrap()
+            .hivebase_workspace;
+        let dma_object = MemoryObjectId::new(20, 1).unwrap();
+        let dma_scope = SecurityScopeId::new(1).unwrap();
+        let dma_gpa = 0x3000_0000;
+        let dma_page_resolved = resident
+            .authority_mut()
+            .unwrap()
+            .register_backing(
+                ResidentBackingReceipt::from_hivebase(
+                    driver_fact.context.workspace,
+                    hivebase,
+                    dma_gpa,
+                    ResidentPageSource::OwnedInitialized,
+                    31,
+                )
+                .unwrap(),
+                dma_object,
+                0,
+                PageShareMode::Private,
+                dma_scope,
+            )
+            .unwrap()
+            .0;
+        let plan = MmDmaPinPlan::from_system_mm(
+            dma_object,
+            driver_process,
+            driver_fact.context.workspace,
+            dma_scope,
+            0,
+            DEVICE_PAGE_SIZE,
+            PinnedDmaKind::DriverPrivateBounce,
+            DmaDirection::Bidirectional,
+        )
+        .unwrap();
+        let pin_receipt = pin_production_dma_buffer(
+            &mut owner,
+            &mut objects,
+            resident.authority_mut().unwrap(),
+            plan,
+            &[dma_page_resolved],
+        )
+        .expect("MM-backed bounce pages must pin through the generation owner");
+        let dma_window = objects.mint_dma_window(pin_receipt).unwrap();
+        assert_eq!(
+            objects.buffer_len(dma_window),
+            Err(KernelStatus::WrongHandleType)
+        );
+        let mut bind_scratch = HandleTable::<8>::new();
+        let device_cap = *lifecycle
+            .handles(driver_process)
+            .unwrap()
+            .resolve(device_handle, HandleType::Device, DEVICE_BIND_DMA)
+            .unwrap();
+        let scratch_bind_device = bind_scratch
+            .issue(device_cap.object, device_cap.grant)
+            .unwrap();
+        let dma_window_revocation = objects.current_revocation(dma_window).unwrap();
+        let scratch_dma_window = bind_scratch
+            .issue(
+                dma_window,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_BIND_DMA, Deadline::new(1_100, 9), 1, 0),
+                    dma_window_revocation,
+                ),
+            )
+            .unwrap();
+        let bind_descriptor = DeviceDmaBindDescriptor::new(
+            1,
+            scratch_dma_window,
+            0,
+            DEVICE_PAGE_SIZE,
+            DmaDirection::Bidirectional,
+        )
+        .unwrap();
+        let bind_descriptor_object = objects.mint_buffer(&bind_descriptor.to_le_bytes()).unwrap();
+        let bind_descriptor_revocation =
+            objects.current_revocation(bind_descriptor_object).unwrap();
+        let scratch_bind_descriptor = bind_scratch
+            .issue(
+                bind_descriptor_object,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0),
+                    bind_descriptor_revocation,
+                ),
+            )
+            .unwrap();
+        let bound = bind_production_device_dma(
+            &mut owner,
+            lifecycle.as_mut(),
+            &mut objects,
+            driver_process,
+            &bind_scratch,
+            CapInvokeRequest {
+                target: scratch_bind_device,
+                control: CapInvokeControl::new(
+                    DEVICE_OPERATION_BIND_DMA,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(1_100, 9),
+                inline_words: [0, 0],
+                descriptor: scratch_bind_descriptor,
+            },
+            Deadline::new(1_050, 9),
+        );
+        assert_eq!(bound.words[0], KernelStatus::Success as u64);
+        assert_eq!(bound.words[1], 1);
+        assert_eq!(bound.words[2], 0x9000_0000);
+        assert_eq!(bound.words[3], DEVICE_PAGE_SIZE);
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b011);
+
+        let exit = ExitOperationId::new(70).unwrap();
+        assert_eq!(
+            finish_production_device_lifecycle_revoke(
+                &mut owner,
+                objects.devices_mut(),
+                &mut endpoint_waits,
+                driver_device,
+                driver_process,
+                exit,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+
+        let unmapped = map_production_device_mmio(
+            &mut owner,
+            lifecycle.as_mut(),
+            &mut objects,
+            driver_process,
+            &scratch,
+            CapInvokeRequest {
+                target: scratch_device,
+                control: CapInvokeControl::new(
+                    DEVICE_OPERATION_UNMAP_MMIO,
+                    InvokeMode::Blocking,
+                    1,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [mapped.words[1], 0],
+                descriptor: RawHandle::INVALID,
+            },
+            Deadline::new(1_050, 9),
+        );
+        assert_eq!(unmapped.words[0], KernelStatus::Success as u64);
+        assert_eq!(unmapped.words[1], mapped.words[1]);
+        assert_eq!(unmapped.words[2], 0);
+        assert_eq!(unmapped.words[3], 0);
+        let closed = lifecycle
+            .observe_device_layout_reservation(driver_as, reservation)
+            .unwrap();
+        assert_eq!(
+            closed.to_result_words()[0],
+            MemoryControlDeviceLayoutPhase::Released as u64
+        );
+        assert_eq!(
+            finish_production_device_lifecycle_revoke(
+                &mut owner,
+                objects.devices_mut(),
+                &mut endpoint_waits,
+                driver_device,
+                driver_process,
+                exit,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+
+        let dma_attachment = objects
+            .devices()
+            .only_live_dma_attachment_for_test(driver_device)
+            .unwrap();
+        let dma = objects
+            .devices()
+            .live_dma_attachment(dma_attachment)
+            .unwrap();
+        let binding = objects.devices().binding(driver_device).unwrap();
+        let quiesce = DmaDeviceQuiesceReceipt::from_trusted_device_service(
+            driver_device,
+            binding.lease,
+            binding.lease_epoch,
+            dma.dma_binding.unwrap(),
+            dma.pin,
+            1,
+        )
+        .unwrap();
+        unmap_production_device_dma(&mut owner, &mut objects, dma_attachment, quiesce)
+            .expect("lifecycle DMA unmap must run while the generation owner is Idle");
+        assert_eq!(
+            objects
+                .devices()
+                .only_live_dma_attachment_for_test(driver_device),
+            Err(KernelStatus::StalePermit)
+        );
+
+        let (_, wakes) = begin_production_device_lifecycle_revoke(
+            &mut owner,
+            objects.devices_mut(),
+            &mut endpoint_waits,
+            driver_device,
+            driver_process,
+            exit,
+        )
+        .unwrap();
+        assert!(wakes.as_slice().is_empty());
+        finish_production_device_lifecycle_revoke(
+            &mut owner,
+            objects.devices_mut(),
+            &mut endpoint_waits,
+            driver_device,
+            driver_process,
+            exit,
+        )
+        .unwrap();
+        assert_eq!(
+            objects
+                .devices_mut()
+                .finish_driver_revoke(driver_process, exit)
+                .unwrap()
+                .device_count(),
+            1
+        );
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b011);
+        core::mem::forget(boot);
+        core::mem::forget(resident);
     }
 }

@@ -18,6 +18,7 @@ use shared::boot_private_handoff::{
 use shared::boot_private_handoff::{
     BootPrivateHandoffFunction, BOOT_PRIVATE_CONTROL_WINDOW_BASE, BOOT_PRIVATE_HANDOFF_EXTENSION,
 };
+use shared::kernel_abi::KernelStatus;
 
 use crate::lifecycle::BootGenerationId;
 
@@ -181,6 +182,78 @@ fn exchange_encoded_request(
     }
     BootPrivateHandoffPage::parse_digest_verified(&response).ok()?;
     Some(response)
+}
+
+/// Host-testable BindGeneration doorbell. The production RISC-V implementation is the single
+/// SBH1 Exchange; tests inject a correlating HiveBase stand-in. Neither implementation accepts an
+/// address, workspace or generation from the caller.
+pub(crate) trait BootPrivateBindExchange {
+    fn exchange(
+        &mut self,
+        request: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+    ) -> Option<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]>;
+}
+
+/// The only BindGeneration client: snapshot-derived request, one exchange, complete correlation.
+///
+/// The presented page must already have been copied out of the live mailbox. The doorbell reuses
+/// that mailbox, so a later response cannot reconstruct the SourcePresented snapshot.
+pub(crate) fn bind_inventory_generation(
+    presented: BootPrivateHandoffDigestVerifiedView<'_>,
+    generation: BootGenerationId,
+    exchange: &mut impl BootPrivateBindExchange,
+) -> Result<BootInventoryBoundReceipt, KernelStatus> {
+    let request = encode_bind_generation_request(presented, generation)
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    let response = exchange
+        .exchange(&request)
+        .ok_or(KernelStatus::ProviderDead)?;
+    let request_view = BootPrivateHandoffPage::parse_digest_verified(&request)
+        .map_err(|_| KernelStatus::InvalidDescriptor)?;
+    let response_view = BootPrivateHandoffPage::parse_digest_verified(&response)
+        .map_err(|_| KernelStatus::InvalidDescriptor)?;
+    BootInventoryBoundReceipt::from_private_response(presented, request_view, response_view)
+        .ok_or(KernelStatus::StalePermit)
+}
+
+/// The only Bound → Frozen client. `operation_digest` and `root_set_digest` must be the exact
+/// resident-set facts already committed to the ledger; this function does not mint them.
+pub(crate) fn freeze_inventory_generation(
+    bound: BootInventoryBoundReceipt,
+    operation_digest: [u8; 32],
+    root_set_digest: [u8; 32],
+    exchange: &mut impl BootPrivateBindExchange,
+) -> Result<BootInventoryFrozenReceipt, KernelStatus> {
+    let request = encode_terminal_request(
+        bound,
+        HandoffOperation::CommitMaterialized,
+        operation_digest,
+        root_set_digest,
+    )
+    .ok_or(KernelStatus::InvalidDescriptor)?;
+    let response = exchange
+        .exchange(&request)
+        .ok_or(KernelStatus::ProviderDead)?;
+    let request_view = BootPrivateHandoffPage::parse_digest_verified(&request)
+        .map_err(|_| KernelStatus::InvalidDescriptor)?;
+    let response_view = BootPrivateHandoffPage::parse_digest_verified(&response)
+        .map_err(|_| KernelStatus::InvalidDescriptor)?;
+    BootInventoryFrozenReceipt::from_private_response(bound, request_view, response_view)
+        .ok_or(KernelStatus::StalePermit)
+}
+
+/// Production BindGeneration transport. Defined only where the dedicated SBH1 mailbox exists.
+#[cfg(target_arch = "riscv64")]
+pub(crate) struct ProductionBootPrivateBindExchange;
+
+#[cfg(target_arch = "riscv64")]
+impl BootPrivateBindExchange for ProductionBootPrivateBindExchange {
+    fn exchange(
+        &mut self,
+        request: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+    ) -> Option<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]> {
+        exchange_encoded_request(request)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1389,6 +1389,27 @@ pub(crate) fn start_post_mm_root<
                 BootRootStartError::AuthorityRejected(status),
             ));
         }
+        // Arm before Process Live so Native cannot observe an unarmed Device handle. This does
+        // not open PLIC/IMSIC or the Device trap; it only consumes the generation WaitCore slot.
+        match devices.arm_interrupt_wait_source(endpoints.wait_core_mut(), device) {
+            Ok(_) | Err(KernelStatus::AlreadyCompleted) => {}
+            Err(status) => {
+                return Err(commit_terminal_failure(
+                    ledger,
+                    ledger_plan,
+                    lifecycle,
+                    endpoints,
+                    publication_permits,
+                    handoff,
+                    machine_facets,
+                    devices,
+                    table_abort,
+                    start_failure,
+                    &publication_records[..publication_record_count],
+                    BootRootStartError::AuthorityRejected(status),
+                ));
+            }
+        }
     }
 
     let mut committed_wakes = None;

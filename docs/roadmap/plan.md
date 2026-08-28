@@ -80,17 +80,24 @@ binding、后续故障证据和 C7 旧路径删除；**不表示 C1/C2 phase 被
 P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。任何新增 `ACTIVE`
 任务必须进入这个同一 batch，或先在本节原子重定义唯一边界。
 
-本 batch 内第三个可运行 root 不能绕过依赖顺序：完整 Native IPC wire 已完成；唯一
-generation-local Process/Buffer/Endpoint/Invocation/Reply/Wait/MemoryControl owner 的物理聚合、
-Endpoint Start/Send/Receive 与 MemoryControl v1 四项 formal production route 也已建立；但 ordinary
-boot 尚未产出可被这些 route 使用的 Active generation 与完整服务图。下一步由 BootGeneration
-transaction 把 owner 绑定到 exact generation，并建立正式 boot producer；随后把 SYSTEM MM 的
-Endpoint provider、root-pinned MemoryControl 与该 owner 在同一 lifecycle publication 中激活；
-最后 block driver 才能通过 MM
-Endpoint取得虚拟布局并使用 exact DeviceHandle 完成真实初始化后报告 Ready。只会 Ready 的 driver、
-synthetic Endpoint、零容量 object arena、boot-only layout handle、legacy PID bridge或第二套 dispatcher
-都不能作为阶段桥。这个次序只是 C3 production binding 的内部前置门，不重新打开已 phase-exit 的
-C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
+本 batch 内第三个可运行 root 不能绕过依赖顺序。完整 Native IPC wire、唯一
+generation-local Process/Buffer/Endpoint/Invocation/Reply/Wait/MemoryControl 聚合，以及
+BootGeneration begin/bind/materialize/PM-first/MM/post-MM/Device 的 production-shaped composite
+与 host closed loop 已经形成；但本轮审计确认这些新增 composite 在全仓仍只有 host test caller，
+`formal-c3` 仍在建立 bootstrap fact 后 fail closed，首次 MM Ready、Device trap、PLIC/VSEIP、
+真实 resident/device private gateway 与 driver Ready 均未接线。因此当前证据只能证明正式路径所需的
+状态机、原子顺序和所有权组合能够闭合，不能写成“正式 BootGeneration producer 已运行”或
+“第三个 root 已可用”。
+
+生产接线的下一道单一门仍是：在真实 raw BootGeneration entry 中取得唯一 runtime owner，使用真实
+SBH1 Bind/Frozen、resident backing/scrub、BootMonotonic 与预绑定 DMA control page，在同一 owner 上
+依序执行 `RootsMaterialized -> PM Live/Ready -> MM StartedNotReady/Ready -> post-MM root`；随后才把
+Device CapInvoke/interrupt route 与真实 driver artifact 一次开放。DMA Buffer 必须保存完整
+MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 BindDma 时重查 pin ledger，不能
+退化为只携带裸 `DmaPinId` 的别名。synthetic Endpoint、零容量 object arena、永久
+`ProviderDead` 的占位 control page、只会 Ready 的 driver、boot-only layout handle、legacy PID bridge或
+第二套 dispatcher 都不能作为阶段桥。这个次序只是 C3 production binding 的内部前置门，不重新打开
+已 phase-exit 的 C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
 
 验证按风险分层：
 
@@ -705,8 +712,8 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
     whole-owner引用。该 substrate 切片落地时 trap 只借用 lifecycle/wait/non-IPC object 三个 exact fields；
     后续已按相同不重叠借用原则增加 Endpoint 与 MemoryControl 窄 composite，没有增加 whole-owner accessor。
     当前build profile为
-    Endpoint 16×最多64 FIFO units、Invocation/Reply各64、publication permit 16、control Buffer
-    28×480 bytes、WaitSource 96、registration 512；这些只是需要machine-policy capacity preflight的
+    Endpoint 16×最多64 FIFO units、Invocation/Reply各64、publication permit 16、Buffer
+    28×480 bytes inline metadata、Device 4×最多16 attachments、WaitSource 100、registration 512；这些只是需要machine-policy capacity preflight的
     kernel资源上限，不是ABI或固定root拓扑。ordinary boot 仍不进入可供这些路由使用的 Active generation，
     因而 Endpoint/MemoryControl 继续 fail closed；正式 producer 必须与 immutable policy registry、IPC owner
     和 root initial handles 整图发布，不得用 synthetic activation 补一条半路由。
@@ -2397,8 +2404,142 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   不新增第二套authority。单条pending canonical request保证结构化失败重试复用exact operation；任何transport/
   digest/correlation/import invariant失配会quarantine整个Bound adapter，禁止带不确定外部effect继续。
   production boot aggregate将adapter与materializer/handoff置于同一发布标记，并要求
-  exact InventoryBound先与transaction source/blueprint全等且记录进D114 ledger；正式BootGeneration producer仍
-  未调用该初始化门，workspace charge与MM Candidate/首次Ready composite仍是后续门，故NORMAL继续fail closed。
+  exact InventoryBound先与transaction source/blueprint全等且记录进D114 ledger；正式BootGeneration producer
+  现已调用该初始化门（见下条），workspace charge与MM Candidate/首次Ready composite仍是后续门，故NORMAL继续fail closed。
+- **Progress（2026-08-27，formal BootGeneration producer begin/bind/init）**：唯一 production-shaped
+  producer 现从 digest-verified `SourcePresented` 快照派生 authenticity receipt 与 source lease，调用方
+  不能另供独立 lease。顺序固定为独立 bundle/semantic 验证 → `ledger.begin` 铸造 local `BootGenerationId` →
+  先把 presented page 拷出 mailbox 再 `BindGeneration` → `initialize_materializer` 记录 InventoryBound
+  并原地发布 materializer/resident/gateway。返回仍持有 source borrow 的 live transaction，供后续页复制；
+  capacity/Frozen/PM StartCommit 不在本切片。host 证据覆盖成功绑定、digest/policy 在 begin 前拒绝、
+  bind 失败使 generation Busy、错相关 Bound 响应、同一 owner 二次初始化。未把 producer 接入
+  `formal-c3`：该 binary 在 vsatp 后仍 `fail()`，且 `ProductionRuntimeAuthority` 仍在 legacy kernel
+  binary 的 `proc.rs`；此时接线会分裂 unique owner 或在无 trap/scheduler 时伪称启动完成。PLIC/IMSIC
+  与 Device trap 继续关闭。Device wait 若随 Frozen 发布，必须先把 `PRODUCTION_WAIT_SOURCES` 与
+  `ObjectAuthority::WaitObjectAccess` 纳入同一 owner 核算，不得先开中断路径。
+- **Progress（2026-08-27，production resident commit + Frozen）**：`commit_production_residents`
+  在已发布 materializer 上按 canonical 顺序走完 lifecycle/page capacity、object mint、backing/content、
+  launch draft 与 initial-handle staging，再 `commit_resident_receipts` 把 ledger 推到
+  `SourceReleasePending`。resident gateway/layout entropy/clock 由调用方注入，host 使用 fixture，
+  不把 production HiveBase backing 或 VU Clock 提前开放。`freeze_production_inventory` 是唯一
+  Bound→Frozen 客户端，只消费 ledger 已提交的 resident-set digest。host 证据覆盖成功进入
+  `RootsMaterialized`、未发布 materializer 拒绝 commit、无 resident set 拒绝 Frozen。未接线
+  `formal-c3`。Device trap/PLIC 继续关闭。
+- **Progress（2026-08-27，production PM-first StartCommit）**：`BootMachineFacetAuthority` 收进
+  `ProductionBootGenerationState`（随 `boot` 进入 unique owner，不在 `proc.rs` 再开一份）。
+  `commit_production_residents` 改为使用该内部 facet owner。`start_production_pm` 是 Frozen 后
+  唯一 PM StartCommit：preflight 全部完成后才发布 PM table/endpoint/facet 与 Process Live，
+  ledger `RootsMaterialized → Active`。host 证据覆盖 PM Live、Endpoint publication、facet
+  start-sequence、handoff/MemoryControl 仍为 Prepared、Frozen 前拒绝、重复 StartCommit 拒绝。
+  未调用 `start_mm`，未发布 PM Ready，未接线 `formal-c3`。Device trap/PLIC 继续关闭。
+- **Progress（2026-08-27，production PM Ready + MM StartCommit）**：`publish_production_boot_root_ready`
+  是 ordinary BootRoot Ready 的唯一 production 联合门：lifecycle 用 Live StartFact 做预检，ledger
+  提交 Ready 位并线性化 wait；SYSTEM MM 仍被该门排除。`start_production_mm` 在 PM Ready 之后才通过
+  ledger DAG，把 BootMemoryHandoff Armed 并把 materializer 推到 `MmStarted`；MemoryControl 保持
+  Prepared。host 证据覆盖 PM 未 Live 时 Ready/start 拒绝、PM 未 Ready 时 `DependencyNotReady`、
+  ordinary Ready 拒绝 MM、成功 Armed、MemoryControl 仍 Prepared、重复 start_mm 拒绝。未做 MM
+  Ready、未接线 `formal-c3`。Device trap/PLIC 继续关闭。
+- **Progress（2026-08-27，production MM Ready + MemoryControl Active）**：`commit_production_mm_ready`
+  是 Armed MM 上唯一的 first Ready 联合提交。live MM table 选出唯一 BootMemoryHandoff；identity 仍来自
+  lifecycle StartFact。kernel-private `ProductionBootMemoryImportGateway` 只提交所有权事实，不把 registry
+  写入 MM 地址空间；HiveBase scrub 仍由调用方注入的 resident gateway 承担。顺序固定为关闭 window/scrub →
+  import commit → materializer Retired → handoff Committed → MemoryControl Active → ledger Ready。host
+  证据覆盖 Armed 前 lost-success 为 WrongState、PM 不能走 MM Ready、零 digest 拒绝、成功 Active 且
+  `ready_mask=0b11`、lost-success 等值观察、ordinary Ready 仍拒绝 MM、Retired 后重复 first-commit 拒绝。
+  未接线 `formal-c3` / production trap first-commit。Device trap/PLIC 继续关闭。
+- **Progress（2026-08-27，production post-MM Device root StartCommit）**：`start_production_post_mm_root`
+  是 MM Ready / materializer Retired 后唯一的 production post-MM StartCommit。ABI 只接受 PM table 已解析
+  的 exact StartPermit；ledger DAG 要求 MM Ready。成功时把 BootReserved Device 原地激活为 Live，发布
+  driver Endpoint/facet 与 Process，`requires_device_reclaim` 进入 D90。host 证据覆盖 Frozen 后未 Active
+  拒绝、MM 未 Ready 时 `DependencyNotReady`、成功 `started_mask=0b111` 且 `ready_mask` 仍为 `0b011`、
+  Device binding Live、重复 StartCommit 拒绝。未调用 ordinary Ready，未做 MM layout/MapMmio，未接线
+  `formal-c3`。Device trap/PLIC 继续关闭。
+- **Progress（2026-08-27，production SOSMMDLY layout via MM Endpoint）**：三 root production fixture 现为
+  MM 发布 DeviceLayout provider Endpoint、为 block driver 安装指向该 provider 的 client。
+  `project_production_mm_device_layout` 是 MM Ready 后唯一的 kernel 投影入口：只接受 MM live table
+  的 unique MemoryControl，并要求 ledger Active fact；禁止把 MM 自己的 AddressSpace 当 target。
+  host 证据覆盖 driver 不能直接 Project、SOSMMDLY Reserve Start/Receive 成功、投影后 Observe 为
+  `DeviceReserved`、Reply 带回 reservation/GVA、`ready_mask` 仍为 `0b011`。未做 MapMmio、未 Ready
+  driver、未接线 `formal-c3`。Device trap/PLIC 继续关闭。
+- **Progress（2026-08-27，production DeviceHandle MapMmio from layout reservation）**：三 root
+  production Device 现进入 `ObjectAuthority`（1 attachment），StartCommit 的 gateway session 与
+  ledger operation namespace 收进 `DeviceGenerationOwner`。`map_production_device_mmio` 是该 owner
+  上唯一的 Device v1 MapMmio 入口：descriptor 必须引用已投影的 exact reservation，成功后 layout
+  Observe 为 `DeviceLive`。host 证据覆盖 SOSMMDLY 投影后 MapMmio 成功 echo mapping key/GVA、
+  `ready_mask` 仍为 `0b011`。未开 Device trap、未做 DMA/interrupt、未 Ready driver、未接线
+  `formal-c3`。
+- **Progress（2026-08-27，production Device interrupt WaitSource）**：post-MM Device StartCommit
+  在 `activate_boot_reserved_device` 成功后、Process Live 前 arm 唯一 interrupt WaitSource；
+  等值 `AlreadyCompleted` 视为 lost-success，其它错误 terminal-fail 该 root。
+  `PRODUCTION_WAIT_SOURCES` 现为 Endpoint + Invocation + non-PM StartPermit + Device 槽；
+  `ObjectAuthority::WaitObjectAccess` 只把 `HandleType::Device` 交给
+  `interrupt_wait_source`，控制 Buffer 仍结构化拒绝。三 root fixture 的 Device grant 现含
+  CONTROL；host 证据覆盖 Frozen/BootReserved wait 为 `StalePermit`、Live 后无 CONTROL 的 InterruptPending 为
+  `OperationDenied`、有 CONTROL 解析到同一 source、MapMmio 后 source 仍在、`ready_mask`
+  仍为 `0b011`。未开 Device trap/PLIC、未做 DMA pin/bind、未 Ready driver、未接线
+  `formal-c3`。
+- **Progress（2026-08-27，production-shaped MM-backed DMA pin/bind；2026-08-28审计修正）**：Buffer arena 现区分 control
+  snapshot 与 DMA window；后者保存完整 `PinnedDmaBufferReceipt`，绑定 exact MemoryObject window、
+  custodian、Workspace、SecurityScope、kind、方向与 live `DmaPinId`，不能当 descriptor bytes 读。
+  mint 与每次 BindDma 都必须把该完整 observation 与当前 pin ledger 全等复核，不能只检查非零 pin id。
+  `DeviceGenerationOwner` 把 DMA private transport 与 operation namespace 拆成可同时
+  借用的 view，从而在同一 owner 上跑 `pin_dma_buffer` 与 Device v1 BindDma。三 root
+  production fixture 绑定 generation-local DMA control page；host 证据覆盖 SYSTEM MM
+  bounce pin、`Buffer.BindDma` 投影、BindDma 成功 echo、control Buffer 拒绝充当 DMA
+  window、`ready_mask` 仍为 `0b011`。未开 Device trap/PLIC、未做 interrupt delivery、
+  未 Ready driver、未接线 `formal-c3`。
+- **Progress（2026-08-27，production interrupt claim delivery/ack）**：三 root production
+  Device 的 WaitSource 现由 generation owner 经 private function 22 读入 HS claim，把
+  claim sequence 发布为 `InterruptPending` ReadinessSeq；Native AcknowledgeInterrupt
+  只接受 Blocking + word0=observed sequence + 零 deadline，不要求 CONTROL grant 仍有效，
+  经 function 23 complete 后只清 level。host 证据覆盖 Live 后 ack-before-claim 为
+  `StalePermit`、publish 后 snapshot `(1, InterruptPending)`、等值重读 already_published、
+  ack 成功 echo sequence 且 snapshot `(1, 0)`、`ready_mask` 仍为 `0b011`。未开 Device
+  trap/PLIC/VSEIP、未 Ready driver、未接线 `formal-c3`。
+- **Progress（2026-08-27，production Device stop/reset WaitSource teardown）**：post-MM
+  Device Live 后，`begin_production_device_lifecycle_revoke` 在同一 generation owner 上
+  发布 Terminal 并 BeginRevoke；`finish_production_device_lifecycle_revoke` 是 function 24
+  的唯一 production 客户端，成功后销毁 WaitSource、facet 回到 Unarmed、Device Revoked。
+  host 证据覆盖 finish-before-begin 为 `StalePermit`、Terminal snapshot
+  `(u64::MAX, Terminal)`、Closing 后面 Native ack 为 `ProviderDead`、finish 后 source
+  `StaleHandle`、InterruptPending resolve 为 `UnsupportedOperation`、D90
+  `finish_driver_revoke` 计 1、`ready_mask` 仍为 `0b011`。未开 Device trap/PLIC、未 Ready
+  driver、未接线 `formal-c3`。Live MMIO/DMA 仍须先 unmap，不能跳过 attachment 闭包。
+- **Progress（2026-08-27，DeviceGenerationOwner unique-bind mechanism；2026-08-28审计修正）**：host
+  production-shaped 闭环中同一 BootGeneration 只有一个 `DeviceGenerationOwnerSlot`。post-MM Device Live 之后，
+  `bind_production_device_generation_owner` 把 ledger 签发的唯一 operation namespace 与
+  StartCommit 已用过的 gateway session 连同 generation-local DMA control page 一次性移入
+  该槽；第二次 bind 为 `AlreadyCompleted`。MapMmio/DMA/interrupt/stop 复合体从
+  该槽取 owner，不再在 StartCommit 之后另构一份。审计删除了曾拟放入
+  `ProductionRuntimeAuthority` 的永久 `ProviderDead` DMA page/owner 占位字段：一次性 owner 只能
+  接受真实 BootGeneration 预绑定 control page，不能先绑定假页再期待未来替换。host 证据覆盖 Live 后
+  slot bound、二次 bind 拒绝、`ready_mask` 仍为
+  `0b011`。未开 Device trap/PLIC、未 Ready driver、未接线 `formal-c3`。
+- **Progress（2026-08-27，production-shaped post-MM StartCommit consumes Device owner）**：
+  `start_production_post_mm_root` 现为 unique bind 的生产调用方。vacant 槽要求 issued
+  operations、gateway session 与 DMA control page 均在；失败（WrongPhase/
+  DependencyNotReady）不 take。首次 Live 成功后不可失败移入 slot。已 bound 的后续
+  StartCommit 从 owner 取出同一 operation/session，不再接受第二份 namespace；同 root
+  重复仍是 ledger `RootAlreadyStarted`。MapMmio/DMA/interrupt/stop 只从该槽
+  `get_mut`。host 证据覆盖失败后 vacant、成功后 issued token 为空、二次 bind
+  `AlreadyCompleted`、`ready_mask` 仍为 `0b011`。未开 Device trap/PLIC、未 Ready
+  driver、未接线 `formal-c3`。Live MMIO/DMA 仍须先 unmap。
+- **Progress（2026-08-27，production Live MMIO/DMA unmap before stop）**：BeginRevoke 会把
+  generation transport journal 占成 Stop 直到 function 24，因此 Native UnmapMmio 与
+  lifecycle DMA unmap 必须在 Idle 时、BeginRevoke 之前完成；function 24 仍要求
+  attachment ledger 为空。Native UnmapMmio 走同一 `map_production_device_mmio`
+  dispatch；DMA 解绑不是 VU UnbindDma，而是 `unmap_production_device_dma`。host 证据
+  覆盖 MapMmio+BindDma 后 function 24 为 `StalePermit`、UnmapMmio echo mapping key 且
+  Observe 为 `Released`、仍留 DMA 时 function 24 拒绝、unmap 后 begin/function 24/
+  `finish_driver_revoke` 成功、`ready_mask` 仍为 `0b011`。未开 Device trap/PLIC、未 Ready
+  driver、未接线 `formal-c3`。真实 production DMA page 与 generation owner 仍未接入聚合体。
+
+- **Audit correction（2026-08-28，production reachability）**：本节 2026-08-27 新增的
+  begin/bind/resident/PM/MM/post-MM/Device composite 均已通过 host closed loop，但全仓 caller 审计只发现
+  `boot_generation.rs` 测试调用；它们尚不是 `formal-c3` 或 legacy NORMAL 的可达 producer。进度文字中的
+  “production”只表示输入、身份与事务形状按最终生产契约构造，不表示运行时已接线。正式接线必须同时
+  消除 caller-injected fixture gateway/entropy/clock/control page，改从唯一 runtime owner 与真实 machine
+  facet取得，不能逐项开放或用假 global/占位 page 过渡。
 - **Progress（2026-08-27，formal BootMonotonic internal source）**：M1固定
   `ClockEpoch = checked_u32(durable boot_attempt)`，复用HiveBase已经通过boot-control WRITE+FLUSH提交的
   machine-generation序列，不新增clock counter、SBI function或wire字段。`u32::MAX`是最后可启动attempt；
@@ -2560,6 +2701,10 @@ C1/C2 mechanism，也不要求把整个 C7 cutover 拆成兼容双轨。
   preflight + infallible commit消费遗留claim、detach route并生成Released tombstone。host测试覆盖Terminal重试、
   普通claim不可接续、function 24脏回复、Native ack关闭和source generation推进；formal host/cross/ELF/debt门
   通过。真实platform backend、BootGeneration owner publication和trap cutover完成前function 22–24继续fail closed。
+  Device 独立机制到此结束；后续 host composite 已让 `PRODUCTION_WAIT_SOURCES` 计入四个 Device
+  WaitSource，并使 `ObjectAuthority` 委派 exact Device wait，但 `DeviceGenerationOwner` 仍不是
+  `ProductionRuntimeAuthority` 字段。真实预绑定 DMA control page、Frozen generation owner与初始
+  Device handle必须整提交时一次收口，不能单独开放 PLIC/IMSIC 或 Device trap。
 - **Progress（2026-08-27，SYSTEM MM最终private registry Candidate）**：shared verifier现把通过canonical
   stream校验的header/root/object/page投影为不含borrow/capability的owned records，并新增root/object/page
   跨记录identity、range、source/content policy、resident uniqueness与namespace high-water闭环。SYSTEM MM

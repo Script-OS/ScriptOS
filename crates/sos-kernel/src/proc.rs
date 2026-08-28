@@ -574,22 +574,29 @@ const PRODUCTION_INVOCATIONS_PER_THREAD: usize = 2;
 const PRODUCTION_INVOCATIONS: usize = MAX_THREADS * PRODUCTION_INVOCATIONS_PER_THREAD;
 const PRODUCTION_REPLIES: usize = PRODUCTION_INVOCATIONS;
 const PRODUCTION_PUBLICATION_PERMITS: usize = PRODUCTION_ENDPOINTS;
-const PRODUCTION_CONTROL_BUFFERS: usize = MAX_PROCS * 2;
+const PRODUCTION_BUFFERS: usize = MAX_PROCS * 2;
 const PRODUCTION_CONTROL_BUFFER_BYTES: usize = PROCESS_CONTROL_BUFFER_MAX_BYTES as usize;
+const PRODUCTION_DEVICES: usize = 4;
+const PRODUCTION_DEVICE_ATTACHMENTS: usize = 16;
 const PRODUCTION_WAIT_SOURCES: usize =
-    PRODUCTION_ENDPOINTS + PRODUCTION_INVOCATIONS + MAX_BOOT_ROOTS;
+    PRODUCTION_ENDPOINTS + PRODUCTION_INVOCATIONS + MAX_BOOT_ROOTS + PRODUCTION_DEVICES;
 const PRODUCTION_WAIT_REGISTRATIONS: usize = MAX_THREADS * MAX_WAIT_SPECS as usize;
 
 /// 生产 WaitCore 实例类型（trap.rs formal dispatcher 的参数类型）。每个 Endpoint、
-/// Invocation 与 non-PM root StartPermit 都从同一 source arena 取号；每个 Thread 最多
-/// 同时登记 ABI v4 的 `MAX_WAIT_SPECS` 个 source。
+/// Invocation、non-PM root StartPermit 与 Device interrupt WaitSource 都从同一
+/// source arena 取号；每个 Thread 最多同时登记 ABI v4 的 `MAX_WAIT_SPECS` 个 source。
 pub type ProductionWaitCore =
     WaitCore<MAX_THREADS, PRODUCTION_WAIT_SOURCES, PRODUCTION_WAIT_REGISTRATIONS>;
 
-/// Buffer/Device/DMA 的 generation-local 非 IPC object authority。Buffer 是 bounded
-/// immutable control plane object，不代表 MM-backed payload data plane。
-type ProductionObjects =
-    ObjectAuthority<PRODUCTION_CONTROL_BUFFERS, PRODUCTION_CONTROL_BUFFER_BYTES>;
+/// Buffer/Device/DMA 的 generation-local 非 IPC object authority。Buffer slot either owns an
+/// immutable control snapshot or projects an exact live MM-backed DMA window; the inline arena
+/// never stores bulk payload pages.
+type ProductionObjects = ObjectAuthority<
+    PRODUCTION_BUFFERS,
+    PRODUCTION_CONTROL_BUFFER_BYTES,
+    PRODUCTION_DEVICES,
+    PRODUCTION_DEVICE_ATTACHMENTS,
+>;
 type ProductionEndpoints = EndpointArena<PRODUCTION_ENDPOINTS, PRODUCTION_ENDPOINT_QUEUE_UNITS>;
 type ProductionInvocations = InvocationArena<PRODUCTION_INVOCATIONS>;
 type ProductionReplies = ReplyArena<PRODUCTION_REPLIES>;
@@ -603,6 +610,7 @@ type ProductionPublicationPermits = PublicationPermitArena<PRODUCTION_PUBLICATIO
 /// 本聚合体中各存在一份。聚合体没有全对象访问器：trap/composite 只能取得所需的
 /// exact disjoint field，避免一个 ambient `&mut ProductionRuntimeAuthority` 与 caller
 /// HandleTable、publication 或另一个 authority 借用重叠。
+///
 #[allow(dead_code)]
 struct ProductionRuntimeAuthority {
     lifecycle: ProductionLifeAuthority,

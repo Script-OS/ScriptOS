@@ -689,6 +689,10 @@ pub struct PinnedDmaBufferReceipt {
 }
 
 impl PinnedDmaBufferReceipt {
+    pub(crate) const fn pin(self) -> DmaPinId {
+        self.pin
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) const fn from_mm_pin_authority(
         pin: DmaPinId,
@@ -2471,8 +2475,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         Ok(source)
     }
 
-    /// Internal typed-object resolver retained for the final atomic wait cutover. The production
-    /// ObjectAuthority does not delegate Device WaitObjectAccess to this method yet.
+    /// Typed-object resolver for the Device interrupt WaitSource. Production
+    /// `ObjectAuthority::WaitObjectAccess` delegates Device to this method. Native Device
+    /// trap/PLIC remain closed.
     pub(crate) fn interrupt_wait_source(
         &self,
         device: ObjectRef,
@@ -3400,6 +3405,27 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         attachment.unmap_operation = Some(operation);
         self.attachments[slot] = AttachmentSlot::LiveMmio(attachment);
         Ok(operation)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn only_live_dma_attachment_for_test(
+        &self,
+        device: ObjectRef,
+    ) -> Result<DeviceAttachmentId, KernelStatus> {
+        let _ = self.locate_active(device)?;
+        let mut found = None;
+        for attachment in &self.attachments {
+            let AttachmentSlot::LiveDma(value) = attachment else {
+                continue;
+            };
+            if value.device != device {
+                continue;
+            }
+            if found.replace(value.id).is_some() {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        found.ok_or(KernelStatus::StalePermit)
     }
 
     pub(crate) fn live_dma_attachment(

@@ -8,6 +8,7 @@
 
 use crate::{
     capability::{map_grant_use_error, HandleTable, ObjectAccess, ObjectRef, BUFFER_READ},
+    device::PinnedDmaBufferReceipt,
     lifecycle::{
         ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority, StartFact,
     },
@@ -20,14 +21,19 @@ use shared::kernel_abi::{
 };
 
 #[derive(Clone, Copy)]
+enum BufferContents<const BYTES: usize> {
+    Control { bytes: [u8; BYTES], len: usize },
+    DmaWindow { receipt: PinnedDmaBufferReceipt },
+}
+
+#[derive(Clone, Copy)]
 enum BufferSlot<const BYTES: usize> {
     Vacant {
         next_generation: u32,
     },
     Live {
         generation: u32,
-        bytes: [u8; BYTES],
-        len: usize,
+        contents: BufferContents<BYTES>,
         references: u32,
         revocation: RevocationStamp,
         terminal_revoked: bool,
@@ -238,13 +244,68 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             .ok_or(KernelStatus::ResourceExhausted)?;
         self.slots[slot] = BufferSlot::Live {
             generation,
-            bytes: owned,
-            len: bytes.len(),
+            contents: BufferContents::Control {
+                bytes: owned,
+                len: bytes.len(),
+            },
             references: 1,
             revocation,
             terminal_revoked: false,
         };
         Ok(object)
+    }
+
+    /// Associate a live SYSTEM MM pin with a Buffer object. This is not a control snapshot and
+    /// cannot be read as descriptor bytes; BindDma live-resolves the pin instead of trusting bytes.
+    pub(crate) fn create_dma_window(
+        &mut self,
+        receipt: PinnedDmaBufferReceipt,
+    ) -> Result<ObjectRef, KernelStatus> {
+        let slot = self
+            .slots
+            .iter()
+            .position(|slot| matches!(slot, BufferSlot::Vacant { .. }))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let generation = match self.slots[slot] {
+            BufferSlot::Vacant { next_generation } => next_generation,
+            BufferSlot::Live { .. } | BufferSlot::Retired => unreachable!(),
+        };
+        let object = ObjectRef::new(HandleType::Buffer, slot as u32, generation)
+            .expect("live Buffer generation must be non-zero");
+        let revocation = RawHandle::new(object.slot, object.generation, object.kind)
+            .map(|handle| RevocationStamp::new(handle.raw(), 1))
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        self.slots[slot] = BufferSlot::Live {
+            generation,
+            contents: BufferContents::DmaWindow { receipt },
+            references: 1,
+            revocation,
+            terminal_revoked: false,
+        };
+        Ok(object)
+    }
+
+    pub(crate) fn dma_window_receipt(
+        &self,
+        object: ObjectRef,
+    ) -> Result<PinnedDmaBufferReceipt, KernelStatus> {
+        let slot = self.locate(object)?;
+        match self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::DmaWindow { receipt },
+                terminal_revoked: false,
+                ..
+            } => Ok(receipt),
+            BufferSlot::Live {
+                terminal_revoked: true,
+                ..
+            } => Err(KernelStatus::OperationDenied),
+            BufferSlot::Live {
+                contents: BufferContents::Control { .. },
+                ..
+            } => Err(KernelStatus::WrongHandleType),
+            BufferSlot::Vacant { .. } | BufferSlot::Retired => unreachable!(),
+        }
     }
 
     #[cfg(test)]
@@ -317,14 +378,16 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         let (generation, destroy) = match &mut self.slots[slot] {
             BufferSlot::Live {
                 generation,
-                bytes,
+                contents,
                 references,
                 ..
             } => {
                 assert!(*references != 0, "live Buffer cannot have zero references");
                 *references -= 1;
                 if *references == 0 {
-                    bytes.fill(0);
+                    if let BufferContents::Control { bytes, .. } = contents {
+                        bytes.fill(0);
+                    }
                 }
                 (*generation, *references == 0)
             }
@@ -364,10 +427,15 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
         let slot = self.locate(object)?;
         match self.slots[slot] {
             BufferSlot::Live {
-                len,
+                contents: BufferContents::Control { len, .. },
                 terminal_revoked: false,
                 ..
             } => Ok(len),
+            BufferSlot::Live {
+                contents: BufferContents::DmaWindow { .. },
+                terminal_revoked: false,
+                ..
+            } => Err(KernelStatus::WrongHandleType),
             BufferSlot::Live {
                 terminal_revoked: true,
                 ..
@@ -380,8 +448,7 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
         let slot = self.locate(object)?;
         match &self.slots[slot] {
             BufferSlot::Live {
-                bytes,
-                len,
+                contents: BufferContents::Control { bytes, len, .. },
                 terminal_revoked: false,
                 ..
             } => {
@@ -391,6 +458,11 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
                 output.copy_from_slice(&bytes[..output.len()]);
                 Ok(())
             }
+            BufferSlot::Live {
+                contents: BufferContents::DmaWindow { .. },
+                terminal_revoked: false,
+                ..
+            } => Err(KernelStatus::WrongHandleType),
             BufferSlot::Live {
                 terminal_revoked: true,
                 ..
