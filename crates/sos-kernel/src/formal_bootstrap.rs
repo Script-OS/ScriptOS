@@ -15,7 +15,8 @@ use shared::boot_kernel::{
 };
 use shared::boot_private_handoff::{
     BootPrivateHandoffError, BootPrivateHandoffPage, HandoffOperation, HandoffOwner, HandoffStatus,
-    BOOT_PRIVATE_CONTROL_WINDOW_BASE, BOOT_PRIVATE_HANDOFF_PAGE_BYTES,
+    BOOT_PRIVATE_CONTROL_SCRATCH_BASE, BOOT_PRIVATE_CONTROL_WINDOW_BASE,
+    BOOT_PRIVATE_DMA_CONTROL_BASE, BOOT_PRIVATE_DMA_CONTROL_BYTES, BOOT_PRIVATE_HANDOFF_PAGE_BYTES,
     BOOT_PRIVATE_SOURCE_WINDOW_BASE, BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES,
 };
 
@@ -471,7 +472,8 @@ pub fn prepare_formal_bootstrap<'source>(
         &mut range_count,
         BootstrapMappingRange {
             start: BOOT_PRIVATE_CONTROL_WINDOW_BASE,
-            bytes: KERNEL_PAGE_BYTES,
+            bytes: BOOT_PRIVATE_DMA_CONTROL_BASE + BOOT_PRIVATE_DMA_CONTROL_BYTES
+                - BOOT_PRIVATE_CONTROL_WINDOW_BASE,
             pte_flags: PTE_V | PTE_R | PTE_W | PTE_A | PTE_D,
         },
     )?;
@@ -885,6 +887,24 @@ mod tests {
         assert_eq!(
             leaf(&arena, 0x7000_0000, BOOT_PRIVATE_CONTROL_WINDOW_BASE) & (PTE_R | PTE_W | PTE_U),
             PTE_R | PTE_W
+        );
+        assert_eq!(
+            leaf(&arena, 0x7000_0000, BOOT_PRIVATE_CONTROL_SCRATCH_BASE)
+                & (PTE_R | PTE_W | PTE_X | PTE_U),
+            PTE_R | PTE_W
+        );
+        assert_eq!(
+            leaf(&arena, 0x7000_0000, BOOT_PRIVATE_DMA_CONTROL_BASE)
+                & (PTE_R | PTE_W | PTE_X | PTE_U),
+            PTE_R | PTE_W
+        );
+        assert_eq!(
+            leaf(
+                &arena,
+                0x7000_0000,
+                BOOT_PRIVATE_DMA_CONTROL_BASE + BOOT_PRIVATE_DMA_CONTROL_BYTES,
+            ),
+            0
         );
     }
 

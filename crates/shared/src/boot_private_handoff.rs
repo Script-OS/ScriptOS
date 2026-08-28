@@ -31,6 +31,12 @@ pub const BOOT_PRIVATE_CONTROL_BACKING_BYTES: u64 = 2 * 1024 * 1024;
 pub const BOOT_PRIVATE_CONTROL_SCRATCH_BASE: u64 =
     BOOT_PRIVATE_CONTROL_WINDOW_BASE + BOOT_PRIVATE_HANDOFF_PAGE_BYTES as u64;
 pub const BOOT_PRIVATE_CONTROL_SCRATCH_BYTES: u64 = BOOT_PRIVATE_HANDOFF_PAGE_BYTES as u64;
+/// Generation-local DMA transport page. It is the third page in the same kernel-only control
+/// backing, disjoint from both the handoff mailbox and resident import scratch page. Its address
+/// is a machine-profile fact, never a Native ABI field or caller-selected pointer.
+pub const BOOT_PRIVATE_DMA_CONTROL_BASE: u64 =
+    BOOT_PRIVATE_CONTROL_SCRATCH_BASE + BOOT_PRIVATE_CONTROL_SCRATCH_BYTES;
+pub const BOOT_PRIVATE_DMA_CONTROL_BYTES: u64 = BOOT_PRIVATE_HANDOFF_PAGE_BYTES as u64;
 /// QEMU M1 formal-kernel resident arena. These are machine-profile placement facts rather than
 /// Native ABI addresses; HiveBase retains every host-physical address and whole-extent lease
 /// behind this guest-physical view.
@@ -58,6 +64,10 @@ const _: () = {
     );
     assert!(
         BOOT_PRIVATE_CONTROL_SCRATCH_BASE + BOOT_PRIVATE_CONTROL_SCRATCH_BYTES
+            == BOOT_PRIVATE_DMA_CONTROL_BASE
+    );
+    assert!(
+        BOOT_PRIVATE_DMA_CONTROL_BASE + BOOT_PRIVATE_DMA_CONTROL_BYTES
             <= BOOT_PRIVATE_CONTROL_WINDOW_BASE + BOOT_PRIVATE_CONTROL_BACKING_BYTES
     );
     assert!(BOOT_PRIVATE_RESIDENT_ARENA_BASE % BOOT_PRIVATE_CONTROL_BACKING_BYTES == 0);

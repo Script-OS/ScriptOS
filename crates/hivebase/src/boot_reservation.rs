@@ -882,6 +882,49 @@ impl BootHandoffPageReservation {
         Ok(())
     }
 
+    /// Snapshot the one pre-bound DMA transport page. The caller cannot select an address and no
+    /// borrowed view escapes the stopped formal-kernel exchange.
+    pub(crate) fn read_dma_control_into(
+        &self,
+        destination: &mut [u8; shared::device_gateway::DMA_CONTROL_PAGE_BYTES],
+    ) -> Result<(), BootReservationError> {
+        const OFFSET: usize = 2 * BOOT_HANDOFF_PAGE_BYTES;
+        let backing = self.mapping_backing()?;
+        if backing.backing_bytes() < OFFSET + shared::device_gateway::DMA_CONTROL_PAGE_BYTES {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        handoff_full_fence();
+        for (offset, byte) in destination.iter_mut().enumerate() {
+            // SAFETY: the live control lease covers this exact third page; the trap has stopped
+            // its sole guest writer and volatile access avoids aliased Rust references.
+            *byte = unsafe { self.cpu_base.as_ptr().add(OFFSET + offset).read_volatile() };
+        }
+        Ok(())
+    }
+
+    /// Publish one complete DMA response page. Partial writes and arbitrary offsets are absent.
+    pub(crate) fn write_dma_control_from(
+        &mut self,
+        source: &[u8; shared::device_gateway::DMA_CONTROL_PAGE_BYTES],
+    ) -> Result<(), BootReservationError> {
+        const OFFSET: usize = 2 * BOOT_HANDOFF_PAGE_BYTES;
+        let backing = self.mapping_backing()?;
+        if backing.backing_bytes() < OFFSET + shared::device_gateway::DMA_CONTROL_PAGE_BYTES {
+            return Err(BootReservationError::BackingAuthorityMismatch);
+        }
+        for (offset, byte) in source.iter().copied().enumerate() {
+            // SAFETY: identical exact third-page ownership proof to `read_dma_control_into`.
+            unsafe {
+                self.cpu_base
+                    .as_ptr()
+                    .add(OFFSET + offset)
+                    .write_volatile(byte)
+            };
+        }
+        handoff_full_fence();
+        Ok(())
+    }
+
     pub(crate) fn mapping_backing(
         &self,
     ) -> Result<BootHandoffControlBacking, BootReservationError> {

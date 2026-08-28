@@ -15,8 +15,8 @@ use shared::boot_private_handoff::{
     BootPrivateHandoffPage, BootPrivateHandoffParts, HandoffOperation, HandoffOwner, HandoffStatus,
     BOOT_PRIVATE_CONTROL_BACKING_BYTES, BOOT_PRIVATE_CONTROL_WINDOW_BASE,
     BOOT_PRIVATE_HANDOFF_PAGE_BYTES, BOOT_PRIVATE_RESIDENT_ARENA_BASE,
-    BOOT_PRIVATE_RESIDENT_ARENA_BYTES, BOOT_PRIVATE_SOURCE_WINDOW_BASE,
-    BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES,
+    BOOT_PRIVATE_RESIDENT_ARENA_BYTES, BOOT_PRIVATE_RESIDENT_PAGE_BYTES,
+    BOOT_PRIVATE_SOURCE_WINDOW_BASE, BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES,
 };
 #[cfg(target_arch = "riscv64")]
 use shared::boot_resident_gateway::{
@@ -24,6 +24,11 @@ use shared::boot_resident_gateway::{
     BOOT_RESIDENT_GATEWAY_PAGE_BYTES,
 };
 use shared::device_gateway::WorkspaceResourceIdentity;
+#[cfg(target_arch = "riscv64")]
+use shared::device_gateway::{
+    DeviceGatewayFunction, DmaDeviceAddress, DmaDeviceBindingId, DmaDirection, DmaIsolation,
+    PinnedDmaKind, DMA_CONTROL_PAGE_BYTES,
+};
 
 use crate::boot_kernel::{
     BootKernelTrapFrame, KernelBootstrapExecutionRecord, PreparedKernelHandoff,
@@ -39,7 +44,11 @@ use crate::boot_resident_gateway::{
 };
 use crate::boot_store::{BootSourceLeaseAuthority, BootSourcePresentation};
 #[cfg(target_arch = "riscv64")]
-use crate::device::MmioApertureAuthority;
+use crate::device::{
+    DeviceAuthorityError, DmaBackingPinAuthority, DmaControlPageBackend, DmaDeviceBindingAuthority,
+    DmaDeviceBindingBackend, MmioApertureAuthority, ResolvedDmaDeviceBacking,
+    ResolvedDmaDeviceLease,
+};
 #[cfg(target_arch = "riscv64")]
 use crate::device_gstage::{BootWorkspaceGStageOwner, BOOT_DEVICE_APERTURE_SLOTS};
 use crate::platform::{
@@ -79,6 +88,12 @@ const RESIDENT_MID_INDEX: usize =
 const RESIDENT_LEAF_COUNT: usize = BOOT_PRIVATE_RESIDENT_ARENA_BYTES as usize / MEGAPAGE_BYTES;
 const SOURCE_LEAF_CEILING: usize =
     BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES as usize / MEGAPAGE_BYTES;
+#[cfg(target_arch = "riscv64")]
+const BOOT_DMA_BACKING_SLOTS: usize = 16;
+#[cfg(target_arch = "riscv64")]
+const BOOT_DMA_WORKSPACE_SLOTS: usize = 1;
+#[cfg(target_arch = "riscv64")]
+const BOOT_DMA_BINDING_SLOTS: usize = 16;
 
 const _: () = {
     assert!(core::mem::size_of::<usize>() == 8);
@@ -778,7 +793,115 @@ pub(crate) struct BootPrivateHandoffOwner {
     source: BootSourceLeaseAuthority,
     session: BootPrivateSession,
     resident_ledger: ProductionBootResidentLedgerLease,
+    dma_backings: DmaBackingPinAuthority<BOOT_DMA_BACKING_SLOTS, BOOT_DMA_WORKSPACE_SLOTS>,
+    dma_bindings: DmaDeviceBindingAuthority<BOOT_DMA_BINDING_SLOTS>,
     kernel: KernelBootstrapExecutionRecord,
+}
+
+#[cfg(target_arch = "riscv64")]
+struct BootPrivateDmaControl<'a> {
+    page: &'a mut BootHandoffPageReservation,
+}
+
+#[cfg(target_arch = "riscv64")]
+impl DmaControlPageBackend for BootPrivateDmaControl<'_> {
+    fn read_page(
+        &self,
+        page: &mut [u8; DMA_CONTROL_PAGE_BYTES],
+    ) -> Result<(), DeviceAuthorityError> {
+        self.page
+            .read_dma_control_into(page)
+            .map_err(|_| DeviceAuthorityError::WrongState)
+    }
+
+    fn write_page(
+        &mut self,
+        page: &[u8; DMA_CONTROL_PAGE_BYTES],
+    ) -> Result<(), DeviceAuthorityError> {
+        self.page
+            .write_dma_control_from(page)
+            .map_err(|_| DeviceAuthorityError::WrongState)
+    }
+}
+
+/// M1 no-IOMMU backend for the exact formal resident arena. Physical pin ownership remains in the
+/// resident ledger; this stateless adapter only converts an already-pinned, contiguous private
+/// bounce subrange into the device-visible address used by that one binding generation.
+#[cfg(target_arch = "riscv64")]
+struct BootPrivateNoIommuDmaBackend {
+    resident: BootResidentArenaBacking,
+}
+
+#[cfg(target_arch = "riscv64")]
+impl DmaDeviceBindingBackend for BootPrivateNoIommuDmaBackend {
+    fn prepare_binding(
+        &mut self,
+        _binding: DmaDeviceBindingId,
+        lease: ResolvedDmaDeviceLease,
+        backing: ResolvedDmaDeviceBacking,
+        direction: DmaDirection,
+    ) -> Result<DmaDeviceAddress, DeviceAuthorityError> {
+        if lease.workspace() != backing.workspace()
+            || lease.isolation() != DmaIsolation::NoIommuBounce
+            || backing.kind() != PinnedDmaKind::DriverPrivateBounce
+            || !backing.allowed_direction().allows(direction)
+            || backing.page_count() == 0
+        {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        let first = backing.page(0).ok_or(DeviceAuthorityError::InvalidSpec)?;
+        let first_offset = first
+            .gpa()
+            .checked_sub(BOOT_PRIVATE_RESIDENT_ARENA_BASE)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        if first_offset % BOOT_PRIVATE_RESIDENT_PAGE_BYTES != 0 {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        for index in 0..backing.page_count() {
+            let page = backing
+                .page(index)
+                .ok_or(DeviceAuthorityError::InvalidSpec)?;
+            let expected = first
+                .gpa()
+                .checked_add(index as u64 * BOOT_PRIVATE_RESIDENT_PAGE_BYTES)
+                .ok_or(DeviceAuthorityError::InvalidSpec)?;
+            if page.gpa() != expected {
+                return Err(DeviceAuthorityError::InvalidSpec);
+            }
+        }
+        let length =
+            usize::try_from(backing.length()).map_err(|_| DeviceAuthorityError::InvalidSpec)?;
+        let host = self
+            .resident
+            .host_start()
+            .checked_add(
+                usize::try_from(first_offset).map_err(|_| DeviceAuthorityError::InvalidSpec)?,
+            )
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        let end = host
+            .checked_add(length)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        let resident_end = self
+            .resident
+            .host_start()
+            .checked_add(self.resident.backing_bytes())
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        if end > resident_end {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        DmaDeviceAddress::new(u64::try_from(host).map_err(|_| DeviceAuthorityError::InvalidSpec)?)
+            .ok_or(DeviceAuthorityError::InvalidSpec)
+    }
+
+    fn commit_binding(&mut self, _binding: DmaDeviceBindingId) {}
+
+    fn abort_binding(&mut self, _binding: DmaDeviceBindingId) {}
+
+    fn preflight_unmap(&self, _binding: DmaDeviceBindingId) -> Result<(), DeviceAuthorityError> {
+        Ok(())
+    }
+
+    fn commit_unmap(&mut self, _binding: DmaDeviceBindingId) {}
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -883,6 +1006,8 @@ impl BootPrivateHandoffOwner {
             source,
             session,
             resident_ledger,
+            dma_backings: DmaBackingPinAuthority::new(),
+            dma_bindings: DmaDeviceBindingAuthority::new(),
             kernel,
         })
     }
@@ -1012,6 +1137,41 @@ impl BootPrivateHandoffOwner {
         hgatp_root: usize,
     ) -> Result<[u64; 8], BootPrivateHandoffOwnerError> {
         self.validate_trap_provenance(workspace, hgatp_root)?;
+        let gateway_function = DeviceGatewayFunction::from_raw(function);
+        if matches!(
+            gateway_function,
+            Some(
+                DeviceGatewayFunction::PrepareDmaBacking
+                    | DeviceGatewayFunction::CommitDmaBacking
+                    | DeviceGatewayFunction::AbortDmaBacking
+                    | DeviceGatewayFunction::UnpinDmaBacking
+                    | DeviceGatewayFunction::ReleaseDmaBacking
+                    | DeviceGatewayFunction::PrepareDmaBinding
+                    | DeviceGatewayFunction::CommitDmaBinding
+                    | DeviceGatewayFunction::AbortDmaBinding
+                    | DeviceGatewayFunction::UnmapDmaBinding
+                    | DeviceGatewayFunction::ReleaseDmaBinding
+            )
+        ) {
+            let resident = self
+                .aperture
+                .resident_backing()
+                .map_err(|_| BootPrivateHandoffOwnerError::InvalidBacking)?;
+            let mut binding_backend = BootPrivateNoIommuDmaBackend { resident };
+            let mut control = BootPrivateDmaControl {
+                page: &mut self.page,
+            };
+            return Ok(crate::device::gateway_dispatch_formal_dma(
+                gateway_function.expect("DMA branch parsed one known function"),
+                arguments,
+                workspace,
+                &mut self.dma_backings,
+                &mut self.resident_ledger,
+                &mut self.dma_bindings,
+                &mut binding_backend,
+                &mut control,
+            ));
+        }
         Ok(crate::device::gateway_dispatch_formal(
             function,
             arguments,

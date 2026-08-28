@@ -545,6 +545,24 @@ epoch、backing和operation全等；HiveBase同一operation tombstone则负责�
 backing pin/unpin之所以分别使用page与register，是因为32-byte page-set digest加页记录不能安全塞入寄存器，
 而unpin只需由HS既有backing tombstone回显exact digest。不能为了追求统一wire再增加第二个control page。
 
+formal M1实现把这页放在boot-private 2MiB control backing的第三个4KiB页：第一页仍是
+SBH1 mailbox，第二页仍是resident import scratch，第三页才是DMA control。G-stage继续持有整个typed
+backing，VS bootstrap只发布这三个`U=0,RW,NX`页，后续页不映射；因此固定地址既不扩张成一块内核通用
+RAM，也不能被VU页表继承。HiveBase的formal owner直接持有bounded backing-pin/binding ledgers，function
+12–21只有在同一inventory已Frozen且trap workspace/root/hart provenance全等时才进入这些ledger。
+
+physical backing backend只接受resident ledger中`ContentLive`的semantic页，并全等检查
+`WorkspaceResourceIdentity + GPA + Acquire backing_operation`；页进入Prepared或Live pin后，resident
+Scrub/reuse必须失败，直到exact unpin commit。当前QEMU machine的`NoIommuBounce` backend进一步要求
+`DriverPrivateBounce`、同workspace、方向不扩张和连续resident GPA，随后从HiveBase持有的连续arena backing
+计算page-aligned `DmaDeviceAddress`。该数值只是exact binding generation的descriptor execution value，
+不是HPA capability；它不能授权映射、pin或跨binding重放。IOMMU模式尚未实现时不得复用这个backend。
+
+这项接线只闭合HiveBase formal endpoint，不开放Native Device trap：SoS
+`ProductionRuntimeAuthority`仍须从真实BootGeneration取得唯一DMA page token、把已经使用过的gateway
+session与operation namespace移入`DeviceGenerationOwner`，再和MemoryControl op5、初始Device/Buffer
+handles及driver StartCommit整提交。缺少这一上半闭包时，VU `BindDma`仍必须fail closed。
+
 `DeviceGenerationOwner`内部最多一个`Idle | Backing | BackingClosure | Binding |
 BindingClosure | InterruptRead | InterruptCompletion | Stop`transport journal。它不是第二份资源权威，只保存恢复同一
 次同步gateway调用所需的request/receipt事实。任一调用一旦可能进入HS，在收到并全等验证

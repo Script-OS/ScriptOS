@@ -1710,7 +1710,9 @@ megapage。由此root materialization、import transport、后续fault和D90都�
 G-stage fence，再scrub/release extents；任何closure不确定都quarantine。
 
 control backing的首个4KiB仍只用于alternating handoff/resident request-response mailbox；紧随其后的独立
-4KiB scratch page是唯一动态content数据面，并只在formal kernel root映射为`U=0,RW,NX`。SoS写满一页、
+4KiB scratch page是唯一动态content数据面，第三个4KiB是本BootGeneration唯一DMA transport control page。
+formal kernel root只把这三个exact page映射为`U=0,RW,NX`，不把剩余2MiB backing变成可寻址内核RAM。
+SoS写满scratch一页、
 tail-zero并release fence后才能doorbell；HiveBase复制/清零到exact resident HPA、计算digest、擦除scratch，
 再发布response。G-stage leaf的`U=1`不授予VU访问，普通AddressSpace仍只能通过kernel提交的VS-stage PTE
 触达arena。该scratch不是content aperture、Buffer、MemoryObject或可重映射窗口，不能被MM、driver或普通
@@ -1722,6 +1724,13 @@ operation重试返回原结果；同id异参数拒绝。content拒绝保留原ba
 scrub只允许在SoS已经
 提交PTE/fence/attachment closure后发生。只有全部这些真实gateway receipts进入materializer journal，首次
 MM Ready composite才可能从当前fail-closed状态开放。
+
+source Frozen以后同一HiveBase owner继续持有resident ledger，并把DMA pin作为`ContentLive`页的正交
+physical-immobility子状态。function 12先以trap派生的resource workspace、exact GPA和Acquire operation
+重解整组semantic页；全组验证成功才进入Prepared，commit后Scrub/reuse被硬阻断，exact unpin后才解除。
+No-IOMMU只允许driver-private bounce的连续arena页，并只把page-aligned device address作为binding-scoped
+执行值返回。这个HS闭包不等于SoS runtime已经安装`DeviceGenerationOwner`，也不使Native Device调用可达；
+后者仍必须随首个post-MM Device root与真实generation page token原子接线。
 
 生产dispatch只在boot source session已经`Bound`且仍持有authenticated source lease时接受function 1；它在
 同一次trap provenance检查中联合decision hart、workspace generation、current hgatp、kernel execution record、

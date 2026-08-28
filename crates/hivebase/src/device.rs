@@ -4129,6 +4129,67 @@ pub(crate) fn gateway_dispatch_formal<B: GStageMmioBackend, const APERTURES: usi
     gateway_dispatch_mmio(function, args, workspace, authority, apertures, backend)
 }
 
+/// Formal DMA half of the same private Device extension. The composite owner supplies all
+/// generation-local ledgers and the pre-bound control page; this function obtains the sole frozen
+/// physical-device authority and admits only functions 12..=21. No register can select a control
+/// address, backing workspace or host-physical page.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gateway_dispatch_formal_dma<
+    const PINS: usize,
+    const WORKSPACES: usize,
+    const BINDINGS: usize,
+    PB: DmaBackingPinBackend,
+    DB: DmaDeviceBindingBackend,
+    C: DmaControlPageBackend,
+>(
+    function: DeviceGatewayFunction,
+    args: [u64; 6],
+    workspace: WorkspaceResourceIdentity,
+    backings: &mut DmaBackingPinAuthority<PINS, WORKSPACES>,
+    pin_backend: &mut PB,
+    bindings: &mut DmaDeviceBindingAuthority<BINDINGS>,
+    binding_backend: &mut DB,
+    control: &mut C,
+) -> [u64; 8] {
+    if !matches!(
+        function,
+        DeviceGatewayFunction::PrepareDmaBacking
+            | DeviceGatewayFunction::CommitDmaBacking
+            | DeviceGatewayFunction::AbortDmaBacking
+            | DeviceGatewayFunction::UnpinDmaBacking
+            | DeviceGatewayFunction::ReleaseDmaBacking
+            | DeviceGatewayFunction::PrepareDmaBinding
+            | DeviceGatewayFunction::CommitDmaBinding
+            | DeviceGatewayFunction::AbortDmaBinding
+            | DeviceGatewayFunction::UnmapDmaBinding
+            | DeviceGatewayFunction::ReleaseDmaBinding
+    ) {
+        return failure(DeviceAuthorityError::InvalidSpec);
+    }
+    let frozen = match crate::platform::frozen_receipt() {
+        Some(receipt) => receipt,
+        None => return failure(DeviceAuthorityError::WrongState),
+    };
+    let devices = match authority_mut() {
+        Ok(authority) => authority,
+        Err(error) => return failure(error),
+    };
+    if !devices.admits_frozen_inventory(frozen) {
+        return failure(DeviceAuthorityError::WrongState);
+    }
+    gateway_dispatch_dma(
+        function,
+        args,
+        workspace,
+        devices,
+        backings,
+        pin_backend,
+        bindings,
+        binding_backend,
+        control,
+    )
+}
+
 fn gateway_dispatch_mmio<
     B: GStageMmioBackend,
     const DEVICES: usize,

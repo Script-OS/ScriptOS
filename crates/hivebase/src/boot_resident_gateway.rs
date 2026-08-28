@@ -29,7 +29,11 @@ use shared::boot_resident_gateway::{
     BOOT_RESIDENT_GATEWAY_PAGE_BYTES,
 };
 use shared::boot_root::{RootImageMappingKind, RootImagePlanView, ROOT_PAGE_BYTES};
-use shared::device_gateway::WorkspaceResourceIdentity;
+use shared::device_gateway::{DmaBackingPinId, WorkspaceResourceIdentity};
+
+use crate::device::{
+    DeviceAuthorityError, DmaBackingPage, DmaBackingPinBackend, DMA_BACKING_PAGE_LIMIT,
+};
 
 const CONTENT_DIGEST_WORD_START: usize = 18;
 const CONTENT_DIGEST_WORD_END: usize = 22;
@@ -280,6 +284,13 @@ enum ResidentSlotState {
     Retired,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResidentDmaPinState {
+    Unpinned,
+    Prepared(DmaBackingPinId),
+    Live(DmaBackingPinId),
+}
+
 #[derive(Clone, Copy)]
 struct ResidentSlotRecord {
     state: ResidentSlotState,
@@ -289,6 +300,7 @@ struct ResidentSlotRecord {
     content: ContentOperationRecord,
     terminal: OperationKey,
     error: ErrorOperationRecord,
+    dma_pin: ResidentDmaPinState,
 }
 
 impl ResidentSlotRecord {
@@ -301,6 +313,7 @@ impl ResidentSlotRecord {
             content: ContentOperationRecord::EMPTY,
             terminal: OperationKey::EMPTY,
             error: ErrorOperationRecord::EMPTY,
+            dma_pin: ResidentDmaPinState::Unpinned,
         }
     }
 
@@ -579,6 +592,7 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
             content: ContentOperationRecord::EMPTY,
             terminal: OperationKey::EMPTY,
             error: carried_error,
+            dma_pin: ResidentDmaPinState::Unpinned,
         };
         self.last_operation_id = request.operation_id;
         encode_success_response(
@@ -770,6 +784,15 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
                 FAILURE_WRONG_STATE,
             );
         }
+        if slot.dma_pin != ResidentDmaPinState::Unpinned {
+            return self.record_slot_error(
+                slot_index,
+                request,
+                request_digest,
+                ResidentGatewayStatus::WrongState,
+                FAILURE_WRONG_STATE,
+            );
+        }
         if request.resident_generation != slot.generation
             || !slot.identity.matches_page_request(request)
         {
@@ -800,6 +823,123 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
         };
         self.last_operation_id = request.operation_id;
         encode_success_response(request, request_digest, StoredResponse::Release(terminal))
+    }
+
+    fn dma_pin_slot(
+        &self,
+        workspace: WorkspaceResourceIdentity,
+        page: DmaBackingPage,
+    ) -> Result<usize, DeviceAuthorityError> {
+        let offset = page
+            .gpa()
+            .checked_sub(BOOT_PRIVATE_RESIDENT_ARENA_BASE)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        if offset % BOOT_PRIVATE_RESIDENT_PAGE_BYTES != 0 {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        let slot_index = usize::try_from(offset / BOOT_PRIVATE_RESIDENT_PAGE_BYTES)
+            .map_err(|_| DeviceAuthorityError::InvalidSpec)?;
+        let slot = self
+            .slots
+            .get(slot_index)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        if slot.state != ResidentSlotState::ContentLive
+            || !matches!(slot.identity, ResidentSlotIdentity::Semantic { .. })
+            || slot.acquire.resource_workspace != workspace.packed()
+            || slot.acquire.key.id != page.backing_operation()
+        {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        Ok(slot_index)
+    }
+
+    fn prepare_dma_pin(
+        &mut self,
+        pin: DmaBackingPinId,
+        workspace: WorkspaceResourceIdentity,
+        pages: &[DmaBackingPage],
+    ) -> Result<(), DeviceAuthorityError> {
+        if pages.is_empty() {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        let mut slots = [usize::MAX; DMA_BACKING_PAGE_LIMIT];
+        if pages.len() > slots.len() {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        for (index, page) in pages.iter().copied().enumerate() {
+            let slot_index = self.dma_pin_slot(workspace, page)?;
+            if slots[..index].contains(&slot_index)
+                || self.slots[slot_index].dma_pin != ResidentDmaPinState::Unpinned
+            {
+                return Err(DeviceAuthorityError::AlreadyLeased);
+            }
+            slots[index] = slot_index;
+        }
+        for slot_index in slots[..pages.len()].iter().copied() {
+            self.slots[slot_index].dma_pin = ResidentDmaPinState::Prepared(pin);
+        }
+        Ok(())
+    }
+
+    fn commit_dma_pin(&mut self, pin: DmaBackingPinId) {
+        let mut found = false;
+        for slot in &mut self.slots {
+            if slot.dma_pin == ResidentDmaPinState::Prepared(pin) {
+                slot.dma_pin = ResidentDmaPinState::Live(pin);
+                found = true;
+            }
+        }
+        assert!(
+            found,
+            "committed DMA pin must own at least one prepared resident page"
+        );
+    }
+
+    fn abort_dma_pin(&mut self, pin: DmaBackingPinId) {
+        let mut found = false;
+        for slot in &mut self.slots {
+            if slot.dma_pin == ResidentDmaPinState::Prepared(pin) {
+                slot.dma_pin = ResidentDmaPinState::Unpinned;
+                found = true;
+            }
+        }
+        assert!(
+            found,
+            "aborted DMA pin must own at least one prepared resident page"
+        );
+    }
+
+    fn preflight_dma_unpin(&self, pin: DmaBackingPinId) -> Result<(), DeviceAuthorityError> {
+        if self
+            .slots
+            .iter()
+            .any(|slot| slot.dma_pin == ResidentDmaPinState::Prepared(pin))
+        {
+            return Err(DeviceAuthorityError::WrongState);
+        }
+        if self
+            .slots
+            .iter()
+            .any(|slot| slot.dma_pin == ResidentDmaPinState::Live(pin))
+        {
+            Ok(())
+        } else {
+            Err(DeviceAuthorityError::InvalidLease)
+        }
+    }
+
+    fn commit_dma_unpin(&mut self, pin: DmaBackingPinId) {
+        let mut found = false;
+        for slot in &mut self.slots {
+            if slot.dma_pin == ResidentDmaPinState::Live(pin) {
+                slot.dma_pin = ResidentDmaPinState::Unpinned;
+                found = true;
+            }
+        }
+        assert!(
+            found,
+            "unpin commit must release at least one live resident page"
+        );
     }
 
     fn transport_window_matches<D: BootResidentDataPlane>(
@@ -1156,6 +1296,33 @@ const fn digest_is_zero(digest: &[u8; 32]) -> bool {
     true
 }
 
+impl<const SLOTS: usize> DmaBackingPinBackend for BootResidentOperationLedger<SLOTS> {
+    fn prepare_pin(
+        &mut self,
+        pin: DmaBackingPinId,
+        workspace: WorkspaceResourceIdentity,
+        pages: &[DmaBackingPage],
+    ) -> Result<(), DeviceAuthorityError> {
+        self.prepare_dma_pin(pin, workspace, pages)
+    }
+
+    fn commit_pin(&mut self, pin: DmaBackingPinId) {
+        self.commit_dma_pin(pin);
+    }
+
+    fn abort_pin(&mut self, pin: DmaBackingPinId) {
+        self.abort_dma_pin(pin);
+    }
+
+    fn preflight_unpin(&self, pin: DmaBackingPinId) -> Result<(), DeviceAuthorityError> {
+        self.preflight_dma_unpin(pin)
+    }
+
+    fn commit_unpin(&mut self, pin: DmaBackingPinId) {
+        self.commit_dma_unpin(pin);
+    }
+}
+
 pub(crate) type ProductionBootResidentOperationLedger =
     BootResidentOperationLedger<BOOT_PRIVATE_RESIDENT_PAGE_SLOTS>;
 
@@ -1214,6 +1381,39 @@ impl ProductionBootResidentLedgerLease {
     ) -> Result<[u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES], BootResidentGatewayFatal> {
         // SAFETY: the move-only lease is stored only in the decision-hart composite owner.
         unsafe { self.ledger.as_mut() }.exchange(request, request_digest, binding, source, data)
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+impl DmaBackingPinBackend for ProductionBootResidentLedgerLease {
+    fn prepare_pin(
+        &mut self,
+        pin: DmaBackingPinId,
+        workspace: WorkspaceResourceIdentity,
+        pages: &[DmaBackingPage],
+    ) -> Result<(), DeviceAuthorityError> {
+        // SAFETY: this move-only lease is held only by the decision-hart composite owner.
+        unsafe { self.ledger.as_mut() }.prepare_pin(pin, workspace, pages)
+    }
+
+    fn commit_pin(&mut self, pin: DmaBackingPinId) {
+        // SAFETY: same exclusive-lease proof as `prepare_pin`.
+        unsafe { self.ledger.as_mut() }.commit_pin(pin);
+    }
+
+    fn abort_pin(&mut self, pin: DmaBackingPinId) {
+        // SAFETY: same exclusive-lease proof as `prepare_pin`.
+        unsafe { self.ledger.as_mut() }.abort_pin(pin);
+    }
+
+    fn preflight_unpin(&self, pin: DmaBackingPinId) -> Result<(), DeviceAuthorityError> {
+        // SAFETY: immutable access through the same unique lease cannot race decision-hart use.
+        unsafe { self.ledger.as_ref() }.preflight_unpin(pin)
+    }
+
+    fn commit_unpin(&mut self, pin: DmaBackingPinId) {
+        // SAFETY: same exclusive-lease proof as `prepare_pin`.
+        unsafe { self.ledger.as_mut() }.commit_unpin(pin);
     }
 }
 
@@ -1792,5 +1992,70 @@ mod tests {
         assert_eq!(zero_response.status, ResidentGatewayStatus::Success);
         assert_eq!(zero_response.seal_epoch, 0);
         assert!(data.pages[1].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn dma_pin_binds_exact_live_backing_and_blocks_scrub_until_unpin() {
+        let (bundle, _) = semantic_bundle();
+        let bundle_digest = boot_bundle_digest(&bundle);
+        let resource_workspace = WorkspaceResourceIdentity::new(3, 5).unwrap();
+        let binding =
+            BootResidentGatewayBinding::new(7, 9, bundle_digest, resource_workspace).unwrap();
+        let source = BootResidentGatewaySource::new(bundle_digest, &bundle).unwrap();
+        let mut ledger = BootResidentOperationLedger::<1>::for_test();
+        let mut data = FixtureDataPlane::<1>::new();
+
+        let acquire = semantic(ResidentGatewayOperation::Acquire, 1);
+        assert_eq!(
+            response_parts(&run_with(&mut ledger, &mut data, acquire, binding, source)).status,
+            ResidentGatewayStatus::Success
+        );
+        let mut initialize = semantic(ResidentGatewayOperation::Initialize, 2);
+        initialize.target_operation = 1;
+        initialize.content_policy = ResidentGatewayContentPolicy::ZeroPrivate;
+        initialize.object_slot = 6;
+        initialize.object_generation = 1;
+        assert_eq!(
+            response_parts(&run_with(
+                &mut ledger,
+                &mut data,
+                initialize,
+                binding,
+                source,
+            ))
+            .status,
+            ResidentGatewayStatus::Success
+        );
+
+        let pin = DmaBackingPinId::new(0, 1).unwrap();
+        let page = DmaBackingPage::new(BOOT_PRIVATE_RESIDENT_ARENA_BASE, 1).unwrap();
+        assert_eq!(
+            ledger.prepare_pin(
+                pin,
+                resource_workspace,
+                &[DmaBackingPage::new(BOOT_PRIVATE_RESIDENT_ARENA_BASE, 99).unwrap()],
+            ),
+            Err(DeviceAuthorityError::InvalidSpec)
+        );
+        ledger
+            .prepare_pin(pin, resource_workspace, &[page])
+            .unwrap();
+        ledger.commit_pin(pin);
+
+        let mut scrub = semantic(ResidentGatewayOperation::Scrub, 3);
+        scrub.target_operation = 1;
+        assert_eq!(
+            response_parts(&run_with(&mut ledger, &mut data, scrub, binding, source)).status,
+            ResidentGatewayStatus::WrongState
+        );
+        ledger.preflight_unpin(pin).unwrap();
+        ledger.commit_unpin(pin);
+
+        scrub.operation_id = 4;
+        assert_eq!(
+            response_parts(&run_with(&mut ledger, &mut data, scrub, binding, source)).status,
+            ResidentGatewayStatus::Success
+        );
+        assert!(data.pages[0].iter().all(|byte| *byte == 0));
     }
 }

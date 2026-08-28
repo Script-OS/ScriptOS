@@ -2917,6 +2917,17 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   HiveBase authority fixture与kernel hostile-wire host证据，但尚未接入formal production dispatcher；
   BootGeneration也尚未保留并预绑定实际control page。因此production Device trap继续fail closed，下一切片仍是
   interrupt claim/WaitSource，而不是提前发布Device handle。
+- **Progress（2026-08-28，formal HiveBase DMA backing/binding endpoint）**：boot-private control backing
+  现固定前三个4KiB页分别为SBH1 mailbox、resident scratch和generation-local DMA control；formal VS
+  bootstrap只映射这三页为U=0/RW/NX，第三页之后保持unmapped。HiveBase唯一formal owner现直接持有bounded
+  backing-pin与binding ledger，并在Frozen inventory和exact trap provenance下把function 12–21接到真实
+  resident arena：prepare以resource workspace、GPA和Acquire operation重解ContentLive semantic页，Prepared/
+  Live pin硬阻断Scrub与reuse，exact unpin后才解除。QEMU NoIommu backend只接受连续
+  DriverPrivateBounce并从HS-owned arena backing生成binding-scoped device address；IOMMU不得走该路径。
+  formal host/cross/ELF/debt门通过且债务未增长。这个切片只闭合HiveBase endpoint；SoS production仍未持有
+  generation page token/DeviceGenerationOwner，MemoryControl op5、Native Device trap、driver artifact和Ready
+  继续fail closed，下一门仍是把真实BootGeneration的control token、gateway session和operation namespace
+  一次移入唯一production aggregate，而不是再造fixture或占位owner。
 - **Progress（2026-08-27，interrupt claim/WaitSource mechanism）**：shared新增opaque generational
   `DeviceInterruptRouteId`与exact claim grant，普通claim拒绝0和`u64::MAX`。HiveBase现按每个live physical
   lease至多一个route保存独立route epoch、单调claim sequence、`Claimed/Delivered` pending和最后一个completion

@@ -294,8 +294,11 @@ AddressSpace。arena 不提供永久 SoS 直映射。root image 的 zero/copy �
 
 动态生成的 import stream 使用 control backing 中与 4KiB handoff mailbox 分离的第二个 4KiB scratch
 page，即`BOOT_PRIVATE_CONTROL_SCRATCH_BASE = BOOT_PRIVATE_CONTROL_WINDOW_BASE + 4096`
-（当前为`0xC400_1000`）。formal bootstrap 仅把这一个 scratch page 映射为 VS `U=0,RW,NX`；它不改变 control mailbox
-地址、不重映射 control extent，也不进入任何进程 AddressSpace。SoS gateway adapter先写完整4KiB
+（当前为`0xC400_1000`）。第三页固定为同代DMA transport control page，地址为
+`BOOT_PRIVATE_DMA_CONTROL_BASE = BOOT_PRIVATE_CONTROL_WINDOW_BASE + 8192`（当前为
+`0xC400_2000`）。formal bootstrap只把mailbox、scratch、DMA这三个exact page映射为VS
+`U=0,RW,NX`，第三页之后到2MiB backing末尾保持VS unmapped；三页都不进入任何进程
+AddressSpace。SoS resident gateway adapter先写完整scratch 4KiB
 payload并tail-zero，release fence后提交绑定 request digest 的doorbell；HiveBase从自己的HS mapping
 复制到exact resident page、计算content digest，再清零scratch并发布response。zero/copy/seal均不得让
 调用者提供pointer、HPA、GPA或长度上限之外的bytes。该machine-private调用是同hart同步handoff：若trap
@@ -315,6 +318,14 @@ Vacant
 
 BackingLive -> AbortAcquire -> Aborted tombstone
 ```
+
+`ContentLive`另带一个只在HiveBase内部可见的`Unpinned | Prepared(pin) | Live(pin)`物理固定
+子状态。DMA backing prepare必须从exact resource workspace、arena GPA和原Acquire operation重新解析
+semantic slot，先全量验证页集再一次写入Prepared；commit/abort/unpin都是同一pin generation的机械
+转换。Prepared或Live时`Scrub`、resident reuse和arena回收均返回WrongState，不能因为SoS已清PTE、
+driver已退出或Device binding尚未发布就提前清零。transport slot不能被DMA pin，且pin grant仍不返回
+HPA。该子状态只实现四方DMA事务中的HiveBase physical-backing一环；SYSTEM MM plan、kernel resident
+attachment和Device-domain binding仍必须分别闭合。
 
 `Acquire/Initialize/Seal/Scrub/AbortAcquire` 都以非零单调 operation id 和 canonical request digest
 做 exact-idempotent 对账。同一 operation 的完全相同请求返回原 receipt；相同 id 但任一 generation、
