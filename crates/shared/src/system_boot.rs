@@ -971,13 +971,16 @@ mod tests {
         assert_eq!(RAW_STORE_BLOCK_READ_PROFILE_KEY.raw(), 1);
         assert_eq!(RAW_STORE_BLOCK_WRITE_PROFILE_KEY.raw(), 2);
         assert_eq!(RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, 1);
-        assert_eq!(RAW_STORE_MOUNT_MAX_COMMITTED_CAPACITY_BYTES, 1 << 30);
-        assert_eq!(RAW_STORE_MOUNT_MAX_SEGMENT_COUNT, 1023);
-        assert_eq!(RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES, 312);
-        assert!(RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES <= 512);
-        assert_eq!(
-            RAW_STORE_MOUNT_SEGMENT_LEDGER_BYTES,
-            RAW_STORE_MOUNT_MAX_SEGMENT_COUNT * RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES
-        );
+        #[cfg(feature = "boot-handoff")]
+        {
+            assert_eq!(RAW_STORE_MOUNT_MAX_COMMITTED_CAPACITY_BYTES, 1 << 30);
+            assert_eq!(RAW_STORE_MOUNT_MAX_SEGMENT_COUNT, 1023);
+            assert_eq!(RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES, 312);
+            assert!(RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES <= 512);
+            assert_eq!(
+                RAW_STORE_MOUNT_SEGMENT_LEDGER_BYTES,
+                RAW_STORE_MOUNT_MAX_SEGMENT_COUNT * RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES
+            );
+        }
     }
 }

@@ -167,9 +167,20 @@ closure之后提交。walker只暂存与`(store_domain_id, operation_id)`精确�
 唯一性与本地duplicate门排除第二条，ledger随后再核对request digest、operation kind、anchor generation及
 current/base Receipt root确实发生了业务提交要求的变化。非业务transaction不消费receipt entry，只接受共享
 核心已固定的current/base root不变关系；base异根仍需完整遍历并最终会在联合finish失败。当前entry在Ref和
-Receipt关系闭合后仍以`MountClosureUnavailable`提交typed failure：physical write-set、最终逐段live exact与
-BootSession recovery尚未接入，因此还不能进入BootServiceSet manifest。此前所有事实都只是联合mount
-receipt的严格前缀，不得单独解释为mount Ready。
+Receipt关系闭合后，非formatter generation直接以仍持有segment scratch的同一physical ledger创建
+`RawStorePhysicalWriteSetVerifier`，不能另建manifest或接受调用方提交的页清单。verifier严格按segment与页内
+offset升序扫描：本generation激活的segment header沿用Allocation阶段已经重读并绑定的header digest；所有
+`current && !base` tree page再次经受权block `Read`核对exact kind、offset、segment generation与page digest；
+所有new object record再次读取header，核对连续record slots后从该header的已认证digest table原子加入header与
+payload pairs。payload bytes仍按前述策略留给真正对象读取，不在mount阶段伪称已读回。selected transaction、
+anchor和base-only页不进入write-set。只有扫描到完整物理集合、transaction声明的count/digest逐项全等，且同一
+ledger再次核对全部tree/record/ref/receipt门与每段live/charged exact，消费ledger的`finish_generation`才签发
+`RawStorePhysicalPageClosure`；formatter generation 1则只由`finish_formatter`签发对应的零transaction/
+write-set闭包。任一失败都会drop并清零exact segment scratch，不能留下部分可复用mount事实。
+
+当前entry取得physical closure后仍以`MountClosureUnavailable`提交typed failure：durable BootSession
+recovery尚未接入，因此还不能进入BootServiceSet manifest。physical closure只是联合mount receipt的严格
+前缀，不授权读对象、修改store或发布mount Ready。
 
 ### 5.1 只读操作
 

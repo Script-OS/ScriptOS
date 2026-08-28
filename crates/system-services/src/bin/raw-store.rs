@@ -3,9 +3,9 @@
 //! This target artifact proves the exact Native entry contract, acquires the two owner-local block
 //! buffers from SYSTEM MM, then drives anchor, reserved-prefix, allocation, transaction,
 //! current/base object, Ref and Receipt admission through the authorized block Endpoint and the
-//! shared physical ledger. It deliberately publishes a typed boot failure until write-set closure
-//! and durable BootSession recovery are complete; every admitted prefix remains short of mount
-//! readiness.
+//! shared physical ledger through the canonical write-set replay and final physical closure. It
+//! deliberately publishes a typed boot failure until durable BootSession recovery is complete;
+//! the physical closure alone remains short of mount readiness.
 
 #![cfg_attr(target_os = "scriptos", no_std)]
 #![cfg_attr(target_os = "scriptos", no_main)]
@@ -47,12 +47,13 @@ use shared::{
         bind_selected_raw_store_transaction, select_newest_anchor,
         RawStoreAllocationClosureVerifier, RawStoreFormatError, RawStoreGeometry,
         RawStoreMergedObjectEntry, RawStoreObjectHeaderView, RawStoreObjectLookupVerifier,
-        RawStoreObjectMergeVerifier, RawStorePhysicalPageLedger, RawStoreReservedPrefixVerifier,
-        RawStoreRootPair, RawStoreSegmentPageLedger, RawStoreSelectedTransaction,
-        RawStoreTransactionOperation, RawStoreTreeClosure, RawStoreTreeClosureVerifier,
-        RawStoreTreeKind, RawStoreWalkedObjectEntry, RawStoreWalkedReceiptEntry,
-        RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET, RAW_STORE_ARENA_OFFSET,
-        RAW_STORE_PAGE_BYTES, RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES,
+        RawStoreObjectMergeVerifier, RawStorePhysicalPageClosure, RawStorePhysicalPageLedger,
+        RawStorePhysicalWriteSetVerifier, RawStoreReservedPrefixVerifier, RawStoreRootPair,
+        RawStoreSegmentPageLedger, RawStoreSelectedTransaction, RawStoreTransactionOperation,
+        RawStoreTreeClosure, RawStoreTreeClosureVerifier, RawStoreTreeKind,
+        RawStoreWalkedObjectEntry, RawStoreWalkedReceiptEntry, RAW_STORE_ANCHOR_A_OFFSET,
+        RAW_STORE_ANCHOR_B_OFFSET, RAW_STORE_ARENA_OFFSET, RAW_STORE_PAGE_BYTES,
+        RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES,
         RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES,
     },
     system_boot::{
@@ -261,13 +262,13 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
             )
         });
 
-    if selection.anchor().last_transaction_offset == 0 {
+    let _physical_closure = if selection.anchor().last_transaction_offset == 0 {
         physical.finish_formatter().unwrap_or_else(|_| {
             fail_before_ready(
-                RawStoreBootstrapFailureStage::AllocationClosure,
+                RawStoreBootstrapFailureStage::PhysicalClosure,
                 KernelStatus::InvalidDescriptor,
             )
-        });
+        })
     } else {
         let mut transaction_page = [0; RAW_STORE_PAGE_BYTES];
         read_page(
@@ -350,16 +351,44 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
                 )
             },
         );
-        // The physical write-set and BootSession transition are the next mount slices.
-        // Dropping the ledger here scrubs the exact segment prefix before the typed failure.
-        drop(physical);
-    }
+        verify_physical_generation(geometry, read_buffer, selected, physical).unwrap_or_else(|_| {
+            fail_before_ready(
+                RawStoreBootstrapFailureStage::PhysicalClosure,
+                KernelStatus::InvalidDescriptor,
+            )
+        })
+    };
 
     let _write_buffer = write_buffer;
     fail_before_ready(
         RawStoreBootstrapFailureStage::MountClosureUnavailable,
         KernelStatus::UnsupportedOperation,
     )
+}
+
+#[cfg(target_os = "scriptos")]
+fn verify_physical_generation(
+    geometry: RawStoreGeometry,
+    read_buffer: RawHandle,
+    selected: RawStoreSelectedTransaction<'_>,
+    physical: RawStorePhysicalPageLedger<'static>,
+) -> Result<RawStorePhysicalPageClosure, RawStoreFormatError> {
+    let write_set = {
+        let mut verifier = RawStorePhysicalWriteSetVerifier::new(&physical, selected)?;
+        while let Some(request) = verifier.next_request()? {
+            read_page_into_owner_buffer(
+                geometry,
+                read_buffer,
+                request.offset(),
+                RawStoreBootstrapFailureStage::WriteSetRead,
+            );
+            // SAFETY: the terminal block completion returned the exact owner mapping. The
+            // verifier consumes this page before it can issue another request or reuse Buffer.
+            verifier.consume(request, unsafe { &*BLOCK_READ_BUFFER.0.get() })?;
+        }
+        verifier.finish()?
+    };
+    physical.finish_generation(selected, write_set)
 }
 
 #[cfg(target_os = "scriptos")]

@@ -3296,9 +3296,13 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   全等才关闭ref-binding；base Ref异根只补physical union，同根不重读。current Receipt walker同样只保留一页
   和唯一matching entry，业务transaction必须在完整tree closure后由ledger重核domain/operation/request/
   generation以及current/base root变化；非业务transaction保持root不变，异根不会被receipt entry洗白。base
-  Receipt异根也完整遍历。当前root随后仍以`MountClosureUnavailable`失败并scrub ledger；physical write-set、
-  最终逐段live exact和BootSession尚未闭合。下一原子切片直接用同一ledger驱动canonical write-set replay和
-  `finish_generation`，不能另建manifest或把关系闭包单独当作mount Ready。
+  Receipt异根也完整遍历。第十七切片直接用同一ledger驱动canonical write-set replay：按segment/offset严格
+  升序加入本generation的segment header、current-only tree页和new object record；tree/header逐页重读，new
+  record的payload pair来自再次认证的header digest table，payload bytes仍按架构留到真实对象读取时校验。
+  replay与selected transaction的count/digest全等后，消费ledger的`finish_generation`再次核对全部关系门及
+  逐段live/charged exact并签发唯一physical closure；formatter则走独立零write-set finish。当前root只在此后
+  以`MountClosureUnavailable`失败；剩余闭包是durable BootSession recovery、服务状态owner与Ready发布，
+  physical closure本身不授权读写或挂载。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
