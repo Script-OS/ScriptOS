@@ -947,7 +947,9 @@ one-shot `BootMemoryHandoff=32` 是两个对象。boot initial-handle storage sc
 `BootHandleSourceKind::MemoryControl=9` 声明它；两个编号域禁止 cast。每个 BootGeneration 恰好一个
 MemoryControl intent，并与唯一 BootMemoryHandoff intent 位于同一 MM root。control object 在
 materialization 时为 Prepared，只有 D115 联合 MM Ready 提交才能绑定 imported registry digest/
-MemoryControlEpoch 并推进 Active。Ready 前调用返回 `WrongState`，不能把 role check 当临时授权。
+MemoryControlEpoch并推进 Active。若本代含bulk profile，Prepared journal还按canonical
+`(owner root, profile key)`顺序绑定每个machine target slot的exact initial Endpoint ObjectRef；其digest
+与control activation一起进入ledger。Ready 前调用返回 `WrongState`，不能把 role check 当临时授权。
 
 MemoryControl handle 不能经普通 meta Close/Restrict/Duplicate 操纵，也不能作为 IPC attachment
 Move/Delegate/DelegateExact/Borrow。MM 退出走 `ProcessExitDeclare`；generation teardown/replacement由内核先使其
@@ -1030,11 +1032,19 @@ AddressSpace、mapping长度、owner mapping、Endpoint generation、custody mod
 从profile/handle graph重新派生，descriptor不能覆盖；provider reservation只能选择同一派生AddressSpace，
 且必须是页对齐、完整落在其LayoutWindow、与已发布mapping/guard不相交的新generation-local identity。
 这里的client selector是sealed HandleTable target slot，不是InitialHandlePlan中的record ordinal；kernel必须
-从该slot解析exact live Endpoint generation，稀疏handle plan不能改变这个含义。
+从该slot解析exact live Endpoint generation，稀疏handle plan不能改变这个含义。slot本身不是稳定对象身份：
+owner Close后可在同slot装入另一Endpoint。因此materializer必须在initial producer gate保存该profile的
+exact initial Endpoint ObjectRef，MM Ready把整组binding digest并入Active MemoryControl/ledger；op6要求
+当前slot为`Occupied`、含Invoke right且ObjectRef与初始generation全等。仅slot相同、local handle generation
+推进并不构成新的路由权威：若合法重装的仍是同一Endpoint ObjectRef且grant/live route继续有效可以接受；
+换成另一Endpoint generation或route事实不一致则返回stale，不能以新Endpoint继续旧profile。
 
 kernel在同一短生命事务中联合核对owner已驻留页、provider layout、InitialHandleTable中的exact Endpoint
 client、StartAfter ancestry、双方Live StartFact与profile digest；随后只建立latent provider MappingRecord
 reservation，并铸造绑定该Endpoint generation和`ReadBorrowed`或`WriteTransferred` mode的普通Buffer。
+provider record的population是`CustodyLatent`，明确表示range已经进入runtime layout ledger但当前没有PTE；
+它不能出现在InitialLayoutSeal。其MappingId固定为`VirtualLayoutReservationId.raw()`并位于`[2^32,u64::MAX]`，
+普通/initial MappingId只允许`(0,2^32)`，从而无需第二个allocator且重放可精确重建identity。
 provisioning不得提前安装provider PTE；真正的owner限权/provider PTE publication属于后续exact Endpoint
 invocation的bulk custody事务，否则provider可绕过调用授权直接访问数据。
 任一步失败都不能留下单边mapping reservation、Buffer、handle或custody事实。相同
@@ -1042,6 +1052,13 @@ invocation的bulk custody事务，否则provider可绕过调用授权直接访�
 reservation、provider GVA、profile字段或owner identity必须stale且零副作用。SYSTEM MM对同一请求不得因
 回复丢失重新选址，也不得滚动延长deadline/budget。成功返回的MM-local handle只是一份depth=1
 provisioning reference；MM通过SystemMemory Reply执行`DelegateExact`，不能读取/写入数据或改造grant。
+
+首次调用在任何mutation前还必须预检MM HandleTable与Buffer arena容量；提交顺序只允许invisible Buffer
+reservation、latent projection、Buffer Live、MM-local handle四步。projection失败归还同一个不可见Buffer
+generation。恢复以`(BootGeneration, owner Process generation, request id)`先定位唯一Buffer，再以当前profile、
+exact Endpoint route、provider reservation/GVA和owner页集重建完整binding；只在它与首次binding、唯一
+MM-local handle、absolute grant deadline/budget/depth全部相等时返回原success。profile key虽不在查找前缀中，
+却是完整binding的一部分，换key必然stale；这种安排既捕获同request字段漂移，也不新增平行request ledger。
 
 这条operation的存在不让kernel选择地址，也不让SYSTEM MM凭空指定provider。SYSTEM MM是placement policy
 owner，kernel是PTE、resident identity、Endpoint binding与Buffer custody的最终机械执行者；只有二者的

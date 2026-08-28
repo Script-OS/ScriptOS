@@ -273,9 +273,14 @@ pub struct WorkspaceGeneration {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MappingId(u64);
 
+/// IDs below this boundary belong to ordinary SYSTEM MM mappings. Runtime layout projections
+/// derive their MappingId from the exact VirtualLayoutReservationId and therefore occupy the
+/// disjoint upper domain beginning at generation 1 / slot 0.
+pub const ORDINARY_MAPPING_ID_LIMIT_EXCLUSIVE: u64 = 1u64 << 32;
+
 impl MappingId {
     pub const fn new(raw: u64) -> Option<Self> {
-        if raw == 0 {
+        if raw == 0 || raw >= ORDINARY_MAPPING_ID_LIMIT_EXCLUSIVE {
             None
         } else {
             Some(Self(raw))
@@ -284,6 +289,14 @@ impl MappingId {
 
     pub const fn raw(self) -> u64 {
         self.0
+    }
+
+    pub(crate) const fn from_runtime_layout(reservation: VirtualLayoutReservationId) -> Self {
+        // VirtualLayoutReservationId rejects generation zero, so its raw form is always in the
+        // upper MappingId domain. Keeping the derivation exact removes a second allocator and
+        // makes lost-success replay reconstruct the same provider MappingRecord identity.
+        assert!(reservation.raw() >= ORDINARY_MAPPING_ID_LIMIT_EXCLUSIVE);
+        Self(reservation.raw())
     }
 }
 
@@ -892,17 +905,20 @@ pub struct MappingObjectBinding {
     pub workspace: WorkspaceId,
 }
 
-/// InitialLayoutSeal 固定的初始 PTE population。完整 MM MappingRecord 的
-/// runtime growth policy 仍在 SYSTEM MM；内核只保留 seal/StartCommit 机械校验
-/// 所需的派生事实。
+/// MappingRecord 的 PTE population contract。初始布局只允许 `FullyMapped` 或
+/// `DownwardStack`；`CustodyLatent` 只允许 SYSTEM MM 的 runtime bulk composite
+/// 使用，并明确表示 provisioning 时没有 provider PTE。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InitialMappingPopulation {
+pub enum MappingPopulation {
     FullyMapped,
     /// 整段 GVA 被 stack reservation 占用，但 seal 时只映射高地址端非空
     /// committed range；其余页由 PAGER-2 从 frontier 向低地址逐页增长。
     DownwardStack {
         committed_size: u64,
     },
+    /// provider 区间已经被 runtime layout ledger 保留，但只有 exact Endpoint
+    /// Invocation custody 才能临时安装 PTE。它不能进入 InitialLayoutSeal。
+    CustodyLatent,
 }
 
 /// 单个布局 mapping record。MM-1 起记录在 Building 期驱动真实 4KiB PTE
@@ -922,7 +938,7 @@ pub struct MappingRecord {
     pub content_sealed: bool,
     pub base: u64,
     pub size: u64,
-    pub initial_population: InitialMappingPopulation,
+    pub population: MappingPopulation,
     /// SP/entry 对齐要求；0 = 无对齐约束。
     pub alignment: u64,
     /// 低/高地址两侧的永久 guard；0 = 该侧无 guard。Thread stack 必须
@@ -5924,12 +5940,10 @@ impl<
         // 不伪造 pager handle，但要求所有 initial mappings 已完整 population。
         if !seal.pager.is_well_formed_for(address_space)
             || matches!(seal.pager, InitialPagerMode::BootWired { .. })
-                && mappings.iter().flatten().any(|record| {
-                    !matches!(
-                        record.initial_population,
-                        InitialMappingPopulation::FullyMapped
-                    )
-                })
+                && mappings
+                    .iter()
+                    .flatten()
+                    .any(|record| !matches!(record.population, MappingPopulation::FullyMapped))
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -6872,6 +6886,12 @@ impl<
                 if record.id == reservation && record.buffer == buffer =>
             {
                 Ok(record)
+            }
+            RuntimeAddressMappingSlot::BulkPublished(mapping)
+                if mapping.reservation.id == reservation
+                    && mapping.reservation.buffer == buffer =>
+            {
+                Ok(mapping.reservation)
             }
             _ => Err(KernelStatus::StalePermit),
         }
@@ -11055,10 +11075,10 @@ impl<
         })
     }
 
-    /// Resolve one complete boot-wired ZeroedPrivate mapping into its exact live resident page
-    /// identities. The machine profile selects only the canonical mapping index; every remaining
-    /// fact is re-read from the Live Process/AddressSpace/VM owners in this gate.
-    pub(crate) fn resolve_boot_dma_window(
+    /// Resolve one complete boot-wired ZeroedPrivate owner window into its exact live resident
+    /// page identities. DMA and ordinary bulk profiles select only the canonical mapping index;
+    /// every remaining fact is re-read from the Live Process/AddressSpace/VM owners in this gate.
+    pub(crate) fn resolve_boot_owned_window(
         &self,
         start: StartFact,
         address_space: AddressSpaceId,
@@ -11127,7 +11147,7 @@ impl<
             || !record.write
             || record.execute
             || record.content_sealed
-            || record.initial_population != InitialMappingPopulation::FullyMapped
+            || record.population != MappingPopulation::FullyMapped
             || record.guard_low_size != 0
             || record.guard_high_size != 0
             || record.size != expected_bytes
@@ -11161,6 +11181,84 @@ impl<
             *output = Some(resident);
         }
         Ok(record)
+    }
+
+    /// Derive the provider-side latent MappingRecord from the exact live provider layout and MM
+    /// reservation. SYSTEM MM chooses only GVA/reservation; mapping identity, generation,
+    /// permissions and MemoryObject binding remain kernel-derived facts.
+    pub(crate) fn derive_bulk_provider_mapping(
+        &self,
+        provider: StartFact,
+        owner_mapping: MappingRecord,
+        reservation: VirtualLayoutReservationId,
+        provider_gva: u64,
+        mode: PageShareMode,
+    ) -> Result<MappingRecord, KernelStatus> {
+        if matches!(mode, PageShareMode::Private)
+            || owner_mapping.population != MappingPopulation::FullyMapped
+            || owner_mapping.binding.share != PageShareMode::Private
+            || !owner_mapping.read
+            || !owner_mapping.write
+            || owner_mapping.execute
+            || owner_mapping.content_sealed
+            || owner_mapping.guard_low_size != 0
+            || owner_mapping.guard_high_size != 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let provider_slot = self.locate_process(provider.process)?;
+        if !matches!(
+            self.processes[provider_slot],
+            ProcessSlot::Live { fact, .. } if fact == provider
+        ) || provider.context.process != provider.process
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let address_space_slot = self.locate_address_space(provider.address_space)?;
+        let layout = match self.address_spaces[address_space_slot] {
+            AddressSpaceSlot::Live {
+                generation,
+                layout,
+                process,
+                ..
+            } if generation == provider.address_space.generation && process == provider.process => {
+                layout
+            }
+            AddressSpaceSlot::Frozen { .. } | AddressSpaceSlot::TerminalRollback { .. } => {
+                return Err(KernelStatus::ProcessExiting)
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if initial_layout_seal_digest(&layout.seal) != provider.initial_layout_seal_digest
+            || !matches!(layout.seal.pager, InitialPagerMode::BootWired { .. })
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let end = provider_gva
+            .checked_add(owner_mapping.size)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if provider_gva & (vm::PAGE_SIZE - 1) != 0
+            || provider_gva < layout.seal.layout_window_start
+            || end > layout.seal.layout_window_end
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(MappingRecord {
+            id: MappingId::from_runtime_layout(reservation),
+            generation: layout.seal.layout_generation,
+            binding: owner_mapping.binding,
+            charge_owner: owner_mapping.charge_owner,
+            read: true,
+            write: mode == PageShareMode::WriteTransferred,
+            execute: false,
+            content_sealed: false,
+            base: provider_gva,
+            size: owner_mapping.size,
+            population: MappingPopulation::CustodyLatent,
+            alignment: vm::PAGE_SIZE,
+            guard_low_size: 0,
+            guard_high_size: 0,
+        })
     }
 
     pub fn start_failed_launch(
@@ -12995,7 +13093,9 @@ fn validate_new_mapping_record<'a>(
     layout_generation: u32,
     existing: impl Iterator<Item = &'a MappingRecord>,
 ) -> Result<(u64, u64), KernelStatus> {
-    if record.generation != layout_generation {
+    if record.generation != layout_generation
+        || record.id.raw() >= ORDINARY_MAPPING_ID_LIMIT_EXCLUSIVE
+    {
         return Err(KernelStatus::InvalidDescriptor);
     }
     if record.write && record.execute {
@@ -13036,15 +13136,15 @@ fn validate_new_mapping_record<'a>(
 }
 
 /// seal 时必须真实存在的页区间。DownwardStack 的 reserved-but-uncommitted
-/// 低地址部分不建立 PTE；helper 同时拒绝能绕过 stack/guard 语义的非法组合。
+/// 低地址部分不建立 PTE；CustodyLatent 不属于初始布局，必须在这里拒绝。
 fn initial_mapped_range(record: &MappingRecord) -> Result<(u64, u64), KernelStatus> {
     let end = record
         .base
         .checked_add(record.size)
         .ok_or(KernelStatus::InvalidDescriptor)?;
-    match record.initial_population {
-        InitialMappingPopulation::FullyMapped => Ok((record.base, end)),
-        InitialMappingPopulation::DownwardStack { committed_size } => {
+    match record.population {
+        MappingPopulation::FullyMapped => Ok((record.base, end)),
+        MappingPopulation::DownwardStack { committed_size } => {
             if committed_size == 0
                 || committed_size % vm::PAGE_SIZE != 0
                 || committed_size > record.size
@@ -13060,6 +13160,7 @@ fn initial_mapped_range(record: &MappingRecord) -> Result<(u64, u64), KernelStat
             }
             Ok((end - committed_size, end))
         }
+        MappingPopulation::CustodyLatent => Err(KernelStatus::InvalidDescriptor),
     }
 }
 
@@ -13096,15 +13197,16 @@ fn validate_mapping_object_binding(record: &MappingRecord) -> Result<(), KernelS
         return Err(KernelStatus::OperationDenied);
     }
     if record.binding.kind == MappingObjectKind::Stack {
-        match record.initial_population {
-            InitialMappingPopulation::DownwardStack { .. } => {}
-            InitialMappingPopulation::FullyMapped
+        match record.population {
+            MappingPopulation::DownwardStack { .. } => {}
+            MappingPopulation::FullyMapped
                 if record.read
                     && record.write
                     && !record.execute
                     && !record.content_sealed
                     && record.guard_low_size >= vm::PAGE_SIZE
                     && record.guard_high_size >= vm::PAGE_SIZE => {}
+            MappingPopulation::CustodyLatent => return Err(KernelStatus::InvalidDescriptor),
             _ => return Err(KernelStatus::InvalidDescriptor),
         }
     }
@@ -13197,6 +13299,11 @@ fn begin_bulk_resident_set_digest(
     digest.update(&invocation.slot.to_le_bytes());
     digest.update(&invocation.generation.to_le_bytes());
     digest.update(&operation_sequence.to_le_bytes());
+    digest.update(&binding.generation().raw().to_le_bytes());
+    digest.update(&binding.request_id().to_le_bytes());
+    digest.update(&binding.profile_key().raw().to_le_bytes());
+    digest.update(&binding.grant_deadline().ticks.to_le_bytes());
+    digest.update(&binding.grant_deadline().clock_epoch.to_le_bytes());
     digest.update(&binding.provider_reservation().raw().to_le_bytes());
     digest.update(&binding.owner_space().slot.to_le_bytes());
     digest.update(&binding.owner_space().generation.to_le_bytes());
@@ -13275,14 +13382,18 @@ fn layout_mapping_digest(mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS]
         ]);
         hasher.update(&record.base.to_le_bytes());
         hasher.update(&record.size.to_le_bytes());
-        match record.initial_population {
-            InitialMappingPopulation::FullyMapped => {
+        match record.population {
+            MappingPopulation::FullyMapped => {
                 hasher.update(&[0]);
                 hasher.update(&0u64.to_le_bytes());
             }
-            InitialMappingPopulation::DownwardStack { committed_size } => {
+            MappingPopulation::DownwardStack { committed_size } => {
                 hasher.update(&[1]);
                 hasher.update(&committed_size.to_le_bytes());
+            }
+            MappingPopulation::CustodyLatent => {
+                hasher.update(&[2]);
+                hasher.update(&0u64.to_le_bytes());
             }
         }
         hasher.update(&record.alignment.to_le_bytes());
@@ -13496,10 +13607,7 @@ fn validate_initial_startup_mappings(
         || startup.write
         || startup.execute
         || !startup.content_sealed
-        || !matches!(
-            startup.initial_population,
-            InitialMappingPopulation::FullyMapped
-        )
+        || !matches!(startup.population, MappingPopulation::FullyMapped)
         || seal.startup_data_offset as u64 >= startup.size
         || startup_end > startup.size
     {
@@ -13517,10 +13625,7 @@ fn validate_initial_startup_mappings(
             || env.write
             || env.execute
             || !env.content_sealed
-            || !matches!(
-                env.initial_population,
-                InitialMappingPopulation::FullyMapped
-            )
+            || !matches!(env.population, MappingPopulation::FullyMapped)
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -14521,7 +14626,7 @@ pub(crate) mod testutil {
             content_sealed: true,
             base: code.start(),
             size: code.size(),
-            initial_population: InitialMappingPopulation::FullyMapped,
+            population: MappingPopulation::FullyMapped,
             alignment: 0,
             guard_low_size: 0,
             guard_high_size: 0,
@@ -14541,7 +14646,7 @@ pub(crate) mod testutil {
             content_sealed: false,
             base: stack.start(),
             size: stack.size(),
-            initial_population: InitialMappingPopulation::DownwardStack {
+            population: MappingPopulation::DownwardStack {
                 committed_size: vm::PAGE_SIZE,
             },
             alignment: 16,
@@ -14563,7 +14668,7 @@ pub(crate) mod testutil {
             content_sealed: false,
             base: tls.start(),
             size: tls.size(),
-            initial_population: InitialMappingPopulation::FullyMapped,
+            population: MappingPopulation::FullyMapped,
             alignment: 0,
             guard_low_size: 0,
             guard_high_size: 0,
@@ -14583,7 +14688,7 @@ pub(crate) mod testutil {
             content_sealed: true,
             base: startup.start(),
             size: startup.size(),
-            initial_population: InitialMappingPopulation::FullyMapped,
+            population: MappingPopulation::FullyMapped,
             alignment: 0,
             guard_low_size: 0,
             guard_high_size: 0,
@@ -14603,7 +14708,7 @@ pub(crate) mod testutil {
             content_sealed: true,
             base: env.start(),
             size: env.size(),
-            initial_population: InitialMappingPopulation::FullyMapped,
+            population: MappingPopulation::FullyMapped,
             alignment: 0,
             guard_low_size: 0,
             guard_high_size: 0,
@@ -14647,7 +14752,7 @@ pub(crate) mod testutil {
             .flatten()
             .find(|record| record.id.raw() == FIXTURE_STACK)
             .expect("fixture stack mapping");
-        stack.initial_population = InitialMappingPopulation::FullyMapped;
+        stack.population = MappingPopulation::FullyMapped;
         layout.seal.mapping_set_digest = layout_mapping_digest(&layout.mappings);
         layout.seal.pager = InitialPagerMode::BootWired {
             generation: BootGenerationId::new(70).unwrap(),
@@ -14770,7 +14875,7 @@ mod tests {
     use shared::device_gateway::{
         DeviceGatewayFunction, DeviceGatewayStatus, DeviceWindowGrant, WorkspaceResourceIdentity,
     };
-    use shared::kernel_abi::TransferMode;
+    use shared::kernel_abi::{BulkBufferProfileKey, TransferMode};
 
     const READ: Rights = Rights::from_bits(1);
     const WRITE: Rights = Rights::from_bits(2);
@@ -16501,7 +16606,18 @@ mod tests {
         assert_eq!(ExitOperationId::new(0), None);
         assert_eq!(AuthorityGeneration::new(0), None);
         assert_eq!(MappingId::new(0), None);
-        assert_eq!(MappingId::new(0), None);
+        assert_eq!(
+            MappingId::new(ORDINARY_MAPPING_ID_LIMIT_EXCLUSIVE - 1)
+                .unwrap()
+                .raw(),
+            ORDINARY_MAPPING_ID_LIMIT_EXCLUSIVE - 1
+        );
+        assert_eq!(MappingId::new(ORDINARY_MAPPING_ID_LIMIT_EXCLUSIVE), None);
+        assert_eq!(MappingId::new(u64::MAX), None);
+        let reservation = VirtualLayoutReservationId::new(0, 1).unwrap();
+        let runtime_mapping = MappingId::from_runtime_layout(reservation);
+        assert_eq!(runtime_mapping.raw(), reservation.raw());
+        assert!(runtime_mapping.raw() >= ORDINARY_MAPPING_ID_LIMIT_EXCLUSIVE);
         assert_eq!(ExecutionClass::from_raw(2), None);
     }
 
@@ -18019,7 +18135,7 @@ mod tests {
                     content_sealed: false,
                     base: stack.base - stack.guard_low_size,
                     size: 0x1000,
-                    initial_population: InitialMappingPopulation::FullyMapped,
+                    population: MappingPopulation::FullyMapped,
                     alignment: 0,
                     guard_low_size: 0,
                     guard_high_size: 0,
@@ -18281,7 +18397,7 @@ mod tests {
             content_sealed: false,
             base: 0x7000_0000,
             size: 0x1000,
-            initial_population: InitialMappingPopulation::FullyMapped,
+            population: MappingPopulation::FullyMapped,
             alignment: 0,
             guard_low_size: 0,
             guard_high_size: 0,
@@ -18488,6 +18604,7 @@ mod tests {
         provider_mapping.alignment = vm::PAGE_SIZE;
         provider_mapping.guard_low_size = 0;
         provider_mapping.guard_high_size = 0;
+        provider_mapping.population = MappingPopulation::CustodyLatent;
 
         let publication = crate::endpoint::EndpointPublication {
             package_instance_id: [30, 0],
@@ -18499,6 +18616,10 @@ mod tests {
         };
         let reservation = VirtualLayoutReservationId::new(0, 1).unwrap();
         let binding = BulkBufferBinding::from_mm_authority(
+            BootGenerationId::new(7).unwrap(),
+            19,
+            BulkBufferProfileKey::new(17).unwrap(),
+            Deadline::new(100, 7),
             owner,
             owner_space,
             owner_mapping,
@@ -18729,6 +18850,7 @@ mod tests {
                 provider_mapping.alignment = vm::PAGE_SIZE;
                 provider_mapping.guard_low_size = 0;
                 provider_mapping.guard_high_size = 0;
+                provider_mapping.population = MappingPopulation::CustodyLatent;
                 let publication = crate::endpoint::EndpointPublication {
                     package_instance_id: [30, 0],
                     workspace_id: [20, 0],
@@ -18740,6 +18862,10 @@ mod tests {
                 let endpoint = object(HandleType::Endpoint, 12, 1);
                 let reservation = VirtualLayoutReservationId::new(0, 1).unwrap();
                 let binding = BulkBufferBinding::from_mm_authority(
+                    BootGenerationId::new(7).unwrap(),
+                    19,
+                    BulkBufferProfileKey::new(17).unwrap(),
+                    Deadline::new(100, 7),
                     owner,
                     owner_space,
                     owner_mapping,
@@ -19163,7 +19289,7 @@ mod tests {
             content_sealed: false,
             base: 0x6000_0000,
             size: 0x1000,
-            initial_population: InitialMappingPopulation::FullyMapped,
+            population: MappingPopulation::FullyMapped,
             alignment: 0,
             guard_low_size: 0,
             guard_high_size: 0,
@@ -19453,7 +19579,7 @@ mod tests {
             content_sealed: true,
             base: 0x4000_0000,
             size: 0x2000,
-            initial_population: InitialMappingPopulation::FullyMapped,
+            population: MappingPopulation::FullyMapped,
             alignment: 0,
             guard_low_size: 0,
             guard_high_size: 0,
@@ -19536,7 +19662,7 @@ mod tests {
             content_sealed: false,
             base: 0x4200_0000,
             size: 0x1000,
-            initial_population: InitialMappingPopulation::FullyMapped,
+            population: MappingPopulation::FullyMapped,
             alignment: 0,
             guard_low_size: 0,
             guard_high_size: 0,
@@ -19583,7 +19709,7 @@ mod tests {
             content_sealed: false,
             base: 0x5000_0000,
             size: 0x4000,
-            initial_population: InitialMappingPopulation::DownwardStack {
+            population: MappingPopulation::DownwardStack {
                 committed_size: 0x4000,
             },
             alignment: 16,
@@ -19607,7 +19733,7 @@ mod tests {
             content_sealed: false,
             base: 0x4fff_e000,
             size: 0x1000,
-            initial_population: InitialMappingPopulation::FullyMapped,
+            population: MappingPopulation::FullyMapped,
             alignment: 0,
             guard_low_size: 0,
             guard_high_size: 0,
@@ -19632,7 +19758,7 @@ mod tests {
             content_sealed: false,
             base: 0x5000_4000,
             size: 0x1000,
-            initial_population: InitialMappingPopulation::FullyMapped,
+            population: MappingPopulation::FullyMapped,
             alignment: 0,
             guard_low_size: 0,
             guard_high_size: 0,
@@ -19657,7 +19783,7 @@ mod tests {
             content_sealed: false,
             base: 0x5000_2000,
             size: 0x2000,
-            initial_population: InitialMappingPopulation::FullyMapped,
+            population: MappingPopulation::FullyMapped,
             alignment: 0,
             guard_low_size: 0,
             guard_high_size: 0,
@@ -19683,7 +19809,7 @@ mod tests {
             content_sealed: false,
             base: 0x5000_5000,
             size: 0x1000,
-            initial_population: InitialMappingPopulation::FullyMapped,
+            population: MappingPopulation::FullyMapped,
             alignment: 0,
             guard_low_size: 0x3000, // guard [0x5000_2000, 0x5000_5000) 压到 stack
             guard_high_size: 0,
@@ -19708,7 +19834,7 @@ mod tests {
             content_sealed: false,
             base: 0x6000_0000,
             size: 0x1000,
-            initial_population: InitialMappingPopulation::FullyMapped,
+            population: MappingPopulation::FullyMapped,
             alignment: 0,
             guard_low_size: 0x1000,
             guard_high_size: 0x1000,
@@ -19732,7 +19858,7 @@ mod tests {
             content_sealed: false,
             base: upper_base,
             size: 0x1000,
-            initial_population: InitialMappingPopulation::FullyMapped,
+            population: MappingPopulation::FullyMapped,
             alignment: 0,
             guard_low_size: upper_base.checked_sub(0x0000_003f_ffff_f000).unwrap(),
             guard_high_size: 0,
@@ -19754,11 +19880,11 @@ mod tests {
                     let stack = mappings[1].as_mut().unwrap();
                     match malformed {
                         0 => {
-                            stack.initial_population =
-                                InitialMappingPopulation::DownwardStack { committed_size: 0 };
+                            stack.population =
+                                MappingPopulation::DownwardStack { committed_size: 0 };
                         }
                         1 => {
-                            stack.initial_population = InitialMappingPopulation::DownwardStack {
+                            stack.population = MappingPopulation::DownwardStack {
                                 committed_size: stack.size + vm::PAGE_SIZE,
                             };
                         }
@@ -19819,10 +19945,9 @@ mod tests {
             "bounded storage slot order must not change MappingSet identity"
         );
         let larger_initial = testutil::mutate_layout(&base, |mappings| {
-            mappings[1].as_mut().unwrap().initial_population =
-                InitialMappingPopulation::DownwardStack {
-                    committed_size: 2 * vm::PAGE_SIZE,
-                };
+            mappings[1].as_mut().unwrap().population = MappingPopulation::DownwardStack {
+                committed_size: 2 * vm::PAGE_SIZE,
+            };
         });
         let wider_low_guard = testutil::mutate_layout(&base, |mappings| {
             mappings[1].as_mut().unwrap().guard_low_size += vm::PAGE_SIZE;

@@ -3016,8 +3016,23 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `Vacant -> Projecting -> Reserved`，definitive zero-effect失败才恢复owner high-water并释放range，ambiguous
   结果保持exact token；Reserved同时保存首次op6返回的MM-local Buffer handle。Device Observe/Release路径拒绝
   bulk purpose，M1只由generation teardown回收。host回归已覆盖稀疏target slot、跨purpose/profile重放、
-  exact abort重试、provider/owner AddressSpace分离与单handle重放；公开AcquireBulk仍返回Unavailable，因为
-  production MemoryControl op6尚未完成lifecycle/Endpoint/Buffer联合发布，不能提前占用provider range。
+  exact abort重试、provider/owner AddressSpace分离与单handle重放；该切片结束时公开AcquireBulk仍返回Unavailable，
+  当时production MemoryControl op6尚未完成lifecycle/Endpoint/Buffer联合发布，不能提前占用provider range。
+- **Progress / Architecture correction（2026-08-28，MemoryControl op6 kernel composite）**：kernel-private
+  production-shaped op6现已闭合profile target与联合发布机制。materializer在initial producer gate把每项
+  `(owner root, profile key, target slot)`绑定到exact initial Endpoint ObjectRef，按mint时声明总数和canonical
+  顺序暂存在唯一MemoryControl Prepared journal；Ready把binding digest与registry/StartFact/control epoch一起
+  激活并写入BootGeneration ledger。op6每次从owner当前slot重读Occupied Endpoint/Invoke grant并要求ObjectRef
+  与初始generation全等，因而Close后复用同slot不能重定向machine profile；provider继续从该exact Endpoint
+  live route派生，不复制route权威。普通/initial MappingId限制在`(0,2^32)`，runtime provider MappingId精确等于
+  `VirtualLayoutReservationId.raw()`；provider record新增`CustodyLatent` population，表示range已保留但无PTE，
+  InitialLayoutSeal明确拒绝它。首次事务在任何effect前预检两侧StartFact、profile/resident/layout/Endpoint、
+  MM HandleTable和Buffer容量，随后只走invisible Buffer reserve → latent projection → Buffer Live → local handle；
+  失败原子归还，lost-success按generation/owner/request定位原Buffer并全等核对profile、route、reservation/GVA及
+  首次absolute grant后返回唯一原handle。host机制测试覆盖exact endpoint generation/digest、slot复用可见性、
+  MappingId分域、latent record拒绝premapped provider和request恢复。公开op6仍不开放：下一门是把production
+  runtime内既有policy、Endpoint、resident、lifecycle、Buffer、MemoryControl owner以一个短生命aggregate接入
+  formal trap，再让MM op4从`Unavailable`切到同一闭环；不得新增bridge、第二dispatcher或兼容路径。
 - **Decision（2026-08-27，Native DMA/interrupt最小对象集）**：不新增DmaHandle、InterruptHandle或第二套
   event core。Device v1追加`BindDma=3`与`AcknowledgeInterrupt=4`；Bind只接受exact 40-byte control
   descriptor，其中的local BufferHandle必须解析为SYSTEM MM已经完成live pin且授予`Buffer.BindDma`的

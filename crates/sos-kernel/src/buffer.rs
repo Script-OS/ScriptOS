@@ -11,15 +11,15 @@ use crate::{
     device::{DmaPinId, PinnedDmaBufferReceipt},
     endpoint::EndpointPublication,
     lifecycle::{
-        AddressSpaceId, MappingRecord, PageShareMode, ProcessHandleTableAccess,
+        AddressSpaceId, BootGenerationId, MappingRecord, PageShareMode, ProcessHandleTableAccess,
         ProcessPublicationAccess, StartCommitAuthority, StartFact,
     },
     vm,
 };
 use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
 use shared::kernel_abi::{
-    BufferLocalWindowObservation, CapInvokeRequest, HandleType, InvokeMode, KernelStatus,
-    RawHandle, VirtualLayoutReservationId, BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE,
+    BufferLocalWindowObservation, BulkBufferProfileKey, CapInvokeRequest, HandleType, InvokeMode,
+    KernelStatus, RawHandle, VirtualLayoutReservationId, BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE,
     PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
     PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
 };
@@ -31,6 +31,10 @@ use shared::kernel_abi::{
 /// 铸造 Buffer view，避免调用时按服务名或“当前版本”动态选择目标。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BulkBufferBinding {
+    generation: BootGenerationId,
+    request_id: u64,
+    profile_key: BulkBufferProfileKey,
+    grant_deadline: Deadline,
     owner: ObjectRef,
     owner_space: AddressSpaceId,
     owner_mapping: MappingRecord,
@@ -50,6 +54,10 @@ pub(crate) struct BulkBufferBinding {
 impl BulkBufferBinding {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_mm_authority(
+        generation: BootGenerationId,
+        request_id: u64,
+        profile_key: BulkBufferProfileKey,
+        grant_deadline: Deadline,
         owner: ObjectRef,
         owner_space: AddressSpaceId,
         owner_mapping: MappingRecord,
@@ -81,7 +89,9 @@ impl BulkBufferBinding {
             .binding
             .object_page_base
             .checked_add(object_page_offset);
-        if owner.kind != HandleType::Process
+        if request_id == 0
+            || grant_deadline.clock_epoch == 0
+            || owner.kind != HandleType::Process
             || provider.kind != HandleType::Process
             || owner == provider
             || owner_space == provider_space
@@ -92,8 +102,8 @@ impl BulkBufferBinding {
             || owner_mapping.execute
             || vm::validate_page_range(owner_mapping.base, owner_mapping.size).is_err()
             || !matches!(
-                owner_mapping.initial_population,
-                crate::lifecycle::InitialMappingPopulation::FullyMapped
+                owner_mapping.population,
+                crate::lifecycle::MappingPopulation::FullyMapped
             )
             || window_offset % vm::PAGE_SIZE != 0
             || window_end > owner_mapping.size
@@ -122,8 +132,8 @@ impl BulkBufferBinding {
             || provider_mapping.guard_low_size != 0
             || provider_mapping.guard_high_size != 0
             || !matches!(
-                provider_mapping.initial_population,
-                crate::lifecycle::InitialMappingPopulation::FullyMapped
+                provider_mapping.population,
+                crate::lifecycle::MappingPopulation::CustodyLatent
             )
             || provider_mapping.binding.object != owner_mapping.binding.object
             || Some(provider_mapping.binding.object_page_base) != expected_provider_object_page
@@ -141,6 +151,10 @@ impl BulkBufferBinding {
             return Err(KernelStatus::InvalidDescriptor);
         }
         Ok(Self {
+            generation,
+            request_id,
+            profile_key,
+            grant_deadline,
             owner,
             owner_space,
             owner_mapping,
@@ -159,6 +173,22 @@ impl BulkBufferBinding {
 
     pub(crate) const fn owner(self) -> ObjectRef {
         self.owner
+    }
+
+    pub(crate) const fn generation(self) -> BootGenerationId {
+        self.generation
+    }
+
+    pub(crate) const fn request_id(self) -> u64 {
+        self.request_id
+    }
+
+    pub(crate) const fn profile_key(self) -> BulkBufferProfileKey {
+        self.profile_key
+    }
+
+    pub(crate) const fn grant_deadline(self) -> Deadline {
+        self.grant_deadline
     }
 
     pub(crate) const fn owner_space(self) -> AddressSpaceId {
@@ -932,6 +962,43 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             let object = ObjectRef::new(HandleType::Buffer, slot as u32, generation)
                 .expect("live Buffer generation is nonzero");
             if found.replace(object).is_some() {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Recover the sole published object for one SYSTEM MM request identity. Profile, endpoint,
+    /// provider layout and grant are compared by the outer op6 gate against the returned binding;
+    /// a second match is authority corruption, not permission to choose one arbitrarily.
+    pub(crate) fn bulk_buffer_for_request(
+        &self,
+        generation: BootGenerationId,
+        owner: ObjectRef,
+        request_id: u64,
+    ) -> Result<Option<(ObjectRef, BulkBufferBinding)>, KernelStatus> {
+        if owner.kind != HandleType::Process || request_id == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mut found = None;
+        for (slot, state) in self.slots.iter().copied().enumerate() {
+            let BufferSlot::Live {
+                generation: object_generation,
+                contents: BufferContents::Bulk { binding, .. },
+                ..
+            } = state
+            else {
+                continue;
+            };
+            if binding.generation() != generation
+                || binding.owner() != owner
+                || binding.request_id() != request_id
+            {
+                continue;
+            }
+            let object = ObjectRef::new(HandleType::Buffer, slot as u32, object_generation)
+                .expect("live Buffer generation is nonzero");
+            if found.replace((object, binding)).is_some() {
                 return Err(KernelStatus::OperationDenied);
             }
         }
@@ -1970,7 +2037,12 @@ mod tests {
         provider_mapping.alignment = vm::PAGE_SIZE;
         provider_mapping.guard_low_size = 0;
         provider_mapping.guard_high_size = 0;
+        provider_mapping.population = crate::lifecycle::MappingPopulation::CustodyLatent;
         let binding = BulkBufferBinding::from_mm_authority(
+            BootGenerationId::new(7).unwrap(),
+            19,
+            BulkBufferProfileKey::new(17).unwrap(),
+            Deadline::new(100, 7),
             owner,
             owner_space,
             owner_mapping,
@@ -2064,6 +2136,10 @@ mod tests {
         let mut same_gva_provider = binding.provider_mapping;
         same_gva_provider.base = binding.owner_mapping.base;
         assert!(BulkBufferBinding::from_mm_authority(
+            BootGenerationId::new(7).unwrap(),
+            19,
+            BulkBufferProfileKey::new(17).unwrap(),
+            Deadline::new(100, 7),
             fixture.owner,
             fixture.owner_space,
             binding.owner_mapping,
@@ -2084,6 +2160,10 @@ mod tests {
         forged_object_page.binding.object_page_base += 1;
         assert_eq!(
             BulkBufferBinding::from_mm_authority(
+                BootGenerationId::new(7).unwrap(),
+                19,
+                BulkBufferProfileKey::new(17).unwrap(),
+                Deadline::new(100, 7),
                 fixture.owner,
                 fixture.owner_space,
                 binding.owner_mapping,
@@ -2105,6 +2185,10 @@ mod tests {
         wrong_workspace.workspace_id = [21, 0];
         assert_eq!(
             BulkBufferBinding::from_mm_authority(
+                BootGenerationId::new(7).unwrap(),
+                19,
+                BulkBufferProfileKey::new(17).unwrap(),
+                Deadline::new(100, 7),
                 fixture.owner,
                 fixture.owner_space,
                 binding.owner_mapping,
@@ -2127,6 +2211,10 @@ mod tests {
         executable.write = false;
         assert_eq!(
             BulkBufferBinding::from_mm_authority(
+                BootGenerationId::new(7).unwrap(),
+                19,
+                BulkBufferProfileKey::new(17).unwrap(),
+                Deadline::new(100, 7),
                 fixture.owner,
                 fixture.owner_space,
                 executable,
@@ -2149,6 +2237,10 @@ mod tests {
         );
         assert_eq!(
             BulkBufferBinding::from_mm_authority(
+                BootGenerationId::new(7).unwrap(),
+                19,
+                BulkBufferProfileKey::new(17).unwrap(),
+                Deadline::new(100, 7),
                 fixture.owner,
                 fixture.owner_space,
                 binding.owner_mapping,
@@ -2161,6 +2253,31 @@ mod tests {
                 fixture.provider_space,
                 binding.provider_reservation,
                 binding.provider_mapping,
+                PageShareMode::WriteTransferred,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+
+        let mut prematurely_mapped = binding.provider_mapping;
+        prematurely_mapped.population = crate::lifecycle::MappingPopulation::FullyMapped;
+        assert_eq!(
+            BulkBufferBinding::from_mm_authority(
+                binding.generation,
+                binding.request_id,
+                binding.profile_key,
+                binding.grant_deadline,
+                fixture.owner,
+                fixture.owner_space,
+                binding.owner_mapping,
+                0,
+                binding.length,
+                fixture.endpoint,
+                5,
+                fixture.publication,
+                fixture.provider,
+                fixture.provider_space,
+                binding.provider_reservation,
+                prematurely_mapped,
                 PageShareMode::WriteTransferred,
             ),
             Err(KernelStatus::InvalidDescriptor)
@@ -2188,6 +2305,26 @@ mod tests {
         let object = arena.commit_bulk(retry, binding);
         assert_eq!(object, first_object);
         assert_eq!(arena.reference_count(object), Ok(1));
+        assert_eq!(
+            arena.bulk_buffer_for_request(binding.generation, binding.owner, binding.request_id),
+            Ok(Some((object, binding)))
+        );
+        assert_eq!(
+            arena.bulk_buffer_for_request(
+                BootGenerationId::new(binding.generation.raw() + 1).unwrap(),
+                binding.owner,
+                binding.request_id,
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            arena.bulk_buffer_for_request(
+                binding.generation,
+                binding.owner,
+                binding.request_id + 1,
+            ),
+            Ok(None)
+        );
     }
 
     #[test]

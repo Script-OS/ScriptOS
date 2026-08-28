@@ -77,16 +77,16 @@ use crate::{
         AddressSpaceId, AddressSpacePhase, AssemblyRevision, BootGenerationId, BootRootLaunchDraft,
         BootRootLaunchSpec, BootStartFailedHandback, BootStartPublicationEffects,
         BoundExecutionContext, ChargeOwner, ExecutionSubject, ExitOperationId, InitialLayoutSeal,
-        InitialMappingPopulation, InitialPagerMode, LaunchOperationId, MappingId,
-        MappingObjectBinding, MappingObjectKind, MappingRecord, MemoryObjectId, PackageInstanceId,
-        PageShareMode, PermitIssuer, PreparedBootLaunchCapacity, PreparedBootLayoutRollback,
+        InitialPagerMode, LaunchOperationId, MappingId, MappingObjectBinding, MappingObjectKind,
+        MappingPopulation, MappingRecord, MemoryObjectId, PackageInstanceId, PageShareMode,
+        PermitIssuer, PreparedBootLaunchCapacity, PreparedBootLayoutRollback,
         PreparedBootRootLaunchHandback, PreparedBootRootLaunchPlan, PreparedBootRootReady,
         PreparedInitialLayoutSeal, PreparedInitialMapping, PreparedInitialMappingRemoval,
         PreparedMappingSlot, ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId,
         SecurityScopeId, StartCommitAuthority, StartFact, TerminationActor, TerminationCause,
         TerminationFact, WorkspaceId,
     },
-    memory_control::MemoryControlAuthority,
+    memory_control::{MemoryControlAuthority, MemoryControlBulkProfileBinding},
     vm,
     wait::{WaitCore, WakeBatch},
 };
@@ -2890,6 +2890,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 draft.lifecycle_epoch(),
                 draft.address_space(),
                 registry.registry_digest(),
+                self.bulk_window_count,
             )
             .map_err(BootMaterializerError::AuthorityRejected)?;
         let revocation = memory_control
@@ -3300,6 +3301,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             {
                 return Err(BootMaterializerError::WrongTransaction);
             }
+            self.capture_runtime_bulk_profiles(transaction, memory_control)?;
             Ok(())
         })();
 
@@ -3548,6 +3550,61 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         }
         self.clear_initial_handle_journal();
         self.phase = BootMaterializerPhase::LaunchDraftsFailed;
+        Ok(())
+    }
+
+    /// Bind each imported bulk profile to the exact endpoint ObjectRef staged at its sealed
+    /// target slot. This runtime-only projection is transferred to MemoryControl at MM Ready;
+    /// retaining only the slot would let a later Close/reuse redirect the profile.
+    fn capture_runtime_bulk_profiles(
+        &self,
+        transaction: &BootGenerationMaterialization<'_, '_>,
+        memory_control: &mut MemoryControlAuthority,
+    ) -> Result<(), BootMaterializerError> {
+        self.require_transaction(transaction)?;
+        let memory_control_object = self.mm_memory_control_object()?;
+        for record in self.bulk_windows[..self.bulk_window_count]
+            .iter()
+            .copied()
+            .flatten()
+        {
+            let owner_index = record.owner_root_index as usize;
+            let provider_index = record.provider_root_index as usize;
+            let owner_source = transaction
+                .root(owner_index)
+                .map_err(|_| BootMaterializerError::WrongTransaction)?;
+            let mut handle_index = None;
+            for index in 0..owner_source.blueprint.initial_handle_count as usize {
+                let intent = owner_source
+                    .initial_handles
+                    .intent(index)
+                    .map_err(|_| BootMaterializerError::WrongTransaction)?;
+                if intent.target_slot == record.endpoint_client_slot {
+                    if handle_index.replace(index).is_some() {
+                        return Err(BootMaterializerError::WrongTransaction);
+                    }
+                }
+            }
+            let handle_index = handle_index.ok_or(BootMaterializerError::WrongTransaction)?;
+            let endpoint = self.initial_handle_objects
+                [initial_handle_journal_index(owner_index, handle_index)]
+            .filter(|object| object.kind == HandleType::Endpoint)
+            .ok_or(BootMaterializerError::WrongPhase)?;
+            let owner = self.root_launch_draft(owner_index)?;
+            let provider = self.root_launch_draft(provider_index)?;
+            let binding = MemoryControlBulkProfileBinding::from_materializer(
+                record,
+                owner.process(),
+                owner.address_space(),
+                endpoint,
+                provider.process(),
+                provider.address_space(),
+            )
+            .ok_or(BootMaterializerError::WrongTransaction)?;
+            memory_control
+                .stage_bulk_profile(memory_control_object, binding)
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+        }
         Ok(())
     }
 
@@ -4416,17 +4473,18 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             return Err(BootMaterializerError::WrongPhase);
         }
 
-        // No fallible operation is permitted below this line. The order is the authority order:
-        // MM private registry first, then materializer retirement, handoff consumption, ledger
-        // fact and finally the externally visible Ready bit.
+        // No fallible operation is permitted below this line. MM first adopts both halves of the
+        // registry: the user-service import and MemoryControl's runtime-only Endpoint bindings.
+        // Only then may the materializer erase its shadow copy; handoff/ledger Ready remain the
+        // externally visible linearization tail.
         let prepared_import = self
             .prepared_mm_import
             .take()
             .expect("Ready preflight retains the exact MM import plan");
         gateway.commit_import(prepared_import);
+        let active_memory_control = memory_control.commit_activate(memory_control_plan);
         self.commit_retire_after_mm_import();
         let committed = handoff.commit_import(handoff_plan);
-        let active_memory_control = memory_control.commit_activate(memory_control_plan);
         Ok(ledger.commit_mm_handoff_ready(ledger_plan, committed, active_memory_control, waits))
     }
 
@@ -6929,7 +6987,7 @@ fn mapping_record_from_object(object: BootMemoryObjectRecord) -> MappingRecord {
         content_sealed: object.kind == MappingObjectKind::SealedPackage,
         base: object.base,
         size: object.size,
-        initial_population: InitialMappingPopulation::FullyMapped,
+        population: MappingPopulation::FullyMapped,
         alignment: object.alignment,
         guard_low_size: object.guard_low_size,
         guard_high_size: object.guard_high_size,
@@ -7157,12 +7215,13 @@ fn encode_boot_memory_import_object(
     output[31] = mapping.binding.security_scope.raw();
     output[32] = mapping.binding.workspace.raw();
     encode_charge_owner(output, 33, mapping.charge_owner)?;
-    let population = match mapping.initial_population {
-        InitialMappingPopulation::FullyMapped => 0,
-        InitialMappingPopulation::DownwardStack { committed_size } => {
+    let population = match mapping.population {
+        MappingPopulation::FullyMapped => 0,
+        MappingPopulation::DownwardStack { committed_size } => {
             output[41] = committed_size;
             1
         }
+        MappingPopulation::CustodyLatent => return Err(BootMaterializerError::InvalidLayout),
     };
     output[38] = u64::from(mapping.read)
         | (u64::from(mapping.write) << 1)
@@ -7459,13 +7518,16 @@ fn hash_mapping_record(hasher: &mut blake3::Hasher, record: MappingRecord) {
     ]);
     hasher.update(&record.base.to_le_bytes());
     hasher.update(&record.size.to_le_bytes());
-    match record.initial_population {
-        InitialMappingPopulation::FullyMapped => {
+    match record.population {
+        MappingPopulation::FullyMapped => {
             hasher.update(&[0]);
         }
-        InitialMappingPopulation::DownwardStack { committed_size } => {
+        MappingPopulation::DownwardStack { committed_size } => {
             hasher.update(&[1]);
             hasher.update(&committed_size.to_le_bytes());
+        }
+        MappingPopulation::CustodyLatent => {
+            hasher.update(&[2]);
         }
     }
     hasher.update(&record.alignment.to_le_bytes());

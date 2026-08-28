@@ -166,6 +166,16 @@ impl<
         self.buffers.bulk_buffer_for_invocation(invocation)
     }
 
+    pub(crate) fn bulk_buffer_for_request(
+        &self,
+        generation: crate::lifecycle::BootGenerationId,
+        owner: ObjectRef,
+        request_id: u64,
+    ) -> Result<Option<(ObjectRef, BulkBufferBinding)>, KernelStatus> {
+        self.buffers
+            .bulk_buffer_for_request(generation, owner, request_id)
+    }
+
     /// Reserve the sole bulk Buffer custody journal after generic IPC has fixed the exact
     /// descriptor-derived attachment and provider route. This remains PTE- and HandleTable-
     /// invisible; the caller must abort it if any later VM/resident prepare fails.

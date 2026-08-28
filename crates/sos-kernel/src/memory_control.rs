@@ -8,12 +8,16 @@
 use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
 use shared::{
     boot_bundle::MAX_BOOT_ROOTS,
-    boot_policy::MachineDriverDmaWindowProfile,
+    boot_memory_import::{BootMemoryImportBulkWindowRecord, BootMemoryImportIdentity},
+    boot_policy::{
+        MachineBulkBufferMode, MachineBulkBufferWindowProfile, MachineDriverDmaWindowProfile,
+    },
+    boot_root::MAX_ROOT_IMAGE_MAPPINGS,
     kernel_abi::{
-        CapInvokeRequest, HandleType, InvokeMode, KernelStatus, MemoryControlAddressSpaceIdentity,
-        MemoryControlDeviceLayoutRequest, MemoryControlPublishBulkBufferWindowRequest,
-        MemoryControlPublishPinnedDmaWindowRequest, OperationId, RawHandle, TrapResultWords,
-        MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS,
+        BulkBufferProfileKey, CapInvokeRequest, HandleType, InvokeMode, KernelStatus,
+        MemoryControlAddressSpaceIdentity, MemoryControlDeviceLayoutRequest,
+        MemoryControlPublishBulkBufferWindowRequest, MemoryControlPublishPinnedDmaWindowRequest,
+        OperationId, RawHandle, TrapResultWords, MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS,
         MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
         MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT,
         MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT,
@@ -33,25 +37,114 @@ use shared::{
 };
 
 use crate::{
-    boot_generation::{driver_dma_window_policy_digest, BootRootPolicy},
+    boot_generation::{
+        bulk_buffer_window_policy_digest, driver_dma_window_policy_digest, BootRootPolicy,
+    },
     boot_generation_ledger::BootGenerationLedger,
     capability::{
         map_grant_use_error, HandleTable, HandleTableSnapshotId, ObjectAccess, ObjectRef,
-        BUFFER_BIND_DMA, BUFFER_READ,
+        BUFFER_BIND_DMA, BUFFER_READ, BUFFER_READ_WRITE,
     },
     device::{MmDmaPinPlan, DEVICE_BIND_DMA},
     device_gateway::{DeviceGatewayTransport, DeviceGenerationOwner, DmaControlPageAccess},
+    endpoint::{EndpointAuthority, ENDPOINT_INVOKE},
     fault::{ResidentPageAuthority, ResidentPageSource, MAX_RESIDENT_DMA_PIN_PAGES},
     lifecycle::{
-        AddressSpaceId, BootGenerationId, ExecutionSubject, LifecycleEpoch, PermitIssuer,
-        ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId, StartCommitAuthority,
-        StartFact,
+        AddressSpaceId, BootGenerationId, ExecutionSubject, LifecycleEpoch, PageShareMode,
+        PermitIssuer, ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId,
+        StartCommitAuthority, StartFact, MAX_BULK_BUFFER_MAPPING_PAGES,
     },
     objects::ObjectAuthority,
 };
 
 const MEMORY_CONTROL_SLOT: u32 = 0;
 const MEMORY_CONTROL_REVOCATION_AUTHORITY: u64 = 0x534f_534d_454d_4354;
+pub(crate) const MAX_MEMORY_CONTROL_BULK_PROFILES: usize = MAX_BOOT_ROOTS * MAX_ROOT_IMAGE_MAPPINGS;
+const MEMORY_CONTROL_BULK_PROFILE_DIGEST_DOMAIN: &[u8] =
+    b"ScriptOS MemoryControl runtime bulk profiles v1\0";
+
+/// Runtime-only half of one verified bulk profile. The import record binds the MM-visible
+/// projection; exact ObjectRefs bind the initial Endpoint generation and both lifecycle owners.
+/// It is handed from the materializer into MemoryControl in the MM Ready transaction and never
+/// crosses Native ABI or becomes a capability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MemoryControlBulkProfileBinding {
+    owner_root_index: u32,
+    profile_key: u64,
+    endpoint_client_slot: u32,
+    endpoint: ObjectRef,
+}
+
+impl MemoryControlBulkProfileBinding {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_materializer(
+        record: BootMemoryImportBulkWindowRecord,
+        owner_process: ObjectRef,
+        owner_address_space: AddressSpaceId,
+        endpoint: ObjectRef,
+        provider_process: ObjectRef,
+        provider_address_space: AddressSpaceId,
+    ) -> Option<Self> {
+        let owner_import = BootMemoryImportIdentity {
+            slot: owner_address_space.slot,
+            generation: owner_address_space.generation,
+        };
+        let provider_import = BootMemoryImportIdentity {
+            slot: provider_address_space.slot,
+            generation: provider_address_space.generation,
+        };
+        if record.owner_root_index >= MAX_BOOT_ROOTS as u32
+            || record.provider_root_index >= MAX_BOOT_ROOTS as u32
+            || record.owner_root_index == record.provider_root_index
+            || record.profile_key == 0
+            || record.owner_mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32
+            || record.endpoint_client_slot as usize >= shared::boot_root::MAX_INITIAL_HANDLE_ENTRIES
+            || record.page_count == 0
+            || !matches!(
+                record.mode,
+                x if x == MachineBulkBufferMode::ReadBorrowed as u8
+                    || x == MachineBulkBufferMode::WriteTransferred as u8
+            )
+            || record.buffer_operation_budget == 0
+            || record.buffer_deadline_window_ticks == 0
+            || record.owner_mapping_id == 0
+            || owner_process.kind != HandleType::Process
+            || provider_process.kind != HandleType::Process
+            || endpoint.kind != HandleType::Endpoint
+            || owner_process == provider_process
+            || owner_address_space == provider_address_space
+            || owner_address_space.generation == 0
+            || provider_address_space.generation == 0
+            || record.provider_address_space != provider_import
+            || owner_import == provider_import
+            || digest_is_zero(&record.policy_set_digest)
+        {
+            return None;
+        }
+        Some(Self {
+            owner_root_index: record.owner_root_index,
+            profile_key: record.profile_key,
+            endpoint_client_slot: record.endpoint_client_slot,
+            endpoint,
+        })
+    }
+
+    pub(crate) const fn endpoint(self) -> ObjectRef {
+        self.endpoint
+    }
+
+    pub(crate) const fn owner_root_index(self) -> u32 {
+        self.owner_root_index
+    }
+
+    pub(crate) const fn profile_key(self) -> u64 {
+        self.profile_key
+    }
+
+    pub(crate) const fn endpoint_client_slot(self) -> u32 {
+        self.endpoint_client_slot
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MemoryControlPhase {
@@ -72,6 +165,7 @@ struct MemoryControlBinding {
     prepared_lifecycle_epoch: LifecycleEpoch,
     address_space: AddressSpaceId,
     registry_digest: [u8; 32],
+    bulk_profile_count: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +188,7 @@ enum MemoryControlSlot {
         initial_handle_table: HandleTableSnapshotId,
         start: StartFact,
         control_epoch: u64,
+        bulk_profile_digest: [u8; 32],
     },
     Revoking {
         object_generation: u32,
@@ -101,6 +196,7 @@ enum MemoryControlSlot {
         initial_handle_table: HandleTableSnapshotId,
         start: StartFact,
         control_epoch: u64,
+        bulk_profile_digest: [u8; 32],
     },
     Retired,
 }
@@ -115,6 +211,8 @@ pub(crate) struct PreparedMemoryControlActivation {
     initial_handle_table: HandleTableSnapshotId,
     start: StartFact,
     control_epoch: u64,
+    bulk_profile_count: usize,
+    bulk_profile_digest: [u8; 32],
 }
 
 impl PreparedMemoryControlActivation {
@@ -125,6 +223,7 @@ impl PreparedMemoryControlActivation {
             self.initial_handle_table,
             self.start,
             self.control_epoch,
+            self.bulk_profile_digest,
         )
     }
 }
@@ -147,6 +246,7 @@ pub(crate) struct PreparedMemoryControlRevocation {
     initial_handle_table: HandleTableSnapshotId,
     start: StartFact,
     control_epoch: u64,
+    bulk_profile_digest: [u8; 32],
 }
 
 /// Authority-owned Active observation。它不是 capability；调用机制仍须从 current
@@ -161,6 +261,7 @@ pub(crate) struct ActiveMemoryControlFact {
     initial_handle_table: HandleTableSnapshotId,
     registry_digest: [u8; 32],
     control_epoch: u64,
+    bulk_profile_digest: [u8; 32],
 }
 
 impl ActiveMemoryControlFact {
@@ -195,6 +296,10 @@ impl ActiveMemoryControlFact {
     pub(crate) const fn control_epoch(self) -> u64 {
         self.control_epoch
     }
+
+    pub(crate) const fn bulk_profile_digest(self) -> [u8; 32] {
+        self.bulk_profile_digest
+    }
 }
 
 /// M1 保持一个 generation-local control slot；未来 MM replacement 仍必须推进 object
@@ -202,6 +307,8 @@ impl ActiveMemoryControlFact {
 pub struct MemoryControlAuthority {
     slot: MemoryControlSlot,
     last_boot_generation: Option<BootGenerationId>,
+    bulk_profiles: [Option<MemoryControlBulkProfileBinding>; MAX_MEMORY_CONTROL_BULK_PROFILES],
+    bulk_profile_count: usize,
 }
 
 impl MemoryControlAuthority {
@@ -214,6 +321,24 @@ impl MemoryControlAuthority {
         Self {
             slot: MemoryControlSlot::Vacant { next_generation: 1 },
             last_boot_generation: None,
+            bulk_profiles: [None; MAX_MEMORY_CONTROL_BULK_PROFILES],
+            bulk_profile_count: 0,
+        }
+    }
+
+    /// Initialize large bounded authority storage without constructing a second aggregate on the
+    /// caller's stack. Production runtime storage and host tests share this single constructor.
+    pub(crate) fn init_into(target: &mut core::mem::MaybeUninit<Self>) {
+        let this = target.as_mut_ptr();
+        // SAFETY: the exclusive MaybeUninit borrow proves every field is uninitialized and no
+        // observer can access the aggregate until all four writes complete.
+        unsafe {
+            core::ptr::addr_of_mut!((*this).slot)
+                .write(MemoryControlSlot::Vacant { next_generation: 1 });
+            core::ptr::addr_of_mut!((*this).last_boot_generation).write(None);
+            core::ptr::addr_of_mut!((*this).bulk_profiles)
+                .write([None; MAX_MEMORY_CONTROL_BULK_PROFILES]);
+            core::ptr::addr_of_mut!((*this).bulk_profile_count).write(0);
         }
     }
 
@@ -227,6 +352,7 @@ impl MemoryControlAuthority {
         prepared_lifecycle_epoch: LifecycleEpoch,
         address_space: AddressSpaceId,
         registry_digest: [u8; 32],
+        bulk_profile_count: usize,
     ) -> Result<ObjectRef, KernelStatus> {
         if mm_process.kind != HandleType::Process {
             return Err(KernelStatus::WrongHandleType);
@@ -235,6 +361,7 @@ impl MemoryControlAuthority {
             || mm_process.generation == 0
             || address_space.generation == 0
             || digest_is_zero(&registry_digest)
+            || bulk_profile_count > MAX_MEMORY_CONTROL_BULK_PROFILES
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -268,10 +395,53 @@ impl MemoryControlAuthority {
                 prepared_lifecycle_epoch,
                 address_space,
                 registry_digest,
+                bulk_profile_count,
             },
         };
         self.last_boot_generation = Some(generation);
         Ok(object)
+    }
+
+    /// Journal one exact initial Endpoint binding while MemoryControl is still unpublished. The
+    /// materializer may append only the canonical prefix declared at mint; releasing this exact
+    /// Minted/Prepared generation discards the complete journal with the object.
+    pub(crate) fn stage_bulk_profile(
+        &mut self,
+        object: ObjectRef,
+        profile: MemoryControlBulkProfileBinding,
+    ) -> Result<(), KernelStatus> {
+        let binding = match self.slot {
+            MemoryControlSlot::Minted {
+                object_generation,
+                binding,
+            } if matches_object(object, object_generation) => binding,
+            MemoryControlSlot::Minted { .. } => return Err(KernelStatus::StalePermit),
+            MemoryControlSlot::Prepared { .. }
+            | MemoryControlSlot::Active { .. }
+            | MemoryControlSlot::Revoking { .. } => return Err(KernelStatus::WrongState),
+            MemoryControlSlot::Vacant { .. } | MemoryControlSlot::Retired => {
+                return Err(KernelStatus::StaleHandle)
+            }
+        };
+        if self.bulk_profile_count >= binding.bulk_profile_count
+            || self.bulk_profile_count >= self.bulk_profiles.len()
+        {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        if let Some(previous) = self
+            .bulk_profile_count
+            .checked_sub(1)
+            .and_then(|index| self.bulk_profiles.get(index).copied().flatten())
+        {
+            if (previous.owner_root_index, previous.profile_key)
+                >= (profile.owner_root_index, profile.profile_key)
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+        }
+        self.bulk_profiles[self.bulk_profile_count] = Some(profile);
+        self.bulk_profile_count += 1;
+        Ok(())
     }
 
     /// BootStaged commit 后的不可失败半段；snapshot 只能来自 exact target table。
@@ -334,9 +504,18 @@ impl MemoryControlAuthority {
                 != (PermitIssuer::BootServiceSet {
                     generation: binding.generation,
                 })
+            || binding.bulk_profile_count != self.bulk_profile_count
+            || self.bulk_profiles[self.bulk_profile_count..]
+                .iter()
+                .any(Option::is_some)
         {
             return Err(KernelStatus::StalePermit);
         }
+        let bulk_profile_digest = memory_control_bulk_profile_digest(
+            binding.generation,
+            binding.registry_digest,
+            &self.bulk_profiles[..self.bulk_profile_count],
+        )?;
         Ok(PreparedMemoryControlActivation {
             object,
             object_generation,
@@ -347,6 +526,8 @@ impl MemoryControlAuthority {
             // object generation is therefore the unique monotonic control epoch; a future
             // replacement protocol must advance both rather than accepting a caller epoch.
             control_epoch: u64::from(object_generation),
+            bulk_profile_count: self.bulk_profile_count,
+            bulk_profile_digest,
         })
     }
 
@@ -414,12 +595,23 @@ impl MemoryControlAuthority {
                 && matches_object(plan.object, object_generation) => {}
             _ => unreachable!("MemoryControl activation preflight must stay in one Ready gate"),
         }
+        assert_eq!(self.bulk_profile_count, plan.bulk_profile_count);
+        assert_eq!(
+            memory_control_bulk_profile_digest(
+                plan.binding.generation,
+                plan.binding.registry_digest,
+                &self.bulk_profiles[..self.bulk_profile_count],
+            )
+            .expect("activation preflight fixed canonical bulk profile bindings"),
+            plan.bulk_profile_digest
+        );
         self.slot = MemoryControlSlot::Active {
             object_generation: plan.object_generation,
             binding: plan.binding,
             initial_handle_table: plan.initial_handle_table,
             start: plan.start,
             control_epoch: plan.control_epoch,
+            bulk_profile_digest: plan.bulk_profile_digest,
         };
         active_fact(
             plan.object,
@@ -427,6 +619,7 @@ impl MemoryControlAuthority {
             plan.initial_handle_table,
             plan.start,
             plan.control_epoch,
+            plan.bulk_profile_digest,
         )
     }
 
@@ -444,9 +637,17 @@ impl MemoryControlAuthority {
                 initial_handle_table,
                 start,
                 control_epoch,
-            } if matches_object(object, object_generation) && current_start == start => Ok(
-                active_fact(object, binding, initial_handle_table, start, control_epoch),
-            ),
+                bulk_profile_digest,
+            } if matches_object(object, object_generation) && current_start == start => {
+                Ok(active_fact(
+                    object,
+                    binding,
+                    initial_handle_table,
+                    start,
+                    control_epoch,
+                    bulk_profile_digest,
+                ))
+            }
             MemoryControlSlot::Active { .. } => Err(KernelStatus::StalePermit),
             MemoryControlSlot::Prepared { .. } | MemoryControlSlot::Minted { .. } => {
                 Err(KernelStatus::WrongState)
@@ -456,6 +657,50 @@ impl MemoryControlAuthority {
                 Err(KernelStatus::StaleHandle)
             }
         }
+    }
+
+    /// Resolve the runtime identity half sealed at MM Ready. The machine profile is still
+    /// re-presented separately by op6; this lookup only prevents a mutable HandleTable slot from
+    /// retargeting that profile to a different Endpoint generation.
+    pub(crate) fn bulk_profile_binding(
+        &self,
+        active: ActiveMemoryControlFact,
+        owner_root_index: u32,
+        profile_key: BulkBufferProfileKey,
+    ) -> Result<MemoryControlBulkProfileBinding, KernelStatus> {
+        let (generation, digest) = match self.slot {
+            MemoryControlSlot::Active {
+                binding,
+                bulk_profile_digest,
+                ..
+            } => (binding.generation, bulk_profile_digest),
+            MemoryControlSlot::Prepared { .. } | MemoryControlSlot::Minted { .. } => {
+                return Err(KernelStatus::WrongState)
+            }
+            MemoryControlSlot::Revoking { .. } => return Err(KernelStatus::ProviderDead),
+            MemoryControlSlot::Vacant { .. } | MemoryControlSlot::Retired => {
+                return Err(KernelStatus::StaleHandle)
+            }
+        };
+        if active.generation() != generation || active.bulk_profile_digest() != digest {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mut found = None;
+        for binding in self.bulk_profiles[..self.bulk_profile_count]
+            .iter()
+            .copied()
+            .flatten()
+        {
+            if binding.owner_root_index != owner_root_index
+                || binding.profile_key != profile_key.raw()
+            {
+                continue;
+            }
+            if found.replace(binding).is_some() {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        found.ok_or(KernelStatus::OperationDenied)
     }
 
     /// Host-testable MemoryControl v3 layout mechanism used by the production trap composite. The
@@ -700,7 +945,7 @@ impl MemoryControlAuthority {
         }
 
         let mut page_views = [None; MAX_RESIDENT_DMA_PIN_PAGES];
-        let mapping = lifecycle.resolve_boot_dma_window(
+        let mapping = lifecycle.resolve_boot_owned_window(
             target_start,
             target_address_space,
             root_receipt.final_layout_digest(),
@@ -846,6 +1091,382 @@ impl MemoryControlAuthority {
             handle
         };
         Ok([handle.raw(), mapping.base, mapping.size])
+    }
+
+    /// Host-testable MemoryControl v3 `PublishBulkBufferWindow` composite. Provisioning publishes
+    /// only a latent provider MappingRecord, one ordinary Buffer generation and the MM-local
+    /// provisioning handle; owner restriction and provider PTEs remain exclusively in the later
+    /// Endpoint Invocation custody transaction.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) fn publish_bulk_buffer_window<
+        POLICY: BootRootPolicy,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const BUFFERS: usize,
+        const BUFFER_BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENTS: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &self,
+        ledger: &BootGenerationLedger,
+        policy: &POLICY,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        current_start: StartFact,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident: &ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> TrapResultWords {
+        match self.publish_bulk_buffer_window_inner(
+            ledger,
+            policy,
+            lifecycle,
+            current_start,
+            endpoints,
+            objects,
+            resident,
+            request,
+            now,
+        ) {
+            Ok(words) => TrapResultWords {
+                words: [KernelStatus::Success as u64, words[0], words[1], words[2]],
+            },
+            Err(status) => TrapResultWords {
+                words: [status as u64, 0, 0, 0],
+            },
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn publish_bulk_buffer_window_inner<
+        POLICY: BootRootPolicy,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const BUFFERS: usize,
+        const BUFFER_BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENTS: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &self,
+        ledger: &BootGenerationLedger,
+        policy: &POLICY,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        current_start: StartFact,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident: &ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> Result<[u64; 3], KernelStatus> {
+        validate_request_shape(request, now)?;
+        if request.control.operation() != MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        let required = Rights::from_bits(MEMORY_CONTROL_RIGHT_PUBLISH_BULK_BUFFER_WINDOW);
+        let requested_deadline =
+            Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
+        let (active, descriptor_words) = {
+            let table = lifecycle.handles(current_start.process)?;
+            let control_capability =
+                *table.resolve(request.target, HandleType::MemoryControl, required)?;
+            let current_revocation = self.current_revocation_for(control_capability.object)?;
+            control_capability
+                .grant
+                .permits(required, requested_deadline, 0, current_revocation)
+                .map_err(map_grant_use_error)?;
+            let active = self.active_fact(control_capability.object, current_start)?;
+            ledger.validate_active_memory_control(active)?;
+            let words = read_descriptor_words(
+                table,
+                &*objects,
+                request.descriptor,
+                MEMORY_CONTROL_PUBLISH_BULK_BUFFER_WINDOW_DESCRIPTOR_WORDS,
+                now,
+            )?;
+            (active, words)
+        };
+        let decoded = MemoryControlPublishBulkBufferWindowRequest::decode(
+            &descriptor_words[..MEMORY_CONTROL_PUBLISH_BULK_BUFFER_WINDOW_DESCRIPTOR_WORDS],
+        )?;
+        let owner = process_object(decoded.owner_process())?;
+        let owner_address_space = address_space_id(decoded.owner_address_space())?;
+        let owner_start = lifecycle.start_fact(owner)?;
+        if owner == current_start.process || owner_start.address_space != owner_address_space {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let (owner_blueprint, owner_receipt) =
+            ledger.active_pre_ready_root_runtime_facts(owner_start)?;
+        if owner_receipt.address_space() != owner_address_space {
+            return Err(KernelStatus::StalePermit);
+        }
+        let profiles =
+            policy.bulk_buffer_windows(owner_blueprint.root_index, owner_blueprint.role.raw());
+        if profiles.len() != owner_blueprint.bulk_buffer_window_count() as usize
+            || bulk_buffer_window_policy_digest(profiles)
+                != owner_blueprint.bulk_buffer_window_policy_digest()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let profile = exact_bulk_profile(profiles, decoded.profile_key())?;
+        let page_count =
+            usize::try_from(profile.page_count).map_err(|_| KernelStatus::InvalidDescriptor)?;
+        if page_count == 0 || page_count > MAX_BULK_BUFFER_MAPPING_PAGES {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let sealed =
+            self.bulk_profile_binding(active, owner_blueprint.root_index, decoded.profile_key())?;
+        if sealed.endpoint_client_slot() != profile.endpoint_client_slot {
+            return Err(KernelStatus::StalePermit);
+        }
+        let endpoint_capability = lifecycle.handles(owner)?.occupied_capability_at_slot(
+            profile.endpoint_client_slot,
+            HandleType::Endpoint,
+            ENDPOINT_INVOKE,
+        )?;
+        if endpoint_capability.object != sealed.endpoint() {
+            return Err(KernelStatus::StalePermit);
+        }
+        endpoint_capability
+            .grant
+            .permits(
+                ENDPOINT_INVOKE,
+                now,
+                0,
+                endpoints.current_revocation(endpoint_capability.object)?,
+            )
+            .map_err(map_grant_use_error)?;
+        let route = endpoints.route(endpoint_capability.object)?;
+        if route.provider == owner || route.provider == current_start.process {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let provider_start = lifecycle.start_fact(route.provider)?;
+        let (_provider_blueprint, provider_receipt) =
+            ledger.active_started_root_runtime_facts(provider_start)?;
+        if provider_receipt.address_space() != provider_start.address_space {
+            return Err(KernelStatus::StalePermit);
+        }
+
+        let mut resident_ids = [None; MAX_BULK_BUFFER_MAPPING_PAGES];
+        let owner_mapping = lifecycle.resolve_boot_owned_window(
+            owner_start,
+            owner_address_space,
+            owner_receipt.final_layout_digest(),
+            profile.owner_mapping_index,
+            page_count,
+            &mut resident_ids,
+        )?;
+        for (page_index, resident_id) in resident_ids.iter().copied().take(page_count).enumerate() {
+            let resident_id = resident_id.ok_or(KernelStatus::StalePermit)?;
+            let fact = resident
+                .boot_fact(resident_id)
+                .ok_or(KernelStatus::StalePermit)?;
+            let identity = fact.identity();
+            if fact.page().resident_id() != resident_id
+                || fact.source() != ResidentPageSource::OwnedInitialized
+                || identity.generation() != owner_receipt.generation()
+                || identity.root_index() != owner_blueprint.root_index
+                || identity.mapping_index() != profile.owner_mapping_index
+                || identity.page_index() as usize != page_index
+                || identity.source_lease_epoch() != owner_receipt.source_lease_epoch()
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        let mode = match profile.mode {
+            MachineBulkBufferMode::ReadBorrowed => PageShareMode::ReadBorrowed,
+            MachineBulkBufferMode::WriteTransferred => PageShareMode::WriteTransferred,
+        };
+        let provider_mapping = lifecycle.derive_bulk_provider_mapping(
+            provider_start,
+            owner_mapping,
+            decoded.provider_reservation(),
+            decoded.provider_gva(),
+            mode,
+        )?;
+        if provider_mapping.size != (profile.page_count as u64) * crate::vm::PAGE_SIZE {
+            return Err(KernelStatus::StalePermit);
+        }
+        let rights = match mode {
+            PageShareMode::ReadBorrowed => BUFFER_READ,
+            PageShareMode::WriteTransferred => BUFFER_READ_WRITE,
+            PageShareMode::Private => unreachable!("machine bulk profiles exclude Private"),
+        };
+
+        if let Some((buffer, found_binding)) = objects.bulk_buffer_for_request(
+            owner_receipt.generation(),
+            owner,
+            decoded.request_id(),
+        )? {
+            let expected = crate::buffer::BulkBufferBinding::from_mm_authority(
+                owner_receipt.generation(),
+                decoded.request_id(),
+                decoded.profile_key(),
+                found_binding.grant_deadline(),
+                owner,
+                owner_address_space,
+                owner_mapping,
+                0,
+                owner_mapping.size,
+                endpoint_capability.object,
+                route.endpoint_epoch,
+                route.publication,
+                route.provider,
+                provider_start.address_space,
+                decoded.provider_reservation(),
+                provider_mapping,
+                mode,
+            )?;
+            if expected != found_binding
+                || lifecycle
+                    .bulk_layout_reservation(buffer, decoded.provider_reservation())?
+                    .provider_mapping()
+                    != provider_mapping
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let buffer_revocation = objects.current_revocation(buffer)?;
+            let (handle, capability) = lifecycle
+                .handles(current_start.process)?
+                .unique_occupied_handle_for_object(buffer)?
+                .ok_or(KernelStatus::StalePermit)?;
+            if capability.is_borrowed()
+                || capability.is_coordinator_pinned()
+                || capability.grant.bounds.rights != rights
+                || capability.grant.bounds.deadline != found_binding.grant_deadline()
+                || capability.grant.bounds.operation_budget_ceiling
+                    != profile.buffer_operation_budget
+                || capability.grant.bounds.delegation_depth != 1
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            capability
+                .grant
+                .permits(rights, now, 0, buffer_revocation)
+                .map_err(map_grant_use_error)?;
+            return Ok([handle.raw(), owner_mapping.base, owner_mapping.size]);
+        }
+
+        if lifecycle.handles(current_start.process)?.available() == 0 {
+            return Err(KernelStatus::HandleTableFull);
+        }
+        if objects.buffer_available() == 0 {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        let grant_deadline = Deadline::new(
+            now.ticks
+                .checked_add(profile.buffer_deadline_window_ticks)
+                .ok_or(KernelStatus::ResourceExhausted)?,
+            now.clock_epoch,
+        );
+        let binding = crate::buffer::BulkBufferBinding::from_mm_authority(
+            owner_receipt.generation(),
+            decoded.request_id(),
+            decoded.profile_key(),
+            grant_deadline,
+            owner,
+            owner_address_space,
+            owner_mapping,
+            0,
+            owner_mapping.size,
+            endpoint_capability.object,
+            route.endpoint_epoch,
+            route.publication,
+            route.provider,
+            provider_start.address_space,
+            decoded.provider_reservation(),
+            provider_mapping,
+            mode,
+        )?;
+        let prepared_buffer = objects
+            .reserve_bulk_buffer(decoded.provider_reservation())
+            .map_err(|status| {
+                if status == KernelStatus::AlreadyCompleted {
+                    KernelStatus::StalePermit
+                } else {
+                    status
+                }
+            })?;
+        if let Err(status) = lifecycle.project_bulk_layout_reservation(&prepared_buffer, binding) {
+            objects.abort_bulk_buffer(prepared_buffer);
+            return Err(if status == KernelStatus::AlreadyCompleted {
+                KernelStatus::StalePermit
+            } else {
+                status
+            });
+        }
+        let buffer = objects.commit_bulk_buffer(prepared_buffer, binding);
+        let buffer_revocation = objects
+            .current_revocation(buffer)
+            .expect("committed bulk Buffer must expose its exact revocation stamp");
+        let grant = GrantCeiling::new(
+            GrantBounds::new(rights, grant_deadline, profile.buffer_operation_budget, 1),
+            buffer_revocation,
+        );
+        let handle = lifecycle
+            .live_handles(current_start.process)
+            .expect("bulk publication preflight fixed the live MM HandleTable")
+            .issue(buffer, grant)
+            .expect("bulk publication preflight fixed one MM HandleTable slot");
+        Ok([handle.raw(), owner_mapping.base, owner_mapping.size])
     }
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1043,6 +1664,7 @@ impl MemoryControlAuthority {
                 initial_handle_table,
                 start,
                 control_epoch,
+                bulk_profile_digest,
             } if matches_object(object, object_generation) && current_start == start => {
                 Ok(PreparedMemoryControlRevocation {
                     object,
@@ -1051,6 +1673,7 @@ impl MemoryControlAuthority {
                     initial_handle_table,
                     start,
                     control_epoch,
+                    bulk_profile_digest,
                 })
             }
             MemoryControlSlot::Active { .. } => Err(KernelStatus::StalePermit),
@@ -1072,11 +1695,13 @@ impl MemoryControlAuthority {
                 initial_handle_table,
                 start,
                 control_epoch,
+                bulk_profile_digest,
             } if object_generation == plan.object_generation
                 && binding == plan.binding
                 && initial_handle_table == plan.initial_handle_table
                 && start == plan.start
                 && control_epoch == plan.control_epoch
+                && bulk_profile_digest == plan.bulk_profile_digest
                 && matches_object(plan.object, object_generation) => {}
             _ => unreachable!("MemoryControl revocation preflight must remain in one D90 gate"),
         }
@@ -1086,6 +1711,7 @@ impl MemoryControlAuthority {
             initial_handle_table: plan.initial_handle_table,
             start: plan.start,
             control_epoch: plan.control_epoch,
+            bulk_profile_digest: plan.bulk_profile_digest,
         };
     }
 
@@ -1129,6 +1755,16 @@ impl MemoryControlAuthority {
     }
 
     fn release_exact(&mut self, object: ObjectRef) {
+        let discard_profiles = matches!(
+            self.slot,
+            MemoryControlSlot::Minted {
+                object_generation,
+                ..
+            } | MemoryControlSlot::Prepared {
+                object_generation,
+                ..
+            } if matches_object(object, object_generation)
+        );
         self.slot = match self.slot {
             MemoryControlSlot::Minted {
                 object_generation, ..
@@ -1142,15 +1778,21 @@ impl MemoryControlAuthority {
                 initial_handle_table,
                 start,
                 control_epoch,
+                bulk_profile_digest,
             } if matches_object(object, object_generation) => MemoryControlSlot::Revoking {
                 object_generation,
                 binding,
                 initial_handle_table,
                 start,
                 control_epoch,
+                bulk_profile_digest,
             },
             current => current,
         };
+        if discard_profiles {
+            self.bulk_profiles.fill(None);
+            self.bulk_profile_count = 0;
+        }
     }
 }
 
@@ -1260,6 +1902,22 @@ fn exact_dma_profile(
     found.ok_or(KernelStatus::StalePermit)
 }
 
+fn exact_bulk_profile(
+    profiles: &[MachineBulkBufferWindowProfile],
+    key: BulkBufferProfileKey,
+) -> Result<MachineBulkBufferWindowProfile, KernelStatus> {
+    let mut found = None;
+    for profile in profiles.iter().copied() {
+        if profile.profile_key != key {
+            continue;
+        }
+        if found.replace(profile).is_some() {
+            return Err(KernelStatus::OperationDenied);
+        }
+    }
+    found.ok_or(KernelStatus::StalePermit)
+}
+
 fn process_object(
     identity: shared::kernel_abi::MemoryControlProcessIdentity,
 ) -> Result<ObjectRef, KernelStatus> {
@@ -1313,6 +1971,7 @@ const fn active_fact(
     initial_handle_table: HandleTableSnapshotId,
     start: StartFact,
     control_epoch: u64,
+    bulk_profile_digest: [u8; 32],
 ) -> ActiveMemoryControlFact {
     ActiveMemoryControlFact {
         object,
@@ -1323,6 +1982,7 @@ const fn active_fact(
         initial_handle_table,
         registry_digest: binding.registry_digest,
         control_epoch,
+        bulk_profile_digest,
     }
 }
 
@@ -1340,6 +2000,50 @@ fn matches_object(object: ObjectRef, generation: u32) -> bool {
     object.kind == HandleType::MemoryControl
         && object.slot == MEMORY_CONTROL_SLOT
         && object.generation == generation
+}
+
+fn memory_control_bulk_profile_digest(
+    generation: BootGenerationId,
+    registry_digest: [u8; 32],
+    profiles: &[Option<MemoryControlBulkProfileBinding>],
+) -> Result<[u8; 32], KernelStatus> {
+    let mut previous = None;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(MEMORY_CONTROL_BULK_PROFILE_DIGEST_DOMAIN);
+    hasher.update(&generation.raw().to_le_bytes());
+    hasher.update(&registry_digest);
+    hasher.update(&(profiles.len() as u64).to_le_bytes());
+    for binding in profiles.iter().copied() {
+        let binding = binding.ok_or(KernelStatus::InvalidDescriptor)?;
+        let key = (binding.owner_root_index, binding.profile_key);
+        if previous.is_some_and(|found| found >= key)
+            || binding.owner_root_index >= MAX_BOOT_ROOTS as u32
+            || binding.profile_key == 0
+            || binding.endpoint_client_slot as usize
+                >= shared::boot_root::MAX_INITIAL_HANDLE_ENTRIES
+            || binding.endpoint.kind != HandleType::Endpoint
+            || binding.endpoint.generation == 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        previous = Some(key);
+        hasher.update(&binding.owner_root_index.to_le_bytes());
+        hasher.update(&binding.profile_key.to_le_bytes());
+        hasher.update(&binding.endpoint_client_slot.to_le_bytes());
+        hash_object_ref(&mut hasher, binding.endpoint);
+    }
+    let digest = *hasher.finalize().as_bytes();
+    if digest_is_zero(&digest) {
+        Err(KernelStatus::InvalidDescriptor)
+    } else {
+        Ok(digest)
+    }
+}
+
+fn hash_object_ref(hasher: &mut blake3::Hasher, object: ObjectRef) {
+    hasher.update(&(object.kind as u16).to_le_bytes());
+    hasher.update(&object.slot.to_le_bytes());
+    hasher.update(&object.generation.to_le_bytes());
 }
 
 fn digest_is_zero(digest: &[u8; 32]) -> bool {
@@ -1420,11 +2124,55 @@ mod tests {
                 lifecycle_epoch,
                 address_space,
                 REGISTRY,
+                0,
             )
             .unwrap();
         let snapshot = HandleTable::<4>::new().snapshot_id();
         authority.commit_initial_table_binding(object, snapshot);
         (authority, object, snapshot)
+    }
+
+    fn bulk_profile_binding(
+        owner_root_index: u32,
+        profile_key: u64,
+        endpoint_generation: u32,
+    ) -> MemoryControlBulkProfileBinding {
+        let owner = ObjectRef::new(HandleType::Process, 6, 1).unwrap();
+        let provider = ObjectRef::new(HandleType::Process, 7, 1).unwrap();
+        let owner_space = AddressSpaceId::new(6, 1).unwrap();
+        let provider_space = AddressSpaceId::new(7, 1).unwrap();
+        MemoryControlBulkProfileBinding::from_materializer(
+            BootMemoryImportBulkWindowRecord {
+                owner_root_index,
+                provider_root_index: owner_root_index + 1,
+                profile_key,
+                owner_mapping_index: 1,
+                endpoint_client_slot: 2,
+                page_count: 1,
+                mode: MachineBulkBufferMode::ReadBorrowed as u8,
+                buffer_operation_budget: 4,
+                buffer_deadline_window_ticks: 20,
+                owner_mapping_id: 9,
+                owner_object: BootMemoryImportIdentity {
+                    slot: 11,
+                    generation: 1,
+                },
+                provider_address_space: BootMemoryImportIdentity {
+                    slot: provider_space.slot,
+                    generation: provider_space.generation,
+                },
+                provider_layout_generation: 1,
+                provider_layout_window_start: 0x4000_0000,
+                provider_layout_window_end: 0x5000_0000,
+                policy_set_digest: [0x77; 32],
+            },
+            owner,
+            owner_space,
+            ObjectRef::new(HandleType::Endpoint, 2, endpoint_generation).unwrap(),
+            provider,
+            provider_space,
+        )
+        .unwrap()
     }
 
     fn grant(rights: Rights, budget: u64, revocation: RevocationStamp) -> GrantCeiling {
@@ -1510,6 +2258,7 @@ mod tests {
                 lifecycle_epoch,
                 address_space,
                 REGISTRY,
+                0,
             ),
             Err(KernelStatus::InvalidDescriptor)
         );
@@ -1563,6 +2312,72 @@ mod tests {
         assert_eq!(
             authority.active_fact(object, wrong_start),
             Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn activation_seals_canonical_bulk_profiles_and_exact_endpoint_generation() {
+        let (generation, role, process, lifecycle_epoch, address_space) = boot_identity();
+        let mut authority = MemoryControlAuthority::new();
+        let object = authority
+            .mint(
+                generation,
+                ROOT_INDEX,
+                role,
+                process,
+                lifecycle_epoch,
+                address_space,
+                REGISTRY,
+                1,
+            )
+            .unwrap();
+        let binding = bulk_profile_binding(2, 17, 3);
+        authority.stage_bulk_profile(object, binding).unwrap();
+        assert_eq!(
+            authority.stage_bulk_profile(object, binding),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        authority.commit_initial_table_binding(object, HandleTable::<4>::new().snapshot_id());
+        let plan = authority
+            .preflight_activate(object, start_fact(17), REGISTRY)
+            .unwrap();
+        let active = authority.commit_activate(plan);
+        assert_ne!(active.bulk_profile_digest(), [0; 32]);
+        assert_eq!(
+            authority
+                .bulk_profile_binding(active, 2, BulkBufferProfileKey::new(17).unwrap())
+                .unwrap(),
+            binding
+        );
+        assert_eq!(
+            authority.bulk_profile_binding(active, 2, BulkBufferProfileKey::new(18).unwrap(),),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let mut changed = MemoryControlAuthority::new();
+        let changed_object = changed
+            .mint(
+                generation,
+                ROOT_INDEX,
+                role,
+                process,
+                lifecycle_epoch,
+                address_space,
+                REGISTRY,
+                1,
+            )
+            .unwrap();
+        changed
+            .stage_bulk_profile(changed_object, bulk_profile_binding(2, 17, 4))
+            .unwrap();
+        changed.commit_initial_table_binding(changed_object, HandleTable::<4>::new().snapshot_id());
+        let changed_plan = changed
+            .preflight_activate(changed_object, start_fact(17), REGISTRY)
+            .unwrap();
+        let changed_active = changed.commit_activate(changed_plan);
+        assert_ne!(
+            changed_active.bulk_profile_digest(),
+            active.bulk_profile_digest()
         );
     }
 
@@ -2027,6 +2842,7 @@ mod tests {
                 lifecycle_epoch,
                 address_space,
                 REGISTRY,
+                0,
             ),
             Err(KernelStatus::StalePermit)
         );
@@ -2039,6 +2855,7 @@ mod tests {
                 lifecycle_epoch,
                 address_space,
                 REGISTRY,
+                0,
             )
             .unwrap();
         assert_eq!(next.generation, object.generation + 1);

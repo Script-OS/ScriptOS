@@ -266,7 +266,7 @@ InitialThreadPlan                       # StartPermit 内部记录，不是 hand
 把“保留了一段 GVA”误写成“整段已经 commitment/resident”：
 
 ```text
-InitialMappingPopulation
+MappingPopulation
 ├── FullyMapped
 └── DownwardStack {
       ReservedRange,
@@ -287,6 +287,10 @@ stack-growth fault 才补页。
 record 按 `MappingId` 升序 canonical 编码，bounded 存储槽位/装入顺序不进入身份。
 kernel 在 seal gate 对已安装 record 集合自行重算并比较，不接受 MM/assembler 自报一个
 与页表事实不符的 digest。旧单 guard/整栈预映射 digest 不能被新 generation 解释。
+`MappingPopulation`作为完整runtime record词汇还包含`CustodyLatent`，但InitialLayoutSeal必须拒绝它；
+该值只表示SYSTEM MM已经登记ordinary bulk provider range、尚无provider PTE，真正PTE只能由后续exact
+Endpoint invocation custody提交。普通/initial MappingId严格小于`2^32`，runtime projection MappingId则
+精确等于generation非零的`VirtualLayoutReservationId.raw()`并位于上半域，两个来源不能碰撞或另设allocator。
 每条 record 的 exact MemoryObject generation/object-page base、kind/share、
 SecurityScope、WorkspaceId 与
 `ChargeOwner=(ExecutionSubject, WorkspaceId, PackageInstanceId)` 也
@@ -1247,7 +1251,9 @@ Prepared、root-pinned runtime control object，binding固定同一generation/ro
 LifecycleEpoch/AddressSpace与InitialHandleTable snapshot。boot semantic verifier必须证明
 MemoryControl和BootMemoryHandoff intent恰好各一个且同root，不能由PM、磁盘resource key或普通
 Endpoint补出。联合MM Ready gate在handoff consume和registry接管后才激活MemoryControl并绑定
-registry digest/control epoch；Ready前所有runtime operation均拒绝。MM退出时由generation/lifecycle
+registry digest/control epoch。bulk profile target在producer gate解析为exact initial Endpoint ObjectRef并
+暂存于同一个Prepared control；Ready以canonical profile-binding digest一次激活并写入ledger，不给
+materializer或MM registry保留第二份runtime权威。Ready前所有runtime operation均拒绝。MM退出时由generation/lifecycle
 closure撤销它，不能借普通Close或transfer绕过清理。
 
 该 closure 不是 ordinary started-root D90 的一个隐式分支。ledger 必须拒绝 SYSTEM MM 进入通用
@@ -1297,12 +1303,17 @@ op6只接受SYSTEM MM已经在自己的registry封存的provider
 `VirtualLayoutReservationId + GVA`；owner只由authenticated SystemMemory caller和profile解析，provider只由
 profile引用的InitialHandlePlan Endpoint client target slot及live publication解析。该slot是sealed
 HandleTable本地身份，不是handle record ordinal。kernel联合核对owner resident mapping、provider
-LayoutWindow/guard/overlap、双方StartFact、Endpoint generation、mode与rights，在同一事务中只发布latent
+LayoutWindow/guard/overlap、双方StartFact、Endpoint generation、mode与rights。target slot在Ready时已与
+exact initial Endpoint ObjectRef封存；op6要求owner当前slot仍为Occupied、含Invoke grant且ObjectRef全等，
+Close后以新Endpoint复用同slot不能重定向profile。provider仍只从该exact Endpoint的live route派生，不复制
+第二份route权威。在同一事务中只发布`MappingPopulation::CustodyLatent`的
 provider MappingRecord reservation和普通Buffer；provisioning阶段不得安装provider PTE，也不得提前限制
 owner。真正的owner限权与provider PTE只由后续exact Endpoint invocation custody事务原子完成。失败不得留下
-半边reservation或handle。相同请求只能恢复第一次的reservation/GVA/ObjectRef，MM不能在lost reply后重选
-地址。尚未把profile target projection导入SYSTEM MM时operation fail closed，不能由kernel静态resolver单独
-完成布局决策。
+半边reservation或handle。provider MappingId固定由reservation raw值派生并位于`>=2^32`的runtime域；
+普通/initial mapping只允许较低域。相同请求只能恢复第一次的reservation/GVA/ObjectRef、唯一MM handle和
+原absolute grant，MM不能在lost reply后重选地址或滚动续期。kernel-private production-shaped composite已
+闭合这些机制；formal router在唯一runtime aggregate尚未联合借入policy/Endpoint/resident owners前仍显式
+fail closed，不能由静态resolver或crate-private旁路宣称production可达。
 
 SYSTEM MM不得为op6建立独立reservation allocator。Device与bulk共享同一generation-local slot/generation
 namespace；bulk request高水位记在owner root，range与双侧guard记在provider layout。首次请求只允许
@@ -1390,8 +1401,9 @@ decoder、alias和双provider必须同时消失。当前shared/runtime/MM/machin
 provider ancestry与count/digest纳入`BootRootInput v5`。sealed MM import已推进到`SOSMMI4`并携带
 owner/profile、exact Endpoint client target slot与由InitialHandlePlan派生的provider target projection，
 MM Candidate把它复制进同一active
-registry且不保留source slice。当前provider runtime reservation ledger已经完成；AcquireBulk仍明确fail
-closed，因为MemoryControl op6尚未完成lifecycle/Endpoint/Buffer联合发布。这不能被解释为bulk publication
+registry且不保留source slice。provider runtime reservation ledger与kernel-private op6联合发布机制已经
+完成；AcquireBulk仍明确fail closed，因为production runtime尚未把machine policy、Endpoint、resident、
+lifecycle、Buffer与MemoryControl在formal router中形成唯一短生命联合借用。这不能被解释为bulk publication
 已经production-ready。
 DMA op5在联合
 pin/publish composite接入前仍明确fail closed，完整十root profile和driver client artifacts也尚未进入raw image。

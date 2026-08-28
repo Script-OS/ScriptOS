@@ -3803,8 +3803,8 @@ fn bulk_resident_attachments(
         || owner_record.charge_owner.workspace != owner_record.binding.workspace
         || provider_record.charge_owner.workspace != provider_record.binding.workspace
         || !matches!(
-            provider_record.initial_population,
-            crate::lifecycle::InitialMappingPopulation::FullyMapped
+            provider_record.population,
+            crate::lifecycle::MappingPopulation::CustodyLatent
         )
     {
         return Err(KernelStatus::InvalidDescriptor);
@@ -5917,7 +5917,7 @@ mod tests {
             content_sealed: false,
             base,
             size: PAGE,
-            initial_population: crate::lifecycle::InitialMappingPopulation::FullyMapped,
+            population: crate::lifecycle::MappingPopulation::CustodyLatent,
             alignment: PAGE,
             guard_low_size: 0,
             guard_high_size: 0,
@@ -6244,7 +6244,7 @@ mod tests {
             content_sealed: false,
             base: STACK_BASE,
             size: PAGE,
-            initial_population: crate::lifecycle::InitialMappingPopulation::DownwardStack {
+            population: crate::lifecycle::MappingPopulation::DownwardStack {
                 committed_size: PAGE,
             },
             alignment: 16,

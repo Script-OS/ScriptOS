@@ -600,6 +600,36 @@ impl<const N: usize> HandleTable<N> {
         found.ok_or(KernelStatus::OperationDenied)
     }
 
+    /// Resolve the exact current local slot selected by sealed machine policy. This does not
+    /// accept a raw handle from the caller and admits only a user-visible Occupied capability;
+    /// closing and later reusing the slot therefore cannot preserve the original ObjectRef.
+    pub(crate) fn occupied_capability_at_slot(
+        &self,
+        slot: u32,
+        expected: HandleType,
+        required: Rights,
+    ) -> Result<Capability, KernelStatus> {
+        let slot = usize::try_from(slot).map_err(|_| KernelStatus::InvalidDescriptor)?;
+        let capability = match self.slots.get(slot) {
+            Some(Slot::Occupied { capability, .. }) => *capability,
+            Some(
+                Slot::Escrowed { .. }
+                | Slot::Reserved { .. }
+                | Slot::BootStaged { .. }
+                | Slot::Vacant { .. }
+                | Slot::Retired,
+            ) => return Err(KernelStatus::OperationDenied),
+            None => return Err(KernelStatus::InvalidDescriptor),
+        };
+        if capability.object.kind != expected {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        if !capability.grant.bounds.rights.contains(required) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(capability)
+    }
+
     /// Recover the sole user-visible handle for an exact object generation. Typed lost-success
     /// paths use this only after the first commit fixed the local grant. Absence never authorizes
     /// reissue, and duplicate handles prove authority-state corruption.
@@ -3303,6 +3333,30 @@ mod tests {
             table.resolve(old, HandleType::Process, READ),
             Err(KernelStatus::StaleHandle)
         );
+    }
+
+    #[test]
+    fn sealed_slot_resolution_observes_exact_endpoint_generation_after_reuse() {
+        let mut table: HandleTable<1> = HandleTable::new();
+        let mut objects = FakeObjects::new();
+        let initial_object = object(HandleType::Endpoint, 7, 1);
+        let initial = table.issue(initial_object, grant(READ, 0)).unwrap();
+        assert_eq!(
+            table
+                .occupied_capability_at_slot(0, HandleType::Endpoint, READ)
+                .unwrap()
+                .object,
+            initial_object
+        );
+
+        table.close(initial, &mut objects).unwrap();
+        let replacement_object = object(HandleType::Endpoint, 8, 1);
+        table.issue(replacement_object, grant(READ, 0)).unwrap();
+        let current = table
+            .occupied_capability_at_slot(0, HandleType::Endpoint, READ)
+            .unwrap();
+        assert_eq!(current.object, replacement_object);
+        assert_ne!(current.object, initial_object);
     }
 
     #[test]

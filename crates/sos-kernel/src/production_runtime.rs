@@ -124,7 +124,10 @@ where
                     .cast::<MaybeUninit<ProductionLifeAuthority<PUB>>>(),
                 publication,
             );
-            core::ptr::addr_of_mut!((*target).boot_generation).write(BootGenerationLedger::new());
+            BootGenerationLedger::init_into(
+                &mut *core::ptr::addr_of_mut!((*target).boot_generation)
+                    .cast::<MaybeUninit<BootGenerationLedger>>(),
+            );
             ProductionBootGenerationState::init_in_place(
                 &mut *core::ptr::addr_of_mut!((*target).boot)
                     .cast::<MaybeUninit<ProductionBootGenerationState>>(),
@@ -135,7 +138,10 @@ where
             );
             core::ptr::addr_of_mut!((*target).waits).write(ProductionWaitCore::new());
             core::ptr::addr_of_mut!((*target).objects).write(ProductionObjects::new());
-            core::ptr::addr_of_mut!((*target).memory_control).write(MemoryControlAuthority::new());
+            MemoryControlAuthority::init_into(
+                &mut *core::ptr::addr_of_mut!((*target).memory_control)
+                    .cast::<MaybeUninit<MemoryControlAuthority>>(),
+            );
             // Vacant is storage only: it owns no Device operation namespace, gateway session or
             // DMA page token until the exact Frozen BootGeneration arms it.
             core::ptr::addr_of_mut!((*target).device_generation)

@@ -5201,7 +5201,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
-        let mut memory_control = MemoryControlAuthority::new();
+        let mut memory_control = heap_memory_control();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut endpoint_authority =
             EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -5316,7 +5316,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<2, 2, 1>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
-        let mut memory_control = MemoryControlAuthority::new();
+        let mut memory_control = heap_memory_control();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut endpoint_authority =
             EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -5793,7 +5793,7 @@ mod tests {
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
         let mut materializer = ManuallyDrop::new(materializer::<9, 21, 3>(&transaction).unwrap());
-        let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
+        let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
         advance_three_root_fixture_to_launch_drafts(
@@ -5808,7 +5808,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
-        let mut memory_control = MemoryControlAuthority::new();
+        let mut memory_control = heap_memory_control();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut endpoint_authority =
             EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -6042,7 +6042,7 @@ mod tests {
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
         let mut materializer = materializer::<9, 21, 3>(&transaction).unwrap();
-        let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
+        let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
         advance_three_root_fixture_to_launch_drafts(
@@ -6057,7 +6057,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
-        let mut memory_control = MemoryControlAuthority::new();
+        let mut memory_control = heap_memory_control();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut endpoint_authority =
             EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -6425,7 +6425,7 @@ mod tests {
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
         let mut materializer = materializer::<9, 21, 3>(&transaction).unwrap();
-        let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
+        let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
         advance_three_root_fixture_to_launch_drafts(
@@ -6440,7 +6440,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
-        let mut memory_control = MemoryControlAuthority::new();
+        let mut memory_control = heap_memory_control();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut devices = DeviceAuthority::<1, 0>::new();
         let mut endpoint_authority =
@@ -6631,7 +6631,7 @@ mod tests {
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
         let mut materializer = ManuallyDrop::new(materializer::<9, 21, 3>(&transaction).unwrap());
-        let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
+        let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
         advance_three_root_fixture_to_launch_drafts(
@@ -6646,7 +6646,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
-        let mut memory_control = MemoryControlAuthority::new();
+        let mut memory_control = heap_memory_control();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut devices = DeviceAuthority::<1, 0>::new();
         let mut endpoint_authority =
@@ -6706,7 +6706,7 @@ mod tests {
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
         let mut materializer = materializer::<9, 21, 3>(&transaction).unwrap();
-        let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
+        let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
         advance_three_root_fixture_to_launch_drafts(
@@ -6721,7 +6721,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
-        let mut memory_control = MemoryControlAuthority::new();
+        let mut memory_control = heap_memory_control();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut endpoint_authority =
             EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -6963,7 +6963,7 @@ mod tests {
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
         let mut materializer = materializer::<9, 21, 3>(&transaction).unwrap();
-        let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
+        let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
         advance_three_root_fixture_to_launch_drafts(
@@ -6978,7 +6978,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
-        let mut memory_control = MemoryControlAuthority::new();
+        let mut memory_control = heap_memory_control();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut endpoint_authority =
             EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -7207,7 +7207,7 @@ mod tests {
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
         let mut materializer = ManuallyDrop::new(materializer::<9, 21, 3>(&transaction).unwrap());
-        let mut lifecycle = ThreeRootMaterializerAuth::new(NoopPublication::<3, 8>::new());
+        let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
         advance_three_root_fixture_to_launch_drafts(
@@ -7222,7 +7222,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
         let mut publication_permits = PublicationPermitArena::<2>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
-        let mut memory_control = MemoryControlAuthority::new();
+        let mut memory_control = heap_memory_control();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut endpoint_authority =
             EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -7490,7 +7490,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<2, 2, 1>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
-        let mut memory_control = MemoryControlAuthority::new();
+        let mut memory_control = heap_memory_control();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut endpoint_authority =
             EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -7648,7 +7648,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
-        let mut memory_control = MemoryControlAuthority::new();
+        let mut memory_control = heap_memory_control();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let mut endpoint_authority =
             EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -7752,7 +7752,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
         let mut no_publication_capacity = PublicationPermitArena::<0>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
-        let mut memory_control = MemoryControlAuthority::new();
+        let mut memory_control = heap_memory_control();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let endpoint = ObjectRef::new(HandleType::Endpoint, 0, 1).unwrap();
         {
@@ -8517,7 +8517,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
         let mut handoff = BootMemoryHandoffAuthority::new();
-        let mut memory_control = MemoryControlAuthority::new();
+        let mut memory_control = heap_memory_control();
         let mut machine_facets = BootMachineFacetAuthority::new();
         let endpoint;
         {
@@ -9966,7 +9966,7 @@ mod tests {
         Box<ProductionResidentPageState>,
         Result<BootGenerationId, KernelStatus>,
     ) {
-        let mut ledger = Box::new(BootGenerationLedger::new());
+        let mut ledger = heap_ledger();
         let mut boot = ProductionBootGenerationState::heap_new();
         let mut resident = ProductionResidentPageState::heap_new();
         let presented_view = BootPrivateHandoffPage::parse_digest_verified(presented).unwrap();
@@ -10095,7 +10095,7 @@ mod tests {
         assert!(boot.is_published());
 
         let second_bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
-        let mut second_ledger = BootGenerationLedger::new();
+        let mut second_ledger = heap_ledger();
         let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
         let second = boot.begin_production_generation(
             &mut second_ledger,
@@ -10158,13 +10158,27 @@ mod tests {
         unsafe { boxed.assume_init() }
     }
 
+    fn heap_memory_control() -> Box<MemoryControlAuthority> {
+        let mut boxed = Box::<MemoryControlAuthority>::new_uninit();
+        MemoryControlAuthority::init_into(&mut boxed);
+        // SAFETY: init_into writes every authority field exactly once.
+        unsafe { boxed.assume_init() }
+    }
+
+    fn heap_ledger() -> Box<BootGenerationLedger> {
+        let mut boxed = Box::<BootGenerationLedger>::new_uninit();
+        BootGenerationLedger::init_into(&mut boxed);
+        // SAFETY: init_into writes every ledger field exactly once.
+        unsafe { boxed.assume_init() }
+    }
+
     #[test]
     fn unpublished_boot_state_cannot_commit_residents() {
         let mut boot = ProductionBootGenerationState::heap_new();
         let mut resident = ProductionResidentPageState::heap_new();
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let presented = presented_page_for(&bytes);
-        let mut ledger = Box::new(BootGenerationLedger::new());
+        let mut ledger = heap_ledger();
         let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
         let mut transaction = boot
             .begin_production_generation(
@@ -10182,7 +10196,7 @@ mod tests {
         let mut endpoint_arena = EndpointArena::<1, 4>::new();
         let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
-        let mut memory_control = MemoryControlAuthority::new();
+        let mut memory_control = heap_memory_control();
         let mut devices = DeviceAuthority::<0, 0>::new();
         let mut gateway = FixtureBootResidentGateway::new();
         let mut entropy = DegradedBootEntropy;
@@ -10224,7 +10238,7 @@ mod tests {
     fn production_resident_commit_and_freeze_reach_roots_materialized() {
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let presented = presented_page_for(&bytes);
-        let mut ledger = Box::new(BootGenerationLedger::new());
+        let mut ledger = heap_ledger();
         let mut boot = ProductionBootGenerationState::heap_new();
         let mut resident = ProductionResidentPageState::heap_new();
         let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
@@ -10242,7 +10256,7 @@ mod tests {
         let mut endpoint_arena = EndpointArena::<1, 4>::new();
         let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
-        let mut memory_control = MemoryControlAuthority::new();
+        let mut memory_control = heap_memory_control();
         let mut devices = DeviceAuthority::<0, 0>::new();
         let mut gateway = FixtureBootResidentGateway::new();
         let mut entropy = DegradedBootEntropy;
@@ -10285,14 +10299,14 @@ mod tests {
         endpoint_arena: EndpointArena<1, 4>,
         endpoint_waits: WaitCore<2, 2, 0>,
         publication_permits: PublicationPermitArena<1>,
-        memory_control: MemoryControlAuthority,
+        memory_control: Box<MemoryControlAuthority>,
         devices: DeviceAuthority<0, 0>,
     }
 
     fn freeze_production_boot() -> FrozenProductionBoot {
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let presented = presented_page_for(&bytes);
-        let mut ledger = Box::new(BootGenerationLedger::new());
+        let mut ledger = heap_ledger();
         let mut boot = ProductionBootGenerationState::heap_new();
         let mut resident = ProductionResidentPageState::heap_new();
         let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
@@ -10310,7 +10324,7 @@ mod tests {
         let mut endpoint_arena = EndpointArena::<1, 4>::new();
         let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
-        let mut memory_control = MemoryControlAuthority::new();
+        let mut memory_control = heap_memory_control();
         let mut devices = DeviceAuthority::<0, 0>::new();
         let mut gateway = FixtureBootResidentGateway::new();
         let mut entropy = DegradedBootEntropy;
@@ -10359,7 +10373,7 @@ mod tests {
         endpoint_arena: EndpointArena<3, 4>,
         endpoint_waits: WaitCore<3, 12, 4>,
         publication_permits: PublicationPermitArena<3>,
-        memory_control: MemoryControlAuthority,
+        memory_control: Box<MemoryControlAuthority>,
         objects: ObjectAuthority<4, 64, 1, 2>,
     }
 
@@ -10383,7 +10397,7 @@ mod tests {
             )
         };
         let presented = presented_page_for(&bytes);
-        let mut ledger = Box::new(BootGenerationLedger::new());
+        let mut ledger = heap_ledger();
         let mut boot = ProductionBootGenerationState::heap_new();
         let mut resident = ProductionResidentPageState::heap_new();
         let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
@@ -10401,7 +10415,7 @@ mod tests {
         let mut endpoint_arena = EndpointArena::<3, 4>::new();
         let mut endpoint_waits = WaitCore::<3, 12, 4>::new();
         let mut publication_permits = PublicationPermitArena::<3>::new();
-        let mut memory_control = MemoryControlAuthority::new();
+        let mut memory_control = heap_memory_control();
         let mut objects = ObjectAuthority::<4, 64, 1, 2>::new();
         let mut gateway = if include_dma {
             FixtureBootResidentGateway::for_workspace(WorkspaceResourceIdentity::new(4, 5).unwrap())
@@ -10450,7 +10464,7 @@ mod tests {
     fn production_pm_start_before_frozen_is_rejected() {
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let presented = presented_page_for(&bytes);
-        let mut ledger = Box::new(BootGenerationLedger::new());
+        let mut ledger = heap_ledger();
         let mut boot = ProductionBootGenerationState::heap_new();
         let mut resident = ProductionResidentPageState::heap_new();
         let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
@@ -10468,7 +10482,7 @@ mod tests {
         let mut endpoint_arena = EndpointArena::<1, 4>::new();
         let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
         let mut publication_permits = PublicationPermitArena::<1>::new();
-        let mut memory_control = MemoryControlAuthority::new();
+        let mut memory_control = heap_memory_control();
         let mut devices = DeviceAuthority::<0, 0>::new();
         let mut gateway = FixtureBootResidentGateway::new();
         let mut entropy = DegradedBootEntropy;

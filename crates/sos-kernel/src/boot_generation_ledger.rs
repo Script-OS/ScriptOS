@@ -1114,6 +1114,54 @@ impl BootGenerationLedger {
         }
     }
 
+    /// Initialize the ledger directly in its final storage.
+    ///
+    /// The embedded invocation-policy registry makes this type too large to construct as a
+    /// temporary on the kernel boot stack. Callers that own static or heap-backed storage must
+    /// use this entry point instead of moving the result of [`Self::new`] into place.
+    pub(crate) fn init_into(target: &mut MaybeUninit<Self>) {
+        let this = target.as_mut_ptr();
+        // SAFETY: `target` is uninitialized storage for one `Self`; every field is written exactly
+        // once below, and no reference to the partially initialized value escapes.
+        unsafe {
+            core::ptr::addr_of_mut!((*this).next_generation).write(Some(1));
+            core::ptr::addr_of_mut!((*this).last_source_lease_epoch).write(0);
+            core::ptr::addr_of_mut!((*this).phase).write(BootGenerationPhase::Empty);
+            core::ptr::addr_of_mut!((*this).transition_sequence).write(0);
+            core::ptr::addr_of_mut!((*this).generation).write(None);
+            core::ptr::addr_of_mut!((*this).policy_generation).write(None);
+            core::ptr::addr_of_mut!((*this).invocation_policies).write(MaybeUninit::uninit());
+            core::ptr::addr_of_mut!((*this).source_lease).write(None);
+            core::ptr::addr_of_mut!((*this).blueprint).write(None);
+            core::ptr::addr_of_mut!((*this).inventory_bound).write(None);
+            core::ptr::addr_of_mut!((*this).capacity).write(None);
+            core::ptr::addr_of_mut!((*this).roots).write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).resident_receipt).write(None);
+            core::ptr::addr_of_mut!((*this).inventory_frozen).write(None);
+            core::ptr::addr_of_mut!((*this).device_operations_issued).write(false);
+            core::ptr::addr_of_mut!((*this).last_source_rollback_receipt).write(None);
+            core::ptr::addr_of_mut!((*this).last_inventory_failed_receipt).write(None);
+            core::ptr::addr_of_mut!((*this).pm_handoff).write(None);
+            core::ptr::addr_of_mut!((*this).mm_handoff_fact).write(None);
+            core::ptr::addr_of_mut!((*this).mm_handoff_digest).write([0; 32]);
+            core::ptr::addr_of_mut!((*this).mm_memory_control_fact).write(None);
+            core::ptr::addr_of_mut!((*this).mm_memory_control_digest).write([0; 32]);
+            core::ptr::addr_of_mut!((*this).mm_initialization_diagnostic).write(None);
+            core::ptr::addr_of_mut!((*this).started_mask).write(0);
+            core::ptr::addr_of_mut!((*this).ready_mask).write(0);
+            core::ptr::addr_of_mut!((*this).start_sequences).write([0; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).start_lifecycle_epochs).write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).ready_contract_digests)
+                .write([[0; 32]; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).start_permit_wait_sources)
+                .write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).unhealthy).write(None);
+            core::ptr::addr_of_mut!((*this).root_termination_facts).write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).ready_failure_facts).write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).last_rollback_receipt).write(None);
+        }
+    }
+
     pub const fn phase(&self) -> BootGenerationPhase {
         self.phase
     }
@@ -1179,6 +1227,24 @@ impl BootGenerationLedger {
         &self,
         start: StartFact,
     ) -> Result<(BootRootBlueprint, BootRootMaterializationReceipt), KernelStatus> {
+        self.active_started_root_runtime_facts_inner(start, true)
+    }
+
+    /// Resolve any current started root, including an already-Ready Endpoint provider. This is
+    /// still provenance-only: the caller must validate the live Endpoint/lifecycle/resource
+    /// authorities in the same composite before publishing an effect.
+    pub(crate) fn active_started_root_runtime_facts(
+        &self,
+        start: StartFact,
+    ) -> Result<(BootRootBlueprint, BootRootMaterializationReceipt), KernelStatus> {
+        self.active_started_root_runtime_facts_inner(start, false)
+    }
+
+    fn active_started_root_runtime_facts_inner(
+        &self,
+        start: StartFact,
+        require_pre_ready: bool,
+    ) -> Result<(BootRootBlueprint, BootRootMaterializationReceipt), KernelStatus> {
         let generation = self.active_runtime_generation()?;
         let blueprint = self.blueprint.ok_or(KernelStatus::StalePermit)?;
         let root_index = self
@@ -1193,7 +1259,7 @@ impl BootGenerationLedger {
             .ok_or(KernelStatus::StalePermit)?;
         let root_bit = 1u16 << root_index;
         if self.started_mask & root_bit == 0
-            || self.ready_mask & root_bit != 0
+            || (require_pre_ready && self.ready_mask & root_bit != 0)
             || self.root_termination_facts[root_index].is_some()
             || self.start_lifecycle_epochs[root_index] != Some(start.lifecycle_epoch)
             || root.generation() != generation
@@ -3957,6 +4023,7 @@ fn boot_mm_memory_control_digest(fact: ActiveMemoryControlFact) -> [u8; 32] {
     hasher.update(&fact.initial_handle_table().bytes());
     hasher.update(&fact.registry_digest());
     hasher.update(&fact.control_epoch().to_le_bytes());
+    hasher.update(&fact.bulk_profile_digest());
     *hasher.finalize().as_bytes()
 }
 

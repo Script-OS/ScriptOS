@@ -552,6 +552,13 @@ window 和以后显式批准的 typed shared window 都必须由同一 per-Addre
 绝不能同时存在 `DeviceReserved` 与 `BulkReserved`，也不得新增 `BufferLayoutReservationId` 或另一份
 平行数组。该整数不是 capability，不授予 PTE、MemoryObject、MMIO 或 Buffer 访问权。
 
+`MappingId` 也只有一个编号域，但必须机械分区，避免 runtime projection 与初始/普通MM记录发生
+同值碰撞：`0 < MappingId < 2^32`只属于assembler或SYSTEM MM提交并经kernel seal的普通记录；
+runtime layout projection的`MappingId`固定等于exact `VirtualLayoutReservationId.raw()`，因此从
+`2^32`开始。kernel不为runtime projection维护第二个mapping allocator，也不接受MM另报mapping id；
+同一reservation的lost-success重放必然重建同一MappingId。普通mapping一旦越过`2^32`边界，或
+runtime mapping不能由reservation精确反推，都必须在产生record前拒绝。
+
 MMIO 的物理授权属于 Device/HiveBase，但它在用户 AddressSpace 中占用的虚拟区间不是布局例外。
 driver 只能向 SYSTEM MM 提交长度、对齐、属性和可选 placement hint；SYSTEM MM 在上述唯一 registry
 中选择并登记 exact GVA，再通过既有AddressSpace mechanism建立kernel-projected reservation。
@@ -573,7 +580,10 @@ SYSTEM MM 观察 exact terminal fact并提交 acknowledgement 后，kernel才推
 
 普通 MM-backed Buffer 使用同一 identity 空间，但投影内容不同：owner 侧必须已经存在一条 exact
 `MappingRecord<MemoryObject>`；SYSTEM MM 为 exact provider AddressSpace 生成另一条覆盖 Buffer window
-的 exact RO 或 RW / NX `MappingRecord`，并将唯一 `ReadBorrowed|WriteTransferred` access shape、owner
+的 exact RO 或 RW / NX `MappingRecord`。该provider record的population必须是
+`CustodyLatent`：runtime layout ledger已经保留整段range，但当前没有provider PTE，且它不能进入
+`InitialLayoutSeal`。record的MappingId由reservation raw值精确派生。SYSTEM MM将唯一
+`ReadBorrowed|WriteTransferred` access shape、owner
 window、provider record、Endpoint publication 与一个尚不可见的 exact Buffer ObjectRef 一次绑定为
 `BulkReserved`。provider record 的 object/page offset、
 kind、security scope、workspace、content seal 和 charge 必须与 owner window 全等，MappingId/generation
@@ -893,6 +903,28 @@ owner并临时发布provider PTE。调用应用仍只向SystemMemory提交reques
 key，不能观察或指定provider projection。相同请求只恢复首次projection和Buffer；SYSTEM MM回复丢失时
 不得换reservation/GVA。缺少sealed target projection import时整条操作fail closed，不能让kernel静态表、
 普通IPC descriptor或调用者自报字段成为兼容旁路。
+
+profile中的`endpoint_client_slot`不能单独成为长期授权事实。owner可以合法Close初始Endpoint并让同一
+slot以更高local handle generation装入另一个Endpoint；若op6只按slot取当前对象，machine profile就会被
+静默重定向。materializer因此在初始producer仍受控时解析该slot对应的exact initial Endpoint ObjectRef，
+把`(owner root, profile key, target slot, exact Endpoint generation)`按canonical顺序暂存到唯一
+MemoryControl Prepared journal。journal声明的总数在mint时固定；缺项、重复、乱序或超额都使Ready失败，
+Prepared generation回滚则整体擦除。MM Ready的不可失败尾部把这组事实的域分离digest与registry digest、
+StartFact和control epoch一起激活并写入BootGeneration ledger。op6每次仍从owner当前HandleTable的sealed
+target slot取`Occupied Endpoint + Invoke grant`，但只有ObjectRef与初始generation全等才继续；关闭后复用
+同一slot必然`StalePermit`。这里无需要求整个HandleTable永远等于initial snapshot，因而不妨碍其它合法
+handle生命周期，也不会复制Endpoint route/provider权威；provider始终从这个exact Endpoint的live route派生。
+
+op6的首次发布事务固定先完成全部可失败预检：active MemoryControl/ledger、完整profile重呈示、exact
+Endpoint generation与grant、owner/provider Live StartFact、owner全部boot-resident页、provider range/
+guard/PTE空洞、MM HandleTable容量和Buffer arena容量。随后只允许
+`invisible Buffer reserve -> latent runtime MappingRecord projection -> Buffer Live -> exact MM-local handle`
+这一条不可失败提交尾；projection失败必须把invisible Buffer以同generation原样归还，不得留下range、
+Buffer或handle的半边事实。恢复键为`(BootGeneration, owner Process generation, request id)`，再次调用要用
+当前profile/route/reservation/GVA重建完整binding并与首次事实全等，还要找到唯一MM-local handle及首次
+absolute deadline/budget/depth；缺失、重复、漂移或试图以`now + window`续期均是authority损坏，不得mint替代品。
+joint composite已作为kernel-private production-shaped机制存在；在production runtime尚未把policy、Endpoint
+与resident owners以同一短生命借用接入formal op6 router以前，公开路径仍必须`UnsupportedOperation`。
 
 Device layout与bulk provider projection共用同一generation-local、32-slot
 `VirtualLayoutReservationId` namespace和同一`VirtualLayoutRegistry`集合，不建立第二套bulk reservation
