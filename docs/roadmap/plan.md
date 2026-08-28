@@ -535,8 +535,14 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     provider-current正常Reply、owner-current caller cancel与两侧inactive的deadline/provider-death/D90，且
     三者共享同一mapping composite，禁止后台即时unmap旁路。M1每个Invocation最多一份ordinary bulk Buffer，
     其余attachment仍走generic capability；bulk只允许有reply lifetime的Borrow/Move，Send与Delegate类拒绝。
-    下一步先把该三态return lease生产化，再拆IPC Invoke的effect-free prepare/不可失败visibility尾段并接入
-    provider-death/deadline recovery；在此之前formal bulk
+    generic IPC现已完成机械拆分：Invoke/Send的全部fallible解析、policy、Invocation/audit/source容量、
+    attachment reservation与FIFO/readiness重查形成move-only prepare token；token保存descriptor一次复制后从
+    exact source capability解析的attachment facts。commit不可失败地发布完整attachment set、FIFO/readiness与
+    Dispatched audit，abort恢复Move exact raw generation并释放retain/queue ref/charge/audit/wait source；新增
+    host回归证明prepare期间provider不可Receive且abort逐字恢复table/FIFO。下一步把production Start路径改为
+    消费该token，在generic visibility前联合提交bulk Buffer/PTE/resident/custody并保持execution lease，然后接入
+    Reply/cancel/provider-death/deadline/D90 return；同时补齐可信current virtual-hart与scheduler active-AS登记。
+    在此之前formal bulk
     attachment继续fail closed，不能把独立mapping closure解释为生产数据面已开放。
 - **Depends on**：CORE-1、ABI-4。
 - **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、`docs/architecture/kernel/ipc.md` §2.16.3/6、`docs/architecture/kernel/time-and-entropy.md` §2.23.1 / D69/D70/D82/D83/D109。

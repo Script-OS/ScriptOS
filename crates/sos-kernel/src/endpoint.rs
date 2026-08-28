@@ -918,18 +918,45 @@ impl<
         endpoint: ObjectRef,
         invocation: ObjectRef,
     ) -> Result<EndpointEnqueue<THREADS>, KernelStatus> {
+        self.preflight_enqueue_bound_invocation(endpoint, invocation)?;
+        Ok(self.commit_enqueue_bound_invocation(endpoint, invocation))
+    }
+
+    /// IPC outer transaction 在任何 visibility effect 前固定 FIFO/readiness 条件。
+    /// 成功后必须保持 Endpoint+WaitCore gate，不得让其它 enqueue/receive 穿插。
+    pub(crate) fn preflight_enqueue_bound_invocation(
+        &self,
+        endpoint: ObjectRef,
+        invocation: ObjectRef,
+    ) -> Result<(), KernelStatus> {
         validate_ref(invocation, HandleType::Invocation)?;
         self.preflight_invoke(endpoint)?;
-        let live = *self.locate_published(endpoint)?;
+        Ok(())
+    }
+
+    /// [`Self::preflight_enqueue_bound_invocation`] 后的不可失败 FIFO/readiness 发布。
+    pub(crate) fn commit_enqueue_bound_invocation(
+        &mut self,
+        endpoint: ObjectRef,
+        invocation: ObjectRef,
+    ) -> EndpointEnqueue<THREADS> {
+        let live = *self
+            .locate_published(endpoint)
+            .expect("enqueue preflight fixed the published endpoint identity");
+        assert!(
+            live.queue_len < live.queue_capacity,
+            "enqueue preflight fixed one exact FIFO slot"
+        );
         let wakes = self
             .waits
-            .publish_readiness(live.wait_source, ENDPOINT_REQUEST_AVAILABLE)?;
+            .publish_readiness(live.wait_source, ENDPOINT_REQUEST_AVAILABLE)
+            .expect("enqueue preflight fixed endpoint readiness capacity");
         let mut enqueued = live;
         let tail = (enqueued.queue_head + enqueued.queue_len) % QUEUE;
         enqueued.queue[tail] = Some(invocation);
         enqueued.queue_len += 1;
         self.arena.slots[endpoint.slot as usize] = EndpointSlot::Live(enqueued);
-        Ok(EndpointEnqueue { wakes })
+        EndpointEnqueue { wakes }
     }
 
     /// Receive 的 provider/epoch 参数必须来自当前可信 execution/handle context，不能

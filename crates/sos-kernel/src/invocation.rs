@@ -1174,13 +1174,41 @@ impl<
         object: ObjectRef,
         now: Deadline,
     ) -> Result<(), KernelStatus> {
+        self.preflight_publish_dispatched(object)?;
+        self.commit_publish_dispatched(object, now);
+        Ok(())
+    }
+
+    /// IPC outer transaction 的 audit visibility 只读半段。Reserved draft 必须仍与
+    /// exact Invocation/CallId 绑定；成功后同一 arena gate 内只能 commit 或撤销整个
+    /// unpublished create。
+    pub(crate) fn preflight_publish_dispatched(
+        &self,
+        object: ObjectRef,
+    ) -> Result<(), KernelStatus> {
         let live = *self.locate(object)?;
+        match self.arena.audit_slots[live.audit_slot] {
+            InvocationAuditSlot::Reserved(draft) if draft.context.call == live.call => Ok(()),
+            InvocationAuditSlot::Vacant
+            | InvocationAuditSlot::Reserved(_)
+            | InvocationAuditSlot::Dispatched(_)
+            | InvocationAuditSlot::Terminal(_) => Err(KernelStatus::OperationDenied),
+        }
+    }
+
+    /// [`Self::preflight_publish_dispatched`] 后的不可失败 audit 发布。
+    pub(crate) fn commit_publish_dispatched(&mut self, object: ObjectRef, now: Deadline) {
+        let live = *self
+            .locate(object)
+            .expect("dispatch preflight fixed the Invocation identity");
         let audit = match self.arena.audit_slots[live.audit_slot] {
             InvocationAuditSlot::Reserved(draft) if draft.context.call == live.call => draft,
             InvocationAuditSlot::Vacant
             | InvocationAuditSlot::Reserved(_)
             | InvocationAuditSlot::Dispatched(_)
-            | InvocationAuditSlot::Terminal(_) => return Err(KernelStatus::OperationDenied),
+            | InvocationAuditSlot::Terminal(_) => {
+                unreachable!("dispatch preflight fixed the reserved audit capsule")
+            }
         };
         self.arena.audit_slots[live.audit_slot] =
             InvocationAuditSlot::Dispatched(ActiveInvocationAudit {
@@ -1188,7 +1216,6 @@ impl<
                 dispatched_at: now,
                 received_at: None,
             });
-        Ok(())
     }
 
     /// Records the first exact provider delivery. A duplicate Receive cannot

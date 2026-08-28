@@ -766,11 +766,22 @@ event sequence 作为 trace sequence，slot reuse 不复用 trace；下游只继
 SealedCaller principal，不只保存一个裸 Process slot；DelegatedCall 默认继承 origin charge，
 provider 的 maintenance `OwnCall` 必须另起 trace 并以 provider/SYSTEM 自身计费。
 
-dispatch 的组合事务顺序固定为：解析 live caller/table/endpoint/attachments → 取得 table
-snapshot 和 grant digest → 从 immutable InvocationPolicy 收窄 deadline/depth/BudgetSet 并
-预留 per-origin context 与必需 audit slot → 创建 Invocation/CallId/CallContext → prepare
-attachment → enqueue → publish Move/Delegate/DelegateExact 与 `Dispatched` audit fact。任一步在 enqueue
-前失败必须退回所有 reservation；enqueue 后的 terminal、Receive、Reply、deadline、Cancel
+dispatch 的组合事务分成唯一的一对 move-only prepare/visibility 操作。prepare 固定为：解析 live
+caller/table/endpoint/attachments → 取得 table snapshot 和 grant digest → 从 immutable
+InvocationPolicy 收窄 deadline/depth/BudgetSet 并预留 per-origin context 与必需 audit slot → 创建
+Invocation/CallId/CallContext及独立 queue reference → prepare attachment → 只读 preflight exact
+attachment reservation 集、Endpoint FIFO/WaitCore readiness 与 `Reserved` audit capsule。descriptor 只复制
+一次；token 同时保存从 exact source capability 解析出的 `(ObjectRef, TransferMode)` attachment facts，外层
+typed gate不能再次相信 raw handle 或 payload 自报对象。此时 source Move 只在 escrow、target handle仍是
+不可见 reservation，Endpoint FIFO 与 audit 都没有发布。
+
+所有额外 typed prepare 成功后，visibility tail 不再返回可恢复错误，机械地发布完整 attachment set、
+Endpoint FIFO/readiness、`Dispatched` audit fact；Invoke 最后签发 caller InvocationHandle，Send 不签发。
+同一 authority gate 内 token 只能 commit 或 abort：abort 必须恢复 Move source 的 exact raw generation，
+释放 Borrow/Delegate retain、queue reference、Invocation charge/audit/wait source，而不能推进 Endpoint FIFO。
+因此 bulk Buffer outer gate 可在 visibility tail 前提交 PTE/resident/custody，并把 execution lease 保持到
+generic visibility 与 caller result handle 都完成，而不新增 IPC coordinator 或回调式第二协议。任一步在
+visibility tail 前失败必须退回所有 reservation；发布后的 terminal、Receive、Reply、deadline、Cancel
 和 provider death 都只更新同一 CallId 的终局事实。Invocation/reclaim 资源释放前，必要
 audit fact 必须已经进入可排空的 bounded sink；不能为避免 `AuditUnavailable` 静默丢记录。
 
@@ -1082,8 +1093,11 @@ inline storage 而增加第二种公开 Buffer handle 或恢复 SharedMutable �
 single-target MM projection 与 generation-local custody journal，resident authority 已具备逐页
 custody journal，kernel runtime layout ledger 已统一 Device/Bulk reservation 名字空间；lifecycle/VM 现已
 把两页以上的 publication/return、ordered resident-set digest、exact-hart closure 与 execution lease 组成
-一份双向 mapping composite，并将 runtime 状态收束为 `BulkReserved <-> BulkPublished`。尚未形成 IPC
-HandleTable/Invocation outer gate，因此 formal attachment 仍须 fail closed，不能把“mapping composite 已存在”
+一份双向 mapping composite，并将 runtime 状态收束为 `BulkReserved <-> BulkPublished`。generic IPC 已把
+Invoke/Send拆成上述 move-only prepare token、effect-free visibility preflight 与不可失败 commit/精确 abort；
+但 production dispatcher 尚未把该 token 与 lifecycle/resident/custody mapping composite 联合接线，也尚未
+取得可信 current virtual-hart fact。因此 formal MM-backed attachment 仍须 fail closed，不能把“各自的
+mapping 与 IPC 机制都存在”
 解释为 bulk data plane
 已可用。Buffer 仍不提供 WaitSource。
 

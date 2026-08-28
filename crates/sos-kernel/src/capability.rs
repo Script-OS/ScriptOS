@@ -2186,14 +2186,60 @@ pub fn publish_request_attachments<const S: usize, const T: usize>(
     target: &mut HandleTable<T>,
     invocation: ObjectRef,
 ) -> Result<usize, KernelStatus> {
-    publish_invocation_attachments(source, target, invocation, true)
+    let count = preflight_publish_request_attachments(source, target, invocation)?;
+    Ok(commit_publish_request_attachments(
+        source, target, invocation, count,
+    ))
 }
 
-pub(crate) fn publish_request_attachments_same<const N: usize>(
-    table: &mut HandleTable<N>,
+/// Invoke outer transaction 的 attachment visibility 只读半段。它固定 exact
+/// reservation/source escrow 集；成功后调用方必须保持两张 table 在同一 authority
+/// gate 内，随后只能 commit 或走原 prepare abort。
+pub(crate) fn preflight_publish_request_attachments<const S: usize, const T: usize>(
+    source: &HandleTable<S>,
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+) -> Result<usize, KernelStatus> {
+    preflight_publish_invocation_attachments(source, target, invocation, true)
+}
+
+pub(crate) fn preflight_publish_request_attachments_same<const N: usize>(
+    table: &HandleTable<N>,
     invocation: ObjectRef,
 ) -> Result<usize, KernelStatus> {
     validate_invocation_operation(invocation)?;
+    let mut source_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut target_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut modes = [TransferMode::Move; MAX_HANDLE_ATTACHMENTS as usize];
+    collect_invocation_reservations(
+        table,
+        table,
+        invocation,
+        false,
+        true,
+        (&mut source_slots, &mut target_slots, &mut modes),
+    )
+}
+
+/// [`preflight_publish_request_attachments`] 后的不可失败发布半段。
+/// `expected_count` 绑定外层 token 观察到的完整 reservation 集，避免静默提交
+/// 一个被同 gate 内其它路径改写过的前缀。
+pub(crate) fn commit_publish_request_attachments<const S: usize, const T: usize>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    invocation: ObjectRef,
+    expected_count: usize,
+) -> usize {
+    commit_publish_invocation_attachments(source, target, invocation, true, expected_count)
+}
+
+pub(crate) fn commit_publish_request_attachments_same<const N: usize>(
+    table: &mut HandleTable<N>,
+    invocation: ObjectRef,
+    expected_count: usize,
+) -> usize {
+    validate_invocation_operation(invocation)
+        .expect("request attachment preflight fixed the Invocation identity");
     let mut source_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
     let mut target_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
     let mut modes = [TransferMode::Move; MAX_HANDLE_ATTACHMENTS as usize];
@@ -2204,7 +2250,12 @@ pub(crate) fn publish_request_attachments_same<const N: usize>(
         false,
         true,
         (&mut source_slots, &mut target_slots, &mut modes),
-    )?;
+    )
+    .expect("request attachment preflight fixed same-table reservations");
+    assert_eq!(
+        count, expected_count,
+        "request attachment set changed inside the IPC authority gate"
+    );
     for target_slot in &target_slots[..count] {
         match &mut table.slots[*target_slot] {
             Slot::Reserved { published, .. } => *published = true,
@@ -2222,7 +2273,7 @@ pub(crate) fn publish_request_attachments_same<const N: usize>(
         };
         table.slots[source_slot] = vacated_after(generation);
     }
-    Ok(count)
+    count
 }
 
 fn publish_invocation_attachments<const S: usize, const T: usize>(
@@ -2231,7 +2282,45 @@ fn publish_invocation_attachments<const S: usize, const T: usize>(
     invocation: ObjectRef,
     allow_borrow: bool,
 ) -> Result<usize, KernelStatus> {
+    let count = preflight_publish_invocation_attachments(source, target, invocation, allow_borrow)?;
+    Ok(commit_publish_invocation_attachments(
+        source,
+        target,
+        invocation,
+        allow_borrow,
+        count,
+    ))
+}
+
+fn preflight_publish_invocation_attachments<const S: usize, const T: usize>(
+    source: &HandleTable<S>,
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+    allow_borrow: bool,
+) -> Result<usize, KernelStatus> {
     validate_invocation_operation(invocation)?;
+    let mut source_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut target_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
+    let mut modes = [TransferMode::Move; MAX_HANDLE_ATTACHMENTS as usize];
+    collect_invocation_reservations(
+        source,
+        target,
+        invocation,
+        false,
+        allow_borrow,
+        (&mut source_slots, &mut target_slots, &mut modes),
+    )
+}
+
+fn commit_publish_invocation_attachments<const S: usize, const T: usize>(
+    source: &mut HandleTable<S>,
+    target: &mut HandleTable<T>,
+    invocation: ObjectRef,
+    allow_borrow: bool,
+    expected_count: usize,
+) -> usize {
+    validate_invocation_operation(invocation)
+        .expect("request attachment preflight fixed the Invocation identity");
     let mut source_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
     let mut target_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
     let mut modes = [TransferMode::Move; MAX_HANDLE_ATTACHMENTS as usize];
@@ -2242,7 +2331,12 @@ fn publish_invocation_attachments<const S: usize, const T: usize>(
         false,
         allow_borrow,
         (&mut source_slots, &mut target_slots, &mut modes),
-    )?;
+    )
+    .expect("request attachment preflight fixed cross-table reservations");
+    assert_eq!(
+        count, expected_count,
+        "request attachment set changed inside the IPC authority gate"
+    );
 
     // 在同一 authority gate 中没有后续可失败步骤。先标记 reservation 已随
     // Invocation 发布，再把 Move source 的唯一 reference 转归 reservation。
@@ -2263,7 +2357,7 @@ fn publish_invocation_attachments<const S: usize, const T: usize>(
         };
         source.slots[source_slot] = vacated_after(generation);
     }
-    Ok(count)
+    count
 }
 
 /// Invoke 尚未发布时撤销 Prepare。Move 恢复 exact raw generation；Borrow/Delegate
