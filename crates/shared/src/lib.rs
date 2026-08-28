@@ -14,6 +14,7 @@
 
 #![no_std]
 
+pub mod block_service;
 pub mod boot_bundle;
 pub mod boot_control;
 pub mod boot_kernel;

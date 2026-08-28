@@ -967,6 +967,84 @@ reset/restart 必须推进 queue epoch，并把结果未知的非幂等 write �
 `CompletionUnknown`，pending flush同样标记`CompletionUnknown`，不能自动重放。pending read可由
 本地reset transaction终结为`Cancelled`；这两个reset-only结果不能由driver completion payload自报。
 
+#### Block resource Endpoint v1
+
+block数据面使用普通Endpoint/Invocation/Buffer，不新增BlockHandle、RequestHandle或第二套队列对象。
+接口身份固定为：
+
+```text
+InterfaceId      [0x534f_5342_4c4f_434b, 0x0000_0000_0000_0001] # SOSBLOCK/v1
+InterfaceRevision 1
+OperationSetId    0x534f_5342_4c4b_0001
+Read              OperationId(1)
+Write             OperationId(2)
+Flush             OperationId(3)
+```
+
+三项operation都只能由sealed policy允许为direct、non-delegated、reply-bearing `Start`。调用者身份只取
+kernel-minted `ReceivedCallerIdentity`；request中没有PID、Process、Workspace、package或“代表谁调用”字段。
+provider必须在占用credit前用自身assembly/resource policy校验origin，不得把raw handle、CallId或
+request payload当身份。
+
+`Read`和`Write`的canonical request形状固定为：
+
+```text
+inline_words[0]      LBA: u64
+inline_words[1]      block_count: nonzero u32（高32位必须为0）
+descriptor_words[0]  buffer_offset: u64
+attachment[0]        exact one Buffer, TransferMode::Borrow
+```
+
+`Read`表示设备向client Buffer写入，因此attachment精确请求`Buffer.Read | Buffer.Write`；RISC-V没有
+可用的write-only leaf，`WriteTransferred`的provider mapping是RW，grant必须如实覆盖实际可访问集合。
+`Write`表示设备从client Buffer读取，因此只请求`Buffer.Read`。attachment的absolute deadline与Invocation deadline相同，operation
+budget和delegation depth均为0。这里的`Borrow`只描述Invocation lifetime，不能被解释成普通共享映射：
+SYSTEM MM预先封入Buffer generation的`WriteTransferred`或`ReadBorrowed`才决定provider PTE权限。IPC bulk
+outer gate还必须要求child grant rights与sealed mapping access精确相等；只有maximum-rights policy不够，
+因为把request rights收窄为0却仍发布RO/RW PTE会使capability事实与真实访问不一致。
+形状与operation不匹配、rights缺失或夹带`BindDma`、`Move/Delegate`、Send、第二枚bulk Buffer都必须在handle/PTE/credit
+effect前拒绝。
+
+`Flush`的canonical request严格为零inline、零descriptor word、零attachment；它没有LBA和Buffer，仍占用
+一个queue credit。零长度Read/Write不能冒充Flush，带空Buffer的Flush也不是另一个合法编码。
+
+caller提交的control Buffer只承载上述一个offset word与一条Borrow attachment记录。Receive后，client侧
+raw Buffer handle已经转换成provider table中的Invocation-scoped local handle；两者数值没有跨进程相等
+语义，也不能持久化后重放。wire尤其不允许声明下列事实：
+
+- `queue_epoch`、`request_id`与Device lease epoch；
+- Buffer authorized length、custody mode、provider GVA或mapping generation；
+- capacity、logical block size、PhysicalDeviceId、DMA address或bounce placement；
+- adapter-local `BufferTransferId`。
+
+这些事实的唯一组合点是受信Endpoint–Buffer adapter。固定顺序是：
+
+1. 解码canonical envelope并认证kernel-minted origin；
+2. 在同一runtime gate解析exact provider-local Buffer handle，核对它仍属于当前Invocation、Endpoint
+   publication与目标provider，并从kernel/SYSTEM MM binding读取sealed access shape、真实window length、
+   provider mapping和revocation；
+3. adapter生成不可授权的本地`BufferTransferId + BoundBufferWindow`投影；Read只接受
+   `WriteTransferred`，Write只接受`ReadBorrowed`，然后块队列才执行LBA、乘法、offset/window与credit检查；
+4. 每次bounce copy或completion重新经同一live transfer关联定位mapping，不能因先前保存了GVA或长度就跳过
+   Invocation/custody检查；
+5. device completion只可把Pending ticket推进为Success或DeviceError；reset authority才可产生Cancelled或
+   CompletionUnknown；
+6. provider以原ReplyHandle提交scalar-free、attachment-free结果。kernel先按IPC唯一事务撤provider mapping、
+   归还resident/owner mapping并关闭BorrowScope，随后才发布Invocation terminal。
+
+provider status固定为`Success=0、InvalidRequest=1、NotAuthorized=2、QueueExhausted=3、DeviceError=4、
+Cancelled=5、CompletionUnknown=6、Unavailable=7`。reply的两个inline word必须全0，不能返回Buffer、ticket、
+LBA或“实际字节数”作为第二权威；exact Invocation已经是client侧唯一相关对象。transport/delivery
+KernelStatus仍与provider status分域，不能把ProviderDead、DeadlineExceeded或attachment delivery失败伪装成
+设备业务错误。
+
+截至2026-08-28，shared已包含这份authority-free codec与对抗解码，`runtime-native`只提供typed
+Read/Write/Flush Start和scalar-free Reply构造，`scriptos-system-services`只在受信adapter呈示
+`BoundBufferWindow`后才把wire转换成既有block queue request。production Endpoint–Buffer adapter、真实
+Device/DMA/interrupt queue执行、block root artifact、initial handle/policy profile和formal trap可达性仍未
+接线；所以本阶段只闭合正式wire与service-side接缝，不能宣称block driver已经Ready，也不能把fixture中的
+window长度或transfer id提升成production authority。
+
 ### 6.2 UART/console
 
 UART driver 持 DeviceHandle，Terminal Provider 只获得 ByteSource/ByteSink 或更窄的

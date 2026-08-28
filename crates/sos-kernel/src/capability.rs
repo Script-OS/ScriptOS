@@ -101,6 +101,12 @@ pub trait ObjectAccess {
 
 /// Buffer interface revision 1 的 Read right。其位只在 Buffer domain 内解释。
 pub const BUFFER_READ: Rights = Rights::from_bits(shared::kernel_abi::BUFFER_RIGHT_READ);
+/// Buffer interface revision 1 的 Write right。普通bulk RW mapping必须同时携带Read，
+/// 因为RISC-V不存在可用的write-only leaf。
+pub const BUFFER_WRITE: Rights = Rights::from_bits(shared::kernel_abi::BUFFER_RIGHT_WRITE);
+pub const BUFFER_READ_WRITE: Rights = Rights::from_bits(
+    shared::kernel_abi::BUFFER_RIGHT_READ | shared::kernel_abi::BUFFER_RIGHT_WRITE,
+);
 /// Buffer interface revision 1 的 DMA-binding right。control snapshot永不拥有该right。
 pub const BUFFER_BIND_DMA: Rights = Rights::from_bits(shared::kernel_abi::BUFFER_RIGHT_BIND_DMA);
 

@@ -4,6 +4,10 @@
 //! A production Endpoint/Buffer adapter must authenticate the caller and retain the exact live
 //! buffer attachment before constructing the local correlation values accepted here.
 
+use shared::block_service::{
+    BlockEndpointRequest, BlockServiceProtocolError, BlockServiceProviderStatus,
+};
+
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockOperation {
@@ -107,11 +111,75 @@ pub enum BlockRequest {
 }
 
 impl BlockRequest {
+    /// Bind one syntax-only Receive envelope to the exact Buffer facts retained by the trusted
+    /// Endpoint adapter. `bound` must be resolved from `wire.buffer()` in the same adapter gate;
+    /// neither value grants authority once copied into this queue.
+    pub fn from_endpoint(
+        wire: BlockEndpointRequest,
+        bound: Option<BoundBufferWindow>,
+    ) -> Result<Self, BlockServiceProtocolError> {
+        match (wire, bound) {
+            (
+                BlockEndpointRequest::Read {
+                    lba,
+                    block_count,
+                    buffer_offset,
+                    ..
+                },
+                Some(buffer),
+            ) => Ok(Self::Read {
+                lba,
+                block_count,
+                buffer,
+                buffer_offset,
+            }),
+            (
+                BlockEndpointRequest::Write {
+                    lba,
+                    block_count,
+                    buffer_offset,
+                    ..
+                },
+                Some(buffer),
+            ) => Ok(Self::Write {
+                lba,
+                block_count,
+                buffer,
+                buffer_offset,
+            }),
+            (BlockEndpointRequest::Flush, None) => Ok(Self::Flush),
+            _ => Err(BlockServiceProtocolError::InvalidShape),
+        }
+    }
+
     pub const fn operation(self) -> BlockOperation {
         match self {
             Self::Read { .. } => BlockOperation::Read,
             Self::Write { .. } => BlockOperation::Write,
             Self::Flush => BlockOperation::Flush,
+        }
+    }
+}
+
+impl BlockCompletionOutcome {
+    pub const fn provider_status(self) -> BlockServiceProviderStatus {
+        match self {
+            Self::Success => BlockServiceProviderStatus::Success,
+            Self::DeviceError => BlockServiceProviderStatus::DeviceError,
+            Self::Cancelled => BlockServiceProviderStatus::Cancelled,
+            Self::CompletionUnknown => BlockServiceProviderStatus::CompletionUnknown,
+        }
+    }
+}
+
+impl BlockDataError {
+    pub const fn provider_status(self) -> BlockServiceProviderStatus {
+        match self {
+            Self::InvalidRequest => BlockServiceProviderStatus::InvalidRequest,
+            Self::QueueExhausted => BlockServiceProviderStatus::QueueExhausted,
+            Self::StaleCompletion | Self::AlreadyCompleted | Self::EpochExhausted => {
+                BlockServiceProviderStatus::Unavailable
+            }
         }
     }
 }
@@ -652,6 +720,7 @@ impl SourceEpochGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shared::kernel_abi::{HandleType, RawHandle};
 
     fn window(custody: BufferCustody, length: u64) -> BoundBufferWindow {
         BoundBufferWindow::from_adapter(
@@ -669,6 +738,57 @@ mod tests {
             buffer: window(BufferCustody::WriteTransferred, 4096),
             buffer_offset: 0,
         }
+    }
+
+    #[test]
+    fn endpoint_syntax_requires_the_adapter_to_supply_one_matching_custody_window() {
+        let raw = RawHandle::new(3, 7, HandleType::Buffer).unwrap();
+        let read_wire = BlockEndpointRequest::read(2, 1, 512, raw).unwrap();
+        let read = BlockRequest::from_endpoint(
+            read_wire,
+            Some(window(BufferCustody::WriteTransferred, 2048)),
+        )
+        .unwrap();
+        assert!(matches!(
+            read,
+            BlockRequest::Read {
+                lba: 2,
+                block_count: 1,
+                buffer_offset: 512,
+                ..
+            }
+        ));
+        assert_eq!(
+            BlockRequest::from_endpoint(read_wire, None),
+            Err(BlockServiceProtocolError::InvalidShape)
+        );
+        assert_eq!(
+            BlockRequest::from_endpoint(
+                BlockEndpointRequest::Flush,
+                Some(window(BufferCustody::ReadBorrowed, 512)),
+            ),
+            Err(BlockServiceProtocolError::InvalidShape)
+        );
+        assert_eq!(
+            BlockRequest::from_endpoint(BlockEndpointRequest::Flush, None),
+            Ok(BlockRequest::Flush)
+        );
+    }
+
+    #[test]
+    fn queue_and_completion_errors_map_to_closed_provider_statuses() {
+        assert_eq!(
+            BlockDataError::QueueExhausted.provider_status(),
+            BlockServiceProviderStatus::QueueExhausted
+        );
+        assert_eq!(
+            BlockDataError::StaleCompletion.provider_status(),
+            BlockServiceProviderStatus::Unavailable
+        );
+        assert_eq!(
+            BlockCompletionOutcome::CompletionUnknown.provider_status(),
+            BlockServiceProviderStatus::CompletionUnknown
+        );
     }
 
     #[test]

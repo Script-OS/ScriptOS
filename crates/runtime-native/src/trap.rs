@@ -5,6 +5,7 @@
 //! result registers. There is deliberately no public arbitrary-call escape hatch: new ABI
 //! operations must first acquire a shared decoder schema and a typed wrapper here.
 
+use shared::block_service::{BlockEndpointRequest, BlockServiceProviderStatus};
 use shared::kernel_abi::{
     decode_request, unpack_wait_observation, AbsoluteDeadline, CapInvokeControl, CapInvokeRequest,
     CurrentExecutionRequest, DecodedKernelRequest, DeviceDmaBindDescriptor,
@@ -254,6 +255,30 @@ impl TrapCall {
         )
     }
 
+    /// Start one canonical block resource request. Read/Write require the immutable control
+    /// Buffer produced from `BlockEndpointRequest::encode_buffer_descriptor`; Flush forbids one.
+    /// The kernel, not this wrapper, resolves the descriptor's Invocation-scoped Buffer borrow.
+    pub fn block_service_invoke_start(
+        endpoint: RawHandle,
+        request: BlockEndpointRequest,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        let expected_descriptor = request.attachment_count() != 0;
+        if expected_descriptor != (descriptor != RawHandle::INVALID) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::endpoint_invoke_start(
+            endpoint,
+            request.operation(),
+            request.inline_count(),
+            request.inline_words(),
+            descriptor,
+            request.attachment_count(),
+            deadline,
+        )
+    }
+
     /// Enqueue a one-way provider invocation. Success only proves publication; provider completion
     /// remains the Receive linearization point and no caller InvocationHandle is returned.
     pub fn endpoint_send(
@@ -355,6 +380,15 @@ impl TrapCall {
             inline_words,
             descriptor,
         })
+    }
+
+    /// Commit the exact scalar-free block resource result. Buffer custody returns through the
+    /// original Invocation journal and is never represented as a result attachment.
+    pub fn block_service_reply_commit(
+        reply: RawHandle,
+        status: BlockServiceProviderStatus,
+    ) -> Result<Self, KernelStatus> {
+        Self::reply_commit(reply, status as u32, [0, 0], RawHandle::INVALID, 0)
     }
 
     /// Construct the only canonical StartPermit `StartCommit` invocation used by assembler/PM.
@@ -1307,6 +1341,7 @@ mod tests {
 
     use super::*;
     use shared::{
+        block_service::BlockEndpointRequest,
         device_gateway::DmaDirection,
         kernel_abi::{AtomicWidth, HandleType, OperationId, VirtualLayoutReservationId},
         memory_service::{MmDeviceLayoutSpec, MmDriverMemoryRequestId},
@@ -1591,6 +1626,64 @@ mod tests {
                 descriptor: RawHandle::INVALID,
             }))
         );
+        let client_buffer = RawHandle::new(18, 2, HandleType::Buffer).unwrap();
+        let block_descriptor = RawHandle::new(19, 2, HandleType::Buffer).unwrap();
+        let block_request = BlockEndpointRequest::read(9, 2, 4096, client_buffer).unwrap();
+        let block_call = TrapCall::block_service_invoke_start(
+            endpoint,
+            block_request,
+            block_descriptor,
+            invoke_deadline,
+        )
+        .unwrap();
+        assert_eq!(
+            decode_request(block_call.call() as u64, block_call.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: endpoint,
+                control: CapInvokeControl::new(block_request.operation(), InvokeMode::Start, 2, 1,)
+                    .unwrap(),
+                deadline: invoke_deadline,
+                inline_words: block_request.inline_words(),
+                descriptor: block_descriptor,
+            }))
+        );
+        let flush = BlockEndpointRequest::Flush;
+        let flush_call = TrapCall::block_service_invoke_start(
+            endpoint,
+            flush,
+            RawHandle::INVALID,
+            invoke_deadline,
+        )
+        .unwrap();
+        assert_eq!(
+            decode_request(flush_call.call() as u64, flush_call.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: endpoint,
+                control: CapInvokeControl::new(flush.operation(), InvokeMode::Start, 0, 0,)
+                    .unwrap(),
+                deadline: invoke_deadline,
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        assert_eq!(
+            TrapCall::block_service_invoke_start(
+                endpoint,
+                block_request,
+                RawHandle::INVALID,
+                invoke_deadline,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::block_service_invoke_start(
+                endpoint,
+                flush,
+                block_descriptor,
+                invoke_deadline,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
         assert_eq!(
             TrapCall::endpoint_send(
                 endpoint,
@@ -1655,6 +1748,25 @@ mod tests {
                 deadline: AbsoluteDeadline::new(0xffff_fffe, 0),
                 inline_words: [19, 23],
                 descriptor: invocation_descriptor,
+            }))
+        );
+        let block_reply = TrapCall::block_service_reply_commit(
+            reply,
+            BlockServiceProviderStatus::CompletionUnknown,
+        )
+        .unwrap();
+        assert_eq!(
+            decode_request(block_reply.call() as u64, block_reply.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: reply,
+                control: CapInvokeControl::new(REPLY_OPERATION_COMMIT, InvokeMode::Blocking, 2, 0,)
+                    .unwrap(),
+                deadline: AbsoluteDeadline::new(
+                    BlockServiceProviderStatus::CompletionUnknown as u64,
+                    0,
+                ),
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
             }))
         );
         let handoff = RawHandle::new(11, 2, HandleType::BootMemoryHandoff).unwrap();

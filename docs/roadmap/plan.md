@@ -2861,6 +2861,22 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   原计划中的“两个真实driver artifact”必须等DMA pin/bind、interrupt delivery、queue quiesce/reset语义闭合后
   再与唯一DeviceGenerationOwner、初始Device/Buffer handles和trap route整提交；不得先发布只会映射MMIO却
   无法安全完成I/O或中断清理的假Ready root。
+- **Progress（2026-08-28，SOSBLOCK/v1正式数据面wire）**：block resource接口不新增handle或第二套IPC。
+  shared现固定direct non-delegated Start的Read/Write/Flush：Read/Write分别携带`[LBA, nonzero u32
+  block_count]`、一个`buffer_offset` descriptor word和exact一枚Invocation-scoped Borrow Buffer；Read精确请求
+  `Buffer.Read|Write`并要求sealed `WriteTransferred`（RISC-V RW leaf不可表达write-only），Write只请求
+  `Buffer.Read`并要求sealed `ReadBorrowed`；bulk outer gate新增child grant rights与sealed mapping access精确
+  相等检查，阻止rights=0或夹带BindDma却仍发布RO/RW PTE；Flush
+  严格零inline/descriptor/attachment。queue/request/lease epoch、capacity、authorized length、custody、GVA、
+  DMA address与adapter transfer id均不入wire，只由kernel-minted caller、live Buffer binding、Device fact和
+  block queue联合产生。Reply固定scalar-free/attachment-free，Buffer由原Invocation custody事务归还；
+  Success/DeviceError只来自exact Pending completion，Cancelled/CompletionUnknown只来自reset authority。
+  `runtime-native`已有typed Start/Reply构造，`scriptos-system-services`只在trusted adapter呈示
+  `BoundBufferWindow`后才进入既有LBA/window/credit ledger，对抗tests覆盖delegation、identity drift、错误shape、
+  Flush混淆和结果side channel。production Endpoint–Buffer adapter、真实queue/interrupt/DMA execution、block
+  root artifact及machine policy仍未接线，因此不改变DEV-1/C3可达性，也不允许用raw handle或fixture window
+  冒充授权。下一切片必须先闭合adapter对exact provider mapping/access shape的受信解析，再把
+  `virtio-block-core`、DeviceGenerationOwner与真实driver主循环组成可D90回收的artifact。
 - **Decision（2026-08-27，Native DMA/interrupt最小对象集）**：不新增DmaHandle、InterruptHandle或第二套
   event core。Device v1追加`BindDma=3`与`AcknowledgeInterrupt=4`；Bind只接受exact 40-byte control
   descriptor，其中的local BufferHandle必须解析为SYSTEM MM已经完成live pin且授予`Buffer.BindDma`的

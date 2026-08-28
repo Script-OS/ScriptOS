@@ -1022,6 +1022,12 @@ handle 而不关闭旧映射，会让 `WriteTransferred` 仍可被 sender 写入
    `Borrow`；通用 `Move` 仍表示永久所有权转移，M1 bulk 明确拒绝。attachment Prepare 同时预留 target
    handle slot 与 custody journal，但不改 PTE、不发布 provider handle；对象 generation、window、两侧
    mapping generation、endpoint publication、deadline、revocation 和 charge 任一不一致都在此阶段零副作用拒绝；
+   generic prepare还必须把一次复制得到的exact child grant rights保存在move-only Invocation token中。
+   outer gate读取sealed access shape后要求两者精确相等：`ReadBorrowed = Buffer.Read`，
+   `WriteTransferred = Buffer.Read | Buffer.Write`；后者不能声称write-only，因为RISC-V的合法RW leaf必然
+   可读。`Buffer.BindDma`不属于ordinary bulk access。operation policy中的maximum rights只是上限，不能
+   代替这次相等检查；rights=0、缺Write或夹带BindDma都必须在首个PTE effect前abort不可见custody并返回
+   `OperationDenied`，否则capability grant会小于provider真实可访问的mapping；
 3. `ReadBorrowed` 在 request 对 provider 可见以前，先把 owner window 降为 RO，完成所需的 all-hart
    TLB shootdown，再把 provider reservation 发布为 RO。owner 可以继续读，但不能写；
 4. `WriteTransferred` 在 request 对 provider 可见以前，先撤销 owner window 的用户访问并完成

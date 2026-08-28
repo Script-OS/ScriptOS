@@ -205,8 +205,8 @@ pub(crate) struct PreparedCallerInvocation {
     mode: InvokeMode,
     now: Deadline,
     attachment_count: usize,
-    attachments:
-        [Option<(ObjectRef, shared::kernel_abi::TransferMode)>; MAX_HANDLE_ATTACHMENTS as usize],
+    attachments: [Option<(ObjectRef, shared::kernel_abi::TransferMode, Rights)>;
+        MAX_HANDLE_ATTACHMENTS as usize],
 }
 
 impl PreparedCallerInvocation {
@@ -252,7 +252,7 @@ impl PreparedCallerInvocation {
 
     pub(crate) fn attachments(
         &self,
-    ) -> impl Iterator<Item = (ObjectRef, shared::kernel_abi::TransferMode)> + '_ {
+    ) -> impl Iterator<Item = (ObjectRef, shared::kernel_abi::TransferMode, Rights)> + '_ {
         self.attachments[..self.attachment_count]
             .iter()
             .map(|attachment| attachment.expect("prepared attachment prefix is complete"))
@@ -270,7 +270,7 @@ impl PreparedCallerInvocation {
         endpoint_epoch: u64,
         publication: EndpointPublication,
         provider: ObjectRef,
-        facts: &[(ObjectRef, shared::kernel_abi::TransferMode)],
+        facts: &[(ObjectRef, shared::kernel_abi::TransferMode, Rights)],
         deadline: Deadline,
         now: Deadline,
     ) -> Self {
@@ -1733,7 +1733,11 @@ impl<
                 .decode()
                 .ok_or(KernelStatus::InvalidHandle)?;
             let capability = *caller_table.resolve(attachment.source, parts.kind, Rights::NONE)?;
-            attachment_facts[index] = Some((capability.object, attachment.mode));
+            attachment_facts[index] = Some((
+                capability.object,
+                attachment.mode,
+                attachment.requested.rights,
+            ));
         }
 
         let invocation = {
@@ -3276,7 +3280,7 @@ fn preflight_direct_generic_attachments<O: ObjectAccess>(
     prepared: &PreparedCallerInvocation,
     external_objects: &O,
 ) -> Result<(), KernelStatus> {
-    for (object, _) in prepared.attachments() {
+    for (object, _, _) in prepared.attachments() {
         preflight_direct_generic_object(object, external_objects)?;
     }
     Ok(())
@@ -4435,7 +4439,7 @@ mod tests {
         let mut attachment_facts = prepared.attachments();
         assert_eq!(
             attachment_facts.next(),
-            Some((moved_object, TransferMode::Move))
+            Some((moved_object, TransferMode::Move, Rights::from_bits(1)))
         );
         assert_eq!(attachment_facts.next(), None);
         drop(attachment_facts);

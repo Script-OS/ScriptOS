@@ -52,7 +52,7 @@ use crate::capability::{
     publish_boot_initial_handles, publish_initial_handles, read_invocation_descriptor,
     read_invocation_descriptor_variable, take_aborted_boot_initial_handles, HandleTable,
     HandleTableSnapshotId, ObjectAccess, ObjectRef, PreparedBootInitialHandle, TransferRequest,
-    MAX_HANDLES_PER_PROCESS,
+    BUFFER_READ, BUFFER_READ_WRITE, MAX_HANDLES_PER_PROCESS,
 };
 use crate::device::{
     DeviceActivationPrincipal, DeviceAttachmentId, DeviceAttachmentKind, DeviceMappingId,
@@ -6901,13 +6901,16 @@ impl<
         test_execution: Option<BulkAddressSpaceExecutionProjection>,
     ) -> Result<Option<PreparedBulkInvocationPublication>, KernelStatus> {
         let mut selected = None;
-        for (object, transfer) in invocation.attachments() {
+        for (object, transfer, requested_rights) in invocation.attachments() {
             if object.kind != HandleType::Buffer {
                 continue;
             }
             match objects.bulk_buffer_custody_phase(object) {
                 Ok(BulkBufferCustodyPhase::CallerOwned) => {
-                    if selected.replace((object, transfer)).is_some() {
+                    if selected
+                        .replace((object, transfer, requested_rights))
+                        .is_some()
+                    {
                         return Err(KernelStatus::InvalidDescriptor);
                     }
                 }
@@ -6921,7 +6924,7 @@ impl<
                 Err(status) => return Err(status),
             }
         }
-        let Some((buffer, transfer)) = selected else {
+        let Some((buffer, transfer, requested_rights)) = selected else {
             return Ok(None);
         };
         if invocation.mode() != InvokeMode::Start {
@@ -6951,6 +6954,17 @@ impl<
             invocation.deadline(),
             invocation.now(),
         )?;
+        let required_rights = match custody.mode() {
+            PageShareMode::ReadBorrowed => BUFFER_READ,
+            PageShareMode::WriteTransferred => BUFFER_READ_WRITE,
+            PageShareMode::Private => unreachable!("bulk custody rejects Private access"),
+        };
+        if requested_rights != required_rights {
+            objects
+                .abort_bulk_buffer_custody(custody)
+                .expect("rights mismatch must leave invisible custody abortable");
+            return Err(KernelStatus::OperationDenied);
+        }
         if let Err(status) = objects.preflight_bulk_buffer_publication(&custody, invocation.now()) {
             objects
                 .abort_bulk_buffer_custody(custody)
@@ -18704,6 +18718,11 @@ mod tests {
                 let deadline = Deadline::new(90, 3);
                 let now = Deadline::new(50, 3);
                 let transfer = TransferMode::Borrow;
+                let requested_rights = match mode {
+                    PageShareMode::ReadBorrowed => BUFFER_READ,
+                    PageShareMode::WriteTransferred => BUFFER_READ_WRITE,
+                    PageShareMode::Private => unreachable!(),
+                };
                 let prepared_invocation =
                     crate::ipc_core::PreparedCallerInvocation::for_test_bulk_projection(
                         owner,
@@ -18712,7 +18731,7 @@ mod tests {
                         5,
                         publication,
                         provider,
-                        &[(buffer, transfer)],
+                        &[(buffer, transfer, requested_rights)],
                         deadline,
                         now,
                     );
@@ -18726,7 +18745,7 @@ mod tests {
                         5,
                         publication,
                         provider,
-                        &[(control, TransferMode::Move)],
+                        &[(control, TransferMode::Move, Rights::NONE)],
                         deadline,
                         now,
                     );
@@ -18747,7 +18766,7 @@ mod tests {
                         5,
                         publication,
                         provider,
-                        &[(buffer, TransferMode::Delegate)],
+                        &[(buffer, TransferMode::Delegate, requested_rights)],
                         deadline,
                         now,
                     );
@@ -18768,7 +18787,7 @@ mod tests {
                         5,
                         publication,
                         provider,
-                        &[(buffer, TransferMode::Move)],
+                        &[(buffer, TransferMode::Move, requested_rights)],
                         deadline,
                         now,
                     );
@@ -18790,8 +18809,8 @@ mod tests {
                         publication,
                         provider,
                         &[
-                            (buffer, TransferMode::Borrow),
-                            (buffer, TransferMode::Borrow),
+                            (buffer, TransferMode::Borrow, requested_rights),
+                            (buffer, TransferMode::Borrow, requested_rights),
                         ],
                         deadline,
                         now,
@@ -18804,6 +18823,32 @@ mod tests {
                         BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 0),
                     ),
                     Err(KernelStatus::InvalidDescriptor)
+                ));
+                assert_eq!(
+                    objects.bulk_buffer_custody_phase(buffer),
+                    Ok(BulkBufferCustodyPhase::CallerOwned)
+                );
+
+                let narrowed_invocation =
+                    crate::ipc_core::PreparedCallerInvocation::for_test_bulk_projection(
+                        owner,
+                        invocation,
+                        endpoint,
+                        5,
+                        publication,
+                        provider,
+                        &[(buffer, TransferMode::Borrow, Rights::NONE)],
+                        deadline,
+                        now,
+                    );
+                assert!(matches!(
+                    auth.prepare_bulk_invocation_publication_with_execution(
+                        &narrowed_invocation,
+                        &mut objects,
+                        &mut resident_pages,
+                        BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 0),
+                    ),
+                    Err(KernelStatus::OperationDenied)
                 ));
                 assert_eq!(
                     objects.bulk_buffer_custody_phase(buffer),
