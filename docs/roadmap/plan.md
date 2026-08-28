@@ -3302,7 +3302,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   replay与selected transaction的count/digest全等后，消费ledger的`finish_generation`再次核对全部关系门及
   逐段live/charged exact并签发唯一physical closure；formatter则走独立零write-set finish。当前root只在此后
   以`MountClosureUnavailable`失败；剩余闭包是durable BootSession recovery、服务状态owner与Ready发布，
-  physical closure本身不授权读写或挂载。
+  physical closure本身不授权读写或挂载。第十八切片进一步把finish结果收束为
+  `RawStoreAdmittedGeneration`：可复制closure留作data fact，owner继续独占并在drop时scrub同一segment
+  ledger，使下一代allocation COW必须消费已验证的generation/charge/current-base归属，而不能先丢弃事实再
+  建第二套全盘恢复路径；root与离线formatter producer均已切到该类型。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

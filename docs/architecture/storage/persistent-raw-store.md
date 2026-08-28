@@ -174,9 +174,11 @@ offset升序扫描：本generation激活的segment header沿用Allocation阶段�
 所有new object record再次读取header，核对连续record slots后从该header的已认证digest table原子加入header与
 payload pairs。payload bytes仍按前述策略留给真正对象读取，不在mount阶段伪称已读回。selected transaction、
 anchor和base-only页不进入write-set。只有扫描到完整物理集合、transaction声明的count/digest逐项全等，且同一
-ledger再次核对全部tree/record/ref/receipt门与每段live/charged exact，消费ledger的`finish_generation`才签发
-`RawStorePhysicalPageClosure`；formatter generation 1则只由`finish_formatter`签发对应的零transaction/
-write-set闭包。任一失败都会drop并清零exact segment scratch，不能留下部分可复用mount事实。
+ledger再次核对全部tree/record/ref/receipt门与每段live/charged exact，`finish_generation`才签发
+`RawStoreAdmittedGeneration`；它内含可复制的`RawStorePhysicalPageClosure`，但继续独占原exact segment
+ledger，供下一代allocation COW/session authoring使用，不能清掉后再走第二套全盘恢复。formatter generation 1
+同样只由`finish_formatter`产生这个owner，其closure使用对应的零transaction/write-set pair。任一失败或owner
+最终drop都会清零exact segment scratch，不能留下部分可复用mount事实。
 
 当前entry取得physical closure后仍以`MountClosureUnavailable`提交typed failure：durable BootSession
 recovery尚未接入，因此还不能进入BootServiceSet manifest。physical closure只是联合mount receipt的严格
@@ -449,14 +451,15 @@ business transaction的current Receipt root必须区别于base root；重复消�
 完全相同时自动关闭，任何系统事务修改Receipt root都会使最终physical closure失败。`provider_status/result*`
 仍是上层provider的业务结果，本格式门只验证其canonical编码，不在mount core中发明第二套状态语义。
 
-普通generation的final physical closure现已实现为physical ledger的唯一消费门。它重新核对同一selected
+普通generation的final physical closure现已实现为physical ledger的唯一封存门。它重新核对同一selected
 anchor/transaction、全部current/base tree closure、Object record/merge、Ref/Object与Receipt/transaction
 关系门，以及write-set closure内的store id、anchor generation、transaction offset/page digest、page count/
 digest；随后逐segment要求inventory存在且`observed_live == expected_live`，并把checked charged-page总和换算
-为bytes与anchor `charged_bytes`全等。成功fact同时携带store id、generation、exact transaction pair、exact
-write-set pair和live/charge总量；ledger析构会清空caller scratch。generation 1沿同一fact shape使用全零
-transaction/write-set pair，但只能走独立formatter finish门。两条路径都不拥有I/O、Endpoint或mount Ready
-authority，上层不得用“physical closure已完成”跳过BootSession恢复与真实block transport。
+为bytes与anchor `charged_bytes`全等。成功owner中的closure同时携带store id、generation、exact transaction
+pair、exact write-set pair和live/charge总量；owner继续持有ledger，直到下一代COW提交、失败回滚或service
+teardown才由析构清空caller scratch。generation 1沿同一fact shape使用全零transaction/write-set pair，但
+只能走独立formatter finish门。两条路径都不拥有I/O、Endpoint或mount Ready authority，上层不得用
+“physical closure已完成”跳过BootSession恢复与真实block transport。
 
 离线provisioning现由独立host-only `provision-raw-store`完成，输出是一个exact normal-namespace artifact，
 不与protected boot-slot builder、legacy lore store或运行时recovery root合并。调用方显式给出capacity blocks、

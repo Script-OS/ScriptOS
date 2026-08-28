@@ -67,12 +67,13 @@ transaction/root pointer。`8192..1 MiB`允许分块读取，但验证器必须�
 结构域内确定最新anchor，再把**已选最新页**与live block size/capacity对账；最新页的committed capacity
 超过live capacity或block size漂移时整体mount失败，绝不能把geometry mismatch降格为“该页无效”后回退旧页。
 
-当前authority-free实现边界覆盖§1、§2和§3的**单页**部分：checked geometry、anchor exact
-encode/parse/A-B选择、保留前缀流式证明，以及四种tree page的header/digest trailer/hidden tail/fixed
-entry/key/value shape；anchor-rooted walker也已按337项固定journal实现level/range/sibling closure，失败不
-消费expected page。624-byte transaction parser、selected-anchor双向binding与canonical write-set流式验证
-也已进入同一共享核心；它尚未把四棵tree closure与allocation/object records及actual write pages联合对账，
-也不产生mount/Ready receipt。
+当前authority-free实现边界已经覆盖checked geometry、anchor exact encode/parse/A-B选择、保留前缀流式
+证明、四种tree page的单页规则与337项固定journal的anchor-rooted level/range/sibling closure。624-byte
+transaction parser、selected-anchor双向binding、Allocation/segment inventory、current/base四树物理并集、
+Object record/merge、Ref/Object与Receipt/transaction关系、canonical write-set重放及逐segment live/charged
+exact也已进入同一共享核心。最终`RawStoreAdmittedGeneration`继续独占生成这些事实的ledger scratch并只导出
+authority-free physical closure；它仍不产生I/O、service或mount Ready authority，BootSession COW与两次
+Flush提交仍由上层真实root完成。
 
 ## 3. Page digest与pointer
 

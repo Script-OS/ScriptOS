@@ -2,7 +2,8 @@
 //!
 //! This module validates namespace geometry, anchors, tree pages and selected transactions. It
 //! performs no I/O, selects no device, authenticates no caller and publishes no mount or service
-//! authority. Its facts remain inputs to a later allocation/object/write-set joint closure.
+//! authority. Its final admitted-generation owner retains the exact physical ledger as input to
+//! later BootSession COW authoring; neither the owner nor its copied closure is a capability.
 
 use crate::boot_control::crc32c;
 
@@ -2516,6 +2517,30 @@ impl RawStorePhysicalPageClosure {
     }
 }
 
+/// Fully admitted generation-local mount facts together with the exact physical ledger that
+/// proved them.
+///
+/// This owner deliberately retains the caller's ledger scratch for the mounted generation. The
+/// closure is still authority-free, but later COW authoring must consume these exact per-segment
+/// generation, charge and current/base page facts instead of reconstructing a second inventory.
+/// Dropping the owner scrubs the borrowed ledger through `RawStorePhysicalPageLedger::drop`.
+#[cfg(feature = "raw-store-format")]
+pub struct RawStoreAdmittedGeneration<'scratch> {
+    physical: RawStorePhysicalPageLedger<'scratch>,
+    closure: RawStorePhysicalPageClosure,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreAdmittedGeneration<'_> {
+    pub const fn physical_closure(&self) -> RawStorePhysicalPageClosure {
+        self.closure
+    }
+
+    pub const fn anchor(&self) -> RawStoreAnchor {
+        self.physical.anchor
+    }
+}
+
 /// Generation-local physical page ledger. It owns no I/O, memory or mount authority.
 #[cfg(feature = "raw-store-format")]
 pub struct RawStorePhysicalPageLedger<'scratch> {
@@ -3199,7 +3224,9 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         Ok(charged_pages)
     }
 
-    pub fn finish_formatter(self) -> Result<RawStorePhysicalPageClosure, RawStoreFormatError> {
+    pub fn finish_formatter(
+        self,
+    ) -> Result<RawStoreAdmittedGeneration<'scratch>, RawStoreFormatError> {
         if self.anchor.anchor_generation != 1
             || self.anchor.last_transaction_offset != 0
             || self.anchor.object_root_offset != 0
@@ -3215,7 +3242,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
         }
         let charged_pages = self.finish_inventory()?;
-        Ok(RawStorePhysicalPageClosure {
+        let closure = RawStorePhysicalPageClosure {
             store_id: self.anchor.store_id,
             anchor_generation: self.anchor.anchor_generation,
             transaction_offset: 0,
@@ -3225,6 +3252,10 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             segment_count: self.segments.len() as u64,
             live_pages: self.observed_live_pages,
             charged_pages,
+        };
+        Ok(RawStoreAdmittedGeneration {
+            physical: self,
+            closure,
         })
     }
 
@@ -3232,10 +3263,10 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         self,
         selected: RawStoreSelectedTransaction<'_>,
         write_set: RawStorePhysicalWriteSetClosure,
-    ) -> Result<RawStorePhysicalPageClosure, RawStoreFormatError> {
+    ) -> Result<RawStoreAdmittedGeneration<'scratch>, RawStoreFormatError> {
         let charged_pages = self.validate_generation_closure(selected, write_set)?;
         let transaction = selected.transaction();
-        Ok(RawStorePhysicalPageClosure {
+        let closure = RawStorePhysicalPageClosure {
             store_id: self.anchor.store_id,
             anchor_generation: self.anchor.anchor_generation,
             transaction_offset: transaction.self_offset(),
@@ -3245,6 +3276,10 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             segment_count: self.segments.len() as u64,
             live_pages: self.observed_live_pages,
             charged_pages,
+        };
+        Ok(RawStoreAdmittedGeneration {
+            physical: self,
+            closure,
         })
     }
 
@@ -5938,7 +5973,8 @@ mod tests {
         assert_eq!(closure.charged_pages(), SEGMENTS as u64 + 1);
         assert_eq!(closure.charged_bytes(), anchor.charged_bytes);
         assert_eq!(closure.allocation_root().digest(), root_digest);
-        let physical = physical.finish_formatter().unwrap();
+        let admitted = physical.finish_formatter().unwrap();
+        let physical = admitted.physical_closure();
         assert_eq!(physical.store_id(), anchor.store_id);
         assert_eq!(physical.anchor_generation(), 1);
         assert_eq!(physical.transaction_offset(), 0);
@@ -5948,6 +5984,7 @@ mod tests {
         assert_eq!(physical.segment_count(), SEGMENTS as u64);
         assert_eq!(physical.live_pages(), 1);
         assert_eq!(physical.charged_pages(), SEGMENTS as u64 + 1);
+        drop(admitted);
         assert!(scratch
             .iter()
             .all(|segment| *segment == RawStoreSegmentPageLedger::EMPTY));
@@ -6702,9 +6739,10 @@ mod tests {
         );
         ledger.segments[0].expected_charged_pages -= 1;
 
-        let closure = ledger
+        let admitted = ledger
             .finish_generation(selected, write_set_closure)
             .unwrap();
+        let closure = admitted.physical_closure();
         assert_eq!(closure.store_id(), proposed.store_id);
         assert_eq!(closure.anchor_generation(), proposed.anchor_generation);
         assert_eq!(closure.transaction_offset(), transaction_offset);
@@ -6717,6 +6755,7 @@ mod tests {
         assert_eq!(closure.segment_count(), SEGMENTS as u64);
         assert_eq!(closure.live_pages(), 8);
         assert_eq!(closure.charged_pages(), 23);
+        drop(admitted);
         assert!(scratch
             .iter()
             .all(|segment| *segment == RawStoreSegmentPageLedger::EMPTY));

@@ -44,17 +44,16 @@ use shared::{
         MmSystemMemoryRequest, MmSystemMemoryRequestId,
     },
     raw_store::{
-        bind_selected_raw_store_transaction, select_newest_anchor,
+        bind_selected_raw_store_transaction, select_newest_anchor, RawStoreAdmittedGeneration,
         RawStoreAllocationClosureVerifier, RawStoreFormatError, RawStoreGeometry,
         RawStoreMergedObjectEntry, RawStoreObjectHeaderView, RawStoreObjectLookupVerifier,
-        RawStoreObjectMergeVerifier, RawStorePhysicalPageClosure, RawStorePhysicalPageLedger,
-        RawStorePhysicalWriteSetVerifier, RawStoreReservedPrefixVerifier, RawStoreRootPair,
-        RawStoreSegmentPageLedger, RawStoreSelectedTransaction, RawStoreTransactionOperation,
-        RawStoreTreeClosure, RawStoreTreeClosureVerifier, RawStoreTreeKind,
-        RawStoreWalkedObjectEntry, RawStoreWalkedReceiptEntry, RAW_STORE_ANCHOR_A_OFFSET,
-        RAW_STORE_ANCHOR_B_OFFSET, RAW_STORE_ARENA_OFFSET, RAW_STORE_PAGE_BYTES,
-        RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES,
-        RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES,
+        RawStoreObjectMergeVerifier, RawStorePhysicalPageLedger, RawStorePhysicalWriteSetVerifier,
+        RawStoreReservedPrefixVerifier, RawStoreRootPair, RawStoreSegmentPageLedger,
+        RawStoreSelectedTransaction, RawStoreTransactionOperation, RawStoreTreeClosure,
+        RawStoreTreeClosureVerifier, RawStoreTreeKind, RawStoreWalkedObjectEntry,
+        RawStoreWalkedReceiptEntry, RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET,
+        RAW_STORE_ARENA_OFFSET, RAW_STORE_PAGE_BYTES, RAW_STORE_RESERVED_PREFIX_OFFSET,
+        RAW_STORE_SEGMENT_BYTES, RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES,
     },
     system_boot::{
         raw_store_block_endpoint_handle, raw_store_boot_clock_handle, raw_store_failure_digest,
@@ -372,7 +371,7 @@ fn verify_physical_generation(
     read_buffer: RawHandle,
     selected: RawStoreSelectedTransaction<'_>,
     physical: RawStorePhysicalPageLedger<'static>,
-) -> Result<RawStorePhysicalPageClosure, RawStoreFormatError> {
+) -> Result<RawStoreAdmittedGeneration<'static>, RawStoreFormatError> {
     let write_set = {
         let mut verifier = RawStorePhysicalWriteSetVerifier::new(&physical, selected)?;
         while let Some(request) = verifier.next_request()? {

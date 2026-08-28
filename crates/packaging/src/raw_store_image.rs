@@ -442,7 +442,8 @@ fn verify_formatter_file(
     }
     let tree = walker.finish()?;
     let (_, physical) = allocation.finish(tree)?;
-    let closure = physical.finish_formatter()?;
+    let admitted = physical.finish_formatter()?;
+    let closure = admitted.physical_closure();
     if closure.store_id() != expected_store_id
         || closure.anchor_generation() != 1
         || closure.transaction_offset() != 0
