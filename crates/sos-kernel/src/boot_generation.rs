@@ -16,18 +16,25 @@ use shared::boot_kernel::{
     kernel_bootstrap_binding_digest, KernelBootstrapPlanError, KernelBootstrapPlanView,
 };
 use shared::boot_policy::{
-    BootServiceSetPolicyProfile, MachineEndpointPolicyProfile, MachineHandlePublicationProfile,
+    BootServiceSetPolicyProfile, MachineDriverDmaWindowProfile, MachineEndpointPolicyProfile,
+    MachineHandlePublicationProfile,
 };
 
 use shared::boot_root::{
     BootExecutionContextPlan, BootHandleSourceKind, BootRootPlanError, InitialHandleIntent,
     InitialHandlePlanView, RootImageMappingKind, RootImagePlanHeader, RootImagePlanView,
-    MAX_INITIAL_HANDLE_ENTRIES, ROOT_PAGE_BYTES,
+    MAX_INITIAL_HANDLE_ENTRIES, MAX_ROOT_IMAGE_MAPPINGS, ROOT_PAGE_BYTES,
 };
-use shared::kernel_abi::{BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, KERNEL_ABI_REVISION};
+use shared::device_gateway::DEVICE_RIGHT_BIND_DMA;
+use shared::kernel_abi::{
+    BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, ENDPOINT_RIGHT_INVOKE, KERNEL_ABI_REVISION,
+};
+use shared::memory_service::{MM_DRIVER_MEMORY_INTERFACE_ID, MM_DRIVER_MEMORY_INTERFACE_REVISION};
 use shared::startup_abi::{EntryContractId, StartupDataHeader};
 
 use crate::lifecycle::RootRoleId;
+
+const DRIVER_DMA_WINDOW_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS DriverDmaWindowPolicy v1\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootGenerationVerificationError {
@@ -86,6 +93,9 @@ pub enum BootGenerationVerificationError {
     DeviceProfilePolicyDenied {
         root_index: u32,
         handle_index: u32,
+    },
+    DriverDmaWindowPolicyDenied {
+        root_index: u32,
     },
     LaunchTimeoutPolicyDenied {
         root_index: u32,
@@ -166,6 +176,8 @@ pub struct SemanticallyVerifiedBootBundle<'a> {
     /// through the resource-service activation path instead of inflating this source proof into
     /// a dense `roots × handles × device-profile` matrix.
     device_profiles: [Option<(u32, BootDevicePolicyProfile)>; MAX_BOOT_ROOTS],
+    driver_dma_window_counts: [u32; MAX_BOOT_ROOTS],
+    driver_dma_window_policy_digests: [[u8; 32]; MAX_BOOT_ROOTS],
 }
 
 impl<'a> SemanticallyVerifiedBootBundle<'a> {
@@ -507,11 +519,24 @@ pub struct BootRootBlueprint {
     pub immutable_image_pages: u64,
     pub private_image_pages: u64,
     pub zeroed_private_pages: u64,
+    /// Source-independent binding evidence for the canonical machine-policy set. This digest is
+    /// not an authority: a later pin transaction must re-fetch the exact profiles from the
+    /// trusted machine-policy resolver and reproduce both fields.
+    pub(crate) driver_dma_window_count: u32,
+    pub(crate) driver_dma_window_policy_digest: [u8; 32],
 }
 
 impl BootRootBlueprint {
     pub const fn resident_pages(self) -> u64 {
         self.immutable_image_pages + self.private_image_pages + self.zeroed_private_pages
+    }
+
+    pub const fn driver_dma_window_count(self) -> u32 {
+        self.driver_dma_window_count
+    }
+
+    pub const fn driver_dma_window_policy_digest(self) -> [u8; 32] {
+        self.driver_dma_window_policy_digest
     }
 }
 
@@ -608,6 +633,15 @@ pub trait BootRootPolicy {
         &self,
         request: BootInitialHandleGrantRequest,
     ) -> Option<BootDevicePolicyProfile>;
+
+    /// Return the complete canonical machine allowlist for boot-resident DMA windows of one root.
+    /// The generic verifier binds every entry to the exact image and handle plans before copying
+    /// it into the source-independent blueprint.
+    fn driver_dma_windows(
+        &self,
+        root_index: u32,
+        root_role_id: u64,
+    ) -> &[MachineDriverDmaWindowProfile];
 
     /// Return the finite relative BootMonotonic launch window approved for this exact root.
     /// `None` and zero fail semantic verification. Absolute time is deliberately unavailable at
@@ -874,6 +908,17 @@ impl BootRootPolicy for ManifestBootRootPolicy<'_> {
         }
     }
 
+    fn driver_dma_windows(
+        &self,
+        root_index: u32,
+        root_role_id: u64,
+    ) -> &[MachineDriverDmaWindowProfile] {
+        self.profile
+            .root(root_index as usize)
+            .filter(|profile| profile.root_role_id == root_role_id)
+            .map_or(&[], |profile| profile.driver_dma_windows)
+    }
+
     fn launch_timeout_ticks(&self, root_index: u32, root_role_id: u64) -> Option<u64> {
         self.profile
             .root(root_index as usize)
@@ -968,6 +1013,9 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     let mut endpoint_profiles = [[None; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
     let mut machine_facet_profiles = [[None; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
     let mut device_profiles = [None; MAX_BOOT_ROOTS];
+    let mut driver_dma_window_counts = [0u32; MAX_BOOT_ROOTS];
+    let mut driver_dma_window_policy_digests = [[0u8; 32]; MAX_BOOT_ROOTS];
+    let mut driver_memory_provider_roots = [None; MAX_BOOT_ROOTS];
 
     for root_index in 0..header.root_count as usize {
         let root = view.root(root_index)?;
@@ -1009,6 +1057,26 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                 root_index: root_index as u32,
             });
         }
+        let root_dma_windows = policy.driver_dma_windows(root_index as u32, root.root_role_id);
+        if !driver_dma_windows_match_image(image_plan, root_dma_windows) {
+            return Err(
+                BootGenerationVerificationError::DriverDmaWindowPolicyDenied {
+                    root_index: root_index as u32,
+                },
+            );
+        }
+        driver_dma_window_counts[root_index] = root_dma_windows.len() as u32;
+        driver_dma_window_policy_digests[root_index] =
+            driver_dma_window_policy_digest(root_dma_windows);
+        if !root_dma_windows.is_empty()
+            && digest_is_zero(driver_dma_window_policy_digests[root_index])
+        {
+            return Err(
+                BootGenerationVerificationError::DriverDmaWindowPolicyDenied {
+                    root_index: root_index as u32,
+                },
+            );
+        }
 
         let context = parse_execution_context(view, root_index)?;
         if context.root_role_id != root.root_role_id {
@@ -1045,6 +1113,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                 root_index: root_index as u32,
             })?;
         launch_timeout_ticks[root_index] = timeout;
+        let mut driver_memory_provider_root = None;
         for handle_index in 0..handles.header().entry_count as usize {
             let intent = handles.intent(handle_index).map_err(|error| {
                 BootGenerationVerificationError::RootPlan {
@@ -1105,6 +1174,22 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                             root_index: root_index as u32,
                             resource_key: intent.resource_key,
                         });
+                    }
+                    if intent.interface_id == MM_DRIVER_MEMORY_INTERFACE_ID
+                        && intent.interface_revision == MM_DRIVER_MEMORY_INTERFACE_REVISION
+                    {
+                        if intent.rights != ENDPOINT_RIGHT_INVOKE
+                            || intent.delegation_depth != 0
+                            || driver_memory_provider_root
+                                .replace(intent.source_root_index)
+                                .is_some()
+                        {
+                            return Err(
+                                BootGenerationVerificationError::DriverDmaWindowPolicyDenied {
+                                    root_index: root_index as u32,
+                                },
+                            );
+                        }
                     }
                 }
                 BootHandleSourceKind::BootMemoryHandoff => {
@@ -1184,6 +1269,18 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                 )?;
             initial_handle_deadline_windows[root_index][handle_index] = deadline_window_ticks;
         }
+        if !root_dma_windows.is_empty() {
+            let has_dma_device = device_profiles[root_index]
+                .is_some_and(|(_, profile)| profile.grant_rights & DEVICE_RIGHT_BIND_DMA != 0);
+            if !has_dma_device || driver_memory_provider_root.is_none() {
+                return Err(
+                    BootGenerationVerificationError::DriverDmaWindowPolicyDenied {
+                        root_index: root_index as u32,
+                    },
+                );
+            }
+            driver_memory_provider_roots[root_index] = driver_memory_provider_root;
+        }
     }
 
     let memory_handoff_root =
@@ -1195,6 +1292,18 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
             handoff_root_index: memory_handoff_root,
             control_root_index: memory_control_root,
         });
+    }
+
+    for root_index in 0..header.root_count as usize {
+        if driver_dma_window_counts[root_index] != 0
+            && driver_memory_provider_roots[root_index] != Some(memory_handoff_root)
+        {
+            return Err(
+                BootGenerationVerificationError::DriverDmaWindowPolicyDenied {
+                    root_index: root_index as u32,
+                },
+            );
+        }
     }
 
     for root_index in 0..header.root_count as usize {
@@ -1212,7 +1321,76 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
         endpoint_profiles,
         machine_facet_profiles,
         device_profiles,
+        driver_dma_window_counts,
+        driver_dma_window_policy_digests,
     })
+}
+
+pub(crate) fn driver_dma_window_policy_digest(
+    profiles: &[MachineDriverDmaWindowProfile],
+) -> [u8; 32] {
+    if profiles.is_empty() {
+        return [0; 32];
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(DRIVER_DMA_WINDOW_POLICY_DIGEST_DOMAIN);
+    hasher.update(&(profiles.len() as u32).to_le_bytes());
+    for profile in profiles {
+        hasher.update(&profile.profile_key.raw().to_le_bytes());
+        hasher.update(&profile.mapping_index.to_le_bytes());
+        hasher.update(&profile.page_count.to_le_bytes());
+        hasher.update(&[profile.kind as u8]);
+        hasher.update(&[profile.allowed_direction as u8]);
+        hasher.update(&profile.buffer_operation_budget.to_le_bytes());
+        hasher.update(&profile.buffer_deadline_window_ticks.to_le_bytes());
+    }
+    *hasher.finalize().as_bytes()
+}
+
+fn driver_dma_windows_match_image(
+    image_plan: RootImagePlanView<'_>,
+    profiles: &[MachineDriverDmaWindowProfile],
+) -> bool {
+    if profiles.len() > MAX_ROOT_IMAGE_MAPPINGS {
+        return false;
+    }
+    let header = image_plan.header();
+    let mut previous_key = 0u64;
+    for (index, profile) in profiles.iter().copied().enumerate() {
+        let Some(expected_bytes) = (profile.page_count as u64).checked_mul(ROOT_PAGE_BYTES) else {
+            return false;
+        };
+        let Ok(mapping) = image_plan.mapping(profile.mapping_index as usize) else {
+            return false;
+        };
+        if profile.page_count == 0
+            || profile.buffer_operation_budget == 0
+            || profile.buffer_deadline_window_ticks == 0
+            || profile.kind != shared::device_gateway::PinnedDmaKind::DriverPrivateBounce
+            || (index != 0 && profile.profile_key.raw() <= previous_key)
+            || profiles[..index]
+                .iter()
+                .any(|previous| previous.mapping_index == profile.mapping_index)
+            || profile.mapping_index == header.entry_mapping_index
+            || profile.mapping_index == header.stack_mapping_index
+            || profile.mapping_index == header.tls_mapping_index
+            || profile.mapping_index == header.startup_mapping_index
+            || profile.mapping_index == header.env_mapping_index
+            || mapping.kind != RootImageMappingKind::ZeroedPrivate
+            || !mapping.permissions.read()
+            || !mapping.permissions.write()
+            || mapping.permissions.execute()
+            || mapping.memory_bytes != expected_bytes
+            || mapping.source_offset != 0
+            || mapping.source_bytes != 0
+            || mapping.guard_low_bytes != 0
+            || mapping.guard_high_bytes != 0
+        {
+            return false;
+        }
+        previous_key = profile.profile_key.raw();
+    }
+    true
 }
 
 /// Bind the bounded preflight projection to the exact borrowed source needed by materialization.
@@ -1401,6 +1579,8 @@ fn derive_boot_generation_blueprint(
             immutable_image_pages,
             private_image_pages,
             zeroed_private_pages,
+            driver_dma_window_count: semantic.driver_dma_window_counts[root_index],
+            driver_dma_window_policy_digest: semantic.driver_dma_window_policy_digests[root_index],
         });
     }
 
@@ -1767,7 +1947,7 @@ mod tests {
     use shared::kernel_abi::HandleType;
     use shared::kernel_abi::{
         AbsoluteDeadline, CapInvokeControl, CapInvokeRequest, DeviceDmaBindDescriptor,
-        DeviceMmioMapDescriptor, ExecutionClass, InvokeMode, KernelStatus,
+        DeviceMmioMapDescriptor, DmaWindowProfileKey, ExecutionClass, InvokeMode, KernelStatus,
         MemoryControlDeviceLayoutPhase, MmInitializationFailureStage, OperationId, RawHandle,
         TrapAbiClass, VirtualLayoutReservationId, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
         BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT,
@@ -1819,7 +1999,18 @@ mod tests {
     }
 
     fn root_image_plan(image_object: u32, package_digest: [u8; 32]) -> Vec<u8> {
-        let mut bytes = vec![0u8; ROOT_IMAGE_PLAN_HEADER_BYTES + 3 * ROOT_IMAGE_MAPPING_BYTES];
+        root_image_plan_with_dma(image_object, package_digest, false)
+    }
+
+    fn root_image_plan_with_dma(
+        image_object: u32,
+        package_digest: [u8; 32],
+        include_dma: bool,
+    ) -> Vec<u8> {
+        let mapping_count = if include_dma { 4 } else { 3 };
+        let stack_index = if include_dma { 3 } else { 2 };
+        let mut bytes =
+            vec![0u8; ROOT_IMAGE_PLAN_HEADER_BYTES + mapping_count * ROOT_IMAGE_MAPPING_BYTES];
         bytes[0..8].copy_from_slice(&ROOT_IMAGE_PLAN_MAGIC);
         put_u16(&mut bytes, 8, ROOT_IMAGE_PLAN_VERSION);
         put_u16(&mut bytes, 10, ROOT_IMAGE_PLAN_HEADER_BYTES as u16);
@@ -1830,12 +2021,12 @@ mod tests {
         put_u16(&mut bytes, 24, TrapAbiClass::ScriptOsNative as u16);
         put_u16(&mut bytes, 26, ROOT_STARTUP_ABI_REVISION);
         put_u32(&mut bytes, 28, ROOT_LOADER_POLICY_REVISION);
-        put_u32(&mut bytes, 32, 3);
+        put_u32(&mut bytes, 32, mapping_count as u32);
         put_u32(&mut bytes, 36, image_object);
         put_u32(&mut bytes, 40, 0);
-        put_u32(&mut bytes, 44, 2);
+        put_u32(&mut bytes, 44, stack_index as u32);
         put_u32(&mut bytes, 48, NO_MAPPING_INDEX);
-        put_u32(&mut bytes, 52, 3);
+        put_u32(&mut bytes, 52, mapping_count as u32);
         put_u64(&mut bytes, 56, 2);
         put_u64(&mut bytes, 64, 0x3ff0);
         bytes[80..112].copy_from_slice(&package_digest);
@@ -1859,10 +2050,20 @@ mod tests {
         put_u64(&mut bytes, startup + 32, 0x2000);
         put_u64(&mut bytes, startup + 40, ROOT_PAGE_BYTES);
 
-        let stack = startup + ROOT_IMAGE_MAPPING_BYTES;
+        let stack = if include_dma {
+            let dma = startup + ROOT_IMAGE_MAPPING_BYTES;
+            put_u16(&mut bytes, dma, RootImageMappingKind::ZeroedPrivate as u16);
+            put_u16(&mut bytes, dma + 2, 1 | 2);
+            put_u32(&mut bytes, dma + 4, 2);
+            put_u64(&mut bytes, dma + 16, 2 * ROOT_PAGE_BYTES);
+            put_u64(&mut bytes, dma + 24, ROOT_PAGE_BYTES);
+            dma + ROOT_IMAGE_MAPPING_BYTES
+        } else {
+            startup + ROOT_IMAGE_MAPPING_BYTES
+        };
         put_u16(&mut bytes, stack, 4);
         put_u16(&mut bytes, stack + 2, 1 | 2);
-        put_u32(&mut bytes, stack + 4, 2);
+        put_u32(&mut bytes, stack + 4, stack_index as u32);
         put_u64(&mut bytes, stack + 8, ROOT_PAGE_BYTES);
         put_u64(&mut bytes, stack + 16, 0x4000);
         put_u64(&mut bytes, stack + 24, ROOT_PAGE_BYTES);
@@ -2287,16 +2488,21 @@ mod tests {
     }
 
     fn semantic_three_root_bundle_with_device(include_device: bool) -> Vec<u8> {
-        semantic_three_root_bundle_with_options(include_device, false)
+        semantic_three_root_bundle_with_options(include_device, false, false)
     }
 
     fn semantic_three_root_layout_device_bundle() -> Vec<u8> {
-        semantic_three_root_bundle_with_options(true, true)
+        semantic_three_root_bundle_with_options(true, true, false)
+    }
+
+    fn semantic_three_root_dma_bundle() -> Vec<u8> {
+        semantic_three_root_bundle_with_options(true, true, true)
     }
 
     fn semantic_three_root_bundle_with_options(
         include_device: bool,
         include_layout: bool,
+        include_dma_mapping: bool,
     ) -> Vec<u8> {
         let package_digest = [0xA5; 32];
         let pm_intents = [
@@ -2432,7 +2638,7 @@ mod tests {
             execution_context(0x11, package_digest),
             handle_plan(&mm_intents),
             root_image_bytes(0xDD),
-            root_image_plan(11, package_digest),
+            root_image_plan_with_dma(11, package_digest, include_dma_mapping),
             execution_context(0x12, package_digest),
             handle_plan(&service_intents),
             root_image_bytes(0xAB),
@@ -2621,6 +2827,14 @@ mod tests {
             None
         }
 
+        fn driver_dma_windows(
+            &self,
+            _root_index: u32,
+            _root_role_id: u64,
+        ) -> &[MachineDriverDmaWindowProfile] {
+            &[]
+        }
+
         fn launch_timeout_ticks(&self, _root_index: u32, _root_role_id: u64) -> Option<u64> {
             self.launch_timeout_ticks
         }
@@ -2630,7 +2844,9 @@ mod tests {
         }
     }
 
-    struct ThreeRootPolicy;
+    struct ThreeRootPolicy {
+        driver_dma_windows: &'static [MachineDriverDmaWindowProfile],
+    }
 
     impl BootRootPolicy for ThreeRootPolicy {
         fn allows_root_set(&self, bundle: BootBundleView<'_>) -> bool {
@@ -2714,6 +2930,18 @@ mod tests {
             }
         }
 
+        fn driver_dma_windows(
+            &self,
+            root_index: u32,
+            root_role_id: u64,
+        ) -> &[MachineDriverDmaWindowProfile] {
+            if root_index == 2 && root_role_id == 0x12 {
+                self.driver_dma_windows
+            } else {
+                &[]
+            }
+        }
+
         fn launch_timeout_ticks(&self, root_index: u32, root_role_id: u64) -> Option<u64> {
             ALLOW_ROOTS.launch_timeout_ticks(root_index, root_role_id)
         }
@@ -2773,6 +3001,29 @@ mod tests {
             | shared::device_gateway::DEVICE_RIGHT_BIND_DMA
             | shared::device_gateway::DEVICE_RIGHT_CONTROL,
         activation_policy_revision: 3,
+    };
+    const TEST_DRIVER_DMA_WINDOWS: [MachineDriverDmaWindowProfile; 1] =
+        [MachineDriverDmaWindowProfile {
+            profile_key: DmaWindowProfileKey::new(1).unwrap(),
+            mapping_index: 2,
+            page_count: 2,
+            kind: shared::device_gateway::PinnedDmaKind::DriverPrivateBounce,
+            allowed_direction: DmaDirection::Bidirectional,
+            buffer_operation_budget: 8,
+            buffer_deadline_window_ticks: 100,
+        }];
+    const WRONG_SIZE_DRIVER_DMA_WINDOWS: [MachineDriverDmaWindowProfile; 1] =
+        [MachineDriverDmaWindowProfile {
+            page_count: 3,
+            ..TEST_DRIVER_DMA_WINDOWS[0]
+        }];
+
+    const NO_DRIVER_DMA_WINDOWS: &[MachineDriverDmaWindowProfile] = &[];
+    const THREE_ROOT_POLICY: ThreeRootPolicy = ThreeRootPolicy {
+        driver_dma_windows: NO_DRIVER_DMA_WINDOWS,
+    };
+    const THREE_ROOT_DMA_POLICY: ThreeRootPolicy = ThreeRootPolicy {
+        driver_dma_windows: &TEST_DRIVER_DMA_WINDOWS,
     };
 
     const ALLOW_ROOTS: TestBootRootPolicy = TestBootRootPolicy {
@@ -3177,6 +3428,50 @@ mod tests {
             ManifestBootRootPolicy::new(7, BootServiceSetPolicyProfile::new(&wrong_roots).unwrap())
                 .unwrap();
         assert!(!wrong.allows_handle_plan(2, 3, plan));
+    }
+
+    #[test]
+    fn driver_dma_profile_is_bound_to_exact_image_client_device_and_blueprint() {
+        let bytes = semantic_three_root_dma_bundle();
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_DMA_POLICY).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let driver = source.blueprint().root(2).unwrap();
+        assert_eq!(driver.driver_dma_window_count(), 1);
+        assert_eq!(
+            driver.driver_dma_window_policy_digest(),
+            driver_dma_window_policy_digest(&TEST_DRIVER_DMA_WINDOWS)
+        );
+        let input_digest = boot_root_input_digest(driver);
+        let mut changed_policy_binding = driver;
+        changed_policy_binding.driver_dma_window_policy_digest[0] ^= 1;
+        assert_ne!(
+            boot_root_input_digest(changed_policy_binding),
+            input_digest,
+            "BootRootInput must bind the exact machine DMA policy set"
+        );
+
+        let wrong_size_policy = ThreeRootPolicy {
+            driver_dma_windows: &WRONG_SIZE_DRIVER_DMA_WINDOWS,
+        };
+        assert_eq!(
+            verify_boot_root_plans(authenticated, &wrong_size_policy).unwrap_err(),
+            BootGenerationVerificationError::DriverDmaWindowPolicyDenied { root_index: 2 }
+        );
+
+        for malformed in [
+            semantic_three_root_layout_device_bundle(),
+            semantic_three_root_bundle_with_options(true, false, true),
+            semantic_three_root_bundle_with_options(false, true, true),
+        ] {
+            let authenticated =
+                verify_authenticated_boot_bundle(&malformed, receipt(&malformed)).unwrap();
+            assert_eq!(
+                verify_boot_root_plans(authenticated, &THREE_ROOT_DMA_POLICY).unwrap_err(),
+                BootGenerationVerificationError::DriverDmaWindowPolicyDenied { root_index: 2 }
+            );
+        }
     }
 
     fn source_lease(bytes: &[u8]) -> BootBundleSourceLeaseReceipt {
@@ -5119,7 +5414,7 @@ mod tests {
     fn mm_initialization_failure_is_bounded_nonterminal_diagnostic() {
         let bytes = semantic_three_root_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
-        let semantic = verify_boot_root_plans(authenticated, &ThreeRootPolicy).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
         let source =
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
@@ -5368,7 +5663,7 @@ mod tests {
     fn post_mm_root_start_uses_ledger_and_authority_owned_producer_sets() {
         let bytes = semantic_three_root_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
-        let semantic = verify_boot_root_plans(authenticated, &ThreeRootPolicy).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
         let source =
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
@@ -5748,7 +6043,7 @@ mod tests {
     fn boot_device_survives_prepublication_crash_and_exact_start_retry() {
         let bytes = semantic_three_root_device_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
-        let semantic = verify_boot_root_plans(authenticated, &ThreeRootPolicy).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
         let source =
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         assert_eq!(source.blueprint().requirements.device_objects, 1);
@@ -5955,7 +6250,7 @@ mod tests {
     fn staged_boot_device_rollback_uses_typed_router_and_advances_generation() {
         let bytes = semantic_three_root_device_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
-        let semantic = verify_boot_root_plans(authenticated, &ThreeRootPolicy).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
         let source =
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
@@ -6030,7 +6325,7 @@ mod tests {
     fn post_mm_root_close_aborts_boot_staged_producers_and_poisons_generation() {
         let bytes = semantic_three_root_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
-        let semantic = verify_boot_root_plans(authenticated, &ThreeRootPolicy).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
         let source =
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
@@ -6287,7 +6582,7 @@ mod tests {
     fn pm_loss_atomically_cleans_unstarted_roots_and_publishes_terminal_readiness() {
         let bytes = semantic_three_root_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
-        let semantic = verify_boot_root_plans(authenticated, &ThreeRootPolicy).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
         let source =
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
@@ -6531,7 +6826,7 @@ mod tests {
     fn pm_ready_failure_records_first_cause_and_returns_all_unstarted_producers() {
         let bytes = semantic_three_root_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
-        let semantic = verify_boot_root_plans(authenticated, &ThreeRootPolicy).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
         let source =
             prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
         let mut ledger = BootGenerationLedger::new();
@@ -9697,7 +9992,7 @@ mod tests {
                 &mut resident,
                 &bytes,
                 presented_view,
-                &ThreeRootPolicy,
+                &THREE_ROOT_POLICY,
                 &mut CorrelatingBindExchange,
             )
             .unwrap();

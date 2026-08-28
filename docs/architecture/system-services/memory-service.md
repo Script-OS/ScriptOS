@@ -712,10 +712,23 @@ Buffer attachment。SYSTEM MM当前对Acquire返回`Unavailable`，kernel对cano
 `PublishPinnedDmaWindow`返回`UnsupportedOperation`：这是联合pin/publish composite尚未实现时的显式
 fail-closed边界，不是第二套provider或兼容dispatcher。
 
+Boot语义门现已在释放source之前交叉解释exact `RootImagePlan`、`InitialHandlePlan`与machine profile：每个
+profile必须覆盖完整RW+NX `ZeroedPrivate` mapping，page count全等，且不能指向entry/stack/TLS/startup/env；
+同root实际plan必须恰有一个只授予Invoke、delegation depth为0的DriverMemory client和一个含
+`Device.BindDma` ceiling的Device。client必须指向唯一SYSTEM MM root，通用Endpoint graph继续证明provider
+interface/resource全等及传递StartAfter ancestry。任一漂移都在resident pin或Buffer effect前拒绝整个
+generation。
+
+验证后的`BootRootBlueprint`不复制整份machine profile：它只保存profile count与
+`ScriptOS DriverDmaWindowPolicy v1`集合digest，并把两者纳入`BootRootInput v4`。完整profile仍由受信、
+编译进machine generation的policy resolver持有；后续MemoryControl事务必须重新呈示同root的canonical集合并
+与该digest全等后，才可按key选择一项。driver、磁盘bundle或普通IPC都不能提交profile bytes。这个设计避免
+高频Copy的blueprint膨胀，也避免在kernel中形成第二份可漂移的machine policy。
+
 这仍不等于driver生产可达：完整十root `BootServiceSetPolicyProfile`尚缺其余真实root artifact与driver
 client intents，因而上述MM片段尚未进入唯一machine-policy digest、signed bundle和raw image。每个授权driver
-还必须获得指向该provider的direct、non-delegated client grant，并满足StartAfter ancestry；下一次
-MemoryControl activation前的projection namespace终态reset/handoff也仍需闭合。在这些事实进入真实generation
+还必须在真实artifact中获得上述client/Device/mapping组合；下一次MemoryControl activation前的projection
+namespace终态reset/handoff也仍需闭合。在这些事实进入真实generation
 以前production router继续fail closed，host test或artifact内存在receive loop不能替代装配证据。
 
 C3存在不可回避的启动依赖：block与virtio-rng driver本身可能先要取得device virtual layout，Entropy

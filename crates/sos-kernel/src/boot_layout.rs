@@ -1079,6 +1079,8 @@ mod tests {
             immutable_image_pages: 3,
             private_image_pages: 1,
             zeroed_private_pages: 4,
+            driver_dma_window_count: 0,
+            driver_dma_window_policy_digest: [0; 32],
         }
     }
 

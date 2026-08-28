@@ -492,6 +492,11 @@ StartAfter ancestry。profile本身
 对应imported mapping投影为live MM-backed Buffer。缺profile、key重复、mapping形态漂移、client/provider
 不匹配或试图批准非`DriverPrivateBounce`都使generation在任何pin/Buffer effect前fail closed。
 
+SoS语义验证成功后不会把完整profile复制进高频Copy的root blueprint。blueprint只保留canonical profile
+count与domain-separated set digest；`BootRootInput v4`再把这两个事实与root/plan/package/handle digest联合
+绑定。source释放后的pin事务只能从受信machine-policy resolver重新取得完整profile集合并复算全等digest，
+不能从BootBundle、driver payload或普通IPC恢复/替代该集合。
+
 #### 2.8.1 machine grant proof 与 exact-or-reject
 
 `InitialHandlePlan` 是 assembler 已经完成装配的 exact 系统计划。它不是运行时协商

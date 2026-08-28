@@ -2698,8 +2698,16 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   page count与Buffer budget/deadline纳入policy digest；root/package/plan/charge由外层唯一绑定，不重复成
   第二权威。当前SYSTEM MM对Acquire返回`Unavailable`，kernel op5验证完整descriptor/grant后返回
   `UnsupportedOperation`，明确证明联合pin/publish composite未闭合时零副作用。host shared/packaging/
-  system-services/kernel tests、RV64 cross、ELF和architecture-debt门通过。下一切片是把profile与canonical
-  RootImagePlan/initial-handle ancestry做semantic交叉核验，并实现唯一resident/profile/device联合事务。
+  system-services/kernel tests、RV64 cross、ELF和architecture-debt门通过。
+- **Progress（2026-08-28，driver DMA boot semantic closure）**：唯一`verify_boot_root_plans`语义门现已把
+  machine DMA profile与canonical `RootImagePlan`、`InitialHandlePlan`和Endpoint graph交叉核验：mapping必须
+  是完整RW+NX、无source/guard的`ZeroedPrivate`且page count全等，不能复用entry/stack/TLS/startup/env；
+  同root实际plan必须恰有一个Invoke-only、non-delegated DriverMemory client及一个含`Device.BindDma`的
+  Device，client必须指向唯一SYSTEM MM，provider contract与传递StartAfter ancestry继续由通用Endpoint
+  graph证明。验证结果不把完整profile复制进高频Copy blueprint，而以profile count +
+  `ScriptOS DriverDmaWindowPolicy v1` set digest固化，并进入`BootRootInput v4`；source释放后只能由受信machine
+  resolver重新呈示完整集合并复算全等。对抗测试覆盖mapping size漂移、非DMA mapping、缺client和缺Device，
+  kernel 441 tests通过。下一切片只剩唯一resident/profile/device联合pin/publish事务及其D90逆序回收。
 - **Progress（2026-08-28，Native driver wire client）**：`runtime-native`现在只通过typed helper构造
   `SOSMMDRV/v1` Reserve/Release/Acquire direct Start、Device v1 MapMmio/UnmapMmio，并对layout成功echo及
   Acquire的exact Buffer attachment/GVA/length执行canonical回验；

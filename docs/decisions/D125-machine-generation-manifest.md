@@ -271,7 +271,12 @@ policy，避免bytes、digest与审批由三个调用点分别拼装。它不创
 局部闭环写进`MachineGenerationManifest`。`BootServiceSetPolicy v4`还定义了按profile key严格递增、
 mapping index不重复的`MachineDriverDmaWindowProfile`，并把完整profile进入machine policy digest；
 PM/MM root不得携带该profile，driver root必须恰有一个Device publication。mapping实际形态与Endpoint
-client/provider ancestry仍由后续semantic verifier对canonical RootImagePlan和handle plan交叉核验。
+client/provider ancestry现由SoS semantic verifier对canonical RootImagePlan和handle plan交叉核验：要求
+完整RW+NX `ZeroedPrivate` mapping、exact page count、非stack/TLS/startup/env、唯一non-delegated
+DriverMemory Invoke client、含`Device.BindDma`的Device，并复用通用Endpoint graph证明provider位于
+StartAfter ancestry。验证结果以profile count + domain-separated set digest进入`BootRootBlueprint`和
+`BootRootInput v4`，完整profile不复制为第二份kernel policy；运行期只能由受信machine resolver重新呈示并
+复算全等。
 剩余原子门仍是：两个真实driver client plans与artifacts、其余
 root artifacts、完整十root profile、machine-policy digest、formal kernel、signed bundle和raw image一起
 生成并对账；缺一项时production boot仍不可宣称DeviceLayout可达。

@@ -149,7 +149,10 @@ DeadlineExceeded/Cancelled/StaleHandle/AlreadyCompleted观察，不改变已经�
 
 Acquire采用相同authenticated sender与request ledger；当前wire/artifact已完成，但provider在联合
 pin/publish composite闭合前返回`Unavailable`，kernel op5在canonical descriptor校验后返回
-`UnsupportedOperation`，两处均无pin或Buffer副作用。
+`UnsupportedOperation`，两处均无pin或Buffer副作用。Boot semantic gate已经把exact mapping、DriverMemory
+client、Device BindDma ceiling和StartAfter ancestry交叉验证，并将profile count/set digest写入
+`BootRootInput v4`；op5后续实现必须从受信machine resolver重取profile集合并复算该digest，不能信任request
+中的key以外事实。
 
 该adapter存在于artifact不构成生产可达性证明。BootGeneration producer还必须签名上述五槽
 InitialHandlePlan、slot 4 publication policy与每个授权driver的direct Start grant；缺任一项时router继续
