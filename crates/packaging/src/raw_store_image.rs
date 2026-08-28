@@ -6,14 +6,16 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use shared::raw_store::{
-    raw_store_page_digest, raw_store_tree_page_digest, select_newest_anchor,
-    RawStoreAllocationClosureVerifier, RawStoreAnchor, RawStoreAnchorSelectionError,
-    RawStoreFormatError, RawStoreGeometry, RawStorePageKind, RawStoreReservedPrefixVerifier,
-    RawStoreSegmentPageLedger, RawStoreSessionState, RawStoreTreeClosureVerifier, RawStoreTreeKind,
-    RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES, RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET,
-    RAW_STORE_ARENA_OFFSET, RAW_STORE_FORMAT_VERSION, RAW_STORE_PAGE_BYTES,
-    RAW_STORE_PAGE_DIGEST_OFFSET, RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES,
-    RAW_STORE_SEGMENT_HEADER_BYTES, RAW_STORE_TREE_HEADER_BYTES,
+    bind_selected_raw_store_transaction, raw_store_page_digest, raw_store_tree_page_digest,
+    select_newest_anchor, RawStoreAllocationAuthoringPage, RawStoreAllocationClosureVerifier,
+    RawStoreAnchor, RawStoreAnchorSelectionError, RawStoreFormatError, RawStoreGeometry,
+    RawStorePageKind, RawStoreReservedPrefixVerifier, RawStoreSegmentPageLedger,
+    RawStoreSessionState, RawStoreTransactionPageView, RawStoreTreeClosureVerifier,
+    RawStoreTreeKind, RawStoreWriteSetVerifier, RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES,
+    RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET, RAW_STORE_ARENA_OFFSET,
+    RAW_STORE_FORMAT_VERSION, RAW_STORE_PAGE_BYTES, RAW_STORE_PAGE_DIGEST_OFFSET,
+    RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES, RAW_STORE_SEGMENT_HEADER_BYTES,
+    RAW_STORE_TREE_HEADER_BYTES, RAW_STORE_TREE_INTERNAL_MAX_ENTRIES,
 };
 
 #[cfg(test)]
@@ -24,8 +26,6 @@ use crate::atomic_file::AtomicNewFile;
 const TREE_MAGIC: [u8; 8] = *b"SOSRPG01";
 const SEGMENT_MAGIC: [u8; 8] = *b"SOSRSEG1";
 const INTERNAL_ENTRY_BYTES: usize = 80;
-const INTERNAL_MAX_ENTRIES: usize =
-    (RAW_STORE_PAGE_DIGEST_OFFSET - RAW_STORE_TREE_HEADER_BYTES) / INTERNAL_ENTRY_BYTES;
 const SEGMENT_DATA_PAGES: u64 = RAW_STORE_SEGMENT_BYTES / RAW_STORE_PAGE_BYTES as u64 - 1;
 
 #[derive(Debug)]
@@ -200,8 +200,9 @@ impl FormatterLayout {
             let node_count = level_counts[level];
             let mut nodes = Vec::with_capacity(node_count);
             for node_index in 0..node_count {
-                let first = node_index * INTERNAL_MAX_ENTRIES;
-                let end = core::cmp::min(first + INTERNAL_MAX_ENTRIES, children.len());
+                let first = node_index * RAW_STORE_TREE_INTERNAL_MAX_ENTRIES;
+                let end =
+                    core::cmp::min(first + RAW_STORE_TREE_INTERNAL_MAX_ENTRIES, children.len());
                 let mut entries = Vec::with_capacity((end - first) * INTERNAL_ENTRY_BYTES);
                 for child in &children[first..end] {
                     entries.extend_from_slice(&encode_internal_entry(child));
@@ -273,7 +274,12 @@ fn allocation_level_counts(segment_count: usize) -> Result<Vec<usize>, RawStoreI
         if counts.len() == 8 {
             return Err(RawStoreImageBuildError::TreeTooDeep);
         }
-        counts.push(counts.last().unwrap().div_ceil(INTERNAL_MAX_ENTRIES));
+        counts.push(
+            counts
+                .last()
+                .unwrap()
+                .div_ceil(RAW_STORE_TREE_INTERNAL_MAX_ENTRIES),
+        );
     }
     Ok(counts)
 }
@@ -453,6 +459,54 @@ fn verify_formatter_file(
             RawStoreFormatError::PhysicalPageClaimMismatch,
         ));
     }
+
+    let mut authoring_scratch = vec![RawStoreAllocationAuthoringPage::EMPTY; segment_count];
+    let plan = admitted.plan_boot_session(&mut authoring_scratch)?;
+    if plan.operation() != shared::raw_store::RawStoreTransactionOperation::Open
+        || plan.proposed_anchor().session_state != RawStoreSessionState::Open
+    {
+        return Err(RawStoreImageBuildError::InvalidFormat(
+            RawStoreFormatError::InvalidSession,
+        ));
+    }
+    let transaction = RawStoreTransactionPageView::parse(
+        plan.transaction_page(),
+        plan.proposed_anchor().committed_capacity_bytes,
+    )?;
+    let mut write_set = RawStoreWriteSetVerifier::new(transaction);
+    let mut page = [0u8; RAW_STORE_PAGE_BYTES];
+    let mut allocation_pages = Vec::new();
+    for ordinal in 0..plan.write_set_page_count() {
+        let authored = plan.render_write_set_page(ordinal, &mut page)?;
+        write_set.observe(authored.offset(), authored.digest())?;
+        if authored.kind() == RawStorePageKind::AllocationTree {
+            allocation_pages.push((authored.offset(), page));
+        }
+    }
+    write_set.finish()?;
+    let proposed = plan.proposed_anchor();
+    let mut authored_tree = RawStoreTreeClosureVerifier::new();
+    authored_tree.begin(
+        RawStoreTreeKind::Allocation,
+        proposed.allocation_root_offset,
+        proposed.allocation_root_digest,
+        proposed.committed_capacity_bytes,
+    )?;
+    while let Some(request) = authored_tree.next_request()? {
+        let (_, page) = allocation_pages
+            .iter()
+            .find(|(offset, _)| *offset == request.offset())
+            .ok_or(RawStoreFormatError::InvalidWriteSet)?;
+        authored_tree.consume(page)?;
+    }
+    authored_tree.finish()?;
+    let proposed_selection = select_newest_anchor(&anchor_a, plan.inactive_anchor_page(), geometry)
+        .map_err(RawStoreImageBuildError::InvalidAnchorSelection)?;
+    bind_selected_raw_store_transaction(
+        proposed_selection,
+        plan.inactive_anchor_page(),
+        plan.transaction_page(),
+    )?;
     Ok(())
 }
 

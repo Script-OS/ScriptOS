@@ -3305,7 +3305,15 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   physical closure本身不授权读写或挂载。第十八切片进一步把finish结果收束为
   `RawStoreAdmittedGeneration`：可复制closure留作data fact，owner继续独占并在drop时scrub同一segment
   ledger，使下一代allocation COW必须消费已验证的generation/charge/current-base归属，而不能先丢弃事实再
-  建第二套全盘恢复路径；root与离线formatter producer均已切到该类型。
+  建第二套全盘恢复路径；root与离线formatter producer均已切到该类型。第十九切片在同一authority-free
+  shared core中加入BootSession authoring：只能从该owner机械选择Open/RecoverOpen，checked递增generation、
+  session与unclean facts，以proposed generation作为内部operation id并由base anchor/proposed intent派生
+  request digest；完整Allocation tree COW保留既有charge、排除旧transaction live claim并加入新tree/
+  transaction，必要时生成Free→Active的新segment header。API将严格offset升序write-set页、独立transaction
+  页与exact inactive anchor分成三个阶段，离线formatter对16/64 MiB单leaf/多leaf镜像重新构造、复算write-set
+  并完成新anchor/transaction binding。该切片不持有block authority且未改变production failure：下一切片
+  才在真实root中按`write-set + transaction -> Flush -> inactive anchor -> Flush`接入Write/Flush和durable
+  receipt，在此之前仍必须返回`MountClosureUnavailable`。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

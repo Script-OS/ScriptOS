@@ -516,6 +516,9 @@ pub const RAW_STORE_SEGMENT_HEADER_BYTES: usize = 96;
 pub const RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES: usize =
     (RAW_STORE_PAGE_DIGEST_OFFSET - RAW_STORE_TREE_HEADER_BYTES) / 96;
 #[cfg(feature = "raw-store-format")]
+pub const RAW_STORE_TREE_INTERNAL_MAX_ENTRIES: usize =
+    (RAW_STORE_PAGE_DIGEST_OFFSET - RAW_STORE_TREE_HEADER_BYTES) / 80;
+#[cfg(feature = "raw-store-format")]
 const RAW_STORE_TREE_PAGE_MAGIC: [u8; 8] = *b"SOSRPG01";
 #[cfg(feature = "raw-store-format")]
 const RAW_STORE_TRANSACTION_PAGE_MAGIC: [u8; 8] = *b"SOSRTX01";
@@ -533,6 +536,9 @@ const RAW_STORE_PROPOSED_ANCHOR_DIGEST_DOMAIN: &[u8] = b"ScriptOS RawStore Propo
 const RAW_STORE_WRITE_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS RawStore WriteSet v1\0";
 #[cfg(feature = "raw-store-format")]
 const RAW_STORE_OBJECT_ID_DIGEST_DOMAIN: &[u8] = b"ScriptOS RawStore Object v1\0";
+#[cfg(feature = "raw-store-format")]
+const RAW_STORE_SESSION_REQUEST_DIGEST_DOMAIN: &[u8] =
+    b"ScriptOS RawStore BootSession Request v1\0";
 
 /// Stable raw-store page-kind registry. Values 9..=u16::MAX remain reserved in v1.
 #[cfg(feature = "raw-store-format")]
@@ -2541,9 +2547,222 @@ impl RawStoreAdmittedGeneration<'_> {
     }
 }
 
+/// Caller-owned metadata scratch for one COW Allocation-tree page authored by a BootSession
+/// transition. It contains no page bytes and grants no write authority.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreAllocationAuthoringPage {
+    offset: u64,
+    digest: [u8; 32],
+    maximum_key: [u8; 40],
+    source_start: u32,
+    source_count: u32,
+    level: u8,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreAllocationAuthoringPage {
+    pub const EMPTY: Self = Self {
+        offset: 0,
+        digest: [0; 32],
+        maximum_key: [0; 40],
+        source_start: 0,
+        source_count: 0,
+        level: 0,
+    };
+}
+
+/// One fully rendered write-set page that must be written before the transaction page.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreAuthoredPage {
+    offset: u64,
+    kind: RawStorePageKind,
+    digest: [u8; 32],
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreAuthoredPage {
+    pub const fn offset(self) -> u64 {
+        self.offset
+    }
+
+    pub const fn kind(self) -> RawStorePageKind {
+        self.kind
+    }
+
+    pub const fn digest(self) -> [u8; 32] {
+        self.digest
+    }
+}
+
+/// Authority-free COW plan for the mandatory boot-time session transition.
+///
+/// The plan is derived only from one admitted generation. It chooses `Open` for a Closed base and
+/// `RecoverOpen` for an Open/RecoveredOpen base, derives the internal operation id and request
+/// digest, renders the exact write-set pages in ascending physical-offset order, and exposes the
+/// transaction and inactive-anchor pages as separate durability phases. It performs no I/O and
+/// cannot publish the proposed anchor.
+#[cfg(feature = "raw-store-format")]
+pub struct RawStoreBootSessionPlan<'plan, 'scratch> {
+    admitted: &'plan RawStoreAdmittedGeneration<'scratch>,
+    tree_pages: &'plan [RawStoreAllocationAuthoringPage],
+    operation: RawStoreTransactionOperation,
+    proposed_anchor: RawStoreAnchor,
+    proposed_anchor_page: [u8; RAW_STORE_PAGE_BYTES],
+    transaction_page: [u8; RAW_STORE_PAGE_BYTES],
+    transaction_offset: u64,
+    activated_segment_count: usize,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl<'scratch> RawStoreAdmittedGeneration<'scratch> {
+    pub fn plan_boot_session<'plan>(
+        &'plan self,
+        page_scratch: &'plan mut [RawStoreAllocationAuthoringPage],
+    ) -> Result<RawStoreBootSessionPlan<'plan, 'scratch>, RawStoreFormatError> {
+        build_raw_store_boot_session_plan(self, page_scratch)
+    }
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreBootSessionPlan<'_, '_> {
+    pub const fn operation(&self) -> RawStoreTransactionOperation {
+        self.operation
+    }
+
+    pub const fn proposed_anchor(&self) -> RawStoreAnchor {
+        self.proposed_anchor
+    }
+
+    pub const fn transaction_offset(&self) -> u64 {
+        self.transaction_offset
+    }
+
+    pub const fn write_set_page_count(&self) -> usize {
+        self.tree_pages.len() + self.activated_segment_count
+    }
+
+    pub const fn inactive_anchor_offset(&self) -> u64 {
+        if self.admitted.physical.active_anchor_index == 0 {
+            RAW_STORE_ANCHOR_B_OFFSET
+        } else {
+            RAW_STORE_ANCHOR_A_OFFSET
+        }
+    }
+
+    pub const fn inactive_anchor_page(&self) -> &[u8; RAW_STORE_PAGE_BYTES] {
+        &self.proposed_anchor_page
+    }
+
+    pub const fn transaction_page(&self) -> &[u8; RAW_STORE_PAGE_BYTES] {
+        &self.transaction_page
+    }
+
+    pub fn render_write_set_page(
+        &self,
+        ordinal: usize,
+        output: &mut [u8; RAW_STORE_PAGE_BYTES],
+    ) -> Result<RawStoreAuthoredPage, RawStoreFormatError> {
+        let source = self
+            .write_set_source(ordinal)
+            .ok_or(RawStoreFormatError::InvalidWriteSet)?;
+        let (offset, kind, expected_digest) = match source {
+            RawStoreBootSessionPageSource::SegmentHeader(segment_index) => {
+                let fact = raw_store_proposed_segment_fact(
+                    &self.admitted.physical,
+                    self.tree_pages,
+                    self.transaction_offset,
+                    self.proposed_anchor.anchor_generation,
+                    segment_index,
+                )?;
+                encode_raw_store_segment_header(
+                    self.proposed_anchor.store_id,
+                    segment_index as u64,
+                    fact.segment_generation,
+                    fact.activated_anchor_generation,
+                    output,
+                )?;
+                (
+                    raw_store_segment_offset(segment_index)?,
+                    RawStorePageKind::SegmentHeader,
+                    fact.header_digest,
+                )
+            }
+            RawStoreBootSessionPageSource::AllocationTree(page_index) => {
+                encode_raw_store_session_allocation_page(
+                    &self.admitted.physical,
+                    self.tree_pages,
+                    self.transaction_offset,
+                    self.proposed_anchor.anchor_generation,
+                    page_index,
+                    output,
+                )?;
+                (
+                    self.tree_pages[page_index].offset,
+                    RawStorePageKind::AllocationTree,
+                    self.tree_pages[page_index].digest,
+                )
+            }
+        };
+        let actual_digest = raw_store_page_digest(kind, output)?;
+        if !constant_time_eq::constant_time_eq_32(&actual_digest, &expected_digest) {
+            return Err(RawStoreFormatError::InvalidPageDigest);
+        }
+        Ok(RawStoreAuthoredPage {
+            offset,
+            kind,
+            digest: expected_digest,
+        })
+    }
+
+    fn write_set_source(&self, ordinal: usize) -> Option<RawStoreBootSessionPageSource> {
+        let mut lower_offset = None;
+        let mut source = None;
+        for _ in 0..=ordinal {
+            let mut next: Option<(u64, RawStoreBootSessionPageSource)> = None;
+            for segment_index in 0..self.admitted.physical.segments.len() {
+                if raw_store_segment_is_activated(
+                    &self.admitted.physical,
+                    self.tree_pages,
+                    self.transaction_offset,
+                    segment_index,
+                ) {
+                    raw_store_choose_next_source(
+                        &mut next,
+                        lower_offset,
+                        raw_store_segment_offset(segment_index).ok()?,
+                        RawStoreBootSessionPageSource::SegmentHeader(segment_index),
+                    );
+                }
+            }
+            for (page_index, page) in self.tree_pages.iter().enumerate() {
+                raw_store_choose_next_source(
+                    &mut next,
+                    lower_offset,
+                    page.offset,
+                    RawStoreBootSessionPageSource::AllocationTree(page_index),
+                );
+            }
+            let (offset, next_source) = next?;
+            lower_offset = Some(offset);
+            source = Some(next_source);
+        }
+        source
+    }
+}
+
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy)]
+enum RawStoreBootSessionPageSource {
+    SegmentHeader(usize),
+    AllocationTree(usize),
+}
+
 /// Generation-local physical page ledger. It owns no I/O, memory or mount authority.
 #[cfg(feature = "raw-store-format")]
 pub struct RawStorePhysicalPageLedger<'scratch> {
+    active_anchor_index: u8,
     anchor: RawStoreAnchor,
     segments: &'scratch mut [RawStoreSegmentPageLedger],
     observed_live_pages: u64,
@@ -2569,12 +2788,13 @@ pub struct RawStorePhysicalPageLedger<'scratch> {
 #[cfg(feature = "raw-store-format")]
 impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
     fn new(
+        active_anchor_index: u8,
         anchor: RawStoreAnchor,
         segments: &'scratch mut [RawStoreSegmentPageLedger],
     ) -> Result<Self, RawStoreFormatError> {
         let segment_count =
             (anchor.committed_capacity_bytes - RAW_STORE_ARENA_OFFSET) / RAW_STORE_SEGMENT_BYTES;
-        if usize::try_from(segment_count).ok() != Some(segments.len()) {
+        if active_anchor_index > 1 || usize::try_from(segment_count).ok() != Some(segments.len()) {
             return Err(RawStoreFormatError::AllocationScratchMismatch);
         }
         segments.fill(RawStoreSegmentPageLedger::EMPTY);
@@ -2597,6 +2817,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             ),
         ];
         Ok(Self {
+            active_anchor_index,
             anchor,
             segments,
             observed_live_pages: 0,
@@ -3330,6 +3551,805 @@ impl Drop for RawStorePhysicalPageLedger<'_> {
     }
 }
 
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy)]
+struct RawStoreProposedSegmentFact {
+    segment_generation: u64,
+    activated_anchor_generation: u64,
+    state: RawStoreSegmentState,
+    live_pages: u32,
+    charged_pages: u32,
+    header_digest: [u8; 32],
+}
+
+#[cfg(feature = "raw-store-format")]
+fn build_raw_store_boot_session_plan<'plan, 'scratch>(
+    admitted: &'plan RawStoreAdmittedGeneration<'scratch>,
+    page_scratch: &'plan mut [RawStoreAllocationAuthoringPage],
+) -> Result<RawStoreBootSessionPlan<'plan, 'scratch>, RawStoreFormatError> {
+    page_scratch.fill(RawStoreAllocationAuthoringPage::EMPTY);
+    let physical = &admitted.physical;
+    let base = physical.anchor;
+    let proposed_generation = base
+        .anchor_generation
+        .checked_add(1)
+        .filter(|generation| *generation != u64::MAX)
+        .ok_or(RawStoreFormatError::InvalidGeneration)?;
+    let (operation, proposed_session_state, proposed_session_sequence, proposed_unclean) =
+        match base.session_state {
+            RawStoreSessionState::Closed => (
+                RawStoreTransactionOperation::Open,
+                RawStoreSessionState::Open,
+                base.session_sequence
+                    .checked_add(1)
+                    .ok_or(RawStoreFormatError::InvalidSession)?,
+                base.unclean_recovery_count,
+            ),
+            RawStoreSessionState::Open | RawStoreSessionState::RecoveredOpen => (
+                RawStoreTransactionOperation::RecoverOpen,
+                RawStoreSessionState::RecoveredOpen,
+                base.session_sequence
+                    .checked_add(1)
+                    .ok_or(RawStoreFormatError::InvalidSession)?,
+                base.unclean_recovery_count
+                    .checked_add(1)
+                    .ok_or(RawStoreFormatError::InvalidSession)?,
+            ),
+        };
+
+    let mut level_counts = [0usize; RAW_STORE_MAX_TREE_LEVEL as usize + 1];
+    let mut level_count = 1usize;
+    level_counts[0] = physical
+        .segments
+        .len()
+        .div_ceil(RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES);
+    while level_counts[level_count - 1] > 1 {
+        if level_count == level_counts.len() {
+            return Err(RawStoreFormatError::InvalidPageLevel);
+        }
+        level_counts[level_count] =
+            level_counts[level_count - 1].div_ceil(RAW_STORE_TREE_INTERNAL_MAX_ENTRIES);
+        level_count += 1;
+    }
+    let tree_page_count = level_counts[..level_count]
+        .iter()
+        .try_fold(0usize, |total, count| total.checked_add(*count))
+        .ok_or(RawStoreFormatError::CapacityOverflow)?;
+    if physical.segments.is_empty() || page_scratch.len() < tree_page_count {
+        return Err(RawStoreFormatError::AllocationScratchMismatch);
+    }
+    let tree_pages = &mut page_scratch[..tree_page_count];
+
+    let mut cursor = base.allocation_cursor;
+    for page in tree_pages.iter_mut() {
+        let (offset, next) = raw_store_allocate_data_page(cursor, base.committed_capacity_bytes)?;
+        page.offset = offset;
+        cursor = next;
+    }
+    let (transaction_offset, proposed_cursor) =
+        raw_store_allocate_data_page(cursor, base.committed_capacity_bytes)?;
+    raw_store_validate_session_placement(physical, tree_pages, transaction_offset)?;
+
+    let leaf_count = level_counts[0];
+    for (leaf_index, page) in tree_pages[..leaf_count].iter_mut().enumerate() {
+        let source_start = leaf_index
+            .checked_mul(RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES)
+            .ok_or(RawStoreFormatError::CapacityOverflow)?;
+        let source_end = core::cmp::min(
+            source_start
+                .checked_add(RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES)
+                .ok_or(RawStoreFormatError::CapacityOverflow)?,
+            physical.segments.len(),
+        );
+        page.source_start =
+            u32::try_from(source_start).map_err(|_| RawStoreFormatError::CapacityOverflow)?;
+        page.source_count = u32::try_from(source_end - source_start)
+            .map_err(|_| RawStoreFormatError::CapacityOverflow)?;
+        page.maximum_key = raw_store_allocation_key((source_end - 1) as u64);
+    }
+    let mut level_start = 0usize;
+    let mut output_start = leaf_count;
+    for level in 1..level_count {
+        let child_count = level_counts[level - 1];
+        let node_count = level_counts[level];
+        for node_index in 0..node_count {
+            let child_start = level_start
+                .checked_add(
+                    node_index
+                        .checked_mul(RAW_STORE_TREE_INTERNAL_MAX_ENTRIES)
+                        .ok_or(RawStoreFormatError::CapacityOverflow)?,
+                )
+                .ok_or(RawStoreFormatError::CapacityOverflow)?;
+            let child_end = core::cmp::min(
+                child_start
+                    .checked_add(RAW_STORE_TREE_INTERNAL_MAX_ENTRIES)
+                    .ok_or(RawStoreFormatError::CapacityOverflow)?,
+                level_start
+                    .checked_add(child_count)
+                    .ok_or(RawStoreFormatError::CapacityOverflow)?,
+            );
+            let maximum_key = tree_pages[child_end - 1].maximum_key;
+            let page = &mut tree_pages[output_start + node_index];
+            page.level = level as u8;
+            page.source_start =
+                u32::try_from(child_start).map_err(|_| RawStoreFormatError::CapacityOverflow)?;
+            page.source_count = u32::try_from(child_end - child_start)
+                .map_err(|_| RawStoreFormatError::CapacityOverflow)?;
+            page.maximum_key = maximum_key;
+        }
+        level_start = output_start;
+        output_start = output_start
+            .checked_add(node_count)
+            .ok_or(RawStoreFormatError::CapacityOverflow)?;
+    }
+
+    let mut page = [0u8; RAW_STORE_PAGE_BYTES];
+    for page_index in (0..leaf_count).rev() {
+        encode_raw_store_session_allocation_page(
+            physical,
+            tree_pages,
+            transaction_offset,
+            proposed_generation,
+            page_index,
+            &mut page,
+        )?;
+        tree_pages[page_index].digest = read_array(&page, RAW_STORE_PAGE_DIGEST_OFFSET);
+    }
+    for page_index in leaf_count..tree_pages.len() {
+        encode_raw_store_session_allocation_page(
+            physical,
+            tree_pages,
+            transaction_offset,
+            proposed_generation,
+            page_index,
+            &mut page,
+        )?;
+        tree_pages[page_index].digest = read_array(&page, RAW_STORE_PAGE_DIGEST_OFFSET);
+    }
+
+    let mut charged_pages = 0u64;
+    let mut activated_segment_count = 0usize;
+    for segment_index in 0..physical.segments.len() {
+        let fact = raw_store_proposed_segment_fact(
+            physical,
+            tree_pages,
+            transaction_offset,
+            proposed_generation,
+            segment_index,
+        )?;
+        charged_pages = charged_pages
+            .checked_add(u64::from(fact.charged_pages))
+            .ok_or(RawStoreFormatError::AllocationChargeMismatch)?;
+        if raw_store_segment_is_activated(physical, tree_pages, transaction_offset, segment_index) {
+            activated_segment_count += 1;
+        }
+    }
+    let proposed_charged_bytes = charged_pages
+        .checked_mul(RAW_STORE_PAGE_BYTES as u64)
+        .ok_or(RawStoreFormatError::AllocationChargeMismatch)?;
+    let root = *tree_pages
+        .last()
+        .ok_or(RawStoreFormatError::AllocationScratchMismatch)?;
+
+    let (write_set_page_count, write_set_digest) = raw_store_session_write_set(
+        physical,
+        tree_pages,
+        transaction_offset,
+        proposed_generation,
+        activated_segment_count,
+    )?;
+    let mut proposed = RawStoreAnchor {
+        logical_block_bytes: base.logical_block_bytes,
+        session_state: proposed_session_state,
+        store_id: base.store_id,
+        anchor_generation: proposed_generation,
+        session_sequence: proposed_session_sequence,
+        clean_session_sequence: base.clean_session_sequence,
+        unclean_recovery_count: proposed_unclean,
+        committed_capacity_bytes: base.committed_capacity_bytes,
+        allocation_cursor: proposed_cursor,
+        last_transaction_offset: transaction_offset,
+        last_transaction_digest: [1; 32],
+        allocation_root_offset: root.offset,
+        allocation_root_digest: root.digest,
+        object_root_offset: base.object_root_offset,
+        object_root_digest: base.object_root_digest,
+        ref_root_offset: base.ref_root_offset,
+        ref_root_digest: base.ref_root_digest,
+        receipt_root_offset: base.receipt_root_offset,
+        receipt_root_digest: base.receipt_root_digest,
+        charged_bytes: proposed_charged_bytes,
+    };
+    let proposed_index = physical.active_anchor_index ^ 1;
+    let placeholder_anchor_page = proposed.encode()?;
+    let proposed_intent =
+        raw_store_proposed_anchor_intent_digest(proposed_index, &placeholder_anchor_page)?;
+    let base_page = base.encode()?;
+    let base_digest = raw_store_anchor_page_digest(physical.active_anchor_index, &base_page)?;
+    let mut request_hasher = blake3::Hasher::new();
+    request_hasher.update(RAW_STORE_SESSION_REQUEST_DIGEST_DOMAIN);
+    request_hasher.update(&(operation as u16).to_le_bytes());
+    request_hasher.update(&proposed_generation.to_le_bytes());
+    request_hasher.update(&base_digest);
+    request_hasher.update(&proposed_intent);
+    let request_digest = *request_hasher.finalize().as_bytes();
+    if digest_is_zero(&request_digest) {
+        return Err(RawStoreFormatError::InvalidTransaction);
+    }
+    let transaction_segment = raw_store_segment_index(transaction_offset)?;
+    let transaction_generation = raw_store_proposed_segment_fact(
+        physical,
+        tree_pages,
+        transaction_offset,
+        proposed_generation,
+        transaction_segment,
+    )?
+    .segment_generation;
+    let mut transaction_page = [0u8; RAW_STORE_PAGE_BYTES];
+    encode_raw_store_session_transaction(
+        physical.active_anchor_index,
+        base,
+        base_digest,
+        proposed_index,
+        proposed,
+        operation,
+        proposed_generation,
+        request_digest,
+        transaction_generation,
+        write_set_page_count,
+        write_set_digest,
+        proposed_intent,
+        &mut transaction_page,
+    )?;
+    proposed.last_transaction_digest = read_array(&transaction_page, RAW_STORE_PAGE_DIGEST_OFFSET);
+    let proposed_anchor_page = proposed.encode()?;
+    if raw_store_proposed_anchor_intent_digest(proposed_index, &proposed_anchor_page)?
+        != proposed_intent
+    {
+        return Err(RawStoreFormatError::InvalidAnchorBinding);
+    }
+
+    Ok(RawStoreBootSessionPlan {
+        admitted,
+        tree_pages,
+        operation,
+        proposed_anchor: proposed,
+        proposed_anchor_page,
+        transaction_page,
+        transaction_offset,
+        activated_segment_count,
+    })
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_allocate_data_page(
+    cursor: u64,
+    committed_capacity_bytes: u64,
+) -> Result<(u64, u64), RawStoreFormatError> {
+    if !valid_data_page_offset(cursor, committed_capacity_bytes) {
+        return Err(RawStoreFormatError::InvalidAllocationCursor);
+    }
+    let after = cursor
+        .checked_add(RAW_STORE_PAGE_BYTES as u64)
+        .ok_or(RawStoreFormatError::CapacityOverflow)?;
+    let next = if after == committed_capacity_bytes {
+        after
+    } else if after % RAW_STORE_SEGMENT_BYTES == 0 {
+        after
+            .checked_add(RAW_STORE_PAGE_BYTES as u64)
+            .filter(|next| *next < committed_capacity_bytes)
+            .ok_or(RawStoreFormatError::InvalidAllocationCursor)?
+    } else {
+        after
+    };
+    Ok((cursor, next))
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_validate_session_placement(
+    physical: &RawStorePhysicalPageLedger<'_>,
+    tree_pages: &[RawStoreAllocationAuthoringPage],
+    transaction_offset: u64,
+) -> Result<(), RawStoreFormatError> {
+    for (ordinal, offset) in tree_pages
+        .iter()
+        .map(|page| page.offset)
+        .chain(core::iter::once(transaction_offset))
+        .enumerate()
+    {
+        let segment_index = raw_store_segment_index(offset)?;
+        let page_index = raw_store_segment_data_page_index(offset)?;
+        let segment = physical
+            .segments
+            .get(segment_index)
+            .ok_or(RawStoreFormatError::InvalidAllocationCursor)?;
+        let state = RawStoreSegmentState::from_raw(segment.state)?;
+        let first_in_segment = ordinal == 0
+            || tree_pages
+                .get(ordinal.wrapping_sub(1))
+                .is_none_or(|previous| {
+                    raw_store_segment_index(previous.offset).ok() != Some(segment_index)
+                });
+        if !matches!(
+            state,
+            RawStoreSegmentState::Active | RawStoreSegmentState::Free
+        ) || state == RawStoreSegmentState::Free && first_in_segment && page_index != 1
+            || segment.claims[page_index - 1] & RAW_STORE_PAGE_CLAIM_ROLE_MASK != 0
+        {
+            return Err(RawStoreFormatError::AllocationWrongState);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_segment_index(offset: u64) -> Result<usize, RawStoreFormatError> {
+    usize::try_from(
+        offset
+            .checked_sub(RAW_STORE_ARENA_OFFSET)
+            .ok_or(RawStoreFormatError::InvalidAllocationCursor)?
+            / RAW_STORE_SEGMENT_BYTES,
+    )
+    .map_err(|_| RawStoreFormatError::CapacityOverflow)
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_segment_data_page_index(offset: u64) -> Result<usize, RawStoreFormatError> {
+    let relative = offset
+        .checked_sub(RAW_STORE_ARENA_OFFSET)
+        .ok_or(RawStoreFormatError::InvalidAllocationCursor)?;
+    let page_index = (relative % RAW_STORE_SEGMENT_BYTES) / RAW_STORE_PAGE_BYTES as u64;
+    if relative % RAW_STORE_PAGE_BYTES as u64 != 0
+        || page_index == 0
+        || page_index as usize > RAW_STORE_SEGMENT_DATA_PAGE_COUNT
+    {
+        return Err(RawStoreFormatError::InvalidAllocationCursor);
+    }
+    Ok(page_index as usize)
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_segment_offset(segment_index: usize) -> Result<u64, RawStoreFormatError> {
+    RAW_STORE_ARENA_OFFSET
+        .checked_add(
+            (segment_index as u64)
+                .checked_mul(RAW_STORE_SEGMENT_BYTES)
+                .ok_or(RawStoreFormatError::CapacityOverflow)?,
+        )
+        .ok_or(RawStoreFormatError::CapacityOverflow)
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_new_page_count_in_segment(
+    tree_pages: &[RawStoreAllocationAuthoringPage],
+    transaction_offset: u64,
+    segment_index: usize,
+) -> u32 {
+    tree_pages
+        .iter()
+        .map(|page| page.offset)
+        .chain(core::iter::once(transaction_offset))
+        .filter(|offset| raw_store_segment_index(*offset).ok() == Some(segment_index))
+        .count() as u32
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_segment_is_activated(
+    physical: &RawStorePhysicalPageLedger<'_>,
+    tree_pages: &[RawStoreAllocationAuthoringPage],
+    transaction_offset: u64,
+    segment_index: usize,
+) -> bool {
+    physical.segments[segment_index].state == RawStoreSegmentState::Free as u8
+        && raw_store_new_page_count_in_segment(tree_pages, transaction_offset, segment_index) != 0
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_proposed_segment_fact(
+    physical: &RawStorePhysicalPageLedger<'_>,
+    tree_pages: &[RawStoreAllocationAuthoringPage],
+    transaction_offset: u64,
+    proposed_generation: u64,
+    segment_index: usize,
+) -> Result<RawStoreProposedSegmentFact, RawStoreFormatError> {
+    let segment = physical
+        .segments
+        .get(segment_index)
+        .ok_or(RawStoreFormatError::AllocationIndexMismatch)?;
+    let base_state = RawStoreSegmentState::from_raw(segment.state)?;
+    let new_pages =
+        raw_store_new_page_count_in_segment(tree_pages, transaction_offset, segment_index);
+    let activated = base_state == RawStoreSegmentState::Free && new_pages != 0;
+    if new_pages != 0
+        && !matches!(
+            base_state,
+            RawStoreSegmentState::Active | RawStoreSegmentState::Free
+        )
+    {
+        return Err(RawStoreFormatError::AllocationWrongState);
+    }
+    let segment_generation = if activated {
+        segment
+            .segment_generation
+            .checked_add(1)
+            .filter(|generation| *generation != u64::MAX)
+            .ok_or(RawStoreFormatError::InvalidGeneration)?
+    } else {
+        segment.segment_generation
+    };
+    let activated_anchor_generation = if activated {
+        proposed_generation
+    } else {
+        segment.activated_anchor_generation
+    };
+    let last_new_segment = raw_store_segment_index(transaction_offset)?;
+    let state = if matches!(base_state, RawStoreSegmentState::Active)
+        && segment_index < last_new_segment
+        || activated && segment_index < last_new_segment
+    {
+        RawStoreSegmentState::Sealed
+    } else if activated {
+        RawStoreSegmentState::Active
+    } else {
+        base_state
+    };
+    let retained_live = segment
+        .claims
+        .iter()
+        .filter(|claim| {
+            **claim & RAW_STORE_PAGE_CLAIM_CURRENT != 0
+                && **claim & RAW_STORE_PAGE_CLAIM_ROLE_MASK != RAW_STORE_PAGE_ROLE_TRANSACTION
+        })
+        .count() as u32;
+    let live_pages = retained_live
+        .checked_add(new_pages)
+        .filter(|count| *count <= RAW_STORE_SEGMENT_DATA_PAGE_COUNT as u32)
+        .ok_or(RawStoreFormatError::AllocationChargeMismatch)?;
+    let charged_pages = u32::from(segment.expected_charged_pages)
+        .checked_add(new_pages)
+        .filter(|count| *count <= RAW_STORE_SEGMENT_DATA_PAGE_COUNT as u32 + 1)
+        .ok_or(RawStoreFormatError::AllocationChargeMismatch)?;
+    if matches!(
+        state,
+        RawStoreSegmentState::Free | RawStoreSegmentState::Retired
+    ) && (live_pages != 0 || charged_pages != 1)
+        || !matches!(
+            state,
+            RawStoreSegmentState::Free | RawStoreSegmentState::Retired
+        ) && charged_pages < live_pages + 1
+    {
+        return Err(RawStoreFormatError::AllocationChargeMismatch);
+    }
+    let header_digest = if activated {
+        let mut header = [0u8; RAW_STORE_PAGE_BYTES];
+        encode_raw_store_segment_header(
+            physical.anchor.store_id,
+            segment_index as u64,
+            segment_generation,
+            activated_anchor_generation,
+            &mut header,
+        )?;
+        read_array(&header, RAW_STORE_PAGE_DIGEST_OFFSET)
+    } else {
+        segment.header_digest
+    };
+    Ok(RawStoreProposedSegmentFact {
+        segment_generation,
+        activated_anchor_generation,
+        state,
+        live_pages,
+        charged_pages,
+        header_digest,
+    })
+}
+
+#[cfg(feature = "raw-store-format")]
+fn encode_raw_store_segment_header(
+    store_id: [u8; 32],
+    segment_index: u64,
+    segment_generation: u64,
+    activated_anchor_generation: u64,
+    output: &mut [u8; RAW_STORE_PAGE_BYTES],
+) -> Result<(), RawStoreFormatError> {
+    output.fill(0);
+    output[..8].copy_from_slice(&RAW_STORE_SEGMENT_HEADER_MAGIC);
+    put_u16(output, 8, RAW_STORE_FORMAT_VERSION);
+    put_u16(output, 10, RAW_STORE_SEGMENT_HEADER_BYTES as u16);
+    put_u16(output, 12, RawStorePageKind::SegmentHeader as u16);
+    output[16..48].copy_from_slice(&store_id);
+    put_u64(output, 48, segment_index);
+    put_u64(
+        output,
+        56,
+        RAW_STORE_ARENA_OFFSET
+            .checked_add(
+                segment_index
+                    .checked_mul(RAW_STORE_SEGMENT_BYTES)
+                    .ok_or(RawStoreFormatError::CapacityOverflow)?,
+            )
+            .ok_or(RawStoreFormatError::CapacityOverflow)?,
+    );
+    put_u64(output, 64, segment_generation);
+    put_u64(
+        output,
+        72,
+        segment_generation
+            .checked_sub(1)
+            .ok_or(RawStoreFormatError::InvalidGeneration)?,
+    );
+    put_u64(output, 80, activated_anchor_generation);
+    let digest = raw_store_page_digest(RawStorePageKind::SegmentHeader, output)?;
+    output[RAW_STORE_PAGE_DIGEST_OFFSET..].copy_from_slice(&digest);
+    Ok(())
+}
+
+#[cfg(feature = "raw-store-format")]
+fn encode_raw_store_session_allocation_page(
+    physical: &RawStorePhysicalPageLedger<'_>,
+    tree_pages: &[RawStoreAllocationAuthoringPage],
+    transaction_offset: u64,
+    proposed_generation: u64,
+    page_index: usize,
+    output: &mut [u8; RAW_STORE_PAGE_BYTES],
+) -> Result<(), RawStoreFormatError> {
+    let page = *tree_pages
+        .get(page_index)
+        .ok_or(RawStoreFormatError::AllocationScratchMismatch)?;
+    let source_start = page.source_start as usize;
+    let source_count = page.source_count as usize;
+    if source_count == 0 {
+        return Err(RawStoreFormatError::InvalidPageEntryCount);
+    }
+    let entry_bytes = if page.level == 0 { 96 } else { 80 };
+    output.fill(0);
+    output[..8].copy_from_slice(&RAW_STORE_TREE_PAGE_MAGIC);
+    put_u16(output, 8, RAW_STORE_FORMAT_VERSION);
+    put_u16(output, 10, RawStoreTreeKind::Allocation as u16);
+    output[12] = page.level;
+    put_u16(output, 14, source_count as u16);
+    put_u16(output, 16, RAW_STORE_TREE_HEADER_BYTES as u16);
+    let segment_index = raw_store_segment_index(page.offset)?;
+    let segment = raw_store_proposed_segment_fact(
+        physical,
+        tree_pages,
+        transaction_offset,
+        proposed_generation,
+        segment_index,
+    )?;
+    put_u64(output, 24, segment.segment_generation);
+    put_u64(output, 32, page.offset);
+    if page.level == 0
+        && tree_pages
+            .get(page_index + 1)
+            .is_some_and(|next| next.level == 0)
+    {
+        let sibling = tree_pages[page_index + 1];
+        if digest_is_zero(&sibling.digest) {
+            return Err(RawStoreFormatError::InvalidSibling);
+        }
+        put_u64(output, 40, sibling.offset);
+        output[48..80].copy_from_slice(&sibling.digest);
+    }
+    put_u32(output, 80, (source_count * entry_bytes) as u32);
+    for entry_index in 0..source_count {
+        let output_offset = RAW_STORE_TREE_HEADER_BYTES + entry_index * entry_bytes;
+        if page.level == 0 {
+            let segment_index = source_start + entry_index;
+            let fact = raw_store_proposed_segment_fact(
+                physical,
+                tree_pages,
+                transaction_offset,
+                proposed_generation,
+                segment_index,
+            )?;
+            put_u64(output, output_offset, segment_index as u64);
+            put_u64(output, output_offset + 40, fact.segment_generation);
+            output[output_offset + 48] = fact.state as u8;
+            put_u32(output, output_offset + 56, fact.live_pages);
+            put_u32(output, output_offset + 60, fact.charged_pages);
+            output[output_offset + 64..output_offset + 96].copy_from_slice(&fact.header_digest);
+        } else {
+            let child = tree_pages
+                .get(source_start + entry_index)
+                .ok_or(RawStoreFormatError::InvalidPagePayload)?;
+            if digest_is_zero(&child.digest) {
+                return Err(RawStoreFormatError::InvalidPageDigest);
+            }
+            output[output_offset..output_offset + 40].copy_from_slice(&child.maximum_key);
+            put_u64(output, output_offset + 40, child.offset);
+            output[output_offset + 48..output_offset + 80].copy_from_slice(&child.digest);
+        }
+    }
+    let digest = raw_store_tree_page_digest(RawStoreTreeKind::Allocation, output)?;
+    output[RAW_STORE_PAGE_DIGEST_OFFSET..].copy_from_slice(&digest);
+    Ok(())
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_allocation_key(segment_index: u64) -> [u8; 40] {
+    let mut key = [0u8; 40];
+    put_u64(&mut key, 0, segment_index);
+    key
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_session_write_set(
+    physical: &RawStorePhysicalPageLedger<'_>,
+    tree_pages: &[RawStoreAllocationAuthoringPage],
+    transaction_offset: u64,
+    proposed_generation: u64,
+    activated_segment_count: usize,
+) -> Result<(u64, [u8; 32]), RawStoreFormatError> {
+    let page_count = tree_pages
+        .len()
+        .checked_add(activated_segment_count)
+        .and_then(|count| u64::try_from(count).ok())
+        .ok_or(RawStoreFormatError::InvalidWriteSet)?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(RAW_STORE_WRITE_SET_DIGEST_DOMAIN);
+    hasher.update(&page_count.to_le_bytes());
+    let mut tree_index = 0usize;
+    let mut last_offset = None;
+    for segment_index in 0..physical.segments.len() {
+        let header_offset = raw_store_segment_offset(segment_index)?;
+        while tree_pages
+            .get(tree_index)
+            .is_some_and(|page| page.offset < header_offset)
+        {
+            raw_store_hash_write_set_pair(
+                &mut hasher,
+                &mut last_offset,
+                tree_pages[tree_index].offset,
+                tree_pages[tree_index].digest,
+            )?;
+            tree_index += 1;
+        }
+        if raw_store_segment_is_activated(physical, tree_pages, transaction_offset, segment_index) {
+            let fact = raw_store_proposed_segment_fact(
+                physical,
+                tree_pages,
+                transaction_offset,
+                proposed_generation,
+                segment_index,
+            )?;
+            raw_store_hash_write_set_pair(
+                &mut hasher,
+                &mut last_offset,
+                header_offset,
+                fact.header_digest,
+            )?;
+        }
+    }
+    while tree_index < tree_pages.len() {
+        raw_store_hash_write_set_pair(
+            &mut hasher,
+            &mut last_offset,
+            tree_pages[tree_index].offset,
+            tree_pages[tree_index].digest,
+        )?;
+        tree_index += 1;
+    }
+    let digest = *hasher.finalize().as_bytes();
+    if page_count == 0 || digest_is_zero(&digest) {
+        return Err(RawStoreFormatError::InvalidWriteSet);
+    }
+    Ok((page_count, digest))
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_hash_write_set_pair(
+    hasher: &mut blake3::Hasher,
+    last_offset: &mut Option<u64>,
+    offset: u64,
+    digest: [u8; 32],
+) -> Result<(), RawStoreFormatError> {
+    if last_offset.is_some_and(|last| offset <= last) || digest_is_zero(&digest) {
+        return Err(RawStoreFormatError::WriteSetOutOfOrder);
+    }
+    hasher.update(&offset.to_le_bytes());
+    hasher.update(&digest);
+    *last_offset = Some(offset);
+    Ok(())
+}
+
+#[cfg(feature = "raw-store-format")]
+#[allow(clippy::too_many_arguments)]
+fn encode_raw_store_session_transaction(
+    base_index: u8,
+    base: RawStoreAnchor,
+    base_digest: [u8; 32],
+    proposed_index: u8,
+    proposed: RawStoreAnchor,
+    operation: RawStoreTransactionOperation,
+    operation_id: u64,
+    request_digest: [u8; 32],
+    transaction_segment_generation: u64,
+    write_set_page_count: u64,
+    write_set_digest: [u8; 32],
+    proposed_intent: [u8; 32],
+    output: &mut [u8; RAW_STORE_PAGE_BYTES],
+) -> Result<(), RawStoreFormatError> {
+    if base_index ^ 1 != proposed_index {
+        return Err(RawStoreFormatError::InvalidAnchorBinding);
+    }
+    output.fill(0);
+    output[..8].copy_from_slice(&RAW_STORE_TRANSACTION_PAGE_MAGIC);
+    put_u16(output, 8, RAW_STORE_FORMAT_VERSION);
+    put_u16(output, 10, RAW_STORE_TRANSACTION_HEADER_BYTES as u16);
+    put_u16(output, 12, RawStorePageKind::Transaction as u16);
+    put_u16(output, 14, operation as u16);
+    output[20] = proposed_index;
+    output[21] = base.session_state.flags() as u8;
+    output[22] = proposed.session_state.flags() as u8;
+    put_u64(output, 24, transaction_segment_generation);
+    put_u64(output, 32, proposed.last_transaction_offset);
+    put_u64(output, 40, base.anchor_generation);
+    output[48..80].copy_from_slice(&base_digest);
+    put_u64(output, 80, base.session_sequence);
+    put_u64(output, 88, base.clean_session_sequence);
+    put_u64(output, 96, base.unclean_recovery_count);
+    put_u64(output, 104, base.committed_capacity_bytes);
+    put_u64(output, 112, base.allocation_cursor);
+    put_u64(output, 120, base.charged_bytes);
+    put_u64(output, 128, proposed.anchor_generation);
+    put_u64(output, 136, proposed.session_sequence);
+    put_u64(output, 144, proposed.clean_session_sequence);
+    put_u64(output, 152, proposed.unclean_recovery_count);
+    put_u64(output, 160, proposed.committed_capacity_bytes);
+    put_u64(output, 168, proposed.allocation_cursor);
+    put_u64(output, 176, proposed.charged_bytes);
+    put_u64(output, 192, operation_id);
+    output[200..232].copy_from_slice(&request_digest);
+    for (offset, base_root, proposed_root) in [
+        (
+            232,
+            raw_store_anchor_root(base, RawStoreTreeKind::Allocation),
+            raw_store_anchor_root(proposed, RawStoreTreeKind::Allocation),
+        ),
+        (
+            312,
+            raw_store_anchor_root(base, RawStoreTreeKind::Object),
+            raw_store_anchor_root(proposed, RawStoreTreeKind::Object),
+        ),
+        (
+            392,
+            raw_store_anchor_root(base, RawStoreTreeKind::Ref),
+            raw_store_anchor_root(proposed, RawStoreTreeKind::Ref),
+        ),
+        (
+            472,
+            raw_store_anchor_root(base, RawStoreTreeKind::Receipt),
+            raw_store_anchor_root(proposed, RawStoreTreeKind::Receipt),
+        ),
+    ] {
+        put_u64(output, offset, base_root.offset());
+        output[offset + 8..offset + 40].copy_from_slice(&base_root.digest());
+        put_u64(output, offset + 40, proposed_root.offset());
+        output[offset + 48..offset + 80].copy_from_slice(&proposed_root.digest());
+    }
+    put_u64(output, 552, write_set_page_count);
+    output[560..592].copy_from_slice(&write_set_digest);
+    output[592..624].copy_from_slice(&proposed_intent);
+    let digest = raw_store_page_digest(RawStorePageKind::Transaction, output)?;
+    output[RAW_STORE_PAGE_DIGEST_OFFSET..].copy_from_slice(&digest);
+    RawStoreTransactionPageView::parse(output, proposed.committed_capacity_bytes)?;
+    Ok(())
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_choose_next_source(
+    next: &mut Option<(u64, RawStoreBootSessionPageSource)>,
+    lower_offset: Option<u64>,
+    offset: u64,
+    source: RawStoreBootSessionPageSource,
+) {
+    if lower_offset.is_none_or(|lower| offset > lower)
+        && next.is_none_or(|(candidate, _)| offset < candidate)
+    {
+        *next = Some((offset, source));
+    }
+}
+
 /// Exact page read requested by the physical-ledger-driven canonical write-set scan.
 #[cfg(feature = "raw-store-format")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3727,7 +4747,7 @@ impl<'scratch> RawStoreAllocationClosureVerifier<'scratch> {
             pending: [None; RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES],
             pending_count: 0,
             pending_next: 0,
-            physical: RawStorePhysicalPageLedger::new(anchor, scratch)?,
+            physical: RawStorePhysicalPageLedger::new(selection.active_index(), anchor, scratch)?,
         })
     }
 
@@ -5984,6 +7004,88 @@ mod tests {
         assert_eq!(physical.segment_count(), SEGMENTS as u64);
         assert_eq!(physical.live_pages(), 1);
         assert_eq!(physical.charged_pages(), SEGMENTS as u64 + 1);
+
+        let mut no_authoring_pages = [];
+        assert!(matches!(
+            admitted.plan_boot_session(&mut no_authoring_pages),
+            Err(RawStoreFormatError::AllocationScratchMismatch)
+        ));
+
+        let mut authoring_pages = [RawStoreAllocationAuthoringPage::EMPTY; 1];
+        let plan = admitted.plan_boot_session(&mut authoring_pages).unwrap();
+        assert_eq!(plan.operation(), RawStoreTransactionOperation::Open);
+        assert_eq!(plan.proposed_anchor().anchor_generation, 2);
+        assert_eq!(
+            plan.proposed_anchor().session_state,
+            RawStoreSessionState::Open
+        );
+        assert_eq!(plan.proposed_anchor().session_sequence, 1);
+        assert_eq!(plan.proposed_anchor().clean_session_sequence, 0);
+        assert_eq!(plan.proposed_anchor().unclean_recovery_count, 0);
+        assert_eq!(plan.inactive_anchor_offset(), RAW_STORE_ANCHOR_B_OFFSET);
+        assert_eq!(plan.write_set_page_count(), 1);
+
+        let mut authored_allocation_page = [0u8; RAW_STORE_PAGE_BYTES];
+        let allocation_fact = plan
+            .render_write_set_page(0, &mut authored_allocation_page)
+            .unwrap();
+        assert_eq!(allocation_fact.kind(), RawStorePageKind::AllocationTree);
+        assert_eq!(allocation_fact.offset(), anchor.allocation_cursor);
+        let authored_allocation =
+            RawStoreTreePageView::parse(&authored_allocation_page, CAPACITY).unwrap();
+        assert_eq!(authored_allocation.kind(), RawStoreTreeKind::Allocation);
+        assert_eq!(authored_allocation.self_offset(), allocation_fact.offset());
+        assert_eq!(authored_allocation.page_digest(), allocation_fact.digest());
+
+        let authored_transaction_page = *plan.transaction_page();
+        assert!(plan.transaction_offset() > allocation_fact.offset());
+        let transaction =
+            RawStoreTransactionPageView::parse(&authored_transaction_page, CAPACITY).unwrap();
+        assert_eq!(transaction.operation(), RawStoreTransactionOperation::Open);
+        assert_eq!(transaction.operation_id(), 2);
+        assert_eq!(transaction.base_anchor_generation(), 1);
+        assert_eq!(transaction.proposed_anchor_generation(), 2);
+        assert_eq!(transaction.write_set_page_count(), 1);
+        assert_eq!(
+            transaction
+                .proposed_root(RawStoreTreeKind::Allocation)
+                .offset(),
+            allocation_fact.offset()
+        );
+        assert_eq!(
+            transaction
+                .proposed_root(RawStoreTreeKind::Allocation)
+                .digest(),
+            allocation_fact.digest()
+        );
+
+        let mut write_set = RawStoreWriteSetVerifier::new(transaction);
+        write_set
+            .observe(allocation_fact.offset(), allocation_fact.digest())
+            .unwrap();
+        assert_eq!(write_set.finish().unwrap(), transaction.write_set_digest());
+        let mut out_of_range_page = [0u8; RAW_STORE_PAGE_BYTES];
+        assert_eq!(
+            plan.render_write_set_page(1, &mut out_of_range_page),
+            Err(RawStoreFormatError::InvalidWriteSet)
+        );
+
+        let proposed_anchor_page = *plan.inactive_anchor_page();
+        let proposed_selection =
+            select_newest_anchor(&anchor_page, &proposed_anchor_page, geometry()).unwrap();
+        assert_eq!(proposed_selection.active_index(), 1);
+        let selected = bind_selected_raw_store_transaction(
+            proposed_selection,
+            &proposed_anchor_page,
+            &authored_transaction_page,
+        )
+        .unwrap();
+        assert_eq!(selected.anchor(), plan.proposed_anchor());
+        assert_eq!(
+            selected.transaction().page_digest(),
+            transaction.page_digest()
+        );
+        drop(plan);
         drop(admitted);
         assert!(scratch
             .iter()
@@ -6011,7 +7113,8 @@ mod tests {
         );
         let view = RawStoreTreePageView::parse(&page, 16 * 1024 * 1024).unwrap();
         let mut scratch = [RawStoreSegmentPageLedger::EMPTY; 15];
-        let mut ledger = RawStorePhysicalPageLedger::new(formatter_anchor(), &mut scratch).unwrap();
+        let mut ledger =
+            RawStorePhysicalPageLedger::new(0, formatter_anchor(), &mut scratch).unwrap();
         ledger.claim_current_allocation_tree(view).unwrap();
         assert_eq!(
             ledger.claim_current_allocation_tree(view),
@@ -6039,7 +7142,8 @@ mod tests {
         let view = RawStoreTreePageView::parse(&page, 16 * 1024 * 1024).unwrap();
 
         let mut scratch = [RawStoreSegmentPageLedger::EMPTY; 15];
-        let mut ledger = RawStorePhysicalPageLedger::new(formatter_anchor(), &mut scratch).unwrap();
+        let mut ledger =
+            RawStorePhysicalPageLedger::new(0, formatter_anchor(), &mut scratch).unwrap();
         ledger.claim_current_allocation_tree(view).unwrap();
         let expected = RawStoreAllocationLeafExpectation {
             segment_index: 0,
@@ -6129,7 +7233,12 @@ mod tests {
         let (walked_allocation, allocation_closure) =
             walk_single_tree_page(RawStoreTreeKind::Allocation, &allocation_page);
         let mut scratch = [RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
-        let mut ledger = RawStorePhysicalPageLedger::new(selection.anchor(), &mut scratch).unwrap();
+        let mut ledger = RawStorePhysicalPageLedger::new(
+            selection.active_index(),
+            selection.anchor(),
+            &mut scratch,
+        )
+        .unwrap();
         ledger
             .claim_current_allocation_tree(walked_allocation.view())
             .unwrap();
@@ -6225,7 +7334,12 @@ mod tests {
         let (walked_allocation, allocation_closure) =
             walk_single_tree_page(RawStoreTreeKind::Allocation, &allocation_page);
         let mut scratch = [RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
-        let mut ledger = RawStorePhysicalPageLedger::new(selection.anchor(), &mut scratch).unwrap();
+        let mut ledger = RawStorePhysicalPageLedger::new(
+            selection.active_index(),
+            selection.anchor(),
+            &mut scratch,
+        )
+        .unwrap();
         ledger
             .claim_current_allocation_tree(walked_allocation.view())
             .unwrap();
@@ -6302,7 +7416,12 @@ mod tests {
         let (walked_allocation, allocation_closure) =
             walk_single_tree_page(RawStoreTreeKind::Allocation, &allocation_page);
         let mut scratch = [RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
-        let mut ledger = RawStorePhysicalPageLedger::new(selection.anchor(), &mut scratch).unwrap();
+        let mut ledger = RawStorePhysicalPageLedger::new(
+            selection.active_index(),
+            selection.anchor(),
+            &mut scratch,
+        )
+        .unwrap();
         ledger
             .claim_current_allocation_tree(walked_allocation.view())
             .unwrap();
@@ -6755,6 +7874,62 @@ mod tests {
         assert_eq!(closure.segment_count(), SEGMENTS as u64);
         assert_eq!(closure.live_pages(), 8);
         assert_eq!(closure.charged_pages(), 23);
+
+        let mut authoring_pages = [RawStoreAllocationAuthoringPage::EMPTY; 1];
+        let plan = admitted.plan_boot_session(&mut authoring_pages).unwrap();
+        assert_eq!(plan.operation(), RawStoreTransactionOperation::RecoverOpen);
+        assert_eq!(
+            plan.proposed_anchor().session_state,
+            RawStoreSessionState::RecoveredOpen
+        );
+        assert_eq!(plan.proposed_anchor().anchor_generation, 4);
+        assert_eq!(plan.proposed_anchor().session_sequence, 2);
+        assert_eq!(plan.proposed_anchor().clean_session_sequence, 0);
+        assert_eq!(plan.proposed_anchor().unclean_recovery_count, 1);
+        assert_eq!(
+            plan.proposed_anchor().charged_bytes,
+            25 * RAW_STORE_PAGE_BYTES as u64
+        );
+        assert_eq!(plan.inactive_anchor_offset(), RAW_STORE_ANCHOR_A_OFFSET);
+        assert_eq!(plan.write_set_page_count(), 1);
+
+        let mut recovered_allocation_page = [0u8; RAW_STORE_PAGE_BYTES];
+        let allocation_fact = plan
+            .render_write_set_page(0, &mut recovered_allocation_page)
+            .unwrap();
+        let recovered_transaction_page = *plan.transaction_page();
+        assert_eq!(allocation_fact.kind(), RawStorePageKind::AllocationTree);
+        let recovery = RawStoreTransactionPageView::parse(
+            &recovered_transaction_page,
+            proposed.committed_capacity_bytes,
+        )
+        .unwrap();
+        assert_eq!(
+            recovery.operation(),
+            RawStoreTransactionOperation::RecoverOpen
+        );
+        assert_eq!(recovery.operation_id(), 4);
+        assert_eq!(recovery.base_anchor_generation(), 3);
+        assert_eq!(recovery.proposed_anchor_generation(), 4);
+        assert_eq!(recovery.write_set_page_count(), 1);
+        let mut recovery_write_set = RawStoreWriteSetVerifier::new(recovery);
+        recovery_write_set
+            .observe(allocation_fact.offset(), allocation_fact.digest())
+            .unwrap();
+        recovery_write_set.finish().unwrap();
+
+        let recovered_anchor_page = *plan.inactive_anchor_page();
+        let recovered_selection =
+            select_newest_anchor(&recovered_anchor_page, &proposed_anchor_page, geometry())
+                .unwrap();
+        assert_eq!(recovered_selection.active_index(), 0);
+        bind_selected_raw_store_transaction(
+            recovered_selection,
+            &recovered_anchor_page,
+            &recovered_transaction_page,
+        )
+        .unwrap();
+        drop(plan);
         drop(admitted);
         assert!(scratch
             .iter()

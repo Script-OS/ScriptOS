@@ -72,8 +72,11 @@ transaction/root pointer。`8192..1 MiB`允许分块读取，但验证器必须�
 transaction parser、selected-anchor双向binding、Allocation/segment inventory、current/base四树物理并集、
 Object record/merge、Ref/Object与Receipt/transaction关系、canonical write-set重放及逐segment live/charged
 exact也已进入同一共享核心。最终`RawStoreAdmittedGeneration`继续独占生成这些事实的ledger scratch并只导出
-authority-free physical closure；它仍不产生I/O、service或mount Ready authority，BootSession COW与两次
-Flush提交仍由上层真实root完成。
+authority-free physical closure；BootSession authoring也已只能从这个owner派生：调用方不能提交operation、
+generation、root pair、页清单或request digest，只能提供有界Allocation-page metadata scratch。共享核心按
+base session唯一选择Open或RecoverOpen，checked生成下一generation/session facts，重写完整Allocation COW
+tree并导出严格offset升序的write-set页、独立transaction页和exact inactive-anchor页。该计划仍不产生I/O、
+service或mount Ready authority；两次Flush提交仍由上层真实root完成。
 
 ## 3. Page digest与pointer
 
@@ -297,9 +300,11 @@ fact；write-set verifier要求exact count、严格offset升序、非零digest�
 mount时若旧anchor页已损坏，可使用transaction内受当前anchor引用的base snapshot重建old/new diff，但不能
 把该历史snapshot当成仍存活的anchor authority。
 
-transaction page写完后先Flush全部data/metadata；再写exact inactive anchor并第二次Flush。第二次Flush是
-唯一commit point。recovery只接受selected anchor引用且digest全等的transaction；未被anchor引用的完整或
-残缺transaction/page都不重放，也不立即视为Free。
+写入顺序固定为：先按严格offset升序写完write-set中的全部data/metadata页，再写transaction page并执行
+第一次Flush；之后才写exact inactive anchor并执行第二次Flush。第二次Flush是唯一commit point。调用接口
+必须把write-set、transaction和inactive anchor分成三个不可混淆的阶段，不能把transaction混进普通page
+迭代器后由调用方猜测Flush边界。recovery只接受selected anchor引用且digest全等的transaction；未被anchor
+引用的完整或残缺transaction/page都不重放，也不立即视为Free。
 
 ## 7. Session与capacity mutation
 
@@ -310,6 +315,15 @@ Open、RecoveredOpen、Closed、Grow都是内部StoreDomain操作，也必须经
 递增session sequence和unclean count并写RecoveredOpen；旧anchor Closed时写Open。Closed commit仅在全部
 外部mutation terminal、block Flush成功后允许。live capacity小于committed capacity拒绝；大于时只把
 完整新segment以Grow transaction加入Free set，尾部余数不入账。
+
+Boot mount的Open/RecoverOpen authoring以`RawStoreAdmittedGeneration`为唯一输入。`anchor_generation + 1`
+同时作为本次内部operation id；request digest固定绑定operation、proposed generation、当前active-anchor
+canonical digest及proposed-anchor intent digest。Allocation tree始终全量COW：保留current generation中除
+旧transaction以外的live claim，加入本次新Allocation页和transaction页；charged pages只增加新物理页，
+不能因旧页在新root下不可达而提前扣减。append跨segment时只能从该Free segment的data page 1开始，先写
+`Free(g) -> Active(g+1)`的新header；此前Active segment在新Allocation view中转为Sealed，最后承载新页的
+segment保持Active。任一checked overflow、occupied slot、非canonical cursor、scratch不足或摘要不闭合均在
+I/O前失败，不能生成部分提交计划。
 
 ## 8. Segment lifecycle
 

@@ -180,9 +180,11 @@ ledger，供下一代allocation COW/session authoring使用，不能清掉后再
 同样只由`finish_formatter`产生这个owner，其closure使用对应的零transaction/write-set pair。任一失败或owner
 最终drop都会清零exact segment scratch，不能留下部分可复用mount事实。
 
-当前entry取得physical closure后仍以`MountClosureUnavailable`提交typed failure：durable BootSession
-recovery尚未接入，因此还不能进入BootServiceSet manifest。physical closure只是联合mount receipt的严格
-前缀，不授权读对象、修改store或发布mount Ready。
+当前entry取得physical closure后仍以`MountClosureUnavailable`提交typed failure：共享核心已经能从保留
+exact ledger的`RawStoreAdmittedGeneration`生成唯一BootSession Open/RecoverOpen COW计划，但真实block
+Write/Flush执行、durable提交receipt与service owner尚未接入，因此还不能进入BootServiceSet manifest。
+physical closure和authoring plan都只是联合mount receipt的严格前缀，不授权读对象、修改store或发布mount
+Ready。
 
 ### 5.1 只读操作
 
@@ -270,6 +272,28 @@ mount顺序固定为：
 6. 若旧session为Open，记录unclean recovery并完成metadata恢复；若live capacity更大，在同一受控阶段
    持久加入完整新segment；
 7. 提交新的Open或RecoveredOpen anchor，flush成功后才发布BootRoot Ready。
+
+步骤6–7的authoring没有第二套恢复数据库或caller-defined mutation。共享核心只接受仍独占本generation
+physical ledger的`RawStoreAdmittedGeneration`和有界metadata scratch，并机械导出：
+
+1. Closed base唯一变为Open；Open或RecoveredOpen base唯一变为RecoveredOpen，并checked递增session及
+   unclean recovery count；anchor generation严格加1并作为内部operation id；
+2. request digest绑定operation、proposed generation、当前active-anchor canonical digest和proposed-anchor
+   intent，调用方不能选择或覆盖这些字段；
+3. 从已验证allocation cursor依次分配完整Allocation COW tree和transaction页，跳过segment header，拒绝
+   occupied slot、非canonical Free-segment入口、容量不足与任何整数溢出；
+4. 新Allocation view保留current中除旧transaction外的live页，加入新tree/transaction；charged统计保留
+   全部既有物理占用并只增加新页。跨segment时先生成`Free(g) -> Active(g+1)`header，此前Active segment
+   在proposed view中Sealed，最后承载新页的segment保持Active；
+5. 对所有新header和Allocation页生成严格物理offset升序的canonical write-set；transaction自身和anchor
+   明确排除。完整transaction页与exact inactive-anchor页由同一计划分别导出，不能由调用方重组root、摘要
+   或目标A/B槽。
+
+该计划是authority-free data plan，不持有Endpoint、Buffer、StoreDomain或publication authority。真实root
+只能按三个显式阶段消费：先顺序写write-set页，再写transaction并第一次Flush；随后写inactive anchor并
+第二次Flush。前一阶段未成功或效果未知时不得进入后一阶段；只有第二次Flush成功才形成durable
+Open/RecoveredOpen receipt。离线formatter verifier会在单leaf与多leaf镜像上完整构造并复验该计划，但这只
+证明算法闭包，不替代目标设备上的Write/Flush。
 
 authority-free mount admission核心只负责上述第1步的checked geometry、第2步的两页strict parse/选择，
 以及第一个1 MiB中保留前缀的流式全零证明。它接收调用方已经读取的bytes并返回data fact，不持有Endpoint、
