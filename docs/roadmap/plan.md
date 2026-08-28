@@ -3217,7 +3217,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   offset升序pair的流式canonical write-set digest，不新增manifest实体。该624-byte transaction page的
   authority-free exact parser、八类session transition、selected-anchor binding与write-set verifier现已完成，
   并覆盖摘要环消除、目标slot域分离、proposed fact漂移、hidden tail、重复pair零推进和全部operation transition；
-  下一门进入四tree/allocation/object/receipt/actual write-page联合closure。
+  object前置审计同时发现普通page pointer仍可占用每个segment的generation-header页，以及raw payload与
+  metadata digest trailer冲突；已恢复为segment第0页只可隐式定位、普通data page从1开始，payload digest
+  外置且覆盖完整4096 bytes。下一门先闭合object header/payload record，再进入四tree/allocation/object/
+  receipt/actual write-page联合closure。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

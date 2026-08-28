@@ -14,7 +14,9 @@
   第一个1 MiB format prefix，因此`committed_capacity / 1 MiB - 1`恰好是已承诺的完整arena segment数。
   live namespace尾部可以不足一个page或segment，但不得被anchor承诺或分配。
 - 所有page/extent pointer都是normal namespace内byte offset，必须4096对齐、checked end不越
-  committed capacity，且不能指向anchor pages。
+  committed capacity，且不能指向anchor pages。每个arena segment的第0页只由其隐式
+  `segment_index -> segment header offset`定位；tree/transaction/object header/payload/root/sibling pointer
+  和allocation cursor均不得落在segment第0页。allocation cursor可等于committed capacity表示无下一页。
 
 ## 2. Anchor page
 
@@ -74,10 +76,12 @@ entry/key/value shape；anchor-rooted walker也已按337项固定journal实现le
 
 ## 3. Page digest与pointer
 
-除anchor外每个metadata/transaction/object-header/payload page都以
-`BLAKE3("ScriptOS RawStore Page v1\0" || page_kind_u16_le || exact_4096_bytes_with_digest_field_zero)`
-寻址。parent entry保存`(child_offset, child_digest)`；root pair保存在anchor。offset相同但digest不同不
-匹配，因此segment重用不能复活stale pointer。
+除anchor与raw object payload外，每个metadata/transaction/object-header page都以
+`BLAKE3("ScriptOS RawStore Page v1\0" || page_kind_u16_le || exact_4096_bytes_with_digest_trailer_zero)`
+寻址。payload保留完整4096 bytes数据，不内嵌trailer，其外置digest为
+`BLAKE3("ScriptOS RawStore Page v1\0" || ObjectPayload(8)_u16_le || exact_4096_payload_bytes)`。
+parent/header entry保存`(offset,digest)`；root pair保存在anchor。offset相同但digest不同不匹配，因此segment
+重用不能复活stale pointer。
 
 `page_kind_u16`固定为SegmentHeader=1、AllocationTree=2、ObjectTree=3、RefTree=4、ReceiptTree=5、
 Transaction=6、ObjectHeader=7、ObjectPayload=8；`9..=0xffff`保留并拒绝。tree header中的kind只接受2..5。
@@ -152,9 +156,9 @@ first/last key；它仍须与allocation tree、selected transaction及其他root
 ## 5. Object record
 
 对象payload最大256 KiB（64 pages）。record为一个4 KiB header page加1..64个payload page；空对象仍有
-一个全零payload page且`payload_bytes=0`。header magic=`SOSROBJ1`，保存RawObjectId、payload bytes、
-payload page count、record pages、created anchor generation，以及64槽page-digest表；未使用digest槽和
-header tail全零。
+一个全零payload page且`payload_bytes=0`。完整record必须连续位于同一segment的data pages内，不得跨越
+下一segment header。header magic=`SOSROBJ1`，保存RawObjectId、payload bytes、payload page count、record
+pages、created anchor generation，以及64槽page-digest表；未使用digest槽和header tail全零。
 
 payload最后一页超出payload bytes的tail必须为零；每个page digest覆盖完整4 KiB。RawObjectId必须等于
 `BLAKE3("ScriptOS RawStore Object v1\0" || exact payload bytes)`。object tree leaf中的header digest、
@@ -269,7 +273,8 @@ Open、RecoveredOpen、Closed、Grow都是内部StoreDomain操作，也必须经
 
 ## 8. Segment lifecycle
 
-arena中的每个segment第0页是generation header，其余255页承载record/tree/transaction。状态单向为
+arena中的每个segment第0页是generation header，只能由segment index隐式定位；其余255页承载
+record/tree/transaction。任何普通root/child/record pointer落到第0页均为格式错误。状态单向为
 `Free(g) -> Active(g+1) -> Sealed(g+1) -> Cleaning(g+1) -> Free(g+1)`；generation溢出永久Retired。
 一个transaction可以封存旧Active并激活一个Free，但anchor提交前两者仍按旧allocation root解释。
 

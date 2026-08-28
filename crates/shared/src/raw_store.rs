@@ -607,7 +607,8 @@ impl<'page> RawStoreTreePageView<'page> {
         }
         let segment_generation = read_u64(page, 24);
         let self_offset = read_u64(page, 32);
-        if segment_generation == 0 || !valid_page_offset(self_offset, committed_capacity_bytes) {
+        if segment_generation == 0 || !valid_data_page_offset(self_offset, committed_capacity_bytes)
+        {
             return Err(RawStoreFormatError::InvalidHeader);
         }
         let right_sibling_offset = read_u64(page, 40);
@@ -861,13 +862,16 @@ fn validate_leaf_value(
             let record_bytes = expected_record_pages
                 .checked_mul(RAW_STORE_PAGE_BYTES as u64)
                 .ok_or(RawStoreFormatError::InvalidEntryValue)?;
+            let segment_end = (header_offset / RAW_STORE_SEGMENT_BYTES * RAW_STORE_SEGMENT_BYTES)
+                .checked_add(RAW_STORE_SEGMENT_BYTES)
+                .ok_or(RawStoreFormatError::InvalidEntryValue)?;
             if payload_bytes > 256 * 1024
                 || u64::from(record_pages) != expected_record_pages
                 || read_u32(entry, 60) != 0
                 || !offset_digest_pair_is_valid(header_offset, header_digest, capacity, false)
                 || header_offset
                     .checked_add(record_bytes)
-                    .is_none_or(|end| end > capacity)
+                    .is_none_or(|end| end > capacity || end > segment_end)
             {
                 return Err(RawStoreFormatError::InvalidEntryValue);
             }
@@ -1000,7 +1004,8 @@ impl<'page> RawStoreTransactionPageView<'page> {
 
         let segment_generation = read_u64(page, 24);
         let self_offset = read_u64(page, 32);
-        if segment_generation == 0 || !valid_page_offset(self_offset, committed_capacity_bytes) {
+        if segment_generation == 0 || !valid_data_page_offset(self_offset, committed_capacity_bytes)
+        {
             return Err(RawStoreFormatError::InvalidHeader);
         }
         let base_generation = read_u64(page, 40);
@@ -1458,7 +1463,7 @@ impl RawStoreWriteSetVerifier {
 
     pub fn observe(&mut self, offset: u64, digest: [u8; 32]) -> Result<(), RawStoreFormatError> {
         if self.observed_count >= self.expected_count
-            || !valid_page_offset(offset, self.committed_capacity_bytes)
+            || !valid_arena_page_offset(offset, self.committed_capacity_bytes)
             || offset == self.transaction_offset
             || digest_is_zero(&digest)
         {
@@ -1487,13 +1492,18 @@ impl RawStoreWriteSetVerifier {
 }
 
 #[cfg(feature = "raw-store-format")]
-const fn valid_page_offset(offset: u64, capacity: u64) -> bool {
+const fn valid_arena_page_offset(offset: u64, capacity: u64) -> bool {
     offset >= RAW_STORE_ARENA_OFFSET
         && offset % RAW_STORE_PAGE_BYTES as u64 == 0
         && match offset.checked_add(RAW_STORE_PAGE_BYTES as u64) {
             Some(end) => end <= capacity,
             None => false,
         }
+}
+
+#[cfg(feature = "raw-store-format")]
+const fn valid_data_page_offset(offset: u64, capacity: u64) -> bool {
+    valid_arena_page_offset(offset, capacity) && offset % RAW_STORE_SEGMENT_BYTES != 0
 }
 
 #[cfg(feature = "raw-store-format")]
@@ -1842,6 +1852,8 @@ fn validate_capacity_facts(
     if allocation_cursor < RAW_STORE_ARENA_OFFSET
         || allocation_cursor % RAW_STORE_PAGE_BYTES as u64 != 0
         || allocation_cursor > committed_capacity_bytes
+        || allocation_cursor < committed_capacity_bytes
+            && allocation_cursor % RAW_STORE_SEGMENT_BYTES == 0
     {
         return Err(RawStoreFormatError::InvalidAllocationCursor);
     }
@@ -1869,6 +1881,7 @@ fn offset_digest_pair_is_valid(
     }
     offset >= RAW_STORE_ARENA_OFFSET
         && offset % RAW_STORE_PAGE_BYTES as u64 == 0
+        && offset % RAW_STORE_SEGMENT_BYTES != 0
         && offset
             .checked_add(RAW_STORE_PAGE_BYTES as u64)
             .is_some_and(|end| end <= capacity)
@@ -2094,6 +2107,20 @@ mod tests {
             Err(RawStoreFormatError::InvalidRoot)
         );
 
+        let mut segment_header_pointer = committed_anchor(2);
+        segment_header_pointer.allocation_root_offset = RAW_STORE_ARENA_OFFSET;
+        assert_eq!(
+            segment_header_pointer.encode(),
+            Err(RawStoreFormatError::InvalidRoot)
+        );
+
+        let mut segment_header_cursor = committed_anchor(2);
+        segment_header_cursor.allocation_cursor = RAW_STORE_ARENA_OFFSET + RAW_STORE_SEGMENT_BYTES;
+        assert_eq!(
+            segment_header_cursor.encode(),
+            Err(RawStoreFormatError::InvalidAllocationCursor)
+        );
+
         let mut partial_segment = committed_anchor(2);
         partial_segment.committed_capacity_bytes += RAW_STORE_PAGE_BYTES as u64;
         assert_eq!(
@@ -2175,7 +2202,13 @@ mod tests {
 
     #[cfg(feature = "raw-store-format")]
     fn tree_page(kind: RawStoreTreeKind, level: u8, entries: &[u8]) -> [u8; RAW_STORE_PAGE_BYTES] {
-        tree_page_at(kind, level, RAW_STORE_ARENA_OFFSET, None, entries)
+        tree_page_at(
+            kind,
+            level,
+            RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64,
+            None,
+            entries,
+        )
     }
 
     #[cfg(feature = "raw-store-format")]
@@ -2394,7 +2427,10 @@ mod tests {
         assert_eq!(view.level(), 0);
         assert_eq!(view.entry_count(), 2);
         assert_eq!(view.segment_generation(), 1);
-        assert_eq!(view.self_offset(), RAW_STORE_ARENA_OFFSET);
+        assert_eq!(
+            view.self_offset(),
+            RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64
+        );
         assert_eq!(view.right_sibling(), None);
         assert_eq!(view.payload(), entries);
         assert_eq!(
@@ -2438,6 +2474,32 @@ mod tests {
         assert_eq!(
             RawStoreTreePageView::parse(&bad_record, 16 * 1024 * 1024).unwrap_err(),
             RawStoreFormatError::InvalidEntryValue
+        );
+
+        let crossing_record = object_entry(
+            1,
+            RAW_STORE_ARENA_OFFSET + RAW_STORE_SEGMENT_BYTES - RAW_STORE_PAGE_BYTES as u64,
+            4096,
+        );
+        assert_eq!(
+            RawStoreTreePageView::parse(
+                &tree_page(RawStoreTreeKind::Object, 0, &crossing_record),
+                16 * 1024 * 1024,
+            )
+            .unwrap_err(),
+            RawStoreFormatError::InvalidEntryValue
+        );
+
+        let segment_header_tree = tree_page_at(
+            RawStoreTreeKind::Object,
+            0,
+            RAW_STORE_ARENA_OFFSET + RAW_STORE_SEGMENT_BYTES,
+            None,
+            &entries,
+        );
+        assert_eq!(
+            RawStoreTreePageView::parse(&segment_header_tree, 16 * 1024 * 1024).unwrap_err(),
+            RawStoreFormatError::InvalidHeader
         );
     }
 
@@ -2507,12 +2569,12 @@ mod tests {
     fn internal_page_accepts_only_bounded_nonself_children() {
         let mut entry = [0u8; 80];
         entry[8..40].fill(0x11);
-        put_u64(&mut entry, 40, RAW_STORE_ARENA_OFFSET + 0x1000);
+        put_u64(&mut entry, 40, RAW_STORE_ARENA_OFFSET + 0x2000);
         entry[48..80].fill(0x51);
         let page = tree_page(RawStoreTreeKind::Object, 1, &entry);
         RawStoreTreePageView::parse(&page, 16 * 1024 * 1024).unwrap();
 
-        put_u64(&mut entry, 40, RAW_STORE_ARENA_OFFSET);
+        put_u64(&mut entry, 40, RAW_STORE_ARENA_OFFSET + 0x1000);
         let self_child = tree_page(RawStoreTreeKind::Object, 1, &entry);
         assert_eq!(
             RawStoreTreePageView::parse(&self_child, 16 * 1024 * 1024).unwrap_err(),
@@ -2683,7 +2745,7 @@ mod tests {
     #[test]
     fn anchor_rooted_walk_closes_ranges_levels_and_leaf_siblings() {
         const CAPACITY: u64 = 16 * 1024 * 1024;
-        let root_offset = RAW_STORE_ARENA_OFFSET;
+        let root_offset = RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64;
         let first_offset = root_offset + 0x1000;
         let second_offset = root_offset + 0x2000;
         let first_entry = object_entry(1, root_offset + 0x8000, 0);
@@ -2766,7 +2828,7 @@ mod tests {
     #[test]
     fn tree_walk_rejects_alias_range_drift_and_missing_sibling() {
         const CAPACITY: u64 = 16 * 1024 * 1024;
-        let root_offset = RAW_STORE_ARENA_OFFSET;
+        let root_offset = RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64;
         let leaf_offset = root_offset + 0x1000;
         let leaf_entry = object_entry(1, root_offset + 0x8000, 0);
         let upper_entry = object_entry(2, root_offset + 0xa000, 0);

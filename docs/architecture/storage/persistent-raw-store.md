@@ -205,6 +205,11 @@ Open，下一boot按unclean recovery处理，不能伪造Closed。
 `committed_capacity_bytes`；live namespace尾部不足一个segment时保持不可分配但计入物理可见容量。增长
 只新增Free segment，不移动已有offset；shrink不支持且fail closed。
 
+每个segment第0个4 KiB页固定为generation header，只能从segment index推导，不进入普通pointer空间；
+tree、transaction、object record与allocation cursor只能使用其余255页。object record必须完整连续留在
+单一segment内。payload页保留完整4 KiB对象数据，摘要只存于object header/write-set，不以内嵌trailer
+侵占最后32 bytes。
+
 object/ref/receipt/index page均按domain与record计费。immutable object可被多个domain ref共享，但物理
 bytes只计一次SYSTEM object pool；各domain另计logical retained reference。用户UI的system/others/own
 视图由Space/Workspace服务在授权后聚合，raw store不泄漏其他domain明细。
