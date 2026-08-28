@@ -2997,6 +2997,18 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   provider target projection，故MM op4返回`Unavailable`、kernel canonical op6返回
   `UnsupportedOperation`且零副作用；下一切片必须扩展sealed import/registry并接入现有bulk
   projection/custody composite，禁止用静态resolver或caller自报地址绕过。
+- **Progress / Architecture correction（2026-08-28，sealed bulk target import）**：当前storage已直接推进为
+  `SOSMMI4`/revision 4，不保留v3 decoder。header word 4高32位增加actual bulk-profile count，root/object/page
+  之后追加16-word canonical profile record；它绑定owner root/mapping/MemoryObject、profile key/mode/budget、
+  exact Endpoint client target slot、InitialHandlePlan派生的provider root及其exact AddressSpace/layout
+  generation/LayoutWindow和完整policy-set digest；target slot是sealed HandleTable身份，不是handle record ordinal。
+  materialization source只在source lease存活期持有有界profile projection，writer从已发布object/layout事实构造
+  identity并纳入同一transfer digest；MM Candidate复制并索引这些记录，authenticated caller只能用profile key
+  解析owner/provider，不能提交任何地址或对象。codec ceiling同步为37,448 words / 299,584 bytes，actual-count
+  resident admission仍独立计算。由此“缺少provider target import”的债务已关闭；剩余阻塞是SYSTEM MM在provider
+  layout中的generation-local reservation/idempotence ledger和MemoryControl op6 composite。
+  同时纠正旧文字：op6 provisioning只发布latent provider MappingRecord reservation与Buffer，不能提前安装
+  provider PTE；owner限权与provider PTE只在后续Endpoint invocation custody事务内原子生效，否则会绕过IPC授权。
 - **Decision（2026-08-27，Native DMA/interrupt最小对象集）**：不新增DmaHandle、InterruptHandle或第二套
   event core。Device v1追加`BindDma=3`与`AcknowledgeInterrupt=4`；Bind只接受exact 40-byte control
   descriptor，其中的local BufferHandle必须解析为SYSTEM MM已经完成live pin且授予`Buffer.BindDma`的

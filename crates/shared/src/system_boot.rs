@@ -6,9 +6,10 @@
 
 #[cfg(feature = "boot-handoff")]
 use crate::boot_memory_import::{
-    BOOT_MEMORY_IMPORT_HEADER_WORDS, BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS,
-    BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS, BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS,
-    BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS, BOOT_MEMORY_IMPORT_STREAM_REVISION,
+    BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS, BOOT_MEMORY_IMPORT_HEADER_WORDS,
+    BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS, BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS,
+    BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS, BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS,
+    BOOT_MEMORY_IMPORT_STREAM_REVISION,
 };
 #[cfg(feature = "boot-handoff")]
 use crate::memory_service::{
@@ -109,6 +110,10 @@ pub const MM_BOOT_IMPORT_MAX_RESIDENT_PAGES: usize = 1024;
 #[cfg(feature = "boot-handoff")]
 pub const MM_BOOT_IMPORT_MAX_OBJECTS: usize =
     crate::boot_bundle::MAX_BOOT_ROOTS * crate::boot_root::MAX_ROOT_IMAGE_MAPPINGS;
+/// At most one ordinary bulk profile may select an initial owner mapping, so the generation-wide
+/// import ceiling is identical to the object ceiling. This is stream storage, not a Buffer quota.
+#[cfg(feature = "boot-handoff")]
+pub const MM_BOOT_IMPORT_MAX_BULK_WINDOWS: usize = MM_BOOT_IMPORT_MAX_OBJECTS;
 /// Current closed-world SYSTEM MM budget for all post-import runtime layout reservations across
 /// all live AddressSpaces and purposes (Device, MM-backed Buffer, future typed shared windows).
 /// This is a package/BootGeneration mechanism profile, not a Native ABI promise.
@@ -126,7 +131,9 @@ pub const MM_BOOT_IMPORT_MAX_WORDS: usize = BOOT_MEMORY_IMPORT_HEADER_WORDS
     + MM_BOOT_IMPORT_MAX_OBJECTS
         * (BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS)
     + MM_BOOT_IMPORT_MAX_RESIDENT_PAGES
-        * (BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS);
+        * (BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS)
+    + MM_BOOT_IMPORT_MAX_BULK_WINDOWS
+        * (BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS);
 #[cfg(feature = "boot-handoff")]
 pub const MM_BOOT_IMPORT_MAX_BYTES: usize = MM_BOOT_IMPORT_MAX_WORDS * core::mem::size_of::<u64>();
 
@@ -641,8 +648,9 @@ mod tests {
         assert_eq!(MM_SYSTEM_MEMORY_PROVIDER_RIGHTS, (1 << 2) | (1 << 3));
         assert_ne!(MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS, 0);
         assert_eq!(MM_BOOT_IMPORT_MAX_OBJECTS, 128);
-        assert_eq!(MM_BOOT_IMPORT_MAX_WORDS, 35_016);
-        assert_eq!(MM_BOOT_IMPORT_MAX_BYTES, 280_128);
+        assert_eq!(MM_BOOT_IMPORT_MAX_BULK_WINDOWS, 128);
+        assert_eq!(MM_BOOT_IMPORT_MAX_WORDS, 37_448);
+        assert_eq!(MM_BOOT_IMPORT_MAX_BYTES, 299_584);
         assert_eq!(MM_RUNTIME_LAYOUT_MAX_RESERVATIONS, 32);
         assert_eq!(MM_LAYOUT_REGIONS_PER_ROOT, 40);
     }

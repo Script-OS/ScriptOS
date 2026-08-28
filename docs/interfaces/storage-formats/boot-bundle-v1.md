@@ -500,12 +500,15 @@ root/plan/package/handle digest联合
 
 ordinary bulk同样不增加BootObject或InitialHandle source kind。machine-owned
 `MachineBulkBufferWindowProfile`按nonzero `BulkBufferProfileKey`固定owner完整`ZeroedPrivate` mapping、
-page count、同root InitialHandlePlan中的exact Endpoint client index、`ReadBorrowed`或
+page count、同root InitialHandlePlan中的exact Endpoint client target slot、`ReadBorrowed`或
 `WriteTransferred` mode以及Buffer budget/deadline。owner mapping必须满足与DMA window相同的整页RW+NX、
 零source、非stack/TLS/startup/env条件，且不能与DMA或另一bulk profile复用；client必须是Invoke-only、
 nondelegated、非SystemMemory的EndpointClient，并通过通用Endpoint graph证明唯一provider和StartAfter
-ancestry。PM与SYSTEM MM不能持有bulk profile；普通root无需Device。完整集合只存在于受信machine policy，
-blueprint仅保存count与`ScriptOS BulkBufferWindowPolicy v1` digest。任何磁盘字段、caller payload或
+ancestry。这里的target slot是进程sealed HandleTable中的本地身份，不是handle record ordinal；稀疏
+InitialHandlePlan仍必须按slot解析。PM与SYSTEM MM不能持有bulk profile；普通root无需Device。完整集合只
+来自受信machine policy，blueprint仅保存count与`ScriptOS BulkBufferWindowPolicy v1` digest；在source lease
+存活期，materialization transaction可把该已验证投影封入`SOSMMI4`，供SYSTEM MM closure后恢复target。
+任何磁盘字段、caller payload或
 SystemMemory request都不能提交provider Process/AddressSpace、GVA、mode、rights或profile bytes。
 
 #### 2.8.1 machine grant proof 与 exact-or-reject

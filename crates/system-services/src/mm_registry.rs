@@ -7,11 +7,13 @@
 use layout_core::{LayoutError, LayoutGenerator, PlacedRegion, RegionKind, VirtualLayoutRegistry};
 use shared::{
     boot_memory_import::{
-        BootMemoryImportIdentity, BootMemoryImportObjectRecord, BootMemoryImportPageRecord,
-        BootMemoryImportRootRecord, BootMemoryImportStreamHeader, BootMemoryImportStreamView,
+        BootMemoryImportBulkWindowRecord, BootMemoryImportIdentity, BootMemoryImportObjectRecord,
+        BootMemoryImportPageRecord, BootMemoryImportRootRecord, BootMemoryImportStreamHeader,
+        BootMemoryImportStreamView,
     },
     kernel_abi::{
-        ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind, VirtualLayoutReservationId,
+        BulkBufferProfileKey, ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind,
+        VirtualLayoutReservationId,
     },
     memory_service::{MmDeviceLayoutSpec, MmSystemMemoryRequestId},
     system_boot::{MM_LAYOUT_REGIONS_PER_ROOT, MM_RUNTIME_LAYOUT_MAX_RESERVATIONS},
@@ -68,6 +70,30 @@ pub struct MmSystemMemoryRequester {
     root_role: u64,
     workspace: u64,
     package_instance: u64,
+}
+
+/// Exact active-registry projection selected by one authenticated AcquireBulk request. It carries
+/// no reservation, Buffer or mapping authority; SYSTEM MM must still choose provider placement
+/// and present the complete tuple to MemoryControl.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MmBulkBufferWindowTarget {
+    requester: MmSystemMemoryRequester,
+    owner_address_space: BootMemoryImportIdentity,
+    profile: BootMemoryImportBulkWindowRecord,
+}
+
+impl MmBulkBufferWindowTarget {
+    pub const fn requester(self) -> MmSystemMemoryRequester {
+        self.requester
+    }
+
+    pub const fn owner_address_space(self) -> BootMemoryImportIdentity {
+        self.owner_address_space
+    }
+
+    pub const fn profile(self) -> BootMemoryImportBulkWindowRecord {
+        self.profile
+    }
 }
 
 impl MmSystemMemoryRequester {
@@ -312,6 +338,7 @@ pub struct MmBootRegistry<const ROOTS: usize, const OBJECTS: usize, const PAGES:
     roots: [Option<BootMemoryImportRootRecord>; ROOTS],
     objects: [Option<BootMemoryImportObjectRecord>; OBJECTS],
     pages: [Option<BootMemoryImportPageRecord>; PAGES],
+    bulk_windows: [Option<BootMemoryImportBulkWindowRecord>; OBJECTS],
     layouts: [Option<MmAddressSpaceLayout>; ROOTS],
     runtime_layouts: [MmRuntimeLayoutSlot; MM_RUNTIME_LAYOUT_MAX_RESERVATIONS],
     last_runtime_releases: [Option<MmRuntimeLayoutReservation>; MM_RUNTIME_LAYOUT_MAX_RESERVATIONS],
@@ -328,6 +355,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             roots: [None; ROOTS],
             objects: [None; OBJECTS],
             pages: [None; PAGES],
+            bulk_windows: [None; OBJECTS],
             layouts: [const { None }; ROOTS],
             runtime_layouts: [MmRuntimeLayoutSlot::fresh(); MM_RUNTIME_LAYOUT_MAX_RESERVATIONS],
             last_runtime_releases: [None; MM_RUNTIME_LAYOUT_MAX_RESERVATIONS],
@@ -351,7 +379,12 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         let root_count = header.root_count as usize;
         let object_count = header.object_count as usize;
         let page_count = header.resident_page_count as usize;
-        if root_count > ROOTS || object_count > OBJECTS || page_count > PAGES {
+        let bulk_window_count = header.bulk_buffer_window_count as usize;
+        if root_count > ROOTS
+            || object_count > OBJECTS
+            || page_count > PAGES
+            || bulk_window_count > OBJECTS
+        {
             return Err(MmBootRegistryError::CapacityExceeded);
         }
 
@@ -365,6 +398,10 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         }
         for index in 0..page_count {
             view.page_record(index)
+                .ok_or(MmBootRegistryError::InvalidRecord)?;
+        }
+        for index in 0..bulk_window_count {
+            view.bulk_window_record(index)
                 .ok_or(MmBootRegistryError::InvalidRecord)?;
         }
         for root_index in 0..root_count {
@@ -401,6 +438,17 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             *slot = Some(
                 view.page_record(index)
                     .expect("preflight fixed the complete page prefix"),
+            );
+        }
+        for (index, slot) in self
+            .bulk_windows
+            .iter_mut()
+            .enumerate()
+            .take(bulk_window_count)
+        {
+            *slot = Some(
+                view.bulk_window_record(index)
+                    .expect("preflight fixed the complete bulk-window prefix"),
             );
         }
         for (root_index, slot) in self.layouts.iter_mut().enumerate().take(root_count) {
@@ -464,6 +512,12 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             .and_then(|_| self.pages.get(index).copied().flatten())
     }
 
+    pub fn bulk_window(&self, index: usize) -> Option<BootMemoryImportBulkWindowRecord> {
+        self.header
+            .filter(|header| index < header.bulk_buffer_window_count as usize)
+            .and_then(|_| self.bulk_windows.get(index).copied().flatten())
+    }
+
     pub fn layout(&self, root_index: usize) -> Option<&MmAddressSpaceLayout> {
         self.header
             .filter(|header| root_index < header.root_count as usize)
@@ -480,7 +534,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         if self.phase != MmBootRegistryPhase::Active {
             return Err(MmRuntimeLayoutError::NotActive);
         }
-        let (layout_index, requester) = self.resolve_device_layout_requester(caller)?;
+        let (layout_index, requester) = self.resolve_requester(caller)?;
         let address_space = self
             .layouts
             .get(layout_index)
@@ -488,6 +542,49 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             .ok_or(MmRuntimeLayoutError::WrongPhase)?
             .address_space;
         Ok((requester, address_space))
+    }
+
+    /// Resolve one bulk profile exclusively from the authenticated caller root and its opaque
+    /// machine profile key. The request cannot select either AddressSpace, owner object or
+    /// provider root.
+    pub fn bulk_buffer_window_target(
+        &self,
+        caller: ReceivedCallerIdentity,
+        profile_key: BulkBufferProfileKey,
+    ) -> Result<MmBulkBufferWindowTarget, MmRuntimeLayoutError> {
+        if self.phase != MmBootRegistryPhase::Active {
+            return Err(MmRuntimeLayoutError::NotActive);
+        }
+        let (layout_index, requester) = self.resolve_requester(caller)?;
+        let owner_layout = self.layouts[layout_index]
+            .as_ref()
+            .ok_or(MmRuntimeLayoutError::WrongPhase)?;
+        let mut matched = None;
+        for profile in self
+            .bulk_windows
+            .iter()
+            .take(
+                self.header
+                    .ok_or(MmRuntimeLayoutError::NotActive)?
+                    .bulk_buffer_window_count as usize,
+            )
+            .copied()
+            .flatten()
+        {
+            if profile.owner_root_index != owner_layout.root_index
+                || profile.profile_key != profile_key.raw()
+            {
+                continue;
+            }
+            if matched.replace(profile).is_some() {
+                return Err(MmRuntimeLayoutError::WrongPhase);
+            }
+        }
+        Ok(MmBulkBufferWindowTarget {
+            requester,
+            owner_address_space: owner_layout.address_space,
+            profile: matched.ok_or(MmRuntimeLayoutError::InvalidRequest)?,
+        })
     }
 
     /// Admit or recover one direct authenticated ReserveDeviceLayout request.
@@ -505,7 +602,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         if self.phase != MmBootRegistryPhase::Active {
             return Err(MmRuntimeLayoutError::NotActive);
         }
-        let (layout_index, requester) = self.resolve_device_layout_requester(caller)?;
+        let (layout_index, requester) = self.resolve_requester(caller)?;
         let header = self
             .header
             .expect("an Active registry always retains its import header");
@@ -685,7 +782,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         if self.phase != MmBootRegistryPhase::Active {
             return Err(MmRuntimeLayoutError::NotActive);
         }
-        let (layout_index, requester) = self.resolve_device_layout_requester(caller)?;
+        let (layout_index, requester) = self.resolve_requester(caller)?;
         let target_address_space = self.layouts[layout_index]
             .as_ref()
             .expect("the authenticated root layout must exist")
@@ -832,7 +929,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
         if self.phase != MmBootRegistryPhase::Active {
             return Err(MmRuntimeLayoutError::NotActive);
         }
-        let (layout_index, requester) = self.resolve_device_layout_requester(caller)?;
+        let (layout_index, requester) = self.resolve_requester(caller)?;
         let target_address_space = self.layouts[layout_index]
             .as_ref()
             .expect("the authenticated root layout must exist")
@@ -890,7 +987,7 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
 
     /// Resolve one direct boot driver solely from kernel-minted Receive facts and the active import
     /// registry. Any mismatch fails closed; no request payload selector participates in this step.
-    fn resolve_device_layout_requester(
+    fn resolve_requester(
         &self,
         caller: ReceivedCallerIdentity,
     ) -> Result<(usize, MmSystemMemoryRequester), MmRuntimeLayoutError> {
@@ -1082,10 +1179,11 @@ mod tests {
     use shared::{
         boot_memory_import::{
             compute_transfer_digest, expected_stream_words, BootMemoryImportIdentity,
-            BootMemoryImportStreamView, BOOT_MEMORY_IMPORT_HEADER_WORDS,
-            BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS, BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS,
-            BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS, BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS,
-            BOOT_MEMORY_IMPORT_STREAM_MAGIC, BOOT_MEMORY_IMPORT_STREAM_REVISION,
+            BootMemoryImportStreamView, BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS,
+            BOOT_MEMORY_IMPORT_HEADER_WORDS, BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS,
+            BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS, BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS,
+            BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS, BOOT_MEMORY_IMPORT_STREAM_MAGIC,
+            BOOT_MEMORY_IMPORT_STREAM_REVISION,
         },
         system_boot::MM_BOOT_IMPORT_MAX_BYTES,
     };
@@ -1095,6 +1193,7 @@ mod tests {
     const ROOT_TAG: u64 = 1;
     const OBJECT_TAG: u64 = 2;
     const PAGE_TAG: u64 = 3;
+    const BULK_TAG: u64 = 4;
 
     fn driver_caller() -> ReceivedCallerIdentity {
         ReceivedCallerIdentity {
@@ -1444,6 +1543,60 @@ mod tests {
     }
 
     #[test]
+    fn bulk_target_derives_both_address_spaces_from_the_sealed_registry() {
+        let mut registry = MmBootRegistry::<2, 2, 2>::new();
+        registry
+            .stage(BootMemoryImportStreamView::parse(&bulk_fixture()).unwrap())
+            .unwrap();
+        assert_eq!(registry.bulk_window(0).unwrap().profile_key, 17);
+        registry.mark_ready().unwrap();
+        let caller = ReceivedCallerIdentity {
+            subject_role: 3,
+            ..driver_caller()
+        };
+        let target = registry
+            .bulk_buffer_window_target(caller, BulkBufferProfileKey::new(17).unwrap())
+            .unwrap();
+        assert_eq!(
+            target.owner_address_space(),
+            BootMemoryImportIdentity {
+                slot: 4,
+                generation: 1
+            }
+        );
+        assert_eq!(
+            target.profile().owner_object,
+            BootMemoryImportIdentity {
+                slot: 1,
+                generation: 1
+            }
+        );
+        assert_eq!(
+            target.profile().provider_address_space,
+            BootMemoryImportIdentity {
+                slot: 3,
+                generation: 1
+            }
+        );
+        assert_eq!(target.profile().endpoint_client_slot, 1);
+        assert_eq!(target.requester().root_role(), 3);
+        assert_eq!(
+            registry.bulk_buffer_window_target(caller, BulkBufferProfileKey::new(18).unwrap(),),
+            Err(MmRuntimeLayoutError::InvalidRequest)
+        );
+        assert_eq!(
+            registry.bulk_buffer_window_target(
+                ReceivedCallerIdentity {
+                    workspace_id: 4,
+                    ..caller
+                },
+                BulkBufferProfileKey::new(17).unwrap(),
+            ),
+            Err(MmRuntimeLayoutError::UnauthorizedCaller)
+        );
+    }
+
+    #[test]
     fn runtime_reservation_budget_is_generation_wide() {
         let caller = driver_caller();
         let mut registry = MmBootRegistry::<1, 1, 1>::new();
@@ -1479,7 +1632,7 @@ mod tests {
     }
 
     fn fixture() -> std::vec::Vec<u64> {
-        let logical_words = expected_stream_words(1, 1, 1).unwrap();
+        let logical_words = expected_stream_words(1, 1, 1, 0).unwrap();
         let mut words = std::vec![0u64; logical_words];
         words[0] = BOOT_MEMORY_IMPORT_STREAM_MAGIC;
         words[1] = BOOT_MEMORY_IMPORT_STREAM_REVISION as u64;
@@ -1499,6 +1652,7 @@ mod tests {
             &mut words,
             root_start,
             ROOT_TAG,
+            0,
             BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS,
         );
         let root = &mut words[root_start + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
@@ -1522,6 +1676,7 @@ mod tests {
             &mut words,
             object_start,
             OBJECT_TAG,
+            0,
             BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS,
         );
         let object = &mut words[object_start + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
@@ -1559,6 +1714,7 @@ mod tests {
             &mut words,
             page_start,
             PAGE_TAG,
+            0,
             BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS,
         );
         let page = &mut words[page_start + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS..];
@@ -1576,8 +1732,152 @@ mod tests {
         words
     }
 
-    fn put_record_header(words: &mut [u64], start: usize, tag: u64, payload_words: usize) {
+    fn bulk_fixture() -> std::vec::Vec<u64> {
+        let baseline = fixture();
+        let baseline_view = BootMemoryImportStreamView::parse(&baseline).unwrap();
+        let mut root_template = [0u64; BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS];
+        root_template.copy_from_slice(baseline_view.root_payload(0).unwrap());
+        let mut object_template = [0u64; BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS];
+        object_template.copy_from_slice(baseline_view.object_payload(0).unwrap());
+        let mut page_template = [0u64; BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS];
+        page_template.copy_from_slice(baseline_view.page_payload(0).unwrap());
+
+        let logical_words = expected_stream_words(2, 2, 2, 1).unwrap();
+        let mut words = std::vec![0u64; logical_words];
+        words[0] = BOOT_MEMORY_IMPORT_STREAM_MAGIC;
+        words[1] = BOOT_MEMORY_IMPORT_STREAM_REVISION as u64;
+        words[2] = logical_words as u64;
+        words[3] = pack(2, 2);
+        words[4] = pack(2, 1);
+        words[5] = 7;
+        words[6] = 9;
+        put_digest(&mut words, 7, [0x11; 32]);
+        words[11] = pack(2, 1);
+        words[12] = 3;
+        words[13] = 3;
+        put_digest(&mut words, 14, [0x22; 32]);
+
+        let root_words =
+            BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS;
+        for index in 0..2 {
+            let start = BOOT_MEMORY_IMPORT_HEADER_WORDS + index * root_words;
+            put_record_header(
+                &mut words,
+                start,
+                ROOT_TAG,
+                index,
+                BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS,
+            );
+            let root =
+                &mut words[start + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS..start + root_words];
+            root.copy_from_slice(&root_template);
+            if index == 1 {
+                root[0] = pack(1, 0);
+                root[1] = 3;
+                root[2] = pack(4, 1);
+                root[4] = 0x1_0000;
+                root[5] = 0x4000_0000;
+                put_digest(root, 6, [0x63; 32]);
+                root[10] = 2;
+                root[11] = pack(1, 1);
+                put_digest(root, 12, [0x64; 32]);
+            }
+        }
+
+        let object_words =
+            BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS;
+        let objects_start = BOOT_MEMORY_IMPORT_HEADER_WORDS + 2 * root_words;
+        for index in 0..2 {
+            let start = objects_start + index * object_words;
+            put_record_header(
+                &mut words,
+                start,
+                OBJECT_TAG,
+                index,
+                BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS,
+            );
+            let object =
+                &mut words[start + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS..start + object_words];
+            object.copy_from_slice(&object_template);
+            if index == 1 {
+                object[1] = pack(1, 0);
+                object[2] = pack(1, 1);
+                object[3] = 2;
+                object[5] = 2;
+                object[9] = 3;
+                object[14] = 0x1_0000;
+                object[26] = 2;
+                object[28] = pack(1, 1);
+                object[31] = 2;
+                object[35] = 3;
+                object[39] = 0x1_0000;
+                object[45] = pack(4, 1);
+            }
+        }
+
+        let page_words =
+            BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS;
+        let pages_start = objects_start + 2 * object_words;
+        for index in 0..2 {
+            let start = pages_start + index * page_words;
+            put_record_header(
+                &mut words,
+                start,
+                PAGE_TAG,
+                index,
+                BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS,
+            );
+            let page =
+                &mut words[start + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS..start + page_words];
+            page.copy_from_slice(&page_template);
+            if index == 1 {
+                page[0] = pack(1, 0);
+                page[2] = 0x1_0000;
+                page[5] = pack(1, 0);
+                page[7] = pack(1, 1);
+                page[8] = 73;
+                page[9] = 74;
+                put_digest(page, 10, [0x75; 32]);
+            }
+        }
+
+        let bulk_start = pages_start + 2 * page_words;
+        put_record_header(
+            &mut words,
+            bulk_start,
+            BULK_TAG,
+            0,
+            BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS,
+        );
+        let bulk = &mut words[bulk_start + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS..];
+        bulk[0] = pack(1, 0);
+        bulk[1] = 17;
+        bulk[2] = pack(0, 1);
+        bulk[3] = 1 | (1 << 32);
+        bulk[4] = 8;
+        bulk[5] = 100;
+        bulk[6] = 2;
+        bulk[7] = pack(1, 1);
+        bulk[8] = pack(3, 1);
+        bulk[9] = 1;
+        bulk[10] = 0x4000;
+        bulk[11] = 0x4000_0000;
+        put_digest(bulk, 12, [0x81; 32]);
+
+        let transfer = compute_transfer_digest(&words);
+        put_digest(&mut words, 18, transfer);
+        words
+    }
+
+    fn put_record_header(
+        words: &mut [u64],
+        start: usize,
+        tag: u64,
+        ordinal: usize,
+        payload_words: usize,
+    ) {
         words[start] = tag;
+        words[start + 1] = ordinal as u64;
         words[start + 2] = payload_words as u64;
     }
 

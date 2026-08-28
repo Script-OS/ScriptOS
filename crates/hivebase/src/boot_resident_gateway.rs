@@ -978,6 +978,7 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
         let root_count = packed_counts as u32 as usize;
         let object_count = (packed_counts >> 32) as u32 as usize;
         let resident_page_count = packed_pages as u32 as usize;
+        let bulk_buffer_window_count = (packed_pages >> 32) as u32 as usize;
         let generation = data.read_resident_word(first_slot, 5)?;
         let source_lease_epoch = data.read_resident_word(first_slot, 6)?;
         let mut bundle_digest = [0u8; 32];
@@ -999,9 +1000,12 @@ impl<const SLOTS: usize> BootResidentOperationLedger<SLOTS> {
         if magic != BOOT_MEMORY_IMPORT_STREAM_MAGIC
             || revision_flags as u32 != BOOT_MEMORY_IMPORT_STREAM_REVISION
             || (revision_flags >> 32) as u32 != BOOT_MEMORY_IMPORT_STREAM_FLAGS
-            || packed_pages >> 32 != 0
-            || expected_stream_words(root_count, object_count, resident_page_count)
-                != Some(logical_words)
+            || expected_stream_words(
+                root_count,
+                object_count,
+                resident_page_count,
+                bulk_buffer_window_count,
+            ) != Some(logical_words)
             || generation != binding.boot_generation
             || source_lease_epoch != binding.source_lease_epoch
             || bundle_digest != binding.bundle_digest
@@ -1751,7 +1755,7 @@ mod tests {
     }
 
     fn one_page_stream() -> (std::vec::Vec<u64>, [u8; 32]) {
-        let word_count = expected_stream_words(1, 1, 1).unwrap();
+        let word_count = expected_stream_words(1, 1, 1, 0).unwrap();
         let mut words = vec![0u64; word_count];
         words[0] = BOOT_MEMORY_IMPORT_STREAM_MAGIC;
         words[1] = u64::from(BOOT_MEMORY_IMPORT_STREAM_REVISION);

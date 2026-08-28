@@ -783,10 +783,11 @@ attachment，但两个operation不能互换：bulk结果只带profile规定的`B
 规则相同。
 
 每个bulk key由同root的`MachineBulkBufferWindowProfile`固定owner完整`ZeroedPrivate` mapping index、
-page count、InitialHandlePlan中的exact Endpoint client index、`ReadBorrowed`或`WriteTransferred`、
+page count、InitialHandlePlan中的exact Endpoint client target slot、`ReadBorrowed`或`WriteTransferred`、
 Buffer operation budget/deadline。owner mapping必须整页、RW+NX、无source、非stack/TLS/startup/env且被
 profile完整覆盖；Endpoint client必须指向StartAfter ancestry中的唯一provider。caller不能提交provider、
-GVA、page list、access mode或workspace。
+GVA、page list、access mode或workspace。target slot是进程sealed HandleTable中的本地身份，不是
+InitialHandlePlan record ordinal；handle intent可以稀疏占槽，任何把ordinal当slot的实现都必须拒绝。
 
 MM从active import registry解析owner Process/AddressSpace/MappingRecord与client Endpoint，再从live
 provider Process/AddressSpace选择随机runtime projection，建立同一MemoryObject window的exact provider
@@ -886,7 +887,9 @@ boot source kind属于独立storage revision，不能与HandleType数值互换�
 Endpoint client及唯一provider，再在provider LayoutWindow中选择并封存一个runtime
 `VirtualLayoutReservationId + GVA`。它随后向MemoryControl提交owner AS/Process、request/profile key和这组
 provider reservation/GVA；kernel重新派生provider identity、长度、mode与rights，联合resident、layout、
-PTE、Endpoint generation和Buffer custody后一次发布。调用应用仍只向SystemMemory提交request id/profile
+Endpoint generation和Buffer custody后一次发布latent provider MappingRecord reservation与普通Buffer。
+provider PTE不能在provisioning时提前出现；只有后续exact Endpoint invocation的custody事务才按mode同步限制
+owner并临时发布provider PTE。调用应用仍只向SystemMemory提交request id/profile
 key，不能观察或指定provider projection。相同请求只恢复首次projection和Buffer；SYSTEM MM回复丢失时
 不得换reservation/GVA。缺少sealed target projection import时整条操作fail closed，不能让kernel静态表、
 普通IPC descriptor或调用者自报字段成为兼容旁路。
@@ -1032,7 +1035,7 @@ handoff并重查 window binding；完全相同的调用等值返回同一描述�
 BootWired scratch 校验 header/records/digest，并构造自己的最终 private candidate registry；不再为
 serialized maximum 固定预留整份 286,736-byte `.bss`。
 
-canonical stream 由 explicit little-endian `u64` header/root/object/page records 构成，record ordinal
+canonical stream 由 explicit little-endian `u64` header/root/object/page/bulk-profile records 构成，record ordinal
 分别按 root index、object slot、resident journal index 递增。它覆盖 actual namespace high-water、
 pre-seal root role/AddressSpace/semantic placement、MemoryObject/MappingRecord 与 resident/content/policy/
 seal/accounting facts；完整InitialLayoutSeal、StartFact、InitialHandleTable与handoff identity属于late-bound
@@ -1040,9 +1043,9 @@ authority fact，不进入bytes。所有 reserved/padding 必须为零。`transf
 做域分离 BLAKE3-256。stream 只给 generation-qualified locator，不给 GPA/HPA/PTE pointer/backing/
 rollback authority；也不含尚未发生的 ready-contract/import-operation digest。
 
-当前唯一storage revision是`SOSMMI3\0`/revision 3，不接受旧revision，也不保留兼容decoder。header固定
-24 words；每条record先放`(tag, ordinal, payload_words)`三个words，随后root/object/page payload分别固定
-16/52/24 words。header依次绑定logical word count、actual root/object/resident count、BootGeneration、
+当前唯一storage revision是`SOSMMI4\0`/revision 4，不接受旧revision，也不保留兼容decoder。header固定
+24 words；每条record先放`(tag, ordinal, payload_words)`三个words，随后root/object/page/bulk-profile payload分别固定
+16/52/24/16 words。header依次绑定logical word count、actual root/object/resident/bulk-profile count、BootGeneration、
 source lease epoch、bundle digest、object slot next/high-water、next MappingId、next SecurityScopeId、registry
 digest与transfer digest；words 22–23必须为零。root payload绑定canonical root index/role、exact AddressSpace、
 layout generation、唯一LayoutWindow、semantic placement digest、SecurityScope、连续object slot range与object-set digest。object payload同时编码
@@ -1052,9 +1055,15 @@ source，以及MappingRecord的binding/population/content-seal/AddressSpace；pa
 page payload绑定root/mapping/page ordinal、GVA、boot resident identity、ResidentPageId、backing/content operation、
 content digest、source/seal epoch及zero/copy-private/copy-sealed policy；word 23保留且必须为零。所有packed
 identity均为`low32=slot/index, high32=generation/index`的字段特定解释，不能把一个packed word跨字段复用。
+bulk-profile payload按`(owner root, profile key)`排序，保存语义门已经接受的owner mapping/profile/mode/budget、
+exact Endpoint client target slot、由同一InitialHandlePlan派生的provider root，以及双方exact
+MemoryObject/AddressSpace/layout generation/LayoutWindow；target slot不得被record ordinal替代；
+每条记录还绑定该owner root完整policy-set digest。它只是generation-qualified projection，不是Buffer、mapping或
+Endpoint capability；SYSTEM MM和kernel仍须在op6短事务中重查live对象及Endpoint generation。
 
-closed-world codec最大profile是16 roots、128 objects、1024 resident page records，因此序列化上限只能按schema公式
-`24 + 16*(3+16) + 128*(3+52) + 1024*(3+24)`得到35,016 words，即280,128 bytes；这是SYSTEM MM
+closed-world codec最大profile是16 roots、128 objects、1024 resident page records和128 bulk-profile records，
+因此序列化上限只能按schema公式
+`24 + 16*(3+16) + 128*(3+52) + 1024*(3+24) + 128*(3+16)`得到37,448 words，即299,584 bytes；这是SYSTEM MM
 package可解析的codec ceiling，不是当前M1物理并发承诺，也不是Native ABI。BootGeneration admission还必须
 以本代actual counts重算transport页数并与semantic pages共同满足上述1024 resident/leaf ceiling。实际window只按本代actual count
 取exact bytes，再向上页对齐映射；尾页exact bytes之后必须全零。kernel writer与MM parser都使用shared

@@ -19,10 +19,12 @@ use core::mem::MaybeUninit;
 use shared::{
     boot_bundle::MAX_BOOT_ROOTS,
     boot_memory_import::{
-        expected_stream_words, BootMemoryImportTransferHasher, BOOT_MEMORY_IMPORT_HEADER_WORDS,
-        BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS, BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS,
-        BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS, BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS,
-        BOOT_MEMORY_IMPORT_STREAM_MAGIC, BOOT_MEMORY_IMPORT_STREAM_REVISION,
+        expected_stream_words, BootMemoryImportBulkWindowRecord, BootMemoryImportIdentity,
+        BootMemoryImportTransferHasher, BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS,
+        BOOT_MEMORY_IMPORT_HEADER_WORDS, BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS,
+        BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS, BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS,
+        BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS, BOOT_MEMORY_IMPORT_STREAM_MAGIC,
+        BOOT_MEMORY_IMPORT_STREAM_REVISION,
     },
     boot_root::{
         BootHandleSourceKind, InitialHandleIntent, RootImageMappingKind,
@@ -108,9 +110,15 @@ pub(crate) fn validate_production_resident_budget(
     root_count: usize,
     object_count: usize,
     semantic_pages: usize,
+    bulk_buffer_window_count: usize,
 ) -> Result<usize, BootMaterializerError> {
-    let stream_words = expected_stream_words(root_count, object_count, semantic_pages)
-        .ok_or(BootMaterializerError::CapacityExceeded)?;
+    let stream_words = expected_stream_words(
+        root_count,
+        object_count,
+        semantic_pages,
+        bulk_buffer_window_count,
+    )
+    .ok_or(BootMaterializerError::CapacityExceeded)?;
     let stream_bytes = stream_words
         .checked_mul(core::mem::size_of::<u64>())
         .ok_or(BootMaterializerError::CapacityExceeded)?;
@@ -722,6 +730,7 @@ pub(crate) struct BootMemorySubstrateStream<'a> {
     page_locations: &'a [Option<BootPageLocation>],
     live_page_facts: &'a [Option<BootResidentPageFact>],
     content_policies: &'a [Option<BootResidentContentPolicy>],
+    bulk_windows: &'a [Option<BootMemoryImportBulkWindowRecord>],
 }
 
 impl BootMemorySubstrateStream<'_> {
@@ -735,6 +744,10 @@ impl BootMemorySubstrateStream<'_> {
 
     pub(crate) const fn resident_page_count(&self) -> usize {
         self.live_page_facts.len()
+    }
+
+    pub(crate) const fn bulk_buffer_window_count(&self) -> usize {
+        self.bulk_windows.len()
     }
 
     pub(crate) fn root(&self, index: usize) -> Option<BootMemoryImportRoot> {
@@ -761,11 +774,16 @@ impl BootMemorySubstrateStream<'_> {
         })
     }
 
+    pub(crate) fn bulk_window(&self, index: usize) -> Option<BootMemoryImportBulkWindowRecord> {
+        self.bulk_windows.get(index).copied().flatten()
+    }
+
     fn stream_word_count(&self) -> Result<usize, BootMaterializerError> {
         expected_stream_words(
             self.root_count(),
             self.object_count(),
             self.resident_page_count(),
+            self.bulk_buffer_window_count(),
         )
         .ok_or(BootMaterializerError::CapacityExceeded)
     }
@@ -822,14 +840,33 @@ impl BootMemorySubstrateStream<'_> {
         let page_record_words =
             BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS;
         let relative = relative - objects_words;
-        let ordinal = relative / page_record_words;
-        let field = relative % page_record_words;
+        let pages_words = self
+            .resident_page_count()
+            .checked_mul(page_record_words)
+            .ok_or(BootMaterializerError::CapacityExceeded)?;
+        if relative < pages_words {
+            let ordinal = relative / page_record_words;
+            let field = relative % page_record_words;
+            return encode_stream_record_word(
+                3,
+                ordinal,
+                BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS,
+                field,
+                |payload| encode_boot_memory_import_page(self.page(ordinal), payload),
+            );
+        }
+
+        let relative = relative - pages_words;
+        let bulk_record_words =
+            BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS;
+        let ordinal = relative / bulk_record_words;
+        let field = relative % bulk_record_words;
         encode_stream_record_word(
-            3,
+            4,
             ordinal,
-            BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS,
+            BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS,
             field,
-            |payload| encode_boot_memory_import_page(self.page(ordinal), payload),
+            |payload| encode_boot_memory_import_bulk_window(self.bulk_window(ordinal), payload),
         )
     }
 
@@ -854,6 +891,7 @@ pub(crate) struct BootMemoryImportCommitRequest {
     root_count: u32,
     object_count: u32,
     resident_page_count: u32,
+    bulk_buffer_window_count: u32,
 }
 
 impl BootMemoryImportCommitRequest {
@@ -871,6 +909,10 @@ impl BootMemoryImportCommitRequest {
 
     pub(crate) const fn resident_page_count(self) -> u32 {
         self.resident_page_count
+    }
+
+    pub(crate) const fn bulk_buffer_window_count(self) -> u32 {
+        self.bulk_buffer_window_count
     }
 }
 
@@ -988,6 +1030,8 @@ pub(crate) struct BootRootMaterializer<
     endpoint_count: usize,
     object_registry_receipt: Option<BootObjectRegistryReceipt>,
     objects: [Option<BootMemoryObjectRecord>; OBJECTS],
+    bulk_windows: [Option<BootMemoryImportBulkWindowRecord>; OBJECTS],
+    bulk_window_count: usize,
     root_scopes: [Option<SecurityScopeId>; MAX_BOOT_ROOTS],
     root_receipts: [Option<BootRootObjectReceipt>; MAX_BOOT_ROOTS],
     object_count: usize,
@@ -1124,6 +1168,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             core::ptr::addr_of_mut!((*this).endpoint_count).write(0);
             core::ptr::addr_of_mut!((*this).object_registry_receipt).write(None);
             core::ptr::addr_of_mut!((*this).objects).write([None; OBJECTS]);
+            core::ptr::addr_of_mut!((*this).bulk_windows).write([None; OBJECTS]);
+            core::ptr::addr_of_mut!((*this).bulk_window_count).write(0);
             core::ptr::addr_of_mut!((*this).root_scopes).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_receipts).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).object_count).write(0);
@@ -2112,6 +2158,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const ATTACHMENTS: usize,
     >(
         &mut self,
+        transaction: &BootGenerationMaterialization<'_, '_>,
         lifecycle: &mut StartCommitAuthority<
             PROCESSES,
             THREADS,
@@ -2128,6 +2175,10 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         if self.phase != BootMaterializerPhase::PagesPublished {
             return Err(BootMaterializerError::WrongPhase);
         }
+        self.require_transaction(transaction)?;
+        if self.import_build_cursor == BootImportBuildCursor::Inactive {
+            self.capture_bulk_window_profiles(transaction)?;
+        }
         let (roots, registry, transfer_digest) = self.preflight_import_substrate()?;
         let root_count = self.blueprint.root_count as usize;
         let substrate = BootMemorySubstrateStream {
@@ -2143,6 +2194,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             page_locations: &self.page_locations[..self.reserved_page_count],
             live_page_facts: &self.live_page_facts[..self.reserved_page_count],
             content_policies: &self.content_policies[..self.reserved_page_count],
+            bulk_windows: &self.bulk_windows[..self.bulk_window_count],
         };
 
         if self.import_build_cursor == BootImportBuildCursor::Inactive {
@@ -4308,6 +4360,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             object_count: registry.object_count(),
             resident_page_count: u32::try_from(self.reserved_page_count)
                 .map_err(|_| BootMaterializerError::CapacityExceeded)?,
+            bulk_buffer_window_count: u32::try_from(self.bulk_window_count)
+                .map_err(|_| BootMaterializerError::CapacityExceeded)?,
         };
         if let Some(prepared) = self.prepared_mm_import.as_ref() {
             if prepared.request() != request {
@@ -4516,6 +4570,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             page_locations: &self.page_locations[..self.reserved_page_count],
             live_page_facts: &self.live_page_facts[..self.reserved_page_count],
             content_policies: &self.content_policies[..self.reserved_page_count],
+            bulk_windows: &self.bulk_windows[..self.bulk_window_count],
         };
         let transfer_digest = substrate.canonical_transfer_digest()?;
         Ok((roots, registry, transfer_digest))
@@ -4735,6 +4790,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
 
         self.object_registry_receipt = None;
         self.objects.fill(None);
+        self.bulk_windows.fill(None);
+        self.bulk_window_count = 0;
         self.root_scopes.fill(None);
         self.root_receipts.fill(None);
         self.object_count = 0;
@@ -6541,6 +6598,93 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         self.phase = BootMaterializerPhase::LayoutsSealed;
     }
 
+    /// Freeze the exact semantic bulk-profile projection while the authenticated source lease is
+    /// still live. This creates registry data only: provider placement and every runtime Buffer
+    /// object remain absent until SYSTEM MM and MemoryControl later complete op6.
+    fn capture_bulk_window_profiles(
+        &mut self,
+        transaction: &BootGenerationMaterialization<'_, '_>,
+    ) -> Result<(), BootMaterializerError> {
+        self.require_transaction(transaction)?;
+        self.bulk_windows.fill(None);
+        self.bulk_window_count = 0;
+
+        let expected_total = self
+            .blueprint
+            .bulk_buffer_window_count_total()
+            .filter(|count| *count <= OBJECTS)
+            .ok_or(BootMaterializerError::CapacityExceeded)?;
+        for owner_root_index in 0..self.blueprint.root_count as usize {
+            let root = transaction
+                .root(owner_root_index)
+                .map_err(|_| BootMaterializerError::WrongTransaction)?;
+            let expected_count = root.blueprint.bulk_buffer_window_count() as usize;
+            let profiles = &root.bulk_buffer_window_profiles[..expected_count];
+            if crate::boot_generation::bulk_buffer_window_policy_projection_digest(
+                &root.bulk_buffer_window_profiles,
+                expected_count,
+            ) != Some(root.blueprint.bulk_buffer_window_policy_digest())
+            {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+
+            for profile in profiles.iter().copied().flatten() {
+                let intent = root
+                    .initial_handles
+                    .intent_at_slot(profile.endpoint_client_slot)
+                    .map_err(|_| BootMaterializerError::WrongTransaction)?;
+                if intent.source_kind != BootHandleSourceKind::EndpointClient
+                    || intent.source_root_index as usize >= self.blueprint.root_count as usize
+                    || intent.source_root_index as usize == owner_root_index
+                {
+                    return Err(BootMaterializerError::WrongTransaction);
+                }
+                let owner = self
+                    .record(owner_root_index as u32, profile.owner_mapping_index)
+                    .ok_or(BootMaterializerError::WrongTransaction)?;
+                let provider_index = intent.source_root_index as usize;
+                let provider_address_space = self.root_address_spaces[provider_index]
+                    .ok_or(BootMaterializerError::WrongPhase)?;
+                let provider_layout_generation = self.root_layout_generations[provider_index]
+                    .ok_or(BootMaterializerError::WrongPhase)?;
+                let (provider_layout_window_start, provider_layout_window_end) = self
+                    .root_layout_windows[provider_index]
+                    .ok_or(BootMaterializerError::WrongPhase)?;
+                let slot = self.bulk_window_count;
+                let record = BootMemoryImportBulkWindowRecord {
+                    owner_root_index: owner_root_index as u32,
+                    provider_root_index: intent.source_root_index,
+                    profile_key: profile.profile_key.raw(),
+                    owner_mapping_index: profile.owner_mapping_index,
+                    endpoint_client_slot: profile.endpoint_client_slot,
+                    page_count: profile.page_count,
+                    mode: profile.mode as u8,
+                    buffer_operation_budget: profile.buffer_operation_budget,
+                    buffer_deadline_window_ticks: profile.buffer_deadline_window_ticks,
+                    owner_mapping_id: owner.mapping.raw(),
+                    owner_object: BootMemoryImportIdentity {
+                        slot: owner.object.slot,
+                        generation: owner.object.generation,
+                    },
+                    provider_address_space: BootMemoryImportIdentity {
+                        slot: provider_address_space.slot,
+                        generation: provider_address_space.generation,
+                    },
+                    provider_layout_generation,
+                    provider_layout_window_start,
+                    provider_layout_window_end,
+                    policy_set_digest: root.blueprint.bulk_buffer_window_policy_digest(),
+                };
+                self.bulk_windows[slot] = Some(record);
+                self.bulk_window_count += 1;
+            }
+        }
+        if self.bulk_window_count != expected_total {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        Ok(())
+    }
+
     fn require_transaction(
         &self,
         transaction: &BootGenerationMaterialization<'_, '_>,
@@ -6566,6 +6710,9 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             self.blueprint.requirements.memory_objects as usize,
             usize::try_from(self.blueprint.requirements.resident_pages())
                 .map_err(|_| BootMaterializerError::CapacityExceeded)?,
+            self.blueprint
+                .bulk_buffer_window_count_total()
+                .ok_or(BootMaterializerError::CapacityExceeded)?,
         )
         .ok_or(BootMaterializerError::CapacityExceeded)?;
         let exact_bytes = u64::try_from(words)
@@ -6908,12 +7055,14 @@ fn encode_boot_memory_import_header(
         .map_err(|_| BootMaterializerError::CapacityExceeded)?;
     let page_count = u32::try_from(substrate.resident_page_count())
         .map_err(|_| BootMaterializerError::CapacityExceeded)?;
+    let bulk_window_count = u32::try_from(substrate.bulk_buffer_window_count())
+        .map_err(|_| BootMaterializerError::CapacityExceeded)?;
     output[0] = BOOT_MEMORY_IMPORT_STREAM_MAGIC;
     output[1] = u64::from(BOOT_MEMORY_IMPORT_STREAM_REVISION);
     output[2] =
         u64::try_from(logical_words).map_err(|_| BootMaterializerError::CapacityExceeded)?;
     output[3] = pack_u32(root_count, object_count);
-    output[4] = pack_u32(page_count, 0);
+    output[4] = pack_u32(page_count, bulk_window_count);
     output[5] = substrate.generation.raw();
     output[6] = substrate.source_lease_epoch;
     put_digest_words(output, 7, substrate.bundle_digest)?;
@@ -7082,6 +7231,33 @@ fn encode_boot_memory_import_page(
             output[22] = u64::from(source_bytes);
         }
     }
+    Ok(())
+}
+
+fn encode_boot_memory_import_bulk_window(
+    record: Option<BootMemoryImportBulkWindowRecord>,
+    output: &mut [u64],
+) -> Result<(), BootMaterializerError> {
+    if output.len() != BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS {
+        return Err(BootMaterializerError::CapacityExceeded);
+    }
+    let record = record.ok_or(BootMaterializerError::WrongPhase)?;
+    output[0] = pack_u32(record.owner_root_index, record.provider_root_index);
+    output[1] = record.profile_key;
+    output[2] = pack_u32(record.owner_mapping_index, record.endpoint_client_slot);
+    output[3] = u64::from(record.page_count) | (u64::from(record.mode) << 32);
+    output[4] = record.buffer_operation_budget;
+    output[5] = record.buffer_deadline_window_ticks;
+    output[6] = record.owner_mapping_id;
+    output[7] = pack_identity(record.owner_object.slot, record.owner_object.generation);
+    output[8] = pack_identity(
+        record.provider_address_space.slot,
+        record.provider_address_space.generation,
+    );
+    output[9] = u64::from(record.provider_layout_generation);
+    output[10] = record.provider_layout_window_start;
+    output[11] = record.provider_layout_window_end;
+    put_digest_words(output, 12, record.policy_set_digest)?;
     Ok(())
 }
 
@@ -7539,20 +7715,20 @@ mod resident_budget_tests {
 
     #[test]
     fn production_budget_counts_semantic_and_transport_pages_together() {
-        assert_eq!(validate_production_resident_budget(16, 128, 959), Ok(65));
+        assert_eq!(validate_production_resident_budget(16, 128, 959, 0), Ok(65));
         assert_eq!(
-            validate_production_resident_budget(16, 128, 960),
+            validate_production_resident_budget(16, 128, 960, 0),
             Err(BootMaterializerError::CapacityExceeded)
         );
         assert_eq!(
-            validate_production_resident_budget(16, 128, 1024),
+            validate_production_resident_budget(16, 128, 1024, 0),
             Err(BootMaterializerError::CapacityExceeded)
         );
     }
 
     #[test]
     fn production_budget_uses_actual_schema_size() {
-        assert_eq!(validate_production_resident_budget(2, 6, 14), Ok(2));
-        assert_eq!(validate_production_resident_budget(1, 1, 1), Ok(1));
+        assert_eq!(validate_production_resident_budget(2, 6, 14, 0), Ok(2));
+        assert_eq!(validate_production_resident_budget(1, 1, 1, 0), Ok(1));
     }
 }

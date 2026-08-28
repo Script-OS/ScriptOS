@@ -301,6 +301,9 @@ impl ProductionBootGenerationState {
             blueprint.root_count as usize,
             blueprint.requirements.memory_objects as usize,
             semantic_pages,
+            blueprint
+                .bulk_buffer_window_count_total()
+                .ok_or(KernelStatus::ResourceExhausted)?,
         )
         .map_err(materializer_status)?;
         let resident_key = ResidentCapabilityKey::from_boot_binding(
@@ -1413,6 +1416,7 @@ impl BootMemoryImportGateway for ProductionBootMemoryImportGateway {
             || request.root_count() == 0
             || request.object_count() == 0
             || request.resident_page_count() == 0
+            || request.bulk_buffer_window_count() > request.object_count()
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -1548,7 +1552,7 @@ fn reserve_and_materialize_roots<
         .publish_prepared_pages(lifecycle, resident)
         .map_err(materializer_status)?;
     while !materializer
-        .materialize_next_import_window(lifecycle, gateway, resident)
+        .materialize_next_import_window(transaction, lifecycle, gateway, resident)
         .map_err(materializer_status)?
     {}
     materializer
@@ -1571,6 +1575,9 @@ fn mapped_import_window_bytes(
         blueprint.root_count as usize,
         blueprint.requirements.memory_objects as usize,
         blueprint.requirements.resident_pages() as usize,
+        blueprint
+            .bulk_buffer_window_count_total()
+            .ok_or(KernelStatus::ResourceExhausted)?,
     )
     .ok_or(KernelStatus::ResourceExhausted)?;
     let exact_bytes = (words as u64)

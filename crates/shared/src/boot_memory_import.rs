@@ -4,23 +4,28 @@
 //! capability or backing authority. Every field is an explicit little-endian `u64` word. Rust
 //! layout, padding and enum discriminants never cross the boundary.
 
-use crate::{boot_bundle::MAX_BOOT_ROOTS, boot_root::MAX_ROOT_IMAGE_MAPPINGS};
+use crate::{
+    boot_bundle::MAX_BOOT_ROOTS,
+    boot_root::{MAX_INITIAL_HANDLE_ENTRIES, MAX_ROOT_IMAGE_MAPPINGS},
+};
 
-pub const BOOT_MEMORY_IMPORT_STREAM_MAGIC: u64 = u64::from_le_bytes(*b"SOSMMI3\0");
-pub const BOOT_MEMORY_IMPORT_STREAM_REVISION: u32 = 3;
+pub const BOOT_MEMORY_IMPORT_STREAM_MAGIC: u64 = u64::from_le_bytes(*b"SOSMMI4\0");
+pub const BOOT_MEMORY_IMPORT_STREAM_REVISION: u32 = 4;
 pub const BOOT_MEMORY_IMPORT_STREAM_FLAGS: u32 = 0;
 pub const BOOT_MEMORY_IMPORT_TRANSFER_DOMAIN: &[u8] =
-    b"ScriptOS Boot Memory Import Substrate Stream v3\0";
+    b"ScriptOS Boot Memory Import Substrate Stream v4\0";
 
 pub const BOOT_MEMORY_IMPORT_HEADER_WORDS: usize = 24;
 pub const BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS: usize = 3;
 pub const BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS: usize = 16;
 pub const BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS: usize = 52;
 pub const BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS: usize = 24;
+pub const BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS: usize = 16;
 
 const ROOT_RECORD_TAG: u64 = 1;
 const OBJECT_RECORD_TAG: u64 = 2;
 const PAGE_RECORD_TAG: u64 = 3;
+const BULK_WINDOW_RECORD_TAG: u64 = 4;
 const TRANSFER_DIGEST_START: usize = 18;
 const TRANSFER_DIGEST_END: usize = 22;
 
@@ -56,6 +61,7 @@ pub struct BootMemoryImportStreamHeader {
     pub root_count: u32,
     pub object_count: u32,
     pub resident_page_count: u32,
+    pub bulk_buffer_window_count: u32,
     pub generation: u64,
     pub source_lease_epoch: u64,
     pub bundle_digest: [u8; 32],
@@ -143,6 +149,29 @@ pub struct BootMemoryImportPageRecord {
     pub source_bytes: u32,
 }
 
+/// Generation-bound projection of one verified machine bulk profile into SYSTEM MM's sealed
+/// import registry. It is not a capability: owner/provider identities remain exact selectors
+/// that MemoryControl revalidates against the active generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootMemoryImportBulkWindowRecord {
+    pub owner_root_index: u32,
+    pub provider_root_index: u32,
+    pub profile_key: u64,
+    pub owner_mapping_index: u32,
+    pub endpoint_client_slot: u32,
+    pub page_count: u32,
+    pub mode: u8,
+    pub buffer_operation_budget: u64,
+    pub buffer_deadline_window_ticks: u64,
+    pub owner_mapping_id: u64,
+    pub owner_object: BootMemoryImportIdentity,
+    pub provider_address_space: BootMemoryImportIdentity,
+    pub provider_layout_generation: u32,
+    pub provider_layout_window_start: u64,
+    pub provider_layout_window_end: u64,
+    pub policy_set_digest: [u8; 32],
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct BootMemoryImportStreamView<'a> {
     words: &'a [u64],
@@ -180,8 +209,8 @@ impl<'a> BootMemoryImportStreamView<'a> {
         let root_count = low_u32(words[3]);
         let object_count = high_u32(words[3]);
         let resident_page_count = low_u32(words[4]);
-        if high_u32(words[4]) != 0
-            || root_count == 0
+        let bulk_buffer_window_count = high_u32(words[4]);
+        if root_count == 0
             || root_count as usize > MAX_BOOT_ROOTS
             || object_count == 0
             || object_count as usize
@@ -189,6 +218,7 @@ impl<'a> BootMemoryImportStreamView<'a> {
                     .checked_mul(MAX_ROOT_IMAGE_MAPPINGS)
                     .ok_or(BootMemoryImportStreamError::CapacityExceeded)?
             || resident_page_count == 0
+            || bulk_buffer_window_count > object_count
             || words[5] == 0
             || words[6] == 0
             || words[22] != 0
@@ -201,6 +231,7 @@ impl<'a> BootMemoryImportStreamView<'a> {
             root_count as usize,
             object_count as usize,
             resident_page_count as usize,
+            bulk_buffer_window_count as usize,
         )
         .ok_or(BootMemoryImportStreamError::CapacityExceeded)?;
         if expected_words != words.len() {
@@ -224,6 +255,7 @@ impl<'a> BootMemoryImportStreamView<'a> {
             root_count,
             object_count,
             resident_page_count,
+            bulk_buffer_window_count,
             generation: words[5],
             source_lease_epoch: words[6],
             bundle_digest,
@@ -311,6 +343,28 @@ impl<'a> BootMemoryImportStreamView<'a> {
         decode_page_record(self.page_payload(index)?).ok()
     }
 
+    pub fn bulk_window_payload(self, index: usize) -> Option<&'a [u64]> {
+        if index >= self.header.bulk_buffer_window_count as usize {
+            return None;
+        }
+        let start = self.bulk_windows_start()
+            + index
+                * (BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
+                    + BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS);
+        payload_at(
+            self.words,
+            start,
+            BULK_WINDOW_RECORD_TAG,
+            index,
+            BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS,
+        )
+        .ok()
+    }
+
+    pub fn bulk_window_record(self, index: usize) -> Option<BootMemoryImportBulkWindowRecord> {
+        decode_bulk_window_record(self.bulk_window_payload(index)?).ok()
+    }
+
     fn objects_start(self) -> usize {
         BOOT_MEMORY_IMPORT_HEADER_WORDS
             + self.header.root_count as usize
@@ -323,10 +377,17 @@ impl<'a> BootMemoryImportStreamView<'a> {
                 * (BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS)
     }
 
+    fn bulk_windows_start(self) -> usize {
+        self.pages_start()
+            + self.header.resident_page_count as usize
+                * (BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS)
+    }
+
     fn validate_records(self) -> Result<(), BootMemoryImportStreamError> {
         validate_root_records(self)?;
         validate_object_records(self)?;
-        validate_page_records(self)
+        validate_page_records(self)?;
+        validate_bulk_window_records(self)
     }
 }
 
@@ -334,6 +395,7 @@ pub fn expected_stream_words(
     root_count: usize,
     object_count: usize,
     resident_page_count: usize,
+    bulk_buffer_window_count: usize,
 ) -> Option<usize> {
     let roots = root_count.checked_mul(
         BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS,
@@ -344,10 +406,14 @@ pub fn expected_stream_words(
     let pages = resident_page_count.checked_mul(
         BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS,
     )?;
+    let bulk_windows = bulk_buffer_window_count.checked_mul(
+        BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS,
+    )?;
     BOOT_MEMORY_IMPORT_HEADER_WORDS
         .checked_add(roots)?
         .checked_add(objects)?
-        .checked_add(pages)
+        .checked_add(pages)?
+        .checked_add(bulk_windows)
 }
 
 pub fn compute_transfer_digest(words: &[u64]) -> [u8; 32] {
@@ -479,6 +545,30 @@ fn decode_page_record(
         source_digest,
         source_offset,
         source_bytes,
+    })
+}
+
+fn decode_bulk_window_record(
+    record: &[u64],
+) -> Result<BootMemoryImportBulkWindowRecord, BootMemoryImportStreamError> {
+    Ok(BootMemoryImportBulkWindowRecord {
+        owner_root_index: low_u32(record[0]),
+        provider_root_index: high_u32(record[0]),
+        profile_key: record[1],
+        owner_mapping_index: low_u32(record[2]),
+        endpoint_client_slot: high_u32(record[2]),
+        page_count: low_u32(record[3]),
+        mode: ((record[3] >> 32) & 0xff) as u8,
+        buffer_operation_budget: record[4],
+        buffer_deadline_window_ticks: record[5],
+        owner_mapping_id: record[6],
+        owner_object: unpack_identity(record[7]),
+        provider_address_space: unpack_identity(record[8]),
+        provider_layout_generation: u32::try_from(record[9])
+            .map_err(|_| BootMemoryImportStreamError::InvalidRecord)?,
+        provider_layout_window_start: record[10],
+        provider_layout_window_end: record[11],
+        policy_set_digest: digest_at(record, 12)?,
     })
 }
 
@@ -833,6 +923,95 @@ fn validate_page_records(
     Ok(())
 }
 
+fn validate_bulk_window_records(
+    view: BootMemoryImportStreamView<'_>,
+) -> Result<(), BootMemoryImportStreamError> {
+    let mut previous_key = None;
+    for index in 0..view.header.bulk_buffer_window_count as usize {
+        let record = view
+            .bulk_window_payload(index)
+            .ok_or(BootMemoryImportStreamError::InvalidRecord)?;
+        let owner_root_index = low_u32(record[0]);
+        let provider_root_index = high_u32(record[0]);
+        let profile_key = record[1];
+        let owner_mapping_index = low_u32(record[2]);
+        let endpoint_client_slot = high_u32(record[2]);
+        let page_count = low_u32(record[3]);
+        let mode = (record[3] >> 32) & 0xff;
+        let key = (owner_root_index, profile_key);
+        if owner_root_index >= view.header.root_count
+            || provider_root_index >= view.header.root_count
+            || owner_root_index == provider_root_index
+            || profile_key == 0
+            || owner_mapping_index as usize >= MAX_ROOT_IMAGE_MAPPINGS
+            || endpoint_client_slot as usize >= MAX_INITIAL_HANDLE_ENTRIES
+            || page_count == 0
+            || !matches!(mode, 1 | 2)
+            || record[3] >> 40 != 0
+            || record[4] == 0
+            || record[5] == 0
+            || record[6] == 0
+            || !packed_identity_valid(record[7])
+            || !packed_identity_valid(record[8])
+            || record[9] == 0
+            || u32::try_from(record[9]).is_err()
+            || !valid_sv39_page_window(record[10], record[11])
+            || digest_at(record, 12)? == [0; 32]
+            || previous_key.is_some_and(|previous| previous >= key)
+        {
+            return Err(BootMemoryImportStreamError::InvalidRecord);
+        }
+        previous_key = Some(key);
+
+        let owner_root = view
+            .root_record(owner_root_index as usize)
+            .ok_or(BootMemoryImportStreamError::InvalidRecord)?;
+        let provider_root = view
+            .root_record(provider_root_index as usize)
+            .ok_or(BootMemoryImportStreamError::InvalidRecord)?;
+        let object_slot = owner_root
+            .first_object_slot
+            .checked_add(owner_mapping_index)
+            .ok_or(BootMemoryImportStreamError::CapacityExceeded)?;
+        let owner_object = view
+            .object_record(object_slot as usize)
+            .filter(|object| {
+                object.root_index == owner_root_index && object.mapping_index == owner_mapping_index
+            })
+            .ok_or(BootMemoryImportStreamError::InvalidRecord)?;
+        if owner_object.mapping_id != record[6]
+            || owner_object.object != unpack_identity(record[7])
+            || owner_object.page_count != u64::from(page_count)
+            || owner_object.kind != 0
+            || owner_object.share != 0
+            || owner_object.permissions != 0b011
+            || owner_object.source_kind != MEMORY_SOURCE_ZERO as u8
+            || owner_object.guard_low_size != 0
+            || owner_object.guard_high_size != 0
+            || provider_root.address_space != unpack_identity(record[8])
+            || u64::from(provider_root.layout_generation) != record[9]
+            || provider_root.layout_window_start != record[10]
+            || provider_root.layout_window_end != record[11]
+        {
+            return Err(BootMemoryImportStreamError::InvalidRecord);
+        }
+
+        for previous_index in 0..index {
+            let previous = view
+                .bulk_window_record(previous_index)
+                .ok_or(BootMemoryImportStreamError::InvalidRecord)?;
+            if previous.owner_root_index == owner_root_index
+                && (previous.owner_mapping_index == owner_mapping_index
+                    || previous.profile_key == profile_key
+                    || previous.policy_set_digest != digest_at(record, 12)?)
+            {
+                return Err(BootMemoryImportStreamError::InvalidIdentity);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn mapping_reserved_range(record: &[u64]) -> Result<(u64, u64), BootMemoryImportStreamError> {
     let start = record[14]
         .checked_sub(record[17])
@@ -980,7 +1159,7 @@ mod tests {
     use super::*;
 
     fn fixture() -> std::vec::Vec<u64> {
-        let logical_words = expected_stream_words(1, 1, 1).unwrap();
+        let logical_words = expected_stream_words(1, 1, 1, 0).unwrap();
         let mut words = std::vec![0u64; logical_words];
         words[0] = BOOT_MEMORY_IMPORT_STREAM_MAGIC;
         words[1] = BOOT_MEMORY_IMPORT_STREAM_REVISION as u64;
@@ -1091,6 +1270,143 @@ mod tests {
         words
     }
 
+    fn bulk_fixture() -> std::vec::Vec<u64> {
+        let baseline = fixture();
+        let baseline_view = BootMemoryImportStreamView::parse(&baseline).unwrap();
+        let mut root_template = [0u64; BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS];
+        root_template.copy_from_slice(baseline_view.root_payload(0).unwrap());
+        let mut object_template = [0u64; BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS];
+        object_template.copy_from_slice(baseline_view.object_payload(0).unwrap());
+        let mut page_template = [0u64; BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS];
+        page_template.copy_from_slice(baseline_view.page_payload(0).unwrap());
+
+        let logical_words = expected_stream_words(2, 2, 2, 1).unwrap();
+        let mut words = std::vec![0u64; logical_words];
+        words[0] = BOOT_MEMORY_IMPORT_STREAM_MAGIC;
+        words[1] = BOOT_MEMORY_IMPORT_STREAM_REVISION as u64;
+        words[2] = logical_words as u64;
+        words[3] = pack(2, 2);
+        words[4] = pack(2, 1);
+        words[5] = 7;
+        words[6] = 9;
+        put_digest(&mut words, 7, [0x11; 32]);
+        words[11] = pack(2, 1);
+        words[12] = 3;
+        words[13] = 3;
+        put_digest(&mut words, 14, [0x22; 32]);
+
+        let root_record_words =
+            BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS;
+        for root_index in 0..2 {
+            let start = BOOT_MEMORY_IMPORT_HEADER_WORDS + root_index * root_record_words;
+            put_record_header(
+                &mut words,
+                start,
+                ROOT_RECORD_TAG,
+                root_index,
+                BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS,
+            );
+            let payload = &mut words
+                [start + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS..start + root_record_words];
+            payload.copy_from_slice(&root_template);
+            if root_index == 1 {
+                payload[0] = pack(1, 0);
+                payload[1] = 3;
+                payload[2] = pack(4, 1);
+                payload[4] = 0x1_0000;
+                payload[5] = 0x1_4000;
+                put_digest(payload, 6, [0x63; 32]);
+                payload[10] = 2;
+                payload[11] = pack(1, 1);
+                put_digest(payload, 12, [0x64; 32]);
+            }
+        }
+
+        let object_record_words =
+            BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS;
+        let objects_start = BOOT_MEMORY_IMPORT_HEADER_WORDS + 2 * root_record_words;
+        for object_index in 0..2 {
+            let start = objects_start + object_index * object_record_words;
+            put_record_header(
+                &mut words,
+                start,
+                OBJECT_RECORD_TAG,
+                object_index,
+                BOOT_MEMORY_IMPORT_OBJECT_PAYLOAD_WORDS,
+            );
+            let payload = &mut words
+                [start + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS..start + object_record_words];
+            payload.copy_from_slice(&object_template);
+            if object_index == 1 {
+                payload[1] = pack(1, 0);
+                payload[2] = pack(1, 1);
+                payload[3] = 2;
+                payload[5] = 2;
+                payload[9] = 3;
+                payload[14] = 0x1_0000;
+                payload[26] = 2;
+                payload[28] = pack(1, 1);
+                payload[31] = 2;
+                payload[35] = 3;
+                payload[39] = 0x1_0000;
+                payload[45] = pack(4, 1);
+            }
+        }
+
+        let page_record_words =
+            BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS;
+        let pages_start = objects_start + 2 * object_record_words;
+        for page_index in 0..2 {
+            let start = pages_start + page_index * page_record_words;
+            put_record_header(
+                &mut words,
+                start,
+                PAGE_RECORD_TAG,
+                page_index,
+                BOOT_MEMORY_IMPORT_PAGE_PAYLOAD_WORDS,
+            );
+            let payload = &mut words
+                [start + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS..start + page_record_words];
+            payload.copy_from_slice(&page_template);
+            if page_index == 1 {
+                payload[0] = pack(1, 0);
+                payload[2] = 0x1_0000;
+                payload[5] = pack(1, 0);
+                payload[7] = pack(1, 1);
+                payload[8] = 73;
+                payload[9] = 74;
+                put_digest(payload, 10, [0x75; 32]);
+            }
+        }
+
+        let bulk_start = pages_start + 2 * page_record_words;
+        put_record_header(
+            &mut words,
+            bulk_start,
+            BULK_WINDOW_RECORD_TAG,
+            0,
+            BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS,
+        );
+        let bulk = &mut words[bulk_start + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS..];
+        bulk[0] = pack(1, 0);
+        bulk[1] = 17;
+        bulk[2] = pack(0, 1);
+        bulk[3] = 1 | (1 << 32);
+        bulk[4] = 8;
+        bulk[5] = 100;
+        bulk[6] = 2;
+        bulk[7] = pack(1, 1);
+        bulk[8] = pack(3, 1);
+        bulk[9] = 1;
+        bulk[10] = 0x4000;
+        bulk[11] = 0x8000;
+        put_digest(bulk, 12, [0x81; 32]);
+
+        let transfer = compute_transfer_digest(&words);
+        put_digest(&mut words, TRANSFER_DIGEST_START, transfer);
+        words
+    }
+
     fn put_charge_owner(words: &mut [u64], start: usize) {
         words[start] = SUBJECT_BOOT_ROOT;
         words[start + 1] = 7;
@@ -1160,6 +1476,37 @@ mod tests {
         );
         assert_eq!(page.gva, object.base);
         assert_eq!(view.root_payload(1), None);
+    }
+
+    #[test]
+    fn bulk_window_projection_binds_owner_object_and_provider_layout() {
+        let words = bulk_fixture();
+        let view = BootMemoryImportStreamView::parse(&words).unwrap();
+        assert_eq!(view.header().bulk_buffer_window_count, 1);
+        let record = view.bulk_window_record(0).unwrap();
+        assert_eq!(
+            (record.owner_root_index, record.provider_root_index),
+            (1, 0)
+        );
+        assert_eq!(record.profile_key, 17);
+        assert_eq!(record.endpoint_client_slot, 1);
+        assert_eq!(record.owner_mapping_id, 2);
+        assert_eq!(record.owner_object, view.object_record(1).unwrap().object);
+        assert_eq!(
+            record.provider_address_space,
+            view.root_record(0).unwrap().address_space
+        );
+
+        let bulk_start = words.len()
+            - (BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
+                + BOOT_MEMORY_IMPORT_BULK_WINDOW_PAYLOAD_WORDS);
+        for (field, replacement) in [(6, 1), (7, pack(0, 1)), (8, pack(4, 1))] {
+            let mut malformed = words.clone();
+            malformed[bulk_start + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + field] = replacement;
+            let digest = compute_transfer_digest(&malformed);
+            put_digest(&mut malformed, TRANSFER_DIGEST_START, digest);
+            assert!(BootMemoryImportStreamView::parse(&malformed).is_err());
+        }
     }
 
     #[test]

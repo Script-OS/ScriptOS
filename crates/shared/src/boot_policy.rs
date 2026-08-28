@@ -176,7 +176,7 @@ pub enum MachineBulkBufferMode {
 pub struct MachineBulkBufferWindowProfile {
     pub profile_key: BulkBufferProfileKey,
     pub owner_mapping_index: u32,
-    pub endpoint_client_handle_index: u32,
+    pub endpoint_client_slot: u32,
     pub page_count: u32,
     pub mode: MachineBulkBufferMode,
     pub buffer_operation_budget: u64,
@@ -184,9 +184,9 @@ pub struct MachineBulkBufferWindowProfile {
 }
 
 impl MachineBulkBufferWindowProfile {
-    fn is_well_formed(self, initial_handle_count: usize) -> bool {
+    fn is_well_formed(self) -> bool {
         self.owner_mapping_index < MAX_ROOT_IMAGE_MAPPINGS as u32
-            && self.endpoint_client_handle_index < initial_handle_count as u32
+            && self.endpoint_client_slot < MAX_INITIAL_HANDLE_ENTRIES as u32
             && self.page_count != 0
             && self.buffer_operation_budget != 0
             && self.buffer_deadline_window_ticks != 0
@@ -297,7 +297,7 @@ impl MachineBootRootProfile<'_> {
         }
         let mut previous_bulk_profile_key = 0u64;
         for (index, profile) in self.bulk_buffer_windows.iter().copied().enumerate() {
-            if !profile.is_well_formed(self.initial_handles.len())
+            if !profile.is_well_formed()
                 || (index != 0 && profile.profile_key.raw() <= previous_bulk_profile_key)
                 || self.bulk_buffer_windows[..index]
                     .iter()
@@ -306,10 +306,6 @@ impl MachineBootRootProfile<'_> {
                     .driver_dma_windows
                     .iter()
                     .any(|dma| dma.mapping_index == profile.owner_mapping_index)
-                || !matches!(
-                    self.initial_handles[profile.endpoint_client_handle_index as usize].publication,
-                    MachineHandlePublicationProfile::None
-                )
             {
                 return false;
             }
@@ -474,7 +470,7 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
             for profile in root.bulk_buffer_windows {
                 hasher.update(&profile.profile_key.raw().to_le_bytes());
                 hasher.update(&profile.owner_mapping_index.to_le_bytes());
-                hasher.update(&profile.endpoint_client_handle_index.to_le_bytes());
+                hasher.update(&profile.endpoint_client_slot.to_le_bytes());
                 hasher.update(&profile.page_count.to_le_bytes());
                 hasher.update(&[profile.mode as u8]);
                 hasher.update(&profile.buffer_operation_budget.to_le_bytes());
@@ -812,7 +808,7 @@ mod tests {
         let bulk_collision = [MachineBulkBufferWindowProfile {
             profile_key: BulkBufferProfileKey::new(31).unwrap(),
             owner_mapping_index: windows[0].mapping_index,
-            endpoint_client_handle_index: 0,
+            endpoint_client_slot: 0,
             page_count: 1,
             mode: MachineBulkBufferMode::ReadBorrowed,
             buffer_operation_budget: 1,
@@ -829,7 +825,7 @@ mod tests {
             MachineBulkBufferWindowProfile {
                 profile_key: BulkBufferProfileKey::new(7).unwrap(),
                 owner_mapping_index: 2,
-                endpoint_client_handle_index: 0,
+                endpoint_client_slot: 0,
                 page_count: 4,
                 mode: MachineBulkBufferMode::WriteTransferred,
                 buffer_operation_budget: 8,
@@ -838,7 +834,7 @@ mod tests {
             MachineBulkBufferWindowProfile {
                 profile_key: BulkBufferProfileKey::new(8).unwrap(),
                 owner_mapping_index: 3,
-                endpoint_client_handle_index: 0,
+                endpoint_client_slot: 0,
                 page_count: 4,
                 mode: MachineBulkBufferMode::ReadBorrowed,
                 buffer_operation_budget: 8,

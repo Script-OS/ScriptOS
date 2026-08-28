@@ -714,6 +714,23 @@ impl<'a> InitialHandlePlanView<'a> {
             interface_id: [read_u64(record, 48)?, read_u64(record, 56)?],
         })
     }
+
+    /// Resolve the exact process-local HandleTable slot rather than an encoding-order index.
+    pub fn intent_at_slot(
+        self,
+        target_slot: u32,
+    ) -> Result<InitialHandleIntent, BootRootPlanError> {
+        for index in 0..self.header.entry_count as usize {
+            let intent = self.intent(index)?;
+            if intent.target_slot == target_slot {
+                return Ok(intent);
+            }
+            if intent.target_slot > target_slot {
+                break;
+            }
+        }
+        Err(BootRootPlanError::InvalidHandleEntry)
+    }
 }
 
 fn validate_handle_shape(intent: InitialHandleIntent) -> Result<(), BootRootPlanError> {
@@ -1207,6 +1224,18 @@ mod tests {
         );
         assert_eq!(
             InitialHandlePlanView::parse(&expanded_rights).unwrap_err(),
+            BootRootPlanError::InvalidHandleEntry
+        );
+    }
+
+    #[test]
+    fn initial_handle_lookup_uses_the_process_local_slot() {
+        let mut sparse = valid_handle_plan();
+        put_u32(&mut sparse, INITIAL_HANDLE_PLAN_HEADER_BYTES, 5);
+        let view = InitialHandlePlanView::parse(&sparse).unwrap();
+        assert_eq!(view.intent_at_slot(5).unwrap(), view.intent(0).unwrap());
+        assert_eq!(
+            view.intent_at_slot(0).unwrap_err(),
             BootRootPlanError::InvalidHandleEntry
         );
     }

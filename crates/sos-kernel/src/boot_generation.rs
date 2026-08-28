@@ -184,6 +184,8 @@ pub struct SemanticallyVerifiedBootBundle<'a> {
     driver_dma_window_policy_digests: [[u8; 32]; MAX_BOOT_ROOTS],
     bulk_buffer_window_counts: [u32; MAX_BOOT_ROOTS],
     bulk_buffer_window_policy_digests: [[u8; 32]; MAX_BOOT_ROOTS],
+    bulk_buffer_window_profiles:
+        [[Option<MachineBulkBufferWindowProfile>; MAX_ROOT_IMAGE_MAPPINGS]; MAX_BOOT_ROOTS],
 }
 
 impl<'a> SemanticallyVerifiedBootBundle<'a> {
@@ -264,6 +266,7 @@ impl<'a> BootGenerationMaterializationSource<'a> {
             initial_handles,
             image_bytes,
             root_role_id: root.root_role_id,
+            bulk_buffer_window_profiles: self.semantic.bulk_buffer_window_profiles[root_index],
         })
     }
 
@@ -337,6 +340,11 @@ pub struct BootRootMaterializationSource<'a> {
     pub initial_handles: InitialHandlePlanView<'a>,
     pub image_bytes: &'a [u8],
     pub root_role_id: u64,
+    /// Source-lease-scoped projection of the exact machine profiles accepted by semantic
+    /// verification. Entries are canonical and dense up to
+    /// `blueprint.bulk_buffer_window_count()`; they are data, not publication authority.
+    pub bulk_buffer_window_profiles:
+        [Option<MachineBulkBufferWindowProfile>; MAX_ROOT_IMAGE_MAPPINGS],
 }
 
 /// Complete authenticated context presented to machine policy for one signed initial handle.
@@ -507,6 +515,22 @@ impl BootInitialHandleGrantApproval<'_> {
 impl BootGenerationBlueprint {
     pub fn root(self, index: usize) -> Option<BootRootBlueprint> {
         self.roots.get(index).copied().flatten()
+    }
+
+    pub const fn bulk_buffer_window_count_total(self) -> Option<usize> {
+        let mut root_index = 0usize;
+        let mut total = 0usize;
+        while root_index < self.root_count as usize {
+            let Some(root) = self.roots[root_index] else {
+                return None;
+            };
+            let Some(next) = total.checked_add(root.bulk_buffer_window_count as usize) else {
+                return None;
+            };
+            total = next;
+            root_index += 1;
+        }
+        Some(total)
     }
 }
 
@@ -1067,6 +1091,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     let mut driver_dma_window_policy_digests = [[0u8; 32]; MAX_BOOT_ROOTS];
     let mut bulk_buffer_window_counts = [0u32; MAX_BOOT_ROOTS];
     let mut bulk_buffer_window_policy_digests = [[0u8; 32]; MAX_BOOT_ROOTS];
+    let mut bulk_buffer_window_profiles = [[None; MAX_ROOT_IMAGE_MAPPINGS]; MAX_BOOT_ROOTS];
     let mut system_memory_provider_roots = [None; MAX_BOOT_ROOTS];
 
     for root_index in 0..header.root_count as usize {
@@ -1140,6 +1165,9 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
         bulk_buffer_window_counts[root_index] = root_bulk_windows.len() as u32;
         bulk_buffer_window_policy_digests[root_index] =
             bulk_buffer_window_policy_digest(root_bulk_windows);
+        for (profile_index, profile) in root_bulk_windows.iter().copied().enumerate() {
+            bulk_buffer_window_profiles[root_index][profile_index] = Some(profile);
+        }
         if !root_bulk_windows.is_empty()
             && digest_is_zero(bulk_buffer_window_policy_digests[root_index])
         {
@@ -1426,6 +1454,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
         driver_dma_window_policy_digests,
         bulk_buffer_window_counts,
         bulk_buffer_window_policy_digests,
+        bulk_buffer_window_profiles,
     })
 }
 
@@ -1462,13 +1491,41 @@ pub(crate) fn bulk_buffer_window_policy_digest(
     for profile in profiles {
         hasher.update(&profile.profile_key.raw().to_le_bytes());
         hasher.update(&profile.owner_mapping_index.to_le_bytes());
-        hasher.update(&profile.endpoint_client_handle_index.to_le_bytes());
+        hasher.update(&profile.endpoint_client_slot.to_le_bytes());
         hasher.update(&profile.page_count.to_le_bytes());
         hasher.update(&[profile.mode as u8]);
         hasher.update(&profile.buffer_operation_budget.to_le_bytes());
         hasher.update(&profile.buffer_deadline_window_ticks.to_le_bytes());
     }
     *hasher.finalize().as_bytes()
+}
+
+pub(crate) fn bulk_buffer_window_policy_projection_digest(
+    profiles: &[Option<MachineBulkBufferWindowProfile>],
+    count: usize,
+) -> Option<[u8; 32]> {
+    if count > profiles.len()
+        || profiles[..count].iter().any(Option::is_none)
+        || profiles[count..].iter().any(Option::is_some)
+    {
+        return None;
+    }
+    if count == 0 {
+        return Some([0; 32]);
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BULK_BUFFER_WINDOW_POLICY_DIGEST_DOMAIN);
+    hasher.update(&(count as u32).to_le_bytes());
+    for profile in profiles[..count].iter().copied().flatten() {
+        hasher.update(&profile.profile_key.raw().to_le_bytes());
+        hasher.update(&profile.owner_mapping_index.to_le_bytes());
+        hasher.update(&profile.endpoint_client_slot.to_le_bytes());
+        hasher.update(&profile.page_count.to_le_bytes());
+        hasher.update(&[profile.mode as u8]);
+        hasher.update(&profile.buffer_operation_budget.to_le_bytes());
+        hasher.update(&profile.buffer_deadline_window_ticks.to_le_bytes());
+    }
+    Some(*hasher.finalize().as_bytes())
 }
 
 fn driver_dma_windows_match_image(
@@ -1572,7 +1629,7 @@ fn bulk_buffer_windows_match_handles(
     profiles: &[MachineBulkBufferWindowProfile],
 ) -> bool {
     profiles.iter().copied().all(|profile| {
-        let Ok(intent) = handles.intent(profile.endpoint_client_handle_index as usize) else {
+        let Ok(intent) = handles.intent_at_slot(profile.endpoint_client_slot) else {
             return false;
         };
         intent.source_kind == BootHandleSourceKind::EndpointClient
@@ -3706,7 +3763,7 @@ mod tests {
                 units: 0,
             },
             TestIntent {
-                slot: 1,
+                slot: 5,
                 kind: BootHandleSourceKind::EndpointClient,
                 key: 100,
                 source_root: 0,
@@ -3717,7 +3774,7 @@ mod tests {
         let profiles = [MachineBulkBufferWindowProfile {
             profile_key: BulkBufferProfileKey::new(17).unwrap(),
             owner_mapping_index: 2,
-            endpoint_client_handle_index: 1,
+            endpoint_client_slot: 5,
             page_count: 2,
             mode: MachineBulkBufferMode::WriteTransferred,
             buffer_operation_budget: 8,
@@ -3728,7 +3785,7 @@ mod tests {
         assert_ne!(bulk_buffer_window_policy_digest(&profiles), [0; 32]);
 
         let mut wrong_handle = profiles;
-        wrong_handle[0].endpoint_client_handle_index = 0;
+        wrong_handle[0].endpoint_client_slot = 1;
         assert!(!bulk_buffer_windows_match_handles(
             2,
             handles,
@@ -4214,6 +4271,7 @@ mod tests {
                 blueprint.root_count as usize,
                 blueprint.requirements.memory_objects as usize,
                 blueprint.requirements.resident_pages() as usize,
+                blueprint.bulk_buffer_window_count_total().unwrap(),
             )
             .unwrap() as u64
                 * core::mem::size_of::<u64>() as u64;
@@ -4859,6 +4917,7 @@ mod tests {
         root_count: usize,
         object_count: usize,
         page_count: usize,
+        bulk_window_count: usize,
     }
 
     struct FixtureBootMemoryImportGateway {
@@ -4909,6 +4968,7 @@ mod tests {
                 || request.root_count() == 0
                 || request.object_count() == 0
                 || request.resident_page_count() == 0
+                || request.bulk_buffer_window_count() > request.object_count()
             {
                 return Err(KernelStatus::InvalidDescriptor);
             }
@@ -4920,6 +4980,7 @@ mod tests {
                 root_count: request.root_count() as usize,
                 object_count: request.object_count() as usize,
                 page_count: request.resident_page_count() as usize,
+                bulk_window_count: request.bulk_buffer_window_count() as usize,
             };
             if self.staged.is_some() || self.committed.is_some() {
                 return Err(KernelStatus::AlreadyCompleted);
@@ -4939,6 +5000,7 @@ mod tests {
                 root_count: request.root_count() as usize,
                 object_count: request.object_count() as usize,
                 page_count: request.resident_page_count() as usize,
+                bulk_window_count: request.bulk_buffer_window_count() as usize,
             };
             assert_eq!(self.staged, Some(identity));
             assert_eq!(self.committed, None);
@@ -5028,7 +5090,7 @@ mod tests {
             .publish_prepared_pages(lifecycle, resident)
             .unwrap();
         while !materializer
-            .materialize_next_import_window(lifecycle, gateway, resident)
+            .materialize_next_import_window(transaction, lifecycle, gateway, resident)
             .unwrap()
         {}
         materializer.seal_published_layouts(lifecycle).unwrap();
@@ -5095,7 +5157,7 @@ mod tests {
             .publish_prepared_pages(lifecycle, resident)
             .unwrap();
         while !materializer
-            .materialize_next_import_window(lifecycle, gateway, resident)
+            .materialize_next_import_window(transaction, lifecycle, gateway, resident)
             .unwrap()
         {}
         materializer.seal_published_layouts(lifecycle).unwrap();
@@ -8226,7 +8288,12 @@ mod tests {
             .unwrap();
 
         assert!(!materializer
-            .materialize_next_import_window(&mut lifecycle, &mut gateway, &mut resident)
+            .materialize_next_import_window(
+                &transaction,
+                &mut lifecycle,
+                &mut gateway,
+                &mut resident,
+            )
             .unwrap());
         assert_eq!(
             materializer.import_window_phase(),
@@ -8339,7 +8406,12 @@ mod tests {
             .address_space_protect(root0_space, root0_code, true, false, true)
             .unwrap();
         while !materializer
-            .materialize_next_import_window(&mut lifecycle, &mut gateway, &mut resident)
+            .materialize_next_import_window(
+                &transaction,
+                &mut lifecycle,
+                &mut gateway,
+                &mut resident,
+            )
             .unwrap()
         {}
         assert_eq!(

@@ -1295,11 +1295,14 @@ Device owner/profile/control-page组合；在该owner原子安装前不能据此
 
 op6只接受SYSTEM MM已经在自己的registry封存的provider
 `VirtualLayoutReservationId + GVA`；owner只由authenticated SystemMemory caller和profile解析，provider只由
-profile引用的InitialHandlePlan Endpoint client及live publication解析。kernel联合核对owner resident
-mapping、provider LayoutWindow/guard/overlap、双方StartFact、Endpoint generation、mode与rights，在同一
-事务中发布provider MappingRecord/PTE和普通Buffer；失败不得留下半边projection或handle。相同请求只能
-恢复第一次的reservation/GVA/ObjectRef，MM不能在lost reply后重选地址。尚未把profile target projection
-导入SYSTEM MM时operation fail closed，不能由kernel静态resolver单独完成布局决策。
+profile引用的InitialHandlePlan Endpoint client target slot及live publication解析。该slot是sealed
+HandleTable本地身份，不是handle record ordinal。kernel联合核对owner resident mapping、provider
+LayoutWindow/guard/overlap、双方StartFact、Endpoint generation、mode与rights，在同一事务中只发布latent
+provider MappingRecord reservation和普通Buffer；provisioning阶段不得安装provider PTE，也不得提前限制
+owner。真正的owner限权与provider PTE只由后续exact Endpoint invocation custody事务原子完成。失败不得留下
+半边reservation或handle。相同请求只能恢复第一次的reservation/GVA/ObjectRef，MM不能在lost reply后重选
+地址。尚未把profile target projection导入SYSTEM MM时operation fail closed，不能由kernel静态resolver单独
+完成布局决策。
 
 所有 meta Close/Restrict/Duplicate 继续拒绝 MemoryControl；D90/recovery 不得借 ordinary dispatcher 推进。
 
@@ -1378,13 +1381,16 @@ digest、bundle签名并由boot verifier接收后，materializer才能据此铸�
 AcquirePinnedDmaWindow与AcquireBulkBufferWindow四项direct Start；旧InterfaceId、operation set、selector、
 decoder、alias和双provider必须同时消失。当前shared/runtime/MM/machine producer已经完成这次closed-world
 切换，BootGeneration语义门也会把bulk profile的owner mapping、exact非SystemMemory Endpoint client、
-provider ancestry与count/digest纳入`BootRootInput v5`。但MM import stream尚未携带provider target projection，
-所以AcquireBulk与MemoryControl op6仍明确fail closed；这不能被解释为bulk publication已经production-ready。
+provider ancestry与count/digest纳入`BootRootInput v5`。sealed MM import已推进到`SOSMMI4`并携带
+owner/profile、exact Endpoint client target slot与由InitialHandlePlan派生的provider target projection，
+MM Candidate把它复制进同一active
+registry且不保留source slice。AcquireBulk仍明确fail closed，因为provider runtime reservation ledger和
+MemoryControl op6 composite尚未接线；这不能被解释为bulk publication已经production-ready。
 DMA op5在联合
 pin/publish composite接入前仍明确fail closed，完整十root profile和driver client artifacts也尚未进入raw image。
 
 MM v4 在自己的 BootWired 零页中原地构造有界 private registry：先检查 actual
-root/object/page count，再把 shared verifier 的 owned canonical records填入三个initialized prefix并封存。
+root/object/page/bulk-profile count，再把 shared verifier 的 owned canonical records填入四个initialized prefix并封存。
 它不保留window slice，不复制serialized maximum，也不在bootstrap stack上形成最大临时registry。
 Candidate封存后，Ready调用返回普通错误不能触发清空或重新解析，因为同一错误面无法区分pre-close拒绝与
 post-close scrub暂时失败；后一状态的window已经永久不可读。此后MM只以同一ready-contract digest等值
