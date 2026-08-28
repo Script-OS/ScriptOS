@@ -353,6 +353,20 @@ RefCAS/ObjectRelease的NotFound/Conflict；由核心派生provider status、prop
 50项internal固定25/25；split逐层向root传播，root split新增唯一高一层root。level 7 root仍需split时必须在
 分配前失败，不能写出level 8或临时非canonical页。
 
+shape通过后，Receipt COW layout只能由exact admitted-generation owner派生。canonical authored-page顺序为
+leaf output从左到右、其parent output从左到右逐级向上，最后才是root split产生的新root；offset从当前
+allocation cursor按这个顺序递增，跨segment自动跳过第0页。Active segment页记录当前segment generation；
+Free segment必须从data page 1开始，页记录原generation加1，最终整事务另行生成对应的新segment header。
+每个internal entry只引用已经完成摘要的更低层新页，因此不存在caller-supplied offset/digest或摘要环。
+layout renderer必须重新编码exact 4096-byte Receipt page并交strict parser复验header、entry ordering/value、
+self offset、segment generation与digest；任一错误清零本次metadata scratch。
+
+layout不是磁盘reservation、write-set或commit receipt。它只暴露新Receipt root、页数、下一个allocation
+cursor以及逐页重放接口，不产生Write authority；完整business mutation author必须线性消费同一owner，逐项
+复核layout后从其next cursor继续放置其他业务页、Allocation tree与transaction。Receipt pages在v1统一位于
+该business transaction新增data pages的最前部，但实际write-set仍按包含新segment header在内的全体物理
+offset严格升序提交。完整plan形成以前，不允许单独写这些Receipt页或据此更新anchor。
+
 ## 7. Session与capacity mutation
 
 formatter先把两个anchor及其间的format-reserved prefix清零，再写canonical allocation tree，最后只写

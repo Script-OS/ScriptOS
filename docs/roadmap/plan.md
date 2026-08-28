@@ -3489,6 +3489,17 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 - **Progress（2026-08-29，shared单特性测试cfg收口）**：`system_boot`中仅属于`boot-handoff`的
   raw-store boot-domain断言已精确回收到该feature域；`raw-store-format`单特性158项、
   `boot-handoff,raw-store-format`组合171项均通过。该修复没有改变storage格式、运行时设计或生产符号。
+- **Progress（2026-08-29，owner-derived Receipt COW layout）**：shared core现从exact admitted owner、
+  authenticated Fresh path与terminal shape派生最多17项bottom-up Receipt page layout；offset只来自当前
+  allocation cursor，跨segment跳过header，Active沿用generation，Free仅允许data page 1并使用`g+1`。
+  renderer从旧entry、typed terminal和已完成的child digest重建每个页，再经strict parser复验；错误会清零
+  整个metadata scratch。覆盖empty root、两层replace、满38项leaf形成20/19+new root、free-segment activation、
+  occupied slot、owner mismatch和short scratch。layout不预留磁盘、不消费owner且不能单独Write；下一切片仍须
+  由完整business mutation plan线性消费owner，复核layout并继续放置operation-specific trees、Allocation与
+  transaction。formal ABI门通过（shared 188、packaging 33、runtime-native 3、system-services 22、kernel
+  475，debt未增长）；raw-store SYSTEM revision为
+  `e5019bfecd9ca214736b74e2f680b754fcc8300a55c4436d2c4be1ade87cd7a5`、image为569344 bytes、mapping仍为
+  `3,4`。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

@@ -105,7 +105,24 @@ caller-owned scratch；即使目标domain位于current key range之外，也必�
 status/result/next generation；从leaf向root计算replace/insert后的entry count、逐层split bit、authored page
 总数和proposed root level。分裂采用左侧ceil-half、右侧余数的唯一规则；旧root处于level 7且仍需split时
 无副作用失败。这个shape不含offset、segment generation或write authority，必须由同一admitted owner的后续
-整事务author分配实际位置，不能被误当作已提交root。
+author核对后才能进入实际位置计算，不能被误当作已提交root。
+
+Receipt placement继续分成无副作用预检和整事务线性提交两层。预检只接受同一个
+`RawStoreAdmittedGeneration`的只读借用、上述shape和调用方提供的最多17项`EMPTY` metadata scratch；它先
+逐字段核对store/generation/capacity/current Receipt root以及owner中该树已经closed，再从owner唯一
+allocation cursor按“replacement leaf或leaf pair → 逐级copied parent → 必要时new root”的bottom-up顺序
+机械分配offset。所有页因此在物理上连续递增并自动跳过segment header；进入既有Active segment沿用已认证
+segment generation，进入Free segment只能从data page 1开始并使用`generation+1`，非Active/Free、occupied
+slot、generation/capacity overflow或scratch不足全部在I/O前失败并清零整个metadata scratch。每层页都由
+保留的旧page entries、核心生成的terminal entry和已经算出的child digest重新编码，再交同一strict parser
+复验；39项leaf必须重新得到20/19和两项新root，不能只相信先前shape中的split bit。
+
+该结果称为Receipt COW layout，仍然只是可重放、authority-free的物理提案：它不预留offset、不修改ledger、
+不消费owner、不生成segment header/Allocation tree/transaction/anchor，也不能直接交给block Write。未来完整
+business mutation plan固定先采用这组Receipt pages，再从其`next_allocation_cursor`继续放置operation-specific
+Object/Ref/object-record pages，最后放置Allocation tree和transaction；只有这个完整plan线性消费owner并再次
+核对layout的exact fresh/root/offset/segment facts，才关闭同代write-set。允许从同一owner产生多个无副作用
+layout用于容量预检，但只有一个完整plan能消费owner；这不是并行reservation或双提交入口。
 
 domain charge与anchor中的physical charged bytes是两本账。前者按该domain持有的distinct object claim计算：
 `record_pages * 4096`，包含一个header页和至少一个payload页；同一domain重复put同一object不重复计费，另一
