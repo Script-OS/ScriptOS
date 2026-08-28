@@ -569,8 +569,14 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     从sealed provider MappingRecord返回page-aligned GVA/length及RO|RW观察；control/DmaWindow和非Published
     phase fail closed。通用Received信封保持原尺寸，不加入caller可报的GVA/length/access annotation。
     system block adapter也已删除自由选择length/custody的构造面，只能从该kernel observation派生
-    `BoundBufferWindow`，并在queue credit前强制Read=RW/Write=RO。当前仍缺production block root的live
-    transfer ledger、逐次copy/completion重查和真实virtio backend接线，不能把观察ABI视为block服务已可启动。
+    `BoundBufferWindow`，并在queue credit前强制Read=RW/Write=RO。随后新增的固定容量
+    `BlockEndpointAdapter`把exact call/audit identity、provider-local Buffer raw generation、原deadline、完整
+    canonical request与首次
+    observation绑定成generation-local `BufferTransferId`；同call/同Buffer重复绑定拒绝，queue失败按原
+    invisible generation回滚，terminal释放后旧request不能跨slot ABA。每次copy/completion必须取回handle
+    重做Describe并逐字段核对，device completion/reset本身不释放关联。当前仍缺production block root的
+    resource-policy认证、ReplyHandle terminal关联、真实copy/bounce调用与virtio backend接线，不能把该
+    host/cross ledger解释为block服务已可启动。
     Invocation唯一terminal现已拆为effect-free、move-only `PreparedInvocationTerminal`与不可失败commit：
     token固定exact generation/CallId/result/time并预检audit、charge、parent、WaitSource和零引用销毁；prepare
     后对象仍Pending且waiter不可见。Reply/cancel/deadline/provider-death机制已复用该线性化基础，typed

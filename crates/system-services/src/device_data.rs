@@ -7,6 +7,7 @@
 use shared::block_service::{
     BlockEndpointRequest, BlockServiceProtocolError, BlockServiceProviderStatus,
 };
+use shared::kernel_abi::{AbsoluteDeadline, RawHandle, ReceivedInvocationEnvelope};
 use shared::kernel_abi::{BufferLocalWindowObservation, BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE};
 
 #[repr(u8)]
@@ -161,6 +162,13 @@ impl BlockRequest {
             Self::Read { .. } => BlockOperation::Read,
             Self::Write { .. } => BlockOperation::Write,
             Self::Flush => BlockOperation::Flush,
+        }
+    }
+
+    pub const fn buffer_window(self) -> Option<BoundBufferWindow> {
+        match self {
+            Self::Read { buffer, .. } | Self::Write { buffer, .. } => Some(buffer),
+            Self::Flush => None,
         }
     }
 }
@@ -595,6 +603,260 @@ impl<const N: usize> BlockQueue<N> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockAdapterError {
+    Protocol(BlockServiceProtocolError),
+    TransferExhausted,
+    DuplicateTransfer,
+    StaleTransfer,
+    ObservationDrift,
+    Queue(BlockDataError),
+}
+
+impl BlockAdapterError {
+    pub const fn provider_status(self) -> BlockServiceProviderStatus {
+        match self {
+            Self::Protocol(_) => BlockServiceProviderStatus::InvalidRequest,
+            Self::TransferExhausted => BlockServiceProviderStatus::QueueExhausted,
+            Self::DuplicateTransfer | Self::StaleTransfer | Self::ObservationDrift => {
+                BlockServiceProviderStatus::Unavailable
+            }
+            Self::Queue(error) => error.provider_status(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BufferTransferSlot {
+    Vacant {
+        next_generation: u32,
+    },
+    Active {
+        generation: u32,
+        call_slot: u32,
+        call_generation: u32,
+        audit_trace_epoch: u32,
+        audit_trace_sequence: u64,
+        request: BlockRequest,
+        buffer: RawHandle,
+        deadline: AbsoluteDeadline,
+        observation: BufferLocalWindowObservation,
+    },
+    Retired,
+}
+
+impl BufferTransferSlot {
+    const fn fresh() -> Self {
+        Self::Vacant { next_generation: 1 }
+    }
+}
+
+/// Bounded provider-local correlation between one Received call, its borrowed Buffer handle and
+/// the first kernel observation. It owns no Buffer/PTE/Reply authority; all callers must remain
+/// inside the service's single runtime gate (or its future SMP-equivalent lock).
+pub struct BlockEndpointAdapter<const N: usize> {
+    transfers: [BufferTransferSlot; N],
+}
+
+impl<const N: usize> BlockEndpointAdapter<N> {
+    pub const fn new() -> Self {
+        assert!(N > 0 && N <= u32::MAX as usize);
+        Self {
+            transfers: [BufferTransferSlot::fresh(); N],
+        }
+    }
+
+    /// Decode one Receive envelope whose kernel-minted caller identity has already passed the
+    /// service's resource policy, bind its exact Buffer observation and publish the queue entry as
+    /// one local transaction. This method validates protocol shape, not caller authorization.
+    /// Queue rejection recycles the invisible transfer reservation.
+    pub fn submit_received<const QUEUE: usize>(
+        &mut self,
+        queue: &mut BlockQueue<QUEUE>,
+        envelope: ReceivedInvocationEnvelope,
+        observation: Option<BufferLocalWindowObservation>,
+    ) -> Result<(BlockTicket, BlockRequest), BlockAdapterError> {
+        let wire = BlockEndpointRequest::decode(envelope).map_err(BlockAdapterError::Protocol)?;
+        if matches!(wire, BlockEndpointRequest::Flush) {
+            if observation.is_some() {
+                return Err(BlockAdapterError::Protocol(
+                    BlockServiceProtocolError::InvalidShape,
+                ));
+            }
+            let request =
+                BlockRequest::from_endpoint(wire, None).map_err(BlockAdapterError::Protocol)?;
+            let ticket = queue.submit(request).map_err(BlockAdapterError::Queue)?;
+            return Ok((ticket, request));
+        }
+
+        let observation = observation.ok_or(BlockAdapterError::Protocol(
+            BlockServiceProtocolError::InvalidShape,
+        ))?;
+        let buffer = wire.buffer().ok_or(BlockAdapterError::Protocol(
+            BlockServiceProtocolError::InvalidShape,
+        ))?;
+        if self.transfers.iter().any(|slot| {
+            matches!(
+                slot,
+                BufferTransferSlot::Active {
+                    call_slot,
+                    call_generation,
+                    audit_trace_epoch,
+                    audit_trace_sequence,
+                    buffer: found_buffer,
+                    ..
+                } if (*call_slot, *call_generation, *audit_trace_epoch, *audit_trace_sequence)
+                    == (
+                        envelope.call_slot,
+                        envelope.call_generation,
+                        envelope.audit_trace_epoch,
+                        envelope.audit_trace_sequence,
+                    ) || *found_buffer == buffer
+            )
+        }) {
+            return Err(BlockAdapterError::DuplicateTransfer);
+        }
+        let slot = self
+            .transfers
+            .iter()
+            .position(|slot| matches!(slot, BufferTransferSlot::Vacant { .. }))
+            .ok_or(BlockAdapterError::TransferExhausted)?;
+        let generation = match self.transfers[slot] {
+            BufferTransferSlot::Vacant { next_generation } => next_generation,
+            BufferTransferSlot::Active { .. } | BufferTransferSlot::Retired => unreachable!(),
+        };
+        let transfer = BufferTransferId::from_adapter(slot as u32, generation)
+            .expect("active transfer generation is nonzero");
+        let request = BlockRequest::from_endpoint(wire, Some((transfer, observation)))
+            .map_err(BlockAdapterError::Protocol)?;
+        self.transfers[slot] = BufferTransferSlot::Active {
+            generation,
+            call_slot: envelope.call_slot,
+            call_generation: envelope.call_generation,
+            audit_trace_epoch: envelope.audit_trace_epoch,
+            audit_trace_sequence: envelope.audit_trace_sequence,
+            request,
+            buffer,
+            deadline: envelope.deadline,
+            observation,
+        };
+        match queue.submit(request) {
+            Ok(ticket) => Ok((ticket, request)),
+            Err(error) => {
+                self.abort_invisible_transfer(slot, generation);
+                Err(BlockAdapterError::Queue(error))
+            }
+        }
+    }
+
+    /// Return the exact provider-local handle and original Invocation deadline for a fresh
+    /// `Buffer::DescribeLocalWindow` call. The returned tuple is data, not a retained authority.
+    pub fn revalidation_target(
+        &self,
+        request: BlockRequest,
+    ) -> Result<(RawHandle, AbsoluteDeadline), BlockAdapterError> {
+        let (_, slot) = self.locate_request(request)?;
+        match self.transfers[slot] {
+            BufferTransferSlot::Active {
+                buffer, deadline, ..
+            } => Ok((buffer, deadline)),
+            BufferTransferSlot::Vacant { .. } | BufferTransferSlot::Retired => unreachable!(),
+        }
+    }
+
+    /// Compare a newly decoded kernel observation with the exact initial mapping fact. Any GVA,
+    /// length or access drift quarantines use of the request; it never updates the saved baseline.
+    pub fn revalidate(
+        &self,
+        request: BlockRequest,
+        fresh: BufferLocalWindowObservation,
+    ) -> Result<BufferLocalWindowObservation, BlockAdapterError> {
+        let (_, slot) = self.locate_request(request)?;
+        match self.transfers[slot] {
+            BufferTransferSlot::Active { observation, .. } if observation == fresh => Ok(fresh),
+            BufferTransferSlot::Active { .. } => Err(BlockAdapterError::ObservationDrift),
+            BufferTransferSlot::Vacant { .. } | BufferTransferSlot::Retired => unreachable!(),
+        }
+    }
+
+    /// Release one transfer only after the corresponding Reply terminal transaction succeeded,
+    /// or after a pre-queue abort. Device completion alone is not a terminal condition.
+    pub fn release_after_terminal(
+        &mut self,
+        request: BlockRequest,
+    ) -> Result<(), BlockAdapterError> {
+        if matches!(request, BlockRequest::Flush) {
+            return Ok(());
+        }
+        let (generation, slot) = self.locate_request(request)?;
+        self.recycle_transfer(slot, generation);
+        Ok(())
+    }
+
+    pub fn active_transfers(&self) -> usize {
+        self.transfers
+            .iter()
+            .filter(|slot| matches!(slot, BufferTransferSlot::Active { .. }))
+            .count()
+    }
+
+    fn locate_request(&self, request: BlockRequest) -> Result<(u32, usize), BlockAdapterError> {
+        let window = request
+            .buffer_window()
+            .ok_or(BlockAdapterError::StaleTransfer)?;
+        let transfer = window.transfer();
+        let slot = transfer.slot() as usize;
+        if slot >= N {
+            return Err(BlockAdapterError::StaleTransfer);
+        }
+        match self.transfers[slot] {
+            BufferTransferSlot::Active {
+                generation,
+                request: found_request,
+                observation,
+                ..
+            } if generation == transfer.generation()
+                && found_request == request
+                && BoundBufferWindow::from_kernel_observation(transfer, observation) == window =>
+            {
+                Ok((generation, slot))
+            }
+            BufferTransferSlot::Active { .. }
+            | BufferTransferSlot::Vacant { .. }
+            | BufferTransferSlot::Retired => Err(BlockAdapterError::StaleTransfer),
+        }
+    }
+
+    fn recycle_transfer(&mut self, slot: usize, generation: u32) {
+        self.transfers[slot] = if generation == u32::MAX {
+            BufferTransferSlot::Retired
+        } else {
+            BufferTransferSlot::Vacant {
+                next_generation: generation + 1,
+            }
+        };
+    }
+
+    fn abort_invisible_transfer(&mut self, slot: usize, generation: u32) {
+        assert!(matches!(
+            self.transfers[slot],
+            BufferTransferSlot::Active {
+                generation: found,
+                ..
+            } if found == generation
+        ));
+        self.transfers[slot] = BufferTransferSlot::Vacant {
+            next_generation: generation,
+        };
+    }
+}
+
+impl<const N: usize> Default for BlockEndpointAdapter<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceAdapterKind {
@@ -724,7 +986,67 @@ impl SourceEpochGate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shared::kernel_abi::{HandleType, RawHandle};
+    use shared::{
+        block_service::BLOCK_SERVICE_INTERFACE_REVISION,
+        kernel_abi::{
+            HandleType, RawHandle, ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind,
+            MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS,
+        },
+    };
+
+    fn received_caller() -> ReceivedCallerIdentity {
+        ReceivedCallerIdentity {
+            process_slot: 3,
+            process_generation: 5,
+            subject_kind: ReceivedSubjectKind::BootRoot,
+            issuer_kind: ReceivedIssuerKind::BootServiceSet,
+            subject_primary: 11,
+            subject_role: 7,
+            workspace_id: 13,
+            package_instance_id: 17,
+            issuer_revision: 11,
+        }
+    }
+
+    fn received_envelope(
+        call_slot: u32,
+        call_generation: u32,
+        request: BlockEndpointRequest,
+    ) -> ReceivedInvocationEnvelope {
+        let mut descriptor_words = [0; MAX_DESCRIPTOR_WORDS as usize];
+        if let Some(offset) = request.buffer_offset() {
+            descriptor_words[0] = offset;
+        }
+        let mut attachments = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+        if let Some(buffer) = request.buffer() {
+            attachments[0] = buffer;
+        }
+        let caller = received_caller();
+        ReceivedInvocationEnvelope {
+            expects_reply: true,
+            delegated: false,
+            interface_revision: BLOCK_SERVICE_INTERFACE_REVISION,
+            operation: request.operation(),
+            inline_count: request.inline_count(),
+            descriptor_word_count: if request.buffer_offset().is_some() {
+                1
+            } else {
+                0
+            },
+            attachment_count: request.attachment_count(),
+            delegation_depth: 0,
+            deadline: AbsoluteDeadline::new(100, 7),
+            call_slot,
+            call_generation,
+            audit_trace_epoch: 19,
+            audit_trace_sequence: u64::from(call_slot) + 23,
+            origin: caller,
+            current_sender: caller,
+            inline_words: request.inline_words(),
+            descriptor_words,
+            attachments,
+        }
+    }
 
     fn window(custody: BufferCustody, length: u64) -> BoundBufferWindow {
         let access = match custody {
@@ -811,6 +1133,129 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_adapter_revalidates_exact_window_and_rejects_slot_aba() {
+        let raw = RawHandle::new(3, 7, HandleType::Buffer).unwrap();
+        let wire = BlockEndpointRequest::read(2, 1, 0, raw).unwrap();
+        let envelope = received_envelope(5, 9, wire);
+        let observation = BufferLocalWindowObservation::new(
+            0x5000_0000,
+            4096,
+            BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+        )
+        .unwrap();
+        let mut adapter = BlockEndpointAdapter::<2>::new();
+        let mut queue = BlockQueue::<2>::new(8, 512, 3, 5).unwrap();
+        let (ticket, request) = adapter
+            .submit_received(&mut queue, envelope, Some(observation))
+            .unwrap();
+        assert_eq!(adapter.active_transfers(), 1);
+        assert_eq!(
+            adapter.revalidation_target(request),
+            Ok((raw, envelope.deadline))
+        );
+        assert_eq!(adapter.revalidate(request, observation), Ok(observation));
+        let tampered_request = match request {
+            BlockRequest::Read {
+                block_count,
+                buffer,
+                buffer_offset,
+                ..
+            } => BlockRequest::Read {
+                lba: 3,
+                block_count,
+                buffer,
+                buffer_offset,
+            },
+            BlockRequest::Write { .. } | BlockRequest::Flush => unreachable!(),
+        };
+        assert_eq!(
+            adapter.revalidate(tampered_request, observation),
+            Err(BlockAdapterError::StaleTransfer)
+        );
+        let drift = BufferLocalWindowObservation::new(
+            0x5000_1000,
+            4096,
+            BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+        )
+        .unwrap();
+        assert_eq!(
+            adapter.revalidate(request, drift),
+            Err(BlockAdapterError::ObservationDrift)
+        );
+        queue
+            .complete(ticket, 3, BlockCompletionOutcome::Success)
+            .unwrap();
+        let completed = queue.take_completion(ticket).unwrap();
+        assert_eq!(completed.request(), request);
+        assert_eq!(adapter.active_transfers(), 1);
+        adapter.release_after_terminal(request).unwrap();
+        assert_eq!(adapter.active_transfers(), 0);
+        assert_eq!(
+            adapter.revalidation_target(request),
+            Err(BlockAdapterError::StaleTransfer)
+        );
+
+        let next_envelope = received_envelope(6, 9, wire);
+        let (next_ticket, next_request) = adapter
+            .submit_received(&mut queue, next_envelope, Some(observation))
+            .unwrap();
+        assert_ne!(
+            request.buffer_window().unwrap().transfer(),
+            next_request.buffer_window().unwrap().transfer()
+        );
+        assert_eq!(
+            adapter.revalidate(request, observation),
+            Err(BlockAdapterError::StaleTransfer)
+        );
+        assert_eq!(
+            adapter.submit_received(&mut queue, next_envelope, Some(observation)),
+            Err(BlockAdapterError::DuplicateTransfer)
+        );
+        queue
+            .complete(next_ticket, 3, BlockCompletionOutcome::Success)
+            .unwrap();
+        let completed = queue.take_completion(next_ticket).unwrap();
+        adapter.release_after_terminal(completed.request()).unwrap();
+    }
+
+    #[test]
+    fn endpoint_adapter_rolls_back_transfer_when_queue_rejects() {
+        let raw = RawHandle::new(3, 7, HandleType::Buffer).unwrap();
+        let wire = BlockEndpointRequest::read(2, 1, 0, raw).unwrap();
+        let envelope = received_envelope(5, 9, wire);
+        let read_write = BufferLocalWindowObservation::new(
+            0x5000_0000,
+            4096,
+            BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+        )
+        .unwrap();
+        let read_only =
+            BufferLocalWindowObservation::new(0x5000_0000, 4096, BUFFER_RIGHT_READ).unwrap();
+        let mut adapter = BlockEndpointAdapter::<2>::new();
+        let mut queue = BlockQueue::<1>::new(8, 512, 3, 5).unwrap();
+        let flush = received_envelope(4, 9, BlockEndpointRequest::Flush);
+        adapter.submit_received(&mut queue, flush, None).unwrap();
+        assert_eq!(
+            adapter.submit_received(&mut queue, envelope, Some(read_write)),
+            Err(BlockAdapterError::Queue(BlockDataError::QueueExhausted))
+        );
+        assert_eq!(adapter.active_transfers(), 0);
+
+        let mut empty_queue = BlockQueue::<1>::new(8, 512, 3, 5).unwrap();
+        assert_eq!(
+            adapter.submit_received(&mut empty_queue, envelope, Some(read_only)),
+            Err(BlockAdapterError::Protocol(
+                BlockServiceProtocolError::InvalidShape
+            ))
+        );
+        assert_eq!(adapter.active_transfers(), 0);
+        let (_, request) = adapter
+            .submit_received(&mut empty_queue, envelope, Some(read_write))
+            .unwrap();
+        assert_eq!(request.buffer_window().unwrap().transfer().generation(), 1);
+    }
+
+    #[test]
     fn queue_and_completion_errors_map_to_closed_provider_statuses() {
         assert_eq!(
             BlockDataError::QueueExhausted.provider_status(),
@@ -823,6 +1268,14 @@ mod tests {
         assert_eq!(
             BlockCompletionOutcome::CompletionUnknown.provider_status(),
             BlockServiceProviderStatus::CompletionUnknown
+        );
+        assert_eq!(
+            BlockAdapterError::TransferExhausted.provider_status(),
+            BlockServiceProviderStatus::QueueExhausted
+        );
+        assert_eq!(
+            BlockAdapterError::ObservationDrift.provider_status(),
+            BlockServiceProviderStatus::Unavailable
         );
     }
 

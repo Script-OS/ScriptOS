@@ -1035,6 +1035,24 @@ raw Buffer handle已经转换成provider table中的Invocation-scoped local hand
 6. provider以原ReplyHandle提交scalar-free、attachment-free结果。kernel先按IPC唯一事务撤provider mapping、
    归还resident/owner mapping并关闭BorrowScope，随后才发布Invocation terminal。
 
+provider本地的正式相关机制是固定容量`BlockEndpointAdapter<N>`，不是hash map、CallId capability或第二套
+IPC队列。它在caller已经通过resource policy认证后，消费完整Received信封和第一次
+`DescribeLocalWindow`观察；slot正文绑定`(call slot,generation,audit trace epoch,sequence)`、provider-local
+Buffer raw generation、原Invocation deadline、完整canonical `BlockRequest`与GVA/length/access观察，再生成
+`BufferTransferId(slot,generation)`。同一call或同一Buffer handle已有live关联时拒绝，adapter容量不足在
+queue前返回QueueExhausted。transfer预留与`BlockQueue::submit`属于一个service-local原子门：LBA/window/
+credit拒绝时恢复同一不可见generation，只有queue成功才发布Active关联；Flush没有Buffer，因此不占
+transfer slot。
+
+driver准备每次copy、bounce或completion前，必须用queue中原request的transfer id取回exact BufferHandle和
+原deadline，重新调用`DescribeLocalWindow`，然后把fresh observation交回adapter逐字段比较。GVA、length或
+access任一漂移都返回Unavailable，不能用fresh值覆盖baseline继续执行；slot越界、generation旧值，或LBA、
+block count、buffer offset、operation/window任一不匹配同样是StaleTransfer。device completion只把queue推进Completed，不释放transfer；reset产生的
+Cancelled/CompletionUnknown request也继续保留关联，直到相应Reply terminal事务成功后才
+`release_after_terminal`并推进slot generation。当前该host/cross mechanism尚未持有ReplyHandle，也不代替
+caller resource-policy认证；production block root必须把这两个真实事实接入同一runtime gate，不能用
+“已经有call identity字段”冒充认证或terminal receipt。
+
 provider status固定为`Success=0、InvalidRequest=1、NotAuthorized=2、QueueExhausted=3、DeviceError=4、
 Cancelled=5、CompletionUnknown=6、Unavailable=7`。reply的两个inline word必须全0，不能返回Buffer、ticket、
 LBA或“实际字节数”作为第二权威；exact Invocation已经是client侧唯一相关对象。transport/delivery
