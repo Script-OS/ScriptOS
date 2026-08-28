@@ -14,7 +14,8 @@ use shared::kernel_abi::{
     WaitOperation, BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE,
     BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW, CLOCK_OPERATION_NOW,
     DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA, DEVICE_OPERATION_MAP_MMIO,
-    DEVICE_OPERATION_UNMAP_MMIO, ENDPOINT_OPERATION_RECEIVE, ENDPOINT_REQUEST_AVAILABLE,
+    DEVICE_OPERATION_UNMAP_MMIO, DEVICE_READY_INTERRUPT_PENDING, DEVICE_READY_MASK,
+    DEVICE_READY_TERMINAL, ENDPOINT_OPERATION_RECEIVE, ENDPOINT_REQUEST_AVAILABLE,
     INVOCATION_OPERATION_CANCEL, INVOCATION_OPERATION_TAKE_RESULT,
     INVOCATION_RESULT_ENVELOPE_HEADER_BYTES, INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
     INVOCATION_TERMINAL, MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
@@ -793,6 +794,22 @@ impl TrapCall {
         )
     }
 
+    /// Wait on the Device's single interrupt/terminal source. The returned sequence and level are
+    /// observations only; interrupt completion still requires the exact Device handle and the
+    /// observed sequence through [`Self::device_acknowledge_interrupt`].
+    pub fn wait_device(
+        target: RawHandle,
+        interests: u32,
+        expected_sequence: u64,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(target, shared::kernel_abi::HandleType::Device)?;
+        if interests == 0 || interests & !DEVICE_READY_MASK != 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::wait_one(target, interests, expected_sequence, deadline)
+    }
+
     pub fn thread_exit(status: u32) -> Self {
         Self::current_execution(CurrentExecutionRequest::ThreadExit { status })
             .expect("the fixed ThreadExit request is canonical")
@@ -1156,6 +1173,47 @@ pub struct StartPermitWaitResult {
     readiness: u32,
 }
 
+/// Exact Device WaitSource observation. It cannot acknowledge an interrupt or authorize cleanup;
+/// callers must re-present the same Device handle and sequence to the corresponding typed call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceWaitResult {
+    readiness_sequence: u64,
+    readiness: u32,
+}
+
+impl DeviceWaitResult {
+    pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
+        let (spec_index, readiness) = unpack_wait_observation(result.words[2]);
+        if result.words[0] != 0
+            || spec_index != 0
+            || readiness == 0
+            || readiness & !DEVICE_READY_MASK != 0
+        {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        Ok(Self {
+            readiness_sequence: result.words[1],
+            readiness,
+        })
+    }
+
+    pub const fn readiness_sequence(self) -> u64 {
+        self.readiness_sequence
+    }
+
+    pub const fn readiness(self) -> u32 {
+        self.readiness
+    }
+
+    pub const fn interrupt_pending(self) -> bool {
+        self.readiness & DEVICE_READY_INTERRUPT_PENDING != 0
+    }
+
+    pub const fn terminal(self) -> bool {
+        self.readiness & DEVICE_READY_TERMINAL != 0
+    }
+}
+
 /// Exact observation returned by the single-bit Endpoint/Invocation wait facets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IpcWaitResult {
@@ -1463,6 +1521,44 @@ mod tests {
                 START_PERMIT_READY_TERMINAL,
                 7,
                 AbsoluteDeadline::new(250, 5),
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
+        let device_wait_target = RawHandle::new(12, 3, HandleType::Device).unwrap();
+        let device_wait = TrapCall::wait_device(
+            device_wait_target,
+            DEVICE_READY_INTERRUPT_PENDING | DEVICE_READY_TERMINAL,
+            11,
+            AbsoluteDeadline::new(260, 5),
+        )
+        .unwrap();
+        assert_eq!(
+            decode_request(device_wait.call() as u64, device_wait.words()),
+            Ok(DecodedKernelRequest::WaitControl(WaitControlRequest {
+                control: WaitControlWord::new(WaitOperation::WaitOne, 0).unwrap(),
+                deadline: AbsoluteDeadline::new(260, 5),
+                arguments: WaitArguments::One {
+                    target: device_wait_target,
+                    interests: DEVICE_READY_MASK,
+                    expected: 11,
+                },
+            }))
+        );
+        assert_eq!(
+            TrapCall::wait_device(
+                device_wait_target,
+                DEVICE_READY_MASK << 1,
+                11,
+                AbsoluteDeadline::new(260, 5),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::wait_device(
+                RawHandle::new(12, 3, HandleType::File).unwrap(),
+                DEVICE_READY_INTERRUPT_PENDING,
+                11,
+                AbsoluteDeadline::new(260, 5),
             ),
             Err(KernelStatus::WrongHandleType)
         );
@@ -2354,6 +2450,29 @@ mod tests {
         })
         .unwrap();
         assert_eq!(endpoint_wait.readiness_sequence(), 19);
+        let device_wait = DeviceWaitResult::from_call_success(KernelCallSuccess {
+            words: [
+                0,
+                23,
+                u64::from(DEVICE_READY_INTERRUPT_PENDING | DEVICE_READY_TERMINAL) << 32,
+            ],
+        })
+        .unwrap();
+        assert_eq!(device_wait.readiness_sequence(), 23);
+        assert_eq!(device_wait.readiness(), DEVICE_READY_MASK);
+        assert!(device_wait.interrupt_pending());
+        assert!(device_wait.terminal());
+        for words in [
+            [1, 23, u64::from(DEVICE_READY_INTERRUPT_PENDING) << 32],
+            [0, 23, 0],
+            [0, 23, u64::from(DEVICE_READY_MASK << 1) << 32],
+            [0, 23, (u64::from(DEVICE_READY_INTERRUPT_PENDING) << 32) | 1],
+        ] {
+            assert_eq!(
+                DeviceWaitResult::from_call_success(KernelCallSuccess { words }),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
+        }
         assert_eq!(
             IpcWaitResult::from_invocation_call_success(KernelCallSuccess {
                 words: [0, 17, u64::from(INVOCATION_TERMINAL << 1) << 32],

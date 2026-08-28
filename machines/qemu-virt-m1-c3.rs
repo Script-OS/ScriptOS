@@ -5,22 +5,28 @@
 //! public test trust root; the matching signing key is an external builder input and must never be
 //! committed or embedded.
 
+use shared::block_service::{
+    BLOCK_SERVICE_INTERFACE_ID, BLOCK_SERVICE_INTERFACE_REVISION, BLOCK_SERVICE_OPERATION_FLUSH,
+    BLOCK_SERVICE_OPERATION_READ, BLOCK_SERVICE_OPERATION_SET_ID, BLOCK_SERVICE_OPERATION_WRITE,
+};
 use shared::boot_kernel::{
     KernelBootstrapPlacementProfile, KernelBootstrapPlacementWindow, KernelDeviceApertureProfile,
 };
 use shared::boot_policy::{
-    MachineEndpointPolicyProfile, MachineFacetPolicyProfile, MachineHandlePublicationProfile,
-    MachineInitialHandlePolicy,
+    MachineDevicePolicyProfile, MachineEndpointPolicyProfile, MachineFacetPolicyProfile,
+    MachineHandlePublicationProfile, MachineInitialHandlePolicy,
 };
 use shared::boot_root::{BootHandleSourceKind, InitialHandleIntent, NO_ROOT_INDEX};
 use shared::boot_slot::TrustedBootKey;
+use shared::device_gateway::{DeviceClass, DmaIsolation};
 use shared::invocation_policy::{
-    InvocationBudgetProfile, InvocationCallKind, InvocationPolicyDecisionProfile,
-    InvocationPolicyRuleProfile,
+    InvocationAttachmentPolicyProfile, InvocationBudgetProfile, InvocationCallKind,
+    InvocationPolicyDecisionProfile, InvocationPolicyRuleProfile, InvocationTransferModeSet,
 };
 use shared::kernel_abi::{
-    InvokeMode, BOOT_MONOTONIC_CLOCK_INTERFACE_ID, BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
-    BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, CLOCK_RIGHT_READ_NOW,
+    HandleType, InvokeMode, BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+    BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION, BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+    BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE, CLOCK_RIGHT_READ_NOW,
     MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS, MEMORY_CONTROL_INTERFACE_ID,
     MEMORY_CONTROL_INTERFACE_REVISION, MEMORY_CONTROL_KNOWN_RIGHTS, MEMORY_CONTROL_PAGE_BYTES,
     PROCESS_KNOWN_RIGHTS, PROCESS_SELF_INTERFACE_ID, PROCESS_SELF_INTERFACE_REVISION,
@@ -36,10 +42,13 @@ use shared::platform_resource::{
     PlatformInterruptDigestInput, PlatformResourceDigestInput, PlatformResourceDigestKind,
 };
 use shared::system_boot::{
-    C3_MM_ROOT_INDEX, MM_BOOT_CLOCK_SLOT, MM_BOOT_MEMORY_HANDOFF_SLOT,
-    MM_DRIVER_MEMORY_ENDPOINT_SLOT, MM_MEMORY_CONTROL_SLOT, MM_PROCESS_SELF_SLOT,
-    PM_BOOT_CLOCK_SLOT, PM_FIRST_CHILD_PERMIT_SLOT, PM_LAST_CHILD_PERMIT_SLOT,
-    PM_PROCESS_SELF_SLOT,
+    BLOCK_DRIVER_BOOT_CLOCK_SLOT, BLOCK_DRIVER_DEVICE_RIGHTS, BLOCK_DRIVER_DEVICE_SLOT,
+    BLOCK_DRIVER_MEMORY_CLIENT_RIGHTS, BLOCK_DRIVER_MEMORY_ENDPOINT_SLOT,
+    BLOCK_DRIVER_PROCESS_SELF_SLOT, BLOCK_DRIVER_SERVICE_ENDPOINT_SLOT,
+    BLOCK_DRIVER_SERVICE_PROVIDER_RIGHTS, C3_BLOCK_DRIVER_ROOT_INDEX, C3_MM_ROOT_INDEX,
+    MM_BOOT_CLOCK_SLOT, MM_BOOT_MEMORY_HANDOFF_SLOT, MM_DRIVER_MEMORY_ENDPOINT_SLOT,
+    MM_MEMORY_CONTROL_SLOT, MM_PROCESS_SELF_SLOT, PM_BOOT_CLOCK_SLOT, PM_FIRST_CHILD_PERMIT_SLOT,
+    PM_LAST_CHILD_PERMIT_SLOT, PM_PROCESS_SELF_SLOT,
 };
 
 pub const MACHINE_POLICY_EPOCH: u64 = 1;
@@ -60,9 +69,21 @@ pub const PM_GRANT_POLICY_REVISION: u32 = 1;
 pub const PM_PROCESS_SELF_OPERATION_BUDGET: u64 = 1;
 pub const PM_BOOT_CLOCK_OPERATION_BUDGET: u64 = 1;
 pub const MM_DRIVER_MEMORY_PROVIDER_OPERATION_BUDGET: u64 = 1;
+pub const BLOCK_DRIVER_GRANT_POLICY_REVISION: u32 = 1;
+pub const BLOCK_DRIVER_SERVICE_RESOURCE_KEY: u64 = 0x534f_5342_4c4b_5201;
+pub const BLOCK_DRIVER_DEVICE_RESOURCE_KEY: u64 = 0x534f_5342_4c4b_4401;
+pub const BLOCK_DRIVER_SERVICE_ENDPOINT_QUEUE_UNITS: u32 = 4;
+pub const BLOCK_DRIVER_PROCESS_SELF_OPERATION_BUDGET: u64 = 1;
+pub const BLOCK_DRIVER_SERVICE_PROVIDER_OPERATION_BUDGET: u64 = 1;
+pub const BLOCK_DRIVER_BOOT_CLOCK_OPERATION_BUDGET: u64 = 1;
+pub const BLOCK_DRIVER_DEVICE_OPERATION_BUDGET: u64 = 1;
+pub const BLOCK_DRIVER_MEMORY_CLIENT_OPERATION_BUDGET: u64 = 1;
+pub const BLOCK_DRIVER_DEVICE_ACTIVATION_POLICY_REVISION: u64 = 1;
 
 pub const MM_DRIVER_MEMORY_INVOCATION_POLICY_ID: u64 = 0x534f_534d_4452_5001;
 pub const MM_DRIVER_MEMORY_TRAMPOLINE_ID: u64 = 0x534f_534d_4452_5401;
+pub const BLOCK_DRIVER_SERVICE_INVOCATION_POLICY_ID: u64 = 0x534f_5342_4c4b_5001;
+pub const BLOCK_DRIVER_SERVICE_TRAMPOLINE_ID: u64 = 0x534f_5342_4c4b_5401;
 pub const BOOT_CLOCK_FACET_POLICY_ID: u64 = 0x534f_5343_4c4b_4601;
 
 /// QEMU `virt` exposes a 10 MHz BootMonotonic source. Root grants use a finite generation-lifetime
@@ -73,6 +94,71 @@ pub const BOOT_MONOTONIC_TICKS_PER_SECOND: u64 = 10_000_000;
 pub const SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS: u64 = u64::MAX / 2;
 pub const MM_DRIVER_MEMORY_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND / 10;
 pub const MM_DRIVER_MEMORY_CPU_RESERVATION_TICKS: u64 = MM_DRIVER_MEMORY_MAX_CALL_TICKS / 4;
+pub const BLOCK_DRIVER_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND;
+pub const BLOCK_DRIVER_CPU_RESERVATION_TICKS: u64 = BLOCK_DRIVER_MAX_CALL_TICKS / 4;
+
+pub const BLOCK_DRIVER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
+    InitialHandleIntent {
+        target_slot: BLOCK_DRIVER_PROCESS_SELF_SLOT,
+        source_kind: BootHandleSourceKind::ProcessSelf,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: PROCESS_SELF_INTERFACE_REVISION,
+        rights: PROCESS_KNOWN_RIGHTS,
+        operation_budget: BLOCK_DRIVER_PROCESS_SELF_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: PROCESS_SELF_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: BLOCK_DRIVER_SERVICE_ENDPOINT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointProvider,
+        resource_key: BLOCK_DRIVER_SERVICE_RESOURCE_KEY,
+        source_root_index: C3_BLOCK_DRIVER_ROOT_INDEX,
+        interface_revision: BLOCK_SERVICE_INTERFACE_REVISION,
+        rights: BLOCK_DRIVER_SERVICE_PROVIDER_RIGHTS,
+        operation_budget: BLOCK_DRIVER_SERVICE_PROVIDER_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: BLOCK_DRIVER_SERVICE_ENDPOINT_QUEUE_UNITS,
+        interface_id: BLOCK_SERVICE_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: BLOCK_DRIVER_BOOT_CLOCK_SLOT,
+        source_kind: BootHandleSourceKind::BootMonotonicClock,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+        rights: CLOCK_RIGHT_READ_NOW,
+        operation_budget: BLOCK_DRIVER_BOOT_CLOCK_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: BLOCK_DRIVER_DEVICE_SLOT,
+        source_kind: BootHandleSourceKind::Device,
+        resource_key: BLOCK_DRIVER_DEVICE_RESOURCE_KEY,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: shared::device_gateway::DEVICE_INTERFACE_REVISION,
+        rights: BLOCK_DRIVER_DEVICE_RIGHTS,
+        operation_budget: BLOCK_DRIVER_DEVICE_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: shared::device_gateway::DEVICE_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: BLOCK_DRIVER_MEMORY_ENDPOINT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointClient,
+        resource_key: MM_DRIVER_MEMORY_RESOURCE_KEY,
+        source_root_index: C3_MM_ROOT_INDEX,
+        interface_revision: MM_DRIVER_MEMORY_INTERFACE_REVISION,
+        rights: BLOCK_DRIVER_MEMORY_CLIENT_RIGHTS,
+        operation_budget: BLOCK_DRIVER_MEMORY_CLIENT_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: MM_DRIVER_MEMORY_ENDPOINT_QUEUE_UNITS,
+        interface_id: MM_DRIVER_MEMORY_INTERFACE_ID,
+    },
+];
 
 pub const MM_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
     InitialHandleIntent {
@@ -177,6 +263,122 @@ pub static MM_DRIVER_MEMORY_ENDPOINT_POLICY: MachineEndpointPolicyProfile =
         trampoline_id: MM_DRIVER_MEMORY_TRAMPOLINE_ID,
         rules: &MM_DRIVER_MEMORY_INVOCATION_RULES,
     };
+
+const BLOCK_DRIVER_IO_BUDGET: InvocationBudgetProfile = InvocationBudgetProfile::new(
+    BLOCK_DRIVER_CPU_RESERVATION_TICKS,
+    0,
+    shared::system_boot::BLOCK_DRIVER_MAX_TRANSFER_BYTES,
+    1,
+);
+const BLOCK_DRIVER_FLUSH_BUDGET: InvocationBudgetProfile =
+    InvocationBudgetProfile::new(BLOCK_DRIVER_CPU_RESERVATION_TICKS, 0, 0, 1);
+
+const fn block_driver_io_rule(
+    operation: shared::kernel_abi::OperationId,
+    maximum_buffer_rights: u64,
+) -> InvocationPolicyRuleProfile {
+    let mut attachments = InvocationPolicyRuleProfile::empty_attachments();
+    attachments[0] = InvocationAttachmentPolicyProfile::new(
+        HandleType::Buffer,
+        InvocationTransferModeSet::BORROW,
+        maximum_buffer_rights,
+        0,
+        0,
+    );
+    InvocationPolicyRuleProfile {
+        operation,
+        mode: InvokeMode::Start,
+        call_kind: InvocationCallKind::Own,
+        minimum_inline_words: 2,
+        maximum_inline_words: 2,
+        minimum_descriptor_words: 1,
+        maximum_descriptor_words: 1,
+        attachment_count: 1,
+        attachments,
+        decision: InvocationPolicyDecisionProfile {
+            operation_units: 1,
+            maximum_call_ticks: BLOCK_DRIVER_MAX_CALL_TICKS,
+            reservation: BLOCK_DRIVER_IO_BUDGET,
+            per_origin_outstanding_limit: 1,
+            per_origin_budget_limit: BLOCK_DRIVER_IO_BUDGET,
+            maximum_delegation_depth: 0,
+        },
+    }
+}
+
+const fn block_driver_flush_rule() -> InvocationPolicyRuleProfile {
+    InvocationPolicyRuleProfile {
+        operation: BLOCK_SERVICE_OPERATION_FLUSH,
+        mode: InvokeMode::Start,
+        call_kind: InvocationCallKind::Own,
+        minimum_inline_words: 0,
+        maximum_inline_words: 0,
+        minimum_descriptor_words: 0,
+        maximum_descriptor_words: 0,
+        attachment_count: 0,
+        attachments: InvocationPolicyRuleProfile::empty_attachments(),
+        decision: InvocationPolicyDecisionProfile {
+            operation_units: 1,
+            maximum_call_ticks: BLOCK_DRIVER_MAX_CALL_TICKS,
+            reservation: BLOCK_DRIVER_FLUSH_BUDGET,
+            per_origin_outstanding_limit: 1,
+            per_origin_budget_limit: BLOCK_DRIVER_FLUSH_BUDGET,
+            maximum_delegation_depth: 0,
+        },
+    }
+}
+
+pub static BLOCK_DRIVER_SERVICE_INVOCATION_RULES: [InvocationPolicyRuleProfile; 3] = [
+    block_driver_io_rule(
+        BLOCK_SERVICE_OPERATION_READ,
+        BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+    ),
+    block_driver_io_rule(BLOCK_SERVICE_OPERATION_WRITE, BUFFER_RIGHT_READ),
+    block_driver_flush_rule(),
+];
+
+pub static BLOCK_DRIVER_SERVICE_ENDPOINT_POLICY: MachineEndpointPolicyProfile =
+    MachineEndpointPolicyProfile {
+        operation_set_id: BLOCK_SERVICE_OPERATION_SET_ID,
+        invocation_policy_id: BLOCK_DRIVER_SERVICE_INVOCATION_POLICY_ID,
+        trampoline_id: BLOCK_DRIVER_SERVICE_TRAMPOLINE_ID,
+        rules: &BLOCK_DRIVER_SERVICE_INVOCATION_RULES,
+    };
+
+pub fn block_driver_initial_handle_policies(
+    initial_handle_plan_digest: [u8; 32],
+) -> Option<[MachineInitialHandlePolicy; 5]> {
+    if initial_handle_plan_digest == [0; 32] {
+        return None;
+    }
+    let mut handles = [MachineInitialHandlePolicy {
+        initial_handle_plan_digest,
+        handle_index: 0,
+        deadline_window_ticks: SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS,
+        publication: MachineHandlePublicationProfile::None,
+    }; 5];
+    let mut index = 0;
+    while index < handles.len() {
+        handles[index].handle_index = index as u32;
+        index += 1;
+    }
+    handles[BLOCK_DRIVER_SERVICE_ENDPOINT_SLOT as usize].publication =
+        MachineHandlePublicationProfile::Endpoint(&BLOCK_DRIVER_SERVICE_ENDPOINT_POLICY);
+    handles[BLOCK_DRIVER_BOOT_CLOCK_SLOT as usize].publication =
+        MachineHandlePublicationProfile::MachineFacet(MachineFacetPolicyProfile {
+            operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+            facet_policy_id: BOOT_CLOCK_FACET_POLICY_ID,
+        });
+    handles[BLOCK_DRIVER_DEVICE_SLOT as usize].publication =
+        MachineHandlePublicationProfile::Device(MachineDevicePolicyProfile {
+            platform_resource_digest: BOOT_BLOCK_RESOURCE_DIGEST,
+            device_class: DeviceClass::Block,
+            isolation: DmaIsolation::NoIommuBounce,
+            grant_rights: BLOCK_DRIVER_DEVICE_RIGHTS,
+            activation_policy_revision: BLOCK_DRIVER_DEVICE_ACTIVATION_POLICY_REVISION,
+        });
+    Some(handles)
+}
 
 /// Complete machine-owned half of the five exact `mm-v3` initial grants. The caller must pass the
 /// BootObject digest of the canonical plan bytes; a zero digest is rejected before profile use.

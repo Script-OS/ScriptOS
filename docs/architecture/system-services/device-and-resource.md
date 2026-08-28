@@ -1009,6 +1009,51 @@ Write             OperationId(2)
 Flush             OperationId(3)
 ```
 
+#### C3 block driver root deployment contract
+
+C3 的第三个 canonical SYSTEM root 是 block driver（root index 2），direct dependency 只有
+MM（root index 1）。它的 EntryContract 固定为 `SOS.BLK.BOOT.v1`，initial HandleTable 必须
+按下列五项从 slot 0 起连续物化；slot 是这个 package/EntryContract 的私有启动 ABI，不是所有
+driver 共用的全局 fd 表：
+
+| slot | handle | source | exact contract |
+|---:|---|---|---|
+| 0 | ProcessSelf | 当前 root | ProcessSelf v1，完整已批准 Process rights |
+| 1 | block provider Endpoint | 当前 root | `SOSBLOCK/v1`，只含 Receive/WaitReceive |
+| 2 | BootMonotonic Clock | machine facet | Clock v1，只含 ReadNow |
+| 3 | Device | Frozen HiveBase inventory | QEMU boot block resource，Block、NoIommuBounce，MapMmio/BindDma/Control |
+| 4 | DriverMemory client Endpoint | MM root | `SOSMMDRV/v1`，只含 Invoke |
+
+Endpoint provider 与 Device 使用两个不同 symbolic resource key；前者标识 bundle 内唯一
+`SOSBLOCK/v1` provider，后者只供 machine policy 把 signed intent exact-or-reject 地绑定到
+`BOOT_BLOCK_RESOURCE_DIGEST`，二者不得因都指向“块设备”而混成一个命名权威。DriverMemory
+client 必须精确指向 MM root 已发布的 provider key、interface revision 和 queue units，不能运行期
+按名字搜索 MM，也不能由 driver payload 自报 source root。
+
+machine invocation policy 只接受 direct、non-delegated、reply-bearing `Start`。Read/Write 的
+transport shape 精确为 2 inline words、1 descriptor word和1枚 Borrow Buffer；Read 的最大 child
+rights 是 `Read|Write`，Write 是 `Read`；Flush 精确为全零 shape。三个 operation 的
+`operation_units=1`、per-origin outstanding ceiling=1，资源 reservation 分别绑定最大 4096-byte
+I/O 和一个 queue entry；这不是物理 queue depth，也不能被 payload 放大。provider Endpoint 的
+有界 queue units、每次调用时限和 BootGeneration-lifetime handle deadline属于 machine policy，
+不由 service 在 Ready 时协商。
+
+C3 M1 设备契约要求 `VIRTIO_F_VERSION_1 | VIRTIO_BLK_F_BLK_SIZE |
+VIRTIO_BLK_F_FLUSH`，拒绝 `VIRTIO_BLK_F_RO`，选择一个 queue size 8 的 split virtqueue，并为
+`DriverPrivateBounce/Bidirectional`预留一个 profile key 1、2页（8KiB）的 boot-resident DMA
+window，单次传输上限4096 bytes。这里的页数和profile key只是package/machine allowlist事实；
+具体 `mapping_index` 必须在真实 block ELF 经唯一 root producer 得出最终 `RootImagePlan` 后绑定，
+不得先假定某个 `.bss` mapping 或为方便测试硬编码 index。该mapping必须是独占、Wired、private、
+zero-initialized、不可与普通data/stack/其他mapping别名的完整 PT_LOAD；这要求真实driver linker
+layout提供可验证的专用segment，而不是把任意全局数组称作“DMA区”。
+
+block ReadyContract 的摘要必须绑定上述五个canonical handle、两个service interface/opset、
+provider/client rights与时限、Device/Clock revision和rights、queue/DMA/feature/transfer ceilings。
+但摘要不是初始化成功的替代品：root只能在MMIO映射、DMA acquire+bind、feature negotiation、
+queue初始化、interrupt Wait/Ack路径、首轮config快照和D90逆序清理责任全部建立后提交 Ready。
+Native runtime 提供的typed Device Wait只解码`InterruptPending|Terminal`及sequence观察；ack仍须
+重新呈示同一Device handle和观察到的exact sequence，Wait结果本身不是中断capability。
+
 三项operation都只能由sealed policy允许为direct、non-delegated、reply-bearing `Start`。调用者身份只取
 kernel-minted `ReceivedCallerIdentity`；request中没有PID、Process、Workspace、package或“代表谁调用”字段。
 provider必须在占用credit前用自身assembly/resource policy校验origin，不得把raw handle、CallId或
@@ -1087,12 +1132,13 @@ LBA或“实际字节数”作为第二权威；exact Invocation已经是client�
 KernelStatus仍与provider status分域，不能把ProviderDead、DeadlineExceeded或attachment delivery失败伪装成
 设备业务错误。
 
-截至2026-08-28，shared已包含这份authority-free codec与对抗解码，`runtime-native`只提供typed
-Read/Write/Flush Start和scalar-free Reply构造，`scriptos-system-services`只在受信adapter呈示
-`BoundBufferWindow`后才把wire转换成既有block queue request。production Endpoint–Buffer adapter、真实
-Device/DMA/interrupt queue执行、block root artifact、initial handle/policy profile和formal trap可达性仍未
-接线；所以本阶段只闭合正式wire与service-side接缝，不能宣称block driver已经Ready，也不能把fixture中的
-window长度或transfer id提升成production authority。
+截至2026-08-28，shared已包含这份authority-free codec、C3 root/slot/ReadyContract常量与对抗解码；
+machine source和packaging已能从同一typed输入生成exact五项InitialHandlePlan及其Endpoint/Clock/Device
+publication policy，`runtime-native`提供typed Read/Write/Flush Start、scalar-free Reply和Device Wait/Ack
+构造，`scriptos-system-services`只在受信adapter呈示`BoundBufferWindow`后才把wire转换成既有block queue
+request。该产物仍只是initial-handle contract，不包含真实block ELF、专用DMA PT_LOAD、最终mapping-index
+profile、queue主循环或formal trap接线；所以不能宣称block root artifact/Ready已经完成，也不能把fixture
+中的window长度、transfer id或host policy object提升成production authority。
 
 ### 6.2 UART/console
 

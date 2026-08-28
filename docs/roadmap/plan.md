@@ -85,7 +85,9 @@ generation-local Process/Buffer/Endpoint/Invocation/Reply/Wait/MemoryControl 聚
 BootGeneration begin/bind/materialize/PM-first/MM/post-MM/Device 的 production-shaped composite
 与 host closed loop 已经形成；但本轮审计确认这些新增 composite 在全仓仍只有 host test caller，
 `formal-c3` 仍在建立 bootstrap fact 与 Empty runtime owner 后 fail closed，首次 MM Ready、Device trap、PLIC/VSEIP、
-真实 resident/device private gateway 与 driver Ready 均未接线。因此当前证据只能证明正式路径所需的
+真实 resident/device private gateway 与 driver Ready 均未接线。第三个root的五项InitialHandlePlan、
+machine Endpoint/Clock/Device publication policy与typed Device Wait client现已形成host artifact，但真实
+block ELF、专用DMA mapping/profile、queue主循环和production route仍不存在。因此当前证据只能证明正式路径所需的
 状态机、原子顺序和所有权组合能够闭合，不能写成“正式 BootGeneration producer 已运行”或
 “第三个 root 已可用”。
 
@@ -2890,6 +2892,18 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   root artifact及machine policy仍未接线，因此不改变DEV-1/C3可达性，也不允许用raw handle或fixture window
   冒充授权。下一切片必须先闭合adapter对exact provider mapping/access shape的受信解析，再把
   `virtio-block-core`、DeviceGenerationOwner与真实driver主循环组成可D90回收的artifact。
+- **Progress（2026-08-28，C3 block root initial-handle contract）**：第三个canonical root现固定
+  `EntryContract=SOS.BLK.BOOT.v1`及连续五槽`ProcessSelf / SOSBLOCK provider / BootMonotonic /
+  Device / SOSMMDRV client`；machine source以两个不同symbolic key分别绑定service provider和QEMU
+  boot block resource，Endpoint policy只允许direct Start的Read/Write/Flush exact shape，Device policy
+  exact绑定`BOOT_BLOCK_RESOURCE_DIGEST + Block + NoIommuBounce + known rights`，packaging从同一typed
+  输入生成canonical InitialHandlePlan及plan-digest-bound publication profiles。shared ReadyContract同时
+  绑定provider/client rights与时限、Device/Clock、queue size 8、4096-byte传输和2页profile-key-1
+  `DriverPrivateBounce/Bidirectional`约束；runtime-native新增只接受Device exact readiness mask的typed
+  Wait结果，interrupt ack仍重呈同一Device+sequence。本切片没有虚构DMA `mapping_index`：它必须由真实
+  block ELF的独占Wired/zero/private PT_LOAD经root producer派生后才能进入driver DMA profile。当前仍无
+  block binary、linker segment、queue/interrupt/DMA主循环、完整root package或formal route，因而不改变
+  C3 production reachability，也不得用这份host artifact提交Ready。
 - **Decision（2026-08-27，Native DMA/interrupt最小对象集）**：不新增DmaHandle、InterruptHandle或第二套
   event core。Device v1追加`BindDma=3`与`AcknowledgeInterrupt=4`；Bind只接受exact 40-byte control
   descriptor，其中的local BufferHandle必须解析为SYSTEM MM已经完成live pin且授予`Buffer.BindDma`的

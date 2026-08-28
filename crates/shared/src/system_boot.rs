@@ -18,13 +18,32 @@ use crate::memory_service::{
     MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT, MM_DRIVER_MEMORY_OPERATION_SET_ID,
 };
 use crate::{
-    kernel_abi::{HandleType, RawHandle, ENDPOINT_RIGHT_RECEIVE, ENDPOINT_RIGHT_WAIT_RECEIVE},
+    device_gateway::DEVICE_KNOWN_RIGHTS,
+    kernel_abi::{
+        DmaWindowProfileKey, HandleType, RawHandle, ENDPOINT_RIGHT_INVOKE, ENDPOINT_RIGHT_RECEIVE,
+        ENDPOINT_RIGHT_WAIT_RECEIVE,
+    },
     startup_abi::EntryContractId,
+};
+
+#[cfg(feature = "boot-handoff")]
+use crate::block_service::{
+    BLOCK_SERVICE_INTERFACE_ID, BLOCK_SERVICE_INTERFACE_REVISION, BLOCK_SERVICE_OPERATION_FLUSH,
+    BLOCK_SERVICE_OPERATION_READ, BLOCK_SERVICE_OPERATION_SET_ID, BLOCK_SERVICE_OPERATION_WRITE,
+};
+#[cfg(feature = "boot-handoff")]
+use crate::{
+    device_gateway::{DEVICE_INTERFACE_ID, DEVICE_INTERFACE_REVISION},
+    kernel_abi::{
+        BOOT_MONOTONIC_CLOCK_INTERFACE_ID, BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+        BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE, CLOCK_RIGHT_READ_NOW,
+    },
 };
 
 pub const C3_SYSTEM_ROOT_COUNT: u32 = 10;
 pub const C3_PM_ROOT_INDEX: u32 = 0;
 pub const C3_MM_ROOT_INDEX: u32 = 1;
+pub const C3_BLOCK_DRIVER_ROOT_INDEX: u32 = 2;
 
 /// Canonical runtime-semantic target profile used by the current Native RV64 SYSTEM roots.
 /// The raw JSON target file and compiler invocation belong to build provenance; this identifier
@@ -44,6 +63,12 @@ pub const MM_ENTRY_CONTRACT_ID: EntryContractId = match EntryContractId::new(*b"
     Some(value) => value,
     None => panic!("the SYSTEM MM EntryContract identifier must be non-zero"),
 };
+
+pub const BLOCK_DRIVER_ENTRY_CONTRACT_ID: EntryContractId =
+    match EntryContractId::new(*b"SOS.BLK.BOOT.v1!") {
+        Some(value) => value,
+        None => panic!("the block-driver EntryContract identifier must be non-zero"),
+    };
 
 pub const PM_PROCESS_SELF_SLOT: u32 = 0;
 pub const PM_FIRST_CHILD_PERMIT_SLOT: u32 = 1;
@@ -93,10 +118,38 @@ pub const MM_BOOT_IMPORT_MAX_BYTES: usize = MM_BOOT_IMPORT_MAX_WORDS * core::mem
 /// independently checks the permit's machine-policy deadline on every attempt.
 pub const PM_BOOT_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
 
+pub const BLOCK_DRIVER_PROCESS_SELF_SLOT: u32 = 0;
+pub const BLOCK_DRIVER_SERVICE_ENDPOINT_SLOT: u32 = 1;
+pub const BLOCK_DRIVER_BOOT_CLOCK_SLOT: u32 = 2;
+pub const BLOCK_DRIVER_DEVICE_SLOT: u32 = 3;
+pub const BLOCK_DRIVER_MEMORY_ENDPOINT_SLOT: u32 = 4;
+pub const BLOCK_DRIVER_INITIAL_HANDLE_COUNT: usize = 5;
+
+/// C3 M1 uses one direct split queue and one 8KiB boot-resident DMA window. These are
+/// BootGeneration/package policy facts, not Native ABI ceilings.
+pub const BLOCK_DRIVER_QUEUE_SIZE: u32 = 8;
+pub const BLOCK_DRIVER_DMA_PROFILE_KEY: DmaWindowProfileKey = match DmaWindowProfileKey::new(1) {
+    Some(value) => value,
+    None => panic!("the block-driver DMA profile key must be non-zero"),
+};
+pub const BLOCK_DRIVER_DMA_PAGE_COUNT: u32 = 2;
+pub const BLOCK_DRIVER_MAX_TRANSFER_BYTES: u64 = 4096;
+pub const BLOCK_DRIVER_REQUIRED_FEATURES: u64 = (1 << 32) | (1 << 6) | (1 << 9);
+pub const BLOCK_DRIVER_FORBIDDEN_FEATURES: u64 = 1 << 5;
+pub const BLOCK_DRIVER_DEVICE_RIGHTS: u64 = DEVICE_KNOWN_RIGHTS;
+pub const BLOCK_DRIVER_SERVICE_PROVIDER_RIGHTS: u64 =
+    ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE;
+pub const BLOCK_DRIVER_MEMORY_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
+pub const BLOCK_DRIVER_RECEIVE_WINDOW_TICKS: u64 = 1_000_000;
+pub const BLOCK_DRIVER_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
+
 pub const PM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator ReadyContract v1\0";
 pub const PM_FAILURE_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator Failure v1\0";
 pub const MM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry ReadyContract v3\0";
 pub const MM_FAILURE_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry Failure v3\0";
+pub const BLOCK_DRIVER_READY_CONTRACT_DOMAIN: &[u8] =
+    b"ScriptOS VirtIO Block Driver ReadyContract v1\0";
+pub const BLOCK_DRIVER_FAILURE_DOMAIN: &[u8] = b"ScriptOS VirtIO Block Driver Failure v1\0";
 
 pub const fn pm_process_self_handle() -> RawHandle {
     match RawHandle::new(
@@ -187,6 +240,61 @@ pub const fn mm_driver_memory_endpoint_handle() -> RawHandle {
     }
 }
 
+pub const fn block_driver_process_self_handle() -> RawHandle {
+    match RawHandle::new(
+        BLOCK_DRIVER_PROCESS_SELF_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Process,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical block-driver ProcessSelf handle must be representable"),
+    }
+}
+
+pub const fn block_driver_service_endpoint_handle() -> RawHandle {
+    match RawHandle::new(
+        BLOCK_DRIVER_SERVICE_ENDPOINT_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Endpoint,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical block-service Endpoint handle must be representable"),
+    }
+}
+
+pub const fn block_driver_boot_clock_handle() -> RawHandle {
+    match RawHandle::new(
+        BLOCK_DRIVER_BOOT_CLOCK_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Clock,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical block-driver Clock handle must be representable"),
+    }
+}
+
+pub const fn block_driver_device_handle() -> RawHandle {
+    match RawHandle::new(
+        BLOCK_DRIVER_DEVICE_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Device,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical block-driver Device handle must be representable"),
+    }
+}
+
+pub const fn block_driver_memory_endpoint_handle() -> RawHandle {
+    match RawHandle::new(
+        BLOCK_DRIVER_MEMORY_ENDPOINT_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Endpoint,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical block-driver DriverMemory client must be representable"),
+    }
+}
+
 #[cfg(feature = "boot-handoff")]
 pub fn pm_ready_contract_digest() -> [u8; 32] {
     *blake3::hash(PM_READY_CONTRACT_DOMAIN).as_bytes()
@@ -244,6 +352,65 @@ pub fn mm_failure_digest(stage: u32, status: u32) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(MM_FAILURE_DOMAIN);
     hasher.update(&BOOT_MEMORY_IMPORT_STREAM_REVISION.to_le_bytes());
+    hasher.update(&stage.to_le_bytes());
+    hasher.update(&status.to_le_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn block_driver_ready_contract_digest() -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BLOCK_DRIVER_READY_CONTRACT_DOMAIN);
+    for handle in [
+        block_driver_process_self_handle(),
+        block_driver_service_endpoint_handle(),
+        block_driver_boot_clock_handle(),
+        block_driver_device_handle(),
+        block_driver_memory_endpoint_handle(),
+    ] {
+        hasher.update(&handle.raw().to_le_bytes());
+    }
+    hasher.update(&BLOCK_SERVICE_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&BLOCK_SERVICE_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&BLOCK_SERVICE_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&BLOCK_SERVICE_OPERATION_SET_ID.to_le_bytes());
+    for operation in [
+        BLOCK_SERVICE_OPERATION_READ,
+        BLOCK_SERVICE_OPERATION_WRITE,
+        BLOCK_SERVICE_OPERATION_FLUSH,
+    ] {
+        hasher.update(&operation.0.to_le_bytes());
+    }
+    hasher.update(&BLOCK_DRIVER_SERVICE_PROVIDER_RIGHTS.to_le_bytes());
+    hasher.update(&BLOCK_DRIVER_RECEIVE_WINDOW_TICKS.to_le_bytes());
+    hasher.update(&MM_DRIVER_MEMORY_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&MM_DRIVER_MEMORY_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&MM_DRIVER_MEMORY_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&MM_DRIVER_MEMORY_OPERATION_SET_ID.to_le_bytes());
+    hasher.update(&BLOCK_DRIVER_MEMORY_CLIENT_RIGHTS.to_le_bytes());
+    hasher.update(&BLOCK_DRIVER_REQUEST_WINDOW_TICKS.to_le_bytes());
+    hasher.update(&DEVICE_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&DEVICE_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&DEVICE_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&BLOCK_DRIVER_DEVICE_RIGHTS.to_le_bytes());
+    hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&CLOCK_RIGHT_READ_NOW.to_le_bytes());
+    hasher.update(&BLOCK_DRIVER_QUEUE_SIZE.to_le_bytes());
+    hasher.update(&BLOCK_DRIVER_DMA_PROFILE_KEY.raw().to_le_bytes());
+    hasher.update(&BLOCK_DRIVER_DMA_PAGE_COUNT.to_le_bytes());
+    hasher.update(&BLOCK_DRIVER_MAX_TRANSFER_BYTES.to_le_bytes());
+    hasher.update(&BLOCK_DRIVER_REQUIRED_FEATURES.to_le_bytes());
+    hasher.update(&BLOCK_DRIVER_FORBIDDEN_FEATURES.to_le_bytes());
+    hasher.update(&(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE).to_le_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn block_driver_failure_digest(stage: u32, status: u32) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BLOCK_DRIVER_FAILURE_DOMAIN);
     hasher.update(&stage.to_le_bytes());
     hasher.update(&status.to_le_bytes());
     *hasher.finalize().as_bytes()
@@ -328,5 +495,45 @@ mod tests {
         assert_ne!(mm_failure, [0; 32]);
         assert_ne!(mm_ready, ready);
         assert_ne!(mm_failure, first);
+
+        let block_ready = block_driver_ready_contract_digest();
+        let block_failure = block_driver_failure_digest(1, 2);
+        assert_ne!(block_ready, [0; 32]);
+        assert_ne!(block_failure, [0; 32]);
+        assert_ne!(block_ready, ready);
+        assert_ne!(block_ready, mm_ready);
+        assert_ne!(block_failure, first);
+        assert_ne!(block_failure, mm_failure);
+        assert_ne!(block_failure, block_driver_failure_digest(1, 3));
+    }
+
+    #[test]
+    fn block_driver_initial_handles_are_dense_exact_and_fresh() {
+        let handles = [
+            (block_driver_process_self_handle(), HandleType::Process),
+            (block_driver_service_endpoint_handle(), HandleType::Endpoint),
+            (block_driver_boot_clock_handle(), HandleType::Clock),
+            (block_driver_device_handle(), HandleType::Device),
+            (block_driver_memory_endpoint_handle(), HandleType::Endpoint),
+        ];
+        assert_eq!(handles.len(), BLOCK_DRIVER_INITIAL_HANDLE_COUNT);
+        for (slot, (handle, expected_kind)) in handles.into_iter().enumerate() {
+            let parts = handle.decode().unwrap();
+            assert_eq!(parts.slot, slot as u32);
+            assert_eq!(parts.generation, BOOT_INITIAL_HANDLE_GENERATION);
+            assert_eq!(parts.kind, expected_kind);
+        }
+
+        assert_eq!(C3_BLOCK_DRIVER_ROOT_INDEX, 2);
+        assert_eq!(BLOCK_DRIVER_QUEUE_SIZE, 8);
+        assert_eq!(BLOCK_DRIVER_DMA_PROFILE_KEY.raw(), 1);
+        assert_eq!(BLOCK_DRIVER_DMA_PAGE_COUNT, 2);
+        assert_eq!(BLOCK_DRIVER_MAX_TRANSFER_BYTES, 4096);
+        assert_eq!(
+            BLOCK_DRIVER_REQUIRED_FEATURES,
+            (1 << 32) | (1 << 6) | (1 << 9)
+        );
+        assert_eq!(BLOCK_DRIVER_FORBIDDEN_FEATURES, 1 << 5);
+        assert_eq!(BLOCK_DRIVER_DEVICE_RIGHTS, DEVICE_KNOWN_RIGHTS);
     }
 }

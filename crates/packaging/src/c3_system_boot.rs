@@ -6,7 +6,7 @@
 use shared::{
     boot_bundle::{boot_object_digest, BootObjectKind},
     boot_policy::MachineInitialHandlePolicy,
-    system_boot::PM_BOOT_CLOCK_SLOT,
+    system_boot::{BLOCK_DRIVER_INITIAL_HANDLE_COUNT, PM_BOOT_CLOCK_SLOT},
 };
 
 use crate::{
@@ -28,6 +28,13 @@ pub struct C3PmInitialHandleArtifact {
     pub machine_handles: [MachineInitialHandlePolicy; PM_BOOT_CLOCK_SLOT as usize + 1],
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct C3BlockDriverInitialHandleArtifact {
+    pub bytes: Vec<u8>,
+    pub object_digest: [u8; 32],
+    pub machine_handles: [MachineInitialHandlePolicy; BLOCK_DRIVER_INITIAL_HANDLE_COUNT],
+}
+
 pub fn build_pm_initial_handle_artifact(
 ) -> Result<C3PmInitialHandleArtifact, C3SystemBootBuildError> {
     let bytes = encode_initial_handle_plan(
@@ -38,6 +45,22 @@ pub fn build_pm_initial_handle_artifact(
     let machine_handles = qemu_virt_m1_c3::pm_initial_handle_policies(object_digest)
         .ok_or(C3SystemBootBuildError::ZeroObjectDigest)?;
     Ok(C3PmInitialHandleArtifact {
+        bytes,
+        object_digest,
+        machine_handles,
+    })
+}
+
+pub fn build_block_driver_initial_handle_artifact(
+) -> Result<C3BlockDriverInitialHandleArtifact, C3SystemBootBuildError> {
+    let bytes = encode_initial_handle_plan(
+        qemu_virt_m1_c3::BLOCK_DRIVER_GRANT_POLICY_REVISION,
+        &qemu_virt_m1_c3::BLOCK_DRIVER_INITIAL_HANDLE_INTENTS,
+    )?;
+    let object_digest = boot_object_digest(BootObjectKind::InitialHandlePlan, &bytes);
+    let machine_handles = qemu_virt_m1_c3::block_driver_initial_handle_policies(object_digest)
+        .ok_or(C3SystemBootBuildError::ZeroObjectDigest)?;
+    Ok(C3BlockDriverInitialHandleArtifact {
         bytes,
         object_digest,
         machine_handles,
@@ -82,9 +105,9 @@ mod tests {
         boot_root::{BootHandleSourceKind, InitialHandlePlanView},
         invocation_policy::{invocation_policy_rules_are_canonical, InvocationCallKind},
         kernel_abi::{
-            InvokeMode, BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, ENDPOINT_RIGHT_RECEIVE,
-            ENDPOINT_RIGHT_WAIT_RECEIVE, PROCESS_SELF_INTERFACE_ID,
-            PROCESS_SELF_INTERFACE_REVISION,
+            HandleType, InvokeMode, BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, BUFFER_RIGHT_READ,
+            BUFFER_RIGHT_WRITE, ENDPOINT_RIGHT_RECEIVE, ENDPOINT_RIGHT_WAIT_RECEIVE,
+            PROCESS_SELF_INTERFACE_ID, PROCESS_SELF_INTERFACE_REVISION,
         },
         memory_service::{
             MM_DRIVER_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
@@ -92,8 +115,10 @@ mod tests {
             MM_DRIVER_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
         },
         system_boot::{
-            C3_MM_ROOT_INDEX, C3_SYSTEM_ROOT_COUNT, MM_DRIVER_MEMORY_PROVIDER_RIGHTS,
-            PM_BOOT_CLOCK_SLOT, PM_PROCESS_SELF_SLOT,
+            BLOCK_DRIVER_BOOT_CLOCK_SLOT, BLOCK_DRIVER_DEVICE_SLOT,
+            BLOCK_DRIVER_MEMORY_ENDPOINT_SLOT, BLOCK_DRIVER_SERVICE_ENDPOINT_SLOT,
+            C3_BLOCK_DRIVER_ROOT_INDEX, C3_MM_ROOT_INDEX, C3_SYSTEM_ROOT_COUNT,
+            MM_DRIVER_MEMORY_PROVIDER_RIGHTS, PM_BOOT_CLOCK_SLOT, PM_PROCESS_SELF_SLOT,
         },
     };
 
@@ -200,6 +225,130 @@ mod tests {
     fn machine_policy_rejects_an_unbound_plan_digest() {
         assert!(qemu_virt_m1_c3::mm_initial_handle_policies([0; 32]).is_none());
         assert!(qemu_virt_m1_c3::pm_initial_handle_policies([0; 32]).is_none());
+        assert!(qemu_virt_m1_c3::block_driver_initial_handle_policies([0; 32]).is_none());
+    }
+
+    #[test]
+    fn block_driver_plan_binds_service_device_clock_and_mm_client() {
+        let artifact = build_block_driver_initial_handle_artifact().unwrap();
+        let plan = InitialHandlePlanView::parse(&artifact.bytes).unwrap();
+        assert_eq!(
+            plan.header().entry_count as usize,
+            BLOCK_DRIVER_INITIAL_HANDLE_COUNT
+        );
+        assert_eq!(
+            plan.header().grant_policy_revision,
+            qemu_virt_m1_c3::BLOCK_DRIVER_GRANT_POLICY_REVISION
+        );
+        assert_eq!(
+            artifact.object_digest,
+            boot_object_digest(BootObjectKind::InitialHandlePlan, &artifact.bytes)
+        );
+        let expected_kinds = [
+            BootHandleSourceKind::ProcessSelf,
+            BootHandleSourceKind::EndpointProvider,
+            BootHandleSourceKind::BootMonotonicClock,
+            BootHandleSourceKind::Device,
+            BootHandleSourceKind::EndpointClient,
+        ];
+        for index in 0..BLOCK_DRIVER_INITIAL_HANDLE_COUNT {
+            let intent = plan.intent(index).unwrap();
+            assert_eq!(intent.target_slot, index as u32);
+            assert_eq!(intent.source_kind, expected_kinds[index]);
+            assert_eq!(artifact.machine_handles[index].handle_index, index as u32);
+            assert_eq!(
+                artifact.machine_handles[index].initial_handle_plan_digest,
+                artifact.object_digest
+            );
+        }
+
+        let provider = plan
+            .intent(BLOCK_DRIVER_SERVICE_ENDPOINT_SLOT as usize)
+            .unwrap();
+        assert_eq!(provider.source_root_index, C3_BLOCK_DRIVER_ROOT_INDEX);
+        assert_eq!(
+            provider.resource_key,
+            qemu_virt_m1_c3::BLOCK_DRIVER_SERVICE_RESOURCE_KEY
+        );
+        let MachineHandlePublicationProfile::Endpoint(endpoint_policy) =
+            artifact.machine_handles[BLOCK_DRIVER_SERVICE_ENDPOINT_SLOT as usize].publication
+        else {
+            panic!("slot 1 must publish SOSBLOCK/v1");
+        };
+        assert_eq!(endpoint_policy.rules.len(), 3);
+        assert!(invocation_policy_rules_are_canonical(endpoint_policy.rules));
+        for (index, rule) in endpoint_policy.rules.iter().enumerate() {
+            assert_eq!(rule.mode, InvokeMode::Start);
+            assert_eq!(rule.call_kind, InvocationCallKind::Own);
+            assert_eq!(rule.decision.operation_units, 1);
+            assert_eq!(rule.decision.per_origin_outstanding_limit, 1);
+            assert_eq!(rule.decision.maximum_delegation_depth, 0);
+            if index < 2 {
+                assert_eq!(rule.minimum_inline_words, 2);
+                assert_eq!(rule.maximum_inline_words, 2);
+                assert_eq!(rule.minimum_descriptor_words, 1);
+                assert_eq!(rule.maximum_descriptor_words, 1);
+                assert_eq!(rule.attachment_count, 1);
+                assert_eq!(rule.attachments[0].kind, HandleType::Buffer);
+                assert!(rule.attachments[0]
+                    .transfer_modes
+                    .contains(shared::kernel_abi::TransferMode::Borrow));
+            } else {
+                assert_eq!(rule.minimum_inline_words, 0);
+                assert_eq!(rule.maximum_inline_words, 0);
+                assert_eq!(rule.attachment_count, 0);
+            }
+        }
+        assert_eq!(
+            endpoint_policy.rules[0].attachments[0].maximum_rights,
+            BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE
+        );
+        assert_eq!(
+            endpoint_policy.rules[1].attachments[0].maximum_rights,
+            BUFFER_RIGHT_READ
+        );
+
+        let MachineHandlePublicationProfile::MachineFacet(_) =
+            artifact.machine_handles[BLOCK_DRIVER_BOOT_CLOCK_SLOT as usize].publication
+        else {
+            panic!("slot 2 must publish BootMonotonic");
+        };
+        let device = plan.intent(BLOCK_DRIVER_DEVICE_SLOT as usize).unwrap();
+        assert_eq!(
+            device.resource_key,
+            qemu_virt_m1_c3::BLOCK_DRIVER_DEVICE_RESOURCE_KEY
+        );
+        let MachineHandlePublicationProfile::Device(device_policy) =
+            artifact.machine_handles[BLOCK_DRIVER_DEVICE_SLOT as usize].publication
+        else {
+            panic!("slot 3 must publish the boot block Device");
+        };
+        assert_eq!(
+            device_policy.platform_resource_digest,
+            qemu_virt_m1_c3::BOOT_BLOCK_RESOURCE_DIGEST
+        );
+        assert_eq!(
+            device_policy.device_class,
+            shared::device_gateway::DeviceClass::Block
+        );
+        assert_eq!(
+            device_policy.isolation,
+            shared::device_gateway::DmaIsolation::NoIommuBounce
+        );
+
+        let memory = plan
+            .intent(BLOCK_DRIVER_MEMORY_ENDPOINT_SLOT as usize)
+            .unwrap();
+        assert_eq!(memory.source_kind, BootHandleSourceKind::EndpointClient);
+        assert_eq!(memory.source_root_index, C3_MM_ROOT_INDEX);
+        assert_eq!(
+            memory.resource_key,
+            qemu_virt_m1_c3::MM_DRIVER_MEMORY_RESOURCE_KEY
+        );
+        assert_eq!(
+            artifact.machine_handles[BLOCK_DRIVER_MEMORY_ENDPOINT_SLOT as usize].publication,
+            MachineHandlePublicationProfile::None
+        );
     }
 
     #[test]
