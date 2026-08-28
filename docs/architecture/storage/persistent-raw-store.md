@@ -331,13 +331,22 @@ receipt编码、C3四项role→domain映射，并使ReadyContract与machine Endp
   internal claim永远不能通过这个接口投影。该generation的完整relation closure已经证明每个business Ref都有
   同域claim，读取路径不得用可漂移反向缓存替代这个closure。
 - `DescribeCapacity`：零 attachment，成功回复`[committed_capacity_bytes, charged_bytes]`。调用方只能
-  看到自己domain的charge；system/others/own聚合由上层空间服务生成。
+  看到自己domain的charge；system/others/own聚合由上层空间服务生成。provider从已关闭的current Ref
+  closure对`caller_domain | 2^63`的最小key做一次认证root-to-leaf descent，然后只沿exact leaf sibling
+  digest链扫描该domain的连续claim区间；越过domain立即结束，空区间返回0。每个claim再从current Object
+  closure exact lookup并按`record_pages * 4096`checked累加。区间扫描发现的canonical object-id集合与完成
+  Object绑定的集合分别摘要，count/digest必须全等，调用层不能跳过中间claim或拿另一domain的对象补数。
 
 长期generation owner必须保留mount时已经关闭的current Object/Ref tree exact closure，包括root、页/leaf
 计数与canonical首尾key；运行时lookup不得由root pair临时伪造一个缺失range证据的closure，也不得重用base
 tree。closure、entry、header、payload与staged bytes都只是authority-free data fact，调用者身份、Buffer
 custody、I/O Endpoint和最终Reply仍由同一个长期service owner联合持有。这个纯读取机制切片不发布Ready；
 只有十条operation全部装入该owner并通过同一Ready联合门以后，才能开放Endpoint。
+
+range walker返回的leaf view只借用provider-private稳定页；root在复用block-read Buffer执行Object lookup前必须
+先把该leaf复制到独立4 KiB scratch，并在处理完view后才能覆盖。M1不保存per-domain charge表；未来允许缓存
+上述closure，但缓存只按`(store id, anchor generation, Ref/Object roots, domain, claim-set digest)`命中，丢失
+后必须能从current roots重算，且不能成为授权或Release判定来源。
 
 ### 5.2 不可变对象流
 

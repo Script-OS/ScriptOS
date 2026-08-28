@@ -487,6 +487,15 @@ zero tail和whole-object id；只把请求交集写入最多64 KiB的provider-pr
 得到零字节成功，offset大于长度拒绝。`ReadRef`只能把current Ref closure中exact低63位domain的business
 entry转成observation；internal claim不属于client-visible Ref。上述fact均不授予I/O、Buffer或Ready authority。
 
+per-domain charge不遍历无关domain，也不增加持久索引。verifier用claim-domain下界从closed current Ref tree
+下降到唯一leaf，再沿该页认证的right-sibling `(offset,digest)`读取，直到出现更大domain或链结束；closed tree
+的canonical range已经证明同domain entry不会在之后重新出现。每个命中的internal claim保持原leaf页借用fact，
+调用方在复用I/O Buffer前必须复制该页到4 KiB稳定scratch；随后按claim的RawObjectId从closed current Object
+tree exact lookup。verifier对扫描到的claim序列和实际完成Object绑定的序列使用同一domain-separated canonical
+digest，最终要求count/digest全等，并核对每个Object entry的root/id及`record_pages * 4096` charge可由
+payload长度重新导出。空Ref root或不相交的key range产生零claim、零charge closure。该closure绑定store、
+anchor generation、Object/Ref roots和base domain，只是`DescribeCapacity`的当前generation数据fact。
+
 Receipt/transaction关系门也已进入共享核心。完整current Receipt root walk签发root-bound typed entry；
 ledger只在Receipt tree closure完成后消费exact一项，并核对selected transaction的domain、operation id、
 request digest、ObjectPut/RefCAS/ObjectRelease kind与current anchor generation。current/base Receipt root相同意味着本代

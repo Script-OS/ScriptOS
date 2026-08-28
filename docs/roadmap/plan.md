@@ -3404,6 +3404,20 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   revision为`5d5efab34838752aaf04afdbedf9b9847ccab0b37fa9a70a08d1dc01dbcabfdc`、image为573440 bytes、
   mapping仍为`3,4`。本机制切片仍不接caller Buffer或发布Ready；十项operation继续要求由同一个长期owner
   一次切换。
+- **Decision（2026-08-29，per-domain charge连续区间）**：`DescribeCapacity`不建立第五棵charge tree，也不
+  每次重走全部Ref。它从closed current Ref closure对`domain|2^63`下界做唯一root-to-leaf descent，只沿
+  authenticated leaf sibling链读取该domain的连续claim区间，越过domain立即结束；空区间charge为0。每个
+  claim用current Object closure exact lookup并按`record_pages*4096`累加。扫描claim集合与完成Object绑定
+  集合分别做canonical digest，finish要求count/digest全等，防止调用层跳项或跨domain补项。leaf view借用
+  provider-private稳定4 KiB副本；任何未来缓存都必须绑定store/generation/Object+Ref roots/domain/claim-set
+  digest，且不成为authority或Release判定来源。本切片仍只补pure core，不接Buffer/Reply或Ready。
+- **Progress（2026-08-29，per-domain charge pure core）**：shared core已实现上述lower-bound descent、连续
+  sibling traversal、claim/Object双digest闭合与checked charge累加，并保留绑定store/generation/capacity/
+  Object+Ref roots/domain的closure；覆盖跨leaf同domain、下一domain停止、错误page不推进、错误Object root
+  可重试、漏绑claim拒绝、domain不存在与empty relation等测试。formal ABI门通过（shared 179、packaging 33、
+  runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
+  `e9340169643f738beb503238b72c925c5462bb64db2d9dfd98c48fcc3cc5d5b9`、image为573440 bytes、mapping仍为
+  `3,4`。尚未接生产`DescribeCapacity` Buffer/Reply与Ready publication，这些必须和mutation owner一起闭合。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
