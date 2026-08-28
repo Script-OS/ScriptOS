@@ -224,7 +224,7 @@ AddressSpace 的 exact virtual-hart 使用事实，HiveBase 必须把已验证�
 
 | 事实/动作 | 唯一权威 | 禁止替代 |
 |---|---|---|
-| `schedulable_harts`、每 hart 当前 ASID、每 ASID 的 `active_harts/resident_harts` | sos-kernel | MM/PM/调用 payload 临时提供 mask |
+| 经 HiveBase execution record 导入的 `schedulable_harts`、每 hart 当前 ASID、每 ASID 的 `active_harts/resident_harts` | sos-kernel | BootGeneration/MM/PM/调用 payload 临时提供或扩大 mask |
 | workspace vCPU → host hart route、当前 VMID/hgatp、目标 hart fence/ACK | HiveBase | 内核把 virtual mask 当 HPA/host hart mask |
 | MappingRecord、page attachment、是否需要改 PTE | SYSTEM MM + kernel typed primitive | HiveBase 猜测进程地址空间 |
 
@@ -233,8 +233,11 @@ shootdown 后可能仍缓存该 ASID translation 的 hart。调度切出只能�
 `resident`。一次成功 shootdown 后，`resident = active`；未收到全部 ACK 时两者均不得被
 伪装成已闭合。状态顺序是：
 
-1. BootGeneration 一次安装 immutable `schedulable_harts`；零集合、二次安装、domain 外
-   hart 都失败。这个输入不是用户可调用接口。
+1. HiveBase 是 workspace vCPU→host hart route 的唯一权威。formal bootstrap 在全部
+   machine-policy/signed-plan/entry 复核通过后，才把 execution record 的 route 一次导入为
+   sos-kernel immutable `schedulable_harts`。ABI v1 只表达 exact `decision_vhart` 的单位集合；零/超出
+   0..63、二次安装、domain 外 hart 都失败。BootGeneration 可绑定该 ceiling，不能创造或
+   扩大它；未来多 vCPU 必须由新 bootstrap ABI revision 的 canonical route descriptor 表达。
 2. 调度切换必须是一个持有唯一 scheduler/VM gate 的 composite，不存在独立公开的
    activate/deactivate 半边。composite 先核对该 hart 的当前 ASID 与 old exact generation，
    再对 target hart 完成目标 ASID 的全量 translation closure 和 `fence.i`。首次执行也
@@ -307,9 +310,11 @@ workspace route 翻译，绝不能直接解释成 host hart 权限；`size = ULO
 
 当前 C2 resource harness 使用 DTB enabled identity route，secondary 虽仍停靠但会服务
 RFENCE slot；`-smp 1/2/4` 已对账 exact translation/I-cache ACK。这只证明 transport 与
-closure 机制，不能写成 normal workspace 已可在全部 hart 调度。C3 必须由 exact
-BootGeneration 绑定 per-workspace vCPU route、为可能并发的 workspace 分配不可冲突的
-VMID，并把上述 activate/deactivate 接到正式 trap scheduler；在这之前，VMID=0 与 central
+closure 机制，不能写成 normal workspace 已可在全部 hart 调度。formal bootstrap v1 已把
+execution record 的 exact 单一 decision vHart 在 runtime 可见前导入 VM domain；这不等于已有
+Running Thread 或调度闭环。C3 仍必须让 exact BootGeneration 绑定该 per-workspace route、为可能
+并发的 workspace 分配不可冲突的 VMID，并把上述 switch composite 接到正式 trap
+scheduler；在这之前，VMID=0 与 central
 single-running-guest 只是冻结 POC 边界，不得扩展为多 hart 生产调度。
 
 **地址角色**（以后不再混用「物理」一词）：

@@ -60,6 +60,14 @@ entry words按顺序纳入 `KernelBootstrapReceipt` digest。SoS 在写第一条
 重算每条 mapping 的 final GPA，并核对当前 `pc`、`sp`、三组 base、stack padding边界和 machine-private
 window；任一不一致 fail closed。
 
+`a0` 是当次 workspace 的当前 virtual-hart 坐标，不是 host/physical hart id。v1 只支持
+单 vCPU route：SoS 完成上述全部 entry/machine/plan 复核且激活 bootstrap root 后，必须在
+runtime 对 trap/Process 可见前把 exact `1 << a0` 一次安装为 immutable
+`schedulable_harts`。`a0=0`、`a0>=64`、二次安装都 fail closed。BootGeneration 可以绑定此
+route，不能用 manifest 或 IPC payload 扩大它。未来多 vCPU 集合不得复用一个 `a0`
+整数冒充 bitmask；必须由新 bootstrap ABI revision 启用 `a5..a7` 预留面中的 canonical
+read-only route descriptor，并一并固定 HiveBase 路由、入口和 digest 契约。
+
 `a5..a7` 是显式保留面，不是可忽略 scratch。v1 对任一非零值都拒绝。未来只有新的 bootstrap ABI
 revision 才能定义 feature bit或`(extension_base, extension_bytes)`指向的 canonical read-only
 descriptor，并同时固定其 schema、owner、映射和 digest；当前版本不分配 descriptor page，也不允许

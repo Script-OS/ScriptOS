@@ -1665,6 +1665,12 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   builder已把真实ET_DYN转换为page template与canonical plan，且ELF/输出均零runtime relocation、
   无import/W+X/page alias。当前停在root fact，未发`BindGeneration`，下一项目仍是BootServiceSet
   语义闭包与private handoff，而非QEMU成功声明。
+- **Progress（2026-08-28，formal virtual-hart domain）**：formal root 激活后、唯一 runtime
+  发布前，consumer 把已经 D126 复核的 nonzero `decision_vhart` 收缩为 ABI v1 exact 单位
+  `schedulable_harts`并一次安装进 VM authority；0/超出63/重入都 fail closed。该集合来自
+  HiveBase live execution record，BootGeneration 只能绑定、不能扩大。这一切片仍未创建
+  BootGeneration/Process/Running Thread，也未开放 bulk IPC；下一生产步是 formal scheduler 用该
+  domain 执行唯一 `switch_address_space` composite。
 - **Progress（2026-08-26，SoS boot-private client mechanism）**：SoS侧已补齐唯一private handoff
   client：从digest-verified `SourcePresented` snapshot与本地`BootGenerationId`生成canonical
   `BindGeneration`，Bound receipt必须同时全等匹配presentation/request/response三页、两段message-digest

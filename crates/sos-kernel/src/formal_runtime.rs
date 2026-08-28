@@ -682,9 +682,25 @@ const INIT_WRITING: u8 = 1;
 const INIT_READY: u8 = 2;
 static FORMAL_RUNTIME_INIT: AtomicU8 = AtomicU8::new(INIT_EMPTY);
 
+fn single_vhart_domain(decision_vhart: u64) -> Result<u64, KernelStatus> {
+    if decision_vhart == 0 {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let hart = u32::try_from(decision_vhart).map_err(|_| KernelStatus::InvalidDescriptor)?;
+    1u64.checked_shl(hart)
+        .ok_or(KernelStatus::InvalidDescriptor)
+}
+
 /// 在 formal bootstrap root 已经激活、任何 trap/Process publication 之前，原地发布唯一 runtime。
-/// 重入或多 hart 竞争一律 fail closed，不提供 reset 或兼容 selector。
-pub fn initialize_runtime_owner() -> Result<(), KernelStatus> {
+///
+/// `decision_vhart` 只能来自已通过 D126 全部 machine/plan/entry 复核的
+/// `KernelBootstrapExecutionRecord`。bootstrap ABI v1 的 workspace CPU route 恰为这一个
+/// virtual hart；它在 runtime 可见前一次安装为 VM 的不可变 hart domain。
+/// BootGeneration/VU/IPC 只能绑定或使用该 ceiling，不能扩大它。未来多 hart
+/// 必须由新 bootstrap ABI revision 的 canonical route descriptor 取代该单位规则。
+/// 重入、非法 hart 或多 hart 竞争一律 fail closed，不提供 reset 或兼容 selector。
+pub fn initialize_runtime_owner(decision_vhart: u64) -> Result<(), KernelStatus> {
+    let schedulable_harts = single_vhart_domain(decision_vhart)?;
     FORMAL_RUNTIME_INIT
         .compare_exchange(
             INIT_EMPTY,
@@ -694,12 +710,13 @@ pub fn initialize_runtime_owner() -> Result<(), KernelStatus> {
         )
         .map_err(|_| KernelStatus::WrongState)?;
     unsafe {
-        FormalRuntimeStorage::init_in_place(
-            FORMAL_RUNTIME_STORAGE
-                .0
-                .get()
-                .cast::<FormalRuntimeStorage>(),
-        );
+        let storage = FORMAL_RUNTIME_STORAGE
+            .0
+            .get()
+            .cast::<FormalRuntimeStorage>();
+        FormalRuntimeStorage::init_in_place(storage);
+        (*FormalRuntime::lifecycle_ptr(core::ptr::addr_of_mut!((*storage).runtime)))
+            .adopt_schedulable_harts(schedulable_harts)?;
     }
     FORMAL_RUNTIME_INIT.store(INIT_READY, Ordering::Release);
     Ok(())
@@ -738,6 +755,21 @@ mod tests {
 
     fn object(kind: HandleType, slot: u32, generation: u32) -> ObjectRef {
         ObjectRef::new(kind, slot, generation).unwrap()
+    }
+
+    #[test]
+    fn bootstrap_v1_admits_one_nonzero_virtual_hart_bit() {
+        assert_eq!(single_vhart_domain(0), Err(KernelStatus::InvalidDescriptor));
+        assert_eq!(single_vhart_domain(1), Ok(0b10));
+        assert_eq!(single_vhart_domain(63), Ok(1u64 << 63));
+        assert_eq!(
+            single_vhart_domain(64),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            single_vhart_domain(u64::MAX),
+            Err(KernelStatus::InvalidDescriptor)
+        );
     }
 
     fn start_fact(process: ObjectRef, thread: ObjectRef) -> crate::lifecycle::StartFact {

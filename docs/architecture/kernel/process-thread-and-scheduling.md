@@ -33,7 +33,7 @@
 - R3 跨 hart 唤醒只经 `kick_hart(hart)` 边界（单 hart 下 no-op；多 hart = SBI IPI）；禁止直接写其它 hart 的状态。
 - R4 调度/分配器诊断行由决策 hart 独占打印（central 形态 = hart 0）。
 - R5 每 hart 定时器循环：mtimecmp 重编程以「该 hart 的 guest 集」为单位（现集合 = 全集，未来 = 分区）。
-- R6 per-hart 执行环境自足：HOST_FRAME/CURRENT_GUEST/轮转 static/HS 栈全部 per-hart；boot 契约显式化——`rust_main(hartid)` 按 hartid 分流（hart 0 = 全局初始化 + send_ipi 唤醒；副 hart = per-hart 初始化），停靠协议兼作 .bss 安全屏障（副 hart 在 hart 0 完成初始化前不碰任何全局——K210 教训）。
+- R6 per-hart 执行环境自足：HOST_FRAME/CURRENT_GUEST/轮转 static/HS 栈全部 per-hart；boot 契约显式化。formal bootstrap ABI v1 的 `a0` 是 execution-record-derived nonzero decision **virtual** hart，只在完整 D126 复核后导入单位 schedulable domain；旧 `GuestContext` 启动时 `a0=0` 只是 legacy fixture 初值，绝不是可信 hart 来源。未来多 vCPU 入口按新 bootstrap ABI route descriptor 分流（唯一全局初始化 owner + per-vHart 初始化），停靠协议兼作 `.bss` 安全屏障（其它 vHart 在 owner 完成初始化前不碰任何全局——K210 教训）。
 - R7 控制台行原子性（D59）：record 级串行化，见下。
 - R8 输入路径串行化：`uart_poke_rx` + getchar 序列只允许前台 guest 的宿主 hart 执行；后台 hart 只查 FOREGROUND 标志返回 NoData，不碰 UART 寄存器。
 - R9 分配器永归决策 hart：REGIONS/PT_POOL/ws 表所有权不随形态演进转移（分配器上锁无限期推迟）。
@@ -142,14 +142,17 @@ live-thread count；Thread 只有 generation、Process owner、Native execution 
 `regs[32]+sepc` frame 与 `Vacant/Reserved/Ready/Running/Waiting/Frozen/Exited/Retired`。没有 PID、
 message queue、watcher、legacy ABI class、WaitResult/FaultWait 占位字段或场景名。每 Thread 仍有独立
 16KiB kernel stack，Process/Thread reservations 和 current `{Thread, frame, satp, kernel-stack-top}`
-投影与表共处一块不移动的 formal publication storage。
+投影与表共处一块不移动的 formal publication storage。formal bootstrap 已在该 storage/runtime
+对 trap 可见前把 D126 execution record 的 nonzero decision vHart 导入为 ABI v1 单位
+VM domain；这个 ceiling 仍不是 Running Thread 的 current-hart projection。
 
 该 storage 与机制库的 `ProductionRuntimeAuthority` 组成 formal artifact 唯一静态
 `FormalRuntimeStorage`。不可复制的 publication token 仅保存两个窄指针：exact publication storage 与
 同一 owner 的 WaitCore；它不持有 whole-owner 指针，也没有第二张 HandleTable。所有大型数组、VM/
 resident state 和 kernel stacks 都逐字段写入最终 `MaybeUninit`，禁止在 bootstrap stack 上形成 aggregate
 临时。初始化只能 `Empty -> Writing -> Ready` 一次，重入失败；不存在 reset、runtime selector 或 legacy
-state import。当前 `formal-c3` 在 authenticated vsatp/root fact 建立后执行这一步，但仍没有 BootGeneration、
+state import。当前 `formal-c3` 在 authenticated vsatp/root fact 建立后执行这一步并安装上述
+single-vHart domain，但仍没有 BootGeneration、
 Live Process 或 Running Thread，随即 fail closed。也就是说 publication/scheduler **storage gate 已就绪**，
 raw generation producer、首个 Ready→Running 切换、trap entry 与 interrupt route 尚未开放。
 

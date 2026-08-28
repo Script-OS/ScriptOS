@@ -179,6 +179,7 @@ extern "C" fn formal_rust_entry(snapshot: *const FormalEntrySnapshot) -> ! {
         receipt,
         group_bases,
         kernel_binding_digest,
+        registers.decision_vhart(),
     )
 }
 
@@ -188,6 +189,7 @@ fn formal_bootstrap_root_active(
     receipt: BootstrapVsRootReceipt,
     group_bases: [u64; 3],
     kernel_binding_digest: [u8; 32],
+    decision_vhart: u64,
 ) -> ! {
     let slot = fact_slot as *mut FormalBootstrapRootFactSlot;
     // SAFETY: `_start` supplied the aligned PC-relative address of its own zeroed BSS slot, and the
@@ -217,10 +219,11 @@ fn formal_bootstrap_root_active(
     unsafe { asm!("fence rw, rw", options(nostack)) };
     unsafe { published.write_volatile(1) };
     // The formal artifact owns exactly one production runtime graph. Its Process/Thread tables
-    // contain only Native publication state; initialization does not synthesize a generation,
-    // Process, PM fact or trap route. Until the raw generation producer is wired, the artifact
+    // contain only Native publication state; initialization imports the already validated v1
+    // single-vHart ceiling but does not synthesize a generation, Process, PM fact, current-hart
+    // projection or trap route. Until the raw generation producer is wired, the artifact
     // therefore remains deliberately terminal after this storage gate.
-    if sos_kernel::formal_runtime::initialize_runtime_owner().is_err() {
+    if sos_kernel::formal_runtime::initialize_runtime_owner(decision_vhart).is_err() {
         fail();
     }
     fail()
