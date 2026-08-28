@@ -142,6 +142,11 @@ request digest、base/proposed四棵root、write-set digest和anchor intent，�
 计数或logical charge。成功型ObjectPut/RefCAS/ObjectRelease还需要operation-specific Object/Ref/object-record
 COW，不能复用本切片伪装成“Receipt-only success”。
 
+BootSession、terminal failure以及后续成功型business plan必须实现同一个authority-free durable-generation
+表面，只暴露上述write-set renderer、transaction offset/page与inactive anchor offset/page。生产raw-store只保留
+一个泛型commit函数消费这个表面；禁止为不同operation复制Flush顺序、建立第二条anchor发布路径，或让trait
+本身持有Block endpoint。这样“先数据后事务、第一次Flush、再anchor、第二次Flush”只有一份生产实现。
+
 domain charge与anchor中的physical charged bytes是两本账。前者按该domain持有的distinct object claim计算：
 `record_pages * 4096`，包含一个header页和至少一个payload页；同一domain重复put同一object不重复计费，另一
 domain命中全局去重仍须建立自己的claim并承担同样logical charge。Ref tree内部claim key使用

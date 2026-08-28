@@ -47,8 +47,8 @@ use shared::{
     },
     raw_store::{
         bind_selected_raw_store_transaction, select_newest_anchor, RawStoreAdmittedGeneration,
-        RawStoreAllocationAuthoringPage, RawStoreAllocationClosureVerifier,
-        RawStoreBootSessionPlan, RawStoreDomainId, RawStoreFormatError, RawStoreGeometry,
+        RawStoreAllocationAuthoringPage, RawStoreAllocationClosureVerifier, RawStoreDomainId,
+        RawStoreDurableGenerationPlan, RawStoreFormatError, RawStoreGeometry,
         RawStoreMergedObjectEntry, RawStoreObjectHeaderView, RawStoreObjectLookupVerifier,
         RawStoreObjectMergeVerifier, RawStorePhysicalPageLedger, RawStorePhysicalWriteSetVerifier,
         RawStoreRefLookupVerifier, RawStoreReservedPrefixVerifier, RawStoreRootPair,
@@ -379,7 +379,7 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
             KernelStatus::InvalidDescriptor,
         )
     });
-    commit_boot_session(geometry, write_buffer, &plan);
+    commit_generation_plan(geometry, write_buffer, &plan);
     let _mounted = plan.promote_after_durable().unwrap_or_else(|_| {
         fail_before_ready(
             RawStoreBootstrapFailureStage::OwnerPromotion,
@@ -393,10 +393,10 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
 }
 
 #[cfg(target_os = "scriptos")]
-fn commit_boot_session(
+fn commit_generation_plan(
     geometry: RawStoreGeometry,
     write_buffer: RawHandle,
-    plan: &RawStoreBootSessionPlan<'_, '_>,
+    plan: &impl RawStoreDurableGenerationPlan,
 ) {
     for ordinal in 0..plan.write_set_page_count() {
         // SAFETY: this is the sole root thread, the provider only receives a scoped ReadBorrowed

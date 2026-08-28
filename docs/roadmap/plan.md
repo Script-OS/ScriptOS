@@ -3512,6 +3512,14 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   门通过（shared 188、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store
   SYSTEM revision为`16504cd1263d9cc858424eaac2c40e57e257a6596561e1c8bab54de517ace659`、image为
   573440 bytes、mapping仍为`3,4`。
+- **Progress（2026-08-29，single production generation writer）**：BootSession与terminal-failure plan已实现
+  同一authority-free durable-generation表面；raw-store root原有两次Flush写入函数已泛化为唯一production
+  writer，仍严格区分ordered write set、transaction与inactive anchor三阶段。后续success plan只能接入这条
+  writer，不得复制Flush/anchor publication控制流。该切片不改变mount/format语义，也尚未发布Ready或接收
+  business invocation。formal ABI门通过（shared 188、packaging 33、runtime-native 3、system-services 22、
+  kernel 475，debt未增长）；raw-store SYSTEM revision为
+  `9291f343e4e8c1cf4317f95d8feaebd4cfaafa4a19fd2eeb73dce2f4f348f8de`、image仍为573440 bytes、mapping仍为
+  `3,4`。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

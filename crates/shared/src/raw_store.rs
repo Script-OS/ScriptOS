@@ -3059,6 +3059,31 @@ impl RawStoreAuthoredPage {
     }
 }
 
+/// Common authority-free persistence surface of one complete raw-store generation plan.
+///
+/// Implementations expose three distinct durability shapes: the canonical write set, the
+/// transaction page, and the inactive anchor. This trait grants no Block endpoint or Flush
+/// authority; the trusted raw-store runtime is the only component allowed to interpret it as the
+/// two-Flush protocol.
+#[cfg(feature = "raw-store-format")]
+pub trait RawStoreDurableGenerationPlan {
+    fn write_set_page_count(&self) -> usize;
+
+    fn render_write_set_page(
+        &self,
+        ordinal: usize,
+        output: &mut [u8; RAW_STORE_PAGE_BYTES],
+    ) -> Result<RawStoreAuthoredPage, RawStoreFormatError>;
+
+    fn transaction_offset(&self) -> u64;
+
+    fn transaction_page(&self) -> &[u8; RAW_STORE_PAGE_BYTES];
+
+    fn inactive_anchor_offset(&self) -> u64;
+
+    fn inactive_anchor_page(&self) -> &[u8; RAW_STORE_PAGE_BYTES];
+}
+
 /// Authority-free COW plan for the mandatory boot-time session transition.
 ///
 /// The plan is derived only from one admitted generation. It chooses `Open` for a Closed base and
@@ -3229,6 +3254,37 @@ impl<'scratch, 'plan> RawStoreBootSessionPlan<'scratch, 'plan> {
             source = Some(next_source);
         }
         source
+    }
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreDurableGenerationPlan for RawStoreBootSessionPlan<'_, '_> {
+    fn write_set_page_count(&self) -> usize {
+        RawStoreBootSessionPlan::write_set_page_count(self)
+    }
+
+    fn render_write_set_page(
+        &self,
+        ordinal: usize,
+        output: &mut [u8; RAW_STORE_PAGE_BYTES],
+    ) -> Result<RawStoreAuthoredPage, RawStoreFormatError> {
+        RawStoreBootSessionPlan::render_write_set_page(self, ordinal, output)
+    }
+
+    fn transaction_offset(&self) -> u64 {
+        RawStoreBootSessionPlan::transaction_offset(self)
+    }
+
+    fn transaction_page(&self) -> &[u8; RAW_STORE_PAGE_BYTES] {
+        RawStoreBootSessionPlan::transaction_page(self)
+    }
+
+    fn inactive_anchor_offset(&self) -> u64 {
+        RawStoreBootSessionPlan::inactive_anchor_offset(self)
+    }
+
+    fn inactive_anchor_page(&self) -> &[u8; RAW_STORE_PAGE_BYTES] {
+        RawStoreBootSessionPlan::inactive_anchor_page(self)
     }
 }
 
@@ -7926,6 +7982,37 @@ impl<'scratch, 'path, 'receipt, 'allocation>
             source = Some(next_source);
         }
         source
+    }
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreDurableGenerationPlan for RawStoreTerminalFailurePlan<'_, '_, '_, '_> {
+    fn write_set_page_count(&self) -> usize {
+        RawStoreTerminalFailurePlan::write_set_page_count(self)
+    }
+
+    fn render_write_set_page(
+        &self,
+        ordinal: usize,
+        output: &mut [u8; RAW_STORE_PAGE_BYTES],
+    ) -> Result<RawStoreAuthoredPage, RawStoreFormatError> {
+        RawStoreTerminalFailurePlan::render_write_set_page(self, ordinal, output)
+    }
+
+    fn transaction_offset(&self) -> u64 {
+        RawStoreTerminalFailurePlan::transaction_offset(self)
+    }
+
+    fn transaction_page(&self) -> &[u8; RAW_STORE_PAGE_BYTES] {
+        RawStoreTerminalFailurePlan::transaction_page(self)
+    }
+
+    fn inactive_anchor_offset(&self) -> u64 {
+        RawStoreTerminalFailurePlan::inactive_anchor_offset(self)
+    }
+
+    fn inactive_anchor_page(&self) -> &[u8; RAW_STORE_PAGE_BYTES] {
+        RawStoreTerminalFailurePlan::inactive_anchor_page(self)
     }
 }
 

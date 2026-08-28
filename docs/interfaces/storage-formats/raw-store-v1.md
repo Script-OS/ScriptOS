@@ -382,6 +382,10 @@ transaction成为current；physical charged pages只增不因不可达旧页回�
 charge。ObjectPut成功、RefCAS成功与ObjectRelease成功必须等各自business-tree COW author完成后进入同一
 整代协议，禁止临时用Receipt-only author生成成功transaction。
 
+所有完整generation plan共享一个无权威持久化表面：有序write-set逐页renderer、transaction page及inactive
+anchor page。BootSession和Receipt-only failure不得各自维护一套写盘/Flush实现；生产root对该表面执行唯一的
+两次Flush函数。这个统一只消除控制流重复，不合并三个durability phase，也不把Block authority下沉到shared。
+
 ## 7. Session与capacity mutation
 
 formatter先把两个anchor及其间的format-reserved prefix清零，再写canonical allocation tree，最后只写
