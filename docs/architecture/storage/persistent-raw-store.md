@@ -258,13 +258,24 @@ anchor页和仅base可达页不进入write-set。这样write-set既不能夹带u
 已经由current root发布的新页；上一generation的base tree在下一次transaction替换以后才退出live并转为
 charged garbage，后续仍要经过reclaim transaction才能返还charge。
 
-共享核心现已实现ledger的第一段：调用方必须提供与committed segment count全等的scratch，每个segment
-entry保持在512-byte硬上限内；allocation verifier不再只看leaf，而是消费绑定selected root的每一个
-walked Allocation page，把实际offset/generation/role写入ledger，再与全部segment header和逐段live count
-闭合。重复current claim、scratch长短漂移、tree/header generation漂移与逐段live缺口都会失败且不能只靠
-全局总数抵消。generation 1 formatter因此可以产出独立physical-page closure；非formatter generation仍须
-接入selected transaction、base/current其他tree与indexed object record，当前fact不能升级为一般mount
-Ready。
+共享核心已把ledger推进到tree集合闭合。调用方必须提供与committed segment count全等的scratch，每个
+segment entry保持在512-byte硬上限内；allocation verifier消费绑定selected root的每一个walked Allocation
+page，把实际offset/generation/role写入ledger，再与全部segment header和逐段live count闭合。它完成后还会
+以同一tree closure关闭current Allocation进度；在此之前，ledger拒绝吸收transaction，不能把只见过若干
+allocation page的中间态当成可信current root。
+
+非formatter generation随后只能提交`bind_selected_raw_store_transaction`产生的selected-transaction fact。
+ledger先核对该fact仍绑定自身selected anchor，再把transaction页登记为current live page，并从transaction
+建立四棵base root的固定进度。其他current/base tree只能用同一anchor-rooted walker签发的walked-page fact
+登记，并且必须用对应tree closure逐一关闭；root pair、tree kind、实际page/leaf count任一漂移都不能推进
+进度。同一kind的current/base COW page允许在第一次物理claim后增加另一侧scope而不重复计live，不同role
+复用同一slot则失败。若base/current Allocation root pair全等，已经闭合的current walk可原子升级为双方共同
+closure，无需也不允许重读整棵树制造第二次current claim。
+
+重复同scope claim、scratch长短漂移、tree/header generation漂移、transaction/tree role alias与逐段live
+缺口都会失败，且不能只靠全局总数抵消。generation 1 formatter因此可以产出独立physical-page closure；
+非formatter generation现已闭合selected transaction与current/base tree集合，但indexed current object
+record及current/base object-entry merge尚未进入ledger，所以当前fact仍不能升级为一般mount Ready。
 
 B+tree key不能对little-endian原始40 bytes直接做字典序；统一使用tree-specific tuple comparator：数值字段
 按解码后的u64、opaque id/key按bytes比较。页内排序、separator与walker range共享同一实现，确保segment或

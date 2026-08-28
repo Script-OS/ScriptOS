@@ -3237,8 +3237,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   entry merge得到的新record pages与本generation新header，禁止另建持久manifest或概率集合。
   ledger第一实现切片已把allocation verifier改为消费exact segment-count caller scratch和selected-root全部
   internal/leaf walked pages，逐段闭合header generation、实际claim与live count；重复页、scratch漂移、
-  tree/header generation漂移失败。formatter generation 1现可完成physical-page closure；下一切片把
-  selected transaction和base/current其他tree作为typed claim接入，再实现object-entry/header binding。
+  tree/header generation漂移失败。第二切片已要求current Allocation closure先完成，再以selected-anchor
+  binder的transaction fact固定base roots；current/base四类tree只接受walker fact并逐root核对page/leaf
+  closure，同kind COW页只计一次，不同role alias失败。formatter generation 1可完成physical-page closure；
+  下一切片实现object-entry/header binding、current/base object merge与record page typed claim。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

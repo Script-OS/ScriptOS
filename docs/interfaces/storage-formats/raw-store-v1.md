@@ -368,9 +368,16 @@ offset/digest并集；transaction自身、anchor和base-only page排除。联合
 
 当前共享实现已要求allocation verifier取得exact segment-count scratch，并把同一selected-root walk的全部
 Allocation internal/leaf page先按offset与generation登记，再逐segment吸收header/inventory facts；漏页由
-tree closure page/leaf count拒绝，重复claim和tree/header generation drift由physical ledger拒绝。只有
-无transaction、无业务root的formatter generation 1可以在这一阶段完成physical closure；其他generation
-必须等待上述current/base/object typed claim全部进入同一ledger。
+tree closure page/leaf count拒绝，重复claim和tree/header generation drift由physical ledger拒绝。该
+allocation closure是ledger接收selected transaction的硬前置门；transaction必须是selected-anchor binder
+签发的fact，其page本身按Transaction/current登记，并一次性固定四个base root。
+
+后续tree登记只接受root walker签发的`walked page`以及与其root/kind/count全等的closure。每个current/base
+root各有独立固定进度；同kind exact COW slot可同时带current/base位且live只加一，不同kind或transaction
+与tree共享slot一律拒绝。base/current Allocation root完全相同时沿用已经关闭的current closure并补base位，
+不进行第二次walk。只有无transaction、无业务root的formatter generation 1可以在这一阶段完成physical
+closure；普通generation虽已能闭合transaction和current/base tree pages，仍必须等待current object record、
+object-entry merge及write-set exact diff进入同一ledger。
 
 cleaning必须先把所有reachable内容复制并建立新roots；新anchor durable后，后续独立transaction才能把
 旧segment转Free。任何root/transaction/reader仍引用旧offset时都不能重用。M1允许只实现分配轮转而不实现
