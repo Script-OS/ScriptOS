@@ -134,10 +134,20 @@ owner后才可观察；timeout/cancel/QueueExhausted只可在归还后重试同�
 4 KiB栈页再做strict newest selection，避免复用Buffer覆盖选择输入；随后`[8192, 1 MiB)`恰好按254个递增
 4 KiB页流式通过`RawStoreReservedPrefixVerifier`，任何缺页、越界、乱序或非零byte均失败。
 
-当前entry在完成上述早期format admission后仍以`MountClosureUnavailable`提交typed pre-Ready failure：它尚未
-读取selected transaction、执行四树/object/receipt/physical-page联合闭包、提交BootSession recovery或发布
-Ready，因而尚未进入BootServiceSet manifest。Buffer取得、namespace observation、anchor选择和reserved-prefix
-零证明都只是后续mount的必要data facts，不是mount receipt。
+完成reserved-prefix后，正式entry先执行1 GiB committed-capacity machine门，再用ELF静态ledger的exact
+segment前缀和唯一静态337项tree journal驱动selected Allocation root。walker的每个request都经同一受权
+block `Read`闭合；每个walked internal/leaf page先登记物理role，leaf随即逐项请求全部segment header并核对
+连续index、store/generation、header digest、live/charged count，最后只有tree closure与inventory同时完成才
+返回仍持有exact scratch的physical ledger。walker在每次返回前重置；ledger完成或丢弃时清零segment前缀。
+
+formatter generation 1只能再经独立`finish_formatter`关闭全零transaction/write-set形态。其他generation则
+读取selected anchor声明的last-transaction页，用active A/B页而不是调用者重建数据执行
+`bind_selected_raw_store_transaction`，并且只在Allocation closure已经关闭后把transaction page登记进同一
+physical ledger；transaction offset/digest、目标anchor slot、全部proposed anchor facts、base roots和write-set
+摘要任一漂移都会在Ready前失败。当前entry在这一步后仍以`MountClosureUnavailable`提交typed failure：四棵
+current/base tree、object/ref/receipt关系、write-set与BootSession recovery尚未接入，因此还不能进入
+BootServiceSet manifest。Buffer取得、namespace、anchor/reserved、Allocation inventory以及transaction binding
+都只是联合mount receipt的严格前缀，不得单独解释为mount Ready。
 
 ### 5.1 只读操作
 
@@ -296,8 +306,17 @@ page；这个例外依赖同segment generation内data slot write-once，不能�
 这个ledger是raw-store进程自己的`ZeroedPrivate`、RW+NX mount scratch，不是新`HandleType`、持久格式或
 可转交authority。它的大小只由已验证的`committed_capacity_bytes` checked导出，当前设计是一字节级的
 per-data-slot claim加固定per-segment facts，硬上限不得超过每segment 512 bytes（也就是每GiB store最多
-512 KiB scratch）。SYSTEM MM或进程private heap无法满足machine policy内的exact预算时，mount显式失败；
-不能省略alias检查、改成概率集合或借用block I/O Buffer。Ready或失败退出前都要scrub并释放scratch。
+512 KiB scratch）。M1 root package没有通用private heap/pager，因而先把1 GiB committed capacity作为
+BootGeneration/package机制上限：ELF内预留由零文件字节产生的静态`ZeroedPrivate` ledger backing，实际mount
+只把`(committed_capacity - 1 MiB) / 1 MiB`导出的exact前缀借给verifier，尾部保持不可达全零。这个上限、
+1023个segment entry、每entry 312 bytes及319,176-byte静态ledger都进入raw-store ReadyContract digest；
+live block namespace仍完整观测，只有selected anchor的committed prefix超过1 GiB时以`ResourceExhausted`
+显式拒绝，不能把未提交
+磁盘尾部误报为损坏。1 GiB不是raw-store v1磁盘格式、workspace容量模型或Native ABI上限；后续SYSTEM MM
+受控private paging进入root contract后，可原子替换静态backing并提高machine policy，不能在不改变package/
+ReadyContract的情况下静默扩大。无论静态或动态实现，都不能省略alias检查、改成概率集合或借用block I/O
+Buffer。正常完成或可返回的校验失败由ledger `Drop`清零exact前缀；I/O/IPC fatal failure直接提交root失败并
+由D90进程地址空间回收销毁整个private mapping，不能让服务在带残留scratch的状态继续运行。
 所以“tree walk不需要capacity-sized visited set”只描述单棵B+tree证明，不代表跨root联合mount可以没有
 显式、受预算约束的物理页账本。
 

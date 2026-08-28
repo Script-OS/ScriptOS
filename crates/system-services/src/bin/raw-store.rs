@@ -43,15 +43,20 @@ use shared::{
         MmSystemMemoryRequest, MmSystemMemoryRequestId,
     },
     raw_store::{
-        select_newest_anchor, RawStoreGeometry, RawStoreReservedPrefixVerifier,
-        RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET, RAW_STORE_ARENA_OFFSET,
-        RAW_STORE_PAGE_BYTES, RAW_STORE_RESERVED_PREFIX_OFFSET,
+        bind_selected_raw_store_transaction, select_newest_anchor,
+        RawStoreAllocationClosureVerifier, RawStoreFormatError, RawStoreGeometry,
+        RawStorePhysicalPageLedger, RawStoreReservedPrefixVerifier, RawStoreSegmentPageLedger,
+        RawStoreTreeClosureVerifier, RawStoreTreeKind, RAW_STORE_ANCHOR_A_OFFSET,
+        RAW_STORE_ANCHOR_B_OFFSET, RAW_STORE_ARENA_OFFSET, RAW_STORE_PAGE_BYTES,
+        RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES,
+        RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES,
     },
     system_boot::{
         raw_store_block_endpoint_handle, raw_store_boot_clock_handle, raw_store_failure_digest,
         raw_store_memory_endpoint_handle, raw_store_process_self_handle,
         RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, RAW_STORE_BLOCK_READ_PROFILE_KEY,
         RAW_STORE_BLOCK_WRITE_PROFILE_KEY, RAW_STORE_ENTRY_CONTRACT_ID,
+        RAW_STORE_MOUNT_MAX_COMMITTED_CAPACITY_BYTES, RAW_STORE_MOUNT_MAX_SEGMENT_COUNT,
         RAW_STORE_REQUEST_WINDOW_TICKS,
     },
 };
@@ -78,6 +83,13 @@ struct Scratch<const N: usize>(UnsafeCell<[u8; N]>);
 unsafe impl<const N: usize> Sync for Scratch<N> {}
 
 #[cfg(target_os = "scriptos")]
+struct SingleThreadState<T>(UnsafeCell<T>);
+
+#[cfg(target_os = "scriptos")]
+// SAFETY: raw-store-v1 has one thread and never publishes references to mount-verifier state.
+unsafe impl<T> Sync for SingleThreadState<T> {}
+
+#[cfg(target_os = "scriptos")]
 #[link_section = ".scriptos.raw_store.read"]
 static BLOCK_READ_BUFFER: RawStoreBlockBuffer =
     RawStoreBlockBuffer(UnsafeCell::new([0; BLOCK_BUFFER_BYTES]));
@@ -94,6 +106,22 @@ static RESULT_BYTES: Scratch<INVOCATION_RESULT_ENVELOPE_MAX_BYTES> =
 #[cfg(target_os = "scriptos")]
 static CONTROL_BYTES: Scratch<BLOCK_BUFFER_DESCRIPTOR_BYTES> =
     Scratch(UnsafeCell::new([0; BLOCK_BUFFER_DESCRIPTOR_BYTES]));
+
+#[cfg(target_os = "scriptos")]
+static TREE_WALKER: SingleThreadState<RawStoreTreeClosureVerifier> =
+    SingleThreadState(UnsafeCell::new(RawStoreTreeClosureVerifier::new()));
+
+#[cfg(target_os = "scriptos")]
+static SEGMENT_LEDGER: SingleThreadState<
+    [RawStoreSegmentPageLedger; RAW_STORE_MOUNT_MAX_SEGMENT_COUNT],
+> = SingleThreadState(UnsafeCell::new(
+    [RawStoreSegmentPageLedger::EMPTY; RAW_STORE_MOUNT_MAX_SEGMENT_COUNT],
+));
+
+#[cfg(target_os = "scriptos")]
+const _: () = assert!(
+    core::mem::size_of::<RawStoreSegmentPageLedger>() == RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES
+);
 
 #[cfg(target_os = "scriptos")]
 runtime_native::scriptos_native_entry!(raw_store_main);
@@ -170,7 +198,7 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
         &mut anchor_b,
         RawStoreBootstrapFailureStage::AnchorRead,
     );
-    let _selection = select_newest_anchor(&anchor_a, &anchor_b, geometry).unwrap_or_else(|_| {
+    let selection = select_newest_anchor(&anchor_a, &anchor_b, geometry).unwrap_or_else(|_| {
         fail_before_ready(
             RawStoreBootstrapFailureStage::AnchorSelection,
             KernelStatus::InvalidDescriptor,
@@ -211,11 +239,139 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
         )
     });
 
+    if selection.anchor().committed_capacity_bytes > RAW_STORE_MOUNT_MAX_COMMITTED_CAPACITY_BYTES {
+        fail_before_ready(
+            RawStoreBootstrapFailureStage::MountScratch,
+            KernelStatus::ResourceExhausted,
+        );
+    }
+    let mut physical = verify_allocation_inventory(geometry, read_buffer, selection)
+        .unwrap_or_else(|_| {
+            fail_before_ready(
+                RawStoreBootstrapFailureStage::AllocationClosure,
+                KernelStatus::InvalidDescriptor,
+            )
+        });
+
+    if selection.anchor().last_transaction_offset == 0 {
+        physical.finish_formatter().unwrap_or_else(|_| {
+            fail_before_ready(
+                RawStoreBootstrapFailureStage::AllocationClosure,
+                KernelStatus::InvalidDescriptor,
+            )
+        });
+    } else {
+        let mut transaction_page = [0; RAW_STORE_PAGE_BYTES];
+        read_page(
+            geometry,
+            read_buffer,
+            selection.anchor().last_transaction_offset,
+            &mut transaction_page,
+            RawStoreBootstrapFailureStage::TransactionRead,
+        );
+        let selected_anchor_page = if selection.active_index() == 0 {
+            &anchor_a[..]
+        } else {
+            &anchor_b[..]
+        };
+        let selected =
+            bind_selected_raw_store_transaction(selection, selected_anchor_page, &transaction_page)
+                .unwrap_or_else(|_| {
+                    fail_before_ready(
+                        RawStoreBootstrapFailureStage::TransactionBinding,
+                        KernelStatus::InvalidDescriptor,
+                    )
+                });
+        physical
+            .observe_selected_transaction(selected)
+            .unwrap_or_else(|_| {
+                fail_before_ready(
+                    RawStoreBootstrapFailureStage::TransactionBinding,
+                    KernelStatus::InvalidDescriptor,
+                )
+            });
+        // The remaining current/base tree and object/relation closure is the next mount slice.
+        // Dropping the ledger here scrubs the exact segment prefix before the typed failure.
+        drop(physical);
+    }
+
     let _write_buffer = write_buffer;
     fail_before_ready(
         RawStoreBootstrapFailureStage::MountClosureUnavailable,
         KernelStatus::UnsupportedOperation,
     )
+}
+
+#[cfg(target_os = "scriptos")]
+fn verify_allocation_inventory(
+    geometry: RawStoreGeometry,
+    read_buffer: RawHandle,
+    selection: shared::raw_store::RawStoreAnchorSelection,
+) -> Result<RawStorePhysicalPageLedger<'static>, RawStoreFormatError> {
+    let anchor = selection.anchor();
+    let segment_count = anchor
+        .committed_capacity_bytes
+        .checked_sub(RAW_STORE_ARENA_OFFSET)
+        .and_then(|bytes| bytes.checked_div(RAW_STORE_SEGMENT_BYTES))
+        .and_then(|count| usize::try_from(count).ok())
+        .filter(|count| *count != 0 && *count <= RAW_STORE_MOUNT_MAX_SEGMENT_COUNT)
+        .ok_or(RawStoreFormatError::AllocationScratchMismatch)?;
+
+    // SAFETY: this root has one thread, the verifier is pre-Ready, and the returned ledger owns
+    // the exact prefix borrow until it is finished or dropped. No service request can re-enter it.
+    let segment_scratch: &'static mut [RawStoreSegmentPageLedger] =
+        unsafe { &mut (&mut *SEGMENT_LEDGER.0.get())[..segment_count] };
+    // SAFETY: the same single-thread, pre-Ready rule gives the walker exclusive serial access.
+    let walker = unsafe { &mut *TREE_WALKER.0.get() };
+    *walker = RawStoreTreeClosureVerifier::new();
+    let result =
+        verify_allocation_with_scratch(geometry, read_buffer, selection, segment_scratch, walker);
+    *walker = RawStoreTreeClosureVerifier::new();
+    result
+}
+
+#[cfg(target_os = "scriptos")]
+fn verify_allocation_with_scratch(
+    geometry: RawStoreGeometry,
+    read_buffer: RawHandle,
+    selection: shared::raw_store::RawStoreAnchorSelection,
+    segment_scratch: &'static mut [RawStoreSegmentPageLedger],
+    walker: &mut RawStoreTreeClosureVerifier,
+) -> Result<RawStorePhysicalPageLedger<'static>, RawStoreFormatError> {
+    let anchor = selection.anchor();
+    let mut allocation = RawStoreAllocationClosureVerifier::new(selection, segment_scratch)?;
+    walker.begin(
+        RawStoreTreeKind::Allocation,
+        anchor.allocation_root_offset,
+        anchor.allocation_root_digest,
+        anchor.committed_capacity_bytes,
+    )?;
+    while let Some(request) = walker.next_request()? {
+        read_page_into_owner_buffer(
+            geometry,
+            read_buffer,
+            request.offset(),
+            RawStoreBootstrapFailureStage::AllocationRead,
+        );
+        // SAFETY: successful read completion returned WriteTransferred custody. `walked` is
+        // consumed before any segment-header read reuses the owner mapping.
+        let page = unsafe { &*BLOCK_READ_BUFFER.0.get() };
+        let walked = walker.consume(page)?;
+        allocation.observe_tree_page(walked)?;
+        while let Some(header) = allocation.next_header_request() {
+            read_page_into_owner_buffer(
+                geometry,
+                read_buffer,
+                header.offset(),
+                RawStoreBootstrapFailureStage::AllocationRead,
+            );
+            // SAFETY: this is the same closed block invocation/custody boundary as above.
+            allocation.consume_header(unsafe { &*BLOCK_READ_BUFFER.0.get() })?;
+        }
+    }
+    let tree = walker.finish()?;
+    let (_, physical) = allocation.finish(tree)?;
+    Ok(physical)
 }
 
 #[cfg(target_os = "scriptos")]

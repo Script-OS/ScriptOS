@@ -3276,11 +3276,18 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   logical block size checked换算为LBA/count，每页用read Buffer的canonical Borrow descriptor执行Start，只有
   terminal typed Success、TakeResult、Close与`WriteTransferred` custody归还后才观察owner bytes；调用
   timeout/cancel/QueueExhausted只在归还后重试同一只读页。Anchor A/B分别复制到两个独立栈页后执行strict
-  newest selection，`8192..1 MiB`再按254个递增4 KiB读取流式完成全零证明。当前entry随后仍明确提交typed
-  `MountClosureUnavailable`，尚未读取selected transaction、完成tree/object/receipt/physical-page closure、
-  执行BootSession recovery或进入manifest。下一原子切片必须从selected anchor的last-transaction与
-  allocation root开始，用bounded read scheduler驱动既有pure verifiers；不能把early format admission成功
-  当作mount Ready证据。
+  newest selection，`8192..1 MiB`再按254个递增4 KiB读取流式完成全零证明。第十三切片结束时entry仍明确
+  提交typed `MountClosureUnavailable`，尚未读取selected transaction或完成physical-page closure。
+  第十四切片把真实读取推进到Allocation inventory与selected
+  transaction binding：M1 package将1 GiB committed capacity、1023个segment entry及实际静态ledger字节数
+  纳入ReadyContract，超过上限以`ResourceExhausted`失败；这只是当前BootGeneration的private-scratch机制
+  上限，不是格式/ABI/workspace容量上限。root以静态337项walker串行读取selected Allocation tree，每个leaf
+  立即驱动全部segment header read，并在tree/index/store/generation/digest/live/charge完整闭合后返回持有exact
+  segment-prefix scratch的physical ledger。generation 1经独立formatter finish关闭；普通generation再读取并
+  绑定last transaction，且只有Allocation closure关闭后才将transaction登记进同一ledger。当前root随后仍以
+  `MountClosureUnavailable`失败并scrub ledger；四棵current/base tree、object/ref/receipt、write-set和
+  BootSession尚未闭合。下一原子切片从selected transaction声明的current/base roots继续复用同一受权read
+  scheduler；不能重建第二套ledger或把Allocation/transaction前缀当作mount Ready证据。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

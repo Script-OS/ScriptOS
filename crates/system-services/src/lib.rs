@@ -79,7 +79,12 @@ pub enum RawStoreBootstrapFailureStage {
     AnchorSelection = 7,
     ReservedPrefixRead = 8,
     ReservedPrefix = 9,
-    MountClosureUnavailable = 10,
+    MountScratch = 10,
+    AllocationRead = 11,
+    AllocationClosure = 12,
+    TransactionRead = 13,
+    TransactionBinding = 14,
+    MountClosureUnavailable = 15,
 }
 
 /// Validate one virtio-rng used-ring element for the single-descriptor queue. Entropy devices may

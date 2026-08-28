@@ -9,6 +9,9 @@ use crate::boot_control::crc32c;
 pub const RAW_STORE_FORMAT_VERSION: u16 = 1;
 pub const RAW_STORE_PAGE_BYTES: usize = 4096;
 pub const RAW_STORE_SEGMENT_BYTES: u64 = 1024 * 1024;
+/// Current authority-free physical-ledger scratch bytes per committed segment. This is a SYSTEM
+/// root package mechanism value, not an on-disk field or format capacity limit.
+pub const RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES: usize = 312;
 pub const RAW_STORE_MINIMUM_CAPACITY_BYTES: u64 = 16 * 1024 * 1024;
 pub const RAW_STORE_ANCHOR_A_OFFSET: u64 = 0;
 pub const RAW_STORE_ANCHOR_B_OFFSET: u64 = RAW_STORE_PAGE_BYTES as u64;
@@ -2448,6 +2451,12 @@ impl RawStoreSegmentPageLedger {
         self.observed_live_pages
     }
 }
+
+#[cfg(feature = "raw-store-format")]
+const _: () = assert!(
+    core::mem::size_of::<RawStoreSegmentPageLedger>() == RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES
+        && RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES <= 512
+);
 
 /// Exact physical-page union for one admitted raw-store generation.
 ///

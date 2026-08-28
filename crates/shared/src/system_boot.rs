@@ -40,6 +40,10 @@ use crate::entropy_source::{
     ENTROPY_SOURCE_OPERATION_FILL_BATCH, ENTROPY_SOURCE_OPERATION_SET_ID,
 };
 #[cfg(feature = "boot-handoff")]
+use crate::raw_store::{
+    RAW_STORE_ARENA_OFFSET, RAW_STORE_SEGMENT_BYTES, RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES,
+};
+#[cfg(feature = "boot-handoff")]
 use crate::raw_store_service::{
     RAW_STORE_OPERATION_ABORT_OBJECT_PUT, RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
     RAW_STORE_OPERATION_COMMIT_OBJECT_PUT, RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
@@ -217,6 +221,19 @@ pub const RAW_STORE_MEMORY_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
 pub const RAW_STORE_RECEIVE_WINDOW_TICKS: u64 = 1_000_000;
 pub const RAW_STORE_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
 pub const RAW_STORE_BLOCK_BUFFER_PAGE_COUNT: u32 = 1;
+/// C3 M1 raw-store mount verifier ceiling. The service still observes the complete live block
+/// namespace, but refuses an anchor whose committed prefix exceeds this package-bound budget.
+/// This is neither an on-disk format limit nor a Native ABI promise; a later private-paging
+/// profile may replace the static root-owned ledger and raise the value atomically.
+#[cfg(feature = "boot-handoff")]
+pub const RAW_STORE_MOUNT_MAX_COMMITTED_CAPACITY_BYTES: u64 = 1024 * 1024 * 1024;
+#[cfg(feature = "boot-handoff")]
+pub const RAW_STORE_MOUNT_MAX_SEGMENT_COUNT: usize = ((RAW_STORE_MOUNT_MAX_COMMITTED_CAPACITY_BYTES
+    - RAW_STORE_ARENA_OFFSET)
+    / RAW_STORE_SEGMENT_BYTES) as usize;
+#[cfg(feature = "boot-handoff")]
+pub const RAW_STORE_MOUNT_SEGMENT_LEDGER_BYTES: usize =
+    RAW_STORE_MOUNT_MAX_SEGMENT_COUNT * RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES;
 pub const RAW_STORE_BLOCK_READ_PROFILE_KEY: BulkBufferProfileKey =
     match BulkBufferProfileKey::new(1) {
         Some(value) => value,
@@ -752,6 +769,9 @@ pub fn raw_store_ready_contract_digest() -> [u8; 32] {
     hasher.update(&RAW_STORE_BLOCK_READ_PROFILE_KEY.raw().to_le_bytes());
     hasher.update(&RAW_STORE_BLOCK_WRITE_PROFILE_KEY.raw().to_le_bytes());
     hasher.update(&RAW_STORE_BLOCK_BUFFER_PAGE_COUNT.to_le_bytes());
+    hasher.update(&RAW_STORE_MOUNT_MAX_COMMITTED_CAPACITY_BYTES.to_le_bytes());
+    hasher.update(&(RAW_STORE_MOUNT_MAX_SEGMENT_COUNT as u64).to_le_bytes());
+    hasher.update(&(RAW_STORE_MOUNT_SEGMENT_LEDGER_BYTES as u64).to_le_bytes());
     hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_ID[0].to_le_bytes());
     hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_ID[1].to_le_bytes());
     hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION.to_le_bytes());
@@ -951,5 +971,13 @@ mod tests {
         assert_eq!(RAW_STORE_BLOCK_READ_PROFILE_KEY.raw(), 1);
         assert_eq!(RAW_STORE_BLOCK_WRITE_PROFILE_KEY.raw(), 2);
         assert_eq!(RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, 1);
+        assert_eq!(RAW_STORE_MOUNT_MAX_COMMITTED_CAPACITY_BYTES, 1 << 30);
+        assert_eq!(RAW_STORE_MOUNT_MAX_SEGMENT_COUNT, 1023);
+        assert_eq!(RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES, 312);
+        assert!(RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES <= 512);
+        assert_eq!(
+            RAW_STORE_MOUNT_SEGMENT_LEDGER_BYTES,
+            RAW_STORE_MOUNT_MAX_SEGMENT_COUNT * RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES
+        );
     }
 }
