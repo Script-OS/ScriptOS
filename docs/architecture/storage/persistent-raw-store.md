@@ -105,7 +105,80 @@ rights为`Read`。provider仍须从kernel observation取得实际mapping/range/c
 `object_id/ref_key`不能全零；CAS只有`expected=(ZERO,0)`表示create，zero object与nonzero sequence或反向组合
 都不是canonical请求。`ReadObjectRange/WriteObjectChunk`单次长度非零且不超过64 KiB，所有offset+length必须
 checked可表示；Begin允许zero-byte object但expected id仍是其完整nonzero内容摘要。unknown operation、
-delegation、origin/current sender漂移、尾部脏word和错误Buffer类型在业务状态查询前拒绝。
+delegation、origin/current sender漂移、尾部脏word和错误Buffer类型在业务状态查询前拒绝；Session/Ref输出
+offset加固定observation size也必须checked可表示。
+
+provider status固定为`Success / InvalidRequest / NotAuthorized / NotFound / Conflict /
+StaleOperation / ResourceExhausted / Cancelled / Unavailable`。它没有`CompletionUnknown`业务回复：一旦
+mutation的设备效果无法证明，root必须fail-stop并保留Open session让下一次mount恢复，不能给client一个看似
+terminal的结果。reply schema revision、两个observation的exact size和全部operation id一起进入
+`ReadyContractDigest`；任一wire语义改变都必须形成新的contract。所有失败回复严格为零inline、零result
+attachment；成功回复按原request operation唯一解释：
+
+| provider status | value |
+|---|---:|
+| `Success` | 0 |
+| `InvalidRequest` | 1 |
+| `NotAuthorized` | 2 |
+| `NotFound` | 3 |
+| `Conflict` | 4 |
+| `StaleOperation` | 5 |
+| `ResourceExhausted` | 6 |
+| `Cancelled` | 7 |
+| `Unavailable` | 8 |
+
+| operation | success inline words |
+|---|---|
+| `DescribeSession` | `anchor_generation, 256` |
+| `ReadObjectRange` | `total_object_bytes, copied_bytes` |
+| `ReadRef` | `ref_sequence, 56` |
+| `DescribeCapacity` | `committed_capacity_bytes, domain_charged_bytes` |
+| `BeginObjectPut` / `WriteObjectChunk` | `accepted_prefix_bytes, total_object_bytes` |
+| `CommitObjectPut` | `anchor_generation, New(1) / Deduplicated(2)` |
+| `AbortObjectPut` | `0, 0` |
+| `CompareExchangeRef` | `anchor_generation, new_ref_sequence` |
+
+同一组inline数值只能结合产生它的原request解释，result attachment始终为零；request中的Borrow Buffer通过
+原Invocation journal归还，不作为reply attachment再次发送。client decoder必须持有完整原request，而不能只
+传一个operation id：`ReadObjectRange`只接受`copied=min(requested,total-object_offset)`且
+`object_offset<=total`；Begin回复的total必须等于请求；Write回复的accepted prefix必须等于
+`object_offset+chunk_bytes`；Ref CAS成功sequence必须恰好是expected sequence加一。CAS的desired object id
+必须nonzero，expected sequence不得为`u64::MAX`。这些检查发生在任何业务结果被上层采用之前。
+
+`DescribeSession`写入exact 256-byte little-endian `RawStoreSessionObservation`：
+
+| offset | bytes | field / invariant |
+|---:|---:|---|
+| 0 | 8 | magic=`SOSRSES1` |
+| 8 | 2 | observation revision=1 |
+| 10 | 2 | encoded size=256 |
+| 12 | 2 | session state：Open=1，RecoveredOpen=2；Closed不可发布 |
+| 14 | 2 | zero |
+| 16 | 4 | logical block bytes：512/1024/2048/4096 |
+| 20 | 2 | raw-store format revision |
+| 22 | 2 | zero |
+| 24 | 32 | store id |
+| 56 | 8 | live capacity bytes |
+| 64 | 8 | committed capacity bytes |
+| 72 | 8 | physical charged bytes |
+| 80 | 8 | anchor generation |
+| 88 | 8 | session sequence |
+| 96 | 8 | last clean session sequence |
+| 104 | 8 | unclean recovery count |
+| 112 | 32 | current Allocation root digest |
+| 144 | 32 | current Object root digest；空树为zero |
+| 176 | 32 | current Ref root digest；空树为zero |
+| 208 | 32 | current Receipt root digest；空树为zero |
+| 240 | 8 | live page count |
+| 248 | 8 | charged page count |
+
+它不包含root offset、LBA、segment或物理设备信息。`ReadRef`写入exact 56-byte
+`RawStoreRefObservation`：offset 0为8-byte magic `SOSRREF1`，8为u16 revision 1，10为u16 size 56，
+12..16必须全零，16..48为nonzero object id，48..56为nonzero ref sequence。成功inline中的anchor/ref
+sequence必须分别与解析后的observation全等；reserved byte非零、长度漂移、失败携带scalar、Success携带不符合
+原request的数值或observation/inline漂移，client都按非规范reply拒绝。共享ABI和Native runtime只提供这一套
+typed decode/commit路径；commit helper再次核对原request本身canonical且reply绑定同一operation，不提供临时
+兼容编码。
 
 当前machine/root contract已固定canonical root index 4、上述九条Endpoint policy、五槽InitialHandlePlan和
 两个不同bulk profile：profile 1把block-read mapping以`WriteTransferred`交给block provider，profile 2把
@@ -197,8 +270,10 @@ segment scratch，也不会留下half-promoted owner。需要注意，`promote_a
 
 当前entry在owner晋升后仍以`ServiceUnavailable`提交typed failure：磁盘generation和内存owner已经一致，
 但这个owner还没有装入长期服务状态，也没有完成Ready publication。此时不得把promoted owner直接当成
-Endpoint或mount Ready。下一切片只负责把它交给最小只读runtime、完成Ready并进入receive/reply循环；不能
-重新读取全盘建立第二owner，也不能让每次root重启都只追加RecoverOpen而永远不提供服务。
+Endpoint或mount Ready。尤其不能只实现四条只读operation、让五条mutation永久返回`Unavailable`，却提交
+已经绑定九条operation的ReadyContract；这会把“Endpoint能收IPC”冒充完整服务。后续切片先闭合reply wire、
+caller→StoreDomain policy、domain charge、按需对象/Ref读取和全部mutation，再由同一个长期owner一次发布
+Ready并进入receive/reply循环；不能另建临时read-only接口、兼容operation set或第二套mount owner。
 
 ### 5.1 只读操作
 

@@ -5,13 +5,18 @@
 //! direct `Start` invocations; delegation and caller drift fail before business-state lookup.
 
 use crate::kernel_abi::{
-    HandleType, OperationId, RawHandle, ReceivedInvocationEnvelope, BUFFER_RIGHT_READ,
-    BUFFER_RIGHT_WRITE,
+    HandleType, InvocationResultEnvelope, KernelStatus, OperationId, RawHandle,
+    ReceivedInvocationEnvelope, BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE,
+};
+use crate::raw_store::{
+    RawStoreSessionState, RAW_STORE_ARENA_OFFSET, RAW_STORE_FORMAT_VERSION,
+    RAW_STORE_MINIMUM_CAPACITY_BYTES, RAW_STORE_PAGE_BYTES, RAW_STORE_SEGMENT_BYTES,
 };
 
 pub const RAW_STORE_SERVICE_INTERFACE_ID: [u64; 2] = [0x534f_5352_4157_5354, 0x0000_0000_0000_0001];
 pub const RAW_STORE_SERVICE_INTERFACE_REVISION: u32 = 1;
 pub const RAW_STORE_SERVICE_OPERATION_SET_ID: u64 = 0x534f_5352_4157_0001;
+pub const RAW_STORE_SERVICE_REPLY_SCHEMA_REVISION: u32 = 1;
 
 pub const RAW_STORE_OPERATION_DESCRIBE_SESSION: OperationId = OperationId(1);
 pub const RAW_STORE_OPERATION_READ_OBJECT_RANGE: OperationId = OperationId(2);
@@ -25,6 +30,12 @@ pub const RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF: OperationId = OperationId(9)
 
 pub const RAW_STORE_SERVICE_MAX_OBJECT_BYTES: u64 = 256 * 1024;
 pub const RAW_STORE_SERVICE_MAX_CHUNK_BYTES: u64 = 64 * 1024;
+pub const RAW_STORE_SESSION_OBSERVATION_BYTES: usize = 256;
+pub const RAW_STORE_REF_OBSERVATION_BYTES: usize = 56;
+
+const RAW_STORE_SESSION_OBSERVATION_MAGIC: [u8; 8] = *b"SOSRSES1";
+const RAW_STORE_REF_OBSERVATION_MAGIC: [u8; 8] = *b"SOSRREF1";
+const RAW_STORE_OBSERVATION_REVISION: u16 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RawStoreEndpointRequest {
@@ -88,7 +99,11 @@ impl RawStoreEndpointRequest {
         let buffer = envelope.attachments[0];
         match envelope.operation {
             RAW_STORE_OPERATION_DESCRIBE_SESSION
-                if scalar_shape(envelope, 0, 1, 1) && is_buffer(buffer) =>
+                if scalar_shape(envelope, 0, 1, 1)
+                    && is_buffer(buffer)
+                    && words[0]
+                        .checked_add(RAW_STORE_SESSION_OBSERVATION_BYTES as u64)
+                        .is_some() =>
             {
                 Ok(Self::DescribeSession {
                     buffer_offset: words[0],
@@ -115,7 +130,10 @@ impl RawStoreEndpointRequest {
             RAW_STORE_OPERATION_READ_REF
                 if scalar_shape(envelope, 0, 5, 1)
                     && is_buffer(buffer)
-                    && !words_are_zero(&words[..4]) =>
+                    && !words_are_zero(&words[..4])
+                    && words[4]
+                        .checked_add(RAW_STORE_REF_OBSERVATION_BYTES as u64)
+                        .is_some() =>
             {
                 Ok(Self::ReadRef {
                     ref_key: words[..4].try_into().expect("four-word ref key"),
@@ -170,7 +188,9 @@ impl RawStoreEndpointRequest {
             RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF
                 if scalar_shape(envelope, 1, 13, 0)
                     && !words_are_zero(&words[..4])
-                    && object_sequence_pair_is_valid(&words[4..8], words[8]) =>
+                    && object_sequence_pair_is_valid(&words[4..8], words[8])
+                    && words[8] != u64::MAX
+                    && !words_are_zero(&words[9..13]) =>
             {
                 Ok(Self::CompareExchangeRef {
                     operation_id: envelope.inline_words[0],
@@ -213,6 +233,85 @@ impl RawStoreEndpointRequest {
         }
     }
 
+    pub fn is_canonical(self) -> bool {
+        match self {
+            Self::DescribeSession {
+                buffer_offset,
+                buffer,
+            } => {
+                is_buffer(buffer)
+                    && buffer_offset
+                        .checked_add(RAW_STORE_SESSION_OBSERVATION_BYTES as u64)
+                        .is_some()
+            }
+            Self::ReadObjectRange {
+                object_id,
+                object_offset,
+                requested_bytes,
+                buffer_offset,
+                buffer,
+            } => {
+                is_buffer(buffer)
+                    && !words_are_zero(&object_id)
+                    && requested_bytes != 0
+                    && requested_bytes <= RAW_STORE_SERVICE_MAX_CHUNK_BYTES
+                    && object_offset.checked_add(requested_bytes).is_some()
+                    && buffer_offset.checked_add(requested_bytes).is_some()
+            }
+            Self::ReadRef {
+                ref_key,
+                buffer_offset,
+                buffer,
+            } => {
+                is_buffer(buffer)
+                    && !words_are_zero(&ref_key)
+                    && buffer_offset
+                        .checked_add(RAW_STORE_REF_OBSERVATION_BYTES as u64)
+                        .is_some()
+            }
+            Self::DescribeCapacity => true,
+            Self::BeginObjectPut {
+                operation_id,
+                expected_object_id,
+                total_bytes,
+            } => {
+                operation_id != 0
+                    && !words_are_zero(&expected_object_id)
+                    && total_bytes <= RAW_STORE_SERVICE_MAX_OBJECT_BYTES
+            }
+            Self::WriteObjectChunk {
+                operation_id,
+                object_offset,
+                chunk_bytes,
+                buffer_offset,
+                buffer,
+            } => {
+                operation_id != 0
+                    && is_buffer(buffer)
+                    && chunk_bytes != 0
+                    && chunk_bytes <= RAW_STORE_SERVICE_MAX_CHUNK_BYTES
+                    && object_offset.checked_add(chunk_bytes).is_some()
+                    && buffer_offset.checked_add(chunk_bytes).is_some()
+            }
+            Self::CommitObjectPut { operation_id } | Self::AbortObjectPut { operation_id } => {
+                operation_id != 0
+            }
+            Self::CompareExchangeRef {
+                operation_id,
+                ref_key,
+                expected_object_id,
+                expected_ref_sequence,
+                desired_object_id,
+            } => {
+                operation_id != 0
+                    && !words_are_zero(&ref_key)
+                    && object_sequence_pair_is_valid(&expected_object_id, expected_ref_sequence)
+                    && expected_ref_sequence != u64::MAX
+                    && !words_are_zero(&desired_object_id)
+            }
+        }
+    }
+
     pub const fn required_buffer_rights(self) -> Option<u64> {
         match self {
             Self::DescribeSession { .. } | Self::ReadObjectRange { .. } | Self::ReadRef { .. } => {
@@ -228,10 +327,599 @@ impl RawStoreEndpointRequest {
     }
 }
 
+/// Canonical provider result. Unknown device effects never become a provider status: the root
+/// must fail-stop and recover the open session on the next mount instead.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RawStoreProviderStatus {
+    Success = 0,
+    InvalidRequest = 1,
+    NotAuthorized = 2,
+    NotFound = 3,
+    Conflict = 4,
+    StaleOperation = 5,
+    ResourceExhausted = 6,
+    Cancelled = 7,
+    Unavailable = 8,
+}
+
+impl RawStoreProviderStatus {
+    pub const fn from_raw(raw: u32) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Success),
+            1 => Some(Self::InvalidRequest),
+            2 => Some(Self::NotAuthorized),
+            3 => Some(Self::NotFound),
+            4 => Some(Self::Conflict),
+            5 => Some(Self::StaleOperation),
+            6 => Some(Self::ResourceExhausted),
+            7 => Some(Self::Cancelled),
+            8 => Some(Self::Unavailable),
+            _ => None,
+        }
+    }
+}
+
+#[repr(u64)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RawStoreCommitDisposition {
+    New = 1,
+    Deduplicated = 2,
+}
+
+impl RawStoreCommitDisposition {
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        match raw {
+            1 => Some(Self::New),
+            2 => Some(Self::Deduplicated),
+            _ => None,
+        }
+    }
+}
+
+/// Operation-bound, attachment-free raw-store reply.
+///
+/// The original Invocation journal returns any borrowed request Buffer. A reply never sends that
+/// Buffer back as a result attachment, and every provider failure is scalar-free.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreServiceReply {
+    operation: OperationId,
+    status: RawStoreProviderStatus,
+    inline_words: [u64; 2],
+}
+
+impl RawStoreServiceReply {
+    pub const fn failure(operation: OperationId, status: RawStoreProviderStatus) -> Option<Self> {
+        if !is_raw_store_operation(operation) || matches!(status, RawStoreProviderStatus::Success) {
+            None
+        } else {
+            Some(Self {
+                operation,
+                status,
+                inline_words: [0, 0],
+            })
+        }
+    }
+
+    pub const fn describe_session(anchor_generation: u64) -> Option<Self> {
+        if anchor_generation == 0 || anchor_generation == u64::MAX {
+            None
+        } else {
+            Some(Self::success(
+                RAW_STORE_OPERATION_DESCRIBE_SESSION,
+                [
+                    anchor_generation,
+                    RAW_STORE_SESSION_OBSERVATION_BYTES as u64,
+                ],
+            ))
+        }
+    }
+
+    pub const fn read_object_range(total_object_bytes: u64, copied_bytes: u64) -> Option<Self> {
+        if total_object_bytes > RAW_STORE_SERVICE_MAX_OBJECT_BYTES
+            || copied_bytes > RAW_STORE_SERVICE_MAX_CHUNK_BYTES
+            || copied_bytes > total_object_bytes
+        {
+            None
+        } else {
+            Some(Self::success(
+                RAW_STORE_OPERATION_READ_OBJECT_RANGE,
+                [total_object_bytes, copied_bytes],
+            ))
+        }
+    }
+
+    pub const fn read_ref(ref_sequence: u64) -> Option<Self> {
+        if ref_sequence == 0 {
+            None
+        } else {
+            Some(Self::success(
+                RAW_STORE_OPERATION_READ_REF,
+                [ref_sequence, RAW_STORE_REF_OBSERVATION_BYTES as u64],
+            ))
+        }
+    }
+
+    pub const fn describe_capacity(
+        committed_capacity_bytes: u64,
+        domain_charged_bytes: u64,
+    ) -> Option<Self> {
+        if committed_capacity_bytes < RAW_STORE_MINIMUM_CAPACITY_BYTES
+            || domain_charged_bytes > committed_capacity_bytes
+        {
+            None
+        } else {
+            Some(Self::success(
+                RAW_STORE_OPERATION_DESCRIBE_CAPACITY,
+                [committed_capacity_bytes, domain_charged_bytes],
+            ))
+        }
+    }
+
+    pub const fn object_put_progress(
+        operation: OperationId,
+        accepted_prefix_bytes: u64,
+        total_object_bytes: u64,
+    ) -> Option<Self> {
+        if !matches!(
+            operation,
+            RAW_STORE_OPERATION_BEGIN_OBJECT_PUT | RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK
+        ) || total_object_bytes > RAW_STORE_SERVICE_MAX_OBJECT_BYTES
+            || accepted_prefix_bytes > total_object_bytes
+        {
+            None
+        } else {
+            Some(Self::success(
+                operation,
+                [accepted_prefix_bytes, total_object_bytes],
+            ))
+        }
+    }
+
+    pub const fn object_put_committed(
+        anchor_generation: u64,
+        disposition: RawStoreCommitDisposition,
+    ) -> Option<Self> {
+        if anchor_generation == 0 || anchor_generation == u64::MAX {
+            None
+        } else {
+            Some(Self::success(
+                RAW_STORE_OPERATION_COMMIT_OBJECT_PUT,
+                [anchor_generation, disposition as u64],
+            ))
+        }
+    }
+
+    pub const fn object_put_aborted() -> Self {
+        Self::success(RAW_STORE_OPERATION_ABORT_OBJECT_PUT, [0, 0])
+    }
+
+    pub const fn ref_compared_exchange(
+        anchor_generation: u64,
+        new_ref_sequence: u64,
+    ) -> Option<Self> {
+        if anchor_generation == 0 || anchor_generation == u64::MAX || new_ref_sequence == 0 {
+            None
+        } else {
+            Some(Self::success(
+                RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
+                [anchor_generation, new_ref_sequence],
+            ))
+        }
+    }
+
+    pub fn decode(
+        request: RawStoreEndpointRequest,
+        envelope: InvocationResultEnvelope,
+    ) -> Result<Self, RawStoreServiceProtocolError> {
+        if !request.is_canonical() {
+            return Err(RawStoreServiceProtocolError::InvalidShape);
+        }
+        let operation = request.operation();
+        if !envelope.is_well_formed() {
+            return Err(RawStoreServiceProtocolError::NonCanonicalReply);
+        }
+        if envelope.transport_status != KernelStatus::Success {
+            return Err(RawStoreServiceProtocolError::Transport(
+                envelope.transport_status,
+            ));
+        }
+        if envelope.delivery_status != KernelStatus::Success {
+            return Err(RawStoreServiceProtocolError::Delivery(
+                envelope.delivery_status,
+            ));
+        }
+        if envelope.result_attachment_count != 0
+            || envelope.delivered_attachment_count != 0
+            || envelope
+                .attachments
+                .iter()
+                .any(|handle| *handle != RawHandle::INVALID)
+        {
+            return Err(RawStoreServiceProtocolError::NonCanonicalReply);
+        }
+        let status = RawStoreProviderStatus::from_raw(envelope.provider_status)
+            .ok_or(RawStoreServiceProtocolError::NonCanonicalReply)?;
+        if status != RawStoreProviderStatus::Success {
+            return if envelope.inline_words == [0, 0] {
+                Self::failure(operation, status)
+                    .ok_or(RawStoreServiceProtocolError::NonCanonicalReply)
+            } else {
+                Err(RawStoreServiceProtocolError::NonCanonicalReply)
+            };
+        }
+        let [first, second] = envelope.inline_words;
+        match request {
+            RawStoreEndpointRequest::DescribeSession { .. }
+                if second == RAW_STORE_SESSION_OBSERVATION_BYTES as u64 =>
+            {
+                Self::describe_session(first)
+            }
+            RawStoreEndpointRequest::ReadObjectRange {
+                object_offset,
+                requested_bytes,
+                ..
+            } if expected_read_bytes(object_offset, requested_bytes, first) == Some(second) => {
+                Self::read_object_range(first, second)
+            }
+            RawStoreEndpointRequest::ReadRef { .. }
+                if second == RAW_STORE_REF_OBSERVATION_BYTES as u64 =>
+            {
+                Self::read_ref(first)
+            }
+            RawStoreEndpointRequest::DescribeCapacity => Self::describe_capacity(first, second),
+            RawStoreEndpointRequest::BeginObjectPut { total_bytes, .. }
+                if second == total_bytes =>
+            {
+                Self::object_put_progress(operation, first, second)
+            }
+            RawStoreEndpointRequest::WriteObjectChunk {
+                object_offset,
+                chunk_bytes,
+                ..
+            } if object_offset.checked_add(chunk_bytes) == Some(first) => {
+                Self::object_put_progress(operation, first, second)
+            }
+            RawStoreEndpointRequest::CommitObjectPut { .. } => {
+                RawStoreCommitDisposition::from_raw(second)
+                    .and_then(|disposition| Self::object_put_committed(first, disposition))
+            }
+            RawStoreEndpointRequest::AbortObjectPut { .. } if envelope.inline_words == [0, 0] => {
+                Some(Self::object_put_aborted())
+            }
+            RawStoreEndpointRequest::CompareExchangeRef {
+                expected_ref_sequence,
+                ..
+            } if expected_ref_sequence.checked_add(1) == Some(second) => {
+                Self::ref_compared_exchange(first, second)
+            }
+            _ => None,
+        }
+        .ok_or(RawStoreServiceProtocolError::NonCanonicalReply)
+    }
+
+    const fn success(operation: OperationId, inline_words: [u64; 2]) -> Self {
+        Self {
+            operation,
+            status: RawStoreProviderStatus::Success,
+            inline_words,
+        }
+    }
+
+    pub const fn operation(self) -> OperationId {
+        self.operation
+    }
+
+    pub const fn status(self) -> RawStoreProviderStatus {
+        self.status
+    }
+
+    pub const fn inline_words(self) -> [u64; 2] {
+        self.inline_words
+    }
+
+    pub fn matches_session_observation(self, observation: RawStoreSessionObservation) -> bool {
+        self.operation == RAW_STORE_OPERATION_DESCRIBE_SESSION
+            && self.status == RawStoreProviderStatus::Success
+            && self.inline_words
+                == [
+                    observation.anchor_generation(),
+                    RAW_STORE_SESSION_OBSERVATION_BYTES as u64,
+                ]
+    }
+
+    pub fn matches_ref_observation(self, observation: RawStoreRefObservation) -> bool {
+        self.operation == RAW_STORE_OPERATION_READ_REF
+            && self.status == RawStoreProviderStatus::Success
+            && self.inline_words
+                == [
+                    observation.ref_sequence(),
+                    RAW_STORE_REF_OBSERVATION_BYTES as u64,
+                ]
+    }
+}
+
+/// Exact session observation copied into a successful `DescribeSession` Buffer.
+///
+/// Root offsets, segment addresses and device geometry are deliberately absent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreSessionObservation {
+    session_state: RawStoreSessionState,
+    logical_block_bytes: u32,
+    store_id: [u8; 32],
+    live_capacity_bytes: u64,
+    committed_capacity_bytes: u64,
+    charged_bytes: u64,
+    anchor_generation: u64,
+    session_sequence: u64,
+    clean_session_sequence: u64,
+    unclean_recovery_count: u64,
+    allocation_root_digest: [u8; 32],
+    object_root_digest: [u8; 32],
+    ref_root_digest: [u8; 32],
+    receipt_root_digest: [u8; 32],
+    live_pages: u64,
+    charged_pages: u64,
+}
+
+impl RawStoreSessionObservation {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        session_state: RawStoreSessionState,
+        logical_block_bytes: u32,
+        store_id: [u8; 32],
+        live_capacity_bytes: u64,
+        committed_capacity_bytes: u64,
+        charged_bytes: u64,
+        anchor_generation: u64,
+        session_sequence: u64,
+        clean_session_sequence: u64,
+        unclean_recovery_count: u64,
+        allocation_root_digest: [u8; 32],
+        object_root_digest: [u8; 32],
+        ref_root_digest: [u8; 32],
+        receipt_root_digest: [u8; 32],
+        live_pages: u64,
+        charged_pages: u64,
+    ) -> Option<Self> {
+        if matches!(session_state, RawStoreSessionState::Closed)
+            || !matches!(logical_block_bytes, 512 | 1024 | 2048 | 4096)
+            || store_id == [0; 32]
+            || live_capacity_bytes < committed_capacity_bytes
+            || live_capacity_bytes % logical_block_bytes as u64 != 0
+            || committed_capacity_bytes < RAW_STORE_MINIMUM_CAPACITY_BYTES
+            || committed_capacity_bytes < RAW_STORE_ARENA_OFFSET
+            || (committed_capacity_bytes - RAW_STORE_ARENA_OFFSET) % RAW_STORE_SEGMENT_BYTES != 0
+            || charged_bytes == 0
+            || charged_bytes > committed_capacity_bytes
+            || anchor_generation == 0
+            || anchor_generation == u64::MAX
+            || session_sequence == 0
+            || clean_session_sequence > session_sequence
+            || unclean_recovery_count > session_sequence
+            || allocation_root_digest == [0; 32]
+            || live_pages == 0
+            || live_pages > charged_pages
+            || charged_pages
+                .checked_mul(RAW_STORE_PAGE_BYTES as u64)
+                .is_none_or(|bytes| bytes != charged_bytes)
+        {
+            None
+        } else {
+            Some(Self {
+                session_state,
+                logical_block_bytes,
+                store_id,
+                live_capacity_bytes,
+                committed_capacity_bytes,
+                charged_bytes,
+                anchor_generation,
+                session_sequence,
+                clean_session_sequence,
+                unclean_recovery_count,
+                allocation_root_digest,
+                object_root_digest,
+                ref_root_digest,
+                receipt_root_digest,
+                live_pages,
+                charged_pages,
+            })
+        }
+    }
+
+    pub fn to_le_bytes(self) -> [u8; RAW_STORE_SESSION_OBSERVATION_BYTES] {
+        let mut bytes = [0; RAW_STORE_SESSION_OBSERVATION_BYTES];
+        bytes[..8].copy_from_slice(&RAW_STORE_SESSION_OBSERVATION_MAGIC);
+        put_u16(&mut bytes, 8, RAW_STORE_OBSERVATION_REVISION);
+        put_u16(&mut bytes, 10, RAW_STORE_SESSION_OBSERVATION_BYTES as u16);
+        put_u16(
+            &mut bytes,
+            12,
+            match self.session_state {
+                RawStoreSessionState::Closed => 0,
+                RawStoreSessionState::Open => 1,
+                RawStoreSessionState::RecoveredOpen => 2,
+            },
+        );
+        put_u32(&mut bytes, 16, self.logical_block_bytes);
+        put_u16(&mut bytes, 20, RAW_STORE_FORMAT_VERSION);
+        bytes[24..56].copy_from_slice(&self.store_id);
+        put_u64(&mut bytes, 56, self.live_capacity_bytes);
+        put_u64(&mut bytes, 64, self.committed_capacity_bytes);
+        put_u64(&mut bytes, 72, self.charged_bytes);
+        put_u64(&mut bytes, 80, self.anchor_generation);
+        put_u64(&mut bytes, 88, self.session_sequence);
+        put_u64(&mut bytes, 96, self.clean_session_sequence);
+        put_u64(&mut bytes, 104, self.unclean_recovery_count);
+        bytes[112..144].copy_from_slice(&self.allocation_root_digest);
+        bytes[144..176].copy_from_slice(&self.object_root_digest);
+        bytes[176..208].copy_from_slice(&self.ref_root_digest);
+        bytes[208..240].copy_from_slice(&self.receipt_root_digest);
+        put_u64(&mut bytes, 240, self.live_pages);
+        put_u64(&mut bytes, 248, self.charged_pages);
+        bytes
+    }
+
+    pub fn from_le_bytes(bytes: [u8; RAW_STORE_SESSION_OBSERVATION_BYTES]) -> Option<Self> {
+        if bytes[..8] != RAW_STORE_SESSION_OBSERVATION_MAGIC
+            || read_u16(&bytes, 8) != RAW_STORE_OBSERVATION_REVISION
+            || read_u16(&bytes, 10) as usize != RAW_STORE_SESSION_OBSERVATION_BYTES
+            || bytes[14..16].iter().any(|byte| *byte != 0)
+            || read_u16(&bytes, 20) != RAW_STORE_FORMAT_VERSION
+            || bytes[22..24].iter().any(|byte| *byte != 0)
+        {
+            return None;
+        }
+        let session_state = match read_u16(&bytes, 12) {
+            1 => RawStoreSessionState::Open,
+            2 => RawStoreSessionState::RecoveredOpen,
+            _ => return None,
+        };
+        Self::new(
+            session_state,
+            read_u32(&bytes, 16),
+            bytes[24..56].try_into().ok()?,
+            read_u64(&bytes, 56),
+            read_u64(&bytes, 64),
+            read_u64(&bytes, 72),
+            read_u64(&bytes, 80),
+            read_u64(&bytes, 88),
+            read_u64(&bytes, 96),
+            read_u64(&bytes, 104),
+            bytes[112..144].try_into().ok()?,
+            bytes[144..176].try_into().ok()?,
+            bytes[176..208].try_into().ok()?,
+            bytes[208..240].try_into().ok()?,
+            read_u64(&bytes, 240),
+            read_u64(&bytes, 248),
+        )
+    }
+
+    pub const fn anchor_generation(self) -> u64 {
+        self.anchor_generation
+    }
+
+    pub const fn session_state(self) -> RawStoreSessionState {
+        self.session_state
+    }
+
+    pub const fn logical_block_bytes(self) -> u32 {
+        self.logical_block_bytes
+    }
+
+    pub const fn format_revision(self) -> u16 {
+        RAW_STORE_FORMAT_VERSION
+    }
+
+    pub const fn store_id(self) -> [u8; 32] {
+        self.store_id
+    }
+
+    pub const fn live_capacity_bytes(self) -> u64 {
+        self.live_capacity_bytes
+    }
+
+    pub const fn committed_capacity_bytes(self) -> u64 {
+        self.committed_capacity_bytes
+    }
+
+    pub const fn charged_bytes(self) -> u64 {
+        self.charged_bytes
+    }
+
+    pub const fn session_sequence(self) -> u64 {
+        self.session_sequence
+    }
+
+    pub const fn clean_session_sequence(self) -> u64 {
+        self.clean_session_sequence
+    }
+
+    pub const fn unclean_recovery_count(self) -> u64 {
+        self.unclean_recovery_count
+    }
+
+    pub const fn allocation_root_digest(self) -> [u8; 32] {
+        self.allocation_root_digest
+    }
+
+    pub const fn object_root_digest(self) -> [u8; 32] {
+        self.object_root_digest
+    }
+
+    pub const fn ref_root_digest(self) -> [u8; 32] {
+        self.ref_root_digest
+    }
+
+    pub const fn receipt_root_digest(self) -> [u8; 32] {
+        self.receipt_root_digest
+    }
+
+    pub const fn live_pages(self) -> u64 {
+        self.live_pages
+    }
+
+    pub const fn charged_pages(self) -> u64 {
+        self.charged_pages
+    }
+}
+
+/// Exact Ref observation copied into a successful `ReadRef` Buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreRefObservation {
+    object_id: [u8; 32],
+    ref_sequence: u64,
+}
+
+impl RawStoreRefObservation {
+    pub fn new(object_id: [u8; 32], ref_sequence: u64) -> Option<Self> {
+        if object_id == [0; 32] || ref_sequence == 0 {
+            None
+        } else {
+            Some(Self {
+                object_id,
+                ref_sequence,
+            })
+        }
+    }
+
+    pub fn to_le_bytes(self) -> [u8; RAW_STORE_REF_OBSERVATION_BYTES] {
+        let mut bytes = [0; RAW_STORE_REF_OBSERVATION_BYTES];
+        bytes[..8].copy_from_slice(&RAW_STORE_REF_OBSERVATION_MAGIC);
+        put_u16(&mut bytes, 8, RAW_STORE_OBSERVATION_REVISION);
+        put_u16(&mut bytes, 10, RAW_STORE_REF_OBSERVATION_BYTES as u16);
+        bytes[16..48].copy_from_slice(&self.object_id);
+        put_u64(&mut bytes, 48, self.ref_sequence);
+        bytes
+    }
+
+    pub fn from_le_bytes(bytes: [u8; RAW_STORE_REF_OBSERVATION_BYTES]) -> Option<Self> {
+        if bytes[..8] != RAW_STORE_REF_OBSERVATION_MAGIC
+            || read_u16(&bytes, 8) != RAW_STORE_OBSERVATION_REVISION
+            || read_u16(&bytes, 10) as usize != RAW_STORE_REF_OBSERVATION_BYTES
+            || bytes[12..16].iter().any(|byte| *byte != 0)
+        {
+            return None;
+        }
+        Self::new(bytes[16..48].try_into().ok()?, read_u64(&bytes, 48))
+    }
+
+    pub const fn object_id(self) -> [u8; 32] {
+        self.object_id
+    }
+
+    pub const fn ref_sequence(self) -> u64 {
+        self.ref_sequence
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RawStoreServiceProtocolError {
     InvalidShape,
     UnsupportedOperation,
+    NonCanonicalReply,
+    Transport(KernelStatus),
+    Delivery(KernelStatus),
 }
 
 fn scalar_shape(
@@ -259,6 +947,72 @@ const fn is_buffer(handle: RawHandle) -> bool {
         Some(parts) => parts.kind as u16 == HandleType::Buffer as u16,
         None => false,
     }
+}
+
+const fn is_raw_store_operation(operation: OperationId) -> bool {
+    matches!(
+        operation,
+        RAW_STORE_OPERATION_DESCRIBE_SESSION
+            | RAW_STORE_OPERATION_READ_OBJECT_RANGE
+            | RAW_STORE_OPERATION_READ_REF
+            | RAW_STORE_OPERATION_DESCRIBE_CAPACITY
+            | RAW_STORE_OPERATION_BEGIN_OBJECT_PUT
+            | RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK
+            | RAW_STORE_OPERATION_COMMIT_OBJECT_PUT
+            | RAW_STORE_OPERATION_ABORT_OBJECT_PUT
+            | RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF
+    )
+}
+
+const fn expected_read_bytes(
+    object_offset: u64,
+    requested_bytes: u64,
+    total_object_bytes: u64,
+) -> Option<u64> {
+    if object_offset > total_object_bytes {
+        return None;
+    }
+    let remaining = total_object_bytes - object_offset;
+    Some(if remaining < requested_bytes {
+        remaining
+    } else {
+        requested_bytes
+    })
+}
+
+const fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
+    let encoded = value.to_le_bytes();
+    bytes[offset] = encoded[0];
+    bytes[offset + 1] = encoded[1];
+}
+
+const fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+    let encoded = value.to_le_bytes();
+    bytes[offset] = encoded[0];
+    bytes[offset + 1] = encoded[1];
+    bytes[offset + 2] = encoded[2];
+    bytes[offset + 3] = encoded[3];
+}
+
+const fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
+    let encoded = value.to_le_bytes();
+    let mut index = 0;
+    while index < encoded.len() {
+        bytes[offset + index] = encoded[index];
+        index += 1;
+    }
+}
+
+fn read_u16(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes(bytes[offset..offset + 2].try_into().expect("u16 field"))
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("u32 field"))
+}
+
+fn read_u64(bytes: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes(bytes[offset..offset + 8].try_into().expect("u64 field"))
 }
 
 #[cfg(test)]
@@ -322,6 +1076,18 @@ mod tests {
         }
     }
 
+    fn result(status: RawStoreProviderStatus, words: [u64; 2]) -> InvocationResultEnvelope {
+        InvocationResultEnvelope {
+            transport_status: KernelStatus::Success,
+            provider_status: status as u32,
+            delivery_status: KernelStatus::Success,
+            result_attachment_count: 0,
+            delivered_attachment_count: 0,
+            inline_words: words,
+            attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+        }
+    }
+
     #[test]
     fn read_and_stream_shapes_are_exact_and_directional() {
         let read = RawStoreEndpointRequest::decode(envelope(
@@ -355,6 +1121,26 @@ mod tests {
         );
         assert_eq!(
             RawStoreEndpointRequest::decode(malformed),
+            Err(RawStoreServiceProtocolError::InvalidShape)
+        );
+        assert_eq!(
+            RawStoreEndpointRequest::decode(envelope(
+                RAW_STORE_OPERATION_DESCRIBE_SESSION,
+                [0, 0],
+                0,
+                &[u64::MAX],
+                Some(buffer()),
+            )),
+            Err(RawStoreServiceProtocolError::InvalidShape)
+        );
+        assert_eq!(
+            RawStoreEndpointRequest::decode(envelope(
+                RAW_STORE_OPERATION_READ_REF,
+                [0, 0],
+                0,
+                &[1, 2, 3, 4, u64::MAX],
+                Some(buffer()),
+            )),
             Err(RawStoreServiceProtocolError::InvalidShape)
         );
         malformed = envelope(
@@ -408,6 +1194,26 @@ mod tests {
         );
         assert_eq!(
             RawStoreEndpointRequest::decode(envelope(
+                RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
+                [8, 0],
+                1,
+                &[1, 2, 3, 4, 9, 10, 11, 12, u64::MAX, 5, 6, 7, 8],
+                None,
+            )),
+            Err(RawStoreServiceProtocolError::InvalidShape)
+        );
+        assert_eq!(
+            RawStoreEndpointRequest::decode(envelope(
+                RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
+                [8, 0],
+                1,
+                &[1, 2, 3, 4, 9, 10, 11, 12, 1, 0, 0, 0, 0],
+                None,
+            )),
+            Err(RawStoreServiceProtocolError::InvalidShape)
+        );
+        assert_eq!(
+            RawStoreEndpointRequest::decode(envelope(
                 RAW_STORE_OPERATION_COMMIT_OBJECT_PUT,
                 [0, 0],
                 1,
@@ -444,5 +1250,250 @@ mod tests {
             RawStoreEndpointRequest::decode(envelope(OperationId(10), [0, 0], 0, &[], None,)),
             Err(RawStoreServiceProtocolError::UnsupportedOperation)
         );
+    }
+
+    #[test]
+    fn replies_are_operation_bound_and_fail_closed() {
+        let cases = [
+            (
+                RawStoreEndpointRequest::DescribeSession {
+                    buffer_offset: 0,
+                    buffer: buffer(),
+                },
+                RawStoreServiceReply::describe_session(7).unwrap(),
+            ),
+            (
+                RawStoreEndpointRequest::ReadObjectRange {
+                    object_id: [1; 4],
+                    object_offset: 3072,
+                    requested_bytes: 1024,
+                    buffer_offset: 0,
+                    buffer: buffer(),
+                },
+                RawStoreServiceReply::read_object_range(4096, 1024).unwrap(),
+            ),
+            (
+                RawStoreEndpointRequest::ReadRef {
+                    ref_key: [1; 4],
+                    buffer_offset: 0,
+                    buffer: buffer(),
+                },
+                RawStoreServiceReply::read_ref(9).unwrap(),
+            ),
+            (
+                RawStoreEndpointRequest::DescribeCapacity,
+                RawStoreServiceReply::describe_capacity(RAW_STORE_MINIMUM_CAPACITY_BYTES, 4096)
+                    .unwrap(),
+            ),
+            (
+                RawStoreEndpointRequest::BeginObjectPut {
+                    operation_id: 1,
+                    expected_object_id: [2; 4],
+                    total_bytes: 4096,
+                },
+                RawStoreServiceReply::object_put_progress(
+                    RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
+                    0,
+                    4096,
+                )
+                .unwrap(),
+            ),
+            (
+                RawStoreEndpointRequest::WriteObjectChunk {
+                    operation_id: 1,
+                    object_offset: 0,
+                    chunk_bytes: 1024,
+                    buffer_offset: 0,
+                    buffer: buffer(),
+                },
+                RawStoreServiceReply::object_put_progress(
+                    RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK,
+                    1024,
+                    4096,
+                )
+                .unwrap(),
+            ),
+            (
+                RawStoreEndpointRequest::CommitObjectPut { operation_id: 1 },
+                RawStoreServiceReply::object_put_committed(
+                    8,
+                    RawStoreCommitDisposition::Deduplicated,
+                )
+                .unwrap(),
+            ),
+            (
+                RawStoreEndpointRequest::AbortObjectPut { operation_id: 1 },
+                RawStoreServiceReply::object_put_aborted(),
+            ),
+            (
+                RawStoreEndpointRequest::CompareExchangeRef {
+                    operation_id: 1,
+                    ref_key: [1; 4],
+                    expected_object_id: [2; 4],
+                    expected_ref_sequence: 10,
+                    desired_object_id: [3; 4],
+                },
+                RawStoreServiceReply::ref_compared_exchange(9, 11).unwrap(),
+            ),
+        ];
+        for (request, expected) in cases {
+            assert_eq!(expected.operation(), request.operation());
+            assert_eq!(
+                RawStoreServiceReply::decode(
+                    request,
+                    result(expected.status(), expected.inline_words()),
+                ),
+                Ok(expected)
+            );
+        }
+
+        let describe = RawStoreEndpointRequest::DescribeSession {
+            buffer_offset: 0,
+            buffer: buffer(),
+        };
+        assert_eq!(
+            RawStoreServiceReply::decode(
+                describe,
+                result(RawStoreProviderStatus::Success, [7, 56]),
+            ),
+            Err(RawStoreServiceProtocolError::NonCanonicalReply)
+        );
+        let read = RawStoreEndpointRequest::ReadObjectRange {
+            object_id: [1; 4],
+            object_offset: 0,
+            requested_bytes: 1024,
+            buffer_offset: 0,
+            buffer: buffer(),
+        };
+        assert_eq!(
+            RawStoreServiceReply::decode(
+                read,
+                result(RawStoreProviderStatus::Success, [512, 1024]),
+            ),
+            Err(RawStoreServiceProtocolError::NonCanonicalReply)
+        );
+        let noncanonical_request = RawStoreEndpointRequest::ReadObjectRange {
+            object_id: [1; 4],
+            object_offset: 0,
+            requested_bytes: 0,
+            buffer_offset: 0,
+            buffer: buffer(),
+        };
+        assert_eq!(
+            RawStoreServiceReply::decode(
+                noncanonical_request,
+                result(RawStoreProviderStatus::Success, [4096, 0]),
+            ),
+            Err(RawStoreServiceProtocolError::InvalidShape)
+        );
+        assert_eq!(
+            RawStoreServiceReply::decode(
+                read,
+                result(RawStoreProviderStatus::Success, [4096, 512]),
+            ),
+            Err(RawStoreServiceProtocolError::NonCanonicalReply)
+        );
+    }
+
+    #[test]
+    fn failure_replies_carry_no_scalar_or_handle_side_channel() {
+        let expected = RawStoreServiceReply::failure(
+            RAW_STORE_OPERATION_DESCRIBE_CAPACITY,
+            RawStoreProviderStatus::NotAuthorized,
+        )
+        .expect("failure status");
+        assert_eq!(
+            RawStoreServiceReply::decode(
+                RawStoreEndpointRequest::DescribeCapacity,
+                result(expected.status(), expected.inline_words()),
+            ),
+            Ok(expected)
+        );
+
+        let mut malformed = result(RawStoreProviderStatus::NotAuthorized, [1, 0]);
+        assert_eq!(
+            RawStoreServiceReply::decode(RawStoreEndpointRequest::DescribeCapacity, malformed),
+            Err(RawStoreServiceProtocolError::NonCanonicalReply)
+        );
+        malformed = result(
+            RawStoreProviderStatus::Success,
+            [RAW_STORE_MINIMUM_CAPACITY_BYTES, 0],
+        );
+        malformed.result_attachment_count = 1;
+        malformed.delivered_attachment_count = 1;
+        malformed.attachments[0] = buffer();
+        assert_eq!(
+            RawStoreServiceReply::decode(RawStoreEndpointRequest::DescribeCapacity, malformed),
+            Err(RawStoreServiceProtocolError::NonCanonicalReply)
+        );
+        malformed = result(
+            RawStoreProviderStatus::Success,
+            [RAW_STORE_MINIMUM_CAPACITY_BYTES, 0],
+        );
+        malformed.provider_status = 9;
+        assert_eq!(
+            RawStoreServiceReply::decode(RawStoreEndpointRequest::DescribeCapacity, malformed),
+            Err(RawStoreServiceProtocolError::NonCanonicalReply)
+        );
+    }
+
+    #[test]
+    fn observations_round_trip_and_reject_noncanonical_bytes() {
+        let session = RawStoreSessionObservation::new(
+            RawStoreSessionState::RecoveredOpen,
+            4096,
+            [1; 32],
+            RAW_STORE_MINIMUM_CAPACITY_BYTES + RAW_STORE_SEGMENT_BYTES,
+            RAW_STORE_MINIMUM_CAPACITY_BYTES,
+            RAW_STORE_PAGE_BYTES as u64,
+            7,
+            5,
+            4,
+            1,
+            [2; 32],
+            [3; 32],
+            [4; 32],
+            [5; 32],
+            1,
+            1,
+        )
+        .unwrap();
+        let session_bytes = session.to_le_bytes();
+        assert_eq!(
+            RawStoreSessionObservation::from_le_bytes(session_bytes),
+            Some(session)
+        );
+        assert_eq!(session.session_state(), RawStoreSessionState::RecoveredOpen);
+        assert_eq!(session.logical_block_bytes(), 4096);
+        assert_eq!(session.format_revision(), RAW_STORE_FORMAT_VERSION);
+        assert_eq!(session.store_id(), [1; 32]);
+        assert!(RawStoreServiceReply::describe_session(7)
+            .unwrap()
+            .matches_session_observation(session));
+        assert!(!RawStoreServiceReply::describe_session(8)
+            .unwrap()
+            .matches_session_observation(session));
+        let mut malformed_session = session_bytes;
+        malformed_session[14] = 1;
+        assert_eq!(
+            RawStoreSessionObservation::from_le_bytes(malformed_session),
+            None
+        );
+
+        let observed_ref = RawStoreRefObservation::new([6; 32], 9).unwrap();
+        let ref_bytes = observed_ref.to_le_bytes();
+        assert_eq!(
+            RawStoreRefObservation::from_le_bytes(ref_bytes),
+            Some(observed_ref)
+        );
+        assert!(RawStoreServiceReply::read_ref(9)
+            .unwrap()
+            .matches_ref_observation(observed_ref));
+        assert!(!RawStoreServiceReply::read_ref(10)
+            .unwrap()
+            .matches_ref_observation(observed_ref));
+        let mut malformed_ref = ref_bytes;
+        malformed_ref[12] = 1;
+        assert_eq!(RawStoreRefObservation::from_le_bytes(malformed_ref), None);
     }
 }

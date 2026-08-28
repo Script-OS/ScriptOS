@@ -3331,7 +3331,16 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   MiB单leaf/多leaf镜像上消费同一纯晋升算法并重核anchor/transaction/write-set identity。该纯方法不证明
   I/O，正式调用位置仍被锁在第二次Flush之后。formal host/cross/ELF/debt门通过，Native package为561152
   bytes，mapping仍为`3,4`。当前production只剩长期service state与Ready发布未闭合，因此晋升成功后改为
-  typed `ServiceUnavailable`，下一切片不得重建第二套mount owner，只能消费这个owner进入最小只读循环。
+  typed `ServiceUnavailable`。对抗复核同时确认不能在这里只接四条只读operation就发布Ready：现有
+  ReadyContract和machine Endpoint policy已经绑定全部九条operation，caller→StoreDomain、domain charge、
+  对象/Ref运行时读取及五条mutation均未实现，永久返回`Unavailable`不构成服务就绪。第二十二切片已经固定
+  全九operation的provider status、request-bound success reply、Session/Ref exact observation wire和Native
+  typed reply commit；reply schema revision与两个observation size进入ReadyContract digest，未知status、失败
+  scalar/attachment、CAS sequence跳跃、read under/over-report及observation漂移均有fail-closed反例。formal
+  host/cross/ELF/debt门通过，Native package revision为
+  `fec62b809f15d329023fc98b316ba4ac9a79d5446ec13568b9b86b82040d5c70`、image为561152 bytes、mapping仍为
+  `3,4`。后续继续闭合只读data plane与mutation，全部装入同一个promoted owner以后才一次提交Ready。禁止
+  增加临时read-only interface/opset、兼容分支或第二套mount owner。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

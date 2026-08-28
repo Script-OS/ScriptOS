@@ -33,6 +33,7 @@ use shared::kernel_abi::{
     START_PERMIT_READY_MASK, START_PERMIT_READY_TERMINAL,
 };
 use shared::memory_service::MmSystemMemoryRequest;
+use shared::raw_store_service::{RawStoreEndpointRequest, RawStoreServiceReply};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrapCall {
@@ -469,6 +470,25 @@ impl TrapCall {
         reply: RawHandle,
         result: BlockNamespaceReply,
     ) -> Result<Self, KernelStatus> {
+        Self::reply_commit(
+            reply,
+            result.status() as u32,
+            result.inline_words(),
+            RawHandle::INVALID,
+            0,
+        )
+    }
+
+    /// Commit one canonical raw-store service result. The shared reply type has already removed
+    /// all result attachments and makes every provider failure scalar-free.
+    pub fn raw_store_reply_commit(
+        reply: RawHandle,
+        request: RawStoreEndpointRequest,
+        result: RawStoreServiceReply,
+    ) -> Result<Self, KernelStatus> {
+        if !request.is_canonical() || request.operation() != result.operation() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         Self::reply_commit(
             reply,
             result.status() as u32,
@@ -2148,6 +2168,38 @@ mod tests {
                 inline_words: [65_536, 4096],
                 descriptor: RawHandle::INVALID,
             }))
+        );
+        let raw_store_result = RawStoreServiceReply::read_object_range(4096, 1024).unwrap();
+        let raw_store_request = RawStoreEndpointRequest::ReadObjectRange {
+            object_id: [1; 4],
+            object_offset: 3072,
+            requested_bytes: 1024,
+            buffer_offset: 0,
+            buffer: RawHandle::new(16, 2, HandleType::Buffer).unwrap(),
+        };
+        let raw_store_reply =
+            TrapCall::raw_store_reply_commit(reply, raw_store_request, raw_store_result).unwrap();
+        assert_eq!(
+            decode_request(raw_store_reply.call() as u64, raw_store_reply.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: reply,
+                control: CapInvokeControl::new(REPLY_OPERATION_COMMIT, InvokeMode::Blocking, 2, 0,)
+                    .unwrap(),
+                deadline: AbsoluteDeadline::new(
+                    shared::raw_store_service::RawStoreProviderStatus::Success as u64,
+                    0,
+                ),
+                inline_words: [4096, 1024],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        assert_eq!(
+            TrapCall::raw_store_reply_commit(
+                reply,
+                RawStoreEndpointRequest::DescribeCapacity,
+                raw_store_result,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
         );
         let entropy_reply = TrapCall::entropy_source_reply_commit(
             reply,
