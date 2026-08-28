@@ -2179,9 +2179,41 @@ pub(crate) struct PreparedBulkAddressSpaceMutation {
 /// owner/provider 两侧均未运行的 terminal/D90 gate。它不是 wire type，也不保存
 /// 调用者提交的 hart mask。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BulkAddressSpaceExecutionProjection {
+enum BulkAddressSpaceExecutionKind {
     Current { space: AddressSpaceId, hart: u8 },
     Quiescent,
+}
+
+/// Opaque scheduler/lifecycle execution fact for one cross-AddressSpace mutation. Production
+/// callers cannot construct it from a raw hart number; the formal scheduler composite must mint
+/// it after validating its exact Running Thread/current AddressSpace publication. Until that seam
+/// exists, production bulk attachment handling remains structurally unavailable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BulkAddressSpaceExecutionProjection {
+    kind: BulkAddressSpaceExecutionKind,
+}
+
+impl BulkAddressSpaceExecutionProjection {
+    #[cfg(test)]
+    const fn for_test_current(space: AddressSpaceId, hart: u8) -> Self {
+        Self {
+            kind: BulkAddressSpaceExecutionKind::Current { space, hart },
+        }
+    }
+
+    #[cfg(test)]
+    const fn for_test_quiescent() -> Self {
+        Self {
+            kind: BulkAddressSpaceExecutionKind::Quiescent,
+        }
+    }
+
+    fn is_current_space(self, expected: AddressSpaceId) -> bool {
+        matches!(
+            self.kind,
+            BulkAddressSpaceExecutionKind::Current { space, .. } if space == expected
+        )
+    }
 }
 
 impl PreparedBulkAddressSpaceMutation {
@@ -6385,7 +6417,7 @@ impl<
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        if let BulkAddressSpaceExecutionProjection::Current { space, .. } = execution {
+        if let BulkAddressSpaceExecutionKind::Current { space, .. } = execution.kind {
             if space != owner_space && space != provider_space {
                 return Err(KernelStatus::InvalidDescriptor);
             }
@@ -6432,8 +6464,8 @@ impl<
             .vm
             .active_harts_for_root(provider_root)
             .map_err(vm_status)?;
-        let active_sets_match = match execution {
-            BulkAddressSpaceExecutionProjection::Current { space, hart } => {
+        let active_sets_match = match execution.kind {
+            BulkAddressSpaceExecutionKind::Current { space, hart } => {
                 let current_bit = 1u64
                     .checked_shl(hart as u32)
                     .ok_or(KernelStatus::InvalidDescriptor)?;
@@ -6443,9 +6475,7 @@ impl<
                     provider_active == current_bit && owner_active == 0
                 }
             }
-            BulkAddressSpaceExecutionProjection::Quiescent => {
-                owner_active == 0 && provider_active == 0
-            }
+            BulkAddressSpaceExecutionKind::Quiescent => owner_active == 0 && provider_active == 0,
         };
         if !active_sets_match {
             return Err(KernelStatus::WouldBlock);
@@ -6721,7 +6751,7 @@ impl<
         invocation: &PreparedCallerInvocation,
         objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
         resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
-        current_hart: u8,
+        execution: BulkAddressSpaceExecutionProjection,
     ) -> Result<Option<PreparedBulkInvocationPublication>, KernelStatus> {
         let mut selected = None;
         for (object, transfer) in invocation.attachments() {
@@ -6776,7 +6806,7 @@ impl<
                 .expect("fresh invisible custody must abort after Buffer preflight failure");
             return Err(status);
         }
-        match self.prepare_bulk_mapping_publication(&custody, resident_pages, current_hart) {
+        match self.prepare_bulk_mapping_publication(&custody, resident_pages, execution) {
             Ok(mapping) => Ok(Some(PreparedBulkInvocationPublication { custody, mapping })),
             Err(status) => {
                 objects
@@ -6843,7 +6873,7 @@ impl<
         &mut self,
         prepared_buffer: &PreparedBulkBufferCustody,
         resident_pages: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
-        current_hart: u8,
+        execution: BulkAddressSpaceExecutionProjection,
     ) -> Result<PreparedBulkMappingPublication, KernelStatus> {
         let binding = prepared_buffer.binding();
         let reservation = binding.provider_reservation();
@@ -6868,6 +6898,9 @@ impl<
             return Err(KernelStatus::ResourceExhausted);
         }
         let mode = prepared_buffer.mode();
+        if !execution.is_current_space(binding.owner_space()) {
+            return Err(KernelStatus::OperationDenied);
+        }
         let lease = self.prepare_bulk_address_space_mutation(
             binding.owner(),
             binding.owner_space(),
@@ -6876,10 +6909,7 @@ impl<
             prepared_buffer.buffer(),
             prepared_buffer.invocation(),
             prepared_buffer.operation_sequence(),
-            BulkAddressSpaceExecutionProjection::Current {
-                space: binding.owner_space(),
-                hart: current_hart,
-            },
+            execution,
         )?;
         let mut pages: [Option<PreparedBulkPublicationPage>; MAX_BULK_BUFFER_MAPPING_PAGES] =
             core::array::from_fn(|_| None);
@@ -17694,10 +17724,7 @@ mod tests {
                 buffer,
                 invocation,
                 1,
-                BulkAddressSpaceExecutionProjection::Current {
-                    space: owner_space,
-                    hart: 0,
-                },
+                BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 0),
             ),
             Err(KernelStatus::OperationDenied)
         ));
@@ -17715,10 +17742,7 @@ mod tests {
                 buffer,
                 invocation,
                 1,
-                BulkAddressSpaceExecutionProjection::Current {
-                    space: owner_space,
-                    hart: 0,
-                },
+                BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 0),
             )
             .unwrap();
         assert_ne!(prepared.owner_root(), prepared.provider_root());
@@ -17757,10 +17781,7 @@ mod tests {
                 buffer,
                 invocation,
                 2,
-                BulkAddressSpaceExecutionProjection::Current {
-                    space: owner_space,
-                    hart: 0,
-                },
+                BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 0),
             ),
             Err(KernelStatus::WouldBlock)
         ));
@@ -17777,10 +17798,7 @@ mod tests {
                 buffer,
                 invocation,
                 2,
-                BulkAddressSpaceExecutionProjection::Current {
-                    space: owner_space,
-                    hart: 0,
-                },
+                BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 0),
             ),
             Err(KernelStatus::WouldBlock)
         ));
@@ -17798,10 +17816,7 @@ mod tests {
                 buffer,
                 invocation,
                 2,
-                BulkAddressSpaceExecutionProjection::Current {
-                    space: owner_space,
-                    hart: 1,
-                },
+                BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 1),
             ),
             Err(KernelStatus::WouldBlock)
         ));
@@ -17814,10 +17829,7 @@ mod tests {
                 buffer,
                 invocation,
                 2,
-                BulkAddressSpaceExecutionProjection::Current {
-                    space: owner_space,
-                    hart: 0,
-                },
+                BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 0),
             )
             .unwrap();
         auth.release_bulk_address_space_mutation(prepared);
@@ -18175,7 +18187,7 @@ mod tests {
                         &ordinary_invocation,
                         &mut objects,
                         &mut resident_pages,
-                        0,
+                        BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 0),
                     )
                     .unwrap()
                     .is_none());
@@ -18196,7 +18208,7 @@ mod tests {
                         &delegated_invocation,
                         &mut objects,
                         &mut resident_pages,
-                        0,
+                        BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 0),
                     ),
                     Err(KernelStatus::InvalidDescriptor)
                 ));
@@ -18220,7 +18232,7 @@ mod tests {
                         &duplicate_invocation,
                         &mut objects,
                         &mut resident_pages,
-                        0,
+                        BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 0),
                     ),
                     Err(KernelStatus::InvalidDescriptor)
                 ));
@@ -18237,7 +18249,7 @@ mod tests {
                         &prepared_invocation,
                         &mut objects,
                         &mut resident_pages,
-                        1,
+                        BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 1),
                     ),
                     Err(KernelStatus::WouldBlock)
                 ));
@@ -18251,7 +18263,7 @@ mod tests {
                         &prepared_invocation,
                         &mut objects,
                         &mut resident_pages,
-                        0,
+                        BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 0),
                     )
                     .unwrap();
                 let first = first.expect("one exact bulk attachment must join the outer prepare");
@@ -18297,7 +18309,7 @@ mod tests {
                         &prepared_invocation,
                         &mut objects,
                         &mut resident_pages,
-                        0,
+                        BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 0),
                     )
                     .unwrap();
                 let prepared =
@@ -18361,23 +18373,17 @@ mod tests {
                             |_| {},
                         )
                         .unwrap();
-                        BulkAddressSpaceExecutionProjection::Current {
-                            space: provider_space,
-                            hart: 0,
-                        }
+                        BulkAddressSpaceExecutionProjection::for_test_current(provider_space, 0)
                     }
                     1 => {
                         // Caller cancel: owner remains current while provider never ran.
-                        BulkAddressSpaceExecutionProjection::Current {
-                            space: owner_space,
-                            hart: 0,
-                        }
+                        BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 0)
                     }
                     _ => {
                         // Deadline/provider-death/D90 cleanup after both sides are quiescent.
                         auth.switch_address_space(Some(owner_space_object), None, 0, |_| {})
                             .unwrap();
-                        BulkAddressSpaceExecutionProjection::Quiescent
+                        BulkAddressSpaceExecutionProjection::for_test_quiescent()
                     }
                 };
                 let returning = objects

@@ -794,7 +794,9 @@ generic tail，第二份 bulk、Delegate 类或非 Start bulk 在 PTE effect 前
 commit 先完成 owner-all → resident-all → provider-all，再以 receipt 推进 Buffer `Published`，并把双
 AddressSpace execution lease 交还给 trap outer gate；该 lease 仍必须跨过 generic visibility tail 才能释放。
 当前 formal dispatcher 尚无可信 current-vHart/current-AddressSpace 组合投影，因此这份 mechanism 虽已由
-多页集成回归覆盖，生产 trap 仍 fail closed，不能用常量 hart 接线。
+多页集成回归覆盖，生产 trap 仍 fail closed。bulk mapping 与 outer prepare 已删除裸 `u8 current_hart`
+入口，只接受 lifecycle 私有字段的 opaque execution projection；当前仅 `cfg(test)` 能构造对抗性 witness，
+常量 hart 或另一个模块拼出的 `{space,hart}` 不能进入 production。
 
 M1 的 IPC audit mechanism 使用与 `InvocationArena` 同一 authority gate 的固定容量
 audit capsule，而不是在 terminal 时临时申请日志内存。每次 create 在 wait source 与

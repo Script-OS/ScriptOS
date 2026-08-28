@@ -270,7 +270,9 @@ provider AddressSpace generation 的短生命联合 mutation lease：
    `active_harts = 0` 时成功。return 有且仅有三种受信投影：正常 Reply 是 provider exact current
    trap hart + owner inactive；caller cancel 是 owner exact current trap hart + provider inactive；
    deadline/provider-death/D90 的后台 terminal cleanup 要求两侧都 inactive。`current_hart/current_space`
-   或 quiescent 事实来自 trap frame/调度器/lifecycle，不来自 descriptor；当前执行者是第三个
+   或 quiescent 事实来自 trap frame/调度器/lifecycle，不来自 descriptor；它们必须先被 lifecycle 收束为
+   私有字段的 opaque execution projection，mapping/IPC 入口不接受裸 hart 号，也没有 production
+   constructor 可供普通模块代签。当前执行者是第三个
    AddressSpace、任一 peer 还有其它 active hart、或 quiescent 声明与 VM ledger 不符时返回
    `WouldBlock`，所有已 prepare 的 leaf/capacity token effect-free abort；
 3. lease 存续期间，两侧新的 scheduler activate/deactivate、page fault/install、map/unmap/protect、
