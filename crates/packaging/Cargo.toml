@@ -7,7 +7,7 @@ edition = "2021"
 blake3 = "1.8"
 ed25519-dalek = { version = "3.0.0", features = ["pkcs8"] }
 object = { version = "0.36.7", default-features = false, features = ["read_core", "elf"] }
-shared = { path = "../shared", features = ["machine-generation"] }
+shared = { path = "../shared", features = ["machine-generation", "raw-store-format"] }
 
 [[bin]]
 name = "build-c3-raw-image"
@@ -20,3 +20,7 @@ path = "src/bin/build-kernel-artifact.rs"
 [[bin]]
 name = "build-system-root-artifact"
 path = "src/bin/build-system-root-artifact.rs"
+
+[[bin]]
+name = "provision-raw-store"
+path = "src/bin/provision-raw-store.rs"

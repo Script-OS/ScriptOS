@@ -432,6 +432,18 @@ CleanSegment/ReclaimSegment只允许current/base Receipt root全等，不能借�
 逐段live缺口或charge总和漂移都不能签发该fact。该结论只完成authority-free磁盘结构闭包，不等于block读取
 已经接线，也不等于BootSession已恢复或mount Ready。
 
+host offline formatter必须生成同一v1 canonical bytes，不能定义宽松的“builder格式”。当前
+`provision-raw-store`以normal namespace geometry构造generation 1：Anchor A有效、Anchor B和reserved prefix
+全零；每个committed segment有generation=1/previous=0/activated=1的header；Allocation tree可按41-entry
+leaf、49-entry internal fanout扩展到v1高度上限，internal sibling固定0、leaf sibling形成完整顺序链。只有实际
+承载tree page的segment为Active，`live_pages=tree pages in segment`、`charged_pages=live+header`；其他segment
+为Free且`live=0,charged=1`。allocation cursor跳过segment header并指向下一个data slot，anchor charged bytes
+是全部segment header与tree page的checked总和。
+
+输出必须先在未发布的全新文件上通过本章同一shared parser/walker/allocation/formatter closure，再sync并以
+不覆盖既有路径的方式发布。host成功不是runtime mount receipt；standalone normal-namespace artifact的machine
+composition、设备写入与Flush不属于该fact。
+
 cleaning必须先把所有reachable内容复制并建立新roots；新anchor durable后，后续独立transaction才能把
 旧segment转Free。任何root/transaction/reader仍引用旧offset时都不能重用。M1允许只实现分配轮转而不实现
 cleaning，但格式parser与状态机必须保留上述约束，不能把Sealed segment静默覆盖。

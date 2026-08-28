@@ -3255,8 +3255,12 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   core。第八切片已用唯一final finish门把write-set closure、全部关系门与逐段live/charge exact联合成普通
   generation physical closure：它重绑store/generation/transaction/write-set全部identity，checked charge与
   anchor bytes全等，成功后清空segment scratch；formatter沿同一fact shape使用全零transaction/write-set pair
-  但保持独立入口。至此authority-free mount admission格式核心闭合；下一原子切片转向显式离线provisioning，
-  不能把pure closure当作真实block I/O、BootSession recovery或mount Ready证据。
+  但保持独立入口。至此authority-free mount admission格式核心闭合。第九切片已新增独立host-only
+  `provision-raw-store`：它生成standalone normal-namespace generation 1，支持multi-leaf/internal Allocation
+  tree，逐段从实际page布局导出header/live/charge，以全零inactive anchor/reserved prefix起步，并在同目录临时
+  文件上重新走完整shared formatter closure后才sync/不覆盖发布。boot raw builder、legacy lore store与NORMAL
+  autoformat均未接入。下一原子切片转向真实raw-store root/artifact的有权I/O state machine；不能把离线文件
+  成功或pure closure当作block transport、BootSession recovery或mount Ready证据。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

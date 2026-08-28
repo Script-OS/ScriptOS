@@ -348,6 +348,20 @@ write-set pair和live/charge总量；ledger析构会清空caller scratch。gener
 transaction/write-set pair，但只能走独立formatter finish门。两条路径都不拥有I/O、Endpoint或mount Ready
 authority，上层不得用“physical closure已完成”跳过BootSession恢复与真实block transport。
 
+离线provisioning现由独立host-only `provision-raw-store`完成，输出是一个exact normal-namespace artifact，
+不与protected boot-slot builder、legacy lore store或运行时recovery root合并。调用方显式给出capacity blocks、
+logical block bytes、nonzero store id和全新输出路径；工具按geometry的最大整segment committed capacity构造
+generation 1、只发布Anchor A、保持Anchor B与`[8192,1 MiB)`全零，生成每个segment的immutable generation
+header以及可跨多leaf/internal page的canonical Allocation B+tree。tree page按arena data-slot顺序放置且跳过
+每段header，allocation leaf据实际tree page落点形成逐段live/charged事实，anchor cursor、root pair和charged
+bytes由同一布局checked导出。
+
+provisioner从不覆盖已有输出。全部bytes先写入同目录临时新文件，然后从该文件重新执行shared geometry、A/B
+selection、reserved-prefix、anchor-rooted tree walk、allocation/header join和formatter physical closure；只有完整
+复核成功才sync并原子发布。这个host验证既不产生runtime receipt，也不说明目标设备、normal namespace映射或
+block Flush已受权；把standalone artifact装入machine image/设备必须由后续显式composition与真实root读取路径
+完成，NORMAL仍不得自动format未知介质。
+
 B+tree key不能对little-endian原始40 bytes直接做字典序；统一使用tree-specific tuple comparator：数值字段
 按解码后的u64、opaque id/key按bytes比较。页内排序、separator与walker range共享同一实现，确保segment或
 operation跨越255/256时不会把合法顺序误判或接受反序。

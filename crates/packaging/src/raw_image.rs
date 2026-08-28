@@ -1,9 +1,9 @@
 //! Host-only protected raw-image construction.
 
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ed25519_dalek::pkcs8::DecodePrivateKey;
 use ed25519_dalek::{Signer, SigningKey};
@@ -15,6 +15,8 @@ use shared::boot_slot::{
     BOOT_SLOT_SIGNATURE_ALGORITHM_ED25519, BOOT_SLOT_VERSION,
 };
 use shared::machine_generation::{MachineBootRange, MachineGenerationManifest};
+
+use crate::atomic_file::AtomicNewFile;
 
 const INITIAL_RECORD_GENERATION: u64 = 1;
 const INITIAL_PHYSICAL_SLOT_GENERATION: u64 = 1;
@@ -153,7 +155,8 @@ pub fn build_raw_image(spec: RawImageBuildSpec<'_>) -> Result<(), RawImageBuildE
     .encode()
     .map_err(|_| RawImageBuildError::InvalidManifest)?;
 
-    let mut output = AtomicNewFile::create(spec.output_path, spec.image_bytes)?;
+    let mut output =
+        AtomicNewFile::create(spec.output_path, spec.image_bytes).map_err(map_atomic_file_error)?;
     write_range(
         output.file_mut(),
         spec.manifest.control_pages()[0],
@@ -176,7 +179,15 @@ pub fn build_raw_image(spec: RawImageBuildSpec<'_>) -> Result<(), RawImageBuildE
         .ok_or(RawImageBuildError::AddressOverflow)?,
         &bundle,
     )?;
-    output.publish()
+    output.publish().map_err(map_atomic_file_error)
+}
+
+fn map_atomic_file_error(error: io::Error) -> RawImageBuildError {
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        RawImageBuildError::OutputAlreadyExists
+    } else {
+        RawImageBuildError::Io(error)
+    }
 }
 
 fn validate_image_geometry(
@@ -270,84 +281,11 @@ fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
     bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
 
-struct AtomicNewFile {
-    file: File,
-    temporary_path: PathBuf,
-    output_path: PathBuf,
-    published: bool,
-}
-
-impl AtomicNewFile {
-    fn create(output_path: &Path, bytes: u64) -> Result<Self, RawImageBuildError> {
-        if output_path.exists() {
-            return Err(RawImageBuildError::OutputAlreadyExists);
-        }
-        let mut temporary = output_path.as_os_str().to_os_string();
-        temporary.push(format!(".{}.tmp", std::process::id()));
-        let temporary_path = PathBuf::from(temporary);
-        let file = match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary_path)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                return Err(RawImageBuildError::OutputAlreadyExists);
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let output = Self {
-            file,
-            temporary_path,
-            output_path: output_path.to_path_buf(),
-            published: false,
-        };
-        output.file.set_len(bytes)?;
-        Ok(output)
-    }
-
-    fn file_mut(&mut self) -> &mut File {
-        &mut self.file
-    }
-
-    fn publish(mut self) -> Result<(), RawImageBuildError> {
-        self.file.sync_all()?;
-        match fs::hard_link(&self.temporary_path, &self.output_path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                return Err(RawImageBuildError::OutputAlreadyExists);
-            }
-            Err(error) => return Err(error.into()),
-        }
-        if let Some(parent) = self
-            .output_path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-        {
-            if let Err(error) = File::open(parent).and_then(|directory| directory.sync_all()) {
-                let _ = fs::remove_file(&self.output_path);
-                let _ = File::open(parent).and_then(|directory| directory.sync_all());
-                return Err(error.into());
-            }
-        }
-        self.published = true;
-        let _ = fs::remove_file(&self.temporary_path);
-        Ok(())
-    }
-}
-
-impl Drop for AtomicNewFile {
-    fn drop(&mut self) {
-        if !self.published {
-            let _ = fs::remove_file(&self.temporary_path);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Read;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use ed25519_dalek::SigningKey;
