@@ -124,6 +124,24 @@ Object/Ref/object-record pages，最后放置Allocation tree和transaction；只
 核对layout的exact fresh/root/offset/segment facts，才关闭同代write-set。允许从同一owner产生多个无副作用
 layout用于容量预检，但只有一个完整plan能消费owner；这不是并行reservation或双提交入口。
 
+第一个完整business plan只覆盖不改Object/Ref事实的durable terminal failure：RefCAS或ObjectRelease的
+`NotFound/Conflict`。这不是“错误所以不写盘”的旁路；它必须推进该domain的Receipt high-water，因此仍按
+`new Receipt pages -> full Allocation COW -> transaction -> inactive anchor`关闭完整一代。入口线性消费
+admitted owner和exact Receipt layout，并重放核对fresh intent、base root、逐页offset、segment generation、
+page digest、new Receipt closure和next cursor；随后从该cursor继续放置Allocation tree与transaction。
+scratch/capacity/placement在I/O前失败时必须清零本次Allocation metadata scratch并返回原admitted owner，
+不得迫使服务重挂载，也不得留下半消费owner；Receipt layout本身仍不成为reservation。
+
+完整plan将持久化动作分成明确的三类数据形状：按物理offset严格递增的write set（新segment header、Receipt、
+Allocation），独立transaction page，以及独立inactive-anchor page。受信raw-store runtime只能执行
+`Write(write set + transaction) -> Flush -> Write(inactive anchor) -> Flush`；shared plan不持有Block endpoint、
+不执行I/O，也不能证明Flush发生。只有第二次Flush成功边才能消费plan调用`promote_after_durable`，把内存
+physical ledger推进到新代；此前旧owner不能与plan并存。promotion重新绑定transaction的domain/operation id/
+request digest、base/proposed四棵root、write-set digest和anchor intent，并把上一代current Allocation/Receipt
+降为exact base、旧transaction移除、新页登记为current。失败terminal不得改变Object/Ref roots、业务ref/claim
+计数或logical charge。成功型ObjectPut/RefCAS/ObjectRelease还需要operation-specific Object/Ref/object-record
+COW，不能复用本切片伪装成“Receipt-only success”。
+
 domain charge与anchor中的physical charged bytes是两本账。前者按该domain持有的distinct object claim计算：
 `record_pages * 4096`，包含一个header页和至少一个payload页；同一domain重复put同一object不重复计费，另一
 domain命中全局去重仍须建立自己的claim并承担同样logical charge。Ref tree内部claim key使用

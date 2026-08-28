@@ -367,6 +367,21 @@ cursor以及逐页重放接口，不产生Write authority；完整business mutat
 该business transaction新增data pages的最前部，但实际write-set仍按包含新segment header在内的全体物理
 offset严格升序提交。完整plan形成以前，不允许单独写这些Receipt页或据此更新anchor。
 
+v1首先关闭Receipt-only的business terminal failure：仅RefCAS/ObjectRelease的NotFound或Conflict可走此
+路径。author线性消费admitted-generation owner与layout，再次逐页核对layout全部owner-derived placement和
+digest事实；从layout的next cursor全量生成Allocation tree，最后分配transaction。transaction必须写入原
+intent的nonzero StoreDomainId、operation、operation id与request digest，base/proposed Object和Ref root必须
+逐字相同，proposed Receipt root必须等于layout root。new Receipt、new Allocation和所有新启用segment header
+组成按offset递增的write set；transaction和inactive anchor不在该write-set page list中，分别位于第一次Flush
+前和两次Flush之间。任何预检失败都不得产生可写page或推进owner；Allocation scratch清零并把原owner返回。
+
+该plan的`promote_after_durable`只是第二次Flush之后的线性内存状态推进，不是I/O completion receipt。推进后
+上一代current Receipt/Allocation只保留base claim，上一代transaction不再live，新Receipt/Allocation/
+transaction成为current；physical charged pages只增不因不可达旧页回收，live pages则按current+exact base
+重新计算。terminal failure不得改变Object/Ref root、session/capacity、business ref/object claim数或logical
+charge。ObjectPut成功、RefCAS成功与ObjectRelease成功必须等各自business-tree COW author完成后进入同一
+整代协议，禁止临时用Receipt-only author生成成功transaction。
+
 ## 7. Session与capacity mutation
 
 formatter先把两个anchor及其间的format-reserved prefix清零，再写canonical allocation tree，最后只写

@@ -3500,6 +3500,18 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   475，debt未增长）；raw-store SYSTEM revision为
   `e5019bfecd9ca214736b74e2f680b754fcc8300a55c4436d2c4be1ade87cd7a5`、image为569344 bytes、mapping仍为
   `3,4`。
+- **Progress（2026-08-29，Receipt-only durable failure generation）**：shared core已把RefCAS/ObjectRelease
+  的NotFound/Conflict闭合为第一个完整business generation plan：线性消费exact owner与Receipt layout，重查
+  fresh/root/offset/segment/digest，继续生成全量Allocation COW、带真实domain/operation/request的transaction
+  和inactive anchor，并把write set、transaction、anchor保持为两次Flush协议的三个独立阶段。planning的
+  scratch/capacity失败清零Allocation metadata并返回原owner；只有受信runtime确认第二次Flush成功后才可调用
+  authority-free promotion。promotion保持Object/Ref与logical relation不变，把旧current Receipt/Allocation
+  降为base、删除旧transaction claim并登记新代；覆盖空Receipt首写、同domain high-water replacement、
+  owner-preserving scratch失败、write-set replay、transaction/anchor binding和base/current claim轮转。成功型
+  Object/Ref/object-record COW与生产Block endpoint/Flush接线仍是后续独立切片，不能由本计划冒充。formal ABI
+  门通过（shared 188、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store
+  SYSTEM revision为`16504cd1263d9cc858424eaac2c40e57e257a6596561e1c8bab54de517ace659`、image为
+  573440 bytes、mapping仍为`3,4`。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
