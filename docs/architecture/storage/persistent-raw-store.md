@@ -210,6 +210,15 @@ tree、transaction、object record与allocation cursor只能使用其余255页�
 单一segment内。payload页保留完整4 KiB对象数据，摘要只存于object header/write-set，不以内嵌trailer
 侵占最后32 bytes。
 
+segment header绑定store、index/self offset、当前/previous segment generation与写入它的anchor generation；
+allocation leaf必须与之逐字一致。`live_pages`只统计当前root closure可达data pages，`charged_pages`还统计
+header和未安全回收的旧COW/尾页，因而Free/Retired仍各占header一页。anchor charge是全allocation tree的
+checked总和，不能因页面暂时unreachable或cursor前移而提前返还容量。
+
+segment header parser和allocation leaf局部计数门现已进入共享核心；完整allocation closure仍必须证明segment
+index从0到committed count无缺口、每个header identity/digest匹配、charge求和不溢出且所有其他tree/object/
+transaction页的segment generation与live归属能被反向解释。
+
 object header固定为96-byte facts加64槽payload digest表；payload offset由header位置与page index唯一推导，
 不再建立第二套extent pointer表。读取时先验证header pair/envelope，再按物理offset顺序验证每个完整4 KiB
 payload digest和末页zero tail，最后只对真实payload bytes复算RawObjectId；整个closure完成前不得向调用方

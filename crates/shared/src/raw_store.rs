@@ -70,6 +70,7 @@ pub enum RawStoreFormatError {
     InvalidObjectPayload,
     ObjectPageOutOfOrder,
     IncompleteObject,
+    InvalidSegmentHeader,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -495,11 +496,15 @@ pub const RAW_STORE_OBJECT_HEADER_BYTES: usize = 2144;
 #[cfg(feature = "raw-store-format")]
 pub const RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES: u64 = 256 * 1024;
 #[cfg(feature = "raw-store-format")]
+pub const RAW_STORE_SEGMENT_HEADER_BYTES: usize = 96;
+#[cfg(feature = "raw-store-format")]
 const RAW_STORE_TREE_PAGE_MAGIC: [u8; 8] = *b"SOSRPG01";
 #[cfg(feature = "raw-store-format")]
 const RAW_STORE_TRANSACTION_PAGE_MAGIC: [u8; 8] = *b"SOSRTX01";
 #[cfg(feature = "raw-store-format")]
 const RAW_STORE_OBJECT_HEADER_MAGIC: [u8; 8] = *b"SOSROBJ1";
+#[cfg(feature = "raw-store-format")]
+const RAW_STORE_SEGMENT_HEADER_MAGIC: [u8; 8] = *b"SOSRSEG1";
 #[cfg(feature = "raw-store-format")]
 const RAW_STORE_MAX_TREE_LEVEL: u8 = 7;
 #[cfg(feature = "raw-store-format")]
@@ -849,11 +854,19 @@ fn validate_leaf_value(
             let live_pages = read_u32(entry, 56);
             let charged_pages = read_u32(entry, 60);
             let header_digest = read_array(entry, 64);
+            let valid_counts = match state {
+                1 | 5 => live_pages == 0 && charged_pages == 1,
+                2..=4 => live_pages
+                    .checked_add(1)
+                    .is_some_and(|minimum| charged_pages >= minimum),
+                _ => false,
+            };
             if segment_generation == 0
                 || !(1..=5).contains(&state)
                 || entry[49..56].iter().any(|byte| *byte != 0)
                 || live_pages > 255
                 || charged_pages > 256
+                || !valid_counts
                 || digest_is_zero(&header_digest)
             {
                 return Err(RawStoreFormatError::InvalidEntryValue);
@@ -1504,6 +1517,123 @@ impl RawStoreWriteSetVerifier {
             return Err(RawStoreFormatError::InvalidWriteSet);
         }
         Ok(actual)
+    }
+}
+
+/// Immutable identity of one physical segment generation.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreSegmentHeaderView {
+    store_id: [u8; 32],
+    segment_index: u64,
+    self_offset: u64,
+    segment_generation: u64,
+    previous_segment_generation: u64,
+    activated_anchor_generation: u64,
+    page_digest: [u8; 32],
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreSegmentHeaderView {
+    pub fn parse(page: &[u8], committed_capacity_bytes: u64) -> Result<Self, RawStoreFormatError> {
+        if page.len() != RAW_STORE_PAGE_BYTES {
+            return Err(RawStoreFormatError::WrongPageLength);
+        }
+        if page[..8] != RAW_STORE_SEGMENT_HEADER_MAGIC {
+            return Err(RawStoreFormatError::InvalidMagic);
+        }
+        let version = read_u16(page, 8);
+        if version != RAW_STORE_FORMAT_VERSION {
+            return Err(RawStoreFormatError::UnsupportedVersion(version));
+        }
+        if read_u16(page, 10) as usize != RAW_STORE_SEGMENT_HEADER_BYTES
+            || read_u16(page, 12) != RawStorePageKind::SegmentHeader as u16
+            || read_u16(page, 14) != 0
+        {
+            return Err(RawStoreFormatError::InvalidSegmentHeader);
+        }
+        if read_u64(page, 88) != 0
+            || page[RAW_STORE_SEGMENT_HEADER_BYTES..RAW_STORE_PAGE_DIGEST_OFFSET]
+                .iter()
+                .any(|byte| *byte != 0)
+        {
+            return Err(RawStoreFormatError::NonZeroReserved);
+        }
+        if committed_capacity_bytes < RAW_STORE_MINIMUM_CAPACITY_BYTES
+            || committed_capacity_bytes % RAW_STORE_SEGMENT_BYTES != 0
+        {
+            return Err(RawStoreFormatError::InvalidCommittedCapacity);
+        }
+        let store_id = read_array(page, 16);
+        let segment_index = read_u64(page, 48);
+        let self_offset = read_u64(page, 56);
+        let segment_generation = read_u64(page, 64);
+        let previous_segment_generation = read_u64(page, 72);
+        let activated_anchor_generation = read_u64(page, 80);
+        let segment_count =
+            (committed_capacity_bytes - RAW_STORE_ARENA_OFFSET) / RAW_STORE_SEGMENT_BYTES;
+        let expected_offset = segment_index
+            .checked_mul(RAW_STORE_SEGMENT_BYTES)
+            .and_then(|relative| RAW_STORE_ARENA_OFFSET.checked_add(relative));
+        let valid_predecessor = if segment_generation == 1 {
+            previous_segment_generation == 0
+        } else {
+            segment_generation != 0
+                && previous_segment_generation.checked_add(1) == Some(segment_generation)
+        };
+        if digest_is_zero(&store_id)
+            || segment_index >= segment_count
+            || expected_offset != Some(self_offset)
+            || !valid_arena_page_offset(self_offset, committed_capacity_bytes)
+            || self_offset % RAW_STORE_SEGMENT_BYTES != 0
+            || !valid_predecessor
+            || activated_anchor_generation == 0
+            || activated_anchor_generation == u64::MAX
+        {
+            return Err(RawStoreFormatError::InvalidSegmentHeader);
+        }
+        let expected_digest = raw_store_page_digest(RawStorePageKind::SegmentHeader, page)?;
+        let page_digest = read_array(page, RAW_STORE_PAGE_DIGEST_OFFSET);
+        if !constant_time_eq::constant_time_eq_32(&expected_digest, &page_digest) {
+            return Err(RawStoreFormatError::InvalidPageDigest);
+        }
+        Ok(Self {
+            store_id,
+            segment_index,
+            self_offset,
+            segment_generation,
+            previous_segment_generation,
+            activated_anchor_generation,
+            page_digest,
+        })
+    }
+
+    pub const fn store_id(self) -> [u8; 32] {
+        self.store_id
+    }
+
+    pub const fn segment_index(self) -> u64 {
+        self.segment_index
+    }
+
+    pub const fn self_offset(self) -> u64 {
+        self.self_offset
+    }
+
+    pub const fn segment_generation(self) -> u64 {
+        self.segment_generation
+    }
+
+    pub const fn previous_segment_generation(self) -> u64 {
+        self.previous_segment_generation
+    }
+
+    pub const fn activated_anchor_generation(self) -> u64 {
+        self.activated_anchor_generation
+    }
+
+    pub const fn page_digest(self) -> [u8; 32] {
+        self.page_digest
     }
 }
 
@@ -2773,6 +2903,33 @@ mod tests {
     }
 
     #[cfg(feature = "raw-store-format")]
+    fn segment_header_page(
+        store_id: [u8; 32],
+        segment_index: u64,
+        generation: u64,
+        previous_generation: u64,
+    ) -> [u8; RAW_STORE_PAGE_BYTES] {
+        let mut header = [0u8; RAW_STORE_PAGE_BYTES];
+        header[..8].copy_from_slice(&RAW_STORE_SEGMENT_HEADER_MAGIC);
+        put_u16(&mut header, 8, RAW_STORE_FORMAT_VERSION);
+        put_u16(&mut header, 10, RAW_STORE_SEGMENT_HEADER_BYTES as u16);
+        put_u16(&mut header, 12, RawStorePageKind::SegmentHeader as u16);
+        header[16..48].copy_from_slice(&store_id);
+        put_u64(&mut header, 48, segment_index);
+        put_u64(
+            &mut header,
+            56,
+            RAW_STORE_ARENA_OFFSET + segment_index * RAW_STORE_SEGMENT_BYTES,
+        );
+        put_u64(&mut header, 64, generation);
+        put_u64(&mut header, 72, previous_generation);
+        put_u64(&mut header, 80, 7);
+        let digest = raw_store_page_digest(RawStorePageKind::SegmentHeader, &header).unwrap();
+        header[RAW_STORE_PAGE_DIGEST_OFFSET..].copy_from_slice(&digest);
+        header
+    }
+
+    #[cfg(feature = "raw-store-format")]
     #[test]
     fn tree_page_envelope_and_object_leaf_are_exact() {
         let mut entries = [0u8; 192];
@@ -2866,6 +3023,7 @@ mod tests {
         let mut allocation = [0u8; 96];
         put_u64(&mut allocation, 40, 1);
         allocation[48] = 1;
+        put_u32(&mut allocation, 60, 1);
         allocation[64..96].fill(0x31);
         RawStoreTreePageView::parse(
             &tree_page(RawStoreTreeKind::Allocation, 0, &allocation),
@@ -3096,6 +3254,84 @@ mod tests {
         );
         verify(open, open, RawStoreTransactionOperation::CleanSegment, 0);
         verify(open, open, RawStoreTransactionOperation::ReclaimSegment, 0);
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn segment_header_binds_store_index_offset_and_generation_lineage() {
+        const CAPACITY: u64 = 16 * 1024 * 1024;
+        let page = segment_header_page([0x51; 32], 2, 3, 2);
+        let header = RawStoreSegmentHeaderView::parse(&page, CAPACITY).unwrap();
+        assert_eq!(header.store_id(), [0x51; 32]);
+        assert_eq!(header.segment_index(), 2);
+        assert_eq!(
+            header.self_offset(),
+            RAW_STORE_ARENA_OFFSET + 2 * RAW_STORE_SEGMENT_BYTES
+        );
+        assert_eq!(header.segment_generation(), 3);
+        assert_eq!(header.previous_segment_generation(), 2);
+        assert_eq!(header.activated_anchor_generation(), 7);
+
+        let formatter = segment_header_page([0x51; 32], 0, 1, 0);
+        RawStoreSegmentHeaderView::parse(&formatter, CAPACITY).unwrap();
+
+        let wrong_predecessor = segment_header_page([0x51; 32], 2, 3, 1);
+        assert_eq!(
+            RawStoreSegmentHeaderView::parse(&wrong_predecessor, CAPACITY).unwrap_err(),
+            RawStoreFormatError::InvalidSegmentHeader
+        );
+
+        let out_of_range = segment_header_page([0x51; 32], 15, 1, 0);
+        assert_eq!(
+            RawStoreSegmentHeaderView::parse(&out_of_range, CAPACITY).unwrap_err(),
+            RawStoreFormatError::InvalidSegmentHeader
+        );
+
+        let mut hidden_tail = page;
+        hidden_tail[100] = 1;
+        assert_eq!(
+            RawStoreSegmentHeaderView::parse(&hidden_tail, CAPACITY).unwrap_err(),
+            RawStoreFormatError::NonZeroReserved
+        );
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn allocation_leaf_distinguishes_live_from_physically_charged_pages() {
+        const CAPACITY: u64 = 16 * 1024 * 1024;
+        let mut active = [0u8; 96];
+        put_u64(&mut active, 40, 3);
+        active[48] = 2;
+        put_u32(&mut active, 56, 2);
+        put_u32(&mut active, 60, 4);
+        active[64..96].fill(0x31);
+        RawStoreTreePageView::parse(
+            &tree_page(RawStoreTreeKind::Allocation, 0, &active),
+            CAPACITY,
+        )
+        .unwrap();
+
+        put_u32(&mut active, 60, 2);
+        assert_eq!(
+            RawStoreTreePageView::parse(
+                &tree_page(RawStoreTreeKind::Allocation, 0, &active),
+                CAPACITY,
+            )
+            .unwrap_err(),
+            RawStoreFormatError::InvalidEntryValue
+        );
+
+        active[48] = 1;
+        put_u32(&mut active, 56, 0);
+        put_u32(&mut active, 60, 2);
+        assert_eq!(
+            RawStoreTreePageView::parse(
+                &tree_page(RawStoreTreeKind::Allocation, 0, &active),
+                CAPACITY,
+            )
+            .unwrap_err(),
+            RawStoreFormatError::InvalidEntryValue
+        );
     }
 
     #[cfg(feature = "raw-store-format")]

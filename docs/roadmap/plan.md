@@ -3222,7 +3222,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   外置且覆盖完整4096 bytes。object v1同时固定为2144-byte header（96-byte facts + 64 digest槽）、连续且
   不跨segment的1..64 payload pages、offset由index推导、末页zero tail与只覆盖真实bytes的RawObjectId；
   authority-free header/record verifier现已实现，覆盖empty object、跨segment、unused digest、错offset重试、
-  末页脏tail与whole-id漂移。下一门进入四tree/allocation/object/receipt/actual write-page联合closure。
+  末页脏tail与whole-id漂移。allocation前置审计又固定96-byte immutable segment-generation header，区分
+  root-reachable `live_pages`与包含header/未回收垃圾的物理`charged_pages`，anchor charge必须是全tree
+  checked总和。segment header parser与leaf局部计数门现已完成；下一门实现allocation完整index/header/charge
+  closure，再进入四tree/object/receipt/actual write-page联合closure。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

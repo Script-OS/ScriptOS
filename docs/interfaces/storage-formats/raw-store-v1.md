@@ -48,7 +48,7 @@ Castagnoli(`[0,4080)`)，4084..4088为零，4088..4096是`SOSRCM1!`。
 | 232 | 32 | ref_root_digest | 与offset同时零或nonzero |
 | 264 | 8 | receipt_root_offset | empty可0 |
 | 272 | 32 | receipt_root_digest | 与offset同时零或nonzero |
-| 304 | 8 | charged_bytes | 所有reachable非Free data/metadata page的精确和 |
+| 304 | 8 | charged_bytes | allocation tree全部segment `charged_pages * 4096`的checked精确和 |
 | 312 | 8 | reserved | 0 |
 
 选择规则与boot-control相同：一个有效取它；两个有效取唯一较高generation；同generation双有效、双无效、
@@ -112,7 +112,9 @@ internal entry固定80 bytes：40-byte separator key、child offset u64、child 
 
 - Allocation=96 bytes：key=`segment_index u64 + zero32`；value=`segment_generation u64 + state u8 +
   zero7 + live_pages u32 + charged_pages u32 + segment_header_digest[32]`；state值1..5依次表示
-  Free/Active/Sealed/Cleaning/Retired，live pages不超过255、charged pages不超过256；
+  Free/Active/Sealed/Cleaning/Retired，live pages不超过255、charged pages范围1..256；Free/Retired必须
+  `live=0,charged=1`，其余状态必须`charged >= 1 + live`。live只计当前root closure可达data pages；charged
+  还包含固定segment header及尚未被安全回收的旧COW/尾页；
 - Object=96 bytes：key=`zero-domain u64 + RawObjectId[32]`；value=`header_offset u64 + payload_bytes u64 +
   record_pages u32 + zero u32 + header_digest[32]`，其中`record_pages=1+max(1,ceil(payload/4096))`；
 - Ref=80 bytes：key=`nonzero StoreDomainId u64 + nonzero RefKey[32]`；value=`nonzero RawObjectId[32] +
@@ -149,7 +151,7 @@ first/last key；它仍须与allocation tree、selected transaction及其他root
 - receipt tree key=`[StoreDomainId u64, operation_id encoded in key[0..8], key[8..32]=0]`；value保存
   request digest、operation kind、provider status、两个result words、anchor generation；
 - allocation tree key=`[segment_index u64, zero32]`；value保存segment generation、Free/Active/Sealed/
-  Cleaning状态、live/charged pages与header digest。
+  Cleaning/Retired状态、live/charged pages与header digest。
 
 `StoreDomainId=0`只保留给全局object pool/allocation；业务ref/receipt必须nonzero。
 
@@ -305,9 +307,40 @@ record/tree/transaction。任何普通root/child/record pointer落到第0页均�
 `Free(g) -> Active(g+1) -> Sealed(g+1) -> Cleaning(g+1) -> Free(g+1)`；generation溢出永久Retired。
 一个transaction可以封存旧Active并激活一个Free，但anchor提交前两者仍按旧allocation root解释。
 
+segment header是immutable generation fact，exact 4096 bytes、magic=`SOSRSEG1`、`header_bytes=96`，
+offset `96..4064`全零，`4064..4096`保存SegmentHeader(kind=1) page digest：
+
+| offset | bytes | field | rule |
+|---:|---:|---|---|
+| 0 | 8 | magic | `SOSRSEG1` |
+| 8 | 2 | version | 1 |
+| 10 | 2 | header bytes | 96 |
+| 12 | 2 | page kind | SegmentHeader=1 |
+| 14 | 2 | flags | 0 |
+| 16 | 32 | store id | exact anchor store id，nonzero |
+| 48 | 8 | segment index | zero-based arena index，必须小于committed segment count |
+| 56 | 8 | self offset | exact `1 MiB + index * 1 MiB` |
+| 64 | 8 | segment generation | nonzero；1的previous为0，否则previous必须exact `generation-1` |
+| 72 | 8 | previous segment generation | 上述exact predecessor |
+| 80 | 8 | activated anchor generation | 写入本generation header的proposed anchor generation，nonzero且非`u64::MAX` |
+| 88 | 8 | reserved | 0 |
+
+formatter为初始generation 1写`previous=0, activated_anchor_generation=1`。后续只有
+`Free(g) -> Active(g+1)`写新header；Active/Sealed/Cleaning/Free状态切换不重写同generation header。
+allocation leaf的index/generation/header digest必须与该页逐字一致。header是write-set中唯一允许位于segment
+第0页的普通pair；它不能被tree/transaction/object pointer引用。
+
+共享核心现已严格解析segment header的store/index/derived offset/generation predecessor/activated anchor/
+zero tail/page digest，并已把allocation leaf计数规则收紧为上述live/charged语义。该局部header fact尚须由
+allocation-specific完整tree walk按index逐项请求并对账，才能参与anchor charge与mount closure。
+
 cleaning必须先把所有reachable内容复制并建立新roots；新anchor durable后，后续独立transaction才能把
 旧segment转Free。任何root/transaction/reader仍引用旧offset时都不能重用。M1允许只实现分配轮转而不实现
 cleaning，但格式parser与状态机必须保留上述约束，不能把Sealed segment静默覆盖。
+
+`charged_pages`是尚由该segment物理占用的页数，不因旧页退出root closure立即下降；只有reclaim transaction
+证明旧页不再被root/transaction/reader引用后才能减少。segment header始终占1页，故charged永不为0；
+anchor `charged_bytes`是完整allocation tree上全部charged pages的checked总和，不能从allocation cursor估算。
 
 ## 9. Failure matrix
 
