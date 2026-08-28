@@ -203,7 +203,6 @@ pub struct BlockTicket {
     generation: u32,
     queue_epoch: u64,
     request_id: u64,
-    lease_epoch: u64,
     transfer_bytes: u64,
 }
 
@@ -222,10 +221,6 @@ impl BlockTicket {
 
     pub const fn request_id(self) -> u64 {
         self.request_id
-    }
-
-    pub const fn lease_epoch(self) -> u64 {
-        self.lease_epoch
     }
 
     pub const fn transfer_bytes(self) -> u64 {
@@ -305,14 +300,15 @@ impl BlockSlot {
     }
 }
 
-/// Bounded queue for one exact live device lease.
+/// Bounded queue for one driver-local live transport instance.
 ///
 /// `capacity_blocks` is the logical namespace already approved by resource policy. In
 /// particular, protected boot ranges must have been removed before this value is constructed.
+/// Physical DeviceLease identity stays inside the kernel Device authority and is revalidated by
+/// every Device operation; this VU-local ledger must not copy or invent that hidden epoch.
 pub struct BlockQueue<const N: usize> {
     capacity_blocks: u64,
     logical_block_size: u32,
-    lease_epoch: u64,
     queue_epoch: u64,
     next_request_id: u64,
     slots: [BlockSlot; N],
@@ -322,14 +318,12 @@ impl<const N: usize> BlockQueue<N> {
     pub const fn new(
         capacity_blocks: u64,
         logical_block_size: u32,
-        lease_epoch: u64,
         queue_epoch: u64,
     ) -> Option<Self> {
         if capacity_blocks == 0
             || logical_block_size < 512
             || logical_block_size > 4096
             || !logical_block_size.is_power_of_two()
-            || lease_epoch == 0
             || queue_epoch == 0
             || N == 0
             || N > u32::MAX as usize
@@ -339,7 +333,6 @@ impl<const N: usize> BlockQueue<N> {
         Some(Self {
             capacity_blocks,
             logical_block_size,
-            lease_epoch,
             queue_epoch,
             next_request_id: 1,
             slots: [BlockSlot::fresh(); N],
@@ -352,10 +345,6 @@ impl<const N: usize> BlockQueue<N> {
 
     pub const fn logical_block_size(&self) -> u32 {
         self.logical_block_size
-    }
-
-    pub const fn lease_epoch(&self) -> u64 {
-        self.lease_epoch
     }
 
     pub const fn queue_epoch(&self) -> u64 {
@@ -383,7 +372,6 @@ impl<const N: usize> BlockQueue<N> {
             generation,
             queue_epoch: self.queue_epoch,
             request_id,
-            lease_epoch: self.lease_epoch,
             transfer_bytes,
         };
         self.slots[slot] = BlockSlot::Pending {
@@ -398,15 +386,12 @@ impl<const N: usize> BlockQueue<N> {
     pub fn complete(
         &mut self,
         ticket: BlockTicket,
-        observed_lease_epoch: u64,
         outcome: BlockCompletionOutcome,
     ) -> Result<(), BlockDataError> {
         if !matches!(
             outcome,
             BlockCompletionOutcome::Success | BlockCompletionOutcome::DeviceError
-        ) || observed_lease_epoch != self.lease_epoch
-            || ticket.lease_epoch != self.lease_epoch
-            || ticket.queue_epoch != self.queue_epoch
+        ) || ticket.queue_epoch != self.queue_epoch
         {
             return Err(BlockDataError::StaleCompletion);
         }
@@ -453,7 +438,7 @@ impl<const N: usize> BlockQueue<N> {
         }
     }
 
-    /// Advance the transport queue epoch without changing the owning device lease.
+    /// Advance the transport queue epoch without copying or changing the hidden device lease.
     ///
     /// The caller must first complete the trusted hardware reset. Pending reads are then
     /// cancelled, while writes and flushes retain an explicit unknown-completion result.
@@ -1143,7 +1128,7 @@ mod tests {
         )
         .unwrap();
         let mut adapter = BlockEndpointAdapter::<2>::new();
-        let mut queue = BlockQueue::<2>::new(8, 512, 3, 5).unwrap();
+        let mut queue = BlockQueue::<2>::new(8, 512, 5).unwrap();
         let (ticket, request) = adapter
             .submit_received(&mut queue, envelope, Some(observation))
             .unwrap();
@@ -1182,7 +1167,7 @@ mod tests {
             Err(BlockAdapterError::ObservationDrift)
         );
         queue
-            .complete(ticket, 3, BlockCompletionOutcome::Success)
+            .complete(ticket, BlockCompletionOutcome::Success)
             .unwrap();
         let completed = queue.take_completion(ticket).unwrap();
         assert_eq!(completed.request(), request);
@@ -1211,7 +1196,7 @@ mod tests {
             Err(BlockAdapterError::DuplicateTransfer)
         );
         queue
-            .complete(next_ticket, 3, BlockCompletionOutcome::Success)
+            .complete(next_ticket, BlockCompletionOutcome::Success)
             .unwrap();
         let completed = queue.take_completion(next_ticket).unwrap();
         adapter.release_after_terminal(completed.request()).unwrap();
@@ -1231,7 +1216,7 @@ mod tests {
         let read_only =
             BufferLocalWindowObservation::new(0x5000_0000, 4096, BUFFER_RIGHT_READ).unwrap();
         let mut adapter = BlockEndpointAdapter::<2>::new();
-        let mut queue = BlockQueue::<1>::new(8, 512, 3, 5).unwrap();
+        let mut queue = BlockQueue::<1>::new(8, 512, 5).unwrap();
         let flush = received_envelope(4, 9, BlockEndpointRequest::Flush);
         adapter.submit_received(&mut queue, flush, None).unwrap();
         assert_eq!(
@@ -1240,7 +1225,7 @@ mod tests {
         );
         assert_eq!(adapter.active_transfers(), 0);
 
-        let mut empty_queue = BlockQueue::<1>::new(8, 512, 3, 5).unwrap();
+        let mut empty_queue = BlockQueue::<1>::new(8, 512, 5).unwrap();
         assert_eq!(
             adapter.submit_received(&mut empty_queue, envelope, Some(read_only)),
             Err(BlockAdapterError::Protocol(
@@ -1280,9 +1265,9 @@ mod tests {
 
     #[test]
     fn lba_buffer_and_custody_are_checked_before_credit() {
-        assert!(BlockQueue::<1>::new(8, 256, 3, 5).is_none());
-        assert!(BlockQueue::<1>::new(8, 8192, 3, 5).is_none());
-        let mut queue = BlockQueue::<2>::new(8, 512, 3, 5).unwrap();
+        assert!(BlockQueue::<1>::new(8, 256, 5).is_none());
+        assert!(BlockQueue::<1>::new(8, 8192, 5).is_none());
+        let mut queue = BlockQueue::<2>::new(8, 512, 5).unwrap();
         assert_eq!(
             queue.submit(read(7, 2)),
             Err(BlockDataError::InvalidRequest)
@@ -1314,17 +1299,17 @@ mod tests {
 
     #[test]
     fn queue_exhaustion_is_backpressure_and_completion_is_exactly_once() {
-        let mut queue = BlockQueue::<1>::new(8, 512, 3, 5).unwrap();
+        let mut queue = BlockQueue::<1>::new(8, 512, 5).unwrap();
         let ticket = queue.submit(read(0, 1)).unwrap();
         assert_eq!(
             queue.submit(BlockRequest::Flush),
             Err(BlockDataError::QueueExhausted)
         );
         queue
-            .complete(ticket, 3, BlockCompletionOutcome::Success)
+            .complete(ticket, BlockCompletionOutcome::Success)
             .unwrap();
         assert_eq!(
-            queue.complete(ticket, 3, BlockCompletionOutcome::Success),
+            queue.complete(ticket, BlockCompletionOutcome::Success),
             Err(BlockDataError::AlreadyCompleted)
         );
         assert_eq!(
@@ -1332,14 +1317,14 @@ mod tests {
             BlockCompletionOutcome::Success
         );
         assert_eq!(
-            queue.complete(ticket, 3, BlockCompletionOutcome::Success),
+            queue.complete(ticket, BlockCompletionOutcome::Success),
             Err(BlockDataError::StaleCompletion)
         );
     }
 
     #[test]
     fn flush_has_no_buffer_and_reset_preserves_unknown_non_idempotent_effects() {
-        let mut queue = BlockQueue::<3>::new(8, 512, 3, 5).unwrap();
+        let mut queue = BlockQueue::<3>::new(8, 512, 5).unwrap();
         let read_ticket = queue.submit(read(0, 1)).unwrap();
         let write_ticket = queue
             .submit(BlockRequest::Write {
@@ -1361,10 +1346,8 @@ mod tests {
                 flushes_unknown: 1,
             }
         );
-        assert_eq!(read_ticket.lease_epoch(), 3);
-        assert_eq!(queue.lease_epoch(), 3);
         assert_eq!(
-            queue.complete(write_ticket, 3, BlockCompletionOutcome::Success),
+            queue.complete(write_ticket, BlockCompletionOutcome::Success),
             Err(BlockDataError::StaleCompletion)
         );
         assert_eq!(
@@ -1382,14 +1365,14 @@ mod tests {
 
     #[test]
     fn reset_only_outcomes_cannot_be_forged_by_the_driver() {
-        let mut queue = BlockQueue::<1>::new(8, 512, 3, 5).unwrap();
+        let mut queue = BlockQueue::<1>::new(8, 512, 5).unwrap();
         let ticket = queue.submit(BlockRequest::Flush).unwrap();
         assert_eq!(
-            queue.complete(ticket, 3, BlockCompletionOutcome::Cancelled),
+            queue.complete(ticket, BlockCompletionOutcome::Cancelled),
             Err(BlockDataError::StaleCompletion)
         );
         assert_eq!(
-            queue.complete(ticket, 3, BlockCompletionOutcome::CompletionUnknown),
+            queue.complete(ticket, BlockCompletionOutcome::CompletionUnknown),
             Err(BlockDataError::StaleCompletion)
         );
         assert_eq!(queue.occupied(), 1);

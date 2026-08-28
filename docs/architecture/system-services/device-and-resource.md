@@ -987,12 +987,14 @@ workspace、展示扩容选择并事务化修改 quota/grant 是独立的容量�
 disk resize、自动扩容和既有持久格式迁移也不由 block driver 暗中执行。
 
 queue credit 有界；`Read`/`Write`携带exact Buffer window，`Flush`不携带Buffer或LBA但同样
-占用一个credit并绑定request/queue/lease epoch；禁止以零长度I/O或空handle伪装flush。耗尽返回
+占用一个credit并绑定request/queue epoch；禁止以零长度I/O或空handle伪装flush。物理DeviceLease epoch
+只存在于kernel/HiveBase Device authority，VU既不能读取也不能在本地ticket中复制或自报。耗尽返回
 结构化 backpressure，不覆盖 in-flight descriptor。完成只
-接受当前 DeviceLease/queue epoch 下仍 Pending 的 exact request id；重复完成返回
+接受当前queue epoch下仍Pending的exact request id；对应Device Wait/Ack、MMIO和DMA操作同时由kernel对
+隐藏的exact DeviceLease重查。重复完成返回
 AlreadyCompleted，旧 epoch completion 只清理/审计，绝不写 client Buffer。driver transport
 reset/restart 必须在受信硬件 reset 成功后推进 queue epoch，但同一次 PhysicalDeviceLease 仍保持
-原 lease epoch；queue epoch 不能冒充 lease replacement，driver 也不能自行签发新 lease。reset
+原 lease epoch；VU ledger不保存该epoch，queue epoch也不能冒充lease replacement。reset
 transaction 把结果未知的非幂等 write 标为明确的
 `CompletionUnknown`，pending flush同样标记`CompletionUnknown`，不能自动重放。pending read可由
 本地reset transaction终结为`Cancelled`；这两个reset-only结果不能由driver completion payload自报。
@@ -1087,12 +1089,13 @@ caller提交的control Buffer只承载上述一个offset word与一条Borrow att
 raw Buffer handle已经转换成provider table中的Invocation-scoped local handle；两者数值没有跨进程相等
 语义，也不能持久化后重放。wire尤其不允许声明下列事实：
 
-- `queue_epoch`、`request_id`与Device lease epoch；
+- `queue_epoch`与`request_id`；Device lease epoch则完全不进入VU数据面；
 - Buffer authorized length、custody mode、provider GVA或mapping generation；
 - capacity、logical block size、PhysicalDeviceId、DMA address或bounce placement；
 - adapter-local `BufferTransferId`。
 
-这些事实的唯一组合点是受信Endpoint–Buffer adapter。固定顺序是：
+前两类VU事实的唯一组合点是受信Endpoint–Buffer adapter；physical Device identity/lease继续只由kernel
+Device authority在每次Device操作与terminal closure中组合。固定顺序是：
 
 1. 解码canonical envelope并认证kernel-minted origin；
 2. 对信封中的exact provider-local Buffer handle执行Native ABI v4

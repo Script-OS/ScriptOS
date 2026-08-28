@@ -1198,9 +1198,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   receipt 未消费或 handle 未关闭均禁止 slot 复用；`install_device_live` 与 D90 typed
   Device receipt gate 已闭环。普通 Invocation attachment 无法转交 DeviceHandle。
   `scriptos-system-services` 已从冻结的 legacy `sos-services` 接管唯一 block
-  LBA/Buffer custody/有界 credit/queue+lease epoch 状态机与 UART/entropy source epoch
+  LBA/Buffer custody/有界 credit/queue epoch状态机与UART/entropy source epoch
   gate；不保留兼容 re-export。block request 直接区分 Read/Write/Flush，adapter-local
-  BufferTransferId 只作 live attachment 关联而不授权；同一 DeviceLease 内的 transport reset
+  BufferTransferId只作live attachment关联而不授权；物理DeviceLease epoch继续是kernel/HiveBase私有事实，
+  不进入VU queue/ticket或completion参数；同一DeviceLease内的transport reset
   只推进 queue epoch，将 read 终结为 Cancelled、write/flush 终结为 CompletionUnknown，且
   driver payload 不能伪造这两个 reset-only 结果；queue reset 不再伪装成 lease replacement。
   D124现代Version=2 MMIO negotiation/config/queue/reset/interrupt机制已从HiveBase adapter抽成
@@ -2884,9 +2885,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `Buffer.Read|Write`并要求sealed `WriteTransferred`（RISC-V RW leaf不可表达write-only），Write只请求
   `Buffer.Read`并要求sealed `ReadBorrowed`；bulk outer gate新增child grant rights与sealed mapping access精确
   相等检查，阻止rights=0或夹带BindDma却仍发布RO/RW PTE；Flush
-  严格零inline/descriptor/attachment。queue/request/lease epoch、capacity、authorized length、custody、GVA、
-  DMA address与adapter transfer id均不入wire，只由kernel-minted caller、live Buffer binding、Device fact和
-  block queue联合产生。Reply固定scalar-free/attachment-free，Buffer由原Invocation custody事务归还；
+  严格零inline/descriptor/attachment。queue/request epoch、capacity、authorized length、custody、GVA、
+  DMA address与adapter transfer id均不入wire；其中VU事实只由kernel-minted caller、live Buffer binding和
+  block queue联合产生，physical DeviceLease epoch始终留在kernel/HiveBase Device authority。Reply固定
+  scalar-free/attachment-free，Buffer由原Invocation custody事务归还；
   Success/DeviceError只来自exact Pending completion，Cancelled/CompletionUnknown只来自reset authority。
   `runtime-native`已有typed Start/Reply构造，`scriptos-system-services`只在trusted adapter呈示
   `BoundBufferWindow`后才进入既有LBA/window/credit ledger，对抗tests覆盖delegation、identity drift、错误shape、
