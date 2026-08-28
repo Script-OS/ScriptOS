@@ -166,7 +166,8 @@ mount顺序固定为：
    均失败；
 3. 要求live capacity不小于committed capacity；shrink直接失败；
 4. 验证last transaction、allocation root及object/ref/receipt metadata tree的完整可达闭包、排序、指针
-   digest、segment generation、bounds和无环；object payload按需验证，不在Ready前全盘读取；
+   digest、segment generation、bounds和无环；非formatter generation还必须遍历last transaction保存的四棵
+   base tree，并完成current/base物理页集合差分；object payload按需验证，不在Ready前全盘读取；
 5. 忽略旧anchor未引用的尾部/partial pages；它们不进入free set，直到同一恢复事务安全回收；
 6. 若旧session为Open，记录unclean recovery并完成metadata恢复；若live capacity更大，在同一受控阶段
    持久加入完整新segment；
@@ -225,6 +226,37 @@ transaction页的segment generation与live归属能被反向解释。
 generation/activated-anchor与checked charge，并绑定selected allocation root。剩余联合门是把每个root-
 reachable tree/transaction/object page按物理segment分类，证明其header generation匹配且数量与各leaf的
 `live_pages`恰好相等；inventory fact本身不发布Ready。
+
+这里不能继续依赖单棵tree walker的固定337项journal。单棵树可以用level/range证明自身无cycle/alias，
+但是四棵current tree、last transaction保存的四棵base tree与object record之间仍可能把同一个物理页重复
+解释。mount因此必须建立一个**本generation私有的physical-page ledger**：按committed segment分配固定
+metadata，并为每个255个data-page slot保存有界claim状态。ledger至少记录segment generation、allocation
+声明的live/charged count、物理role以及current/base归属；同一epoch内重复claim、不同role alias、错误
+generation和落入header slot全部拒绝。current与base共享的同kind COW page允许出现两次，但只计一个live
+page；这个例外依赖同segment generation内data slot write-once，不能允许同offset原地改写后继续冒充共享页。
+
+这个ledger是raw-store进程自己的`ZeroedPrivate`、RW+NX mount scratch，不是新`HandleType`、持久格式或
+可转交authority。它的大小只由已验证的`committed_capacity_bytes` checked导出，当前设计是一字节级的
+per-data-slot claim加固定per-segment facts，硬上限不得超过每segment 512 bytes（也就是每GiB store最多
+512 KiB scratch）。SYSTEM MM或进程private heap无法满足machine policy内的exact预算时，mount显式失败；
+不能省略alias检查、改成概率集合或借用block I/O Buffer。Ready或失败退出前都要scrub并释放scratch。
+所以“tree walk不需要capacity-sized visited set”只描述单棵B+tree证明，不代表跨root联合mount可以没有
+显式、受预算约束的物理页账本。
+
+`live_pages`的精确定义也在这里收口。它统计selected mount proof持续需要的data-page并集：current四棵
+tree、current object record全部header/payload、selected transaction，以及该transaction四个nonempty
+base root可达的tree page。base object leaf的外部record只作为current/base object-entry merge的历史比较
+事实，不形成可读旧snapshot，也不让base-only payload继续计live；current object entry只有与base中的
+`(object id, header offset/digest, payload bytes, record pages)`全等时才算既有record，否则整段current
+record都是new page。formatter generation 1没有transaction/base集合；其他generation缺少selected
+transaction或任一base closure都不能挂载。
+
+write-set复算直接消费同一ledger，而不是建立第二套manifest：所有`current && !base`的tree page、所有
+current object merge判定为new的record page，以及`activated_anchor_generation == current generation`的
+新segment header必须与transaction中的严格offset升序pair集合逐项全等。selected transaction页、两个
+anchor页和仅base可达页不进入write-set。这样write-set既不能夹带unreachable private append，也不能遗漏
+已经由current root发布的新页；上一generation的base tree在下一次transaction替换以后才退出live并转为
+charged garbage，后续仍要经过reclaim transaction才能返还charge。
 
 B+tree key不能对little-endian原始40 bytes直接做字典序；统一使用tree-specific tuple comparator：数值字段
 按解码后的u64、opaque id/key按bytes比较。页内排序、separator与walker range共享同一实现，确保segment或

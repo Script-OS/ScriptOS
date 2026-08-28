@@ -3229,6 +3229,12 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   计数门现已完成；root walker也改为签发不可由局部parser构造的walked-page fact。allocation inventory
   closure现已用固定41项journal闭合完整index/header/charge并绑定selected root；下一门是按segment反向核对
   四tree/object/transaction actual live pages与leaf声明，再完成receipt/ref/object关系及write-set diff。
+  对抗性审计进一步固定了这一门不能只比总数：raw-store必须使用按committed segment checked分配、每segment
+  不超过512 bytes的private physical-page ledger，区分page role及current/base claim，拒绝跨root alias并
+  允许同generation write-once COW page的exact snapshot共享。非formatter generation必须遍历last
+  transaction的base trees；`live_pages`是current roots/object records/transaction与base tree pages的并集，
+  base-only object record不形成旧snapshot。write-set精确等于current-only tree pages、current/base object
+  entry merge得到的新record pages与本generation新header，禁止另建持久manifest或概率集合。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

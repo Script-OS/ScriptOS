@@ -113,8 +113,10 @@ internal entry固定80 bytes：40-byte separator key、child offset u64、child 
 - Allocation=96 bytes：key=`segment_index u64 + zero32`；value=`segment_generation u64 + state u8 +
   zero7 + live_pages u32 + charged_pages u32 + segment_header_digest[32]`；state值1..5依次表示
   Free/Active/Sealed/Cleaning/Retired，live pages不超过255、charged pages范围1..256；Free/Retired必须
-  `live=0,charged=1`，其余状态必须`charged >= 1 + live`。live只计当前root closure可达data pages；charged
-  还包含固定segment header及尚未被安全回收的旧COW/尾页；
+  `live=0,charged=1`，其余状态必须`charged >= 1 + live`。live计selected mount proof持续需要的data-page
+  并集：current roots/object records/selected transaction与last transaction的base tree pages；base-only
+  object record不形成旧snapshot，也不计live。charged还包含固定segment header及尚未被安全回收的旧
+  COW/尾页；
 - Object=96 bytes：key=`zero-domain u64 + RawObjectId[32]`；value=`header_offset u64 + payload_bytes u64 +
   record_pages u32 + zero u32 + header_digest[32]`，其中`record_pages=1+max(1,ceil(payload/4096))`；
 - Ref=80 bytes：key=`nonzero StoreDomainId u64 + nonzero RefKey[32]`；value=`nonzero RawObjectId[32] +
@@ -338,11 +340,31 @@ formatter为初始generation 1写`previous=0, activated_anchor_generation=1`。�
 allocation leaf的index/generation/header digest必须与该页逐字一致。header是write-set中唯一允许位于segment
 第0页的普通pair；它不能被tree/transaction/object pointer引用。
 
+同一个segment generation内的255个data slot是append-only/write-once：页一旦进入任一已提交write-set，
+不得在generation不变时原地改写。只有该segment完成Cleaning/Reclaim并以`Free(g) -> Active(g+1)`写入新
+header后，旧offset才可重新分配。这个约束使`(segment index, generation, data-page slot)`成为mount期间的
+稳定物理identity；page digest继续负责内容完整性，generation不能替代digest。
+
 共享核心现已严格解析segment header的store/index/derived offset/generation predecessor/activated anchor/
 zero tail/page digest，并已把allocation leaf计数规则收紧为上述live/charged语义。allocation verifier只
-接收root walker产生的walked Allocation leaf，以41项固定journal逐个请求
-segment header，要求index覆盖`0..segment_count`无缺口，并checked汇总live/charged与selected anchor；其
-输出仍未证明每一个声明live page都被其他tree/object/transaction closure恰好解释。
+接收root walker产生、绑定selected allocation root的walked leaf，以41项固定journal逐个请求segment
+header，要求index覆盖`0..segment_count`无缺口，并checked汇总live/charged与selected anchor；其输出仍未
+证明每一个声明live page都被其他tree/object/transaction closure恰好解释。
+
+完整mount必须另有按committed segment精确分配的易失physical-page ledger。它不落盘，不进入public ABI；
+每个data slot至少区分page role与current/base claim，每个segment保存allocation期望generation和live/
+charged facts。同一current或base集合内重复claim、跨role alias、segment generation漂移、header slot作为
+data page全部拒绝；同generation write-once前提下，current/base可以共享同kind exact COW page并只计一次
+live。ledger scratch硬上限为每segment 512 bytes，分配失败就是mount失败，不能用Bloom filter、hash抽样或
+跳过旧root验证降级。
+
+除formatter generation 1外，selected transaction的四个nonempty base root都必须完成tree closure。这些
+base tree page是write-set差分证据并计live；base object leaf中的record范围只参与与current object entry的
+有序merge，不建立可读旧object snapshot。current object entry与base entry的object id、header pair、长度
+及页数全等时record为既有，否则其current header/payload全部为new。transaction write-set必须逐项等于
+`current tree pages - base tree pages`、new current object record pages及本generation新segment header的
+offset/digest并集；transaction自身、anchor和base-only page排除。联合账本最终按segment得到的live并集
+必须逐项等于allocation leaf `live_pages`，仅总和相等不构成closure。
 
 cleaning必须先把所有reachable内容复制并建立新roots；新anchor durable后，后续独立transaction才能把
 旧segment转Free。任何root/transaction/reader仍引用旧offset时都不能重用。M1允许只实现分配轮转而不实现
