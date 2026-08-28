@@ -86,6 +86,33 @@ terminal receipt，因为收到更新 id 已证明调用方不再需要更旧结
 word、attachment、reserved bit 必须为零。bulk Buffer 的 local mapping由kernel密封，provider对每次
 调用都在副作用前观察、dispatch前重查、发布前/回复前终查。
 
+revision 1 的request shape固定如下；`operation`是domain内非零`StoreOperationId`，不是Endpoint调用号或
+调用方可选的domain。表中`RW Buffer`表示Borrow且最大rights为`Read|Write`，`RO Buffer`表示Borrow且最大
+rights为`Read`。provider仍须从kernel observation取得实际mapping/range/custody，不能只信RawHandle tag。
+
+| operation | inline words | descriptor words | attachment |
+|---|---:|---:|---|
+| `DescribeSession` | 0 | `buffer_offset` | 1 RW Buffer |
+| `ReadObjectRange` | 0 | `object_id[4], object_offset, requested_bytes, buffer_offset` | 1 RW Buffer |
+| `ReadRef` | 0 | `ref_key[4], buffer_offset` | 1 RW Buffer |
+| `DescribeCapacity` | 0 | 0 | 0 |
+| `BeginObjectPut` | `operation, total_bytes` | `expected_object_id[4]` | 0 |
+| `WriteObjectChunk` | `operation, object_offset` | `chunk_bytes, buffer_offset` | 1 RO Buffer |
+| `CommitObjectPut` | `operation` | 0 | 0 |
+| `AbortObjectPut` | `operation` | 0 | 0 |
+| `CompareExchangeRef` | `operation` | `ref_key[4], expected_object_id[4], expected_ref_sequence, desired_object_id[4]` | 0 |
+
+`object_id/ref_key`不能全零；CAS只有`expected=(ZERO,0)`表示create，zero object与nonzero sequence或反向组合
+都不是canonical请求。`ReadObjectRange/WriteObjectChunk`单次长度非零且不超过64 KiB，所有offset+length必须
+checked可表示；Begin允许zero-byte object但expected id仍是其完整nonzero内容摘要。unknown operation、
+delegation、origin/current sender漂移、尾部脏word和错误Buffer类型在业务状态查询前拒绝。
+
+当前machine/root contract已固定canonical root index 4、上述九条Endpoint policy、五槽InitialHandlePlan和
+两个不同bulk profile：profile 1把block-read mapping以`WriteTransferred`交给block provider，profile 2把
+block-write mapping以`ReadBorrowed`交给provider；两者都绑定slot 3的exact block client且各为一页。profile
+helper本身不构造Buffer或选择mapping，只有后续root ELF producer证明两个不同的完整`ZeroedPrivate RW+NX`
+mapping后，完整BootServiceSet policy才能接纳它们。本阶段没有raw-store root package或Ready。
+
 ### 5.1 只读操作
 
 - `DescribeSession`：一个 RW Borrow Buffer，写入 canonical `RawStoreSessionObservation`。内容包括

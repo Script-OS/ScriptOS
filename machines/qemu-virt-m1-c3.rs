@@ -14,8 +14,9 @@ use shared::boot_kernel::{
     KernelBootstrapPlacementProfile, KernelBootstrapPlacementWindow, KernelDeviceApertureProfile,
 };
 use shared::boot_policy::{
-    MachineDevicePolicyProfile, MachineDriverDmaWindowProfile, MachineEndpointPolicyProfile,
-    MachineFacetPolicyProfile, MachineHandlePublicationProfile, MachineInitialHandlePolicy,
+    MachineBulkBufferMode, MachineBulkBufferWindowProfile, MachineDevicePolicyProfile,
+    MachineDriverDmaWindowProfile, MachineEndpointPolicyProfile, MachineFacetPolicyProfile,
+    MachineHandlePublicationProfile, MachineInitialHandlePolicy,
 };
 use shared::boot_root::{
     BootHandleSourceKind, InitialHandleIntent, MAX_ROOT_IMAGE_MAPPINGS, NO_ROOT_INDEX,
@@ -49,17 +50,29 @@ use shared::memory_service::{
 use shared::platform_resource::{
     PlatformInterruptDigestInput, PlatformResourceDigestInput, PlatformResourceDigestKind,
 };
+use shared::raw_store_service::{
+    RAW_STORE_OPERATION_ABORT_OBJECT_PUT, RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
+    RAW_STORE_OPERATION_COMMIT_OBJECT_PUT, RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
+    RAW_STORE_OPERATION_DESCRIBE_CAPACITY, RAW_STORE_OPERATION_DESCRIBE_SESSION,
+    RAW_STORE_OPERATION_READ_OBJECT_RANGE, RAW_STORE_OPERATION_READ_REF,
+    RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK, RAW_STORE_SERVICE_INTERFACE_ID,
+    RAW_STORE_SERVICE_INTERFACE_REVISION, RAW_STORE_SERVICE_OPERATION_SET_ID,
+};
 use shared::system_boot::{
     BLOCK_DRIVER_BOOT_CLOCK_SLOT, BLOCK_DRIVER_DEVICE_RIGHTS, BLOCK_DRIVER_DEVICE_SLOT,
     BLOCK_DRIVER_MEMORY_CLIENT_RIGHTS, BLOCK_DRIVER_MEMORY_ENDPOINT_SLOT,
     BLOCK_DRIVER_PROCESS_SELF_SLOT, BLOCK_DRIVER_SERVICE_ENDPOINT_SLOT,
     BLOCK_DRIVER_SERVICE_PROVIDER_RIGHTS, C3_BLOCK_DRIVER_ROOT_INDEX, C3_MM_ROOT_INDEX,
-    C3_RNG_DRIVER_ROOT_INDEX, MM_BOOT_CLOCK_SLOT, MM_BOOT_MEMORY_HANDOFF_SLOT,
-    MM_MEMORY_CONTROL_SLOT, MM_PROCESS_SELF_SLOT, MM_SYSTEM_MEMORY_ENDPOINT_SLOT,
-    PM_BOOT_CLOCK_SLOT, PM_FIRST_CHILD_PERMIT_SLOT, PM_LAST_CHILD_PERMIT_SLOT,
-    PM_PROCESS_SELF_SLOT, RNG_DRIVER_BOOT_CLOCK_SLOT, RNG_DRIVER_DEVICE_RIGHTS,
-    RNG_DRIVER_DEVICE_SLOT, RNG_DRIVER_MEMORY_CLIENT_RIGHTS, RNG_DRIVER_MEMORY_ENDPOINT_SLOT,
-    RNG_DRIVER_PROCESS_SELF_SLOT, RNG_DRIVER_SOURCE_ENDPOINT_SLOT,
+    C3_RAW_STORE_ROOT_INDEX, C3_RNG_DRIVER_ROOT_INDEX, MM_BOOT_CLOCK_SLOT,
+    MM_BOOT_MEMORY_HANDOFF_SLOT, MM_MEMORY_CONTROL_SLOT, MM_PROCESS_SELF_SLOT,
+    MM_SYSTEM_MEMORY_ENDPOINT_SLOT, PM_BOOT_CLOCK_SLOT, PM_FIRST_CHILD_PERMIT_SLOT,
+    PM_LAST_CHILD_PERMIT_SLOT, PM_PROCESS_SELF_SLOT, RAW_STORE_BLOCK_CLIENT_RIGHTS,
+    RAW_STORE_BLOCK_ENDPOINT_SLOT, RAW_STORE_BLOCK_READ_PROFILE_KEY,
+    RAW_STORE_BLOCK_WRITE_PROFILE_KEY, RAW_STORE_BOOT_CLOCK_SLOT, RAW_STORE_INITIAL_HANDLE_COUNT,
+    RAW_STORE_MEMORY_CLIENT_RIGHTS, RAW_STORE_MEMORY_ENDPOINT_SLOT, RAW_STORE_PROCESS_SELF_SLOT,
+    RAW_STORE_SERVICE_ENDPOINT_SLOT, RAW_STORE_SERVICE_PROVIDER_RIGHTS, RNG_DRIVER_BOOT_CLOCK_SLOT,
+    RNG_DRIVER_DEVICE_RIGHTS, RNG_DRIVER_DEVICE_SLOT, RNG_DRIVER_MEMORY_CLIENT_RIGHTS,
+    RNG_DRIVER_MEMORY_ENDPOINT_SLOT, RNG_DRIVER_PROCESS_SELF_SLOT, RNG_DRIVER_SOURCE_ENDPOINT_SLOT,
     RNG_DRIVER_SOURCE_PROVIDER_RIGHTS,
 };
 
@@ -107,6 +120,17 @@ pub const RNG_DRIVER_DEVICE_ACTIVATION_POLICY_REVISION: u64 = 1;
 pub const RNG_DRIVER_DMA_BUFFER_OPERATION_BUDGET: u64 = 1;
 pub const RNG_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS: u64 =
     SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS;
+pub const RAW_STORE_GRANT_POLICY_REVISION: u32 = 1;
+pub const RAW_STORE_SERVICE_RESOURCE_KEY: u64 = 0x534f_5352_4157_5201;
+pub const RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS: u32 = 4;
+pub const RAW_STORE_PROCESS_SELF_OPERATION_BUDGET: u64 = 1;
+pub const RAW_STORE_SERVICE_PROVIDER_OPERATION_BUDGET: u64 = 1;
+pub const RAW_STORE_BOOT_CLOCK_OPERATION_BUDGET: u64 = 1;
+pub const RAW_STORE_BLOCK_CLIENT_OPERATION_BUDGET: u64 = 1;
+pub const RAW_STORE_MEMORY_CLIENT_OPERATION_BUDGET: u64 = 1;
+pub const RAW_STORE_BLOCK_BUFFER_OPERATION_BUDGET: u64 = 1;
+pub const RAW_STORE_BLOCK_BUFFER_DEADLINE_WINDOW_TICKS: u64 =
+    SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS;
 
 pub const MM_SYSTEM_MEMORY_INVOCATION_POLICY_ID: u64 = 0x534f_534d_5052_5001;
 pub const MM_SYSTEM_MEMORY_TRAMPOLINE_ID: u64 = 0x534f_534d_5052_5401;
@@ -114,6 +138,8 @@ pub const BLOCK_DRIVER_SERVICE_INVOCATION_POLICY_ID: u64 = 0x534f_5342_4c4b_5001
 pub const BLOCK_DRIVER_SERVICE_TRAMPOLINE_ID: u64 = 0x534f_5342_4c4b_5401;
 pub const RNG_DRIVER_SOURCE_INVOCATION_POLICY_ID: u64 = 0x534f_5352_4e47_5001;
 pub const RNG_DRIVER_SOURCE_TRAMPOLINE_ID: u64 = 0x534f_5352_4e47_5401;
+pub const RAW_STORE_SERVICE_INVOCATION_POLICY_ID: u64 = 0x534f_5352_4157_5001;
+pub const RAW_STORE_SERVICE_TRAMPOLINE_ID: u64 = 0x534f_5352_4157_5401;
 pub const BOOT_CLOCK_FACET_POLICY_ID: u64 = 0x534f_5343_4c4b_4601;
 
 /// QEMU `virt` exposes a 10 MHz BootMonotonic source. Root grants use a finite generation-lifetime
@@ -128,6 +154,8 @@ pub const BLOCK_DRIVER_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND;
 pub const BLOCK_DRIVER_CPU_RESERVATION_TICKS: u64 = BLOCK_DRIVER_MAX_CALL_TICKS / 4;
 pub const RNG_DRIVER_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND;
 pub const RNG_DRIVER_CPU_RESERVATION_TICKS: u64 = RNG_DRIVER_MAX_CALL_TICKS / 4;
+pub const RAW_STORE_MAX_CALL_TICKS: u64 = BOOT_MONOTONIC_TICKS_PER_SECOND;
+pub const RAW_STORE_CPU_RESERVATION_TICKS: u64 = RAW_STORE_MAX_CALL_TICKS / 4;
 
 pub const BLOCK_DRIVER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
     InitialHandleIntent {
@@ -249,6 +277,69 @@ pub const RNG_DRIVER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
         interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
         rights: RNG_DRIVER_MEMORY_CLIENT_RIGHTS,
         operation_budget: RNG_DRIVER_MEMORY_CLIENT_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: MM_SYSTEM_MEMORY_ENDPOINT_QUEUE_UNITS,
+        interface_id: MM_SYSTEM_MEMORY_INTERFACE_ID,
+    },
+];
+
+pub const RAW_STORE_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; RAW_STORE_INITIAL_HANDLE_COUNT] = [
+    InitialHandleIntent {
+        target_slot: RAW_STORE_PROCESS_SELF_SLOT,
+        source_kind: BootHandleSourceKind::ProcessSelf,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: PROCESS_SELF_INTERFACE_REVISION,
+        rights: PROCESS_KNOWN_RIGHTS,
+        operation_budget: RAW_STORE_PROCESS_SELF_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: PROCESS_SELF_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: RAW_STORE_SERVICE_ENDPOINT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointProvider,
+        resource_key: RAW_STORE_SERVICE_RESOURCE_KEY,
+        source_root_index: C3_RAW_STORE_ROOT_INDEX,
+        interface_revision: RAW_STORE_SERVICE_INTERFACE_REVISION,
+        rights: RAW_STORE_SERVICE_PROVIDER_RIGHTS,
+        operation_budget: RAW_STORE_SERVICE_PROVIDER_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS,
+        interface_id: RAW_STORE_SERVICE_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: RAW_STORE_BOOT_CLOCK_SLOT,
+        source_kind: BootHandleSourceKind::BootMonotonicClock,
+        resource_key: 0,
+        source_root_index: NO_ROOT_INDEX,
+        interface_revision: BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
+        rights: CLOCK_RIGHT_READ_NOW,
+        operation_budget: RAW_STORE_BOOT_CLOCK_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: 0,
+        interface_id: BOOT_MONOTONIC_CLOCK_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: RAW_STORE_BLOCK_ENDPOINT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointClient,
+        resource_key: BLOCK_DRIVER_SERVICE_RESOURCE_KEY,
+        source_root_index: C3_BLOCK_DRIVER_ROOT_INDEX,
+        interface_revision: BLOCK_SERVICE_INTERFACE_REVISION,
+        rights: RAW_STORE_BLOCK_CLIENT_RIGHTS,
+        operation_budget: RAW_STORE_BLOCK_CLIENT_OPERATION_BUDGET,
+        delegation_depth: 0,
+        resource_units: BLOCK_DRIVER_SERVICE_ENDPOINT_QUEUE_UNITS,
+        interface_id: BLOCK_SERVICE_INTERFACE_ID,
+    },
+    InitialHandleIntent {
+        target_slot: RAW_STORE_MEMORY_ENDPOINT_SLOT,
+        source_kind: BootHandleSourceKind::EndpointClient,
+        resource_key: MM_SYSTEM_MEMORY_RESOURCE_KEY,
+        source_root_index: C3_MM_ROOT_INDEX,
+        interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        rights: RAW_STORE_MEMORY_CLIENT_RIGHTS,
+        operation_budget: RAW_STORE_MEMORY_CLIENT_OPERATION_BUDGET,
         delegation_depth: 0,
         resource_units: MM_SYSTEM_MEMORY_ENDPOINT_QUEUE_UNITS,
         interface_id: MM_SYSTEM_MEMORY_INTERFACE_ID,
@@ -492,6 +583,116 @@ pub static RNG_DRIVER_SOURCE_ENDPOINT_POLICY: MachineEndpointPolicyProfile =
         rules: &RNG_DRIVER_SOURCE_INVOCATION_RULES,
     };
 
+const RAW_STORE_BUFFER_BUDGET: InvocationBudgetProfile = InvocationBudgetProfile::new(
+    RAW_STORE_CPU_RESERVATION_TICKS,
+    0,
+    shared::raw_store_service::RAW_STORE_SERVICE_MAX_CHUNK_BYTES,
+    1,
+);
+const RAW_STORE_SCALAR_BUDGET: InvocationBudgetProfile =
+    InvocationBudgetProfile::new(RAW_STORE_CPU_RESERVATION_TICKS, 0, 0, 0);
+
+const fn raw_store_buffer_rule(
+    operation: shared::kernel_abi::OperationId,
+    inline_words: u8,
+    descriptor_words: u8,
+    maximum_buffer_rights: u64,
+) -> InvocationPolicyRuleProfile {
+    let mut attachments = InvocationPolicyRuleProfile::empty_attachments();
+    attachments[0] = InvocationAttachmentPolicyProfile::new(
+        HandleType::Buffer,
+        InvocationTransferModeSet::BORROW,
+        maximum_buffer_rights,
+        0,
+        0,
+    );
+    InvocationPolicyRuleProfile {
+        operation,
+        mode: InvokeMode::Start,
+        call_kind: InvocationCallKind::Own,
+        minimum_inline_words: inline_words,
+        maximum_inline_words: inline_words,
+        minimum_descriptor_words: descriptor_words,
+        maximum_descriptor_words: descriptor_words,
+        attachment_count: 1,
+        attachments,
+        decision: InvocationPolicyDecisionProfile {
+            operation_units: 1,
+            maximum_call_ticks: RAW_STORE_MAX_CALL_TICKS,
+            reservation: RAW_STORE_BUFFER_BUDGET,
+            per_origin_outstanding_limit: 1,
+            per_origin_budget_limit: RAW_STORE_BUFFER_BUDGET,
+            maximum_delegation_depth: 0,
+        },
+    }
+}
+
+const fn raw_store_scalar_rule(
+    operation: shared::kernel_abi::OperationId,
+    inline_words: u8,
+    descriptor_words: u8,
+) -> InvocationPolicyRuleProfile {
+    InvocationPolicyRuleProfile {
+        operation,
+        mode: InvokeMode::Start,
+        call_kind: InvocationCallKind::Own,
+        minimum_inline_words: inline_words,
+        maximum_inline_words: inline_words,
+        minimum_descriptor_words: descriptor_words,
+        maximum_descriptor_words: descriptor_words,
+        attachment_count: 0,
+        attachments: InvocationPolicyRuleProfile::empty_attachments(),
+        decision: InvocationPolicyDecisionProfile {
+            operation_units: 1,
+            maximum_call_ticks: RAW_STORE_MAX_CALL_TICKS,
+            reservation: RAW_STORE_SCALAR_BUDGET,
+            per_origin_outstanding_limit: 1,
+            per_origin_budget_limit: RAW_STORE_SCALAR_BUDGET,
+            maximum_delegation_depth: 0,
+        },
+    }
+}
+
+pub static RAW_STORE_SERVICE_INVOCATION_RULES: [InvocationPolicyRuleProfile; 9] = [
+    raw_store_buffer_rule(
+        RAW_STORE_OPERATION_DESCRIBE_SESSION,
+        0,
+        1,
+        BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+    ),
+    raw_store_buffer_rule(
+        RAW_STORE_OPERATION_READ_OBJECT_RANGE,
+        0,
+        7,
+        BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+    ),
+    raw_store_buffer_rule(
+        RAW_STORE_OPERATION_READ_REF,
+        0,
+        5,
+        BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+    ),
+    raw_store_scalar_rule(RAW_STORE_OPERATION_DESCRIBE_CAPACITY, 0, 0),
+    raw_store_scalar_rule(RAW_STORE_OPERATION_BEGIN_OBJECT_PUT, 2, 4),
+    raw_store_buffer_rule(
+        RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK,
+        2,
+        2,
+        BUFFER_RIGHT_READ,
+    ),
+    raw_store_scalar_rule(RAW_STORE_OPERATION_COMMIT_OBJECT_PUT, 1, 0),
+    raw_store_scalar_rule(RAW_STORE_OPERATION_ABORT_OBJECT_PUT, 1, 0),
+    raw_store_scalar_rule(RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF, 1, 13),
+];
+
+pub static RAW_STORE_SERVICE_ENDPOINT_POLICY: MachineEndpointPolicyProfile =
+    MachineEndpointPolicyProfile {
+        operation_set_id: RAW_STORE_SERVICE_OPERATION_SET_ID,
+        invocation_policy_id: RAW_STORE_SERVICE_INVOCATION_POLICY_ID,
+        trampoline_id: RAW_STORE_SERVICE_TRAMPOLINE_ID,
+        rules: &RAW_STORE_SERVICE_INVOCATION_RULES,
+    };
+
 pub fn block_driver_initial_handle_policies(
     initial_handle_plan_digest: [u8; 32],
 ) -> Option<[MachineInitialHandlePolicy; 5]> {
@@ -584,6 +785,65 @@ pub fn rng_driver_initial_handle_policies(
             logical_block_bytes: 0,
         });
     Some(handles)
+}
+
+pub fn raw_store_initial_handle_policies(
+    initial_handle_plan_digest: [u8; 32],
+) -> Option<[MachineInitialHandlePolicy; RAW_STORE_INITIAL_HANDLE_COUNT]> {
+    if initial_handle_plan_digest == [0; 32] {
+        return None;
+    }
+    let mut handles = [MachineInitialHandlePolicy {
+        initial_handle_plan_digest,
+        handle_index: 0,
+        deadline_window_ticks: SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS,
+        publication: MachineHandlePublicationProfile::None,
+    }; RAW_STORE_INITIAL_HANDLE_COUNT];
+    let mut index = 0;
+    while index < handles.len() {
+        handles[index].handle_index = index as u32;
+        index += 1;
+    }
+    handles[RAW_STORE_SERVICE_ENDPOINT_SLOT as usize].publication =
+        MachineHandlePublicationProfile::Endpoint(&RAW_STORE_SERVICE_ENDPOINT_POLICY);
+    handles[RAW_STORE_BOOT_CLOCK_SLOT as usize].publication =
+        MachineHandlePublicationProfile::MachineFacet(MachineFacetPolicyProfile {
+            operation_set_id: BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID,
+            facet_policy_id: BOOT_CLOCK_FACET_POLICY_ID,
+        });
+    Some(handles)
+}
+
+pub const fn raw_store_bulk_buffer_profiles(
+    read_mapping_index: u32,
+    write_mapping_index: u32,
+) -> Option<[MachineBulkBufferWindowProfile; 2]> {
+    if read_mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32
+        || write_mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32
+        || read_mapping_index == write_mapping_index
+    {
+        return None;
+    }
+    Some([
+        MachineBulkBufferWindowProfile {
+            profile_key: RAW_STORE_BLOCK_READ_PROFILE_KEY,
+            owner_mapping_index: read_mapping_index,
+            endpoint_client_slot: RAW_STORE_BLOCK_ENDPOINT_SLOT,
+            page_count: shared::system_boot::RAW_STORE_BLOCK_BUFFER_PAGE_COUNT,
+            mode: MachineBulkBufferMode::WriteTransferred,
+            buffer_operation_budget: RAW_STORE_BLOCK_BUFFER_OPERATION_BUDGET,
+            buffer_deadline_window_ticks: RAW_STORE_BLOCK_BUFFER_DEADLINE_WINDOW_TICKS,
+        },
+        MachineBulkBufferWindowProfile {
+            profile_key: RAW_STORE_BLOCK_WRITE_PROFILE_KEY,
+            owner_mapping_index: write_mapping_index,
+            endpoint_client_slot: RAW_STORE_BLOCK_ENDPOINT_SLOT,
+            page_count: shared::system_boot::RAW_STORE_BLOCK_BUFFER_PAGE_COUNT,
+            mode: MachineBulkBufferMode::ReadBorrowed,
+            buffer_operation_budget: RAW_STORE_BLOCK_BUFFER_OPERATION_BUDGET,
+            buffer_deadline_window_ticks: RAW_STORE_BLOCK_BUFFER_DEADLINE_WINDOW_TICKS,
+        },
+    ])
 }
 
 pub const fn rng_driver_dma_window_profile(

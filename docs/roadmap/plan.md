@@ -3259,8 +3259,14 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `provision-raw-store`：它生成standalone normal-namespace generation 1，支持multi-leaf/internal Allocation
   tree，逐段从实际page布局导出header/live/charge，以全零inactive anchor/reserved prefix起步，并在同目录临时
   文件上重新走完整shared formatter closure后才sync/不覆盖发布。boot raw builder、legacy lore store与NORMAL
-  autoformat均未接入。下一原子切片转向真实raw-store root/artifact的有权I/O state machine；不能把离线文件
-  成功或pure closure当作block transport、BootSession recovery或mount Ready证据。
+  autoformat均未接入。第十切片已固定`SOSRAWST/v1`九个direct Start request的exact inline/descriptor/
+  attachment shape、domain不入payload与CAS create canonical规则，并生成canonical root index 4的五槽
+  `ProcessSelf / provider / BootMonotonic / block client / SystemMemory client` InitialHandlePlan及machine
+  publication policy。两个独立bulk profile只接受从root plan导出的不同mapping index，分别把block-read
+  Buffer设为`WriteTransferred`、block-write Buffer设为`ReadBorrowed`；它们尚未由真实root ELF证明mapping，
+  也未构造Buffer或发布Ready。下一原子切片必须补唯一双mapping ELF admission、真实raw-store package与
+  有权I/O bootstrap；不能把离线文件、pure closure或单独的machine profile helper当作block transport、
+  BootSession recovery或mount Ready证据。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

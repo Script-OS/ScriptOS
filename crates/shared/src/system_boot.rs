@@ -22,8 +22,8 @@ use crate::memory_service::{
 use crate::{
     device_gateway::DEVICE_KNOWN_RIGHTS,
     kernel_abi::{
-        DmaWindowProfileKey, HandleType, RawHandle, ENDPOINT_RIGHT_INVOKE, ENDPOINT_RIGHT_RECEIVE,
-        ENDPOINT_RIGHT_WAIT_RECEIVE,
+        BulkBufferProfileKey, DmaWindowProfileKey, HandleType, RawHandle, ENDPOINT_RIGHT_INVOKE,
+        ENDPOINT_RIGHT_RECEIVE, ENDPOINT_RIGHT_WAIT_RECEIVE,
     },
     startup_abi::EntryContractId,
 };
@@ -38,6 +38,16 @@ use crate::block_service::{
 use crate::entropy_source::{
     ENTROPY_SOURCE_BATCH_BYTES, ENTROPY_SOURCE_INTERFACE_ID, ENTROPY_SOURCE_INTERFACE_REVISION,
     ENTROPY_SOURCE_OPERATION_FILL_BATCH, ENTROPY_SOURCE_OPERATION_SET_ID,
+};
+#[cfg(feature = "boot-handoff")]
+use crate::raw_store_service::{
+    RAW_STORE_OPERATION_ABORT_OBJECT_PUT, RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
+    RAW_STORE_OPERATION_COMMIT_OBJECT_PUT, RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
+    RAW_STORE_OPERATION_DESCRIBE_CAPACITY, RAW_STORE_OPERATION_DESCRIBE_SESSION,
+    RAW_STORE_OPERATION_READ_OBJECT_RANGE, RAW_STORE_OPERATION_READ_REF,
+    RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK, RAW_STORE_SERVICE_INTERFACE_ID,
+    RAW_STORE_SERVICE_INTERFACE_REVISION, RAW_STORE_SERVICE_MAX_CHUNK_BYTES,
+    RAW_STORE_SERVICE_MAX_OBJECT_BYTES, RAW_STORE_SERVICE_OPERATION_SET_ID,
 };
 #[cfg(feature = "boot-handoff")]
 use crate::{
@@ -55,6 +65,7 @@ pub const C3_PM_ROOT_INDEX: u32 = 0;
 pub const C3_MM_ROOT_INDEX: u32 = 1;
 pub const C3_BLOCK_DRIVER_ROOT_INDEX: u32 = 2;
 pub const C3_RNG_DRIVER_ROOT_INDEX: u32 = 3;
+pub const C3_RAW_STORE_ROOT_INDEX: u32 = 4;
 
 /// Canonical runtime-semantic target profile used by the current Native RV64 SYSTEM roots.
 /// The raw JSON target file and compiler invocation belong to build provenance; this identifier
@@ -85,6 +96,12 @@ pub const RNG_DRIVER_ENTRY_CONTRACT_ID: EntryContractId =
     match EntryContractId::new(*b"SOS.RNG.BOOT.v1!") {
         Some(value) => value,
         None => panic!("the rng-driver EntryContract identifier must be non-zero"),
+    };
+
+pub const RAW_STORE_ENTRY_CONTRACT_ID: EntryContractId =
+    match EntryContractId::new(*b"SOS.RAW.BOOT.v1!") {
+        Some(value) => value,
+        None => panic!("the raw-store EntryContract identifier must be non-zero"),
     };
 
 pub const PM_PROCESS_SELF_SLOT: u32 = 0;
@@ -187,6 +204,30 @@ pub const RNG_DRIVER_MEMORY_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
 pub const RNG_DRIVER_RECEIVE_WINDOW_TICKS: u64 = 1_000_000;
 pub const RNG_DRIVER_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
 
+pub const RAW_STORE_PROCESS_SELF_SLOT: u32 = 0;
+pub const RAW_STORE_SERVICE_ENDPOINT_SLOT: u32 = 1;
+pub const RAW_STORE_BOOT_CLOCK_SLOT: u32 = 2;
+pub const RAW_STORE_BLOCK_ENDPOINT_SLOT: u32 = 3;
+pub const RAW_STORE_MEMORY_ENDPOINT_SLOT: u32 = 4;
+pub const RAW_STORE_INITIAL_HANDLE_COUNT: usize = 5;
+pub const RAW_STORE_SERVICE_PROVIDER_RIGHTS: u64 =
+    ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE;
+pub const RAW_STORE_BLOCK_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
+pub const RAW_STORE_MEMORY_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
+pub const RAW_STORE_RECEIVE_WINDOW_TICKS: u64 = 1_000_000;
+pub const RAW_STORE_REQUEST_WINDOW_TICKS: u64 = 1_000_000;
+pub const RAW_STORE_BLOCK_BUFFER_PAGE_COUNT: u32 = 1;
+pub const RAW_STORE_BLOCK_READ_PROFILE_KEY: BulkBufferProfileKey =
+    match BulkBufferProfileKey::new(1) {
+        Some(value) => value,
+        None => panic!("the raw-store block-read profile key must be non-zero"),
+    };
+pub const RAW_STORE_BLOCK_WRITE_PROFILE_KEY: BulkBufferProfileKey =
+    match BulkBufferProfileKey::new(2) {
+        Some(value) => value,
+        None => panic!("the raw-store block-write profile key must be non-zero"),
+    };
+
 pub const PM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator ReadyContract v1\0";
 pub const PM_FAILURE_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator Failure v1\0";
 pub const MM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry ReadyContract v4\0";
@@ -197,6 +238,9 @@ pub const BLOCK_DRIVER_FAILURE_DOMAIN: &[u8] = b"ScriptOS VirtIO Block Driver Fa
 pub const RNG_DRIVER_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS VirtIO RNG Driver ReadyContract v1\0";
 pub const RNG_DRIVER_FAILURE_DOMAIN: &[u8] = b"ScriptOS VirtIO RNG Driver Failure v1\0";
+pub const RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] =
+    b"ScriptOS Persistent RawStore ReadyContract v1\0";
+pub const RAW_STORE_FAILURE_DOMAIN: &[u8] = b"ScriptOS Persistent RawStore Failure v1\0";
 
 pub const fn pm_process_self_handle() -> RawHandle {
     match RawHandle::new(
@@ -397,6 +441,61 @@ pub const fn rng_driver_memory_endpoint_handle() -> RawHandle {
     }
 }
 
+pub const fn raw_store_process_self_handle() -> RawHandle {
+    match RawHandle::new(
+        RAW_STORE_PROCESS_SELF_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Process,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical raw-store ProcessSelf handle must be representable"),
+    }
+}
+
+pub const fn raw_store_service_endpoint_handle() -> RawHandle {
+    match RawHandle::new(
+        RAW_STORE_SERVICE_ENDPOINT_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Endpoint,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical raw-store provider Endpoint must be representable"),
+    }
+}
+
+pub const fn raw_store_boot_clock_handle() -> RawHandle {
+    match RawHandle::new(
+        RAW_STORE_BOOT_CLOCK_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Clock,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical raw-store Clock handle must be representable"),
+    }
+}
+
+pub const fn raw_store_block_endpoint_handle() -> RawHandle {
+    match RawHandle::new(
+        RAW_STORE_BLOCK_ENDPOINT_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Endpoint,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical raw-store block client must be representable"),
+    }
+}
+
+pub const fn raw_store_memory_endpoint_handle() -> RawHandle {
+    match RawHandle::new(
+        RAW_STORE_MEMORY_ENDPOINT_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Endpoint,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical raw-store SystemMemory client must be representable"),
+    }
+}
+
 #[cfg(feature = "boot-handoff")]
 pub fn pm_ready_contract_digest() -> [u8; 32] {
     *blake3::hash(PM_READY_CONTRACT_DOMAIN).as_bytes()
@@ -592,6 +691,83 @@ pub fn rng_driver_failure_digest(stage: u32, status: u32) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
+#[cfg(feature = "boot-handoff")]
+pub fn raw_store_ready_contract_digest() -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(RAW_STORE_READY_CONTRACT_DOMAIN);
+    for handle in [
+        raw_store_process_self_handle(),
+        raw_store_service_endpoint_handle(),
+        raw_store_boot_clock_handle(),
+        raw_store_block_endpoint_handle(),
+        raw_store_memory_endpoint_handle(),
+    ] {
+        hasher.update(&handle.raw().to_le_bytes());
+    }
+    hasher.update(&RAW_STORE_SERVICE_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&RAW_STORE_SERVICE_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&RAW_STORE_SERVICE_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&RAW_STORE_SERVICE_OPERATION_SET_ID.to_le_bytes());
+    for operation in [
+        RAW_STORE_OPERATION_DESCRIBE_SESSION,
+        RAW_STORE_OPERATION_READ_OBJECT_RANGE,
+        RAW_STORE_OPERATION_READ_REF,
+        RAW_STORE_OPERATION_DESCRIBE_CAPACITY,
+        RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
+        RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK,
+        RAW_STORE_OPERATION_COMMIT_OBJECT_PUT,
+        RAW_STORE_OPERATION_ABORT_OBJECT_PUT,
+        RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
+    ] {
+        hasher.update(&operation.0.to_le_bytes());
+    }
+    hasher.update(&RAW_STORE_SERVICE_MAX_OBJECT_BYTES.to_le_bytes());
+    hasher.update(&RAW_STORE_SERVICE_MAX_CHUNK_BYTES.to_le_bytes());
+    hasher.update(&RAW_STORE_SERVICE_PROVIDER_RIGHTS.to_le_bytes());
+    hasher.update(&RAW_STORE_RECEIVE_WINDOW_TICKS.to_le_bytes());
+    hasher.update(&BLOCK_SERVICE_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&BLOCK_SERVICE_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&BLOCK_SERVICE_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&BLOCK_SERVICE_OPERATION_SET_ID.to_le_bytes());
+    for operation in [
+        BLOCK_SERVICE_OPERATION_READ,
+        BLOCK_SERVICE_OPERATION_WRITE,
+        BLOCK_SERVICE_OPERATION_FLUSH,
+        BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE,
+    ] {
+        hasher.update(&operation.0.to_le_bytes());
+    }
+    hasher.update(&RAW_STORE_BLOCK_CLIENT_RIGHTS.to_le_bytes());
+    hasher.update(&MM_SYSTEM_MEMORY_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&MM_SYSTEM_MEMORY_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&MM_SYSTEM_MEMORY_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&MM_SYSTEM_MEMORY_OPERATION_SET_ID.to_le_bytes());
+    hasher.update(
+        &MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+            .0
+            .to_le_bytes(),
+    );
+    hasher.update(&RAW_STORE_MEMORY_CLIENT_RIGHTS.to_le_bytes());
+    hasher.update(&RAW_STORE_REQUEST_WINDOW_TICKS.to_le_bytes());
+    hasher.update(&RAW_STORE_BLOCK_READ_PROFILE_KEY.raw().to_le_bytes());
+    hasher.update(&RAW_STORE_BLOCK_WRITE_PROFILE_KEY.raw().to_le_bytes());
+    hasher.update(&RAW_STORE_BLOCK_BUFFER_PAGE_COUNT.to_le_bytes());
+    hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&CLOCK_RIGHT_READ_NOW.to_le_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn raw_store_failure_digest(stage: u32, status: u32) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(RAW_STORE_FAILURE_DOMAIN);
+    hasher.update(&stage.to_le_bytes());
+    hasher.update(&status.to_le_bytes());
+    *hasher.finalize().as_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -690,6 +866,14 @@ mod tests {
         assert_ne!(rng_ready, block_ready);
         assert_ne!(rng_failure, block_failure);
         assert_ne!(rng_failure, rng_driver_failure_digest(1, 3));
+
+        let raw_store_ready = raw_store_ready_contract_digest();
+        let raw_store_failure = raw_store_failure_digest(1, 2);
+        assert_ne!(raw_store_ready, [0; 32]);
+        assert_ne!(raw_store_failure, [0; 32]);
+        assert_ne!(raw_store_ready, rng_ready);
+        assert_ne!(raw_store_failure, rng_failure);
+        assert_ne!(raw_store_failure, raw_store_failure_digest(1, 3));
     }
 
     #[test]
@@ -745,5 +929,27 @@ mod tests {
         assert_eq!(RNG_DRIVER_REQUIRED_FEATURES, 1 << 32);
         assert_eq!(RNG_DRIVER_FORBIDDEN_FEATURES, 0);
         assert_eq!(RNG_DRIVER_DEVICE_RIGHTS, DEVICE_KNOWN_RIGHTS);
+    }
+
+    #[test]
+    fn raw_store_initial_handles_are_dense_exact_and_fresh() {
+        let handles = [
+            (raw_store_process_self_handle(), HandleType::Process),
+            (raw_store_service_endpoint_handle(), HandleType::Endpoint),
+            (raw_store_boot_clock_handle(), HandleType::Clock),
+            (raw_store_block_endpoint_handle(), HandleType::Endpoint),
+            (raw_store_memory_endpoint_handle(), HandleType::Endpoint),
+        ];
+        assert_eq!(handles.len(), RAW_STORE_INITIAL_HANDLE_COUNT);
+        for (slot, (handle, expected_kind)) in handles.into_iter().enumerate() {
+            let parts = handle.decode().unwrap();
+            assert_eq!(parts.slot, slot as u32);
+            assert_eq!(parts.generation, BOOT_INITIAL_HANDLE_GENERATION);
+            assert_eq!(parts.kind, expected_kind);
+        }
+        assert_eq!(C3_RAW_STORE_ROOT_INDEX, 4);
+        assert_eq!(RAW_STORE_BLOCK_READ_PROFILE_KEY.raw(), 1);
+        assert_eq!(RAW_STORE_BLOCK_WRITE_PROFILE_KEY.raw(), 2);
+        assert_eq!(RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, 1);
     }
 }
