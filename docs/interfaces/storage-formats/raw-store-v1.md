@@ -392,8 +392,8 @@ current-only，二者都写一次性merged位防重放；existing header的creat
 generation。merge closure绑定两侧root及current/existing/new计数，并与ledger逐项对账。
 
 只有无transaction、无业务root的formatter generation 1可以在这一阶段完成physical closure；普通
-generation现已闭合current/base tree及object record并集，仍必须等待segment-header写集归类、ref/receipt
-语义关系与write-set exact diff进入同一ledger。
+generation现已闭合current/base tree及object record并集，并能从同一ledger重建segment-header、tree与new
+record的canonical write-set；仍必须等待ref/receipt语义关系进入同一closure。
 
 write-set exact diff复用physical ledger的天然offset顺序，不分配第二份manifest。逐segment先判断本generation
 新header，再按slot扫描`current && !base`：tree page重读并按role复验digest；new ObjectRecord重读header，
@@ -402,6 +402,13 @@ header digest与其payload digest表依次提供连续record pairs，payload内�
 current Object root逐项有界lookup证明存在；ObjectPut/RefCAS的selected transaction还须在current Receipt
 tree命中exact `(domain, operation_id, request_digest, kind, current anchor generation)`。这些关系门和每段
 `observed_live_pages == expected_live_pages`全部完成前，不得签发普通generation physical closure。
+
+共享核心的write-set rescan现已实现：构造时先要求全部tree/object/merge closure与逐段live exact成立；扫描
+按segment/slot天然顺序推进，新header直接消费inventory digest，tree请求必须重读exact kind/offset/generation，
+new record只重读header并原子消费其header/payload digest序列。请求失败不推进游标，record剩余count不足时不
+部分更新hash；完整扫描后仍由transaction内的count/digest作最终相等门。其输出只是后续关系门可消费的
+authority-free closure，并绑定store id、anchor generation及exact transaction offset/page digest，不是
+mount Ready。
 
 cleaning必须先把所有reachable内容复制并建立新roots；新anchor durable后，后续独立transaction才能把
 旧segment转Free。任何root/transaction/reader仍引用旧offset时都不能重用。M1允许只实现分配轮转而不实现

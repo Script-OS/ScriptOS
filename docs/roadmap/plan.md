@@ -3243,11 +3243,12 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   绑定strict header并原子登记header/payload slots为ObjectRecord/current；current tree关闭且entry/header
   计数全等才关闭current-record阶段，payload内容保留按需验证。第四切片已用至多两张leaf、16 KiB固定scratch
   对current/base Object entry做线性merge；exact既有record补base位，new保持current-only，base-only不计live，
-  merged位和三类计数拒绝跳过/重放。formatter generation 1可完成physical-page closure；下一切片闭合
-  segment-header写集归类、Ref/Object悬空关系、Receipt/transaction语义关系与canonical write-set exact diff。
-  最终写集不增manifest：按ledger天然offset顺序扫描新header、current-only tree及new record，object payload
-  digest由header表提供；Ref用current Object root逐项有界lookup，业务transaction用current Receipt exact
-  lookup，最后逐段live count全等才签发普通generation physical closure。
+  merged位和三类计数拒绝跳过/重放。第五切片已从这个完成态ledger按物理offset重建canonical write-set：
+  新segment header消费inventory digest，current-only tree按exact kind/offset/generation重读，new record只重读
+  header并从认证digest表原子加入payload pairs；不增manifest、不读取payload内容，错误request与count不足均
+  零推进，最终仍与selected transaction count/digest全等。formatter generation 1可完成physical-page closure；
+  下一切片闭合Ref/Object悬空关系与Receipt/transaction exact关系，随后才把write-set closure和逐段live exact
+  联合成普通generation physical closure。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

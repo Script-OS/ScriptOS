@@ -296,8 +296,8 @@ existing。两个root pair全等时利用immutable COW事实，只走current一�
 的slot带一次性merged位：new保持current-only，existing在不增加live count的情况下补base位；重复merge、
 跳过record后用别的new record重放、existing header的created generation晚于base generation都会失败。
 object merge closure最后逐项核对current总数、new/existing计数、两侧tree closure与全部current-record登记。
-至此current/base object物理集合已经闭合；剩余门是segment header归类、ref/receipt语义关系及canonical
-write-set exact diff，所以仍不能发布一般mount Ready。
+至此current/base object物理集合已经闭合；剩余门是canonical write-set重建以及ref/receipt语义关系，
+所以仍不能发布一般mount Ready。
 
 write-set闭合不再引入第二个容量相关manifest。physical ledger的segment/slot数组本身已经按物理offset
 全序排列；object merge完成后，mount从segment 0开始只读扫描一次：`activated_anchor_generation ==
@@ -307,6 +307,14 @@ header pair本身入流，其后payload pair直接取header内已认证的digest
 anchor、base-only tree与existing record全部跳过。由此产生的pair天然严格offset升序，可直接输入既有
 `RawStoreWriteSetVerifier`并与transaction count/digest全等比较；任何ledger声称应出现但无法按role重建的
 pair，或transaction夹带ledger未标记的pair，都使mount失败。
+
+共享核心现已实现这条唯一重建路径。verifier只接受已经关闭current/base四棵tree、current object records、
+object merge且逐segment `observed_live == expected_live`的同一physical ledger；新segment header由已核验
+inventory直接入流，tree page要求按ledger给出的exact offset/kind/generation重读，new ObjectRecord则只
+请求header并从其认证digest表原子加入整段record。错误page不消费pending request，record page count超过
+transaction剩余额度时也不会留下半段hash状态。扫描完整结束且既有write-set verifier的count/digest同时
+相等后，只产生绑定store id、anchor generation、selected transaction offset/page digest和write-set
+count/digest的中间closure；它不是mount Ready，也不能绕过后续Ref/Object与Receipt/transaction关系门。
 
 ref/receipt也不建立全量反向索引。current Ref leaf逐entry用current Object root执行有界B+tree lookup，证明
 RawObjectId存在；这是固定深度scratch、最坏`O(ref_count * tree_height)`的M1选择，后续缓存只能优化I/O，
@@ -326,8 +334,9 @@ payload digest和末页zero tail，最后只对真实payload bytes复算RawObjec
 泄露部分对象字节。
 
 上述header/record verifier现已进入共享格式核心并保持失败零推进；它返回绑定header offset/digest、segment
-generation、object id、actual payload/page count与created generation的data fact。object tree、allocation tree
-和transaction write-set尚未联合消费该fact，因此当前实现仍不能发布对象可读或mount Ready。
+generation、object id、actual payload/page count与created generation的data fact。mount physical ledger已经
+把Object entry、header record slots及transaction write-set联合起来，但Ref/Object和Receipt/transaction
+关系仍未闭合，因此当前实现仍不能发布对象可读或mount Ready。
 
 object/ref/receipt/index page均按domain与record计费。immutable object可被多个domain ref共享，但物理
 bytes只计一次SYSTEM object pool；各domain另计logical retained reference。用户UI的system/others/own
