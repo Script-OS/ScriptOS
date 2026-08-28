@@ -502,11 +502,33 @@ fn verify_formatter_file(
     authored_tree.finish()?;
     let proposed_selection = select_newest_anchor(&anchor_a, plan.inactive_anchor_page(), geometry)
         .map_err(RawStoreImageBuildError::InvalidAnchorSelection)?;
-    bind_selected_raw_store_transaction(
+    let selected = bind_selected_raw_store_transaction(
         proposed_selection,
         plan.inactive_anchor_page(),
         plan.transaction_page(),
     )?;
+    let selected_anchor = selected.anchor();
+    let transaction = selected.transaction();
+    let transaction_offset = transaction.self_offset();
+    let transaction_digest = transaction.page_digest();
+    let write_set_page_count = transaction.write_set_page_count();
+    let write_set_digest = transaction.write_set_digest();
+    // This host verifier does not claim device durability or Ready. It consumes the pure plan only
+    // to exercise the same linear owner promotion over both single- and multi-leaf formatter
+    // fixtures, then drops the authority-free result.
+    let promoted = plan.promote_after_durable()?;
+    let promoted_closure = promoted.physical_closure();
+    if promoted.anchor() != selected_anchor
+        || promoted_closure.anchor_generation() != selected_anchor.anchor_generation
+        || promoted_closure.transaction_offset() != transaction_offset
+        || promoted_closure.transaction_digest() != transaction_digest
+        || promoted_closure.write_set_page_count() != write_set_page_count
+        || promoted_closure.write_set_digest() != write_set_digest
+    {
+        return Err(RawStoreImageBuildError::InvalidFormat(
+            RawStoreFormatError::PhysicalPageClaimMismatch,
+        ));
+    }
     Ok(())
 }
 

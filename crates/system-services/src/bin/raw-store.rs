@@ -4,9 +4,10 @@
 //! buffers from SYSTEM MM, then drives anchor, reserved-prefix, allocation, transaction,
 //! current/base object, Ref and Receipt admission through the authorized block Endpoint and the
 //! shared physical ledger through canonical write-set replay, final physical closure and the
-//! two-Flush BootSession commit. It deliberately publishes a typed boot failure until the durable
-//! proposed generation is promoted into the long-lived service owner; neither the base physical
-//! closure nor the authoring plan alone is mount readiness.
+//! two-Flush BootSession commit and linear in-memory promotion to the exact durable generation. It
+//! deliberately publishes a typed boot failure until that owner is installed in the long-lived
+//! service runtime; neither a durable anchor nor the authority-free promoted owner alone is mount
+//! readiness.
 
 #![cfg_attr(target_os = "scriptos", no_std)]
 #![cfg_attr(target_os = "scriptos", no_main)]
@@ -378,8 +379,14 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
         )
     });
     commit_boot_session(geometry, write_buffer, &plan);
+    let _mounted = plan.promote_after_durable().unwrap_or_else(|_| {
+        fail_before_ready(
+            RawStoreBootstrapFailureStage::OwnerPromotion,
+            KernelStatus::InvalidDescriptor,
+        )
+    });
     fail_before_ready(
-        RawStoreBootstrapFailureStage::MountClosureUnavailable,
+        RawStoreBootstrapFailureStage::ServiceUnavailable,
         KernelStatus::UnsupportedOperation,
     )
 }

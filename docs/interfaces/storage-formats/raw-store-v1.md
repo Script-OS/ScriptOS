@@ -76,8 +76,14 @@ authority-free physical closure；BootSession authoring也已只能从这个owne
 generation、root pair、页清单或request digest，只能提供有界Allocation-page metadata scratch。共享核心按
 base session唯一选择Open或RecoverOpen，checked生成下一generation/session facts，重写完整Allocation COW
 tree并导出严格offset升序的write-set页、独立transaction页和exact inactive-anchor页。该计划仍不产生I/O、
-service或mount Ready authority。正式root现已按该三段接口执行真实Write及两次Flush；第二次Flush后仍须把
-proposed generation的exact ledger晋升为service owner，完成前继续typed fail且不得发布Ready。
+service或mount Ready authority。计划线性消费base `RawStoreAdmittedGeneration`，因此调用方不能一边保留
+旧owner、一边提交下一代。正式root现已按该三段接口执行真实Write及两次Flush；第二次Flush成功后才在
+private trusted edge消费整个计划，以两遍校验/提交把同一segment ledger原地晋升为proposed generation并
+返回新的`RawStoreAdmittedGeneration`。第一遍闭合proposed anchor、transaction、write-set数量、逐segment
+fact/claim及live/charged总量，第二遍只提交已经证明不会失败的同一组更新；任何校验错误都会消费plan并由
+唯一ledger owner的析构清空完整scratch，不能泄露base owner或half-promoted owner。这个晋升方法本身仍不
+执行也不证明I/O，只有正式root的第二次Flush success分支可以调用。promoted owner仍是authority-free data
+owner，不是Endpoint或Ready authority；安装长期service runtime以前继续typed fail且不得发布Ready。
 
 ## 3. Page digest与pointer
 
@@ -310,9 +316,11 @@ mount时若旧anchor页已损坏，可使用transaction内受当前anchor引用�
 client retry规则也是格式提交的一部分：QueueExhausted/Cancelled只有在provider已证明没有设备效果时才可
 重试exact同一请求；CompletionUnknown、Flush unknown、device error、非规范reply或无法关闭的已启动调用
 都必须停止本次root，保留可由下一次mount选择/判定的介质事实。不得通过重新生成operation id、request
-digest、目标anchor或COW页把unknown completion解释成“新尝试”。第二次Flush成功只证明磁盘提交；内存
-service owner还必须绑定同一proposed anchor、Allocation facts和durable执行结果，不能继续持有base ledger
-却宣称新generation Ready。
+digest、目标anchor或COW页把unknown completion解释成“新尝试”。第二次Flush成功只证明磁盘提交；随后
+只能由持有同一线性plan的trusted root把base ledger原地晋升，晋升结果必须绑定同一proposed anchor、
+transaction、Allocation facts与逐segment page claims。旧owner已经被plan消费，晋升失败又会scrub唯一
+ledger，所以不会出现两个generation owner并存。即使晋升成功，仍必须把这个owner装入长期service state并
+完成Ready联合门，不能把authority-free owner直接当成已发布服务。
 
 ## 7. Session与capacity mutation
 

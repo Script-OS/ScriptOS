@@ -188,11 +188,17 @@ reply、snapshot/invocation关闭不确定或其他kernel错误均在当前阶�
 request digest。若control snapshot关闭失败但Invocation已经创建，root会先等待、TakeResult并关闭该
 Invocation，再报告失败，不能丢弃一个可能产生设备效果的调用。
 
-第二次Flush成功目前仍以`MountClosureUnavailable`提交typed failure：磁盘上的新BootSession已经durable，
-但generation-local physical ledger仍描述base，尚未由同一线性化点晋升成可长期持有的proposed service
-owner。此时不得把authoring plan、旧owner或“Flush调用返回过”单独当成mount Ready。下一切片必须先让
-trusted commit executor原子产生proposed owner（或以等价强度重新验证新generation），再发布Ready并进入
-service循环；不能让每次root重启都只追加RecoverOpen而永远不提供服务。
+BootSession计划现在会线性消费base owner。第二次Flush成功后，正式root才在private trusted edge消费整个
+计划并原地晋升同一physical ledger：先完整预检proposed anchor/transaction/write-set、每段header/state/
+claim和live/charged总量，再把已经证明不会失败的结果提交回唯一ledger，最后返回绑定新generation的
+`RawStoreAdmittedGeneration`。所以旧owner不会在plan旁边继续存活；预检或提交错误会drop计划并清零完整
+segment scratch，也不会留下half-promoted owner。需要注意，`promote_after_durable`本身仍是authority-free
+机制，它不知道Flush是否真实发生，只有root的第二次Flush typed success控制流提供这个时序事实。
+
+当前entry在owner晋升后仍以`ServiceUnavailable`提交typed failure：磁盘generation和内存owner已经一致，
+但这个owner还没有装入长期服务状态，也没有完成Ready publication。此时不得把promoted owner直接当成
+Endpoint或mount Ready。下一切片只负责把它交给最小只读runtime、完成Ready并进入receive/reply循环；不能
+重新读取全盘建立第二owner，也不能让每次root重启都只追加RecoverOpen而永远不提供服务。
 
 ### 5.1 只读操作
 
@@ -490,8 +496,9 @@ anchor/transaction、全部current/base tree closure、Object record/merge、Ref
 关系门，以及write-set closure内的store id、anchor generation、transaction offset/page digest、page count/
 digest；随后逐segment要求inventory存在且`observed_live == expected_live`，并把checked charged-page总和换算
 为bytes与anchor `charged_bytes`全等。成功owner中的closure同时携带store id、generation、exact transaction
-pair、exact write-set pair和live/charge总量；owner继续持有ledger，直到下一代COW提交、失败回滚或service
-teardown才由析构清空caller scratch。generation 1沿同一fact shape使用全零transaction/write-set pair，但
+pair、exact write-set pair和live/charge总量；owner继续持有ledger，下一代COW计划必须线性消费它，并在
+durable commit后原地返回新代owner。计划失败、回滚或service teardown才由析构清空caller scratch。
+generation 1沿同一fact shape使用全零transaction/write-set pair，但
 只能走独立formatter finish门。两条路径都不拥有I/O、Endpoint或mount Ready authority，上层不得用
 “physical closure已完成”跳过BootSession恢复与真实block transport。
 

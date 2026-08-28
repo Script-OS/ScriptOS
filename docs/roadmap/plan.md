@@ -3319,9 +3319,19 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   Flush是唯一磁盘线性化点。只有provider明确QueueExhausted/Cancelled才重试，CompletionUnknown及所有其他
   不确定终结均fail closed；若descriptor snapshot关闭失败但Invocation已创建，仍先settle/TakeResult/Close
   该调用，禁止遗失可能的设备效果。正式Native package保持零重定位和mapping 3/4，镜像增至552960 bytes，
-  formal host/cross/ELF/debt门通过。当前第二次Flush后仍刻意报告`MountClosureUnavailable`：base ledger尚未
+  formal host/cross/ELF/debt门通过。第二十切片结束时在第二次Flush后仍刻意报告
+  `MountClosureUnavailable`：base ledger尚未
   原子晋升为proposed service owner，所以下一切片必须先闭合这一内存线性化点，再发布Ready/进入只读服务；
-  不得直接拿旧owner或authoring plan冒充mounted generation。
+  不得直接拿旧owner或authoring plan冒充mounted generation。第二十一切片已经闭合该内存线性化点：
+  `RawStoreAdmittedGeneration`被BootSession plan线性消费，不能在提交侧保留第二个base owner；第二次Flush
+  typed success以后，root才消费plan并对proposed anchor/transaction/write-set与逐segment fact/claims执行
+  完整预检，随后原地更新同一ledger并返回新generation owner。错误路径消费唯一owner并scrub完整scratch，
+  不会留下half-promoted ledger；成功路径的live/charged、current/base tree和active anchor转换已有Open与
+  RecoverOpen host test，且额外覆盖损坏transaction导致的失败原子清理；离线formatter verifier也在16/64
+  MiB单leaf/多leaf镜像上消费同一纯晋升算法并重核anchor/transaction/write-set identity。该纯方法不证明
+  I/O，正式调用位置仍被锁在第二次Flush之后。formal host/cross/ELF/debt门通过，Native package为561152
+  bytes，mapping仍为`3,4`。当前production只剩长期service state与Ready发布未闭合，因此晋升成功后改为
+  typed `ServiceUnavailable`，下一切片不得重建第二套mount owner，只能消费这个owner进入最小只读循环。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
