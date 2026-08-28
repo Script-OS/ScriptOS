@@ -1,0 +1,257 @@
+//! Physical storage for one production runtime authority graph.
+//!
+//! This module owns the aggregate type and its in-place initialization protocol. A booted kernel
+//! artifact may instantiate it exactly once. Process/Thread/HandleTable truth remains in the
+//! artifact-specific publication implementation because publication must project exact scheduler
+//! slots without manufacturing an overlapping table borrow.
+//!
+//! The aggregate deliberately exposes no whole-owner reference and no safe constructor. Kernel
+//! entry/trap code may only project one exact field through the unsafe raw-pointer functions below
+//! while holding its single runtime mutation gate. The separate legacy and formal kernel artifacts
+//! are mutually exclusive boot products; they may each instantiate this type during the C7
+//! migration, but no artifact may contain two live instances or a runtime selector between them.
+
+use core::mem::MaybeUninit;
+
+use shared::{
+    boot_bundle::MAX_BOOT_ROOTS,
+    boot_root::MAX_BOOT_ENDPOINT_QUEUE_UNITS,
+    kernel_abi::{MAX_WAIT_SPECS, PROCESS_CONTROL_BUFFER_MAX_BYTES},
+};
+
+use crate::{
+    boot_generation_ledger::{BootGenerationLedger, BOOT_GENERATION_POLICY_SETS},
+    capability::MAX_HANDLES_PER_PROCESS,
+    endpoint::{EndpointArena, PublicationPermitArena},
+    invocation::InvocationArena,
+    lifecycle::{ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority},
+    objects::ObjectAuthority,
+    reply::ReplyArena,
+    vm,
+    wait::WaitCore,
+    MemoryControlAuthority, ProductionBootGenerationState, ProductionResidentPageState,
+};
+
+/// Current C3 production build profile.
+///
+/// These values are bounded kernel-image capacities, not Native ABI promises and not a fixed root
+/// topology. Generation admission must reject any complete graph which does not fit them.
+pub const PRODUCTION_PROCESS_SLOTS: usize = 14;
+pub const PRODUCTION_THREAD_SLOTS: usize = 32;
+pub const PRODUCTION_ENDPOINTS: usize = BOOT_GENERATION_POLICY_SETS;
+pub const PRODUCTION_ENDPOINT_QUEUE_UNITS: usize = MAX_BOOT_ENDPOINT_QUEUE_UNITS as usize;
+pub const PRODUCTION_INVOCATIONS_PER_THREAD: usize = 2;
+pub const PRODUCTION_INVOCATIONS: usize =
+    PRODUCTION_THREAD_SLOTS * PRODUCTION_INVOCATIONS_PER_THREAD;
+pub const PRODUCTION_REPLIES: usize = PRODUCTION_INVOCATIONS;
+pub const PRODUCTION_PUBLICATION_PERMITS: usize = PRODUCTION_ENDPOINTS;
+pub const PRODUCTION_BUFFERS: usize = PRODUCTION_PROCESS_SLOTS * 2;
+pub const PRODUCTION_CONTROL_BUFFER_BYTES: usize = PROCESS_CONTROL_BUFFER_MAX_BYTES as usize;
+pub const PRODUCTION_DEVICES: usize = 4;
+pub const PRODUCTION_DEVICE_ATTACHMENTS: usize = 16;
+pub const PRODUCTION_WAIT_SOURCES: usize =
+    PRODUCTION_ENDPOINTS + PRODUCTION_INVOCATIONS + MAX_BOOT_ROOTS + PRODUCTION_DEVICES;
+pub const PRODUCTION_WAIT_REGISTRATIONS: usize = PRODUCTION_THREAD_SLOTS * MAX_WAIT_SPECS as usize;
+
+pub type ProductionWaitCore =
+    WaitCore<PRODUCTION_THREAD_SLOTS, PRODUCTION_WAIT_SOURCES, PRODUCTION_WAIT_REGISTRATIONS>;
+pub type ProductionObjects = ObjectAuthority<
+    PRODUCTION_BUFFERS,
+    PRODUCTION_CONTROL_BUFFER_BYTES,
+    PRODUCTION_DEVICES,
+    PRODUCTION_DEVICE_ATTACHMENTS,
+>;
+pub type ProductionEndpoints = EndpointArena<PRODUCTION_ENDPOINTS, PRODUCTION_ENDPOINT_QUEUE_UNITS>;
+pub type ProductionInvocations = InvocationArena<PRODUCTION_INVOCATIONS>;
+pub type ProductionReplies = ReplyArena<PRODUCTION_REPLIES>;
+pub type ProductionPublicationPermits = PublicationPermitArena<PRODUCTION_PUBLICATION_PERMITS>;
+pub type ProductionLifeAuthority<PUB> = StartCommitAuthority<
+    PRODUCTION_PROCESS_SLOTS,
+    PRODUCTION_THREAD_SLOTS,
+    PRODUCTION_PROCESS_SLOTS,
+    MAX_HANDLES_PER_PROCESS,
+    PRODUCTION_PROCESS_SLOTS,
+    4,
+    PUB,
+    { vm::PRODUCTION_VM_POOL_PAGES },
+>;
+
+/// The sole production runtime owner instantiated by one kernel artifact.
+///
+/// `PUB` is the artifact's exact Process/Thread publication boundary. It is owned transitively by
+/// `lifecycle`; the production tables themselves remain outside this aggregate so publication can
+/// project exact disjoint slots while a caller HandleTable is borrowed.
+pub struct ProductionRuntimeAuthority<PUB>
+where
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+{
+    lifecycle: ProductionLifeAuthority<PUB>,
+    boot_generation: BootGenerationLedger,
+    boot: ProductionBootGenerationState,
+    resident: ProductionResidentPageState,
+    waits: ProductionWaitCore,
+    objects: ProductionObjects,
+    memory_control: MemoryControlAuthority,
+    endpoints: ProductionEndpoints,
+    invocations: ProductionInvocations,
+    replies: ProductionReplies,
+    publication_permits: ProductionPublicationPermits,
+}
+
+impl<PUB> ProductionRuntimeAuthority<PUB>
+where
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+{
+    /// Construct the complete aggregate directly in its final static storage.
+    ///
+    /// # Safety
+    ///
+    /// `target` must identify one aligned, uninitialized, uniquely owned slot which remains live
+    /// for the kernel incarnation. No trap, scheduler or authority projection may run until this
+    /// method returns. It must be called at most once for that slot.
+    pub unsafe fn init_in_place(target: *mut Self, publication: PUB) {
+        // SAFETY: guaranteed by the caller. Every field is written exactly once and the aggregate
+        // is published only after the final write returns.
+        unsafe {
+            ProductionLifeAuthority::<PUB>::init_into(
+                &mut *core::ptr::addr_of_mut!((*target).lifecycle)
+                    .cast::<MaybeUninit<ProductionLifeAuthority<PUB>>>(),
+                publication,
+            );
+            core::ptr::addr_of_mut!((*target).boot_generation).write(BootGenerationLedger::new());
+            ProductionBootGenerationState::init_in_place(
+                &mut *core::ptr::addr_of_mut!((*target).boot)
+                    .cast::<MaybeUninit<ProductionBootGenerationState>>(),
+            );
+            ProductionResidentPageState::init_in_place(
+                &mut *core::ptr::addr_of_mut!((*target).resident)
+                    .cast::<MaybeUninit<ProductionResidentPageState>>(),
+            );
+            core::ptr::addr_of_mut!((*target).waits).write(ProductionWaitCore::new());
+            core::ptr::addr_of_mut!((*target).objects).write(ProductionObjects::new());
+            core::ptr::addr_of_mut!((*target).memory_control).write(MemoryControlAuthority::new());
+            core::ptr::addr_of_mut!((*target).endpoints).write(ProductionEndpoints::new());
+            core::ptr::addr_of_mut!((*target).invocations).write(ProductionInvocations::new());
+            core::ptr::addr_of_mut!((*target).replies).write(ProductionReplies::new());
+            core::ptr::addr_of_mut!((*target).publication_permits)
+                .write(ProductionPublicationPermits::new());
+        }
+    }
+
+    /// # Safety
+    /// Caller must hold the artifact's unique runtime gate and uphold aliasing for this exact
+    /// field projection.
+    pub unsafe fn lifecycle_ptr(target: *mut Self) -> *mut ProductionLifeAuthority<PUB> {
+        // SAFETY: the caller guarantees `target` points to the initialized aggregate.
+        unsafe { core::ptr::addr_of_mut!((*target).lifecycle) }
+    }
+
+    /// # Safety
+    /// Same contract as [`Self::lifecycle_ptr`].
+    pub unsafe fn boot_generation_ptr(target: *mut Self) -> *mut BootGenerationLedger {
+        unsafe { core::ptr::addr_of_mut!((*target).boot_generation) }
+    }
+
+    /// # Safety
+    /// Same contract as [`Self::lifecycle_ptr`].
+    pub unsafe fn boot_ptr(target: *mut Self) -> *mut ProductionBootGenerationState {
+        unsafe { core::ptr::addr_of_mut!((*target).boot) }
+    }
+
+    /// # Safety
+    /// Same contract as [`Self::lifecycle_ptr`].
+    pub unsafe fn resident_ptr(target: *mut Self) -> *mut ProductionResidentPageState {
+        unsafe { core::ptr::addr_of_mut!((*target).resident) }
+    }
+
+    /// # Safety
+    /// Same contract as [`Self::lifecycle_ptr`].
+    pub unsafe fn waits_ptr(target: *mut Self) -> *mut ProductionWaitCore {
+        unsafe { core::ptr::addr_of_mut!((*target).waits) }
+    }
+
+    /// # Safety
+    /// Same contract as [`Self::lifecycle_ptr`].
+    pub unsafe fn objects_ptr(target: *mut Self) -> *mut ProductionObjects {
+        unsafe { core::ptr::addr_of_mut!((*target).objects) }
+    }
+
+    /// # Safety
+    /// Same contract as [`Self::lifecycle_ptr`].
+    pub unsafe fn memory_control_ptr(target: *mut Self) -> *mut MemoryControlAuthority {
+        unsafe { core::ptr::addr_of_mut!((*target).memory_control) }
+    }
+
+    /// # Safety
+    /// Same contract as [`Self::lifecycle_ptr`].
+    pub unsafe fn endpoints_ptr(target: *mut Self) -> *mut ProductionEndpoints {
+        unsafe { core::ptr::addr_of_mut!((*target).endpoints) }
+    }
+
+    /// # Safety
+    /// Same contract as [`Self::lifecycle_ptr`].
+    pub unsafe fn invocations_ptr(target: *mut Self) -> *mut ProductionInvocations {
+        unsafe { core::ptr::addr_of_mut!((*target).invocations) }
+    }
+
+    /// # Safety
+    /// Same contract as [`Self::lifecycle_ptr`].
+    pub unsafe fn replies_ptr(target: *mut Self) -> *mut ProductionReplies {
+        unsafe { core::ptr::addr_of_mut!((*target).replies) }
+    }
+
+    /// # Safety
+    /// Same contract as [`Self::lifecycle_ptr`].
+    pub unsafe fn publication_permits_ptr(target: *mut Self) -> *mut ProductionPublicationPermits {
+        unsafe { core::ptr::addr_of_mut!((*target).publication_permits) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use std::boxed::Box;
+
+    use crate::{capability::MAX_HANDLES_PER_PROCESS, lifecycle::NoopPublication};
+
+    use super::*;
+
+    type TestPublication = NoopPublication<PRODUCTION_PROCESS_SLOTS, MAX_HANDLES_PER_PROCESS>;
+    type TestOwner = ProductionRuntimeAuthority<TestPublication>;
+
+    #[test]
+    fn in_place_owner_initialization_publishes_one_disjoint_graph() {
+        let mut storage = Box::<TestOwner>::new_uninit();
+        let owner = storage.as_mut_ptr();
+        // SAFETY: Box provides one aligned uninitialized slot and no projection occurs before the
+        // complete in-place initialization returns.
+        unsafe { TestOwner::init_in_place(owner, TestPublication::new()) };
+
+        // SAFETY: the owner is initialized and the test only compares field addresses. It does
+        // not create references or mutate any authority.
+        let addresses = unsafe {
+            [
+                TestOwner::lifecycle_ptr(owner).cast::<u8>() as usize,
+                TestOwner::boot_generation_ptr(owner).cast::<u8>() as usize,
+                TestOwner::boot_ptr(owner).cast::<u8>() as usize,
+                TestOwner::resident_ptr(owner).cast::<u8>() as usize,
+                TestOwner::waits_ptr(owner).cast::<u8>() as usize,
+                TestOwner::objects_ptr(owner).cast::<u8>() as usize,
+                TestOwner::memory_control_ptr(owner).cast::<u8>() as usize,
+                TestOwner::endpoints_ptr(owner).cast::<u8>() as usize,
+                TestOwner::invocations_ptr(owner).cast::<u8>() as usize,
+                TestOwner::replies_ptr(owner).cast::<u8>() as usize,
+                TestOwner::publication_permits_ptr(owner).cast::<u8>() as usize,
+            ]
+        };
+        for (index, address) in addresses.iter().enumerate() {
+            assert_ne!(*address, 0);
+            assert!(!addresses[..index].contains(address));
+        }
+
+        // SAFETY: every field has been initialized exactly once above.
+        let owner = unsafe { storage.assume_init() };
+        drop(owner);
+    }
+}

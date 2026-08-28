@@ -16,34 +16,29 @@ use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 
 use security::{Deadline, Rights};
-use shared::{
-    boot_bundle::MAX_BOOT_ROOTS,
-    boot_root::MAX_BOOT_ENDPOINT_QUEUE_UNITS,
-    kernel_abi::{
-        CapInvokeRequest, ExecutionClass, HandleType, InvokeMode, KernelStatus, MAX_WAIT_SPECS,
-        PROCESS_CONTROL_BUFFER_MAX_BYTES,
-    },
-};
+use shared::kernel_abi::{CapInvokeRequest, ExecutionClass, HandleType, InvokeMode, KernelStatus};
 use sos_kernel::buffer::{snapshot_control_buffer, ControlBufferSnapshotSource};
 use sos_kernel::capability::ObjectRef;
-use sos_kernel::endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena};
-use sos_kernel::invocation::InvocationArena;
+use sos_kernel::endpoint::EndpointAuthority;
 use sos_kernel::ipc_core::{
     CapInvokeCommit, InvocationPeerTable, IpcAuthority, ReceiveEnvelopeSink,
 };
 use sos_kernel::lifecycle::{
     CurrentExecutionProjection, CurrentUserAccess, CurrentUserRangePermit, ExecutionSubject,
     InitialThreadPublication, PermitIssuer, ProcessHandleTableAccess, ProcessPublication,
-    ProcessPublicationAccess, StartCommitAuthority, StartFact,
+    ProcessPublicationAccess, StartFact,
 };
-use sos_kernel::objects::ObjectAuthority;
-use sos_kernel::reply::ReplyArena;
 use sos_kernel::{
-    boot_generation_ledger::{BootGenerationLedger, BOOT_GENERATION_POLICY_SETS},
+    boot_generation_ledger::BootGenerationLedger,
     capability::{HandleTable, MAX_HANDLES_PER_PROCESS},
-    wait::{ThreadKey, WaitCore},
-    MemoryControlAuthority, ProductionBootGenerationState, ProductionResidentPageState,
+    production_runtime::{
+        ProductionLifeAuthority as RuntimeLifeAuthority, ProductionRuntimeAuthority,
+        PRODUCTION_PROCESS_SLOTS, PRODUCTION_THREAD_SLOTS,
+    },
+    wait::ThreadKey,
 };
+
+pub use sos_kernel::production_runtime::{ProductionObjects, ProductionWaitCore};
 
 use crate::console::{putdec, puthex, putstr};
 
@@ -413,6 +408,10 @@ pub const MAX_PROCS: usize = 14;
 /// CORE-1 先提供独立 Thread 容量；当前旧启动路径仍只创建一个初始 Thread，
 /// 后续 ThreadCreate permit 可以在不扩大 Process 表的前提下使用余量。
 pub const MAX_THREADS: usize = 32;
+const _: () = {
+    assert!(MAX_PROCS == PRODUCTION_PROCESS_SLOTS);
+    assert!(MAX_THREADS == PRODUCTION_THREAD_SLOTS);
+};
 pub const INVALID_SLOT: usize = usize::MAX;
 pub const KERNEL_STACK_BYTES: usize = 16 * 1024;
 
@@ -563,70 +562,9 @@ static KERNEL_STACKS: KernelStacks = KernelStacks(UnsafeCell::new(
     [KernelStack([0; KERNEL_STACK_BYTES]); MAX_THREADS],
 ));
 
-/// 当前 C3 production build profile 的有界资源上限。它们不进入 Native ABI，也不把
-/// `MAX_BOOT_ROOTS` 或每 Endpoint 的 64-unit wire ceiling解释成所有 future generation 的
-/// 固定拓扑。machine policy/bundle capacity preflight 只能接受落在本 build profile 内的
-/// root graph；扩大 profile 必须与 kernel image/BSS、resident reserve 和 fault/recovery
-/// 预算一起重新验证。
-const PRODUCTION_ENDPOINTS: usize = BOOT_GENERATION_POLICY_SETS;
-const PRODUCTION_ENDPOINT_QUEUE_UNITS: usize = MAX_BOOT_ENDPOINT_QUEUE_UNITS as usize;
-const PRODUCTION_INVOCATIONS_PER_THREAD: usize = 2;
-const PRODUCTION_INVOCATIONS: usize = MAX_THREADS * PRODUCTION_INVOCATIONS_PER_THREAD;
-const PRODUCTION_REPLIES: usize = PRODUCTION_INVOCATIONS;
-const PRODUCTION_PUBLICATION_PERMITS: usize = PRODUCTION_ENDPOINTS;
-const PRODUCTION_BUFFERS: usize = MAX_PROCS * 2;
-const PRODUCTION_CONTROL_BUFFER_BYTES: usize = PROCESS_CONTROL_BUFFER_MAX_BYTES as usize;
-const PRODUCTION_DEVICES: usize = 4;
-const PRODUCTION_DEVICE_ATTACHMENTS: usize = 16;
-const PRODUCTION_WAIT_SOURCES: usize =
-    PRODUCTION_ENDPOINTS + PRODUCTION_INVOCATIONS + MAX_BOOT_ROOTS + PRODUCTION_DEVICES;
-const PRODUCTION_WAIT_REGISTRATIONS: usize = MAX_THREADS * MAX_WAIT_SPECS as usize;
+type ProductionRuntime = ProductionRuntimeAuthority<ProductionProcessPublication>;
 
-/// 生产 WaitCore 实例类型（trap.rs formal dispatcher 的参数类型）。每个 Endpoint、
-/// Invocation、non-PM root StartPermit 与 Device interrupt WaitSource 都从同一
-/// source arena 取号；每个 Thread 最多同时登记 ABI v4 的 `MAX_WAIT_SPECS` 个 source。
-pub type ProductionWaitCore =
-    WaitCore<MAX_THREADS, PRODUCTION_WAIT_SOURCES, PRODUCTION_WAIT_REGISTRATIONS>;
-
-/// Buffer/Device/DMA 的 generation-local 非 IPC object authority。Buffer slot either owns an
-/// immutable control snapshot or projects an exact live MM-backed DMA window; the inline arena
-/// never stores bulk payload pages.
-type ProductionObjects = ObjectAuthority<
-    PRODUCTION_BUFFERS,
-    PRODUCTION_CONTROL_BUFFER_BYTES,
-    PRODUCTION_DEVICES,
-    PRODUCTION_DEVICE_ATTACHMENTS,
->;
-type ProductionEndpoints = EndpointArena<PRODUCTION_ENDPOINTS, PRODUCTION_ENDPOINT_QUEUE_UNITS>;
-type ProductionInvocations = InvocationArena<PRODUCTION_INVOCATIONS>;
-type ProductionReplies = ReplyArena<PRODUCTION_REPLIES>;
-type ProductionPublicationPermits = PublicationPermitArena<PRODUCTION_PUBLICATION_PERMITS>;
-
-/// 当前 BootGeneration 的唯一生产运行时所有者。
-///
-/// Process/Thread/HandleTable 真值仍在本模块的 production tables 中，因为
-/// [`ProductionProcessPublication`] 必须对 exact slot 做不重叠 raw projection；其余
-/// lifecycle、boot ledger、Buffer/Device、IPC、Wait 与 MemoryControl mechanism 则只在
-/// 本聚合体中各存在一份。聚合体没有全对象访问器：trap/composite 只能取得所需的
-/// exact disjoint field，避免一个 ambient `&mut ProductionRuntimeAuthority` 与 caller
-/// HandleTable、publication 或另一个 authority 借用重叠。
-///
-#[allow(dead_code)]
-struct ProductionRuntimeAuthority {
-    lifecycle: ProductionLifeAuthority,
-    boot_generation: BootGenerationLedger,
-    boot: ProductionBootGenerationState,
-    resident: ProductionResidentPageState,
-    waits: ProductionWaitCore,
-    objects: ProductionObjects,
-    memory_control: MemoryControlAuthority,
-    endpoints: ProductionEndpoints,
-    invocations: ProductionInvocations,
-    replies: ProductionReplies,
-    publication_permits: ProductionPublicationPermits,
-}
-
-struct ProductionRuntimeAuthorityCell(UnsafeCell<MaybeUninit<ProductionRuntimeAuthority>>);
+struct ProductionRuntimeAuthorityCell(UnsafeCell<MaybeUninit<ProductionRuntime>>);
 // SAFETY：当前 production kernel 单 hart，trap handler 持续关闭 SIE；所有访问都
 // 位于同一个 Process/Thread/runtime lifecycle gate。SMP 前必须把本 cell 换成同一个
 // 显式锁，不能复制任一字段状态。
@@ -635,11 +573,11 @@ unsafe impl Sync for ProductionRuntimeAuthorityCell {}
 static PRODUCTION_RUNTIME_AUTHORITY: ProductionRuntimeAuthorityCell =
     ProductionRuntimeAuthorityCell(UnsafeCell::new(MaybeUninit::uninit()));
 
-fn production_runtime_authority_ptr() -> *mut ProductionRuntimeAuthority {
+fn production_runtime_authority_ptr() -> *mut ProductionRuntime {
     PRODUCTION_RUNTIME_AUTHORITY
         .0
         .get()
-        .cast::<ProductionRuntimeAuthority>()
+        .cast::<ProductionRuntime>()
 }
 
 /// formal `wait_control` 的唯一生产 wait authority 入口（trap.rs 专用）。
@@ -649,7 +587,7 @@ fn production_runtime_authority_ptr() -> *mut ProductionRuntimeAuthority {
 /// 再取得同一 authority 的任何共享或可变引用。SMP 接入时由同一显式锁取代。
 pub unsafe fn wait_core() -> &'static mut ProductionWaitCore {
     // SAFETY：init 已完成；只投影 exact WaitCore field，单 hart 顺序执行。
-    unsafe { &mut *core::ptr::addr_of_mut!((*production_runtime_authority_ptr()).waits) }
+    unsafe { &mut *ProductionRuntimeAuthority::waits_ptr(production_runtime_authority_ptr()) }
 }
 
 /// 生产 object authority 入口（cap_invoke meta 路径的 release hook 边界）。
@@ -658,7 +596,7 @@ pub unsafe fn wait_core() -> &'static mut ProductionWaitCore {
 /// 再取得同一 object authority 的引用。
 pub unsafe fn object_authority() -> &'static mut ProductionObjects {
     // SAFETY：init 已完成；只投影 exact ObjectAuthority field，单 hart 顺序执行。
-    unsafe { &mut *core::ptr::addr_of_mut!((*production_runtime_authority_ptr()).objects) }
+    unsafe { &mut *ProductionRuntimeAuthority::objects_ptr(production_runtime_authority_ptr()) }
 }
 
 /// Project the exact machine-generation ClockEpoch established by InventoryBound.
@@ -670,7 +608,7 @@ pub fn production_clock_epoch() -> Result<u32, KernelStatus> {
     let runtime = production_runtime_authority_ptr();
     // SAFETY: the single-hart runtime gate only reads the exact ledger field. InventoryBound is
     // published before any ScriptOsNative Process can become Live.
-    let ledger = unsafe { &*core::ptr::addr_of!((*runtime).boot_generation) };
+    let ledger = unsafe { &*ProductionRuntimeAuthority::boot_generation_ptr(runtime) };
     ledger
         .boot_clock_epoch()
         .map_err(|_| KernelStatus::WrongState)
@@ -792,12 +730,12 @@ pub fn snapshot_current_control_buffer(
     // SAFETY: formal trap execution is the unique single-hart runtime gate. These projections are
     // exact disjoint fields; the immutable lifecycle borrow remains live through uaccess, while
     // only the independent ObjectAuthority and caller table are mutated.
-    let lifecycle = unsafe { &*core::ptr::addr_of!((*runtime).lifecycle) };
-    let ledger = unsafe { &*core::ptr::addr_of!((*runtime).boot_generation) };
+    let lifecycle = unsafe { &*ProductionRuntimeAuthority::lifecycle_ptr(runtime) };
+    let ledger = unsafe { &*ProductionRuntimeAuthority::boot_generation_ptr(runtime) };
     let _fact = active_runtime_caller(lifecycle, ledger, caller)?;
     let table =
         unsafe { &mut *core::ptr::addr_of_mut!((*production_process_ptr(process_slot)).handles) };
-    let objects = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).objects) };
+    let objects = unsafe { &mut *ProductionRuntimeAuthority::objects_ptr(runtime) };
     let mut source = ProductionControlSnapshotSource { lifecycle };
     snapshot_control_buffer(lifecycle, caller, table, objects, &mut source, request, now)
 }
@@ -822,8 +760,8 @@ pub fn dispatch_current_ipc(
     // SAFETY: formal trap execution owns the single-hart runtime gate. Every projection below is
     // an exact disjoint field; Process tables live outside the aggregate and exact distinct slots
     // are projected separately.
-    let lifecycle = unsafe { &*core::ptr::addr_of!((*runtime).lifecycle) };
-    let ledger = unsafe { &*core::ptr::addr_of!((*runtime).boot_generation) };
+    let lifecycle = unsafe { &*ProductionRuntimeAuthority::lifecycle_ptr(runtime) };
+    let ledger = unsafe { &*ProductionRuntimeAuthority::boot_generation_ptr(runtime) };
     let fact = match active_runtime_caller(lifecycle, ledger, caller) {
         Ok(fact) => fact,
         Err(status) => return failure(status),
@@ -838,8 +776,8 @@ pub fn dispatch_current_ipc(
                 Err(status) => return failure(status),
             };
         let route = {
-            let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).endpoints) };
-            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).waits) };
+            let endpoints = unsafe { &mut *ProductionRuntimeAuthority::endpoints_ptr(runtime) };
+            let waits = unsafe { &mut *ProductionRuntimeAuthority::waits_ptr(runtime) };
             match EndpointAuthority::new(endpoints, waits).route(endpoint) {
                 Ok(route) => route,
                 Err(status) => return failure(status),
@@ -867,11 +805,11 @@ pub fn dispatch_current_ipc(
         };
         InvocationPeerTable::Distinct(provider_table)
     };
-    let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).endpoints) };
-    let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).invocations) };
-    let replies = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).replies) };
-    let waits = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).waits) };
-    let objects = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).objects) };
+    let endpoints = unsafe { &mut *ProductionRuntimeAuthority::endpoints_ptr(runtime) };
+    let invocations = unsafe { &mut *ProductionRuntimeAuthority::invocations_ptr(runtime) };
+    let replies = unsafe { &mut *ProductionRuntimeAuthority::replies_ptr(runtime) };
+    let waits = unsafe { &mut *ProductionRuntimeAuthority::waits_ptr(runtime) };
+    let objects = unsafe { &mut *ProductionRuntimeAuthority::objects_ptr(runtime) };
     let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
 
     if request.control.mode() == InvokeMode::Receive {
@@ -932,14 +870,14 @@ pub fn dispatch_current_memory_control(
     // SAFETY: formal trap execution owns the unique single-hart runtime gate. Lifecycle is the
     // only mutated field; ledger, MemoryControl, ObjectAuthority and the caller table are exact
     // disjoint immutable projections for the duration of this operation.
-    let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*runtime).lifecycle) };
-    let ledger = unsafe { &*core::ptr::addr_of!((*runtime).boot_generation) };
+    let lifecycle = unsafe { &mut *ProductionRuntimeAuthority::lifecycle_ptr(runtime) };
+    let ledger = unsafe { &*ProductionRuntimeAuthority::boot_generation_ptr(runtime) };
     let fact = match active_runtime_caller(lifecycle, ledger, caller) {
         Ok(fact) => fact,
         Err(status) => return failure(status),
     };
-    let control = unsafe { &*core::ptr::addr_of!((*runtime).memory_control) };
-    let objects = unsafe { &*core::ptr::addr_of!((*runtime).objects) };
+    let control = unsafe { &*ProductionRuntimeAuthority::memory_control_ptr(runtime) };
+    let objects = unsafe { &*ProductionRuntimeAuthority::objects_ptr(runtime) };
     let table = unsafe { &*core::ptr::addr_of!((*production_process_ptr(process_slot)).handles) };
     control.dispatch_device_layout(ledger, lifecycle, fact, table, objects, request, now)
 }
@@ -962,8 +900,8 @@ pub fn dispatch_current_boot_memory_handoff(
     let runtime = production_runtime_authority_ptr();
     // SAFETY: formal trap execution owns the single-hart runtime gate. This route holds only
     // immutable, disjoint projections and cannot publish or retire boot state.
-    let lifecycle = unsafe { &*core::ptr::addr_of!((*runtime).lifecycle) };
-    let ledger = unsafe { &*core::ptr::addr_of!((*runtime).boot_generation) };
+    let lifecycle = unsafe { &*ProductionRuntimeAuthority::lifecycle_ptr(runtime) };
+    let ledger = unsafe { &*ProductionRuntimeAuthority::boot_generation_ptr(runtime) };
     let fact = match active_runtime_caller(lifecycle, ledger, caller) {
         Ok(fact) => fact,
         Err(status) => return failure(status),
@@ -972,7 +910,7 @@ pub fn dispatch_current_boot_memory_handoff(
         Ok(generation) => generation,
         Err(status) => return failure(status),
     };
-    let boot = unsafe { &*core::ptr::addr_of!((*runtime).boot) };
+    let boot = unsafe { &*ProductionRuntimeAuthority::boot_ptr(runtime) };
     let table = unsafe { &*core::ptr::addr_of!((*production_process_ptr(process_slot)).handles) };
     boot.dispatch_import_window_describe(generation, fact, table, request, now)
 }
@@ -990,11 +928,11 @@ pub fn observe_current_boot_mm_ready(
     let runtime = production_runtime_authority_ptr();
     // SAFETY: formal trap execution owns the unique single-hart gate. Every projection is an
     // immutable, exact disjoint field; this path can neither mutate readiness nor deliver wakes.
-    let lifecycle = unsafe { &*core::ptr::addr_of!((*runtime).lifecycle) };
-    let ledger = unsafe { &*core::ptr::addr_of!((*runtime).boot_generation) };
+    let lifecycle = unsafe { &*ProductionRuntimeAuthority::lifecycle_ptr(runtime) };
+    let ledger = unsafe { &*ProductionRuntimeAuthority::boot_generation_ptr(runtime) };
     let fact = active_runtime_caller(lifecycle, ledger, caller)?;
-    let boot = unsafe { &*core::ptr::addr_of!((*runtime).boot) };
-    let memory_control = unsafe { &*core::ptr::addr_of!((*runtime).memory_control) };
+    let boot = unsafe { &*ProductionRuntimeAuthority::boot_ptr(runtime) };
+    let memory_control = unsafe { &*ProductionRuntimeAuthority::memory_control_ptr(runtime) };
     let table = unsafe { &*core::ptr::addr_of!((*production_process_ptr(process_slot)).handles) };
     boot.observe_committed_mm_ready(ledger, memory_control, fact, table, ready_contract_digest)?;
     Ok(())
@@ -1059,15 +997,7 @@ unsafe fn production_thread_ptr(slot: usize) -> *mut Thread {
 /// [`life_authority`]；formal trap 路由已接线，但 production 输入源
 ///（LaunchAuthority/BootGeneration、SYSTEM MM ResidentPage/pager）未接入前无
 /// ScriptOsNative 进程可凭旧世界事实铸造。
-pub type ProductionLifeAuthority = StartCommitAuthority<
-    MAX_PROCS,
-    MAX_THREADS,
-    MAX_PROCS,
-    MAX_HANDLES_PER_PROCESS,
-    MAX_PROCS,
-    4,
-    ProductionProcessPublication,
->;
+pub type ProductionLifeAuthority = RuntimeLifeAuthority<ProductionProcessPublication>;
 
 /// 生产 lifecycle authority 唯一访问点（trap.rs formal 路由专用）。
 /// # Safety
@@ -1077,7 +1007,7 @@ pub unsafe fn life_authority() -> &'static mut ProductionLifeAuthority {
     // SAFETY：单 hart trap 临界区顺序访问（与 PROCESSES/THREADS 同 gate）；
     // `proc::init()` 在启动时（任何 trap 前）完成整个 aggregate 初始化，只投影
     // exact lifecycle field。
-    unsafe { &mut *core::ptr::addr_of_mut!((*production_runtime_authority_ptr()).lifecycle) }
+    unsafe { &mut *ProductionRuntimeAuthority::lifecycle_ptr(production_runtime_authority_ptr()) }
 }
 
 impl ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS> for ProductionProcessPublication {
@@ -1563,22 +1493,10 @@ pub fn init() {
         // 都只能在 init 返回后取得字段引用，因此只有最后一个 field 写入完成后
         // aggregate 才被视为已发布。
         let runtime = production_runtime_authority_ptr();
-        ProductionLifeAuthority::init_into(
-            &mut *core::ptr::addr_of_mut!((*runtime).lifecycle)
-                .cast::<MaybeUninit<ProductionLifeAuthority>>(),
+        ProductionRuntimeAuthority::init_in_place(
+            runtime,
             ProductionProcessPublication { _exclusive: () },
         );
-        core::ptr::addr_of_mut!((*runtime).boot_generation).write(BootGenerationLedger::new());
-        core::ptr::addr_of_mut!((*runtime).boot).write(ProductionBootGenerationState::new());
-        core::ptr::addr_of_mut!((*runtime).resident).write(ProductionResidentPageState::new());
-        core::ptr::addr_of_mut!((*runtime).waits).write(ProductionWaitCore::new());
-        core::ptr::addr_of_mut!((*runtime).objects).write(ProductionObjects::new());
-        core::ptr::addr_of_mut!((*runtime).memory_control).write(MemoryControlAuthority::new());
-        core::ptr::addr_of_mut!((*runtime).endpoints).write(ProductionEndpoints::new());
-        core::ptr::addr_of_mut!((*runtime).invocations).write(ProductionInvocations::new());
-        core::ptr::addr_of_mut!((*runtime).replies).write(ProductionReplies::new());
-        core::ptr::addr_of_mut!((*runtime).publication_permits)
-            .write(ProductionPublicationPermits::new());
     }
 }
 

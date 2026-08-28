@@ -507,7 +507,9 @@ receipt 缺失时 D90 finalize 必须保持 Reclaiming。完整顺序见
 
 production 内核现在已经把 lifecycle、`BootGenerationLedger`、Buffer/Device、IPC arenas、
 `WaitCore`、root-pinned `MemoryControl` 和 Endpoint publication permits 放入同一个
-`ProductionRuntimeAuthority`。这里解决的是“这一代状态到底由谁持有”，不是新增一个可以绕过
+`ProductionRuntimeAuthority`。聚合体类型与逐字段初始化协议属于kernel机制库，每个实际boot artifact
+只能建立一个静态实例；legacy回归artifact与formal artifact互斥装载，不能在同一内核中用selector并存，
+也不能复制状态跨owner接线。这里解决的是“这一代状态到底由谁持有”，不是新增一个可以绕过
 `StartCommit` 的大权限对象。Process/Thread/HandleTable production tables 仍由 exact-slot
 publication 维护，但与该聚合体共用同一 gate；代码不提供 whole-owner accessor，只允许联合事务
 借用自己需要的互不重叠字段。formal trap 已为 Endpoint Start/Send/Receive 与 MemoryControl v1 建立
@@ -1611,7 +1613,10 @@ formal boot-workspace owner的私有gateway facet，只能从已认证kernel tra
 scrub事实，不是新的内存策略authority。缺少任一长期resident owner、真实HiveBase operation ledger或
 MM Candidate adapter时，production Ready仍必须fail closed。
 
-production aggregate在普通`proc::init`阶段只为resident owner保留最终静态存储，不构造可用authority。
+production aggregate在artifact的唯一runtime-init阶段只为resident owner保留最终静态存储，不构造可用authority。
+该初始化必须逐字段直接写最终`MaybeUninit`位置；禁止依赖优化器消除大型`new()`返回值临时，因为这会把
+materializer/resident wrapper大小重新压到boot stack上。legacy入口当前调用同一机制库初始化协议；formal
+入口只有在正式publication/scheduler gate就绪后才能实例化，不能复制一份简化owner先行。
 首个正式BootGeneration transaction先从kernel-boot绑定事实派生non-secret integrity domain并验证
 materializer capacity；随后在同一个不可交错初始化门中原地构造materializer和resident arena，二者标记最后
 一起发布。该resident arena绑定整个kernel boot incarnation且在Ready/materializer retirement后继续服务

@@ -91,16 +91,24 @@ impl ProductionResidentPageState {
         }
     }
 
+    /// Initialize the wrapper directly in final storage without constructing the resident arena
+    /// sized `MaybeUninit` field in the caller's stack frame.
+    pub(crate) fn init_in_place(out: &mut MaybeUninit<Self>) {
+        let ptr = out.as_mut_ptr();
+        // SAFETY: both fields are written exactly once and the resident authority intentionally
+        // remains uninitialized until the first authenticated BootGeneration.
+        unsafe {
+            core::ptr::addr_of_mut!((*ptr).authority).write(MaybeUninit::uninit());
+            core::ptr::addr_of_mut!((*ptr).generation).write(None);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn heap_new() -> std::boxed::Box<Self> {
         let mut boxed = std::boxed::Box::<Self>::new_uninit();
-        // SAFETY: field writes do not construct the large resident arena; only vacant markers.
-        unsafe {
-            let ptr = MaybeUninit::as_mut_ptr(&mut *boxed);
-            core::ptr::addr_of_mut!((*ptr).authority).write(MaybeUninit::uninit());
-            core::ptr::addr_of_mut!((*ptr).generation).write(None);
-            boxed.assume_init()
-        }
+        Self::init_in_place(&mut boxed);
+        // SAFETY: `init_in_place` initialized both wrapper fields.
+        unsafe { boxed.assume_init() }
     }
 
     pub const fn initialized_generation(&self) -> Option<BootGenerationId> {
@@ -163,20 +171,29 @@ impl ProductionBootGenerationState {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn heap_new() -> std::boxed::Box<Self> {
-        let mut boxed = std::boxed::Box::<Self>::new_uninit();
-        // SAFETY: the materializer/gateway storage remains uninitialized; only the publication
-        // marker and vacant handoff authority are written.
+    /// Initialize the boot wrapper directly in final storage. The materializer and resident
+    /// gateway remain intentionally uninitialized until InventoryBound; no full-wrapper temporary
+    /// may be created on the boot stack.
+    pub(crate) fn init_in_place(out: &mut MaybeUninit<Self>) {
+        let ptr = out.as_mut_ptr();
+        // SAFETY: every wrapper field is written exactly once. The two large authority fields stay
+        // uninitialized and are published later by `initialize_materializer`.
         unsafe {
-            let ptr = MaybeUninit::as_mut_ptr(&mut *boxed);
             core::ptr::addr_of_mut!((*ptr).materializer).write(MaybeUninit::uninit());
             core::ptr::addr_of_mut!((*ptr).resident_gateway).write(MaybeUninit::uninit());
             core::ptr::addr_of_mut!((*ptr).initialized).write(false);
             core::ptr::addr_of_mut!((*ptr).handoff).write(BootMemoryHandoffAuthority::new());
             core::ptr::addr_of_mut!((*ptr).machine_facets).write(BootMachineFacetAuthority::new());
-            boxed.assume_init()
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn heap_new() -> std::boxed::Box<Self> {
+        let mut boxed = std::boxed::Box::<Self>::new_uninit();
+        Self::init_in_place(&mut boxed);
+        // SAFETY: `init_in_place` initialized every wrapper field while preserving the intended
+        // uninitialized inner authority storage.
+        unsafe { boxed.assume_init() }
     }
 
     /// Initialize the sole materializer directly in its final runtime storage. Later boot

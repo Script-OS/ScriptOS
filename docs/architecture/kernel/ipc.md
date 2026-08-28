@@ -567,11 +567,15 @@ wait(Endpoint.RequestAvailable) → Receive。Reply 没有第二个 deadline，e
 attachment 才需要 descriptor；其他 operation 不得复用这条特例。
 
 这些 wire 与 trap route 本身仍不等于 production activation，不过 production owner 的物理形态已经不再是空白。
-当前 kernel build 只保留一个 `ProductionRuntimeAuthority`，它在任何 trap 发生前原地初始化，内部
+`ProductionRuntimeAuthority`的聚合体类型、build-profile容量与逐字段初始化协议位于kernel机制库；每个
+实际boot artifact只能在任何trap发生前实例化一次。legacy回归artifact和`formal-c3`是互斥装载的两个
+build product，不是同一runtime内的双轨；迁移期允许它们各自使用同一聚合体类型，但禁止一个artifact内
+出现第二实例、runtime selector、状态复制或cross-owner bridge。聚合体内部
 唯一持有 lifecycle authority、`BootGenerationLedger`、Buffer/Device/DMA object authority、
 `WaitCore`、`MemoryControlAuthority`、Endpoint/Invocation/Reply arenas 和
-`PublicationPermitArena`。Process、Thread 与其唯一 HandleTable 仍保存在同一 `proc` 模块的
-production tables 中，因为 `StartCommit` 必须对 exact slot 做不重叠 publication；这不是第二个
+`PublicationPermitArena`。Process、Thread 与其唯一 HandleTable 保存在artifact-specific的
+production publication tables中，因为`StartCommit`必须对exact slot做不重叠publication；当前legacy
+回归artifact的实现位于`proc`模块，formal artifact不得把PID queue/watcher一并带入。这些table不是第二个
 runtime owner。聚合体本身没有 ambient `&mut` 入口；formal trap 的 Endpoint Start/Send/Receive 与
 MemoryControl v1 路由均在同一单 hart gate 下只借用实际需要的互不重叠字段，并把 ledger/current
 StartFact/Process-local HandleTable 与各自 authority 组成短生命 composite。ordinary boot 尚未发布可达的
@@ -580,8 +584,8 @@ Active generation 与 Endpoint/MemoryControl 实例，因此这些路由继续�
 
 当前 C3 kernel build profile 提供 16 个 Endpoint 槽，每个槽最多使用 signed plan 声明的
 `1..=64` 个 FIFO unit；64 个 Invocation 槽、64 个 Reply 槽、16 个 publication permit 槽；
-28 个最大 480-byte 的不可变 control Buffer；以及 96 个 WaitSource 和 512 个 registration。
-96 的组成是 `16 Endpoint + 64 Invocation + 16 root StartPermit`，512 则是
+28 个最大 480-byte 的不可变 control Buffer；以及 100 个 WaitSource 和 512 个 registration。
+100 的组成是 `16 Endpoint + 64 Invocation + 16 root StartPermit + 4 Device interrupt`，512 则是
 `32 Thread × ABI v4 MAX_WAIT_SPECS(16)`。这些值只是当前 build 的失败闭合资源 profile，既不是
 Native ABI，也不是所有 machine generation 的固定拓扑。bundle/machine policy 必须在任何对象
 铸造前证明实际 root graph、per-Endpoint `resource_units`、并发 Invocation/Reply 和 recovery reserve

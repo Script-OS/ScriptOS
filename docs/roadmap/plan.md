@@ -89,7 +89,8 @@ BootGeneration begin/bind/materialize/PM-first/MM/post-MM/Device 的 production-
 状态机、原子顺序和所有权组合能够闭合，不能写成“正式 BootGeneration producer 已运行”或
 “第三个 root 已可用”。
 
-生产接线的下一道单一门仍是：在真实 raw BootGeneration entry 中取得唯一 runtime owner，使用真实
+生产接线的下一道单一门仍是：先让`formal-c3`以不含legacy PID/queue/watcher的正式Process/Thread
+publication与scheduler gate实例化机制库中的唯一runtime owner，再在真实raw BootGeneration entry中使用真实
 SBH1 Bind/Frozen、resident backing/scrub、BootMonotonic 与预绑定 DMA control page，在同一 owner 上
 依序执行 `RootsMaterialized -> PM Live/Ready -> MM StartedNotReady/Ready -> post-MM root`；随后才把
 Device CapInvoke/interrupt route 与真实 driver artifact 一次开放。DMA Buffer 必须保存完整
@@ -717,6 +718,15 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     kernel资源上限，不是ABI或固定root拓扑。ordinary boot 仍不进入可供这些路由使用的 Active generation，
     因而 Endpoint/MemoryControl 继续 fail closed；正式 producer 必须与 immutable policy registry、IPC owner
     和 root initial handles 整图发布，不得用 synthetic activation 补一条半路由。
+  - **Progress（2026-08-28，runtime owner artifact boundary）**：聚合体类型、C3 build-profile
+    常量和逐字段初始化协议已从 legacy `proc.rs` 提取到机制库的 `production_runtime`；legacy 回归
+    工件只保留一个静态实例及其 exact Process/Thread publication。初始化测试同时发现旧代码虽写成
+    “原地”，仍会用 `ProductionBootGenerationState::new()` / `ProductionResidentPageState::new()`
+    构造大型按值临时并在 host debug 栈上实际溢出；两者现改为直接写最终 `MaybeUninit` 字段，测试在
+    默认测试线程栈通过。`formal-c3` 尚未实例化 owner；下一切片必须先提供不含 legacy PID/queue/watcher
+    的正式 Process/Thread publication 与唯一静态实例，再进入 raw generation producer。legacy 与 formal
+    是互斥 boot artifact，不得在一个 artifact 内保留两个实例、runtime selector 或跨 owner bridge；C7
+    删除 legacy artifact 时一并删除其 publication/instance，而不是迁移状态。
   - **Progress（2026-08-27，current-AddressSpace immediate uaccess mechanism）**：短期copyin/copyout不新增
     HandleType、ResidentPage长期pin状态或release receipt。唯一permit由lifecycle authority从production
     scheduler publication的exact Running Thread/Live Process/current satp取得身份，核对current Thread
@@ -2335,7 +2345,8 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   接无registry镜像的MM Candidate adapter及上述exact retry分流。三者与opaque boot子状态、ledger/lifecycle/
   waits/MemoryControl必须在一个Ready调用期闭包内；任何fixture receipt、固定GPA、legacy workspace allocator或
   只实现success path的gateway均不得开启production `BootRootReady`。
-- **Resident owner initialization contract（2026-08-27）**：`proc::init`只原地发布未初始化storage；首个
+- **Resident owner initialization contract（2026-08-27；2026-08-28物理初始化修正）**：每个 boot
+  artifact 的唯一 runtime init 只原地发布未初始化storage；首个
   authenticated BootGeneration以kernel binding/bundle/boot attempt/physical slot/source epoch/trust epoch/
   generation sequence及kernel generation派生公开可复算但domain-separated的integrity key，在同一初始化门中
   先完成materializer初始化所需的effect-free transaction/static-ceiling校验，再原地构造materializer与唯一resident arena并最后发布标记。
@@ -2343,7 +2354,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   ABI。owner跨Ready长期存活；未来同一kernel incarnation的generation重建必须复用它，禁止live状态rekey、
   第二arena或legacy常量初始化。
 - **Progress（2026-08-27，production resident owner storage）**：唯一长期resident arena已作为
-  `ProductionRuntimeAuthority`同级字段接入，`proc::init`只写uninitialized wrapper；materializer初始化API已改为
+  `ProductionRuntimeAuthority`同级字段接入，artifact init只写uninitialized wrapper；materializer初始化API已改为
   同时接收该storage，从authenticated transaction事实派生integrity domain，先完成全部可失败初始化校验，再
   原地写1024×16 profile并最后发布两个marker。resident handle内部字段已从MAC/authenticator旧命名统一为
   integrity tag；host 405 tests、RISC-V cross/ELF/debt门通过，production kernel `.bss`为4,808,752 bytes，
@@ -2413,8 +2424,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   并原地发布 materializer/resident/gateway。返回仍持有 source borrow 的 live transaction，供后续页复制；
   capacity/Frozen/PM StartCommit 不在本切片。host 证据覆盖成功绑定、digest/policy 在 begin 前拒绝、
   bind 失败使 generation Busy、错相关 Bound 响应、同一 owner 二次初始化。未把 producer 接入
-  `formal-c3`：该 binary 在 vsatp 后仍 `fail()`，且 `ProductionRuntimeAuthority` 仍在 legacy kernel
-  binary 的 `proc.rs`；此时接线会分裂 unique owner 或在无 trap/scheduler 时伪称启动完成。PLIC/IMSIC
+  `formal-c3`：该 binary 在 vsatp 后仍 `fail()`。聚合体类型虽已移到机制库，唯一已初始化实例仍只属于
+  legacy回归工件；formal工件尚无自己的正式Process/Thread publication、scheduler/trap gate和静态实例。
+  因此不能只调用begin composite或复制一份owner字段来伪称启动完成。PLIC/IMSIC
   与 Device trap 继续关闭。Device wait 若随 Frozen 发布，必须先把 `PRODUCTION_WAIT_SOURCES` 与
   `ObjectAuthority::WaitObjectAccess` 纳入同一 owner 核算，不得先开中断路径。
 - **Progress（2026-08-27，production resident commit + Frozen）**：`commit_production_residents`

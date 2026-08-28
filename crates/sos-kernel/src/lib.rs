@@ -30,6 +30,7 @@ pub mod lifecycle;
 mod memory_control;
 pub use memory_control::MemoryControlAuthority;
 pub mod objects;
+pub mod production_runtime;
 pub mod reply;
 pub mod vm;
 pub mod wait;
