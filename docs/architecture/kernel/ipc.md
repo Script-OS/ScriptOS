@@ -1077,6 +1077,22 @@ operation sequence、mode 与 mapping generations；return 必须重算同一 do
 death、deadline 或 D90 进入同一 mapping cleanup/quarantine composite；只有 `CallerOwned/Prepared`
 尚无 provider PTE effect，才允许单独推进 epoch，且 Prepared publication 会因 stamp 漂移在改 PTE 前失败。
 
+provider领取Received信封以后，不从信封、descriptor或client raw handle猜测数据面地址。它使用信封中已经
+换成provider-local、同一BorrowScope的BufferHandle调用Native ABI v4
+`Buffer::DescribeLocalWindow(OperationId=1)`。formal lifecycle dispatcher在同一trap gate内先解析当前Live
+provider `StartFact`、HandleTable、`Buffer.Read` grant、deadline与revocation，再由真实ObjectAuthority要求
+exact bulk generation仍处于`Published`、binding中的provider Process/AddressSpace与当前事实相同，最后才
+返回sealed provider MappingRecord派生的GVA、window length和`RO(0x1)|RW(0x3)`观察。control Buffer、
+DmaWindow、另一provider、另一AddressSpace以及所有非Published custody phase都不能通过这条路。
+
+这不是第二份mapping权威，也不新增Buffer对象或Received annotation。返回值不带generation、Invocation或
+授权能力，adapter必须把它与当前Invocation/Buffer attachment绑定成自己的`BufferTransferId`；块队列只
+保存这个关联和kernel观察派生的length/custody，不保存可独立重放的GVA。每次bounce copy、DMA准备或完成
+仍要按transfer id回到live adapter关联，确认Invocation/custody尚未进入terminal closure。terminal事务先
+撤provider PTE并shootdown，随后撤BorrowScope；因此旧GVA即使被缓存也只会fault，不能成为绕过handle
+revocation的旁路。为了保持这个失效模型，`DescribeLocalWindow`只允许有限deadline的Blocking零参数调用，
+不能扩张成“查询任意Buffer mapping”或在Returning阶段继续成功。
+
 Reply、cancel、deadline、provider death 和 D90 共享完全相同的
 provider-all -> resident-all -> owner-all mapping return；差异仅在上述受信 execution projection，不能
 为“后台清理”保留一条不检查 active/resident hart 的即时 unmap 旁路。

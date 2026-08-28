@@ -37,6 +37,18 @@ pub trait BootMonotonicClockAccess: ObjectAccess {
     ) -> Result<Deadline, KernelStatus>;
 }
 
+/// Typed object-router facet for observing one already-published provider-local bulk mapping.
+/// The observation is data, not mapping authority; implementations that do not own the bulk
+/// custody ledger must fail closed instead of upgrading another Buffer class.
+pub trait BulkBufferLocalWindowAccess: ObjectAccess {
+    fn describe_local_bulk_buffer(
+        &self,
+        object: ObjectRef,
+        provider: ObjectRef,
+        provider_space: AddressSpaceId,
+    ) -> Result<shared::kernel_abi::BufferLocalWindowObservation, KernelStatus>;
+}
+
 /// C2 BootGeneration profile：kernel 同时维护的 logical DMA pins。它是 bounded
 /// mechanism ceiling，不进入 Native ABI；扩大时必须与 resident/HiveBase/device
 /// attachment ledger 联合核算。
@@ -366,6 +378,24 @@ impl<
             HandleType::Device => self.devices.release(object),
             _ => {}
         }
+    }
+}
+
+impl<
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+    > BulkBufferLocalWindowAccess for ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>
+{
+    fn describe_local_bulk_buffer(
+        &self,
+        object: ObjectRef,
+        provider: ObjectRef,
+        provider_space: AddressSpaceId,
+    ) -> Result<shared::kernel_abi::BufferLocalWindowObservation, KernelStatus> {
+        self.buffers
+            .describe_local_bulk_window(object, provider, provider_space)
     }
 }
 

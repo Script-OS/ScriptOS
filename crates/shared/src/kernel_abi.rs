@@ -361,6 +361,58 @@ pub const BUFFER_RIGHT_READ: u64 = 1 << 0;
 pub const BUFFER_RIGHT_WRITE: u64 = 1 << 1;
 pub const BUFFER_RIGHT_BIND_DMA: u64 = 1 << 2;
 pub const BUFFER_KNOWN_RIGHTS: u64 = BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE | BUFFER_RIGHT_BIND_DMA;
+/// Observe the current provider-local mapping of an invocation-scoped MM-backed Buffer.
+/// This operation never creates a mapping and is unavailable for control and DMA-window Buffers.
+pub const BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW: OperationId = OperationId(1);
+pub const BUFFER_LOCAL_WINDOW_PAGE_BYTES: u64 = 4096;
+
+/// Authority-free observation of one already-published provider-local bulk Buffer mapping.
+/// `access` uses only the Buffer Read/Write bits; BindDma and all reserved bits are invalid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BufferLocalWindowObservation {
+    gva: u64,
+    length: u64,
+    access: u64,
+}
+
+impl BufferLocalWindowObservation {
+    pub const fn new(gva: u64, length: u64, access: u64) -> Option<Self> {
+        if gva == 0
+            || gva % BUFFER_LOCAL_WINDOW_PAGE_BYTES != 0
+            || length == 0
+            || length % BUFFER_LOCAL_WINDOW_PAGE_BYTES != 0
+            || gva.checked_add(length).is_none()
+            || (access != BUFFER_RIGHT_READ && access != BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE)
+        {
+            return None;
+        }
+        Some(Self {
+            gva,
+            length,
+            access,
+        })
+    }
+
+    pub const fn gva(self) -> u64 {
+        self.gva
+    }
+
+    pub const fn length(self) -> u64 {
+        self.length
+    }
+
+    pub const fn access(self) -> u64 {
+        self.access
+    }
+
+    pub const fn to_result_words(self) -> [u64; 3] {
+        [self.gva, self.length, self.access]
+    }
+
+    pub const fn from_result_words(words: [u64; 3]) -> Option<Self> {
+        Self::new(words[0], words[1], words[2])
+    }
+}
 
 /// DeviceHandle v1 provider operations. Operation zero stays invalid; the high meta range remains
 /// owned by the kernel-wide Close/Restrict/Duplicate contract.
@@ -2976,6 +3028,35 @@ mod tests {
         assert_eq!(HandleType::from_tag(33), None);
         assert_eq!(HandleType::from_tag(63), None);
         assert_eq!(HandleType::from_tag(64), None);
+    }
+
+    #[test]
+    fn buffer_local_window_observation_is_page_aligned_and_access_exact() {
+        let read_only =
+            BufferLocalWindowObservation::new(0x4000_0000, 2 * 4096, BUFFER_RIGHT_READ).unwrap();
+        assert_eq!(
+            BufferLocalWindowObservation::from_result_words(read_only.to_result_words()),
+            Some(read_only)
+        );
+        let read_write = BufferLocalWindowObservation::new(
+            0x5000_0000,
+            4096,
+            BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+        )
+        .unwrap();
+        assert_eq!(read_write.access(), 3);
+        for words in [
+            [0, 4096, BUFFER_RIGHT_READ],
+            [0x4000_0001, 4096, BUFFER_RIGHT_READ],
+            [0x4000_0000, 0, BUFFER_RIGHT_READ],
+            [0x4000_0000, 4095, BUFFER_RIGHT_READ],
+            [u64::MAX - 4095, 8192, BUFFER_RIGHT_READ],
+            [0x4000_0000, 4096, 0],
+            [0x4000_0000, 4096, BUFFER_RIGHT_WRITE],
+            [0x4000_0000, 4096, BUFFER_RIGHT_READ | BUFFER_RIGHT_BIND_DMA],
+        ] {
+            assert_eq!(BufferLocalWindowObservation::from_result_words(words), None);
+        }
     }
 
     #[test]

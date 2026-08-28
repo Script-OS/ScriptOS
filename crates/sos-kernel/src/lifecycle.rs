@@ -65,7 +65,7 @@ use crate::fault::{
 use crate::ipc_core::{
     IpcAuthority, IpcReclaimReceipt, PreparedCallerInvocation, ReplyCommit, ReplyRequest,
 };
-use crate::objects::{BootMonotonicClockAccess, ObjectAuthority};
+use crate::objects::{BootMonotonicClockAccess, BulkBufferLocalWindowAccess, ObjectAuthority};
 use crate::vm;
 use crate::wait::{ThreadKey, WaitCore, WakeBatch};
 use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
@@ -73,10 +73,10 @@ use shared::boot_root::MAX_INITIAL_HANDLE_ENTRIES;
 use shared::kernel_abi::{
     AbsoluteDeadline, CapInvokeRequest, CurrentExecutionRequest, ExecutionClass, HandleType,
     InvokeMode, KernelStatus, MemoryControlDeviceLayoutObservation, MemoryControlDeviceLayoutPhase,
-    RawHandle, TransferMode, TrapResultWords, VirtualLayoutReservationId, CLOCK_OPERATION_NOW,
-    CLOCK_RIGHT_READ_NOW, KERNEL_ABI_REVISION,
-    LAUNCH_AUTHORITY_OPERATION_START_PREPARE as OP_START_PREPARE, MAX_HANDLE_ATTACHMENTS,
-    META_OPERATION_CLOSE, PROCESS_CONTROL_BUFFER_MAX_BYTES,
+    RawHandle, TransferMode, TrapResultWords, VirtualLayoutReservationId,
+    BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW, CLOCK_OPERATION_NOW, CLOCK_RIGHT_READ_NOW,
+    KERNEL_ABI_REVISION, LAUNCH_AUTHORITY_OPERATION_START_PREPARE as OP_START_PREPARE,
+    MAX_HANDLE_ATTACHMENTS, META_OPERATION_CLOSE, PROCESS_CONTROL_BUFFER_MAX_BYTES,
     START_PERMIT_OPERATION_COMMIT as OP_START_COMMIT,
     START_PERMIT_OPERATION_STAGE_HANDLES as OP_START_STAGE_HANDLES,
 };
@@ -13968,6 +13968,8 @@ pub const FORMAL_EXIT_OPERATION: ExitOperationId = ExitOperationId(1);
 ///   word/attachment；同一 gate 内 preflight 后立即 commit，无交错）
 /// - `StartPermit` + `Close`：meta Close(StartPermit) -> `close_permit`
 ///   （pre-commit 幂等 abort / post-commit 只释放观察权），不走 generic close
+/// - `Buffer` + `DescribeLocalWindow`：只观察当前 provider 已发布的 MM-backed
+///   invocation window；不创建映射，不适用于 control/DmaWindow Buffer
 /// - 其余 target/operation：落回 [`dispatch_cap_invoke`]（meta + provider 面）
 ///
 /// 全部语义留在 lifecycle authority + capability 层；无法定位有效 target
@@ -13982,7 +13984,7 @@ pub fn dispatch_formal_cap_invoke<
     const AUTHORITIES: usize,
     const VM_POOL: usize,
     P: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
-    O: ObjectAccess + BootMonotonicClockAccess,
+    O: ObjectAccess + BootMonotonicClockAccess + BulkBufferLocalWindowAccess,
     const N: usize,
 >(
     life: &mut StartCommitAuthority<
@@ -14022,6 +14024,11 @@ pub fn dispatch_formal_cap_invoke<
         (HandleType::Clock, CLOCK_OPERATION_NOW) => life.start_fact(caller).and_then(|fact| {
             route_clock_now(caller, fact.lifecycle_epoch, table, objects, request, now)
         }),
+        (HandleType::Buffer, BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW) => {
+            life.start_fact(caller).and_then(|fact| {
+                route_buffer_describe_local_window(fact, table, objects, request, now)
+            })
+        }
         _ => return dispatch_cap_invoke(table, objects, request, now),
     };
     match routed {
@@ -14032,6 +14039,45 @@ pub fn dispatch_formal_cap_invoke<
             words: [status as u64, 0, 0, 0],
         },
     }
+}
+
+/// Buffer v1 `DescribeLocalWindow`: return only the mapping selected and already published by
+/// the lifecycle/MM custody transaction. The provider cannot supply a GVA, length or access mask.
+fn route_buffer_describe_local_window<
+    O: ObjectAccess + BulkBufferLocalWindowAccess,
+    const N: usize,
+>(
+    fact: StartFact,
+    table: &HandleTable<N>,
+    objects: &O,
+    request: CapInvokeRequest,
+    now: Deadline,
+) -> Result<[u64; 3], KernelStatus> {
+    if request.control.mode() != InvokeMode::Blocking
+        || request.control.inline_count() != 0
+        || request.control.attachment_count() != 0
+        || request.deadline.clock_epoch == 0
+        || !request.deadline.is_well_formed()
+        || request.inline_words != [0, 0]
+        || request.descriptor != RawHandle::INVALID
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    if request.deadline.clock_epoch != now.clock_epoch {
+        return Err(KernelStatus::ClockEpochMismatch);
+    }
+    if request.deadline.ticks < now.ticks {
+        return Err(KernelStatus::DeadlineExceeded);
+    }
+    let capability = *table.resolve(request.target, HandleType::Buffer, BUFFER_READ)?;
+    let current_revocation = objects.current_revocation(capability.object)?;
+    capability
+        .grant
+        .permits(BUFFER_READ, now, 1, current_revocation)
+        .map_err(map_grant_use_error)?;
+    objects
+        .describe_local_bulk_buffer(capability.object, fact.process, fact.address_space)
+        .map(|observation| observation.to_result_words())
 }
 
 /// BootMonotonic Clock v1 `Now`: canonical zero-deadline local call. `now` is the single
@@ -21040,6 +21086,12 @@ mod tests {
         clock_owner: Option<ObjectRef>,
         clock_lifecycle_epoch: Option<LifecycleEpoch>,
         clock_reads: core::cell::Cell<usize>,
+        bulk_window: Option<(
+            ObjectRef,
+            ObjectRef,
+            AddressSpaceId,
+            shared::kernel_abi::BufferLocalWindowObservation,
+        )>,
         retains: usize,
         releases: usize,
     }
@@ -21055,6 +21107,7 @@ mod tests {
                 clock_owner: None,
                 clock_lifecycle_epoch: None,
                 clock_reads: core::cell::Cell::new(0),
+                bulk_window: None,
                 retains: 0,
                 releases: 0,
             }
@@ -21075,6 +21128,16 @@ mod tests {
             self.clock_object = Some(object);
             self.clock_owner = Some(owner);
             self.clock_lifecycle_epoch = Some(lifecycle_epoch);
+        }
+
+        fn set_bulk_window(
+            &mut self,
+            object: ObjectRef,
+            provider: ObjectRef,
+            provider_space: AddressSpaceId,
+            observation: shared::kernel_abi::BufferLocalWindowObservation,
+        ) {
+            self.bulk_window = Some((object, provider, provider_space, observation));
         }
     }
 
@@ -21132,6 +21195,27 @@ mod tests {
             }
             self.clock_reads.set(self.clock_reads.get() + 1);
             Ok(snapshot)
+        }
+    }
+
+    impl BulkBufferLocalWindowAccess for FormalObjects {
+        fn describe_local_bulk_buffer(
+            &self,
+            object: ObjectRef,
+            provider: ObjectRef,
+            provider_space: AddressSpaceId,
+        ) -> Result<shared::kernel_abi::BufferLocalWindowObservation, KernelStatus> {
+            match self.bulk_window {
+                Some((expected_object, expected_provider, expected_space, observation))
+                    if object == expected_object
+                        && provider == expected_provider
+                        && provider_space == expected_space =>
+                {
+                    Ok(observation)
+                }
+                Some(_) => Err(KernelStatus::OperationDenied),
+                None => Err(KernelStatus::UnsupportedOperation),
+            }
         }
     }
 
@@ -21699,6 +21783,91 @@ mod tests {
             [KernelStatus::OperationDenied as u64, 0, 0, 0]
         );
         assert_eq!(objects.clock_reads.get(), 1);
+    }
+
+    #[test]
+    fn formal_buffer_window_observation_binds_live_provider_and_exact_mapping() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let mut table: HandleTable<8> = HandleTable::new();
+        let mut objects = FormalObjects::new();
+        let now = Deadline::new(50, 3);
+        let (_, caller, permit) = prepared(&mut auth, &mut table);
+        let plan = auth
+            .start_commit_preflight(&mut table, permit, &mut objects, now)
+            .unwrap();
+        let fact = auth.commit_start(&mut table, plan);
+        let buffer = object(HandleType::Buffer, 17, 1);
+        let buffer_handle = table.issue(buffer, grant(BUFFER_READ, 0)).unwrap();
+        let observation = shared::kernel_abi::BufferLocalWindowObservation::new(
+            0x5000_0000,
+            0x2000,
+            shared::kernel_abi::BUFFER_RIGHT_READ,
+        )
+        .unwrap();
+        objects.set_bulk_window(buffer, caller, fact.address_space, observation);
+        let canonical = CapInvokeRequest {
+            target: buffer_handle,
+            control: CapInvokeControl::new(
+                BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .unwrap(),
+            deadline: AbsoluteDeadline::new(80, 3),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        };
+        let result = super::dispatch_formal_cap_invoke(
+            &mut auth,
+            caller,
+            &mut table,
+            &mut objects,
+            canonical,
+            now,
+        );
+        assert_eq!(
+            result.words,
+            [
+                KernelStatus::Success as u64,
+                observation.gva(),
+                observation.length(),
+                observation.access(),
+            ]
+        );
+
+        let malformed = CapInvokeRequest {
+            inline_words: [1, 0],
+            ..canonical
+        };
+        assert_eq!(
+            super::dispatch_formal_cap_invoke(
+                &mut auth,
+                caller,
+                &mut table,
+                &mut objects,
+                malformed,
+                now,
+            )
+            .words,
+            [KernelStatus::InvalidDescriptor as u64, 0, 0, 0]
+        );
+        let expired = CapInvokeRequest {
+            deadline: AbsoluteDeadline::new(now.ticks - 1, now.clock_epoch),
+            ..canonical
+        };
+        assert_eq!(
+            super::dispatch_formal_cap_invoke(
+                &mut auth,
+                caller,
+                &mut table,
+                &mut objects,
+                expired,
+                now,
+            )
+            .words,
+            [KernelStatus::DeadlineExceeded as u64, 0, 0, 0]
+        );
     }
 
     #[test]

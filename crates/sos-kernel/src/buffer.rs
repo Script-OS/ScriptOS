@@ -18,7 +18,8 @@ use crate::{
 };
 use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
 use shared::kernel_abi::{
-    CapInvokeRequest, HandleType, InvokeMode, KernelStatus, RawHandle, VirtualLayoutReservationId,
+    BufferLocalWindowObservation, CapInvokeRequest, HandleType, InvokeMode, KernelStatus,
+    RawHandle, VirtualLayoutReservationId, BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE,
     PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
     PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
 };
@@ -844,6 +845,53 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                 unreachable!()
             }
         }
+    }
+
+    /// Describe the exact mapping already visible in the current provider AddressSpace.
+    /// This does not acquire, extend or retain custody; callers must treat the returned GVA as
+    /// invalid immediately after the invocation's terminal mapping closure begins.
+    pub(crate) fn describe_local_bulk_window(
+        &self,
+        object: ObjectRef,
+        provider: ObjectRef,
+        provider_space: AddressSpaceId,
+    ) -> Result<BufferLocalWindowObservation, KernelStatus> {
+        let slot = self.locate(object)?;
+        let (binding, custody, terminal_revoked) = match self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { binding, custody },
+                terminal_revoked,
+                ..
+            } => (binding, custody, terminal_revoked),
+            BufferSlot::Live { .. } => return Err(KernelStatus::UnsupportedOperation),
+            BufferSlot::DmaReserved { .. }
+            | BufferSlot::BulkReserved { .. }
+            | BufferSlot::Vacant { .. }
+            | BufferSlot::Retired => unreachable!(),
+        };
+        if terminal_revoked {
+            return Err(KernelStatus::StalePermit);
+        }
+        let BulkCustodyState::Published(operation) = custody else {
+            return Err(KernelStatus::WrongState);
+        };
+        if provider != binding.provider() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if provider_space != binding.provider_space() {
+            return Err(KernelStatus::StalePermit);
+        }
+        if operation.mode != binding.mode() {
+            return Err(KernelStatus::StalePermit);
+        }
+        let access = match operation.mode {
+            PageShareMode::ReadBorrowed => BUFFER_RIGHT_READ,
+            PageShareMode::WriteTransferred => BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+            PageShareMode::Private => return Err(KernelStatus::StalePermit),
+        };
+        let mapping = binding.provider_mapping();
+        BufferLocalWindowObservation::new(mapping.base, binding.length(), access)
+            .ok_or(KernelStatus::StalePermit)
     }
 
     /// Locate the unique published/returning bulk Buffer owned by one exact Invocation without
@@ -1988,6 +2036,14 @@ mod tests {
             arena.read_buffer_exact(object, &mut [0; 5]),
             Err(KernelStatus::InvalidDescriptor)
         );
+        assert_eq!(
+            arena.describe_local_bulk_window(
+                object,
+                ObjectRef::new(HandleType::Process, 1, 1).unwrap(),
+                AddressSpaceId::new(0, 1).unwrap(),
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
     }
 
     #[test]
@@ -2203,6 +2259,10 @@ mod tests {
         let (binding, fixture) = bulk_binding(PageShareMode::ReadBorrowed);
         let mut arena = Arena::new();
         let object = arena.create_bulk(binding).unwrap();
+        assert_eq!(
+            arena.describe_local_bulk_window(object, fixture.provider, fixture.provider_space),
+            Err(KernelStatus::WrongState)
+        );
         let prepared = prepare_bulk(&mut arena, object, fixture);
         assert_eq!(
             arena.preflight_bulk_custody_publication(
@@ -2225,6 +2285,20 @@ mod tests {
             arena.bulk_buffer_for_invocation(fixture.invocation),
             Ok(Some(object))
         );
+        let observation = arena
+            .describe_local_bulk_window(object, fixture.provider, fixture.provider_space)
+            .unwrap();
+        assert_eq!(observation.gva(), binding.provider_mapping().base);
+        assert_eq!(observation.length(), binding.length());
+        assert_eq!(observation.access(), BUFFER_RIGHT_READ);
+        assert_eq!(
+            arena.describe_local_bulk_window(object, fixture.owner, fixture.provider_space),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            arena.describe_local_bulk_window(object, fixture.provider, fixture.owner_space),
+            Err(KernelStatus::StalePermit)
+        );
         assert_eq!(
             arena
                 .prepare_bulk_custody_return(
@@ -2244,6 +2318,10 @@ mod tests {
         assert_eq!(
             arena.bulk_custody_phase(object),
             Ok(BulkBufferCustodyPhase::Returning)
+        );
+        assert_eq!(
+            arena.describe_local_bulk_window(object, fixture.provider, fixture.provider_space),
+            Err(KernelStatus::WrongState)
         );
         assert_eq!(returning.buffer, object);
         assert_eq!(returning.binding, binding);
@@ -2286,6 +2364,12 @@ mod tests {
         let publication =
             BulkBufferMappingPublicationReceipt::for_test_after_mapping_closure(&prepared);
         arena.commit_bulk_custody_publication(prepared, publication);
+        let observation = arena
+            .describe_local_bulk_window(object, fixture.provider, fixture.provider_space)
+            .unwrap();
+        assert_eq!(observation.gva(), binding.provider_mapping().base);
+        assert_eq!(observation.length(), binding.length());
+        assert_eq!(observation.access(), BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE);
         let live_revocation = arena.current_revocation(object).unwrap();
         assert_eq!(arena.revoke(object), Err(KernelStatus::WrongState));
         assert_eq!(arena.current_revocation(object), Ok(live_revocation));

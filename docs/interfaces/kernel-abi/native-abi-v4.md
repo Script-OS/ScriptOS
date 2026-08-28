@@ -320,10 +320,30 @@ Device/MMIO、非 guard 且不会触发 pager，然后在一个受控 SUM/uacces
 调用返回后原内存可以立刻修改而不改变 snapshot。若需要大于 480 bytes、共享、可写转移或 DMA，
 必须通过 SYSTEM MM/相应 provider 的 typed Endpoint 获取现有 MemoryObject 的受限 Buffer view。
 
-Buffer v1的right位固定为bit0 `Read`、bit1 `Write`、bit2 `BindDma`，其余位拒绝。bit1为未来
-MM-backed writable/bulk Buffer预留，M1当前没有可铸造它的producer；预留不等于control snapshot或任意
+Buffer v1的right位固定为bit0 `Read`、bit1 `Write`、bit2 `BindDma`，其余位拒绝。`Write`只允许SYSTEM MM
+在铸造MM-backed writable/bulk Buffer时按sealed access shape授予；它不等于control snapshot或任意
 现有Buffer自动获得Write。`BindDma`同样只能由SYSTEM MM在live pin投影时授予，且不蕴含Read/Write；
 需要组合权限时必须由同一个producer显式铸造，generic Restrict/Duplicate只能收窄，不能补位。
+
+Buffer v1另外固定`OperationId=1 DescribeLocalWindow`，只观察一份已经由IPC/lifecycle/MM联合事务发布到
+当前provider AddressSpace的ordinary bulk mapping：
+
+| target | operation | mode | deadline | inline | attachment/descriptor | success |
+|---|---:|---|---|---|---|---|
+| Buffer | 1 (`DescribeLocalWindow`) | Blocking | 有限 BootMonotonic | 0 | 0 / INVALID | `a1=provider GVA`,`a2=length`,`a3=access` |
+
+请求必须以当前provider表中的exact invocation-scoped BufferHandle发起，并通过`Buffer.Read`、current
+revocation、operation budget和deadline校验。内核从当前Live `StartFact`取得provider Process与
+AddressSpace，再要求Buffer custody恰好为`Published`、sealed provider与AddressSpace逐项相同；调用方没有
+字段可以提交GVA、length、access、mapping generation或custody mode。control snapshot与DmaWindow返回
+`UnsupportedOperation`，`CallerOwned/Prepared/Returning/Restored`返回`WrongState`，provider或AddressSpace
+不匹配按`OperationDenied/StalePermit`关闭。
+
+成功结果的GVA和length必须非零、4KiB对齐且无加法溢出；`access`只能是`Read(0x1)`或
+`Read|Write(0x3)`，分别对应sealed `ReadBorrowed`与`WriteTransferred`。这三个word是当前映射的
+authority-free观察，不创建、不延长也不retain mapping；Invocation terminal mapping closure一开始，缓存值
+即失效，后续使用必须重新经adapter的live transfer关联检查。通用Received信封不扩张、不携带这组字段，
+client提交的descriptor也不能声明它们。
 
 这个本地 VA 只是与 AtomicWait 同类的“立即解析输入”，不是可序列化 capability。普通 provider、
 IPC payload、磁盘 plan 和跨 workspace 协议仍不得传裸 VA/GPA/HPA。current execution 只能来自

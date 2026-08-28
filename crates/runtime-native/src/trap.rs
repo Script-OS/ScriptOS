@@ -11,7 +11,8 @@ use shared::kernel_abi::{
     CurrentExecutionRequest, DecodedKernelRequest, DeviceDmaBindDescriptor,
     DeviceMmioMapDescriptor, InvokeMode, KernelCall, KernelStatus, MmInitializationFailureStage,
     OperationId, RawHandle, TrapRequestWords, WaitArguments, WaitControlRequest, WaitControlWord,
-    WaitOperation, BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE, CLOCK_OPERATION_NOW,
+    WaitOperation, BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE,
+    BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW, CLOCK_OPERATION_NOW,
     DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA, DEVICE_OPERATION_MAP_MMIO,
     DEVICE_OPERATION_UNMAP_MMIO, ENDPOINT_OPERATION_RECEIVE, ENDPOINT_REQUEST_AVAILABLE,
     INVOCATION_OPERATION_CANCEL, INVOCATION_OPERATION_TAKE_RESULT,
@@ -144,6 +145,32 @@ impl TrapCall {
             .expect("ProcessSelf::SnapshotControlBuffer fixed control is canonical"),
             deadline,
             inline_words: [local_va, bytes],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Observe the exact provider-local mapping of one already-published invocation-scoped bulk
+    /// Buffer. The returned address is data, not authority, and becomes invalid when terminal
+    /// cleanup starts; control and DMA-window Buffers are not accepted by this operation.
+    pub fn buffer_describe_local_window(
+        buffer: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(buffer, shared::kernel_abi::HandleType::Buffer)?;
+        if deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target: buffer,
+            control: CapInvokeControl::new(
+                BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .expect("Buffer::DescribeLocalWindow fixed control is canonical"),
+            deadline,
+            inline_words: [0, 0],
             descriptor: RawHandle::INVALID,
         })
     }
@@ -1029,6 +1056,24 @@ impl MemoryControlDeviceLayoutObservation {
     }
 }
 
+/// Authority-free provider-local mapping observation returned by
+/// `Buffer::DescribeLocalWindow`. Keeping it as a typed decoder prevents arbitrary success words
+/// from being used as an address/length pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BufferLocalWindowObservation(shared::kernel_abi::BufferLocalWindowObservation);
+
+impl BufferLocalWindowObservation {
+    pub fn from_call_success(result: KernelCallSuccess) -> Result<Self, KernelCallError> {
+        shared::kernel_abi::BufferLocalWindowObservation::from_result_words(result.words)
+            .map(Self)
+            .ok_or(KernelCallError::NonCanonicalSuccess)
+    }
+
+    pub const fn get(self) -> shared::kernel_abi::BufferLocalWindowObservation {
+        self.0
+    }
+}
+
 /// Authority-free typed success returned by MemoryControl v2 PublishPinnedDmaWindow. The Buffer
 /// handle remains meaningful only in the current SYSTEM MM handle table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1516,6 +1561,32 @@ mod tests {
             Err(KernelStatus::InvalidDescriptor)
         );
         let buffer = RawHandle::new(12, 3, HandleType::Buffer).unwrap();
+        let describe_deadline = AbsoluteDeadline::new(325, 5);
+        let describe = TrapCall::buffer_describe_local_window(buffer, describe_deadline).unwrap();
+        assert_eq!(
+            decode_request(describe.call() as u64, describe.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: buffer,
+                control: CapInvokeControl::new(
+                    BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline: describe_deadline,
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        assert_eq!(
+            TrapCall::buffer_describe_local_window(buffer, AbsoluteDeadline::new(325, 0)),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::buffer_describe_local_window(process, describe_deadline),
+            Err(KernelStatus::WrongHandleType)
+        );
         let close_buffer = TrapCall::close_control_buffer(buffer).unwrap();
         assert_eq!(
             decode_request(close_buffer.call() as u64, close_buffer.words()),
@@ -2201,6 +2272,34 @@ mod tests {
             .map(MemoryControlDeviceLayoutObservation::get),
             Ok(memory_observation)
         );
+        let bulk_observation = shared::kernel_abi::BufferLocalWindowObservation::new(
+            0x5000_0000,
+            0x2000,
+            shared::kernel_abi::BUFFER_RIGHT_READ | shared::kernel_abi::BUFFER_RIGHT_WRITE,
+        )
+        .unwrap();
+        assert_eq!(
+            BufferLocalWindowObservation::from_call_success(KernelCallSuccess {
+                words: bulk_observation.to_result_words(),
+            })
+            .map(BufferLocalWindowObservation::get),
+            Ok(bulk_observation)
+        );
+        for words in [
+            [0, 0x2000, shared::kernel_abi::BUFFER_RIGHT_READ],
+            [0x5000_0001, 0x2000, shared::kernel_abi::BUFFER_RIGHT_READ],
+            [0x5000_0000, 0, shared::kernel_abi::BUFFER_RIGHT_READ],
+            [
+                0x5000_0000,
+                0x2000,
+                shared::kernel_abi::BUFFER_RIGHT_BIND_DMA,
+            ],
+        ] {
+            assert_eq!(
+                BufferLocalWindowObservation::from_call_success(KernelCallSuccess { words }),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
+        }
         assert_eq!(
             MemoryControlDeviceLayoutObservation::from_call_success(KernelCallSuccess {
                 words: [

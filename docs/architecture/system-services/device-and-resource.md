@@ -1020,11 +1020,14 @@ raw Buffer handle已经转换成provider table中的Invocation-scoped local hand
 这些事实的唯一组合点是受信Endpoint–Buffer adapter。固定顺序是：
 
 1. 解码canonical envelope并认证kernel-minted origin；
-2. 在同一runtime gate解析exact provider-local Buffer handle，核对它仍属于当前Invocation、Endpoint
-   publication与目标provider，并从kernel/SYSTEM MM binding读取sealed access shape、真实window length、
-   provider mapping和revocation；
-3. adapter生成不可授权的本地`BufferTransferId + BoundBufferWindow`投影；Read只接受
-   `WriteTransferred`，Write只接受`ReadBorrowed`，然后块队列才执行LBA、乘法、offset/window与credit检查；
+2. 对信封中的exact provider-local Buffer handle执行Native ABI v4
+   `Buffer::DescribeLocalWindow(OperationId=1)`；kernel在同一formal runtime gate核对`Buffer.Read` grant、
+   deadline/revocation、当前Live provider Process/AddressSpace与`Published` custody，并只返回kernel-minted
+   GVA、window length和`RO(0x1)|RW(0x3)`观察；请求没有任何字段可以覆盖这些值；
+3. adapter把同一Invocation/Buffer attachment、观察结果与自己的live transfer ledger绑定，生成不可授权的
+   `BufferTransferId + BoundBufferWindow`投影；`BoundBufferWindow`的length/custody只能从kernel观察派生，
+   不能由service自报。Read只接受RW/`WriteTransferred`，Write只接受RO/`ReadBorrowed`，不匹配时在queue
+   credit前返回InvalidRequest；随后块队列才执行LBA、乘法、offset/window与credit检查；
 4. 每次bounce copy或completion重新经同一live transfer关联定位mapping，不能因先前保存了GVA或长度就跳过
    Invocation/custody检查；
 5. device completion只可把Pending ticket推进为Success或DeviceError；reset authority才可产生Cancelled或

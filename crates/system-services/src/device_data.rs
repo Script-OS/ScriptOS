@@ -7,6 +7,7 @@
 use shared::block_service::{
     BlockEndpointRequest, BlockServiceProtocolError, BlockServiceProviderStatus,
 };
+use shared::kernel_abi::{BufferLocalWindowObservation, BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE};
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,19 +64,22 @@ pub struct BoundBufferWindow {
 }
 
 impl BoundBufferWindow {
-    pub const fn from_adapter(
+    /// Bind only facts returned by the kernel's current-provider Buffer observation. The service
+    /// cannot independently choose a length or claim a weaker/stronger custody mode.
+    pub const fn from_kernel_observation(
         transfer: BufferTransferId,
-        authorized_length: u64,
-        custody: BufferCustody,
-    ) -> Option<Self> {
-        if authorized_length == 0 {
-            None
+        observation: BufferLocalWindowObservation,
+    ) -> Self {
+        let custody = if observation.access() == BUFFER_RIGHT_READ {
+            BufferCustody::ReadBorrowed
         } else {
-            Some(Self {
-                transfer,
-                authorized_length,
-                custody,
-            })
+            debug_assert!(observation.access() == BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE);
+            BufferCustody::WriteTransferred
+        };
+        Self {
+            transfer,
+            authorized_length: observation.length(),
+            custody,
         }
     }
 
@@ -111,14 +115,14 @@ pub enum BlockRequest {
 }
 
 impl BlockRequest {
-    /// Bind one syntax-only Receive envelope to the exact Buffer facts retained by the trusted
-    /// Endpoint adapter. `bound` must be resolved from `wire.buffer()` in the same adapter gate;
-    /// neither value grants authority once copied into this queue.
+    /// Bind one syntax-only Receive envelope to the exact kernel observation retained by the
+    /// trusted Endpoint adapter. `binding` must correspond to `wire.buffer()` in the same adapter
+    /// gate; neither the observation nor the resulting queue record grants authority once copied.
     pub fn from_endpoint(
         wire: BlockEndpointRequest,
-        bound: Option<BoundBufferWindow>,
+        binding: Option<(BufferTransferId, BufferLocalWindowObservation)>,
     ) -> Result<Self, BlockServiceProtocolError> {
-        match (wire, bound) {
+        match (wire, binding) {
             (
                 BlockEndpointRequest::Read {
                     lba,
@@ -126,11 +130,11 @@ impl BlockRequest {
                     buffer_offset,
                     ..
                 },
-                Some(buffer),
-            ) => Ok(Self::Read {
+                Some((transfer, observation)),
+            ) if observation.access() == BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE => Ok(Self::Read {
                 lba,
                 block_count,
-                buffer,
+                buffer: BoundBufferWindow::from_kernel_observation(transfer, observation),
                 buffer_offset,
             }),
             (
@@ -140,11 +144,11 @@ impl BlockRequest {
                     buffer_offset,
                     ..
                 },
-                Some(buffer),
-            ) => Ok(Self::Write {
+                Some((transfer, observation)),
+            ) if observation.access() == BUFFER_RIGHT_READ => Ok(Self::Write {
                 lba,
                 block_count,
-                buffer,
+                buffer: BoundBufferWindow::from_kernel_observation(transfer, observation),
                 buffer_offset,
             }),
             (BlockEndpointRequest::Flush, None) => Ok(Self::Flush),
@@ -723,12 +727,28 @@ mod tests {
     use shared::kernel_abi::{HandleType, RawHandle};
 
     fn window(custody: BufferCustody, length: u64) -> BoundBufferWindow {
-        BoundBufferWindow::from_adapter(
+        let access = match custody {
+            BufferCustody::ReadBorrowed => BUFFER_RIGHT_READ,
+            BufferCustody::WriteTransferred => BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+        };
+        BoundBufferWindow::from_kernel_observation(
             BufferTransferId::from_adapter(1, 1).unwrap(),
-            length,
-            custody,
+            BufferLocalWindowObservation::new(0x5000_0000, length, access).unwrap(),
         )
-        .unwrap()
+    }
+
+    fn binding(
+        custody: BufferCustody,
+        length: u64,
+    ) -> (BufferTransferId, BufferLocalWindowObservation) {
+        let access = match custody {
+            BufferCustody::ReadBorrowed => BUFFER_RIGHT_READ,
+            BufferCustody::WriteTransferred => BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+        };
+        (
+            BufferTransferId::from_adapter(1, 1).unwrap(),
+            BufferLocalWindowObservation::new(0x5000_0000, length, access).unwrap(),
+        )
     }
 
     fn read(lba: u64, block_count: u32) -> BlockRequest {
@@ -746,7 +766,7 @@ mod tests {
         let read_wire = BlockEndpointRequest::read(2, 1, 512, raw).unwrap();
         let read = BlockRequest::from_endpoint(
             read_wire,
-            Some(window(BufferCustody::WriteTransferred, 2048)),
+            Some(binding(BufferCustody::WriteTransferred, 4096)),
         )
         .unwrap();
         assert!(matches!(
@@ -765,13 +785,28 @@ mod tests {
         assert_eq!(
             BlockRequest::from_endpoint(
                 BlockEndpointRequest::Flush,
-                Some(window(BufferCustody::ReadBorrowed, 512)),
+                Some(binding(BufferCustody::ReadBorrowed, 4096)),
             ),
             Err(BlockServiceProtocolError::InvalidShape)
         );
         assert_eq!(
             BlockRequest::from_endpoint(BlockEndpointRequest::Flush, None),
             Ok(BlockRequest::Flush)
+        );
+        assert_eq!(
+            BlockRequest::from_endpoint(
+                read_wire,
+                Some(binding(BufferCustody::ReadBorrowed, 4096)),
+            ),
+            Err(BlockServiceProtocolError::InvalidShape)
+        );
+        let write_wire = BlockEndpointRequest::write(2, 1, 0, raw).unwrap();
+        assert_eq!(
+            BlockRequest::from_endpoint(
+                write_wire,
+                Some(binding(BufferCustody::WriteTransferred, 4096)),
+            ),
+            Err(BlockServiceProtocolError::InvalidShape)
         );
     }
 
@@ -808,8 +843,8 @@ mod tests {
             queue.submit(BlockRequest::Read {
                 lba: 0,
                 block_count: 1,
-                buffer: window(BufferCustody::WriteTransferred, 256),
-                buffer_offset: 0,
+                buffer: window(BufferCustody::WriteTransferred, 4096),
+                buffer_offset: 4096,
             }),
             Err(BlockDataError::InvalidRequest)
         );
@@ -817,7 +852,7 @@ mod tests {
             queue.submit(BlockRequest::Read {
                 lba: 0,
                 block_count: 1,
-                buffer: window(BufferCustody::ReadBorrowed, 512),
+                buffer: window(BufferCustody::ReadBorrowed, 4096),
                 buffer_offset: 0,
             }),
             Err(BlockDataError::InvalidRequest)
@@ -858,7 +893,7 @@ mod tests {
             .submit(BlockRequest::Write {
                 lba: 1,
                 block_count: 1,
-                buffer: window(BufferCustody::ReadBorrowed, 512),
+                buffer: window(BufferCustody::ReadBorrowed, 4096),
                 buffer_offset: 0,
             })
             .unwrap();
