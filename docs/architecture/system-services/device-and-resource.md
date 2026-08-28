@@ -986,7 +986,9 @@ completion冒充 durable flush。
 workspace、展示扩容选择并事务化修改 quota/grant 是独立的容量策略，后置于 M1；运行中
 disk resize、自动扩容和既有持久格式迁移也不由 block driver 暗中执行。
 
-queue credit 有界；`Read`/`Write`携带exact Buffer window，`Flush`不携带Buffer或LBA但同样
+queue credit与单次transfer bytes都必须有界；`Read`/`Write`携带exact Buffer window，且服务在占用
+credit前按已批准`maximum_transfer_bytes`复核`block_count * logical_block_size`，不能只依赖Endpoint
+外层budget或Buffer碰巧较小。`Flush`不携带Buffer或LBA但同样
 占用一个credit并绑定request/queue epoch；禁止以零长度I/O或空handle伪装flush。物理DeviceLease epoch
 只存在于kernel/HiveBase Device authority，VU既不能读取也不能在本地ticket中复制或自报。耗尽返回
 结构化 backpressure，不覆盖 in-flight descriptor。完成只

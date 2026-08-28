@@ -1198,7 +1198,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   receipt 未消费或 handle 未关闭均禁止 slot 复用；`install_device_live` 与 D90 typed
   Device receipt gate 已闭环。普通 Invocation attachment 无法转交 DeviceHandle。
   `scriptos-system-services` 已从冻结的 legacy `sos-services` 接管唯一 block
-  LBA/Buffer custody/有界 credit/queue epoch状态机与UART/entropy source epoch
+  LBA/Buffer custody/有界credit与maximum-transfer/queue epoch状态机及UART/entropy source epoch
   gate；不保留兼容 re-export。block request 直接区分 Read/Write/Flush，adapter-local
   BufferTransferId只作live attachment关联而不授权；物理DeviceLease epoch继续是kernel/HiveBase私有事实，
   不进入VU queue/ticket或completion参数；同一DeviceLease内的transport reset

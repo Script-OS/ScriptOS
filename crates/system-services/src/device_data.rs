@@ -309,6 +309,7 @@ impl BlockSlot {
 pub struct BlockQueue<const N: usize> {
     capacity_blocks: u64,
     logical_block_size: u32,
+    maximum_transfer_bytes: u64,
     queue_epoch: u64,
     next_request_id: u64,
     slots: [BlockSlot; N],
@@ -318,12 +319,16 @@ impl<const N: usize> BlockQueue<N> {
     pub const fn new(
         capacity_blocks: u64,
         logical_block_size: u32,
+        maximum_transfer_bytes: u64,
         queue_epoch: u64,
     ) -> Option<Self> {
         if capacity_blocks == 0
             || logical_block_size < 512
             || logical_block_size > 4096
             || !logical_block_size.is_power_of_two()
+            || maximum_transfer_bytes < logical_block_size as u64
+            || maximum_transfer_bytes % logical_block_size as u64 != 0
+            || maximum_transfer_bytes > u32::MAX as u64
             || queue_epoch == 0
             || N == 0
             || N > u32::MAX as usize
@@ -333,6 +338,7 @@ impl<const N: usize> BlockQueue<N> {
         Some(Self {
             capacity_blocks,
             logical_block_size,
+            maximum_transfer_bytes,
             queue_epoch,
             next_request_id: 1,
             slots: [BlockSlot::fresh(); N],
@@ -345,6 +351,10 @@ impl<const N: usize> BlockQueue<N> {
 
     pub const fn logical_block_size(&self) -> u32 {
         self.logical_block_size
+    }
+
+    pub const fn maximum_transfer_bytes(&self) -> u64 {
+        self.maximum_transfer_bytes
     }
 
     pub const fn queue_epoch(&self) -> u64 {
@@ -546,6 +556,9 @@ impl<const N: usize> BlockQueue<N> {
         let bytes = u64::from(block_count)
             .checked_mul(u64::from(self.logical_block_size))
             .ok_or(BlockDataError::InvalidRequest)?;
+        if bytes > self.maximum_transfer_bytes {
+            return Err(BlockDataError::InvalidRequest);
+        }
         let buffer = buffer.expect("read/write always carry a typed buffer window");
         if buffer_offset
             .checked_add(bytes)
@@ -1128,7 +1141,7 @@ mod tests {
         )
         .unwrap();
         let mut adapter = BlockEndpointAdapter::<2>::new();
-        let mut queue = BlockQueue::<2>::new(8, 512, 5).unwrap();
+        let mut queue = BlockQueue::<2>::new(8, 512, 4096, 5).unwrap();
         let (ticket, request) = adapter
             .submit_received(&mut queue, envelope, Some(observation))
             .unwrap();
@@ -1216,7 +1229,7 @@ mod tests {
         let read_only =
             BufferLocalWindowObservation::new(0x5000_0000, 4096, BUFFER_RIGHT_READ).unwrap();
         let mut adapter = BlockEndpointAdapter::<2>::new();
-        let mut queue = BlockQueue::<1>::new(8, 512, 5).unwrap();
+        let mut queue = BlockQueue::<1>::new(8, 512, 4096, 5).unwrap();
         let flush = received_envelope(4, 9, BlockEndpointRequest::Flush);
         adapter.submit_received(&mut queue, flush, None).unwrap();
         assert_eq!(
@@ -1225,7 +1238,7 @@ mod tests {
         );
         assert_eq!(adapter.active_transfers(), 0);
 
-        let mut empty_queue = BlockQueue::<1>::new(8, 512, 5).unwrap();
+        let mut empty_queue = BlockQueue::<1>::new(8, 512, 4096, 5).unwrap();
         assert_eq!(
             adapter.submit_received(&mut empty_queue, envelope, Some(read_only)),
             Err(BlockAdapterError::Protocol(
@@ -1265,9 +1278,11 @@ mod tests {
 
     #[test]
     fn lba_buffer_and_custody_are_checked_before_credit() {
-        assert!(BlockQueue::<1>::new(8, 256, 5).is_none());
-        assert!(BlockQueue::<1>::new(8, 8192, 5).is_none());
-        let mut queue = BlockQueue::<2>::new(8, 512, 5).unwrap();
+        assert!(BlockQueue::<1>::new(8, 256, 4096, 5).is_none());
+        assert!(BlockQueue::<1>::new(8, 8192, 4096, 5).is_none());
+        assert!(BlockQueue::<1>::new(8, 512, 256, 5).is_none());
+        assert!(BlockQueue::<1>::new(8, 512, 513, 5).is_none());
+        let mut queue = BlockQueue::<2>::new(8, 512, 4096, 5).unwrap();
         assert_eq!(
             queue.submit(read(7, 2)),
             Err(BlockDataError::InvalidRequest)
@@ -1295,11 +1310,22 @@ mod tests {
             Err(BlockDataError::InvalidRequest)
         );
         assert_eq!(queue.occupied(), 0);
+        assert_eq!(queue.maximum_transfer_bytes(), 4096);
+        let mut wide_queue = BlockQueue::<1>::new(16, 512, 4096, 5).unwrap();
+        assert_eq!(
+            wide_queue.submit(BlockRequest::Read {
+                lba: 0,
+                block_count: 9,
+                buffer: window(BufferCustody::WriteTransferred, 8192),
+                buffer_offset: 0,
+            }),
+            Err(BlockDataError::InvalidRequest)
+        );
     }
 
     #[test]
     fn queue_exhaustion_is_backpressure_and_completion_is_exactly_once() {
-        let mut queue = BlockQueue::<1>::new(8, 512, 5).unwrap();
+        let mut queue = BlockQueue::<1>::new(8, 512, 4096, 5).unwrap();
         let ticket = queue.submit(read(0, 1)).unwrap();
         assert_eq!(
             queue.submit(BlockRequest::Flush),
@@ -1324,7 +1350,7 @@ mod tests {
 
     #[test]
     fn flush_has_no_buffer_and_reset_preserves_unknown_non_idempotent_effects() {
-        let mut queue = BlockQueue::<3>::new(8, 512, 5).unwrap();
+        let mut queue = BlockQueue::<3>::new(8, 512, 4096, 5).unwrap();
         let read_ticket = queue.submit(read(0, 1)).unwrap();
         let write_ticket = queue
             .submit(BlockRequest::Write {
@@ -1365,7 +1391,7 @@ mod tests {
 
     #[test]
     fn reset_only_outcomes_cannot_be_forged_by_the_driver() {
-        let mut queue = BlockQueue::<1>::new(8, 512, 5).unwrap();
+        let mut queue = BlockQueue::<1>::new(8, 512, 4096, 5).unwrap();
         let ticket = queue.submit(BlockRequest::Flush).unwrap();
         assert_eq!(
             queue.complete(ticket, BlockCompletionOutcome::Cancelled),
