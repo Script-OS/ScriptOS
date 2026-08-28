@@ -130,11 +130,15 @@ internal entry固定80 bytes：40-byte separator key、child offset u64、child 
   COW/尾页；
 - Object=96 bytes：key=`zero-domain u64 + RawObjectId[32]`；value=`header_offset u64 + payload_bytes u64 +
   record_pages u32 + zero u32 + header_digest[32]`，其中`record_pages=1+max(1,ceil(payload/4096))`；
-- Ref=80 bytes：key=`nonzero StoreDomainId u64 + nonzero RefKey[32]`；value=`nonzero RawObjectId[32] +
-  nonzero ref_sequence u64`；tombstone删除entry而不是保存零object；
-- Receipt=104 bytes：key=`nonzero StoreDomainId u64 + nonzero operation_id u64 + zero24`；value=
-  `nonzero request_digest[32] + operation_kind u16(ObjectPut=1或RefCAS=2) + zero u16 + provider_status u32 + result0 u64 +
-  result1 u64 + nonzero anchor_generation u64`。
+- Ref=80 bytes：key=`nonzero tree-domain u64 + nonzero key[32]`。base domain范围为`1..2^63-1`，表示
+  business Ref，value=`nonzero RawObjectId[32] + nonzero ref_sequence u64`；最高位为1表示对应base domain
+  的内部object claim，此时key与value object id必须逐字相同，末尾u64固定为1。它只表示集合成员关系，
+  不是业务Ref计数；tombstone/Release删除entry而不是保存零object；
+- Receipt=104 bytes：key=`base StoreDomainId u64 + nonzero operation_id u64 + zero24`；value=
+  `nonzero request_digest[32] + operation_kind u16(ObjectPut=1、RefCAS=2或ObjectRelease=9) + zero u16 + provider_status u32 + result0 u64 +
+  result1 u64 + nonzero/non-max anchor_generation u64`。provider status只允许`0..8`；非Success的两个result
+  必须全零。Success要求`result0 == anchor_generation`，ObjectPut的result1只允许New=1/Deduplicated=2，
+  RefCAS要求nonzero新sequence，ObjectRelease要求page-aligned且不超过committed capacity的domain charge；
 
 leaf sibling只用于有界顺序扫描，不参与authority；查找路径始终从anchor root。internal child和nonzero
 sibling必须是arena内4 KiB page pointer且带nonzero digest；self-reference拒绝。单页parser必须完成上述
@@ -174,7 +178,8 @@ internal separator、跨页range和全tree first/last必须调用同一comparato
 - allocation tree key=`[segment_index u64, zero32]`；value保存segment generation、Free/Active/Sealed/
   Cleaning/Retired状态、live/charged pages与header digest。
 
-`StoreDomainId=0`只保留给全局object pool/allocation；业务ref/receipt必须nonzero。
+`StoreDomainId=0`只保留给全局object pool/allocation；receipt与transaction只能使用最高位为0的base domain。
+Ref tree最高位为1的tree-domain只允许上述内部claim；caller payload永远不能直接选择它。
 
 ## 5. Object record
 
@@ -227,7 +232,7 @@ page自身和A/B anchor不进入write-set；除此之外，本次提交新写且
 | 8 | 2 | version | 1 |
 | 10 | 2 | header bytes | 624 |
 | 12 | 2 | page kind | 6 |
-| 14 | 2 | operation kind | ObjectPut=1、RefCAS=2、Open=3、RecoverOpen=4、Close=5、Grow=6、CleanSegment=7、ReclaimSegment=8 |
+| 14 | 2 | operation kind | ObjectPut=1、RefCAS=2、Open=3、RecoverOpen=4、Close=5、Grow=6、CleanSegment=7、ReclaimSegment=8、ObjectRelease=9 |
 | 16 | 4 | flags | 0 |
 | 20 | 1 | proposed anchor index | 0=A、1=B；base index为其异或1 |
 | 21 | 1 | base session state | Closed=0、Open=1、RecoveredOpen=2 |
@@ -250,7 +255,7 @@ page自身和A/B anchor不进入write-set；除此之外，本次提交新写且
 | 160 | 8 | proposed committed capacity | §1 canonical proposed fact |
 | 168 | 8 | proposed allocation cursor | canonical proposed fact |
 | 176 | 8 | proposed charged bytes | canonical proposed fact |
-| 184 | 8 | StoreDomainId | ObjectPut/RefCAS必须nonzero；其余必须0 |
+| 184 | 8 | StoreDomainId | ObjectPut/RefCAS/ObjectRelease必须是base domain；其余必须0 |
 | 192 | 8 | operation id | 全部operation均nonzero，exact retry不得换号 |
 | 200 | 32 | request digest | nonzero，绑定完整规范化request |
 | 232 | 40 | base allocation root pair | allocation root始终nonzero |
@@ -266,7 +271,7 @@ page自身和A/B anchor不进入write-set；除此之外，本次提交新写且
 | 592 | 32 | proposed anchor intent digest | §6.1 non-circular digest，nonzero |
 
 未知operation、非零reserved/flags、错误domain组合、generation不连续、半零root pair或不合法capacity/cursor/
-charged bytes一律拒绝。ObjectPut/RefCAS只允许在Open/RecoveredOpen中保持session/capacity facts不变；Open只
+charged bytes一律拒绝。ObjectPut/RefCAS/ObjectRelease只允许在Open/RecoveredOpen中保持session/capacity facts不变；Open只
 允许`Closed -> Open`并把session加1；RecoverOpen只允许`Open|RecoveredOpen -> RecoveredOpen`并把session
 和unclean count各加1；Close只允许`Open|RecoveredOpen -> Closed`并令clean session等于不变的session；
 Grow保持open session facts、只增加完整segment capacity；CleanSegment/ReclaimSegment保持open session与
@@ -433,7 +438,8 @@ write-set exact diff复用physical ledger的天然offset顺序，不分配第二
 新header，再按slot扫描`current && !base`：tree page重读并按role复验digest；new ObjectRecord重读header，
 header digest与其payload digest表依次提供连续record pairs，payload内容仍不读取。扫描流直接进入
 `RawStoreWriteSetVerifier`；transaction/anchor/base-only/existing record不得出现。Ref leaf的RawObjectId通过
-current Object root逐项有界lookup证明存在；ObjectPut/RefCAS的selected transaction还须在current Receipt
+current Object root逐项有界lookup证明存在；每个business Ref还必须证明同base domain的内部claim存在，
+每个内部claim也必须命中current Object root；ObjectPut/RefCAS/ObjectRelease的selected transaction还须在current Receipt
 tree命中exact `(domain, operation_id, request_digest, kind, current anchor generation)`。这些关系门和每段
 `observed_live_pages == expected_live_pages`全部完成前，不得签发普通generation physical closure。
 
@@ -451,9 +457,14 @@ Ref/Object关系门现已进入共享核心。每个Ref leaf由完整root walk�
 可在同一次root walk中逐entry完成lookup，不缓存全量Ref或对象索引，保持M1最坏
 `O(ref_count * tree_height)`；未来缓存不得改变验证结果。
 
+本轮新增的claim key/value shape已经由leaf parser fail-closed，但“每个business Ref都有同域claim”还没有
+接入上述physical ledger关系门。它是下一mount切片的强制出口：在该关系与按claim重算domain logical charge都
+闭合前，promoted owner仍只能返回`ServiceUnavailable`，不得发布Ready。Release时的反向扫描同样以实际
+business Ref tree为authority，不能用未验证的内存计数绕过。
+
 Receipt/transaction关系门也已进入共享核心。完整current Receipt root walk签发root-bound typed entry；
 ledger只在Receipt tree closure完成后消费exact一项，并核对selected transaction的domain、operation id、
-request digest、ObjectPut/RefCAS kind与current anchor generation。current/base Receipt root相同意味着本代
+request digest、ObjectPut/RefCAS/ObjectRelease kind与current anchor generation。current/base Receipt root相同意味着本代
 不可能新增当前generation receipt，因此business transaction必须拒绝；相反，Open/RecoverOpen/Close/Grow/
 CleanSegment/ReclaimSegment只允许current/base Receipt root全等，不能借系统事务写入业务receipt。
 `provider_status/result0/result1`保留为provider业务结果，v1 mount关系门不解释它们，只依赖leaf parser已经

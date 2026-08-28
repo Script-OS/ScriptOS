@@ -41,18 +41,16 @@ use crate::entropy_source::{
 };
 #[cfg(feature = "boot-handoff")]
 use crate::raw_store::{
-    RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES, RAW_STORE_ARENA_OFFSET, RAW_STORE_SEGMENT_BYTES,
-    RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES, RAW_STORE_TREE_INTERNAL_MAX_ENTRIES,
+    RawStoreDomainId, RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES, RAW_STORE_ARENA_OFFSET,
+    RAW_STORE_SEGMENT_BYTES, RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES,
+    RAW_STORE_TREE_INTERNAL_MAX_ENTRIES,
 };
 #[cfg(feature = "boot-handoff")]
 use crate::raw_store_service::{
-    RAW_STORE_OPERATION_ABORT_OBJECT_PUT, RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
-    RAW_STORE_OPERATION_COMMIT_OBJECT_PUT, RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
-    RAW_STORE_OPERATION_DESCRIBE_CAPACITY, RAW_STORE_OPERATION_DESCRIBE_SESSION,
-    RAW_STORE_OPERATION_READ_OBJECT_RANGE, RAW_STORE_OPERATION_READ_REF,
-    RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK, RAW_STORE_REF_OBSERVATION_BYTES,
-    RAW_STORE_SERVICE_INTERFACE_ID, RAW_STORE_SERVICE_INTERFACE_REVISION,
-    RAW_STORE_SERVICE_MAX_CHUNK_BYTES, RAW_STORE_SERVICE_MAX_OBJECT_BYTES,
+    raw_store_boot_domain_bindings_are_canonical, RawStoreBootDomainBinding,
+    RAW_STORE_REF_OBSERVATION_BYTES, RAW_STORE_SERVICE_INTERFACE_ID,
+    RAW_STORE_SERVICE_INTERFACE_REVISION, RAW_STORE_SERVICE_MAX_CHUNK_BYTES,
+    RAW_STORE_SERVICE_MAX_OBJECT_BYTES, RAW_STORE_SERVICE_OPERATIONS,
     RAW_STORE_SERVICE_OPERATION_SET_ID, RAW_STORE_SERVICE_REPLY_SCHEMA_REVISION,
     RAW_STORE_SESSION_OBSERVATION_BYTES,
 };
@@ -73,6 +71,11 @@ pub const C3_MM_ROOT_INDEX: u32 = 1;
 pub const C3_BLOCK_DRIVER_ROOT_INDEX: u32 = 2;
 pub const C3_RNG_DRIVER_ROOT_INDEX: u32 = 3;
 pub const C3_RAW_STORE_ROOT_INDEX: u32 = 4;
+pub const C3_ENTROPY_ROOT_INDEX: u32 = 5;
+pub const C3_PACKAGE_STORE_ROOT_INDEX: u32 = 6;
+pub const C3_IDENTITY_ROOT_INDEX: u32 = 7;
+pub const C3_CREDENTIAL_ROOT_INDEX: u32 = 8;
+pub const C3_BOOTSTRAP_ASSEMBLER_ROOT_INDEX: u32 = 9;
 
 /// Canonical runtime-semantic target profile used by the current Native RV64 SYSTEM roots.
 /// The raw JSON target file and compiler invocation belong to build provenance; this identifier
@@ -82,6 +85,45 @@ pub const SCRIPTOS_NATIVE_RV64_SEMANTIC_PROFILE_ID: [u8; 32] =
 
 /// C3 root roles are generation-local and deliberately equal to `root_index + 1`.
 pub const C3_ROOT_ROLE_IDS: [u64; C3_SYSTEM_ROOT_COUNT as usize] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
+#[cfg(feature = "boot-handoff")]
+pub const RAW_STORE_BOOT_DOMAIN_POLICY_REVISION: u32 = 1;
+#[cfg(feature = "boot-handoff")]
+pub const RAW_STORE_PACKAGE_DOMAIN_ID: RawStoreDomainId = raw_store_domain(1);
+#[cfg(feature = "boot-handoff")]
+pub const RAW_STORE_IDENTITY_DOMAIN_ID: RawStoreDomainId = raw_store_domain(2);
+#[cfg(feature = "boot-handoff")]
+pub const RAW_STORE_CREDENTIAL_DOMAIN_ID: RawStoreDomainId = raw_store_domain(3);
+#[cfg(feature = "boot-handoff")]
+pub const RAW_STORE_ASSEMBLER_DOMAIN_ID: RawStoreDomainId = raw_store_domain(4);
+
+#[cfg(feature = "boot-handoff")]
+pub const C3_RAW_STORE_BOOT_DOMAIN_BINDINGS: [RawStoreBootDomainBinding; 4] = [
+    RawStoreBootDomainBinding {
+        root_role_id: C3_ROOT_ROLE_IDS[C3_PACKAGE_STORE_ROOT_INDEX as usize],
+        domain: RAW_STORE_PACKAGE_DOMAIN_ID,
+    },
+    RawStoreBootDomainBinding {
+        root_role_id: C3_ROOT_ROLE_IDS[C3_IDENTITY_ROOT_INDEX as usize],
+        domain: RAW_STORE_IDENTITY_DOMAIN_ID,
+    },
+    RawStoreBootDomainBinding {
+        root_role_id: C3_ROOT_ROLE_IDS[C3_CREDENTIAL_ROOT_INDEX as usize],
+        domain: RAW_STORE_CREDENTIAL_DOMAIN_ID,
+    },
+    RawStoreBootDomainBinding {
+        root_role_id: C3_ROOT_ROLE_IDS[C3_BOOTSTRAP_ASSEMBLER_ROOT_INDEX as usize],
+        domain: RAW_STORE_ASSEMBLER_DOMAIN_ID,
+    },
+];
+
+#[cfg(feature = "boot-handoff")]
+const fn raw_store_domain(raw: u64) -> RawStoreDomainId {
+    match RawStoreDomainId::new(raw) {
+        Some(domain) => domain,
+        None => panic!("canonical raw-store domain must be a nonzero base domain"),
+    }
+}
 
 pub const PM_ENTRY_CONTRACT_ID: EntryContractId = match EntryContractId::new(*b"SOS.PM.BOOT.v1!!") {
     Some(value) => value,
@@ -744,18 +786,18 @@ pub fn raw_store_ready_contract_digest() -> [u8; 32] {
     hasher.update(&RAW_STORE_SERVICE_REPLY_SCHEMA_REVISION.to_le_bytes());
     hasher.update(&(RAW_STORE_SESSION_OBSERVATION_BYTES as u64).to_le_bytes());
     hasher.update(&(RAW_STORE_REF_OBSERVATION_BYTES as u64).to_le_bytes());
-    for operation in [
-        RAW_STORE_OPERATION_DESCRIBE_SESSION,
-        RAW_STORE_OPERATION_READ_OBJECT_RANGE,
-        RAW_STORE_OPERATION_READ_REF,
-        RAW_STORE_OPERATION_DESCRIBE_CAPACITY,
-        RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
-        RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK,
-        RAW_STORE_OPERATION_COMMIT_OBJECT_PUT,
-        RAW_STORE_OPERATION_ABORT_OBJECT_PUT,
-        RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
-    ] {
+    hasher.update(&(RAW_STORE_SERVICE_OPERATIONS.len() as u64).to_le_bytes());
+    for operation in RAW_STORE_SERVICE_OPERATIONS {
         hasher.update(&operation.0.to_le_bytes());
+    }
+    assert!(raw_store_boot_domain_bindings_are_canonical(
+        &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS
+    ));
+    hasher.update(&RAW_STORE_BOOT_DOMAIN_POLICY_REVISION.to_le_bytes());
+    hasher.update(&(C3_RAW_STORE_BOOT_DOMAIN_BINDINGS.len() as u64).to_le_bytes());
+    for binding in C3_RAW_STORE_BOOT_DOMAIN_BINDINGS {
+        hasher.update(&binding.root_role_id.to_le_bytes());
+        hasher.update(&binding.domain.raw().to_le_bytes());
     }
     hasher.update(&RAW_STORE_SERVICE_MAX_OBJECT_BYTES.to_le_bytes());
     hasher.update(&RAW_STORE_SERVICE_MAX_CHUNK_BYTES.to_le_bytes());
@@ -988,6 +1030,20 @@ mod tests {
             assert_eq!(parts.kind, expected_kind);
         }
         assert_eq!(C3_RAW_STORE_ROOT_INDEX, 4);
+        assert_eq!(C3_ENTROPY_ROOT_INDEX, 5);
+        assert_eq!(C3_PACKAGE_STORE_ROOT_INDEX, 6);
+        assert_eq!(C3_IDENTITY_ROOT_INDEX, 7);
+        assert_eq!(C3_CREDENTIAL_ROOT_INDEX, 8);
+        assert_eq!(C3_BOOTSTRAP_ASSEMBLER_ROOT_INDEX, 9);
+        assert!(raw_store_boot_domain_bindings_are_canonical(
+            &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS
+        ));
+        assert_eq!(RAW_STORE_BOOT_DOMAIN_POLICY_REVISION, 1);
+        assert_eq!(
+            C3_RAW_STORE_BOOT_DOMAIN_BINDINGS
+                .map(|binding| (binding.root_role_id, binding.domain.raw())),
+            [(7, 1), (8, 2), (9, 3), (10, 4)]
+        );
         assert_eq!(RAW_STORE_BLOCK_READ_PROFILE_KEY.raw(), 1);
         assert_eq!(RAW_STORE_BLOCK_WRITE_PROFILE_KEY.raw(), 2);
         assert_eq!(RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, 1);

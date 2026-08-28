@@ -73,12 +73,29 @@ package hash或workspace quota。C3 root 以 kernel-minted `ReceivedCallerIdenti
 domain：Package、Identity、Credential、assembler 等 root 即使升级 PackageRevision，仍落在同一持久
 domain；未知 role、User subject、另一 BootGeneration 或 caller drift 全部拒绝。
 
+base domain只使用`1..2^63-1`；最高位为1的值从不分配给caller，而是同一base domain在Ref tree中的内部
+object-claim namespace。C3 canonical mapping固定为Package→1、Identity→2、Credential→3、bootstrap
+assembler→4；它和root role不是同一个数值域，映射表、policy revision与exact canonical order进入raw-store
+ReadyContract。resolver同时核对BootRoot/BootServiceSet kind、当前BootGeneration、SYSTEM WorkspaceId和
+RootRoleId，不能因为某次role数值恰好等于domain就直接转换。未来normal workspace必须先由assembler控制面
+提交持久domain admission，再签发raw-store Endpoint client；当前M1不从任意User caller的WorkspaceId临时
+造domain，也不把A/B测试workspace写成启动必要条件。domain 1至4是C3永久保留值，后续admission不得复用。
+
 业务 payload 不能提交 `StoreDomainId`。未来 normal workspace 接入时，由 assembler/MM 生成的 exact
 Endpoint client与 sealed workspace identity 决定 domain；不得退化为调用方传 workspace number。
 
 每个 domain 同时最多一个 mutation。`StoreOperationId` 在 domain 内严格递增；相同 id + 相同 request
 digest 返回持久 receipt，相同 id + 不同请求拒绝，较小 id 为 stale。M1 每个 domain 只需持久保存最新
 terminal receipt，因为收到更新 id 已证明调用方不再需要更旧结果；不能以进程内缓存代替该持久事实。
+
+domain charge与anchor中的physical charged bytes是两本账。前者按该domain持有的distinct object claim计算：
+`record_pages * 4096`，包含一个header页和至少一个payload页；同一domain重复put同一object不重复计费，另一
+domain命中全局去重仍须建立自己的claim并承担同样logical charge。Ref tree内部claim key使用
+`(base_domain | 2^63, exact RawObjectId)`，value重复同一RawObjectId并把末尾u64固定为1；普通
+`ReadRef/CAS`永远只在base domain中操作，不能伪造内部claim。`ReadObjectRange`和business Ref指向nonzero
+object前，都必须证明同一base domain的claim已经存在；tombstone只删除business Ref。Release必须扫描该
+domain的实际business Ref集合，证明没有entry仍指向目标后才能删除claim。实现可以维护从已验证claim/ref
+重建的反向缓存，但缓存、计数或摘要都不是释放authority；这样不会制造一份可能和Ref tree漂移的第二真相。
 
 ## 5. `SOSRAWST/v1` 最小接口
 
@@ -101,6 +118,7 @@ rights为`Read`。provider仍须从kernel observation取得实际mapping/range/c
 | `CommitObjectPut` | `operation` | 0 | 0 |
 | `AbortObjectPut` | `operation` | 0 | 0 |
 | `CompareExchangeRef` | `operation` | `ref_key[4], expected_object_id[4], expected_ref_sequence, desired_object_id[4]` | 0 |
+| `ReleaseObject` | `operation` | `object_id[4]` | 0 |
 
 `object_id/ref_key`不能全零；CAS只有`expected=(ZERO,0)`表示create，zero object与nonzero sequence或反向组合
 都不是canonical请求。`ReadObjectRange/WriteObjectChunk`单次长度非零且不超过64 KiB，所有offset+length必须
@@ -137,6 +155,7 @@ attachment；成功回复按原request operation唯一解释：
 | `CommitObjectPut` | `anchor_generation, New(1) / Deduplicated(2)` |
 | `AbortObjectPut` | `0, 0` |
 | `CompareExchangeRef` | `anchor_generation, new_ref_sequence` |
+| `ReleaseObject` | `anchor_generation, domain_charged_bytes` |
 
 同一组inline数值只能结合产生它的原request解释，result attachment始终为零；request中的Borrow Buffer通过
 原Invocation journal归还，不作为reply attachment再次发送。client decoder必须持有完整原request，而不能只
@@ -181,7 +200,7 @@ sequence必须分别与解析后的observation全等；reserved byte非零、长
 typed decode/commit路径；commit helper再次核对原request本身canonical且reply绑定同一operation，不提供临时
 兼容编码。
 
-当前machine/root contract已固定canonical root index 4、上述九条Endpoint policy、五槽InitialHandlePlan和
+当前machine/root contract已固定canonical root index 4、上述十条Endpoint policy、五槽InitialHandlePlan和
 两个不同bulk profile：profile 1把block-read mapping以`WriteTransferred`交给block provider，profile 2把
 block-write mapping以`ReadBorrowed`交给provider；两者都绑定slot 3的exact block client且各为一页。profile
 helper本身不构造Buffer或选择mapping，只有后续root ELF producer证明两个不同的完整`ZeroedPrivate RW+NX`
@@ -271,10 +290,16 @@ segment scratch，也不会留下half-promoted owner。需要注意，`promote_a
 
 当前entry在owner晋升后仍以`ServiceUnavailable`提交typed failure：磁盘generation和内存owner已经一致，
 但这个owner还没有装入长期服务状态，也没有完成Ready publication。此时不得把promoted owner直接当成
-Endpoint或mount Ready。尤其不能只实现四条只读operation、让五条mutation永久返回`Unavailable`，却提交
-已经绑定九条operation的ReadyContract；这会把“Endpoint能收IPC”冒充完整服务。后续切片先闭合reply wire、
+Endpoint或mount Ready。尤其不能只实现四条只读operation、让六条mutation永久返回`Unavailable`，却提交
+已经绑定十条operation的ReadyContract；这会把“Endpoint能收IPC”冒充完整服务。后续切片先闭合reply wire、
 caller→StoreDomain policy、domain charge、按需对象/Ref读取和全部mutation，再由同一个长期owner一次发布
 Ready并进入receive/reply循环；不能另建临时read-only接口、兼容operation set或第二套mount owner。
+
+当前实现已经固定base/claim domain类型、claim leaf canonical marker、`ReleaseObject` request/reply/transaction/
+receipt编码、C3四项role→domain映射，并使ReadyContract与machine Endpoint policy共同绑定同一十项operation
+顺序。磁盘Receipt也按operation验证闭集status、失败零result和成功result形态，不能把运行时client无法解码的
+伪terminal结果带进mount。尚未完成的边界是mount阶段的business Ref→同域claim完整关系、按claim重建logical charge，以及长期
+owner中的Object/Ref读取和六条mutation；这些边界闭合以前维持`ServiceUnavailable`是正确状态。
 
 ### 5.1 只读操作
 
@@ -283,7 +308,8 @@ Ready并进入receive/reply循环；不能另建临时read-only接口、兼容op
   sequence、Open/RecoveredOpen、unclean recovery count、root digests和空间统计；不含physical LBA。
 - `ReadObjectRange`：descriptor=`object_id[4] + object_offset + requested_bytes + buffer_offset`，一个 RW
   Borrow Buffer。单次最多64 KiB；成功仅在所覆盖payload page digest、object header digest和完整
-  object identity均可验证时复制，回复`[total_object_bytes, copied_bytes]`。
+  object identity均可验证，并且调用domain持有exact object claim时复制，回复
+  `[total_object_bytes, copied_bytes]`。知道全局content hash本身不授予跨domain读取权。
 - `ReadRef`：descriptor=`ref_key[4] + buffer_offset`，一个 RW Borrow Buffer。成功写入固定
   `RawStoreRefObservation(object_id, ref_sequence)`，回复`[ref_sequence, observation_bytes]`。
 - `DescribeCapacity`：零 attachment，成功回复`[committed_capacity_bytes, charged_bytes]`。调用方只能
@@ -304,6 +330,10 @@ canonical domain separation；raw store不维护第二套可扩展kind registry�
   data/metadata flush成功且inactive anchor再次写入并flush后才回复
   `[anchor_generation, disposition]`，其中disposition只允许`New`或`Deduplicated`；
 - `AbortObjectPut(operation)`：仅关闭未提交owner。已经durable的operation返回原receipt，不能删除对象。
+- `ReleaseObject(operation, object_id)`：只释放调用domain的direct claim。对该domain的完整business Ref
+  范围做有界扫描后仍发现引用时返回`Conflict`且零修改；成功删除claim、扣减exact logical record charge，并持久回复
+  `[anchor_generation, domain_charged_bytes]`。全局Object record只有在cleaner证明所有base domain都无claim、
+  没有current/base/in-flight引用后才可回收；Release本身不伪称物理空间已经同步缩小。
 
 Begin/Chunk回复只描述易失进度，不是持久receipt。provider或driver失效后调用方必须以新operation重新
 Begin；只有Commit retry可以跨回复丢失恢复exact terminal结果。
@@ -553,7 +583,7 @@ offset/digest开始，每层按typed key comparator选择唯一separator并要�
 无缺口，并且Object record/header merge已经关闭；Ref walker每产出一个leaf即可立即完成这些lookup，不要求
 保留全量entry或再走第二遍。跳过、重放、跨root fact或悬空target都不能关闭关系门。
 
-ObjectPut/RefCAS transaction还必须在current Receipt tree找到同domain/operation id的
+ObjectPut/RefCAS/ObjectRelease transaction还必须在current Receipt tree找到同domain/operation id的
 exact request digest、operation kind与current anchor generation；系统级Open/Close/Grow/Clean/Reclaim不
 伪造业务receipt。完成这些关系门、write-set摘要与逐segment `observed_live == expected_live`以后，普通
 generation才有资格产生physical-page closure，之后上层mount状态机才能继续session recovery/open，而非

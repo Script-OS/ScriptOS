@@ -10,6 +10,8 @@ use crate::boot_control::crc32c;
 pub const RAW_STORE_FORMAT_VERSION: u16 = 1;
 pub const RAW_STORE_PAGE_BYTES: usize = 4096;
 pub const RAW_STORE_SEGMENT_BYTES: u64 = 1024 * 1024;
+pub const RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES: u64 = 256 * 1024;
+pub const RAW_STORE_INTERNAL_CLAIM_DOMAIN_BIT: u64 = 1 << 63;
 /// Current authority-free physical-ledger scratch bytes per committed segment. This is a SYSTEM
 /// root package mechanism value, not an on-disk field or format capacity limit.
 pub const RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES: usize = 312;
@@ -18,6 +20,57 @@ pub const RAW_STORE_ANCHOR_A_OFFSET: u64 = 0;
 pub const RAW_STORE_ANCHOR_B_OFFSET: u64 = RAW_STORE_PAGE_BYTES as u64;
 pub const RAW_STORE_RESERVED_PREFIX_OFFSET: u64 = 2 * RAW_STORE_PAGE_BYTES as u64;
 pub const RAW_STORE_ARENA_OFFSET: u64 = RAW_STORE_SEGMENT_BYTES;
+
+/// Persistent caller-visible store domain. The high bit is reserved for the corresponding
+/// internal object-claim namespace and can never be minted as a caller domain.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RawStoreDomainId(u64);
+
+impl RawStoreDomainId {
+    pub const fn new(raw: u64) -> Option<Self> {
+        if raw == 0 || raw & RAW_STORE_INTERNAL_CLAIM_DOMAIN_BIT != 0 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+
+    pub const fn claim_tree_domain_raw(self) -> u64 {
+        self.0 | RAW_STORE_INTERNAL_CLAIM_DOMAIN_BIT
+    }
+
+    pub const fn from_claim_tree_domain(raw: u64) -> Option<Self> {
+        if raw & RAW_STORE_INTERNAL_CLAIM_DOMAIN_BIT == 0 {
+            None
+        } else {
+            Self::new(raw & !RAW_STORE_INTERNAL_CLAIM_DOMAIN_BIT)
+        }
+    }
+}
+
+/// Logical charge for one distinct object claim. Physical deduplication does not change it.
+pub const fn raw_store_logical_object_charge(payload_bytes: u64) -> Option<u64> {
+    if payload_bytes > RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES {
+        return None;
+    }
+    let payload_pages = if payload_bytes == 0 {
+        1
+    } else {
+        match payload_bytes.checked_add(RAW_STORE_PAGE_BYTES as u64 - 1) {
+            Some(rounded) => rounded / RAW_STORE_PAGE_BYTES as u64,
+            None => return None,
+        }
+    };
+    match payload_pages.checked_add(1) {
+        Some(record_pages) => record_pages.checked_mul(RAW_STORE_PAGE_BYTES as u64),
+        None => None,
+    }
+}
 
 const RAW_STORE_ANCHOR_MAGIC: [u8; 8] = *b"SOSRST01";
 const RAW_STORE_ANCHOR_HEADER_BYTES: u16 = 320;
@@ -506,8 +559,6 @@ pub const RAW_STORE_TREE_WALK_MAX_PENDING: usize = 337;
 pub const RAW_STORE_TRANSACTION_HEADER_BYTES: usize = 624;
 #[cfg(feature = "raw-store-format")]
 pub const RAW_STORE_OBJECT_HEADER_BYTES: usize = 2144;
-#[cfg(feature = "raw-store-format")]
-pub const RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES: u64 = 256 * 1024;
 #[cfg(feature = "raw-store-format")]
 pub const RAW_STORE_SEGMENT_HEADER_BYTES: usize = 96;
 pub const RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES: usize =
@@ -1095,12 +1146,18 @@ fn validate_tree_key(kind: RawStoreTreeKind, key: &[u8]) -> Result<(), RawStoreF
             }
         }
         RawStoreTreeKind::Ref => {
-            if first == 0 || key[8..].iter().all(|byte| *byte == 0) {
+            if (RawStoreDomainId::new(first).is_none()
+                && RawStoreDomainId::from_claim_tree_domain(first).is_none())
+                || key[8..].iter().all(|byte| *byte == 0)
+            {
                 return Err(RawStoreFormatError::InvalidEntryKey);
             }
         }
         RawStoreTreeKind::Receipt => {
-            if first == 0 || read_u64(key, 8) == 0 || key[16..].iter().any(|byte| *byte != 0) {
+            if RawStoreDomainId::new(first).is_none()
+                || read_u64(key, 8) == 0
+                || key[16..].iter().any(|byte| *byte != 0)
+            {
                 return Err(RawStoreFormatError::InvalidEntryKey);
             }
         }
@@ -1175,21 +1232,66 @@ fn validate_leaf_value(
             }
         }
         RawStoreTreeKind::Ref => {
-            if entry[40..72].iter().all(|byte| *byte == 0) || read_u64(entry, 72) == 0 {
+            let object_id = &entry[40..72];
+            let tree_domain = read_u64(entry, 0);
+            let sequence_or_marker = read_u64(entry, 72);
+            let invalid_claim = RawStoreDomainId::from_claim_tree_domain(tree_domain).is_some()
+                && (entry[8..40] != entry[40..72] || sequence_or_marker != 1);
+            if object_id.iter().all(|byte| *byte == 0) || sequence_or_marker == 0 || invalid_claim {
                 return Err(RawStoreFormatError::InvalidEntryValue);
             }
         }
         RawStoreTreeKind::Receipt => {
+            let operation = read_u16(entry, 72);
+            let provider_status = read_u32(entry, 76);
+            let result0 = read_u64(entry, 80);
+            let result1 = read_u64(entry, 88);
+            let anchor_generation = read_u64(entry, 96);
             if entry[40..72].iter().all(|byte| *byte == 0)
-                || !matches!(read_u16(entry, 72), 1 | 2)
+                || !matches!(operation, 1 | 2 | 9)
                 || read_u16(entry, 74) != 0
-                || read_u64(entry, 96) == 0
+                || anchor_generation == 0
+                || anchor_generation == u64::MAX
+                || !raw_store_receipt_result_is_canonical(
+                    operation,
+                    provider_status,
+                    result0,
+                    result1,
+                    anchor_generation,
+                    capacity,
+                )
             {
                 return Err(RawStoreFormatError::InvalidEntryValue);
             }
         }
     }
     Ok(())
+}
+
+#[cfg(feature = "raw-store-format")]
+const fn raw_store_receipt_result_is_canonical(
+    operation: u16,
+    provider_status: u32,
+    result0: u64,
+    result1: u64,
+    anchor_generation: u64,
+    committed_capacity_bytes: u64,
+) -> bool {
+    if provider_status > 8 {
+        return false;
+    }
+    if provider_status != 0 {
+        return result0 == 0 && result1 == 0;
+    }
+    if result0 != anchor_generation {
+        return false;
+    }
+    match operation {
+        1 => matches!(result1, 1 | 2),
+        2 => result1 != 0,
+        9 => result1 <= committed_capacity_bytes && result1 % RAW_STORE_PAGE_BYTES as u64 == 0,
+        _ => false,
+    }
 }
 
 /// Stable semantic operation written into transaction and external receipt records.
@@ -1205,6 +1307,7 @@ pub enum RawStoreTransactionOperation {
     Grow = 6,
     CleanSegment = 7,
     ReclaimSegment = 8,
+    ObjectRelease = 9,
 }
 
 #[cfg(feature = "raw-store-format")]
@@ -1219,6 +1322,7 @@ impl RawStoreTransactionOperation {
             6 => Ok(Self::Grow),
             7 => Ok(Self::CleanSegment),
             8 => Ok(Self::ReclaimSegment),
+            9 => Ok(Self::ObjectRelease),
             _ => Err(RawStoreFormatError::InvalidOperationKind),
         }
     }
@@ -1352,7 +1456,8 @@ impl<'page> RawStoreTransactionPageView<'page> {
         match operation {
             RawStoreTransactionOperation::ObjectPut
             | RawStoreTransactionOperation::RefCompareExchange
-                if domain == 0 =>
+            | RawStoreTransactionOperation::ObjectRelease
+                if RawStoreDomainId::new(domain).is_none() =>
             {
                 return Err(RawStoreFormatError::InvalidTransaction);
             }
@@ -1435,6 +1540,7 @@ impl<'page> RawStoreTransactionPageView<'page> {
         let valid = match self.operation {
             RawStoreTransactionOperation::ObjectPut
             | RawStoreTransactionOperation::RefCompareExchange
+            | RawStoreTransactionOperation::ObjectRelease
             | RawStoreTransactionOperation::CleanSegment
             | RawStoreTransactionOperation::ReclaimSegment => {
                 same_open_session && base_capacity == proposed_capacity
@@ -2406,7 +2512,9 @@ fn raw_store_receipt_relation_initially_closed(
 ) -> bool {
     !matches!(
         operation,
-        RawStoreTransactionOperation::ObjectPut | RawStoreTransactionOperation::RefCompareExchange
+        RawStoreTransactionOperation::ObjectPut
+            | RawStoreTransactionOperation::RefCompareExchange
+            | RawStoreTransactionOperation::ObjectRelease
     ) && current == base
 }
 
@@ -3347,6 +3455,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
                 transaction.operation(),
                 RawStoreTransactionOperation::ObjectPut
                     | RawStoreTransactionOperation::RefCompareExchange
+                    | RawStoreTransactionOperation::ObjectRelease
             )
             || !self.current_trees[receipt_index].closed
             || self.current_trees[receipt_index].root == self.base_trees[receipt_index].root
@@ -6185,6 +6294,32 @@ mod tests {
     }
 
     #[test]
+    fn store_domains_and_logical_object_charge_are_canonical() {
+        let domain = RawStoreDomainId::new(7).unwrap();
+        assert_eq!(domain.raw(), 7);
+        assert_eq!(
+            RawStoreDomainId::from_claim_tree_domain(domain.claim_tree_domain_raw()),
+            Some(domain)
+        );
+        assert_eq!(RawStoreDomainId::new(0), None);
+        assert_eq!(
+            RawStoreDomainId::new(RAW_STORE_INTERNAL_CLAIM_DOMAIN_BIT),
+            None
+        );
+        assert_eq!(
+            RawStoreDomainId::from_claim_tree_domain(RAW_STORE_INTERNAL_CLAIM_DOMAIN_BIT),
+            None
+        );
+        assert_eq!(raw_store_logical_object_charge(0), Some(8192));
+        assert_eq!(raw_store_logical_object_charge(4096), Some(8192));
+        assert_eq!(raw_store_logical_object_charge(4097), Some(12288));
+        assert_eq!(
+            raw_store_logical_object_charge(RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES + 1),
+            None
+        );
+    }
+
+    #[test]
     fn geometry_is_checked_and_exposes_only_complete_segments() {
         let geometry = RawStoreGeometry::from_blocks((16 * 1024 * 1024 + 512) / 512, 512).unwrap();
         assert_eq!(geometry.live_capacity_bytes(), 16 * 1024 * 1024 + 512);
@@ -6371,6 +6506,7 @@ mod tests {
         for operation in [
             RawStoreTransactionOperation::ObjectPut,
             RawStoreTransactionOperation::RefCompareExchange,
+            RawStoreTransactionOperation::ObjectRelease,
         ] {
             assert!(!raw_store_receipt_relation_initially_closed(
                 operation, changed, base
@@ -6964,12 +7100,91 @@ mod tests {
         )
         .unwrap();
 
+        let domain = RawStoreDomainId::new(7).unwrap();
+        let mut claim = [0u8; 80];
+        put_u64(&mut claim, 0, domain.claim_tree_domain_raw());
+        claim[8..40].fill(0x31);
+        claim[40..72].fill(0x31);
+        put_u64(&mut claim, 72, 1);
+        RawStoreTreePageView::parse(
+            &tree_page(RawStoreTreeKind::Ref, 0, &claim),
+            16 * 1024 * 1024,
+        )
+        .unwrap();
+        put_u64(&mut claim, 72, 2);
+        assert_eq!(
+            RawStoreTreePageView::parse(
+                &tree_page(RawStoreTreeKind::Ref, 0, &claim),
+                16 * 1024 * 1024,
+            )
+            .unwrap_err(),
+            RawStoreFormatError::InvalidEntryValue
+        );
+        put_u64(&mut claim, 72, 1);
+        claim[40] ^= 1;
+        assert_eq!(
+            RawStoreTreePageView::parse(
+                &tree_page(RawStoreTreeKind::Ref, 0, &claim),
+                16 * 1024 * 1024,
+            )
+            .unwrap_err(),
+            RawStoreFormatError::InvalidEntryValue
+        );
+        put_u64(&mut claim, 0, RAW_STORE_INTERNAL_CLAIM_DOMAIN_BIT);
+        assert_eq!(
+            RawStoreTreePageView::parse(
+                &tree_page(RawStoreTreeKind::Ref, 0, &claim),
+                16 * 1024 * 1024,
+            )
+            .unwrap_err(),
+            RawStoreFormatError::InvalidEntryKey
+        );
+
         let mut receipt = [0u8; 104];
         put_u64(&mut receipt, 0, 7);
         put_u64(&mut receipt, 8, 1);
         receipt[40..72].fill(0x41);
         put_u16(&mut receipt, 72, 1);
+        put_u64(&mut receipt, 80, 2);
+        put_u64(&mut receipt, 88, 1);
         put_u64(&mut receipt, 96, 2);
+        RawStoreTreePageView::parse(
+            &tree_page(RawStoreTreeKind::Receipt, 0, &receipt),
+            16 * 1024 * 1024,
+        )
+        .unwrap();
+        put_u16(
+            &mut receipt,
+            72,
+            RawStoreTransactionOperation::ObjectRelease as u16,
+        );
+        put_u64(&mut receipt, 88, RAW_STORE_PAGE_BYTES as u64);
+        RawStoreTreePageView::parse(
+            &tree_page(RawStoreTreeKind::Receipt, 0, &receipt),
+            16 * 1024 * 1024,
+        )
+        .unwrap();
+
+        put_u32(&mut receipt, 76, 9);
+        assert_eq!(
+            RawStoreTreePageView::parse(
+                &tree_page(RawStoreTreeKind::Receipt, 0, &receipt),
+                16 * 1024 * 1024,
+            )
+            .unwrap_err(),
+            RawStoreFormatError::InvalidEntryValue
+        );
+        put_u32(&mut receipt, 76, 4);
+        assert_eq!(
+            RawStoreTreePageView::parse(
+                &tree_page(RawStoreTreeKind::Receipt, 0, &receipt),
+                16 * 1024 * 1024,
+            )
+            .unwrap_err(),
+            RawStoreFormatError::InvalidEntryValue
+        );
+        put_u64(&mut receipt, 80, 0);
+        put_u64(&mut receipt, 88, 0);
         RawStoreTreePageView::parse(
             &tree_page(RawStoreTreeKind::Receipt, 0, &receipt),
             16 * 1024 * 1024,
@@ -7174,6 +7389,7 @@ mod tests {
             RawStoreTransactionOperation::RefCompareExchange,
             9,
         );
+        verify(open, open, RawStoreTransactionOperation::ObjectRelease, 9);
         verify(open, open, RawStoreTransactionOperation::CleanSegment, 0);
         verify(open, open, RawStoreTransactionOperation::ReclaimSegment, 0);
     }
@@ -8494,6 +8710,8 @@ mod tests {
                 72,
                 RawStoreTransactionOperation::ObjectPut as u16,
             );
+            put_u64(&mut entry, 80, 3);
+            put_u64(&mut entry, 88, 1);
             put_u64(&mut entry, 96, 3);
             entry
         };

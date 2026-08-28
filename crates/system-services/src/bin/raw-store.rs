@@ -837,7 +837,9 @@ fn verify_receipt_relation(
     let base_root = transaction.base_root(RawStoreTreeKind::Receipt);
     let business = matches!(
         transaction.operation(),
-        RawStoreTransactionOperation::ObjectPut | RawStoreTransactionOperation::RefCompareExchange
+        RawStoreTransactionOperation::ObjectPut
+            | RawStoreTransactionOperation::RefCompareExchange
+            | RawStoreTransactionOperation::ObjectRelease
     );
     let receipt = if current_root.is_empty() {
         None

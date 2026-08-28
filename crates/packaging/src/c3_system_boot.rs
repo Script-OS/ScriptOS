@@ -574,9 +574,16 @@ mod tests {
             panic!("slot 1 must publish SOSRAWST/v1");
         };
         assert!(invocation_policy_rules_are_canonical(endpoint_policy.rules));
-        assert_eq!(endpoint_policy.rules.len(), 9);
-        for (index, rule) in endpoint_policy.rules.iter().enumerate() {
-            assert_eq!(rule.operation.0, index as u32 + 1);
+        assert_eq!(
+            endpoint_policy.rules.len(),
+            shared::raw_store_service::RAW_STORE_SERVICE_OPERATIONS.len()
+        );
+        for (rule, operation) in endpoint_policy
+            .rules
+            .iter()
+            .zip(shared::raw_store_service::RAW_STORE_SERVICE_OPERATIONS)
+        {
+            assert_eq!(rule.operation, operation);
             assert_eq!(rule.mode, InvokeMode::Start);
             assert_eq!(rule.call_kind, InvocationCallKind::Own);
             assert_eq!(rule.decision.per_origin_outstanding_limit, 1);
@@ -590,6 +597,11 @@ mod tests {
             endpoint_policy.rules[5].attachments[0].maximum_rights,
             BUFFER_RIGHT_READ
         );
+        assert_eq!(endpoint_policy.rules[9].minimum_inline_words, 1);
+        assert_eq!(endpoint_policy.rules[9].maximum_inline_words, 1);
+        assert_eq!(endpoint_policy.rules[9].minimum_descriptor_words, 4);
+        assert_eq!(endpoint_policy.rules[9].maximum_descriptor_words, 4);
+        assert_eq!(endpoint_policy.rules[9].attachment_count, 0);
 
         let MachineHandlePublicationProfile::MachineFacet(_) =
             artifact.machine_handles[RAW_STORE_BOOT_CLOCK_SLOT as usize].publication

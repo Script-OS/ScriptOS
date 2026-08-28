@@ -3332,15 +3332,35 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   I/O，正式调用位置仍被锁在第二次Flush之后。formal host/cross/ELF/debt门通过，Native package为561152
   bytes，mapping仍为`3,4`。当前production只剩长期service state与Ready发布未闭合，因此晋升成功后改为
   typed `ServiceUnavailable`。对抗复核同时确认不能在这里只接四条只读operation就发布Ready：现有
-  ReadyContract和machine Endpoint policy已经绑定全部九条operation，caller→StoreDomain、domain charge、
+  ReadyContract和machine Endpoint policy已经绑定当时定义的九条operation，caller→StoreDomain、domain charge、
   对象/Ref运行时读取及五条mutation均未实现，永久返回`Unavailable`不构成服务就绪。第二十二切片已经固定
-  全九operation的provider status、request-bound success reply、Session/Ref exact observation wire和Native
+  初始九条operation的provider status、request-bound success reply、Session/Ref exact observation wire和Native
   typed reply commit；reply schema revision与两个observation size进入ReadyContract digest，未知status、失败
   scalar/attachment、CAS sequence跳跃、read under/over-report及observation漂移均有fail-closed反例。formal
   host/cross/ELF/debt门通过，Native package revision为
   `fec62b809f15d329023fc98b316ba4ac9a79d5446ec13568b9b86b82040d5c70`、image为561152 bytes、mapping仍为
   `3,4`。后续继续闭合只读data plane与mutation，全部装入同一个promoted owner以后才一次提交Ready。禁止
   增加临时read-only interface/opset、兼容分支或第二套mount owner。
+- **Decision（2026-08-29，StoreDomain/charge与对象释放闭包）**：对抗审计确认九条接口无法同时实现
+  Package Store GC与真实`domain_charged_bytes`：ObjectPut可永久增加domain占用，却没有解除占用的持久操作。
+  raw-store v1因此在首次Ready前直接定稿为十条operation，追加`ReleaseObject`，不保留九条兼容opset。
+  base StoreDomain只用低63位；Ref tree高位内部namespace保存
+  `(base_domain|2^63, exact object id) -> (same object id, fixed marker 1)`claim，复用现有Ref tree而不
+  新增第五棵树。ObjectPut按domain幂等建立claim；ReadObject与RefCAS都要求同域claim；Release对该domain
+  business Ref做有界扫描并且只在无引用时删除claim，任何反向缓存都不成为持久authority，
+  domain logical charge按distinct claim的`record_pages*4096`计算，跨domain物理去重不免除logical charge。
+  C3 caller mapping固定Package/Identity/Credential/bootstrap assembler到持久domain 1/2/3/4，并与policy
+  revision、role顺序一起进入ReadyContract；resolver核对当前BootGeneration和SYSTEM workspace，绝不把
+  RootRoleId直接当domain。Session继续报告全局physical charge，DescribeCapacity只报告调用domain logical
+  charge；物理GC须等所有claim和current/base/in-flight引用消失。第二十三切片已经落typed domain policy、
+  claim canonical marker、第十条request/reply/transaction/receipt、C3 exact mapping与唯一十项operation常量；
+  ReadyContract和QEMU machine Endpoint policy由测试逐项全等，拒绝再次出现“Ready声明十项、机器只准九项”
+  的漂移；Receipt parser同时拒绝未知status、失败非零result和operation-specific成功结果漂移。shared 173、
+  packaging 32、runtime-native 3、system-services 22项host测试及formal host/cross/ELF/
+  debt门通过；Native package revision为
+  `752b5119352070cb54a0e95d50a1eb4ba24a2d254302ad1e7113cc611db04b1f`、image仍为561152 bytes、mapping仍为
+  `3,4`。下一切片必须先给mount ledger补business Ref→同域claim关系与按claim重算logical charge，再进入
+  Object/Ref运行时walker；这两项未闭合前继续保持`ServiceUnavailable`。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

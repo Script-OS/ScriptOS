@@ -6,10 +6,11 @@
 
 use crate::kernel_abi::{
     HandleType, InvocationResultEnvelope, KernelStatus, OperationId, RawHandle,
-    ReceivedInvocationEnvelope, BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE,
+    ReceivedCallerIdentity, ReceivedInvocationEnvelope, ReceivedIssuerKind, ReceivedSubjectKind,
+    BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE,
 };
 use crate::raw_store::{
-    RawStoreSessionState, RAW_STORE_ARENA_OFFSET, RAW_STORE_FORMAT_VERSION,
+    RawStoreDomainId, RawStoreSessionState, RAW_STORE_ARENA_OFFSET, RAW_STORE_FORMAT_VERSION,
     RAW_STORE_MINIMUM_CAPACITY_BYTES, RAW_STORE_PAGE_BYTES, RAW_STORE_SEGMENT_BYTES,
 };
 
@@ -27,6 +28,19 @@ pub const RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK: OperationId = OperationId(6);
 pub const RAW_STORE_OPERATION_COMMIT_OBJECT_PUT: OperationId = OperationId(7);
 pub const RAW_STORE_OPERATION_ABORT_OBJECT_PUT: OperationId = OperationId(8);
 pub const RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF: OperationId = OperationId(9);
+pub const RAW_STORE_OPERATION_RELEASE_OBJECT: OperationId = OperationId(10);
+pub const RAW_STORE_SERVICE_OPERATIONS: [OperationId; 10] = [
+    RAW_STORE_OPERATION_DESCRIBE_SESSION,
+    RAW_STORE_OPERATION_READ_OBJECT_RANGE,
+    RAW_STORE_OPERATION_READ_REF,
+    RAW_STORE_OPERATION_DESCRIBE_CAPACITY,
+    RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
+    RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK,
+    RAW_STORE_OPERATION_COMMIT_OBJECT_PUT,
+    RAW_STORE_OPERATION_ABORT_OBJECT_PUT,
+    RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
+    RAW_STORE_OPERATION_RELEASE_OBJECT,
+];
 
 pub const RAW_STORE_SERVICE_MAX_OBJECT_BYTES: u64 = 256 * 1024;
 pub const RAW_STORE_SERVICE_MAX_CHUNK_BYTES: u64 = 64 * 1024;
@@ -36,6 +50,64 @@ pub const RAW_STORE_REF_OBSERVATION_BYTES: usize = 56;
 const RAW_STORE_SESSION_OBSERVATION_MAGIC: [u8; 8] = *b"SOSRSES1";
 const RAW_STORE_REF_OBSERVATION_MAGIC: [u8; 8] = *b"SOSRREF1";
 const RAW_STORE_OBSERVATION_REVISION: u16 = 1;
+pub const RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreBootDomainBinding {
+    pub root_role_id: u64,
+    pub domain: RawStoreDomainId,
+}
+
+pub const fn raw_store_boot_domain_bindings_are_canonical(
+    bindings: &[RawStoreBootDomainBinding],
+) -> bool {
+    if bindings.is_empty() || bindings.len() > RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS {
+        return false;
+    }
+    let mut index = 0;
+    while index < bindings.len() {
+        if bindings[index].root_role_id == 0
+            || (index != 0 && bindings[index - 1].root_role_id >= bindings[index].root_role_id)
+        {
+            return false;
+        }
+        let mut prior = 0;
+        while prior < index {
+            if bindings[prior].domain.raw() == bindings[index].domain.raw() {
+                return false;
+            }
+            prior += 1;
+        }
+        index += 1;
+    }
+    true
+}
+
+/// Resolve one boot caller to its persistent store domain. The caller supplies none of these
+/// selectors; all identity fields came from the kernel Receive observation.
+pub fn resolve_raw_store_boot_domain(
+    caller: ReceivedCallerIdentity,
+    active_boot_generation: u64,
+    system_workspace_id: u64,
+    bindings: &[RawStoreBootDomainBinding],
+) -> Option<RawStoreDomainId> {
+    if active_boot_generation == 0
+        || system_workspace_id == 0
+        || !raw_store_boot_domain_bindings_are_canonical(bindings)
+        || !caller.is_well_formed()
+        || caller.subject_kind != ReceivedSubjectKind::BootRoot
+        || caller.issuer_kind != ReceivedIssuerKind::BootServiceSet
+        || caller.subject_primary != active_boot_generation
+        || caller.issuer_revision != active_boot_generation
+        || caller.workspace_id != system_workspace_id
+    {
+        return None;
+    }
+    bindings
+        .iter()
+        .find(|binding| binding.root_role_id == caller.subject_role)
+        .map(|binding| binding.domain)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RawStoreEndpointRequest {
@@ -80,6 +152,10 @@ pub enum RawStoreEndpointRequest {
         expected_object_id: [u64; 4],
         expected_ref_sequence: u64,
         desired_object_id: [u64; 4],
+    },
+    ReleaseObject {
+        operation_id: u64,
+        object_id: [u64; 4],
     },
 }
 
@@ -203,6 +279,14 @@ impl RawStoreEndpointRequest {
                         .expect("four-word desired object id"),
                 })
             }
+            RAW_STORE_OPERATION_RELEASE_OBJECT
+                if scalar_shape(envelope, 1, 4, 0) && !words_are_zero(&words[..4]) =>
+            {
+                Ok(Self::ReleaseObject {
+                    operation_id: envelope.inline_words[0],
+                    object_id: words[..4].try_into().expect("four-word object id"),
+                })
+            }
             RAW_STORE_OPERATION_DESCRIBE_SESSION
             | RAW_STORE_OPERATION_READ_OBJECT_RANGE
             | RAW_STORE_OPERATION_READ_REF
@@ -211,9 +295,8 @@ impl RawStoreEndpointRequest {
             | RAW_STORE_OPERATION_WRITE_OBJECT_CHUNK
             | RAW_STORE_OPERATION_COMMIT_OBJECT_PUT
             | RAW_STORE_OPERATION_ABORT_OBJECT_PUT
-            | RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF => {
-                Err(RawStoreServiceProtocolError::InvalidShape)
-            }
+            | RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF
+            | RAW_STORE_OPERATION_RELEASE_OBJECT => Err(RawStoreServiceProtocolError::InvalidShape),
             _ => Err(RawStoreServiceProtocolError::UnsupportedOperation),
         }
     }
@@ -229,6 +312,7 @@ impl RawStoreEndpointRequest {
             Self::CommitObjectPut { .. } => RAW_STORE_OPERATION_COMMIT_OBJECT_PUT,
             Self::AbortObjectPut { .. } => RAW_STORE_OPERATION_ABORT_OBJECT_PUT,
             Self::CompareExchangeRef { .. } => RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
+            Self::ReleaseObject { .. } => RAW_STORE_OPERATION_RELEASE_OBJECT,
         }
     }
 
@@ -307,6 +391,10 @@ impl RawStoreEndpointRequest {
                     && object_sequence_pair_is_valid(&expected_object_id, expected_ref_sequence)
                     && expected_ref_sequence != u64::MAX
             }
+            Self::ReleaseObject {
+                operation_id,
+                object_id,
+            } => operation_id != 0 && !words_are_zero(&object_id),
         }
     }
 
@@ -320,7 +408,8 @@ impl RawStoreEndpointRequest {
             | Self::BeginObjectPut { .. }
             | Self::CommitObjectPut { .. }
             | Self::AbortObjectPut { .. }
-            | Self::CompareExchangeRef { .. } => None,
+            | Self::CompareExchangeRef { .. }
+            | Self::ReleaseObject { .. } => None,
         }
     }
 }
@@ -506,6 +595,23 @@ impl RawStoreServiceReply {
         }
     }
 
+    pub const fn object_released(
+        anchor_generation: u64,
+        domain_charged_bytes: u64,
+    ) -> Option<Self> {
+        if anchor_generation == 0
+            || anchor_generation == u64::MAX
+            || domain_charged_bytes % RAW_STORE_PAGE_BYTES as u64 != 0
+        {
+            None
+        } else {
+            Some(Self::success(
+                RAW_STORE_OPERATION_RELEASE_OBJECT,
+                [anchor_generation, domain_charged_bytes],
+            ))
+        }
+    }
+
     pub fn decode(
         request: RawStoreEndpointRequest,
         envelope: InvocationResultEnvelope,
@@ -591,6 +697,7 @@ impl RawStoreServiceReply {
             } if expected_ref_sequence.checked_add(1) == Some(second) => {
                 Self::ref_compared_exchange(first, second)
             }
+            RawStoreEndpointRequest::ReleaseObject { .. } => Self::object_released(first, second),
             _ => None,
         }
         .ok_or(RawStoreServiceProtocolError::NonCanonicalReply)
@@ -959,6 +1066,7 @@ const fn is_raw_store_operation(operation: OperationId) -> bool {
             | RAW_STORE_OPERATION_COMMIT_OBJECT_PUT
             | RAW_STORE_OPERATION_ABORT_OBJECT_PUT
             | RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF
+            | RAW_STORE_OPERATION_RELEASE_OBJECT
     )
 }
 
@@ -1213,6 +1321,29 @@ mod tests {
                 ..
             })
         ));
+        assert!(matches!(
+            RawStoreEndpointRequest::decode(envelope(
+                RAW_STORE_OPERATION_RELEASE_OBJECT,
+                [9, 0],
+                1,
+                &[1, 2, 3, 4],
+                None,
+            )),
+            Ok(RawStoreEndpointRequest::ReleaseObject {
+                operation_id: 9,
+                object_id: [1, 2, 3, 4],
+            })
+        ));
+        assert_eq!(
+            RawStoreEndpointRequest::decode(envelope(
+                RAW_STORE_OPERATION_RELEASE_OBJECT,
+                [9, 0],
+                1,
+                &[0, 0, 0, 0],
+                None,
+            )),
+            Err(RawStoreServiceProtocolError::InvalidShape)
+        );
         assert_eq!(
             RawStoreEndpointRequest::decode(envelope(
                 RAW_STORE_OPERATION_COMMIT_OBJECT_PUT,
@@ -1248,8 +1379,61 @@ mod tests {
             Err(RawStoreServiceProtocolError::InvalidShape)
         );
         assert_eq!(
-            RawStoreEndpointRequest::decode(envelope(OperationId(10), [0, 0], 0, &[], None,)),
+            RawStoreEndpointRequest::decode(envelope(OperationId(11), [0, 0], 0, &[], None,)),
             Err(RawStoreServiceProtocolError::UnsupportedOperation)
+        );
+    }
+
+    #[test]
+    fn boot_domain_resolution_uses_only_kernel_observed_identity() {
+        let first = RawStoreDomainId::new(7).unwrap();
+        let second = RawStoreDomainId::new(8).unwrap();
+        let bindings = [
+            RawStoreBootDomainBinding {
+                root_role_id: 6,
+                domain: first,
+            },
+            RawStoreBootDomainBinding {
+                root_role_id: 7,
+                domain: second,
+            },
+        ];
+        assert!(raw_store_boot_domain_bindings_are_canonical(&bindings));
+        assert_eq!(
+            resolve_raw_store_boot_domain(caller(), 5, 1, &bindings),
+            Some(first)
+        );
+
+        let mut drift = caller();
+        drift.subject_primary = 4;
+        drift.issuer_revision = 4;
+        assert_eq!(resolve_raw_store_boot_domain(drift, 5, 1, &bindings), None);
+        drift = caller();
+        drift.workspace_id = 2;
+        assert_eq!(resolve_raw_store_boot_domain(drift, 5, 1, &bindings), None);
+        drift = caller();
+        drift.subject_kind = ReceivedSubjectKind::User;
+        drift.issuer_kind = ReceivedIssuerKind::Assembler;
+        drift.subject_role = 0;
+        assert_eq!(resolve_raw_store_boot_domain(drift, 5, 1, &bindings), None);
+
+        let duplicate_domain = [
+            bindings[0],
+            RawStoreBootDomainBinding {
+                root_role_id: 7,
+                domain: first,
+            },
+        ];
+        assert!(!raw_store_boot_domain_bindings_are_canonical(
+            &duplicate_domain
+        ));
+        let reversed_roles = [bindings[1], bindings[0]];
+        assert!(!raw_store_boot_domain_bindings_are_canonical(
+            &reversed_roles
+        ));
+        assert_eq!(
+            resolve_raw_store_boot_domain(caller(), 5, 1, &duplicate_domain),
+            None
         );
     }
 
@@ -1336,6 +1520,13 @@ mod tests {
                 },
                 RawStoreServiceReply::ref_compared_exchange(9, 11).unwrap(),
             ),
+            (
+                RawStoreEndpointRequest::ReleaseObject {
+                    operation_id: 2,
+                    object_id: [4; 4],
+                },
+                RawStoreServiceReply::object_released(10, 8192).unwrap(),
+            ),
         ];
         for (request, expected) in cases {
             assert_eq!(expected.operation(), request.operation());
@@ -1394,6 +1585,7 @@ mod tests {
             ),
             Err(RawStoreServiceProtocolError::NonCanonicalReply)
         );
+        assert_eq!(RawStoreServiceReply::object_released(10, 1), None);
     }
 
     #[test]
