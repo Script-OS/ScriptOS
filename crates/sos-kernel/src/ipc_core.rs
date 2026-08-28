@@ -421,7 +421,7 @@ pub struct ReplyRequest {
     pub now: Deadline,
     pub provider_status: u32,
     pub inline: [u64; 2],
-    /// result descriptor 只承载 Move/Delegate attachments；当 count=0 时必须为 0。
+    /// result descriptor 只承载 Move/Delegate/DelegateExact attachments；当 count=0 时必须为 0。
     pub descriptor: RawHandle,
     pub attachment_count: u8,
 }
@@ -4769,7 +4769,7 @@ mod tests {
     }
 
     #[test]
-    fn result_move_and_delegate_are_delivered_by_one_object_level_take() {
+    fn result_move_and_exact_delegate_are_delivered_by_one_object_level_take() {
         let mut endpoints = Endpoints::new();
         let mut invocations = Invocations::new();
         let mut replies = Replies::new();
@@ -4811,7 +4811,11 @@ mod tests {
                 grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
             )
             .unwrap();
-        let mut delegated_attachment = attachment(delegated, TransferMode::Delegate);
+        let mut delegated_attachment = attachment(delegated, TransferMode::DelegateExact);
+        delegated_attachment.rights = 0;
+        delegated_attachment.deadline_ticks = 0;
+        delegated_attachment.operation_budget_ceiling = 0;
+        delegated_attachment.deadline_epoch = 0;
         delegated_attachment.delegation_depth = 0;
         let records = [attachment(moved, TransferMode::Move), delegated_attachment];
         let mut objects = AttachmentObjects::new(buffer_object, &[], &records);
@@ -4903,6 +4907,18 @@ mod tests {
                 Rights::from_bits(1),
             )
             .is_ok());
+        assert_eq!(
+            caller_table
+                .resolve(
+                    taken.attachments[1],
+                    HandleType::Directory,
+                    Rights::from_bits(1),
+                )
+                .unwrap()
+                .grant
+                .bounds,
+            GrantBounds::new(Rights::from_bits(1), Deadline::new(200, 1), 16, 0)
+        );
         assert_eq!(
             ipc.take_result(
                 &mut caller_table,

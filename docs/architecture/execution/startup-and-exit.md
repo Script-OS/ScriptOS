@@ -1270,7 +1270,8 @@ Project/Cancel/Acknowledge 成功返回零 payload，Observe 返回 canonical �
 `DeviceGenerationOwner`完成backing pin，再在MM HandleTable容量已经预留的前提下铸造同一DmaWindow
 Buffer并返回provider-local handle/GVA/length。相同generation/driver/request/profile重试返回同一object；
 gateway或result不确定保持原journal，不能改用新的pin、Buffer slot或mapping。MM随后只能通过
-DriverMemory Reply Delegate这个object，不能读取它或替driver BindDma。
+DriverMemory Reply以DelegateExact转交这个object，不能读取它或替driver BindDma；相同op5重试只能返回首次
+签发的同一个MM local handle和原absolute grant，禁止再次占槽或滚动续期。
 底层pin/Buffer publication现已用不可见slot reservation闭合上述lost-success窗口，并删除receipt后置mint
 旁路；恢复身份同时固定generation、driver、request、profile与HiveBase workspace。联合入口本身现已把
 trusted profile重呈示、boot mapping/resident、target Device和MM HandleTable发放放入同一短事务，host

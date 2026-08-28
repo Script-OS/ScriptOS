@@ -160,6 +160,25 @@ impl GrantCeiling {
         }
     }
 
+    /// Delegate the exact current ceiling while consuming one delegation level.
+    ///
+    /// This is for typed provider handoff where the source grant was already minted as the
+    /// minimum authority and the wire must not duplicate its policy-owned bounds.
+    pub const fn delegate_exact(self) -> Result<Self, NarrowError> {
+        if self.bounds.delegation_depth == 0 {
+            return Err(NarrowError::DelegationExhausted);
+        }
+        Ok(Self {
+            bounds: GrantBounds::new(
+                self.bounds.rights,
+                self.bounds.deadline,
+                self.bounds.operation_budget_ceiling,
+                self.bounds.delegation_depth - 1,
+            ),
+            revocation: self.revocation,
+        })
+    }
+
     /// dispatch 前的固定成本授权检查。对象 generation/type 由 handle table
     /// 另行检查；本函数不产生任何 effect。
     pub const fn permits(
@@ -266,6 +285,28 @@ mod tests {
                 2,
             )),
             Err(NarrowError::BudgetIncrease)
+        );
+    }
+
+    #[test]
+    fn exact_delegate_preserves_bounds_and_consumes_one_level() {
+        let parent = root();
+        let child = parent.delegate_exact().unwrap();
+        assert_eq!(child.bounds.rights, parent.bounds.rights);
+        assert_eq!(child.bounds.deadline, parent.bounds.deadline);
+        assert_eq!(
+            child.bounds.operation_budget_ceiling,
+            parent.bounds.operation_budget_ceiling
+        );
+        assert_eq!(child.bounds.delegation_depth, 2);
+        assert_eq!(child.revocation, parent.revocation);
+        assert_eq!(
+            GrantCeiling::new(
+                GrantBounds::new(Rights::from_bits(1), Deadline::new(1, 1), 1, 0),
+                RevocationStamp::new(1, 1),
+            )
+            .delegate_exact(),
+            Err(NarrowError::DelegationExhausted)
         );
     }
 

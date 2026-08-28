@@ -90,7 +90,7 @@ Stream 仍按 D84：先对 EndpointHandle 做 control invoke，得到 BufferHand
   刷新授权 epoch。
 
 跨进程 transfer 仍只能作为已校验 40-byte HandleAttachment 以
-`Borrow/Move/Delegate` 发生，payload 中的整数永远不是 handle。
+`Borrow/Move/Delegate/DelegateExact` 发生，payload 中的整数永远不是 handle。
 
 逻辑同步调用严格等于 `InvokeStart -> wait_many(InvocationHandle) -> TakeResult`；provider 的阻塞接收严格等于 `wait(endpoint readiness) -> Receive`。Native ABI v4 只编码这两条可完整表达结果信封与返回附件的拆分路径，不提供 Endpoint `InvokeMode::Blocking` trap。未来 revision 可以把它们融合成一次 trap/direct handoff，减少切换和 copy，但 timeout、cancel、ReplyHandle、ReadinessSeq、D90 freeze 与资源归因必须和拆分路径完全一致。fastpath 失败只退回等价慢路径，不能换错误、扩权或自动重放 operation。
 
@@ -243,7 +243,7 @@ Native libOS 可以映射为自己的 error type或兼容 errno，但内核不�
 | 用另一个进程的 handle 数值调用 | 只查当前 handle table；slot/generation/type 不匹配，返回 Invalid/StaleHandle |
 | 用 Endpoint operation id 调 kernel object或反向混用 | target type/revision 选择独立 schema，返回 WrongHandleType/UnsupportedOperation，无平面 op 混淆 |
 | 普通应用提交 PID/GPA/HPA/path 请求创建映射/进程 | 没有对应 one-shot permit，内核拒绝；不会现场向 MM/assembler 猜测授权 |
-| attachment 校验到一半失败 | 调用、slot reservation、Move/Delegate 和 provider visibility 全部不发布，原 owner 保持一致 |
+| attachment 校验到一半失败 | 调用、slot reservation、Move/Delegate/DelegateExact 和 provider visibility 全部不发布，原 owner 保持一致 |
 | reply 成功但 caller handle table 已满 | reply 提交前走显式容量结果；returned handles 按 schema 原子保留/返还/撤销，不形成孤儿 |
 | close 与 in-flight Invoke/revoke竞争 | 各自在线性化点决定；close 不伪装 cancel，revoke epoch阻止后续使用，已提交业务 effect 不倒放 |
 | fused blocking Invoke/Receive 与慢路径结果不同 | 视为内核错误；两者必须共用同一 WaitId、deadline、cancel、reply与resource accounting |

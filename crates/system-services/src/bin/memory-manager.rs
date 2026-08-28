@@ -19,7 +19,8 @@ use runtime_native::{
     trap::{
         invoke, BootMemoryImportWindowDescription, BootMonotonicInstant, ControlBufferSnapshot,
         EndpointReceiveDelivery, IpcWaitResult, KernelCallError, KernelCallSuccess,
-        MemoryControlDeviceLayoutObservation as RuntimeMemoryControlObservation, TrapCall,
+        MemoryControlDeviceLayoutObservation as RuntimeMemoryControlObservation,
+        MemoryControlPinnedDmaWindowPublication, TrapCall,
     },
     StartupContext,
 };
@@ -35,11 +36,13 @@ use scriptos_system_services::{
 #[cfg(target_os = "scriptos")]
 use shared::{
     kernel_abi::{
-        AbsoluteDeadline, KernelStatus, MemoryControlAddressSpaceIdentity,
-        MemoryControlDeviceLayoutPhase, MemoryControlDeviceLayoutRequest,
-        MmInitializationFailureStage, RawHandle, ReceivedCallerIdentity,
-        ReceivedInvocationEnvelope, VirtualLayoutReservationId,
-        MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS, RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
+        encode_exact_delegate_descriptor, AbsoluteDeadline, KernelStatus,
+        MemoryControlAddressSpaceIdentity, MemoryControlDeviceLayoutPhase,
+        MemoryControlDeviceLayoutRequest, MemoryControlProcessIdentity,
+        MemoryControlPublishPinnedDmaWindowRequest, MmInitializationFailureStage, RawHandle,
+        ReceivedCallerIdentity, ReceivedInvocationEnvelope, VirtualLayoutReservationId,
+        EXACT_DELEGATE_DESCRIPTOR_BYTES, MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS,
+        RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
     },
     memory_service::{
         MmDeviceLayoutSpec, MmDriverMemoryProviderStatus, MmDriverMemoryReply,
@@ -74,6 +77,9 @@ unsafe impl Sync for ReceiveBufferCell {}
 #[cfg(target_os = "scriptos")]
 static RECEIVE_BUFFER: ReceiveBufferCell =
     ReceiveBufferCell(UnsafeCell::new([0; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES]));
+
+#[cfg(target_os = "scriptos")]
+const _: () = assert!(RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES >= EXACT_DELEGATE_DESCRIPTOR_BYTES);
 
 #[cfg(target_os = "scriptos")]
 struct ControlWordsCell(UnsafeCell<[u64; MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS]>);
@@ -260,11 +266,16 @@ fn serve_driver_memory(registry: &'static mut C3MmBootRegistry) -> ! {
                 reservation,
                 envelope.deadline,
             ),
-            Ok(MmDriverMemoryRequest::AcquirePinnedDmaWindow { .. }) => {
-                // The v1 wire is intentionally exposed only with a fail-closed provider result
-                // until the MemoryControl pin/publish composite can install the exact Buffer.
-                MmDriverMemoryReply::Failed(MmDriverMemoryProviderStatus::Unavailable)
-            }
+            Ok(MmDriverMemoryRequest::AcquirePinnedDmaWindow {
+                request,
+                profile_key,
+            }) => handle_acquire_pinned_dma_window(
+                registry,
+                envelope.current_sender,
+                request,
+                profile_key,
+                envelope.deadline,
+            ),
             Err(_) => MmDriverMemoryReply::Failed(MmDriverMemoryProviderStatus::InvalidRequest),
         };
         commit_driver_memory_reply(reply, response);
@@ -345,6 +356,48 @@ fn handle_reserve(
         MmDeviceLayoutReserveDecision::Project(prepared) => {
             reconcile_or_project(registry, caller, request, prepared, deadline)
         }
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn handle_acquire_pinned_dma_window(
+    registry: &C3MmBootRegistry,
+    caller: ReceivedCallerIdentity,
+    request: MmDriverMemoryRequestId,
+    profile_key: shared::kernel_abi::DmaWindowProfileKey,
+    deadline: AbsoluteDeadline,
+) -> MmDriverMemoryReply {
+    let (requester, address_space) = match registry.driver_dma_window_target(caller) {
+        Ok(target) => target,
+        Err(error) => {
+            return MmDriverMemoryReply::Failed(mm_runtime_layout_failure_status(error));
+        }
+    };
+    let address_space =
+        MemoryControlAddressSpaceIdentity::new(address_space.slot, address_space.generation)
+            .unwrap_or_else(|| runtime_native::entry_contract_failure());
+    let process = requester.process();
+    let process = MemoryControlProcessIdentity::new(process.slot, process.generation)
+        .unwrap_or_else(|| runtime_native::entry_contract_failure());
+    let request = MemoryControlPublishPinnedDmaWindowRequest::new(
+        address_space,
+        process,
+        request.raw(),
+        profile_key,
+    )
+    .unwrap_or_else(|| runtime_native::entry_contract_failure());
+
+    match invoke_pinned_dma_window(request, deadline) {
+        Ok(publication) => MmDriverMemoryReply::PinnedDmaWindow {
+            buffer: publication.buffer(),
+            gva: publication.gva(),
+            length: publication.length(),
+        },
+        Err(KernelCallError::Kernel(status)) => MmDriverMemoryReply::Failed(
+            recoverable_memory_control_status(status)
+                .unwrap_or_else(|| runtime_native::entry_contract_failure()),
+        ),
+        Err(_) => runtime_native::entry_contract_failure(),
     }
 }
 
@@ -582,22 +635,7 @@ fn invoke_memory_control(
 ) -> Result<KernelCallSuccess, KernelCallError> {
     let words = request.to_words();
     let word_count = request.word_count();
-    // SAFETY: the mm-v3 provider has one request thread. The kernel snapshot copies these bytes
-    // synchronously before this function can reuse the backing array.
-    unsafe {
-        let control_words = &mut *CONTROL_WORDS.0.get();
-        control_words[..word_count].copy_from_slice(&words[..word_count]);
-    }
-    let byte_count = (word_count * core::mem::size_of::<u64>()) as u64;
-    let snapshot_call = TrapCall::snapshot_control_buffer(
-        mm_process_self_handle(),
-        CONTROL_WORDS.0.get() as u64,
-        byte_count,
-        deadline,
-    )
-    .map_err(KernelCallError::Kernel)?;
-    let snapshot = invoke(snapshot_call)
-        .and_then(|result| ControlBufferSnapshot::from_call_success(result, byte_count))?;
+    let snapshot = snapshot_control_words(&words[..word_count], deadline)?;
     let call = match request {
         MemoryControlDeviceLayoutRequest::Project { .. } => {
             TrapCall::memory_control_project_device_layout(
@@ -639,6 +677,82 @@ fn invoke_memory_control(
     let result = invoke(call);
     close_control_buffer(snapshot).unwrap_or_else(|_| runtime_native::entry_contract_failure());
     result
+}
+
+#[cfg(target_os = "scriptos")]
+fn invoke_pinned_dma_window(
+    request: MemoryControlPublishPinnedDmaWindowRequest,
+    deadline: AbsoluteDeadline,
+) -> Result<MemoryControlPinnedDmaWindowPublication, KernelCallError> {
+    let words = request.to_words();
+    let snapshot = snapshot_control_words(&words, deadline)?;
+    let call = match TrapCall::memory_control_publish_pinned_dma_window(
+        mm_memory_control_handle(),
+        snapshot.handle(),
+        deadline,
+    ) {
+        Ok(call) => call,
+        Err(status) => {
+            close_control_buffer(snapshot)
+                .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+            return Err(KernelCallError::Kernel(status));
+        }
+    };
+    let result = invoke(call).and_then(MemoryControlPinnedDmaWindowPublication::from_call_success);
+    close_control_buffer(snapshot).unwrap_or_else(|_| runtime_native::entry_contract_failure());
+    result
+}
+
+#[cfg(target_os = "scriptos")]
+fn snapshot_control_words(
+    words: &[u64],
+    deadline: AbsoluteDeadline,
+) -> Result<ControlBufferSnapshot, KernelCallError> {
+    if words.is_empty() || words.len() > MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS {
+        return Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor));
+    }
+    // SAFETY: the mm-v3 provider has one request thread. SnapshotControlBuffer copies the exact
+    // prefix synchronously before this backing array may be reused.
+    unsafe {
+        let control_words = &mut *CONTROL_WORDS.0.get();
+        control_words[..words.len()].copy_from_slice(words);
+    }
+    let byte_count = (core::mem::size_of_val(words)) as u64;
+    let snapshot_call = TrapCall::snapshot_control_buffer(
+        mm_process_self_handle(),
+        CONTROL_WORDS.0.get() as u64,
+        byte_count,
+        deadline,
+    )
+    .map_err(KernelCallError::Kernel)?;
+    invoke(snapshot_call)
+        .and_then(|result| ControlBufferSnapshot::from_call_success(result, byte_count))
+}
+
+#[cfg(target_os = "scriptos")]
+fn snapshot_exact_delegate_descriptor(
+    source: RawHandle,
+) -> Result<ControlBufferSnapshot, KernelCallError> {
+    let descriptor = encode_exact_delegate_descriptor(source)
+        .ok_or(KernelCallError::Kernel(KernelStatus::InvalidDescriptor))?;
+    // SAFETY: receive/decode returned an owned envelope and the sole MM request thread cannot
+    // enter the next Receive until ReplyCommit completes. The receive scratch is therefore free
+    // for this exact descriptor prefix during the synchronous snapshot.
+    unsafe {
+        let buffer = &mut *RECEIVE_BUFFER.0.get();
+        buffer[..descriptor.len()].copy_from_slice(&descriptor);
+    }
+    let deadline = service_deadline(MM_DRIVER_MEMORY_RECEIVE_WINDOW_TICKS)?;
+    let snapshot_call = TrapCall::snapshot_control_buffer(
+        mm_process_self_handle(),
+        RECEIVE_BUFFER.0.get() as u64,
+        descriptor.len() as u64,
+        deadline,
+    )
+    .map_err(KernelCallError::Kernel)?;
+    invoke(snapshot_call).and_then(|result| {
+        ControlBufferSnapshot::from_call_success(result, descriptor.len() as u64)
+    })
 }
 
 #[cfg(target_os = "scriptos")]
@@ -684,20 +798,35 @@ fn recoverable_memory_control_status(status: KernelStatus) -> Option<MmDriverMem
 
 #[cfg(target_os = "scriptos")]
 fn commit_driver_memory_reply(reply: RawHandle, response: MmDriverMemoryReply) {
-    // Acquire remains fail-closed until the pin/publish composite can construct and Delegate the
-    // exact Buffer atomically. Never degrade a typed success into a success with no attachment.
-    if response.result_attachment().is_some() {
-        runtime_native::entry_contract_failure();
-    }
-    let call = TrapCall::reply_commit(
+    let descriptor = response.result_attachment().map(|source| {
+        snapshot_exact_delegate_descriptor(source)
+            .unwrap_or_else(|_| runtime_native::entry_contract_failure())
+    });
+    let descriptor_handle = descriptor
+        .map(ControlBufferSnapshot::handle)
+        .unwrap_or(RawHandle::INVALID);
+    let attachment_count = u8::from(descriptor.is_some());
+    let call = match TrapCall::reply_commit(
         reply,
         response.provider_status() as u32,
         response.inline_words(),
-        RawHandle::INVALID,
-        0,
-    )
-    .unwrap_or_else(|_| runtime_native::entry_contract_failure());
-    match invoke(call).and_then(KernelCallSuccess::expect_empty) {
+        descriptor_handle,
+        attachment_count,
+    ) {
+        Ok(call) => call,
+        Err(_) => {
+            if let Some(snapshot) = descriptor {
+                close_control_buffer(snapshot)
+                    .unwrap_or_else(|_| runtime_native::entry_contract_failure());
+            }
+            runtime_native::entry_contract_failure()
+        }
+    };
+    let result = invoke(call).and_then(KernelCallSuccess::expect_empty);
+    if let Some(snapshot) = descriptor {
+        close_control_buffer(snapshot).unwrap_or_else(|_| runtime_native::entry_contract_failure());
+    }
+    match result {
         Ok(())
         | Err(KernelCallError::Kernel(
             KernelStatus::DeadlineExceeded

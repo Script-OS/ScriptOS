@@ -11596,12 +11596,12 @@ mod tests {
         assert_eq!(calls.get(), calls_before_publish + 2);
         assert_eq!(published.words[3], 2 * DEVICE_PAGE_SIZE);
         let provider_dma_handle = RawHandle::from_raw_unchecked(published.words[1]);
-        let dma_window = lifecycle
+        let provider_dma_capability = *lifecycle
             .handles(mm_process)
             .unwrap()
             .resolve(provider_dma_handle, HandleType::Buffer, BUFFER_BIND_DMA)
-            .unwrap()
-            .object;
+            .unwrap();
+        let dma_window = provider_dma_capability.object;
         assert_eq!(
             objects.buffer_len(dma_window),
             Err(KernelStatus::WrongHandleType)
@@ -11688,6 +11688,21 @@ mod tests {
                 ),
             )
             .unwrap();
+        let replay_filler_object = objects.mint_buffer(&[0x5a]).unwrap();
+        let replay_filler_revocation = objects.current_revocation(replay_filler_object).unwrap();
+        let replay_filler = lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .issue(
+                replay_filler_object,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0),
+                    replay_filler_revocation,
+                ),
+            )
+            .unwrap();
+        assert_eq!(lifecycle.handles(mm_process).unwrap().available(), 0);
+        let occupied_before_replay = lifecycle.handles(mm_process).unwrap().occupied();
         let replay_calls = calls.get();
         let replayed = memory_control.publish_pinned_dma_window(
             &ledger,
@@ -11716,19 +11731,28 @@ mod tests {
         assert_eq!(replayed.words[2..], published.words[2..]);
         assert_eq!(calls.get(), replay_calls);
         let replayed_dma_handle = RawHandle::from_raw_unchecked(replayed.words[1]);
+        assert_eq!(replayed_dma_handle, provider_dma_handle);
         assert_eq!(
-            lifecycle
+            lifecycle.handles(mm_process).unwrap().occupied(),
+            occupied_before_replay
+        );
+        assert_eq!(
+            *lifecycle
                 .handles(mm_process)
                 .unwrap()
                 .resolve(replayed_dma_handle, HandleType::Buffer, BUFFER_BIND_DMA)
-                .unwrap()
-                .object,
-            dma_window
+                .unwrap(),
+            provider_dma_capability
         );
         lifecycle
             .live_handles(mm_process)
             .unwrap()
             .close(replay_descriptor, &mut objects)
+            .unwrap();
+        lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .close(replay_filler, &mut objects)
             .unwrap();
 
         let mut bind_scratch = HandleTable::<8>::new();

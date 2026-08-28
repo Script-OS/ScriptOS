@@ -166,7 +166,7 @@ DeviceBinding
 ```
 
 `DeviceHandle` 是 driver-local capability：允许同进程 Close/Restrict/Duplicate，但禁止
-作为普通 Invocation request/result attachment 跨进程 Borrow/Move/Delegate。resource
+作为普通 Invocation request/result attachment 跨进程 Borrow/Move/Delegate/DelegateExact。resource
 service 也不能先把 handle 交给 assembler 再让不确定的进程认领。
 
 普通post-boot driver使用下面的resource-service activation。BootServiceSet中的boot-critical

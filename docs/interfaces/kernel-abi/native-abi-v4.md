@@ -213,7 +213,7 @@ checked-add，溢出时不产生 `AbsoluteDeadline`。
 
 DeviceHandle 只允许在绑定的 driver Process 内使用。Close/Restrict/same-process
 Duplicate 仍使用通用 meta operation；普通 Invocation request/result attachment 中的
-Borrow/Move/Delegate 一律在内核 handle reservation gate 拒绝。M1 由受信
+Borrow/Move/Delegate/DelegateExact 一律在内核 handle reservation gate 拒绝。M1 由受信
 HiveBase/resource gateway 在 driver StartCommit 之后完成 exact live-process activation，
 不从 VU payload 解码 Device lease、MMIO physical address 或 DMA page receipt。MMIO 与
 DMA 的具体联合事务及 driver death receipt 见
@@ -440,10 +440,19 @@ u64       rights
 u64       deadline_ticks
 u64       operation_budget_ceiling
 u32       deadline_epoch
-u8        transfer_mode       # Borrow=0, Move=1, Delegate=2
+u8        transfer_mode       # Borrow=0, Move=1, Delegate=2, DelegateExact=3
 u8        delegation_depth
 u16       reserved            # 0
 ```
+
+`DelegateExact`只解决provider刚从受信producer取得opaque grant、却没有第二份machine-policy
+ceiling可供重填的转交场景。该mode要求`rights/deadline_ticks/operation_budget_ceiling/
+deadline_epoch/delegation_depth`全部为0；这些0不是空grant，而是canonical“不得由wire提供restriction”
+标记。kernel从source HandleTable读取exact `GrantCeiling`，保持rights、absolute deadline、operation
+budget与revocation不变，只把delegation depth严格减1，并为target保留独立object reference。source
+depth为0时拒绝。任何非零restriction字段、把该mode解释成Move/Borrow、或让interface policy未明确
+允许的调用使用它，都必须在attachment effect前失败。普通`Delegate`继续要求wire逐字段提交可验证的
+收窄值；二者不得互相fallback。
 
 `operation_budget_ceiling` 只在 source handle 的 exact
 `(HandleType, InterfaceRevision)` domain 内有意义。例如两个不同接口即使都使用数值
@@ -463,21 +472,21 @@ request attachment 使用三阶段事务：
 
 1. **Prepare**：在 caller/provider authority gate 内验证全部 source、Grant 收窄、
    revocation/deadline、transfer mode 与 provider table 容量；为 provider 预留不可见
-   slots。Move 暂存于可精确回滚的 escrow，Borrow/Delegate 预留 exact object
+   slots。Move 暂存于可精确回滚的 escrow，Borrow/Delegate/DelegateExact 预留 exact object
    reference。任一失败恢复 caller 原 slot/generation，并撤销全部 reservation；
 2. **Invoke publish**：InvocationHandle、Endpoint queue entry 与全部 attachment
    reservation 一次发布。此点推进所有 Move source generation，Move 所有权转归
-   invocation reservation；Borrow/Delegate source 仍可用。provider 的预留 slots
+   invocation reservation；Borrow/Delegate/DelegateExact source 仍可用。provider 的预留 slots
    仍不可解析，因此不能在 Receive 前越过 FIFO 观察附件；
 3. **Receive delivery**：exact provider 成功领取该 request 时，才把全部 reserved
    slots 一次变为可解析 handle，并与不可变 request/CallerContext 一同返回。若
    invocation 在 Receive 前已经 terminal，内核释放 reservation：Move 不返还给
-   sender，Borrow/Delegate 的预留引用被释放，未公开 target slot 恢复原 generation。
-   Receive 后 Move/Delegate 按普通 target handle 生命周期存在；Borrow 在 invocation
+   sender，Borrow/Delegate/DelegateExact 的预留引用被释放，未公开 target slot 恢复原 generation。
+   Receive 后 Move/Delegate/DelegateExact 按普通 target handle 生命周期存在；Borrow 在 invocation
    terminal 时按 BorrowScope 原子撤销并推进 target generation。
 
 `Send` 没有 ReplyHandle，也会在 exact Receive delivery 点立刻 terminal。因此 Send
-descriptor 只允许 `Move | Delegate`，出现 `Borrow` 必须在任何 attachment reservation、
+descriptor 只允许 `Move | Delegate | DelegateExact`，出现 `Borrow` 必须在任何 attachment reservation、
 Move escrow、FIFO 或 audit effect 前返回 `InvalidDescriptor`。否则 Borrow 会在 Receive
 返回前被终结，provider 得到一个尚未执行第一条指令就已经 stale 的伪交付。需要临时
 借用的调用必须使用 `Start/Blocking Invoke`，由 Reply/cancel/deadline 提供可信
@@ -488,11 +497,11 @@ BorrowScope 终点。
 但 source Move 已丢失”或“附件可见但可信 CallerContext 尚未交付”的半状态。
 
 result attachment 复用同一 32-byte header/40-byte attachment record，但 revision 4
-的 result descriptor 必须 `word_count=0`，且只允许 `Move | Delegate`；`Borrow` 没有
+的 result descriptor 必须 `word_count=0`，且只允许 `Move | Delegate | DelegateExact`；`Borrow` 没有
 跨 Reply 存续的可信 BorrowScope，必须拒绝。Reply 在 terminal 以前为 caller 预留全部
 不可见 slots：若 `Success` 赢得唯一 terminal，才发布 reservation 并永久消费 Move；
 若 deadline/cancel/provider death/AlreadyCompleted 先赢，Move exact raw generation
-恢复、Delegate retain 释放。当前正在消费的 ReplyHandle 不能同时作为 result source。
+恢复、Delegate/DelegateExact retain 释放。当前正在消费的 ReplyHandle 不能同时作为 result source。
 
 `InvocationHandle.TakeResult` 是 Invocation object 级 one-shot，不是 raw handle 级操作。
 duplicate handles 共享同一消费位；一次成功 delivery，或一次因 child revocation/deadline
@@ -612,7 +621,7 @@ caller capability。跨服务 delegated call 会保留 `origin`，并把 `curren
 直接上游；服务做业务授权时必须明确选择所需身份，不能把 payload 中的自报用户覆盖它。
 
 信封中的 attachment raw 值已经属于当前 provider HandleTable。Invoke 的 Borrow 一直有效到
-exact terminal；Move/Delegate 按普通 handle 生命周期存在。Send 因前述规则不可能携带
+exact terminal；Move/Delegate/DelegateExact 按普通 handle 生命周期存在。Send 因前述规则不可能携带
 Borrow。信封 decoder 必须拒绝错误 revision/header/total、非零 reserved/未知 flag、错误
 identity 配对、越界 count、无效或重复 attachment handle，以及尾随 bytes。
 
@@ -911,7 +920,7 @@ materialization 时为 Prepared，只有 D115 联合 MM Ready 提交才能绑定
 MemoryControlEpoch 并推进 Active。Ready 前调用返回 `WrongState`，不能把 role check 当临时授权。
 
 MemoryControl handle 不能经普通 meta Close/Restrict/Duplicate 操纵，也不能作为 IPC attachment
-Move/Delegate/Borrow。MM 退出走 `ProcessExitDeclare`；generation teardown/replacement由内核先使其
+Move/Delegate/DelegateExact/Borrow。MM 退出走 `ProcessExitDeclare`；generation teardown/replacement由内核先使其
 Revoking、拒绝新 mutation，再完成 layout/pager/device closure。M1 不支持原地 replacement。
 
 v2 interface固定，不保留v1 decoder或operation-set alias：
@@ -970,11 +979,13 @@ operation units等于profile page count，handle grant必须在任何resident re
 slot effect前完成budget与MM HandleTable容量预检。
 
 同一`(BootGeneration,target Process,request id,profile key)`必须exact-idempotent：已经Live时返回同一个
-Buffer ObjectRef对应的MM本地handle/GVA/length，字段漂移返回stale且零副作用；gateway结果不确定时保留
-同一pin/resident/operation journal并由同一调用重试，不能另铸造object。成功handle属于MM的provider-side
-provisioning reference，具有仅用于IPC Delegate的depth=1 `Buffer.BindDma` grant；MM不能读取window，也
-不能以自己的Process调用Device BindDma。MM通过DriverMemory Reply把它Delegate给exact sender，result
-cancel/未Take只释放本次reservation，不销毁该pin或MM reference。
+Buffer ObjectRef对应的同一个MM本地handle/GVA/length，字段漂移返回stale且零副作用；gateway结果不确定时
+保留同一pin/resident/operation journal并由同一调用重试，不能另铸造object。重试不得再次retain/issue
+provider handle，也不得用新的`now + deadline window`重建或延长grant；唯一source handle缺失、重复或
+ceiling漂移都视为authority state损坏。成功handle属于MM的provider-side provisioning reference，具有
+仅用于IPC DelegateExact的depth=1 `Buffer.BindDma` grant；MM不能读取window，也不能以自己的Process调用
+Device BindDma。MM通过DriverMemory Reply把它DelegateExact给exact sender，result cancel/未Take只释放
+本次reservation，不销毁该pin或MM reference。
 
 kernel route 必须先解析 caller table 中 exact type20 object，再全等验证 current sealed caller、Live
 StartFact、MM Process/LifecycleEpoch/AddressSpace、BootGeneration、MemoryControlEpoch 与 Active state，
@@ -1355,7 +1366,7 @@ reserved bits 和 wire size。ABI-4 仍保持 `ACTIVE`，直到以下门全部�
 2. 新 dispatcher 对 0/1/2 逐类验证全部保留位，未知值无副作用返回；旧 0–12
    dispatcher 在 runtime cutover 中整体删除。
 3. AUTH-1 第一纵切已经提供真实 per-Process generational handle table、
-   Close/Restrict/Duplicate 机制和 request Borrow/Move/Delegate 三阶段 reservation，并通过 host/
+   Close/Restrict/Duplicate 机制和 request Borrow/Move/Delegate/DelegateExact 三阶段 reservation，并通过 host/
    cross/QEMU 回归；40-byte attachment、interface-scoped operation budget 和 exact
    32-byte GrantRestriction 已固定并进入 Rust layout/decoder test。formal mechanism
    dispatcher 已经通过 typed BufferHandle 的 rights/deadline/revocation 与 exact
@@ -1385,8 +1396,8 @@ reserved bits 和 wire size。ABI-4 仍保持 `ACTIVE`，直到以下门全部�
    publication reference、有界 FIFO、Receive+WaitReceive 鉴权和 provider-death drain；
    composite slow path 已进一步实现 Endpoint grant/policy 校验、不可变 request、
    caller InvocationHandle、queue-owned reference、provider ReplyHandle、object-level
-   one-shot Reply，以及 descriptor→request Move/Borrow/Delegate→Receive delivery→
-   Reply/Cancel/deadline/provider-death cleanup，以及 result Move/Delegate attachment
+   one-shot Reply，以及 descriptor→request Move/Borrow/Delegate/DelegateExact→Receive delivery→
+   Reply/Cancel/deadline/provider-death cleanup，以及 result Move/Delegate/DelegateExact attachment
    与一次性 TakeResult。PublicationPermit 已密封 provider/endpoint/publication fact。
    CallContext 已固定 root SealedCaller、content-addressed HandleTable snapshot、exact
    invocation grant digest、delegation chain digest、完整 sealed charge owner 与不随

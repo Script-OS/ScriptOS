@@ -346,7 +346,7 @@ continuation release 与零引用 source 销毁都在这个 gate 内完成；SMP
 
 这一切仍不是完整 IPC。terminal status/inline 是可重复读取的 immutable
 fact；result handles 则已先为 caller 预留 slots，并把 ReplyHandle 一次消费、
-Invocation terminal 与 Move/Delegate publish 收束在同一 composite gate，只能由
+Invocation terminal 与 Move/Delegate/DelegateExact publish 收束在同一 composite gate，只能由
 object-level one-shot `TakeResult` 取得。trusted provider 目前仍只由 exact Process
 ObjectRef 表达，caller/provider HandleTable 也仍由 host composite 调用者传入，
 还没有从完整 ExecutionContext 与 production Process registry 自动导出。完整

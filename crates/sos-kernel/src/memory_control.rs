@@ -620,9 +620,6 @@ impl MemoryControlAuthority {
             Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
         let (control_capability, descriptor_words) = {
             let table = lifecycle.handles(current_start.process)?;
-            if table.available() == 0 {
-                return Err(KernelStatus::HandleTableFull);
-            }
             let control_capability =
                 *table.resolve(request.target, HandleType::MemoryControl, required)?;
             let current_revocation = self.current_revocation_for(control_capability.object)?;
@@ -678,13 +675,6 @@ impl MemoryControlAuthority {
                 self.current_revocation_for(control_capability.object)?,
             )
             .map_err(map_grant_use_error)?;
-        let buffer_deadline = Deadline::new(
-            now.ticks
-                .checked_add(profile.buffer_deadline_window_ticks)
-                .ok_or(KernelStatus::ResourceExhausted)?,
-            now.clock_epoch,
-        );
-
         let device_capability = lifecycle
             .handles(target)?
             .unique_occupied_capability(HandleType::Device, DEVICE_BIND_DMA)?;
@@ -761,6 +751,49 @@ impl MemoryControlAuthority {
             profile.allowed_direction,
         )
         .ok_or(KernelStatus::InvalidDescriptor)?;
+        let existing_source =
+            match objects.existing_dma_window(plan, &resolved_pages[..page_count])? {
+                Some((buffer, _)) => {
+                    let buffer_revocation = objects.current_revocation(buffer)?;
+                    let (handle, capability) = lifecycle
+                        .handles(current_start.process)?
+                        .unique_occupied_handle_for_object(buffer)?
+                        .ok_or(KernelStatus::StalePermit)?;
+                    if capability.is_borrowed()
+                        || capability.is_coordinator_pinned()
+                        || capability.grant.bounds.rights != BUFFER_BIND_DMA
+                        || capability.grant.bounds.operation_budget_ceiling
+                            != profile.buffer_operation_budget
+                        || capability.grant.bounds.delegation_depth != 1
+                    {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    capability
+                        .grant
+                        .permits(
+                            BUFFER_BIND_DMA,
+                            now,
+                            profile.buffer_operation_budget,
+                            buffer_revocation,
+                        )
+                        .map_err(map_grant_use_error)?;
+                    Some((buffer, handle))
+                }
+                None => None,
+            };
+        let fresh_deadline = if existing_source.is_none() {
+            if lifecycle.handles(current_start.process)?.available() == 0 {
+                return Err(KernelStatus::HandleTableFull);
+            }
+            Some(Deadline::new(
+                now.ticks
+                    .checked_add(profile.buffer_deadline_window_ticks)
+                    .ok_or(KernelStatus::ResourceExhausted)?,
+                now.clock_epoch,
+            ))
+        } else {
+            None
+        };
         let (buffer, fresh) = device_owner.publish_dma_window(
             objects,
             resident,
@@ -770,22 +803,43 @@ impl MemoryControlAuthority {
         let buffer_revocation = objects
             .current_revocation(buffer)
             .expect("published DmaWindow must expose its exact revocation stamp");
-        if !fresh {
-            objects.retain(buffer)?;
-        }
-        let grant = GrantCeiling::new(
-            GrantBounds::new(
-                BUFFER_BIND_DMA,
-                buffer_deadline,
-                profile.buffer_operation_budget,
-                1,
-            ),
-            buffer_revocation,
-        );
-        let handle = lifecycle
-            .live_handles(current_start.process)?
-            .issue(buffer, grant)
-            .expect("MM HandleTable capacity was fixed before the external pin effect");
+        let handles = lifecycle
+            .live_handles(current_start.process)
+            .expect("DMA publication preflight fixed the live SYSTEM MM handle table");
+        let handle = if fresh {
+            assert!(
+                existing_source.is_none(),
+                "fresh DMA publication cannot follow an existing object preflight"
+            );
+            let grant = GrantCeiling::new(
+                GrantBounds::new(
+                    BUFFER_BIND_DMA,
+                    fresh_deadline.expect("fresh publication preflight fixed the deadline"),
+                    profile.buffer_operation_budget,
+                    1,
+                ),
+                buffer_revocation,
+            );
+            handles
+                .issue(buffer, grant)
+                .expect("MM HandleTable capacity was fixed before the external pin effect")
+        } else {
+            // Lost-success recovery returns the first publication's exact local handle and grant.
+            // Reissuing here would leak a table slot and rolling `now + window` would silently
+            // renew machine authority. Missing or duplicated source state is therefore terminal
+            // authority drift, never permission to mint a replacement.
+            let (existing_buffer, handle) = existing_source
+                .expect("idempotent DMA publication must preserve its preflighted source");
+            assert_eq!(
+                existing_buffer, buffer,
+                "idempotent DMA publication changed its object generation"
+            );
+            assert!(
+                fresh_deadline.is_none(),
+                "idempotent DMA publication cannot preflight a new grant deadline"
+            );
+            handle
+        };
         Ok([handle.raw(), mapping.base, mapping.size])
     }
 

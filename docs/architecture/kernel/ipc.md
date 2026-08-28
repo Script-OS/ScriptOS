@@ -66,6 +66,9 @@ handle 只能通过内核 attachment 传递：
 - `Borrow`：只在一次调用/明确期限内借用，原 owner 保留所有权；
 - `Move`：接收方获得所有权，发送方 handle 在发布调用时原子失效；
 - `Delegate`：创建 rights、deadline、budget 和再委托深度都不超过父 handle 的子 handle。
+- `DelegateExact`：wire不重复描述grant ceiling；kernel从source entry原样继承rights、absolute
+  deadline、operation budget与revocation，只把delegation depth严格减1并保留source。它只适合受信
+  producer已经铸成最小grant、provider仅负责转交的接口，不能作为不知道字段时的宽松fallback。
 
 禁止在 payload 中放 handle 数值模拟传递；禁止 delegate 扩权、延长 deadline、重置 revocation epoch 或清除 provenance。
 
@@ -170,9 +173,11 @@ local entry + release exact object reference”，最后才允许地址空间 fi
 授权派生不是“取个看起来更小的数”而是逐域证明：requested rights 必须是父集的
 子集；deadline 必须属于同一 ClockEpoch 且不更晚；operation budget 不得增加；
 delegation depth 不得增加；RevocationStamp 必须逐字保留。Restrict 和
-same-process Duplicate 使用同一收窄规则；Delegate 还必须实际消耗至少一层深度。
+same-process Duplicate 使用同一收窄规则；Delegate 与 DelegateExact 还必须实际消耗至少一层深度。
+DelegateExact的40-byte wire record除source handle、mode外必须全0，任何非零restriction字段都拒绝；
+这避免provider复制machine policy，也避免kernel静默忽略一组看似有效的caller ceiling。
 Borrowed entry 可以在同一 Process 内 Duplicate，但副本继承 exact BorrowScope；
-它不能再次跨 protection boundary transfer，因此无法通过 Move/Delegate 把一次
+它不能再次跨 protection boundary transfer，因此无法通过 Move/Delegate/DelegateExact 把一次
 调用的临时借用变成长寿命 capability。
 
 这里的 `OperationBudgetCeiling:u64` 不是全系统通用“资源币”。它只在 exact
@@ -190,23 +195,23 @@ request attachment 不是普通的“立刻跨表复制”，而是绑定 exact 
 1. **Prepare**：在 source/target Process authority gate 内一次复制并解析 descriptor，
    拒绝超过八项、同一 source slot 重复、stale/type 错误、borrowed source 再 transfer
    和任何 schema/Grant 不匹配。为 target 预留全部不可见 slots；Move 进入可精确恢复
-   原 slot/generation 的 escrow，Borrow/Delegate 为 reservation retain exact object
+   原 slot/generation 的 escrow，Borrow/Delegate/DelegateExact 为 reservation retain exact object
    reference。任一失败都 release retain 前缀、恢复 Move 与 target vacancy，两张表对
    外逐字不变；
 2. **Invoke publish**：caller InvocationHandle、Endpoint FIFO entry、readiness 与全部
    attachment reservation 在同一线性化点发布。只有此时才推进 Move source
-   generation，原 object reference 转归 reservation；Borrow/Delegate source 保持
+   generation，原 object reference 转归 reservation；Borrow/Delegate/DelegateExact source 保持
    可用。target reservation 仍不可解析，provider 不能绕过 FIFO 提前看到附件；
 3. **Receive delivery**：exact provider 成功从 FIFO 领取 request 时，全部 target
    reservations 才一次转为可解析 handle，并与 kernel-observed CallerContext 和不可变
    request 同时交付。若 cancel/deadline/provider death 在 Receive 前先赢得 terminal，
-   Move reservation 被 release 而不复活 sender slot，Borrow/Delegate retain 被
-   release，未发布 target slot 恢复原 generation。Receive 后 Move/Delegate 服从普通
+   Move reservation 被 release 而不复活 sender slot，Borrow/Delegate/DelegateExact retain 被
+   release，未发布 target slot 恢复原 generation。Receive 后 Move/Delegate/DelegateExact 服从普通
    target handle 生命周期；Borrow 在 invocation terminal 时按 BorrowScope 一次撤销并
    推进 target generation。
 
 `Send` 在 Receive delivery 点就立即 terminal，且不产生 provider 可控的 Reply
-生命期，因此只允许 `Move | Delegate` attachment。`Borrow` 必须在任何 escrow/
+生命期，因此只允许 `Move | Delegate | DelegateExact` attachment。`Borrow` 必须在任何 escrow/
 reservation/FIFO effect 前以 `InvalidDescriptor` 拒绝；否则 Receive 返回时 BorrowScope
 已终结，将会交付一个 provider 还未执行就 stale 的伪 handle。需要临时
 借用的单向业务必须改用 `InvokeStart` 并以 Reply/cancel/deadline 作为可验证
@@ -280,7 +285,7 @@ request BorrowScope 的延长：
 
 1. **Reply Prepare**：provider 的 result descriptor 复用同一 canonical envelope，
    revision 1 要求 scalar words 为空、count 与 control 一致，且只接受
-   `Move | Delegate`。`Borrow` 作为 `InvalidDescriptor` 拒绝，因为 result 离开
+   `Move | Delegate | DelegateExact`。`Borrow` 作为 `InvalidDescriptor` 拒绝，因为 result 离开
    Reply 后没有可信的 provider-local BorrowScope；当前正被消费的 ReplyHandle 也不能
    同时作为 result source。全部 provider source Grant、revocation/deadline、重复 slot
    和 caller table 容量在 effect 前验证；Move 进入可回滚 escrow，Delegate retain
@@ -289,7 +294,7 @@ request BorrowScope 的延长：
    terminal fact 才固化 attachment count，全部 caller reservation 才标记为已发布，
    并永久推进 Move source generation。如果 deadline/cancel/provider death 已先赢得
    terminal，或 Reply 在线性化点发现 deadline 已到，则撤销未发布结果：Move 的原
-   raw generation 精确恢复，Delegate retain 释放，不留下半个 caller reservation；
+   raw generation 精确恢复，Delegate/DelegateExact retain 释放，不留下半个 caller reservation；
 3. **TakeResult delivery / abandon**：带 `Invocation.TakeResult` right 的 exact
    InvocationHandle 先重查全部 child Grant，再一次将全部 caller reservation 变为
    可解析 handle。消费位属于 Invocation object，不属于 raw slot；因此 duplicate
@@ -359,7 +364,7 @@ offset 必须为 0，非空 offset 只能是规范计算结果，Buffer window �
 
 同一 HandleTable mechanism 已经实现三阶段所需的真实状态转换，而不是保留在文档：
 Prepare 共用 InitialHandle staging 的 `Escrowed/Reserved` 状态，允许 request 的
-Borrow/Move/Delegate；Invoke publish 只把 reservation 标为已发布并推进 Move source
+Borrow/Move/Delegate/DelegateExact；Invoke publish 只把 reservation 标为已发布并推进 Move source
 generation，target 仍不可解析；Receive delivery 重查全部 child grant 后才一次发布
 target raw handles；publish 前 abort 恢复 Move exact generation，publish 后 terminal
 release 则绝不复活 Move，并清理未交付 reservation 或已交付 BorrowScope。
@@ -377,7 +382,7 @@ Endpoint/Invocation/Reply 路由回现有 arenas，其余 Buffer/File/device kin
 production composite authority，避免 IPC 模块反向拥有所有对象。
 
 这证明 host-testable composite path 已经能够传 request attachment，并以 result
-Move/Delegate + one-shot TakeResult 完成反向所有权交付；它还不是 VU production
+Move/Delegate/DelegateExact + one-shot TakeResult 完成反向所有权交付；它还不是 VU production
 IPC。Process-local table、Live SealedCaller、formal trap 和 D90 lifecycle 已经存在；
 未闭合的是 Endpoint/Invocation/Reply 的 production composite arena、由
 BootGeneration/assembler 提供的 immutable operation-policy registry、provider-death
@@ -542,7 +547,7 @@ request/result attachment 事务；额外 scalar words 与 attachment count 固�
 kernel-owned immutable Invocation record，Receive/TakeResult 都返回 fixed bounded handle
 array。永久失效的 request delivery head 会 terminal+cleanup 后继续 FIFO，
 Cancel/deadline/provider death 与 Reply 共用同一 request 清理路径；result
-Move/Delegate 则由 object-level one-shot TakeResult 交付或 abandon。publication fact
+Move/Delegate/DelegateExact 则由 object-level one-shot TakeResult 交付或 abandon。publication fact
 已由 `PublicationPermit` 在 publish 提交点铸造，并与 provider StartCommit 身份
 对齐。InvokeStart 已从 Live StartCommit
 观察 `SealedCaller`（User/Workspace/PackageInstance）与同一 dispatch gate 内取得的
@@ -616,7 +621,7 @@ HandleTable 的 Endpoint capability 和 Endpoint publication 得到 exact provid
 lifecycle authority 证明 caller/provider 都是 Live sealed identity；随后才投影所需的 HandleTable。
 不同 Process 只能取得两个 exact、互不重叠的 table projection。同一 Process 自调用只能取得一张
 table，并走 single-table attachment transaction：source slot 与 target reservation slot 必须不同，
-Move/Delegate/Borrow 的 escrow、retain、publish、abort 与普通跨 Process 路径具有相同原子语义。
+Move/Delegate/DelegateExact/Borrow 的 escrow、retain、publish、abort 与普通跨 Process 路径具有相同原子语义。
 不得为了复用双表 helper 对同一 table 构造两个 `&mut`，也不得把同进程 attachment 静默降级为
 inline raw handle、无 transfer grant 的普通整数或一律拒绝的实现缺口。provider 的 Process slot、
 generation 与身份只能由 Endpoint publication + lifecycle 真值导出，不能由 caller、PID 或固定槽补填。
@@ -691,7 +696,7 @@ Deadline
 RevocationEpoch
 ```
 
-这里的 `CallerHandleTableSnapshotId` 不是另一份会与 Move/Delegate/abort 事务漂移的
+这里的 `CallerHandleTableSnapshotId` 不是另一份会与 Move/Delegate/DelegateExact/abort 事务漂移的
 可变计数器。M1 的 HandleTable 容量固定，内核在 dispatch 的可失败 preflight 内对 exact
 table state 做域分离摘要：每个 slot 的状态 tag、slot/generation、ObjectRef、GrantCeiling、
 BorrowScope/Move mobility、escrow/reservation operation 与 publish phase 都进入摘要；空槽的
@@ -764,7 +769,7 @@ provider 的 maintenance `OwnCall` 必须另起 trace 并以 provider/SYSTEM 自
 dispatch 的组合事务顺序固定为：解析 live caller/table/endpoint/attachments → 取得 table
 snapshot 和 grant digest → 从 immutable InvocationPolicy 收窄 deadline/depth/BudgetSet 并
 预留 per-origin context 与必需 audit slot → 创建 Invocation/CallId/CallContext → prepare
-attachment → enqueue → publish Move/Delegate 与 `Dispatched` audit fact。任一步在 enqueue
+attachment → enqueue → publish Move/Delegate/DelegateExact 与 `Dispatched` audit fact。任一步在 enqueue
 前失败必须退回所有 reservation；enqueue 后的 terminal、Receive、Reply、deadline、Cancel
 和 provider death 都只更新同一 CallId 的终局事实。Invocation/reclaim 资源释放前，必要
 audit fact 必须已经进入可排空的 bounded sink；不能为避免 `AuditUnavailable` 静默丢记录。
@@ -1036,7 +1041,7 @@ domain 并给 object arena 增加 exact generation identity；不得复用本 M1
 设备与块/网络路径正式采用“IPC 控制面 + 受控共享数据面”：初始化、配置、授权、错误恢复和关闭走 typed IPC；块、包、网络帧等高频数据走 BufferHandle/ring；完成通知走 `Send` 或 stream event。数据面 handle 不授予 MMIO、整个块设备或 DMA ownership。DMA buffer 必须是 `Pinned` 并绑定设备/IOMMU domain；无 IOMMU 时使用 SYSTEM driver-owned bounce buffer，普通 workspace 不直接 DMA。该规则扩充 D72，并取代全 VU U=1 RW 映射。
 
 DeviceHandle 本身不是通用 IPC attachment：它绑定 exact driver Process 与 HiveBase lease，
-普通 Invocation 的 Borrow/Move/Delegate 在 handle reservation gate 拒绝。client 只接收
+普通 Invocation 的 Borrow/Move/Delegate/DelegateExact 在 handle reservation gate 拒绝。client 只接收
 driver 发布的 Endpoint/Buffer/ByteSource/ByteSink。设备激活、MMIO/DMA 联合提交、
 queue/source epoch 与 D90 teardown receipt 的完整状态机以
 [`system-services/device-and-resource.md`](../system-services/device-and-resource.md) 为准。

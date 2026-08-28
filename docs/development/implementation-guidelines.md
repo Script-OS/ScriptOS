@@ -72,7 +72,7 @@ binary 根据 runtime flag 进入另一条安全语义。
 - StartPermit、PublicationPermit、FinalizePermit、FaultReply 等生命周期和消费语义
   不同的对象必须使用不同 type/schema，不能让独立 arena 生成相同 raw type/slot/
   generation；
-- 所有 Move/Delegate/escrow/reservation 先完整 preflight，再进入无失败 publish；
+- 所有 Move/Delegate/DelegateExact/escrow/reservation 先完整 preflight，再进入无失败 publish；
 - Commit 内不得进行未预留分配、provider IPC、字符串解析或策略求值；
 - 重复提交、取消、回复、退出和回收必须命中原结果或明确 stale，不能执行第二次；
 - 当前 HandleTable entry 才是运行期授权真值。启动/退出 snapshot 和 digest 只用于

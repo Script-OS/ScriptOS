@@ -636,6 +636,13 @@ ledger绑定，不能为了重复echo扩张通用IPC ABI。因此成功reply固�
 `Buffer.BindDma`的MM-backed Buffer；非Success reply的inline和attachment都必须为空。driver不能提交
 VA/GPA/HPA、page list、MemoryObject、mapping、direction、pin id、Buffer slot或requested rights。
 
+这个result attachment固定使用`DelegateExact`，不能让MM按profile key重新拼一份
+rights/deadline/budget。op5在MM table中铸造的source grant本身已经是exact `Buffer.BindDma`、有限
+deadline/budget、delegation depth 1；Reply gate只从source entry继承该ceiling并把depth减为0，MM保留
+provider reference用于相同request恢复。descriptor中除source handle和`DelegateExact` mode外的grant
+字段必须全0。这样machine profile仍只有kernel resolver一份权威，MM既不能扩大grant，也不必获得通用
+grant-inspection接口。
+
 每个允许的key在同一root的`MachineDriverDmaWindowProfile`中固定一个完整的`ZeroedPrivate` mapping index、
 page count、`DriverPrivateBounce` kind、允许方向与Buffer operation budget/deadline；profile嵌套于exact root，
 所以root/package、RootImagePlan digest与charge policy由外层唯一绑定，不重复放入子profile。v1对每个profile
@@ -657,10 +664,17 @@ MappingRecord和所有live resident pages；随后通过同一个root-pinned `Me
 resident identities、本代唯一`DeviceGenerationOwner`和target Device，完成backing pin后在generation-local Buffer arena铸造
 唯一DmaWindow object，并把一个可Delegate、depth=1的provider-local handle原子装入MM table。MM不能读取
 这份Buffer bytes，也不能把它用于自己的Device；它只保留一份provisioning reference，然后以IPC result
-attachment的`Delegate`把同一object交给driver。使用Delegate而不是Move，使cancel、deadline、caller table
-full或`TakeResult`失败只释放本次result reservation，MM仍能对相同request重放同一object；字段漂移或换
-profile必须拒绝。重复成功可能在driver表中产生同一object的多个local handle，但不会产生第二个pin，所有
-引用仍受同一revocation和D90清理。
+attachment的`DelegateExact`把同一object交给driver。使用DelegateExact而不是Move，使cancel、deadline、
+caller table full或`TakeResult`失败只释放本次result reservation，MM仍能对相同request重放同一object；
+字段漂移或换profile必须拒绝。
+
+op5的lost-success恢复必须返回首次提交时的同一个MM local handle和逐字相同的source grant。kernel不得为
+同一pin再次retain/issue table entry，也不得用重试时的`now + window`滚动延长absolute deadline；若唯一
+source handle缺失、出现第二个同object handle、grant字段漂移或已经过期，一律stale/deadline失败而不是
+重签。新的DriverMemory Invocation可以再次从这一个source形成depth=0 child，因此调用者在“先前结果其实
+已Take、却错误地重新发起同request”时可能持有同object的多个local observation；它们共享同一object、
+revocation与原absolute deadline，不产生第二个pin或续期。client应优先恢复原Invocation结果，不把重发
+当作权限刷新。
 
 v1不提供`ReleasePinnedDmaWindow`，也不把unpin/unbind/reset暴露给VU。driver Ready以后这块pool与exact
 Process/Device generation同寿命；退出、fault或generation revoke先封闭新BindDma并撤销Buffer，再按

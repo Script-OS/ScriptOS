@@ -553,6 +553,34 @@ impl<const N: usize> HandleTable<N> {
         found.ok_or(KernelStatus::OperationDenied)
     }
 
+    /// Recover the sole user-visible handle for an exact object generation. Typed lost-success
+    /// paths use this only after the first commit fixed the local grant. Absence never authorizes
+    /// reissue, and duplicate handles prove authority-state corruption.
+    pub(crate) fn unique_occupied_handle_for_object(
+        &self,
+        object: ObjectRef,
+    ) -> Result<Option<(RawHandle, Capability)>, KernelStatus> {
+        let mut found = None;
+        for (slot, state) in self.slots.iter().enumerate() {
+            let Slot::Occupied {
+                generation,
+                capability,
+            } = state
+            else {
+                continue;
+            };
+            if capability.object != object {
+                continue;
+            }
+            let handle = RawHandle::new(slot as u32, *generation, object.kind)
+                .expect("occupied HandleTable slots always encode canonical handles");
+            if found.replace((handle, *capability)).is_some() {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        Ok(found)
+    }
+
     /// 本地关闭只摘除 exact slot/generation；不查询 provider/object 存活性。
     /// table mutation 与不可失败的 kernel-local release hook 位于同一 authority
     /// gate，调用成功后不会留下“handle 已消失但引用未释放”的中间状态。
@@ -1196,6 +1224,14 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
     let mut target_slots = [usize::MAX; MAX_HANDLE_ATTACHMENTS as usize];
 
     for (index, request) in requests.iter().enumerate() {
+        if operation.kind == HandleType::StartPermit
+            && matches!(
+                request.mode,
+                TransferMode::Borrow | TransferMode::DelegateExact
+            )
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         let parts = request.source.decode().ok_or(KernelStatus::InvalidHandle)?;
         if source_slots[..index].contains(&(parts.slot as usize)) {
             return Err(KernelStatus::InvalidDescriptor);
@@ -1235,7 +1271,7 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
         }
         // DeviceHandle 绑定 exact driver Process。它可以在同一 table 内
         // Close/Restrict/Duplicate，但不能借普通 Invocation attachment
-        // Borrow/Move/Delegate 到另一进程。DEV-1 post-start activation 由受信
+        // Borrow/Move/Delegate/DelegateExact 到另一进程。DEV-1 post-start activation 由受信
         // resource gateway 直接安装进 exact live driver table，不经过这条路径。
         if capability.object.kind == HandleType::Device && operation.kind == HandleType::Invocation
         {
@@ -1253,12 +1289,18 @@ fn prepare_handle_reservations<O: ObjectAccess, const S: usize, const T: usize>(
                 .grant
                 .delegate(request.requested)
                 .map_err(map_narrow_error)?,
+            TransferMode::DelegateExact => capability
+                .grant
+                .delegate_exact()
+                .map_err(map_narrow_error)?,
         };
         let retention = match request.mode {
             TransferMode::Borrow => {
                 Retention::Borrowed(borrow_scope.ok_or(KernelStatus::InvalidDescriptor)?)
             }
-            TransferMode::Move | TransferMode::Delegate => Retention::Owned,
+            TransferMode::Move | TransferMode::Delegate | TransferMode::DelegateExact => {
+                Retention::Owned
+            }
         };
         prepared[index] = Some(Capability {
             object: capability.object,
@@ -1456,7 +1498,10 @@ pub(crate) fn commit_abort_initial_handles<O: ObjectAccess, const S: usize, cons
         target.slots[target_slot] = Slot::Vacant {
             next_generation: generation,
         };
-        if modes[index] == TransferMode::Delegate {
+        if matches!(
+            modes[index],
+            TransferMode::Delegate | TransferMode::DelegateExact
+        ) {
             objects.release(capability.object);
         }
     }
@@ -2045,13 +2090,19 @@ pub(crate) fn prepare_request_attachments_same<O: ObjectAccess, const N: usize>(
                 .grant
                 .delegate(request.requested)
                 .map_err(map_narrow_error)?,
+            TransferMode::DelegateExact => capability
+                .grant
+                .delegate_exact()
+                .map_err(map_narrow_error)?,
         };
         prepared[index] = Some(Capability {
             object: capability.object,
             grant,
             retention: match request.mode {
                 TransferMode::Borrow => Retention::Borrowed(scope),
-                TransferMode::Move | TransferMode::Delegate => Retention::Owned,
+                TransferMode::Move | TransferMode::Delegate | TransferMode::DelegateExact => {
+                    Retention::Owned
+                }
             },
             mobility: capability.mobility,
         });
@@ -2499,7 +2550,7 @@ pub(crate) fn commit_request_attachment_delivery<const T: usize>(
 }
 
 /// invocation 在 Receive 前 terminal 时释放 PublishedUndelivered reservations；若已
-/// delivery，只撤销属于 exact BorrowScope 的 handles。Move/Delegate delivered handles
+/// delivery，只撤销属于 exact BorrowScope 的 handles。Move/Delegate/DelegateExact delivered handles
 /// 继续由 provider table 生命周期拥有。
 pub fn release_request_attachments<O: ObjectAccess, const T: usize>(
     target: &mut HandleTable<T>,
@@ -2521,7 +2572,7 @@ fn release_undelivered_invocation_attachments<O: ObjectAccess, const T: usize>(
 }
 
 /// provider result attachments 与 request 共用 exact Invocation reservation，但结果
-/// 是长期 caller capability，只允许 Move/Delegate，不存在 BorrowScope。
+/// 是长期 caller capability，只允许 Move/Delegate/DelegateExact，不存在 BorrowScope。
 pub fn prepare_result_attachments<O: ObjectAccess, const S: usize, const T: usize>(
     source: &mut HandleTable<S>,
     target: &mut HandleTable<T>,
@@ -2670,7 +2721,7 @@ fn collect_invocation_reservations<const S: usize, const T: usize>(
             TransferMode::Borrow if capability.retention != Retention::Borrowed(scope) => {
                 return Err(KernelStatus::StalePermit)
             }
-            TransferMode::Move | TransferMode::Delegate
+            TransferMode::Move | TransferMode::Delegate | TransferMode::DelegateExact
                 if capability.retention != Retention::Owned =>
             {
                 return Err(KernelStatus::StalePermit)
@@ -3387,6 +3438,77 @@ mod tests {
     }
 
     #[test]
+    fn exact_delegate_preserves_the_opaque_ceiling_and_retains_the_source() {
+        let mut source: HandleTable<2> = HandleTable::new();
+        let mut target: HandleTable<2> = HandleTable::new();
+        let mut objects = FakeObjects::new();
+        let source_grant = GrantCeiling::new(
+            GrantBounds::new(
+                Rights::from_bits(READ.bits() | WRITE.bits()),
+                Deadline::new(100, 3),
+                57,
+                2,
+            ),
+            RevocationStamp::new(11, 9),
+        );
+        let parent = source
+            .issue(object(HandleType::Buffer, 4, 1), source_grant)
+            .unwrap();
+        let invocation = object(HandleType::Invocation, 30, 1);
+        prepare_request_attachments(
+            &mut source,
+            &mut target,
+            &[TransferRequest {
+                source: parent,
+                mode: TransferMode::DelegateExact,
+                requested: GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0),
+            }],
+            invocation,
+            &mut objects,
+            Deadline::new(50, 3),
+        )
+        .unwrap();
+        publish_request_attachments(&mut source, &mut target, invocation).unwrap();
+        let mut output = [RawHandle::INVALID; 1];
+        deliver_request_attachments(
+            &mut target,
+            invocation,
+            &mut output,
+            &objects,
+            Deadline::new(60, 3),
+        )
+        .unwrap();
+
+        assert_eq!(
+            source
+                .resolve(parent, HandleType::Buffer, READ)
+                .unwrap()
+                .grant,
+            source_grant
+        );
+        assert_eq!(objects.retains, 1);
+        assert_eq!(
+            target
+                .resolve(
+                    output[0],
+                    HandleType::Buffer,
+                    Rights::from_bits(READ.bits() | WRITE.bits())
+                )
+                .unwrap()
+                .grant,
+            GrantCeiling::new(
+                GrantBounds::new(
+                    source_grant.bounds.rights,
+                    source_grant.bounds.deadline,
+                    source_grant.bounds.operation_budget_ceiling,
+                    1,
+                ),
+                source_grant.revocation,
+            )
+        );
+    }
+
+    #[test]
     fn request_move_restores_before_publish_but_never_after_publish() {
         let mut source: HandleTable<2> = HandleTable::new();
         let mut target: HandleTable<2> = HandleTable::new();
@@ -3604,7 +3726,8 @@ mod tests {
         assert_eq!(table.occupied(), 1);
         assert_eq!(objects.retains, 0);
 
-        // Delegate/Borrow 在 transfer 准备阶段拒绝；Move 允许 exact 转交。
+        // Delegate 因 StartPermit object policy 拒绝；Borrow/DelegateExact 不是合法
+        // InitialHandle mode，在任何 source/object 解析前按 descriptor shape 拒绝。
         let mut target: HandleTable<2> = HandleTable::new();
         assert_eq!(
             prepare_initial_handles(
@@ -3626,13 +3749,27 @@ mod tests {
                 &mut target,
                 &[TransferRequest {
                     source: permit,
+                    mode: TransferMode::DelegateExact,
+                    requested: GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0),
+                }],
+                launch_operation(3, 1),
+                &mut objects,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            prepare_initial_handles(
+                &mut table,
+                &mut target,
+                &[TransferRequest {
+                    source: permit,
                     mode: TransferMode::Borrow,
                     requested: bounds(READ, 0),
                 }],
                 launch_operation(3, 1),
                 &mut objects,
             ),
-            Err(KernelStatus::OperationDenied)
+            Err(KernelStatus::InvalidDescriptor)
         );
         assert_eq!(table.occupied(), 1);
         assert_eq!(target.occupied(), 0);
@@ -3739,8 +3876,14 @@ mod tests {
             TransferMode::Borrow,
             TransferMode::Move,
             TransferMode::Delegate,
+            TransferMode::DelegateExact,
         ] {
             let mut target: HandleTable<1> = HandleTable::new();
+            let expected = if matches!(mode, TransferMode::Borrow | TransferMode::DelegateExact) {
+                KernelStatus::InvalidDescriptor
+            } else {
+                KernelStatus::OperationDenied
+            };
             assert_eq!(
                 prepare_initial_handles(
                     &mut source,
@@ -3753,7 +3896,7 @@ mod tests {
                     launch_operation(9, 1),
                     &mut objects,
                 ),
-                Err(KernelStatus::OperationDenied)
+                Err(expected)
             );
             assert_eq!(target.pending(), 0);
         }
@@ -3844,6 +3987,7 @@ mod tests {
             TransferMode::Borrow,
             TransferMode::Move,
             TransferMode::Delegate,
+            TransferMode::DelegateExact,
         ] {
             assert_eq!(
                 prepare_request_attachments(

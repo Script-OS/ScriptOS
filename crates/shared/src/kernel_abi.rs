@@ -1105,6 +1105,7 @@ pub enum TransferMode {
     Borrow = 0,
     Move = 1,
     Delegate = 2,
+    DelegateExact = 3,
 }
 
 impl TransferMode {
@@ -1113,6 +1114,7 @@ impl TransferMode {
             0 => Some(Self::Borrow),
             1 => Some(Self::Move),
             2 => Some(Self::Delegate),
+            3 => Some(Self::DelegateExact),
             _ => None,
         }
     }
@@ -1413,9 +1415,17 @@ impl HandleAttachment {
     pub const BYTE_LEN: usize = 40;
 
     pub const fn is_well_formed(self) -> bool {
+        let Some(mode) = TransferMode::from_raw(self.transfer_mode) else {
+            return false;
+        };
         self.handle.decode().is_some()
-            && TransferMode::from_raw(self.transfer_mode).is_some()
             && self.reserved == 0
+            && (!matches!(mode, TransferMode::DelegateExact)
+                || (self.rights == 0
+                    && self.deadline_ticks == 0
+                    && self.operation_budget_ceiling == 0
+                    && self.deadline_epoch == 0
+                    && self.delegation_depth == 0))
     }
 
     pub const fn from_le_bytes(bytes: [u8; Self::BYTE_LEN]) -> Self {
@@ -1697,6 +1707,45 @@ impl InvocationDescriptorHeader {
             context_handle_high[3],
         ]
     }
+}
+
+pub const EXACT_DELEGATE_DESCRIPTOR_BYTES: usize =
+    InvocationDescriptorHeader::BYTE_LEN + HandleAttachment::BYTE_LEN;
+
+/// Encode the canonical one-attachment descriptor for `DelegateExact`.
+///
+/// The source handle is the only caller-provided fact. All grant restriction fields stay zero so
+/// a provider cannot accidentally duplicate or widen policy-owned source bounds.
+pub fn encode_exact_delegate_descriptor(
+    source: RawHandle,
+) -> Option<[u8; EXACT_DELEGATE_DESCRIPTOR_BYTES]> {
+    source.decode()?;
+    let header = InvocationDescriptorHeader {
+        abi_revision: KERNEL_ABI_REVISION,
+        header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+        flags: 0,
+        word_count: 0,
+        attachment_count: 1,
+        words_offset: 0,
+        attachments_offset: InvocationDescriptorHeader::BYTE_LEN as u32,
+        total_bytes: EXACT_DELEGATE_DESCRIPTOR_BYTES as u32,
+        context_handle_low: 0,
+        context_handle_high: 0,
+    };
+    let attachment = HandleAttachment {
+        handle: source,
+        rights: 0,
+        deadline_ticks: 0,
+        operation_budget_ceiling: 0,
+        deadline_epoch: 0,
+        transfer_mode: TransferMode::DelegateExact as u8,
+        delegation_depth: 0,
+        reserved: 0,
+    };
+    let mut bytes = [0u8; EXACT_DELEGATE_DESCRIPTOR_BYTES];
+    bytes[..InvocationDescriptorHeader::BYTE_LEN].copy_from_slice(&header.to_le_bytes());
+    bytes[InvocationDescriptorHeader::BYTE_LEN..].copy_from_slice(&attachment.to_le_bytes());
+    Some(bytes)
 }
 
 /// Subject and issuer tags carried only as kernel-minted Receive observations. They are not
@@ -3354,6 +3403,41 @@ mod tests {
             HandleAttachment::from_le_bytes(attachment.to_le_bytes()),
             attachment
         );
+    }
+
+    #[test]
+    fn exact_delegate_descriptor_has_one_zero_restriction_attachment() {
+        let source = RawHandle::new(3, 5, HandleType::Buffer).unwrap();
+        let bytes = encode_exact_delegate_descriptor(source).unwrap();
+        let mut header_bytes = [0; InvocationDescriptorHeader::BYTE_LEN];
+        header_bytes.copy_from_slice(&bytes[..InvocationDescriptorHeader::BYTE_LEN]);
+        let header = InvocationDescriptorHeader::from_le_bytes(header_bytes);
+        assert!(header.has_valid_fixed_fields());
+        assert_eq!(header.word_count, 0);
+        assert_eq!(header.attachment_count, 1);
+        assert_eq!(header.words_offset, 0);
+        assert_eq!(
+            header.attachments_offset,
+            InvocationDescriptorHeader::BYTE_LEN as u32
+        );
+        assert_eq!(header.total_bytes as usize, EXACT_DELEGATE_DESCRIPTOR_BYTES);
+
+        let mut attachment_bytes = [0; HandleAttachment::BYTE_LEN];
+        attachment_bytes.copy_from_slice(&bytes[InvocationDescriptorHeader::BYTE_LEN..]);
+        let attachment = HandleAttachment::from_le_bytes(attachment_bytes);
+        assert!(attachment.is_well_formed());
+        assert_eq!(attachment.handle, source);
+        assert_eq!(attachment.transfer_mode, TransferMode::DelegateExact as u8);
+        assert_eq!(attachment.rights, 0);
+        assert_eq!(attachment.deadline_ticks, 0);
+        assert_eq!(attachment.operation_budget_ceiling, 0);
+        assert_eq!(attachment.deadline_epoch, 0);
+        assert_eq!(attachment.delegation_depth, 0);
+
+        let mut noncanonical = attachment;
+        noncanonical.rights = 1;
+        assert!(!noncanonical.is_well_formed());
+        assert_eq!(encode_exact_delegate_descriptor(RawHandle::INVALID), None);
     }
 
     #[test]

@@ -470,6 +470,26 @@ impl<const ROOTS: usize, const OBJECTS: usize, const PAGES: usize>
             .and_then(|_| self.layouts.get(root_index)?.as_ref())
     }
 
+    /// Resolve the exact driver Process and target AddressSpace for a pinned-DMA request from
+    /// kernel-minted Receive facts. The request payload supplies neither identity; the machine
+    /// profile key remains a non-authoritative selector checked by MemoryControl.
+    pub fn driver_dma_window_target(
+        &self,
+        caller: ReceivedCallerIdentity,
+    ) -> Result<(MmDriverMemoryRequester, BootMemoryImportIdentity), MmRuntimeLayoutError> {
+        if self.phase != MmBootRegistryPhase::Active {
+            return Err(MmRuntimeLayoutError::NotActive);
+        }
+        let (layout_index, requester) = self.resolve_device_layout_requester(caller)?;
+        let address_space = self
+            .layouts
+            .get(layout_index)
+            .and_then(Option::as_ref)
+            .ok_or(MmRuntimeLayoutError::WrongPhase)?
+            .address_space;
+        Ok((requester, address_space))
+    }
+
     /// Admit or recover one direct authenticated ReserveDeviceLayout request.
     ///
     /// Target AddressSpace identity is derived only from the kernel-minted caller facts. The
@@ -1176,15 +1196,35 @@ mod tests {
         let view = BootMemoryImportStreamView::parse(&words).unwrap();
         registry.stage(view).unwrap();
         assert_eq!(
+            registry.driver_dma_window_target(caller),
+            Err(MmRuntimeLayoutError::NotActive)
+        );
+        assert_eq!(
             registry.prepare_degraded_device_layout_reservation(caller, first_request, first_spec,),
             Err(MmRuntimeLayoutError::NotActive)
         );
         registry.mark_ready().unwrap();
+        let (dma_requester, dma_address_space) = registry.driver_dma_window_target(caller).unwrap();
+        assert_eq!(
+            dma_requester.process(),
+            BootMemoryImportIdentity {
+                slot: caller.process_slot,
+                generation: caller.process_generation,
+            }
+        );
+        assert_eq!(
+            dma_address_space,
+            registry.layout(0).unwrap().address_space()
+        );
         let wrong_generation = ReceivedCallerIdentity {
             subject_primary: 8,
             issuer_revision: 8,
             ..caller
         };
+        assert_eq!(
+            registry.driver_dma_window_target(wrong_generation),
+            Err(MmRuntimeLayoutError::UnauthorizedCaller)
+        );
         assert_eq!(
             registry.prepare_degraded_device_layout_reservation(
                 wrong_generation,

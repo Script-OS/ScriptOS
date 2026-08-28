@@ -310,7 +310,8 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   begin/bind/materialize、PM-first与SYSTEM MM Ready；首个post-MM Device root StartCommit再把本代
   `DeviceGenerationOwner + 同代machine resolver + pre-bound DMA control page`一起move/install，并与op5
   route原子开放。禁止在空ledger上预装owner或用静态profile/fixture补洞；SYSTEM MM Acquire在完整顺序
-  到达以前继续返回`Unavailable`。
+  到达以前仍不可production-reachable，formal op5继续`UnsupportedOperation`。MM artifact内的typed
+  Acquire实现不能作为绕过该切换门的可达性证据。
 - **Decision（2026-08-27，production IPC dispatcher 原子边界）**：Endpoint Start/Send/Receive 只能由
   一个联合 runtime composite 同时观察 Active BootGeneration、exact generation policy registry、Live
   caller/provider sealed identity、IPC/Object/Wait arenas 与所需 Process-local HandleTable。provider 先由
@@ -320,7 +321,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   queue/handle publication；随后不可失败提交 FIFO/Reply/attachment/audit，最后在同一 range permit 下写 revision。
   post-commit marker fault 是 kernel invariant failure，不允许把已经提交的 request 伪装成用户态 copy error。
 - **Progress（2026-08-27，production Endpoint Start/Send/Receive dispatcher）**：capability mechanism 已补齐
-  single-table request attachment 的 prepare/publish/abort 对称事务，self Move/Delegate/Borrow 不再需要重叠双表
+  single-table request attachment 的 prepare/publish/abort 对称事务，self Move/Delegate/DelegateExact/Borrow 不再需要重叠双表
   借用；Receive 以 revision marker sink 在 FIFO/handle publication 前完成可失败 body copy，提交后只执行受同一
   permit 保护的 marker store。`proc` 内唯一 composite 先从 Endpoint publication 导出 provider，再联合 Active
   ledger、exact registry、Live lifecycle identity、IPC/Object/Wait authorities 与一张或两张不重叠 table；formal
@@ -408,7 +409,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     存活性；Restrict/Duplicate 对 rights、deadline/ClockEpoch、budget、delegation
     逐项拒绝扩张并保留 exact revocation stamp。borrowed duplicate 保留同一
     BorrowScope，不能借 duplicate 逃逸。
-  - 最多八项的 Borrow/Move/Delegate 已有 batch 原子算法：先验证 raw/source、
+  - 最多八项的 Borrow/Move/Delegate/DelegateExact 已有 batch 原子算法：先验证 raw/source、
     重复 source、ownership、全部 grant ceiling 和目标 table 容量，再进入无失败
     publish；Move 只在目标全部安装后摘除 source，Borrow 绑定非零
     invocation-local scope 并可统一回收，borrowed entry 禁止再次跨边界 transfer，
@@ -420,7 +421,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     fail-fast，绝不按 PID、镜像地址或服务名补造/丢弃 capability。
   - `ObjectAccess` 已成为 HandleTable 唯一的对象引用边界：Close/borrow cleanup/
     `close_all` 在 local slot mutation 同一 gate 调用不可失败 release；Duplicate、
-    Borrow、Delegate 在 table publish 前 retain，retain 前缀失败会精确 release 回滚。
+    Borrow、Delegate、DelegateExact 在 table publish 前 retain，retain 前缀失败会精确 release 回滚。
     Restrict/Duplicate 的 formal mechanism dispatcher 已通过 typed BufferHandle 的
     Read right、ClockEpoch/deadline、revocation 与 exact 32-byte window 实际读取小端
     `GrantRestriction`，结果始终规范化为 `a0..a3`；非 meta operation 不回落旧 IPC。
@@ -496,7 +497,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 - **Depends on**：CORE-1、ABI-4。
 - **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、`docs/architecture/kernel/ipc.md` §2.16.3/6、`docs/architecture/kernel/time-and-entropy.md` §2.23.1 / D69/D70/D82/D83/D109。
 - **Goal**：每个 Process 建立 typed local handle table；内核绑定可信 `(UserId,WorkspaceId,PackageInstanceId,ProcessId)`，调用时生成不可由 payload 覆盖的 CallerContext。
-- **Mechanics**：slot generation、type/right check、Close/Restrict/Duplicate、Borrow/Move/Delegate 原子 transfer、revoke epoch、deadline/budget ceiling、slot retirement。
+- **Mechanics**：slot generation、type/right check、Close/Restrict/Duplicate、Borrow/Move/Delegate/DelegateExact 原子 transfer、revoke epoch、deadline/budget ceiling、slot retirement。
 - **Required gates**：T1–T4；跨进程猜 handle、stale/ABA、type confusion、delegate 扩权、move 半失败、reply slot full、close dead provider、freeze race 全部有结构化结果。
 - **Deletes**：公共 PID 作为授权对象、单全局 CAP 位图、payload sender/user/workspace 权威。
 
@@ -603,7 +604,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     wait 也不等于取消 invocation。
   - terminal record 保存可重复读取的不可变 transport/provider status、两个 inline
     word 与 result attachment count；result handle 本身不重复读取。provider Reply 先在
-    caller table 准备 Move/Delegate reservation，只有 Success terminal 才推进 Move；
+    caller table 准备 Move/Delegate/DelegateExact reservation，只有 Success terminal 才推进 Move；
     deadline/AlreadyCompleted 恢复未发布 staging。所有 duplicate InvocationHandle 共享
     object-level one-shot `TakeResult`，第一次交付或失败清理后均进入 AlreadyCompleted。
   - Endpoint 的第二个纵切已建立 fixed-capacity typed generational arena、
@@ -660,7 +661,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     provider death 都清理同一 reservation/BorrowScope。
   - result attachment 已实现反向 Reply Prepare → Success terminal publish → TakeResult
     delivery/abandon。revision 4 result descriptor 不接收 scalar words，只允许
-    Move/Delegate；Borrow 与“把当前 ReplyHandle 当 result source”在 effect 前拒绝。
+    Move/Delegate/DelegateExact；Borrow 与“把当前 ReplyHandle 当 result source”在 effect 前拒绝。
     child grant 若在 terminal 后失效，TakeResult 保留 immutable terminal fact、返回独立
     delivery status、释放整组 reservation 并一次性消费。caller 在 Reply 前关闭全部
     observer 时，成功 Move 仍提交后立即释放；最后一个 InvocationHandle 在领取前 Close
@@ -688,7 +689,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     返回 `ResourceExhausted` 且不得丢弃。Receive 领取后 Success-terminal，
     `ReplyHandle` 为 INVALID；同一 FIFO 可先 Send 后 Invoke。Send 因没有
     provider-owned terminal 生命期，现已在任何 attachment reservation/Move
-    escrow 前拒绝 Borrow，只允许 Move/Delegate，不再交付返回时已 stale 的
+    escrow 前拒绝 Borrow，只允许 Move/Delegate/DelegateExact，不再交付返回时已 stale 的
     伪 Borrow handle。
   - **Progress（2026-08-27，Native Receive delivery contract）**：审计发现 internal
     `ReceiveResult` 已含 caller/CallContext/request/attachment，但 formal Native adapter 只返回
@@ -710,7 +711,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     `InvocationResultEnvelope v1` 同时保留 immutable transport/provider/inline/result-count fact与
     独立 delivery status/delivered handles；Pending 返回WouldBlock，等待仍走唯一Invocation
     WaitSource。Reply复用其不存在的deadline槽之low32承载provider status，保留两个完整inline
-    result，result descriptor继续只承载Move/Delegate attachments。v4明确不开放无法完整表达
+    result，result descriptor继续只承载Move/Delegate/DelegateExact attachments。v4明确不开放无法完整表达
     result attachment与恢复语义的Endpoint Blocking trap；同步路径只能组合
     Start→wait→TakeResult。Endpoint `RequestAvailable`与Invocation `Terminal`的唯一readiness bit
     同时上提为shared ABI常量，runtime只用现有WaitOne提供两个typed constructor，不增加WaitHandle。
@@ -2701,8 +2702,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `DriverPrivateBounce` kind、方向、charge和Buffer grant，并进入`BootServiceSetPolicyProfile`；driver不能
   提交VA/GPA/HPA、MemoryObject、page list、pin id或rights。SYSTEM MM从authenticated sender/import registry
   定位mapping，使用同一root-pinned MemoryControl v2的`PublishPinnedDmaWindow`联合resident ledger、exact
-  DeviceGenerationOwner与HiveBase backing pin，在MM table铸造可Delegate的DmaWindow Buffer，再经普通IPC
-  result attachment交给driver。MM保留provider reference，相同request重试只Delegate同一object，不产生
+  DeviceGenerationOwner与HiveBase backing pin，在MM table铸造depth=1的DmaWindow Buffer，再经普通IPC
+  result attachment以`DelegateExact`交给driver。wire不重填machine-owned grant ceiling；kernel原样继承
+  rights/absolute deadline/budget/revocation并只把depth减为0。MM保留provider reference，相同request重试只转交同一object，不产生
   第二pin；v1不开放Release/Unpin/Unbind，D90按queue/interrupt reset→device unmap→backing unpin→resident
   detach逆序回收。
 - **Progress（2026-08-28，DriverMemory/mm-v3/MemoryControl v2 schema cutover）**：shared ABI、runtime typed
@@ -2714,8 +2716,8 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   IPC ABI。`BootServiceSetPolicy v4`新增按key严格递增、mapping index不重复的
   `MachineDriverDmaWindowProfile`，只允许exact一个Device publication的非PM/非MM root，并把kind、方向、
   page count与Buffer budget/deadline纳入policy digest；root/package/plan/charge由外层唯一绑定，不重复成
-  第二权威。当前SYSTEM MM对Acquire返回`Unavailable`，kernel op5验证完整descriptor/grant后返回
-  `UnsupportedOperation`，明确证明联合pin/publish composite未闭合时零副作用。host shared/packaging/
+  第二权威。SYSTEM MM现在具有typed Acquire producer，但production kernel op5仍返回
+  `UnsupportedOperation`且完整root图未物化，明确证明联合pin/publish route未原子开放时不可达。host shared/packaging/
   system-services/kernel tests、RV64 cross、ELF和architecture-debt门通过。
 - **Progress（2026-08-28，driver DMA boot semantic closure）**：唯一`verify_boot_root_plans`语义门现已把
   machine DMA profile与canonical `RootImagePlan`、`InitialHandlePlan`和Endpoint graph交叉核验：mapping必须
@@ -2736,6 +2738,15 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   Buffer窃取、commit lost-success返回同一object、身份漂移拒绝和terminal abort恢复原slot generation。
   MemoryControl op5仍保持`UnsupportedOperation`：下一切片是trusted profile重新呈示、active root/imported
   mapping与resident facts、唯一target Device和MM HandleTable grant的联合门，随后才进入D90逆序回收。
+- **Progress（2026-08-28，opaque DMA grant转交与provider幂等恢复）**：Native attachment新增独立
+  `DelegateExact=3`，canonical wire除source handle/mode外的restriction字段必须全0；kernel从source
+  `GrantCeiling`逐字继承rights、absolute deadline、operation budget与revocation，只消耗一层depth，source
+  保留。它不fallback到普通Delegate，也不增加grant inspection/profile复制接口。SYSTEM MM Acquire现只从
+  kernel-minted sender和active import registry导出target Process/AddressSpace，调用MemoryControl op5后用
+  `DelegateExact` result descriptor回复。对抗复核同时修正op5 lost-success：首次提交只签发一个MM source
+  handle；相同键重试返回同一raw handle和原grant，不再次retain/issue，也不以新`now + window`滚动续期；
+  source缺失、重复、漂移或过期fail closed。formal production op5/raw generation仍未开放，因而本切片只
+  闭合公开ABI、kernel transaction和SYSTEM MM consumer，不改变C3可达性里程碑。
 - **Progress（2026-08-28，Native driver wire client）**：`runtime-native`现在只通过typed helper构造
   `SOSMMDRV/v1` Reserve/Release/Acquire direct Start、Device v1 MapMmio/UnmapMmio，并对layout成功echo及
   Acquire的exact Buffer attachment/GVA/length执行canonical回验；

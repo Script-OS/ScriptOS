@@ -38,9 +38,10 @@ impl InvocationTransferModeSet {
     pub const BORROW: Self = Self(1 << TransferMode::Borrow as u8);
     pub const MOVE: Self = Self(1 << TransferMode::Move as u8);
     pub const DELEGATE: Self = Self(1 << TransferMode::Delegate as u8);
+    pub const DELEGATE_EXACT: Self = Self(1 << TransferMode::DelegateExact as u8);
 
     pub const fn from_bits(bits: u8) -> Option<Self> {
-        if bits != 0 && bits & !0b111 == 0 {
+        if bits != 0 && bits & !0b1111 == 0 {
             Some(Self(bits))
         } else {
             None
@@ -60,7 +61,7 @@ impl InvocationTransferModeSet {
     }
 
     pub const fn is_well_formed(self) -> bool {
-        self.0 != 0 && self.0 & !0b111 == 0
+        self.0 != 0 && self.0 & !0b1111 == 0
     }
 }
 
@@ -330,6 +331,15 @@ mod tests {
         assert!(!invocation_policy_rules_are_canonical(&[]));
         assert!(!invocation_policy_rules_are_canonical(&[rule(2), rule(1)]));
         assert!(!invocation_policy_rules_are_canonical(&[rule(1), rule(1)]));
+    }
+
+    #[test]
+    fn exact_delegate_has_an_independent_policy_bit() {
+        let set = InvocationTransferModeSet::DELEGATE_EXACT;
+        assert!(set.is_well_formed());
+        assert!(set.contains(TransferMode::DelegateExact));
+        assert!(!set.contains(TransferMode::Delegate));
+        assert_eq!(InvocationTransferModeSet::from_bits(set.bits()), Some(set));
     }
 
     #[test]

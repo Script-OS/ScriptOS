@@ -71,7 +71,7 @@ ObjectRef、BootGeneration/root/role、完整 StartFact、InitialHandleTable sna
 MemoryControlEpoch。丢回复观察必须同时匹配两份事实，不能只看到 handoff 已 Committed 就推断 runtime
 control 已 Active。
 
-该 handle 是 root-pinned、不可复制、不可 Restrict、不可 Move/Delegate/Borrow，也不接受普通
+该 handle 是 root-pinned、不可复制、不可 Restrict、不可 Move/Delegate/DelegateExact/Borrow，也不接受普通
 meta Close。MM 主动结束仍走 `ProcessExitDeclare`；MM 死亡或 generation teardown 由专用
 generation-aware MM D90 gate 从 live handle table解析唯一 root-pinned MemoryControl，并在 lifecycle
 freeze前把 authority推进为 `Revoking`。普通 started-root D90 必须拒绝 SYSTEM MM，不能留下一个仍
