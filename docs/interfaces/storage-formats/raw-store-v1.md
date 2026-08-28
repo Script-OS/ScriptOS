@@ -357,6 +357,19 @@ Ref COW shape使用每个old path level的输出页数`0/1/2`和独立root dispo
 唯一高一级root；除此以外不做borrow、merge或跨层重平衡。shape只消费已经绑定desired claim/Object的source，
 仍不决定offset、segment generation、digest或write authority。
 
+Ref COW layout必须以同一admitted generation已经派生的RefCAS-success Receipt layout为前缀，二者的typed
+mutation intent与proposed anchor generation逐字相等。Ref offset只能从Receipt `next_allocation_cursor`继续，
+authored order为leaf outputs、逐级parent outputs、可选split root；每页render后重新通过Ref parser核对level、
+self offset、segment generation、minimum/maximum key和digest。root collapse可以直接返回旧child pair，empty
+结果返回zero pair与`None` closure，二者都不写synthetic Ref page。
+
+若tombstone移除了current全局最左leaf的全部entry且树仍非空，layout必须额外取得新leftmost surviving
+subtree的认证first-key fact。该fact从mutation path父页已经认证的exact sibling pair开始，逐层只取entry 0，
+每页要求Ref kind、exact offset/digest和严格递减level；最终绑定store id、base generation、current Ref root、
+subtree pair/level与leaf first key。separator maximum不得代替这项证明。若原first key不变、new leaf由本次
+authoring产生或结果为空，则禁止提供多余fact。new closure按`base pages - old path pages + authored pages`和
+`base leaves - 1 + leaf outputs`计算，并以实际new root maximum作为last key。
+
 Receipt COW在任何物理placement之前先关闭terminal与tree shape。terminal输入只能是ObjectPut New/
 Deduplicated、RefCAS success(new nonzero sequence)、ObjectRelease success(page-aligned domain charge)、或
 RefCAS/ObjectRelease的NotFound/Conflict；RefCAS成功sequence固定取proposed anchor generation，由核心派生

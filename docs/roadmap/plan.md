@@ -3546,6 +3546,16 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   raw-store SYSTEM revision为`877a0871f8de4d897a0c791b1775351b14b184b937a2388857797eb587cd91a6`、image仍为
   573440 bytes、mapping仍为`3,4`。当前仍不分配offset、不渲染页；下一切片从同一admitted owner派生
   bottom-up Ref layout并与Receipt layout合并进入完整RefCAS generation。
+- **Progress（2026-08-29，Receipt-prefixed Ref COW layout）**：shared core现只从同一owner验证过的
+  RefCAS-success Receipt layout继续分配Ref页，拒绝caller-supplied start cursor。renderer覆盖replace、50项
+  leaf固定25/25 split、new root、zero-page root collapse与last-leaf empty；new closure按实际旧path/new pages
+  重建page/leaf计数与边界。对“删除全局最左leaf后提升未读取sibling”这一盲区，新增仅在必要时出现的exact
+  sibling leftmost descent：父separator只作为subtree pair来源，first key必须读到leaf并绑定store/base
+  generation/current Ref root/subtree identity，不能猜测。raw-store单feature shared 166项通过；尚未把Ref/Receipt layouts与
+  Allocation、transaction、anchor合成线性消费owner的完整RefCAS generation，亦未开放生产写盘入口。formal
+  ABI门通过（shared 192、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；
+  raw-store SYSTEM revision为`ac1978be836ae51519f9e16b7ee9c7b9624de7700346d705121c0dcb758e5c7d`、image仍为
+  573440 bytes、mapping仍为`3,4`。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

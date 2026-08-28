@@ -464,6 +464,19 @@ merge，也允许保留单child，因为跨层折叠会破坏同级child level�
 和Receipt、Allocation、transaction、anchor组成完整一代；旧Ref页只是在new root下不可达，不能提前改写或
 回收。level 7 root需要继续split时在分配前失败。
 
+Ref layout固定排在同一代Receipt layout之后，不能接受调用方提供的起始offset。admitted-generation owner先
+逐页重放并核对Receipt layout，再从其`next_allocation_cursor`按leaf到root、同层从左到右的顺序放置0到17张
+Ref页；root collapse到旧child或整棵树变空时可以不放置Ref页。每张页的offset、segment generation、entry
+slice、child pair和digest全部由已认证source path及更低层已完成摘要派生。layout只返回new Ref root、可选
+tree closure、next cursor和逐页renderer，不预留磁盘，也不能脱离完整RefCAS generation执行Write。
+
+删除全局最左leaf且该leaf变空时，原mutation path只认证了父页中的下一个child pair；父separator证明的是
+该subtree的最大key，不能证明新树的`first_key`。因此core只在这个边界生成一次额外的leftmost-descent请求，
+从该exact sibling pair按level逐级读取第0个child，直到leaf后签发绑定store/generation/current Ref root/
+subtree pair的first-key fact。布局必须消费这项fact；缺失、错代、错root或不同subtree一律失败。其他replace、
+insert、非最左删除，以及删除后原leaf仍非空，都不得多读这条路径。由此new closure的page/leaf count和first/
+last key均来自实际新旧页事实，不从separator猜测，也不为方便而把closure降级为不完整摘要。
+
 ## 6. 持久事务与线性化点
 
 每个mutation都遵守同一短事务：
