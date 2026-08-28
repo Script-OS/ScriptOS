@@ -3418,6 +3418,23 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
   `e9340169643f738beb503238b72c925c5462bb64db2d9dfd98c48fcc3cc5d5b9`、image为573440 bytes、mapping仍为
   `3,4`。尚未接生产`DescribeCapacity` Buffer/Reply与Ready publication，这些必须和mutation owner一起闭合。
+- **Decision（2026-08-29，mutation admission与receipt high-water）**：raw-store v1的Receipt tree对每个
+  base domain只保留latest terminal entry；它既是去除无界历史的格式约束，也是该domain唯一durable
+  operation high-water。每个mutation在任何Buffer/COW/I/O以前，必须从长期owner保存的closed current
+  Receipt closure执行`(domain,1)` lower-bound认证查找：无项或id更大为Fresh，id更小为Stale，id相等只有
+  kind与canonical request digest全等才Replay，否则拒绝。digest绑定store/domain/kind/operation id与完整
+  语义字段，但ObjectPut chunk边界和Buffer handle不入摘要。RAM active table只负责每domain单in-flight互斥；
+  不得替代Receipt裁决。
+- **Progress（2026-08-29，durable mutation admission pure core）**：Receipt格式门现在拒绝同一domain在
+  单leaf或相邻leaf重复出现，并只允许三类可持久terminal status；admitted generation只从自身保存的current
+  Receipt closure创建私有verifier。三类mutation request已按canonical little-endian语义字段形成域分离
+  digest，lower-bound查找给出Fresh/Replay/Stale且拒绝store/session/root/generation/page漂移；Replay返回的
+  terminal entry仍只是已认证事实，不是新的写authority。覆盖摘要语义漂移、空树、错误root/page、同页/跨页
+  重复domain及完整三态测试。formal ABI门通过（shared 182、packaging 33、runtime-native 3、system-services
+  22、kernel 475，debt未增长）；raw-store SYSTEM revision为
+  `46f6605a5f6e54cea93aa0aa03d0e990189d46a2a2c4619469bb852ea0ecd0ef`、image为573440 bytes、mapping仍为
+  `3,4`。下一切片才建立caller-owned scratch上的canonical COW authoring与Receipt latest replacement；本切片
+  仍未接生产receive loop、Buffer或Ready publication。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

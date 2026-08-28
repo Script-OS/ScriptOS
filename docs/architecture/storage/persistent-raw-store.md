@@ -88,6 +88,13 @@ Endpoint client与 sealed workspace identity 决定 domain；不得退化为调�
 digest 返回持久 receipt，相同 id + 不同请求拒绝，较小 id 为 stale。M1 每个 domain 只需持久保存最新
 terminal receipt，因为收到更新 id 已证明调用方不再需要更旧结果；不能以进程内缓存代替该持久事实。
 
+这条“只保留最新”是v1的canonical tree约束，不只是空间优化：Receipt tree中同一base domain恰好最多一项，
+其operation id就是该domain的durable high-water。mutation admission必须从长期owner保存的closed current
+Receipt closure对`(domain, 1)`做唯一认证下降；空项为Fresh，request id大于high-water为Fresh，小于则为
+Stale，相等时只有operation kind和canonical request digest也全等才是Replay，否则同样拒绝为Stale。
+Replay直接采用该root-bound receipt，不重新观察业务树；Fresh后才允许建立易失in-flight owner。任何RAM
+high-water或active-operation表都只是当前进程内的互斥/加速状态，不能在Receipt读取失败时替代持久裁决。
+
 domain charge与anchor中的physical charged bytes是两本账。前者按该domain持有的distinct object claim计算：
 `record_pages * 4096`，包含一个header页和至少一个payload页；同一domain重复put同一object不重复计费，另一
 domain命中全局去重仍须建立自己的claim并承担同样logical charge。Ref tree内部claim key使用
@@ -406,6 +413,15 @@ success、推进内存root或复用旧segment。write completion、host cache、
 失败时旧anchor保持唯一权威。无法证明的Write/Flush先经block reset/unknown-effect规则终结；raw store不得
 换inactive anchor、重算operation id或用RAM backend继续。Commit回复丢失后，相同request从receipt tree
 返回同一结果，不执行第二次写。
+
+business request digest统一绑定store id、base domain、transaction operation、domain内operation id及完整
+规范化语义字段：ObjectPut绑定expected object id和total bytes；RefCAS绑定ref key、expected object/
+sequence与desired object；ObjectRelease绑定object id。chunk边界和Buffer handle不进入ObjectPut digest，
+因此同一内容可以改变分块重试；payload内容由expected object id和commit时whole-object复算闭合。Receipt
+admission发生在任何COW分配、Buffer读取或block I/O以前。只有Success以及已经读取current roots才能确定的
+terminal `NotFound/Conflict`写入新Receipt并推进high-water；InvalidRequest/NotAuthorized/StaleOperation和
+未产生效果的Cancelled/ResourceExhausted/Unavailable不写Receipt。AbortObjectPut只关闭易失stream，不是
+磁盘transaction。
 
 ## 7. Mount、recovery 与 BootSession
 

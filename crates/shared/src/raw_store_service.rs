@@ -9,6 +9,8 @@ use crate::kernel_abi::{
     ReceivedCallerIdentity, ReceivedInvocationEnvelope, ReceivedIssuerKind, ReceivedSubjectKind,
     BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE,
 };
+#[cfg(feature = "raw-store-format")]
+use crate::raw_store::RawStoreMutationIntent;
 use crate::raw_store::{
     RawStoreDomainId, RawStoreSessionState, RAW_STORE_ARENA_OFFSET, RAW_STORE_FORMAT_VERSION,
     RAW_STORE_MAX_TRANSFER_BYTES, RAW_STORE_MINIMUM_CAPACITY_BYTES,
@@ -411,6 +413,61 @@ impl RawStoreEndpointRequest {
             | Self::AbortObjectPut { .. }
             | Self::CompareExchangeRef { .. }
             | Self::ReleaseObject { .. } => None,
+        }
+    }
+
+    /// Derive the durable mutation identity from the decoded request and provider-selected domain.
+    /// Commit/Abort/Chunk reuse the intent retained by the active ObjectPut stream and therefore do
+    /// not mint a second digest here.
+    #[cfg(feature = "raw-store-format")]
+    pub fn durable_mutation_intent(
+        self,
+        store_id: [u8; 32],
+        domain: RawStoreDomainId,
+    ) -> Option<RawStoreMutationIntent> {
+        match self {
+            Self::BeginObjectPut {
+                operation_id,
+                expected_object_id,
+                total_bytes,
+            } => RawStoreMutationIntent::object_put(
+                store_id,
+                domain,
+                operation_id,
+                words_to_id(expected_object_id),
+                total_bytes,
+            ),
+            Self::CompareExchangeRef {
+                operation_id,
+                ref_key,
+                expected_object_id,
+                expected_ref_sequence,
+                desired_object_id,
+            } => RawStoreMutationIntent::ref_compare_exchange(
+                store_id,
+                domain,
+                operation_id,
+                words_to_id(ref_key),
+                words_to_id(expected_object_id),
+                expected_ref_sequence,
+                words_to_id(desired_object_id),
+            ),
+            Self::ReleaseObject {
+                operation_id,
+                object_id,
+            } => RawStoreMutationIntent::object_release(
+                store_id,
+                domain,
+                operation_id,
+                words_to_id(object_id),
+            ),
+            Self::DescribeSession { .. }
+            | Self::ReadObjectRange { .. }
+            | Self::ReadRef { .. }
+            | Self::DescribeCapacity
+            | Self::WriteObjectChunk { .. }
+            | Self::CommitObjectPut { .. }
+            | Self::AbortObjectPut { .. } => None,
         }
     }
 }
@@ -1044,6 +1101,15 @@ fn words_are_zero(words: &[u64]) -> bool {
     words.iter().all(|word| *word == 0)
 }
 
+#[cfg(feature = "raw-store-format")]
+fn words_to_id(words: [u64; 4]) -> [u8; 32] {
+    let mut id = [0u8; 32];
+    for (index, word) in words.into_iter().enumerate() {
+        id[index * 8..index * 8 + 8].copy_from_slice(&word.to_le_bytes());
+    }
+    id
+}
+
 fn object_sequence_pair_is_valid(object_id: &[u64], sequence: u64) -> bool {
     words_are_zero(object_id) == (sequence == 0)
 }
@@ -1265,6 +1331,10 @@ mod tests {
 
     #[test]
     fn mutation_identity_and_create_pair_fail_closed() {
+        #[cfg(feature = "raw-store-format")]
+        let store_id = [0x51; 32];
+        #[cfg(feature = "raw-store-format")]
+        let domain = RawStoreDomainId::new(7).unwrap();
         let begin = RawStoreEndpointRequest::decode(envelope(
             RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
             [7, 0],
@@ -1276,6 +1346,20 @@ mod tests {
             begin,
             Ok(RawStoreEndpointRequest::BeginObjectPut { .. })
         ));
+        #[cfg(feature = "raw-store-format")]
+        {
+            let begin_request = begin.unwrap();
+            assert_eq!(
+                begin_request.durable_mutation_intent(store_id, domain),
+                RawStoreMutationIntent::object_put(
+                    store_id,
+                    domain,
+                    7,
+                    words_to_id([1, 2, 3, 4]),
+                    0,
+                )
+            );
+        }
 
         let create = RawStoreEndpointRequest::decode(envelope(
             RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
@@ -1322,6 +1406,10 @@ mod tests {
                 ..
             })
         ));
+        #[cfg(feature = "raw-store-format")]
+        assert!(RawStoreEndpointRequest::CommitObjectPut { operation_id: 7 }
+            .durable_mutation_intent(store_id, domain)
+            .is_none());
         assert!(matches!(
             RawStoreEndpointRequest::decode(envelope(
                 RAW_STORE_OPERATION_RELEASE_OBJECT,

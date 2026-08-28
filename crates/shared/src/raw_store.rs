@@ -589,6 +589,8 @@ const RAW_STORE_DOMAIN_CLAIM_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS RawStore Doma
 #[cfg(feature = "raw-store-format")]
 const RAW_STORE_SESSION_REQUEST_DIGEST_DOMAIN: &[u8] =
     b"ScriptOS RawStore BootSession Request v1\0";
+#[cfg(feature = "raw-store-format")]
+const RAW_STORE_MUTATION_REQUEST_DIGEST_DOMAIN: &[u8] = b"ScriptOS RawStore Mutation Request v1\0";
 
 /// Stable raw-store page-kind registry. Values 9..=u16::MAX remain reserved in v1.
 #[cfg(feature = "raw-store-format")]
@@ -1103,6 +1105,9 @@ fn validate_tree_entries(
         let key = &entry[..40];
         if previous_key.is_some_and(|previous| {
             compare_tree_keys(kind, previous, key) != core::cmp::Ordering::Less
+                || (kind == RawStoreTreeKind::Receipt
+                    && level == 0
+                    && read_u64(previous, 0) == read_u64(key, 0))
         }) {
             return Err(RawStoreFormatError::InvalidEntryKey);
         }
@@ -1280,11 +1285,13 @@ const fn raw_store_receipt_result_is_canonical(
     anchor_generation: u64,
     committed_capacity_bytes: u64,
 ) -> bool {
-    if provider_status > 8 {
+    if !matches!(provider_status, 0 | 3 | 4) {
         return false;
     }
     if provider_status != 0 {
-        return result0 == 0 && result1 == 0;
+        return operation != RawStoreTransactionOperation::ObjectPut as u16
+            && result0 == 0
+            && result1 == 0;
     }
     if result0 != anchor_generation {
         return false;
@@ -1329,6 +1336,169 @@ impl RawStoreTransactionOperation {
             _ => Err(RawStoreFormatError::InvalidOperationKind),
         }
     }
+}
+
+/// Canonical durable identity of one caller-visible business mutation.
+///
+/// The digest contains no Buffer handle or ObjectPut chunk boundary. It is a data fact used to
+/// compare one request with the current Receipt tree; it grants neither mutation nor I/O authority.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreMutationIntent {
+    store_id: [u8; 32],
+    domain: RawStoreDomainId,
+    operation: RawStoreTransactionOperation,
+    operation_id: u64,
+    request_digest: [u8; 32],
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreMutationIntent {
+    pub fn object_put(
+        store_id: [u8; 32],
+        domain: RawStoreDomainId,
+        operation_id: u64,
+        expected_object_id: [u8; 32],
+        total_bytes: u64,
+    ) -> Option<Self> {
+        if digest_is_zero(&store_id)
+            || operation_id == 0
+            || digest_is_zero(&expected_object_id)
+            || total_bytes > RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES
+        {
+            return None;
+        }
+        let mut hasher = raw_store_mutation_request_hasher(
+            store_id,
+            domain,
+            RawStoreTransactionOperation::ObjectPut,
+            operation_id,
+        );
+        hasher.update(&expected_object_id);
+        hasher.update(&total_bytes.to_le_bytes());
+        Self::finish(
+            store_id,
+            domain,
+            RawStoreTransactionOperation::ObjectPut,
+            operation_id,
+            hasher,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn ref_compare_exchange(
+        store_id: [u8; 32],
+        domain: RawStoreDomainId,
+        operation_id: u64,
+        ref_key: [u8; 32],
+        expected_object_id: [u8; 32],
+        expected_ref_sequence: u64,
+        desired_object_id: [u8; 32],
+    ) -> Option<Self> {
+        if digest_is_zero(&store_id)
+            || operation_id == 0
+            || digest_is_zero(&ref_key)
+            || digest_is_zero(&expected_object_id) != (expected_ref_sequence == 0)
+            || expected_ref_sequence == u64::MAX
+        {
+            return None;
+        }
+        let mut hasher = raw_store_mutation_request_hasher(
+            store_id,
+            domain,
+            RawStoreTransactionOperation::RefCompareExchange,
+            operation_id,
+        );
+        hasher.update(&ref_key);
+        hasher.update(&expected_object_id);
+        hasher.update(&expected_ref_sequence.to_le_bytes());
+        hasher.update(&desired_object_id);
+        Self::finish(
+            store_id,
+            domain,
+            RawStoreTransactionOperation::RefCompareExchange,
+            operation_id,
+            hasher,
+        )
+    }
+
+    pub fn object_release(
+        store_id: [u8; 32],
+        domain: RawStoreDomainId,
+        operation_id: u64,
+        object_id: [u8; 32],
+    ) -> Option<Self> {
+        if digest_is_zero(&store_id) || operation_id == 0 || digest_is_zero(&object_id) {
+            return None;
+        }
+        let mut hasher = raw_store_mutation_request_hasher(
+            store_id,
+            domain,
+            RawStoreTransactionOperation::ObjectRelease,
+            operation_id,
+        );
+        hasher.update(&object_id);
+        Self::finish(
+            store_id,
+            domain,
+            RawStoreTransactionOperation::ObjectRelease,
+            operation_id,
+            hasher,
+        )
+    }
+
+    fn finish(
+        store_id: [u8; 32],
+        domain: RawStoreDomainId,
+        operation: RawStoreTransactionOperation,
+        operation_id: u64,
+        hasher: blake3::Hasher,
+    ) -> Option<Self> {
+        let request_digest = *hasher.finalize().as_bytes();
+        (!digest_is_zero(&request_digest)).then_some(Self {
+            store_id,
+            domain,
+            operation,
+            operation_id,
+            request_digest,
+        })
+    }
+
+    pub const fn store_id(self) -> [u8; 32] {
+        self.store_id
+    }
+
+    pub const fn domain(self) -> RawStoreDomainId {
+        self.domain
+    }
+
+    pub const fn operation(self) -> RawStoreTransactionOperation {
+        self.operation
+    }
+
+    pub const fn operation_id(self) -> u64 {
+        self.operation_id
+    }
+
+    pub const fn request_digest(self) -> [u8; 32] {
+        self.request_digest
+    }
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_mutation_request_hasher(
+    store_id: [u8; 32],
+    domain: RawStoreDomainId,
+    operation: RawStoreTransactionOperation,
+    operation_id: u64,
+) -> blake3::Hasher {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(RAW_STORE_MUTATION_REQUEST_DIGEST_DOMAIN);
+    hasher.update(&store_id);
+    hasher.update(&domain.raw().to_le_bytes());
+    hasher.update(&(operation as u16).to_le_bytes());
+    hasher.update(&operation_id.to_le_bytes());
+    hasher
 }
 
 /// Canonical offset/digest pair embedded in anchors, tree entries and transaction snapshots.
@@ -2800,6 +2970,21 @@ impl RawStoreAdmittedGeneration<'_> {
 
     pub const fn current_ref_tree_closure(&self) -> Option<RawStoreTreeClosure> {
         self.physical.current_trees[raw_store_tree_index(RawStoreTreeKind::Ref)].closure
+    }
+
+    pub const fn current_receipt_tree_closure(&self) -> Option<RawStoreTreeClosure> {
+        self.physical.current_trees[raw_store_tree_index(RawStoreTreeKind::Receipt)].closure
+    }
+
+    pub fn begin_mutation_admission(
+        &self,
+        intent: RawStoreMutationIntent,
+    ) -> Result<RawStoreMutationAdmissionVerifier, RawStoreFormatError> {
+        RawStoreMutationAdmissionVerifier::new(
+            self.anchor(),
+            self.current_receipt_tree_closure(),
+            intent,
+        )
     }
 }
 
@@ -6197,6 +6382,7 @@ pub struct RawStoreTreeClosureVerifier {
     first_key: Option<[u8; 40]>,
     last_key: Option<[u8; 40]>,
     pending_sibling: Option<(u64, [u8; 32])>,
+    last_receipt_domain: Option<u64>,
 }
 
 #[cfg(feature = "raw-store-format")]
@@ -6216,6 +6402,7 @@ impl RawStoreTreeClosureVerifier {
             first_key: None,
             last_key: None,
             pending_sibling: None,
+            last_receipt_domain: None,
         }
     }
 
@@ -6264,6 +6451,7 @@ impl RawStoreTreeClosureVerifier {
         self.first_key = None;
         self.last_key = None;
         self.pending_sibling = None;
+        self.last_receipt_domain = None;
         Ok(())
     }
 
@@ -6319,6 +6507,12 @@ impl RawStoreTreeClosureVerifier {
         }) {
             return Err(RawStoreFormatError::TreeWalkRange);
         }
+        if self.kind == RawStoreTreeKind::Receipt
+            && view.level() == 0
+            && self.last_receipt_domain == Some(read_u64(&first_key, 0))
+        {
+            return Err(RawStoreFormatError::TreeWalkRange);
+        }
         let child_count = if view.level() == 0 {
             0
         } else {
@@ -6350,6 +6544,9 @@ impl RawStoreTreeClosureVerifier {
                 self.first_key = Some(first_key);
             }
             self.last_key = Some(last_key);
+            if self.kind == RawStoreTreeKind::Receipt {
+                self.last_receipt_domain = Some(read_u64(&last_key, 0));
+            }
             self.pending_sibling = view.right_sibling();
             self.leaf_count += 1;
         } else {
@@ -6672,6 +6869,207 @@ impl RawStoreRefLookupVerifier {
             ref_sequence: read_u64(entry, 72),
         }))
     }
+}
+
+/// Durable admission result for one canonical business mutation request.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RawStoreMutationAdmission {
+    Fresh,
+    Replay(RawStoreWalkedReceiptEntry),
+    Stale,
+}
+
+/// Authenticated lookup of one domain's latest terminal Receipt.
+///
+/// Construction is restricted to `RawStoreAdmittedGeneration`, which supplies the exact closed
+/// current Receipt tree. The result is still authority-free; a service-local in-flight gate must
+/// separately serialize a Fresh mutation before any Buffer or block effect.
+#[cfg(feature = "raw-store-format")]
+pub struct RawStoreMutationAdmissionVerifier {
+    anchor_generation: u64,
+    committed_capacity_bytes: u64,
+    root: RawStoreRootPair,
+    intent: RawStoreMutationIntent,
+    pending: Option<RawStoreTreePageRequest>,
+    expected_level: Option<u8>,
+    finished: bool,
+    admission: Option<RawStoreMutationAdmission>,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreMutationAdmissionVerifier {
+    fn new(
+        anchor: RawStoreAnchor,
+        receipt_tree: Option<RawStoreTreeClosure>,
+        intent: RawStoreMutationIntent,
+    ) -> Result<Self, RawStoreFormatError> {
+        let root = RawStoreRootPair {
+            offset: anchor.receipt_root_offset,
+            digest: anchor.receipt_root_digest,
+        };
+        if intent.store_id() != anchor.store_id
+            || !matches!(
+                anchor.session_state,
+                RawStoreSessionState::Open | RawStoreSessionState::RecoveredOpen
+            )
+        {
+            return Err(RawStoreFormatError::InvalidTransaction);
+        }
+        let (pending, finished, admission) = if root.is_empty() {
+            if receipt_tree.is_some() {
+                return Err(RawStoreFormatError::InvalidRoot);
+            }
+            (None, true, Some(RawStoreMutationAdmission::Fresh))
+        } else {
+            let tree = receipt_tree.ok_or(RawStoreFormatError::InvalidRoot)?;
+            if tree.kind() != RawStoreTreeKind::Receipt
+                || tree.root_offset() != root.offset()
+                || tree.root_digest() != root.digest()
+                || !offset_digest_pair_is_valid(
+                    root.offset(),
+                    root.digest(),
+                    anchor.committed_capacity_bytes,
+                    false,
+                )
+            {
+                return Err(RawStoreFormatError::InvalidRoot);
+            }
+            let lower = raw_store_receipt_domain_bound(intent.domain(), false);
+            let upper = raw_store_receipt_domain_bound(intent.domain(), true);
+            if compare_tree_keys(RawStoreTreeKind::Receipt, &tree.last_key(), &lower)
+                == core::cmp::Ordering::Less
+                || compare_tree_keys(RawStoreTreeKind::Receipt, &tree.first_key(), &upper)
+                    == core::cmp::Ordering::Greater
+            {
+                (None, true, Some(RawStoreMutationAdmission::Fresh))
+            } else {
+                (
+                    Some(RawStoreTreePageRequest {
+                        offset: root.offset(),
+                        digest: root.digest(),
+                    }),
+                    false,
+                    None,
+                )
+            }
+        };
+        Ok(Self {
+            anchor_generation: anchor.anchor_generation,
+            committed_capacity_bytes: anchor.committed_capacity_bytes,
+            root,
+            intent,
+            pending,
+            expected_level: None,
+            finished,
+            admission,
+        })
+    }
+
+    pub fn next_request(&self) -> Result<Option<RawStoreTreePageRequest>, RawStoreFormatError> {
+        if self.finished {
+            return Ok(None);
+        }
+        self.pending
+            .map(Some)
+            .ok_or(RawStoreFormatError::TreeLookupWrongState)
+    }
+
+    pub fn consume(&mut self, page: &[u8]) -> Result<(), RawStoreFormatError> {
+        if self.finished {
+            return Err(RawStoreFormatError::TreeLookupWrongState);
+        }
+        let expected = self
+            .pending
+            .ok_or(RawStoreFormatError::TreeLookupWrongState)?;
+        let view = RawStoreTreePageView::parse(page, self.committed_capacity_bytes)?;
+        if view.kind() != RawStoreTreeKind::Receipt
+            || view.self_offset() != expected.offset()
+            || !constant_time_eq::constant_time_eq_32(&view.page_digest(), &expected.digest())
+            || self
+                .expected_level
+                .is_some_and(|expected_level| view.level() != expected_level)
+        {
+            return Err(RawStoreFormatError::TreeLookupOutOfOrder);
+        }
+
+        let lower = raw_store_receipt_domain_bound(self.intent.domain(), false);
+        let entry_index = (0..view.entry_count() as usize).find(|index| {
+            compare_tree_keys(RawStoreTreeKind::Receipt, view.entry(*index), &lower)
+                != core::cmp::Ordering::Less
+        });
+        let Some(entry_index) = entry_index else {
+            self.close(RawStoreMutationAdmission::Fresh);
+            return Ok(());
+        };
+        let entry = view.entry(entry_index);
+        if view.level() != 0 {
+            self.pending = Some(RawStoreTreePageRequest {
+                offset: read_u64(entry, 40),
+                digest: read_array(entry, 48),
+            });
+            self.expected_level = Some(view.level() - 1);
+            return Ok(());
+        }
+        if read_u64(entry, 0) != self.intent.domain().raw() {
+            self.close(RawStoreMutationAdmission::Fresh);
+            return Ok(());
+        }
+
+        let receipt = RawStoreWalkedReceiptEntry {
+            root: self.root,
+            domain_id: read_u64(entry, 0),
+            operation_id: read_u64(entry, 8),
+            request_digest: read_array(entry, 40),
+            operation: RawStoreTransactionOperation::from_raw(read_u16(entry, 72))?,
+            provider_status: read_u32(entry, 76),
+            result0: read_u64(entry, 80),
+            result1: read_u64(entry, 88),
+            anchor_generation: read_u64(entry, 96),
+        };
+        if receipt.anchor_generation() > self.anchor_generation {
+            return Err(RawStoreFormatError::InvalidGeneration);
+        }
+        let admission = match receipt.operation_id().cmp(&self.intent.operation_id()) {
+            core::cmp::Ordering::Less => RawStoreMutationAdmission::Fresh,
+            core::cmp::Ordering::Greater => RawStoreMutationAdmission::Stale,
+            core::cmp::Ordering::Equal
+                if receipt.operation() == self.intent.operation()
+                    && constant_time_eq::constant_time_eq_32(
+                        &receipt.request_digest(),
+                        &self.intent.request_digest(),
+                    ) =>
+            {
+                RawStoreMutationAdmission::Replay(receipt)
+            }
+            core::cmp::Ordering::Equal => RawStoreMutationAdmission::Stale,
+        };
+        self.close(admission);
+        Ok(())
+    }
+
+    pub fn finish(&self) -> Result<RawStoreMutationAdmission, RawStoreFormatError> {
+        if !self.finished || self.pending.is_some() {
+            return Err(RawStoreFormatError::TreeLookupWrongState);
+        }
+        self.admission
+            .ok_or(RawStoreFormatError::TreeLookupWrongState)
+    }
+
+    fn close(&mut self, admission: RawStoreMutationAdmission) {
+        self.pending = None;
+        self.expected_level = None;
+        self.finished = true;
+        self.admission = Some(admission);
+    }
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_receipt_domain_bound(domain: RawStoreDomainId, upper: bool) -> [u8; 40] {
+    let mut key = [0u8; 40];
+    put_u64(&mut key, 0, domain.raw());
+    put_u64(&mut key, 8, if upper { u64::MAX } else { 1 });
+    key
 }
 
 /// One borrowed Ref leaf slice containing only the exact internal claims for one base domain.
@@ -7246,6 +7644,50 @@ mod tests {
             raw_store_logical_object_charge(RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES + 1),
             None
         );
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn mutation_intents_bind_semantics_but_not_stream_chunking() {
+        let store_id = [0x21; 32];
+        let domain = RawStoreDomainId::new(7).unwrap();
+        let object = [0x31; 32];
+        let put = RawStoreMutationIntent::object_put(store_id, domain, 9, object, 8192).unwrap();
+        assert_eq!(put.store_id(), store_id);
+        assert_eq!(put.domain(), domain);
+        assert_eq!(put.operation(), RawStoreTransactionOperation::ObjectPut);
+        assert_eq!(put.operation_id(), 9);
+        assert_eq!(
+            put,
+            RawStoreMutationIntent::object_put(store_id, domain, 9, object, 8192).unwrap()
+        );
+        assert_ne!(
+            put.request_digest(),
+            RawStoreMutationIntent::object_put(store_id, domain, 9, object, 8193)
+                .unwrap()
+                .request_digest()
+        );
+        assert_ne!(
+            put.request_digest(),
+            RawStoreMutationIntent::object_put(store_id, domain, 10, object, 8192)
+                .unwrap()
+                .request_digest()
+        );
+
+        let cas = RawStoreMutationIntent::ref_compare_exchange(
+            store_id, domain, 10, [0x41; 32], [0; 32], 0, [0x42; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            cas.operation(),
+            RawStoreTransactionOperation::RefCompareExchange
+        );
+        assert!(RawStoreMutationIntent::ref_compare_exchange(
+            store_id, domain, 10, [0x41; 32], [0x43; 32], 0, [0x42; 32],
+        )
+        .is_none());
+        let release = RawStoreMutationIntent::object_release(store_id, domain, 11, object).unwrap();
+        assert_ne!(cas.request_digest(), release.request_digest());
     }
 
     #[test]
@@ -8119,6 +8561,20 @@ mod tests {
             16 * 1024 * 1024,
         )
         .unwrap();
+
+        put_u16(
+            &mut receipt,
+            72,
+            RawStoreTransactionOperation::ObjectPut as u16,
+        );
+        assert_eq!(
+            RawStoreTreePageView::parse(
+                &tree_page(RawStoreTreeKind::Receipt, 0, &receipt),
+                16 * 1024 * 1024,
+            )
+            .unwrap_err(),
+            RawStoreFormatError::InvalidEntryValue
+        );
 
         put_u16(&mut receipt, 72, RawStoreTransactionOperation::Open as u16);
         assert_eq!(
@@ -9751,7 +10207,6 @@ mod tests {
     #[cfg(feature = "raw-store-format")]
     #[test]
     fn tree_key_order_decodes_little_endian_numeric_components() {
-        const CAPACITY: u64 = 16 * 1024 * 1024;
         let receipt = |operation_id: u64| {
             let mut entry = [0u8; 104];
             put_u64(&mut entry, 0, 7);
@@ -9770,23 +10225,13 @@ mod tests {
         let lower = receipt(255);
         let upper = receipt(256);
         assert!(lower[..40] > upper[..40]);
-
-        let mut ordered = [0u8; 208];
-        ordered[..104].copy_from_slice(&lower);
-        ordered[104..].copy_from_slice(&upper);
-        RawStoreTreePageView::parse(&tree_page(RawStoreTreeKind::Receipt, 0, &ordered), CAPACITY)
-            .unwrap();
-
-        let mut reversed = [0u8; 208];
-        reversed[..104].copy_from_slice(&upper);
-        reversed[104..].copy_from_slice(&lower);
         assert_eq!(
-            RawStoreTreePageView::parse(
-                &tree_page(RawStoreTreeKind::Receipt, 0, &reversed),
-                CAPACITY,
-            )
-            .unwrap_err(),
-            RawStoreFormatError::InvalidEntryKey
+            compare_tree_keys(RawStoreTreeKind::Receipt, &lower, &upper),
+            core::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_tree_keys(RawStoreTreeKind::Receipt, &upper, &lower),
+            core::cmp::Ordering::Greater
         );
     }
 
@@ -10754,5 +11199,168 @@ mod tests {
             verifier.consume(&second),
             Err(RawStoreFormatError::TreeWalkOutOfOrder)
         );
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn receipt_tree_allows_only_one_terminal_entry_per_domain() {
+        const CAPACITY: u64 = 16 * 1024 * 1024;
+        let domain = RawStoreDomainId::new(7).unwrap();
+        let first = receipt_entry(
+            domain.raw(),
+            7,
+            [0x31; 32],
+            RawStoreTransactionOperation::ObjectRelease,
+            0,
+            7,
+            8192,
+            7,
+        );
+        let second = receipt_entry(
+            domain.raw(),
+            8,
+            [0x32; 32],
+            RawStoreTransactionOperation::ObjectRelease,
+            0,
+            8,
+            8192,
+            8,
+        );
+        let mut duplicate = [0u8; 208];
+        duplicate[..104].copy_from_slice(&first);
+        duplicate[104..].copy_from_slice(&second);
+        assert_eq!(
+            RawStoreTreePageView::parse(
+                &tree_page(RawStoreTreeKind::Receipt, 0, &duplicate),
+                CAPACITY,
+            ),
+            Err(RawStoreFormatError::InvalidEntryKey)
+        );
+
+        let root_offset = RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64;
+        let first_offset = root_offset + RAW_STORE_PAGE_BYTES as u64;
+        let second_offset = first_offset + RAW_STORE_PAGE_BYTES as u64;
+        let second_leaf = tree_page_at(RawStoreTreeKind::Receipt, 0, second_offset, None, &second);
+        let second_digest = read_array(&second_leaf, RAW_STORE_PAGE_DIGEST_OFFSET);
+        let first_leaf = tree_page_at(
+            RawStoreTreeKind::Receipt,
+            0,
+            first_offset,
+            Some((second_offset, second_digest)),
+            &first,
+        );
+        let first_digest = read_array(&first_leaf, RAW_STORE_PAGE_DIGEST_OFFSET);
+        let mut internal = [0u8; 160];
+        internal[..80].copy_from_slice(&internal_entry(&first[..40], first_offset, first_digest));
+        internal[80..].copy_from_slice(&internal_entry(
+            &second[..40],
+            second_offset,
+            second_digest,
+        ));
+        let root = tree_page_at(RawStoreTreeKind::Receipt, 1, root_offset, None, &internal);
+        let root_digest = read_array(&root, RAW_STORE_PAGE_DIGEST_OFFSET);
+        let mut verifier = Box::new(RawStoreTreeClosureVerifier::new());
+        verifier
+            .begin(
+                RawStoreTreeKind::Receipt,
+                root_offset,
+                root_digest,
+                CAPACITY,
+            )
+            .unwrap();
+        verifier.consume(&root).unwrap();
+        verifier.consume(&first_leaf).unwrap();
+        assert_eq!(
+            verifier.consume(&second_leaf),
+            Err(RawStoreFormatError::TreeWalkRange)
+        );
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn mutation_admission_is_fresh_replay_or_stale_from_current_receipt() {
+        const CAPACITY: u64 = 16 * 1024 * 1024;
+        let store_id = formatter_anchor().store_id;
+        let domain = RawStoreDomainId::new(7).unwrap();
+        let object_id = [0x61; 32];
+        let intent =
+            RawStoreMutationIntent::object_release(store_id, domain, 9, object_id).unwrap();
+        let root_offset = RAW_STORE_ARENA_OFFSET + 5 * RAW_STORE_PAGE_BYTES as u64;
+        let receipt = receipt_entry(
+            domain.raw(),
+            intent.operation_id(),
+            intent.request_digest(),
+            intent.operation(),
+            0,
+            11,
+            8192,
+            11,
+        );
+        let page = tree_page_at(RawStoreTreeKind::Receipt, 0, root_offset, None, &receipt);
+        let (_, closure) = walk_single_tree_page(RawStoreTreeKind::Receipt, &page);
+        let mut anchor = committed_anchor(12);
+        anchor.receipt_root_offset = root_offset;
+        anchor.receipt_root_digest = closure.root_digest();
+
+        let mut replay = RawStoreMutationAdmissionVerifier::new(anchor, Some(closure), intent)
+            .expect("current owner facts bind the receipt tree");
+        let request = replay.next_request().unwrap().unwrap();
+        let wrong = tree_page_at(
+            RawStoreTreeKind::Receipt,
+            0,
+            root_offset,
+            None,
+            &receipt_entry(
+                domain.raw(),
+                10,
+                [0x71; 32],
+                RawStoreTransactionOperation::ObjectRelease,
+                0,
+                12,
+                8192,
+                12,
+            ),
+        );
+        assert_eq!(
+            replay.consume(&wrong),
+            Err(RawStoreFormatError::TreeLookupOutOfOrder)
+        );
+        assert_eq!(replay.next_request().unwrap(), Some(request));
+        replay.consume(&page).unwrap();
+        assert!(matches!(
+            replay.finish(),
+            Ok(RawStoreMutationAdmission::Replay(entry))
+                if entry.operation_id() == 9 && entry.request_digest() == intent.request_digest()
+        ));
+
+        let newer =
+            RawStoreMutationIntent::object_release(store_id, domain, 10, object_id).unwrap();
+        let mut fresh =
+            RawStoreMutationAdmissionVerifier::new(anchor, Some(closure), newer).unwrap();
+        fresh.consume(&page).unwrap();
+        assert_eq!(fresh.finish(), Ok(RawStoreMutationAdmission::Fresh));
+
+        let older = RawStoreMutationIntent::object_release(store_id, domain, 8, object_id).unwrap();
+        let mut stale =
+            RawStoreMutationAdmissionVerifier::new(anchor, Some(closure), older).unwrap();
+        stale.consume(&page).unwrap();
+        assert_eq!(stale.finish(), Ok(RawStoreMutationAdmission::Stale));
+
+        let drifted =
+            RawStoreMutationIntent::object_release(store_id, domain, 9, [0x62; 32]).unwrap();
+        let mut drift =
+            RawStoreMutationAdmissionVerifier::new(anchor, Some(closure), drifted).unwrap();
+        drift.consume(&page).unwrap();
+        assert_eq!(drift.finish(), Ok(RawStoreMutationAdmission::Stale));
+
+        let empty_anchor = committed_anchor(12);
+        let empty = RawStoreMutationAdmissionVerifier::new(empty_anchor, None, intent).unwrap();
+        assert_eq!(empty.next_request().unwrap(), None);
+        assert_eq!(empty.finish(), Ok(RawStoreMutationAdmission::Fresh));
+        assert!(matches!(
+            RawStoreMutationAdmissionVerifier::new(empty_anchor, Some(closure), intent),
+            Err(RawStoreFormatError::InvalidRoot)
+        ));
+        assert_eq!(anchor.committed_capacity_bytes, CAPACITY);
     }
 }

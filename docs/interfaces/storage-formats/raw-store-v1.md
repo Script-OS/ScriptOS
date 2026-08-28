@@ -136,8 +136,9 @@ internal entry固定80 bytes：40-byte separator key、child offset u64、child 
   不是业务Ref计数；tombstone/Release删除entry而不是保存零object；
 - Receipt=104 bytes：key=`base StoreDomainId u64 + nonzero operation_id u64 + zero24`；value=
   `nonzero request_digest[32] + operation_kind u16(ObjectPut=1、RefCAS=2或ObjectRelease=9) + zero u16 + provider_status u32 + result0 u64 +
-  result1 u64 + nonzero/non-max anchor_generation u64`。provider status只允许`0..8`；非Success的两个result
-  必须全零。Success要求`result0 == anchor_generation`，ObjectPut的result1只允许New=1/Deduplicated=2，
+  result1 u64 + nonzero/non-max anchor_generation u64`。持久provider status只允许Success(0)、NotFound(3)或
+  Conflict(4)，其中ObjectPut只允许Success；非Success的两个result必须全零。Success要求
+  `result0 == anchor_generation`，ObjectPut的result1只允许New=1/Deduplicated=2，
   RefCAS要求nonzero新sequence，ObjectRelease要求page-aligned且不超过committed capacity的domain charge；
 
 leaf sibling只用于有界顺序扫描，不参与authority；查找路径始终从anchor root。internal child和nonzero
@@ -174,7 +175,9 @@ internal separator、跨页range和全tree first/last必须调用同一comparato
   record_pages u32 + reserved u32 + header_digest[32]`；
 - ref tree key=`[StoreDomainId u64, RefKey 32]`；value=`RawObjectId 32 + ref_sequence u64`；
 - receipt tree key=`[StoreDomainId u64, operation_id encoded in key[0..8], key[8..32]=0]`；value保存
-  request digest、operation kind、provider status、两个result words、anchor generation；
+  request digest、operation kind、provider status、两个result words、anchor generation；同一base domain
+  最多一项，且该项就是该domain最新durable terminal receipt，更新operation时以COW替换旧项；持久status
+  只允许Success，或RefCAS/ObjectRelease的NotFound/Conflict，其他provider failure不能写入tree；
 - allocation tree key=`[segment_index u64, zero32]`；value保存segment generation、Free/Active/Sealed/
   Cleaning/Retired状态、live/charged pages与header digest。
 
@@ -326,6 +329,15 @@ digest、目标anchor或COW页把unknown completion解释成“新尝试”。�
 transaction、Allocation facts与逐segment page claims。旧owner已经被plan消费，晋升失败又会scrub唯一
 ledger，所以不会出现两个generation owner并存。即使晋升成功，仍必须把这个owner装入长期service state并
 完成Ready联合门，不能把authority-free owner直接当成已发布服务。
+
+business request digest固定为
+`BLAKE3("ScriptOS RawStore Mutation Request v1\0" || store_id || domain_u64_le ||
+operation_u16_le || operation_id_u64_le || operation-specific canonical fields)`。ObjectPut字段依次为
+`expected_object_id[32] || total_bytes_u64_le`；RefCAS依次为`ref_key[32] || expected_object_id[32] ||
+expected_sequence_u64_le || desired_object_id[32]`；ObjectRelease字段为`object_id[32]`。所有id/hash采用线级
+byte顺序，不能对descriptor word的宿主内存表示直接hash。Receipt tree的latest-only规则使current root中
+`(domain, 1)` lower-bound lookup唯一得到该domain high-water；相同operation id只有kind与digest全等才可
+Replay，较小id或同id漂移均为Stale，更大id才是Fresh。该查找结果只是数据fact，不授予Endpoint或block I/O。
 
 ## 7. Session与capacity mutation
 
