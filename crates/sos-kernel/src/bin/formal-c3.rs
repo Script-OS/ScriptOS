@@ -216,6 +216,13 @@ fn formal_bootstrap_root_active(
     unsafe { core::ptr::addr_of_mut!((*slot).fact).write_volatile(fact) };
     unsafe { asm!("fence rw, rw", options(nostack)) };
     unsafe { published.write_volatile(1) };
+    // The formal artifact owns exactly one production runtime graph. Its Process/Thread tables
+    // contain only Native publication state; initialization does not synthesize a generation,
+    // Process, PM fact or trap route. Until the raw generation producer is wired, the artifact
+    // therefore remains deliberately terminal after this storage gate.
+    if sos_kernel::formal_runtime::initialize_runtime_owner().is_err() {
+        fail();
+    }
     fail()
 }
 

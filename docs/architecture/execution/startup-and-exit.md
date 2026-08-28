@@ -517,6 +517,20 @@ publication 维护，但与该聚合体共用同一 gate；代码不提供 whole
 generation、Endpoint/MemoryControl 实例，所以这个 ownership closure 与路由本身都不会让 legacy Process
 获得 BootRoot 身份、Endpoint 或控制 Buffer。
 
+formal boot artifact 已经实例化自己的唯一物理 owner，但这一步严格小于启动 generation：它在 authenticated
+bootstrap root/vsatp 建立并发布 root fact 后，原地初始化一块不移动的
+`FormalRuntimeStorage = lean Process/Thread publication state + ProductionRuntimeAuthority`。formal Process
+不含 PID/queue/watcher/ABI selector，formal Thread 不含 legacy wait/fault 占位；不可复制 publication token
+只投影 exact Process/Thread/HandleTable storage 与同 owner WaitCore。`StartPrepare` reservation、
+`StartCommit` 最后一次 preflight、WaitEntry bind、Process Live/Thread Ready、current identity 反查和 D90
+freeze/finalize 都因此只能命中这一份真值。
+
+初始化按 `Empty -> Writing -> Ready` 单向发布，且大型 VM/resident/runtime tables 与每 Thread kernel stack
+全部直接写最终 `MaybeUninit` 字段；不存在 reset、第二 owner、跨 artifact 状态迁移或在 boot stack 上构造
+aggregate 临时。初始化后的 ledger 仍为 Empty，所有 Process/Thread 仍 Vacant，current projection 仍 invalid；
+当前 `formal-c3` 随即 fail closed。因此这一切只证明正式 storage/publication gate 可承载后续 raw producer，
+不代表 PM StartCommit、首 Thread Ready→Running、trap dispatcher 或 PLIC 已经接线。
+
 第一个允许从该聚合体开放的普通 runtime operation 是
 `ProcessSelf::SnapshotControlBuffer`，但它不是绕过 C3 的例外：只有 ledger 已进入 `Active`，且同一
 trap gate 联合借用 current Live StartFact、caller 唯一 HandleTable、control Buffer arena 与

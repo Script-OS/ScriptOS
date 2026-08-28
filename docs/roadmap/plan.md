@@ -84,15 +84,16 @@ P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。�
 generation-local Process/Buffer/Endpoint/Invocation/Reply/Wait/MemoryControl 聚合，以及
 BootGeneration begin/bind/materialize/PM-first/MM/post-MM/Device 的 production-shaped composite
 与 host closed loop 已经形成；但本轮审计确认这些新增 composite 在全仓仍只有 host test caller，
-`formal-c3` 仍在建立 bootstrap fact 后 fail closed，首次 MM Ready、Device trap、PLIC/VSEIP、
+`formal-c3` 仍在建立 bootstrap fact 与 Empty runtime owner 后 fail closed，首次 MM Ready、Device trap、PLIC/VSEIP、
 真实 resident/device private gateway 与 driver Ready 均未接线。因此当前证据只能证明正式路径所需的
 状态机、原子顺序和所有权组合能够闭合，不能写成“正式 BootGeneration producer 已运行”或
 “第三个 root 已可用”。
 
-生产接线的下一道单一门仍是：先让`formal-c3`以不含legacy PID/queue/watcher的正式Process/Thread
-publication与scheduler gate实例化机制库中的唯一runtime owner，再在真实raw BootGeneration entry中使用真实
-SBH1 Bind/Frozen、resident backing/scrub、BootMonotonic 与预绑定 DMA control page，在同一 owner 上
-依序执行 `RootsMaterialized -> PM Live/Ready -> MM StartedNotReady/Ready -> post-MM root`；随后才把
+production `formal-c3` 已经以不含 legacy PID/queue/watcher/ABI selector 的正式 Process/Thread
+publication storage 实例化机制库中的唯一 runtime owner；该 owner 初始化后仍保持 Empty ledger、无 Live
+Process、无 Running Thread 并 fail closed。下一道单一门是让真实 raw BootGeneration entry 在这同一实例上
+使用真实 SBH1 Bind/Frozen、resident backing/scrub、BootMonotonic 与预绑定 DMA control page，依序执行
+`RootsMaterialized -> PM Live/Ready -> MM StartedNotReady/Ready -> post-MM root`；随后才把
 Device CapInvoke/interrupt route 与真实 driver artifact 一次开放。DMA Buffer 必须保存完整
 MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 BindDma 时重查 pin ledger，不能
 退化为只携带裸 `DmaPinId` 的别名。synthetic Endpoint、零容量 object arena、永久
@@ -723,10 +724,19 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     工件只保留一个静态实例及其 exact Process/Thread publication。初始化测试同时发现旧代码虽写成
     “原地”，仍会用 `ProductionBootGenerationState::new()` / `ProductionResidentPageState::new()`
     构造大型按值临时并在 host debug 栈上实际溢出；两者现改为直接写最终 `MaybeUninit` 字段，测试在
-    默认测试线程栈通过。`formal-c3` 尚未实例化 owner；下一切片必须先提供不含 legacy PID/queue/watcher
-    的正式 Process/Thread publication 与唯一静态实例，再进入 raw generation producer。legacy 与 formal
+    默认测试线程栈通过。后续切片已让 `formal-c3` 提供不含 legacy PID/queue/watcher/ABI selector 的正式
+    Process/Thread publication storage，并在正式 vsatp/root fact 建立后原地初始化唯一静态 owner。legacy 与 formal
     是互斥 boot artifact，不得在一个 artifact 内保留两个实例、runtime selector 或跨 owner bridge；C7
     删除 legacy artifact 时一并删除其 publication/instance，而不是迁移状态。
+  - **Progress（2026-08-28，formal runtime publication/storage gate）**：formal artifact 的唯一静态
+    `FormalRuntimeStorage` 只包含一份精简 Process/Thread/HandleTable/kernel-stack/current-projection 真值与一份
+    `ProductionRuntimeAuthority`。不可复制的 publication token 只持有 exact publication storage 和同 owner
+    `WaitCore` 的窄指针；StartPrepare reservation、StartCommit preflight/WaitEntry bind、Process Live、首 Thread
+    Ready、current identity 反查与 D90 freeze/finalize 都沿用正式 trait，不从 PID、payload 或旧表补值。整个
+    storage 逐字段写最终 `MaybeUninit` 位置，`Empty -> Writing -> Ready` 只允许一次且无 reset/selector。
+    `formal-c3` 当前只在 authenticated bootstrap root 激活并发布 root fact 后执行此初始化，随后仍 terminal
+    fail；它没有调用 BootGeneration begin/materializer、没有发布 PM/Endpoint、没有把任何 Thread 置 Running，
+    也没有开放 trap/PLIC。host 对抗测试与正式 RISC-V/ELF 门已覆盖该 storage，但这不构成 raw producer 已接线。
   - **Progress（2026-08-27，current-AddressSpace immediate uaccess mechanism）**：短期copyin/copyout不新增
     HandleType、ResidentPage长期pin状态或release receipt。唯一permit由lifecycle authority从production
     scheduler publication的exact Running Thread/Live Process/current satp取得身份，核对current Thread
@@ -2424,9 +2434,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   并原地发布 materializer/resident/gateway。返回仍持有 source borrow 的 live transaction，供后续页复制；
   capacity/Frozen/PM StartCommit 不在本切片。host 证据覆盖成功绑定、digest/policy 在 begin 前拒绝、
   bind 失败使 generation Busy、错相关 Bound 响应、同一 owner 二次初始化。未把 producer 接入
-  `formal-c3`：该 binary 在 vsatp 后仍 `fail()`。聚合体类型虽已移到机制库，唯一已初始化实例仍只属于
-  legacy回归工件；formal工件尚无自己的正式Process/Thread publication、scheduler/trap gate和静态实例。
-  因此不能只调用begin composite或复制一份owner字段来伪称启动完成。PLIC/IMSIC
+  `formal-c3`：该 binary 在 vsatp 后只完成自己的 formal Process/Thread publication storage 与唯一 owner
+  原地初始化，随后仍 `fail()`；ledger 保持 Empty，scheduler current 保持无 Running Thread。下一切片必须从
+  这个 exact owner 调用 begin composite，不能复制 owner 字段、回接 legacy table 或用静态实例化伪称启动完成。
+  PLIC/IMSIC
   与 Device trap 继续关闭。Device wait 若随 Frozen 发布，必须先把 `PRODUCTION_WAIT_SOURCES` 与
   `ObjectAuthority::WaitObjectAccess` 纳入同一 owner 核算，不得先开中断路径。
 - **Progress（2026-08-27，production resident commit + Frozen）**：`commit_production_residents`

@@ -27,6 +27,14 @@ mode symbols/strings 缺失，不能以“formal call graph 当前没有调用�
 raw-image tooling只布置 protected control/slot bytes；它不包含 workspace topology。初始 C3 image
 只有 slot A last-good，slot B 是尚未 provision 的更新槽，这与 normal workspace 的数量无关。
 
+**当前 formal kernel entry gate（2026-08-28）**：`formal-c3` 独立验证 source/control、machine state 和
+kernel placement，原地提交 bootstrap page tables，切换到 authenticated vsatp 并发布不可重写的 root fact；
+随后原地初始化该 artifact 唯一的 lean Process/Thread publication storage 与 production runtime owner。
+这块 storage 没有 legacy PID/queue/watcher/ABI selector，初始化也不会合成 BootGeneration、PM、Endpoint、
+Ready/Running Thread 或中断路由。当前 entry 随即 fail closed。下一实现门必须从这同一个 Empty ledger/
+owner 开始 raw generation transaction，不能复制 host composite、回接 legacy `proc.rs` 或用第二个静态 owner
+充当过渡。
+
 启动文件系统采用分阶段交接：
 
 1. persistent raw slot 中的 signed bundle 全局恰好包含一份 load-ready

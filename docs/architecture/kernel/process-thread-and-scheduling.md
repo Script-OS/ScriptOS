@@ -86,13 +86,14 @@ Ready | Running | Waiting
   -> FrozenForProcessExit       # 只由 D90 freeze commit
 ```
 
-**当前实现切片（CORE-1，2026-08-20）**：目标状态机没有缩小，不过代码先完成了
-一条可运行的纵向切换，而不是同时伪造多线程、wait core 和 D90 已经存在。
+**当前实现切片（CORE-1 legacy 回归 + formal production gate，更新至 2026-08-28）**：
+目标状态机没有缩小。旧回归 artifact 先完成了一条可运行的纵向切换；formal artifact 随后建立了
+不携带旧 IPC/场景字段的正式 publication storage。两者是互斥 boot products，不是一个内核里的双轨状态。
 
-- Process 表与 Thread 表已经分开。Process 当前只保存 `Vacant/Live/Retired`、Sv39
+- legacy Process 表与 Thread 表已经分开。Process 当前只保存 `Vacant/Live/Retired`、Sv39
   `satp`、generation、initial Thread/live-thread count，以及尚未迁走的 PID IPC
   queue/watcher；寄存器、PC 和调度状态不在 Process 中。
-- Thread 当前保存 `TrapFrame`、Process 归属、generation、
+- legacy Thread 当前保存 `TrapFrame`、Process 归属、generation、
   `ExecutionClass::NativeRv64Integer`、WaitResult/FaultWait reserve 和
   `Created/Ready/Running/WaitingLegacyIpc/ThreadExited/FrozenForProcessExit`。
   调度器只扫描 Ready Thread。现阶段每个 Process 仍只创建一个 initial Thread，
@@ -111,12 +112,12 @@ Ready | Running | Waiting
   `WaitingLegacyIpc`，wake 只把 exact initial Thread 放回 Ready。它仍会从等待
   Thread 的 `a0` 取旧用户 buffer，并经目标页表翻译跨上下文写消息，这一段只到
   WAIT-1/IPC-1 为止，不能扩展成正式接口。
-- Thread 从 Created 发布 Ready 前已经按 exact slot/generation 绑定 production
-  WaitEntry；退出 freeze 在 queue、handle 和地址空间 teardown 前执行
-  `freeze_thread -> detach -> unbind`。当前 production wait authority 的 source 和
-  registration 容量明确为 0，因为旧 PID IPC 和不可变控制 Buffer 都不是合法
-  WaitSource；第一个 waitable typed object arena 接入后才能依据对象/Thread quota
-  核算容量，不能先造占位 source。
+- Thread 从 Created 发布 Ready 前已经按 exact slot/generation 绑定同一 owner 的 production
+  WaitEntry；退出 freeze 在 handle 和地址空间 teardown 前执行
+  `freeze_thread -> detach -> unbind`。当前 production build profile 已按完整 typed arena 核算为
+  100 个 WaitSource（16 Endpoint + 64 Invocation + 16 root permit + 4 Device）与 512 个 registration；
+  这些只是 admission 上限，不是 ABI。旧 PID queue 和不可变 control Buffer 仍不是合法 WaitSource，
+  也不能借这些容量铸造占位 source。
 - 当前退出在单 hart、kernel `SIE=0` 的临界段内执行
   `FrozenForProcessExit -> revoke queue/root -> ThreadExited/finalize -> Process
   Vacant | Retired`，已经避免“先销毁地址空间、Thread 仍被调度”的所有权倒置；
@@ -131,8 +132,26 @@ Ready | Running | Waiting
   写序列解释成 SMP 安全。基本 `-smp 1/2/4` online/schedulable 集合属于 D121 资源
   验收；多 Thread/多 workspace/focus 的完整并发矩阵仍属于 T5。
 
-这一切已经通过完整 QEMU VERIFY 的 preempt/yield、IPC wait/wake、fault/exit 和
-双 workspace 启动回归，但是尚未通过“两 Thread 同进程”“最后 Thread 1→0”与
+formal artifact 不复用上述 legacy `Process` 结构。它的 Process 只有
+`Vacant/Reserved/Live/Retired`、generation、Sv39 `satp`、唯一 HandleTable、initial Thread 和
+live-thread count；Thread 只有 generation、Process owner、Native execution class、
+`regs[32]+sepc` frame 与 `Vacant/Reserved/Ready/Running/Waiting/Frozen/Exited/Retired`。没有 PID、
+message queue、watcher、legacy ABI class、WaitResult/FaultWait 占位字段或场景名。每 Thread 仍有独立
+16KiB kernel stack，Process/Thread reservations 和 current `{Thread, frame, satp, kernel-stack-top}`
+投影与表共处一块不移动的 formal publication storage。
+
+该 storage 与机制库的 `ProductionRuntimeAuthority` 组成 formal artifact 唯一静态
+`FormalRuntimeStorage`。不可复制的 publication token 仅保存两个窄指针：exact publication storage 与
+同一 owner 的 WaitCore；它不持有 whole-owner 指针，也没有第二张 HandleTable。所有大型数组、VM/
+resident state 和 kernel stacks 都逐字段写入最终 `MaybeUninit`，禁止在 bootstrap stack 上形成 aggregate
+临时。初始化只能 `Empty -> Writing -> Ready` 一次，重入失败；不存在 reset、runtime selector 或 legacy
+state import。当前 `formal-c3` 在 authenticated vsatp/root fact 建立后执行这一步，但仍没有 BootGeneration、
+Live Process 或 Running Thread，随即 fail closed。也就是说 publication/scheduler **storage gate 已就绪**，
+raw generation producer、首个 Ready→Running 切换、trap entry 与 interrupt route 尚未开放。
+
+legacy 纵向路径已经通过完整 QEMU VERIFY 的 preempt/yield、IPC wait/wake、fault/exit 和
+双 workspace 测试生成回归；formal storage/publication 另有 host 对抗测试和 RISC-V/ELF 验证，不能借用
+legacy QEMU 日志声称 formal trap 已运行。系统仍尚未通过“两 Thread 同进程”“最后 Thread 1→0”与
 多 hart 竞争。因此实现状态是 `IMPLEMENTED`，不是目标状态机已经 `VERIFIED`。
 
 单所有权不变量与 guest 调度一致：一个 Thread 任一时刻恰好位于某 hart 的 Running、一个 ready queue、一个 WaitId、ThreadExited 或 FrozenForProcessExit 之一。preempt/yield 必须先把旧 Thread 从 Running 原子移回 Ready，再选择下一项；wake 只能把 exact Waiting Thread 放回 ready queue 一次。跨 hart wake 只更新目标调度队列并经内核 IPI/kick 边界提示目标 hart，不能直接改写另一个 hart 正在运行的寄存器帧。
@@ -440,9 +459,9 @@ Thread frame。错误终止的 `halt` 永远不参与这条路径，避免把 pa
 
 迁移顺序必须保持每一步可验证：
 
-1. **已完成第一切片**：拆出 Process/Thread/TrapFrame、initial Thread 和 per-Thread kernel stack，保留单 Thread/process 行为跑通现有调度；generational Process/ThreadHandle 仍归 AUTH-1；
-2. **已完成机制首切片**：建立固定容量 wait core、kernel-owned wait-result、registration 后二次检查与唯一 terminal transition；下一步把它绑定真实 Thread/lifecycle gate，并把 IPC recv 从跨上下文写用户 buffer 迁到恢复时 copyout；
-3. 接入 Endpoint/Process/Thread/Invocation readiness 和 bounded wait_many，再实现 AtomicWait/AtomicWake；
+1. **已完成 storage/publication 切片**：legacy 拆出 Process/Thread/TrapFrame、initial Thread 和 per-Thread kernel stack；formal artifact 另行建立无 legacy 字段的唯一 publication storage，并实例化同一个 production runtime owner；
+2. **已完成 wait/lifecycle 机制切片**：固定容量 wait core、registration 后二次检查、唯一 terminal transition、exact Thread bind/freeze/unbind、Endpoint/Invocation/Device/root-permit source 与恢复时 bounded copyout 已形成；formal trap 尚未开放；
+3. 在 formal raw BootGeneration 闭包完成 PM-first publication 后，才做首个 Ready→Running、current projection 与 trap return；随后接入正式 bounded wait_many/AtomicWait/AtomicWake runtime route；
 4. 引入 ClockEpoch、BootMonotonic/WorkspaceMonotonic 转换、absolute deadline queue 和 ready-empty WFI；
 5. 最后扩展多 Thread/process、跨 hart wake、fault/D90 竞态、registration exhaustion 和时钟/freeze fault injection，再基于基准决定是否需要 WaitSet/time fast page。
 
