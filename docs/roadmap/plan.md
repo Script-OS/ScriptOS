@@ -3285,9 +3285,15 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   立即驱动全部segment header read，并在tree/index/store/generation/digest/live/charge完整闭合后返回持有exact
   segment-prefix scratch的physical ledger。generation 1经独立formatter finish关闭；普通generation再读取并
   绑定last transaction，且只有Allocation closure关闭后才将transaction登记进同一ledger。当前root随后仍以
-  `MountClosureUnavailable`失败并scrub ledger；四棵current/base tree、object/ref/receipt、write-set和
-  BootSession尚未闭合。下一原子切片从selected transaction声明的current/base roots继续复用同一受权read
-  scheduler；不能重建第二套ledger或把Allocation/transaction前缀当作mount Ready证据。
+  `MountClosureUnavailable`失败并scrub ledger。第十五切片继续使用同一ledger关闭base Allocation与Object
+  current/base集合：base Allocation异根才重走tree，同根直接把current claim升级为共享；Object异根使用两枚
+  固定337项walker和`RawStoreObjectMergeVerifier`的双leaf窗口交错推进，同根只读一次，空root不伪造closure。
+  每个current entry在existing/new分类后读取并strict解析exact object header，用同一fact同时登记连续
+  header/payload物理槽与merge归属；不预读payload内容，也不建立全量对象索引。current header计数、两侧tree
+  closure、逐段generation/live预算及merge closure全部闭合后，root仍以`MountClosureUnavailable`失败并scrub
+  ledger；current/base Ref/Receipt、悬空Ref lookup、transaction receipt、write-set和BootSession尚未闭合。
+  下一原子切片从Ref/Receipt关系继续复用受权read scheduler；不能重建第二套ledger或把Object前缀当作mount
+  Ready证据。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

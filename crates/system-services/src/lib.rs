@@ -84,7 +84,11 @@ pub enum RawStoreBootstrapFailureStage {
     AllocationClosure = 12,
     TransactionRead = 13,
     TransactionBinding = 14,
-    MountClosureUnavailable = 15,
+    TreeRead = 15,
+    TreeClosure = 16,
+    ObjectHeaderRead = 17,
+    ObjectClosure = 18,
+    MountClosureUnavailable = 19,
 }
 
 /// Validate one virtio-rng used-ring element for the single-descriptor queue. Entropy devices may

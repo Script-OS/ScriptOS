@@ -144,9 +144,20 @@ formatter generation 1只能再经独立`finish_formatter`关闭全零transactio
 读取selected anchor声明的last-transaction页，用active A/B页而不是调用者重建数据执行
 `bind_selected_raw_store_transaction`，并且只在Allocation closure已经关闭后把transaction page登记进同一
 physical ledger；transaction offset/digest、目标anchor slot、全部proposed anchor facts、base roots和write-set
-摘要任一漂移都会在Ready前失败。当前entry在这一步后仍以`MountClosureUnavailable`提交typed failure：四棵
-current/base tree、object/ref/receipt关系、write-set与BootSession recovery尚未接入，因此还不能进入
-BootServiceSet manifest。Buffer取得、namespace、anchor/reserved、Allocation inventory以及transaction binding
+摘要任一漂移都会在Ready前失败。transaction绑定后，若base Allocation root与current不同，entry会用同一
+静态walker完整读取并登记base Allocation；同根形态由physical ledger把已证明current claim原子升级成
+current/base共享，不重读也不重复计
+live page。随后Object current/base root进入两个独立337项DFS journal：空root直接闭合，同根只走current一遍，
+异根则按`RawStoreObjectMergeVerifier`的双leaf窗口交错推进，不能先读完整一侧再缓存全量entry。每个current
+leaf entry只有在base有序前缀足以判定existing/new后才签发merged fact；entry声明的header页经受权block
+`Read`、strict `RawStoreObjectHeaderView`校验，再用同一header同时登记current record的header/payload物理槽和
+existing/new merge归属。mount阶段不预读payload：header内逐页digest和完整object id留给真正对象读取校验，
+但record的连续性、segment generation、created generation、跨role alias与逐段live预算已经闭合。
+
+current tree关闭且实际header数与leaf entry数全等后才能关闭current-record门；base tree也走到closure、全部
+current entry完成分类后，merge closure才进入同一physical ledger。当前entry在这里仍以
+`MountClosureUnavailable`提交typed failure：current/base Ref与Receipt tree、悬空Ref lookup、transaction
+receipt、write-set和BootSession recovery尚未接入，因此还不能进入BootServiceSet manifest。此前所有事实
 都只是联合mount receipt的严格前缀，不得单独解释为mount Ready。
 
 ### 5.1 只读操作
