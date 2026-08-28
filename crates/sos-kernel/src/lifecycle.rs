@@ -6847,7 +6847,7 @@ impl<
     ///
     /// `Ok(None)` means every attachment is an ordinary capability/control/DmaWindow object and
     /// the caller may use the generic visibility tail. M1 admits at most one MM-backed bulk Buffer
-    /// and only Start Borrow/Move; all policy or generation failures occur before the first PTE
+    /// and only Start Borrow; permanent Move and all policy/generation failures occur before the first PTE
     /// effect and undo the invisible custody journal.
     fn prepare_bulk_invocation_publication_inner<
         const BUFFERS: usize,
@@ -6875,9 +6875,12 @@ impl<
                     }
                 }
                 Ok(_) => return Err(KernelStatus::WrongState),
-                // Control and DmaWindow Buffer objects remain generic capability attachments;
-                // this structured result must never upgrade either into an MM data plane.
-                Err(KernelStatus::WrongHandleType) => {}
+                // The Buffer authority alone may distinguish immutable control/DmaWindow objects
+                // from bulk. Both former classes remain under their existing object lifecycle;
+                // neither is upgraded into an MM-backed data plane here.
+                Err(KernelStatus::WrongHandleType) => {
+                    objects.preflight_generic_ipc_transfer(object)?;
+                }
                 Err(status) => return Err(status),
             }
         }
@@ -6887,13 +6890,11 @@ impl<
         if invocation.mode() != InvokeMode::Start {
             return Err(KernelStatus::UnsupportedOperation);
         }
-        let mode = match transfer {
-            TransferMode::Borrow => PageShareMode::ReadBorrowed,
-            TransferMode::Move => PageShareMode::WriteTransferred,
-            TransferMode::Delegate | TransferMode::DelegateExact => {
-                return Err(KernelStatus::InvalidDescriptor)
-            }
-        };
+        if transfer != TransferMode::Borrow {
+            // Bulk access is an invocation-scoped loan. Generic Move is a permanent ownership
+            // transfer and therefore cannot promise automatic return on Reply/cancel/death.
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         let caller = self.start_fact(invocation.caller())?;
         let provider = self.start_fact(invocation.provider())?;
         let execution = match test_execution {
@@ -6910,7 +6911,6 @@ impl<
             invocation.publication(),
             provider.process,
             provider.address_space,
-            mode,
             invocation.deadline(),
             invocation.now(),
         )?;
@@ -18053,8 +18053,7 @@ mod tests {
             provider_space,
             reservation,
             provider_mapping,
-            true,
-            true,
+            PageShareMode::WriteTransferred,
         )
         .unwrap();
         let mut buffers = crate::buffer::BufferArena::<2, 64>::new();
@@ -18268,7 +18267,7 @@ mod tests {
                 provider_mapping.id = MappingId::new(0x901).unwrap();
                 provider_mapping.generation = 7;
                 provider_mapping.base = provider_base;
-                provider_mapping.write = true; // ceiling; ReadBorrowed still publishes RO.
+                provider_mapping.write = mode == PageShareMode::WriteTransferred;
                 provider_mapping.alignment = vm::PAGE_SIZE;
                 provider_mapping.guard_low_size = 0;
                 provider_mapping.guard_high_size = 0;
@@ -18295,8 +18294,7 @@ mod tests {
                     provider_space,
                     reservation,
                     provider_mapping,
-                    true,
-                    true,
+                    mode,
                 )
                 .unwrap();
                 let mut objects = crate::objects::ObjectAuthority::<2, 64>::new();
@@ -18307,11 +18305,7 @@ mod tests {
                 let invocation = object(HandleType::Invocation, 9, 4);
                 let deadline = Deadline::new(90, 3);
                 let now = Deadline::new(50, 3);
-                let transfer = match mode {
-                    PageShareMode::ReadBorrowed => TransferMode::Borrow,
-                    PageShareMode::WriteTransferred => TransferMode::Move,
-                    PageShareMode::Private => unreachable!(),
-                };
+                let transfer = TransferMode::Borrow;
                 let prepared_invocation =
                     crate::ipc_core::PreparedCallerInvocation::for_test_bulk_projection(
                         owner,
@@ -18362,6 +18356,27 @@ mod tests {
                 assert!(matches!(
                     auth.prepare_bulk_invocation_publication_with_execution(
                         &delegated_invocation,
+                        &mut objects,
+                        &mut resident_pages,
+                        BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 0),
+                    ),
+                    Err(KernelStatus::InvalidDescriptor)
+                ));
+                let permanently_moved_invocation =
+                    crate::ipc_core::PreparedCallerInvocation::for_test_bulk_projection(
+                        owner,
+                        invocation,
+                        endpoint,
+                        5,
+                        publication,
+                        provider,
+                        &[(buffer, TransferMode::Move)],
+                        deadline,
+                        now,
+                    );
+                assert!(matches!(
+                    auth.prepare_bulk_invocation_publication_with_execution(
+                        &permanently_moved_invocation,
                         &mut objects,
                         &mut resident_pages,
                         BulkAddressSpaceExecutionProjection::for_test_current(owner_space, 0),

@@ -741,6 +741,15 @@ impl<
             InvokeMode::Start,
             true,
         )?;
+        if let Err(status) = preflight_direct_generic_attachments(&prepared, external_objects) {
+            self.abort_caller_invocation(
+                caller_table,
+                &mut provider_table,
+                external_objects,
+                prepared,
+            );
+            return Err(status);
+        }
         Ok(self.commit_invoke_start(caller_table, &mut provider_table, prepared))
     }
 
@@ -1437,6 +1446,15 @@ impl<
             mode,
             expects_reply,
         )?;
+        if let Err(status) = preflight_direct_generic_attachments(&prepared, external_objects) {
+            self.abort_caller_invocation(
+                caller_table,
+                &mut provider_table,
+                external_objects,
+                prepared,
+            );
+            return Err(status);
+        }
         Ok(self.commit_caller_invocation(caller_table, &mut provider_table, prepared))
     }
 
@@ -2272,6 +2290,11 @@ impl<
             Some(parsed)
         };
         let result_attachments = parsed.as_ref().map_or(&[][..], |value| value.attachments());
+        preflight_direct_generic_transfer_requests(
+            provider_table,
+            result_attachments,
+            external_objects,
+        )?;
         if !result_attachments.is_empty() {
             let mut objects = IpcObjectRouter {
                 endpoints: self.endpoints,
@@ -2721,6 +2744,50 @@ impl<
             receipt: IpcReclaimReceipt { provider },
         })
     }
+}
+
+/// The convenience Invoke/Send paths have no lifecycle/MM authority and therefore may only carry
+/// objects whose complete transfer semantics are already represented by the generic HandleTable
+/// transaction. The real Buffer authority alone may admit immutable control snapshots and
+/// DmaWindow objects already governed by the Device/DMA lifecycle; MM-backed bulk must be consumed
+/// by the split typed outer gate. Run this only after the generic prepare so failure can use its
+/// exact move-only abort token.
+fn preflight_direct_generic_attachments<O: ObjectAccess>(
+    prepared: &PreparedCallerInvocation,
+    external_objects: &O,
+) -> Result<(), KernelStatus> {
+    for (object, _) in prepared.attachments() {
+        preflight_direct_generic_object(object, external_objects)?;
+    }
+    Ok(())
+}
+
+fn preflight_direct_generic_transfer_requests<O: ObjectAccess, const HANDLES: usize>(
+    source: &HandleTable<HANDLES>,
+    requests: &[TransferRequest],
+    external_objects: &O,
+) -> Result<(), KernelStatus> {
+    for request in requests {
+        let parts = request.source.decode().ok_or(KernelStatus::InvalidHandle)?;
+        if parts.kind != HandleType::Buffer {
+            continue;
+        }
+        let object = source
+            .resolve(request.source, HandleType::Buffer, Rights::NONE)?
+            .object;
+        preflight_direct_generic_object(object, external_objects)?;
+    }
+    Ok(())
+}
+
+fn preflight_direct_generic_object<O: ObjectAccess>(
+    object: ObjectRef,
+    external_objects: &O,
+) -> Result<(), KernelStatus> {
+    if object.kind != HandleType::Buffer {
+        return Ok(());
+    }
+    external_objects.preflight_generic_ipc_transfer(object)
 }
 
 /// wait_many 解析用的只读 router：Endpoint/Invocation wait source 在 IPC arena，
@@ -4825,6 +4892,101 @@ mod tests {
             );
             caller_table.close(invocation, &mut ipc).unwrap();
         }
+    }
+
+    #[test]
+    fn direct_invoke_aborts_non_control_buffer_before_visibility() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, _) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let revocation = RevocationStamp::new(50, 1);
+        let descriptor_object = object(HandleType::Buffer, 70);
+        let data_plane_object = object(HandleType::Buffer, 71);
+        let descriptor = caller_table
+            .issue(
+                descriptor_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let data_plane = caller_table
+            .issue(
+                data_plane_object,
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let records = [attachment(data_plane, TransferMode::Borrow)];
+        // The synthetic object authority deliberately inherits ObjectAccess's fail-closed Buffer
+        // classifier. The second Buffer therefore models an object that has not been positively
+        // classified by the real Buffer authority as control or DmaWindow.
+        let mut objects = AttachmentObjects::new(descriptor_object, &[0xBEEF], &records);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        assert_eq!(
+            ipc.invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &AttachmentPolicy,
+                &life,
+                attached_invoke_request(caller, caller_endpoint, 41, descriptor, 1),
+                Deadline::new(1, 1),
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            caller_table
+                .resolve(data_plane, HandleType::Buffer, Rights::NONE)
+                .unwrap()
+                .object,
+            data_plane_object
+        );
+        assert_eq!(provider_table.pending(), 0);
+        assert_eq!(objects.retains, objects.releases);
+    }
+
+    #[test]
+    fn direct_reply_preflight_rejects_non_control_buffer_before_terminal_prepare() {
+        let mut provider_table = Table::new();
+        let revocation = RevocationStamp::new(50, 1);
+        let descriptor_object = object(HandleType::Buffer, 70);
+        let data_plane_object = object(HandleType::Buffer, 71);
+        let data_plane = provider_table
+            .issue(
+                data_plane_object,
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let request =
+            TransferRequest::from_wire(attachment(data_plane, TransferMode::Move)).unwrap();
+        let objects = AttachmentObjects::new(descriptor_object, &[], &[]);
+        assert_eq!(
+            preflight_direct_generic_transfer_requests(&provider_table, &[request], &objects,),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            provider_table
+                .resolve(data_plane, HandleType::Buffer, Rights::NONE)
+                .unwrap()
+                .object,
+            data_plane_object
+        );
     }
 
     #[test]

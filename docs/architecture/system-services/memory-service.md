@@ -562,13 +562,14 @@ SYSTEM MM 观察 exact terminal fact并提交 acknowledgement 后，kernel才推
 
 普通 MM-backed Buffer 使用同一 identity 空间，但投影内容不同：owner 侧必须已经存在一条 exact
 `MappingRecord<MemoryObject>`；SYSTEM MM 为 exact provider AddressSpace 生成另一条覆盖 Buffer window
-的 RW ceiling / NX `MappingRecord`，并将 owner window、provider record、Endpoint publication 与一个
-尚不可见的 exact Buffer ObjectRef 一次绑定为 `BulkReserved`。provider record 的 object/page offset、
+的 exact RO 或 RW / NX `MappingRecord`，并将唯一 `ReadBorrowed|WriteTransferred` access shape、owner
+window、provider record、Endpoint publication 与一个尚不可见的 exact Buffer ObjectRef 一次绑定为
+`BulkReserved`。provider record 的 object/page offset、
 kind、security scope、workspace、content seal 和 charge 必须与 owner window 全等，MappingId/generation
 独立；跨 AddressSpace 可以选择相同 GVA，地址唯一性从来不是全系统条件。Buffer 只允许整页、有限页数，
-provider PTE 在 projection 时仍必须不存在。provider record 的 `write` 是 ceiling，不是每次 invocation
-的实际 PTE：ReadBorrowed 永远派生 RO，WriteTransferred 只有在 owner 与 provider ceiling 都 writable 时
-派生 RW。若同一 MemoryObject window 要给第二个 provider，MM 另铸
+provider PTE 在 projection 时仍必须不存在。provider record 的 `write` 必须与该 generation 的 sealed
+shape 完全一致：ReadBorrowed 为 RO，WriteTransferred 只有在 owner 与 provider record 都 writable 时
+才可封入。调用者不能在 Invoke 时用 transfer mode 临场切换 shape。若同一 MemoryObject window 要给第二个 provider，MM 另铸
 Buffer view并取得另一 runtime reservation，不能改写既有记录的 target。
 
 kernel projection 的持久状态只使用 `BulkReserved <-> BulkPublished`。`BulkPublished` 绑定 exact
@@ -1541,21 +1542,21 @@ Buffer view，且每份 view 都占真实 mapping/attachment/accounting 容量�
 即使 raw handle、HandleType 和 rights 都合法也拒绝。
 
 SYSTEM MM 是 placement/accounting 权威，kernel 是 live PTE、HandleTable、Invocation 与 shootdown
-提交权威。两者的分工不是让 IPC 同步回调 MM：MM 先把 transfer reservation 与最大权限 sealed 进
-Buffer fact；之后 kernel 的 production IPC gate 只机械执行已经批准的
+提交权威。两者的分工不是让 IPC 同步回调 MM：MM 先把 transfer reservation 与唯一 access shape sealed 进
+Buffer fact；之后 kernel 的 production IPC gate 只接受 Invocation-scoped `Borrow` 并机械执行已经批准的
 `CallerOwned -> ReadBorrowed/WriteTransferred -> Returned` 变换。ReadBorrowed 先将 owner mapping
 降为 RO，WriteTransferred 先撤销 owner user mapping；两者都必须在 provider handle/request 可见以前
 完成 all-hart shootdown。返回顺序相反：先撤 provider mapping并shootdown，再恢复 owner mapping，最后
-发布返回 handle/解除冻结。MM checkpoint/reconciliation必须保存 logical Buffer/window/binding 和
+撤下 provider BorrowScope并解除owner冻结；通用`Move`不参与这条可逆事务。MM checkpoint/reconciliation必须保存 logical Buffer/window/binding 和
 custody operation high-water，但不能保存可重放的 live handle 或假定 PTE 已提交。
 
 kernel custody ledger 的可恢复相位固定为 `CallerOwned -> Prepared -> Published -> Returning ->
 Restored -> CallerOwned`，cleanup 不能证明时从任一在途相位进入外部可见的 `Revoked`。`Prepared` 同时
 占住一个不可见 kernel reference，保证 owner/provider handle 在故障路径关闭后 journal 仍存在；
-`Restored` 表示 provider PTE 已撤销、owner PTE 已恢复，但返回 handle/写冻结尚未发布，不能提前释放该
+`Restored` 表示 provider PTE 已撤销、owner PTE 已恢复，但 provider BorrowScope/owner冻结尚未提交，不能提前释放该
 reference。所有 object generation、route、mapping generation、revocation、deadline 和容量校验必须在
 PTE mutation 前完成；同一 outer mutation gate 随后提交 PTE/TLB closure，再无失败地翻转 ledger。
-return 路径也先预检 journal，提交 mapping closure，最后才发布 handle 并释放内部 reference。receipt
+return 路径也先预检 journal，提交 mapping closure，最后才撤下BorrowScope、解除冻结并释放内部 reference。receipt
 只能由 lifecycle/VM gate 在逐页核对与 exact-hart shootdown 后形成，不能由普通 kernel 调用点、wire
 字段或 Buffer bytes 构造。
 

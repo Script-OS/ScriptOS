@@ -500,10 +500,12 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     `CallerOwned -> ReadBorrowed/WriteTransferred -> Returned`没有production authority。正式形态不新增
     HandleType、Buffer服务、SharedMutable默认或IPC回调MM：SYSTEM MM在铸造bulk Buffer时先把exact
     MemoryObject window、owner mapping、Endpoint publication、provider Process/AddressSpace和provider侧
-    transfer reservation sealed成一份fact；production IPC outer gate把handle reservation、owner PTE
+    transfer reservation和唯一`ReadBorrowed|WriteTransferred` access shape sealed成一份fact；两种
+    shape在线级都使用Invocation-scoped `Borrow`，通用`Move`保持永久转移语义并对M1 bulk拒绝。
+    production IPC outer gate把handle reservation、owner PTE
     downgrade/unmap、all-hart shootdown、provider mapping publication与Invocation visibility联合提交。
     Reply/cancel/deadline/provider death/D90按同一journal逆序撤provider mapping并shootdown，再恢复owner
-    mapping和返回handle；清理不确定时保持Closing/Revoked，不能复用页。未实现这条联合门以前，MM-backed
+    mapping、撤下provider BorrowScope并解除owner冻结；owner handle从未永久Move，不另行重签发。清理不确定时保持Closing/Revoked，不能复用页。未实现这条联合门以前，MM-backed
     bulk Buffer attachment必须在任何handle/PTE effect前fail closed，block/store/rng/terminal数据面不得用
     control snapshot、裸VA或DmaWindow冒充。2026-08-28机制切片已在现有Buffer generation中实现
     single-target MM projection、不可见内部reference、单调operation high-water，以及
@@ -534,7 +536,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     对抗性复核又识别出terminal执行投影缺口：publication仍只允许owner-current；return必须同时覆盖
     provider-current正常Reply、owner-current caller cancel与两侧inactive的deadline/provider-death/D90，且
     三者共享同一mapping composite，禁止后台即时unmap旁路。M1每个Invocation最多一份ordinary bulk Buffer，
-    其余attachment仍走generic capability；bulk只允许有reply lifetime的Borrow/Move，Send与Delegate类拒绝。
+    其余attachment仍走generic capability；bulk只允许有reply lifetime的Borrow，Move/Send/Delegate类拒绝。
     generic IPC现已完成机械拆分：Invoke/Send的全部fallible解析、policy、Invocation/audit/source容量、
     attachment reservation与FIFO/readiness重查形成move-only prepare token；token保存descriptor一次复制后从
     exact source capability解析的attachment facts。commit不可失败地发布完整attachment set、FIFO/readiness与
@@ -543,7 +545,8 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     消费该token。作为唯一outer gate的对象侧前置，`ObjectAuthority`现只投影bulk generation的精确
     custody phase与prepare/abort/preflight/commit窄门，不暴露`BufferArena`，control/DmaWindow也不能被升级为
     bulk数据面。mechanism outer prepare现已直接消费generic token固定的exact attachment/caller/provider/route事实，
-    从Live StartFact取得两侧AddressSpace，拒绝第二份bulk、Send与Delegate类，并把custody和全窗口
+    从Live StartFact取得两侧AddressSpace，拒绝第二份bulk、Move/Send/Delegate类，并把SYSTEM MM
+    封入generation的exact access shape、custody和全窗口
     VM/resident prepare合成一个move-only token；commit在generic visibility前联合提交
     bulk Buffer/PTE/resident/custody并继续持有execution lease。多页回归同时覆盖control不升级、Delegate/重复
     bulk/current-hart不匹配的effect-free拒绝。mapping/outer prepare随后删除裸`u8 current_hart`参数，只接受
@@ -556,7 +559,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     activate/deactivate 半边，而是先做target translation/I-cache closure、不可失败写`satp`、再一次提交
     old→target active归属的唯一composite；同时补齐可信current virtual-hart与formal scheduler接线。
     在此之前formal bulk
-    attachment继续fail closed，不能把独立mapping closure解释为生产数据面已开放。
+    attachment继续fail closed，不能把独立mapping closure解释为生产数据面已开放。直接Invoke/Send便利路径
+    现会在generic prepare后调用对象权威的fail-closed transfer分类：默认拒绝Buffer，真实authority只放行
+    immutable control与受既有Device/DMA闭包约束的DmaWindow，bulk精确abort并返回`UnsupportedOperation`；
+    Reply result attachment也在任何reservation/terminal effect前执行同一门，不能从反向附件绕过typed outer transaction。
 - **Depends on**：CORE-1、ABI-4。
 - **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、`docs/architecture/kernel/ipc.md` §2.16.3/6、`docs/architecture/kernel/time-and-entropy.md` §2.23.1 / D69/D70/D82/D83/D109。
 - **Goal**：每个 Process 建立 typed local handle table；内核绑定可信 `(UserId,WorkspaceId,PackageInstanceId,ProcessId)`，调用时生成不可由 payload 覆盖的 CallerContext。

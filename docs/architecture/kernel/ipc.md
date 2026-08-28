@@ -1000,7 +1000,8 @@ CallerOwned
 ```
 
 - `ReadBorrowed` 期间 sender 写权限必须被冻结，或系统提供调用时点的只读 snapshot/copy；
-- `WriteTransferred` 是独占 move，发送方映射/handle 在发布时失效；
+- `WriteTransferred` 是 Invocation 生命期内的独占可写借用：发送方用户映射在发布时失效，
+  provider 只得到同一 BorrowScope 内、不可跨 protection boundary 再传输的 handle；
 - `Returned` 必须经内核完成 ownership 转移后原 owner 才能重新写；
 - 不同信任域默认禁止 `SharedMutable`；确需共享写必须由专门接口定义单写者、原子/锁协议、失败恢复和撤销，不得成为通用模式；
 - provider 不能在 deadline 后继续访问 borrowed buffer；revocation 必须撤销映射或使后续访问 fault/失败；
@@ -1016,16 +1017,20 @@ handle 而不关闭旧映射，会让 `WriteTransferred` 仍可被 sender 写入
    reservation。Device 与 Buffer 共用同一 `VirtualLayoutReservationId` slot/generation 空间；同一
    identity 不能被另一用途解释。Buffer ObjectRef 先做不可见容量预留，随后才与两侧 MappingRecord
    原子绑定；调用 payload 不能提交 provider、地址或 MappingRecord；
-2. invocation attachment Prepare 同时预留 target handle slot 与 custody journal，但不改 PTE、不发布
-   provider handle；对象 generation、window、两侧 mapping generation、endpoint publication、deadline、
-   revocation 和 charge 任一不一致都在此阶段零副作用拒绝；
+2. SYSTEM MM 在铸造每个 Buffer generation 时只封入一种 access shape：`ReadBorrowed` 或
+   `WriteTransferred`，不能同时允许两者再由调用者临场选择。两种形态在线级都使用 Invocation-scoped
+   `Borrow`；通用 `Move` 仍表示永久所有权转移，M1 bulk 明确拒绝。attachment Prepare 同时预留 target
+   handle slot 与 custody journal，但不改 PTE、不发布 provider handle；对象 generation、window、两侧
+   mapping generation、endpoint publication、deadline、revocation 和 charge 任一不一致都在此阶段零副作用拒绝；
 3. `ReadBorrowed` 在 request 对 provider 可见以前，先把 owner window 降为 RO，完成所需的 all-hart
    TLB shootdown，再把 provider reservation 发布为 RO。owner 可以继续读，但不能写；
 4. `WriteTransferred` 在 request 对 provider 可见以前，先撤销 owner window 的用户访问并完成
    shootdown，再把 provider reservation 发布为 RW。sender 的 raw handle 与旧 VA 都不能继续访问；
 5. Reply、cancel、deadline、provider death 和 D90 只能消费同一 custody journal。borrow 结束或
-   transferred Buffer 返回时，先撤 provider mapping并完成shootdown，再恢复/重建owner mapping，最后
-   发布返回 handle 或解除写冻结；不能先把 handle 交回、稍后再补 PTE；
+   exclusive-write Buffer 归还时，先撤 provider mapping并完成shootdown，再恢复/重建owner mapping，最后
+   撤下 provider 的 BorrowScope 并解除 owner 写冻结/不可访问状态；owner handle 从未永久 Move，因而不重新
+   签发另一枚 raw handle。owner 已主动 Close 时则在清理闭合后正常销毁对象；不能先恢复 capability 可用性、
+   稍后再补 PTE；
 6. 任一 mapping mutation 已跨过可回滚点而 shootdown/teardown 未完成时，Buffer 保持 Closing/Revoked，
    调用不得伪装成普通失败或把页交给下一 security scope。清理可按 exact operation 幂等重试。
 
@@ -1033,8 +1038,8 @@ handle 而不关闭旧映射，会让 `WriteTransferred` 仍可被 sender 写入
 和 resident custody；commit 固定为“全部 owner 限权/撤销并 shootdown -> 全部 resident attachment 转移 ->
 全部 provider PTE 发布并 shootdown”。return 固定为“全部 provider PTE 撤销 -> 全部 resident attachment
 归还 -> 全部 owner PTE/权限恢复”。因此不会出现第一页已交给 provider、最后一页仍可被 owner 写入的
-跨页中间态。provider MappingRecord 的 `write` 是 SYSTEM MM 批准的权限 ceiling：ReadBorrowed 即使使用
-RW ceiling 也只能发布 RO PTE，WriteTransferred 则要求 ceiling 与 owner 原 mapping 都允许写。
+跨页中间态。provider MappingRecord 的 `write` 是 SYSTEM MM 为该 generation 封入的 exact access shape：
+ReadBorrowed 必须是 RO，WriteTransferred 则要求 provider 与 owner 原 mapping 都允许写。
 
 这里还有一条独立于 TLB shootdown 的执行可见性约束：多页 owner/provider PTE 不能在任一侧仍可
 执行时顺序提交。outer gate 在首个 PTE effect 前必须取得
@@ -1050,11 +1055,11 @@ Buffer custody journal、target handle 与 Invocation visibility 已在同一不
 lease。这样 provider 即使最终得到多页窗口，也不存在“先观察第一页，再等待其余页”的提前可见
 状态。SMP 必须把同一契约实现为 scheduler rendezvous，不得把当前单 hart 条件静默扩张为并发安全。
 
-一份 Buffer generation 只封一个 exact provider binding；授权同一 MemoryObject window 给第二个 provider
+一份 Buffer generation 只封一个 exact provider binding 和一个 exact access shape；授权同一 MemoryObject window 给第二个 provider
 必须由 SYSTEM MM 另铸一个受限 Buffer view，不能在 invoke 时从 provider 列表选择。kernel-local journal
 实际细分为 `CallerOwned -> Prepared -> Published -> Returning -> Restored -> CallerOwned`：`Prepared`
 开始持有不可见内部 reference；`Restored` 已完成 provider unmap/shootdown 和 owner mapping 恢复，但必须等
-outer capability transaction 发布返回 handle或解除写冻结后才能释放该reference。revocation、deadline、
+outer capability transaction 撤下 provider BorrowScope 并解除 owner 冻结后才能释放该reference。revocation、deadline、
 route 和 mapping identity 等所有普通失败必须发生在 PTE mutation 前；同一 mutation gate 内产生的
 mapping closure receipt 之后，ledger 翻转不得再返回可恢复错误。receipt 只能由 lifecycle/VM 逐页提交
 并完成 exact-hart shootdown 后形成，不能从 wire、Buffer bytes 或任意 nonzero digest 合成。receipt 与
@@ -1077,9 +1082,13 @@ bulk Buffer 时联合调用这一份 custody authority。一个 Invocation 最�
 Buffer；其余 attachment 仍可为普通 control/capability 对象。大块 scatter/gather 必须由一个多页 Buffer
 window 或 stream/ring 表达，不能为同一 Invocation 叠加多份 AddressSpace lease。该限制是 operation-policy
 和 M1 resource profile，不缩小 Native ABI 的八 attachment 编码空间。bulk 只允许有 reply lifetime 的
-Invoke：`Borrow -> ReadBorrowed`、`Move -> WriteTransferred`；Send 与 Delegate/DelegateExact 在任何
+Invoke，且线级一律为 `Borrow`；SYSTEM MM sealed view 决定其落为 `ReadBorrowed` 或
+`WriteTransferred`。`Move`、Send 与 Delegate/DelegateExact 在任何
 handle/custody/PTE effect 前拒绝。没有这条联合门时，Endpoint policy 即使允许
 Buffer attachment，也必须在任何 handle/PTE effect 前返回 `UnsupportedOperation`。
+这一 fail-closed 约束同时覆盖直接 Invoke/Send 与 Reply result attachment：`ObjectAccess` 默认拒绝所有
+Buffer，只有真实 Buffer authority 能明确把 immutable control 或受 Device/DMA authority 约束的 DmaWindow
+分类为 generic-transferable；MM-backed bulk 必须精确 abort/拒绝，不能借反向 result Move 绕过 custody。
 
 生产组合只能经 `ObjectAuthority` 的窄 custody 门分类并推进这份 journal；不得投影或借出整个
 `BufferArena`。该门对 control Buffer 与 DmaWindow 返回结构化的“非 bulk”结果，outer gate 继续按普通

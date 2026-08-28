@@ -302,7 +302,8 @@ Device/Bulk slot generation；多页 composite 先为全部 owner/provider leaf 
 effect-free prepare，再按“全部 owner 限权/撤销 -> 全部 resident attachment 转移 -> 全部 provider PTE
 发布”的顺序不可失败提交，return 按完全逆序闭合。publication/return receipt 绑定 canonical page order、
 exact ResidentPageId、两侧 GVA、Buffer/Invocation/operation 与 mapping generations。execution lease 被作为
-move-only token交回 outer gate，在 provider request handle 或 caller return handle 真正可见以前不能释放。
+move-only token交回 outer gate，在 provider request BorrowScope 可见或 return 时该 scope 已撤下、owner
+冻结已解除以前不能释放。
 当前仍未接入 IPC outer HandleTable/Invocation visibility，因此 formal bulk attachment 继续 fail closed；
 不能把独立 mechanism test 解释为生产数据面已开放。
 

@@ -18,7 +18,7 @@ use crate::device::{
     DmaPinAuthority, DmaPinId, DriverDeviceReclaimReceipt, MmDmaPinPlan, PinnedDmaBufferReceipt,
 };
 use crate::endpoint::EndpointPublication;
-use crate::lifecycle::{AddressSpaceId, LifecycleEpoch, PageShareMode};
+use crate::lifecycle::{AddressSpaceId, LifecycleEpoch};
 use crate::wait::{WaitObjectAccess, WaitSourceId};
 use security::Deadline;
 use security::{RevocationStamp, Rights};
@@ -162,7 +162,6 @@ impl<
         publication: EndpointPublication,
         provider: ObjectRef,
         provider_space: AddressSpaceId,
-        mode: PageShareMode,
         deadline: Deadline,
         now: Deadline,
     ) -> Result<PreparedBulkBufferCustody, KernelStatus> {
@@ -176,7 +175,6 @@ impl<
             publication,
             provider,
             provider_space,
-            mode,
             deadline,
             now,
         )
@@ -330,6 +328,14 @@ impl<
             return Err(KernelStatus::WrongHandleType);
         }
         self.buffers.read_buffer_exact(object, output)
+    }
+
+    fn preflight_generic_ipc_transfer(&self, object: ObjectRef) -> Result<(), KernelStatus> {
+        if object.kind == HandleType::Buffer {
+            self.buffers.preflight_generic_ipc_transfer(object)
+        } else {
+            Ok(())
+        }
     }
 
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {

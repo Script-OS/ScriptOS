@@ -72,6 +72,18 @@ pub trait ObjectAccess {
 
     fn read_buffer_exact(&self, object: ObjectRef, output: &mut [u8]) -> Result<(), KernelStatus>;
 
+    /// Classify whether this exact object generation is fully governed by the generic
+    /// HandleTable transfer transaction. The default is deliberately fail-closed for Buffer:
+    /// only the real Buffer authority may distinguish immutable control/DmaWindow objects from
+    /// MM-backed bulk custody that requires a lifecycle/MM outer gate.
+    fn preflight_generic_ipc_transfer(&self, object: ObjectRef) -> Result<(), KernelStatus> {
+        if object.kind == HandleType::Buffer {
+            Err(KernelStatus::UnsupportedOperation)
+        } else {
+            Ok(())
+        }
+    }
+
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus>;
 
     fn release(&mut self, object: ObjectRef);

@@ -42,8 +42,8 @@ pub(crate) struct BulkBufferBinding {
     provider_space: AddressSpaceId,
     provider_reservation: VirtualLayoutReservationId,
     provider_mapping: MappingRecord,
-    allow_read_borrowed: bool,
-    allow_write_transferred: bool,
+    /// SYSTEM MM seals one exact invocation-lifetime access shape into this generation.
+    mode: PageShareMode,
 }
 
 impl BulkBufferBinding {
@@ -61,8 +61,7 @@ impl BulkBufferBinding {
         provider_space: AddressSpaceId,
         provider_reservation: VirtualLayoutReservationId,
         provider_mapping: MappingRecord,
-        allow_read_borrowed: bool,
-        allow_write_transferred: bool,
+        mode: PageShareMode,
     ) -> Result<Self, KernelStatus> {
         let window_start = owner_mapping
             .base
@@ -113,7 +112,7 @@ impl BulkBufferBinding {
             || provider_mapping.id == owner_mapping.id
             || provider_mapping.generation == 0
             || !provider_mapping.read
-            || provider_mapping.write != allow_write_transferred
+            || provider_mapping.write != matches!(mode, PageShareMode::WriteTransferred)
             || provider_mapping.execute
             || provider_mapping.content_sealed != owner_mapping.content_sealed
             || provider_mapping.size != length
@@ -133,8 +132,8 @@ impl BulkBufferBinding {
             || provider_mapping.binding.workspace != owner_mapping.binding.workspace
             || provider_mapping.charge_owner != owner_mapping.charge_owner
             || provider_mapping.charge_owner.workspace != provider_mapping.binding.workspace
-            || (!allow_read_borrowed && !allow_write_transferred)
-            || (allow_write_transferred && !owner_mapping.write)
+            || matches!(mode, PageShareMode::Private)
+            || (matches!(mode, PageShareMode::WriteTransferred) && !owner_mapping.write)
             || !publication.is_well_formed()
             || publication.workspace_id != [owner_mapping.binding.workspace.raw(), 0]
         {
@@ -153,8 +152,7 @@ impl BulkBufferBinding {
             provider_space,
             provider_reservation,
             provider_mapping,
-            allow_read_borrowed,
-            allow_write_transferred,
+            mode,
         })
     }
 
@@ -194,12 +192,8 @@ impl BulkBufferBinding {
         self.provider_mapping
     }
 
-    const fn permits(self, mode: PageShareMode) -> bool {
-        match mode {
-            PageShareMode::ReadBorrowed => self.allow_read_borrowed,
-            PageShareMode::WriteTransferred => self.allow_write_transferred,
-            PageShareMode::Private => false,
-        }
+    pub(crate) const fn mode(self) -> PageShareMode {
+        self.mode
     }
 
     const fn owner_restored_access(self) -> BulkBufferMappingAccess {
@@ -867,7 +861,6 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         publication: EndpointPublication,
         provider: ObjectRef,
         provider_space: AddressSpaceId,
-        mode: PageShareMode,
         deadline: Deadline,
         now: Deadline,
     ) -> Result<PreparedBulkBufferCustody, KernelStatus> {
@@ -899,6 +892,7 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         if terminal_revoked {
             return Err(KernelStatus::OperationDenied);
         }
+        let mode = binding.mode();
         if caller != binding.owner
             || caller_space != binding.owner_space
             || endpoint != binding.endpoint
@@ -906,7 +900,6 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             || publication != binding.publication
             || provider != binding.provider
             || provider_space != binding.provider_space
-            || !binding.permits(mode)
         {
             return Err(KernelStatus::OperationDenied);
         }
@@ -1639,6 +1632,30 @@ impl<const N: usize, const BYTES: usize> ObjectAccess for BufferArena<N, BYTES> 
         }
     }
 
+    fn preflight_generic_ipc_transfer(&self, object: ObjectRef) -> Result<(), KernelStatus> {
+        let slot = self.locate(object)?;
+        match self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::Control { .. } | BufferContents::DmaWindow { .. },
+                terminal_revoked: false,
+                ..
+            } => Ok(()),
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { .. },
+                terminal_revoked: false,
+                ..
+            } => Err(KernelStatus::UnsupportedOperation),
+            BufferSlot::Live {
+                terminal_revoked: true,
+                ..
+            } => Err(KernelStatus::OperationDenied),
+            BufferSlot::DmaReserved { .. }
+            | BufferSlot::BulkReserved { .. }
+            | BufferSlot::Vacant { .. }
+            | BufferSlot::Retired => unreachable!("located Buffer must be live"),
+        }
+    }
+
     fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
         let slot = self.locate(object)?;
         match &mut self.slots[slot] {
@@ -1832,10 +1849,7 @@ mod tests {
         now: Deadline,
     }
 
-    fn bulk_binding(
-        allow_read_borrowed: bool,
-        allow_write_transferred: bool,
-    ) -> (BulkBufferBinding, BulkFixture) {
+    fn bulk_binding(mode: PageShareMode) -> (BulkBufferBinding, BulkFixture) {
         let owner = ObjectRef::new(HandleType::Process, 10, 1).unwrap();
         let provider = ObjectRef::new(HandleType::Process, 11, 1).unwrap();
         let endpoint = ObjectRef::new(HandleType::Endpoint, 12, 1).unwrap();
@@ -1860,7 +1874,7 @@ mod tests {
         provider_mapping.id = crate::lifecycle::MappingId::new(0x900).unwrap();
         provider_mapping.generation = 3;
         provider_mapping.base = 0x5000_0000;
-        provider_mapping.write = allow_write_transferred;
+        provider_mapping.write = matches!(mode, PageShareMode::WriteTransferred);
         provider_mapping.alignment = vm::PAGE_SIZE;
         provider_mapping.guard_low_size = 0;
         provider_mapping.guard_high_size = 0;
@@ -1877,8 +1891,7 @@ mod tests {
             provider_space,
             VirtualLayoutReservationId::new(0, 1).unwrap(),
             provider_mapping,
-            allow_read_borrowed,
-            allow_write_transferred,
+            mode,
         )
         .unwrap();
         (
@@ -1901,7 +1914,6 @@ mod tests {
         arena: &mut Arena,
         object: ObjectRef,
         fixture: BulkFixture,
-        mode: PageShareMode,
     ) -> PreparedBulkBufferCustody {
         arena
             .prepare_bulk_custody(
@@ -1914,7 +1926,6 @@ mod tests {
                 fixture.publication,
                 fixture.provider,
                 fixture.provider_space,
-                mode,
                 fixture.deadline,
                 fixture.now,
             )
@@ -1937,7 +1948,7 @@ mod tests {
 
     #[test]
     fn bulk_binding_is_single_target_page_exact_and_non_executable() {
-        let (binding, fixture) = bulk_binding(true, true);
+        let (binding, fixture) = bulk_binding(PageShareMode::WriteTransferred);
         assert_eq!(binding.owner, fixture.owner);
         assert_eq!(binding.owner_space, fixture.owner_space);
         assert_eq!(binding.endpoint, fixture.endpoint);
@@ -1965,8 +1976,7 @@ mod tests {
             fixture.provider_space,
             binding.provider_reservation,
             same_gva_provider,
-            true,
-            true,
+            PageShareMode::WriteTransferred,
         )
         .is_ok());
 
@@ -1986,8 +1996,7 @@ mod tests {
                 fixture.provider_space,
                 binding.provider_reservation,
                 forged_object_page,
-                true,
-                true,
+                PageShareMode::WriteTransferred,
             ),
             Err(KernelStatus::InvalidDescriptor)
         );
@@ -2008,8 +2017,7 @@ mod tests {
                 fixture.provider_space,
                 binding.provider_reservation,
                 binding.provider_mapping,
-                true,
-                true,
+                PageShareMode::WriteTransferred,
             ),
             Err(KernelStatus::InvalidDescriptor)
         );
@@ -2035,8 +2043,7 @@ mod tests {
                     provider.write = false;
                     provider
                 },
-                true,
-                false,
+                PageShareMode::ReadBorrowed,
             ),
             Err(KernelStatus::InvalidDescriptor)
         );
@@ -2054,8 +2061,7 @@ mod tests {
                 fixture.provider_space,
                 binding.provider_reservation,
                 binding.provider_mapping,
-                true,
-                true,
+                PageShareMode::WriteTransferred,
             ),
             Err(KernelStatus::InvalidDescriptor)
         );
@@ -2063,7 +2069,7 @@ mod tests {
 
     #[test]
     fn bulk_buffer_reservation_is_invisible_unique_and_abort_reuses_exact_generation() {
-        let (binding, _) = bulk_binding(true, true);
+        let (binding, _) = bulk_binding(PageShareMode::ReadBorrowed);
         let mut arena = Arena::new();
         let first = arena.reserve_bulk(binding.provider_reservation).unwrap();
         assert_eq!(
@@ -2086,7 +2092,7 @@ mod tests {
 
     #[test]
     fn bulk_prepare_is_effect_free_exact_retry_and_prepublish_abort_is_atomic() {
-        let (binding, fixture) = bulk_binding(true, true);
+        let (binding, fixture) = bulk_binding(PageShareMode::ReadBorrowed);
         let mut arena = Arena::new();
         let object = arena.create_bulk(binding).unwrap();
         assert_eq!(arena.reference_count(object), Ok(1));
@@ -2104,7 +2110,6 @@ mod tests {
                     fixture.publication,
                     wrong_provider,
                     fixture.provider_space,
-                    PageShareMode::ReadBorrowed,
                     fixture.deadline,
                     fixture.now,
                 )
@@ -2117,8 +2122,8 @@ mod tests {
             Ok(BulkBufferCustodyPhase::CallerOwned)
         );
 
-        let prepared = prepare_bulk(&mut arena, object, fixture, PageShareMode::ReadBorrowed);
-        let recovered = prepare_bulk(&mut arena, object, fixture, PageShareMode::ReadBorrowed);
+        let prepared = prepare_bulk(&mut arena, object, fixture);
+        let recovered = prepare_bulk(&mut arena, object, fixture);
         assert_eq!(arena.reference_count(object), Ok(2));
         assert_eq!(
             arena.bulk_custody_phase(object),
@@ -2135,7 +2140,7 @@ mod tests {
             Ok(BulkBufferCustodyPhase::CallerOwned)
         );
 
-        let prepared = prepare_bulk(&mut arena, object, fixture, PageShareMode::ReadBorrowed);
+        let prepared = prepare_bulk(&mut arena, object, fixture);
         arena.revoke(object).unwrap();
         assert_eq!(
             arena.preflight_bulk_custody_publication(&prepared, fixture.now),
@@ -2151,10 +2156,10 @@ mod tests {
 
     #[test]
     fn read_borrowed_requires_ro_mapping_closure_and_returns_in_reverse_order() {
-        let (binding, fixture) = bulk_binding(true, true);
+        let (binding, fixture) = bulk_binding(PageShareMode::ReadBorrowed);
         let mut arena = Arena::new();
         let object = arena.create_bulk(binding).unwrap();
-        let prepared = prepare_bulk(&mut arena, object, fixture, PageShareMode::ReadBorrowed);
+        let prepared = prepare_bulk(&mut arena, object, fixture);
         assert_eq!(
             arena.preflight_bulk_custody_publication(
                 &prepared,
@@ -2219,10 +2224,10 @@ mod tests {
 
     #[test]
     fn write_transfer_unmaps_owner_before_rw_provider_and_quarantine_blocks_reuse() {
-        let (binding, fixture) = bulk_binding(true, true);
+        let (binding, fixture) = bulk_binding(PageShareMode::WriteTransferred);
         let mut arena = Arena::new();
         let object = arena.create_bulk(binding).unwrap();
-        let prepared = prepare_bulk(&mut arena, object, fixture, PageShareMode::WriteTransferred);
+        let prepared = prepare_bulk(&mut arena, object, fixture);
         arena
             .preflight_bulk_custody_publication(&prepared, fixture.now)
             .unwrap();
@@ -2255,7 +2260,6 @@ mod tests {
                     fixture.publication,
                     fixture.provider,
                     fixture.provider_space,
-                    PageShareMode::WriteTransferred,
                     fixture.deadline,
                     fixture.now,
                 )
@@ -2514,6 +2518,25 @@ mod tests {
         let last = arena.create(&[1]).unwrap();
         arena.release(last);
         assert_eq!(arena.create(&[2]), Err(KernelStatus::ResourceExhausted));
+    }
+
+    #[test]
+    fn generic_ipc_classifier_admits_control_and_rejects_bulk() {
+        let mut arena = Arena::new();
+        let control = arena.create(&[1]).unwrap();
+        let (binding, _) = bulk_binding(PageShareMode::ReadBorrowed);
+        let bulk = arena.create_bulk(binding).unwrap();
+
+        assert_eq!(arena.preflight_generic_ipc_transfer(control), Ok(()));
+        assert_eq!(
+            arena.preflight_generic_ipc_transfer(bulk),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        arena.release(control);
+        assert_eq!(
+            arena.preflight_generic_ipc_transfer(control),
+            Err(KernelStatus::StaleHandle)
+        );
     }
 
     #[test]
