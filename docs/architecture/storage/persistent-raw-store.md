@@ -331,6 +331,14 @@ exact request digest、operation kind与current anchor generation；系统级Ope
 generation才有资格产生physical-page closure，之后上层mount状态机才能继续session recovery/open，而非
 直接把该closure当Endpoint或Ready authority。
 
+共享核心现已闭合这条Receipt关系。Receipt entry只能由anchor-rooted完整tree walk签发为绑定root的typed
+fact；physical ledger必须先关闭current Receipt tree，再接受该fact，并把它与selected transaction的
+`StoreDomainId + operation_id + request_digest + operation kind + current anchor generation`逐项全等核对。
+business transaction的current Receipt root必须区别于base root；重复消费、跨root fact、字段漂移或空root都
+不能关闭关系门。Open/RecoverOpen/Close/Grow/CleanSegment/ReclaimSegment只有在current/base Receipt root
+完全相同时自动关闭，任何系统事务修改Receipt root都会使最终physical closure失败。`provider_status/result*`
+仍是上层provider的业务结果，本格式门只验证其canonical编码，不在mount core中发明第二套状态语义。
+
 B+tree key不能对little-endian原始40 bytes直接做字典序；统一使用tree-specific tuple comparator：数值字段
 按解码后的u64、opaque id/key按bytes比较。页内排序、separator与walker range共享同一实现，确保segment或
 operation跨越255/256时不会把合法顺序误判或接受反序。
@@ -342,8 +350,9 @@ payload digest和末页zero tail，最后只对真实payload bytes复算RawObjec
 
 上述header/record verifier现已进入共享格式核心并保持失败零推进；它返回绑定header offset/digest、segment
 generation、object id、actual payload/page count与created generation的data fact。mount physical ledger已经
-把Object entry、header record slots、Ref/Object有界存在性及transaction write-set联合起来，但
-Receipt/transaction关系仍未闭合，因此当前实现仍不能发布对象可读或mount Ready。
+把Object entry、header record slots、Ref/Object有界存在性、Receipt/transaction关系及transaction write-set
+联合起来；当前剩余门是把这些关系、write-set closure与逐segment live/charge exact联合成普通generation
+physical closure。在该最终data fact产生前仍不能发布对象可读或mount Ready。
 
 object/ref/receipt/index page均按domain与record计费。immutable object可被多个domain ref共享，但物理
 bytes只计一次SYSTEM object pool；各domain另计logical retained reference。用户UI的system/others/own

@@ -418,6 +418,14 @@ Ref/Object关系门现已进入共享核心。每个Ref leaf由完整root walk�
 可在同一次root walk中逐entry完成lookup，不缓存全量Ref或对象索引，保持M1最坏
 `O(ref_count * tree_height)`；未来缓存不得改变验证结果。
 
+Receipt/transaction关系门也已进入共享核心。完整current Receipt root walk签发root-bound typed entry；
+ledger只在Receipt tree closure完成后消费exact一项，并核对selected transaction的domain、operation id、
+request digest、ObjectPut/RefCAS kind与current anchor generation。current/base Receipt root相同意味着本代
+不可能新增当前generation receipt，因此business transaction必须拒绝；相反，Open/RecoverOpen/Close/Grow/
+CleanSegment/ReclaimSegment只允许current/base Receipt root全等，不能借系统事务写入业务receipt。
+`provider_status/result0/result1`保留为provider业务结果，v1 mount关系门不解释它们，只依赖leaf parser已经
+完成的canonical value校验。typed fact重复消费、跨root复用或任一identity漂移都不能关闭最终关系门。
+
 cleaning必须先把所有reachable内容复制并建立新roots；新anchor durable后，后续独立transaction才能把
 旧segment转Free。任何root/transaction/reader仍引用旧offset时都不能重用。M1允许只实现分配轮转而不实现
 cleaning，但格式parser与状态机必须保留上述约束，不能把Sealed segment静默覆盖。

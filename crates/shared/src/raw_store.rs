@@ -658,6 +658,60 @@ pub struct RawStoreWalkedRefEntry {
     ref_sequence: u64,
 }
 
+/// One receipt-leaf entry reached by an exact receipt-tree walk.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreWalkedReceiptEntry {
+    root: RawStoreRootPair,
+    domain_id: u64,
+    operation_id: u64,
+    request_digest: [u8; 32],
+    operation: RawStoreTransactionOperation,
+    provider_status: u32,
+    result0: u64,
+    result1: u64,
+    anchor_generation: u64,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreWalkedReceiptEntry {
+    pub const fn root(self) -> RawStoreRootPair {
+        self.root
+    }
+
+    pub const fn domain_id(self) -> u64 {
+        self.domain_id
+    }
+
+    pub const fn operation_id(self) -> u64 {
+        self.operation_id
+    }
+
+    pub const fn request_digest(self) -> [u8; 32] {
+        self.request_digest
+    }
+
+    pub const fn operation(self) -> RawStoreTransactionOperation {
+        self.operation
+    }
+
+    pub const fn provider_status(self) -> u32 {
+        self.provider_status
+    }
+
+    pub const fn result0(self) -> u64 {
+        self.result0
+    }
+
+    pub const fn result1(self) -> u64 {
+        self.result1
+    }
+
+    pub const fn anchor_generation(self) -> u64 {
+        self.anchor_generation
+    }
+}
+
 #[cfg(feature = "raw-store-format")]
 impl RawStoreWalkedRefEntry {
     pub const fn root(self) -> RawStoreRootPair {
@@ -757,6 +811,27 @@ impl<'page> RawStoreWalkedTreePage<'page> {
             ref_key: read_array(entry, 8),
             object_id: read_array(entry, 40),
             ref_sequence: read_u64(entry, 72),
+        })
+    }
+
+    pub fn receipt_entry(self, index: usize) -> Option<RawStoreWalkedReceiptEntry> {
+        if self.view.kind() != RawStoreTreeKind::Receipt
+            || self.view.level() != 0
+            || index >= self.view.entry_count() as usize
+        {
+            return None;
+        }
+        let entry = self.view.entry(index);
+        Some(RawStoreWalkedReceiptEntry {
+            root: self.root,
+            domain_id: read_u64(entry, 0),
+            operation_id: read_u64(entry, 8),
+            request_digest: read_array(entry, 40),
+            operation: RawStoreTransactionOperation::from_raw(read_u16(entry, 72)).ok()?,
+            provider_status: read_u32(entry, 76),
+            result0: read_u64(entry, 80),
+            result1: read_u64(entry, 88),
+            anchor_generation: read_u64(entry, 96),
         })
     }
 }
@@ -2317,6 +2392,18 @@ const fn raw_store_tree_page_role(kind: RawStoreTreeKind) -> u8 {
     }
 }
 
+#[cfg(feature = "raw-store-format")]
+fn raw_store_receipt_relation_initially_closed(
+    operation: RawStoreTransactionOperation,
+    current: RawStoreRootPair,
+    base: RawStoreRootPair,
+) -> bool {
+    !matches!(
+        operation,
+        RawStoreTransactionOperation::ObjectPut | RawStoreTransactionOperation::RefCompareExchange
+    ) && current == base
+}
+
 /// Caller-owned, authority-free scratch for one committed physical segment.
 ///
 /// This is an implementation type, not a stable wire layout. Callers may only initialize it with
@@ -2413,6 +2500,7 @@ pub struct RawStorePhysicalPageLedger<'scratch> {
     current_ref_bindings_closed: bool,
     last_ref_key: [u8; 40],
     has_ref_key: bool,
+    transaction_receipt_closed: bool,
 }
 
 #[cfg(feature = "raw-store-format")]
@@ -2497,6 +2585,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
                 .closed,
             last_ref_key: [0; 40],
             has_ref_key: false,
+            transaction_receipt_closed: anchor.anchor_generation == 1,
         })
     }
 
@@ -2634,6 +2723,12 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         }
         self.selected_base_anchor_generation = transaction.base_anchor_generation();
         self.object_merge_closed = false;
+        let receipt_index = raw_store_tree_index(RawStoreTreeKind::Receipt);
+        self.transaction_receipt_closed = raw_store_receipt_relation_initially_closed(
+            transaction.operation(),
+            self.current_trees[receipt_index].root,
+            self.base_trees[receipt_index].root,
+        );
         self.selected_transaction = true;
         Ok(())
     }
@@ -2938,6 +3033,39 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         Ok(())
     }
 
+    pub fn observe_transaction_receipt(
+        &mut self,
+        selected: RawStoreSelectedTransaction<'_>,
+        receipt: RawStoreWalkedReceiptEntry,
+    ) -> Result<(), RawStoreFormatError> {
+        let receipt_index = raw_store_tree_index(RawStoreTreeKind::Receipt);
+        let transaction = selected.transaction();
+        if !self.selected_transaction
+            || self.transaction_receipt_closed
+            || selected.anchor() != self.anchor
+            || !matches!(
+                transaction.operation(),
+                RawStoreTransactionOperation::ObjectPut
+                    | RawStoreTransactionOperation::RefCompareExchange
+            )
+            || !self.current_trees[receipt_index].closed
+            || self.current_trees[receipt_index].root == self.base_trees[receipt_index].root
+            || receipt.root() != self.current_trees[receipt_index].root
+            || receipt.domain_id() != transaction.store_domain_id()
+            || receipt.operation_id() != transaction.operation_id()
+            || !constant_time_eq::constant_time_eq_32(
+                &receipt.request_digest(),
+                &transaction.request_digest(),
+            )
+            || receipt.operation() != transaction.operation()
+            || receipt.anchor_generation() != self.anchor.anchor_generation
+        {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        self.transaction_receipt_closed = true;
+        Ok(())
+    }
+
     fn mark_object_record_merged(
         &mut self,
         header: RawStoreObjectHeaderView<'_>,
@@ -3023,6 +3151,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             || !self.current_object_records_closed
             || !self.object_merge_closed
             || !self.current_ref_bindings_closed
+            || !self.transaction_receipt_closed
         {
             return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
         }
@@ -4730,6 +4859,45 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn only_business_transactions_require_a_new_receipt_root() {
+        let base = RawStoreRootPair {
+            offset: RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64,
+            digest: [0x41; 32],
+        };
+        let changed = RawStoreRootPair {
+            offset: base.offset() + RAW_STORE_PAGE_BYTES as u64,
+            digest: [0x42; 32],
+        };
+        for operation in [
+            RawStoreTransactionOperation::ObjectPut,
+            RawStoreTransactionOperation::RefCompareExchange,
+        ] {
+            assert!(!raw_store_receipt_relation_initially_closed(
+                operation, changed, base
+            ));
+            assert!(!raw_store_receipt_relation_initially_closed(
+                operation, base, base
+            ));
+        }
+        for operation in [
+            RawStoreTransactionOperation::Open,
+            RawStoreTransactionOperation::RecoverOpen,
+            RawStoreTransactionOperation::Close,
+            RawStoreTransactionOperation::Grow,
+            RawStoreTransactionOperation::CleanSegment,
+            RawStoreTransactionOperation::ReclaimSegment,
+        ] {
+            assert!(raw_store_receipt_relation_initially_closed(
+                operation, base, base
+            ));
+            assert!(!raw_store_receipt_relation_initially_closed(
+                operation, changed, base
+            ));
+        }
+    }
+
     #[test]
     fn reserved_prefix_requires_one_contiguous_complete_zero_observation() {
         let mut verifier = RawStoreReservedPrefixVerifier::new();
@@ -4853,6 +5021,29 @@ mod tests {
         entry[8..40].copy_from_slice(&ref_key);
         entry[40..72].copy_from_slice(&object_id);
         put_u64(&mut entry, 72, ref_sequence);
+        entry
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    fn receipt_entry(
+        domain_id: u64,
+        operation_id: u64,
+        request_digest: [u8; 32],
+        operation: RawStoreTransactionOperation,
+        provider_status: u32,
+        result0: u64,
+        result1: u64,
+        anchor_generation: u64,
+    ) -> [u8; 104] {
+        let mut entry = [0u8; 104];
+        put_u64(&mut entry, 0, domain_id);
+        put_u64(&mut entry, 8, operation_id);
+        entry[40..72].copy_from_slice(&request_digest);
+        put_u16(&mut entry, 72, operation as u16);
+        put_u32(&mut entry, 76, provider_status);
+        put_u64(&mut entry, 80, result0);
+        put_u64(&mut entry, 88, result1);
+        put_u64(&mut entry, 96, anchor_generation);
         entry
     }
 
@@ -6037,6 +6228,7 @@ mod tests {
         let object_tree_offset = base_allocation_offset + RAW_STORE_PAGE_BYTES as u64;
         let ref_tree_offset = object_tree_offset + RAW_STORE_PAGE_BYTES as u64;
         let transaction_offset = RAW_STORE_ARENA_OFFSET + 5 * RAW_STORE_PAGE_BYTES as u64;
+        let receipt_tree_offset = transaction_offset + RAW_STORE_PAGE_BYTES as u64;
         let object_header_offset = RAW_STORE_ARENA_OFFSET + 10 * RAW_STORE_PAGE_BYTES as u64;
 
         let mut current_headers = [[0u8; RAW_STORE_PAGE_BYTES]; SEGMENTS];
@@ -6060,7 +6252,7 @@ mod tests {
                 if index == 0 { 2 } else { 1 },
             );
             let (state, live, charged) = if index == 0 {
-                (RawStoreSegmentState::Active, 7, 8)
+                (RawStoreSegmentState::Active, 8, 9)
             } else {
                 (RawStoreSegmentState::Free, 0, 1)
             };
@@ -6117,6 +6309,22 @@ mod tests {
             None,
             &ref_entry(7, [0x41; 32], object_id, 1),
         );
+        let receipt_tree_page = tree_page_at(
+            RawStoreTreeKind::Receipt,
+            0,
+            receipt_tree_offset,
+            None,
+            &receipt_entry(
+                9,
+                7,
+                [0x52; 32],
+                RawStoreTransactionOperation::ObjectPut,
+                0,
+                3,
+                1,
+                3,
+            ),
+        );
 
         let current_allocation_root = RawStoreRootPair {
             offset: current_allocation_offset,
@@ -6134,6 +6342,10 @@ mod tests {
             offset: ref_tree_offset,
             digest: read_array(&ref_tree_page, RAW_STORE_PAGE_DIGEST_OFFSET),
         };
+        let receipt_root = RawStoreRootPair {
+            offset: receipt_tree_offset,
+            digest: read_array(&receipt_tree_page, RAW_STORE_PAGE_DIGEST_OFFSET),
+        };
         let write_set = [
             (
                 RAW_STORE_ARENA_OFFSET,
@@ -6144,6 +6356,7 @@ mod tests {
                 current_allocation_root.digest(),
             ),
             (object_root.offset(), object_root.digest()),
+            (receipt_root.offset(), receipt_root.digest()),
             (object_header_offset, object_header_digest),
             (
                 object_header_offset + RAW_STORE_PAGE_BYTES as u64,
@@ -6171,7 +6384,9 @@ mod tests {
             allocation_root_digest: current_allocation_root.digest(),
             object_root_offset: object_root.offset(),
             object_root_digest: object_root.digest(),
-            charged_bytes: 22 * RAW_STORE_PAGE_BYTES as u64,
+            receipt_root_offset: receipt_root.offset(),
+            receipt_root_digest: receipt_root.digest(),
+            charged_bytes: 23 * RAW_STORE_PAGE_BYTES as u64,
             ..base
         };
         let transaction_page = transaction_page(
@@ -6267,6 +6482,34 @@ mod tests {
         ledger.close_tree(ref_closure).unwrap();
         ledger.close_current_ref_bindings().unwrap();
 
+        let (walked_receipt, receipt_closure) =
+            walk_single_tree_page(RawStoreTreeKind::Receipt, &receipt_tree_page);
+        let receipt = walked_receipt.receipt_entry(0).unwrap();
+        assert_eq!(receipt.provider_status(), 0);
+        assert_eq!(receipt.result0(), 3);
+        assert_eq!(receipt.result1(), 1);
+        ledger.observe_tree_page(walked_receipt).unwrap();
+        assert_eq!(
+            ledger.observe_transaction_receipt(selected, receipt),
+            Err(RawStoreFormatError::PhysicalPageClaimMismatch)
+        );
+        ledger.close_tree(receipt_closure).unwrap();
+        let wrong_receipt = RawStoreWalkedReceiptEntry {
+            request_digest: [0x53; 32],
+            ..receipt
+        };
+        assert_eq!(
+            ledger.observe_transaction_receipt(selected, wrong_receipt),
+            Err(RawStoreFormatError::PhysicalPageClaimMismatch)
+        );
+        ledger
+            .observe_transaction_receipt(selected, receipt)
+            .unwrap();
+        assert_eq!(
+            ledger.observe_transaction_receipt(selected, receipt),
+            Err(RawStoreFormatError::PhysicalPageClaimMismatch)
+        );
+
         let mut verifier = RawStorePhysicalWriteSetVerifier::new(&ledger, selected).unwrap();
         let allocation_request = verifier.next_request().unwrap().unwrap();
         assert_eq!(allocation_request.offset(), current_allocation_offset);
@@ -6283,6 +6526,11 @@ mod tests {
         assert_eq!(object_tree_request.offset(), object_tree_offset);
         verifier
             .consume(object_tree_request, &object_tree_page)
+            .unwrap();
+        let receipt_tree_request = verifier.next_request().unwrap().unwrap();
+        assert_eq!(receipt_tree_request.offset(), receipt_tree_offset);
+        verifier
+            .consume(receipt_tree_request, &receipt_tree_page)
             .unwrap();
         let object_header_request = verifier.next_request().unwrap().unwrap();
         assert_eq!(object_header_request.offset(), object_header_offset);

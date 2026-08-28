@@ -3249,8 +3249,11 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   零推进，最终仍与selected transaction count/digest全等。第六切片已实现Ref/Object悬空关系：root-bound
   Ref entry逐项驱动current Object closure上的最多八层exact digest lookup，ledger按typed Ref key严格升序和
   actual leaf entry count拒绝悬空、跳过、重放与跨root fact，不建立全量反向索引。formatter generation 1可
-  完成physical-page closure；下一切片闭合Receipt/transaction exact关系，随后才把write-set closure和逐段
-  live exact联合成普通generation physical closure。
+  完成physical-page closure。第七切片已闭合Receipt/transaction exact关系：root-bound Receipt fact只能在
+  current tree关闭后与selected transaction的domain、operation id、request digest、business kind及current
+  anchor generation全等消费；系统事务只允许current/base Receipt root不变，provider结果语义不下沉到格式
+  core。下一切片只把write-set closure、全部关系门与逐段live/charge exact联合成普通generation physical
+  closure。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
