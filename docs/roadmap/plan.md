@@ -531,7 +531,12 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     return按provider-all -> resident-all -> owner-all；runtime只保留`BulkReserved <-> BulkPublished`，
     published fact与receipt绑定ordered ResidentPageId/GVA set digest、actual page count及exact operation，
     return重算并constant-time核对。mapping commit后execution lease继续作为move-only token留给outer gate。
-    下一步是IPC HandleTable/Invocation visibility联合门与provider-death/deadline recovery；在此之前formal bulk
+    对抗性复核又识别出terminal执行投影缺口：publication仍只允许owner-current；return必须同时覆盖
+    provider-current正常Reply、owner-current caller cancel与两侧inactive的deadline/provider-death/D90，且
+    三者共享同一mapping composite，禁止后台即时unmap旁路。M1每个Invocation最多一份ordinary bulk Buffer，
+    其余attachment仍走generic capability；bulk只允许有reply lifetime的Borrow/Move，Send与Delegate类拒绝。
+    下一步先把该三态return lease生产化，再拆IPC Invoke的effect-free prepare/不可失败visibility尾段并接入
+    provider-death/deadline recovery；在此之前formal bulk
     attachment继续fail closed，不能把独立mapping closure解释为生产数据面已开放。
 - **Depends on**：CORE-1、ABI-4。
 - **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、`docs/architecture/kernel/ipc.md` §2.16.3/6、`docs/architecture/kernel/time-and-entropy.md` §2.23.1 / D69/D70/D82/D83/D109。

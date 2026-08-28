@@ -1559,6 +1559,13 @@ return 路径也先预检 journal，提交 mapping closure，最后才发布 han
 只能由 lifecycle/VM gate 在逐页核对与 exact-hart shootdown 后形成，不能由普通 kernel 调用点、wire
 字段或 Buffer bytes 构造。
 
+return 的 mapping 顺序不因终止原因改变。正常 Reply 由 provider-current trap 执行，caller cancel 可由
+owner-current trap 执行，deadline/provider death/D90 只有在 owner/provider 两侧都 inactive 时才能从
+kernel quiescent gate 执行；三者都复用同一 provider-unmap/resident-return/owner-restore composite。
+SYSTEM MM、PM 或调用 payload不能自报 current side/hart 或 quiescent，也不能以“terminal 必须尽快清理”
+为理由绕过 active/resident-hart 检查。SMP 下条件不满足时进入 scheduler rendezvous，不能在仍运行的
+AddressSpace 背后顺序改 PTE。
+
 grant epoch 不是 PTE revoke receipt。Buffer custody journal 已进入 `Published/Returning/Restored` 后，普通 Buffer
 revocation 入口不得单独成功；它必须让 terminal/D90 composite 先进入 Closing，撤销 provider mapping并
 完成 shootdown。只有 `CallerOwned` 或尚未产生 mapping effect 的 `Prepared` 可以独立推进 grant epoch；

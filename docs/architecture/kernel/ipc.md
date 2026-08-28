@@ -1015,8 +1015,12 @@ RW ceiling 也只能发布 RO PTE，WriteTransferred 则要求 ceiling 与 owner
 这里还有一条独立于 TLB shootdown 的执行可见性约束：多页 owner/provider PTE 不能在任一侧仍可
 执行时顺序提交。outer gate 在首个 PTE effect 前必须取得
 [`address-space-and-memory.md` §2.10.3](address-space-and-memory.md) 定义的双 AddressSpace
-mutation lease。M1 publication 要求 owner 只在 current trap hart active、provider 完全 inactive；
-return 对称要求 provider 是 current trap hart、owner inactive。lease
+mutation lease。M1 publication 要求 owner 只在 current trap hart active、provider 完全 inactive。
+正常 Reply 的 return 要求 provider 是 current trap hart、owner inactive；caller cancel 则允许 owner 是
+current trap hart、provider inactive；deadline、provider death、D90 等 kernel terminal cleanup 只有在两侧
+都 inactive 时才能使用 quiescent 入口。三种 return 投影都必须由 scheduler/lifecycle 当前事实派生，不能
+来自 descriptor 或调用 payload；当前执行者属于第三个 AddressSpace、或任一 peer 仍在其它 hart active，
+都必须在首个 PTE effect 前返回 `WouldBlock` 并等待同一 scheduler rendezvous。lease
 存续期间禁止两侧调度切入/切出、fault/mapping、device projection 和 D90。只有 provider 全窗口、
 Buffer custody journal、target handle 与 Invocation visibility 已在同一不可失败尾段发布，才释放
 lease。这样 provider 即使最终得到多页窗口，也不存在“先观察第一页，再等待其余页”的提前可见
@@ -1038,10 +1042,19 @@ operation sequence、mode 与 mapping generations；return 必须重算同一 do
 death、deadline 或 D90 进入同一 mapping cleanup/quarantine composite；只有 `CallerOwned/Prepared`
 尚无 provider PTE effect，才允许单独推进 epoch，且 Prepared publication 会因 stamp 漂移在改 PTE 前失败。
 
+Reply、cancel、deadline、provider death 和 D90 共享完全相同的
+provider-all -> resident-all -> owner-all mapping return；差异仅在上述受信 execution projection，不能
+为“后台清理”保留一条不检查 active/resident hart 的即时 unmap 旁路。
+
 这不是新增 `BufferFactory`、`SharedMutable` 或第二套 IPC。纯控制 Buffer 没有 MemoryObject mapping，
 继续走现有 retain/release；DmaWindow Buffer 由 Device/DMA teardown 管理，不得进入普通 bulk custody。
 generic capability 算法仍负责 handle reservation，production IPC outer gate 只在对象 kind 为 MM-backed
-bulk Buffer 时联合调用这一份 custody authority。没有这条联合门时，Endpoint policy 即使允许
+bulk Buffer 时联合调用这一份 custody authority。一个 Invocation 最多携带一份 ordinary MM-backed bulk
+Buffer；其余 attachment 仍可为普通 control/capability 对象。大块 scatter/gather 必须由一个多页 Buffer
+window 或 stream/ring 表达，不能为同一 Invocation 叠加多份 AddressSpace lease。该限制是 operation-policy
+和 M1 resource profile，不缩小 Native ABI 的八 attachment 编码空间。bulk 只允许有 reply lifetime 的
+Invoke：`Borrow -> ReadBorrowed`、`Move -> WriteTransferred`；Send 与 Delegate/DelegateExact 在任何
+handle/custody/PTE effect 前拒绝。没有这条联合门时，Endpoint policy 即使允许
 Buffer attachment，也必须在任何 handle/PTE effect 前返回 `UnsupportedOperation`。
 
 控制面 descriptor 使用 Buffer 的不可变 snapshot 形态。当前内核机制中的
