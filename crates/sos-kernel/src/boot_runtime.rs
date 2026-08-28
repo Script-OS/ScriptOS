@@ -35,13 +35,14 @@ use crate::{
         BootResidentMaterializationReceipt, DeviceGatewayOperationAuthority,
     },
     boot_layout::{
-        prepare_boot_root_layout, BootLayoutEntropySource, BootLayoutPolicy, BootRootLayoutError,
+        prepare_boot_root_layout, BootLayoutDomain, BootLayoutEntropyDecision,
+        BootLayoutEntropyError, BootLayoutEntropySource, BootLayoutPolicy, BootRootLayoutError,
     },
     boot_machine_facets::BootMachineFacetAuthority,
     boot_materializer::{
         validate_production_resident_budget, BootMaterializerError, BootMaterializerStartError,
-        BootMemoryImportGateway, BootMonotonicSource, BootResidentGateway, BootRootMaterializer,
-        PreparedBootMemoryImport,
+        BootMemoryImportGateway, BootMonotonicError, BootMonotonicSource, BootResidentGateway,
+        BootRootMaterializer, PreparedBootMemoryImport,
     },
     boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase},
     boot_private_handoff::{
@@ -69,6 +70,71 @@ use crate::{
     objects::ObjectAuthority,
     wait::WaitCore,
 };
+
+/// Production bootstrap layout policy when no SYSTEM entropy provider exists yet.
+///
+/// This is an explicit machine state, not a fallback after an approved source failed. The layout
+/// core still domain-separates every generation/root/AddressSpace placement; it records entropy
+/// quality zero until a later boot revision can present an approved source before SYSTEM roots
+/// are materialized.
+#[derive(Clone, Copy, Debug, Default)]
+struct ProductionDegradedBootEntropy;
+
+impl BootLayoutEntropySource for ProductionDegradedBootEntropy {
+    fn decide(
+        &mut self,
+        _domain: BootLayoutDomain,
+    ) -> Result<BootLayoutEntropyDecision, BootLayoutEntropyError> {
+        Ok(BootLayoutEntropyDecision::DegradedNoEntropy)
+    }
+}
+
+/// Exact BootMonotonic view for one live materialization transaction.
+///
+/// `ClockEpoch` is derived from the transaction's InventoryBound receipt; callers cannot supply
+/// it. On RISC-V, ticks come directly from the machine counter view granted to the formal VS. A
+/// host build deliberately reports `Unavailable` rather than manufacturing production time.
+struct ProductionBootMonotonicSource {
+    clock_epoch: u32,
+}
+
+impl ProductionBootMonotonicSource {
+    fn from_materialization(
+        transaction: &BootGenerationMaterialization<'_, '_>,
+    ) -> Result<Self, KernelStatus> {
+        let clock_epoch = transaction
+            .boot_clock_epoch()
+            .map_err(|_| KernelStatus::WrongState)?;
+        if clock_epoch == 0 {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(Self { clock_epoch })
+    }
+}
+
+impl BootMonotonicSource for ProductionBootMonotonicSource {
+    fn snapshot(&mut self) -> Result<Deadline, BootMonotonicError> {
+        #[cfg(target_arch = "riscv64")]
+        {
+            let ticks: usize;
+            // SAFETY: InventoryBound proves the current formal workspace/generation and HiveBase
+            // grants hcounteren.TM to this VS. `rdtime` reads no caller-selected memory or device.
+            unsafe {
+                core::arch::asm!(
+                    "rdtime {ticks}",
+                    ticks = out(reg) ticks,
+                    options(nomem, nostack, preserves_flags)
+                );
+            }
+            Ok(Deadline::new(ticks as u64, self.clock_epoch))
+        }
+        #[cfg(not(target_arch = "riscv64"))]
+        {
+            let _ = self.clock_epoch;
+            Err(BootMonotonicError::Unavailable)
+        }
+    }
+}
 
 /// Final static storage for the one resident-page mechanism owner of this kernel incarnation.
 ///
@@ -323,15 +389,110 @@ impl ProductionBootGenerationState {
         Ok(transaction)
     }
 
-    /// Drive the published materializer from InventoryBound through resident-set commit.
+    /// Drive the published materializer from InventoryBound through resident-set commit using
+    /// only the generation-owned resident exchange, exact InventoryBound clock epoch and explicit
+    /// pre-Entropy-service degraded layout mode.
     ///
-    /// Layout/capacity, object mint, backing/content, launch drafts and initial-handle staging are
-    /// existing materializer methods. This is the production-shaped composite, but it remains
-    /// unreachable from the formal boot entry; the caller-supplied gateway/entropy/clock seams exist
-    /// only to prove the closed loop without claiming real machine authority. Frozen inventory is a
-    /// later HiveBase terminal on the same ledger and is not performed here.
+    /// Frozen inventory is a later HiveBase terminal on the same ledger and is not performed here.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn commit_production_residents<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const PUBLICATION_PERMITS: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        transaction: &mut BootGenerationMaterialization<'_, '_>,
+        resident: &mut ProductionResidentPageState,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        memory_control: &mut MemoryControlAuthority,
+        devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        layout_policy: BootLayoutPolicy,
+    ) -> Result<BootResidentMaterializationReceipt, KernelStatus> {
+        if !self.initialized {
+            return Err(KernelStatus::WrongState);
+        }
+        let mut entropy = ProductionDegradedBootEntropy;
+        let mut clock = ProductionBootMonotonicSource::from_materialization(transaction)?;
+        let pages = resident.authority_mut()?;
+        // SAFETY: `initialized` publishes the materializer and resident gateway together only
+        // after both have been initialized in their final fields.
+        let materializer = unsafe { self.materializer.assume_init_mut() };
+        let gateway = unsafe { self.resident_gateway.assume_init_mut() };
+        reserve_and_materialize_roots(
+            materializer,
+            transaction,
+            lifecycle,
+            pages,
+            layout_policy,
+            &mut entropy,
+            &mut clock,
+            gateway,
+        )?;
+        materializer
+            .prepare_initial_handle_producers(
+                transaction,
+                lifecycle,
+                endpoints,
+                publication_permits,
+                &mut self.handoff,
+                memory_control,
+                &mut self.machine_facets,
+                devices,
+            )
+            .map_err(materializer_status)?;
+        materializer
+            .stage_prepared_initial_handles(
+                lifecycle,
+                endpoints,
+                publication_permits,
+                &mut self.handoff,
+                memory_control,
+                &mut self.machine_facets,
+                devices,
+            )
+            .map_err(materializer_status)?;
+        materializer
+            .commit_resident_receipts(transaction)
+            .map_err(materializer_status)
+    }
+
+    /// Host-only mechanism seam for fault injection. Production callers must use
+    /// [`Self::commit_production_residents`] and cannot replace the resident exchange, entropy
+    /// decision or BootMonotonic source.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_production_residents_with_sources<
         const PROCESSES: usize,
         const THREADS: usize,
         const PERMITS: usize,
@@ -1531,5 +1692,37 @@ fn materializer_status(error: BootMaterializerError) -> KernelStatus {
         BootMaterializerError::ClockUnavailable => KernelStatus::ProviderDead,
         BootMaterializerError::AuthorityRejected(status) => status,
         BootMaterializerError::LedgerRejected(_) => KernelStatus::OperationDenied,
+    }
+}
+
+#[cfg(test)]
+mod production_source_tests {
+    use super::*;
+
+    #[test]
+    fn production_boot_entropy_is_explicitly_degraded() {
+        let mut source = ProductionDegradedBootEntropy;
+        let decision = source
+            .decide(BootLayoutDomain {
+                bundle_digest: [0x11; 32],
+                generation: BootGenerationId::new(1).unwrap(),
+                root_index: 0,
+                role: crate::lifecycle::RootRoleId::new(1).unwrap(),
+                root_image_plan_digest: [0x22; 32],
+                address_space: AddressSpaceId::new(0, 1).unwrap(),
+                layout_generation: 1,
+            })
+            .unwrap();
+        assert!(matches!(
+            decision,
+            BootLayoutEntropyDecision::DegradedNoEntropy
+        ));
+    }
+
+    #[cfg(not(target_arch = "riscv64"))]
+    #[test]
+    fn production_boot_clock_never_synthesizes_host_time() {
+        let mut source = ProductionBootMonotonicSource { clock_epoch: 1 };
+        assert_eq!(source.snapshot(), Err(BootMonotonicError::Unavailable));
     }
 }

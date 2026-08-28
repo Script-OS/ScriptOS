@@ -2455,8 +2455,12 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 - **Progress（2026-08-27，production resident commit + Frozen）**：`commit_production_residents`
   在已发布 materializer 上按 canonical 顺序走完 lifecycle/page capacity、object mint、backing/content、
   launch draft 与 initial-handle staging，再 `commit_resident_receipts` 把 ledger 推到
-  `SourceReleasePending`。resident gateway/layout entropy/clock 由调用方注入，host 使用 fixture，
-  不把 production HiveBase backing 或 VU Clock 提前开放。`freeze_production_inventory` 是唯一
+  `SourceReleasePending`。2026-08-28 已收紧生产入口：resident exchange只能取同一
+  `ProductionBootGenerationState` 中与materializer一起原地发布的owner；boot layout显式固定为
+  pre-Entropy-service `DegradedNoEntropy`；ClockEpoch只能从exact InventoryBound的durable boot attempt
+  checked-u32导出，ticks读取HiveBase已授权给formal VS的machine counter view。可替换
+  gateway/entropy/clock的版本只在host test编译，不能被生产orchestrator调用，也不把VU Clock提前开放。
+  `freeze_production_inventory` 是唯一
   Bound→Frozen 客户端，只消费 ledger 已提交的 resident-set digest。host 证据覆盖成功进入
   `RootsMaterialized`、未发布 materializer 拒绝 commit、无 resident set 拒绝 Frozen。未接线
   `formal-c3`。Device trap/PLIC 继续关闭。
@@ -2573,8 +2577,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   begin/bind/resident/PM/MM/post-MM/Device composite 均已通过 host closed loop，但全仓 caller 审计只发现
   `boot_generation.rs` 测试调用；它们尚不是 `formal-c3` 或 legacy NORMAL 的可达 producer。进度文字中的
   “production”只表示输入、身份与事务形状按最终生产契约构造，不表示运行时已接线。正式接线必须同时
-  消除 caller-injected fixture gateway/entropy/clock/control page，改从唯一 runtime owner 与真实 machine
-  facet取得，不能逐项开放或用假 global/占位 page 过渡。
+  从唯一runtime owner与真实machine facet取得所有authority，不能逐项开放或用假global/占位page过渡。
+  resident commit的caller-injected gateway/entropy/clock已按上一条收口；尚未完成的是让raw entry从唯一
+  production owner推进begin/bind/resident/PM/MM全链，以及在首个post-MM Device root StartCommit中随
+  generation owner一并安装真实pre-bound DMA control page。二者完成前仍保持fail closed。
 - **Progress（2026-08-27，formal BootMonotonic internal source）**：M1固定
   `ClockEpoch = checked_u32(durable boot_attempt)`，复用HiveBase已经通过boot-control WRITE+FLUSH提交的
   machine-generation序列，不新增clock counter、SBI function或wire字段。`u32::MAX`是最后可启动attempt；

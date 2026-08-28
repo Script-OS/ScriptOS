@@ -9818,7 +9818,7 @@ mod tests {
         };
         let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
         assert_eq!(
-            unpublished.commit_production_residents(
+            unpublished.commit_production_residents_with_sources(
                 &mut transaction,
                 &mut resident,
                 lifecycle.as_mut(),
@@ -9878,7 +9878,7 @@ mod tests {
         };
         let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
         let receipt = boot
-            .commit_production_residents(
+            .commit_production_residents_with_sources(
                 &mut transaction,
                 &mut resident,
                 lifecycle.as_mut(),
@@ -9946,7 +9946,7 @@ mod tests {
         };
         {
             let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
-            boot.commit_production_residents(
+            boot.commit_production_residents_with_sources(
                 &mut transaction,
                 &mut resident,
                 lifecycle.as_mut(),
@@ -10041,7 +10041,7 @@ mod tests {
         };
         {
             let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
-            boot.commit_production_residents(
+            boot.commit_production_residents_with_sources(
                 &mut transaction,
                 &mut resident,
                 lifecycle.as_mut(),
@@ -10104,7 +10104,7 @@ mod tests {
         };
         {
             let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
-            boot.commit_production_residents(
+            boot.commit_production_residents_with_sources(
                 &mut transaction,
                 &mut resident,
                 lifecycle.as_mut(),

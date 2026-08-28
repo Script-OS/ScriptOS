@@ -1151,6 +1151,16 @@ AddressSpace 原子推进为上述不可见 lifecycle draft；clock unavailable�
 `StartFailed` D90 和 authority close，全部成功后才允许 seal/live page cleanup；D90 completion
 重放是 exact-idempotent，不能重复释放 Process/Thread/Permit。
 
+生产 resident 提交入口不能把 backing gateway、layout entropy decision 或 BootMonotonic
+作为调用参数暴露给 orchestrator。当前唯一 production-shaped 入口固定使用同一
+`ProductionBootGenerationState` 中随 materializer 一起原地发布的 resident exchange；在 SYSTEM
+Entropy Service 尚未存在的 boot phase，它由入口主动选择并记录 `DegradedNoEntropy`，而不是先尝试
+某个 approved source、失败后静默降级。`ClockEpoch` 只从 exact `InventoryBound` 的 durable
+`boot_attempt` 做 checked-u32 投影，ticks 只读 HiveBase 已向该 formal VS 授权的 machine counter
+view；host 不能合成 production time。可替换 gateway/entropy/clock 的通用入口只在 host test
+编译，用于 fault injection，不构成另一条生产 authority。这个闭包目前仍未被 `formal-c3` raw
+entry 调用，因此它证明的是生产调用面的权威收束，不代表完整 BootServiceSet 已经可启动。
+
 当前 materializer 已把 signed InitialHandlePlan 通过 typed producer graph staging 到每个 exact
 unpublished Process table，并由唯一 trusted receipt bridge 对 object registry、每条 live
 MappingRecord、每页 resident identity/GPA authority fact、backing/content operation、content
