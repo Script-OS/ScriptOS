@@ -13,12 +13,14 @@ use shared::boot_kernel::{
     KernelBootstrapPlacementProfile, KernelBootstrapPlacementWindow, KernelDeviceApertureProfile,
 };
 use shared::boot_policy::{
-    MachineDevicePolicyProfile, MachineEndpointPolicyProfile, MachineFacetPolicyProfile,
-    MachineHandlePublicationProfile, MachineInitialHandlePolicy,
+    MachineDevicePolicyProfile, MachineDriverDmaWindowProfile, MachineEndpointPolicyProfile,
+    MachineFacetPolicyProfile, MachineHandlePublicationProfile, MachineInitialHandlePolicy,
 };
-use shared::boot_root::{BootHandleSourceKind, InitialHandleIntent, NO_ROOT_INDEX};
+use shared::boot_root::{
+    BootHandleSourceKind, InitialHandleIntent, MAX_ROOT_IMAGE_MAPPINGS, NO_ROOT_INDEX,
+};
 use shared::boot_slot::TrustedBootKey;
-use shared::device_gateway::{DeviceClass, DmaIsolation};
+use shared::device_gateway::{DeviceClass, DmaDirection, DmaIsolation, PinnedDmaKind};
 use shared::invocation_policy::{
     InvocationAttachmentPolicyProfile, InvocationBudgetProfile, InvocationCallKind,
     InvocationPolicyDecisionProfile, InvocationPolicyRuleProfile, InvocationTransferModeSet,
@@ -79,6 +81,9 @@ pub const BLOCK_DRIVER_BOOT_CLOCK_OPERATION_BUDGET: u64 = 1;
 pub const BLOCK_DRIVER_DEVICE_OPERATION_BUDGET: u64 = 1;
 pub const BLOCK_DRIVER_MEMORY_CLIENT_OPERATION_BUDGET: u64 = 1;
 pub const BLOCK_DRIVER_DEVICE_ACTIVATION_POLICY_REVISION: u64 = 1;
+pub const BLOCK_DRIVER_DMA_BUFFER_OPERATION_BUDGET: u64 = 1;
+pub const BLOCK_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS: u64 =
+    SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS;
 
 pub const MM_DRIVER_MEMORY_INVOCATION_POLICY_ID: u64 = 0x534f_534d_4452_5001;
 pub const MM_DRIVER_MEMORY_TRAMPOLINE_ID: u64 = 0x534f_534d_4452_5401;
@@ -378,6 +383,26 @@ pub fn block_driver_initial_handle_policies(
             activation_policy_revision: BLOCK_DRIVER_DEVICE_ACTIVATION_POLICY_REVISION,
         });
     Some(handles)
+}
+
+/// Derive the machine-owned DMA approval from the mapping index proven by the root ELF producer.
+/// The caller still has to bind this profile to the exact root/package/plan in the complete
+/// BootServiceSet policy; this value alone is not authority.
+pub const fn block_driver_dma_window_profile(
+    mapping_index: u32,
+) -> Option<MachineDriverDmaWindowProfile> {
+    if mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32 {
+        return None;
+    }
+    Some(MachineDriverDmaWindowProfile {
+        profile_key: shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY,
+        mapping_index,
+        page_count: shared::system_boot::BLOCK_DRIVER_DMA_PAGE_COUNT,
+        kind: PinnedDmaKind::DriverPrivateBounce,
+        allowed_direction: DmaDirection::Bidirectional,
+        buffer_operation_budget: BLOCK_DRIVER_DMA_BUFFER_OPERATION_BUDGET,
+        buffer_deadline_window_ticks: BLOCK_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS,
+    })
 }
 
 /// Complete machine-owned half of the five exact `mm-v3` initial grants. The caller must pass the

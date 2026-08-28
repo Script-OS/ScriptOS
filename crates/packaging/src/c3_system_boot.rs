@@ -349,6 +349,29 @@ mod tests {
             artifact.machine_handles[BLOCK_DRIVER_MEMORY_ENDPOINT_SLOT as usize].publication,
             MachineHandlePublicationProfile::None
         );
+
+        let dma = qemu_virt_m1_c3::block_driver_dma_window_profile(3).unwrap();
+        assert_eq!(dma.mapping_index, 3);
+        assert_eq!(
+            dma.page_count,
+            shared::system_boot::BLOCK_DRIVER_DMA_PAGE_COUNT
+        );
+        assert_eq!(
+            dma.profile_key,
+            shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY
+        );
+        assert_eq!(
+            dma.kind,
+            shared::device_gateway::PinnedDmaKind::DriverPrivateBounce
+        );
+        assert_eq!(
+            dma.allowed_direction,
+            shared::device_gateway::DmaDirection::Bidirectional
+        );
+        assert!(qemu_virt_m1_c3::block_driver_dma_window_profile(
+            shared::boot_root::MAX_ROOT_IMAGE_MAPPINGS as u32
+        )
+        .is_none());
     }
 
     #[test]

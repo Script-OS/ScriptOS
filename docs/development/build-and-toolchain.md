@@ -54,10 +54,14 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
   [--dependency-binding <slot:64-hex>]...`。root contract来自shared
   canonical vocabulary，不接受外部Entry/Ready digest；producer从raw ELF、canonical Native runtime
   semantic profile与严格递增的exact dependency slot bindings派生PackageRevision；实际构建契约只进入
-  detached、signed provenance。当前实现的第一个契约是
-  `pm-v1`，第二个是`mm-v3`；旧`mm-v2`不会被parser接受。`scriptos-pm` 与 `scriptos-mm` 都是 relocation-free、zero-entry
+  detached、signed provenance。当前selector为`pm-v1`、`mm-v3`与`block-v1`；旧`mm-v2`不会被parser接受。
+  `block-v1`额外要求由`crates/runtime-native/driver-linker.ld`声明的唯一8KiB、无file bytes、RW+NX
+  `PT_LOAD`，且全局绝对符号`__scriptos_driver_dma_start`必须恰好等于该mapping起点；producer据此导出
+  `driver_dma_mapping_index`，拒绝缺失、尺寸漂移或第二个同形mapping。这个符号只服务离线构建，不进入
+  StartupData或运行时ABI。`scriptos-pm` 与 `scriptos-mm` 都是 relocation-free、zero-entry
   ET_DYN；MM 的最大 closed-world import stream 直接形成其 BootWired `.bss` capacity，不依赖 heap。
-  两者目前只形成真实 SYSTEM package/root artifacts；closed-world root roster 未闭合前不进 machine
+  PM与MM目前只形成真实 SYSTEM package/root artifacts；block selector/linker admission已经闭合，但真实
+  block binary与package尚未形成。closed-world root roster 未闭合前不进 machine
   manifest，也不把固定的十个 root、A/B workspace 或某个测试拓扑写成实现前提。
   三个输出均使用`create_new + sync_all`且写失败会
   删除本次已创建的前序输出，不覆盖既有文件。三个任意路径不存在跨文件系统事务，因此这只是

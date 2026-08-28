@@ -86,8 +86,9 @@ BootGeneration begin/bind/materialize/PM-first/MM/post-MM/Device 的 production-
 与 host closed loop 已经形成；但本轮审计确认这些新增 composite 在全仓仍只有 host test caller，
 `formal-c3` 仍在建立 bootstrap fact 与 Empty runtime owner 后 fail closed，首次 MM Ready、Device trap、PLIC/VSEIP、
 真实 resident/device private gateway 与 driver Ready 均未接线。第三个root的五项InitialHandlePlan、
-machine Endpoint/Clock/Device publication policy与typed Device Wait client现已形成host artifact，但真实
-block ELF、专用DMA mapping/profile、queue主循环和production route仍不存在。因此当前证据只能证明正式路径所需的
+machine Endpoint/Clock/Device publication policy与typed Device Wait client现已形成host artifact；
+`block-v1` producer admission、driver linker专用DMA PT_LOAD和producer-derived mapping index/profile构造也
+已经闭合，但真实block binary、queue主循环和production route仍不存在。因此当前证据只能证明正式路径所需的
 状态机、原子顺序和所有权组合能够闭合，不能写成“正式 BootGeneration producer 已运行”或
 “第三个 root 已可用”。
 
@@ -2901,10 +2902,17 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   输入生成canonical InitialHandlePlan及plan-digest-bound publication profiles。shared ReadyContract同时
   绑定provider/client rights与时限、Device/Clock、queue size 8、4096-byte传输和2页profile-key-1
   `DriverPrivateBounce/Bidirectional`约束；runtime-native新增只接受Device exact readiness mask的typed
-  Wait结果，interrupt ack仍重呈同一Device+sequence。本切片没有虚构DMA `mapping_index`：它必须由真实
-  block ELF的独占Wired/zero/private PT_LOAD经root producer派生后才能进入driver DMA profile。当前仍无
-  block binary、linker segment、queue/interrupt/DMA主循环、完整root package或formal route，因而不改变
-  C3 production reachability，也不得用这份host artifact提交Ready。
+  Wait结果，interrupt ack仍重呈同一Device+sequence。本切片没有虚构DMA `mapping_index`；随后完成的
+  ELF/DMA producer gate已经提供唯一派生机制，但当前仍无block binary、queue/interrupt/DMA主循环、完整
+  root package或formal route，因而不改变C3 production reachability，也不得用这份host artifact提交Ready。
+- **Progress（2026-08-28，C3 block ELF/DMA producer gate）**：SYSTEM root producer新增唯一`block-v1`
+  selector并绑定既定Entry/Ready contract；driver专用linker以独立PHDR生成exact 8KiB、zero-file-byte、
+  RW+NX `PT_LOAD`，并用全局absolute `__scriptos_driver_dma_start`标出起点。root admission只有在该marker
+  恰好命中唯一同形mapping时才导出`driver_dma_mapping_index`，缺symbol、错误页数、与普通bss合并或第二个
+  同形mapping均fail closed。QEMU C3 machine source只以这个producer结果构造profile-key-1、2页、
+  DriverPrivateBounce/Bidirectional且有限Buffer grant的profile；最终BootGeneration verifier仍会再次把它
+  与签名plan交叉核验。当前没有真实block binary、queue/interrupt主循环、完整root package或formal route，
+  因而本切片不发布Ready，也不改变production reachability。
 - **Decision（2026-08-27，Native DMA/interrupt最小对象集）**：不新增DmaHandle、InterruptHandle或第二套
   event core。Device v1追加`BindDma=3`与`AcknowledgeInterrupt=4`；Bind只接受exact 40-byte control
   descriptor，其中的local BufferHandle必须解析为SYSTEM MM已经完成live pin且授予`Buffer.BindDma`的

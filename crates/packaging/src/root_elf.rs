@@ -21,18 +21,24 @@ use crate::{
     elf_page_template::{build_rv64_pic_page_template, ElfPageTemplateError},
 };
 
+const DRIVER_DMA_START_SYMBOL: &[u8] = b"__scriptos_driver_dma_start";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RootElfBuildPolicy {
     pub root_image_bytes_object: u32,
     pub stack_bytes: u64,
     pub package_revision_digest: [u8; 32],
     pub entry_contract: EntryContractId,
+    /// Require one dedicated zero-file-byte RW+NX load mapping of this many pages.
+    pub driver_dma_page_count: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RootElfArtifact {
     pub plan: Vec<u8>,
     pub image: Vec<u8>,
+    /// Build-time evidence only. The signed plan remains the runtime authority.
+    pub driver_dma_mapping_index: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +55,7 @@ pub enum RootElfBuildError {
     InvalidSegment,
     SegmentOverlap,
     InvalidEntry,
+    InvalidDriverDmaWindow,
     SizeOverflow,
     Plan(BootRootEncodeError),
 }
@@ -89,13 +96,50 @@ pub fn build_root_elf_artifact(
     {
         return Err(RootElfBuildError::InvalidPolicy);
     }
-    let template = build_rv64_pic_page_template(elf, None)?;
+    let driver_dma_symbol = policy
+        .driver_dma_page_count
+        .map(|_| DRIVER_DMA_START_SYMBOL);
+    let template = build_rv64_pic_page_template(elf, driver_dma_symbol)?;
     if !template.has_non_executable_stack_declaration {
         return Err(RootElfBuildError::UnsupportedProgramHeader);
     }
     if template.mappings.len().checked_add(2) > Some(MAX_ROOT_IMAGE_MAPPINGS) {
         return Err(RootElfBuildError::InvalidPolicy);
     }
+    let driver_dma_mapping_index = match policy.driver_dma_page_count {
+        None => None,
+        Some(page_count) => {
+            let expected_bytes = u64::from(page_count)
+                .checked_mul(ROOT_PAGE_BYTES)
+                .filter(|bytes| *bytes != 0)
+                .ok_or(RootElfBuildError::InvalidPolicy)?;
+            let declared_start = template
+                .required_absolute_symbol
+                .ok_or(RootElfBuildError::InvalidDriverDmaWindow)?;
+            let mut exact_mapping = None;
+            for (index, mapping) in template.mappings.iter().enumerate() {
+                let has_dma_shape = mapping.source_offset == 0
+                    && mapping.source_bytes == 0
+                    && mapping.read
+                    && mapping.write
+                    && !mapping.execute
+                    && mapping.memory_bytes == expected_bytes
+                    && mapping.alignment >= ROOT_PAGE_BYTES;
+                if has_dma_shape {
+                    if exact_mapping.replace(index).is_some() {
+                        return Err(RootElfBuildError::InvalidDriverDmaWindow);
+                    }
+                }
+            }
+            let index = exact_mapping.ok_or(RootElfBuildError::InvalidDriverDmaWindow)?;
+            if template.mappings[index].relative_offset != declared_start
+                || index == template.entry_mapping_index
+            {
+                return Err(RootElfBuildError::InvalidDriverDmaWindow);
+            }
+            Some(u32::try_from(index).map_err(|_| RootElfBuildError::SizeOverflow)?)
+        }
+    };
 
     let mut mappings: Vec<_> = template
         .mappings
@@ -192,7 +236,11 @@ pub fn build_root_elf_artifact(
     view.validate_image_bytes(policy.root_image_bytes_object, &image)
         .map_err(|error| RootElfBuildError::Plan(BootRootEncodeError::Decode(error)))?;
 
-    Ok(RootElfArtifact { plan, image })
+    Ok(RootElfArtifact {
+        plan,
+        image,
+        driver_dma_mapping_index,
+    })
 }
 
 #[cfg(test)]
@@ -236,6 +284,7 @@ mod tests {
             stack_bytes: 64 * 1024,
             package_revision_digest: [0xA5; 32],
             entry_contract: EntryContractId::new([0xC3; 16]).unwrap(),
+            driver_dma_page_count: None,
         }
     }
 
@@ -317,6 +366,109 @@ mod tests {
             build_root_elf_artifact(&fixture_elf(), invalid).unwrap_err(),
             RootElfBuildError::InvalidPolicy
         );
+    }
+
+    #[test]
+    fn driver_dma_mapping_requires_the_unique_declared_zeroed_load() {
+        let mut driver_policy = policy();
+        driver_policy.driver_dma_page_count = Some(2);
+        let elf = driver_fixture_elf();
+        let artifact = build_root_elf_artifact(&elf, driver_policy).unwrap();
+        assert_eq!(artifact.driver_dma_mapping_index, Some(3));
+        let plan = RootImagePlanView::parse(&artifact.plan).unwrap();
+        let dma = plan.mapping(3).unwrap();
+        assert_eq!(dma.kind, RootImageMappingKind::ZeroedPrivate);
+        assert!(dma.permissions.read());
+        assert!(dma.permissions.write());
+        assert!(!dma.permissions.execute());
+        assert_eq!(dma.memory_bytes, 2 * ROOT_PAGE_BYTES);
+
+        let mut wrong_size = driver_policy;
+        wrong_size.driver_dma_page_count = Some(1);
+        assert_eq!(
+            build_root_elf_artifact(&elf, wrong_size).unwrap_err(),
+            RootElfBuildError::InvalidDriverDmaWindow
+        );
+        assert_eq!(
+            build_root_elf_artifact(&fixture_elf(), driver_policy).unwrap_err(),
+            RootElfBuildError::InvalidDriverDmaWindow
+        );
+    }
+
+    fn driver_fixture_elf() -> Vec<u8> {
+        let mut elf = vec![0u8; 0x3200];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2;
+        elf[5] = 1;
+        elf[6] = 1;
+        put_u16(&mut elf, 16, 3);
+        put_u16(&mut elf, 18, 243);
+        put_u32(&mut elf, 20, 1);
+        put_u64(&mut elf, 24, 0);
+        put_u64(&mut elf, 32, ELF_HEADER_BYTES as u64);
+        put_u64(&mut elf, 40, 0x3000);
+        put_u32(&mut elf, 48, 1);
+        put_u16(&mut elf, 52, ELF_HEADER_BYTES as u16);
+        put_u16(&mut elf, 54, PROGRAM_HEADER_BYTES as u16);
+        put_u16(&mut elf, 56, 5);
+        put_u16(&mut elf, 58, 64);
+        put_u16(&mut elf, 60, 4);
+        put_u16(&mut elf, 62, 3);
+        program_header(&mut elf, 0, PT_LOAD, PF_R | PF_X, 0x1000, 0, 4096, 4096);
+        program_header(&mut elf, 1, PT_LOAD, PF_R, 0x2000, 0x1000, 4096, 4096);
+        program_header(&mut elf, 2, PT_LOAD, PF_R | PF_W, 0x3000, 0x2000, 0, 4096);
+        program_header(&mut elf, 3, PT_LOAD, PF_R | PF_W, 0, 0x3000, 0, 8192);
+        program_header(&mut elf, 4, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0);
+        elf[0x1000..0x2000].fill(0x13);
+        elf[0x2000..0x3000].fill(0x24);
+
+        section_header(&mut elf, 1, 2, 0x3100, 48, 2, 1, 8, 24);
+        let symbol_name = b"\0__scriptos_driver_dma_start\0";
+        section_header(&mut elf, 2, 3, 0x3130, symbol_name.len() as u64, 0, 0, 1, 0);
+        let section_names = b"\0.symtab\0.strtab\0.shstrtab\0";
+        section_header(
+            &mut elf,
+            3,
+            3,
+            0x3160,
+            section_names.len() as u64,
+            0,
+            0,
+            1,
+            0,
+        );
+        put_u32(&mut elf, 0x3040, 1);
+        put_u32(&mut elf, 0x3080, 9);
+        put_u32(&mut elf, 0x30c0, 17);
+        put_u32(&mut elf, 0x3118, 1);
+        elf[0x311c] = 0x11;
+        put_u16(&mut elf, 0x311e, 0xfff1);
+        put_u64(&mut elf, 0x3120, 0x3000);
+        elf[0x3130..0x3130 + symbol_name.len()].copy_from_slice(symbol_name);
+        elf[0x3160..0x3160 + section_names.len()].copy_from_slice(section_names);
+        elf
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn section_header(
+        elf: &mut [u8],
+        index: usize,
+        section_type: u32,
+        offset: u64,
+        size: u64,
+        link: u32,
+        info: u32,
+        alignment: u64,
+        entry_bytes: u64,
+    ) {
+        let base = 0x3000 + index * 64;
+        put_u32(elf, base + 4, section_type);
+        put_u64(elf, base + 24, offset);
+        put_u64(elf, base + 32, size);
+        put_u32(elf, base + 40, link);
+        put_u32(elf, base + 44, info);
+        put_u64(elf, base + 48, alignment);
+        put_u64(elf, base + 56, entry_bytes);
     }
 
     #[allow(clippy::too_many_arguments)]

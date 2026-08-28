@@ -88,14 +88,18 @@ flags、linker script与构建环境只进入signed provenance。loader不能相
 Package Store可用前由[`immutable-package-store.md` §2.12.5](../storage/immutable-package-store.md)的
 offline producer完成同一revision重算并输出detached signed provenance。
 
-closed-world目标工具链以同一custom target产出两个真实SYSTEM root：`scriptos-pm`对应`pm-v1`，
-`scriptos-mm`对应`mm-v3`；producer只接受这两个selector，旧`mm-v2`已删除且没有alias。二者都必须是
+closed-world目标工具链以同一custom target产出真实SYSTEM root：`scriptos-pm`对应`pm-v1`，
+`scriptos-mm`对应`mm-v3`，block driver对应`block-v1`；旧`mm-v2`已删除且没有alias。所有root都必须是
 zero-entry、无 interpreter、无 runtime
 relocation、无 W+X `PT_LOAD` 的 RV64 ET_DYN；MM 使用 handoff-owned `RO+NX` import window顺序解析
 import stream，只为有界parser scratch与最终private registry预留BootWired内存，不再为最大serialized
-stream固定预留整份`.bss`。root producer分别把 raw ELF 与 exact
+stream固定预留整份`.bss`。`block-v1`还必须使用driver linker产生一个与普通`.bss`分离的8KiB
+zero-file-byte RW+NX `PT_LOAD`；离线producer以唯一absolute marker核验其起点并导出mapping index，不能
+从“第N个可写段”或手填常量猜测DMA profile。marker与section table都是构建证据，运行时只相信签名plan
+及machine profile的交叉验证。root producer分别把 raw ELF 与 exact
 contract生成 canonical PackageRevision/RootImagePlan/RootImageBytes；PM/MM package 不得互换 entry/
-Ready contract，旧 `sos-services`、Native probe 或 A/B workspace测试程序不得冒充任一 root。
+Ready contract；当前block binary尚未完成，因此selector/linker存在不等于block package已可用。旧
+`sos-services`、Native probe 或 A/B workspace测试程序不得冒充任一 root。
 
 主 executable 位于当前 PackageInstance 的 `/app` 投影；直接 RuntimeCode dependency 通过 `/deps/<alias>` 投影。`/deps` 只显示 consumer 直接声明并获 export 的内容，传递依赖仍由 assembler 的 exact binding graph 私下提供给 loader。文件树可见性不是执行授权：普通 read grant 不能自行 `mmap(PROT_EXEC)`，只有 ActionHandle 锁定的 load plan 可以请求从 sealed object 建立 RX 映射。
 

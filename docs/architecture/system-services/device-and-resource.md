@@ -1138,8 +1138,11 @@ KernelStatus仍与provider status分域，不能把ProviderDead、DeadlineExceed
 machine source和packaging已能从同一typed输入生成exact五项InitialHandlePlan及其Endpoint/Clock/Device
 publication policy，`runtime-native`提供typed Read/Write/Flush Start、scalar-free Reply和Device Wait/Ack
 构造，`scriptos-system-services`只在受信adapter呈示`BoundBufferWindow`后才把wire转换成既有block queue
-request。该产物仍只是initial-handle contract，不包含真实block ELF、专用DMA PT_LOAD、最终mapping-index
-profile、queue主循环或formal trap接线；所以不能宣称block root artifact/Ready已经完成，也不能把fixture
+request。root producer的`block-v1` admission现要求driver linker给出唯一8KiB、zero-file-byte、RW+NX
+专用`PT_LOAD`及exact absolute start marker，并导出mapping index；QEMU C3 machine source只从该index构造
+profile-key-1、两页、DriverPrivateBounce/Bidirectional profile，不接受越界index。这个离线闭包尚未被
+真实block binary和完整BootGeneration producer消费，queue主循环与formal trap接线也仍不存在；所以不能
+宣称block root artifact/Ready已经完成，也不能把fixture
 中的window长度、transfer id或host policy object提升成production authority。
 
 ### 6.2 UART/console

@@ -68,6 +68,8 @@ pub struct SystemRootPackagePolicy<'a> {
     pub stack_bytes: u64,
     pub entry_contract: EntryContractId,
     pub ready_contract_digest: [u8; 32],
+    /// Deployment-time admission requirement for a dedicated driver DMA mapping.
+    pub driver_dma_page_count: Option<u32>,
     /// Exact runtime dependency bindings sorted by strictly increasing DependencySlotId.
     pub dependencies: &'a [SystemRootPackageDependency],
 }
@@ -77,6 +79,7 @@ pub struct SystemRootPackageArtifact {
     pub package_revision_digest: [u8; 32],
     pub plan: Vec<u8>,
     pub image: Vec<u8>,
+    pub driver_dma_mapping_index: Option<u32>,
     pub build_provenance_attestation: [u8; BUILD_PROVENANCE_BYTES],
 }
 
@@ -114,13 +117,18 @@ pub fn build_system_root_package_artifact(
         policy.ready_contract_digest,
         policy.dependencies,
     )?;
-    let RootElfArtifact { plan, image } = build_root_elf_artifact(
+    let RootElfArtifact {
+        plan,
+        image,
+        driver_dma_mapping_index,
+    } = build_root_elf_artifact(
         elf,
         RootElfBuildPolicy {
             root_image_bytes_object: policy.root_image_bytes_object,
             stack_bytes: policy.stack_bytes,
             package_revision_digest,
             entry_contract: policy.entry_contract,
+            driver_dma_page_count: policy.driver_dma_page_count,
         },
     )?;
     let build_provenance_attestation =
@@ -129,6 +137,7 @@ pub fn build_system_root_package_artifact(
         package_revision_digest,
         plan,
         image,
+        driver_dma_mapping_index,
         build_provenance_attestation,
     })
 }
@@ -297,6 +306,7 @@ mod tests {
             stack_bytes: 64 * 1024,
             entry_contract: EntryContractId::new([0xC3; 16]).unwrap(),
             ready_contract_digest: [0x52; 32],
+            driver_dma_page_count: None,
             dependencies,
         }
     }
