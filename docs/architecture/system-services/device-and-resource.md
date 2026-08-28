@@ -1122,7 +1122,12 @@ Buffer raw generation、原Invocation deadline、完整canonical `BlockRequest`�
 `BufferTransferId(slot,generation)`。同一call或同一Buffer handle已有live关联时拒绝，adapter容量不足在
 queue前返回QueueExhausted。transfer预留与`BlockQueue::submit`属于一个service-local原子门：LBA/window/
 credit拒绝时恢复同一不可见generation，只有queue成功才发布Active关联；Flush没有Buffer，因此不占
-transfer slot。
+transfer slot。`submit`只把queue slot推进到`Staged`，此时descriptor和`avail.idx`均不得对设备可见；
+最终Buffer revalidation、bounce准备或transport preflight若失败，可用exact ticket执行
+`withdraw_staged`并无副作用归还credit。驱动必须在发布`avail.idx`之前先执行`mark_dispatched`；一旦进入
+`Dispatched`，即使尚未观察到completion也不得再撤回，只能由正常completion或已确认的hardware reset
+终结。这样未发布的Write可以准确返回`Unavailable`，不会被伪报为`CompletionUnknown`；reset碰到仍为
+`Staged`的防御性残留时只产生`Cancelled`，只有已`Dispatched`的Write/Flush才保留unknown effect。
 
 driver准备每次copy、bounce或completion前，必须用queue中原request的transfer id取回exact BufferHandle和
 原deadline，重新调用`DescribeLocalWindow`，然后把fresh observation交回adapter逐字段比较。GVA、length或

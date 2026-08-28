@@ -2915,6 +2915,13 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   DriverPrivateBounce/Bidirectional且有限Buffer grant的profile；最终BootGeneration verifier仍会再次把它
   与签名plan交叉核验。当前没有真实block binary、queue/interrupt主循环、完整root package或formal route，
   因而本切片不发布Ready，也不改变production reachability。
+- **Progress（2026-08-28，block dispatch线性化补口）**：真实driver接线前的对抗复核发现原
+  `BlockQueue::submit`会立刻把request视为可能已触达device，导致submit后最终Buffer revalidation失败的
+  未发布Write只能经reset误报`CompletionUnknown`。queue现明确拆成`Staged -> Dispatched`：Staged只保留
+  credit和exact request，可在descriptor/`avail.idx`发布前用exact ticket无副作用撤回；driver必须先
+  `mark_dispatched`再以release fence发布`avail.idx`，此后只允许device completion或已确认hardware reset
+  终结。reset对防御性Staged残留只产生Cancelled，只有Dispatched Write/Flush保留unknown effect。该修正
+  不新增ABI/object或production route，只把数据面journal的真实副作用线性点补齐。
 - **Decision（2026-08-27，Native DMA/interrupt最小对象集）**：不新增DmaHandle、InterruptHandle或第二套
   event core。Device v1追加`BindDma=3`与`AcknowledgeInterrupt=4`；Bind只接受exact 40-byte control
   descriptor，其中的local BufferHandle必须解析为SYSTEM MM已经完成live pin且授予`Buffer.BindDma`的

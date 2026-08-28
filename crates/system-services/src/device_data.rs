@@ -272,6 +272,7 @@ pub enum BlockDataError {
 pub struct BlockResetSummary {
     pub previous_queue_epoch: u64,
     pub new_queue_epoch: u64,
+    pub staged_cancelled: u32,
     pub reads_cancelled: u32,
     pub writes_unknown: u32,
     pub flushes_unknown: u32,
@@ -282,7 +283,12 @@ enum BlockSlot {
     Vacant {
         next_generation: u32,
     },
-    Pending {
+    Staged {
+        generation: u32,
+        ticket: BlockTicket,
+        request: BlockRequest,
+    },
+    Dispatched {
         generation: u32,
         ticket: BlockTicket,
         request: BlockRequest,
@@ -384,12 +390,66 @@ impl<const N: usize> BlockQueue<N> {
             request_id,
             transfer_bytes,
         };
-        self.slots[slot] = BlockSlot::Pending {
+        self.slots[slot] = BlockSlot::Staged {
             generation,
             ticket,
             request,
         };
         Ok(ticket)
+    }
+
+    /// Withdraw a request before any descriptor or available-ring publication. This is the only
+    /// effect-free exit after queue credit was reserved; once dispatch is marked, reset is the
+    /// only path that may classify an uncertain device effect.
+    pub fn withdraw_staged(&mut self, ticket: BlockTicket) -> Result<BlockRequest, BlockDataError> {
+        if ticket.queue_epoch != self.queue_epoch {
+            return Err(BlockDataError::StaleCompletion);
+        }
+        let slot = self.locate(ticket)?;
+        match self.slots[slot] {
+            BlockSlot::Staged {
+                generation,
+                ticket: found,
+                request,
+            } if found == ticket => {
+                self.recycle_slot(slot, generation);
+                Ok(request)
+            }
+            BlockSlot::Staged { .. } | BlockSlot::Dispatched { .. } => {
+                Err(BlockDataError::StaleCompletion)
+            }
+            BlockSlot::Completed { .. } => Err(BlockDataError::AlreadyCompleted),
+            BlockSlot::Vacant { .. } | BlockSlot::Retired => unreachable!(),
+        }
+    }
+
+    /// Linearize the trusted driver's decision that this request may become visible to the
+    /// device. The driver must call this before publishing `avail.idx`; a later failure is closed
+    /// through hardware reset, never `withdraw_staged`.
+    pub fn mark_dispatched(&mut self, ticket: BlockTicket) -> Result<(), BlockDataError> {
+        if ticket.queue_epoch != self.queue_epoch {
+            return Err(BlockDataError::StaleCompletion);
+        }
+        let slot = self.locate(ticket)?;
+        match self.slots[slot] {
+            BlockSlot::Staged {
+                generation,
+                ticket: found,
+                request,
+            } if found == ticket => {
+                self.slots[slot] = BlockSlot::Dispatched {
+                    generation,
+                    ticket,
+                    request,
+                };
+                Ok(())
+            }
+            BlockSlot::Staged { .. } | BlockSlot::Dispatched { .. } => {
+                Err(BlockDataError::StaleCompletion)
+            }
+            BlockSlot::Completed { .. } => Err(BlockDataError::AlreadyCompleted),
+            BlockSlot::Vacant { .. } | BlockSlot::Retired => unreachable!(),
+        }
     }
 
     /// Trusted driver completion path. Reset-only outcomes are not accepted from device data.
@@ -407,7 +467,7 @@ impl<const N: usize> BlockQueue<N> {
         }
         let slot = self.locate(ticket)?;
         match self.slots[slot] {
-            BlockSlot::Pending {
+            BlockSlot::Dispatched {
                 generation,
                 ticket: found,
                 request,
@@ -422,7 +482,9 @@ impl<const N: usize> BlockQueue<N> {
                 };
                 Ok(())
             }
-            BlockSlot::Pending { .. } => Err(BlockDataError::StaleCompletion),
+            BlockSlot::Staged { .. } | BlockSlot::Dispatched { .. } => {
+                Err(BlockDataError::StaleCompletion)
+            }
             BlockSlot::Completed { .. } => Err(BlockDataError::AlreadyCompleted),
             BlockSlot::Vacant { .. } | BlockSlot::Retired => unreachable!(),
         }
@@ -441,52 +503,68 @@ impl<const N: usize> BlockQueue<N> {
                 self.recycle_slot(slot, generation);
                 Ok(completion)
             }
-            BlockSlot::Pending { .. } | BlockSlot::Completed { .. } => {
-                Err(BlockDataError::StaleCompletion)
-            }
+            BlockSlot::Staged { .. }
+            | BlockSlot::Dispatched { .. }
+            | BlockSlot::Completed { .. } => Err(BlockDataError::StaleCompletion),
             BlockSlot::Vacant { .. } | BlockSlot::Retired => unreachable!(),
         }
     }
 
     /// Advance the transport queue epoch without copying or changing the hidden device lease.
     ///
-    /// The caller must first complete the trusted hardware reset. Pending reads are then
-    /// cancelled, while writes and flushes retain an explicit unknown-completion result.
+    /// The caller must first complete the trusted hardware reset. Staged requests were never
+    /// published and are cancelled independent of operation; dispatched reads are cancelled,
+    /// while dispatched writes and flushes retain an explicit unknown-completion result.
     pub fn reset_transport(&mut self) -> Result<BlockResetSummary, BlockDataError> {
         let new_queue_epoch = self
             .queue_epoch
             .checked_add(1)
             .ok_or(BlockDataError::EpochExhausted)?;
+        let mut staged_cancelled = 0u32;
         let mut reads_cancelled = 0u32;
         let mut writes_unknown = 0u32;
         let mut flushes_unknown = 0u32;
         for slot in 0..N {
-            let BlockSlot::Pending {
-                generation,
-                ticket,
-                request,
-            } = self.slots[slot]
-            else {
-                continue;
+            let (generation, ticket, request, dispatched) = match self.slots[slot] {
+                BlockSlot::Staged {
+                    generation,
+                    ticket,
+                    request,
+                } => (generation, ticket, request, false),
+                BlockSlot::Dispatched {
+                    generation,
+                    ticket,
+                    request,
+                } => (generation, ticket, request, true),
+                BlockSlot::Vacant { .. } | BlockSlot::Completed { .. } | BlockSlot::Retired => {
+                    continue;
+                }
             };
-            let outcome = match request.operation() {
-                BlockOperation::Read => {
-                    reads_cancelled = reads_cancelled
-                        .checked_add(1)
-                        .ok_or(BlockDataError::EpochExhausted)?;
-                    BlockCompletionOutcome::Cancelled
-                }
-                BlockOperation::Write => {
-                    writes_unknown = writes_unknown
-                        .checked_add(1)
-                        .ok_or(BlockDataError::EpochExhausted)?;
-                    BlockCompletionOutcome::CompletionUnknown
-                }
-                BlockOperation::Flush => {
-                    flushes_unknown = flushes_unknown
-                        .checked_add(1)
-                        .ok_or(BlockDataError::EpochExhausted)?;
-                    BlockCompletionOutcome::CompletionUnknown
+            let outcome = if !dispatched {
+                staged_cancelled = staged_cancelled
+                    .checked_add(1)
+                    .ok_or(BlockDataError::EpochExhausted)?;
+                BlockCompletionOutcome::Cancelled
+            } else {
+                match request.operation() {
+                    BlockOperation::Read => {
+                        reads_cancelled = reads_cancelled
+                            .checked_add(1)
+                            .ok_or(BlockDataError::EpochExhausted)?;
+                        BlockCompletionOutcome::Cancelled
+                    }
+                    BlockOperation::Write => {
+                        writes_unknown = writes_unknown
+                            .checked_add(1)
+                            .ok_or(BlockDataError::EpochExhausted)?;
+                        BlockCompletionOutcome::CompletionUnknown
+                    }
+                    BlockOperation::Flush => {
+                        flushes_unknown = flushes_unknown
+                            .checked_add(1)
+                            .ok_or(BlockDataError::EpochExhausted)?;
+                        BlockCompletionOutcome::CompletionUnknown
+                    }
                 }
             };
             self.slots[slot] = BlockSlot::Completed {
@@ -501,6 +579,7 @@ impl<const N: usize> BlockQueue<N> {
         let summary = BlockResetSummary {
             previous_queue_epoch: self.queue_epoch,
             new_queue_epoch,
+            staged_cancelled,
             reads_cancelled,
             writes_unknown,
             flushes_unknown,
@@ -576,9 +655,9 @@ impl<const N: usize> BlockQueue<N> {
             return Err(BlockDataError::StaleCompletion);
         }
         let generation = match self.slots[slot] {
-            BlockSlot::Pending { generation, .. } | BlockSlot::Completed { generation, .. } => {
-                generation
-            }
+            BlockSlot::Staged { generation, .. }
+            | BlockSlot::Dispatched { generation, .. }
+            | BlockSlot::Completed { generation, .. } => generation,
             BlockSlot::Vacant { .. } | BlockSlot::Retired => {
                 return Err(BlockDataError::StaleCompletion)
             }
@@ -1179,6 +1258,7 @@ mod tests {
             adapter.revalidate(request, drift),
             Err(BlockAdapterError::ObservationDrift)
         );
+        queue.mark_dispatched(ticket).unwrap();
         queue
             .complete(ticket, BlockCompletionOutcome::Success)
             .unwrap();
@@ -1208,6 +1288,7 @@ mod tests {
             adapter.submit_received(&mut queue, next_envelope, Some(observation)),
             Err(BlockAdapterError::DuplicateTransfer)
         );
+        queue.mark_dispatched(next_ticket).unwrap();
         queue
             .complete(next_ticket, BlockCompletionOutcome::Success)
             .unwrap();
@@ -1331,6 +1412,7 @@ mod tests {
             queue.submit(BlockRequest::Flush),
             Err(BlockDataError::QueueExhausted)
         );
+        queue.mark_dispatched(ticket).unwrap();
         queue
             .complete(ticket, BlockCompletionOutcome::Success)
             .unwrap();
@@ -1362,11 +1444,15 @@ mod tests {
             .unwrap();
         let flush_ticket = queue.submit(BlockRequest::Flush).unwrap();
         assert_eq!(flush_ticket.transfer_bytes(), 0);
+        queue.mark_dispatched(read_ticket).unwrap();
+        queue.mark_dispatched(write_ticket).unwrap();
+        queue.mark_dispatched(flush_ticket).unwrap();
         assert_eq!(
             queue.reset_transport().unwrap(),
             BlockResetSummary {
                 previous_queue_epoch: 5,
                 new_queue_epoch: 6,
+                staged_cancelled: 0,
                 reads_cancelled: 1,
                 writes_unknown: 1,
                 flushes_unknown: 1,
@@ -1393,6 +1479,7 @@ mod tests {
     fn reset_only_outcomes_cannot_be_forged_by_the_driver() {
         let mut queue = BlockQueue::<1>::new(8, 512, 4096, 5).unwrap();
         let ticket = queue.submit(BlockRequest::Flush).unwrap();
+        queue.mark_dispatched(ticket).unwrap();
         assert_eq!(
             queue.complete(ticket, BlockCompletionOutcome::Cancelled),
             Err(BlockDataError::StaleCompletion)
@@ -1402,6 +1489,41 @@ mod tests {
             Err(BlockDataError::StaleCompletion)
         );
         assert_eq!(queue.occupied(), 1);
+    }
+
+    #[test]
+    fn staged_request_can_withdraw_without_claiming_an_unknown_device_effect() {
+        let mut queue = BlockQueue::<1>::new(8, 512, 4096, 5).unwrap();
+        let write = BlockRequest::Write {
+            lba: 1,
+            block_count: 1,
+            buffer: window(BufferCustody::ReadBorrowed, 4096),
+            buffer_offset: 0,
+        };
+        let ticket = queue.submit(write).unwrap();
+        assert_eq!(queue.withdraw_staged(ticket), Ok(write));
+        assert_eq!(queue.occupied(), 0);
+        assert_eq!(
+            queue.mark_dispatched(ticket),
+            Err(BlockDataError::StaleCompletion)
+        );
+
+        let staged = queue.submit(write).unwrap();
+        assert_eq!(
+            queue.reset_transport().unwrap(),
+            BlockResetSummary {
+                previous_queue_epoch: 5,
+                new_queue_epoch: 6,
+                staged_cancelled: 1,
+                reads_cancelled: 0,
+                writes_unknown: 0,
+                flushes_unknown: 0,
+            }
+        );
+        assert_eq!(
+            queue.take_completion(staged).unwrap().outcome(),
+            BlockCompletionOutcome::Cancelled
+        );
     }
 
     #[test]

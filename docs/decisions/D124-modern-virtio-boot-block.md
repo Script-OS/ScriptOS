@@ -68,13 +68,20 @@ QEMU 进程仍存活也不能替代 flush 证明。
 ## 2. 有界 queue 与内存所有权
 
 M1 adapter 使用 queue 0、8-entry split virtqueue，任一时刻至多一个 in-flight request。请求
-journal 本身是非阻塞状态机：`submit -> QueueNotify(0) -> poll_completion -> retire`；timer deadline
+journal 本身是非阻塞状态机：`submit(Staged) -> mark_dispatched -> publish avail.idx ->
+QueueNotify(0) -> poll_completion -> retire`；timer deadline
 polling或 IRQ wake 只是上层完成策略，不得复制 descriptor/request 状态机。READ/WRITE 各使用
 三个 direct descriptor（16-byte request header、data、1-byte status）；FLUSH 的 `sector=0`且不带
 data，只使用 header+status 两个 direct descriptor。不使用 indirect descriptor。ScriptOS 固定
 descriptor 0为header、descriptor 1为READ/WRITE data、descriptor 2为status；FLUSH使用`0 -> 2`，
 descriptor 1不进入该chain。core只给出这个形状，descriptor table写入、DMA fence、`avail.idx`发布、
 request id与queue epoch仍由外层journal负责。
+
+`Staged`是descriptor发布前唯一可撤回状态：最终Buffer mapping revalidation、bounce copy或transport
+preflight失败时，exact ticket可无副作用归还credit。`mark_dispatched`必须早于`avail.idx`的release发布，
+使设备最早可见请求时journal已经保守承认effect可能发生；此后禁止withdraw。已Dispatched的Write/Flush
+在reset后才可产生`CompletionUnknown`，未发布请求不得因为queue内部缺少状态而被错误升级为未知持久化
+效果。
 
 queue、request与 bounce 固定来自一个 exact 8KiB、4KiB aligned 的 boot-reserved reservation：
 descriptor table 为 128 bytes，available ring按现代 split-ring完整尺寸 `6 + 2*q = 22` bytes，
