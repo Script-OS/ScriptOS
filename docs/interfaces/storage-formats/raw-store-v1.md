@@ -68,8 +68,9 @@ transaction/root pointer。`8192..1 MiB`允许分块读取，但验证器必须�
 当前authority-free实现边界覆盖§1、§2和§3的**单页**部分：checked geometry、anchor exact
 encode/parse/A-B选择、保留前缀流式证明，以及四种tree page的header/digest trailer/hidden tail/fixed
 entry/key/value shape；anchor-rooted walker也已按337项固定journal实现level/range/sibling closure，失败不
-消费expected page。它尚未把四棵tree closure与allocation/transaction/object records联合对账，也不产生
-mount/Ready receipt。
+消费expected page。624-byte transaction parser、selected-anchor双向binding与canonical write-set流式验证
+也已进入同一共享核心；它尚未把四棵tree closure与allocation/object records及actual write pages联合对账，
+也不产生mount/Ready receipt。
 
 ## 3. Page digest与pointer
 
@@ -113,7 +114,7 @@ internal entry固定80 bytes：40-byte separator key、child offset u64、child 
 - Ref=80 bytes：key=`nonzero StoreDomainId u64 + nonzero RefKey[32]`；value=`nonzero RawObjectId[32] +
   nonzero ref_sequence u64`；tombstone删除entry而不是保存零object；
 - Receipt=104 bytes：key=`nonzero StoreDomainId u64 + nonzero operation_id u64 + zero24`；value=
-  `nonzero request_digest[32] + operation_kind u16 + zero u16 + provider_status u32 + result0 u64 +
+  `nonzero request_digest[32] + operation_kind u16(ObjectPut=1或RefCAS=2) + zero u16 + provider_status u32 + result0 u64 +
   result1 u64 + nonzero anchor_generation u64`。
 
 leaf sibling只用于有界顺序扫描，不参与authority；查找路径始终从anchor root。internal child和nonzero
@@ -244,6 +245,13 @@ proposed capacity内arena page且不得等于transaction self offset，digest必
 空集合不合法。commit路径从自己的private append/COW journal流式生成它；mount/recovery从base/new roots、
 object records与allocation变化重建同一ordered set后复算。只持有digest而不能给出exact pair序列，不构成
 write-set closure，也不能证明某页已flush或reachable。
+
+共享authority-free核心现已严格解析上述字段及八类session transition，并只在selected anchor的index、
+last-transaction pair、全部proposed facts/root pairs和intent digest同时匹配时返回selected-transaction data
+fact；write-set verifier要求exact count、严格offset升序、非零digest并排除transaction self page，错误输入
+不推进journal。base anchor digest与base facts在runtime authoring时还必须对当前selected base逐字复核；
+mount时若旧anchor页已损坏，可使用transaction内受当前anchor引用的base snapshot重建old/new diff，但不能
+把该历史snapshot当成仍存活的anchor authority。
 
 transaction page写完后先Flush全部data/metadata；再写exact inactive anchor并第二次Flush。第二次Flush是
 唯一commit point。recovery只接受selected anchor引用且digest全等的transaction；未被anchor引用的完整或

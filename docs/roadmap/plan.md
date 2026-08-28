@@ -3214,9 +3214,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   two-leaf正向closure、重复child alias、separator range漂移与缺失sibling。transaction的文档前置审计发现
   “完整proposed anchor digest”与anchor内transaction digest构成不可计算哈希环，且无leaf清单的Merkle
   root没有恢复价值；v1已改为绑定目标A/B槽的non-circular proposed-anchor intent digest，以及count+严格
-  offset升序pair的流式canonical write-set digest，不新增manifest实体。下一门是该624-byte transaction page
-  的authority-free exact parser、selected-anchor binding与write-set verifier，再进入四tree/allocation/object
-  联合closure。
+  offset升序pair的流式canonical write-set digest，不新增manifest实体。该624-byte transaction page的
+  authority-free exact parser、八类session transition、selected-anchor binding与write-set verifier现已完成，
+  并覆盖摘要环消除、目标slot域分离、proposed fact漂移、hidden tail、重复pair零推进和全部operation transition；
+  下一门进入四tree/allocation/object/receipt/actual write-page联合closure。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

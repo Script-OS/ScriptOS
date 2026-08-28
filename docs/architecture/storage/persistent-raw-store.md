@@ -188,6 +188,12 @@ v1最大fanout/height。按序leaf还必须逐字闭合right-sibling链，不能
 进入共享格式核心并返回绑定root、实际page/leaf count及first/last key的closure；这些仍只是后续mount
 联合验证的输入，不是可缓存的Ready或读对象authority。
 
+transaction也遵循同一分层：共享核心现已验证624-byte exact page、八类session transition、selected anchor
+的last-transaction/proposed facts/roots/intent双向binding，以及count-bound ordered write-set digest；它只
+产生data fact。实际root仍须把write-set中的每一页与old/new tree diff、allocation generation/live charge、
+object header/payload及receipt逐项对账，才可发布mount Ready。历史base snapshot用于重建差异，不恢复旧
+anchor的写authority。
+
 clean shutdown必须先停止新调用、等待in-flight mutation terminal、flush block路径，再提交Closed
 anchor；Power coordinator只能消费该durable close receipt。超时、driver death或flush uncertainty保留
 Open，下一boot按unclean recovery处理，不能伪造Closed。
