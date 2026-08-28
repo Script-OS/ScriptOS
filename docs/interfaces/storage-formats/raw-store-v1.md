@@ -186,6 +186,11 @@ RawObjectId必须等于`BLAKE3("ScriptOS RawStore Object v1\0" || exact payload 
 offset/page digest/zero tail、最后whole-object id；全部完成前不得向caller复制任何字节或把record计入
 reachable object closure。相同payload digest不能替代错误物理offset的page。
 
+共享核心现已实现object header exact parser和顺序record verifier：header envelope、64槽使用边界、同segment
+连续范围、header digest、每页exact offset/full-page digest、末页zero tail及whole-object id全部闭合，错误页
+不推进已验证前缀。返回的object closure仍须与object-tree leaf的id/header pair/payload bytes/record pages、
+allocation generation以及transaction write-set逐字对账后才成为reachable fact。
+
 ## 6. Transaction page
 
 每次mutation在所有新data/COW page之后追加一个exact transaction page，magic=`SOSRTX01`、

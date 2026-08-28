@@ -215,6 +215,10 @@ object header固定为96-byte facts加64槽payload digest表；payload offset由
 payload digest和末页zero tail，最后只对真实payload bytes复算RawObjectId；整个closure完成前不得向调用方
 泄露部分对象字节。
 
+上述header/record verifier现已进入共享格式核心并保持失败零推进；它返回绑定header offset/digest、segment
+generation、object id、actual payload/page count与created generation的data fact。object tree、allocation tree
+和transaction write-set尚未联合消费该fact，因此当前实现仍不能发布对象可读或mount Ready。
+
 object/ref/receipt/index page均按domain与record计费。immutable object可被多个domain ref共享，但物理
 bytes只计一次SYSTEM object pool；各domain另计logical retained reference。用户UI的system/others/own
 视图由Space/Workspace服务在授权后聚合，raw store不泄漏其他domain明细。

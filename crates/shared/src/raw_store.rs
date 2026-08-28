@@ -66,6 +66,10 @@ pub enum RawStoreFormatError {
     InvalidWriteSet,
     WriteSetOutOfOrder,
     IncompleteWriteSet,
+    InvalidObjectHeader,
+    InvalidObjectPayload,
+    ObjectPageOutOfOrder,
+    IncompleteObject,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -487,9 +491,15 @@ pub const RAW_STORE_TREE_WALK_MAX_PENDING: usize = 337;
 #[cfg(feature = "raw-store-format")]
 pub const RAW_STORE_TRANSACTION_HEADER_BYTES: usize = 624;
 #[cfg(feature = "raw-store-format")]
+pub const RAW_STORE_OBJECT_HEADER_BYTES: usize = 2144;
+#[cfg(feature = "raw-store-format")]
+pub const RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES: u64 = 256 * 1024;
+#[cfg(feature = "raw-store-format")]
 const RAW_STORE_TREE_PAGE_MAGIC: [u8; 8] = *b"SOSRPG01";
 #[cfg(feature = "raw-store-format")]
 const RAW_STORE_TRANSACTION_PAGE_MAGIC: [u8; 8] = *b"SOSRTX01";
+#[cfg(feature = "raw-store-format")]
+const RAW_STORE_OBJECT_HEADER_MAGIC: [u8; 8] = *b"SOSROBJ1";
 #[cfg(feature = "raw-store-format")]
 const RAW_STORE_MAX_TREE_LEVEL: u8 = 7;
 #[cfg(feature = "raw-store-format")]
@@ -498,6 +508,8 @@ const RAW_STORE_ANCHOR_DIGEST_DOMAIN: &[u8] = b"ScriptOS RawStore Anchor v1\0";
 const RAW_STORE_PROPOSED_ANCHOR_DIGEST_DOMAIN: &[u8] = b"ScriptOS RawStore Proposed Anchor v1\0";
 #[cfg(feature = "raw-store-format")]
 const RAW_STORE_WRITE_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS RawStore WriteSet v1\0";
+#[cfg(feature = "raw-store-format")]
+const RAW_STORE_OBJECT_ID_DIGEST_DOMAIN: &[u8] = b"ScriptOS RawStore Object v1\0";
 
 /// Stable raw-store page-kind registry. Values 9..=u16::MAX remain reserved in v1.
 #[cfg(feature = "raw-store-format")]
@@ -755,8 +767,12 @@ pub fn raw_store_page_digest(
     let mut hasher = blake3::Hasher::new();
     hasher.update(RAW_STORE_PAGE_DIGEST_DOMAIN);
     hasher.update(&(kind as u16).to_le_bytes());
-    hasher.update(&page[..RAW_STORE_PAGE_DIGEST_OFFSET]);
-    hasher.update(&[0; 32]);
+    if kind == RawStorePageKind::ObjectPayload {
+        hasher.update(page);
+    } else {
+        hasher.update(&page[..RAW_STORE_PAGE_DIGEST_OFFSET]);
+        hasher.update(&[0; 32]);
+    }
     Ok(*hasher.finalize().as_bytes())
 }
 
@@ -865,7 +881,7 @@ fn validate_leaf_value(
             let segment_end = (header_offset / RAW_STORE_SEGMENT_BYTES * RAW_STORE_SEGMENT_BYTES)
                 .checked_add(RAW_STORE_SEGMENT_BYTES)
                 .ok_or(RawStoreFormatError::InvalidEntryValue)?;
-            if payload_bytes > 256 * 1024
+            if payload_bytes > RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES
                 || u64::from(record_pages) != expected_record_pages
                 || read_u32(entry, 60) != 0
                 || !offset_digest_pair_is_valid(header_offset, header_digest, capacity, false)
@@ -1489,6 +1505,305 @@ impl RawStoreWriteSetVerifier {
         }
         Ok(actual)
     }
+}
+
+/// Locally complete object-header fact. Payload bytes remain unread and untrusted.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug)]
+pub struct RawStoreObjectHeaderView<'page> {
+    page: &'page [u8],
+    segment_generation: u64,
+    self_offset: u64,
+    object_id: [u8; 32],
+    payload_bytes: u64,
+    payload_page_count: u32,
+    created_anchor_generation: u64,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl<'page> RawStoreObjectHeaderView<'page> {
+    pub fn parse(
+        page: &'page [u8],
+        committed_capacity_bytes: u64,
+    ) -> Result<Self, RawStoreFormatError> {
+        if page.len() != RAW_STORE_PAGE_BYTES {
+            return Err(RawStoreFormatError::WrongPageLength);
+        }
+        if page[..8] != RAW_STORE_OBJECT_HEADER_MAGIC {
+            return Err(RawStoreFormatError::InvalidMagic);
+        }
+        let version = read_u16(page, 8);
+        if version != RAW_STORE_FORMAT_VERSION {
+            return Err(RawStoreFormatError::UnsupportedVersion(version));
+        }
+        if read_u16(page, 10) as usize != RAW_STORE_OBJECT_HEADER_BYTES
+            || read_u16(page, 12) != RawStorePageKind::ObjectHeader as u16
+            || read_u16(page, 14) != 0
+        {
+            return Err(RawStoreFormatError::InvalidObjectHeader);
+        }
+        if page[88..96].iter().any(|byte| *byte != 0)
+            || page[RAW_STORE_OBJECT_HEADER_BYTES..RAW_STORE_PAGE_DIGEST_OFFSET]
+                .iter()
+                .any(|byte| *byte != 0)
+        {
+            return Err(RawStoreFormatError::NonZeroReserved);
+        }
+        let segment_generation = read_u64(page, 16);
+        let self_offset = read_u64(page, 24);
+        let object_id = read_array(page, 32);
+        let payload_bytes = read_u64(page, 64);
+        let payload_page_count = read_u32(page, 72);
+        let record_pages = read_u32(page, 76);
+        let created_anchor_generation = read_u64(page, 80);
+        if segment_generation == 0
+            || !valid_data_page_offset(self_offset, committed_capacity_bytes)
+            || digest_is_zero(&object_id)
+            || payload_bytes > RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES
+            || created_anchor_generation == 0
+            || created_anchor_generation == u64::MAX
+        {
+            return Err(RawStoreFormatError::InvalidObjectHeader);
+        }
+        let expected_payload_pages = if payload_bytes == 0 {
+            1
+        } else {
+            payload_bytes.div_ceil(RAW_STORE_PAGE_BYTES as u64) as u32
+        };
+        if payload_page_count != expected_payload_pages
+            || !(1..=64).contains(&payload_page_count)
+            || record_pages != payload_page_count + 1
+        {
+            return Err(RawStoreFormatError::InvalidObjectHeader);
+        }
+        let record_bytes = u64::from(record_pages)
+            .checked_mul(RAW_STORE_PAGE_BYTES as u64)
+            .ok_or(RawStoreFormatError::InvalidObjectHeader)?;
+        let segment_end = (self_offset / RAW_STORE_SEGMENT_BYTES * RAW_STORE_SEGMENT_BYTES)
+            .checked_add(RAW_STORE_SEGMENT_BYTES)
+            .ok_or(RawStoreFormatError::InvalidObjectHeader)?;
+        if self_offset
+            .checked_add(record_bytes)
+            .is_none_or(|end| end > segment_end || end > committed_capacity_bytes)
+        {
+            return Err(RawStoreFormatError::InvalidObjectHeader);
+        }
+        for index in 0..64usize {
+            let digest = read_array(page, 96 + index * 32);
+            if (index < payload_page_count as usize) == digest_is_zero(&digest) {
+                return Err(RawStoreFormatError::InvalidObjectHeader);
+            }
+        }
+        let expected_digest = raw_store_page_digest(RawStorePageKind::ObjectHeader, page)?;
+        if !constant_time_eq::constant_time_eq_32(
+            &expected_digest,
+            &read_array(page, RAW_STORE_PAGE_DIGEST_OFFSET),
+        ) {
+            return Err(RawStoreFormatError::InvalidPageDigest);
+        }
+        Ok(Self {
+            page,
+            segment_generation,
+            self_offset,
+            object_id,
+            payload_bytes,
+            payload_page_count,
+            created_anchor_generation,
+        })
+    }
+
+    pub const fn segment_generation(self) -> u64 {
+        self.segment_generation
+    }
+
+    pub const fn self_offset(self) -> u64 {
+        self.self_offset
+    }
+
+    pub const fn object_id(self) -> [u8; 32] {
+        self.object_id
+    }
+
+    pub const fn payload_bytes(self) -> u64 {
+        self.payload_bytes
+    }
+
+    pub const fn payload_page_count(self) -> u32 {
+        self.payload_page_count
+    }
+
+    pub const fn record_pages(self) -> u32 {
+        self.payload_page_count + 1
+    }
+
+    pub const fn created_anchor_generation(self) -> u64 {
+        self.created_anchor_generation
+    }
+
+    pub fn payload_page_offset(self, index: u32) -> Option<u64> {
+        if index >= self.payload_page_count {
+            return None;
+        }
+        self.self_offset
+            .checked_add(u64::from(index + 1) * RAW_STORE_PAGE_BYTES as u64)
+    }
+
+    pub fn payload_page_digest(self, index: u32) -> Option<[u8; 32]> {
+        if index >= self.payload_page_count {
+            return None;
+        }
+        Some(read_array(self.page, 96 + index as usize * 32))
+    }
+
+    pub fn page_digest(self) -> [u8; 32] {
+        read_array(self.page, RAW_STORE_PAGE_DIGEST_OFFSET)
+    }
+}
+
+/// The next exact physical payload page required by an object-record verifier.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreObjectPageRequest {
+    offset: u64,
+    digest: [u8; 32],
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreObjectPageRequest {
+    pub const fn offset(self) -> u64 {
+        self.offset
+    }
+
+    pub const fn digest(self) -> [u8; 32] {
+        self.digest
+    }
+}
+
+/// Complete immutable object-record data fact. It grants no read or store authority.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreObjectClosure {
+    header_offset: u64,
+    header_digest: [u8; 32],
+    segment_generation: u64,
+    object_id: [u8; 32],
+    payload_bytes: u64,
+    payload_page_count: u32,
+    created_anchor_generation: u64,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreObjectClosure {
+    pub const fn header_offset(self) -> u64 {
+        self.header_offset
+    }
+
+    pub const fn header_digest(self) -> [u8; 32] {
+        self.header_digest
+    }
+
+    pub const fn segment_generation(self) -> u64 {
+        self.segment_generation
+    }
+
+    pub const fn object_id(self) -> [u8; 32] {
+        self.object_id
+    }
+
+    pub const fn payload_bytes(self) -> u64 {
+        self.payload_bytes
+    }
+
+    pub const fn payload_page_count(self) -> u32 {
+        self.payload_page_count
+    }
+
+    pub const fn record_pages(self) -> u32 {
+        self.payload_page_count + 1
+    }
+
+    pub const fn created_anchor_generation(self) -> u64 {
+        self.created_anchor_generation
+    }
+}
+
+/// Sequential verifier for one contiguous immutable object record.
+#[cfg(feature = "raw-store-format")]
+pub struct RawStoreObjectRecordVerifier<'header> {
+    header: RawStoreObjectHeaderView<'header>,
+    next_page: u32,
+    object_hasher: blake3::Hasher,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl<'header> RawStoreObjectRecordVerifier<'header> {
+    pub fn new(header: RawStoreObjectHeaderView<'header>) -> Self {
+        let mut object_hasher = blake3::Hasher::new();
+        object_hasher.update(RAW_STORE_OBJECT_ID_DIGEST_DOMAIN);
+        Self {
+            header,
+            next_page: 0,
+            object_hasher,
+        }
+    }
+
+    pub fn next_request(&self) -> Option<RawStoreObjectPageRequest> {
+        Some(RawStoreObjectPageRequest {
+            offset: self.header.payload_page_offset(self.next_page)?,
+            digest: self.header.payload_page_digest(self.next_page)?,
+        })
+    }
+
+    pub fn consume(&mut self, offset: u64, page: &[u8]) -> Result<(), RawStoreFormatError> {
+        let Some(expected) = self.next_request() else {
+            return Err(RawStoreFormatError::IncompleteObject);
+        };
+        if offset != expected.offset {
+            return Err(RawStoreFormatError::ObjectPageOutOfOrder);
+        }
+        let actual_digest = raw_store_object_payload_page_digest(page)?;
+        if !constant_time_eq::constant_time_eq_32(&actual_digest, &expected.digest) {
+            return Err(RawStoreFormatError::InvalidObjectPayload);
+        }
+        let page_start = u64::from(self.next_page) * RAW_STORE_PAGE_BYTES as u64;
+        let used_bytes = core::cmp::min(
+            self.header.payload_bytes().saturating_sub(page_start),
+            RAW_STORE_PAGE_BYTES as u64,
+        ) as usize;
+        if page[used_bytes..].iter().any(|byte| *byte != 0) {
+            return Err(RawStoreFormatError::InvalidObjectPayload);
+        }
+
+        // All checks are complete before the hash journal advances, so a failed exact read can be
+        // retried without rebuilding the already-proven prefix.
+        self.object_hasher.update(&page[..used_bytes]);
+        self.next_page += 1;
+        Ok(())
+    }
+
+    pub fn finish(&self) -> Result<RawStoreObjectClosure, RawStoreFormatError> {
+        if self.next_page != self.header.payload_page_count() {
+            return Err(RawStoreFormatError::IncompleteObject);
+        }
+        let object_id = *self.object_hasher.finalize().as_bytes();
+        if !constant_time_eq::constant_time_eq_32(&object_id, &self.header.object_id()) {
+            return Err(RawStoreFormatError::InvalidObjectPayload);
+        }
+        Ok(RawStoreObjectClosure {
+            header_offset: self.header.self_offset(),
+            header_digest: self.header.page_digest(),
+            segment_generation: self.header.segment_generation(),
+            object_id,
+            payload_bytes: self.header.payload_bytes(),
+            payload_page_count: self.header.payload_page_count(),
+            created_anchor_generation: self.header.created_anchor_generation(),
+        })
+    }
+}
+
+#[cfg(feature = "raw-store-format")]
+pub fn raw_store_object_payload_page_digest(page: &[u8]) -> Result<[u8; 32], RawStoreFormatError> {
+    raw_store_page_digest(RawStorePageKind::ObjectPayload, page)
 }
 
 #[cfg(feature = "raw-store-format")]
@@ -2416,6 +2731,48 @@ mod tests {
     }
 
     #[cfg(feature = "raw-store-format")]
+    fn object_id_for_pages(payload_bytes: u64, pages: &[[u8; RAW_STORE_PAGE_BYTES]]) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(RAW_STORE_OBJECT_ID_DIGEST_DOMAIN);
+        let mut remaining = payload_bytes as usize;
+        for page in pages {
+            let used = core::cmp::min(remaining, RAW_STORE_PAGE_BYTES);
+            hasher.update(&page[..used]);
+            remaining -= used;
+        }
+        assert_eq!(remaining, 0);
+        *hasher.finalize().as_bytes()
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    fn object_header_page(
+        self_offset: u64,
+        payload_bytes: u64,
+        pages: &[[u8; RAW_STORE_PAGE_BYTES]],
+        object_id: [u8; 32],
+    ) -> [u8; RAW_STORE_PAGE_BYTES] {
+        let mut header = [0u8; RAW_STORE_PAGE_BYTES];
+        header[..8].copy_from_slice(&RAW_STORE_OBJECT_HEADER_MAGIC);
+        put_u16(&mut header, 8, RAW_STORE_FORMAT_VERSION);
+        put_u16(&mut header, 10, RAW_STORE_OBJECT_HEADER_BYTES as u16);
+        put_u16(&mut header, 12, RawStorePageKind::ObjectHeader as u16);
+        put_u64(&mut header, 16, 3);
+        put_u64(&mut header, 24, self_offset);
+        header[32..64].copy_from_slice(&object_id);
+        put_u64(&mut header, 64, payload_bytes);
+        put_u32(&mut header, 72, pages.len() as u32);
+        put_u32(&mut header, 76, pages.len() as u32 + 1);
+        put_u64(&mut header, 80, 7);
+        for (index, page) in pages.iter().enumerate() {
+            let digest = raw_store_object_payload_page_digest(page).unwrap();
+            header[96 + index * 32..128 + index * 32].copy_from_slice(&digest);
+        }
+        let digest = raw_store_page_digest(RawStorePageKind::ObjectHeader, &header).unwrap();
+        header[RAW_STORE_PAGE_DIGEST_OFFSET..].copy_from_slice(&digest);
+        header
+    }
+
+    #[cfg(feature = "raw-store-format")]
     #[test]
     fn tree_page_envelope_and_object_leaf_are_exact() {
         let mut entries = [0u8; 192];
@@ -2739,6 +3096,121 @@ mod tests {
         );
         verify(open, open, RawStoreTransactionOperation::CleanSegment, 0);
         verify(open, open, RawStoreTransactionOperation::ReclaimSegment, 0);
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn object_record_closes_exact_offsets_pages_tail_and_whole_id() {
+        const CAPACITY: u64 = 16 * 1024 * 1024;
+        let header_offset = RAW_STORE_ARENA_OFFSET + 100 * RAW_STORE_PAGE_BYTES as u64;
+        let mut first = [0u8; RAW_STORE_PAGE_BYTES];
+        for (index, byte) in first.iter_mut().enumerate() {
+            *byte = (index as u8).wrapping_mul(17).wrapping_add(3);
+        }
+        let mut second = [0u8; RAW_STORE_PAGE_BYTES];
+        second[0] = 0x71;
+        let pages = [first, second];
+        let object_id = object_id_for_pages(4097, &pages);
+        let header_page = object_header_page(header_offset, 4097, &pages, object_id);
+        let header = RawStoreObjectHeaderView::parse(&header_page, CAPACITY).unwrap();
+        assert_eq!(header.object_id(), object_id);
+        assert_eq!(header.payload_page_count(), 2);
+        assert_eq!(header.record_pages(), 3);
+
+        let mut verifier = RawStoreObjectRecordVerifier::new(header);
+        let first_request = verifier.next_request().unwrap();
+        assert_eq!(first_request.offset(), header_offset + 4096);
+        assert_eq!(
+            verifier.consume(first_request.offset() + 4096, &pages[0]),
+            Err(RawStoreFormatError::ObjectPageOutOfOrder)
+        );
+        assert_eq!(verifier.next_request().unwrap(), first_request);
+        verifier.consume(first_request.offset(), &pages[0]).unwrap();
+        let second_request = verifier.next_request().unwrap();
+        verifier
+            .consume(second_request.offset(), &pages[1])
+            .unwrap();
+        assert_eq!(verifier.next_request(), None);
+        let closure = verifier.finish().unwrap();
+        assert_eq!(closure.header_offset(), header_offset);
+        assert_eq!(closure.header_digest(), header.page_digest());
+        assert_eq!(closure.object_id(), object_id);
+        assert_eq!(closure.payload_bytes(), 4097);
+        assert_eq!(closure.record_pages(), 3);
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn empty_object_is_one_zero_page_but_hashes_zero_payload_bytes() {
+        const CAPACITY: u64 = 16 * 1024 * 1024;
+        let header_offset = RAW_STORE_ARENA_OFFSET + 30 * RAW_STORE_PAGE_BYTES as u64;
+        let pages = [[0u8; RAW_STORE_PAGE_BYTES]];
+        let object_id = object_id_for_pages(0, &pages);
+        let header_page = object_header_page(header_offset, 0, &pages, object_id);
+        let header = RawStoreObjectHeaderView::parse(&header_page, CAPACITY).unwrap();
+        let mut verifier = RawStoreObjectRecordVerifier::new(header);
+        let request = verifier.next_request().unwrap();
+        verifier.consume(request.offset(), &pages[0]).unwrap();
+        assert_eq!(verifier.finish().unwrap().object_id(), object_id);
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn object_record_rejects_cross_segment_unused_digest_tail_and_id_drift() {
+        const CAPACITY: u64 = 16 * 1024 * 1024;
+        let mut first = [0x31u8; RAW_STORE_PAGE_BYTES];
+        let mut second = [0u8; RAW_STORE_PAGE_BYTES];
+        second[0] = 0x41;
+        let pages = [first, second];
+        let object_id = object_id_for_pages(4097, &pages);
+
+        let crossing_offset =
+            RAW_STORE_ARENA_OFFSET + RAW_STORE_SEGMENT_BYTES - 2 * RAW_STORE_PAGE_BYTES as u64;
+        let crossing = object_header_page(crossing_offset, 4097, &pages, object_id);
+        assert_eq!(
+            RawStoreObjectHeaderView::parse(&crossing, CAPACITY).unwrap_err(),
+            RawStoreFormatError::InvalidObjectHeader
+        );
+
+        let header_offset = RAW_STORE_ARENA_OFFSET + 40 * RAW_STORE_PAGE_BYTES as u64;
+        let mut unused = object_header_page(header_offset, 4097, &pages, object_id);
+        unused[96 + 2 * 32] = 1;
+        let digest = raw_store_page_digest(RawStorePageKind::ObjectHeader, &unused).unwrap();
+        unused[RAW_STORE_PAGE_DIGEST_OFFSET..].copy_from_slice(&digest);
+        assert_eq!(
+            RawStoreObjectHeaderView::parse(&unused, CAPACITY).unwrap_err(),
+            RawStoreFormatError::InvalidObjectHeader
+        );
+
+        second[1] = 1;
+        let dirty_pages = [first, second];
+        let dirty_header = object_header_page(header_offset, 4097, &dirty_pages, object_id);
+        let dirty = RawStoreObjectHeaderView::parse(&dirty_header, CAPACITY).unwrap();
+        let mut verifier = RawStoreObjectRecordVerifier::new(dirty);
+        verifier
+            .consume(dirty.payload_page_offset(0).unwrap(), &dirty_pages[0])
+            .unwrap();
+        assert_eq!(
+            verifier.consume(dirty.payload_page_offset(1).unwrap(), &dirty_pages[1]),
+            Err(RawStoreFormatError::InvalidObjectPayload)
+        );
+        assert_eq!(
+            verifier.next_request().unwrap().offset(),
+            dirty.payload_page_offset(1).unwrap()
+        );
+
+        first[0] ^= 1;
+        let wrong_id_pages = [first];
+        let wrong_id_header = object_header_page(header_offset, 4096, &wrong_id_pages, object_id);
+        let wrong_id = RawStoreObjectHeaderView::parse(&wrong_id_header, CAPACITY).unwrap();
+        let mut verifier = RawStoreObjectRecordVerifier::new(wrong_id);
+        verifier
+            .consume(wrong_id.payload_page_offset(0).unwrap(), &wrong_id_pages[0])
+            .unwrap();
+        assert_eq!(
+            verifier.finish(),
+            Err(RawStoreFormatError::InvalidObjectPayload)
+        );
     }
 
     #[cfg(feature = "raw-store-format")]
