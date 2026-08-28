@@ -283,8 +283,21 @@ ObjectRecord/current一次性登记，整个batch先完成generation、边界、
 
 每个被ledger观察的current Object leaf都会把entry count加入固定计数，只有current Object tree closure已经
 关闭且所有entry都各自完成一次header/record登记，current-record阶段才可关闭。重复entry、伪造局部header、
-transaction/tree/record跨role alias或created generation晚于selected anchor都失败。当前/base object-entry
-有序merge以及给exact既有record补base归属仍是下一门，所以这一fact仍不能升级为一般mount Ready。
+transaction/tree/record跨role alias或created generation晚于selected anchor都失败。
+
+current/base object-entry merge也必须由共享核心执行，调用方不能自行给record贴“new/existing”标签。两个root
+不同时，mount并行推进两个root walker，merge verifier各自最多复制一张41-entry leaf，以RawObjectId严格
+升序做线性合并；它的固定scratch小于16 KiB，不随store容量增长。base-only entry只推进历史游标，不触碰其
+record；current-only、同id但任一header pair/length/page count漂移都输出new；只有六项逐字全等才输出
+existing。两个root pair全等时利用immutable COW事实，只走current一次并把全部entry归为existing，不读取
+第二份同树页面。empty current/base分别按空流处理。
+
+每个merge输出仍须回到同一physical ledger并重绑current/base root与同一strict header。每个current record
+的slot带一次性merged位：new保持current-only，existing在不增加live count的情况下补base位；重复merge、
+跳过record后用别的new record重放、existing header的created generation晚于base generation都会失败。
+object merge closure最后逐项核对current总数、new/existing计数、两侧tree closure与全部current-record登记。
+至此current/base object物理集合已经闭合；剩余门是segment header归类、ref/receipt语义关系及canonical
+write-set exact diff，所以仍不能发布一般mount Ready。
 
 B+tree key不能对little-endian原始40 bytes直接做字典序；统一使用tree-specific tuple comparator：数值字段
 按解码后的u64、opaque id/key按bytes比较。页内排序、separator与walker range共享同一实现，确保segment或

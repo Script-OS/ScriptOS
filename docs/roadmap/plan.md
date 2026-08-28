@@ -3241,9 +3241,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   binder的transaction fact固定base roots；current/base四类tree只接受walker fact并逐root核对page/leaf
   closure，同kind COW页只计一次，不同role alias失败。第三切片已让Object walker签发root-bound entry，逐项
   绑定strict header并原子登记header/payload slots为ObjectRecord/current；current tree关闭且entry/header
-  计数全等才关闭current-record阶段，payload内容保留按需验证。formatter generation 1可完成physical-page
-  closure；下一切片实现current/base object-entry线性merge、给exact既有record补base归属，再进入write-set
-  exact diff。
+  计数全等才关闭current-record阶段，payload内容保留按需验证。第四切片已用至多两张leaf、16 KiB固定scratch
+  对current/base Object entry做线性merge；exact既有record补base位，new保持current-only，base-only不计live，
+  merged位和三类计数拒绝跳过/重放。formatter generation 1可完成physical-page closure；下一切片闭合
+  segment-header写集归类、Ref/Object悬空关系、Receipt/transaction语义关系与canonical write-set exact diff。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

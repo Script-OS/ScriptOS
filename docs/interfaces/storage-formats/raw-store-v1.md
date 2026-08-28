@@ -381,9 +381,19 @@ current Object leaf的每个entry必须由该walked-page fact派生，不能从�
 用它逐项绑定一个strict object header；header通过后把header和1..64个连续payload slots原子登记为
 ObjectRecord/current。登记只消费header中已认证的offset/digest表，不在mount阶段读取payload；后续对象读取
 仍须验证单页digest、末页zero tail与whole RawObjectId。current Object closure关闭且全部leaf entry都有且
-仅有一个record登记后，current-record计数才可关闭。只有无transaction、无业务root的formatter generation
-1可以在这一阶段完成physical closure；普通generation仍必须等待current/base object-entry有序merge、既有
-record的base归属与write-set exact diff进入同一ledger。
+仅有一个record登记后，current-record计数才可关闭。
+
+object-entry diff不是调用方布尔参数。共享merge verifier对distinct current/base roots各保存至多一张Object
+leaf（总scratch硬上限16 KiB），要求两侧walker fact、root、leaf顺序与最终closure全等，再按RawObjectId
+线性推进。exact existing要求object id、header offset/digest、payload bytes、record pages全部相同；同id但
+任一value漂移仍是new，base-only不登记record。相同root pair只消费一次current stream并把全部entry分类为
+existing。每个分类fact必须恰好消费一次已经登记的current record：existing给同一slots补base位，new保持
+current-only，二者都写一次性merged位防重放；existing header的created generation不得晚于transaction base
+generation。merge closure绑定两侧root及current/existing/new计数，并与ledger逐项对账。
+
+只有无transaction、无业务root的formatter generation 1可以在这一阶段完成physical closure；普通
+generation现已闭合current/base tree及object record并集，仍必须等待segment-header写集归类、ref/receipt
+语义关系与write-set exact diff进入同一ledger。
 
 cleaning必须先把所有reachable内容复制并建立新roots；新anchor durable后，后续独立transaction才能把
 旧segment转Free。任何root/transaction/reader仍引用旧offset时都不能重用。M1允许只实现分配轮转而不实现

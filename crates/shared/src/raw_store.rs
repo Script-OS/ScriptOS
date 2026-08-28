@@ -1553,6 +1553,360 @@ pub fn bind_selected_raw_store_transaction<'page>(
 }
 
 #[cfg(feature = "raw-store-format")]
+const RAW_STORE_OBJECT_LEAF_MAX_ENTRIES: usize =
+    (RAW_STORE_PAGE_DIGEST_OFFSET - RAW_STORE_TREE_HEADER_BYTES) / 96;
+
+/// One current object entry classified by an exact current/base ordered merge.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreMergedObjectEntry {
+    current_root: RawStoreRootPair,
+    base_root: RawStoreRootPair,
+    entry: RawStoreWalkedObjectEntry,
+    existed_in_base: bool,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreMergedObjectEntry {
+    pub const fn entry(self) -> RawStoreWalkedObjectEntry {
+        self.entry
+    }
+
+    pub const fn existed_in_base(self) -> bool {
+        self.existed_in_base
+    }
+}
+
+/// Complete linear merge of the selected transaction's current/base object entries.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreObjectMergeClosure {
+    current_root: RawStoreRootPair,
+    base_root: RawStoreRootPair,
+    current_records: u64,
+    existing_records: u64,
+    new_records: u64,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreObjectMergeClosure {
+    pub const fn current_records(self) -> u64 {
+        self.current_records
+    }
+
+    pub const fn existing_records(self) -> u64 {
+        self.existing_records
+    }
+
+    pub const fn new_records(self) -> u64 {
+        self.new_records
+    }
+}
+
+/// Fixed two-leaf journal for a linear current/base object-entry merge.
+///
+/// Distinct nonempty roots require two tree walkers to be advanced in key order. The verifier
+/// copies at most one leaf from each side; it never retains page buffers or capacity-sized state.
+#[cfg(feature = "raw-store-format")]
+pub struct RawStoreObjectMergeVerifier {
+    current_root: RawStoreRootPair,
+    base_root: RawStoreRootPair,
+    current: [Option<RawStoreWalkedObjectEntry>; RAW_STORE_OBJECT_LEAF_MAX_ENTRIES],
+    current_next: usize,
+    current_count: usize,
+    base: [Option<RawStoreWalkedObjectEntry>; RAW_STORE_OBJECT_LEAF_MAX_ENTRIES],
+    base_next: usize,
+    base_count: usize,
+    current_leaf_count: u64,
+    base_leaf_count: u64,
+    current_first: [u8; 32],
+    current_last: [u8; 32],
+    base_first: [u8; 32],
+    base_last: [u8; 32],
+    has_current_key: bool,
+    has_base_key: bool,
+    current_closed: bool,
+    base_closed: bool,
+    emitted_records: u64,
+    existing_records: u64,
+    new_records: u64,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreObjectMergeVerifier {
+    pub fn new(selected: RawStoreSelectedTransaction<'_>) -> Self {
+        let transaction = selected.transaction();
+        let current_root = transaction.proposed_root(RawStoreTreeKind::Object);
+        let base_root = transaction.base_root(RawStoreTreeKind::Object);
+        Self {
+            current_root,
+            base_root,
+            current: [None; RAW_STORE_OBJECT_LEAF_MAX_ENTRIES],
+            current_next: 0,
+            current_count: 0,
+            base: [None; RAW_STORE_OBJECT_LEAF_MAX_ENTRIES],
+            base_next: 0,
+            base_count: 0,
+            current_leaf_count: 0,
+            base_leaf_count: 0,
+            current_first: [0; 32],
+            current_last: [0; 32],
+            base_first: [0; 32],
+            base_last: [0; 32],
+            has_current_key: false,
+            has_base_key: false,
+            current_closed: current_root.is_empty(),
+            base_closed: base_root.is_empty(),
+            emitted_records: 0,
+            existing_records: 0,
+            new_records: 0,
+        }
+    }
+
+    pub fn observe_current_leaf(
+        &mut self,
+        walked: RawStoreWalkedTreePage<'_>,
+    ) -> Result<(), RawStoreFormatError> {
+        if self.current_next != self.current_count || self.current_closed {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        let (entries, first, last) = raw_store_copy_object_leaf(walked, self.current_root)?;
+        if self.has_current_key && self.current_last >= first {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        let next_leaf_count = self
+            .current_leaf_count
+            .checked_add(1)
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        if !self.has_current_key {
+            self.current_first = first;
+        }
+        self.current = entries;
+        self.current_next = 0;
+        self.current_count = walked.view().entry_count() as usize;
+        self.current_leaf_count = next_leaf_count;
+        self.current_last = last;
+        self.has_current_key = true;
+        Ok(())
+    }
+
+    pub fn observe_base_leaf(
+        &mut self,
+        walked: RawStoreWalkedTreePage<'_>,
+    ) -> Result<(), RawStoreFormatError> {
+        if self.current_root == self.base_root
+            || self.base_closed
+            || self.base_next != self.base_count
+                && !(self.current_closed && self.current_next == self.current_count)
+        {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        let (entries, first, last) = raw_store_copy_object_leaf(walked, self.base_root)?;
+        if self.has_base_key && self.base_last >= first {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        let next_leaf_count = self
+            .base_leaf_count
+            .checked_add(1)
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        if !self.has_base_key {
+            self.base_first = first;
+        }
+        self.base = entries;
+        self.base_next = 0;
+        self.base_count = walked.view().entry_count() as usize;
+        self.base_leaf_count = next_leaf_count;
+        self.base_last = last;
+        self.has_base_key = true;
+        Ok(())
+    }
+
+    pub fn next_record(
+        &mut self,
+    ) -> Result<Option<RawStoreMergedObjectEntry>, RawStoreFormatError> {
+        if self.current_next == self.current_count {
+            return Ok(None);
+        }
+        let current = self.current[self.current_next]
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        let existed_in_base = if self.current_root == self.base_root {
+            true
+        } else {
+            loop {
+                if self.base_next == self.base_count {
+                    if self.base_closed {
+                        break false;
+                    }
+                    return Ok(None);
+                }
+                let base = self.base[self.base_next]
+                    .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+                match base.object_id().cmp(&current.object_id()) {
+                    core::cmp::Ordering::Less => self.base_next += 1,
+                    core::cmp::Ordering::Equal => {
+                        self.base_next += 1;
+                        break raw_store_object_entries_equal(current, base);
+                    }
+                    core::cmp::Ordering::Greater => break false,
+                }
+            }
+        };
+        let next_emitted = self
+            .emitted_records
+            .checked_add(1)
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        let next_classified = if existed_in_base {
+            self.existing_records.checked_add(1)
+        } else {
+            self.new_records.checked_add(1)
+        }
+        .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        self.current_next += 1;
+        self.emitted_records = next_emitted;
+        if existed_in_base {
+            self.existing_records = next_classified;
+        } else {
+            self.new_records = next_classified;
+        }
+        Ok(Some(RawStoreMergedObjectEntry {
+            current_root: self.current_root,
+            base_root: self.base_root,
+            entry: current,
+            existed_in_base,
+        }))
+    }
+
+    pub fn close_current(&mut self, tree: RawStoreTreeClosure) -> Result<(), RawStoreFormatError> {
+        if self.current_closed {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        raw_store_close_object_merge_side(
+            self.current_root,
+            tree,
+            self.current_leaf_count,
+            self.has_current_key,
+            self.current_first,
+            self.current_last,
+        )?;
+        self.current_closed = true;
+        if self.current_root == self.base_root {
+            self.base_closed = true;
+        }
+        Ok(())
+    }
+
+    pub fn close_base(&mut self, tree: RawStoreTreeClosure) -> Result<(), RawStoreFormatError> {
+        if self.current_root == self.base_root || self.base_closed {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        raw_store_close_object_merge_side(
+            self.base_root,
+            tree,
+            self.base_leaf_count,
+            self.has_base_key,
+            self.base_first,
+            self.base_last,
+        )?;
+        self.base_closed = true;
+        Ok(())
+    }
+
+    pub fn finish(&self) -> Result<RawStoreObjectMergeClosure, RawStoreFormatError> {
+        if !self.current_closed
+            || !self.base_closed
+            || self.current_next != self.current_count
+            || self.emitted_records != self.existing_records + self.new_records
+        {
+            return Err(RawStoreFormatError::IncompletePhysicalPageClaims);
+        }
+        Ok(RawStoreObjectMergeClosure {
+            current_root: self.current_root,
+            base_root: self.base_root,
+            current_records: self.emitted_records,
+            existing_records: self.existing_records,
+            new_records: self.new_records,
+        })
+    }
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_copy_object_leaf(
+    walked: RawStoreWalkedTreePage<'_>,
+    root: RawStoreRootPair,
+) -> Result<
+    (
+        [Option<RawStoreWalkedObjectEntry>; RAW_STORE_OBJECT_LEAF_MAX_ENTRIES],
+        [u8; 32],
+        [u8; 32],
+    ),
+    RawStoreFormatError,
+> {
+    let page = walked.view();
+    if walked.root() != root
+        || page.kind() != RawStoreTreeKind::Object
+        || page.level() != 0
+        || page.entry_count() == 0
+        || page.entry_count() as usize > RAW_STORE_OBJECT_LEAF_MAX_ENTRIES
+    {
+        return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+    }
+    let mut entries = [None; RAW_STORE_OBJECT_LEAF_MAX_ENTRIES];
+    for (index, slot) in entries
+        .iter_mut()
+        .enumerate()
+        .take(page.entry_count() as usize)
+    {
+        *slot = walked.object_entry(index);
+    }
+    let first = entries[0]
+        .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?
+        .object_id();
+    let last = entries[page.entry_count() as usize - 1]
+        .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?
+        .object_id();
+    Ok((entries, first, last))
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_object_entries_equal(
+    current: RawStoreWalkedObjectEntry,
+    base: RawStoreWalkedObjectEntry,
+) -> bool {
+    current.object_id() == base.object_id()
+        && current.header_offset() == base.header_offset()
+        && current.payload_bytes() == base.payload_bytes()
+        && current.record_pages() == base.record_pages()
+        && constant_time_eq::constant_time_eq_32(&current.header_digest(), &base.header_digest())
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_close_object_merge_side(
+    root: RawStoreRootPair,
+    tree: RawStoreTreeClosure,
+    leaf_count: u64,
+    has_key: bool,
+    first: [u8; 32],
+    last: [u8; 32],
+) -> Result<(), RawStoreFormatError> {
+    let mut expected_first = [0u8; 40];
+    expected_first[8..].copy_from_slice(&first);
+    let mut expected_last = [0u8; 40];
+    expected_last[8..].copy_from_slice(&last);
+    if root.is_empty()
+        || tree.kind() != RawStoreTreeKind::Object
+        || tree.root_offset() != root.offset()
+        || !constant_time_eq::constant_time_eq_32(&tree.root_digest(), &root.digest())
+        || leaf_count != tree.leaf_count()
+        || !has_key
+        || tree.first_key() != expected_first
+        || tree.last_key() != expected_last
+    {
+        return Err(RawStoreFormatError::IncompletePhysicalPageClaims);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "raw-store-format")]
 pub fn raw_store_anchor_page_digest(
     anchor_index: u8,
     page: &[u8],
@@ -1774,6 +2128,8 @@ const RAW_STORE_PAGE_CLAIM_CURRENT: u8 = 0x08;
 #[cfg(feature = "raw-store-format")]
 const RAW_STORE_PAGE_CLAIM_BASE: u8 = 0x10;
 #[cfg(feature = "raw-store-format")]
+const RAW_STORE_PAGE_CLAIM_MERGED: u8 = 0x20;
+#[cfg(feature = "raw-store-format")]
 const RAW_STORE_PAGE_ROLE_ALLOCATION_TREE: u8 = 1;
 #[cfg(feature = "raw-store-format")]
 const RAW_STORE_PAGE_ROLE_OBJECT_TREE: u8 = 2;
@@ -1971,6 +2327,11 @@ pub struct RawStorePhysicalPageLedger<'scratch> {
     expected_current_object_records: u64,
     observed_current_object_records: u64,
     current_object_records_closed: bool,
+    selected_base_anchor_generation: u64,
+    observed_object_merge_records: u64,
+    observed_existing_object_records: u64,
+    observed_new_object_records: u64,
+    object_merge_closed: bool,
 }
 
 #[cfg(feature = "raw-store-format")]
@@ -2044,6 +2405,11 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             current_object_records_closed: current_trees
                 [raw_store_tree_index(RawStoreTreeKind::Object)]
             .closed,
+            selected_base_anchor_generation: 0,
+            observed_object_merge_records: 0,
+            observed_existing_object_records: 0,
+            observed_new_object_records: 0,
+            object_merge_closed: anchor.anchor_generation == 1,
         })
     }
 
@@ -2179,6 +2545,8 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             }
             self.base_trees[allocation_index] = self.current_trees[allocation_index];
         }
+        self.selected_base_anchor_generation = transaction.base_anchor_generation();
+        self.object_merge_closed = false;
         self.selected_transaction = true;
         Ok(())
     }
@@ -2358,6 +2726,116 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         Ok(())
     }
 
+    pub fn observe_object_merge_record(
+        &mut self,
+        merged: RawStoreMergedObjectEntry,
+        header: RawStoreObjectHeaderView<'_>,
+    ) -> Result<(), RawStoreFormatError> {
+        let object_index = raw_store_tree_index(RawStoreTreeKind::Object);
+        let entry = merged.entry();
+        let next_records = self
+            .observed_object_merge_records
+            .checked_add(1)
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        let next_classified = if merged.existed_in_base() {
+            self.observed_existing_object_records.checked_add(1)
+        } else {
+            self.observed_new_object_records.checked_add(1)
+        }
+        .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        if !self.selected_transaction
+            || self.object_merge_closed
+            || merged.current_root != self.current_trees[object_index].root
+            || merged.base_root != self.base_trees[object_index].root
+            || entry.header_offset() != header.self_offset()
+            || entry.object_id() != header.object_id()
+            || entry.payload_bytes() != header.payload_bytes()
+            || entry.record_pages() != header.record_pages()
+            || !constant_time_eq::constant_time_eq_32(&entry.header_digest(), &header.page_digest())
+            || merged.existed_in_base()
+                && header.created_anchor_generation() > self.selected_base_anchor_generation
+        {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        self.mark_object_record_merged(header, merged.existed_in_base())?;
+        self.observed_object_merge_records = next_records;
+        if merged.existed_in_base() {
+            self.observed_existing_object_records = next_classified;
+        } else {
+            self.observed_new_object_records = next_classified;
+        }
+        Ok(())
+    }
+
+    pub fn close_object_merge(
+        &mut self,
+        closure: RawStoreObjectMergeClosure,
+    ) -> Result<(), RawStoreFormatError> {
+        let object_index = raw_store_tree_index(RawStoreTreeKind::Object);
+        if self.object_merge_closed
+            || !self.current_object_records_closed
+            || !self.current_trees[object_index].closed
+            || !self.base_trees[object_index].closed
+            || closure.current_root != self.current_trees[object_index].root
+            || closure.base_root != self.base_trees[object_index].root
+            || closure.current_records != self.expected_current_object_records
+            || closure.current_records != self.observed_object_merge_records
+            || closure.existing_records != self.observed_existing_object_records
+            || closure.new_records != self.observed_new_object_records
+        {
+            return Err(RawStoreFormatError::IncompletePhysicalPageClaims);
+        }
+        self.object_merge_closed = true;
+        Ok(())
+    }
+
+    fn mark_object_record_merged(
+        &mut self,
+        header: RawStoreObjectHeaderView<'_>,
+        existed_in_base: bool,
+    ) -> Result<(), RawStoreFormatError> {
+        let relative = header
+            .self_offset()
+            .checked_sub(RAW_STORE_ARENA_OFFSET)
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        let segment_index = relative / RAW_STORE_SEGMENT_BYTES;
+        let first_page_index = (relative % RAW_STORE_SEGMENT_BYTES) / RAW_STORE_PAGE_BYTES as u64;
+        let final_page_index = first_page_index
+            .checked_add(u64::from(header.record_pages()))
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        let segment = self
+            .segments
+            .get_mut(segment_index as usize)
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        if segment.segment_generation != header.segment_generation() {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        for page_index in first_page_index..final_page_index {
+            let claim = segment.claims[page_index as usize - 1];
+            if claim & RAW_STORE_PAGE_CLAIM_ROLE_MASK != RAW_STORE_PAGE_ROLE_OBJECT_RECORD
+                || claim & RAW_STORE_PAGE_CLAIM_CURRENT == 0
+                || claim & RAW_STORE_PAGE_CLAIM_MERGED != 0
+                || claim & RAW_STORE_PAGE_CLAIM_BASE != 0
+            {
+                return Err(if claim & RAW_STORE_PAGE_CLAIM_MERGED != 0 {
+                    RawStoreFormatError::PhysicalPageClaimDuplicate
+                } else {
+                    RawStoreFormatError::PhysicalPageClaimMismatch
+                });
+            }
+        }
+        let scope = RAW_STORE_PAGE_CLAIM_MERGED
+            | if existed_in_base {
+                RAW_STORE_PAGE_CLAIM_BASE
+            } else {
+                0
+            };
+        for page_index in first_page_index..final_page_index {
+            segment.claims[page_index as usize - 1] |= scope;
+        }
+        Ok(())
+    }
+
     fn record_inventory(
         &mut self,
         expected: RawStoreAllocationLeafExpectation,
@@ -2394,6 +2872,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             || self.selected_transaction
             || self.current_trees.iter().any(|tree| !tree.closed)
             || !self.current_object_records_closed
+            || !self.object_merge_closed
         {
             return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
         }
@@ -4853,7 +5332,7 @@ mod tests {
         let mut object_header_page =
             object_header_page(object_header_offset, 16, &[payload], object_id);
         put_u64(&mut object_header_page, 16, 1);
-        put_u64(&mut object_header_page, 80, 3);
+        put_u64(&mut object_header_page, 80, 2);
         let header_digest =
             raw_store_page_digest(RawStorePageKind::ObjectHeader, &object_header_page).unwrap();
         object_header_page[RAW_STORE_PAGE_DIGEST_OFFSET..].copy_from_slice(&header_digest);
@@ -4872,14 +5351,10 @@ mod tests {
             offset: object_tree_offset,
             digest: read_array(&object_page, RAW_STORE_PAGE_DIGEST_OFFSET),
         };
-        let empty_root = RawStoreRootPair {
-            offset: 0,
-            digest: [0; 32],
-        };
         let (base_anchor_page, proposed_anchor_page, transaction_page) =
             transaction_for_tree_claims(
                 allocation_root,
-                empty_root,
+                object_root,
                 object_root,
                 transaction_offset,
             );
@@ -4914,7 +5389,7 @@ mod tests {
         )
         .unwrap();
         let mut wrong_header_page = object_header_page;
-        put_u64(&mut wrong_header_page, 80, 2);
+        put_u64(&mut wrong_header_page, 80, 3);
         let wrong_digest =
             raw_store_page_digest(RawStorePageKind::ObjectHeader, &wrong_header_page).unwrap();
         wrong_header_page[RAW_STORE_PAGE_DIGEST_OFFSET..].copy_from_slice(&wrong_digest);
@@ -4941,16 +5416,137 @@ mod tests {
         );
         ledger.close_tree(object_closure).unwrap();
         ledger.close_current_object_records().unwrap();
+        let mut merge = RawStoreObjectMergeVerifier::new(selected);
+        merge.observe_current_leaf(walked_object).unwrap();
+        merge.close_current(object_closure).unwrap();
+        let merged = merge.next_record().unwrap().unwrap();
+        assert!(merged.existed_in_base());
+        ledger.observe_object_merge_record(merged, header).unwrap();
+        assert_eq!(merge.next_record().unwrap(), None);
+        ledger.close_object_merge(merge.finish().unwrap()).unwrap();
 
         assert_eq!(
             ledger.segments[0].claims[9],
-            RAW_STORE_PAGE_ROLE_OBJECT_RECORD | RAW_STORE_PAGE_CLAIM_CURRENT
+            RAW_STORE_PAGE_ROLE_OBJECT_RECORD
+                | RAW_STORE_PAGE_CLAIM_CURRENT
+                | RAW_STORE_PAGE_CLAIM_BASE
+                | RAW_STORE_PAGE_CLAIM_MERGED
         );
         assert_eq!(
             ledger.segments[0].claims[10],
-            RAW_STORE_PAGE_ROLE_OBJECT_RECORD | RAW_STORE_PAGE_CLAIM_CURRENT
+            RAW_STORE_PAGE_ROLE_OBJECT_RECORD
+                | RAW_STORE_PAGE_CLAIM_CURRENT
+                | RAW_STORE_PAGE_CLAIM_BASE
+                | RAW_STORE_PAGE_CLAIM_MERGED
         );
         assert_eq!(ledger.segments[0].observed_live_pages(), 5);
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn object_merge_is_linear_and_distinguishes_existing_changed_and_base_only_entries() {
+        assert!(core::mem::size_of::<RawStoreObjectMergeVerifier>() <= 16 * 1024);
+        let allocation_root = RawStoreRootPair {
+            offset: RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64,
+            digest: [0x61; 32],
+        };
+        let current_offset = RAW_STORE_ARENA_OFFSET + 3 * RAW_STORE_PAGE_BYTES as u64;
+        let base_offset = current_offset + RAW_STORE_PAGE_BYTES as u64;
+        let transaction_offset = base_offset + RAW_STORE_PAGE_BYTES as u64;
+        let mut current_entries = [0u8; 3 * 96];
+        current_entries[..96].copy_from_slice(&object_entry(
+            1,
+            RAW_STORE_ARENA_OFFSET + 10 * RAW_STORE_PAGE_BYTES as u64,
+            1,
+        ));
+        current_entries[96..192].copy_from_slice(&object_entry(
+            3,
+            RAW_STORE_ARENA_OFFSET + 12 * RAW_STORE_PAGE_BYTES as u64,
+            1,
+        ));
+        current_entries[192..].copy_from_slice(&object_entry(
+            4,
+            RAW_STORE_ARENA_OFFSET + 14 * RAW_STORE_PAGE_BYTES as u64,
+            1,
+        ));
+        let mut base_entries = [0u8; 3 * 96];
+        base_entries[..96].copy_from_slice(&object_entry(
+            1,
+            RAW_STORE_ARENA_OFFSET + 10 * RAW_STORE_PAGE_BYTES as u64,
+            1,
+        ));
+        base_entries[96..192].copy_from_slice(&object_entry(
+            2,
+            RAW_STORE_ARENA_OFFSET + 16 * RAW_STORE_PAGE_BYTES as u64,
+            1,
+        ));
+        base_entries[192..].copy_from_slice(&object_entry(
+            4,
+            RAW_STORE_ARENA_OFFSET + 18 * RAW_STORE_PAGE_BYTES as u64,
+            1,
+        ));
+        let current_page = tree_page_at(
+            RawStoreTreeKind::Object,
+            0,
+            current_offset,
+            None,
+            &current_entries,
+        );
+        let base_page = tree_page_at(
+            RawStoreTreeKind::Object,
+            0,
+            base_offset,
+            None,
+            &base_entries,
+        );
+        let current_root = RawStoreRootPair {
+            offset: current_offset,
+            digest: read_array(&current_page, RAW_STORE_PAGE_DIGEST_OFFSET),
+        };
+        let base_root = RawStoreRootPair {
+            offset: base_offset,
+            digest: read_array(&base_page, RAW_STORE_PAGE_DIGEST_OFFSET),
+        };
+        let (base_anchor_page, proposed_anchor_page, transaction_page) =
+            transaction_for_tree_claims(
+                allocation_root,
+                base_root,
+                current_root,
+                transaction_offset,
+            );
+        let selection =
+            select_newest_anchor(&base_anchor_page, &proposed_anchor_page, geometry()).unwrap();
+        let selected = bind_selected_raw_store_transaction(
+            selection,
+            &proposed_anchor_page,
+            &transaction_page,
+        )
+        .unwrap();
+        let (walked_current, current_closure) =
+            walk_single_tree_page(RawStoreTreeKind::Object, &current_page);
+        let (walked_base, base_closure) =
+            walk_single_tree_page(RawStoreTreeKind::Object, &base_page);
+
+        let mut merge = RawStoreObjectMergeVerifier::new(selected);
+        merge.observe_current_leaf(walked_current).unwrap();
+        assert_eq!(merge.next_record().unwrap(), None);
+        merge.observe_base_leaf(walked_base).unwrap();
+        merge.close_current(current_closure).unwrap();
+        merge.close_base(base_closure).unwrap();
+        let existing = merge.next_record().unwrap().unwrap();
+        assert_eq!(existing.entry().object_id(), [1; 32]);
+        assert!(existing.existed_in_base());
+        let new = merge.next_record().unwrap().unwrap();
+        assert_eq!(new.entry().object_id(), [3; 32]);
+        assert!(!new.existed_in_base());
+        let changed = merge.next_record().unwrap().unwrap();
+        assert_eq!(changed.entry().object_id(), [4; 32]);
+        assert!(!changed.existed_in_base());
+        assert_eq!(merge.next_record().unwrap(), None);
+        let closure = merge.finish().unwrap();
+        assert_eq!(closure.current_records(), 3);
+        assert_eq!(closure.existing_records(), 1);
+        assert_eq!(closure.new_records(), 2);
     }
 
     #[cfg(feature = "raw-store-format")]
