@@ -138,7 +138,7 @@ internal entry固定80 bytes：40-byte separator key、child offset u64、child 
   result1 u64 + nonzero/non-max anchor_generation u64`。持久provider status只允许Success(0)、NotFound(3)或
   Conflict(4)，其中ObjectPut只允许Success；非Success的两个result必须全零。Success要求
   `result0 == anchor_generation`，ObjectPut的result1只允许New=1/Deduplicated=2，
-  RefCAS要求nonzero新sequence，ObjectRelease要求page-aligned且不超过committed capacity的domain charge；
+  RefCAS要求`result1 == result0 == anchor_generation`，ObjectRelease要求page-aligned且不超过committed capacity的domain charge；
 
 v1禁止leaf sibling交叉边：root/internal child已经形成唯一Merkle DAG，额外把下一leaf offset/digest写进页
 摘要，会使一次COW点更新递归改变全部前驱leaf，退化为前缀全树重写。范围扫描必须保存root-bound parent
@@ -347,7 +347,8 @@ lower bound与exact upper bound；目标大于root maximum时选择最末child�
 
 Receipt COW在任何物理placement之前先关闭terminal与tree shape。terminal输入只能是ObjectPut New/
 Deduplicated、RefCAS success(new nonzero sequence)、ObjectRelease success(page-aligned domain charge)、或
-RefCAS/ObjectRelease的NotFound/Conflict；由核心派生provider status、proposed anchor generation与result words，
+RefCAS/ObjectRelease的NotFound/Conflict；RefCAS成功sequence固定取proposed anchor generation，由核心派生
+provider status、proposed anchor generation与result words，
 不接受调用方直接填写四个线级字段。replace不增加leaf entry；insert使entry count加一。超过leaf 38或internal
 49项时按canonical `left_count=ceil(total/2), right_count=total-left_count`分裂，因此39项leaf固定20/19，
 50项internal固定25/25；split逐层向root传播，root split新增唯一高一层root。level 7 root仍需split时必须在
@@ -497,7 +498,8 @@ write-set exact diff复用physical ledger的天然offset顺序，不分配第二
 新header，再按slot扫描`current && !base`：tree page重读并按role复验digest；new ObjectRecord重读header，
 header digest与其payload digest表依次提供连续record pairs，payload内容仍不读取。扫描流直接进入
 `RawStoreWriteSetVerifier`；transaction/anchor/base-only/existing record不得出现。Ref leaf的RawObjectId通过
-current Object root逐项有界lookup证明存在；每个business Ref还必须证明同base domain的内部claim存在，
+current Object root逐项有界lookup证明存在；每个business Ref的sequence不得大于selected anchor generation，
+并且还必须证明同base domain的内部claim存在，
 每个内部claim也必须命中current Object root；ObjectPut/RefCAS/ObjectRelease的selected transaction还须在current Receipt
 tree命中exact `(domain, operation_id, request_digest, kind, current anchor generation)`。这些关系门和每段
 `observed_live_pages == expected_live_pages`全部完成前，不得签发普通generation physical closure。

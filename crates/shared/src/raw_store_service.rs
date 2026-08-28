@@ -268,7 +268,8 @@ impl RawStoreEndpointRequest {
                 if scalar_shape(envelope, 1, 13, 0)
                     && !words_are_zero(&words[..4])
                     && object_sequence_pair_is_valid(&words[4..8], words[8])
-                    && words[8] != u64::MAX =>
+                    && words[8] != u64::MAX
+                    && !(words_are_zero(&words[4..8]) && words_are_zero(&words[9..13])) =>
             {
                 Ok(Self::CompareExchangeRef {
                     operation_id: envelope.inline_words[0],
@@ -387,12 +388,13 @@ impl RawStoreEndpointRequest {
                 ref_key,
                 expected_object_id,
                 expected_ref_sequence,
-                ..
+                desired_object_id,
             } => {
                 operation_id != 0
                     && !words_are_zero(&ref_key)
                     && object_sequence_pair_is_valid(&expected_object_id, expected_ref_sequence)
                     && expected_ref_sequence != u64::MAX
+                    && !(words_are_zero(&expected_object_id) && words_are_zero(&desired_object_id))
             }
             Self::ReleaseObject {
                 operation_id,
@@ -643,7 +645,10 @@ impl RawStoreServiceReply {
         anchor_generation: u64,
         new_ref_sequence: u64,
     ) -> Option<Self> {
-        if anchor_generation == 0 || anchor_generation == u64::MAX || new_ref_sequence == 0 {
+        if anchor_generation == 0
+            || anchor_generation == u64::MAX
+            || new_ref_sequence != anchor_generation
+        {
             None
         } else {
             Some(Self::success(
@@ -752,7 +757,7 @@ impl RawStoreServiceReply {
             RawStoreEndpointRequest::CompareExchangeRef {
                 expected_ref_sequence,
                 ..
-            } if expected_ref_sequence.checked_add(1) == Some(second) => {
+            } if first == second && second > expected_ref_sequence => {
                 Self::ref_compared_exchange(first, second)
             }
             RawStoreEndpointRequest::ReleaseObject { .. } => Self::object_released(first, second),
@@ -1372,6 +1377,16 @@ mod tests {
             create,
             Ok(RawStoreEndpointRequest::CompareExchangeRef { .. })
         ));
+        assert_eq!(
+            RawStoreEndpointRequest::decode(envelope(
+                RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF,
+                [8, 0],
+                1,
+                &[1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                None,
+            )),
+            Err(RawStoreServiceProtocolError::InvalidShape)
+        );
 
         assert_eq!(
             RawStoreEndpointRequest::decode(envelope(
@@ -1604,10 +1619,10 @@ mod tests {
                     operation_id: 1,
                     ref_key: [1; 4],
                     expected_object_id: [2; 4],
-                    expected_ref_sequence: 10,
+                    expected_ref_sequence: 8,
                     desired_object_id: [3; 4],
                 },
-                RawStoreServiceReply::ref_compared_exchange(9, 11).unwrap(),
+                RawStoreServiceReply::ref_compared_exchange(9, 9).unwrap(),
             ),
             (
                 RawStoreEndpointRequest::ReleaseObject {
@@ -1671,6 +1686,27 @@ mod tests {
             RawStoreServiceReply::decode(
                 read,
                 result(RawStoreProviderStatus::Success, [4096, 512]),
+            ),
+            Err(RawStoreServiceProtocolError::NonCanonicalReply)
+        );
+        let cas = RawStoreEndpointRequest::CompareExchangeRef {
+            operation_id: 1,
+            ref_key: [1; 4],
+            expected_object_id: [2; 4],
+            expected_ref_sequence: 9,
+            desired_object_id: [3; 4],
+        };
+        assert_eq!(
+            RawStoreServiceReply::decode(
+                cas,
+                result(RawStoreProviderStatus::Success, [9, 9]),
+            ),
+            Err(RawStoreServiceProtocolError::NonCanonicalReply)
+        );
+        assert_eq!(
+            RawStoreServiceReply::decode(
+                cas,
+                result(RawStoreProviderStatus::Success, [10, 11]),
             ),
             Err(RawStoreServiceProtocolError::NonCanonicalReply)
         );

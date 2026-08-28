@@ -1280,7 +1280,7 @@ const fn raw_store_receipt_result_is_canonical(
     }
     match operation {
         1 => matches!(result1, 1 | 2),
-        2 => result1 != 0,
+        2 => result1 == anchor_generation,
         9 => result1 <= committed_capacity_bytes && result1 % RAW_STORE_PAGE_BYTES as u64 == 0,
         _ => false,
     }
@@ -1382,6 +1382,7 @@ impl RawStoreMutationIntent {
             || digest_is_zero(&ref_key)
             || digest_is_zero(&expected_object_id) != (expected_ref_sequence == 0)
             || expected_ref_sequence == u64::MAX
+            || digest_is_zero(&expected_object_id) && digest_is_zero(&desired_object_id)
         {
             return None;
         }
@@ -3866,7 +3867,8 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         let (next_business_refs, next_object_claims, next_logical_charge) =
             match (business_domain, claim_domain, supporting_claim) {
                 (Some(domain), None, Some(claim))
-                    if claim.root() == self.current_trees[ref_index].root
+                    if reference.ref_sequence() <= self.anchor.anchor_generation
+                        && claim.root() == self.current_trees[ref_index].root
                         && claim.domain_id() == domain.claim_tree_domain_raw()
                         && claim.ref_key() == reference.object_id()
                         && claim.object_id() == reference.object_id()
@@ -7346,7 +7348,7 @@ impl RawStoreFreshMutation {
 pub enum RawStoreMutationTerminal {
     ObjectPutNew,
     ObjectPutDeduplicated,
-    RefCompareExchange { new_sequence: u64 },
+    RefCompareExchange,
     ObjectRelease { logical_charged_bytes: u64 },
     NotFound,
     Conflict,
@@ -7441,8 +7443,8 @@ impl<'path> RawStoreReceiptCowShape<'path> {
             ) => true,
             (
                 RawStoreTransactionOperation::RefCompareExchange,
-                RawStoreMutationTerminal::RefCompareExchange { new_sequence },
-            ) => new_sequence != 0,
+                RawStoreMutationTerminal::RefCompareExchange,
+            ) => true,
             (
                 RawStoreTransactionOperation::ObjectRelease,
                 RawStoreMutationTerminal::ObjectRelease {
@@ -7632,8 +7634,8 @@ const fn raw_store_terminal_result(
     match terminal {
         RawStoreMutationTerminal::ObjectPutNew => (0, proposed_anchor_generation, 1),
         RawStoreMutationTerminal::ObjectPutDeduplicated => (0, proposed_anchor_generation, 2),
-        RawStoreMutationTerminal::RefCompareExchange { new_sequence } => {
-            (0, proposed_anchor_generation, new_sequence)
+        RawStoreMutationTerminal::RefCompareExchange => {
+            (0, proposed_anchor_generation, proposed_anchor_generation)
         }
         RawStoreMutationTerminal::ObjectRelease {
             logical_charged_bytes,
@@ -9858,6 +9860,10 @@ mod tests {
         );
         assert!(RawStoreMutationIntent::ref_compare_exchange(
             store_id, domain, 10, [0x41; 32], [0x43; 32], 0, [0x42; 32],
+        )
+        .is_none());
+        assert!(RawStoreMutationIntent::ref_compare_exchange(
+            store_id, domain, 10, [0x41; 32], [0; 32], 0, [0; 32],
         )
         .is_none());
         let release = RawStoreMutationIntent::object_release(store_id, domain, 11, object).unwrap();
@@ -12163,6 +12169,19 @@ mod tests {
             Err(RawStoreFormatError::PhysicalPageClaimMismatch)
         );
         assert_eq!(ledger.observed_current_ref_bindings, 0);
+        let future_reference = RawStoreWalkedRefEntry {
+            ref_sequence: ledger.anchor.anchor_generation + 1,
+            ..reference
+        };
+        assert_eq!(
+            ledger.observe_current_ref_relation(
+                future_reference,
+                looked_up_object,
+                Some(claim),
+            ),
+            Err(RawStoreFormatError::PhysicalPageClaimMismatch)
+        );
+        assert_eq!(ledger.observed_current_ref_bindings, 0);
         assert_eq!(
             ledger.observe_current_ref_relation(reference, looked_up_object, None),
             Err(RawStoreFormatError::PhysicalPageClaimMismatch)
@@ -14099,11 +14118,10 @@ mod tests {
             target_entry_index: 0,
             replaces_existing: false,
         };
-        assert_eq!(
-            ref_path
-                .plan_terminal(RawStoreMutationTerminal::RefCompareExchange { new_sequence: 0 }),
-            Err(RawStoreFormatError::InvalidEntryValue)
-        );
+        let shape = ref_path
+            .plan_terminal(RawStoreMutationTerminal::RefCompareExchange)
+            .unwrap();
+        assert_eq!(shape.result1(), shape.proposed_anchor_generation());
     }
 
     #[cfg(feature = "raw-store-format")]

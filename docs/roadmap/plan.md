@@ -3520,6 +3520,14 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   kernel 475，debt未增长）；raw-store SYSTEM revision为
   `9291f343e4e8c1cf4317f95d8feaebd4cfaafa4a19fd2eeb73dce2f4f348f8de`、image仍为573440 bytes、mapping仍为
   `3,4`。
+- **Decision（2026-08-29，RefCAS sequence与ABA闭包）**：Ref tree不保存零object tombstone，但也不采用
+  `expected+1`这种删除后会丢失high-water的局部计数。每次成功RefCAS把proposed anchor generation同时写成
+  business Ref sequence和Receipt `result1`，回复要求两个word逐字相等且严格大于request expected sequence；
+  mount关系闭包拒绝任何大于current anchor generation的business sequence。这样删除后重建同key/同object仍
+  获得全局更高sequence，不产生ABA，也不增加第五棵sequence tree。`expected=(ZERO,0),desired=ZERO`因无状态
+  变化直接作为非canonical请求拒绝；Receipt terminal不再接受调用层选择new sequence。下一RefCAS author必须
+  从exact proposed generation派生结果，并在成功前同时证明desired nonzero object的current Object entry与
+  同base-domain direct claim。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

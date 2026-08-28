@@ -152,8 +152,10 @@ domain charge与anchor中的physical charged bytes是两本账。前者按该dom
 domain命中全局去重仍须建立自己的claim并承担同样logical charge。Ref tree内部claim key使用
 `(base_domain | 2^63, exact RawObjectId)`，value重复同一RawObjectId并把末尾u64固定为1；普通
 `ReadRef/CAS`永远只在base domain中操作，不能伪造内部claim。`ReadObjectRange`和business Ref指向nonzero
-object前，都必须证明同一base domain的claim已经存在；tombstone只删除business Ref。Release必须扫描该
-domain的实际business Ref集合，证明没有entry仍指向目标后才能删除claim。实现可以维护从已验证claim/ref
+object前，都必须证明同一base domain的claim已经存在；tombstone只删除business Ref。业务Ref的
+`ref_sequence`不是leaf内自增计数，而是最近一次成功RefCAS的exact anchor generation；因此删除后重建即使
+再次指向同一object也会得到更高sequence，不需要在Ref tree保留零object tombstone，也不会形成ABA。
+Release必须扫描该domain的实际business Ref集合，证明没有entry仍指向目标后才能删除claim。实现可以维护从已验证claim/ref
 重建的反向缓存，但缓存、计数或摘要都不是释放authority；这样不会制造一份可能和Ref tree漂移的第二真相。
 
 mount同样不建立持久计费索引。current Ref tree先完成一次anchor-rooted全树关闭，使root、separator range和
@@ -191,7 +193,8 @@ rights为`Read`。provider仍须从kernel observation取得实际mapping/range/c
 | `ReleaseObject` | `operation` | `object_id[4]` | 0 |
 
 `object_id/ref_key`不能全零；CAS只有`expected=(ZERO,0)`表示create，zero object与nonzero sequence或反向组合
-都不是canonical请求。`ReadObjectRange/WriteObjectChunk`单次长度非零且不超过64 KiB，所有offset+length必须
+都不是canonical请求；`expected=(ZERO,0), desired=ZERO`是不产生状态变化的伪CAS，同样拒绝。
+`ReadObjectRange/WriteObjectChunk`单次长度非零且不超过64 KiB，所有offset+length必须
 checked可表示；Begin允许zero-byte object但expected id仍是其完整nonzero内容摘要。unknown operation、
 delegation、origin/current sender漂移、尾部脏word和错误Buffer类型在业务状态查询前拒绝；Session/Ref输出
 offset加固定observation size也必须checked可表示。
@@ -231,8 +234,9 @@ attachment；成功回复按原request operation唯一解释：
 原Invocation journal归还，不作为reply attachment再次发送。client decoder必须持有完整原request，而不能只
 传一个operation id：`ReadObjectRange`只接受`copied=min(requested,total-object_offset)`且
 `object_offset<=total`；Begin回复的total必须等于请求；Write回复的accepted prefix必须等于
-`object_offset+chunk_bytes`；Ref CAS成功sequence必须恰好是expected sequence加一。CAS的desired object id
-允许按§5.3取ZERO表示tombstone，expected sequence不得为`u64::MAX`。这些检查发生在任何业务结果被上层采用
+`object_offset+chunk_bytes`；Ref CAS成功必须满足`new_ref_sequence == anchor_generation`且严格大于request的
+expected sequence。CAS的desired object id允许按§5.3取ZERO表示tombstone，expected sequence不得为
+`u64::MAX`。这些检查发生在任何业务结果被上层采用
 之前。
 
 `DescribeSession`写入exact 256-byte little-endian `RawStoreSessionObservation`：
@@ -436,7 +440,8 @@ Begin；只有Commit retry可以跨回复丢失恢复exact terminal结果。
 `ref_key[4] + expected_object_id[4] + expected_ref_sequence + desired_object_id[4]`，inline只携带非零
 operation id。`expected=(ZERO,0)`表示create；`desired=ZERO`表示tombstone。非零desired必须已经存在于
 同一committed object index。成功把COW ref tree、operation receipt和anchor作为一个事务提交，并回复
-`[anchor_generation,new_ref_sequence]`。CAS conflict不返回当前值；调用方经`ReadRef`重新观察，避免失败
+`[anchor_generation,new_ref_sequence]`，其中两者必须相等；这个全局单调generation同时是该key的新sequence，
+删除entry后也不丢失ABA防护。CAS conflict不返回当前值；调用方经`ReadRef`重新观察，避免失败
 路径形成数据side channel。
 
 ## 6. 持久事务与线性化点
