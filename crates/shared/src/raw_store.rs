@@ -4160,46 +4160,16 @@ impl<'pages> RawStoreGenerationPagePlan<'pages> {
 }
 
 #[cfg(feature = "raw-store-format")]
-fn build_raw_store_boot_session_plan<'plan, 'scratch>(
-    admitted: RawStoreAdmittedGeneration<'scratch>,
+fn raw_store_layout_allocation_tree<'plan>(
+    segment_count: usize,
+    start_cursor: u64,
+    committed_capacity_bytes: u64,
     page_scratch: &'plan mut [RawStoreAllocationAuthoringPage],
-) -> Result<RawStoreBootSessionPlan<'scratch, 'plan>, RawStoreFormatError> {
+) -> Result<(&'plan mut [RawStoreAllocationAuthoringPage], usize, u64), RawStoreFormatError> {
     page_scratch.fill(RawStoreAllocationAuthoringPage::EMPTY);
-    let physical = &admitted.physical;
-    let base = physical.anchor;
-    let proposed_generation = base
-        .anchor_generation
-        .checked_add(1)
-        .filter(|generation| *generation != u64::MAX)
-        .ok_or(RawStoreFormatError::InvalidGeneration)?;
-    let (operation, proposed_session_state, proposed_session_sequence, proposed_unclean) =
-        match base.session_state {
-            RawStoreSessionState::Closed => (
-                RawStoreTransactionOperation::Open,
-                RawStoreSessionState::Open,
-                base.session_sequence
-                    .checked_add(1)
-                    .ok_or(RawStoreFormatError::InvalidSession)?,
-                base.unclean_recovery_count,
-            ),
-            RawStoreSessionState::Open | RawStoreSessionState::RecoveredOpen => (
-                RawStoreTransactionOperation::RecoverOpen,
-                RawStoreSessionState::RecoveredOpen,
-                base.session_sequence
-                    .checked_add(1)
-                    .ok_or(RawStoreFormatError::InvalidSession)?,
-                base.unclean_recovery_count
-                    .checked_add(1)
-                    .ok_or(RawStoreFormatError::InvalidSession)?,
-            ),
-        };
-
     let mut level_counts = [0usize; RAW_STORE_MAX_TREE_LEVEL as usize + 1];
     let mut level_count = 1usize;
-    level_counts[0] = physical
-        .segments
-        .len()
-        .div_ceil(RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES);
+    level_counts[0] = segment_count.div_ceil(RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES);
     while level_counts[level_count - 1] > 1 {
         if level_count == level_counts.len() {
             return Err(RawStoreFormatError::InvalidPageLevel);
@@ -4212,21 +4182,16 @@ fn build_raw_store_boot_session_plan<'plan, 'scratch>(
         .iter()
         .try_fold(0usize, |total, count| total.checked_add(*count))
         .ok_or(RawStoreFormatError::CapacityOverflow)?;
-    if physical.segments.is_empty() || page_scratch.len() < tree_page_count {
+    if segment_count == 0 || page_scratch.len() < tree_page_count {
         return Err(RawStoreFormatError::AllocationScratchMismatch);
     }
     let tree_pages = &mut page_scratch[..tree_page_count];
-
-    let mut cursor = base.allocation_cursor;
+    let mut cursor = start_cursor;
     for page in tree_pages.iter_mut() {
-        let (offset, next) = raw_store_allocate_data_page(cursor, base.committed_capacity_bytes)?;
+        let (offset, next) = raw_store_allocate_data_page(cursor, committed_capacity_bytes)?;
         page.offset = offset;
         cursor = next;
     }
-    let (transaction_offset, proposed_cursor) =
-        raw_store_allocate_data_page(cursor, base.committed_capacity_bytes)?;
-    let generation_pages = RawStoreGenerationPagePlan::boot_session(tree_pages, transaction_offset);
-    raw_store_validate_generation_placement(physical, generation_pages)?;
 
     let leaf_count = level_counts[0];
     for (leaf_index, page) in tree_pages[..leaf_count].iter_mut().enumerate() {
@@ -4237,7 +4202,7 @@ fn build_raw_store_boot_session_plan<'plan, 'scratch>(
             source_start
                 .checked_add(RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES)
                 .ok_or(RawStoreFormatError::CapacityOverflow)?,
-            physical.segments.len(),
+            segment_count,
         );
         page.source_start =
             u32::try_from(source_start).map_err(|_| RawStoreFormatError::CapacityOverflow)?;
@@ -4280,28 +4245,90 @@ fn build_raw_store_boot_session_plan<'plan, 'scratch>(
             .checked_add(node_count)
             .ok_or(RawStoreFormatError::CapacityOverflow)?;
     }
+    Ok((tree_pages, leaf_count, cursor))
+}
 
-    let mut page = [0u8; RAW_STORE_PAGE_BYTES];
-    for page_index in (0..leaf_count).rev() {
+#[cfg(feature = "raw-store-format")]
+fn raw_store_author_allocation_tree(
+    physical: &RawStorePhysicalPageLedger<'_>,
+    receipt_pages: &[RawStoreReceiptAuthoringPage],
+    allocation_pages: &mut [RawStoreAllocationAuthoringPage],
+    transaction_offset: u64,
+    receipt_root_changed: bool,
+    proposed_generation: u64,
+) -> Result<(), RawStoreFormatError> {
+    let mut output = [0u8; RAW_STORE_PAGE_BYTES];
+    for page_index in 0..allocation_pages.len() {
+        let pages = RawStoreGenerationPagePlan {
+            receipt_pages,
+            allocation_pages,
+            transaction_offset,
+            receipt_root_changed,
+        };
         encode_raw_store_session_allocation_page(
             physical,
-            RawStoreGenerationPagePlan::boot_session(tree_pages, transaction_offset),
+            pages,
             proposed_generation,
             page_index,
-            &mut page,
+            &mut output,
         )?;
-        tree_pages[page_index].digest = read_array(&page, RAW_STORE_PAGE_DIGEST_OFFSET);
+        allocation_pages[page_index].digest = read_array(&output, RAW_STORE_PAGE_DIGEST_OFFSET);
     }
-    for page_index in leaf_count..tree_pages.len() {
-        encode_raw_store_session_allocation_page(
-            physical,
-            RawStoreGenerationPagePlan::boot_session(tree_pages, transaction_offset),
-            proposed_generation,
-            page_index,
-            &mut page,
-        )?;
-        tree_pages[page_index].digest = read_array(&page, RAW_STORE_PAGE_DIGEST_OFFSET);
-    }
+    Ok(())
+}
+
+#[cfg(feature = "raw-store-format")]
+fn build_raw_store_boot_session_plan<'plan, 'scratch>(
+    admitted: RawStoreAdmittedGeneration<'scratch>,
+    page_scratch: &'plan mut [RawStoreAllocationAuthoringPage],
+) -> Result<RawStoreBootSessionPlan<'scratch, 'plan>, RawStoreFormatError> {
+    let physical = &admitted.physical;
+    let base = physical.anchor;
+    let proposed_generation = base
+        .anchor_generation
+        .checked_add(1)
+        .filter(|generation| *generation != u64::MAX)
+        .ok_or(RawStoreFormatError::InvalidGeneration)?;
+    let (operation, proposed_session_state, proposed_session_sequence, proposed_unclean) =
+        match base.session_state {
+            RawStoreSessionState::Closed => (
+                RawStoreTransactionOperation::Open,
+                RawStoreSessionState::Open,
+                base.session_sequence
+                    .checked_add(1)
+                    .ok_or(RawStoreFormatError::InvalidSession)?,
+                base.unclean_recovery_count,
+            ),
+            RawStoreSessionState::Open | RawStoreSessionState::RecoveredOpen => (
+                RawStoreTransactionOperation::RecoverOpen,
+                RawStoreSessionState::RecoveredOpen,
+                base.session_sequence
+                    .checked_add(1)
+                    .ok_or(RawStoreFormatError::InvalidSession)?,
+                base.unclean_recovery_count
+                    .checked_add(1)
+                    .ok_or(RawStoreFormatError::InvalidSession)?,
+            ),
+        };
+
+    let (tree_pages, _leaf_count, cursor) = raw_store_layout_allocation_tree(
+        physical.segments.len(),
+        base.allocation_cursor,
+        base.committed_capacity_bytes,
+        page_scratch,
+    )?;
+    let (transaction_offset, proposed_cursor) =
+        raw_store_allocate_data_page(cursor, base.committed_capacity_bytes)?;
+    let generation_pages = RawStoreGenerationPagePlan::boot_session(tree_pages, transaction_offset);
+    raw_store_validate_generation_placement(physical, generation_pages)?;
+    raw_store_author_allocation_tree(
+        physical,
+        &[],
+        tree_pages,
+        transaction_offset,
+        false,
+        proposed_generation,
+    )?;
 
     let mut charged_pages = 0u64;
     let mut activated_segment_count = 0usize;
@@ -7278,6 +7305,7 @@ pub struct RawStoreReceiptCowLayout<'path, 'plan> {
     pages: &'plan [RawStoreReceiptAuthoringPage],
     next_allocation_cursor: u64,
     root: RawStoreRootPair,
+    closure: RawStoreTreeClosure,
 }
 
 #[cfg(feature = "raw-store-format")]
@@ -7289,12 +7317,15 @@ impl<'scratch> RawStoreAdmittedGeneration<'scratch> {
     ) -> Result<RawStoreReceiptCowLayout<'path, 'plan>, RawStoreFormatError> {
         page_scratch.fill(RawStoreReceiptAuthoringPage::EMPTY);
         match build_raw_store_receipt_cow_metadata(self, &shape, page_scratch) {
-            Ok((page_count, next_allocation_cursor, root)) => Ok(RawStoreReceiptCowLayout {
-                shape,
-                pages: &page_scratch[..page_count],
-                next_allocation_cursor,
-                root,
-            }),
+            Ok((page_count, next_allocation_cursor, root, closure)) => {
+                Ok(RawStoreReceiptCowLayout {
+                    shape,
+                    pages: &page_scratch[..page_count],
+                    next_allocation_cursor,
+                    root,
+                    closure,
+                })
+            }
             Err(error) => {
                 page_scratch.fill(RawStoreReceiptAuthoringPage::EMPTY);
                 Err(error)
@@ -7323,6 +7354,10 @@ impl RawStoreReceiptCowLayout<'_, '_> {
 
     pub const fn next_allocation_cursor(&self) -> u64 {
         self.next_allocation_cursor
+    }
+
+    pub const fn tree_closure(&self) -> RawStoreTreeClosure {
+        self.closure
     }
 
     pub fn render_page(
@@ -7361,7 +7396,7 @@ fn build_raw_store_receipt_cow_metadata(
     admitted: &RawStoreAdmittedGeneration<'_>,
     shape: &RawStoreReceiptCowShape<'_>,
     page_scratch: &mut [RawStoreReceiptAuthoringPage],
-) -> Result<(usize, u64, RawStoreRootPair), RawStoreFormatError> {
+) -> Result<(usize, u64, RawStoreRootPair, RawStoreTreeClosure), RawStoreFormatError> {
     let fresh = shape.fresh_mutation();
     let anchor = admitted.anchor();
     let receipt_index = raw_store_tree_index(RawStoreTreeKind::Receipt);
@@ -7499,6 +7534,53 @@ fn build_raw_store_receipt_cow_metadata(
     if root_page.level != shape.proposed_root_level() || digest_is_zero(&root_page.digest) {
         return Err(RawStoreFormatError::InvalidRoot);
     }
+    let terminal_key = raw_store_terminal_receipt_key(shape);
+    let (page_count, leaf_count, first_key) = if anchor_receipt.is_empty() {
+        (pages.len() as u64, 1, terminal_key)
+    } else {
+        let base_closure = current_receipt
+            .closure
+            .ok_or(RawStoreFormatError::IncompleteTree)?;
+        let leaf = RawStoreTreePageView::parse(
+            shape
+                .path
+                .pages
+                .last()
+                .ok_or(RawStoreFormatError::IncompleteTree)?
+                .as_slice(),
+            anchor.committed_capacity_bytes,
+        )?;
+        let page_count = base_closure
+            .page_count()
+            .checked_sub(shape.path.pages.len() as u64)
+            .and_then(|count| count.checked_add(pages.len() as u64))
+            .ok_or(RawStoreFormatError::IncompleteTree)?;
+        let leaf_outputs = if shape.level_splits(0) { 2 } else { 1 };
+        let leaf_count = base_closure
+            .leaf_count()
+            .checked_sub(1)
+            .and_then(|count| count.checked_add(leaf_outputs))
+            .ok_or(RawStoreFormatError::IncompleteTree)?;
+        let source_first: [u8; 40] = leaf.entry(0)[..40]
+            .try_into()
+            .map_err(|_| RawStoreFormatError::InvalidEntryKey)?;
+        let first_key =
+            if shape.path.target_entry_index == 0 && source_first == base_closure.first_key() {
+                terminal_key
+            } else {
+                base_closure.first_key()
+            };
+        (page_count, leaf_count, first_key)
+    };
+    let closure = RawStoreTreeClosure {
+        kind: RawStoreTreeKind::Receipt,
+        root_offset: root_page.offset,
+        root_digest: root_page.digest,
+        page_count,
+        leaf_count,
+        first_key,
+        last_key: root_page.maximum_key,
+    };
     Ok((
         authored_page_count,
         cursor,
@@ -7506,6 +7588,7 @@ fn build_raw_store_receipt_cow_metadata(
             offset: root_page.offset,
             digest: root_page.digest,
         },
+        closure,
     ))
 }
 
@@ -7815,6 +7898,15 @@ fn raw_store_encode_terminal_receipt(shape: &RawStoreReceiptCowShape<'_>, output
     put_u64(output, 80, shape.result0());
     put_u64(output, 88, shape.result1());
     put_u64(output, 96, shape.proposed_anchor_generation());
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_terminal_receipt_key(shape: &RawStoreReceiptCowShape<'_>) -> [u8; 40] {
+    let intent = shape.fresh_mutation().intent();
+    let mut key = [0u8; 40];
+    put_u64(&mut key, 0, intent.domain().raw());
+    put_u64(&mut key, 8, intent.operation_id());
+    key
 }
 
 /// Durable admission result for one canonical business mutation request.
@@ -8794,6 +8886,7 @@ mod tests {
     fn admitted_for_receipt_layout<'scratch>(
         anchor: RawStoreAnchor,
         scratch: &'scratch mut [RawStoreSegmentPageLedger],
+        receipt_closure: Option<RawStoreTreeClosure>,
     ) -> RawStoreAdmittedGeneration<'scratch> {
         let mut physical = RawStorePhysicalPageLedger::new(0, anchor, scratch).unwrap();
         for (segment_index, segment) in physical.segments.iter_mut().enumerate() {
@@ -8817,6 +8910,7 @@ mod tests {
             .fill(RAW_STORE_PAGE_ROLE_ALLOCATION_TREE | RAW_STORE_PAGE_CLAIM_CURRENT);
         let receipt = &mut physical.current_trees[raw_store_tree_index(RawStoreTreeKind::Receipt)];
         receipt.closed = true;
+        receipt.closure = receipt_closure;
         let segment_count = physical.segments.len() as u64;
         RawStoreAdmittedGeneration {
             physical,
@@ -12961,12 +13055,22 @@ mod tests {
             .plan_terminal(RawStoreMutationTerminal::ObjectPutNew)
             .unwrap();
         let mut ledger = [RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
-        let admitted = admitted_for_receipt_layout(anchor, &mut ledger);
+        let admitted = admitted_for_receipt_layout(anchor, &mut ledger, None);
         let mut authoring =
             [RawStoreReceiptAuthoringPage::EMPTY; RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES];
         let layout = admitted.layout_receipt_cow(shape, &mut authoring).unwrap();
         assert_eq!(layout.page_count(), 1);
         assert_eq!(layout.receipt_root().offset(), anchor.allocation_cursor);
+        assert_eq!(layout.tree_closure().page_count(), 1);
+        assert_eq!(layout.tree_closure().leaf_count(), 1);
+        assert_eq!(
+            read_u64(&layout.tree_closure().first_key(), 0),
+            domain.raw()
+        );
+        assert_eq!(
+            layout.tree_closure().first_key(),
+            layout.tree_closure().last_key()
+        );
         assert_eq!(
             layout.next_allocation_cursor(),
             anchor.allocation_cursor + RAW_STORE_PAGE_BYTES as u64
@@ -13018,7 +13122,7 @@ mod tests {
         let mut wrong_anchor = anchor;
         wrong_anchor.store_id = [0xa1; 32];
         let mut wrong_ledger = [RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
-        let wrong_owner = admitted_for_receipt_layout(wrong_anchor, &mut wrong_ledger);
+        let wrong_owner = admitted_for_receipt_layout(wrong_anchor, &mut wrong_ledger, None);
         assert!(matches!(
             wrong_owner.layout_receipt_cow(wrong_shape, &mut authoring),
             Err(RawStoreFormatError::InvalidAnchorBinding)
@@ -13058,7 +13162,7 @@ mod tests {
             .unwrap()
         };
         let mut ledger = [RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
-        let admitted = admitted_for_receipt_layout(anchor, &mut ledger);
+        let admitted = admitted_for_receipt_layout(anchor, &mut ledger, None);
         let mut authoring =
             [RawStoreReceiptAuthoringPage::EMPTY; RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES];
         let layout = admitted
@@ -13168,12 +13272,26 @@ mod tests {
         }
         .plan_terminal(RawStoreMutationTerminal::Conflict)
         .unwrap();
+        let base_closure = RawStoreTreeClosure {
+            kind: RawStoreTreeKind::Receipt,
+            root_offset,
+            root_digest: root_pair.digest(),
+            page_count: 3,
+            leaf_count: 2,
+            first_key: first_entry[..40].try_into().unwrap(),
+            last_key: second_entry[..40].try_into().unwrap(),
+        };
         let mut ledger = [RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
-        let admitted = admitted_for_receipt_layout(anchor, &mut ledger);
+        let admitted = admitted_for_receipt_layout(anchor, &mut ledger, Some(base_closure));
         let mut authoring =
             [RawStoreReceiptAuthoringPage::EMPTY; RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES];
         let layout = admitted.layout_receipt_cow(shape, &mut authoring).unwrap();
         assert_eq!(layout.page_count(), 2);
+        assert_eq!(layout.tree_closure().page_count(), 3);
+        assert_eq!(layout.tree_closure().leaf_count(), 2);
+        assert_eq!(layout.tree_closure().first_key(), base_closure.first_key());
+        assert_eq!(read_u64(&layout.tree_closure().last_key(), 0), domain.raw());
+        assert_eq!(read_u64(&layout.tree_closure().last_key(), 8), 6);
         let mut replacement_leaf = [0u8; RAW_STORE_PAGE_BYTES];
         let leaf_fact = layout.render_page(0, &mut replacement_leaf).unwrap();
         let mut replacement_root = [0u8; RAW_STORE_PAGE_BYTES];
@@ -13261,8 +13379,19 @@ mod tests {
             .plan_terminal(RawStoreMutationTerminal::NotFound)
             .unwrap()
         };
+        let base_closure = RawStoreTreeClosure {
+            kind: RawStoreTreeKind::Receipt,
+            root_offset,
+            root_digest: root_pair.digest(),
+            page_count: 1,
+            leaf_count: 1,
+            first_key: entries[..40].try_into().unwrap(),
+            last_key: entries[entries.len() - 104..entries.len() - 64]
+                .try_into()
+                .unwrap(),
+        };
         let mut ledger = [RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
-        let admitted = admitted_for_receipt_layout(anchor, &mut ledger);
+        let admitted = admitted_for_receipt_layout(anchor, &mut ledger, Some(base_closure));
         let mut short = [RawStoreReceiptAuthoringPage::EMPTY; 2];
         assert!(matches!(
             admitted.layout_receipt_cow(make_shape(), &mut short),
@@ -13278,6 +13407,10 @@ mod tests {
             .layout_receipt_cow(make_shape(), &mut authoring)
             .unwrap();
         assert_eq!(layout.page_count(), 3);
+        assert_eq!(layout.tree_closure().page_count(), 3);
+        assert_eq!(layout.tree_closure().leaf_count(), 2);
+        assert_eq!(read_u64(&layout.tree_closure().first_key(), 0), 1);
+        assert_eq!(read_u64(&layout.tree_closure().last_key(), 0), domain.raw());
         let mut rendered = [[0u8; RAW_STORE_PAGE_BYTES]; 3];
         let left = layout.render_page(0, &mut rendered[0]).unwrap();
         let right = layout.render_page(1, &mut rendered[1]).unwrap();
