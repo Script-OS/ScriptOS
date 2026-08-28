@@ -10,7 +10,9 @@
 - namespace offset 0/4096是Anchor A/B；offset 8192到1 MiB是format-reserved prefix，formatter
   必须写零，mount必须拒绝任一非零byte。segment arena从exact 1 MiB开始，因此每个segment的起点都
   1 MiB对齐；arena尾部不足完整segment的bytes永不分配。
-- committed capacity至少16 MiB、按4096对齐且不超过live logical namespace capacity。
+- committed capacity至少16 MiB、按1 MiB segment对齐且不超过live logical namespace capacity；它包含
+  第一个1 MiB format prefix，因此`committed_capacity / 1 MiB - 1`恰好是已承诺的完整arena segment数。
+  live namespace尾部可以不足一个page或segment，但不得被anchor承诺或分配。
 - 所有page/extent pointer都是normal namespace内byte offset，必须4096对齐、checked end不越
   committed capacity，且不能指向anchor pages。
 
@@ -49,7 +51,22 @@ Castagnoli(`[0,4080)`)，4084..4088为零，4088..4096是`SOSRCM1!`。
 
 选择规则与boot-control相同：一个有效取它；两个有效取唯一较高generation；同generation双有效、双无效、
 generation overflow均recovery failure。CRC只检测torn/random corruption，不是认证；metadata/page digest
-负责内容闭包。
+负责内容闭包。两个anchor都有效时还必须属于同一`store_id`和logical block geometry，较新页的committed
+capacity、session sequence、clean session sequence与unclean recovery count均不得倒退；否则不是一条可
+证明的旧→新历史，必须整体进入recovery failure。
+
+mount admission必须在选择anchor前分别严格解析两页的自身结构；无效页只能在另一页完整有效时被忽略。
+对一个完整有效anchor，还必须拒绝`anchor_generation=u64::MAX`、不按segment对齐的
+committed capacity、越界/非page对齐的allocation cursor和charged bytes，以及任何进入format prefix的
+transaction/root pointer。`8192..1 MiB`允许分块读取，但验证器必须绑定绝对offset、只接受连续无重叠前缀，
+并在exact 1 MiB终点产生完成事实；“某个读取chunk全零”不能替代整个保留区证明。
+
+这里的“无效页”只指page自身的magic/version/reserved/CRC/marker和内部字段闭包无效。选择器必须先在该
+结构域内确定最新anchor，再把**已选最新页**与live block size/capacity对账；最新页的committed capacity
+超过live capacity或block size漂移时整体mount失败，绝不能把geometry mismatch降格为“该页无效”后回退旧页。
+
+当前authority-free实现边界只覆盖本节和§1：checked geometry、anchor exact encode/parse/A-B选择与保留
+前缀流式证明。它尚未实现§3–§8的page/tree/transaction/object closure，也不产生mount/Ready receipt。
 
 ## 3. Page digest与pointer
 

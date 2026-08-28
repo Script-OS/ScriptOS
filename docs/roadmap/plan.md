@@ -96,10 +96,16 @@ production BootGeneration producer尚未消费第三root package，Device/Endpoi
 
 production `formal-c3` 已经以不含 legacy PID/queue/watcher/ABI selector 的正式 Process/Thread
 publication storage 实例化机制库中的唯一 runtime owner；该 owner 初始化后仍保持 Empty ledger、无 Live
-Process、无 Running Thread 并 fail closed。下一道单一门是让真实 raw BootGeneration entry 在这同一实例上
-使用真实 SBH1 Bind/Frozen、resident backing/scrub、BootMonotonic 与预绑定 DMA control page，依序执行
-`RootsMaterialized -> PM Live/Ready -> MM StartedNotReady/Ready -> post-MM root`；随后才把
-Device CapInvoke/interrupt route 与真实 driver artifact 一次开放。DMA Buffer 必须保存完整
+Process、无 Running Thread 并 fail closed。审计不得把这个**最终生产接线门**误写成当前立刻可执行的
+下一切片：真实 raw entry 必须先拥有完整十 root artifact、exact `BootServiceSetPolicyProfile`、由它重算的
+machine-policy digest、signed bundle 与 protected raw image；当前只形成 PM/MM/block/rng 四个 root，缺少
+raw-store、Entropy、Package Store、Identity、Credential 与 bootstrap assembler。ActiveBatch 的固定顺序是
+`raw-store format/client -> 其余 SYSTEM root artifacts -> 完整十 root policy/bundle/raw image -> formal-c3
+原子接线`，不得用不完整 roster、host fixture 或静态 digest 越过这个构建闭包。
+
+最终接线必须在同一 runtime owner 上使用真实 SBH1 Bind/Frozen、resident backing/scrub、BootMonotonic 与
+预绑定 DMA control page，依序执行 `RootsMaterialized -> PM Live/Ready -> MM StartedNotReady/Ready ->
+post-MM root`；随后才把 Device CapInvoke/interrupt route 与真实 driver artifact 一次开放。DMA Buffer 必须保存完整
 MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 BindDma 时重查 pin ledger，不能
 退化为只携带裸 `DmaPinId` 的别名。synthetic Endpoint、零容量 object arena、永久
 `ProviderDead` 的占位 control page、只会 Ready 的 driver、boot-only layout handle、legacy PID bridge或
@@ -3188,8 +3194,16 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   authority-free request/typed reply、runtime Start/Reply、machine rule、ReadyContract与真实block root接线。
   exact raw-store caller通过后，driver在Endpoint–Buffer adapter、queue credit和VirtIO descriptor之前返回
   Ready时封存的`normal_capacity_blocks + logical_block_bytes`；失败reply保持全零，I/O reply继续scalar-free，
-  且I/O adapter显式拒绝Describe。raw-store client artifact尚未存在，因此本切片只闭合provider，下一门仍是
-  SystemMemory/mm-v4 bulk profile与两枚directional Buffer。
+  且I/O adapter显式拒绝Describe。raw-store client artifact尚未存在，因此本切片只闭合provider；当时的
+  下一门是SystemMemory/mm-v4 bulk profile与两枚directional Buffer，其完成状态见下一条。
+- **Progress（2026-08-28，raw-store mount admission core）**：mm-v4两枚directional
+  Buffer及其production MemoryControl联合发布门已经闭合；下一原子切片不直接接raw BootGeneration，也不
+  复用legacy `DiskBackend`。先在authority-free共享格式核心中实现namespace geometry、Anchor A/B exact
+  codec/唯一最高generation选择，以及`8192..1 MiB`保留前缀的有序流式全零证明。该核心只返回已验证数据
+  fact，不选择设备、不执行I/O、不自动format、不发布Ready。B+tree/transaction/object closure、offline
+  provisioning与root I/O state machine继续作为后续独立切片，禁止用“anchor可解析”冒充mount完成。shared
+  core现已实现上述strict codec/selection/stream verifier并覆盖overflow、CRC/padding/marker、pointer越界、
+  半root pair、session漂移、双anchor歧义/历史倒退与保留区缺口；下一门是metadata page与transaction closure。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

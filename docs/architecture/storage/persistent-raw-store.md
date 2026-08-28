@@ -167,6 +167,13 @@ mount顺序固定为：
    持久加入完整新segment；
 7. 提交新的Open或RecoveredOpen anchor，flush成功后才发布BootRoot Ready。
 
+authority-free mount admission核心只负责上述第1步的checked geometry、第2步的两页strict parse/选择，
+以及第一个1 MiB中保留前缀的流式全零证明。它接收调用方已经读取的bytes并返回data fact，不持有Endpoint、
+Buffer、block session或Store authority；因此不能自行重读、选择设备、自动format、发布Ready或把CRC当成
+metadata真实性。真实root必须继续用block Endpoint和两枚sealed bulk Buffer驱动I/O，并在完成第4步全部
+tree/transaction可达闭包后才允许消费该fact。离线formatter可以复用同一anchor encoder，但不能把host
+文件写入成功当成runtime mount receipt。
+
 clean shutdown必须先停止新调用、等待in-flight mutation terminal、flush block路径，再提交Closed
 anchor；Power coordinator只能消费该durable close receipt。超时、driver death或flush uncertainty保留
 Open，下一boot按unclean recovery处理，不能伪造Closed。
