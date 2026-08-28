@@ -375,9 +375,15 @@ allocation closure是ledger接收selected transaction的硬前置门；transacti
 后续tree登记只接受root walker签发的`walked page`以及与其root/kind/count全等的closure。每个current/base
 root各有独立固定进度；同kind exact COW slot可同时带current/base位且live只加一，不同kind或transaction
 与tree共享slot一律拒绝。base/current Allocation root完全相同时沿用已经关闭的current closure并补base位，
-不进行第二次walk。只有无transaction、无业务root的formatter generation 1可以在这一阶段完成physical
-closure；普通generation虽已能闭合transaction和current/base tree pages，仍必须等待current object record、
-object-entry merge及write-set exact diff进入同一ledger。
+不进行第二次walk。
+
+current Object leaf的每个entry必须由该walked-page fact派生，不能从局部parser或调用者字段重新构造。ledger
+用它逐项绑定一个strict object header；header通过后把header和1..64个连续payload slots原子登记为
+ObjectRecord/current。登记只消费header中已认证的offset/digest表，不在mount阶段读取payload；后续对象读取
+仍须验证单页digest、末页zero tail与whole RawObjectId。current Object closure关闭且全部leaf entry都有且
+仅有一个record登记后，current-record计数才可关闭。只有无transaction、无业务root的formatter generation
+1可以在这一阶段完成physical closure；普通generation仍必须等待current/base object-entry有序merge、既有
+record的base归属与write-set exact diff进入同一ledger。
 
 cleaning必须先把所有reachable内容复制并建立新roots；新anchor durable后，后续独立transaction才能把
 旧segment转Free。任何root/transaction/reader仍引用旧offset时都不能重用。M1允许只实现分配轮转而不实现

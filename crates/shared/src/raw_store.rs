@@ -632,6 +632,45 @@ pub struct RawStoreWalkedTreePage<'page> {
     root: RawStoreRootPair,
 }
 
+/// One object-leaf entry reached by an exact object-tree walk.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreWalkedObjectEntry {
+    root: RawStoreRootPair,
+    object_id: [u8; 32],
+    header_offset: u64,
+    payload_bytes: u64,
+    record_pages: u32,
+    header_digest: [u8; 32],
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreWalkedObjectEntry {
+    pub const fn root(self) -> RawStoreRootPair {
+        self.root
+    }
+
+    pub const fn object_id(self) -> [u8; 32] {
+        self.object_id
+    }
+
+    pub const fn header_offset(self) -> u64 {
+        self.header_offset
+    }
+
+    pub const fn payload_bytes(self) -> u64 {
+        self.payload_bytes
+    }
+
+    pub const fn record_pages(self) -> u32 {
+        self.record_pages
+    }
+
+    pub const fn header_digest(self) -> [u8; 32] {
+        self.header_digest
+    }
+}
+
 #[cfg(feature = "raw-store-format")]
 impl<'page> RawStoreWalkedTreePage<'page> {
     pub const fn view(self) -> RawStoreTreePageView<'page> {
@@ -640,6 +679,24 @@ impl<'page> RawStoreWalkedTreePage<'page> {
 
     pub const fn root(self) -> RawStoreRootPair {
         self.root
+    }
+
+    pub fn object_entry(self, index: usize) -> Option<RawStoreWalkedObjectEntry> {
+        if self.view.kind() != RawStoreTreeKind::Object
+            || self.view.level() != 0
+            || index >= self.view.entry_count() as usize
+        {
+            return None;
+        }
+        let entry = self.view.entry(index);
+        Some(RawStoreWalkedObjectEntry {
+            root: self.root,
+            object_id: read_array(entry, 8),
+            header_offset: read_u64(entry, 40),
+            payload_bytes: read_u64(entry, 48),
+            record_pages: read_u32(entry, 56),
+            header_digest: read_array(entry, 64),
+        })
     }
 }
 
@@ -1726,6 +1783,8 @@ const RAW_STORE_PAGE_ROLE_REF_TREE: u8 = 3;
 const RAW_STORE_PAGE_ROLE_RECEIPT_TREE: u8 = 4;
 #[cfg(feature = "raw-store-format")]
 const RAW_STORE_PAGE_ROLE_TRANSACTION: u8 = 5;
+#[cfg(feature = "raw-store-format")]
+const RAW_STORE_PAGE_ROLE_OBJECT_RECORD: u8 = 6;
 
 #[cfg(feature = "raw-store-format")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1909,6 +1968,9 @@ pub struct RawStorePhysicalPageLedger<'scratch> {
     selected_transaction: bool,
     current_trees: [RawStoreTreeClaimProgress; 4],
     base_trees: [RawStoreTreeClaimProgress; 4],
+    expected_current_object_records: u64,
+    observed_current_object_records: u64,
+    current_object_records_closed: bool,
 }
 
 #[cfg(feature = "raw-store-format")]
@@ -1977,6 +2039,11 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
                     },
                 ),
             ],
+            expected_current_object_records: 0,
+            observed_current_object_records: 0,
+            current_object_records_closed: current_trees
+                [raw_store_tree_index(RawStoreTreeKind::Object)]
+            .closed,
         })
     }
 
@@ -1987,7 +2054,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         role: u8,
         scope: u8,
     ) -> Result<(), RawStoreFormatError> {
-        if !(1..=RAW_STORE_PAGE_ROLE_TRANSACTION).contains(&role)
+        if !(1..=RAW_STORE_PAGE_ROLE_OBJECT_RECORD).contains(&role)
             || scope == 0
             || scope & !(RAW_STORE_PAGE_CLAIM_CURRENT | RAW_STORE_PAGE_CLAIM_BASE) != 0
         {
@@ -2135,6 +2202,16 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         } else {
             0
         } | if base { RAW_STORE_PAGE_CLAIM_BASE } else { 0 };
+        let next_expected_current_object_records =
+            if current && page.kind() == RawStoreTreeKind::Object && page.level() == 0 {
+                Some(
+                    self.expected_current_object_records
+                        .checked_add(u64::from(page.entry_count()))
+                        .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?,
+                )
+            } else {
+                None
+            };
         self.claim_page(
             page.self_offset(),
             page.segment_generation(),
@@ -2146,6 +2223,9 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         }
         if base {
             self.base_trees[index].observe(page.level() == 0)?;
+        }
+        if let Some(next) = next_expected_current_object_records {
+            self.expected_current_object_records = next;
         }
         Ok(())
     }
@@ -2170,6 +2250,111 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         if base {
             self.base_trees[index].close(tree)?;
         }
+        Ok(())
+    }
+
+    pub fn observe_current_object_record(
+        &mut self,
+        entry: RawStoreWalkedObjectEntry,
+        header: RawStoreObjectHeaderView<'_>,
+    ) -> Result<(), RawStoreFormatError> {
+        let object_index = raw_store_tree_index(RawStoreTreeKind::Object);
+        let next_observed = self
+            .observed_current_object_records
+            .checked_add(1)
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        if !self.selected_transaction
+            || self.current_object_records_closed
+            || entry.root() != self.current_trees[object_index].root
+            || entry.header_offset() != header.self_offset()
+            || entry.object_id() != header.object_id()
+            || entry.payload_bytes() != header.payload_bytes()
+            || entry.record_pages() != header.record_pages()
+            || !constant_time_eq::constant_time_eq_32(&entry.header_digest(), &header.page_digest())
+            || header.created_anchor_generation() > self.anchor.anchor_generation
+        {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        self.claim_current_object_record(header)?;
+        self.observed_current_object_records = next_observed;
+        Ok(())
+    }
+
+    pub fn close_current_object_records(&mut self) -> Result<(), RawStoreFormatError> {
+        let object_index = raw_store_tree_index(RawStoreTreeKind::Object);
+        if !self.selected_transaction
+            || self.current_object_records_closed
+            || !self.current_trees[object_index].closed
+            || self.observed_current_object_records != self.expected_current_object_records
+        {
+            return Err(RawStoreFormatError::IncompletePhysicalPageClaims);
+        }
+        self.current_object_records_closed = true;
+        Ok(())
+    }
+
+    fn claim_current_object_record(
+        &mut self,
+        header: RawStoreObjectHeaderView<'_>,
+    ) -> Result<(), RawStoreFormatError> {
+        let relative = header
+            .self_offset()
+            .checked_sub(RAW_STORE_ARENA_OFFSET)
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        let segment_index = relative / RAW_STORE_SEGMENT_BYTES;
+        let first_page_index = (relative % RAW_STORE_SEGMENT_BYTES) / RAW_STORE_PAGE_BYTES as u64;
+        let record_pages = u64::from(header.record_pages());
+        let final_page_index = first_page_index
+            .checked_add(record_pages)
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        if relative % RAW_STORE_PAGE_BYTES as u64 != 0
+            || first_page_index == 0
+            || final_page_index > RAW_STORE_SEGMENT_DATA_PAGE_COUNT as u64 + 1
+        {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        let segment = self
+            .segments
+            .get_mut(segment_index as usize)
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        if segment.segment_generation != 0
+            && segment.segment_generation != header.segment_generation()
+        {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        for page_index in first_page_index..final_page_index {
+            let claim = segment.claims[page_index as usize - 1];
+            if claim & RAW_STORE_PAGE_CLAIM_ROLE_MASK != 0 {
+                return Err(
+                    if claim & RAW_STORE_PAGE_CLAIM_ROLE_MASK == RAW_STORE_PAGE_ROLE_OBJECT_RECORD {
+                        RawStoreFormatError::PhysicalPageClaimDuplicate
+                    } else {
+                        RawStoreFormatError::PhysicalPageClaimMismatch
+                    },
+                );
+            }
+        }
+        let record_pages = u16::try_from(record_pages)
+            .map_err(|_| RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        let next_segment_live = segment
+            .observed_live_pages
+            .checked_add(record_pages)
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        if segment.inventory_present && next_segment_live > segment.expected_live_pages {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        let next_total_live = self
+            .observed_live_pages
+            .checked_add(u64::from(record_pages))
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+
+        segment.segment_generation = header.segment_generation();
+        segment.observed_live_pages = next_segment_live;
+        for page_index in first_page_index..final_page_index {
+            segment.claims[page_index as usize - 1] =
+                RAW_STORE_PAGE_ROLE_OBJECT_RECORD | RAW_STORE_PAGE_CLAIM_CURRENT;
+        }
+        self.observed_live_pages = next_total_live;
         Ok(())
     }
 
@@ -2208,6 +2393,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             || self.anchor.receipt_root_offset != 0
             || self.selected_transaction
             || self.current_trees.iter().any(|tree| !tree.closed)
+            || !self.current_object_records_closed
         {
             return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
         }
@@ -3589,6 +3775,23 @@ mod tests {
     }
 
     #[cfg(feature = "raw-store-format")]
+    fn exact_object_entry(
+        object_id: [u8; 32],
+        header_offset: u64,
+        payload_bytes: u64,
+        header_digest: [u8; 32],
+    ) -> [u8; 96] {
+        let mut entry = [0u8; 96];
+        entry[8..40].copy_from_slice(&object_id);
+        put_u64(&mut entry, 40, header_offset);
+        put_u64(&mut entry, 48, payload_bytes);
+        let payload_pages = core::cmp::max(1, payload_bytes.div_ceil(RAW_STORE_PAGE_BYTES as u64));
+        put_u32(&mut entry, 56, (1 + payload_pages) as u32);
+        entry[64..96].copy_from_slice(&header_digest);
+        entry
+    }
+
+    #[cfg(feature = "raw-store-format")]
     fn internal_entry(key: &[u8], child_offset: u64, child_digest: [u8; 32]) -> [u8; 80] {
         assert_eq!(key.len(), 40);
         let mut entry = [0u8; 80];
@@ -4626,6 +4829,128 @@ mod tests {
             Err(RawStoreFormatError::PhysicalPageClaimMismatch)
         );
         assert_eq!(ledger.segments[0].observed_live_pages(), 2);
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn physical_page_ledger_binds_current_object_entry_header_and_record_slots() {
+        const SEGMENTS: usize = 15;
+        let allocation_offset = RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64;
+        let object_tree_offset = allocation_offset + 2 * RAW_STORE_PAGE_BYTES as u64;
+        let transaction_offset = object_tree_offset + 2 * RAW_STORE_PAGE_BYTES as u64;
+        let object_header_offset = RAW_STORE_ARENA_OFFSET + 10 * RAW_STORE_PAGE_BYTES as u64;
+
+        let allocation_page = tree_page_at(
+            RawStoreTreeKind::Allocation,
+            0,
+            allocation_offset,
+            None,
+            &allocation_entry(0, 1, RawStoreSegmentState::Active, 5, 8, [0x41; 32]),
+        );
+        let mut payload = [0u8; RAW_STORE_PAGE_BYTES];
+        payload[..16].fill(0x31);
+        let object_id = object_id_for_pages(16, &[payload]);
+        let mut object_header_page =
+            object_header_page(object_header_offset, 16, &[payload], object_id);
+        put_u64(&mut object_header_page, 16, 1);
+        put_u64(&mut object_header_page, 80, 3);
+        let header_digest =
+            raw_store_page_digest(RawStorePageKind::ObjectHeader, &object_header_page).unwrap();
+        object_header_page[RAW_STORE_PAGE_DIGEST_OFFSET..].copy_from_slice(&header_digest);
+        let object_page = tree_page_at(
+            RawStoreTreeKind::Object,
+            0,
+            object_tree_offset,
+            None,
+            &exact_object_entry(object_id, object_header_offset, 16, header_digest),
+        );
+        let allocation_root = RawStoreRootPair {
+            offset: allocation_offset,
+            digest: read_array(&allocation_page, RAW_STORE_PAGE_DIGEST_OFFSET),
+        };
+        let object_root = RawStoreRootPair {
+            offset: object_tree_offset,
+            digest: read_array(&object_page, RAW_STORE_PAGE_DIGEST_OFFSET),
+        };
+        let empty_root = RawStoreRootPair {
+            offset: 0,
+            digest: [0; 32],
+        };
+        let (base_anchor_page, proposed_anchor_page, transaction_page) =
+            transaction_for_tree_claims(
+                allocation_root,
+                empty_root,
+                object_root,
+                transaction_offset,
+            );
+        let selection =
+            select_newest_anchor(&base_anchor_page, &proposed_anchor_page, geometry()).unwrap();
+        let selected = bind_selected_raw_store_transaction(
+            selection,
+            &proposed_anchor_page,
+            &transaction_page,
+        )
+        .unwrap();
+
+        let (walked_allocation, allocation_closure) =
+            walk_single_tree_page(RawStoreTreeKind::Allocation, &allocation_page);
+        let mut scratch = [RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+        let mut ledger = RawStorePhysicalPageLedger::new(selection.anchor(), &mut scratch).unwrap();
+        ledger
+            .claim_current_allocation_tree(walked_allocation.view())
+            .unwrap();
+        ledger
+            .close_current_allocation_tree(allocation_closure)
+            .unwrap();
+        ledger.observe_selected_transaction(selected).unwrap();
+
+        let (walked_object, object_closure) =
+            walk_single_tree_page(RawStoreTreeKind::Object, &object_page);
+        let entry = walked_object.object_entry(0).unwrap();
+        ledger.observe_tree_page(walked_object).unwrap();
+        let header = RawStoreObjectHeaderView::parse(
+            &object_header_page,
+            selection.anchor().committed_capacity_bytes,
+        )
+        .unwrap();
+        let mut wrong_header_page = object_header_page;
+        put_u64(&mut wrong_header_page, 80, 2);
+        let wrong_digest =
+            raw_store_page_digest(RawStorePageKind::ObjectHeader, &wrong_header_page).unwrap();
+        wrong_header_page[RAW_STORE_PAGE_DIGEST_OFFSET..].copy_from_slice(&wrong_digest);
+        let wrong_header = RawStoreObjectHeaderView::parse(
+            &wrong_header_page,
+            selection.anchor().committed_capacity_bytes,
+        )
+        .unwrap();
+        assert_eq!(
+            ledger.observe_current_object_record(entry, wrong_header),
+            Err(RawStoreFormatError::PhysicalPageClaimMismatch)
+        );
+        assert_eq!(ledger.observed_current_object_records, 0);
+
+        ledger.observe_current_object_record(entry, header).unwrap();
+        assert_eq!(
+            ledger.observe_current_object_record(entry, header),
+            Err(RawStoreFormatError::PhysicalPageClaimDuplicate)
+        );
+        assert_eq!(ledger.observed_current_object_records, 1);
+        assert_eq!(
+            ledger.close_current_object_records(),
+            Err(RawStoreFormatError::IncompletePhysicalPageClaims)
+        );
+        ledger.close_tree(object_closure).unwrap();
+        ledger.close_current_object_records().unwrap();
+
+        assert_eq!(
+            ledger.segments[0].claims[9],
+            RAW_STORE_PAGE_ROLE_OBJECT_RECORD | RAW_STORE_PAGE_CLAIM_CURRENT
+        );
+        assert_eq!(
+            ledger.segments[0].claims[10],
+            RAW_STORE_PAGE_ROLE_OBJECT_RECORD | RAW_STORE_PAGE_CLAIM_CURRENT
+        );
+        assert_eq!(ledger.segments[0].observed_live_pages(), 5);
     }
 
     #[cfg(feature = "raw-store-format")]

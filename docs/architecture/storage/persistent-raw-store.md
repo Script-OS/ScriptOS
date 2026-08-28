@@ -274,8 +274,17 @@ closure，无需也不允许重读整棵树制造第二次current claim。
 
 重复同scope claim、scratch长短漂移、tree/header generation漂移、transaction/tree role alias与逐段live
 缺口都会失败，且不能只靠全局总数抵消。generation 1 formatter因此可以产出独立physical-page closure；
-非formatter generation现已闭合selected transaction与current/base tree集合，但indexed current object
-record及current/base object-entry merge尚未进入ledger，所以当前fact仍不能升级为一般mount Ready。
+非formatter generation现已闭合selected transaction与current/base tree集合。object walker还会从每个
+current Object leaf签发root-bound entry fact；ledger只接受与该entry的object id、header pair、payload
+bytes和record pages逐项全等的已解析header。header通过后，其自身及digest表描述的连续payload slots作为
+ObjectRecord/current一次性登记，整个batch先完成generation、边界、role alias和逐段live预算预检再推进，
+不会因中途slot冲突留下半条record。这里不预读payload内容：payload digest与whole object id仍在真正读取
+对象时按需验证，mount账本只证明这些已认证offset属于当前可读record。
+
+每个被ledger观察的current Object leaf都会把entry count加入固定计数，只有current Object tree closure已经
+关闭且所有entry都各自完成一次header/record登记，current-record阶段才可关闭。重复entry、伪造局部header、
+transaction/tree/record跨role alias或created generation晚于selected anchor都失败。当前/base object-entry
+有序merge以及给exact既有record补base归属仍是下一门，所以这一fact仍不能升级为一般mount Ready。
 
 B+tree key不能对little-endian原始40 bytes直接做字典序；统一使用tree-specific tuple comparator：数值字段
 按解码后的u64、opaque id/key按bytes比较。页内排序、separator与walker range共享同一实现，确保segment或
