@@ -177,7 +177,11 @@ tree/transaction可达闭包后才允许消费该fact。离线formatter可以复
 同一共享核心现已能把单个Allocation/Object/Ref/Receipt tree page收束为局部data fact：页类型、level、
 segment generation、self/sibling pointer、payload、key顺序、tree-specific value和BLAKE3 trailer必须完整
 闭合。这个fact没有携带“reachable”含义；mount层仍须从selected anchor的四个root pair开始，按expected
-kind/level/digest遍历并维护全局visited set，才能拒绝cycle、alias、错误separator范围和伪造sibling链。
+kind/digest与严格下降level遍历。internal separator是child exact最大key，child range互斥且page nonempty，
+所以cycle/alias由level/range证明直接拒绝，无需按磁盘容量分配visited set；固定337项DFS journal已经覆盖
+v1最大fanout/height。按序leaf还必须逐字闭合right-sibling链，不能用sibling绕过root路径。该walker现已
+进入共享格式核心并返回绑定root、实际page/leaf count及first/last key的closure；这些仍只是后续mount
+联合验证的输入，不是可缓存的Ready或读对象authority。
 
 clean shutdown必须先停止新调用、等待in-flight mutation terminal、flush block路径，再提交Closed
 anchor；Power coordinator只能消费该durable close receipt。超时、driver death或flush uncertainty保留

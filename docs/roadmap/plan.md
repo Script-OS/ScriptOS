@@ -3208,7 +3208,11 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   对账，不能让一个局部有效page自行成为reachable事实。单页子切片现已完成：shared core严格验证96-byte
   header、页尾digest、zero tail、level/entry容量、internal child、leaf sibling以及四类key/value固定布局，
   并拒绝错误kind、重复/倒序key、self child、record page count和receipt reserved漂移；下一门收束为
-  anchor-rooted bounded tree walk与transaction binding。
+  anchor-rooted bounded tree walk与transaction binding。tree walk不建立容量相关visited set，而以strict
+  level下降、separator=child exact max、互斥key range、nonempty page和顺序leaf sibling证明cycle/alias
+  不可成立；v1最大49 fanout/level 7导出337项固定pending上限。该walker现已完成并覆盖错序重试零推进、
+  two-leaf正向closure、重复child alias、separator range漂移与缺失sibling；下一门是transaction page exact
+  schema及其对selected old/new anchor、四tree closure和canonical write-set的联合binding。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

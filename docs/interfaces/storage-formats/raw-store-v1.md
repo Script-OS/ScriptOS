@@ -67,8 +67,9 @@ transaction/root pointer。`8192..1 MiB`允许分块读取，但验证器必须�
 
 当前authority-free实现边界覆盖§1、§2和§3的**单页**部分：checked geometry、anchor exact
 encode/parse/A-B选择、保留前缀流式证明，以及四种tree page的header/digest trailer/hidden tail/fixed
-entry/key/value shape。它尚未实现anchor-rooted跨页tree/transaction/object closure，也不产生mount/Ready
-receipt。
+entry/key/value shape；anchor-rooted walker也已按337项固定journal实现level/range/sibling closure，失败不
+消费expected page。它尚未把四棵tree closure与allocation/transaction/object records联合对账，也不产生
+mount/Ready receipt。
 
 ## 3. Page digest与pointer
 
@@ -115,7 +116,18 @@ internal entry固定80 bytes：40-byte separator key、child offset u64、child 
 leaf sibling只用于有界顺序扫描，不参与authority；查找路径始终从anchor root。internal child和nonzero
 sibling必须是arena内4 KiB page pointer且带nonzero digest；self-reference拒绝。单页parser必须完成上述
 header/digest/tail/entry闭包，但它返回的仍只是page fact；只有从selected anchor root出发的后续遍历才能
-证明跨页level、cycle/alias、separator范围、sibling连续性及完整tree closure。
+证明完整tree closure。
+
+internal separator key定义为对应child subtree的**exact最大key**。parent给child的合法范围依次为
+`(parent lower bound, separator0]`、`(separator0, separator1]`……；child leaf/internal page的全部key必须
+落入该范围，且存在upper bound时最后一个key必须逐字等于upper。child level必须等于parent level减一，
+page/entry nonempty。由此cycle会因level不可能严格下降而失败，同一page alias到两个branch会因互斥range
+或重复separator失败，不需要按磁盘容量建立无界visited set。4 KiB页最多容纳49个80-byte internal entry，
+level最大7，因此depth-first pending journal上限固定为`1 + 7 * (49 - 1) = 337`项；超过即格式失败。
+
+DFS按key顺序消费leaf；上一leaf声明的right sibling `(offset,digest)`必须逐字等于下一leaf，最后leaf必须
+声明零sibling。walker完成时返回的closure绑定tree kind、root offset/digest、实际page/leaf count和
+first/last key；它仍须与allocation tree、selected transaction及其他root联合对账后才有mount含义。
 
 ## 4. Authenticated COW trees
 
