@@ -3097,8 +3097,14 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   object上限256 KiB、chunk上限64 KiB。旧`DiskBackend`的autoformat/half claim/512-byte superblock/
   RAM index不进入生产格式。raw-store root经SystemMemory的两条独立
   `MachineBulkBufferWindowProfile`取得block-read WriteTransferred与block-write ReadBorrowed Buffer；
-  不新增VolumeHandle、Buffer服务或DMA旁路。当前仅完成权威手册，代码门依次为Block Describe、mm-v4
-  bulk profile/composite、pure raw format core、离线provisioning、真实root/artifact与掉电矩阵。
+  不新增VolumeHandle、Buffer服务或DMA旁路。实现门按Block Describe、mm-v4 bulk profile/composite、
+  pure raw format core、离线provisioning、真实root/artifact与掉电矩阵推进；首门完成状态见下一条。
+- **Progress（2026-08-28，Block DescribeNamespace）**：`SOSBLOCK/v1` append operation 4已完成
+  authority-free request/typed reply、runtime Start/Reply、machine rule、ReadyContract与真实block root接线。
+  exact raw-store caller通过后，driver在Endpoint–Buffer adapter、queue credit和VirtIO descriptor之前返回
+  Ready时封存的`normal_capacity_blocks + logical_block_bytes`；失败reply保持全零，I/O reply继续scalar-free，
+  且I/O adapter显式拒绝Describe。raw-store client artifact尚未存在，因此本切片只闭合provider，下一门仍是
+  SystemMemory/mm-v4 bulk profile与两枚directional Buffer。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

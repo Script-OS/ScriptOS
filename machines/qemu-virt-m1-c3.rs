@@ -6,7 +6,8 @@
 //! committed or embedded.
 
 use shared::block_service::{
-    BLOCK_SERVICE_INTERFACE_ID, BLOCK_SERVICE_INTERFACE_REVISION, BLOCK_SERVICE_OPERATION_FLUSH,
+    BLOCK_SERVICE_INTERFACE_ID, BLOCK_SERVICE_INTERFACE_REVISION,
+    BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE, BLOCK_SERVICE_OPERATION_FLUSH,
     BLOCK_SERVICE_OPERATION_READ, BLOCK_SERVICE_OPERATION_SET_ID, BLOCK_SERVICE_OPERATION_WRITE,
 };
 use shared::boot_kernel::{
@@ -399,9 +400,11 @@ const fn block_driver_io_rule(
     }
 }
 
-const fn block_driver_flush_rule() -> InvocationPolicyRuleProfile {
+const fn block_driver_scalar_rule(
+    operation: shared::kernel_abi::OperationId,
+) -> InvocationPolicyRuleProfile {
     InvocationPolicyRuleProfile {
-        operation: BLOCK_SERVICE_OPERATION_FLUSH,
+        operation,
         mode: InvokeMode::Start,
         call_kind: InvocationCallKind::Own,
         minimum_inline_words: 0,
@@ -421,13 +424,14 @@ const fn block_driver_flush_rule() -> InvocationPolicyRuleProfile {
     }
 }
 
-pub static BLOCK_DRIVER_SERVICE_INVOCATION_RULES: [InvocationPolicyRuleProfile; 3] = [
+pub static BLOCK_DRIVER_SERVICE_INVOCATION_RULES: [InvocationPolicyRuleProfile; 4] = [
     block_driver_io_rule(
         BLOCK_SERVICE_OPERATION_READ,
         BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
     ),
     block_driver_io_rule(BLOCK_SERVICE_OPERATION_WRITE, BUFFER_RIGHT_READ),
-    block_driver_flush_rule(),
+    block_driver_scalar_rule(BLOCK_SERVICE_OPERATION_FLUSH),
+    block_driver_scalar_rule(BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE),
 ];
 
 pub static BLOCK_DRIVER_SERVICE_ENDPOINT_POLICY: MachineEndpointPolicyProfile =

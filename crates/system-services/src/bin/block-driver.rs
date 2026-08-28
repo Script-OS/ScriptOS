@@ -38,7 +38,7 @@ use scriptos_system_services::{
 };
 #[cfg(target_os = "scriptos")]
 use shared::{
-    block_service::{BlockEndpointRequest, BlockServiceProviderStatus},
+    block_service::{BlockEndpointRequest, BlockNamespaceReply, BlockServiceProviderStatus},
     device_gateway::DmaDirection,
     kernel_abi::{
         AbsoluteDeadline, BufferLocalWindowObservation, DeviceDmaBindDescriptor,
@@ -315,6 +315,7 @@ fn block_main(context: StartupContext<'static>) -> ! {
         adapter: BlockEndpointAdapter::new(),
         device_dma_base,
         block_namespace: namespace,
+        normal_capacity_blocks,
         available_index: 0,
         used_index: 0,
         endpoint_sequence: 0,
@@ -335,6 +336,7 @@ struct DriverRuntime {
     adapter: BlockEndpointAdapter<1>,
     device_dma_base: u64,
     block_namespace: shared::kernel_abi::DeviceBlockNamespaceObservation,
+    normal_capacity_blocks: u64,
     available_index: u16,
     used_index: u16,
     endpoint_sequence: u64,
@@ -359,6 +361,15 @@ impl DriverRuntime {
                     continue;
                 }
             };
+            if matches!(wire, BlockEndpointRequest::DescribeNamespace) {
+                let observation = BlockNamespaceReply::success(
+                    self.normal_capacity_blocks,
+                    self.configuration.logical_block_bytes(),
+                )
+                .unwrap_or_else(|| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+                commit_namespace_reply(received.reply, observation);
+                continue;
+            }
             let observation = match wire.buffer() {
                 Some(buffer) => match describe_buffer(buffer, received.envelope.deadline) {
                     Ok(observation) => Some(observation),
@@ -962,6 +973,22 @@ fn authorized_raw_store(caller: ReceivedCallerIdentity) -> bool {
 #[cfg(target_os = "scriptos")]
 fn commit_reply(reply: RawHandle, status: BlockServiceProviderStatus) {
     let call = TrapCall::block_service_reply_commit(reply, status)
+        .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
+    match invoke(call).and_then(KernelCallSuccess::expect_empty) {
+        Ok(())
+        | Err(KernelCallError::Kernel(
+            KernelStatus::DeadlineExceeded
+            | KernelStatus::Cancelled
+            | KernelStatus::StaleHandle
+            | KernelStatus::AlreadyCompleted,
+        )) => {}
+        Err(_) => fail_after_ready(BlockBootstrapFailureStage::RuntimeState),
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn commit_namespace_reply(reply: RawHandle, observation: BlockNamespaceReply) {
+    let call = TrapCall::block_namespace_reply_commit(reply, observation)
         .unwrap_or_else(|_| fail_after_ready(BlockBootstrapFailureStage::RuntimeState));
     match invoke(call).and_then(KernelCallSuccess::expect_empty) {
         Ok(())

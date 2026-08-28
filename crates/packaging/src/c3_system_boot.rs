@@ -301,7 +301,7 @@ mod tests {
         else {
             panic!("slot 1 must publish SOSBLOCK/v1");
         };
-        assert_eq!(endpoint_policy.rules.len(), 3);
+        assert_eq!(endpoint_policy.rules.len(), 4);
         assert!(invocation_policy_rules_are_canonical(endpoint_policy.rules));
         for (index, rule) in endpoint_policy.rules.iter().enumerate() {
             assert_eq!(rule.mode, InvokeMode::Start);

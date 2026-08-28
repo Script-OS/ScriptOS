@@ -1066,6 +1066,10 @@ mod tests {
             Ok(BlockRequest::Flush)
         );
         assert_eq!(
+            BlockRequest::from_endpoint(BlockEndpointRequest::DescribeNamespace, None),
+            Err(BlockServiceProtocolError::InvalidShape)
+        );
+        assert_eq!(
             BlockRequest::from_endpoint(
                 read_wire,
                 Some(binding(BufferCustody::ReadBorrowed, 4096)),

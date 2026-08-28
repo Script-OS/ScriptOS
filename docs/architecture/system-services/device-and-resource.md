@@ -1176,10 +1176,13 @@ exact Invocation已经是client侧唯一相关对象。transport/delivery
 KernelStatus仍与provider status分域，不能把ProviderDead、DeadlineExceeded或attachment delivery失败伪装成
 设备业务错误。
 
-截至2026-08-28，Read/Write/Flush的shared authority-free codec、C3 root/slot/ReadyContract常量与对抗解码
-已经存在；DescribeNamespace及SystemMemory命名是下一原子实现切片，不能用本文已定格式冒充代码可达。
+截至2026-08-28，shared authority-free codec、C3 root/slot/ReadyContract常量与对抗解码已包含四项operation；
+machine Endpoint policy追加零shape Describe规则，runtime有typed Start与独立typed geometry Reply，真实block
+driver在caller认证后、adapter/queue/virtqueue之前直接从Ready时封存的normal capacity与block bytes回复。
+I/O adapter明确拒绝Describe，因此它不可能误占queue credit或产生descriptor。raw-store initial client
+artifact尚未形成，故该operation仍不能据此宣称production BootGeneration中已有调用方可达。
 machine source和packaging已能从同一typed输入生成exact五项InitialHandlePlan及其Endpoint/Clock/Device
-publication policy，`runtime-native`目前提供typed Read/Write/Flush Start、scalar-free Reply和Device Wait/Ack
+publication policy，`runtime-native`提供typed Read/Write/Flush/Describe Start、分型Reply和Device Wait/Ack
 构造，`scriptos-system-services`只在受信adapter呈示`BoundBufferWindow`后才把wire转换成既有block queue
 request。root producer的`block-v1` admission现要求driver linker给出唯一8KiB、zero-file-byte、RW+NX
 专用`PT_LOAD`及exact absolute start marker，并导出mapping index；QEMU C3 machine source只从该index构造

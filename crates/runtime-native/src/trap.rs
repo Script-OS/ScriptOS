@@ -5,7 +5,9 @@
 //! result registers. There is deliberately no public arbitrary-call escape hatch: new ABI
 //! operations must first acquire a shared decoder schema and a typed wrapper here.
 
-use shared::block_service::{BlockEndpointRequest, BlockServiceProviderStatus};
+use shared::block_service::{
+    BlockEndpointRequest, BlockNamespaceReply, BlockServiceProviderStatus,
+};
 use shared::entropy_source::{EntropySourceProviderStatus, EntropySourceRequest};
 use shared::kernel_abi::{
     decode_request, unpack_wait_observation, AbsoluteDeadline, CapInvokeControl, CapInvokeRequest,
@@ -286,7 +288,8 @@ impl TrapCall {
     }
 
     /// Start one canonical block resource request. Read/Write require the immutable control
-    /// Buffer produced from `BlockEndpointRequest::encode_buffer_descriptor`; Flush forbids one.
+    /// Buffer produced from `BlockEndpointRequest::encode_buffer_descriptor`; Flush and the
+    /// namespace observation forbid one.
     /// The kernel, not this wrapper, resolves the descriptor's Invocation-scoped Buffer borrow.
     pub fn block_service_invoke_start(
         endpoint: RawHandle,
@@ -457,6 +460,21 @@ impl TrapCall {
         status: BlockServiceProviderStatus,
     ) -> Result<Self, KernelStatus> {
         Self::reply_commit(reply, status as u32, [0, 0], RawHandle::INVALID, 0)
+    }
+
+    /// Commit the typed namespace result. `BlockNamespaceReply` guarantees that only Success can
+    /// carry geometry and that all provider failures remain scalar-free.
+    pub fn block_namespace_reply_commit(
+        reply: RawHandle,
+        result: BlockNamespaceReply,
+    ) -> Result<Self, KernelStatus> {
+        Self::reply_commit(
+            reply,
+            result.status() as u32,
+            result.inline_words(),
+            RawHandle::INVALID,
+            0,
+        )
     }
 
     /// Commit one entropy-source result. Only success may publish a nonzero source epoch and
@@ -1930,6 +1948,25 @@ mod tests {
                 descriptor: RawHandle::INVALID,
             }))
         );
+        let describe = BlockEndpointRequest::DescribeNamespace;
+        let describe_call = TrapCall::block_service_invoke_start(
+            endpoint,
+            describe,
+            RawHandle::INVALID,
+            invoke_deadline,
+        )
+        .unwrap();
+        assert_eq!(
+            decode_request(describe_call.call() as u64, describe_call.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: endpoint,
+                control: CapInvokeControl::new(describe.operation(), InvokeMode::Start, 0, 0,)
+                    .unwrap(),
+                deadline: invoke_deadline,
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
         assert_eq!(
             TrapCall::block_service_invoke_start(
                 endpoint,
@@ -2079,6 +2116,19 @@ mod tests {
                     0,
                 ),
                 inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        let namespace = BlockNamespaceReply::success(65_536, 4096).unwrap();
+        let namespace_reply = TrapCall::block_namespace_reply_commit(reply, namespace).unwrap();
+        assert_eq!(
+            decode_request(namespace_reply.call() as u64, namespace_reply.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: reply,
+                control: CapInvokeControl::new(REPLY_OPERATION_COMMIT, InvokeMode::Blocking, 2, 0,)
+                    .unwrap(),
+                deadline: AbsoluteDeadline::new(BlockServiceProviderStatus::Success as u64, 0),
+                inline_words: [65_536, 4096],
                 descriptor: RawHandle::INVALID,
             }))
         );

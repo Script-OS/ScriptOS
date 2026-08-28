@@ -17,6 +17,7 @@ pub const BLOCK_SERVICE_OPERATION_SET_ID: u64 = 0x534f_5342_4c4b_0001;
 pub const BLOCK_SERVICE_OPERATION_READ: OperationId = OperationId(1);
 pub const BLOCK_SERVICE_OPERATION_WRITE: OperationId = OperationId(2);
 pub const BLOCK_SERVICE_OPERATION_FLUSH: OperationId = OperationId(3);
+pub const BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE: OperationId = OperationId(4);
 
 pub const BLOCK_BUFFER_DESCRIPTOR_BYTES: usize =
     InvocationDescriptorHeader::BYTE_LEN + core::mem::size_of::<u64>() + HandleAttachment::BYTE_LEN;
@@ -36,6 +37,7 @@ pub enum BlockEndpointRequest {
         buffer: RawHandle,
     },
     Flush,
+    DescribeNamespace,
 }
 
 impl BlockEndpointRequest {
@@ -113,16 +115,23 @@ impl BlockEndpointRequest {
                     })
                 }
             }
-            BLOCK_SERVICE_OPERATION_FLUSH
+            BLOCK_SERVICE_OPERATION_FLUSH | BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE
                 if envelope.inline_count == 0
                     && envelope.descriptor_word_count == 0
                     && envelope.attachment_count == 0 =>
             {
-                Ok(Self::Flush)
+                if envelope.operation == BLOCK_SERVICE_OPERATION_FLUSH {
+                    Ok(Self::Flush)
+                } else {
+                    Ok(Self::DescribeNamespace)
+                }
             }
             BLOCK_SERVICE_OPERATION_READ
             | BLOCK_SERVICE_OPERATION_WRITE
-            | BLOCK_SERVICE_OPERATION_FLUSH => Err(BlockServiceProtocolError::InvalidShape),
+            | BLOCK_SERVICE_OPERATION_FLUSH
+            | BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE => {
+                Err(BlockServiceProtocolError::InvalidShape)
+            }
             _ => Err(BlockServiceProtocolError::UnsupportedOperation),
         }
     }
@@ -132,13 +141,14 @@ impl BlockEndpointRequest {
             Self::Read { .. } => BLOCK_SERVICE_OPERATION_READ,
             Self::Write { .. } => BLOCK_SERVICE_OPERATION_WRITE,
             Self::Flush => BLOCK_SERVICE_OPERATION_FLUSH,
+            Self::DescribeNamespace => BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE,
         }
     }
 
     pub const fn inline_count(self) -> u8 {
         match self {
             Self::Read { .. } | Self::Write { .. } => 2,
-            Self::Flush => 0,
+            Self::Flush | Self::DescribeNamespace => 0,
         }
     }
 
@@ -150,21 +160,21 @@ impl BlockEndpointRequest {
             | Self::Write {
                 lba, block_count, ..
             } => [lba, block_count as u64],
-            Self::Flush => [0, 0],
+            Self::Flush | Self::DescribeNamespace => [0, 0],
         }
     }
 
     pub const fn attachment_count(self) -> u8 {
         match self {
             Self::Read { .. } | Self::Write { .. } => 1,
-            Self::Flush => 0,
+            Self::Flush | Self::DescribeNamespace => 0,
         }
     }
 
     pub const fn buffer(self) -> Option<RawHandle> {
         match self {
             Self::Read { buffer, .. } | Self::Write { buffer, .. } => Some(buffer),
-            Self::Flush => None,
+            Self::Flush | Self::DescribeNamespace => None,
         }
     }
 
@@ -173,7 +183,7 @@ impl BlockEndpointRequest {
             Self::Read { buffer_offset, .. } | Self::Write { buffer_offset, .. } => {
                 Some(buffer_offset)
             }
-            Self::Flush => None,
+            Self::Flush | Self::DescribeNamespace => None,
         }
     }
 
@@ -199,7 +209,7 @@ impl BlockEndpointRequest {
                 buffer,
                 ..
             } => (buffer_offset, buffer, BUFFER_RIGHT_READ),
-            Self::Flush => return None,
+            Self::Flush | Self::DescribeNamespace => return None,
         };
         if !is_buffer(buffer) || deadline.clock_epoch == 0 || !deadline.is_well_formed() {
             return None;
@@ -311,6 +321,103 @@ impl BlockServiceReply {
     }
 }
 
+/// Canonical reply for the sole read-only namespace observation. Unlike block I/O completion,
+/// success carries geometry; every failure remains scalar-free so stale geometry cannot leak.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockNamespaceReply {
+    status: BlockServiceProviderStatus,
+    normal_capacity_blocks: u64,
+    logical_block_bytes: u32,
+}
+
+impl BlockNamespaceReply {
+    pub const fn success(normal_capacity_blocks: u64, logical_block_bytes: u32) -> Option<Self> {
+        if normal_capacity_blocks == 0 || !is_supported_logical_block_bytes(logical_block_bytes) {
+            None
+        } else {
+            Some(Self {
+                status: BlockServiceProviderStatus::Success,
+                normal_capacity_blocks,
+                logical_block_bytes,
+            })
+        }
+    }
+
+    pub const fn failure(status: BlockServiceProviderStatus) -> Option<Self> {
+        if matches!(status, BlockServiceProviderStatus::Success) {
+            None
+        } else {
+            Some(Self {
+                status,
+                normal_capacity_blocks: 0,
+                logical_block_bytes: 0,
+            })
+        }
+    }
+
+    pub fn decode(envelope: InvocationResultEnvelope) -> Result<Self, BlockServiceProtocolError> {
+        if !envelope.is_well_formed() {
+            return Err(BlockServiceProtocolError::NonCanonicalReply);
+        }
+        if envelope.transport_status != KernelStatus::Success {
+            return Err(BlockServiceProtocolError::Transport(
+                envelope.transport_status,
+            ));
+        }
+        if envelope.delivery_status != KernelStatus::Success {
+            return Err(BlockServiceProtocolError::Delivery(
+                envelope.delivery_status,
+            ));
+        }
+        if envelope.result_attachment_count != 0
+            || envelope.delivered_attachment_count != 0
+            || envelope
+                .attachments
+                .iter()
+                .any(|handle| *handle != RawHandle::INVALID)
+        {
+            return Err(BlockServiceProtocolError::NonCanonicalReply);
+        }
+        let status = BlockServiceProviderStatus::from_raw(envelope.provider_status)
+            .ok_or(BlockServiceProtocolError::NonCanonicalReply)?;
+        if status == BlockServiceProviderStatus::Success {
+            if envelope.inline_words[1] > u32::MAX as u64 {
+                return Err(BlockServiceProtocolError::NonCanonicalReply);
+            }
+            Self::success(envelope.inline_words[0], envelope.inline_words[1] as u32)
+                .ok_or(BlockServiceProtocolError::NonCanonicalReply)
+        } else if envelope.inline_words == [0, 0] {
+            Self::failure(status).ok_or(BlockServiceProtocolError::NonCanonicalReply)
+        } else {
+            Err(BlockServiceProtocolError::NonCanonicalReply)
+        }
+    }
+
+    pub const fn status(self) -> BlockServiceProviderStatus {
+        self.status
+    }
+
+    pub const fn normal_capacity_blocks(self) -> Option<u64> {
+        if matches!(self.status, BlockServiceProviderStatus::Success) {
+            Some(self.normal_capacity_blocks)
+        } else {
+            None
+        }
+    }
+
+    pub const fn logical_block_bytes(self) -> Option<u32> {
+        if matches!(self.status, BlockServiceProviderStatus::Success) {
+            Some(self.logical_block_bytes)
+        } else {
+            None
+        }
+    }
+
+    pub const fn inline_words(self) -> [u64; 2] {
+        [self.normal_capacity_blocks, self.logical_block_bytes as u64]
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockServiceProtocolError {
     InvalidShape,
@@ -325,6 +432,10 @@ const fn is_buffer(handle: RawHandle) -> bool {
         Some(parts) => parts.kind as u16 == HandleType::Buffer as u16,
         None => false,
     }
+}
+
+const fn is_supported_logical_block_bytes(bytes: u32) -> bool {
+    matches!(bytes, 512 | 1024 | 2048 | 4096)
 }
 
 #[cfg(test)]
@@ -443,7 +554,7 @@ mod tests {
     }
 
     #[test]
-    fn flush_has_no_lba_buffer_or_descriptor() {
+    fn scalar_free_requests_have_no_lba_buffer_or_descriptor() {
         assert_eq!(
             BlockEndpointRequest::decode(envelope(BlockEndpointRequest::Flush)),
             Ok(BlockEndpointRequest::Flush)
@@ -455,6 +566,22 @@ mod tests {
         let mut malformed = envelope(BlockEndpointRequest::Flush);
         malformed.inline_count = 1;
         malformed.inline_words[0] = 1;
+        assert_eq!(
+            BlockEndpointRequest::decode(malformed),
+            Err(BlockServiceProtocolError::InvalidShape)
+        );
+
+        assert_eq!(
+            BlockEndpointRequest::decode(envelope(BlockEndpointRequest::DescribeNamespace)),
+            Ok(BlockEndpointRequest::DescribeNamespace)
+        );
+        assert_eq!(
+            BlockEndpointRequest::DescribeNamespace.encode_buffer_descriptor(DEADLINE),
+            None
+        );
+        let mut malformed = envelope(BlockEndpointRequest::DescribeNamespace);
+        malformed.attachment_count = 1;
+        malformed.attachments[0] = buffer();
         assert_eq!(
             BlockEndpointRequest::decode(malformed),
             Err(BlockServiceProtocolError::InvalidShape)
@@ -483,6 +610,45 @@ mod tests {
         assert_eq!(
             BlockServiceReply::decode(malformed),
             Err(BlockServiceProtocolError::NonCanonicalReply)
+        );
+    }
+
+    #[test]
+    fn namespace_reply_is_typed_and_failure_cannot_leak_geometry() {
+        let success = InvocationResultEnvelope {
+            transport_status: KernelStatus::Success,
+            provider_status: BlockServiceProviderStatus::Success as u32,
+            delivery_status: KernelStatus::Success,
+            result_attachment_count: 0,
+            delivered_attachment_count: 0,
+            inline_words: [65_536, 4096],
+            attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+        };
+        let reply = BlockNamespaceReply::decode(success).unwrap();
+        assert_eq!(reply.status(), BlockServiceProviderStatus::Success);
+        assert_eq!(reply.normal_capacity_blocks(), Some(65_536));
+        assert_eq!(reply.logical_block_bytes(), Some(4096));
+
+        for malformed_words in [[0, 4096], [65_536, 0], [65_536, 768]] {
+            let mut malformed = success;
+            malformed.inline_words = malformed_words;
+            assert_eq!(
+                BlockNamespaceReply::decode(malformed),
+                Err(BlockServiceProtocolError::NonCanonicalReply)
+            );
+        }
+
+        let mut failure = success;
+        failure.provider_status = BlockServiceProviderStatus::Unavailable as u32;
+        assert_eq!(
+            BlockNamespaceReply::decode(failure),
+            Err(BlockServiceProtocolError::NonCanonicalReply)
+        );
+        failure.inline_words = [0, 0];
+        assert_eq!(
+            BlockNamespaceReply::decode(failure),
+            BlockNamespaceReply::failure(BlockServiceProviderStatus::Unavailable)
+                .ok_or(BlockServiceProtocolError::NonCanonicalReply)
         );
     }
 }
