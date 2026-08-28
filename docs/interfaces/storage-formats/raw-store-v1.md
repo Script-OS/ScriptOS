@@ -157,12 +157,34 @@ first/last key；它仍须与allocation tree、selected transaction及其他root
 
 对象payload最大256 KiB（64 pages）。record为一个4 KiB header page加1..64个payload page；空对象仍有
 一个全零payload page且`payload_bytes=0`。完整record必须连续位于同一segment的data pages内，不得跨越
-下一segment header。header magic=`SOSROBJ1`，保存RawObjectId、payload bytes、payload page count、record
-pages、created anchor generation，以及64槽page-digest表；未使用digest槽和header tail全零。
+下一segment header。header magic=`SOSROBJ1`、`header_bytes=2144`，offset `2144..4064`必须全零，
+`4064..4096`保存ObjectHeader(kind=7) page digest：
 
-payload最后一页超出payload bytes的tail必须为零；每个page digest覆盖完整4 KiB。RawObjectId必须等于
-`BLAKE3("ScriptOS RawStore Object v1\0" || exact payload bytes)`。object tree leaf中的header digest、
-header中的whole id与每页digest必须全部通过后才能向caller复制任何字节。
+| offset | bytes | field | rule |
+|---:|---:|---|---|
+| 0 | 8 | magic | `SOSROBJ1` |
+| 8 | 2 | version | 1 |
+| 10 | 2 | header bytes | 2144 |
+| 12 | 2 | page kind | ObjectHeader=7 |
+| 14 | 2 | flags | 0 |
+| 16 | 8 | segment generation | nonzero，须与allocation tree对应segment一致 |
+| 24 | 8 | self offset | record header exact data-page offset |
+| 32 | 32 | RawObjectId | nonzero，须与whole-object digest一致 |
+| 64 | 8 | payload bytes | `0..=262144` |
+| 72 | 4 | payload page count | `max(1, ceil(payload_bytes/4096))`，范围1..64 |
+| 76 | 4 | record pages | exact `1 + payload_page_count` |
+| 80 | 8 | created anchor generation | nonzero且非`u64::MAX` |
+| 88 | 8 | reserved | 0 |
+| 96 | 2048 | payload page digests | 64个32-byte槽；使用槽nonzero，未使用槽全零 |
+
+payload page `i`的offset固定为`self_offset + (i+1)*4096`，不另存pointer；header与全部payload必须留在
+同一个segment的data-page范围。payload页不含magic、header或内嵌digest trailer，其外置digest按§3 kind=8
+覆盖exact 4096 bytes。最后一页超出`payload_bytes`的tail必须为零；空对象的唯一payload页必须全零。
+
+RawObjectId必须等于`BLAKE3("ScriptOS RawStore Object v1\0" || exact payload bytes)`，不哈希zero padding。
+验证顺序固定为object tree leaf的header pair、header envelope/digest/segment事实、按序每个payload的
+offset/page digest/zero tail、最后whole-object id；全部完成前不得向caller复制任何字节或把record计入
+reachable object closure。相同payload digest不能替代错误物理offset的page。
 
 ## 6. Transaction page
 

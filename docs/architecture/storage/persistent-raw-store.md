@@ -210,6 +210,11 @@ tree、transaction、object record与allocation cursor只能使用其余255页�
 单一segment内。payload页保留完整4 KiB对象数据，摘要只存于object header/write-set，不以内嵌trailer
 侵占最后32 bytes。
 
+object header固定为96-byte facts加64槽payload digest表；payload offset由header位置与page index唯一推导，
+不再建立第二套extent pointer表。读取时先验证header pair/envelope，再按物理offset顺序验证每个完整4 KiB
+payload digest和末页zero tail，最后只对真实payload bytes复算RawObjectId；整个closure完成前不得向调用方
+泄露部分对象字节。
+
 object/ref/receipt/index page均按domain与record计费。immutable object可被多个domain ref共享，但物理
 bytes只计一次SYSTEM object pool；各domain另计logical retained reference。用户UI的system/others/own
 视图由Space/Workspace服务在授权后聚合，raw store不泄漏其他domain明细。
