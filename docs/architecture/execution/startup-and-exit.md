@@ -527,14 +527,17 @@ production 内核现在已经把 lifecycle、`BootGenerationLedger`、Buffer/Dev
 `StartCommit` 的大权限对象。Process/Thread/HandleTable production tables 仍由 exact-slot
 publication 维护，但与该聚合体共用同一 gate；代码不提供 whole-owner accessor，只允许联合事务
 借用自己需要的互不重叠字段。formal trap的目标契约为Endpoint Start/Send/Receive与MemoryControl v3。
-当前代码已经原位切换v2 wire：四项layout operation继续走窄联合路由，第五项
-`PublishPinnedDmaWindow`已经有同门闭合的kernel-private composite，但formal trap仍明确fail closed。其中
+当前代码已经原位切换v3 wire：四项layout operation继续走窄联合路由，第五项
+`PublishPinnedDmaWindow`由同一个production aggregate的窄联合事务承接。其中
 空槽本身不是owner：artifact init只写`Vacant`，不得预装`ProviderDead`页、假session或可替换token。raw entry
 形成真实generation并取得Frozen inventory以后，同一runtime才一次性签发operation namespace，并把它与
 private session、绑定本代identity的固定DMA page token放入`Armed`。PM-first和SYSTEM MM Ready不改变这一
 设备状态；只有成功StartCommit确实发布Device的post-MM root，才把三者不可失败地转入`Live` owner。普通
-post-MM service root即使先启动也必须保持`Armed`。同代machine profile resolver仍由boot子状态持有，后续
-MemoryControl op5 composite必须在同一gate借用它与`Live` owner，不能复制进第二个运行时服务。该composite先确认MM
+post-MM service root即使先启动也必须保持`Armed`。boot source仍存活且所有初始handle producer已经取得
+exact ObjectRef时，materializer必须把每个DMA root的完整规范化profile、该root的policy-set digest以及其
+唯一初始Device ObjectRef移动进同一个MemoryControl Prepared journal；boot子状态、MM registry和用户态均
+不得在Ready后继续充当profile resolver。Ready联合提交把这份journal与Active MemoryControl fact一起封存，
+op5 composite只在同一gate借用它与`Live` owner，不能接受第二份policy输入或复制进第二个运行时服务。该composite先确认MM
 HandleTable余量，再重解started-not-Ready root、exact seal/mapping、
 resident/source identity、唯一Device与同一HiveBase `WorkspaceResourceIdentity`，最后才允许pin与provider
 Buffer一起发布；因此它不是可以从其它生产路径直接调用的旁路。v2仍只能按相同原则借用exact字段，boot
@@ -1295,11 +1298,11 @@ gateway或result不确定保持原journal，不能改用新的pin、Buffer slot�
 SystemMemory Reply以DelegateExact转交这个object，不能读取它或替driver BindDma；相同op5重试只能返回首次
 签发的同一个MM local handle和原absolute grant，禁止再次占槽或滚动续期。
 底层pin/Buffer publication现已用不可见slot reservation闭合上述lost-success窗口，并删除receipt后置mint
-旁路；恢复身份同时固定generation、driver、request、profile与HiveBase workspace。联合入口本身现已把
-trusted profile重呈示、boot mapping/resident、target Device和MM HandleTable发放放入同一短事务，host
-production-shape证据覆盖容量先验失败、policy漂移、request漂移和lost-success重放。formal
-MemoryControl op5仍返回`UnsupportedOperation`，原因只剩production runtime尚未持有并投影上述唯一
-Device owner/profile/control-page组合；在该owner原子安装前不能据此把driver标成Ready或production-reachable。
+旁路；恢复身份同时固定generation、driver、request、profile与HiveBase workspace。联合入口本身把Active
+MemoryControl封存的完整profile与exact Device、boot mapping/resident、`Live DeviceGenerationOwner`和MM
+HandleTable发放放入同一短事务，host production-shape证据必须覆盖容量先验失败、profile/request漂移、
+Device close/replacement及lost-success重放。只有raw boot已把同代Device owner推进到`Live`且SYSTEM MM持有
+Active MemoryControl时op5才可达；`Vacant`/`Armed`、Prepared control或普通root调用均fail closed。
 
 op6只接受SYSTEM MM已经在自己的registry封存的provider
 `VirtualLayoutReservationId + GVA`；owner只由authenticated SystemMemory caller和profile解析，provider只由

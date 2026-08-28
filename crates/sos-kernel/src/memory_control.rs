@@ -13,6 +13,7 @@ use shared::{
         MachineBulkBufferMode, MachineBulkBufferWindowProfile, MachineDriverDmaWindowProfile,
     },
     boot_root::MAX_ROOT_IMAGE_MAPPINGS,
+    device_gateway::PinnedDmaKind,
     kernel_abi::{
         BulkBufferProfileKey, CapInvokeRequest, HandleType, InvokeMode, KernelStatus,
         MemoryControlAddressSpaceIdentity, MemoryControlDeviceLayoutRequest,
@@ -38,8 +39,7 @@ use shared::{
 
 use crate::{
     boot_generation::{
-        bulk_buffer_window_policy_projection_digest, driver_dma_window_policy_digest,
-        BootRootPolicy,
+        bulk_buffer_window_policy_projection_digest, driver_dma_window_policy_projection_digest,
     },
     boot_generation_ledger::BootGenerationLedger,
     capability::{
@@ -47,7 +47,7 @@ use crate::{
         BUFFER_BIND_DMA, BUFFER_READ, BUFFER_READ_WRITE,
     },
     device::{MmDmaPinPlan, DEVICE_BIND_DMA},
-    device_gateway::{DeviceGatewayTransport, DeviceGenerationOwner, DmaControlPageAccess},
+    device_gateway::{DeviceGatewayTransport, DeviceGenerationOwnerSlot, DmaControlPageAccess},
     endpoint::{EndpointAuthority, ENDPOINT_INVOKE},
     fault::{ResidentPageAuthority, ResidentPageSource, MAX_RESIDENT_DMA_PIN_PAGES},
     lifecycle::{
@@ -61,8 +61,72 @@ use crate::{
 const MEMORY_CONTROL_SLOT: u32 = 0;
 const MEMORY_CONTROL_REVOCATION_AUTHORITY: u64 = 0x534f_534d_454d_4354;
 pub(crate) const MAX_MEMORY_CONTROL_BULK_PROFILES: usize = MAX_BOOT_ROOTS * MAX_ROOT_IMAGE_MAPPINGS;
+pub(crate) const MAX_MEMORY_CONTROL_DMA_PROFILES: usize = MAX_BOOT_ROOTS * MAX_ROOT_IMAGE_MAPPINGS;
 const MEMORY_CONTROL_BULK_PROFILE_DIGEST_DOMAIN: &[u8] =
     b"ScriptOS MemoryControl runtime bulk profiles v2\0";
+const MEMORY_CONTROL_DMA_PROFILE_DIGEST_DOMAIN: &[u8] =
+    b"ScriptOS MemoryControl runtime DMA profiles v1\0";
+
+/// One complete DMA policy entry bound to the exact initial Device object while the boot source
+/// is still live. The key is only a selector after activation; neither SYSTEM MM nor a runtime
+/// policy callback may replace this binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MemoryControlDmaProfileBinding {
+    owner_root_index: u32,
+    profile: MachineDriverDmaWindowProfile,
+    policy_set_digest: [u8; 32],
+    device: ObjectRef,
+}
+
+impl MemoryControlDmaProfileBinding {
+    pub(crate) fn from_materializer(
+        owner_root_index: u32,
+        profile: MachineDriverDmaWindowProfile,
+        policy_set_digest: [u8; 32],
+        device: ObjectRef,
+    ) -> Option<Self> {
+        if owner_root_index >= MAX_BOOT_ROOTS as u32
+            || profile.profile_key.raw() == 0
+            || profile.mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32
+            || profile.page_count == 0
+            || profile.page_count as usize > MAX_RESIDENT_DMA_PIN_PAGES
+            || profile.kind != PinnedDmaKind::DriverPrivateBounce
+            || profile.buffer_operation_budget == 0
+            || profile.buffer_deadline_window_ticks == 0
+            || digest_is_zero(&policy_set_digest)
+            || device.kind != HandleType::Device
+            || device.generation == 0
+        {
+            return None;
+        }
+        Some(Self {
+            owner_root_index,
+            profile,
+            policy_set_digest,
+            device,
+        })
+    }
+
+    pub(crate) const fn owner_root_index(self) -> u32 {
+        self.owner_root_index
+    }
+
+    pub(crate) const fn profile_key(self) -> u64 {
+        self.profile.profile_key.raw()
+    }
+
+    pub(crate) const fn profile(self) -> MachineDriverDmaWindowProfile {
+        self.profile
+    }
+
+    pub(crate) const fn policy_set_digest(self) -> [u8; 32] {
+        self.policy_set_digest
+    }
+
+    pub(crate) const fn device(self) -> ObjectRef {
+        self.device
+    }
+}
 
 /// Runtime owner of one complete verified bulk profile. The MM-visible import record is only a
 /// projection: before the materializer retires it moves the normalized typed policy, its complete
@@ -188,6 +252,7 @@ struct MemoryControlBinding {
     prepared_lifecycle_epoch: LifecycleEpoch,
     address_space: AddressSpaceId,
     registry_digest: [u8; 32],
+    dma_profile_count: usize,
     bulk_profile_count: usize,
 }
 
@@ -211,6 +276,7 @@ enum MemoryControlSlot {
         initial_handle_table: HandleTableSnapshotId,
         start: StartFact,
         control_epoch: u64,
+        dma_profile_digest: [u8; 32],
         bulk_profile_digest: [u8; 32],
     },
     Revoking {
@@ -219,6 +285,7 @@ enum MemoryControlSlot {
         initial_handle_table: HandleTableSnapshotId,
         start: StartFact,
         control_epoch: u64,
+        dma_profile_digest: [u8; 32],
         bulk_profile_digest: [u8; 32],
     },
     Retired,
@@ -234,6 +301,8 @@ pub(crate) struct PreparedMemoryControlActivation {
     initial_handle_table: HandleTableSnapshotId,
     start: StartFact,
     control_epoch: u64,
+    dma_profile_count: usize,
+    dma_profile_digest: [u8; 32],
     bulk_profile_count: usize,
     bulk_profile_digest: [u8; 32],
 }
@@ -246,6 +315,7 @@ impl PreparedMemoryControlActivation {
             self.initial_handle_table,
             self.start,
             self.control_epoch,
+            self.dma_profile_digest,
             self.bulk_profile_digest,
         )
     }
@@ -269,6 +339,7 @@ pub(crate) struct PreparedMemoryControlRevocation {
     initial_handle_table: HandleTableSnapshotId,
     start: StartFact,
     control_epoch: u64,
+    dma_profile_digest: [u8; 32],
     bulk_profile_digest: [u8; 32],
 }
 
@@ -284,6 +355,7 @@ pub(crate) struct ActiveMemoryControlFact {
     initial_handle_table: HandleTableSnapshotId,
     registry_digest: [u8; 32],
     control_epoch: u64,
+    dma_profile_digest: [u8; 32],
     bulk_profile_digest: [u8; 32],
 }
 
@@ -320,6 +392,10 @@ impl ActiveMemoryControlFact {
         self.control_epoch
     }
 
+    pub(crate) const fn dma_profile_digest(self) -> [u8; 32] {
+        self.dma_profile_digest
+    }
+
     pub(crate) const fn bulk_profile_digest(self) -> [u8; 32] {
         self.bulk_profile_digest
     }
@@ -330,6 +406,8 @@ impl ActiveMemoryControlFact {
 pub struct MemoryControlAuthority {
     slot: MemoryControlSlot,
     last_boot_generation: Option<BootGenerationId>,
+    dma_profiles: [Option<MemoryControlDmaProfileBinding>; MAX_MEMORY_CONTROL_DMA_PROFILES],
+    dma_profile_count: usize,
     bulk_profiles: [Option<MemoryControlBulkProfileBinding>; MAX_MEMORY_CONTROL_BULK_PROFILES],
     bulk_profile_count: usize,
 }
@@ -344,6 +422,8 @@ impl MemoryControlAuthority {
         Self {
             slot: MemoryControlSlot::Vacant { next_generation: 1 },
             last_boot_generation: None,
+            dma_profiles: [None; MAX_MEMORY_CONTROL_DMA_PROFILES],
+            dma_profile_count: 0,
             bulk_profiles: [None; MAX_MEMORY_CONTROL_BULK_PROFILES],
             bulk_profile_count: 0,
         }
@@ -359,6 +439,9 @@ impl MemoryControlAuthority {
             core::ptr::addr_of_mut!((*this).slot)
                 .write(MemoryControlSlot::Vacant { next_generation: 1 });
             core::ptr::addr_of_mut!((*this).last_boot_generation).write(None);
+            core::ptr::addr_of_mut!((*this).dma_profiles)
+                .write([None; MAX_MEMORY_CONTROL_DMA_PROFILES]);
+            core::ptr::addr_of_mut!((*this).dma_profile_count).write(0);
             core::ptr::addr_of_mut!((*this).bulk_profiles)
                 .write([None; MAX_MEMORY_CONTROL_BULK_PROFILES]);
             core::ptr::addr_of_mut!((*this).bulk_profile_count).write(0);
@@ -375,6 +458,7 @@ impl MemoryControlAuthority {
         prepared_lifecycle_epoch: LifecycleEpoch,
         address_space: AddressSpaceId,
         registry_digest: [u8; 32],
+        dma_profile_count: usize,
         bulk_profile_count: usize,
     ) -> Result<ObjectRef, KernelStatus> {
         if mm_process.kind != HandleType::Process {
@@ -384,6 +468,7 @@ impl MemoryControlAuthority {
             || mm_process.generation == 0
             || address_space.generation == 0
             || digest_is_zero(&registry_digest)
+            || dma_profile_count > MAX_MEMORY_CONTROL_DMA_PROFILES
             || bulk_profile_count > MAX_MEMORY_CONTROL_BULK_PROFILES
         {
             return Err(KernelStatus::InvalidDescriptor);
@@ -418,11 +503,53 @@ impl MemoryControlAuthority {
                 prepared_lifecycle_epoch,
                 address_space,
                 registry_digest,
+                dma_profile_count,
                 bulk_profile_count,
             },
         };
         self.last_boot_generation = Some(generation);
         Ok(object)
+    }
+
+    /// Append one canonical DMA policy entry while the MemoryControl object is still Minted.
+    /// The exact Device identity comes from the already prepared initial HandleTable journal.
+    pub(crate) fn stage_dma_profile(
+        &mut self,
+        object: ObjectRef,
+        profile: MemoryControlDmaProfileBinding,
+    ) -> Result<(), KernelStatus> {
+        let binding = match self.slot {
+            MemoryControlSlot::Minted {
+                object_generation,
+                binding,
+            } if matches_object(object, object_generation) => binding,
+            MemoryControlSlot::Minted { .. } => return Err(KernelStatus::StalePermit),
+            MemoryControlSlot::Prepared { .. }
+            | MemoryControlSlot::Active { .. }
+            | MemoryControlSlot::Revoking { .. } => return Err(KernelStatus::WrongState),
+            MemoryControlSlot::Vacant { .. } | MemoryControlSlot::Retired => {
+                return Err(KernelStatus::StaleHandle)
+            }
+        };
+        if self.dma_profile_count >= binding.dma_profile_count
+            || self.dma_profile_count >= self.dma_profiles.len()
+        {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        if let Some(previous) = self
+            .dma_profile_count
+            .checked_sub(1)
+            .and_then(|index| self.dma_profiles.get(index).copied().flatten())
+        {
+            if (previous.owner_root_index(), previous.profile_key())
+                >= (profile.owner_root_index(), profile.profile_key())
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+        }
+        self.dma_profiles[self.dma_profile_count] = Some(profile);
+        self.dma_profile_count += 1;
+        Ok(())
     }
 
     /// Journal one exact initial Endpoint binding while MemoryControl is still unpublished. The
@@ -527,6 +654,10 @@ impl MemoryControlAuthority {
                 != (PermitIssuer::BootServiceSet {
                     generation: binding.generation,
                 })
+            || binding.dma_profile_count != self.dma_profile_count
+            || self.dma_profiles[self.dma_profile_count..]
+                .iter()
+                .any(Option::is_some)
             || binding.bulk_profile_count != self.bulk_profile_count
             || self.bulk_profiles[self.bulk_profile_count..]
                 .iter()
@@ -534,6 +665,11 @@ impl MemoryControlAuthority {
         {
             return Err(KernelStatus::StalePermit);
         }
+        let dma_profile_digest = memory_control_dma_profile_digest(
+            binding.generation,
+            binding.registry_digest,
+            &self.dma_profiles[..self.dma_profile_count],
+        )?;
         let bulk_profile_digest = memory_control_bulk_profile_digest(
             binding.generation,
             binding.registry_digest,
@@ -549,6 +685,8 @@ impl MemoryControlAuthority {
             // object generation is therefore the unique monotonic control epoch; a future
             // replacement protocol must advance both rather than accepting a caller epoch.
             control_epoch: u64::from(object_generation),
+            dma_profile_count: self.dma_profile_count,
+            dma_profile_digest,
             bulk_profile_count: self.bulk_profile_count,
             bulk_profile_digest,
         })
@@ -618,6 +756,16 @@ impl MemoryControlAuthority {
                 && matches_object(plan.object, object_generation) => {}
             _ => unreachable!("MemoryControl activation preflight must stay in one Ready gate"),
         }
+        assert_eq!(self.dma_profile_count, plan.dma_profile_count);
+        assert_eq!(
+            memory_control_dma_profile_digest(
+                plan.binding.generation,
+                plan.binding.registry_digest,
+                &self.dma_profiles[..self.dma_profile_count],
+            )
+            .expect("activation preflight fixed canonical DMA profile bindings"),
+            plan.dma_profile_digest
+        );
         assert_eq!(self.bulk_profile_count, plan.bulk_profile_count);
         assert_eq!(
             memory_control_bulk_profile_digest(
@@ -634,6 +782,7 @@ impl MemoryControlAuthority {
             initial_handle_table: plan.initial_handle_table,
             start: plan.start,
             control_epoch: plan.control_epoch,
+            dma_profile_digest: plan.dma_profile_digest,
             bulk_profile_digest: plan.bulk_profile_digest,
         };
         active_fact(
@@ -642,6 +791,7 @@ impl MemoryControlAuthority {
             plan.initial_handle_table,
             plan.start,
             plan.control_epoch,
+            plan.dma_profile_digest,
             plan.bulk_profile_digest,
         )
     }
@@ -660,6 +810,7 @@ impl MemoryControlAuthority {
                 initial_handle_table,
                 start,
                 control_epoch,
+                dma_profile_digest,
                 bulk_profile_digest,
             } if matches_object(object, object_generation) && current_start == start => {
                 Ok(active_fact(
@@ -668,6 +819,7 @@ impl MemoryControlAuthority {
                     initial_handle_table,
                     start,
                     control_epoch,
+                    dma_profile_digest,
                     bulk_profile_digest,
                 ))
             }
@@ -680,6 +832,49 @@ impl MemoryControlAuthority {
                 Err(KernelStatus::StaleHandle)
             }
         }
+    }
+
+    /// Resolve the complete DMA profile and exact initial Device sealed at MM Ready. The runtime
+    /// request contributes only the root and profile key selectors.
+    pub(crate) fn dma_profile_binding(
+        &self,
+        active: ActiveMemoryControlFact,
+        owner_root_index: u32,
+        profile_key: shared::kernel_abi::DmaWindowProfileKey,
+    ) -> Result<MemoryControlDmaProfileBinding, KernelStatus> {
+        let (generation, digest) = match self.slot {
+            MemoryControlSlot::Active {
+                binding,
+                dma_profile_digest,
+                ..
+            } => (binding.generation, dma_profile_digest),
+            MemoryControlSlot::Prepared { .. } | MemoryControlSlot::Minted { .. } => {
+                return Err(KernelStatus::WrongState)
+            }
+            MemoryControlSlot::Revoking { .. } => return Err(KernelStatus::ProviderDead),
+            MemoryControlSlot::Vacant { .. } | MemoryControlSlot::Retired => {
+                return Err(KernelStatus::StaleHandle)
+            }
+        };
+        if active.generation() != generation || active.dma_profile_digest() != digest {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mut found = None;
+        for binding in self.dma_profiles[..self.dma_profile_count]
+            .iter()
+            .copied()
+            .flatten()
+        {
+            if binding.owner_root_index() != owner_root_index
+                || binding.profile_key() != profile_key.raw()
+            {
+                continue;
+            }
+            if found.replace(binding).is_some() {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        found.ok_or(KernelStatus::OperationDenied)
     }
 
     /// Resolve the complete runtime profile sealed at MM Ready. MemoryControl is the sole trusted
@@ -779,13 +974,11 @@ impl MemoryControlAuthority {
         }
     }
 
-    /// Host-testable half of MemoryControl v3 `PublishPinnedDmaWindow`. This is deliberately a
-    /// separate route from `dispatch_device_layout`: production may install it only when the
-    /// trusted machine-policy resolver, resident owner and unique DeviceGenerationOwner are
-    /// borrowed in the same runtime gate.
+    /// MemoryControl v3 `PublishPinnedDmaWindow`. This is deliberately a separate route from
+    /// `dispatch_device_layout`: production may enter it only while the sealed DMA journal,
+    /// resident owner and unique DeviceGenerationOwner are borrowed in the same runtime gate.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     pub(crate) fn publish_pinned_dma_window<
-        POLICY: BootRootPolicy,
         T: DeviceGatewayTransport,
         P: DmaControlPageAccess,
         const PROCESSES: usize,
@@ -805,7 +998,6 @@ impl MemoryControlAuthority {
     >(
         &self,
         ledger: &BootGenerationLedger,
-        policy: &POLICY,
         lifecycle: &mut StartCommitAuthority<
             PROCESSES,
             THREADS,
@@ -819,13 +1011,12 @@ impl MemoryControlAuthority {
         current_start: StartFact,
         objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
         resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
-        device_owner: &mut DeviceGenerationOwner<T, P>,
+        device_owner: &mut DeviceGenerationOwnerSlot<T, P>,
         request: CapInvokeRequest,
         now: Deadline,
     ) -> TrapResultWords {
         match self.publish_pinned_dma_window_inner(
             ledger,
-            policy,
             lifecycle,
             current_start,
             objects,
@@ -845,7 +1036,6 @@ impl MemoryControlAuthority {
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn publish_pinned_dma_window_inner<
-        POLICY: BootRootPolicy,
         T: DeviceGatewayTransport,
         P: DmaControlPageAccess,
         const PROCESSES: usize,
@@ -865,7 +1055,6 @@ impl MemoryControlAuthority {
     >(
         &self,
         ledger: &BootGenerationLedger,
-        policy: &POLICY,
         lifecycle: &mut StartCommitAuthority<
             PROCESSES,
             THREADS,
@@ -879,7 +1068,7 @@ impl MemoryControlAuthority {
         current_start: StartFact,
         objects: &mut ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
         resident: &mut ResidentPageAuthority<RESIDENTS, RESIDENT_ATTACHMENTS>,
-        device_owner: &mut DeviceGenerationOwner<T, P>,
+        device_owner: &mut DeviceGenerationOwnerSlot<T, P>,
         request: CapInvokeRequest,
         now: Deadline,
     ) -> Result<[u64; 3], KernelStatus> {
@@ -890,7 +1079,7 @@ impl MemoryControlAuthority {
         let required = Rights::from_bits(MEMORY_CONTROL_RIGHT_PUBLISH_PINNED_DMA_WINDOW);
         let requested_deadline =
             Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
-        let (control_capability, descriptor_words) = {
+        let (control_capability, active, descriptor_words) = {
             let table = lifecycle.handles(current_start.process)?;
             let control_capability =
                 *table.resolve(request.target, HandleType::MemoryControl, required)?;
@@ -908,7 +1097,7 @@ impl MemoryControlAuthority {
                 MEMORY_CONTROL_PUBLISH_PINNED_DMA_WINDOW_DESCRIPTOR_WORDS,
                 now,
             )?;
-            (control_capability, words)
+            (control_capability, active, words)
         };
         let decoded = MemoryControlPublishPinnedDmaWindowRequest::decode(
             &descriptor_words[..MEMORY_CONTROL_PUBLISH_PINNED_DMA_WINDOW_DESCRIPTOR_WORDS],
@@ -924,15 +1113,12 @@ impl MemoryControlAuthority {
         if root_receipt.address_space() != target_address_space {
             return Err(KernelStatus::StalePermit);
         }
-        let profiles =
-            policy.driver_dma_windows(root_blueprint.root_index, root_blueprint.role.raw());
-        if profiles.len() != root_blueprint.driver_dma_window_count() as usize
-            || driver_dma_window_policy_digest(profiles)
-                != root_blueprint.driver_dma_window_policy_digest()
-        {
+        let profile_binding =
+            self.dma_profile_binding(active, root_blueprint.root_index, decoded.profile_key())?;
+        if profile_binding.policy_set_digest() != root_blueprint.driver_dma_window_policy_digest() {
             return Err(KernelStatus::StalePermit);
         }
-        let profile = exact_dma_profile(profiles, decoded.profile_key())?;
+        let profile = profile_binding.profile();
         let page_count =
             usize::try_from(profile.page_count).map_err(|_| KernelStatus::InvalidDescriptor)?;
         if page_count == 0 || page_count > MAX_RESIDENT_DMA_PIN_PAGES {
@@ -950,6 +1136,9 @@ impl MemoryControlAuthority {
         let device_capability = lifecycle
             .handles(target)?
             .unique_occupied_capability(HandleType::Device, DEVICE_BIND_DMA)?;
+        if device_capability.object != profile_binding.device() {
+            return Err(KernelStatus::StalePermit);
+        }
         let device_revocation = objects
             .devices()
             .current_revocation(device_capability.object)?;
@@ -1066,6 +1255,7 @@ impl MemoryControlAuthority {
         } else {
             None
         };
+        let device_owner = device_owner.get_mut()?;
         let (buffer, fresh) = device_owner.publish_dma_window(
             objects,
             resident,
@@ -1673,6 +1863,7 @@ impl MemoryControlAuthority {
                 initial_handle_table,
                 start,
                 control_epoch,
+                dma_profile_digest,
                 bulk_profile_digest,
             } if matches_object(object, object_generation) && current_start == start => {
                 Ok(PreparedMemoryControlRevocation {
@@ -1682,6 +1873,7 @@ impl MemoryControlAuthority {
                     initial_handle_table,
                     start,
                     control_epoch,
+                    dma_profile_digest,
                     bulk_profile_digest,
                 })
             }
@@ -1704,12 +1896,14 @@ impl MemoryControlAuthority {
                 initial_handle_table,
                 start,
                 control_epoch,
+                dma_profile_digest,
                 bulk_profile_digest,
             } if object_generation == plan.object_generation
                 && binding == plan.binding
                 && initial_handle_table == plan.initial_handle_table
                 && start == plan.start
                 && control_epoch == plan.control_epoch
+                && dma_profile_digest == plan.dma_profile_digest
                 && bulk_profile_digest == plan.bulk_profile_digest
                 && matches_object(plan.object, object_generation) => {}
             _ => unreachable!("MemoryControl revocation preflight must remain in one D90 gate"),
@@ -1720,6 +1914,7 @@ impl MemoryControlAuthority {
             initial_handle_table: plan.initial_handle_table,
             start: plan.start,
             control_epoch: plan.control_epoch,
+            dma_profile_digest: plan.dma_profile_digest,
             bulk_profile_digest: plan.bulk_profile_digest,
         };
     }
@@ -1787,6 +1982,7 @@ impl MemoryControlAuthority {
                 initial_handle_table,
                 start,
                 control_epoch,
+                dma_profile_digest,
                 bulk_profile_digest,
             } if matches_object(object, object_generation) => MemoryControlSlot::Revoking {
                 object_generation,
@@ -1794,11 +1990,14 @@ impl MemoryControlAuthority {
                 initial_handle_table,
                 start,
                 control_epoch,
+                dma_profile_digest,
                 bulk_profile_digest,
             },
             current => current,
         };
         if discard_profiles {
+            self.dma_profiles.fill(None);
+            self.dma_profile_count = 0;
             self.bulk_profiles.fill(None);
             self.bulk_profile_count = 0;
         }
@@ -1895,22 +2094,6 @@ fn read_descriptor_words<O: ObjectAccess, const HANDLES: usize>(
     Ok(words)
 }
 
-fn exact_dma_profile(
-    profiles: &[MachineDriverDmaWindowProfile],
-    key: shared::kernel_abi::DmaWindowProfileKey,
-) -> Result<MachineDriverDmaWindowProfile, KernelStatus> {
-    let mut found = None;
-    for profile in profiles.iter().copied() {
-        if profile.profile_key != key {
-            continue;
-        }
-        if found.replace(profile).is_some() {
-            return Err(KernelStatus::OperationDenied);
-        }
-    }
-    found.ok_or(KernelStatus::StalePermit)
-}
-
 fn process_object(
     identity: shared::kernel_abi::MemoryControlProcessIdentity,
 ) -> Result<ObjectRef, KernelStatus> {
@@ -1964,6 +2147,7 @@ const fn active_fact(
     initial_handle_table: HandleTableSnapshotId,
     start: StartFact,
     control_epoch: u64,
+    dma_profile_digest: [u8; 32],
     bulk_profile_digest: [u8; 32],
 ) -> ActiveMemoryControlFact {
     ActiveMemoryControlFact {
@@ -1975,6 +2159,7 @@ const fn active_fact(
         initial_handle_table,
         registry_digest: binding.registry_digest,
         control_epoch,
+        dma_profile_digest,
         bulk_profile_digest,
     }
 }
@@ -2074,6 +2259,84 @@ fn memory_control_bulk_profile_digest(
     }
 }
 
+fn memory_control_dma_profile_digest(
+    generation: BootGenerationId,
+    registry_digest: [u8; 32],
+    profiles: &[Option<MemoryControlDmaProfileBinding>],
+) -> Result<[u8; 32], KernelStatus> {
+    let mut previous = None;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(MEMORY_CONTROL_DMA_PROFILE_DIGEST_DOMAIN);
+    hasher.update(&generation.raw().to_le_bytes());
+    hasher.update(&registry_digest);
+    hasher.update(&(profiles.len() as u64).to_le_bytes());
+    for binding in profiles.iter().copied() {
+        let binding = binding.ok_or(KernelStatus::InvalidDescriptor)?;
+        let profile = binding.profile();
+        let key = (binding.owner_root_index(), binding.profile_key());
+        if previous.is_some_and(|found| found >= key)
+            || binding.owner_root_index() >= MAX_BOOT_ROOTS as u32
+            || binding.profile_key() == 0
+            || profile.mapping_index >= MAX_ROOT_IMAGE_MAPPINGS as u32
+            || profile.page_count == 0
+            || profile.page_count as usize > MAX_RESIDENT_DMA_PIN_PAGES
+            || profile.kind != PinnedDmaKind::DriverPrivateBounce
+            || profile.buffer_operation_budget == 0
+            || profile.buffer_deadline_window_ticks == 0
+            || binding.device().kind != HandleType::Device
+            || binding.device().generation == 0
+            || digest_is_zero(&binding.policy_set_digest())
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        previous = Some(key);
+        hasher.update(&binding.owner_root_index().to_le_bytes());
+        hasher.update(&profile.profile_key.raw().to_le_bytes());
+        hasher.update(&profile.mapping_index.to_le_bytes());
+        hasher.update(&profile.page_count.to_le_bytes());
+        hasher.update(&[profile.kind as u8]);
+        hasher.update(&[profile.allowed_direction as u8]);
+        hasher.update(&profile.buffer_operation_budget.to_le_bytes());
+        hasher.update(&profile.buffer_deadline_window_ticks.to_le_bytes());
+        hasher.update(&binding.policy_set_digest());
+        hash_object_ref(&mut hasher, binding.device());
+    }
+
+    let mut cursor = 0usize;
+    while cursor < profiles.len() {
+        let first = profiles[cursor].ok_or(KernelStatus::InvalidDescriptor)?;
+        let owner_root_index = first.owner_root_index();
+        let policy_set_digest = first.policy_set_digest();
+        let mut projection = [None; MAX_ROOT_IMAGE_MAPPINGS];
+        let mut count = 0usize;
+        while cursor < profiles.len() {
+            let binding = profiles[cursor].ok_or(KernelStatus::InvalidDescriptor)?;
+            if binding.owner_root_index() != owner_root_index {
+                break;
+            }
+            if binding.policy_set_digest() != policy_set_digest
+                || binding.device() != first.device()
+                || count >= projection.len()
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            projection[count] = Some(binding.profile());
+            count += 1;
+            cursor += 1;
+        }
+        if driver_dma_window_policy_projection_digest(&projection, count) != Some(policy_set_digest)
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+    }
+    let digest = *hasher.finalize().as_bytes();
+    if digest_is_zero(&digest) {
+        Err(KernelStatus::InvalidDescriptor)
+    } else {
+        Ok(digest)
+    }
+}
+
 fn hash_object_ref(hasher: &mut blake3::Hasher, object: ObjectRef) {
     hasher.update(&(object.kind as u16).to_le_bytes());
     hasher.update(&object.slot.to_le_bytes());
@@ -2096,6 +2359,7 @@ mod tests {
         objects::ObjectAuthority,
     };
     use security::{GrantBounds, GrantCeiling};
+    use shared::device_gateway::DmaDirection;
     use shared::kernel_abi::{
         AbsoluteDeadline, CapInvokeControl, DmaWindowProfileKey,
         MemoryControlDeviceLayoutObservation, MemoryControlDeviceLayoutPhase,
@@ -2159,6 +2423,7 @@ mod tests {
                 address_space,
                 REGISTRY,
                 0,
+                0,
             )
             .unwrap();
         let snapshot = HandleTable::<4>::new().snapshot_id();
@@ -2216,6 +2481,31 @@ mod tests {
             ObjectRef::new(HandleType::Endpoint, 2, endpoint_generation).unwrap(),
             provider,
             provider_space,
+        )
+        .unwrap()
+    }
+
+    fn dma_profile_binding(
+        owner_root_index: u32,
+        profile_key: u64,
+        device_generation: u32,
+    ) -> MemoryControlDmaProfileBinding {
+        let profile = MachineDriverDmaWindowProfile {
+            profile_key: DmaWindowProfileKey::new(profile_key).unwrap(),
+            mapping_index: 1,
+            page_count: 2,
+            kind: PinnedDmaKind::DriverPrivateBounce,
+            allowed_direction: DmaDirection::Bidirectional,
+            buffer_operation_budget: 4,
+            buffer_deadline_window_ticks: 20,
+        };
+        let policy_set_digest =
+            driver_dma_window_policy_projection_digest(&[Some(profile)], 1).unwrap();
+        MemoryControlDmaProfileBinding::from_materializer(
+            owner_root_index,
+            profile,
+            policy_set_digest,
+            ObjectRef::new(HandleType::Device, 2, device_generation).unwrap(),
         )
         .unwrap()
     }
@@ -2304,6 +2594,7 @@ mod tests {
                 address_space,
                 REGISTRY,
                 0,
+                0,
             ),
             Err(KernelStatus::InvalidDescriptor)
         );
@@ -2373,6 +2664,7 @@ mod tests {
                 lifecycle_epoch,
                 address_space,
                 REGISTRY,
+                0,
                 1,
             )
             .unwrap();
@@ -2409,6 +2701,7 @@ mod tests {
                 lifecycle_epoch,
                 address_space,
                 REGISTRY,
+                0,
                 1,
             )
             .unwrap();
@@ -2435,6 +2728,7 @@ mod tests {
                 lifecycle_epoch,
                 address_space,
                 REGISTRY,
+                0,
                 1,
             )
             .unwrap();
@@ -2461,6 +2755,106 @@ mod tests {
     }
 
     #[test]
+    fn activation_seals_canonical_dma_profiles_and_exact_device_generation() {
+        let (generation, role, process, lifecycle_epoch, address_space) = boot_identity();
+        let mut authority = MemoryControlAuthority::new();
+        let object = authority
+            .mint(
+                generation,
+                ROOT_INDEX,
+                role,
+                process,
+                lifecycle_epoch,
+                address_space,
+                REGISTRY,
+                1,
+                0,
+            )
+            .unwrap();
+        let binding = dma_profile_binding(2, 17, 3);
+        authority.stage_dma_profile(object, binding).unwrap();
+        assert_eq!(
+            authority.stage_dma_profile(object, binding),
+            Err(KernelStatus::ResourceExhausted)
+        );
+        authority.commit_initial_table_binding(object, HandleTable::<4>::new().snapshot_id());
+        let plan = authority
+            .preflight_activate(object, start_fact(17), REGISTRY)
+            .unwrap();
+        let active = authority.commit_activate(plan);
+        assert_ne!(active.dma_profile_digest(), [0; 32]);
+        assert_eq!(
+            authority
+                .dma_profile_binding(active, 2, DmaWindowProfileKey::new(17).unwrap())
+                .unwrap(),
+            binding
+        );
+        assert_eq!(
+            authority.dma_profile_binding(active, 2, DmaWindowProfileKey::new(18).unwrap()),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let mut changed = MemoryControlAuthority::new();
+        let changed_object = changed
+            .mint(
+                generation,
+                ROOT_INDEX,
+                role,
+                process,
+                lifecycle_epoch,
+                address_space,
+                REGISTRY,
+                1,
+                0,
+            )
+            .unwrap();
+        changed
+            .stage_dma_profile(changed_object, dma_profile_binding(2, 17, 4))
+            .unwrap();
+        changed.commit_initial_table_binding(changed_object, HandleTable::<4>::new().snapshot_id());
+        let changed_plan = changed
+            .preflight_activate(changed_object, start_fact(17), REGISTRY)
+            .unwrap();
+        let changed_active = changed.commit_activate(changed_plan);
+        assert_ne!(
+            changed_active.dma_profile_digest(),
+            active.dma_profile_digest()
+        );
+    }
+
+    #[test]
+    fn activation_rejects_dma_profile_subset_or_policy_digest_drift() {
+        let (generation, role, process, lifecycle_epoch, address_space) = boot_identity();
+        let mut authority = MemoryControlAuthority::new();
+        let object = authority
+            .mint(
+                generation,
+                ROOT_INDEX,
+                role,
+                process,
+                lifecycle_epoch,
+                address_space,
+                REGISTRY,
+                1,
+                0,
+            )
+            .unwrap();
+        let mut binding = dma_profile_binding(2, 17, 3);
+        let second = dma_profile_binding(2, 18, 3);
+        binding.policy_set_digest = driver_dma_window_policy_projection_digest(
+            &[Some(binding.profile), Some(second.profile)],
+            2,
+        )
+        .unwrap();
+        authority.stage_dma_profile(object, binding).unwrap();
+        authority.commit_initial_table_binding(object, HandleTable::<4>::new().snapshot_id());
+        assert!(matches!(
+            authority.preflight_activate(object, start_fact(17), REGISTRY),
+            Err(KernelStatus::InvalidDescriptor)
+        ));
+    }
+
+    #[test]
     fn activation_rejects_bulk_profile_subset_or_policy_digest_drift() {
         let (generation, role, process, lifecycle_epoch, address_space) = boot_identity();
         let mut authority = MemoryControlAuthority::new();
@@ -2473,6 +2867,7 @@ mod tests {
                 lifecycle_epoch,
                 address_space,
                 REGISTRY,
+                0,
                 1,
             )
             .unwrap();
@@ -2677,7 +3072,7 @@ mod tests {
     }
 
     #[test]
-    fn publish_pinned_dma_wire_is_canonical_but_fails_closed_before_composite_exists() {
+    fn generic_layout_dispatcher_cannot_bypass_the_dma_composite() {
         let mut lifecycle = Life::new(NoopPublication::new());
         let mut objects = Objects::new();
         let target = start_live_target(&mut lifecycle, &mut objects);
@@ -2953,6 +3348,7 @@ mod tests {
                 address_space,
                 REGISTRY,
                 0,
+                0,
             ),
             Err(KernelStatus::StalePermit)
         );
@@ -2965,6 +3361,7 @@ mod tests {
                 lifecycle_epoch,
                 address_space,
                 REGISTRY,
+                0,
                 0,
             )
             .unwrap();

@@ -305,19 +305,29 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   未增加synthetic control或测试激活旁路。D127/ABI-4继续保持`ACTIVE`，随后补齐Revoking后的pager/device/layout
   receipts与Retired/finalize gate，以及materializer-aware的“PM在MM Started但未Ready时死亡”整图teardown；
   这些完成前不得把generic D90、role check、普通Close或直接函数调用当兼容桥。
+- **Architecture correction（2026-08-28，D127 DMA runtime policy ownership）**：不再让op5在运行时回借
+  会随boot source/materializer退休而消失的`BootRootPolicy` resolver。semantic verifier必须在source lease
+  存活期保留每个root的完整canonical DMA profile；所有初始producer取得exact ObjectRef后，materializer把
+  完整profile、per-root set digest与该root唯一初始Device ObjectRef移动进同一个MemoryControl Prepared
+  journal。Ready gate验证canonical数量/顺序/digest并把journal纳入Active fact；此后MM registry只作投影，
+  profile key只作selector。production op5只联合Active ledger/MemoryControl、resident/object authority及
+  `Live DeviceGenerationOwner`，不接受第二个policy参数、不新增Policy Store或兼容dispatcher。Device
+  close/replacement、profile/request漂移和lost-success必须由同一事务fail closed或exact-idempotent恢复。
 - **Progress（2026-08-28，D127 boot DMA联合发布门）**：MemoryControl op5的kernel-private composite现从
-  Active ledger重解started-not-Ready driver，重呈示machine profile并复算blueprint集合digest，再联合核对
+  Active ledger重解started-not-Ready driver，读取Active MemoryControl封存的完整profile，再联合核对
   exact InitialLayoutSeal、完整RW+NX ZeroedPrivate mapping、逐页resident/source-lease identity、唯一
   Device及其OS/HiveBase workspace；MM HandleTable容量在任何HS effect前确认。pin/resident/operation/
   `DmaReserved`与provider-local Buffer handle由同一恢复事务发布；相同generation/process/request/profile
-  重放只返回同一object，不同request id或policy漂移零HS调用失败。旧的boot-runtime直接pin wrapper已删除。
-  formal trap仍保持op5=`UnsupportedOperation`。本轮复核纠正了“只差安装owner”的过度表述：
+  重放只返回同一object，不同request id或profile selector漂移零HS调用失败。旧的boot-runtime直接pin wrapper已删除。
+  production trap已把op5导入同一aggregate的专用短事务；不持有resident/Device owner的generic layout
+  dispatcher仍显式`UnsupportedOperation`，不能成为旁路。本轮复核纠正了“只差安装owner”的过度表述：
   `formal-c3`仍是Empty ledger，必须先由真实raw entry在唯一`ProductionRuntimeAuthority`完成generation
   begin/bind/materialize并把Frozen generation的operation/session/control token一次放入aggregate的`Armed`
   槽，再完成PM-first与SYSTEM MM Ready；首个实际发布Device的post-MM root StartCommit只负责把同一槽转为
-  `Live`。同代machine resolver继续从boot子状态联合借用，随后才与op5 route原子开放。禁止在空ledger上
+  `Live`。完整DMA profile已随MemoryControl从Prepared推进到Active，随后才与op5 route原子开放。禁止在空ledger上
   预装authority或用静态profile/fixture补洞；SYSTEM MM Acquire在完整顺序
-  到达以前仍不可production-reachable，formal op5继续`UnsupportedOperation`。MM artifact内的typed
+  到达以前仍不可production-reachable，但缺口是raw generation尚未建立Active/Live事实，不是op5 ABI
+  路由缺失。MM artifact内的typed
   Acquire实现不能作为绕过该切换门的可达性证据。
 - **Decision（2026-08-28，SystemMemory bulk publication）**：SystemMemory caller只提交nonzero request id与
   `BulkBufferProfileKey`；provider、GVA、页集、mode和rights均不能由caller自报。SYSTEM MM从sealed machine
@@ -2863,8 +2873,8 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   同root实际plan必须恰有一个Invoke-only、non-delegated DriverMemory client及一个含`Device.BindDma`的
   Device，client必须指向唯一SYSTEM MM，provider contract与传递StartAfter ancestry继续由通用Endpoint
   graph证明。验证结果不把完整profile复制进高频Copy blueprint，而以profile count +
-  `ScriptOS DriverDmaWindowPolicy v1` set digest固化，并进入`BootRootInput v4`；source释放后只能由受信machine
-  resolver重新呈示完整集合并复算全等。对抗测试覆盖mapping size漂移、非DMA mapping、缺client和缺Device，
+  `ScriptOS DriverDmaWindowPolicy v1` set digest固化，并进入`BootRootInput v4`；该“source释放后再回借resolver”
+  结论已由上文D127 ownership correction取代，完整集合必须在source释放前移入MemoryControl。对抗测试覆盖mapping size漂移、非DMA mapping、缺client和缺Device，
   kernel 441 tests通过。
 - **Progress（2026-08-28，DMA pin/Buffer publication线性化）**：删除“先发布live pin receipt、再另行mint
   Buffer”的生产形状，只保留一个由generation-local `DeviceGenerationOwner`持有的publication composite。
@@ -2874,8 +2884,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `BootGeneration + target Process + request_id + DmaWindowProfileKey`，并继续绑定完整MemoryObject window与
   resident generations；相同物理mapping的不同请求不能互相恢复。host对抗测试覆盖capacity不可被control
   Buffer窃取、commit lost-success返回同一object、身份漂移拒绝和terminal abort恢复原slot generation。
-  MemoryControl op5仍保持`UnsupportedOperation`：下一切片是trusted profile重新呈示、active root/imported
-  mapping与resident facts、唯一target Device和MM HandleTable grant的联合门，随后才进入D90逆序回收。
+  当时MemoryControl op5仍保持`UnsupportedOperation`；该历史缺口由上文D127 ownership correction切片以
+  Active journal、active root/imported mapping与resident facts、唯一target Device和MM HandleTable grant
+  的联合门取代，完成后才进入D90逆序回收。
 - **Progress（2026-08-28，opaque DMA grant转交与provider幂等恢复）**：Native attachment新增独立
   `DelegateExact=3`，canonical wire除source handle/mode外的restriction字段必须全0；kernel从source
   `GrantCeiling`逐字继承rights、absolute deadline、operation budget与revocation，只消耗一层depth，source

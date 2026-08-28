@@ -591,7 +591,9 @@ SoS端现已把上述三态槽作为`ProductionRuntimeAuthority`的长期字段�
 保持`ProviderDead`，host测试不得冒充机器页。Frozen ledger的一次性签发与`Armed`安装已有production-shaped
 证据，Device root StartCommit失败保持同一`Armed`值，成功且确实发布Device后才转`Live`。这仍不开放Native
 Device trap：formal raw BootGeneration producer、MemoryControl op5 route、初始Device/Buffer handles、真实
-driver artifact与Ready必须继续整提交。缺少这些上层可达性时，VU `BindDma`仍必须fail closed。
+driver artifact与Ready必须继续整提交。完整DMA profile及其exact初始Device身份不由该槽保存：materializer
+在boot source释放前把它们封存进同代MemoryControl Prepared journal，Ready后op5把Active journal与`Live`
+owner联合。任一侧尚未到达、generation不等或Device ObjectRef漂移时，VU `BindDma`仍必须fail closed。
 
 `DeviceGenerationOwner`内部最多一个`Idle | Backing | BackingClosure | Binding |
 BindingClosure | InterruptRead | InterruptCompletion | Stop`transport journal。它不是第二份资源权威，只保存恢复同一

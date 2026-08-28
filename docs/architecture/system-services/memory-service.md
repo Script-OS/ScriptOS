@@ -707,8 +707,9 @@ VA/GPA/HPA、page list、MemoryObject、mapping、direction、pin id、Buffer sl
 rights/deadline/budget。op5在MM table中铸造的source grant本身已经是exact `Buffer.BindDma`、有限
 deadline/budget、delegation depth 1；Reply gate只从source entry继承该ceiling并把depth减为0，MM保留
 provider reference用于相同request恢复。descriptor中除source handle和`DelegateExact` mode外的grant
-字段必须全0。这样machine profile仍只有kernel resolver一份权威，MM既不能扩大grant，也不必获得通用
-grant-inspection接口。
+字段必须全0。完整machine profile在boot source存活期由semantic verifier规范化，再由materializer一次性
+移动进MemoryControl Prepared journal；Ready后该journal是唯一runtime policy事实。MM只提交selector，既
+不能扩大grant，也不必获得通用grant-inspection或machine-policy查询接口。
 
 每个允许的key在同一root的`MachineDriverDmaWindowProfile`中固定一个完整的`ZeroedPrivate` mapping index、
 page count、`DriverPrivateBounce` kind、允许方向与Buffer operation budget/deadline；profile嵌套于exact root，
@@ -823,18 +824,33 @@ raw-store Buffer被拿去BindDma，也阻止driver DMA pool被当作跨服务数
 MM adapter、machine handle policy与C3 producer曾作为一个无兼容切片推进到
 `mm-v3 + SOSMMDRV/v1 + MemoryControl v2`。当时ReadyContract绑定三个DriverMemory
 operation，旧常量、decoder、selector和名称已删除；Acquire reply verifier严格要求`[gva,length]`与exact一个
-Buffer attachment。SYSTEM MM当前对Acquire返回`Unavailable`，kernel对canonical
-`PublishPinnedDmaWindow`仍返回`UnsupportedOperation`。kernel-private联合入口已经重呈示exact machine
-profile并复算blueprint digest，从Active ledger重解started-not-Ready root，核对InitialLayoutSeal、完整
+Buffer attachment。该历史切片中SYSTEM MM对Acquire返回`Unavailable`，kernel对canonical
+`PublishPinnedDmaWindow`返回`UnsupportedOperation`。后续权威实现不保留这个旁路状态：kernel-private联合
+入口从Active MemoryControl读取封存的exact machine profile并复核blueprint digest，从Active ledger重解started-not-Ready root，核对InitialLayoutSeal、完整
 RW+NX mapping、逐页resident/source lease、唯一Device与同一HiveBase workspace，并在任何pin effect前
 确认MM HandleTable容量；成功后provider-local Buffer handle与pin同门发布。host production-shape证据已覆盖
 容量耗尽、policy漂移、request-id漂移及同一请求重放。剩余缺口不是这些事实仍未校验，也不是可以在Empty
 runtime上单独补装authority。`ProductionRuntimeAuthority`虽长期包含Device槽，artifact init只得到无权
-`Vacant`；当前formal artifact尚未消费raw BootGeneration，因而还没有合法`Armed/Live` owner。真实generation
-必须先以Frozen ledger一次装入operation/session/control token，再完成PM-first、SYSTEM MM Ready并由首个实际
-发布Device的post-MM StartCommit转为`Live`。同代machine-policy resolver由boot子状态保留，op5 trap route
-必须与`Live` owner联合开放。此前op5继续显式fail closed；不能从crate-private入口绕过MemoryControl，也没有
-空ledger预装authority、静态profile旁路、第二套provider或兼容dispatcher。
+`Vacant`；真实generation必须先以Frozen ledger一次装入operation/session/control token，再完成PM-first、
+SYSTEM MM Ready并由首个实际发布Device的post-MM StartCommit转为`Live`。在boot source释放以前，materializer
+还必须把每个DMA root的完整profile集合、集合digest和唯一初始Device ObjectRef写入同一MemoryControl
+Prepared journal；Ready联合门验证journal数量、canonical顺序和digest后才激活。op5 trap route随后只联合
+Active MemoryControl、Active ledger、started-not-Ready target、resident/object authority及`Live` owner；
+它不再也不得回借已退休的boot policy resolver。不能从crate-private入口绕过MemoryControl，也没有空ledger
+预装authority、静态profile旁路、第二套provider或兼容dispatcher。
+
+DMA journal的canonical键为`(owner_root_index, DmaWindowProfileKey)`，必须严格递增；同一root的每一项必须
+持有相同的nonzero policy-set digest与同一个exact Device ObjectRef。MemoryControl mint时封存全代DMA项数，
+Ready preflight要求journal恰好填满该前缀、其余槽全空，并按root重建完整profile projection复算set digest；
+缺项、子集、重复key、跨root拼接、Device generation漂移或字段漂移都在Active publication以前失败。
+随后generation、registry digest、完整DMA journal digest、完整bulk journal digest、initial table snapshot与
+MM StartFact一起进入`BootMmMemoryControl v2` ledger digest。Prepared对象回滚会擦除两类journal；Active进入
+Revoking后保留这些事实给D90精确回收，不允许用一次Close把它们改绑到下一代。
+
+op5的错误顺序也是安全契约：先验证调用者的MemoryControl capability/grant、Active fact、descriptor、target
+root、sealed profile、exact Device capability、mapping/resident与MM HandleTable容量，最后才观察
+`DeviceGenerationOwnerSlot`并要求其为同代`Live`。因此无权调用者不能借返回码探测设备槽处于`Armed`还是
+`Live`；`Vacant`/`Armed`只在完整授权请求已经通过本地零副作用预检后返回失败，且不得触发HS pin。
 
 production device子状态的精确顺序为`Vacant → Armed → Live`。`Vacant`不持有任何DMA权限；Frozen inventory
 后才从ledger一次性取得operation namespace，并与同代private session、固定第三页的move-only control token

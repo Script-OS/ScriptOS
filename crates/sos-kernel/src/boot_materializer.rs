@@ -86,7 +86,9 @@ use crate::{
         SecurityScopeId, StartCommitAuthority, StartFact, TerminationActor, TerminationCause,
         TerminationFact, WorkspaceId,
     },
-    memory_control::{MemoryControlAuthority, MemoryControlBulkProfileBinding},
+    memory_control::{
+        MemoryControlAuthority, MemoryControlBulkProfileBinding, MemoryControlDmaProfileBinding,
+    },
     vm,
     wait::{WaitCore, WakeBatch},
 };
@@ -2890,6 +2892,9 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 draft.lifecycle_epoch(),
                 draft.address_space(),
                 registry.registry_digest(),
+                self.blueprint
+                    .driver_dma_window_count_total()
+                    .ok_or(BootMaterializerError::CapacityExceeded)?,
                 self.bulk_window_count,
             )
             .map_err(BootMaterializerError::AuthorityRejected)?;
@@ -3301,6 +3306,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             {
                 return Err(BootMaterializerError::WrongTransaction);
             }
+            self.capture_runtime_dma_profiles(transaction, memory_control)?;
             self.capture_runtime_bulk_profiles(transaction, memory_control)?;
             Ok(())
         })();
@@ -3605,6 +3611,76 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             memory_control
                 .stage_bulk_profile(memory_control_object, binding)
                 .map_err(BootMaterializerError::AuthorityRejected)?;
+        }
+        Ok(())
+    }
+
+    /// Transfer each complete verified DMA profile, its per-root set digest and the exact Device
+    /// ObjectRef already prepared for that root into MemoryControl. This must finish before the
+    /// boot source or initial-producer journal can retire.
+    fn capture_runtime_dma_profiles(
+        &self,
+        transaction: &BootGenerationMaterialization<'_, '_>,
+        memory_control: &mut MemoryControlAuthority,
+    ) -> Result<(), BootMaterializerError> {
+        self.require_transaction(transaction)?;
+        let memory_control_object = self.mm_memory_control_object()?;
+        let mut staged = 0usize;
+        for owner_root_index in 0..self.blueprint.root_count as usize {
+            let root = transaction
+                .root(owner_root_index)
+                .map_err(|_| BootMaterializerError::WrongTransaction)?;
+            let expected_count = root.blueprint.driver_dma_window_count() as usize;
+            if crate::boot_generation::driver_dma_window_policy_projection_digest(
+                &root.driver_dma_window_profiles,
+                expected_count,
+            ) != Some(root.blueprint.driver_dma_window_policy_digest())
+            {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+            if expected_count == 0 {
+                continue;
+            }
+
+            let mut device_handle_index = None;
+            for handle_index in 0..root.blueprint.initial_handle_count as usize {
+                let intent = root
+                    .initial_handles
+                    .intent(handle_index)
+                    .map_err(|_| BootMaterializerError::WrongTransaction)?;
+                if intent.source_kind == BootHandleSourceKind::Device
+                    && device_handle_index.replace(handle_index).is_some()
+                {
+                    return Err(BootMaterializerError::WrongTransaction);
+                }
+            }
+            let device_handle_index =
+                device_handle_index.ok_or(BootMaterializerError::WrongTransaction)?;
+            let device = self.initial_handle_objects
+                [initial_handle_journal_index(owner_root_index, device_handle_index)]
+            .filter(|object| object.kind == HandleType::Device)
+            .ok_or(BootMaterializerError::WrongPhase)?;
+
+            for profile in root.driver_dma_window_profiles[..expected_count]
+                .iter()
+                .copied()
+                .flatten()
+            {
+                let binding = MemoryControlDmaProfileBinding::from_materializer(
+                    owner_root_index as u32,
+                    profile,
+                    root.blueprint.driver_dma_window_policy_digest(),
+                    device,
+                )
+                .ok_or(BootMaterializerError::WrongTransaction)?;
+                memory_control
+                    .stage_dma_profile(memory_control_object, binding)
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                staged += 1;
+            }
+        }
+        if Some(staged) != self.blueprint.driver_dma_window_count_total() {
+            return Err(BootMaterializerError::WrongTransaction);
         }
         Ok(())
     }

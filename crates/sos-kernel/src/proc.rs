@@ -886,6 +886,16 @@ pub fn dispatch_current_memory_control(
             ProductionRuntimeAuthority::dispatch_bulk_memory_control(runtime, fact, request, now)
         };
     }
+    if request.control.operation()
+        == shared::kernel_abi::MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW
+    {
+        // SAFETY: the formal trap owns the same unique runtime mutation gate. The composite
+        // projects the sealed MemoryControl DMA journal and the exact Live Device owner only for
+        // this synchronous operation.
+        return unsafe {
+            ProductionRuntimeAuthority::dispatch_dma_memory_control(runtime, fact, request, now)
+        };
+    }
     let control = unsafe { &*ProductionRuntimeAuthority::memory_control_ptr(runtime) };
     let objects = unsafe { &*ProductionRuntimeAuthority::objects_ptr(runtime) };
     let table = unsafe { &*core::ptr::addr_of!((*production_process_ptr(process_slot)).handles) };

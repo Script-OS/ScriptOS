@@ -1105,6 +1105,7 @@ mod tests {
             initial_handles: InitialHandlePlanView::parse(handle_plan_bytes).unwrap(),
             image_bytes: &IMAGE_BYTES,
             root_role_id: 9,
+            driver_dma_window_profiles: [None; MAX_ROOT_IMAGE_MAPPINGS],
             bulk_buffer_window_profiles: [None; MAX_ROOT_IMAGE_MAPPINGS],
         }
     }

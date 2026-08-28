@@ -276,6 +276,47 @@ where
             now,
         )
     }
+
+    /// Enter the only production aggregate for MemoryControl v3 op5. The exact DMA profile and
+    /// target Device are read from the Active MemoryControl journal; the generation-local device
+    /// slot contributes only the already Live gateway owner.
+    ///
+    /// # Safety
+    ///
+    /// The caller must hold the artifact's unique runtime mutation gate, pass the current sealed
+    /// SYSTEM MM `StartFact`, and create no overlapping aggregate projections for this call.
+    pub unsafe fn dispatch_dma_memory_control(
+        target: *mut Self,
+        current_start: StartFact,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> TrapResultWords {
+        let failure = |status| TrapResultWords {
+            words: [status as u64, 0, 0, 0],
+        };
+        // SAFETY: upheld by the caller; every projection names one disjoint field and remains
+        // bounded by this synchronous composite.
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+        let resident_state = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
+        let resident = match resident_state.authority_mut() {
+            Ok(resident) => resident,
+            Err(status) => return failure(status),
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let device_slot = unsafe { &mut *core::ptr::addr_of_mut!((*target).device_generation) };
+        control.publish_pinned_dma_window(
+            ledger,
+            lifecycle,
+            current_start,
+            objects,
+            resident,
+            device_slot,
+            request,
+            now,
+        )
+    }
 }
 
 #[cfg(test)]

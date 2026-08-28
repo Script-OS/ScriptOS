@@ -47,7 +47,7 @@ const ROOT_INPUT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootInput v5\0";
 const RESIDENT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootResidentRootSet v1\0";
 const PM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootPmHandoff v1\0";
 const MM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmHandoffCommit v1\0";
-const MM_MEMORY_CONTROL_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmMemoryControl v1\0";
+const MM_MEMORY_CONTROL_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmMemoryControl v2\0";
 
 /// Current M1 build profile: every production Endpoint can bind one complete immutable policy
 /// set, and every set can consume the shared canonical maximum rule count. These are kernel
@@ -4023,6 +4023,7 @@ fn boot_mm_memory_control_digest(fact: ActiveMemoryControlFact) -> [u8; 32] {
     hasher.update(&fact.initial_handle_table().bytes());
     hasher.update(&fact.registry_digest());
     hasher.update(&fact.control_epoch().to_le_bytes());
+    hasher.update(&fact.dma_profile_digest());
     hasher.update(&fact.bulk_profile_digest());
     *hasher.finalize().as_bytes()
 }

@@ -494,9 +494,10 @@ StartAfter ancestry。profile本身
 
 SoS语义验证成功后不会把完整profile复制进高频Copy的root blueprint。blueprint只保留canonical profile
 count与domain-separated set digest；`BootRootInput v5`再把DMA与ordinary bulk两组count/digest事实和
-root/plan/package/handle digest联合
-绑定。source释放后的pin事务只能从受信machine-policy resolver重新取得完整profile集合并复算全等digest，
-不能从BootBundle、driver payload或普通IPC恢复/替代该集合。
+root/plan/package/handle digest联合绑定。完整DMA profile仅在source-lease-scoped semantic result中暂存；
+materializer取得全部初始ObjectRef后，必须在释放source以前把profile、set digest与exact初始Device
+ObjectRef移动进MemoryControl Prepared journal。source释放后的pin事务只能从Active MemoryControl读取该
+封存集合，不能从BootBundle、driver payload、普通IPC或再次调用machine-policy resolver恢复/替代。
 
 ordinary bulk同样不增加BootObject或InitialHandle source kind。machine-owned
 `MachineBulkBufferWindowProfile`按nonzero `BulkBufferProfileKey`固定owner完整`ZeroedPrivate` mapping、

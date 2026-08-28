@@ -1010,8 +1010,9 @@ DeviceReserved/Released 的 `a2=a3=0`。ack 后对旧 exact reservation 的观�
 terminal receipt或新授权，也不返回GPA/HPA。
 
 `PublishPinnedDmaWindow`的target Process identity同样使用`low32=slot, high32=generation`，request id和
-profile key都必须非零。kernel不把这四个word当authority：它从active BootServiceSet policy按exact
-target root/package/profile定位唯一完整`ZeroedPrivate` mapping，重查target Process/AddressSpace/
+profile key都必须非零。kernel不把这四个word当authority：它从Active MemoryControl在boot source释放前
+封存的canonical profile journal按exact target root/profile定位唯一完整`ZeroedPrivate` mapping，并重查
+该journal绑定的初始Device ObjectRef仍是target table中唯一含`BindDma`的Device，再核对target Process/AddressSpace/
 StartFact、imported MappingRecord、全部resident page、本代唯一`DeviceGenerationOwner`及target Device。profile固定
 page count、direction、`DriverPrivateBounce` kind、quota/charge、Buffer deadline/budget；payload不能覆盖。
 operation units等于profile page count，handle grant必须在任何resident reservation、HiveBase pin或Buffer

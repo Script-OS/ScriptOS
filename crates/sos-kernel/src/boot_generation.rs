@@ -182,6 +182,8 @@ pub struct SemanticallyVerifiedBootBundle<'a> {
     device_profiles: [Option<(u32, BootDevicePolicyProfile)>; MAX_BOOT_ROOTS],
     driver_dma_window_counts: [u32; MAX_BOOT_ROOTS],
     driver_dma_window_policy_digests: [[u8; 32]; MAX_BOOT_ROOTS],
+    driver_dma_window_profiles:
+        [[Option<MachineDriverDmaWindowProfile>; MAX_ROOT_IMAGE_MAPPINGS]; MAX_BOOT_ROOTS],
     bulk_buffer_window_counts: [u32; MAX_BOOT_ROOTS],
     bulk_buffer_window_policy_digests: [[u8; 32]; MAX_BOOT_ROOTS],
     bulk_buffer_window_profiles:
@@ -266,6 +268,7 @@ impl<'a> BootGenerationMaterializationSource<'a> {
             initial_handles,
             image_bytes,
             root_role_id: root.root_role_id,
+            driver_dma_window_profiles: self.semantic.driver_dma_window_profiles[root_index],
             bulk_buffer_window_profiles: self.semantic.bulk_buffer_window_profiles[root_index],
         })
     }
@@ -340,6 +343,11 @@ pub struct BootRootMaterializationSource<'a> {
     pub initial_handles: InitialHandlePlanView<'a>,
     pub image_bytes: &'a [u8],
     pub root_role_id: u64,
+    /// Source-lease-scoped canonical DMA policy accepted by semantic verification. Runtime
+    /// publication authority is created only when the materializer binds these profiles to the
+    /// exact initial Device ObjectRef inside MemoryControl's Prepared journal.
+    pub driver_dma_window_profiles:
+        [Option<MachineDriverDmaWindowProfile>; MAX_ROOT_IMAGE_MAPPINGS],
     /// Source-lease-scoped projection of the exact machine profiles accepted by semantic
     /// verification. Entries are canonical and dense up to
     /// `blueprint.bulk_buffer_window_count()`; they are data, not publication authority.
@@ -517,6 +525,22 @@ impl BootGenerationBlueprint {
         self.roots.get(index).copied().flatten()
     }
 
+    pub const fn driver_dma_window_count_total(self) -> Option<usize> {
+        let mut root_index = 0usize;
+        let mut total = 0usize;
+        while root_index < self.root_count as usize {
+            let Some(root) = self.roots[root_index] else {
+                return None;
+            };
+            let Some(next) = total.checked_add(root.driver_dma_window_count as usize) else {
+                return None;
+            };
+            total = next;
+            root_index += 1;
+        }
+        Some(total)
+    }
+
     pub const fn bulk_buffer_window_count_total(self) -> Option<usize> {
         let mut root_index = 0usize;
         let mut total = 0usize;
@@ -562,8 +586,8 @@ pub struct BootRootBlueprint {
     pub private_image_pages: u64,
     pub zeroed_private_pages: u64,
     /// Source-independent binding evidence for the canonical machine-policy set. This digest is
-    /// not an authority: a later pin transaction must re-fetch the exact profiles from the
-    /// trusted machine-policy resolver and reproduce both fields.
+    /// not an authority: before source release the materializer must move the exact verified
+    /// profiles and initial Device identity into MemoryControl and reproduce both fields.
     pub(crate) driver_dma_window_count: u32,
     pub(crate) driver_dma_window_policy_digest: [u8; 32],
     pub(crate) bulk_buffer_window_count: u32,
@@ -1089,6 +1113,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     let mut device_profiles = [None; MAX_BOOT_ROOTS];
     let mut driver_dma_window_counts = [0u32; MAX_BOOT_ROOTS];
     let mut driver_dma_window_policy_digests = [[0u8; 32]; MAX_BOOT_ROOTS];
+    let mut driver_dma_window_profiles = [[None; MAX_ROOT_IMAGE_MAPPINGS]; MAX_BOOT_ROOTS];
     let mut bulk_buffer_window_counts = [0u32; MAX_BOOT_ROOTS];
     let mut bulk_buffer_window_policy_digests = [[0u8; 32]; MAX_BOOT_ROOTS];
     let mut bulk_buffer_window_profiles = [[None; MAX_ROOT_IMAGE_MAPPINGS]; MAX_BOOT_ROOTS];
@@ -1145,6 +1170,9 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
         driver_dma_window_counts[root_index] = root_dma_windows.len() as u32;
         driver_dma_window_policy_digests[root_index] =
             driver_dma_window_policy_digest(root_dma_windows);
+        for (profile_index, profile) in root_dma_windows.iter().copied().enumerate() {
+            driver_dma_window_profiles[root_index][profile_index] = Some(profile);
+        }
         if !root_dma_windows.is_empty()
             && digest_is_zero(driver_dma_window_policy_digests[root_index])
         {
@@ -1452,6 +1480,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
         device_profiles,
         driver_dma_window_counts,
         driver_dma_window_policy_digests,
+        driver_dma_window_profiles,
         bulk_buffer_window_counts,
         bulk_buffer_window_policy_digests,
         bulk_buffer_window_profiles,
@@ -1477,6 +1506,34 @@ pub(crate) fn driver_dma_window_policy_digest(
         hasher.update(&profile.buffer_deadline_window_ticks.to_le_bytes());
     }
     *hasher.finalize().as_bytes()
+}
+
+pub(crate) fn driver_dma_window_policy_projection_digest(
+    profiles: &[Option<MachineDriverDmaWindowProfile>],
+    count: usize,
+) -> Option<[u8; 32]> {
+    if count > profiles.len()
+        || profiles[..count].iter().any(Option::is_none)
+        || profiles[count..].iter().any(Option::is_some)
+    {
+        return None;
+    }
+    if count == 0 {
+        return Some([0; 32]);
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(DRIVER_DMA_WINDOW_POLICY_DIGEST_DOMAIN);
+    hasher.update(&(count as u32).to_le_bytes());
+    for profile in profiles[..count].iter().copied().flatten() {
+        hasher.update(&profile.profile_key.raw().to_le_bytes());
+        hasher.update(&profile.mapping_index.to_le_bytes());
+        hasher.update(&profile.page_count.to_le_bytes());
+        hasher.update(&[profile.kind as u8]);
+        hasher.update(&[profile.allowed_direction as u8]);
+        hasher.update(&profile.buffer_operation_budget.to_le_bytes());
+        hasher.update(&profile.buffer_deadline_window_ticks.to_le_bytes());
+    }
+    Some(*hasher.finalize().as_bytes())
 }
 
 pub(crate) fn bulk_buffer_window_policy_digest(
@@ -12301,7 +12358,6 @@ mod tests {
                 DEVICE_READY_INTERRUPT_PENDING,
             )
             .is_ok());
-
         let mm_fact = lifecycle.start_fact(mm_process).unwrap();
         let publish_request = MemoryControlPublishPinnedDmaWindowRequest::new(
             MemoryControlAddressSpaceIdentity::new(driver_as.slot, driver_as.generation).unwrap(),
@@ -12367,12 +12423,11 @@ mod tests {
         let capacity_calls = calls.get();
         let capacity_rejected = memory_control.publish_pinned_dma_window(
             &ledger,
-            &THREE_ROOT_DMA_POLICY,
             lifecycle.as_mut(),
             mm_fact,
             &mut objects,
             resident.authority_mut().unwrap(),
-            &mut owner,
+            &mut device_owner,
             publish_invoke,
             Deadline::new(1_050, 9),
         );
@@ -12389,30 +12444,64 @@ mod tests {
                 .unwrap();
         }
 
-        let wrong_policy_calls = calls.get();
-        let wrong_policy = memory_control.publish_pinned_dma_window(
+        let wrong_profile_request = MemoryControlPublishPinnedDmaWindowRequest::new(
+            MemoryControlAddressSpaceIdentity::new(driver_as.slot, driver_as.generation).unwrap(),
+            MemoryControlProcessIdentity::new(driver_process.slot, driver_process.generation)
+                .unwrap(),
+            1,
+            DmaWindowProfileKey::new(2).unwrap(),
+        )
+        .unwrap();
+        let mut wrong_profile_bytes = [0u8; 32];
+        for (encoded, word) in wrong_profile_bytes
+            .chunks_exact_mut(8)
+            .zip(wrong_profile_request.to_words())
+        {
+            encoded.copy_from_slice(&word.to_le_bytes());
+        }
+        let wrong_profile_object = objects.mint_buffer(&wrong_profile_bytes).unwrap();
+        let wrong_profile_revocation = objects.current_revocation(wrong_profile_object).unwrap();
+        let wrong_profile_descriptor = lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .issue(
+                wrong_profile_object,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(1_100, 9), 0, 0),
+                    wrong_profile_revocation,
+                ),
+            )
+            .unwrap();
+        let wrong_profile_calls = calls.get();
+        let wrong_profile = memory_control.publish_pinned_dma_window(
             &ledger,
-            &THREE_ROOT_POLICY,
             lifecycle.as_mut(),
             mm_fact,
             &mut objects,
             resident.authority_mut().unwrap(),
-            &mut owner,
-            publish_invoke,
+            &mut device_owner,
+            CapInvokeRequest {
+                descriptor: wrong_profile_descriptor,
+                ..publish_invoke
+            },
             Deadline::new(1_050, 9),
         );
-        assert_eq!(wrong_policy.words[0], KernelStatus::StalePermit as u64);
-        assert_eq!(calls.get(), wrong_policy_calls);
+        assert_eq!(wrong_profile.words[0], KernelStatus::OperationDenied as u64);
+        assert_eq!(calls.get(), wrong_profile_calls);
+        lifecycle
+            .live_handles(mm_process)
+            .unwrap()
+            .close(wrong_profile_descriptor, &mut objects)
+            .unwrap();
 
         let calls_before_publish = calls.get();
         let published = memory_control.publish_pinned_dma_window(
             &ledger,
-            &THREE_ROOT_DMA_POLICY,
             lifecycle.as_mut(),
             mm_fact,
             &mut objects,
             resident.authority_mut().unwrap(),
-            &mut owner,
+            &mut device_owner,
             publish_invoke,
             Deadline::new(1_050, 9),
         );
@@ -12468,12 +12557,11 @@ mod tests {
         let drift_calls = calls.get();
         let drifted = memory_control.publish_pinned_dma_window(
             &ledger,
-            &THREE_ROOT_DMA_POLICY,
             lifecycle.as_mut(),
             mm_fact,
             &mut objects,
             resident.authority_mut().unwrap(),
-            &mut owner,
+            &mut device_owner,
             CapInvokeRequest {
                 target: memory_control_handle,
                 control: CapInvokeControl::new(
@@ -12530,12 +12618,11 @@ mod tests {
         let replay_calls = calls.get();
         let replayed = memory_control.publish_pinned_dma_window(
             &ledger,
-            &THREE_ROOT_DMA_POLICY,
             lifecycle.as_mut(),
             mm_fact,
             &mut objects,
             resident.authority_mut().unwrap(),
-            &mut owner,
+            &mut device_owner,
             CapInvokeRequest {
                 target: memory_control_handle,
                 control: CapInvokeControl::new(
@@ -12578,6 +12665,10 @@ mod tests {
             .unwrap()
             .close(replay_filler, &mut objects)
             .unwrap();
+
+        let mut owner = device_owner
+            .get_mut()
+            .expect("DMA publication keeps the exact generation owner Live");
 
         let mut bind_scratch = HandleTable::<8>::new();
         let device_cap = *lifecycle
