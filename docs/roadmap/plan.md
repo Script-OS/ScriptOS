@@ -3810,6 +3810,16 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   持久格式。scratch在owner构造入口的任何可失败检查之前与Drop时整体scrub；后续Commit接线还必须对每个ordinary
   pre-I/O早退显式丢弃verifier并清理已访问scratch。本切片只安装该基础边界，Commit仍返回
   `Unavailable`，没有Receive/Ready或新的运行覆盖声明；formal host/cross/ELF/debt门通过且债务未增长。
+- **Progress（2026-08-29，Commit current Receipt readmission）**：内部`CommitObjectPut`已只从active stream
+  取回exact typed intent，使用独立mutation scratch的Receipt path对current admitted generation做完整
+  authenticated high-water下降，所有Block Read继承同一invocation absolute deadline。Replay仅从当前
+  Receipt安装DurableReplay并返回exact committed reply；Stale清理已不可提交的volatile stream并返回
+  `StaleOperation`；Fresh已能冻结verified payload、Receipt COW path和exact ticket，但本原子切片在任何
+  Block Write之前显式丢弃borrowed facts、scrub scratch并用ticket退回Staging，仍返回`Unavailable`。
+  verifier构造、步进、consume、finish与ordinary block-read的每个退出都在返回或fail-stop之前显式
+  scrub，不假设no-unwind的`ProcessExitDeclare -> entry_contract_failure`会运行Rust Drop。mounted owner全程仍为
+  `Some`，Object/claim四态、generation plan、Write/Flush、Receive/Ready都未提前接入；formal host/cross/ELF/debt
+  门通过且债务未增长。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

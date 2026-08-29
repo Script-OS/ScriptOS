@@ -565,6 +565,8 @@ Handle、mapping或磁盘格式，不借用其他StoreDomain的staging slot，�
 buffer。scratch在owner构造的任何可失败检查前先清零；ordinary pre-I/O早退必须先丢弃所有借用值，
 显式清零已访问path并把authoring page复位为`EMPTY`；owner销毁时再整体scrub。Begin的单条Receipt
 high-water下降仍可与transfer scratch顺序复用，但它的borrow不得跨越invocation，也不得进入Commit plan。
+verifier构造、步进、consume或finish检出完整性损坏时也必须在fail-stop之前显式scrub；ScriptOS的
+`ProcessExitDeclare -> entry_contract_failure`是no-unwind路径，不能把Rust `Drop`当成清理证据。
 
 Write先把caller Buffer的exact范围复制进provider-private至多64 KiB snapshot，并在复制前后逐字重查同一个
 local-window observation；只有稳定snapshot才交给stream owner。`offset == accepted_prefix`时追加；

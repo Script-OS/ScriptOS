@@ -68,7 +68,8 @@ use shared::{
     },
     raw_store_service::{
         resolve_raw_store_boot_domain, RawStoreBoundBufferWindow, RawStoreEndpointRequest,
-        RawStoreObjectPutAbortResult, RawStoreObjectPutStagingArena, RawStoreObjectPutStreamError,
+        RawStoreObjectPutAbortResult, RawStoreObjectPutCommitAdmission,
+        RawStoreObjectPutStagingArena, RawStoreObjectPutStreamError,
         RawStoreObjectPutStreamObservation, RawStoreObjectPutStreamTable, RawStoreProviderStatus,
         RawStoreRefObservation, RawStoreServiceReply, RawStoreSessionObservation,
         RAW_STORE_SERVICE_MAX_CHUNK_BYTES,
@@ -501,9 +502,117 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     .unwrap_or_else(|| fail_after_ready()),
                 })
             }
-            RawStoreEndpointRequest::CommitObjectPut { .. }
-            | RawStoreEndpointRequest::CompareExchangeRef { .. }
+            RawStoreEndpointRequest::CommitObjectPut { operation_id } => {
+                self.commit_object_put(domain, operation_id, deadline)
+            }
+            RawStoreEndpointRequest::CompareExchangeRef { .. }
             | RawStoreEndpointRequest::ReleaseObject { .. } => {
+                Err(RawStoreProviderStatus::Unavailable)
+            }
+        }
+    }
+
+    fn commit_object_put(
+        &mut self,
+        domain: RawStoreDomainId,
+        operation_id: u64,
+        deadline: AbsoluteDeadline,
+    ) -> Result<RawStoreServiceReply, RawStoreProviderStatus> {
+        let intent = self
+            .streams
+            .intent_for_commit(domain, operation_id)
+            .map_err(stream_provider_status)?;
+        self.mutation_scratch.scrub();
+        let geometry = self.geometry;
+        let read_buffer = self.read_buffer;
+        let mounted = self.mounted.as_ref().unwrap_or_else(|| fail_after_ready());
+        let mut verifier = match mounted.begin_mutation_admission(
+            intent.mutation_intent(),
+            &mut self.mutation_scratch.receipt_path,
+        ) {
+            Ok(verifier) => verifier,
+            Err(_) => {
+                self.mutation_scratch.scrub();
+                fail_after_ready()
+            }
+        };
+        loop {
+            let next_request = match verifier.next_request() {
+                Ok(next_request) => next_request,
+                Err(_) => {
+                    drop(verifier);
+                    self.mutation_scratch.scrub();
+                    fail_after_ready()
+                }
+            };
+            let Some(page) = next_request else {
+                break;
+            };
+            if let Err(error) = read_runtime_page(geometry, read_buffer, page.offset(), deadline) {
+                drop(verifier);
+                self.mutation_scratch.scrub();
+                return Err(error);
+            }
+            // SAFETY: the terminal block result restored this sole thread's exact owner mapping;
+            // the verifier consumes the page before another block invocation can overwrite it.
+            if verifier
+                .consume(unsafe { &*BLOCK_READ_BUFFER.0.get() })
+                .is_err()
+            {
+                drop(verifier);
+                self.mutation_scratch.scrub();
+                fail_after_ready()
+            }
+        }
+        let admission = match verifier.finish() {
+            Ok(admission) => admission,
+            Err(_) => {
+                self.mutation_scratch.scrub();
+                fail_after_ready()
+            }
+        };
+        let prepared_result = self
+            .streams
+            .prepare_commit(intent, admission, &mut self.staging);
+        let prepared = match prepared_result {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.mutation_scratch.scrub();
+                return Err(stream_provider_status(error));
+            }
+        };
+        match prepared {
+            RawStoreObjectPutCommitAdmission::Replay(
+                RawStoreObjectPutStreamObservation::Durable {
+                    anchor_generation,
+                    disposition,
+                    ..
+                },
+            ) => {
+                self.mutation_scratch.scrub();
+                Ok(
+                    RawStoreServiceReply::object_put_committed(anchor_generation, disposition)
+                        .unwrap_or_else(|| fail_after_ready()),
+                )
+            }
+            RawStoreObjectPutCommitAdmission::Replay(
+                RawStoreObjectPutStreamObservation::Staging { .. },
+            ) => {
+                self.mutation_scratch.scrub();
+                fail_after_ready()
+            }
+            RawStoreObjectPutCommitAdmission::Stale => {
+                self.mutation_scratch.scrub();
+                Err(RawStoreProviderStatus::StaleOperation)
+            }
+            RawStoreObjectPutCommitAdmission::Fresh(prepared) => {
+                let (payload, receipt_path, ticket) = prepared.into_parts();
+                drop(payload);
+                drop(receipt_path);
+                self.mutation_scratch.scrub();
+                self.streams
+                    .resume_before_io(ticket)
+                    .unwrap_or_else(|_| fail_after_ready());
                 Err(RawStoreProviderStatus::Unavailable)
             }
         }
