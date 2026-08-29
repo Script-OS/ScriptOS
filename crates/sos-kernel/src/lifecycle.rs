@@ -60,8 +60,9 @@ use crate::device::{
 };
 use crate::fault::{
     PagerBinding, PreparedResidentBulkPublication, PreparedResidentBulkReturn,
-    ResidentDetachDispositionKind, ResidentPageAuthority, ResidentReclaimAttachmentObservation,
-    ResidentReclaimPageObservation, ResidentReclaimSite,
+    ResidentDetachDispositionKind, ResidentDetachFact, ResidentDetachOutcome,
+    ResidentPageAuthority, ResidentReclaimAttachmentObservation, ResidentReclaimPageObservation,
+    ResidentReclaimSite,
 };
 use crate::ipc_core::{
     IpcAuthority, IpcReclaimReceipt, PreparedCallerInvocation, ReplyCommit, ReplyRequest,
@@ -809,6 +810,23 @@ impl PreparedAddressSpaceReclaimVmSeed {
 #[must_use = "prepared address-space reclaim must be consumed by the same mutation gate"]
 pub(crate) struct PreparedAddressSpaceReclaim {
     seed: PreparedAddressSpaceReclaimVmSeed,
+    page_set_digest: [u8; 32],
+    prepare_digest: [u8; 32],
+    leaf_count: u32,
+    unique_page_count: u32,
+    scrub_page_count: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AddressSpaceReclaimIdentity {
+    address_space: AddressSpaceId,
+    asid: u16,
+    root: vm::TableRef,
+    root_gpa: u64,
+    process: ObjectRef,
+    exit: ExitOperationId,
+    lifecycle_epoch: LifecycleEpoch,
+    initial_layout_seal_digest: [u8; 32],
     page_set_digest: [u8; 32],
     prepare_digest: [u8; 32],
     leaf_count: u32,
@@ -1725,6 +1743,8 @@ pub enum AddressSpacePhase {
     DraftBound,
     Live,
     Frozen,
+    DetachPrepared,
+    DetachedAwaitingScrub,
     /// D90-owned teardown state: construction and activation are closed; only exact removal and
     /// final reclaim remain legal.
     TerminalRollback,
@@ -2226,7 +2246,8 @@ impl PreparedInitialMappingRemoval {
 
 /// AddressSpace arena 槽（MM-1 完整状态机：
 /// `Vacant/Reclaimed -> Building -> InitialLayoutSealed -> DraftBound -> Live
-/// -> Frozen -> Reclaimed`；`Retired` 是 generation 耗尽终态）。页表绑定事实
+/// -> Frozen -> DetachPrepared -> DetachedAwaitingScrub -> Reclaimed`；
+/// `Retired` 是 generation 耗尽终态）。页表绑定事实
 /// （ASID + 根页表句柄）自 Building 起随槽流转到 Reclaimed 释放（整树归还
 /// 页池 + 全量 shootdown）。正式铸造源是 C3 的 MM 服务；本 authority 只
 /// 拥有机制。
@@ -2278,6 +2299,26 @@ enum AddressSpaceSlot {
         root: vm::TableRef,
         layout: SealedLayout,
         process: ObjectRef,
+    },
+    /// D130 short local detach has completed all fallible preflight and fixed the exact reclaim
+    /// identity, but has not yet cleared resident leaves.
+    DetachPrepared {
+        reclaim: AddressSpaceReclaimIdentity,
+    },
+    /// D130 zero-reference local detach is complete: VM leaves are gone and exact resident pages
+    /// sit in Detached slots awaiting bounded scrub progress.
+    DetachedAwaitingScrub {
+        reclaim: AddressSpaceReclaimIdentity,
+        target_harts: u64,
+        vm_leaf_digest: [u8; 32],
+        resident_detach_digest: [u8; 32],
+        detached_page_count: u32,
+        detached_attachment_count: u32,
+        next_scrub_page_slot: u32,
+        scrubbed_page_count: u32,
+        scrubbed_digest: [u8; 32],
+        remaining_scrub_page_count: u32,
+        retained_page_count: u32,
     },
     /// Failed BootGeneration teardown only. The exact Process is already in D90 and the original
     /// BootWired seal has been authority-checked. Only initial mapping removal and final D90
@@ -3533,6 +3574,8 @@ impl<
             AddressSpaceSlot::DraftBound { .. }
             | AddressSpaceSlot::Live { .. }
             | AddressSpaceSlot::Frozen { .. }
+            | AddressSpaceSlot::DetachPrepared { .. }
+            | AddressSpaceSlot::DetachedAwaitingScrub { .. }
             | AddressSpaceSlot::TerminalRollback { .. } => {
                 return Err(KernelStatus::AlreadyCompleted)
             }
@@ -4836,6 +4879,10 @@ impl<
             | AddressSpaceSlot::Live { layout, .. }
             | AddressSpaceSlot::Frozen { layout, .. }
             | AddressSpaceSlot::TerminalRollback { layout, .. } => layout,
+            AddressSpaceSlot::DetachPrepared { .. }
+            | AddressSpaceSlot::DetachedAwaitingScrub { .. } => {
+                return Err(KernelStatus::StalePermit)
+            }
             AddressSpaceSlot::Building { .. } => return Err(KernelStatus::StalePermit),
             AddressSpaceSlot::Vacant { .. }
             | AddressSpaceSlot::Reclaimed { .. }
@@ -5742,6 +5789,8 @@ impl<
                 | AddressSpaceSlot::DraftBound { .. }
                 | AddressSpaceSlot::Live { .. }
                 | AddressSpaceSlot::Frozen { .. }
+                | AddressSpaceSlot::DetachPrepared { .. }
+                | AddressSpaceSlot::DetachedAwaitingScrub { .. }
                 | AddressSpaceSlot::TerminalRollback { .. } => {
                     // seal 后初始 mapping mutation 结构化拒绝。
                     return Err(KernelStatus::OperationDenied);
@@ -5816,6 +5865,8 @@ impl<
             | AddressSpaceSlot::DraftBound { .. }
             | AddressSpaceSlot::Live { .. }
             | AddressSpaceSlot::Frozen { .. }
+            | AddressSpaceSlot::DetachPrepared { .. }
+            | AddressSpaceSlot::DetachedAwaitingScrub { .. }
             | AddressSpaceSlot::TerminalRollback { .. } => {
                 return Err(KernelStatus::OperationDenied);
             }
@@ -5882,6 +5933,8 @@ impl<
             | AddressSpaceSlot::DraftBound { .. }
             | AddressSpaceSlot::Live { .. }
             | AddressSpaceSlot::Frozen { .. }
+            | AddressSpaceSlot::DetachPrepared { .. }
+            | AddressSpaceSlot::DetachedAwaitingScrub { .. }
             | AddressSpaceSlot::TerminalRollback { .. } => {
                 return Err(KernelStatus::OperationDenied);
             }
@@ -5960,6 +6013,8 @@ impl<
             | AddressSpaceSlot::DraftBound { .. }
             | AddressSpaceSlot::Live { .. }
             | AddressSpaceSlot::Frozen { .. }
+            | AddressSpaceSlot::DetachPrepared { .. }
+            | AddressSpaceSlot::DetachedAwaitingScrub { .. }
             | AddressSpaceSlot::TerminalRollback { .. } => {
                 return Err(KernelStatus::AlreadyCompleted);
             }
@@ -5990,6 +6045,8 @@ impl<
                 | AddressSpaceSlot::DraftBound { .. }
                 | AddressSpaceSlot::Live { .. }
                 | AddressSpaceSlot::Frozen { .. }
+                | AddressSpaceSlot::DetachPrepared { .. }
+                | AddressSpaceSlot::DetachedAwaitingScrub { .. }
                 | AddressSpaceSlot::TerminalRollback { .. } => {
                     return Err(KernelStatus::AlreadyCompleted);
                 }
@@ -6794,6 +6851,8 @@ impl<
     /// shootdown 已完成），其余旧 generation 一律 `StaleHandle`。
     pub fn address_space_phase(&self, space: ObjectRef) -> Result<AddressSpacePhase, KernelStatus> {
         locate_kind(space, HandleType::AddressSpace, ADDRESS_SPACES)?;
+        let address_space = AddressSpaceId::new(space.slot, space.generation)
+            .expect("located AddressSpace generation must be non-zero");
         let slot = space.slot as usize;
         match self.address_spaces[slot] {
             AddressSpaceSlot::Building { generation, .. } if generation == space.generation => {
@@ -6812,6 +6871,16 @@ impl<
             }
             AddressSpaceSlot::Frozen { generation, .. } if generation == space.generation => {
                 Ok(AddressSpacePhase::Frozen)
+            }
+            AddressSpaceSlot::DetachPrepared { reclaim }
+                if reclaim.address_space == address_space =>
+            {
+                Ok(AddressSpacePhase::DetachPrepared)
+            }
+            AddressSpaceSlot::DetachedAwaitingScrub { reclaim, .. }
+                if reclaim.address_space == address_space =>
+            {
+                Ok(AddressSpacePhase::DetachedAwaitingScrub)
             }
             AddressSpaceSlot::TerminalRollback { generation, .. }
                 if generation == space.generation =>
@@ -8293,6 +8362,8 @@ impl<
             AddressSpaceSlot::Building { .. }
             | AddressSpaceSlot::InitialLayoutSealed { .. }
             | AddressSpaceSlot::DraftBound { .. }
+            | AddressSpaceSlot::DetachPrepared { .. }
+            | AddressSpaceSlot::DetachedAwaitingScrub { .. }
             | AddressSpaceSlot::TerminalRollback { .. } => {
                 return Err(KernelStatus::OperationDenied)
             }
@@ -8555,6 +8626,8 @@ impl<
             AddressSpaceSlot::Building { .. }
             | AddressSpaceSlot::InitialLayoutSealed { .. }
             | AddressSpaceSlot::DraftBound { .. }
+            | AddressSpaceSlot::DetachPrepared { .. }
+            | AddressSpaceSlot::DetachedAwaitingScrub { .. }
             | AddressSpaceSlot::TerminalRollback { .. } => {
                 return Err(KernelStatus::OperationDenied)
             }
@@ -8748,6 +8821,8 @@ impl<
             AddressSpaceSlot::Building { .. }
             | AddressSpaceSlot::InitialLayoutSealed { .. }
             | AddressSpaceSlot::DraftBound { .. }
+            | AddressSpaceSlot::DetachPrepared { .. }
+            | AddressSpaceSlot::DetachedAwaitingScrub { .. }
             | AddressSpaceSlot::TerminalRollback { .. } => {
                 return Err(KernelStatus::OperationDenied)
             }
@@ -9097,6 +9172,8 @@ impl<
             AddressSpaceSlot::DraftBound { .. }
             | AddressSpaceSlot::Live { .. }
             | AddressSpaceSlot::Frozen { .. }
+            | AddressSpaceSlot::DetachPrepared { .. }
+            | AddressSpaceSlot::DetachedAwaitingScrub { .. }
             | AddressSpaceSlot::TerminalRollback { .. } => {
                 return Err(KernelStatus::AlreadyCompleted)
             }
@@ -13177,6 +13254,163 @@ impl<
         })
     }
 
+    fn detach_reclaim_address_space_zero_reference<
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    ) -> Result<(), KernelStatus> {
+        let prepared = self.prepare_reclaim_address_space(process, exit, resident)?;
+        let slot = self.locate_address_space(prepared.seed.address_space)?;
+        match self.address_spaces[slot] {
+            AddressSpaceSlot::DraftBound { process: owner, .. }
+            | AddressSpaceSlot::Frozen { process: owner, .. }
+                if owner == process => {}
+            AddressSpaceSlot::TerminalRollback {
+                process: owner,
+                exit: bound_exit,
+                ..
+            } if owner == process && bound_exit == exit => {}
+            _ => return Err(KernelStatus::StalePermit),
+        }
+        let vm_prepared = self
+            .vm
+            .prepare_detach_resident_root(prepared.seed.root())
+            .map_err(vm_status)?;
+        if vm_prepared.root() != prepared.seed.root()
+            || vm_prepared.asid() != prepared.seed.asid()
+            || vm_prepared.leaf_count() != prepared.leaf_count
+            || vm_prepared.leaf_digest() == [0; 32]
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let reclaim = AddressSpaceReclaimIdentity {
+            address_space: prepared.seed.address_space(),
+            asid: prepared.seed.asid(),
+            root: prepared.seed.root(),
+            root_gpa: u64::try_from(self.vm.root_gpa(prepared.seed.root()).map_err(vm_status)?)
+                .map_err(|_| KernelStatus::OperationDenied)?,
+            process,
+            exit,
+            lifecycle_epoch: prepared.seed.lifecycle_epoch(),
+            initial_layout_seal_digest: prepared.seed.initial_layout_seal_digest(),
+            page_set_digest: prepared.page_set_digest,
+            prepare_digest: prepared.prepare_digest,
+            leaf_count: prepared.leaf_count,
+            unique_page_count: prepared.unique_page_count,
+            scrub_page_count: prepared.scrub_page_count,
+        };
+        let target_harts = vm_prepared.target_harts();
+        let vm_leaf_digest = vm_prepared.leaf_digest();
+        self.address_spaces[slot] = AddressSpaceSlot::DetachPrepared { reclaim };
+        let vm_detached = self.vm.commit_prepared_detach_resident_root(vm_prepared);
+        assert_eq!(
+            vm_detached.root(),
+            reclaim.root,
+            "D130 VM whole-root detach must retain the exact prepared root"
+        );
+        assert_eq!(
+            vm_detached.asid(),
+            reclaim.asid,
+            "D130 VM whole-root detach must retain the exact prepared ASID"
+        );
+        assert_eq!(
+            vm_detached.target_harts(),
+            target_harts,
+            "D130 VM whole-root detach must retain the exact prepared hart set"
+        );
+        assert_eq!(
+            vm_detached.leaf_count(),
+            reclaim.leaf_count,
+            "D130 VM whole-root detach must retain the exact prepared leaf count"
+        );
+        assert_eq!(
+            vm_detached.leaf_digest(),
+            vm_leaf_digest,
+            "D130 VM whole-root detach must retain the exact prepared leaf digest"
+        );
+
+        let mut detached_hasher = begin_detached_resident_digest(&reclaim);
+        let mut detached_page_count = 0u32;
+        let mut detached_attachment_count = 0u32;
+        let mut cursor = None;
+        while let Some(page) = resident
+            .next_reclaim_target_page(&prepared.seed, cursor)
+            .expect("D130 local detach cursor must remain exact after VM closure")
+        {
+            let (prepared_detach, fact) = resident
+                .prepare_reclaim_target_detach(&prepared.seed, page)
+                .expect("D130 local detach must keep the exact resident page set stable");
+            let detached = match resident.commit_address_space_detach(prepared_detach) {
+                ResidentDetachOutcome::RequiresScrub(fact) => fact,
+                ResidentDetachOutcome::RetainedSharedCandidate(_) => {
+                    unreachable!("zero-reference D130 slice must reject retained-shared pages")
+                }
+            };
+            assert_eq!(
+                fact, detached,
+                "D130 resident detach commit must preserve the exact prepared fact"
+            );
+            detached_page_count = detached_page_count
+                .checked_add(1)
+                .expect("D130 detached page count must stay bounded");
+            detached_attachment_count = detached_attachment_count
+                .checked_add(
+                    u32::try_from(detached.detached_attachment_count())
+                        .expect("D130 detached attachment capacity must fit u32"),
+                )
+                .expect("D130 detached attachment count must stay bounded");
+            hash_detached_resident_fact(&mut detached_hasher, &reclaim, detached);
+            cursor = Some(detached.page());
+        }
+        assert_eq!(
+            detached_page_count, reclaim.unique_page_count,
+            "D130 detached page count must equal the prepared unique-page count"
+        );
+        assert_eq!(
+            detached_page_count, reclaim.scrub_page_count,
+            "D130 zero-reference slice must queue every detached page for scrub"
+        );
+        assert_eq!(
+            detached_attachment_count, reclaim.leaf_count,
+            "D130 detached attachment count must equal the prepared leaf count"
+        );
+        let resident_detach_digest = *detached_hasher.finalize().as_bytes();
+        assert_ne!(
+            resident_detach_digest, [0; 32],
+            "D130 detached resident digest must remain domain-separated and non-zero"
+        );
+        let scrubbed_digest = detached_scrubbed_seed_digest(
+            &reclaim,
+            target_harts,
+            vm_leaf_digest,
+            resident_detach_digest,
+            detached_page_count,
+            detached_attachment_count,
+        );
+        assert_ne!(
+            scrubbed_digest, [0; 32],
+            "D130 scrub progress seed must remain domain-separated and non-zero"
+        );
+        self.address_spaces[slot] = AddressSpaceSlot::DetachedAwaitingScrub {
+            reclaim,
+            target_harts,
+            vm_leaf_digest,
+            resident_detach_digest,
+            detached_page_count,
+            detached_attachment_count,
+            next_scrub_page_slot: 0,
+            scrubbed_page_count: 0,
+            scrubbed_digest,
+            remaining_scrub_page_count: detached_page_count,
+            retained_page_count: 0,
+        };
+        Ok(())
+    }
+
     fn reclaim_layout_for_vm_seed(
         &self,
         seed: &PreparedAddressSpaceReclaimVmSeed,
@@ -13383,6 +13617,12 @@ impl<
             | AddressSpaceSlot::Frozen { generation, .. }
             | AddressSpaceSlot::TerminalRollback { generation, .. }
                 if generation == space.generation =>
+            {
+                Ok(slot)
+            }
+            AddressSpaceSlot::DetachPrepared { reclaim }
+            | AddressSpaceSlot::DetachedAwaitingScrub { reclaim, .. }
+                if reclaim.address_space == space =>
             {
                 Ok(slot)
             }
@@ -14173,6 +14413,133 @@ fn reclaim_prepare_digest(
     hasher.update(&scrub_page_count.to_le_bytes());
     hasher.update(&retained_page_count.to_le_bytes());
     *hasher.finalize().as_bytes()
+}
+
+fn hash_reclaim_identity(hasher: &mut blake3::Hasher, reclaim: &AddressSpaceReclaimIdentity) {
+    hasher.update(&reclaim.address_space.slot.to_le_bytes());
+    hasher.update(&reclaim.address_space.generation.to_le_bytes());
+    hasher.update(&reclaim.asid.to_le_bytes());
+    hasher.update(&reclaim.root.slot_for_authority().to_le_bytes());
+    hasher.update(&reclaim.root.generation_for_authority().to_le_bytes());
+    hasher.update(&reclaim.root_gpa.to_le_bytes());
+    hasher.update(&(reclaim.process.kind as u16).to_le_bytes());
+    hasher.update(&reclaim.process.slot.to_le_bytes());
+    hasher.update(&reclaim.process.generation.to_le_bytes());
+    hasher.update(&reclaim.exit.raw().to_le_bytes());
+    hasher.update(&reclaim.lifecycle_epoch.raw().to_le_bytes());
+    hasher.update(&reclaim.initial_layout_seal_digest);
+    hasher.update(&reclaim.page_set_digest);
+    hasher.update(&reclaim.prepare_digest);
+    hasher.update(&reclaim.leaf_count.to_le_bytes());
+    hasher.update(&reclaim.unique_page_count.to_le_bytes());
+    hasher.update(&reclaim.scrub_page_count.to_le_bytes());
+}
+
+fn begin_detached_resident_digest(reclaim: &AddressSpaceReclaimIdentity) -> blake3::Hasher {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ScriptOS AddressSpaceDetachedResidentSet v1\0");
+    hash_reclaim_identity(&mut hasher, reclaim);
+    hasher
+}
+
+fn detached_scrubbed_seed_digest(
+    reclaim: &AddressSpaceReclaimIdentity,
+    target_harts: u64,
+    vm_leaf_digest: [u8; 32],
+    resident_detach_digest: [u8; 32],
+    detached_page_count: u32,
+    detached_attachment_count: u32,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ScriptOS AddressSpaceDetachedScrubProgress v1\0");
+    hash_reclaim_identity(&mut hasher, reclaim);
+    hasher.update(&target_harts.to_le_bytes());
+    hasher.update(&vm_leaf_digest);
+    hasher.update(&resident_detach_digest);
+    hasher.update(&detached_page_count.to_le_bytes());
+    hasher.update(&detached_attachment_count.to_le_bytes());
+    // Initial bounded scrub cursor/progress facts.
+    hasher.update(&0u32.to_le_bytes());
+    hasher.update(&0u32.to_le_bytes());
+    hasher.update(&detached_page_count.to_le_bytes());
+    hasher.update(&0u32.to_le_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+fn hash_detached_resident_fact<const ATTACHMENTS: usize>(
+    hasher: &mut blake3::Hasher,
+    reclaim: &AddressSpaceReclaimIdentity,
+    fact: ResidentDetachFact<ATTACHMENTS>,
+) {
+    let teardown = fact.teardown_key();
+    assert_eq!(
+        teardown.process(),
+        reclaim.process,
+        "D130 detached resident fact must retain the exact Process"
+    );
+    assert_eq!(
+        teardown.exit_operation(),
+        reclaim.exit,
+        "D130 detached resident fact must retain the exact ExitOperation"
+    );
+    assert_eq!(
+        teardown.lifecycle_epoch(),
+        reclaim.lifecycle_epoch,
+        "D130 detached resident fact must retain the exact lifecycle epoch"
+    );
+    assert_eq!(
+        teardown.address_space(),
+        reclaim.address_space,
+        "D130 detached resident fact must retain the exact AddressSpace"
+    );
+    let claims = fact.claims();
+    assert_eq!(
+        fact.disposition(),
+        ResidentDetachDispositionKind::RequiresScrub,
+        "D130 zero-reference detach digest must not admit a retained-shared page"
+    );
+    assert_eq!(
+        fact.remaining_attachment_count(),
+        0,
+        "D130 zero-reference detach digest must bind a fully detached resident page"
+    );
+    hash_reclaim_page(
+        hasher,
+        ResidentReclaimPageObservation {
+            page: fact.page(),
+            object: claims.object,
+            object_page_index: claims.object_page_index,
+            resolved: fact.resolved(),
+            backing_operation: fact.backing_operation(),
+            hivebase_workspace: fact.hivebase_workspace(),
+            boot_identity: fact.boot_identity(),
+            content_operation: fact.content_operation(),
+            content_digest: fact.content_digest(),
+            seal_epoch: fact.seal_epoch(),
+            share: claims.share,
+            security_scope: claims.security_scope,
+            workspace: claims.workspace,
+            source: claims.source,
+            disposition: fact.disposition(),
+            detached_attachment_count: u32::try_from(fact.detached_attachment_count())
+                .expect("D130 detached attachment capacity must fit u32"),
+            remaining_attachment_count: u32::try_from(fact.remaining_attachment_count())
+                .expect("D130 remaining attachment capacity must fit u32"),
+        },
+    );
+    for attachment in fact.detached_attachments().into_iter().flatten() {
+        hash_reclaim_attachment(
+            hasher,
+            ResidentReclaimAttachmentObservation {
+                page: fact.page(),
+                address_space: attachment.address_space,
+                mapping: attachment.mapping,
+                mapping_epoch: attachment.mapping_epoch,
+                gva: attachment.gva,
+                charge_owner: attachment.charge_owner,
+            },
+        );
+    }
 }
 
 /// 槽归还：generation 耗尽进 `Retired`，否则 `Reclaimed`（可再次 Building）。
@@ -16052,6 +16419,13 @@ mod tests {
     fn resident_backed_live(
         auth: &mut Auth,
     ) -> (ObjectRef, ResidentPageAuthority<8, 8>, SealedLayout) {
+        resident_backed_live_with_entry_alias(auth, false)
+    }
+
+    fn resident_backed_live_with_entry_alias(
+        auth: &mut Auth,
+        alias_entry_page: bool,
+    ) -> (ObjectRef, ResidentPageAuthority<8, 8>, SealedLayout) {
         fn fixture_resident_source(record: &MappingRecord) -> ResidentPageSource {
             match record.binding.kind {
                 MappingObjectKind::SealedPackage | MappingObjectKind::FileRevision => {
@@ -16064,12 +16438,47 @@ mod tests {
         }
 
         let mut layout = testutil::fixture_layout(launch(), assembly());
+        const ENTRY_ALIAS_MAPPING: u64 = 402;
+        if alias_entry_page {
+            let entry = layout.mappings[0].expect("fixture entry mapping");
+            let alias = (layout.seal.layout_window_start..layout.seal.layout_window_end)
+                .step_by(vm::PAGE_SIZE as usize)
+                .find_map(|base| {
+                    let candidate = MappingRecord {
+                        id: MappingId::new(ENTRY_ALIAS_MAPPING).unwrap(),
+                        generation: layout.seal.layout_generation,
+                        binding: entry.binding,
+                        charge_owner: entry.charge_owner,
+                        read: entry.read,
+                        write: entry.write,
+                        execute: entry.execute,
+                        content_sealed: entry.content_sealed,
+                        base,
+                        size: vm::PAGE_SIZE,
+                        population: MappingPopulation::FullyMapped,
+                        alignment: 0,
+                        guard_low_size: 0,
+                        guard_high_size: 0,
+                    };
+                    validate_new_mapping_record(
+                        &candidate,
+                        layout.seal.layout_generation,
+                        layout.mappings.iter().flatten(),
+                    )
+                    .ok()
+                    .map(|_| candidate)
+                })
+                .expect("fixture window must contain one free alias page");
+            layout.mappings[5] = Some(alias);
+            layout.seal.mapping_set_digest = layout_mapping_digest(&layout.mappings);
+        }
         let space_object = auth.address_space_begin().unwrap();
         let space = AddressSpaceId::new(space_object.slot, space_object.generation).unwrap();
         layout.seal.pager.bind_fixture_address_space(space);
 
         let mut resident: ResidentPageAuthority<8, 8> =
             ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let mut entry_first_page = None;
         for record in layout.mappings.iter().flatten().copied() {
             let mut resolved_pages = [None; 4];
             let mut prepared_installs = [const { None }; 4];
@@ -16081,25 +16490,34 @@ mod tests {
             {
                 let object_page_index =
                     record.binding.object_page_base + (gva - record.base) / vm::PAGE_SIZE;
-                let backing = ResidentBackingReceipt::from_hivebase(
-                    record.binding.workspace,
-                    WorkspaceResourceIdentity::new(1, 1).unwrap(),
-                    0x0000_0002_5000_0000
-                        + record.id.raw() * 0x10_000
-                        + step as u64 * vm::PAGE_SIZE,
-                    fixture_resident_source(&record),
-                    900 + record.id.raw() + step as u64,
-                )
-                .unwrap();
-                let (resolved, _) = resident
-                    .register_backing(
-                        backing,
-                        record.binding.object,
-                        object_page_index,
-                        record.binding.share,
-                        record.binding.security_scope,
+                let resolved = if record.id.raw() == ENTRY_ALIAS_MAPPING {
+                    assert_eq!(step, 0, "entry alias is exactly one page");
+                    entry_first_page.expect("entry page must precede its alias")
+                } else {
+                    let backing = ResidentBackingReceipt::from_hivebase(
+                        record.binding.workspace,
+                        WorkspaceResourceIdentity::new(1, 1).unwrap(),
+                        0x0000_0002_5000_0000
+                            + record.id.raw() * 0x10_000
+                            + step as u64 * vm::PAGE_SIZE,
+                        fixture_resident_source(&record),
+                        900 + record.id.raw() + step as u64,
                     )
                     .unwrap();
+                    let (resolved, _) = resident
+                        .register_backing(
+                            backing,
+                            record.binding.object,
+                            object_page_index,
+                            record.binding.share,
+                            record.binding.security_scope,
+                        )
+                        .unwrap();
+                    if record.id.raw() == testutil::FIXTURE_ENTRY && step == 0 {
+                        entry_first_page = Some(resolved);
+                    }
+                    resolved
+                };
                 resolved_pages[step] = Some(resolved);
                 prepared_installs[step] = Some(
                     resident
@@ -18140,6 +18558,221 @@ mod tests {
             auth.process_lifecycle(process),
             Ok(ProcessLifecycle::Reclaiming)
         );
+    }
+
+    #[test]
+    fn d130_local_detach_enters_awaiting_scrub_and_closes_translation_once() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let (process, mut resident, _) = resident_backed_live(&mut auth);
+        let start = auth.start_fact(process).unwrap();
+        let space = ObjectRef::new(
+            HandleType::AddressSpace,
+            start.address_space.slot,
+            start.address_space.generation,
+        )
+        .unwrap();
+        let root = match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::Live { root, .. } => root,
+            _ => unreachable!("fixture process must own a Live AddressSpace"),
+        };
+        let first_va = auth.vm.first_4k_leaf(root).unwrap().unwrap().0;
+        let before = auth.test_translation_closures();
+        let exit = exit_id();
+        auth.declare_exit(
+            process,
+            exit,
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        auth.begin_reclaim(process, exit).unwrap();
+        auth.detach_reclaim_address_space_zero_reference(process, exit, &mut resident)
+            .unwrap();
+        assert_eq!(
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::DetachedAwaitingScrub)
+        );
+        assert_eq!(auth.vm.query_perms(root, first_va), Ok(None));
+        assert_eq!(auth.vm.first_4k_leaf(root), Ok(None));
+        assert_eq!(auth.test_translation_closures(), before + 1);
+        assert_eq!(
+            auth.reclaim_address_space_with_resident(start.address_space, &mut resident),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn d130_local_detach_counts_one_page_with_two_gva_attachments_once() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let (process, mut resident, layout) =
+            resident_backed_live_with_entry_alias(&mut auth, true);
+        let start = auth.start_fact(process).unwrap();
+        let space = ObjectRef::new(
+            HandleType::AddressSpace,
+            start.address_space.slot,
+            start.address_space.generation,
+        )
+        .unwrap();
+        let root = match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::Live { root, .. } => root,
+            _ => unreachable!("fixture process must own a Live AddressSpace"),
+        };
+        let entry = layout_record(&layout, testutil::FIXTURE_ENTRY).unwrap();
+        let alias = layout_record(&layout, 402).unwrap();
+        let aliased_page = auth.vm.query_resident(root, entry.base).unwrap().unwrap();
+        assert_eq!(
+            auth.vm.query_resident(root, alias.base),
+            Ok(Some(aliased_page)),
+            "the fixture must map one resident page at two distinct GVAs"
+        );
+        let expected_leaf_count = layout
+            .mappings
+            .iter()
+            .flatten()
+            .map(|record| {
+                let (start, end) = initial_mapped_range(record).unwrap();
+                (end - start) / vm::PAGE_SIZE
+            })
+            .sum::<u64>();
+        let exit = exit_id();
+        auth.declare_exit(
+            process,
+            exit,
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        auth.begin_reclaim(process, exit).unwrap();
+        auth.detach_reclaim_address_space_zero_reference(process, exit, &mut resident)
+            .unwrap();
+
+        match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::DetachedAwaitingScrub {
+                reclaim,
+                detached_page_count,
+                detached_attachment_count,
+                ..
+            } => {
+                assert_eq!(u64::from(reclaim.leaf_count), expected_leaf_count);
+                assert_eq!(reclaim.unique_page_count + 1, reclaim.leaf_count);
+                assert_eq!(detached_page_count, reclaim.unique_page_count);
+                assert_eq!(detached_attachment_count, reclaim.leaf_count);
+            }
+            _ => unreachable!("aliased detach must await scrub"),
+        }
+        assert_eq!(auth.vm.first_4k_leaf(root), Ok(None));
+        assert_eq!(
+            resident.authorize_install(aliased_page),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn d130_local_detach_empty_address_space_still_closes_translation() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let (process, _, _, _) = live(&mut auth);
+        let start = auth.start_fact(process).unwrap();
+        let space = ObjectRef::new(
+            HandleType::AddressSpace,
+            start.address_space.slot,
+            start.address_space.generation,
+        )
+        .unwrap();
+        let root = match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::Live { root, .. } => root,
+            _ => unreachable!("fixture process must own a Live AddressSpace"),
+        };
+        // Convert the fixture into an empty teardown-only layout and exercise the real
+        // lifecycle composite, rather than testing the VM primitive in isolation.
+        while let Some((va, _)) = auth.vm.first_4k_leaf(root).unwrap() {
+            auth.vm.unmap_4k(root, va).unwrap();
+        }
+        if let AddressSpaceSlot::Live { layout, .. } = &mut auth.address_spaces[space.slot as usize]
+        {
+            layout.mappings = [None; MAX_LAYOUT_MAPPINGS];
+        } else {
+            unreachable!("fixture process must own a Live AddressSpace");
+        }
+        let before = auth.test_translation_closures();
+        let mut resident: ResidentPageAuthority<1, 1> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let exit = exit_id();
+        auth.declare_exit(
+            process,
+            exit,
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        auth.begin_reclaim(process, exit).unwrap();
+        auth.detach_reclaim_address_space_zero_reference(process, exit, &mut resident)
+            .unwrap();
+        assert_eq!(
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::DetachedAwaitingScrub)
+        );
+        match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::DetachedAwaitingScrub {
+                detached_page_count,
+                detached_attachment_count,
+                resident_detach_digest,
+                ..
+            } => {
+                assert_eq!(detached_page_count, 0);
+                assert_eq!(detached_attachment_count, 0);
+                assert_ne!(resident_detach_digest, [0; 32]);
+            }
+            _ => unreachable!("empty detach must await scrub"),
+        }
+        assert_eq!(auth.vm.first_4k_leaf(root), Ok(None));
+        assert_eq!(auth.test_translation_closures(), before + 1);
+    }
+
+    #[test]
+    fn d130_local_detach_active_process_has_no_effect() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let (process, mut resident, _) = resident_backed_live(&mut auth);
+        let start = auth.start_fact(process).unwrap();
+        let space = ObjectRef::new(
+            HandleType::AddressSpace,
+            start.address_space.slot,
+            start.address_space.generation,
+        )
+        .unwrap();
+        let root = match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::Live { root, .. } => root,
+            _ => unreachable!("fixture process must own a Live AddressSpace"),
+        };
+        auth.adopt_schedulable_harts(0b1).unwrap();
+        auth.switch_address_space(None, Some(space), 0, |_| {})
+            .unwrap();
+        let before = auth.test_translation_closures();
+        let first = auth.vm.first_4k_leaf(root).unwrap();
+        let exit = exit_id();
+        auth.declare_exit(
+            process,
+            exit,
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        auth.begin_reclaim(process, exit).unwrap();
+        assert_eq!(
+            auth.detach_reclaim_address_space_zero_reference(process, exit, &mut resident),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::Frozen)
+        );
+        assert_eq!(auth.vm.first_4k_leaf(root), Ok(first));
+        assert_eq!(auth.test_translation_closures(), before);
+        auth.switch_address_space(Some(space), None, 0, |_| {})
+            .unwrap();
     }
 
     #[test]

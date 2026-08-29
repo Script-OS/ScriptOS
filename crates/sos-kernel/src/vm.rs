@@ -204,6 +204,18 @@ pub struct TableRef {
     generation: u32,
 }
 
+impl TableRef {
+    /// Kernel-authority identity projection for lifecycle digests. This is the page-table pool
+    /// slot, not a guest or host physical address, and is never exposed through the ABI.
+    pub(crate) const fn slot_for_authority(self) -> u16 {
+        self.index
+    }
+
+    pub(crate) const fn generation_for_authority(self) -> u32 {
+        self.generation
+    }
+}
+
 /// ASID 的完整内核私有绑定。`resident_harts` 表示自上一次成功 shootdown 后
 /// 可能仍缓存该 ASID 翻译的 hart；切出不能清它。只有 exact target 全部确认后，
 /// 才能把它收敛为仍在执行该 AddressSpace 的 `active_harts`。
