@@ -5,10 +5,10 @@
 > commit 与 rollback floor 由 [`boot-slot-v1.1.md`](boot-slot-v1.1.md) 固定；实现不得因为
 > 内层 digest 通过就宣称 bundle 已认证。
 >
-> 迁移边界（2026-08-29）：§2.6 已先行固定RootImagePlan v3/SystemSecret与KernelABIRevision 5目标；
-> 当前Rust producer/decoder和五个已构建root已完成ABI v5硬切，但仍是RootImagePlan v2迁移事实。
-> 后续plan v3/SystemSecret切片必须整提交替换v2 plan并删除旧decoder；在此之前不得生成或宣称完整
-> 十root production bundle。
+> 当前边界（2026-08-30）：§2.6 固定的RootImagePlan v3/SystemSecret与KernelABIRevision 5已经完成
+> closed-world格式硬切。Rust producer/decoder只接受v3，五个已构建root也已用显式
+> `MemorySecurityClass::Ordinary`重建；v1/v2 plan不保留decoder。这个事实只证明格式和当前五份
+> artifact闭合，不代表Entropy的SystemSecret plan、其余五个root或完整十root production bundle已经存在。
 
 发布名遵循 [`../versioning.md`](../versioning.md)。header `version = 1` 与 digest domain
 中的 `v1` 都表示 major family 1；本次命名为 v1.1 不改变 bundle bytes。
@@ -566,8 +566,8 @@ nondelegated、非SystemMemory的EndpointClient，并通过通用Endpoint graph�
 ancestry。这里的target slot是进程sealed HandleTable中的本地身份，不是handle record ordinal；稀疏
 InitialHandlePlan仍必须按slot解析。PM与SYSTEM MM不能持有bulk profile；普通root无需Device。完整集合只
 来自受信machine policy，blueprint仅保存count与`ScriptOS BulkBufferWindowPolicy v1` digest；在source lease
-存活期，目标materialization transaction可把该已验证投影封入`SOSMMI5`，供SYSTEM MM closure后恢复target；
-当前`SOSMMI4`实现只作为待原子替换的迁移事实，不允许承载SystemSecret。
+存活期，目标materialization transaction把该已验证投影封入当前唯一`SOSMMI5`，供SYSTEM MM closure后恢复target；
+`SOSMMI4` decoder已经删除，不能作为普通class或迁移输入重新引入。
 任何磁盘字段、caller payload或
 SystemMemory request都不能提交provider Process/AddressSpace、GVA、mode、rights或profile bytes。
 

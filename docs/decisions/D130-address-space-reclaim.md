@@ -126,9 +126,13 @@ lifecycle 消费；对外只留 `CompletionRecord` 中的实际事实。
 1. 先建立不可由其它 crate module 伪造的 resident detach/scrub/recycle 原语、effect-free
    zero-reference prepare、短本地 detach 与有界 scrub progress；这些原语在共享 owner proof
    尚未闭合时不得获得 production caller。
-2. 无兼容硬切 `MemorySecurityClass` 的唯一 closed enum 与完整身份链：RootImagePlan、
+2. **已完成（2026-08-30）**：无兼容硬切 `MemorySecurityClass` 的唯一 closed enum 与完整身份链：RootImagePlan、
    `MappingRecord`、`KernelMappingView`、resident claims/handle integrity、boot memory import 和
-   所有相关 canonical digest 必须同一切片显式携带 class；禁止用缺省 `Ordinary` 过渡。
+   所有直接解释class或changed child receipt的 canonical digest已经在同一切片显式携带class并换域；
+   旧decoder/domain已删除，禁止用缺省 `Ordinary` 过渡。直接逐项编码class的
+   `AddressSpaceReclaimLeafSet`、`AddressSpaceReclaimResidentSet`和
+   `AddressSpaceDetachedResidentSet`同步升v2；只转运opaque child digest且schema未变的
+   PageSet/Prepared/ScrubProgress envelope保持v1。
 3. 把 `FaultDispatchAuthority` 纳入唯一 production aggregate，并统一 initial/dynamic view 的
    kernel-minted nonzero epoch。随后建立 D130 专用的全有或全无 mutation reservation 和上述
    remaining-owner proof；同一页 alias、动态 mapping、外部 `ReadBorrowed` owner、exact-hart

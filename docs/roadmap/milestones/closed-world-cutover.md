@@ -70,7 +70,7 @@ C7 前置门 = C6 出口全绿 + 覆盖映射无缺口 + 回滚演练通过 + �
 |---|---|---|
 | C1 | **MECHANISM EXIT / ABI-5 HARD-CUT GATE COMPLETE** | v5身份链、Received envelope v2、boot digest换域、五个现有root重建及host/RISC-V/ScriptOS-target/ELF/debt门已闭合；production激活仍只能随C3/C7推进 |
 | C2 | **EXIT REACHED** | 4KiB AddressSpace/W^X/guard、random layout、anonymous/stack fault、exact resident-page authority 的 host/cross 门闭合；resource-only QEMU 对 `-smp 1/2/4` exact enabled/online/remote translation+I-cache ACK，以及 `-m 512M/1024M` 全 RAM extent ledger/高位帧往返完成对账 |
-| C3 | **ACTIVE, ROOT-IMAGE-v3 / COMPLETE BUNDLE GATED** | ABI-5已是唯一Native输入；现有五root仍是RootImagePlan v2，须先完成SystemSecret/plan v3重建，再闭合exact BootGeneration bind/freeze、PM-first root DAG及block/STORE/Package/Entropy/Identity完整SYSTEM root集合 |
+| C3 | **ACTIVE, MEMORY-CLASS HARD CUT / COMPLETE BUNDLE GATED** | ABI-5、RootImagePlan v3、LayoutMappingSet v6与SOSMMI5已是唯一输入；现有五root已以显式Ordinary class重建，但SystemSecret Entropy artifact仍不存在。下一步先统一FaultDispatchAuthority的initial/dynamic view epoch并闭合D130 RetainedShared proof，再完成exact BootGeneration bind/freeze、PM-first root DAG及block/STORE/Package/Entropy/Identity完整SYSTEM root集合 |
 
 这里的 `EXIT REACHED` 是本节定义的 closed-world **phase exit**，不是对应长期 task 的
 `VERIFIED`，更不是可部署 runtime：production trap/driver/pager binding、normal workspace、

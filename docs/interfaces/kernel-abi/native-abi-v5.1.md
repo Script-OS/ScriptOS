@@ -813,7 +813,7 @@ wire 不接受调用者自报；assembler authority 只能产生 User，BootServ
 参与编码，record 先按 `MappingId` 严格升序：
 
 ```text
-domain                         "ScriptOS LayoutMappingSet v5\0"
+domain                         "ScriptOS LayoutMappingSet v6\0"
 record_count                   u32 LE
 per record:
   mapping_id                   u64 LE
@@ -823,6 +823,7 @@ per record:
   object_page_base             u64 LE
   object_kind                  u8
   share_mode                   u8
+  memory_security_class        u8       # Ordinary=0, SystemSecret=1；其它拒绝
   security_scope_id            u64 LE
   workspace_id                 u64 LE
   charge_subject_kind          u8       # User=0, BootRoot=1
@@ -842,14 +843,14 @@ per record:
 
 MemoryObject/page range、kind/share、security scope、workspace 与 `ChargeOwner` 因而
 不能在 seal 后由 faulting process、handle transfer 或 D90 路径重报。后续增加新的
-MappingRecord 授权字段时必须推进此 domain 版本；不得在 v5 下静默改变字节解释。
+MappingRecord 授权字段时必须推进此 domain 版本；不得在 v6 下静默改变字节解释。
 计费授权本身仍由 MM/HiveBase typed charge plan 决定，digest 只固定最终选择，不赋予
 assembler 任意选择别人额度的权限。
 
-> **后继格式门**：上述v5是当前实现格式，不得原地加入SystemSecret。ABI-5/RootImagePlan v3切片必须
-> 换域为`ScriptOS LayoutMappingSet v6\0`，并在每条record的`share_mode:u8`之后追加
-> `memory_security_class:u8`（`0=Ordinary,1=SystemSecret`，其它拒绝）；其后字段顺序不变。旧v5
-> digest只作为迁移前证据，target runtime不接受。
+> **当前硬切事实（2026-08-30）**：上述v6是唯一实现格式。class紧随`share_mode:u8`，是
+> MappingObjectBinding保存并向MappingRecord视图投影的单一权威字段，不是caller可重复提交的标签。
+> `Ordinary=0`、`SystemSecret=1`之外全部拒绝；没有Default、缺失值或unknown→Ordinary回退。
+> 旧v5 digest只保留于Git历史，target runtime不接受。
 
 `content_sealed` 表示 `SealedPackage` 的内容在 publication 前已经固定，不是“仅代码页”的
 特例。任何 executable mapping 都必须 content-sealed；StartupData/EnvBlock 等 RO+NX sealed

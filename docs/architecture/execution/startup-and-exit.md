@@ -319,8 +319,9 @@ MappingId/offset/bytes、可选 Env MappingId、可选SYSTEM MM boot-import tran
 或 env mapping 也会改变启动审计身份。当前实现的域为
 `ScriptOS InitialLayoutSeal v5\0`；它已显式编码 InitialPagerMode、StartupData range、LayoutWindow，并用presence
 discriminant绑定import projection的generation/role/GVA/exact bytes/schema/source lease epoch/source seal
-epoch/transfer digest。当前MappingSet v5已编码typed ChargeOwner；SystemSecret切片硬切MappingSet v6并
-加入class，InitialLayoutSeal本身仍只封装opaque MappingSetDigest，canonical字段不变，故保持v5。旧v2/v3
+epoch/transfer digest。当前唯一MappingSet v6已编码typed ChargeOwner与closed MemorySecurityClass；
+InitialLayoutSeal本身仍只封装opaque MappingSetDigest，canonical字段不变，故保持v5。旧MappingSet v5与
+InitialLayoutSeal v2/v3
 不保留decoder。后续把
 NativeLoadPlanDigest 接入 seal 时必须再次推进域版本；不得静默改变 v5 字节解释，
 也不得让 `BootWired` 伪造一个 Endpoint/Process handle 来满足旧布局。seal gate还必须证明每条初始
@@ -1525,7 +1526,7 @@ digest、bundle签名并由boot verifier接收后，materializer才能据此铸�
 AcquirePinnedDmaWindow与AcquireBulkBufferWindow四项direct Start；旧InterfaceId、operation set、selector、
 decoder、alias和双provider必须同时消失。当前shared/runtime/MM/machine producer已经完成这次closed-world
 切换，BootGeneration语义门也会把bulk profile的owner mapping、exact非SystemMemory Endpoint client、
-provider ancestry与count/digest纳入`BootRootInput v5`。sealed MM import已推进到`SOSMMI4`并携带
+provider ancestry与count/digest纳入`BootRootInput v5`。sealed MM import已推进到`SOSMMI5`并携带
 owner/profile、exact Endpoint client target slot与由InitialHandlePlan派生的provider target projection，
 MM Candidate把它复制进同一active
 registry且不保留source slice。provider runtime reservation ledger与kernel-private op6联合发布机制已经

@@ -205,7 +205,7 @@ capability identity。以下事实只存在于内核唯一的live `ResidentPageA
 - private owner，以及每个 PTE 的 exact lifecycle attachment。
 
 integrity tag以boot-bound、domain-separated kernel key绑定全部claims、slot、page generation与
-authorization epoch。SystemSecret切片将该exact domain无兼容推进为
+authorization epoch。当前SystemSecret硬切已将该exact domain无兼容推进为
 `ScriptOS ResidentPageHandle v2\0`，canonical顺序固定为slot、page generation、authorization epoch、
 MemoryObject slot/generation、object page index、share mode、MemorySecurityClass、SecurityScope、
 WorkspaceId、source；class紧随share编码一枚closed `u8`。mint、install、resolve、attachment、release和
@@ -381,9 +381,9 @@ adapter一次内容拒绝后可以用更高operation纠正，第二条不同的�
 semantic Initialize不接受SoS提供的内容指针：HiveBase每次从仍live source lease重算完整bundle digest，解析
 root与RootImagePlan，重算plan/image object digest，再由mapping kind、page index机械得到zero/copy policy、
 exact source offset与source bytes。transport Acquire固定page index对应的stream offset/bytes；Initialize不得
-改写这两个字段。Seal从resident page 0重读当前`SOSMMI4` header，核对generation/source epoch/bundle、
+改写这两个字段。Seal从resident page 0重读当前唯一`SOSMMI5` header，核对generation/source epoch/bundle、
 actual root/object/resident/bulk-profile counts与logical bytes，按同一binding和AddressSpace唯一收齐全部页
-并重算aggregate。目标SystemSecret切片会把它无兼容替换为`SOSMMI5`；不能再引用早期import v2。成功
+并重算aggregate。v4及更早decoder已经删除，不能把保留word全零解释成旧格式或普通class。成功
 的sealed content与whole-window seal直接以各自operation id作为seal epoch，不再增加第二个epoch authority。
 
 失败顺序是安全契约：acquire 后、resident bind 前的拒绝必须由 exact `AbortAcquire` 清零并关闭旧
@@ -887,8 +887,8 @@ DMA journal的canonical键为`(owner_root_index, DmaWindowProfileKey)`，必须�
 Ready preflight要求journal恰好填满该前缀、其余槽全空，并按root重建完整profile projection复算set digest；
 缺项、子集、重复key、跨root拼接、Device generation漂移或字段漂移都在Active publication以前失败。
 随后generation、registry digest、完整DMA journal digest、完整bulk journal digest、initial table snapshot与
-MM StartFact一起进入ledger digest；当前pre-ABI-v5实现名为`BootMmMemoryControl v2`，ABI v5因StartFact
-加入WorkspaceGeneration升为v3，后续SystemSecret因registry/class child再升为v4。Prepared对象回滚会擦除两类journal；Active进入
+MM StartFact一起进入ledger digest；历史pre-ABI-v5实现名为`BootMmMemoryControl v2`，ABI v5因StartFact
+加入WorkspaceGeneration升为v3；当前SystemSecret硬切又因registry/class child升为v4。Prepared对象回滚会擦除两类journal；Active进入
 Revoking后保留这些事实给D90精确回收，不允许用一次Close把它们改绑到下一代。
 
 op5的错误顺序也是安全契约：先验证调用者的MemoryControl capability/grant、Active fact、descriptor、target
@@ -1167,8 +1167,7 @@ authority fact，不进入bytes。所有 reserved/padding 必须为零。`transf
 做域分离 BLAKE3-256。stream 只给 generation-qualified locator，不给 GPA/HPA/PTE pointer/backing/
 rollback authority；也不含尚未发生的 ready-contract/import-operation digest。
 
-当前代码storage revision是`SOSMMI4\0`/revision 4；SystemSecret实现切片必须无兼容替换为
-`SOSMMI5\0`/revision 5，并删除v4 decoder。两者header均固定
+当前唯一storage revision是`SOSMMI5\0`/revision 5；v4 decoder已经删除。header固定
 24 words；每条record先放`(tag, ordinal, payload_words)`三个words，随后root/object/page/bulk-profile payload分别固定
 16/52/24/16 words。header依次绑定logical word count、actual root/object/resident/bulk-profile count、BootGeneration、
 source lease epoch、bundle digest、object slot next/high-water、next MappingId、next SecurityScopeId、registry

@@ -294,9 +294,9 @@ SystemMemory Invoke client、含`Device.BindDma`的Device，并复用通用Endpo
 StartAfter ancestry。验证结果以profile count + domain-separated set digest进入`BootRootBlueprint`和
 `BootRootInput v5`，完整profile不复制为第二份kernel policy；运行期只能由受信machine resolver重新呈示并
 复算全等。
-PM、MM、block、rng与raw-store已有五份按当前ABI v5/RootImagePlan v2重建的源代码/artifact形态；
-ABI v4 target/decoder已删除。目标plan v3/SystemSecret generation-ready artifact当前仍为零，五份既有
-artifact必须在后续class切片再次重建。同时还要完成Entropy、Package、Identity、Credential和assembler
+PM、MM、block、rng与raw-store已有五份按当前ABI v5/RootImagePlan v3重建的源代码/artifact形态；
+ABI v4和RootImagePlan v1/v2 decoder已删除，五份plan中的mapping均显式为Ordinary。带SystemSecret
+mapping的generation-ready artifact当前仍为零。同时还要完成Entropy、Package、Identity、Credential和assembler
 五个root artifact，再把十root
 profile、machine-policy digest、formal kernel、signed bundle和raw image一起生成并对账；缺一项时
 production boot仍不可宣称任何post-MM Device root可达。
@@ -422,6 +422,11 @@ release/scrub处与MappingRecord及MemoryObject全等重查。
 实现不得因此漏升上述直接编码class或updated child receipt的domain。
 `SOSMMI5`的transfer domain逐字固定为
 `ScriptOS Boot Memory Import Substrate Stream v5\0`，不能只改magic/revision而沿用v4 digest。
+
+**实现状态（2026-08-30）**：本节class链已经按上述版本一次硬切完成。当前只接受
+RootImagePlan v3、LayoutMappingSet v6、SOSMMI5及列出的新digest domain；不存在旧decoder、隐式
+Ordinary fallback或第二份MappingRecord class字段。该状态不解除Entropy/SystemSecret artifact、
+FaultDispatchAuthority统一view epoch、D130 RetainedShared proof和完整十root generation的后续门。
 
 现有`BootRootPolicy::allows_image_plan(header, startup)`目标接口必须删除，并在既有semantic-verification
 流程中以一次authority-free联合门替代。调用点固定在全部root的RootImagePlan、经

@@ -180,8 +180,9 @@ SP 800-90C RBG2(NP)形态设计，不声称NIST/FIPS certification。算法基�
 [SP 800-90B](https://csrc.nist.gov/pubs/sp/800/90/b/final) 与
 [SP 800-90C](https://csrc.nist.gov/pubs/sp/800/90/c/final)。
 
-当前已有源代码/artifact形态的是PM、MM、block、virtio-rng与raw-store五个root，但它们已是ABI v5/
-RootImagePlan v2产物；目标plan v3/SystemSecret generation-ready artifact当前为零。Entropy、Package、Identity、
+当前已有源代码/artifact形态的是PM、MM、block、virtio-rng与raw-store五个root；它们已是ABI v5/
+RootImagePlan v3产物，并对每条mapping显式编码`MemorySecurityClass::Ordinary`。这只闭合了格式与普通页
+身份链；带SystemSecret mapping的generation-ready artifact当前仍为零。Entropy、Package、Identity、
 Credential和bootstrap assembler也尚缺，完整十root BootGeneration不可达。Native ABI v5 已
 贯通 WorkspaceGeneration 与 received Endpoint identity并删除v4/v1 decoder，shared RandomInterface
 codec、Native typed wrapper与独立`entropy-core`也已闭合。下一步先完成generic D90的typed逐页

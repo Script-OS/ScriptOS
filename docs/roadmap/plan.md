@@ -1073,12 +1073,17 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   不可失败提交；alias按unique page只擦除一次，empty root没有虚构请求。最后一页完成后只证明“无下一页、
   remaining=0、actual counts/digest闭合”，AddressSpace仍以`DetachedAwaitingScrub`持有空root/ASID。
   当前没有HiveBase production I/O、root/ASID/AddressSpace generation回收或production coordinator caller；
-  remaining-owner/`RetainedShared` proof、完整dynamic `KernelMappingView`与`MemorySecurityClass`未闭合前，
+  remaining-owner/`RetainedShared` proof与完整dynamic `KernelMappingView`未闭合前，
   generic D130继续fail closed。
-- **Next implementation slices（2026-08-30，RetainedShared 前置链）**：先无兼容硬切唯一closed
-  `MemorySecurityClass`身份链：`RootImagePlan v3`、`LayoutMappingSet v6`、`SOSMMI5`、
-  `MappingRecord`/`KernelMappingView`/`ResidentPageClaims`、resident handle integrity v2及相关digest都必须
-  显式携带class，删除旧decoder/旧domain，不允许缺省`Ordinary`。然后把`FaultDispatchAuthority`纳入唯一
+- **Implementation checkpoint（2026-08-30，MemorySecurityClass hard cut完成）**：唯一closed
+  `MemorySecurityClass`只接受`Ordinary=0`和`SystemSecret=1`，无Default、未知值回退或第二份mapping标签。
+  `RootImagePlan v3`、`LayoutMappingSet v6`、`SOSMMI5`、`MappingObjectBinding`/`KernelMappingView`/
+  `ResidentPageClaims`、ResidentPageHandle integrity v2以及直接解释class或changed child receipt的digest
+  已在同一切片换版，旧decoder/domain不再被target接受。D130 reclaim observation的直接leaf/resident/
+  detached-set域已升v2，opaque-child envelope保持原版本；DMA、bulk、snapshot/export与RetainedShared gate
+  均拒绝SystemSecret。现有五个root以显式Ordinary plan重建，尚无带SystemSecret mapping的production
+  artifact，因此不能把格式传播完成写成Entropy reachability。
+- **Next implementation slices（2026-08-30，RetainedShared 前置链）**：先把`FaultDispatchAuthority`纳入唯一
   `ProductionRuntimeAuthority`，由内核为initial与dynamic mapping统一分配nonzero
   `KernelMappingView.epoch`；`ResidentAttachment.mapping_epoch`只保存该epoch，初始映射必须先注册view再
   attach/map，SYSTEM MM/assembler/stream不能自选。最后增加D130专用全有或全无mutation reservation，
@@ -1168,7 +1173,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   install 且持有 HiveBase exact scrub receipt；复用推进 page generation，耗尽永久
   retired，旧 page id/handle 不可 ABA 复活。初始 `MappingRecord` 已补齐 exact
   MemoryObject/page range/kind/share/security scope/workspace 与 ChargeOwner binding，
-  以 `LayoutMappingSet v5` canonical digest 固定；`KernelMappingView` 只能从同一记录
+  以 `LayoutMappingSet v6` canonical digest固定，并显式绑定唯一closed MemorySecurityClass；`KernelMappingView` 只能从同一记录
   机械投影，sealed backing 永不恢复 W。Building 的 page-authority prepare 已复用
   fault 同一 claims/source/epoch gate；D90/unmap release 由 PTE walk 提供 exact AS
   generation/GVA，再由 authority 查回 mapping epoch/charge，退出路径不重报 claims。
@@ -3101,7 +3106,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   provider target projection，故MM op4返回`Unavailable`、kernel canonical op6返回
   `UnsupportedOperation`且零副作用；下一切片必须扩展sealed import/registry并接入现有bulk
   projection/custody composite，禁止用静态resolver或caller自报地址绕过。
-- **Progress / Architecture correction（2026-08-28，sealed bulk target import）**：当前storage已直接推进为
+- **Progress / Architecture correction（2026-08-28，sealed bulk target import，历史状态）**：当时storage已直接推进为
   `SOSMMI4`/revision 4，不保留v3 decoder。header word 4高32位增加actual bulk-profile count，root/object/page
   之后追加16-word canonical profile record；它绑定owner root/mapping/MemoryObject、profile key/mode/budget、
   exact Endpoint client target slot、InitialHandlePlan派生的provider root及其exact AddressSpace/layout
