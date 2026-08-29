@@ -538,6 +538,27 @@ canonical domain separation；raw store不维护第二套可扩展kind registry�
   `[anchor_generation, domain_charged_bytes]`。全局Object record只有在cleaner证明所有base domain都无claim、
   没有current/base/in-flight引用后才可回收；Release本身不伪称物理空间已经同步缩小。
 
+正式raw-store owner必须从decoded `ReleaseObject`与provider-selected domain直接派生并保留完整typed release
+intent，不得只留下generic request digest。Receipt admission仍先于business tree读取：Replay只经shared canonical
+validator返回原terminal，Stale不写盘，Fresh保留Receipt path后才下降current Ref tree中的exact internal claim。
+claim不存在必须提交耐久`NotFound`；claim存在则保留其唯一delete path，并完整扫描同一base domain的business
+Ref range。只有full-scan closure可以宣称未引用；发现任一指向target的entry时销毁delete source并提交耐久
+`Conflict`。这两个失败都保持零result scalar，不得返回current Ref、charge或Object细节。
+
+无引用后，runtime从同一admitted generation取得target Object entry，并完整扫描该domain的internal claim range
+重算logical charge。claim-range verifier返回的leaf view借用稳定页；在嵌套Object lookup复用read-side bulk page前，
+root必须先把该leaf复制到当前没有Block Write在途的唯一owner-private write-side页，并让本leaf内全部claim逐项绑定
+exact current Object entry后才允许覆盖。target claim已存在但target Object缺失、任一claim/Object value漂移、
+closure/root/domain/generation不一致或charge无法checked派生均是完整性失败，不能降格为`NotFound`。这一步复用
+现有两枚bulk页与串行owner，不新增release scratch、charge cache、反向索引或第二份授权事实。
+
+`authorize`必须一次消费claim delete path、target Object、完整无引用closure与完整domain-charge closure，并由
+core唯一派生new domain/global charge。随后沿通用Ref-mutation流水线形成Receipt layout、必要的left-boundary
+实际读取、Ref layout、完整generation plan与唯一two-Flush提交；terminal携带的success charge只能来自上述
+authorization。finalizer只用promoted owner的generation与authority-derived charge构造reply，replay仍只验证
+Receipt，不重扫business trees。promotion只删除internal claim并更新claim/charge计数，Object root、Object entry
+和record physical claims保持不变；物理回收继续属于独立cleaner生命周期。
+
 `BeginObjectPut`解码后必须立即生成并保留typed ObjectPut intent，把exact expected ObjectId、total bytes与
 Receipt mutation identity放在同一个值里；active stream不能只保存通用request digest，再在Commit时从第二份
 descriptor或调用者状态恢复语义。`WriteObjectChunk`如何分段不进入durable identity，但provider-private staging
