@@ -3622,6 +3622,19 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
   `e866abd7c10893f049b21fdc681c60b4f21ab0961044bb4d18e5eba4f79d6766`、image仍为573440 bytes、mapping仍为
   `3,4`。其余三种Object/claim状态、staging custody、chunk retry与生产service loop仍是独立后续切片。
+- **Progress（2026-08-29，ObjectPut existing-object claim insert）**：关闭“全局Object已存在、调用domain claim
+  缺失”状态。admitted generation新增ObjectPut专用claim verifier，从current Ref root认证下降并直接分类
+  `Insert/AlreadyClaimed`；absence保留exact root-to-leaf pages与lower-bound insertion index，exact canonical claim
+  则清除scratch并回到上一切片的Receipt-only授权，错误value/sequence不伪装成absence。insert path必须继续与
+  verified staged payload、同代Object entry及完整record closure联合，record charge与new global logical charge
+  均由core派生。授权后汇入既有Ref COW和`RawStoreRefMutationPlan`，不构造假RefCAS、不复制tree/Allocation/
+  transaction/two-Flush算法；成功Receipt仍为`Deduplicated`，但claim count加一、logical charge增加exact record
+  charge，Object root/object records/business Ref count保持不变。覆盖空Ref首次claim、非空tree authenticated
+  absence、exact presence分类/scratch清除、完整write set与promotion。raw-store单feature shared 171项通过；
+  formal ABI门通过（shared 197、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；
+  raw-store SYSTEM revision为`319bc07d3bd942ef1c34d429497bc0b7bb7b5d468c86456825252be4159072b3`、image仍为
+  573440 bytes、mapping仍为`3,4`。剩余Object缺失分支需要Object record+Object tree+Ref claim同代COW；staging
+  custody、chunk retry、read path与生产service loop仍分别处理。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

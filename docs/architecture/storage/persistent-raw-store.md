@@ -136,8 +136,9 @@ generation、page digest、new Receipt closure和next cursor；随后从该curso
 scratch/capacity/placement在I/O前失败时必须清零本次Allocation metadata scratch并返回原admitted owner，
 不得迫使服务重挂载，也不得留下半消费owner；Receipt layout本身仍不成为reservation。
 
-第二个完整business plan关闭所有已授权的Ref mutation成功，目前包括RefCAS与ObjectRelease。两者在授权阶段
-保持不同typed proof，只有在得到exact Ref edit source后才汇入同一个`RawStoreRefMutationPlan`。它线性消费
+第二个完整business plan关闭所有已授权的Ref mutation成功，目前包括RefCAS、只新增domain claim的ObjectPut与
+ObjectRelease。三者在授权阶段保持不同typed proof，只有在得到exact Ref edit source后才汇入同一个
+`RawStoreRefMutationPlan`。它线性消费
 同一owner、已经核对的success Receipt layout与紧随其后的Ref layout，从Ref next cursor继续生成Allocation tree与
 transaction；成功一代的唯一物理顺序是
 `Receipt -> Ref(可为0页) -> Allocation -> transaction`，跨segment时把新header按实际offset并入ordered write
@@ -145,8 +146,9 @@ set。transaction同时承诺new Receipt/Ref roots，inactive anchor只能在第
 Allocation scratch并归还owner；第二次Flush前不得promotion、回复Success或让下一mutation观察新generation。
 
 promotion按source proof的真实entry class更新relation：RefCAS create加一、tombstone减一、replace不改business
-Ref数，sequence由proposed anchor generation唯一派生；ObjectRelease只删一项internal claim，business Ref数
-不变，并采用授权闭包派生的new global logical charge。两者都保持Object root和object record数不变。
+Ref数，sequence由proposed anchor generation唯一派生；ObjectPut claim insert只加一项internal claim、sequence
+固定为1、business Ref数不变，并把完整record的page charge加到global logical charge；ObjectRelease则做严格
+相反的claim/charge更新。三者都保持Object root和object record数不变。
 物理claim不能按“整棵旧树已替换”粗略轮转：只有Receipt/Ref认证source path页降为base，仍被new root引用的旧
 sibling/subtree页继续是`current|base`，new COW页是`current`。root collapse复用的旧child也属于后者；empty root
 则没有current Ref页。这个区分由owner内的exact source path决定，不接受caller提交retained-page列表。
@@ -158,9 +160,10 @@ Receipt/Ref/Object/Allocation等页），独立transaction page，以及独立in
 physical ledger推进到新代；此前旧owner不能与plan并存。promotion重新绑定transaction的domain/operation id/
 request digest、base/proposed四棵root、write-set digest和anchor intent，并把上一代完整Allocation tree与被
 替换的Receipt path从current降为exact base、移除旧transaction、登记新页为current。Receipt-only promotion
-不得改变Object/Ref roots、业务ref/claim计数或logical charge。RefCAS与ObjectRelease成功已经共用上述
-Ref-mutation plan，但不能互换terminal：RefCAS只接受success sequence，ObjectRelease只接受authority派生的
-new domain charge。ObjectPut必须先关闭current Object存在/缺失与调用domain claim存在/缺失的四态；只有
+不得改变Object/Ref roots、业务ref/claim计数或logical charge。RefCAS、claim-creating ObjectPut与ObjectRelease
+成功共用上述Ref-mutation plan，但不能互换terminal：RefCAS只接受success sequence，ObjectPut只接受
+`Deduplicated`且必须携带absence path与existing-object authority，ObjectRelease只接受authority派生的new
+domain charge。ObjectPut必须先关闭current Object存在/缺失与调用domain claim存在/缺失的四态；只有
 Object与该domain direct claim都已经存在并被同代authenticated roots和完整磁盘record联合证明时，
 `Deduplicated`才是合法的无Object/Ref变化成功。其余成功状态仍需要对应的Object record、Object tree或Ref claim
 COW，不能借Receipt-only plan伪装成功。
@@ -473,6 +476,16 @@ payload bytes、record页数、header offset/digest和generation/capacity边界�
 record不得跨segment或越过committed capacity。该typed fact只证明本domain已经承担这份对象的logical charge，
 因此后续`Deduplicated`一代只能改变Receipt/Allocation/transaction/anchor，Object/Ref roots、计数和logical charge
 必须保持不变。只有Object存在而claim缺失时仍须新增claim并计费，不能复用这个无树变化授权。
+
+若current Object存在而该domain direct claim缺失，absence必须由admitted generation对current Ref root的
+`(domain|2^63, ObjectId)` lower-bound descent证明。非空tree保留exact root-to-leaf page bytes与leaf insertion
+index；空tree只在Ref计数和global logical charge均为零时形成空路径。若exact key存在，只允许canonical
+`ObjectId -> ObjectId, sequence=1`并转入already-claimed分支；错误value/sequence是存储完整性错误。absence path
+随后必须与同一typed intent、verified staged pages、current Object entry和完整object-record closure联合，
+由record页数派生exact charge并checked-add到global logical charge。成功仍返回`Deduplicated`，因为系统没有重写
+全局对象；但这一代必须执行Receipt+Ref+Allocation+transaction+anchor协议，新增一项internal claim并令claim
+count加一。Object root、object record数和business Ref数逐字不变。此路径不得伪装为Receipt-only成功，也不得
+为了复用代码构造一个假的RefCAS request；它只在typed proof闭合后汇入同一个Ref COW author。
 
 Release success authority按固定顺序闭合，不能由一个“引用计数为0”标量代替：Receipt先签发Fresh；current Ref
 root再对`(domain|2^63, object_id)`做exact lookup并保留删除所需的认证path，缺失得到durable NotFound；命中的
