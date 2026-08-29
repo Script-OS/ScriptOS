@@ -1053,6 +1053,17 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   关闭和page不可复用，以同一page/backing operation exact-idempotent重试。该通用切片不调用SYSTEM MM，
   已发布BootRoot rollback也必须复用它；完成前generic D90与Entropy/Credential production reachability继续
   fail closed。权威实现顺序见D130 §“实现切片”。
+- **Implementation checkpoint（2026-08-29）**：resident-local typed detach/scrub/recycle 原语已完成，
+  raw teardown key constructor 不可被其它 crate module 伪造，`RetainedShared` 仅输出 candidate，
+  未获得 production caller。下一切片由 lifecycle 铸造绑定 exact Process/Exit/LifecycleEpoch/
+  AddressSpace/root/ASID/layout closure 的 move-only plan，由 production aggregate 的窄联合 gate
+  在同一次短 mutation serialization 内完成 GVA/ResidentPageId 两路 canonical 扫描和
+  本地 detach。该路径不保留全页长期 scratch；首个 PTE 效果后恢复真值仅在
+  AddressSpace progress fact 与 exact resident `Detached` slot。HiveBase scrub 在短 gate 外按页
+  bounded retry，receipt 消费、accumulator 更新与 page generation 推进联合提交。新路径
+  完整且通过 host/cross/formal gate 后，production 接线、HandleTable actual `close_all`
+  fact、raw `ReclaimDomain`/布尔入口删除作为单个原子切换；不建立双 dispatcher
+  或 compatibility switch。
 - **Depends on**：AUTH-1、WAIT-1、IPC-1。
 - **Architecture**：`docs/architecture/execution/startup-and-exit.md` §2.17、§2.18.3–4，`docs/architecture/kernel/process-thread-and-scheduling.md` §2.21.2，`docs/architecture/kernel/faults-and-interrupts.md` §2.24.4–5，`docs/decisions/D130-address-space-reclaim.md` / D90/D92/D100/D110/D113/D130。
 - **Goal**：实现 Draft/Prepared/Live/ExitPending/Reclaiming/Finalizing/Completed；scoped LaunchAuthority、typed linear StartPermit、InitialLayoutSeal/InitialThreadPlan、InitialHandleTable Move/Delegate staging、Process+AddressSpace+初始 Thread 原子 StartCommit、StartFact digest、lifecycle attachment gate、TerminationFact、reclaim receipt、FinalizePermit、CompletionRecord。

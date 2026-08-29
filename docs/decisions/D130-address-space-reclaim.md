@@ -51,16 +51,66 @@ resolved backing identity与backing operation。`reclaim_digest` 再绑定 trans
 unique/recycled/retained counts，以及最终 AddressSpace generation outcome。digest 是审计和恢复
 等值事实，不是 bearer capability；零 digest、重复页、非 canonical顺序或计数不等一律拒绝。
 
+## production composite 的所有权与执行形态
+
+composite 是 `ProductionRuntimeAuthority` 内的窄联合事务，不是新的全局服务或
+whole-owner accessor。lifecycle 是唯一能从 exact `Reclaiming` exit record 铸造
+move-only `PreparedAddressSpaceReclaim` 的 authority；该 token 绑定 Process generation、
+ExitOperation、LifecycleEpoch、AddressSpace generation、root、ASID 与初始 layout closure，
+不得从 PM 提供的 raw id 或序列化 payload 恢复。production gate 只借用 lifecycle/VM、
+resident authority 和最小 HiveBase scrub facet 这些互不重叠字段，不对外暴露它们的
+可变引用。
+
+prepare 到本地 detach 共用一次短的 kernel mutation gate。该 gate 同时关闭目标
+AddressSpace 和候选共享页相关的 VM/resident 变更，并等待 exact-hart 执行与
+translation observation 退出；不能只依赖单核 `&mut` 借用来代表多 hart 上的并发闭包。
+持有 gate 时完成两个有界扫描：
+
+1. 以 GVA 升序扫描 VM leaf，固定 translation、permission、mapping identity、
+   resident identity 与 leaf digest；
+2. 以 `ResidentPageId(slot,generation)` 升序扫描页权威，证明 VM leaf multiset 与
+   目标 AddressSpace attachments 精确相等。如果页在删除目标 attachments 后仍有
+   借用，还必须证明每个剩余 owner 都是当前 live AddressSpace，其 exact GVA leaf
+   仍只读地映射同一 page，且 source/object/security/charge 语义未漂移。
+
+这两次扫描只形成绑定 canonical digest 和 actual counts 的 move-only plan，不保留
+`MAX_LEAVES` 份页事实副本。在同一 mutation gate 内重查 plan 后，lifecycle 先持久化
+`DetachPrepared` identity/digest/counts，再以同样的 canonical 顺序清除 PTE、完成
+exact-hart fence，并按 unique page 撤销目标 AddressSpace 的全部 alias attachments。
+所有可拒绝的结构检查必须在第一项 PTE 效果前完成；效果开始后本地路径不再返回
+可恢复 error，出现与 plan 不一致的内核状态必须 fail-stop。
+
+本地 detach 完成后立即释放短 mutation gate，不在其内等待 HiveBase。
+AddressSpace 记录保留 teardown key、page-set digest、已累积 disposition digest、
+actual/remaining counts 与规范化 progress cursor；每个需要擦除的 resident slot 保留
+exact `Detached` fact。bounded progress 每次只处理按 `ResidentPageId` 排序的下一页：
+在收到匹配的 scrub receipt 前不改变 resident generation；消费 receipt、推进页
+generation 与更新 AddressSpace accumulator 属于同一个本地不可失败提交。因此
+response 丢失只会重发同一 request，不会重复计数或丢失恢复真值。
+
+最后一个 detached page 完成后，composite 重查累积 digest/counts 和空 root，
+再以一个本地不可失败提交释放 root、ASID 并推进 AddressSpace slot generation。
+generation 耗尽导致 slot `Retired`也是合法的 closure outcome，不得因无法复用而恢复旧
+AddressSpace。move-only `AddressSpaceReclaimReceipt` 在这个 gate 内铸造并立即被
+lifecycle 消费；对外只留 `CompletionRecord` 中的实际事实。
+
 ## 实现切片
 
-1. 先删除 raw `ReclaimDomain`/AddressSpace bool 入口，以 host tests 固定 opaque receipt 和
-   `CompletionRecord` 的 actual fact；尚未接线时 finalize 必须 fail closed，而不是临时补回 bool。
-2. 在 VM/lifecycle/resident authority 间建立全量 effect-free detach prepare；同一页 alias、动态
-   mapping、exact-hart shootdown、prepare失败零效果均须覆盖。
-3. 加入 `DetachedAwaitingScrub` 与逐页 D90 marker，接 existing HiveBase resident scrub facet；覆盖
-   第 N 页失败、错误 operation、回复丢失重试、generation耗尽永久 Retired。
-4. 只有 actual root/ASID/AddressSpace slot 已回收后才铸造并消费 receipt，再允许 Process finalize。
-5. 将已发布 BootRoot generation rollback改为调用同一 composite并核对 materializer expected-set；
+1. 先建立不可由其它 crate module 伪造的 resident detach/scrub/recycle 原语和故障测试；
+   该内部原语在外层 proof 尚未闭合时不得获得 production caller。
+2. 在 lifecycle/VM/resident authority 间建立上述全量 effect-free prepare和短 mutation gate；
+   同一页 alias、动态 mapping、外部 ReadBorrowed owner、exact-hart closure 和 prepare 失败
+   零效果均须覆盖。新路径在完成前不接 production trap，也不为旧入口增加
+   compatibility switch。
+3. 加入 AddressSpace 持久 progress fact、`DetachedAwaitingScrub` 与逐页 D90 marker，
+   接 existing HiveBase resident scrub facet；覆盖第 N 页失败、错误 operation、回复丢失重试、
+   accumulator 重复提交和 generation耗尽永久 Retired。
+4. 在一个原子切换中，将 production D90 coordinator 改为只按 exact Process/Exit 驱动
+   composite，并同时删除 raw `ReclaimDomain`、caller-writable AddressSpace/HandleTable bool
+   及旧 `record_reclaim_receipt` 路由。HandleTable 在该切换中以 actual `close_all` fact取代
+   raw receipt；不允许两条 production dispatcher 并存。
+5. 只有 actual root/ASID/AddressSpace slot 已回收后才铸造并消费 receipt，再允许 Process finalize。
+6. 将已发布 BootRoot generation rollback改为调用同一 composite并核对 materializer expected-set；
    删除它对 AddressSpace completion 的私有代签路径。
-6. production trap/coordinator只暴露 bounded progress/Completed observation；SYSTEM MM、SystemSecret与
+7. production trap/coordinator只暴露 bounded progress/Completed observation；SYSTEM MM、SystemSecret与
    普通应用退出均跑同一机制。完成 host/cross/formal ABI/debt门后，才解除秘密服务 production root阻塞。

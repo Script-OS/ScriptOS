@@ -558,6 +558,14 @@ closure；任一 leaf、Device projection、DMA pin、bulk custody、install res
 不一致都在第一项 PTE effect 前拒绝。实现可用一块 kernel-private有界 scratch串行化该
 prepare，但 scratch 不是可复制 authority，也不能成为失败恢复的唯一真值。
 
+这个 barrier 只由 lifecycle 从 exact `Reclaiming` record 铸造的 move-only plan 触发，
+并由 `ProductionRuntimeAuthority` 内的窄联合事务执行。prepare 与本地 detach 共用
+同一次短 kernel mutation gate：它阻止目标 AS 及候选共享页的 VM/resident 变更，
+并以 exact-hart closure 处理其它 hart 的执行与 translation observation。实现以
+GVA 顺序与 ResidentPageId 顺序各扫描一次，仅保留 canonical digest/counts，不创建
+另一份全页长期 journal。`RetainedShared` 不由 resident-local 候选事实直接成立；
+外层还必须核对每个剩余 owner 的 live AddressSpace、exact read-only leaf 和未漂移 claims。
+
 commit 清除全部 resident PTE并完成 exact-hart translation closure，然后释放属于该
 AddressSpace 的全部 exact attachments。一旦第一项 PTE 被清除，AddressSpace 永不返回
 Live/Frozen/DraftBound。每个 unique resident page 随后只有两种 disposition：
@@ -578,6 +586,13 @@ ExitOperation、LifecycleEpoch、AddressSpace generation、translation closure�
 逐页disposition、scrub/remaining-attachment digest和actual counts。它不进入Native ABI、普通IPC、
 PM handle table或序列化payload；PM回复丢失只重读同一CompletionRecord。
 
+第一项 PTE 效果前的任意失败均为零效果；效果开始后本地 detach 不再返回可恢复
+error，与 prepare plan 不一致属于内核 fail-stop。HiveBase scrub 不在这个短 gate 内
+执行；本地 detach 后，AddressSpace 记录保留 teardown key、digests、actual/remaining
+counts和规范化 cursor，resident `Detached` slot 保留 exact backing operation。每次
+bounded progress 只擦除下一个 ResidentPageId，并在同一本地提交中消费 receipt、
+更新 accumulator 与推进 page generation，所以重试不会丢失或重复计入 disposition。
+
 `CompletionRecord` 的AddressSpace部分必须保存上述actual reclaim fact/digest，不能再保存由
 `record_reclaim_receipt(..., AddressSpace)`写入的布尔值。HandleTable同样不需要调用方先报
 “已回收”：IPC/Device等外部typed obligations完成后，finalize对exact table做全量preflight并在
@@ -588,6 +603,9 @@ rollback计数；它不能代签普通D90 receipt。已StartCommit的BootRoot ro
 未发布的Building/Materializing对象仍走prepublication rollback。完整裁决与实现分片见
 [`D130-address-space-reclaim.md`](../../decisions/D130-address-space-reclaim.md)。在该切片完成前，
 generic D90与SystemSecret/Entropy/Credential production root均保持fail closed。
+实施期间允许先构造不可达的 typed 内部原语，但不允许为旧路径增加新的
+compatibility switch。production coordinator 改接 composite、HandleTable actual close fact 生效、
+raw `ReclaimDomain`/布尔 completion 入口删除必须属于同一个原子切换。
 
 production 内核现在已经把 lifecycle、`BootGenerationLedger`、Buffer/Device、IPC arenas、
 `WaitCore`、root-pinned `MemoryControl`、generation-local `DeviceGenerationOwnerSlot` 和 Endpoint publication permits 放入同一个
