@@ -39,7 +39,8 @@ use shared::{
         BlockServiceProviderStatus, BlockServiceReply, BLOCK_BUFFER_DESCRIPTOR_BYTES,
     },
     kernel_abi::{
-        AbsoluteDeadline, InvocationResultEnvelope, KernelStatus, RawHandle,
+        AbsoluteDeadline, HandleType, InvocationResultEnvelope, KernelStatus,
+        ProcessBootContextObservation, RawHandle, ReceivedCallerIdentity,
         INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
     },
     memory_service::{
@@ -60,7 +61,10 @@ use shared::{
         RAW_STORE_PAGE_BYTES, RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES,
         RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES,
     },
-    raw_store_service::{RawStoreObjectPutStagingArena, RawStoreObjectPutStreamTable},
+    raw_store_service::{
+        resolve_raw_store_boot_domain, RawStoreObjectPutStagingArena, RawStoreObjectPutStreamError,
+        RawStoreObjectPutStreamTable,
+    },
     system_boot::{
         raw_store_block_endpoint_handle, raw_store_boot_clock_handle, raw_store_failure_digest,
         raw_store_memory_endpoint_handle, raw_store_process_self_handle,
@@ -103,6 +107,81 @@ struct SingleThreadState<T>(UnsafeCell<T>);
 #[cfg(target_os = "scriptos")]
 // SAFETY: raw-store-v1.1 has one thread and never publishes references to mount-verifier state.
 unsafe impl<T> Sync for SingleThreadState<T> {}
+
+/// The sole post-mount raw-store service state.
+///
+/// Construction consumes the promoted generation owner and binds it to the kernel-sealed boot
+/// context, both block data-plane buffers and the exact staging/table pair. There is no state in
+/// which Receive can observe only a subset of these facts. Dropping this value scrubs the segment
+/// ledger, stream metadata and staging bytes through their existing owners.
+#[cfg(target_os = "scriptos")]
+struct RawStoreServiceOwner<'ledger, 'staging> {
+    boot_context: ProcessBootContextObservation,
+    geometry: RawStoreGeometry,
+    read_buffer: RawHandle,
+    write_buffer: RawHandle,
+    mounted: RawStoreAdmittedGeneration<'ledger>,
+    staging: RawStoreObjectPutStagingArena<'staging, C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT>,
+    streams: RawStoreObjectPutStreamTable<C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT>,
+}
+
+#[cfg(target_os = "scriptos")]
+impl<'ledger, 'staging> RawStoreServiceOwner<'ledger, 'staging> {
+    fn new(
+        boot_context: ProcessBootContextObservation,
+        geometry: RawStoreGeometry,
+        read_buffer: RawHandle,
+        write_buffer: RawHandle,
+        mounted: RawStoreAdmittedGeneration<'ledger>,
+        staging_pages: &'staging mut [[u8; PAGE_BYTES]],
+    ) -> Result<Self, RawStoreObjectPutStreamError> {
+        let read = read_buffer
+            .decode()
+            .filter(|parts| parts.kind == HandleType::Buffer);
+        let write = write_buffer
+            .decode()
+            .filter(|parts| parts.kind == HandleType::Buffer);
+        let anchor = mounted.anchor();
+        if boot_context.root_role() != C3_ROOT_ROLE_IDS[C3_RAW_STORE_ROOT_INDEX as usize]
+            || read.is_none()
+            || write.is_none()
+            || read_buffer == write_buffer
+            || anchor.logical_block_bytes != geometry.logical_block_bytes()
+            || anchor.committed_capacity_bytes > geometry.maximum_committed_capacity_bytes()
+        {
+            return Err(RawStoreObjectPutStreamError::InvalidPolicy);
+        }
+        let staging =
+            RawStoreObjectPutStagingArena::<C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT>::new(
+                staging_pages,
+            )?;
+        let streams =
+            RawStoreObjectPutStreamTable::<C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT>::new(
+                mounted.physical_closure().store_id(),
+                &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS,
+            )?;
+        Ok(Self {
+            boot_context,
+            geometry,
+            read_buffer,
+            write_buffer,
+            mounted,
+            staging,
+            streams,
+        })
+    }
+
+    /// The only caller-to-domain projection allowed to a future Receive loop. The request and
+    /// StartupData provide none of the selectors used here.
+    fn resolve_domain(&self, caller: ReceivedCallerIdentity) -> Option<RawStoreDomainId> {
+        resolve_raw_store_boot_domain(
+            caller,
+            self.boot_context.boot_generation(),
+            self.boot_context.system_workspace(),
+            &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS,
+        )
+    }
+}
 
 #[cfg(target_os = "scriptos")]
 #[link_section = ".scriptos.raw_store.read"]
@@ -414,19 +493,13 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
     }
     let staging_pages =
         unsafe { core::slice::from_raw_parts_mut(staging_start, OBJECT_PUT_STAGING_PAGES) };
-    let _staging =
-        RawStoreObjectPutStagingArena::<C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT>::new(
-            staging_pages,
-        )
-        .unwrap_or_else(|_| {
-            fail_before_ready(
-                RawStoreBootstrapFailureStage::ServiceUnavailable,
-                KernelStatus::InvalidDescriptor,
-            )
-        });
-    let _streams = RawStoreObjectPutStreamTable::<C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT>::new(
-        mounted.physical_closure().store_id(),
-        &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS,
+    let _owner = RawStoreServiceOwner::new(
+        boot_context,
+        geometry,
+        read_buffer,
+        write_buffer,
+        mounted,
+        staging_pages,
     )
     .unwrap_or_else(|_| {
         fail_before_ready(

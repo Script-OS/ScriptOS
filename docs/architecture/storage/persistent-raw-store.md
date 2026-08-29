@@ -506,9 +506,14 @@ caller GVA、workspace id和Buffer attachment均不得存入跨调用状态。
 因此正式raw-store root只保留四枚slot，每枚64页，共256页/1 MiB。通用上限16不意味着当前root预留4 MiB；
 domain集合或slot数变化必须生成新的machine generation。ReadyContract同时绑定每slot 64页和总计256页，
 package producer要求mapping index 5恰为该256页private staging；mapping index 3/4仍只是经MM取得的两枚一页
-bulk Buffer。root只在BootSession第二次Flush与generation promotion完成后，才从受证明的唯一可变页slice构造
-arena和stream table，并绑定mounted store id及上述canonical domain集合。当前生产entry仍在owner skeleton之后
-返回`ServiceUnavailable`；receive loop尚未闭合前不得发布Ready。
+bulk Buffer。root只在BootSession第二次Flush与generation promotion完成后，才一次性消费promoted
+generation owner，并把sealed boot context、live geometry、两枚exact block Buffer、受证明的唯一可变页
+slice、arena、stream table、mounted store id及上述canonical domain集合装入同一个不可复制
+`RawStoreServiceOwner`。构造会重核raw-store role、Buffer type/非别名、anchor block size与
+committed-capacity上界；任一失败由既有Drop路径清空segment ledger、stream metadata与staging bytes，
+不存在half-installed service state。这个owner暴露的`resolve_domain(ReceivedCallerIdentity)`是未来
+Receive loop唯一caller→domain入口。当前生产entry仍在owner建立后返回`ServiceUnavailable`；receive loop
+尚未闭合前不得发布Ready。
 
 slot只允许`Empty -> Staging -> CommitPrepared -> DurableReplay`。Begin必须先经current Receipt high-water
 分类：Fresh才可把exact typed intent装入Empty或替换已经被更高operation覆盖的DurableReplay；同intent重试只

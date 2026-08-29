@@ -3752,6 +3752,14 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   raw-store ReadyContract vocabulary一并提升。正式raw-store entry已在Buffer、mount owner与Receive之前取得并
   核对raw-store role；下一生产切片必须把generation/workspace保存进唯一长期owner，再只与Receive信封中的
   kernel-authenticated origin联合解析domain。当前仍不发布Ready。
+- **Progress（2026-08-29，single long-lived raw-store owner）**：正式root已在BootSession第二次Flush及
+  generation promotion之后，把promoted `RawStoreAdmittedGeneration`、ProcessSelf返回的sealed boot
+  context、live geometry、read/write Buffer、exact四槽staging arena与stream table一次性装入唯一不可复制
+  `RawStoreServiceOwner`。构造重核raw-store role、Buffer type/非别名、logical block size和committed-capacity
+  上界；失败依赖现有Drop语义清空segment ledger、stream metadata与staging bytes，不留下半安装状态。
+  future Receive的domain投影只存在为`owner.resolve_domain(kernel-authenticated origin)`，不接受StartupData、
+  env或payload选择器。该owner已经在正式Native ELF构建路径中形成，但十项dispatch/Buffer custody/reply联合
+  门尚未完成，所以entry继续提交typed `ServiceUnavailable`，不提前Ready或处理业务调用。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
