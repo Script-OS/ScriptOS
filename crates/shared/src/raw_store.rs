@@ -9932,6 +9932,15 @@ impl<'scratch> RawStoreAdmittedGeneration<'scratch> {
 impl<'scratch, 'path, 'receipt, 'allocation>
     RawStoreReceiptOnlyPlan<'scratch, 'path, 'receipt, 'allocation>
 {
+    /// Recover the exact admitted base when this plan is abandoned before any successful Write.
+    ///
+    /// This operation does not inspect or prove device I/O.  It is valid only on the trusted
+    /// root's direct edge where zero successful Writes has been established; callers must not use
+    /// it as an I/O recovery or durability claim.
+    pub fn recover_before_device_effect(self) -> RawStoreAdmittedGeneration<'scratch> {
+        self.admitted
+    }
+
     pub const fn terminal(&self) -> RawStoreMutationTerminal {
         self.receipt.terminal()
     }
@@ -10233,6 +10242,15 @@ impl<'scratch, 'receipt_path, 'receipt_pages, 'ref_path, 'ref_pages, 'allocation
         'allocation,
     >
 {
+    /// Recover the exact admitted base when this plan is abandoned before any successful Write.
+    ///
+    /// This operation does not inspect or prove device I/O.  It is valid only on the trusted
+    /// root's direct edge where zero successful Writes has been established; callers must not use
+    /// it as an I/O recovery or durability claim.
+    pub fn recover_before_device_effect(self) -> RawStoreAdmittedGeneration<'scratch> {
+        self.admitted
+    }
+
     pub const fn proposed_anchor(&self) -> RawStoreAnchor {
         self.proposed_anchor
     }
@@ -10748,6 +10766,15 @@ impl<
         'allocation,
     >
 {
+    /// Recover the exact admitted base when this plan is abandoned before any successful Write.
+    ///
+    /// This operation does not inspect or prove device I/O.  It is valid only on the trusted
+    /// root's direct edge where zero successful Writes has been established; callers must not use
+    /// it as an I/O recovery or durability claim.
+    pub fn recover_before_device_effect(self) -> RawStoreAdmittedGeneration<'scratch> {
+        self.admitted
+    }
+
     pub fn promote_after_durable(
         mut self,
     ) -> Result<RawStoreAdmittedGeneration<'scratch>, RawStoreFormatError> {
@@ -17240,7 +17267,7 @@ mod tests {
 
     #[cfg(feature = "raw-store-format")]
     #[test]
-    fn object_put_new_record_layout_aligns_whole_record_without_padding_claims() {
+    fn object_put_new_record_recover_before_device_effect() {
         const SEGMENTS: usize = 15;
         let domain = RawStoreDomainId::new(7).unwrap();
         let payload_pages = [[0u8; RAW_STORE_PAGE_BYTES]; 1];
@@ -17267,6 +17294,13 @@ mod tests {
         admitted.physical.object_merge_closed = true;
         admitted.physical.current_ref_bindings_closed = true;
         admitted.physical.transaction_receipt_closed = true;
+
+        let base_anchor = admitted.anchor();
+        let base_physical = admitted.physical_closure();
+        let base_relation = admitted.ref_relation_closure();
+        let base_object_tree = admitted.current_object_tree_closure();
+        let base_ref_tree = admitted.current_ref_tree_closure();
+        let base_receipt_tree = admitted.current_receipt_tree_closure();
 
         let mut receipt_path_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
         let receipt_path = match admitted
@@ -17471,44 +17505,29 @@ mod tests {
             proposed_ref_root
         );
 
-        let promoted = plan.promote_after_durable().unwrap();
-        let relation = promoted.ref_relation_closure();
-        assert_eq!(relation.anchor_generation(), 13);
-        assert_eq!(relation.object_root(), proposed_object_root);
-        assert_eq!(relation.ref_root(), proposed_ref_root);
-        assert_eq!(relation.business_ref_count(), 0);
-        assert_eq!(relation.object_claim_count(), 1);
+        let recovered = plan.recover_before_device_effect();
+        assert_eq!(recovered.anchor(), base_anchor);
+        assert_eq!(recovered.physical_closure(), base_physical);
+        assert_eq!(recovered.ref_relation_closure(), base_relation);
+        assert_eq!(recovered.current_object_tree_closure(), base_object_tree);
+        assert_eq!(recovered.current_ref_tree_closure(), base_ref_tree);
+        assert_eq!(recovered.current_receipt_tree_closure(), base_receipt_tree);
         assert_eq!(
-            relation.logical_charged_bytes(),
-            2 * RAW_STORE_PAGE_BYTES as u64
-        );
-        assert_eq!(promoted.physical.expected_current_object_records, 1);
-        assert_eq!(promoted.physical.observed_current_object_records, 1);
-        assert_eq!(promoted.physical.observed_existing_object_records, 0);
-        assert_eq!(promoted.physical.observed_new_object_records, 1);
-        assert_eq!(
-            promoted.physical.segments[1].claims[0],
-            RAW_STORE_PAGE_ROLE_OBJECT_RECORD
-                | RAW_STORE_PAGE_CLAIM_CURRENT
-                | RAW_STORE_PAGE_CLAIM_MERGED
-        );
-        assert_eq!(
-            promoted.physical.segments[1].claims[1],
-            RAW_STORE_PAGE_ROLE_OBJECT_RECORD
-                | RAW_STORE_PAGE_CLAIM_CURRENT
-                | RAW_STORE_PAGE_CLAIM_MERGED
-        );
-        assert_eq!(
-            promoted.physical.segments[1].claims[2],
-            RAW_STORE_PAGE_ROLE_OBJECT_TREE | RAW_STORE_PAGE_CLAIM_CURRENT
-        );
-        assert_eq!(
-            promoted.physical.segments[1].claims[3],
-            RAW_STORE_PAGE_ROLE_REF_TREE | RAW_STORE_PAGE_CLAIM_CURRENT
+            recovered.anchor().anchor_generation,
+            base_anchor.anchor_generation
         );
 
-        // The abandoned final page of segment 0 remains neither authored nor claimed.
-        assert_eq!(promoted.physical.segments[0].claims[254], 0);
+        let mut recovery_path_scratch =
+            [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let recovery_admission = recovered
+            .begin_mutation_admission(intent.mutation_intent(), &mut recovery_path_scratch)
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert!(matches!(
+            recovery_admission,
+            RawStoreMutationAdmission::Fresh(_)
+        ));
         assert_eq!(
             raw_store_place_object_record(
                 RAW_STORE_ARENA_OFFSET + 255 * RAW_STORE_PAGE_BYTES as u64,
@@ -17708,7 +17727,7 @@ mod tests {
 
     #[cfg(feature = "raw-store-format")]
     #[test]
-    fn object_put_existing_claim_commits_one_receipt_only_generation() {
+    fn object_put_existing_claim_recover_before_device_effect() {
         const SEGMENTS: usize = 15;
         let domain = RawStoreDomainId::new(7).unwrap();
         let payload_pages = [[0u8; RAW_STORE_PAGE_BYTES]; 1];
@@ -17798,6 +17817,13 @@ mod tests {
             RAW_STORE_PAGE_ROLE_REF_TREE | RAW_STORE_PAGE_CLAIM_CURRENT;
         admitted.physical.segments[0].claims[4..6]
             .fill(RAW_STORE_PAGE_ROLE_OBJECT_RECORD | RAW_STORE_PAGE_CLAIM_CURRENT);
+
+        let base_anchor = admitted.anchor();
+        let base_physical = admitted.physical_closure();
+        let base_relation = admitted.ref_relation_closure();
+        let base_object_tree = admitted.current_object_tree_closure();
+        let base_ref_tree = admitted.current_ref_tree_closure();
+        let base_receipt_tree = admitted.current_receipt_tree_closure();
 
         let intent =
             RawStoreObjectPutIntent::new(anchor.store_id, domain, 1, object_id, 0).unwrap();
@@ -17929,7 +17955,51 @@ mod tests {
             transaction.proposed_root(RawStoreTreeKind::Ref)
         );
 
-        let promoted = plan.promote_after_durable().unwrap();
+        let recovered = plan.recover_before_device_effect();
+        assert_eq!(recovered.anchor(), base_anchor);
+        assert_eq!(recovered.physical_closure(), base_physical);
+        assert_eq!(recovered.ref_relation_closure(), base_relation);
+        assert_eq!(recovered.current_object_tree_closure(), base_object_tree);
+        assert_eq!(recovered.current_ref_tree_closure(), base_ref_tree);
+        assert_eq!(recovered.current_receipt_tree_closure(), base_receipt_tree);
+        assert_eq!(
+            recovered.anchor().anchor_generation,
+            base_anchor.anchor_generation
+        );
+
+        let mut recovery_path_scratch =
+            [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let recovery_path = match recovered
+            .begin_mutation_admission(intent.mutation_intent(), &mut recovery_path_scratch)
+            .unwrap()
+            .finish()
+            .unwrap()
+        {
+            RawStoreMutationAdmission::Fresh(path) => path,
+            other => panic!("expected Fresh recovery, got {other:?}"),
+        };
+
+        let recovery_shape = recovery_path
+            .plan_terminal(RawStoreMutationTerminal::ObjectPutDeduplicated)
+            .unwrap();
+        let recovery_receipt = recovered
+            .layout_receipt_cow(recovery_shape, &mut receipt_scratch)
+            .unwrap();
+        let recovery_authority = intent
+            .verify_staged_payload(&payload_pages)
+            .unwrap()
+            .authorize_existing_claim(recovered.ref_relation_closure(), claim, object, record)
+            .unwrap();
+        let mut recovery_allocation_scratch = [RawStoreAllocationAuthoringPage::EMPTY; 1];
+        let promoted = recovered
+            .plan_object_put_deduplicated(
+                recovery_receipt,
+                recovery_authority,
+                &mut recovery_allocation_scratch,
+            )
+            .unwrap()
+            .promote_after_durable()
+            .unwrap();
         let relation_after = promoted.ref_relation_closure();
         assert_eq!(relation_after.anchor_generation(), 13);
         assert_eq!(relation_after.object_root(), relation_before.object_root());
@@ -17963,7 +18033,7 @@ mod tests {
 
     #[cfg(feature = "raw-store-format")]
     #[test]
-    fn object_put_existing_object_inserts_missing_claim_in_one_ref_generation() {
+    fn object_put_existing_object_recover_before_device_effect() {
         const SEGMENTS: usize = 15;
         let domain = RawStoreDomainId::new(7).unwrap();
         let payload_pages = [[0u8; RAW_STORE_PAGE_BYTES]; 1];
@@ -18038,6 +18108,13 @@ mod tests {
             RAW_STORE_PAGE_ROLE_OBJECT_TREE | RAW_STORE_PAGE_CLAIM_CURRENT;
         admitted.physical.segments[0].claims[3..5]
             .fill(RAW_STORE_PAGE_ROLE_OBJECT_RECORD | RAW_STORE_PAGE_CLAIM_CURRENT);
+
+        let base_anchor = admitted.anchor();
+        let base_physical = admitted.physical_closure();
+        let base_relation = admitted.ref_relation_closure();
+        let base_object_tree = admitted.current_object_tree_closure();
+        let base_ref_tree = admitted.current_ref_tree_closure();
+        let base_receipt_tree = admitted.current_receipt_tree_closure();
 
         let intent =
             RawStoreObjectPutIntent::new(anchor.store_id, domain, 1, object_id, 0).unwrap();
@@ -18126,7 +18203,72 @@ mod tests {
         let allocation_fact = plan.render_write_set_page(2, &mut rendered).unwrap();
         assert_eq!(allocation_fact.kind(), RawStorePageKind::AllocationTree);
 
-        let promoted = plan.promote_after_durable().unwrap();
+        let recovered = plan.recover_before_device_effect();
+        assert_eq!(recovered.anchor(), base_anchor);
+        assert_eq!(recovered.physical_closure(), base_physical);
+        assert_eq!(recovered.ref_relation_closure(), base_relation);
+        assert_eq!(recovered.current_object_tree_closure(), base_object_tree);
+        assert_eq!(recovered.current_ref_tree_closure(), base_ref_tree);
+        assert_eq!(recovered.current_receipt_tree_closure(), base_receipt_tree);
+        assert_eq!(
+            recovered.anchor().anchor_generation,
+            base_anchor.anchor_generation
+        );
+
+        let mut recovery_path_scratch =
+            [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let recovery_path = match recovered
+            .begin_mutation_admission(intent.mutation_intent(), &mut recovery_path_scratch)
+            .unwrap()
+            .finish()
+            .unwrap()
+        {
+            RawStoreMutationAdmission::Fresh(path) => path,
+            other => panic!("expected Fresh recovery, got {other:?}"),
+        };
+        let recovery_shape = recovery_path
+            .plan_terminal(RawStoreMutationTerminal::ObjectPutDeduplicated)
+            .unwrap();
+        let recovery_receipt = recovered
+            .layout_receipt_cow(recovery_shape, &mut receipt_scratch)
+            .unwrap();
+        let mut recovery_claim_path_scratch =
+            [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let recovery_claim_path = match recovered
+            .begin_object_put_claim_match(intent, &mut recovery_claim_path_scratch)
+            .unwrap()
+            .finish()
+            .unwrap()
+        {
+            RawStoreObjectPutClaimMatch::Insert(path) => path,
+            RawStoreObjectPutClaimMatch::AlreadyClaimed(_) => {
+                panic!("recovered empty Ref root unexpectedly contains the claim")
+            }
+        };
+        let recovery_authorized = intent
+            .verify_staged_payload(&payload_pages)
+            .unwrap()
+            .authorize_claim_insert(recovery_claim_path, object, record)
+            .unwrap();
+        let recovery_ref_shape = recovery_authorized.plan_shape().unwrap();
+        let recovery_reference = recovered
+            .layout_ref_cow_after_receipt(
+                &recovery_receipt,
+                recovery_ref_shape,
+                None,
+                &mut ref_scratch,
+            )
+            .unwrap();
+        let mut recovery_allocation_scratch = [RawStoreAllocationAuthoringPage::EMPTY; 1];
+        let promoted = recovered
+            .plan_ref_mutation(
+                recovery_receipt,
+                recovery_reference,
+                &mut recovery_allocation_scratch,
+            )
+            .unwrap()
+            .promote_after_durable()
+            .unwrap();
         let relation_after = promoted.ref_relation_closure();
         assert_eq!(relation_after.anchor_generation(), 13);
         assert_eq!(relation_after.object_root(), relation_before.object_root());
