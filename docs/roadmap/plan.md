@@ -3820,6 +3820,19 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   scrub，不假设no-unwind的`ProcessExitDeclare -> entry_contract_failure`会运行Rust Drop。mounted owner全程仍为
   `Some`，Object/claim四态、generation plan、Write/Flush、Receive/Ready都未提前接入；formal host/cross/ELF/debt
   门通过且债务未增长。
+- **Progress（2026-08-29，Commit Fresh Object/claim四态闭包）**：Fresh Receipt admission后已用同一
+  admitted generation和exact typed ObjectPut intent，分别对current Object key与该domain的internal claim做
+  authenticated lower-bound下降。Object与claim的absence都是保留exact path和insertion index的正面证据，
+  existing结果则在返回entry前清理该path。`Existing + AlreadyClaimed`和`Existing + Insert`均会
+  读回exact Object header，先与Object leaf的offset/digest/id/length/page count绑定，再用稳定header逐页
+  验证全部payload digest、zero tail与whole-object id，最后分别形成deduplicated或claim-insert
+  authorization；`Insert + Insert`形成dual-absence New authorization；`Insert + AlreadyClaimed`为与
+  mount relation closure矛盾的完整性错误，没有修复分支。三种合法authorization在本pre-I/O切片中都立即
+  释放，整体scrub mutation scratch并用exact ticket恢复Staging，Commit仍返回`Unavailable`。唯一私有
+  `Provider | Integrity`分类只用于把helper结果带回持有全部跨verifier borrow的caller：前者在无Block
+  Write时scrub后resume并返回原status，后者scrub后fail-stop且不resume。实现没有为scratch清理新增
+  raw pointer或unsafe；plan/COW authoring、Write/Flush、promotion、Receive/Ready仍未接入。formal host/cross/ELF/debt
+  与system-services 22项测试通过，债务未增长。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

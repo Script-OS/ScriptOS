@@ -53,15 +53,17 @@ use shared::{
         RawStoreAllocationAuthoringPage, RawStoreAllocationClosureVerifier,
         RawStoreDomainChargeVerifier, RawStoreDomainId, RawStoreDurableGenerationPlan,
         RawStoreFormatError, RawStoreGeometry, RawStoreMergedObjectEntry,
-        RawStoreObjectAuthoringPage, RawStoreObjectHeaderView, RawStoreObjectLookupVerifier,
-        RawStoreObjectMergeVerifier, RawStoreObjectPutBeginAdmission, RawStoreObjectRangeVerifier,
-        RawStorePhysicalPageLedger, RawStorePhysicalWriteSetVerifier, RawStoreReceiptAuthoringPage,
-        RawStoreRefAuthoringPage, RawStoreRefLookupVerifier, RawStoreReservedPrefixVerifier,
-        RawStoreRootPair, RawStoreSegmentPageLedger, RawStoreSelectedTransaction,
-        RawStoreTransactionOperation, RawStoreTreeClosure, RawStoreTreeClosureVerifier,
-        RawStoreTreeKind, RawStoreWalkedObjectEntry, RawStoreWalkedReceiptEntry,
-        RawStoreWalkedRefEntry, RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET,
-        RAW_STORE_ARENA_OFFSET, RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES, RAW_STORE_PAGE_BYTES,
+        RawStoreObjectAuthoringPage, RawStoreObjectClosure, RawStoreObjectHeaderView,
+        RawStoreObjectLookupVerifier, RawStoreObjectMergeVerifier, RawStoreObjectPutBeginAdmission,
+        RawStoreObjectPutClaimMatch, RawStoreObjectPutIntent, RawStoreObjectPutObjectMatch,
+        RawStoreObjectRangeVerifier, RawStoreObjectRecordVerifier, RawStorePhysicalPageLedger,
+        RawStorePhysicalWriteSetVerifier, RawStoreReceiptAuthoringPage, RawStoreRefAuthoringPage,
+        RawStoreRefLookupVerifier, RawStoreReservedPrefixVerifier, RawStoreRootPair,
+        RawStoreSegmentPageLedger, RawStoreSelectedTransaction, RawStoreTransactionOperation,
+        RawStoreTreeClosure, RawStoreTreeClosureVerifier, RawStoreTreeKind,
+        RawStoreWalkedObjectEntry, RawStoreWalkedReceiptEntry, RawStoreWalkedRefEntry,
+        RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET, RAW_STORE_ARENA_OFFSET,
+        RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES, RAW_STORE_PAGE_BYTES,
         RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES, RAW_STORE_REF_COW_MAX_AUTHORED_PAGES,
         RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES,
         RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES, RAW_STORE_TREE_PATH_MAX_PAGES,
@@ -132,6 +134,15 @@ struct RawStoreMutationScratch {
     receipt_pages: [RawStoreReceiptAuthoringPage; RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES],
     object_pages: [RawStoreObjectAuthoringPage; RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES],
     ref_pages: [RawStoreRefAuthoringPage; RAW_STORE_REF_COW_MAX_AUTHORED_PAGES],
+}
+
+/// A pre-I/O validation outcome is either a recoverable terminal block-read result or evidence
+/// that the mounted durable closure has drifted.  The caller owns the cross-verifier cleanup, so
+/// helpers must return integrity failure instead of terminating while other path borrows live.
+#[cfg(target_os = "scriptos")]
+enum RawStorePreIoVerificationError {
+    Provider(RawStoreProviderStatus),
+    Integrity,
 }
 
 #[cfg(target_os = "scriptos")]
@@ -607,13 +618,127 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             }
             RawStoreObjectPutCommitAdmission::Fresh(prepared) => {
                 let (payload, receipt_path, ticket) = prepared.into_parts();
-                drop(payload);
+                let object_match = match walk_object_put_object(
+                    mounted,
+                    geometry,
+                    read_buffer,
+                    intent,
+                    &mut self.mutation_scratch.object_path,
+                    deadline,
+                ) {
+                    Ok(matched) => matched,
+                    Err(error) => {
+                        drop(payload);
+                        drop(receipt_path);
+                        self.mutation_scratch.scrub();
+                        match error {
+                            RawStorePreIoVerificationError::Provider(status) => {
+                                self.streams
+                                    .resume_before_io(ticket)
+                                    .unwrap_or_else(|_| fail_after_ready());
+                                return Err(status);
+                            }
+                            RawStorePreIoVerificationError::Integrity => fail_after_ready(),
+                        }
+                    }
+                };
+                let claim_match = match walk_object_put_claim(
+                    mounted,
+                    geometry,
+                    read_buffer,
+                    intent,
+                    &mut self.mutation_scratch.claim_path,
+                    deadline,
+                ) {
+                    Ok(matched) => matched,
+                    Err(error) => {
+                        drop(object_match);
+                        drop(payload);
+                        drop(receipt_path);
+                        self.mutation_scratch.scrub();
+                        match error {
+                            RawStorePreIoVerificationError::Provider(status) => {
+                                self.streams
+                                    .resume_before_io(ticket)
+                                    .unwrap_or_else(|_| fail_after_ready());
+                                return Err(status);
+                            }
+                            RawStorePreIoVerificationError::Integrity => fail_after_ready(),
+                        }
+                    }
+                };
+                let verification = match (object_match, claim_match) {
+                    (
+                        RawStoreObjectPutObjectMatch::Existing(object),
+                        RawStoreObjectPutClaimMatch::AlreadyClaimed(claim),
+                    ) => match verify_existing_object_record(
+                        geometry,
+                        read_buffer,
+                        mounted.anchor().committed_capacity_bytes,
+                        object,
+                        deadline,
+                    ) {
+                        Ok(record) => payload
+                            .authorize_existing_claim(
+                                mounted.ref_relation_closure(),
+                                claim,
+                                object,
+                                record,
+                            )
+                            .map(drop)
+                            .map_err(|_| RawStorePreIoVerificationError::Integrity),
+                        Err(error) => Err(error),
+                    },
+                    (
+                        RawStoreObjectPutObjectMatch::Existing(object),
+                        RawStoreObjectPutClaimMatch::Insert(claim_path),
+                    ) => match verify_existing_object_record(
+                        geometry,
+                        read_buffer,
+                        mounted.anchor().committed_capacity_bytes,
+                        object,
+                        deadline,
+                    ) {
+                        Ok(record) => payload
+                            .authorize_claim_insert(claim_path, object, record)
+                            .map(drop)
+                            .map_err(|_| RawStorePreIoVerificationError::Integrity),
+                        Err(error) => Err(error),
+                    },
+                    (
+                        RawStoreObjectPutObjectMatch::Insert(object_path),
+                        RawStoreObjectPutClaimMatch::Insert(claim_path),
+                    ) => payload
+                        .authorize_new(object_path, claim_path)
+                        .map(drop)
+                        .map_err(|_| RawStorePreIoVerificationError::Integrity),
+                    (
+                        RawStoreObjectPutObjectMatch::Insert(object_path),
+                        RawStoreObjectPutClaimMatch::AlreadyClaimed(claim),
+                    ) => {
+                        drop(object_path);
+                        let _ = claim;
+                        drop(payload);
+                        Err(RawStorePreIoVerificationError::Integrity)
+                    }
+                };
                 drop(receipt_path);
                 self.mutation_scratch.scrub();
-                self.streams
-                    .resume_before_io(ticket)
-                    .unwrap_or_else(|_| fail_after_ready());
-                Err(RawStoreProviderStatus::Unavailable)
+                match verification {
+                    Ok(()) => {
+                        self.streams
+                            .resume_before_io(ticket)
+                            .unwrap_or_else(|_| fail_after_ready());
+                        Err(RawStoreProviderStatus::Unavailable)
+                    }
+                    Err(RawStorePreIoVerificationError::Provider(status)) => {
+                        self.streams
+                            .resume_before_io(ticket)
+                            .unwrap_or_else(|_| fail_after_ready());
+                        Err(status)
+                    }
+                    Err(RawStorePreIoVerificationError::Integrity) => fail_after_ready(),
+                }
             }
         }
     }
@@ -739,6 +864,143 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         };
         Ok(object_put_progress_reply(request.operation(), observation))
     }
+}
+
+/// Descend the admitted Object tree for the exact immutable ObjectPut key.  Format drift is a
+/// mounted-store integrity violation; only a terminal read that reports no device effect remains
+/// an ordinary request failure.
+#[cfg(target_os = "scriptos")]
+fn walk_object_put_object<'path>(
+    mounted: &RawStoreAdmittedGeneration<'_>,
+    geometry: RawStoreGeometry,
+    read_buffer: RawHandle,
+    intent: RawStoreObjectPutIntent,
+    path: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
+    deadline: AbsoluteDeadline,
+) -> Result<RawStoreObjectPutObjectMatch<'path>, RawStorePreIoVerificationError> {
+    let mut verifier = match mounted.begin_object_put_object_match(intent, path) {
+        Ok(verifier) => verifier,
+        Err(_) => return Err(RawStorePreIoVerificationError::Integrity),
+    };
+    loop {
+        let request = match verifier.next_request() {
+            Ok(request) => request,
+            Err(_) => {
+                drop(verifier);
+                return Err(RawStorePreIoVerificationError::Integrity);
+            }
+        };
+        let Some(request) = request else {
+            break;
+        };
+        if let Err(error) = read_runtime_page(geometry, read_buffer, request.offset(), deadline) {
+            drop(verifier);
+            return Err(RawStorePreIoVerificationError::Provider(error));
+        }
+        // SAFETY: this single-threaded owner consumes the terminally returned page before the
+        // next block invocation can reuse the exact read-buffer projection.
+        if verifier
+            .consume(unsafe { &*BLOCK_READ_BUFFER.0.get() })
+            .is_err()
+        {
+            drop(verifier);
+            return Err(RawStorePreIoVerificationError::Integrity);
+        }
+    }
+    match verifier.finish() {
+        Ok(matched) => Ok(matched),
+        Err(_) => Err(RawStorePreIoVerificationError::Integrity),
+    }
+}
+
+/// Descend the admitted Ref tree for the exact ObjectPut internal domain claim.
+#[cfg(target_os = "scriptos")]
+fn walk_object_put_claim<'path>(
+    mounted: &RawStoreAdmittedGeneration<'_>,
+    geometry: RawStoreGeometry,
+    read_buffer: RawHandle,
+    intent: RawStoreObjectPutIntent,
+    path: &'path mut [[u8; RAW_STORE_PAGE_BYTES]],
+    deadline: AbsoluteDeadline,
+) -> Result<RawStoreObjectPutClaimMatch<'path>, RawStorePreIoVerificationError> {
+    let mut verifier = match mounted.begin_object_put_claim_match(intent, path) {
+        Ok(verifier) => verifier,
+        Err(_) => return Err(RawStorePreIoVerificationError::Integrity),
+    };
+    loop {
+        let request = match verifier.next_request() {
+            Ok(request) => request,
+            Err(_) => {
+                drop(verifier);
+                return Err(RawStorePreIoVerificationError::Integrity);
+            }
+        };
+        let Some(request) = request else {
+            break;
+        };
+        if let Err(error) = read_runtime_page(geometry, read_buffer, request.offset(), deadline) {
+            drop(verifier);
+            return Err(RawStorePreIoVerificationError::Provider(error));
+        }
+        // SAFETY: this single-threaded owner consumes the terminally returned page before the
+        // next block invocation can reuse the exact read-buffer projection.
+        if verifier
+            .consume(unsafe { &*BLOCK_READ_BUFFER.0.get() })
+            .is_err()
+        {
+            drop(verifier);
+            return Err(RawStorePreIoVerificationError::Integrity);
+        }
+    }
+    match verifier.finish() {
+        Ok(matched) => Ok(matched),
+        Err(_) => Err(RawStorePreIoVerificationError::Integrity),
+    }
+}
+
+/// Verify the complete immutable record attached to an authenticated Object leaf.  The header
+/// is copied to the write buffer because payload reads deliberately reuse the read buffer.
+#[cfg(target_os = "scriptos")]
+fn verify_existing_object_record(
+    geometry: RawStoreGeometry,
+    read_buffer: RawHandle,
+    committed_capacity: u64,
+    object: RawStoreWalkedObjectEntry,
+    deadline: AbsoluteDeadline,
+) -> Result<RawStoreObjectClosure, RawStorePreIoVerificationError> {
+    read_runtime_page(geometry, read_buffer, object.header_offset(), deadline)
+        .map_err(RawStorePreIoVerificationError::Provider)?;
+    // SAFETY: no write-side block invocation is live.  The complete header must remain stable
+    // while the following payload reads serially reuse the read-buffer mapping.
+    unsafe { (&mut *BLOCK_WRITE_BUFFER.0.get()).copy_from_slice(&*BLOCK_READ_BUFFER.0.get()) };
+    // SAFETY: the owner keeps BLOCK_WRITE_BUFFER private and does not issue a write while this
+    // verifier borrows the authenticated header.
+    let header = RawStoreObjectHeaderView::parse(
+        unsafe { &*BLOCK_WRITE_BUFFER.0.get() },
+        committed_capacity,
+    )
+    .map_err(|_| RawStorePreIoVerificationError::Integrity)?;
+    if header.self_offset() != object.header_offset()
+        || header.page_digest() != object.header_digest()
+        || header.object_id() != object.object_id()
+        || header.payload_bytes() != object.payload_bytes()
+        || header.record_pages() != object.record_pages()
+    {
+        return Err(RawStorePreIoVerificationError::Integrity);
+    }
+    let mut verifier = RawStoreObjectRecordVerifier::new(header);
+    while let Some(request) = verifier.next_request() {
+        read_runtime_page(geometry, read_buffer, request.offset(), deadline)
+            .map_err(RawStorePreIoVerificationError::Provider)?;
+        // SAFETY: the verifier consumes the exact terminally returned payload page before the
+        // next request can overwrite the owner-local read mapping.
+        verifier
+            .consume(request.offset(), unsafe { &*BLOCK_READ_BUFFER.0.get() })
+            .map_err(|_| RawStorePreIoVerificationError::Integrity)?;
+    }
+    verifier
+        .finish()
+        .map_err(|_| RawStorePreIoVerificationError::Integrity)
 }
 
 #[cfg(target_os = "scriptos")]
