@@ -618,6 +618,24 @@ view epoch；D90 release以后该generation进入禁止复用floor。普通进�
 ServicePager下绑定同一route，但必须继承首次publish固定的process、LifecycleEpoch与FaultOrigin，不能
 替换AddressSpace owner，也不能给BootWired补出一条可派发旁路。
 
+materializer把lease移交ledger以后，失败清理也不能为了拿回旧journal而延长materializer生命周期。
+这里复用的是D130的底层detach机械步骤，不是把未启动root伪装成D90：kernel-private短事务先以exact
+ledger root identity和lease只读核对`DraftBound|InitialLayoutSealed`、未Started、无published/bound
+Thread、无pending fault，再证明sealed mapping set、VM leaf、resident attachment和unpublished view
+epoch全等。任一检查失败都发生在第一项mutation以前。commit固定先清PTE并完成translation closure，再
+释放exact resident attachment，然后从ledger移出同一lease并调用fault rollback，最后才提交typed
+`StartFailed`、handle abort和其它boot producer closure。它不释放AddressSpace root/ASID，不铸造
+`AddressSpaceReclaimReceipt`；后续正式D90只处理已经没有leaf、attachment和fault view的空AddressSpace
+及Process/Thread/permit finalize。这样可以共享一个detach verifier和mutation gate，但不会把
+`Unpublished`、`Published`与`Reclaiming`三个相位混成一条旁路。
+
+这项短事务不保存新的长期page journal。materializer resident receipt已经证明过expected set；退休以后
+的恢复真值来自lifecycle sealed mapping table、VM leaf ledger、resident authority、fault registry和
+ledger中的唯一lease。whole-generation rollback按canonical root index对同一组事实做联合preflight；只有
+所有目标root的本地detach和lease rollback都完成，ledger lease槽全部为空，才允许消费HiveBase rollback
+ack并清除generation。外部backing scrub可以沿既有resumable cleanup继续，但不能把尚未关闭的本地
+PTE/attachment/view伪装成普通`StartFailed`。
+
 这里的双扫描证明的是 VM leaf multiset 与 resident target attachments 的精确相等，不是两个
 独立遍历各自“没有明显问题”。duplicate leaf、duplicate attachment、foreign attachment、
 alias 计数不平、canonical 顺序漂移、仅有 layout seal 但当前 leaf 真值已变化，都会在第一项

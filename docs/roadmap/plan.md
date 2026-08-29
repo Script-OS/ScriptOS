@@ -1114,7 +1114,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   退休，统一供PM、MM、post-MM root StartCommit auxiliary或prepublication rollback消费，不能从digest/
   receipt重建lease。同一硬切还必须把initial resident attachment改为exact view epoch，删除boot路径上的
   `record.generation`双语义，并同步接通三条StartCommit、全部失败回滚、D130 exact current-view观察、fault
-  freeze/thread unbind/release。任一子项缺失都不得合并。approved entropy arm、runtime ServicePager dispatch、
+  freeze/thread unbind/release。materializer退休后的失败路径复用D130底层全AS detach verifier和短mutation
+  gate，但保持`DraftBound|InitialLayoutSealed`的prepublication语义：先PTE/attachment closure，再消费ledger
+  exact lease，最后typed `StartFailed`；不得借此铸造D90 receipt，也不得新增长期rollback journal。ledger
+  只有在全部lease槽为空后才能clear generation。任一子项缺失都不得合并。approved entropy arm、runtime ServicePager dispatch、
   dynamic view生产入口继续作为后续独立切片；BootWired初始闭环不依赖reply key。
 - **Atomic cutover boundary**：前置切片不得提前释放root/ASID、铸造receipt、删除raw
   `ReclaimDomain`或接旧coordinator：当前`ExitRecord`/`CompletionRecord`仍只有旧caller-writable布尔路径，
