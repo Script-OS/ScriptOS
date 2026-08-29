@@ -3912,6 +3912,19 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   raw-store SYSTEM revision/image因此仍为
   `0224120b45108401ee0f344b40dcde9c7988879264c5dcb62b01db20c55f22a2` / 581632 bytes，bulk/staging mapping仍为
   `3,4`/`5`，不得把该结果表述为已发布服务。
+- **Progress（2026-08-29，complete internal RefCAS generation）**：production owner中的RefCAS已闭合
+  Replay、Stale、耐久NotFound/Conflict以及create/replace/tombstone success。nonzero desired从同一admitted
+  generation的current Ref/Object closures取得exact internal claim与Object fact；lookup保留Present、
+  AuthenticatedAbsent、ProviderFailure、IntegrityFailure四态，closure/root不一致或verifier无fact提前结束不会降格
+  为absence。claim或Object缺失先销毁success source，再沿Fresh Receipt path提交耐久NotFound；ZERO desired只接受
+  `None/None`授权。success依次形成Receipt layout、按core要求实际读取leftmost subtree签发boundary fact、形成Ref
+  layout，再线性take owner进入`plan_ref_mutation`和唯一two-Flush executor；finalizer只从promoted owner取generation，
+  并令reply的anchor generation与new sequence完全相等。runtime同时抽出无权威的generic Ref-mutation commit glue，
+  既有ObjectPut claim-insert改为复用它，没有复制writer或扩大shared ABI。raw-store-format 182项、system-services
+  22项及formal host/cross/ELF/debt门通过，独立对抗审计无P0/P1/P2；root仍fail-before-Ready，故没有运行时集成
+  证据，raw-store SYSTEM revision/image仍为
+  `0224120b45108401ee0f344b40dcde9c7988879264c5dcb62b01db20c55f22a2` / 581632 bytes，bulk/staging mapping仍为
+  `3,4`/`5`。Release与Ready publication均未进入本切片。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
