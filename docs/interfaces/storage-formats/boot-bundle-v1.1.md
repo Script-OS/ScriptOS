@@ -4,6 +4,10 @@
 > `BootServiceSet` 的 canonical **内层**编码。外层 slot 的签名、key roster、A/B durable
 > commit 与 rollback floor 由 [`boot-slot-v1.1.md`](boot-slot-v1.1.md) 固定；实现不得因为
 > 内层 digest 通过就宣称 bundle 已认证。
+>
+> 迁移边界（2026-08-29）：§2.6 已先行固定RootImagePlan v3/SystemSecret与KernelABIRevision 5目标；
+> 当前Rust producer/decoder和五个已构建root仍是v2/revision4迁移事实。ABI v5 + plan v3实现切片必须
+> 整提交替换它们并删除旧decoder；在此之前不得生成或宣称完整十root production bundle。
 
 发布名遵循 [`../versioning.md`](../versioning.md)。header `version = 1` 与 digest domain
 中的 `v1` 都表示 major family 1；本次命名为 v1.1 不改变 bundle bytes。
@@ -264,6 +268,10 @@ materialized_operation_digest = BLAKE3-256(
 )
 ```
 
+`BootGenerationMaterialized v1`只封装已经换域的opaque root-set digest，外层canonical bytes没有新增
+class/context字段，因此保持v1；这不能作为漏升`ResidentPageHandle`、root-set或其它直接编码新事实之
+child domain的理由。
+
 HiveBase不解释SYSTEM root receipt内容，但必须以同一bundle digest/kernel object digest核对仍live的
 `KernelBootstrapExecutionRecord`，并把exact `materialized_operation_digest`写入source-release与
 InventoryFrozen terminal receipt。这样kernel pair被bundle、execution provenance与terminal三重绑定，
@@ -271,14 +279,14 @@ InventoryFrozen terminal receipt。这样kernel pair被bundle、execution proven
 
 ### 2.6 RootImagePlan object
 
-v2 root executable plan 的持久来源可以由 ScriptOS Native ELF 工具链生成，但进入 slot 的
+v3 root executable plan 的持久来源可以由 ScriptOS Native ELF 工具链生成，但进入 slot 的
 不是待解析 ELF，而是已完成依赖选择、eager relocation、RELRO 与最终 W^X 决策的
 load-ready page template。HiveBase/SoS 不解析 ELF、symbol、SONAME 或 relocation；bundle
 builder 必须拒绝仍需运行期 text relocation、lazy binding 或依赖搜索的输入。普通应用仍走
 Package Store/assembler 的完整 NativeLoadPlan。
 
-当前 closed-world root offline producer 固定输出
-`KernelABIRevision=4 + TrapAbiClass=ScriptOsNative + StartupAbiRevision=1 +
+目标 closed-world root offline producer 固定输出
+`KernelABIRevision=5 + TrapAbiClass=ScriptOsNative + StartupAbiRevision=1 +
 RootLoaderPolicyRevision=1`。它与 kernel producer 共用同一 RV64 `ET_DYN`、zero-based、page-complete、
 无 import/relocation、W^X/page-alias 校验器；root 另外要求唯一 non-executable `PT_GNU_STACK`，并把
 stack 与双 guard 作为独立 placement group 加入 plan。loader policy v1 只接受 `PT_LOAD`、规范
@@ -292,13 +300,13 @@ loader-critical header 时必须提升 loader policy/relevant ABI revision并定
 slot；若 note bytes 同时落在已接受的 `PT_LOAD`，它们只作为 sealed page content 被复制，boot 路径
 仍不解析。最终签名与启动权威只来自 canonical plan/image objects及其 object/package digest。
 
-RootImagePlan v2 header 为 128 bytes，随后紧接 `mapping_count` 个 64-byte records；object
+RootImagePlan v3 header 为 128 bytes，随后紧接 `mapping_count` 个 64-byte records；object
 长度必须恰为 `128 + count*64`，无尾部：
 
-| offset | bytes | field | v2 rule |
+| offset | bytes | field | v3 rule |
 |---:|---:|---|---|
-| 0 | 8 | magic | ASCII `SOSRIMG2` |
-| 8 | 2 | version | `2` |
+| 0 | 8 | magic | ASCII `SOSRIMG3` |
+| 8 | 2 | version | `3` |
 | 10 | 2 | header_bytes | `128` |
 | 12 | 4 | flags | exact `WIRED_ONLY=bit0`；其它 bit 0 |
 | 16 | 2 | mapping_record_bytes | `64` |
@@ -324,10 +332,10 @@ RootImagePlan v2 header 为 128 bytes，随后紧接 `mapping_count` 个 64-byte
 
 mapping record：
 
-| offset | bytes | field | v2 rule |
+| offset | bytes | field | v3 rule |
 |---:|---:|---|---|
 | 0 | 2 | kind | `1=SealedImage`、`2=PrivateImage`、`3=ZeroedPrivate`、`4=Stack` |
-| 2 | 2 | final_permissions | bit0 R、bit1 W、bit2 X；其它 bit 0，W+X 永禁 |
+| 2 | 2 | permissions_and_class | low octet：bit0 R、bit1 W、bit2 X、bits3..7为0；high octet：`MemorySecurityClass`，`0=Ordinary,1=SystemSecret`，`2..255`拒绝；W+X永禁 |
 | 4 | 4 | placement_group | dense `0..group_count-1` |
 | 8 | 8 | relative_offset | page aligned；相对该随机 placement group reservation start |
 | 16 | 8 | memory_bytes | nonzero、4KiB multiple |
@@ -342,17 +350,61 @@ records 按 `(placement_group, relative_offset)` 严格排序，group id dense�
 reservation 互不重叠。除 Stack 外 guard 必须为 0。`SealedImage` 只允许 R 或 RX，source
 page 经复制/校验后 seal 才能发布 X；`PrivateImage` 只允许 R 或 RW；`ZeroedPrivate` 只允许 R 或 RW 且整段由 boot
 resident authority 清零。`Stack` 必须是所在 group 的唯一 record、exact RW+NX、双侧
-guard 各至少一页、source=0，整个 stack 初始 fully mapped；v2 不允许在 MM Ready 前以
+guard 各至少一页、source=0，整个 stack 初始 fully mapped；v3 不允许在 MM Ready 前以
 DownwardStack fault 补页。
+
+`MemorySecurityClass`是mapping语义，不是额外permission或capability。`SystemSecret`只允许
+zero-backed `ZeroedPrivate`或`Stack`、exact RW+NX、`Private + Preserve + Wired`；不得用于有source的
+image mapping。它必须进入plan/object/layout/resident/MM-import/materialization digests，并在
+snapshot、bulk、DMA、debug/export与D90 scrub gate机械核对。某个root是否必须使用该class、是否要求其
+全部writable private mapping均为secret，以及唯一允许的typed transfer例外，由
+`MachineBootRootProfile`对exact plan digest批准后再由root semantic verifier检查。该verifier必须接收
+完整authority-free `RootImagePlanView`，不能沿用只接收header的`allows_image_plan`形态；它还要与同root
+handle plan及DMA/bulk profile联合检查exact mapping index/class/shape。bundle本身不能只靠置bit获得额外
+权限。
+
+Entropy root的exact shape不是“所有writable都secret”的模糊规则：唯一Stack为SystemSecret；两条各一页
+SystemSecret ZeroedPrivate分别是machine bulk profile点名的source scratch与唯一剩余的DRBG state；一条
+一页Ordinary ZeroedPrivate是control scratch；sealed image/startup均Ordinary；不得有TLS/env、writable
+PrivateImage、额外ZeroedPrivate或DMA profile。唯一secret bulk还必须与exact SOSENTSR client、canonical
+rng provider、direct/nondelegated WriteTransferred policy联合全等。
+
+v3不另加caller可选的`Preserve`/`Wired`字段：header的`WIRED_ONLY`机械派生全部root mapping为Wired；
+`SystemSecret` class机械派生`Private + Preserve`，而`Ordinary`继续按kind/content policy决定Private与
+Preserve。materializer必须把这些派生值锁入object policy和后续MM import，producer或caller不得提供第二份
+可分歧标志。
+
+class的运行时传播使用无兼容格式提升：`LayoutMappingSet v6`在每条canonical MappingRecord的share mode
+之后编码`MemorySecurityClass:u8`，digest域为`ScriptOS LayoutMappingSet v6\0`；`SOSMMI5`保持52-word
+object payload，在word 46用整个`u64`编码`0=Ordinary,1=SystemSecret`且高56位必须为零，words 47..51仍必须为零，并提升stream
+revision/magic与transfer digest domain。所有直接重新编码完整MappingRecord、BoundExecutionContext或
+root object/materialization receipt的domain都必须同步换版；旧`LayoutMappingSet v5`、`SOSMMI4` decoder
+与旧domain在同一切片删除，不能以reserved word为理由保留双义解释。
+
+`ResidentPageClaims`必须包含class；private integrity tag在share mode之后编码这枚closed `u8`并把domain
+从`ScriptOS ResidentPageHandle v1\0`无兼容提升为`ScriptOS ResidentPageHandle v2\0`。mint、install、
+resolve、attachment、release和scrub必须逐次与exact MappingRecord/MemoryObject class全等。SOSMMI5 page
+payload不重复class：materializer先从已认证plan/binding/object取得class并mint resident，writer随后才将
+同一class写入object word 46。page record的exact root/mapping locator只经registry唯一mapping-to-object
+binding找到object；MM decoder仅为private Candidate派生class，Ready/import composite再与既有
+ResidentPageAuthority逐页全等核对，绝不mint或改写resident authority。任何查找失败或不一致都拒绝。
 
 所有有 source 的 records 按 record 顺序无 gap/overlap 地覆盖 exact `RootImageBytes`
 对象：首个 source_offset=0，后一个紧接前一个 end，最后 end 等于 object bytes。这样
 不能用未引用 tail、别名 source 或同一页多重解释隐藏输入。`entry/stack/tls` index/kind/
 权限/offset 必须匹配上述规则。`startup_mapping_index` 指向的 source range 必须由共享
 StartupData v1.1 decoder 回读，revision/total bytes/EntryContractId/NoEnvironment 全部合法；C3
-不接受 EnvironmentPresent root。结构合法只证明 EntryContractId nonzero；SoS semantic verifier
-必须把解析后的 exact id 连同 plan header 交给独立 BootRootPolicy 审批，再将批准值投影进
-BootRootBlueprint/BootRootInput v3。RootImagePlan v1 从未激活，consumer 不保留旧 magic/version
+不接受 EnvironmentPresent root。结构合法只证明 EntryContractId nonzero；SoS semantic verifier必须先
+解析全部root的完整RootImagePlanView、InitialHandlePlanView、resolved Endpoint graph以及每root的DMA/
+non-DMA Endpoint bulk slices，然后在任何blueprint/source projection发布前，把这些authority-free views与
+经`validate_image_bytes`得到的exact StartupDataHeader一次性交给BootRootPolicy联合审批；startup revision、
+NoEnvironment和EntryContractId继续与MachineBootRootProfile exact compare。NORMAL C3认证graph必须有且
+仅有一个`SOSRANDM` provider，同一root必须恰有一个direct/nondelegated `SOSENTSR` client指向canonical
+rng provider；孤立、缺失或重复的任一侧都整代拒绝。该门随后识别同一Entropy root，不硬编码root
+index/role；VERIFY deterministic provider属于另一test BootGeneration/profile。批准值随后才可
+投影进BootRootBlueprint/BootRootInput v5。只交plan header或在handle/provider graph尚未解析时先批准image
+均不合法。RootImagePlan v1/v2 从未production激活，consumer 不保留旧
+magic/version
 分支。每 root 的 mapping/resident 总量还要在物化前与
 BootGeneration resident ledger 联合核算，wire ceiling 不是资源授权。
 
@@ -496,13 +548,15 @@ StartAfter ancestry。profile本身
 不匹配或试图批准非`DriverPrivateBounce`都使generation在任何pin/Buffer effect前fail closed。
 
 SoS语义验证成功后不会把完整profile复制进高频Copy的root blueprint。blueprint只保留canonical profile
-count与domain-separated set digest；`BootRootInput v5`再把DMA与ordinary bulk两组count/digest事实和
+count与domain-separated set digest；`BootRootInput v5`再把DMA与non-DMA Endpoint bulk两组count/digest事实和
 root/plan/package/handle digest联合绑定。完整DMA profile仅在source-lease-scoped semantic result中暂存；
 materializer取得全部初始ObjectRef后，必须在释放source以前把profile、set digest与exact初始Device
 ObjectRef移动进MemoryControl Prepared journal。source释放后的pin事务只能从Active MemoryControl读取该
 封存集合，不能从BootBundle、driver payload、普通IPC或再次调用machine-policy resolver恢复/替代。
 
-ordinary bulk同样不增加BootObject或InitialHandle source kind。machine-owned
+non-DMA Endpoint bulk同样不增加BootObject或InitialHandle source kind。这里的non-DMA不等于
+`MemorySecurityClass::Ordinary`：默认profile只接受Ordinary，唯一SystemSecret例外由Entropy联合门按exact
+source scratch批准。machine-owned
 `MachineBulkBufferWindowProfile`按nonzero `BulkBufferProfileKey`固定owner完整`ZeroedPrivate` mapping、
 page count、同root InitialHandlePlan中的exact Endpoint client target slot、`ReadBorrowed`或
 `WriteTransferred` mode以及Buffer budget/deadline。owner mapping必须满足与DMA window相同的整页RW+NX、
@@ -511,7 +565,8 @@ nondelegated、非SystemMemory的EndpointClient，并通过通用Endpoint graph�
 ancestry。这里的target slot是进程sealed HandleTable中的本地身份，不是handle record ordinal；稀疏
 InitialHandlePlan仍必须按slot解析。PM与SYSTEM MM不能持有bulk profile；普通root无需Device。完整集合只
 来自受信machine policy，blueprint仅保存count与`ScriptOS BulkBufferWindowPolicy v1` digest；在source lease
-存活期，materialization transaction可把该已验证投影封入`SOSMMI4`，供SYSTEM MM closure后恢复target。
+存活期，目标materialization transaction可把该已验证投影封入`SOSMMI5`，供SYSTEM MM closure后恢复target；
+当前`SOSMMI4`实现只作为待原子替换的迁移事实，不允许承载SystemSecret。
 任何磁盘字段、caller payload或
 SystemMemory request都不能提交provider Process/AddressSpace、GVA、mode、rights或profile bytes。
 

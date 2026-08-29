@@ -55,6 +55,46 @@
 
 > D66–D120 为 2026-08-19 至 2026-08-22 原始设计核对与后续 IPC/进程生命周期/执行载体/内存 pager/关机/线程等待时间/交互终端/namespace/安全熵/Native ABI、可信启动、地址随机化、workspace env、身份/凭据与 group 讨论中确认的目标决策。权威手册、ABI 与 PLAN 必须同步更新，代码现状只作为迁移证据；D111 之后的正文分别见对应决策分卷。
 
+### D109 的 M1 定量收口（2026-08-29）
+
+D109 的算法、wire、health、quota与secret-memory未决项已经由
+[`RandomInterface v1.1`](../interfaces/service-protocols/random-interface-v1.1.md) 定稿。production固定
+HMAC_DRBG-SHA-256与QEMU virtio-rng non-physical approved source；source screen只能检测明显卡死、重复和
+传输错误，不宣称完成SP 800-90B entropy assessment。`RandomFill`固定为direct、non-idempotent、
+`WriteTransferred Buffer + invocation-scoped Borrow`，最大64KiB；无BestEffort或弱随机fallback。
+
+对抗审计同时确认D109要求的域事实已存在于内核权威，但当前Native ABI v4在两处丢失：
+`LaunchAuthorityScope`中的`WorkspaceGeneration`没有进入StartFact/SealedCaller，Endpoint
+`ObjectRef + EndpointEpoch`没有进入Receive envelope。裁决为无兼容硬切Native ABI v5：
+`ExecutionContext/BoundExecutionContext/SealedCaller`统一持有既有`WorkspaceGeneration`；
+`ReceivedCallerIdentity`使用原56-byte record的reserved 12..16承载nonzero generation；
+`ReceivedInvocationEnvelope v2`在header加入exact Endpoint slot/generation/epoch，header由176增至192、
+最大值由384增至400。v4/v1 decoder、target和双轨分支必须删除，不能由RandomInterface payload、启动槽或
+provider本地配置补齐身份。
+
+v5切片还必须删除`BootRootLaunchSpec.workspace_generation`这份重复authority，LaunchAuthorityScope唯一从
+`BoundExecutionContext.workspace`派生；signed ExecutionContext、materializer、StartFact和所有equality gate
+均比较完整`WorkspaceId + generation`。`hash_sealed_caller`的消费者
+`DelegationChain root/delegated v2`同步升v3；任何直接编码BoundExecutionContext/StartFact的boot digest也必须
+换域，不能只改Rust字段而沿用旧canonical bytes。
+
+秘密内存采用闭集`MemorySecurityClass::{Ordinary,SystemSecret}`。class由`RootImagePlan v3` mapping声明
+需求、由现有machine profile对exact plan digest批准并经root semantic verifier复核，不增加第二份mask或
+machine profile。class必须贯穿MappingRecord、resident/MM import/materialization digest、snapshot/bulk/
+DMA/export gate和D90 scrub；仅Entropy source scratch允许对exact approved source执行一条
+`WriteTransferred`例外。generic typed AddressSpace reclaim与exact scrub receipt未闭合前，Entropy与
+Credential root不得production-reachable。
+
+SystemSecret的实现格式也已定为无兼容硬切：`RootImagePlan v3`的permissions低octet编码RWX、高octet编码
+class；`LayoutMappingSet v6`逐record加入class；`SOSMMI5`用object payload word 46编码class；
+`ResidentPageClaims`与`ScriptOS ResidentPageHandle v2` integrity domain同样携带class。现有
+MachineBootRootProfile继续批准exact plan digest，但BootRootPolicy必须在全部root image/handle、resolved
+Endpoint graph与DMA/non-DMA Endpoint bulk slices完成解析后，以一次authority-free联合门验证Entropy exact
+tuple，不能只看header或硬编码role。Invocation terminal策略另以304-byte policy rule的
+byte 11编码closed `NoBulk/ReturnOnAnyTerminal/RestoreOnProviderReplyElseRevoke`，PolicySet与InvocationGrant
+domain均升v2；sealed disposition必须贯穿InvocationPolicyDecision与custody journal，不能只存在digest中。
+这不是Random私有kernel入口。
+
 ### D92 的 PackageRevision/provenance 补充（2026-08-27，用户确认）
 
 `PackageRevision` 是 canonical package content 与运行语义身份，不是完整构建过程身份。它绑定 exact

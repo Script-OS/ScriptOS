@@ -14,4 +14,9 @@
 - **workspace env 权威（D116）**：持久 env 由 SYSTEM control workspace 中统一的 Workspace Environment Service 按 `WorkspaceGeneration` 托管；workspace base、session branch 和 process snapshot 是同一服务的三层 revision。assembler 只消费 exact `EnvViewHandle` 并把服务签发的不可变 EnvBlock 映射进 Startup Arena，不能自行拼装或相信调用者 payload。env 只承载普通配置；权限/资源经 `InitialHandleTable`，身份经内核 sealed execution context，密钥经专用 capability。完整契约见 `docs/architecture/system-services/workspace-environment.md` §2.22.1。
 - **执行层次（D100）**：Process 持有地址空间、身份、CAP 和 D90 生命周期，Thread 是内核唯一可调度实体并携带 ISA/execution-class tag；语言 runtime 的 task/future/fiber 留在用户态，不建立第三套内核调度身份。完整状态、等待和退出语义见 `docs/architecture/kernel/process-thread-and-scheduling.md` §2.21。
 - **用户身份来源（D117–D120）**：稳定 UserId、凭据验证、workspace membership 与最终 ExecutionContext 是四个不同阶段。Credential Service 签发 typed AuthenticatedSessionHandle，Identity Service 据此签发 exact WorkspaceAdmissionHandle，assembler 派生 scoped LaunchAuthority，StartCommit 才把 UserId 固定进 Process；用户名、env、PM、父进程或 workspace 路径都不能补写身份。完整契约见 `docs/architecture/system-services/identity-and-credentials.md` §2.25。
+- **执行身份必须保留 workspace 代际（D109）**：`ExecutionContext`、`BoundExecutionContext`、
+  `StartFact`、`SealedCaller` 与 IPC `ReceivedCallerIdentity` 使用同一 exact `WorkspaceGeneration`，
+  不能在 StartPrepare 后只剩 WorkspaceId。计费、聚合显示或持久归属只需要稳定 workspace 时才显式投影
+  WorkspaceId；授权、domain separation、endpoint调用与审计必须保留generation。Native ABI v5还把
+  received Endpoint ObjectRef/Epoch写入每份Receive envelope，服务不能从启动槽或payload猜测。
 - libos：进程内服务代理。Linux compatibility 仅是 D92 长期路线，若触发也必须由 sandbox 内 Service adapter/personality/libOS 提供，不能进入微内核核心；当前不把 Linux ELF 标记为可执行入口。

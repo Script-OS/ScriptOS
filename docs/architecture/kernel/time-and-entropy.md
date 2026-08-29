@@ -41,9 +41,18 @@ approved raw source providers
 
 HiveBase 只负责硬件归属，并可以把平台已经提供的 early seed 作为 sealed 启动输入交给服务；它不因为身处 HS 就自动成为通用 random API。MMIO RNG、virtio-rng 或其他设备来源仍服从 D72：只有被授权的 driver 可以触碰数据面。C3 的 virtio-rng 使用pull形态，driver发布exact `EntropySource` Endpoint，Entropy Service以机器装配的唯一client和一个RW Borrow Buffer请求完整sample batch；RISC-V没有write-only user leaf，RW grant只为匹配实际可写mapping，不增加读取operation。其他平台source可以有自己的typed adapter，但不能绕过同一source admission。普通应用提交的字节、时间、PID、地址、调度抖动、日志内容和固定 build seed 一律不计为可信 entropy。
 
-source业务wire不携带PhysicalDeviceId、DeviceLease或lease epoch。这些事实只存在于driver的Device/HiveBase权威链；Entropy Service从exact Endpoint/Invocation绑定识别provider generation，并只接受driver回复的nonzero `source_epoch + batch_sequence`。transport reset推进source epoch，完整batch推进sequence；旧epoch、重复/跳跃sequence或不完整batch不能进入health/mixer。该分层避免把物理lease变成可序列化的VU bearer token，同时仍让服务对重放和driver换代fail closed。
+source业务wire不携带PhysicalDeviceId、DeviceLease、lease epoch或provider generation。这些事实只存在于
+driver的Device/HiveBase权威链；Entropy Service的sealed initial client在本代固定exact provider，但VU不读取
+该对象身份，只接受driver回复的nonzero`source_epoch + batch_sequence`。M1不做同BootGeneration live
+rebind，provider死亡使本代source不可用；transport reset则在同一provider内推进source epoch，完整batch推进
+sequence。旧epoch、重复/跳跃sequence或不完整batch不能进入health/mixer。该分层避免把物理lease变成可序列化
+的VU bearer token，同时仍让服务对重放和driver失效fail closed。
 
-source health test 只能发现已知的卡死、重复或接口故障，不能证明攻击者未知的熵位数。服务必须记录 source class、provider generation、最后成功 batch sequence 和健康状态，但禁止记录 raw sample、内部 CSPRNG state 或返回给调用者的随机字节。单一 source 失败时可以继续使用仍被批准的其他来源；所有来源都不能满足当前 seed/reseed policy 时进入降级状态，不能把低质量输入悄悄标成 secure。
+source health test只能发现已知的卡死、重复或接口故障，不能证明攻击者未知的熵位数。服务必须记录machine-
+sealed source profile、source epoch、最后成功batch sequence和健康状态，但禁止记录raw sample、内部CSPRNG
+state或返回给调用者的随机字节。M1只有一个approved source；首次seed前失效进入DegradedNoEntropy，已经
+seed后失效进入ReseedRequired。未来多source policy才可以在一项失效时继续使用另一项，不能把低质量输入
+悄悄标成secure。
 
 Entropy Service 自己不能依赖 secure random 才能被 PM/assembler 启动、取得 endpoint、分配内存或注册 provider，否则系统会形成“先有 RNG 才能启动 RNG”的环。它作为 BootServiceSet 中的可降级 root，在 IPC/MM/进程基本机制可用后以 `Unseeded` 启动；PackageRevision 验证、StartCommit 和本地 handle 安装仍走确定性链。只有随后依赖 secure random 的 consumer admission 被它的状态门阻塞。
 
@@ -51,14 +60,23 @@ Entropy Service 自己不能依赖 secure random 才能被 PM/assembler 启动�
 
 包若需要随机性，在 requirement 中声明 `RandomInterface`；assembler 按 workspace policy 绑定 exact Entropy Service endpoint，并在 `InitialHandleTable` 中显式传给进程。Native runtime 与 WASI `random.get` 只做进程内 ABI 适配，不得在缺少 endpoint 时退回时间戳、地址哈希或固定 PRNG。原生 namespace 不建立 ambient `/dev/random`/`/dev/urandom`；Linux personality 日后可以在自己的 sandbox 中投影，但底层仍必须使用同一 endpoint 与授权。
 
-最小 operation 是 bounded `RandomFill(output, length, quality_requirement)`：
+revision 1 的正式 schema 见
+[`RandomInterface v1.1`](../../interfaces/service-protocols/random-interface-v1.1.md)。最小 operation
+是 `DescribeState` 与 bounded `RandomFill(output, length, quality_requirement)`：
 
 - 要么按请求的 quality 填满全部长度并成功，要么不发布部分成功结果；请求长度、并发数、CPU 和 buffer 使用都计入初始调用者；
-- 小结果可以 inline reply，大结果使用 D87 的 transferred/returned `BufferHandle`，不能把裸 VA/GPA 或默认 SharedMutable 交给服务；
+- 随机 bytes 一律写入 D87 的offset 0、exact page-rounded、传输前全窗清零的dedicated
+  `WriteTransferred Buffer`；在线级使用 invocation-scoped `Borrow +
+  Buffer.Read|Write`，不把永久 `Move`、裸 VA/GPA 或默认 SharedMutable 交给服务；reply 的两个 inline
+  word只返回 `EntropyEpoch + OutputSequence`；
 - transferred output 在返回前对调用者不可见。若 fill、cancel、copyout 或 provider 生命周期在提交前失败，buffer 必须清零后归还或直接撤销，不能把部分 CSPRNG output 和未初始化旧内容一起暴露；内部 counter 即使已经推进也不回滚；
 - DRBG output 不等同于每次消耗同等数量的物理 entropy，所以不能让一个应用靠高频读取“抽干熵池”；但是服务仍按 output/reseed budget、deadline 和 caller quota 有界服务，防止 CPU、队列和 reseed source 被耗尽；
 - success 的线性化点是内部 state/counter 已推进且结果准备发布。reply 丢失、cancel 或调用者死亡时，这段 output 直接丢弃；重试生成新结果，不重放旧字节。因此 `RandomFill` 是 non-idempotent operation，不能被 IPC/gateway 自动重试；
-- 服务按内核盖章的 WorkspaceGeneration、ProcessGeneration、PackageInstanceId、endpoint generation 和 EntropyEpoch 做 domain separation。调用者 payload 自报的 workspace、purpose 或 stream id 只能作为附加上下文，不能决定安全域。
+- 服务按内核盖章的 origin `WorkspaceGeneration + Process ObjectRef + PackageInstanceId`、received
+  `Endpoint ObjectRef/Epoch`、自身 BootGeneration/RootRole、EntropyEpoch 与 OutputSequence
+  做 domain separation。revision 1 只允许 direct call，payload 不开放可决定安全域的 workspace、purpose
+  或 stream id。VU不需要也没有接口读取自身exact Process ObjectRef；provider实例由received Endpoint
+  identity隔离，不能从ProcessSelf或启动槽猜一个重复事实。
 
 Random endpoint 只提供随机字节，不代签名、不保管应用长期密钥，也不因为提供随机数而授予网络、Package Store、用户数据或系统身份能力。密钥管理、设备身份、认证和持久 secret store 仍是后置主题。
 
@@ -95,7 +113,26 @@ ReseedRequired
 
 Entropy Service 的内部 CSPRNG state、raw seed 和 EntropyEpoch 不进入 workspace snapshot、lore 同步或普通 crash dump。ScriptOS 的 workspace 恢复本来就是干净重激活：新 WorkspaceGeneration/ProcessGeneration 获得新 endpoint domain，不恢复旧进程随机流。
 
-承载 raw seed、mixer state 和 CSPRNG state 的 MemoryObject 必须标为 SYSTEM-secret、不可分享、不可执行、不可文件 backing、不可 debug/export，并在服务退出或页归还前 scrub。最小实现将这一小组页设为 `Preserve + Wired`，避免 pager/reclaim 把秘密状态当普通匿名页迁出；它仍计入 SYSTEM Entropy Service 的明确配额，不能借“安全关键”申请无界 wired memory。source input 与失败 output scratch 使用同样的清零纪律。
+承载 raw seed、mixer state 和 CSPRNG state 的 MemoryObject 必须显式标为
+`MemorySecurityClass::SystemSecret`，不可执行、不可文件 backing、不可 snapshot/clone/lore/debug/export，
+并在服务退出或页归还前取得 exact scrub receipt。该 class 是 `RootImagePlan v3` mapping requirement，
+再由 exact machine plan digest 与 root semantic verifier批准；不能从 `Anonymous + Private + RW/NX +
+SecurityScopeId` 猜出，也不另建重复的 machine mask/profile。class 必须贯穿 MappingRecord、resident claims、
+MM import、materialization digest、bulk/snapshot gate与D90。Entropy的stack、DRBG state/provisional digest和
+source scratch必须为SystemSecret，避免编译器spill进入可导出普通页；另保留一页exact Ordinary control
+scratch供Receive/result/descriptor使用，禁止写入任何secret-bearing byte；初始RootImagePlan除此之外不得
+出现额外writable mapping。RandomFill临时收到的caller Ordinary bulk projection不属于初始plan，只能按
+exact invocation custody生存。secret页使用 `Preserve + Wired` 并计入 SYSTEM Entropy Service 的明确配额，不能借“安全关键”
+申请无界wired memory。
+
+source scratch同样属于SystemSecret，但允许一条机器批准的例外：以 `WriteTransferred` custody调用 exact
+`SOSENTSR/v1` provider，先撤 owner mapping，再让driver在invocation内写。scratch在每次Invoke前全页清零，
+归还后由Entropy service ingest并再次全页清零。它不是 general share。RandomFill 的 caller output不是provider state；若生成开始后不能发布success，
+必须先清零exact window或terminal revoke，不能把partial output当普通失败Buffer归还。
+
+当前 resident backing 无 scrub receipt 不会被复用，但 D90 AddressSpace reclaim 与实际逐页 scrub/recycle
+仍未闭合；因此SystemSecret class传播完成不等于Entropy production root可达。该generic reclaim债务必须在
+Entropy/Credential root接线前独立清零，不能为本服务增加私有退出旁路。
 
 服务崩溃时，旧 endpoint generation 立即失效。replacement 不允许从可能回滚或泄露的普通文件恢复一份旧 DRBG memory image；在持久 secret store/anti-rollback 计数器尚未形成独立契约前，它必须重新取得 approved fresh seed，否则保持 `DegradedNoEntropy`。已经发给应用并被应用写入 data/safe 的随机结果只是应用数据，可以随该数据 rollback；但是 rollback 后再次请求必须来自新鲜服务状态，不能因为恢复了旧 workspace revision 而重放同一 output stream。
 
@@ -105,7 +142,9 @@ clone 同样不复制随机流。父子 workspace 即使拥有相同 PackageRevi
 
 确定性随机数对测试有价值，但不能作为生产服务中的隐藏分支。VERIFY harness 可以在专用 AssemblyRevision 中绑定一个实现同一 schema 的 deterministic test provider，并固定 seed 复现实验；该 workspace 必须标记 `RandomQuality = DeterministicTest`，且不获得生产 signing、enrollment、secret promotion 或真实外部认证 endpoint。测试 provider 不能被 runtime 根据“真实 RNG 失败”自动选择，也不能让产物声称来自 cryptographic randomness。
 
-QEMU 的 secure NORMAL profile 应显式接入宿主支持的 approved RNG source；没有该设备或 source health 失败时，按同一个 `DegradedNoEntropy` 状态运行，不能用 QEMU 时钟、测试 seed 或 host 脚本常量伪装生产熵。
+QEMU 的 secure NORMAL profile 应显式接入宿主支持的 approved RNG source；首次seed前没有该设备或
+source health失败时进入`DegradedNoEntropy`，已经seed后失去source则进入`ReseedRequired`并停止新输出。
+两者都不能用QEMU时钟、测试seed或host脚本常量伪装生产熵。
 
 ### 2.23.7 对抗性与失败矩阵
 
@@ -113,8 +152,9 @@ QEMU 的 secure NORMAL profile 应显式接入宿主支持的 approved RNG sourc
 |---|---|
 | 应用猜测另一个进程的 handle/CallId | typed table + CallerContext 不命中；安全性不依赖随机编号 |
 | 普通进程伪造 raw entropy source | 没有approved source Endpoint client，payload也不能自报provider/lease；样本不进入mixer |
-| RNG driver 重放 batch 或设备输出卡死 | source identity/generation + batch sequence + health state 拒绝/降级，不能继续标记 CryptoReady |
-| 所有 source 缺失或启动期尚未 ready | 系统进入 DegradedNoEntropy；基础本地功能继续，secure operation 返回 EntropyUnavailable |
+| RNG driver 重放 batch 或设备输出卡死 | sealed source binding + source epoch/batch sequence + health state 拒绝/降级，不能继续标记 CryptoReady |
+| 首次 seed 前所有 source 缺失或尚未 ready | 系统进入 DegradedNoEntropy；基础本地功能继续，secure operation 返回 EntropyUnavailable |
+| 已 seed 后 source 失效、epoch变化或出现 sequence gap | 先进入 ReseedRequired 并停止输出；用两项连续新 batch 原子重建 state，失败不退回 DegradedNoEntropy |
 | 一个应用持续请求大块随机数据 | bounded request、caller quota、output/reseed budget；不能占用 SYSTEM recovery reserve 无限服务 |
 | reply 丢失后自动重试 | 原 output 已消费并丢弃；RandomFill 标记 non-idempotent，生成新结果且 transport 不自动重放 |
 | workspace snapshot/clone/rollback | 不包含 provider state；新 generation/domain 不能复现父或旧 revision 的 stream |
@@ -123,6 +163,26 @@ QEMU 的 secure NORMAL profile 应显式接入宿主支持的 approved RNG sourc
 | 诊断、审计或 crash dump | 只记录状态/来源类别/epoch/计量，不记录 raw sample、CSPRNG state 或 output bytes |
 | 测试 seed 泄漏到 NORMAL | VERIFY provider 仅存在于专用装配且无生产 signing/enrollment 能力；NORMAL 不设 deterministic fallback |
 
-### 2.23.8 实现顺序与未决数值
+### 2.23.8 M1 定量 profile 与实现顺序
 
-最小实现已经先固定QEMU `SOSENTSR/v1` source wire和真实virtio-rng root artifact：4096-byte完整batch、RW Borrow、partial device completion累计、source epoch/sequence和整批失败语义均已有host/cross/ELF证据，但完整十root BootGeneration仍不可达。下一步在Entropy root中固定 `RandomInterface` schema、状态查询、source health/admission、`RandomFill` 的非幂等语义和 `EntropyUnavailable`，再把该root与一个外部 VERIFY deterministic provider分别纳入各自generation；随后做 service crash、source卡死、重复batch、reply丢失、clone/rollback和请求洪泛测试。CSPRNG/mixer算法与版本、seed/reseed阈值、最大请求、per-caller quota、source health policy、EntropyEpoch编码和平台source列表必须形成独立可测试规格，但这些数值不能改变“单一SYSTEM权威、无熵基础系统继续、secure operation fail-closed、provider state不随workspace回滚”的D109不变量。
+M1 定量值已经由 [`RandomInterface v1.1`](../../interfaces/service-protocols/random-interface-v1.1.md)
+固定：HMAC_DRBG-SHA-256、256-bit strength、两个连续4096-byte batch完成首次seed、64KiB单请求、
+65,536次Generate/64MiB/600秒/clock-epoch-change任一先到即hard reseed、global queue 16、
+per-origin outstanding 1、250ms RandomFill/100ms单次source QEMU call ceiling、400ms service-owned
+first-seed/source-gap recovery window，以及针对conditioned
+virtio-rng bytes的bounded
+catastrophic screen。该screen不具备raw noise/min-entropy输入，因此不声称SP 800-90B验证；C3组合只按
+SP 800-90C RBG2(NP)形态设计，不声称NIST/FIPS certification。算法基线为
+[SP 800-90A Rev.1](https://csrc.nist.gov/pubs/sp/800/90/a/r1/final)，术语边界另见
+[SP 800-90B](https://csrc.nist.gov/pubs/sp/800/90/b/final) 与
+[SP 800-90C](https://csrc.nist.gov/pubs/sp/800/90/c/final)。
+
+当前已有源代码/artifact形态的是PM、MM、block、virtio-rng与raw-store五个root，但它们仍是ABI v4/
+RootImagePlan v2产物；目标ABI v5/plan v3 generation-ready artifact当前为零。Entropy、Package、Identity、
+Credential和bootstrap assembler也尚缺，完整十root BootGeneration不可达。实现顺序固定为：Native ABI v5
+先贯通 WorkspaceGeneration 与 received Endpoint identity并删除v4/v1 decoder；随后完成shared
+RandomInterface codec、无权威DRBG/health core、Entropy artifact/secret-memory/bulk/Ready contract；最后与
+其余四个缺失root形成完整bundle后才接formal-c3。VERIFY deterministic provider始终是另一
+PackageRevision/AssemblyRevision，不进入production binary。需要覆盖无source、常量/重复/跳序、reply丢失、
+source epoch/gap fresh state rebuild、source provider death同一BootGeneration不可恢复且下一
+BootGeneration fresh seed、clone/rollback、请求洪泛、secret snapshot/export拒绝与NORMAL/VERIFY隔离。

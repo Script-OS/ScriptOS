@@ -1,5 +1,11 @@
 # ScriptOS Native kernel ABI v4.1
 
+> **迁移边界（2026-08-29）**：本文当前逐字描述仓库仍在实现的revision 4 wire；D109已经裁决
+> 下一实现切片无兼容硬切`KernelABIRevision=5 + ReceivedInvocationEnvelope v2`，补齐
+> `WorkspaceGeneration + received Endpoint ObjectRef/Epoch`。该切片必须把本文原子重命名/刷新为
+> `native-abi-v5.1.md`并删除v4/v1 decoder、target与全部旧引用。在此之前RandomInterface不得构建
+> production artifact；本文中的v4.1不能被解释为新的长期兼容层。
+
 > 版本说明：发布名遵循 [`../versioning.md`](../versioning.md)。`KernelABIRevision = 4`
 > 表示 major family 4；本次命名为 v4.1 不改变 trap、descriptor 或 StartupData bytes。
 
@@ -358,7 +364,7 @@ Buffer v1的right位固定为bit0 `Read`、bit1 `Write`、bit2 `BindDma`，其�
 需要组合权限时必须由同一个producer显式铸造，generic Restrict/Duplicate只能收窄，不能补位。
 
 Buffer v1另外固定`OperationId=1 DescribeLocalWindow`，只观察一份已经由IPC/lifecycle/MM联合事务发布到
-当前provider AddressSpace的ordinary bulk mapping：
+当前provider AddressSpace的non-DMA Endpoint bulk mapping：
 
 | target | operation | mode | deadline | inline | attachment/descriptor | success |
 |---|---:|---|---|---|---|---|
@@ -836,6 +842,11 @@ MemoryObject/page range、kind/share、security scope、workspace 与 `ChargeOwn
 MappingRecord 授权字段时必须推进此 domain 版本；不得在 v5 下静默改变字节解释。
 计费授权本身仍由 MM/HiveBase typed charge plan 决定，digest 只固定最终选择，不赋予
 assembler 任意选择别人额度的权限。
+
+> **后继格式门**：上述v5是当前实现格式，不得原地加入SystemSecret。ABI-5/RootImagePlan v3切片必须
+> 换域为`ScriptOS LayoutMappingSet v6\0`，并在每条record的`share_mode:u8`之后追加
+> `memory_security_class:u8`（`0=Ordinary,1=SystemSecret`，其它拒绝）；其后字段顺序不变。旧v5
+> digest只作为迁移前证据，target runtime不接受。
 
 `content_sealed` 表示 `SealedPackage` 的内容在 publication 前已经固定，不是“仅代码页”的
 特例。任何 executable mapping 都必须 content-sealed；StartupData/EnvBlock 等 RO+NX sealed
@@ -1465,7 +1476,7 @@ provider 的 `NotFound`、文件错误、包解析失败、terminal profile 错�
 ## 8. 实现和验证门
 
 当前 Rust 定义已经锁定 enum 值、handle roundtrip、invalid bits、控制字 ceiling、
-reserved bits 和 wire size。ABI-4 仍保持 `ACTIVE`，直到以下门全部完成：
+reserved bits 和 wire size。后继 ABI-5 仍保持 `ACTIVE`，直到以下门全部完成：
 
 1. CORE-1 已完成先保存后使用、`sstatus`、integer-only FPU/vector policy、
    `sscratch` nested-trap 规则和真实 QEMU roundtrip；x1–x31 canary 已在既有

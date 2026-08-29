@@ -276,8 +276,9 @@ generation资源策略，不是Native ABI承诺；改变任一值都必须重新
 writer生成plan bytes，按`BootObjectKind::InitialHandlePlan`计算域分离digest，再立即生成上述五条machine
 policy，避免bytes、digest与审批由三个调用点分别拼装。它不创建占位root、不签名bundle，也不提前把这段
 局部闭环写进`MachineGenerationManifest`。`BootServiceSetPolicy`定义两类不可互换的profile：按key严格
-递增、mapping index不重复的`MachineDriverDmaWindowProfile`，以及供非driver SYSTEM service取得普通IPC
-bulk投影的`MachineBulkBufferWindowProfile`；两者都把完整profile进入machine policy digest。后者绑定
+递增、mapping index不重复的`MachineDriverDmaWindowProfile`，以及供非driver SYSTEM service取得
+non-DMA Endpoint bulk投影的`MachineBulkBufferWindowProfile`；两者都把完整profile进入machine policy
+digest。旧迁移记录中的`ordinary bulk`只表示“非DMA”，绝不表示`MemorySecurityClass::Ordinary`。后者绑定
 exact owner root、完整独占`ZeroedPrivate` mapping、exact Endpoint client/provider generation、固定
 `ReadBorrowed`或`WriteTransferred`方向、page/byte ceiling与grant；它不产生pin、DMA address或Device
 attachment。raw-store root必须具有两条不同mapping/profile，分别服务block Read与Write，不能用一枚RW
@@ -293,8 +294,9 @@ SystemMemory Invoke client、含`Device.BindDma`的Device，并复用通用Endpo
 StartAfter ancestry。验证结果以profile count + domain-separated set digest进入`BootRootBlueprint`和
 `BootRootInput v5`，完整profile不复制为第二份kernel policy；运行期只能由受信machine resolver重新呈示并
 复算全等。
-block与rng两个真实driver client plan、Native ELF、DMA mapping和package artifacts现均已存在。剩余原子门
-收窄为：完成raw-store、Entropy、Package、Identity、Credential和assembler六个root artifact，再把十root
+PM、MM、block、rng与raw-store已有五份源代码/artifact形态，但它们仍按当前ABI v4/RootImagePlan v2
+生成；目标ABI v5/plan v3 generation-ready artifact当前为零，五份既有artifact必须随硬切换全部重建。
+同时还要完成Entropy、Package、Identity、Credential和assembler五个root artifact，再把十root
 profile、machine-policy digest、formal kernel、signed bundle和raw image一起生成并对账；缺一项时
 production boot仍不可宣称任何post-MM Device root可达。
 
@@ -325,3 +327,117 @@ machine generation，不允许运行时配置覆盖。
 这一局部producer仍不单独写入`MachineGenerationManifest`。完整十root profile进入前，formal verifier只
 构建和验收不可达artifact；禁止临时把rng root接入旧runtime、添加占位Entropy root或为测试开放第二条
 Device/IPC route。
+
+## Entropy root、RandomInterface 与 secret mapping（2026-08-29）
+
+第六个canonical root的`InitialHandlePlan`固定为dense slot 0..4：`ProcessSelf / SOSENTSR client /
+BootMonotonic Clock / SOSRANDM provider / SOSMMPRO client`。direct `StartAfter`只指向virtio-rng driver；
+Random provider发布[`RandomInterface v1.1`](../interfaces/service-protocols/random-interface-v1.1.md)，
+source client只调用前节的exact `SOSENTSR/v1`。slot 0的exact ProcessSelf grant必须包含
+`DescribeBootContext`，只让服务观察本代BootGeneration/root role/SYSTEM workspace，不返回自身Process
+ObjectRef。Entropy Ready使用ordinary BootRoot Ready composite，
+其业务状态固定为`Unseeded, StateSequence=1, EntropyEpoch=0`；Ready只证明五槽、source scratch、
+secret mappings、Random Endpoint和event loop已安装，不表示`CryptoReady`，也不把Credential enrollment
+变成StartAfter循环。
+
+Entropy DRBG state/counters/provisional digest恰为一页`ZeroedPrivate RW+NX`；source scratch另为一页
+`ZeroedPrivate RW+NX`，经一条machine-approved
+`WriteTransferred` bulk profile调用rng provider；wire attachment仍是invocation-scoped
+`Borrow + Buffer.Read|Write`。scratch在每次Invoke前全页清零，owner在Receive前不可见，driver terminal
+后恢复，Entropy ingest后再次全页清零。RandomFill caller只允许offset 0、exact page-rounded、传输前
+全窗清零的dedicated `WriteTransferred Buffer + Borrow`，其owner mapping/profile属于各
+consumer的装配，不是Entropy root的第二块全局output pool。M1 Random Endpoint queue为16、每origin一个
+outstanding、单请求64KiB、4KiB operation unit（每次1..16）、QEMU 10MHz BootMonotonic下250ms Random
+call/50ms CPU ceiling；每次source call仍沿用前节100ms ceiling，首次seed和source-gap重建由Ready后的
+service-owned 400ms attempt主动执行，RandomFill不在Unseeded/Degraded状态内串行取两批。改变任一值都重算完整
+machine-policy/ReadyContract digest。
+
+production source profile固定为machine-owned
+`SourceProfileId::VirtioRngConditionedV1 = 1:u32`。它是exact `SOSENTSR/v1` client、rng
+PackageRevision与machine source policy tuple的确定性语义常量，现有profile/digest覆盖该tuple，不新增
+第二份字段；它不进入reply，也不允许Entropy或调用者自报。同一
+BootGeneration不做source provider live rebind；provider死亡使本代source不可用。source epoch提升或
+sequence gap采用两批Instantiate重建并把EntropyEpoch从N推进到N+1，OutputSequence继续单调；同一健康
+epoch的普通reseed只用下一批并同样推进epoch。
+
+RandomFill operation policy另固定
+`BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke`并进入PolicySetDigest：custody Published后只有
+provider Reply terminal恢复owner；cancel/deadline/provider death/D90等non-Reply terminal撤销Buffer且不
+恢复owner mapping。failure Reply只允许在生成前零写入或整个live window已清零后提交。目标
+`InvocationPolicyRuleProfile`仍为304 bytes，byte 11编码closed
+`NoBulk=0/ReturnOnAnyTerminal=1/RestoreOnProviderReplyElseRevoke=2`、bytes12..15为零；PolicySet与
+InvocationGrant digest domain同步升v2。non-NoBulk rule只允许exact一枚Borrow Buffer policy；Return允许
+ReadBorrowed/WriteTransferred，Restore只允许WriteTransferred，`Borrow|Move`等集合拒绝。disposition进入
+`InvocationPolicyDecision`，在grant v2的maximum delegation depth之后、PolicySetDigest之前编码，并由
+invocation-local sealed binding于Prepare时封入linear custody journal；publication只推进journal相位，
+Published后的全部terminal path只读该sealed值。不新增HandleType或Random私有kernel入口；普通block/store policy
+继续显式选择普通return语义，unknown或attachment/access-shape不匹配在Endpoint publication/首个PTE effect
+前拒绝。
+
+RootImagePlan直接无兼容推进为v3/magic3，64-byte mapping record不扩长：permissions `u16`低octet的
+bits0..2继续表示RWX且bits3..7为零，高octet编码闭集`MemorySecurityClass`，`0=Ordinary`、
+`1=SystemSecret`、`2..255`拒绝。ELF/plan只声明
+需求；`MachineBootRootProfile.root_image_plan_digest`对完整plan exact批准，root semantic verifier再
+要求Entropy的stack、DRBG state/provisional digest与source scratch均为SystemSecret；sealed RX/RO、
+只读StartupData与一页只承载Receive/result/descriptor的exact control scratch为Ordinary；初始
+RootImagePlan除此之外不得有额外writable mapping。invocation期间的caller Ordinary bulk projection不属于
+初始plan。SystemSecret boot mapping只允许zero-backed
+`ZeroedPrivate`或`Stack`、RW+NX、Preserve+Wired并受明确SYSTEM charge；禁止file backing、DMA、
+ReadBorrowed/general bulk、snapshot/clone/lore/debug/export。唯一bulk例外是上述exact one-page source
+scratch到exact rng provider的WriteTransferred调用，不能按role以外的普通profile复用。
+
+class必须由materializer机械贯穿`MappingObjectBinding`、object/layout/import/resident/materialization
+digest与D90，SYSTEM MM import和后续pager/install只能接受全等class。为避免改变旧格式解释，目标切片
+同时无兼容推进`LayoutMappingSet v5 -> v6`与`SOSMMI4 -> SOSMMI5`：mapping-set record在share mode后
+编码`MemorySecurityClass:u8`并换`ScriptOS LayoutMappingSet v6\0`域；MM import object payload word 46
+整个`u64`只允许`0=Ordinary`或`1=SystemSecret`且高56位必须为零，words 47..51继续为零，stream
+magic/revision与transfer digest同步提升。page payload不重复class：materializer必须先从已认证
+RootImagePlan/MappingObjectBinding/MemoryObject取得class并mint ResidentPageAuthority，stream writer随后才把
+同一class写入object word 46；page的exact root/mapping locator只经registry唯一binding找到object。MM decoder
+仅为private Candidate派生class，Ready/import composite再与既有resident claim逐页全等核对，绝不mint或
+改写resident authority；查找失败或class不一致即拒绝。exact domain切换固定为：
+`ScriptOS ResidentPageHandle v1 -> v2`、`BootRootObjectSet v1 -> v2`、
+`BootMemoryObjectRegistry v1 -> v2`、`BootCapacityJournal v2 -> v3`、
+`BootRootMaterialization v2 -> v3`、`BootMaterializerRollback v1 -> v2`、
+`BootResidentRootSet v1 -> v2`、`BootMmHandoffCommit v1 -> v2`、
+`BootMmMemoryControl v2 -> v3`与`BootMemoryImportOperation v1 -> v2`。它们分别直接编码class、
+BoundExecutionContext、StartFact或更新后的child receipt；禁止在旧domain下增加字段。
+ResidentPageHandle v2的private integrity tag在share mode后编码class，并在mint/install/resolve/attachment/
+release/scrub处与MappingRecord及MemoryObject全等重查。
+`InitialLayoutSeal v5`只封装新的opaque MappingSetDigest且自身canonical字段不变，故保留版本；若实现把class
+逐字段加入seal则必须改升v6，不能两种解释并存。PM handoff不编码context/class，保持原domain。
+`BootGenerationMaterialized v1`同样只封装已经换域的root-set digest且自身canonical bytes不变，故不升版；
+实现不得因此漏升上述直接编码class或updated child receipt的domain。
+`SOSMMI5`的transfer domain逐字固定为
+`ScriptOS Boot Memory Import Substrate Stream v5\0`，不能只改magic/revision而沿用v4 digest。
+
+现有`BootRootPolicy::allows_image_plan(header, startup)`目标接口必须删除，并在既有semantic-verification
+流程中以一次authority-free联合门替代。调用点固定在全部root的RootImagePlan、经
+`validate_image_bytes`得到的exact `StartupDataHeader`、InitialHandlePlan、resolved Endpoint graph及本root
+DMA/non-DMA Endpoint bulk slices都完成解析和交叉引用校验之后、任何blueprint或materialization source
+projection发布之前；输入是完整`RootImagePlanView + StartupDataHeader + InitialHandlePlanView + resolved
+Endpoint graph + root DMA/bulk slices`，并继续将startup revision/NoEnvironment/EntryContractId与
+MachineBootRootProfile exact compare。NORMAL C3认证graph必须形成闭合bijection：全代exact一个
+`SOSRANDM` provider，该root必须恰有一个direct/nondelegated `SOSENTSR` client指向canonical rng provider；
+任何孤立、缺失或重复的SOSRANDM/SOSENTSR都整代拒绝。随后才对同一root逐条检查Entropy的exact mapping
+tuple、唯一Ordinary control page和唯一SystemSecret source transfer例外，不让kernel硬编码root index/role
+表。VERIFY deterministic provider属于另一test BootGeneration/profile，不放宽NORMAL规则。
+exact plan digest证明machine profile批准bytes，但不能替代这道联合semantic check；它是现有
+`BootRootPolicy`的无权威helper/方法，不新增长期authority或第二份machine profile。
+
+Entropy tuple具体为：唯一Stack为SystemSecret；恰有两条各一页的SystemSecret `ZeroedPrivate RW+NX`
+（一条被唯一bulk profile点名为source scratch，另一条即DRBG state/provisional ring）；恰有一条一页Ordinary
+`ZeroedPrivate RW+NX` control scratch；全部SealedImage/StartupData为Ordinary；无TLS/env、PrivateImage writable
+data、额外ZeroedPrivate或DMA profile。source bulk必须是direct、nondelegated、WriteTransferred、exact
+`SOSENTSR/v1` client target到canonical rng provider；任何第二条secret transfer或ReadBorrowed都拒绝。
+
+`ProcessSelf` control snapshot、
+non-DMA Endpoint bulk、DMA和未来debug/content-export必须在产生Buffer/pin/handle前拒绝SystemSecret；
+默认bulk只接受Ordinary，唯一例外是Entropy联合门批准的exact source scratch。当前D90
+仍缺generic typed AddressSpace reclaim与exact逐页scrub/recycle receipt；该债务清零前Entropy/Credential
+artifact即使能构建也保持不可达，不能增加secret专用reclaim旁路。
+
+D109还要求先将Native ABI无兼容推进至v5：StartCommit全链保留`WorkspaceGeneration`，
+`ReceivedInvocationEnvelope v2`增加received Endpoint ObjectRef/Epoch。Entropy package只编译ABI v5；
+不得从v4信封、InitialHandle槽位或payload猜这些domain事实。完整算法、health、reseed、quota和
+NORMAL/VERIFY隔离见RandomInterface规格。

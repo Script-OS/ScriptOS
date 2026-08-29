@@ -74,7 +74,7 @@
 当前唯一 `ActiveBatch = C3-BOOT-SYSTEM-ROOT-BUILD`。C1 formal runtime mechanism 与
 C2 resource/MM mechanism 已于 2026-08-24 到达各自的 **phase exit**；当前 batch 只允许
 把这些机制与 BOOT-1、STORE-1、RNG-1、IDENTITY-1、PKG-1 合成为同一个 raw
-BootGeneration / PM-first / SYSTEM roots 闭包。ABI-4、AUTH-1、WAIT-1、IPC-1、LIFE-1、
+BootGeneration / PM-first / SYSTEM roots 闭包。ABI-5、AUTH-1、WAIT-1、IPC-1、LIFE-1、
 MM-1、MM-2、PAGER-1、PAGER-2、DEV-1 保持 `ACTIVE`，仅表示它们尚需完成 C3 production
 binding、后续故障证据和 C7 旧路径删除；**不表示 C1/C2 phase 被重新打开**。CORE-1、
 P0-B、P0-C 只保留 `IMPLEMENTED` 证据，不构成第二条执行主线。任何新增 `ACTIVE`
@@ -98,9 +98,10 @@ production `formal-c3` 已经以不含 legacy PID/queue/watcher/ABI selector 的
 publication storage 实例化机制库中的唯一 runtime owner；该 owner 初始化后仍保持 Empty ledger、无 Live
 Process、无 Running Thread 并 fail closed。审计不得把这个**最终生产接线门**误写成当前立刻可执行的
 下一切片：真实 raw entry 必须先拥有完整十 root artifact、exact `BootServiceSetPolicyProfile`、由它重算的
-machine-policy digest、signed bundle 与 protected raw image；当前只形成 PM/MM/block/rng 四个 root，缺少
-raw-store、Entropy、Package Store、Identity、Credential 与 bootstrap assembler。ActiveBatch 的固定顺序是
-`raw-store format/client -> 其余 SYSTEM root artifacts -> 完整十 root policy/bundle/raw image -> formal-c3
+machine-policy digest、signed bundle 与 protected raw image；当前只有 PM/MM/block/rng/raw-store 五个
+v4/v2 source/artifact形态，目标v5/v3 generation-ready artifact仍为零，且缺少Entropy、Package Store、
+Identity、Credential与bootstrap assembler。ActiveBatch 的固定顺序是
+`ABI-5/RootImagePlan-v3硬切并重建既有五root -> 其余 SYSTEM root artifacts -> 完整十 root policy/bundle/raw image -> formal-c3
 原子接线`，不得用不完整 roster、host fixture 或静态 digest 越过这个构建闭包。
 
 最终接线必须在同一 runtime owner 上使用真实 SBH1 Bind/Frozen、resident backing/scrub、BootMonotonic 与
@@ -221,7 +222,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 ## 7. P1：formal ABI 与微内核主干
 
-### ABI-4 Native kernel ABI v4.1
+### ABI-5 Native kernel ABI v5.1
 
 - **Status**：`ACTIVE`
 - **Architecture**：`docs/architecture/kernel/faults-and-interrupts.md` §2.24 / D110。
@@ -232,7 +233,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   rustup stable 的 `riscv64gc-unknown-none-elf` release build 通过；kernel
   `entry.S` 的 ABI `.equ` 由 `global_asm const` 直接消费 Rust 常量，ELF `nm`
   当时实证revision=3、call=0/1/2、slot/generation=24；D127要求在开放production前原子重生为v4，
-  这份旧revision ELF证据不能作为ABI-4出口。CORE-1 已把实际 trap
+  这份旧revision ELF证据不能作为ABI-5出口。CORE-1 已把实际 trap
   runtime 切到 kernel-owned `TrapFrame`、per-Thread kernel stack 和独立 satp
   projection，并固定 integer-only `sstatus` 清洗。0/1/2 formal dispatcher 已接到
   production trap，并按 ProcessAbi 与冻结的旧 0–12 分流；但尚无 D114/C3 输入可
@@ -276,7 +277,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   BootMemoryHandoff同处exact MM root。control object在initial table中Prepared，D115联合MM Ready才
   激活并绑定registry/control epoch；不可Close/Restrict/transfer，MM death先Revoking。当前interface直接为
   v3：Project/Cancel/Observe/Acknowledge四项device-layout operation、machine-approved pinned DMA
-  publication与MM-selected ordinary bulk publication；它不授权普通map/protect、MMIO或物理地址。
+  publication与MM-selected non-DMA Endpoint bulk publication；它不授权普通map/protect、MMIO或物理地址。
   旧interface v1/v2、Native ABI v1–v3和旧BootGeneration均不保留decoder或兼容支路。
 - **Progress（2026-08-27，Native ABI v4.1 wire/type closure）**：Rust单一常量和formal kernel ELF
   assertion已原子推进到revision 4，`HandleType::MemoryControl=20`、四项operation/right、exact
@@ -286,6 +287,21 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   formal host/cross/ELF/debt门通过。该阶段本身尚无boot producer或active authority；其后机制与
   production dispatcher 切片已补齐，但 ordinary boot 仍不会产出可调用实例，不能把 route 存在误报为
   当前系统已经激活 MemoryControl。
+- **Decision（2026-08-29，D109 caller domain / Native ABI v5 hard cut）**：Entropy安全审计确认
+  `WorkspaceGeneration`在`LaunchAuthorityScope -> ExecutionContext`处被降格为WorkspaceId，received
+  Endpoint ObjectRef/Epoch也在`InvocationBinding -> ReceivedInvocationEnvelope`处丢失。二者都是所有
+  provider可能需要的kernel-sealed调用事实，不能做Entropy私有旁路。当前ABI-5任务的最终出口因此固定为
+  `KernelABIRevision=5 + ReceivedInvocationEnvelope v2`：ExecutionContext/BoundExecutionContext/
+  SealedCaller统一持有既有WorkspaceGeneration；56-byte ReceivedCallerIdentity把12..16改为nonzero
+  generation；envelope header在64..80加入Endpoint slot/generation/epoch，header/max变为192/400 bytes。
+  `BootRootLaunchSpec.workspace_generation`作为重复authority删除，scope只从`context.workspace`派生；
+  materializer/context/start equality都比较完整WorkspaceGeneration。`hash_sealed_caller`同步换域并纳入
+  generation，`DelegationChain root/delegated v2 -> v3`；直接编码BoundExecutionContext/StartFact的
+  BootRootObjectSet、BootMemoryObjectRegistry、BootCapacityJournal、BootRootMaterialization、
+  BootResidentRootSet、BootMmHandoffCommit、BootMmMemoryControl与BootMemoryImportOperation digest逐一换域。
+  v4/envelope-v1 decoder、target和所有正式Native root
+  package identity必须在同一切片删除/重生，不保留双轨。当前`native-abi-v4.1.md`在该实现切片完成前只记录
+  仓库现有wire；实现切片必须原子重命名/刷新为v5.1并更新全部引用。
 - **Progress（2026-08-27，SOSIHPL3/MemoryControl boot authority）**：InitialHandlePlan 已无兼容分支
   推进到`SOSIHPL3`，`source_kind=9`只接受MemoryControl v3完整rights、nonzero budget和零resource/source/
   delegation/units；semantic verifier要求全bundle恰好一个、非PM、machine policy批准并与唯一
@@ -308,7 +324,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   Cancel/Observe/Acknowledge各消耗1 unit。Observe从lifecycle generational slot返回canonical
   `DeviceReserved|Prepared|DeviceLive|DeviceClosing|Released`，不接受MM自报attachment/mapping事实。host
   状态/权限/过期/预算/重放 host 证据及 cross/ELF/debt 门已闭合；legacy boot因ledger不进入Active仍不可达，
-  未增加synthetic control或测试激活旁路。D127/ABI-4继续保持`ACTIVE`，随后补齐Revoking后的pager/device/layout
+  未增加synthetic control或测试激活旁路。D127/ABI-5继续保持`ACTIVE`，随后补齐Revoking后的pager/device/layout
   receipts与Retired/finalize gate，以及materializer-aware的“PM在MM Started但未Ready时死亡”整图teardown；
   这些完成前不得把generic D90、role check、普通Close或直接函数调用当兼容桥。
 - **Architecture correction（2026-08-28，D127 DMA runtime policy ownership）**：不再让op5在运行时回借
@@ -380,7 +396,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 ### CORE-1 Process、Thread 与 trap frame
 
 - **Status**：`IMPLEMENTED`
-- **Depends on**：ABI-4、P0-B。
+- **Depends on**：ABI-5、P0-B。
 - **Architecture**：`docs/architecture/kernel/process-thread-and-scheduling.md` §2.21.1–2、`docs/architecture/kernel/faults-and-interrupts.md` §2.24.7 / D100/D110。
 - **Progress (2026-08-20)**：第一轮纵向切换已经完成。
   - `Process` 只保留 `Live/Vacant/Retired`、地址空间 satp、迁移期 IPC queue/watcher、
@@ -567,7 +583,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     return重算并constant-time核对。mapping commit后execution lease继续作为move-only token留给outer gate。
     对抗性复核又识别出terminal执行投影缺口：publication仍只允许owner-current；return必须同时覆盖
     provider-current正常Reply、owner-current caller cancel与两侧inactive的deadline/provider-death/D90，且
-    三者共享同一mapping composite，禁止后台即时unmap旁路。M1每个Invocation最多一份ordinary bulk Buffer，
+    三者共享同一mapping composite，禁止后台即时unmap旁路。M1每个Invocation最多一份non-DMA Endpoint bulk Buffer，
     其余attachment仍走generic capability；bulk只允许有reply lifetime的Borrow，Move/Send/Delegate类拒绝。
     generic IPC现已完成机械拆分：Invoke/Send的全部fallible解析、policy、Invocation/audit/source容量、
     attachment reservation与FIFO/readiness重查形成move-only prepare token；token保存descriptor一次复制后从
@@ -631,7 +647,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     ExitOperation。host回归覆盖Endpoint关闭、单Invocation terminal、receipt三步和Frozen provider mapping
     return。下一slice是production fault/exit coordinator、scheduler rendezvous与wake delivery接线；完成前
     generic bulk provider-death及其它便利门继续fail closed。
-- **Depends on**：CORE-1、ABI-4。
+- **Depends on**：CORE-1、ABI-5。
 - **Architecture**：`docs/architecture/system-model/capability-model.md` §2.4、`docs/architecture/kernel/ipc.md` §2.16.3/6、`docs/architecture/kernel/time-and-entropy.md` §2.23.1 / D69/D70/D82/D83/D109。
 - **Goal**：每个 Process 建立 typed local handle table；内核绑定可信 `(UserId,WorkspaceId,PackageInstanceId,ProcessId)`，调用时生成不可由 payload 覆盖的 CallerContext。
 - **Mechanics**：slot generation、type/right check、Close/Restrict/Duplicate、Borrow/Move/Delegate/DelegateExact 原子 transfer、revoke epoch、deadline/budget ceiling、slot retirement。
@@ -1008,6 +1024,14 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   SYSTEM MM 真实 ResidentPage/PageAuthority、pager trap/endpoint 和 PM reclaim
   orchestration 尚未接入；旧 `create_process`/`exit_process` 仅冻结到 C7，不能
   作为另一套 formal runtime 或从 PID/镜像补写身份与初始 CAP。
+- **Architecture debt（2026-08-29，typed AddressSpace reclaim/scrub）**：对SystemSecret路径的
+  对抗审计确认，当前`record_reclaim_receipt(..., ReclaimDomain::AddressSpace)`仍允许raw enum代签，
+  resident `commit_release`只撤attachment而没有完成exact backing scrub/recycle。页authority会阻止缺
+  scrub receipt的generation复用，所以当前结果是隔离滞留而非跨owner复用，但Process可以先Completed，
+  不满足完整D90回收活性。必须以通用MM/resident teardown composite铸造typed receipt，绑定exact
+  Process/ExitOperation/AddressSpace generation/page set/scrub digest；scrub失败保持不可映射、不可复用并
+  exact-idempotent重试，receipt前不得记录AddressSpace reclaimed。该切片服务所有地址空间，不增加
+  Entropy/Credential私有reclaim状态机，并是二者production reachability的前置门。
 - **Depends on**：AUTH-1、WAIT-1、IPC-1。
 - **Architecture**：`docs/architecture/execution/startup-and-exit.md` §2.17、§2.18.3–4，`docs/architecture/kernel/process-thread-and-scheduling.md` §2.21.2，`docs/architecture/kernel/faults-and-interrupts.md` §2.24.4–5 / D90/D92/D100/D110/D113。
 - **Goal**：实现 Draft/Prepared/Live/ExitPending/Reclaiming/Finalizing/Completed；scoped LaunchAuthority、typed linear StartPermit、InitialLayoutSeal/InitialThreadPlan、InitialHandleTable Move/Delegate staging、Process+AddressSpace+初始 Thread 原子 StartCommit、StartFact digest、lifecycle attachment gate、TerminationFact、reclaim receipt、FinalizePermit、CompletionRecord。
@@ -1899,8 +1923,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   page-table/VA 或任何 authority。raw reader/source lease/selector、最终随机 placement 后的 resident/
   PTE/handle 全量 reservation、root materializer、local generation/object mint 与 PM-only
   atomic publication 尚未完成，因而 BOOT-1 仍为 `ACTIVE`。
-- **Progress（2026-08-26，EntryContract/StartupData root-plan v2）**：未激活的
-  `RootImagePlan v1` 已直接由 `SOSRIMG2` 取代，不保留旧 decoder。header tail 固定 exact
+- **Progress（2026-08-26，EntryContract/StartupData root-plan v2，历史状态）**：当时未激活的
+  `RootImagePlan v1`由`SOSRIMG2`取代；2026-08-29的SystemSecret裁决又以v3/magic3取代v2，
+  实现切片只保留v3 decoder。v2当时的header tail固定exact
   StartupData mapping/offset/bytes 与 headless `NoEnvironment`；root artifact builder 把 canonical
   `SOSSTRT1` StartupData 作为 signed RootImageBytes 中的独立 RO+NX sealed page。共享 authority-free
   decoder 固定 128-byte header、64KiB/256 argv ceilings、nonzero EntryContractId 与 EnvBlock reference
@@ -2480,7 +2505,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 - **Progress（2026-08-27，MM bootstrap wire/window consumer cutover）**：Native ABI、shared decoder、
   runtime typed wrapper与SYSTEM MM artifact已直接切到唯一`ImportWindowDescribe(1)`；旧
   `SnapshotDescribe/SnapshotRead` operation 2、kernel per-chunk read seam、三-word collector与
-  286,736-byte serialized staging BSS已删除，不保留decoder/fallback。当前v3 closed-world ceiling由
+  286,736-byte serialized staging BSS已删除，不保留decoder/fallback。该历史v3阶段的closed-world ceiling由
   `24 + 16*(3+16) + 128*(3+52) + 1024*(3+24)`唯一计算为35,016 words / 280,128 bytes，
   只作为window/parser profile边界。MM现在只借用kernel描述的page-aligned exact window，先检查
   profile byte ceiling/schema/range再运行canonical stream verifier；不得拿借用view发布Ready。MM failure wire已
@@ -2577,7 +2602,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   只持move-only lease；每slot保存Acquire/Initialize/terminal与一条rejection tombstone，operation id全session
   单调，同id异digest Conflict，generation复用后旧operation Stale。生产data plane已完成exact 4KiB GPA派生、
   HS-owned zero/copy/scrub、transport scratch tail/digest校验后必擦除、semantic bundle/root/plan/image digest与
-  source range重算、import v2 header/actual counts/binding/AddressSpace/transfer aggregate三方核对；sealed content
+  source range重算、当时的import v2 header/actual counts/binding/AddressSpace/transfer aggregate三方核对；sealed content
   与whole-window seal以各自operation id作为epoch，不新增计数authority。authority-free scratch/content digest
   算法和failure reason已写入versioned wire spec；host隔离harness覆盖exact retry、同id冲突、一次content拒绝后
   纠正、scrub/abort、代际Stale、transport Seal及authenticated semantic copy/zero，RISC-V production tests
@@ -2761,7 +2786,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   authoritative且不依赖transport projection的memory事实；window seed/projection进入InitialLayoutSeal v5；
   StartCommit再由Armed handoff fact追加绑定完整执行/table/handoff身份。不得预留sequence、启动后改写sealed
   页或把late fact重新塞回stream。
-- **Progress（2026-08-27，pre-seal substrate与Ready closure）**：shared storage interface已直接推进到
+- **Progress（2026-08-27，pre-seal substrate与Ready closure，历史v3阶段）**：shared storage interface已直接推进到
   `SOSMMI3`/revision 3：header/root/object/page分别为24/16/52/24 words，record prefix固定3 words，旧revision
   不保留decoder。`BootRootMaterializer`现从当前registry/layout/resident facts同步生成canonical bytes，逐页写入
   与semantic resident完全分型的transport backing，tail-zero后整窗seal；boot layout使用同一
@@ -2778,7 +2803,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   AddressSpace恰有一个`LayoutWindow=[start,end)`：assembler/BootGeneration policy选择，boot layout plan与
   `InitialLayoutSeal v5`保存，seal gate验证全部初始mapping及guard在界内，kernel对每次runtime projection
   再做同一机械边界检查。它不是mapping、capability或独立device aperture；MM仍在同一
-  `VirtualLayoutRegistry`中管理所有空洞。SYSTEM MM import storage直接推进`SOSMMI3`/revision 3，root record
+  `VirtualLayoutRegistry`中管理所有空洞。该历史阶段SYSTEM MM import storage推进`SOSMMI3`/revision 3，root record
   增加layout generation与窗口并与每条object mapping交叉验证，不保留v2 decoder；closed-world ceiling随之
   变为35,016 words / 280,128 bytes。
 - **Progress（2026-08-27，SYSTEM MM initial layout registry）**：SYSTEM MM Candidate现在为每个root保存
@@ -2993,19 +3018,19 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   packaging/system-services与两个VirtIO core回归均通过。该artifact仍不可达：其余六root、完整十root
   profile、machine-policy digest、signed bundle/raw image与formal trap route必须一次切换，当前不允许以
   rng单root旁路声称C3 production进度。
-- **Decision（2026-08-28，SystemMemory/mm-v4.1与ordinary bulk profile）**：尚未production-reachable的
+- **Decision（2026-08-28，SystemMemory/mm-v4.1与non-DMA Endpoint bulk profile）**：尚未production-reachable的
   `mm-v3.1 + SOSMMDRV/v1`直接由`mm-v4.1 + SOSMMPRO/v1`取代，不保留selector、InterfaceId、decoder或package
   兼容分支。前三项device-layout/DMA operation保持语义，append operation 4
   `AcquireBulkBufferWindow(request_id,BulkBufferProfileKey)`；它从
   `MachineBulkBufferWindowProfile`重建owner完整ZeroedPrivate mapping、exact Endpoint client/provider、
   fixed ReadBorrowed/WriteTransferred、page/byte/grant ceiling，并返回普通Buffer，绝不产生pin、Device
-  attachment或BindDma right。DMA与ordinary bulk仍为两类profile；raw-store的block读/写必须是两条不同
+  attachment或BindDma right。DMA与non-DMA Endpoint bulk仍为两类profile；raw-store的block读/写必须是两条不同
   mapping/profile。该裁决不新增HandleType、VolumeHandle、Buffer服务或boot临时Buffer源。当前权威文档
   已更新，shared/runtime/MM/machine producer/kernel composite尚未改名/实现，债务必须以一个closed-world
   原子切片归零后才可进入raw-store root。
 - **Progress（2026-08-28，SystemMemory/mm-v4.1 schema与boot语义门）**：旧代码名、selector、InterfaceId与
   operation set已整提交形态切到`mm-v4.1 + SOSMMPRO/v1`；ReadyContract和machine Endpoint policy绑定四项
-  direct Start，shared/runtime typed request/reply严格区分DMA与ordinary bulk success。MemoryControl直接
+  direct Start，shared/runtime typed request/reply严格区分DMA与non-DMA Endpoint bulk success。MemoryControl直接
   推进为v3/六项rights并新增六字descriptor的op6；SYSTEM MM仍是唯一provider placement owner，调用应用只
   提交profile key。`BootServiceSetPolicy v5`现纳入canonical `MachineBulkBufferWindowProfile`，语义门验证
   owner完整RW+NX ZeroedPrivate mapping、与DMA/其它bulk不重叠、exact非SystemMemory Endpoint client及
@@ -3026,7 +3051,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   layout中的generation-local reservation/idempotence ledger和MemoryControl op6 composite。
   同时纠正旧文字：op6 provisioning只发布latent provider MappingRecord reservation与Buffer，不能提前安装
   provider PTE；owner限权与provider PTE只在后续Endpoint invocation custody事务内原子生效，否则会绕过IPC授权。
-- **Progress（2026-08-28，ordinary bulk provider reservation ledger）**：SYSTEM MM没有新增第二套allocator；
+- **Progress（2026-08-28，non-DMA Endpoint bulk provider reservation ledger）**：SYSTEM MM没有新增第二套allocator；
   Device与BulkBuffer直接共用generation-local 32-slot `VirtualLayoutReservationId` namespace。record显式固定
   purpose，owner root持有request high-water，bulk `Shared` range与双侧一页guard登记在sealed profile指定的
   provider layout；同request换operation/profile/identity/shape全部stale。状态只允许
@@ -3050,7 +3075,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   MappingId分域、latent record拒绝premapped provider和request恢复。公开op6仍不开放：下一门是把production
   Endpoint、resident、lifecycle、Buffer、MemoryControl owner以一个短生命aggregate接入formal trap，再让MM
   op4从`Unavailable`切到同一闭环；不得新增bridge、第二dispatcher或兼容路径。
-- **Architecture correction（2026-08-28，ordinary bulk runtime policy ownership）**：审阅production aggregate
+- **Architecture correction（2026-08-28，non-DMA Endpoint bulk runtime policy ownership）**：审阅production aggregate
   后确认其中不存在且不应新增长期`BootRootPolicy` resolver；上一条“runtime内既有policy”的前提错误。完整已
   验证`MachineBulkBufferWindowProfile`只在source lease期由materialization source持有，因此现有
   MemoryControl Prepared journal必须在materializer retirement前接收完整typed profile、owner root的
@@ -3058,7 +3083,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   并激活后，MemoryControl成为这些规范化不可变事实的唯一受信运行期所有者；MM registry仍是不受信投影。
   op6据此删除运行期`BootRootPolicy`参数。该修正不新增对象、store、bridge或ABI实体；完成journal修正、
   production trap联合借用和SYSTEM MM恢复闭环前，公开AcquireBulk继续fail closed。
-- **Progress（2026-08-28，ordinary bulk production route）**：上一条修正已经完成。MemoryControl journal现
+- **Progress（2026-08-28，non-DMA Endpoint bulk production route）**：上一条修正已经完成。MemoryControl journal现
   保存完整typed profile、每root policy-set digest与exact initial Endpoint ObjectRef；Ready按root复算完整集合，
   缺项或字段/digest漂移不能激活。formal trap只经唯一`ProductionRuntimeAuthority`联合借用Lifecycle、
   Endpoint/Wait、resident、Buffer与MemoryControl进入op6，不新增公开dispatcher或policy store。SYSTEM MM op4
@@ -3974,8 +3999,43 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 - **Status**：`ACTIVE`
 - **Depends on**：IPC-1、AUTH-1、BOOT-1、DEV-1。
 - **Goal**：实现 single logical authority、approved source ingest、Unseeded/DegradedNoEntropy/CryptoReady/ReseedRequired、non-idempotent RandomFill 与 Native/WASI adapter；M1 必须把授权 virtio-rng driver 接成首个 approved source并执行有界 source-health policy，使首用户 enrollment/credential rotation 可在 CryptoReady 下完成。无 source 仍允许不需要安全随机的 recovery/base mechanisms 运行，但不得用固定 seed、时钟或 PID 降级 enrollment。
-- **Required gates**：T1–T6；无 source、卡死/常量/重放 source、CryptoReady 前 enrollment 拒绝、reply丢失、provider crash fresh reseed、clone/rollback不复制流、request flood、VERIFY deterministic provider与NORMAL隔离。
+- **Required gates**：T1–T6；无 source、卡死/常量/重放 source、CryptoReady 前 enrollment 拒绝、reply丢失、source epoch/gap fresh state rebuild、source provider death同一BootGeneration不可恢复且下一BootGeneration fresh seed、clone/rollback不复制流、request flood、VERIFY deterministic provider与NORMAL隔离。
 - **M1 boundary**：实现 service state、受控 virtio-rng source、Native consumer 与 Identity/Credential enrollment；WASI adapter 随 WASM-1 验收，不作为 M1 门。
+- **Architecture**：[`time-and-entropy.md`](../architecture/kernel/time-and-entropy.md) §2.23 / D109；
+  exact业务wire与定量profile为
+  [`RandomInterface v1.1`](../interfaces/service-protocols/random-interface-v1.1.md)。
+- **Decision（2026-08-29，RandomInterface/DRBG/secret-memory 定稿）**：production固定
+  HMAC_DRBG-SHA-256/256-bit strength，两个连续4096-byte approved batch完成首seed；64KiB请求，
+  65,536次Generate/64MiB/600秒/clock epoch任一先到即hard reseed，queue 16、per-origin 1、QEMU
+  Random/source call ceiling分别250ms/100ms，service-owned首次seed/source-gap attempt为400ms，Random CPU
+  ceiling 50ms，4KiB为operation budget unit。RandomFill不在Unseeded/Degraded内现场串行seed。
+  source profile固定为machine-sealed `VirtioRngConditionedV1=1`；source epoch/gap以两批重新Instantiate并
+  保持OutputSequence单调，同健康epoch普通reseed为一批。conditioned-source screen保留最近八项digest，
+  只检测sequence、短周期重复与明显卡死，不宣称SP800-90B验证；
+  VERIFY deterministic provider为独立package/assembly且无production signing/enrollment capability。
+  RandomFill只接受offset 0、exact page-rounded、预先全窗清零的dedicated
+  `WriteTransferred Buffer + invocation Borrow(Read|Write)`，non-idempotent且reply
+  丢失不得重放；operation policy新增closed
+  `RestoreOnProviderReplyElseRevoke` disposition，Published后的non-Reply terminal不恢复owner。
+  InvocationPolicyRuleProfile保持304 bytes，以byte 11编码`NoBulk=0/ReturnOnAnyTerminal=1/
+  RestoreOnProviderReplyElseRevoke=2`、bytes12..15为零，并无兼容提升PolicySet/InvocationGrant domain到v2；
+  non-NoBulk规则的唯一Buffer policy必须exact Borrow，Return允许ReadBorrowed/WriteTransferred，Restore只允许
+  WriteTransferred。disposition进入InvocationPolicyDecision、v2 grant中maximum delegation depth之后且在
+  PolicySetDigest之前，并在attachment Prepare写入linear custody journal；publication只推进相位，
+  Published后的所有terminal path只读该值。
+  RootImagePlan无兼容升v3并显式携带`MemorySecurityClass`；SystemSecret贯穿
+  mapping/resident/MM/import/digest与snapshot/bulk/DMA/export gates，不新增重复machine profile。
+  `LayoutMappingSet v6`在canonical MappingRecord编码class；`SOSMMI5`的object payload word46编码class，
+  整个u64只允许0/1且其余保留word仍为零；`ResidentPageClaims`加入class，private integrity domain无兼容升
+  `ScriptOS ResidentPageHandle v2`；materializer先mint并封存class，SOSMMI writer后序列化，MM只构造candidate
+  并在Ready/import与既有resident逐页全等核对。BootRootPolicy在全部plan/StartupDataHeader/handle/Endpoint
+  graph与DMA/non-DMA Endpoint bulk slices解析后、任何blueprint/source projection发布前，以一次
+  authority-free联合门验证EntryContract和NORMAL exact-one Random/Source graph及Entropy exact tuple。
+  Entropy source scratch只有一条对exact rng provider的machine-approved WriteTransferred例外。
+- **Implementation boundary（2026-08-29）**：先独立完成ABI v5身份链；再做shared RandomInterface codec/
+  runtime wrapper；再做无权威no_std DRBG/health core；最后才做Entropy ELF/五槽handle plan/secret mapping/
+  Ready contract。当前generic D90 AddressSpace reclaim仍可由raw enum receipt代签且没有exact逐页scrub/
+  recycle receipt，必须另以通用D90切片清零；class传播、codec或artifact可构建均不能冒充production Ready。
 
 ### IDENTITY-1 本机用户、凭据、认证与单 workspace admission
 
@@ -4005,7 +4065,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 ### NATIVE-1 ScriptOS Native ELF、NativeLoadPlan 与 Rust custom target
 
 - **Status**：`TODO`
-- **Depends on**：ABI-4、MM-2、PKG-1、ASM-1、LIFE-1。
+- **Depends on**：ABI-5、MM-2、PKG-1、ASM-1、LIFE-1。
 - **Goal**：提供 Rust custom target、linker policy、CRT/`_start`、panic/allocator、StartupData/EnvBlock parser、最小 libOS 和 package builder；输出真实 `ET_DYN` PIE/PIC、`NT_SOS_ABI/IMPORTS`、content/runtime-semantic PackageRevision inputs与detached signed BuildProvenanceAttestation，先跑通 single-member LoadPlan，再以真实 `/deps` 多 ELF corpus 完成 edge-bound eager relocation、GOT/PLT、TLS/RELRO；StartCommit 前 exact ABI/InitialThreadPlan 核对。
 - **Required gates**：T1–T5；hello/coreutils 由 SDK 从零构建、malformed ELF corpus、segment/relocation overflow、ASLR 多次启动、W^X/text relocation、unknown note、dependency/version/symbol mismatch、两个版本并存、至少一个超出纯 `R_RISCV_RELATIVE` 的真实依赖调用、old kernel revision拒绝、无 runtime path/SONAME 搜索。
 - **Deletes**：`--oformat=binary` flat app、固定 VA image、PM copy image、QEMU loader app source。

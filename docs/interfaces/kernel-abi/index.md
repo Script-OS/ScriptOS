@@ -1,6 +1,8 @@
 # kernel ABI
 
-> 状态：VU v4.1 定量规格 = [`native-abi-v4.1.md`](native-abi-v4.1.md)（原 `docs/NATIVE-ABI.md`，单一事实来源）；
+> 状态：仓库当前VU v4.1逐字规格 = [`native-abi-v4.1.md`](native-abi-v4.1.md)；D109已冻结下一
+> 原子切片为无兼容Native ABI v5.1 / Receive envelope v2，完成时本文件与全部链接一起切换，不保留
+> v4 decoder或并行规格。v5完成前RandomInterface不得production-reachable。
 > HiveBase 第一次进入 SoS kernel 的独立机器契约 =
 > [`kernel-bootstrap-abi-v1.1.md`](kernel-bootstrap-abi-v1.1.md)。二者不是同一 revision domain，
 > 不保留旧 VU ABI 或 QEMU loader 兼容路径。

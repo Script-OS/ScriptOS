@@ -182,14 +182,22 @@ authority 只能派生 `User`，BootServiceSet authority 只能派生与自身 e
 都保存这个 typed subject，provider 不得把 `BootRoot` 强转成 UserId 后复用用户策略。
 
 这里的 `PackageInstanceId` 也不是机器全局裸编号。安全域是
-`(ExecutionSubject, WorkspaceId, PackageInstanceId)`：boot materializer 在已经占住 exact
+`(ExecutionSubject, WorkspaceGeneration, PackageInstanceId)`：boot materializer 在已经占住 exact
 Process 槽之后，按 canonical root 顺序从 1 开始做 generation-local 单调分配，并立即把它
 绑定到 exact `BootRoot` subject、SYSTEM workspace、reserved Process 与
-`root_input_digest`。因此它既不能由 root index/role 的磁盘整数冒充，也不需要把一份机器级
+`root_input_digest`。StartPrepare不得在`ExecutionContext -> BoundExecutionContext -> StartFact ->
+SealedCaller`链上把它降格为WorkspaceId；只需要计费归属的代码必须显式投影
+`WorkspaceGeneration.workspace`。因此它既不能由 root index/role 的磁盘整数冒充，也不需要把一份机器级
 PackageInstance 高水位移交给 runtime assembler。普通 workspace 在自己的 subject/workspace
 域中独立分配；任何只保存裸 `PackageInstanceId` 的授权接口都属于不完整身份。
 
-Boot root 的 `root_input_digest` 当前使用 `ScriptOS BootRootInput v3\0`，除四类 signed object、
+Native ABI v5切片必须删除`BootRootLaunchSpec.workspace_generation`：它与已经携带
+`WorkspaceGeneration`的`BoundExecutionContext`重复且可能分歧。boot launch scope只能从
+`spec.context.workspace`唯一派生；`validate_context`必须把signed ExecutionContext plan中的
+`workspace_id + workspace_generation`与BoundExecutionContext逐字段全等比较，所有materializer、ledger、
+handoff与StartFact equality gate同样不得再投影为裸WorkspaceId。
+
+Boot root 的 `root_input_digest` 当前使用 `ScriptOS BootRootInput v5\0`，除四类 signed object、
 package、StartAfter 和 deadline 外还显式绑定 machine-policy-approved EntryContractId。
 RootImageBytesDigest 本已间接覆盖 StartupData bytes；显式字段用于 source lease 释放后的审计和
 启动 profile 核对，不产生第二份 authority。
@@ -197,7 +205,7 @@ RootImageBytesDigest 本已间接覆盖 StartupData bytes；显式字段用于 s
 canonical BLAKE3-256 输入不编码 host struct padding：
 
 ```text
-domain                         "ScriptOS BootRootInput v3\0"
+domain                         "ScriptOS BootRootInput v5\0"
 root_index                     u32 LE
 root_role_id                   u64 LE
 direct_dependency_mask         u16 LE
@@ -208,6 +216,10 @@ root_image_bytes_digest        [u8; 32]
 package_revision_digest        [u8; 32]
 entry_contract_id              [u8; 16]
 launch_timeout_ticks           u64 LE
+driver_dma_window_count        u32 LE
+driver_dma_window_policy_digest [u8; 32]
+bulk_buffer_window_count       u32 LE
+bulk_buffer_window_policy_digest [u8; 32]
 ```
 
 mapping/page/handle actual counts 由后续 materialization receipt 绑定，不重复塞入 root input；
@@ -288,7 +300,7 @@ record 按 `MappingId` 升序 canonical 编码，bounded 存储槽位/装入顺�
 kernel 在 seal gate 对已安装 record 集合自行重算并比较，不接受 MM/assembler 自报一个
 与页表事实不符的 digest。旧单 guard/整栈预映射 digest 不能被新 generation 解释。
 `MappingPopulation`作为完整runtime record词汇还包含`CustodyLatent`，但InitialLayoutSeal必须拒绝它；
-该值只表示SYSTEM MM已经登记ordinary bulk provider range、尚无provider PTE，真正PTE只能由后续exact
+该值只表示SYSTEM MM已经登记non-DMA Endpoint bulk provider range、尚无provider PTE，真正PTE只能由后续exact
 Endpoint invocation custody提交。普通/initial MappingId严格小于`2^32`，runtime projection MappingId则
 精确等于generation非零的`VirtualLayoutReservationId.raw()`并位于上半域，两个来源不能碰撞或另设allocator。
 每条 record 的 exact MemoryObject generation/object-page base、kind/share、
@@ -307,7 +319,9 @@ MappingId/offset/bytes、可选 Env MappingId、可选SYSTEM MM boot-import tran
 或 env mapping 也会改变启动审计身份。当前实现的域为
 `ScriptOS InitialLayoutSeal v5\0`；它已显式编码 InitialPagerMode、StartupData range、LayoutWindow，并用presence
 discriminant绑定import projection的generation/role/GVA/exact bytes/schema/source lease epoch/source seal
-epoch/transfer digest。MappingSet v5 已编码 typed ChargeOwner。旧v2/v3不保留decoder。后续把
+epoch/transfer digest。当前MappingSet v5已编码typed ChargeOwner；SystemSecret切片硬切MappingSet v6并
+加入class，InitialLayoutSeal本身仍只封装opaque MappingSetDigest，canonical字段不变，故保持v5。旧v2/v3
+不保留decoder。后续把
 NativeLoadPlanDigest 接入 seal 时必须再次推进域版本；不得静默改变 v5 字节解释，
 也不得让 `BootWired` 伪造一个 Endpoint/Process handle 来满足旧布局。seal gate还必须证明每条初始
 mapping及双侧guard完全位于LayoutWindow；运行期`MemoryControl` projection也不得越界。
@@ -760,6 +774,18 @@ root 执行 `now.ticks.checked_add(timeout)`；任一溢出或 producer 失败�
 `BootReserved -> Prepared` mutation 以前。生成的绝对 deadline 进入 root-specific
 LaunchAuthority，后续 StartCommit 继续走普通 authority generation、revocation、ClockEpoch、
 deadline 与 ABI/class 重查，不设置无限期限，也不增加 bootstrap 跳过检查的分支。
+
+RootImagePlan的root-local策略不再允许在handle/provider graph尚未解析时先调用旧
+`allows_image_plan(header, startup)`。semantic verifier必须先解析全部root的完整
+`RootImagePlanView`、经`validate_image_bytes`得到的exact `StartupDataHeader`、`InitialHandlePlanView`、
+resolved Endpoint graph以及每root DMA/non-DMA Endpoint bulk slices，再在任何`BootRootBlueprint`或
+materialization source projection发布前执行一次authority-free联合门。它继续逐root将startup
+revision/NoEnvironment/EntryContractId与MachineBootRootProfile exact compare。NORMAL C3 graph必须有且
+仅有一个`SOSRANDM` provider，同一root必须恰有一个direct/nondelegated `SOSENTSR` client指向canonical
+rng provider；任意孤立、缺失或重复的SOSRANDM/SOSENTSR都整代拒绝。联合门再检查该root的
+SystemSecret/Ordinary mapping tuple与唯一transfer例外；kernel不硬编码role/index，VERIFY deterministic
+provider使用另一test BootGeneration/profile，policy也不产生新的长期authority。任一root失败都使整个
+semantic result不可见。
 
 初始 handle 采用相同的“验证一次、按 exact 事实物化”的原则。semantic verifier 在受保护
 source transaction 内为每条完整 signed `InitialHandleIntent` 生成 machine-approved grant

@@ -60,7 +60,7 @@ multi-range，resource-only QEMU 已证明 512MiB/1GiB 的旧边界以上 frame 
    `REGION_*` 或静默容量 ceiling 都是迁移债务。
 
 VS PTE 中的 resident page 引用不得成为另一份所有权表。内核唯一
-`ResidentPageAuthority` 保存 backing identity/source 与 exact
+`ResidentPageAuthority` 保存 backing identity/source、`MemorySecurityClass` 与 exact
 `(AddressSpace generation, MappingId/epoch, GVA, ChargeOwner)` attachment；
 `ResidentPageHandle` 只是带 page generation、authorization epoch 和 kernel-private integrity tag 的短期
 install authorization。页必须在 PTE/TLB/attachment 全部闭合并取得 HiveBase exact

@@ -187,13 +187,19 @@ page generation、authorization epoch和authority integrity tag，不进入Nativ
 VU可构造bytes；服务侧若需继续某次materialization，只能使用kernel table中另行保存的typed operation/
 capability identity。以下事实只存在于内核唯一的live `ResidentPageAuthority` 中：
 
-- exact `(MemoryObjectId, object_page_index, ShareMode, SecurityScope, WorkspaceId)`；
+- exact `(MemoryObjectId, object_page_index, ShareMode, MemorySecurityClass, SecurityScope,
+  WorkspaceId)`；
 - `FreshExclusiveUninitialized | OwnedInitialized | VerifiedImmutable` source；
 - 由 HiveBase typed backing receipt 解析得到的受信任 GPA 与 backing operation；
 - private owner，以及每个 PTE 的 exact lifecycle attachment。
 
 integrity tag以boot-bound、domain-separated kernel key绑定全部claims、slot、page generation与
-authorization epoch，但它只是内部错配检测，不是依赖随机秘密的公共bearer认证。真正授权来自private
+authorization epoch。SystemSecret切片将该exact domain无兼容推进为
+`ScriptOS ResidentPageHandle v2\0`，canonical顺序固定为slot、page generation、authorization epoch、
+MemoryObject slot/generation、object page index、share mode、MemorySecurityClass、SecurityScope、
+WorkspaceId、source；class紧随share编码一枚closed `u8`。mint、install、resolve、attachment、release和
+scrub每一步都必须让resident claim与对应MappingRecord及MemoryObject的class全等，不能在页脱离原mapping
+后按Ordinary解释。integrity tag只是内部错配检测，不是依赖随机秘密的公共bearer认证。真正授权来自private
 constructor、唯一live authority lookup与generational state；无安全熵时本地handle安全性不下降。未来若
 需要跨Native/IPC边界传递，只能包装成普通typed generational handle并由接收方HandleTable解析，不能序列化
 该内部结构或把tag升级成自证token。MM不能修改对象页、workspace、share/source或安全域来获得另一张有效
@@ -343,8 +349,9 @@ adapter一次内容拒绝后可以用更高operation纠正，第二条不同的�
 semantic Initialize不接受SoS提供的内容指针：HiveBase每次从仍live source lease重算完整bundle digest，解析
 root与RootImagePlan，重算plan/image object digest，再由mapping kind、page index机械得到zero/copy policy、
 exact source offset与source bytes。transport Acquire固定page index对应的stream offset/bytes；Initialize不得
-改写这两个字段。Seal从resident page 0重读import v2 header，核对generation/source epoch/bundle、actual
-root/object/resident counts与logical bytes，按同一binding和AddressSpace唯一收齐全部页并重算aggregate。成功
+改写这两个字段。Seal从resident page 0重读当前`SOSMMI4` header，核对generation/source epoch/bundle、
+actual root/object/resident/bulk-profile counts与logical bytes，按同一binding和AddressSpace唯一收齐全部页
+并重算aggregate。目标SystemSecret切片会把它无兼容替换为`SOSMMI5`；不能再引用早期import v2。成功
 的sealed content与whole-window seal直接以各自operation id作为seal epoch，不再增加第二个epoch authority。
 
 失败顺序是安全契约：acquire 后、resident bind 前的拒绝必须由 exact `AbortAcquire` 清零并关闭旧
@@ -371,7 +378,8 @@ gateway可用描述为NORMAL已可用。
 
 启动期也不得绕过同一边界。InitialLayout 的 `MappingRecord` 必须固定 exact
 MemoryObject generation/object-page base、kind/share、SecurityScope、WorkspaceId 与
-ChargeOwner；这些字段连同权限、population 和 guard 进入 `LayoutMappingSet v5`
+ChargeOwner；这些字段连同权限、population、guard与目标`MemorySecurityClass`进入
+`LayoutMappingSet v6`
 canonical digest。`KernelMappingView` 只能从该 record 机械投影，不能由 assembler
 另填一份 claims。Building page prepare 根据 authority 的 live source 自行选择
 fresh-zero 或 existing 路径，并复用 fault install 的 MAC/epoch/claims gate；它不伪造
@@ -669,7 +677,7 @@ success shape 或 Close 失败，MM request adapter 必须停止推进该请求�
 
 boot SYSTEM root到SYSTEM MM的policy-keyed memory projection使用同一个Endpoint interface，而不是调用
 MemoryControl、提交AddressSpaceId或复用普通heap/pager operation。device layout、boot-resident DMA与
-Endpoint-bound ordinary bulk Buffer仍是三类分型对象；共用Endpoint只表示它们由同一MM identity/policy
+Endpoint-bound non-DMA bulk Buffer仍是三类分型对象；共用Endpoint只表示它们由同一MM identity/policy
 ledger解析，不把reservation、pin和bulk custody合成同一生命周期：
 
 ```text
@@ -799,6 +807,9 @@ Buffer operation budget/deadline。owner mapping必须整页、RW+NX、无source
 profile完整覆盖；Endpoint client必须指向StartAfter ancestry中的唯一provider。caller不能提交provider、
 GVA、page list、access mode或workspace。target slot是进程sealed HandleTable中的本地身份，不是
 InitialHandlePlan record ordinal；handle intent可以稀疏占槽，任何把ordinal当slot的实现都必须拒绝。
+“non-DMA”只描述数据面类型，不等于`MemorySecurityClass::Ordinary`：通用profile必须拒绝SystemSecret；
+唯一例外是boot联合语义门批准的Entropy source scratch，它必须全等匹配exact SOSENTSR client、canonical
+rng provider、direct/nondelegated WriteTransferred与唯一一页SystemSecret mapping。
 
 MM从active import registry解析owner Process/AddressSpace/MappingRecord与client Endpoint，再从live
 provider Process/AddressSpace选择随机runtime projection，建立同一MemoryObject window的exact provider
@@ -817,7 +828,7 @@ mapping或滚动deadline。一个profile只铸造一个Buffer；需要双向协�
 运行时改mode。
 
 这项扩展不新增HandleType、Buffer服务、Volume对象或InitialHandleSourceKind。它复用既有Buffer、SYSTEM
-MM、Endpoint与bulk custody机制，但为DMA和ordinary bulk保留不同profile/operation/rights，从类型上阻止
+MM、Endpoint与bulk custody机制，但为DMA和non-DMA Endpoint bulk保留不同profile/operation/rights，从类型上阻止
 raw-store Buffer被拿去BindDma，也阻止driver DMA pool被当作跨服务数据面。
 
 **迁移事实（2026-08-28，已由mm-v4.1/SystemMemory裁决取代）**：artifact、shared wire、runtime client、
@@ -877,15 +888,15 @@ interface/resource全等及传递StartAfter ancestry。任一漂移都在residen
 generation。
 
 验证后的`BootRootBlueprint`不复制整份machine profile：它只保存profile count与
-`ScriptOS DriverDmaWindowPolicy v1`集合digest，并把它与ordinary bulk profile的count/
-`ScriptOS BulkBufferWindowPolicy v1` digest共同纳入`BootRootInput v5`。ordinary bulk的完整typed profile
+`ScriptOS DriverDmaWindowPolicy v1`集合digest，并把它与non-DMA Endpoint bulk profile的count/
+`ScriptOS BulkBufferWindowPolicy v1` digest共同纳入`BootRootInput v5`。non-DMA Endpoint bulk的完整typed profile
 只在source lease仍存活的materialization source中短暂存在；materializer把它与owner root的policy-set
 digest及exact initial Endpoint ObjectRef一次移交现有`MemoryControl` Prepared journal。Ready预检按root
 重建canonical profile集合并复算blueprint digest，提交后journal成为唯一受信运行期策略所有者，随后
 materializer retirement擦除source副本。op6直接从Active journal按key解析profile，不接受调用者、SYSTEM MM
 registry、磁盘bundle或普通IPC重新呈示profile bytes，也不要求production aggregate再持有一个
 `BootRootPolicy`。这既避免blueprint膨胀，也避免建立第二个可漂移的runtime policy store。driver DMA profile
-的后续production接线仍按其独立op5门处理，不能借ordinary bulk journal旁路。
+的后续production接线仍按其独立op5门处理，不能借non-DMA Endpoint bulk journal旁路。
 
 这仍不等于driver生产可达：完整十root `BootServiceSetPolicyProfile`尚缺其余真实root artifact与driver
 client intents，因而上述MM片段尚未进入唯一machine-policy digest、signed bundle和raw image。每个授权driver
@@ -919,7 +930,7 @@ reservation/Process/profile key只是选择器。Observe无副作用返回projec
 使Map/Unmap回复丢失可以按同一identity reconcile，而不另取reservation。具体wire见Native ABI v4.1；
 boot source kind属于独立storage revision，不能与HandleType数值互换。
 
-第六项是ordinary bulk的唯一kernel执行面，也不是让kernel代替MM选址。SYSTEM MM先从sealed
+第六项是non-DMA Endpoint bulk的唯一kernel执行面，也不是让kernel代替MM选址。SYSTEM MM先从sealed
 `MachineBulkBufferWindowProfile`和active import registry解析owner mapping、InitialHandlePlan中的exact
 Endpoint client及唯一provider，再在provider LayoutWindow中选择并封存一个runtime
 `VirtualLayoutReservationId + GVA`。它随后向MemoryControl提交owner AS/Process、request/profile key和这组
@@ -1123,7 +1134,8 @@ authority fact，不进入bytes。所有 reserved/padding 必须为零。`transf
 做域分离 BLAKE3-256。stream 只给 generation-qualified locator，不给 GPA/HPA/PTE pointer/backing/
 rollback authority；也不含尚未发生的 ready-contract/import-operation digest。
 
-当前唯一storage revision是`SOSMMI4\0`/revision 4，不接受旧revision，也不保留兼容decoder。header固定
+当前代码storage revision是`SOSMMI4\0`/revision 4；SystemSecret实现切片必须无兼容替换为
+`SOSMMI5\0`/revision 5，并删除v4 decoder。两者header均固定
 24 words；每条record先放`(tag, ordinal, payload_words)`三个words，随后root/object/page/bulk-profile payload分别固定
 16/52/24/16 words。header依次绑定logical word count、actual root/object/resident/bulk-profile count、BootGeneration、
 source lease epoch、bundle digest、object slot next/high-water、next MappingId、next SecurityScopeId、registry
@@ -1131,8 +1143,17 @@ digest与transfer digest；words 22–23必须为零。root payload绑定canonic
 layout generation、唯一LayoutWindow、semantic placement digest、SecurityScope、连续object slot range与object-set digest。object payload同时编码
 materializer的MemoryObject记录与lifecycle已接受的MappingRecord：generation/root/mapping identity、object与
 mapping generation、workspace/scope/ChargeOwner、kind/share/RWX、page/range/alignment/guards、zero或root-image
-source，以及MappingRecord的binding/population/content-seal/AddressSpace；payload words 46–51保留且必须为零。
-page payload绑定root/mapping/page ordinal、GVA、boot resident identity、ResidentPageId、backing/content operation、
+source，以及MappingRecord的binding/population/content-seal/AddressSpace。v5在object payload word 46
+编码`MemorySecurityClass`（整个`u64`只能为`0=Ordinary`或`1=SystemSecret`，高56位必须为零），words
+47–51仍必须为零；v4的46–51全零解释不保留。page payload不重复class：decoder必须用其exact
+root/mapping locator经registry唯一的mapping-to-object binding查回已经校验的object word 46；不存在caller或
+page record可重复提交的第二份object id。这里的时序不可反转：materializer先从已认证RootImagePlan经
+MappingObjectBinding/MemoryObject取得class，并在首次mint时以ResidentPageHandle v2封存既有resident claim；
+stream writer随后才把同一class写入object record，并让page record引用已经存在的resident。SYSTEM MM decoder
+只为自己的private Candidate从object record派生page class；Ready/import composite再由kernel逐页把Candidate、
+object/page locator与现有ResidentPageAuthority claim全等核对，绝不mint或改写resident authority。查找失败
+或class不一致即拒绝，这不是省略resident claim。page payload绑定root/mapping/page ordinal、GVA、boot
+resident identity、ResidentPageId、backing/content operation、
 content digest、source/seal epoch及zero/copy-private/copy-sealed policy；word 23保留且必须为零。所有packed
 identity均为`low32=slot/index, high32=generation/index`的字段特定解释，不能把一个packed word跨字段复用。
 bulk-profile payload按`(owner root, profile key)`排序，保存语义门已经接受的owner mapping/profile/mode/budget、
@@ -1147,7 +1168,8 @@ closed-world codec最大profile是16 roots、128 objects、1024 resident page re
 package可解析的codec ceiling，不是当前M1物理并发承诺，也不是Native ABI。BootGeneration admission还必须
 以本代actual counts重算transport页数并与semantic pages共同满足上述1024 resident/leaf ceiling。实际window只按本代actual count
 取exact bytes，再向上页对齐映射；尾页exact bytes之后必须全零。kernel writer与MM parser都使用shared
-authority-free verifier和同一transfer-digest domain，禁止各自维护第二份字段解释。
+authority-free verifier和同一v5 transfer-digest domain
+`ScriptOS Boot Memory Import Substrate Stream v5\0`，禁止各自维护第二份字段解释。
 
 实现状态机把stream construction与late commit明确分开。materializer在`PagesPublished`后同步重算
 registry/root/object/page事实，以有界cursor逐页申请transport resident、绑定Building AddressSpace的RO+NX

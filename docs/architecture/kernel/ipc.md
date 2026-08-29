@@ -223,12 +223,20 @@ sender；Receive 以前也不能为了减少一次提交就让 provider 提前�
 kernel-owned fixed arrays，不能在排队后重新读取可能变化的调用者内存。
 
 Native provider 必须真实取得上述 immutable request 和 kernel-observed
-CallContext，不能只收到 ReplyHandle。D70 因此固定一个 authority-free 的
-`ReceivedInvocationEnvelope v1`：它包含 exact interface revision/operation、CallId/
-deadline/audit trace、origin/current-sender sealed identity、inline/descriptor words 和已发布的
-provider-local attachment raw handles；不包含内核裸指针、caller HandleTable snapshot/
-grant digest、物理地址或可回送的身份权威。canonical little-endian layout 和 384-byte
-ceiling 由 Native ABI 手册固定，共享 decoder 只验证 bytes，不恢复 capability。
+CallContext，不能只收到 ReplyHandle。D70/D109 因此固定一个 authority-free 的
+`ReceivedInvocationEnvelope v2`：它包含 exact interface revision/operation、CallId/
+deadline/audit trace、received Endpoint ObjectRef/Epoch、origin/current-sender sealed identity、
+inline/descriptor words 和已发布的 provider-local attachment raw handles；不包含内核裸指针、caller
+HandleTable snapshot/grant digest、物理地址或可回送的身份权威。每个caller identity中的workspace直接是
+`WorkspaceGeneration`，不能由WorkspaceId、issuer revision或payload推测。canonical little-endian layout
+和400-byte ceiling由Native ABI v5固定，共享decoder只验证bytes，不恢复capability。
+
+v2 header固定192 bytes：原0..64的request/call/deadline/audit字段保持相同；64..68是received
+Endpoint object slot，68..72是nonzero object generation，72..80是nonzero EndpointEpoch，80..136是
+origin identity，136..192是current-sender identity，随后才是inline/descriptor/attachment arrays。
+`ReceivedCallerIdentity`保持56 bytes，但原reserved 12..16改为nonzero workspace generation，10..12仍为零。
+max envelope因此由384变为400。该mandatory identity改变要求`KernelABIRevision 4 -> 5`且删除v4/
+envelope-v1 decoder，不保留双路或Entropy私有补丁。
 
 Receive 不为每个请求再创建 Buffer/InvocationContext 对象，也不要求 provider
 先有可写共享 Buffer；它把信封 copyout 到 current provider AddressSpace 的一次性
@@ -562,8 +570,10 @@ fail closed；root 与嵌套 `DelegatedCall` 都取得独立 `AuditEventId`，�
 `AuditTraceId` 并按 event sequence 排空。尚未展开的是 AUDIT-1 drain consumer/SYSTEM
 reserve/hash-chain/持久化，以及跨 scheduler/MM/device 的实际 resource consumption。
 `BudgetSet` 与 per-origin/provider-policy reservation ledger 已闭合。Native ABI v4.1 与
-`runtime-native` 现已一次固定完整 ordinary IPC wire：Endpoint Start/Send、Endpoint Receive 的
-`ReceivedInvocationEnvelope v1`、Invocation Cancel/TakeResult、Reply Commit，以及把 immutable
+`runtime-native` 已经形成完整ordinary IPC v1机制，但D109审计确认它缺少WorkspaceGeneration与received
+Endpoint identity，不能成为RandomInterface的production输入。当前目标因此是一次硬切Native ABI v5：
+Endpoint Start/Send语义不变，Endpoint Receive改为`ReceivedInvocationEnvelope v2`，Invocation
+Cancel/TakeResult、Reply Commit及把immutable
 terminal fact 和独立 attachment delivery status 分开的 `InvocationResultEnvelope v1`。v4 不开放
 语义残缺的 Endpoint Blocking trap；同步调用由 runtime 组合
 InvokeStart → wait(Invocation.Terminal) → TakeResult，阻塞接收组合
@@ -571,7 +581,9 @@ wait(Endpoint.RequestAvailable) → Receive。Reply 没有第二个 deadline，e
 `(Reply,Commit)` 将 `a2.low32` 用作 provider status、保留两个完整 inline result word，只有结果
 attachment 才需要 descriptor；其他 operation 不得复用这条特例。
 
-这些 wire 与 trap route 本身仍不等于 production activation，不过 production owner 的物理形态已经不再是空白。
+切换前v4代码只作为迁移证据；v5 shared/kernel/runtime与所有Native root必须在同一实现切片重编译，删除旧
+decoder/target后才可把RandomInterface codec接入。wire与trap route本身仍不等于production activation，
+不过production owner的物理形态已经不再是空白。
 `ProductionRuntimeAuthority`的聚合体类型、build-profile容量与逐字段初始化协议位于kernel机制库；每个
 实际boot artifact只能在任何trap发生前实例化一次。legacy回归artifact和`formal-c3`是互斥装载的两个
 build product，不是同一runtime内的双轨；迁移期允许它们各自使用同一聚合体类型，但禁止一个artifact内
@@ -853,6 +865,14 @@ transfer-mode 集合、最大 rights/operation budget/delegation depth，以及�
 `InvocationPolicyDecision`。payload 的业务含义仍由 provider 验证；kernel policy 只负责
 不可绕过的 transport shape、capability transfer 与资源上限，不能复制应用协议解析器。
 
+目标schema对现有304-byte `InvocationPolicyRuleProfile`做无兼容硬切但不扩长：byte 11从reserved
+改为下述`BulkTerminalDisposition:u8`，bytes 12..15继续必须为零；其余offset保持不变。
+`PolicySetDigest`域提升为`ScriptOS InvocationPolicySet v2\0`。`InvocationGrantDigest`同样提升为
+`ScriptOS InvocationGrant v2\0`；其canonical policy字段顺序保持v1，唯独在
+`maximum_delegation_depth:u8`之后、`policy_set_digest:[u8;32]`之前插入
+`bulk_terminal_disposition:u8`。这枚值同时进入kernel `InvocationPolicyDecision`，防止dispatch、custody
+与审计对同一rule采用不同terminal语义。旧v1 set/grant domain与producer在同一切片删除。
+
 registry 采用 generation-lifetime、固定容量、逐 policy-set 原子追加的模型。BootServiceSet
 只能向自己的 exact generation 安装 machine-policy 已证明的集合；ordinary package 只能由
 Assembler 根据已验证 package/interface contract 与 exact AssemblyRevision 安装。一次安装先在
@@ -1025,7 +1045,7 @@ handle 而不关闭旧映射，会让 `WriteTransferred` 仍可被 sender 写入
    generic prepare还必须把一次复制得到的exact child grant rights保存在move-only Invocation token中。
    outer gate读取sealed access shape后要求两者精确相等：`ReadBorrowed = Buffer.Read`，
    `WriteTransferred = Buffer.Read | Buffer.Write`；后者不能声称write-only，因为RISC-V的合法RW leaf必然
-   可读。`Buffer.BindDma`不属于ordinary bulk access。operation policy中的maximum rights只是上限，不能
+   可读。`Buffer.BindDma`不属于non-DMA Endpoint bulk access。operation policy中的maximum rights只是上限，不能
    代替这次相等检查；rights=0、缺Write或夹带BindDma都必须在首个PTE effect前abort不可见custody并返回
    `OperationDenied`，否则capability grant会小于provider真实可访问的mapping；
 3. `ReadBorrowed` 在 request 对 provider 可见以前，先把 owner window 降为 RO，完成所需的 all-hart
@@ -1039,6 +1059,40 @@ handle 而不关闭旧映射，会让 `WriteTransferred` 仍可被 sender 写入
    稍后再补 PTE；
 6. 任一 mapping mutation 已跨过可回滚点而 shootdown/teardown 未完成时，Buffer 保持 Closing/Revoked，
    调用不得伪装成普通失败或把页交给下一 security scope。清理可按 exact operation 幂等重试。
+
+`InvocationPolicyRuleProfile`必须逐rule明确选择`BulkTerminalDisposition`；这是进入canonical
+`PolicySetDigest`的closed enum，不存在省略字段、运行时default或override：
+
+- `NoBulk = 0`：该rule所有live positional attachment policy都不得是`HandleType::Buffer`；零是明确的“无bulk”编码，
+  不是parser默认值；
+- `ReturnOnAnyTerminal = 1`：rule必须恰有一枚Buffer attachment policy，其transfer-mode set必须
+  **exact等于**`Borrow`且actual request也必须为`Borrow`；sealed access shape允许`ReadBorrowed`或
+  `WriteTransferred`。完成 provider unmap、resident return 与 owner mapping restore 后发布
+  Reply/cancel/deadline/provider-death/D90 terminal；用于普通 block/store 等允许失败时归还原 window 的
+  operation；
+- `RestoreOnProviderReplyElseRevoke = 2`：rule必须恰有一枚Buffer attachment policy，其transfer-mode set
+  必须exact等于`Borrow`且actual request也必须为`Borrow`；dispatch解析出的
+  sealed access shape必须为`WriteTransferred`。custody 尚未 Published 的失败仍为零 effect；Published 后只有
+  provider `Reply` terminal 可以恢复 owner mapping，cancel、deadline、provider death、D90 及其它
+  non-Reply terminal 必须撤销 Buffer 与 provider projection，owner 旧 handle 不再可用。failure Reply
+  是 trusted provider 对“未写入或已按业务协议完成全窗 scrub”的声明，kernel 不从 status code猜清零；
+- 其它值在 policy set seal 与 Endpoint publication 前拒绝。
+
+`NoBulk`与实际Buffer attachment、非`NoBulk`却无Buffer、`RestoreOnProviderReplyElseRevoke`配到
+`ReadBorrowed`、多Buffer、`Borrow|Move`等非exact mode set或actual transfer mode不匹配，都在policy seal
+或首个attachment/PTE effect前拒绝。M1一条invocation至多一枚bulk
+Buffer，因此disposition是rule级字段；未来多Buffer若需要不同terminal策略，必须提升schema并逐位置编码。
+
+runtime carrier只有一条：profile decoder把byte 11写入kernel-owned `InvocationPolicyRule.decision`；
+authorize result把同一值复制进本次invocation-local sealed binding，attachment Prepare在首个PTE effect前
+将它写入linear Prepared custody journal。publication只把同一journal推进Published，不重新写入或选择值。
+pre-publication abort消费Prepared journal且保持零effect；Published后的Reply/cancel/deadline/provider-death/
+D90 terminal只读journal中这枚sealed值，不重新查询provider配置、payload或status，也不从PolicySetDigest
+反推语义。rule、authorization、grant digest与journal任一不一致都在首个attachment/PTE effect前fail
+closed；journal发布后则只能按其值完成唯一terminal。
+
+terminal disposition只决定custody如何关闭，不改变业务effect的幂等性，也不赋予provider额外MemoryObject
+权限。payload、descriptor、runtime wrapper和provider reply都不能临场选择。
 
 多页提交不是逐页完成上述完整循环。publication 必须先 prepare 全部 owner mutation、provider leaf path
 和 resident custody；commit 固定为“全部 owner 限权/撤销并 shootdown -> 全部 resident attachment 转移 ->
