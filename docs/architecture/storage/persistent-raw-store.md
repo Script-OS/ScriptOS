@@ -774,6 +774,26 @@ subtree pair的first-key fact。布局必须消费这项fact；缺失、错代�
 insert、非最左删除，以及删除后原leaf仍非空，都不得多读这条路径。由此new closure的page/leaf count和first/
 last key均来自实际新旧页事实，不从separator猜测，也不为方便而把closure降级为不完整摘要。
 
+正式raw-store owner的RefCAS success流水线固定为一条线性路径：保留Fresh Receipt path与compare成功的Ref
+path；非零desired先从同一个admitted generation的current Ref/Object closures依次取得exact internal claim和
+Object fact，再由Ref path消费二者完成授权，ZERO desired则只能以`None/None`授权tombstone；随后派生Ref
+shape和success Receipt shape，完成Receipt layout，仅在Ref shape明确要求时驱动额外leftmost descent，再从
+Receipt的next cursor完成Ref layout。上述步骤都只是只读认证或无副作用布局，mounted owner必须仍在唯一slot；
+只有两份layout已经闭合后才能take owner并依次进入`plan_ref_mutation`、唯一runtime durable-generation
+executor与`promote_after_durable`，最终回复中的anchor generation与new sequence都只能取自promoted owner。
+
+supporting lookup必须保留`Present / AuthenticatedAbsent / ProviderFailure / IntegrityFailure`四类内部结果，不能把
+它们压成一个普通provider status。非零desired的claim或Object出现authenticated absence时，Ref success source
+必须先被销毁，再沿仍保留的Fresh Receipt path提交耐久`NotFound`，从而推进operation high-water；禁止直接返回
+一个没有Receipt的临时`NotFound`。读阶段provider failure仍是零设备效果普通失败，丢弃全部borrowed facts并
+清除scratch后可由同一operation重试；fact/root/domain/value不一致属于完整性失败。Receipt/Ref layout或完整plan
+形成前的`InvalidAllocationCursor`是唯一可返回的`ResourceExhausted`，其他格式漂移fail-stop；完整plan形成后只有
+首次成功Write以前的明确无效果provider终态可以归还并恢复owner，首次成功Write起继续沿§6的未知效果边界处理。
+runtime可以抽取无权威的exact-lookup、left-boundary walker和通用Ref-mutation commit glue来复用既有ObjectPut/
+后续ObjectRelease路径，但这些helper只能传递core签发的typed facts、borrowed shapes与opaque operation-local
+context，不能接受caller提交的absence、sequence、tree位置、generation或result scalar；operation-specific
+finalizer仍负责解释RefCAS terminal并生成规范reply。
+
 ## 6. 持久事务与线性化点
 
 每个mutation都遵守同一短事务：
