@@ -1067,6 +1067,8 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   retained proof 中的剩余 owner 只限 exact `DraftBound|Live|Frozen` AddressSpace；
   `Frozen` 必须可作为 owner，避免共享只读页的多进程同时退出死锁。
   `Building|InitialLayoutSealed` 仍留在 prepublication teardown authority，不跨界引入 D130。
+  短 gate 只冻结 remaining-owner 的 mapping/resident mutation，不要求其 inactive；它们未变的
+  只读 PTE 可继续执行。只有退出目标必须不可执行并完成 exact-hart translation closure。
 - **Depends on**：AUTH-1、WAIT-1、IPC-1。
 - **Architecture**：`docs/architecture/execution/startup-and-exit.md` §2.17、§2.18.3–4，`docs/architecture/kernel/process-thread-and-scheduling.md` §2.21.2，`docs/architecture/kernel/faults-and-interrupts.md` §2.24.4–5，`docs/decisions/D130-address-space-reclaim.md` / D90/D92/D100/D110/D113/D130。
 - **Goal**：实现 Draft/Prepared/Live/ExitPending/Reclaiming/Finalizing/Completed；scoped LaunchAuthority、typed linear StartPermit、InitialLayoutSeal/InitialThreadPlan、InitialHandleTable Move/Delegate staging、Process+AddressSpace+初始 Thread 原子 StartCommit、StartFact digest、lifecycle attachment gate、TerminationFact、reclaim receipt、FinalizePermit、CompletionRecord。

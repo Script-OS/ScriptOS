@@ -560,8 +560,9 @@ prepare，但 scratch 不是可复制 authority，也不能成为失败恢复的
 
 这个 barrier 只由 lifecycle 从 exact `Reclaiming` record 铸造的 move-only plan 触发，
 并由 `ProductionRuntimeAuthority` 内的窄联合事务执行。prepare 与本地 detach 共用
-同一次短 kernel mutation gate：它阻止目标 AS 及候选共享页的 VM/resident 变更，
-并以 exact-hart closure 处理其它 hart 的执行与 translation observation。实现以
+同一次短 kernel mutation gate：它阻止目标 AS、remaining-owner AS 及候选共享页的
+VM/resident 变更。目标 AS 必须已不可执行，并在清 PTE 时对其做 exact-hart
+translation closure；remaining owner 的只读 PTE 不变，可继续在 active hart 上执行。实现以
 GVA 顺序与 ResidentPageId 顺序各扫描一次，仅保留 canonical digest/counts，不创建
 另一份全页长期 journal。`RetainedShared` 不由 resident-local 候选事实直接成立；
 外层还必须核对每个剩余 owner 的 exact `DraftBound|Live|Frozen` AddressSpace、

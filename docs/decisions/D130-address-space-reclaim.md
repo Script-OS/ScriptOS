@@ -65,8 +65,10 @@ resident authority 和最小 HiveBase scrub facet 这些互不重叠字段，不
 可变引用。
 
 prepare 到本地 detach 共用一次短的 kernel mutation gate。该 gate 同时关闭目标
-AddressSpace 和候选共享页相关的 VM/resident 变更，并等待 exact-hart 执行与
-translation observation 退出；不能只依赖单核 `&mut` 借用来代表多 hart 上的并发闭包。
+AddressSpace、全部 remaining-owner AddressSpace 和候选共享页相关的 VM/resident 变更；
+不能只依赖单核 `&mut` 借用来代表多 hart 上的并发闭包。目标 AddressSpace 必须
+已不可执行，其 stale translation observation 在清 PTE 时做 exact-hart closure；remaining owner
+的只读 PTE 不被修改，可继续执行，不需要为 D130 停机或退出 active hart。
 持有 gate 时完成两个有界扫描：
 
 1. 以 GVA 升序扫描 VM leaf，固定 translation、permission、mapping identity、
