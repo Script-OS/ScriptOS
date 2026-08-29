@@ -249,6 +249,78 @@ invocation。
 HMAC_DRBG Known-Answer Tests 必须使用正式算法路径；VERIFY deterministic provider 是另一
 PackageRevision/AssemblyRevision，不允许在 production binary 中以 flag、固定 seed 或 source 失败分支选择。
 
+### 6.1 派生字节串与 `entropy-core` 边界
+
+所有 HMAC_DRBG 输入都按下列顺序直接串接；ASCII domain 包含末尾 `\0`，整数均为 little-endian，
+没有结构体 padding、长度前缀或可选字段。初次 Instantiate 的 personalization 固定为：
+
+```text
+ASCII "ScriptOS.EntropyInstantiate.v1\0"
+BootGenerationId:u64le
+provider RootRoleId:u64le
+source_profile_id:u32le
+source_epoch:u64le
+batch_A_sequence:u64le
+batch_B_sequence:u64le
+SHA-256(batch A):[u8;32]
+SHA-256(batch B):[u8;32]
+RandomProfile:u8 = 1
+```
+
+source epoch 提升或同 epoch gap 后的两批重建使用独立 domain
+`"ScriptOS.EntropyReinstantiate.v1\0"`，随后字段与上表相同，再依次追加
+`previous EntropyEpoch:u64le` 和 `current OutputSequence:u64le`。初次 seed 与重建不得用“是否追加字段”
+解释同一个 domain。普通同 epoch reseed 的 `entropy_input` 仍按本节前文的
+`ScriptOS.EntropySeed.v1` 形成；它的 32-byte additional input 固定为下列 canonical bytes 的 SHA-256：
+
+```text
+ASCII "ScriptOS.EntropyReseed.v1\0"
+BootGenerationId:u64le
+provider RootRoleId:u64le
+source_profile_id:u32le
+source_epoch:u64le
+batch_sequence:u64le
+SHA-256(batch):[u8;32]
+next EntropyEpoch:u64le
+current OutputSequence:u64le
+RandomProfile:u8 = 1
+```
+
+`RandomFill` 的 32-byte Generate additional input 正是 §1 所列 canonical bytes 的 SHA-256；production
+只接受并编码 `quality profile = 1`，deterministic test provider只接受并编码2。任何输入 identity、epoch、
+sequence 或加法即将回绕，都必须在调用 HMAC_DRBG 前失败；ObjectRef slot 0仍然合法。
+
+实现新增唯一的 `crates/entropy-core`：它是 `no_std`、无 heap、无 authority 的纯机制 crate，内部只有
+HMAC_DRBG-SHA-256、conditioned-source screen/ring、上述域编码以及 production/deterministic 状态机。
+它不得依赖 Endpoint/Buffer/Clock handle，不接收 raw VA/GPA，不读取时钟或设备，不提交 Reply，也不持有
+quota、mapping、custody、scrub 或 Ready authority。调用方只可喂入已经由服务权威验证的 identity 与
+BootMonotonic observation；core 的成功 receipt只是非权威事实。
+
+`entropy-core` 固定使用 RustCrypto `hmac 0.13`、`sha2 0.11` 与 `zeroize 1.9` 的
+`default-features = false` 形态，不自研 SHA/HMAC。secret-bearing类型不得实现`Clone`、`Copy`、`Debug`或
+任何序列化；Drop时zeroize K/V、provisional seed与digest ring。这只是进程内纵深防御，不替代
+SystemSecret整页隔离和D90 exact scrub，因为编译器spill、调用栈与外部borrowed source页仍由服务/内存契约
+负责。core借用exact 4096-byte source batch但不保存raw bytes；调用返回后无论成功失败都由caller清零
+source scratch。
+
+状态线性化规则固定如下：
+
+- source screen先完整验证，再一次性更新epoch/sequence/ring；失败不得留下半项ring或provisional state；
+- 首批或gap批只形成provisional seed fact，下一项exact consecutive batch才以候选DRBG原子替换旧state；
+- 同健康epoch的普通reseed先形成候选状态，成功后才同时推进EntropyEpoch并归零reseed预算；
+- Generate在写输出前预检状态、长度、OutputSequence、次数/字节/时间/ClockEpoch门；一旦开始则算法路径不可
+  再返回普通错误，K/V、DRBG reseed counter、次数、字节和OutputSequence作为一个effect推进；没有rollback API；
+- dropped receipt、reply丢失或caller cancel不回滚该effect；下一次Generate必须得到新sequence和新bytes；
+- EntropyEpoch、StateSequence、OutputSequence或内部counter耗尽进入不可恢复exhausted，调用方必须终止
+  当前Process generation，不能映射成可重试provider status；
+- current QEMU M1的BootMonotonic为10MHz，因此600秒门等于`6_000_000_000` ticks；tick回退、epoch变化或
+  checked arithmetic失败都先转ReseedRequired。其他clock rate必须以新的machine/profile契约显式修订，
+  不能通过普通运行时参数改变这项安全门。
+
+core的source health输出只暴露`baseline/consecutive/gap/quarantined/provider-lost`等非secret分类，不暴露
+raw batch、batch digest、provisional seed或K/V。provider-lost是本实例不可恢复终态：即使随后看到更高source
+epoch也拒绝；普通quarantine才允许以更高nonzero epoch且sequence=1重新建立baseline。
+
 VERIFY 的 `DeterministicTestV1` 也固定为HMAC_DRBG-SHA-256，但不声称entropy：独立test package把公开
 48-byte seed `00,01,...,2f`编入自己的PackageRevision，前32 bytes作entropy input、后16 bytes作nonce，
 personalization为ASCII `ScriptOS.DeterministicTest.v1`。它在ordinary Ready时直接发布

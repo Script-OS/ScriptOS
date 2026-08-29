@@ -4065,6 +4065,15 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   hostile tests覆盖caller generation、Endpoint generation/epoch、reserved bits、未知值与operation错配。
   该切片没有DRBG、additional-input hash、bulk authority、SystemSecret、root artifact或production Endpoint；
   下一切片仍是独立的无权威no_std DRBG/health/state core。
+- **Next slice（`entropy-core`，docs-first contract已固定）**：新增唯一authority-free、no-heap、no_std
+  crate，使用RustCrypto `hmac 0.13 + sha2 0.11 + zeroize 1.9`且关闭default features；实现不可Clone/Copy/
+  Debug/serialize的HMAC_DRBG state、exact §1/§6.1域编码、4096-byte conditioned-source screen、epoch/
+  sequence/gap/quarantine/last-eight digest ring、production hard-reseed预算与独立deterministic test core。
+  source screen/候选DRBG替换必须失败原子，Generate effect无rollback；counter exhaustion为Process
+  fail-stop，不得降格成provider failure。验收至少包含NIST CAVP SHA-256/no-PR reseed KAT、公开test seed
+  可复现与domain drift、constant/低distinct/four-word/ring duplicate、old/repeat/gap/higher epoch、provider
+  lost、65,536次/64MiB/6,000,000,000 ticks/clock epoch、所有counter边界和dropped receipt。该crate不得接
+  Endpoint/Buffer/Clock handle、VA/GPA、Ready、quota、custody或scrub；完成仍不创建production root。
 
 ### IDENTITY-1 本机用户、凭据、认证与单 workspace admission
 

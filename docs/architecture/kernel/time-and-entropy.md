@@ -187,3 +187,10 @@ artifact/secret-memory/bulk/Ready contract；最后与
 PackageRevision/AssemblyRevision，不进入production binary。需要覆盖无source、常量/重复/跳序、reply丢失、
 source epoch/gap fresh state rebuild、source provider death同一BootGeneration不可恢复且下一
 BootGeneration fresh seed、clone/rollback、请求洪泛、secret snapshot/export拒绝与NORMAL/VERIFY隔离。
+
+这里的“无权威core”固定实现为独立`entropy-core` crate，而不是继续把可变密码状态塞进只承载wire的
+`shared`。它不创造第二个Entropy服务或第二套policy：算法、source screen和状态转换集中在同一crate，
+生产`scriptos-entropy`只负责把kernel-sealed identity、BootMonotonic、bulk custody与服务生命周期接到该
+机制。exact域编码、原子候选替换、reply-loss无rollback、counter exhaustion fail-stop及secret类型的
+zeroize边界以[`RandomInterface v1.1` §6.1](../../interfaces/service-protocols/random-interface-v1.1.md)
+为唯一规格。zeroize只是纵深防御，不能用来提前宣称SystemSecret/D90已经闭合。
