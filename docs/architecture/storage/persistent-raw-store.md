@@ -444,6 +444,20 @@ canonical domain separation；raw store不维护第二套可扩展kind registry�
   `[anchor_generation, domain_charged_bytes]`。全局Object record只有在cleaner证明所有base domain都无claim、
   没有current/base/in-flight引用后才可回收；Release本身不伪称物理空间已经同步缩小。
 
+Release success authority按固定顺序闭合，不能由一个“引用计数为0”标量代替：Receipt先签发Fresh；current Ref
+root再对`(domain|2^63, object_id)`做exact lookup并保留删除所需的认证path，缺失得到durable NotFound；命中的
+claim必须继续绑定current Object root的exact Object entry与record charge。随后从同一current Ref closure完整
+扫描base domain的business Ref范围，任何value等于目标object都得到durable Conflict；最后完整扫描该domain的
+internal claim范围并逐项绑定Object entry，得到旧domain charge。四项事实必须在store/base generation、Object/
+Ref roots、domain、target object上逐字相等，才形成不可伪造的release source。claim/Object不一致、漏扫或摘要
+漂移属于mounted generation完整性故障，不能降格成NotFound/Conflict。
+
+成功COW只从Ref tree删除上述exact internal claim；Object root、Object entry与object record保持current，物理页
+不在本事务回收。new domain charge和全局logical charge都由旧闭包减去target record charge checked派生，object
+claim count减一，business Ref count不变。Receipt、Ref、Allocation、transaction和inactive anchor仍组成同一
+two-Flush generation；第二次Flush前不得回复Success。cleaner后续只有在所有generation/base与in-flight authority
+都不再引用该record时，才可另行回收物理页。
+
 Begin/Chunk回复只描述易失进度，不是持久receipt。provider或driver失效后调用方必须以新operation重新
 Begin；只有Commit retry可以跨回复丢失恢复exact terminal结果。
 

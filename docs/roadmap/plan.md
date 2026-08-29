@@ -3568,6 +3568,16 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   （shared 192、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store SYSTEM
   revision为`55105724be62eebec51f0a4ed534a67d494f7e5afa87f76d800df27531438183`、image仍为573440 bytes、
   mapping仍为`3,4`。ObjectRelease success、ObjectPut及read path/生产service loop仍是后续独立切片。
+- **Progress（2026-08-29，ObjectRelease authority closure）**：shared core以一套受认证的Ref-domain range
+  cursor分别完成internal claim精确下降、business Ref完整不存在证明与domain charge全量重算。typed release
+  intent固定目标ObjectId；只有exact internal claim命中才保留COW source path，NotFound会清零已读scratch；
+  任一business Ref仍指向目标时拒绝释放；每条internal claim都必须绑定现有Object record后，组合authority才会
+  从record charge派生新的domain/global charge。该authority同时绑定store/base generation、Receipt/Ref/Object
+  roots、domain与target，调用方不能自报absence、charge或删除路径。raw-store单feature shared 167项通过；
+  formal ABI门通过（shared 193、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；
+  raw-store SYSTEM revision为`36a3979d3f30503320d6a7109c212d96cce1875ac77c7abf50cae311fda519cc`、image仍为
+  573440 bytes、mapping仍为`3,4`。本切片只闭合成功路径的授权事实；下一切片复用同一Ref COW算法派生
+  claim删除、Receipt/Allocation与完整generation，不增加第二套树更新实现。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

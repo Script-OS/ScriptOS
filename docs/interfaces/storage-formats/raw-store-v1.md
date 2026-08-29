@@ -422,6 +422,14 @@ new root引用的旧sibling/subtree页必须保持`current|base`，新写页只�
 旧树统一降为base，否则下一代会把仍可达的共享页当成垃圾。ObjectPut成功与ObjectRelease成功仍须等各自
 Object/Ref/object-record COW author完成后进入同一整代协议，禁止临时用Receipt-only author生成成功transaction。
 
+ObjectRelease success source必须绑定同一Fresh intent与current relation closure中的四项证据：目标internal claim
+的exact root-to-leaf path、同ObjectId的current Object entry、base domain完整business Ref range中不存在该
+ObjectId的闭包、以及internal claim range逐项绑定Object后得到的exact domain charge闭包。缺目标claim生成
+NotFound；business range发现引用生成Conflict；Object/claim/root/generation漂移是格式完整性错误。成功shape只
+删除`(domain|2^63, object_id)` claim，不能删除Object entry或object record，也不能接受调用方提供new charge。
+new domain charge与global logical charge都由已验证旧值减去`record_pages * 4096`派生；claim count减一、business
+Ref count不变。它随后与success Receipt layout进入和RefCAS相同的Ref/Allocation/transaction/anchor整代协议。
+
 所有完整generation plan共享一个无权威持久化表面：有序write-set逐页renderer、transaction page及inactive
 anchor page。BootSession和Receipt-only failure不得各自维护一套写盘/Flush实现；生产root对该表面执行唯一的
 两次Flush函数。这个统一只消除控制流重复，不合并三个durability phase，也不把Block authority下沉到shared。
