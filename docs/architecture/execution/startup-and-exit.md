@@ -509,9 +509,11 @@ lifecycle gate 共用 Process 真值。`ProcessExitDeclare`/单初始线程 `Thr
 已经从 formal current-execution trap 进入 `declare_exit_with_waits`；freeze 先
 preflight 全部 bound WaitCore，再以 `ProcessFrozen` detach waiter、冻结生产
 Thread 和 AddressSpace，并固定不可变 `TerminationFact`/attachment snapshot。
-finalize 先联合 preflight receipts、唯一 HandleTable、全部 resident PTE、ASID、
-Thread wait binding 和 production reservation，再按 shootdown -> resident release
--> page-table/ASID/handles/slots 的顺序提交；任一前置失败不留下半回收状态。
+目标 finalize 先联合 preflight typed external obligations、唯一 HandleTable、已完成的
+AddressSpace reclaim fact、Thread wait binding 和 production reservation，再实际关闭
+HandleTable/Thread/Process publication；它不再接受调用方用 raw enum 或 bool 声称资源已经
+回收。AddressSpace 的 PTE、resident backing、页表根和 ASID 由 D130 composite在 finalize
+以前真实关闭，详见下一小节；任一前置失败保持 Reclaiming，不发布半完成记录。
 Live 动态 handle install 与 freeze 继续线性化；Endpoint provider 仍要求先完成全量
 `IpcAuthority::provider_died`，并向 lifecycle 提交其 opaque、绑定 exact Process generation 的
 `IpcReclaimReceipt`。普通 reclaim 枚举值不能表示 IPC 完成，内核也不代替 PM 伪造回收事实。
@@ -532,6 +534,60 @@ Process/ExitOperation 下完成 lease revoke、hardware stop 和全部 MMIO/DMA 
 必须联合提交；receipt 未消费时即使最后一个 handle 已 Close 也不能复用 Device slot，
 receipt 缺失时 D90 finalize 必须保持 Reclaiming。完整顺序见
 [`system-services/device-and-resource.md`](../system-services/device-and-resource.md) §7。
+
+#### D130：AddressSpace teardown 与 Completed 的真实边界
+
+D90 的地址空间回收不调用仍存活的 SYSTEM MM 服务。退出 SYSTEM MM 本身也必须走同一机制，
+所以唯一可用的权威组合是 production runtime gate 内的 lifecycle + VM +
+`ResidentPageAuthority` + HiveBase resident scrub facet；PM 只以 exact
+`(Process ObjectRef, ExitOperationId)` 驱动 bounded progress，不选择页、不填写 backing
+operation，也不能获得 reclaim receipt。
+
+```text
+Frozen / DraftBound / TerminalRollback
+  -> DetachPrepared
+  -> DetachedAwaitingScrub
+  -> Reclaimed + AddressSpaceReclaimReceipt consumed
+  -> Finalizing
+  -> Completed
+```
+
+`DetachPrepared` 是全地址空间的 effect-free barrier。它以 GVA 升序固定每条 resident
+leaf、VM owner、exact page attachment、MappingId/MappingEpoch、resident claims和root/ASID
+closure；任一 leaf、Device projection、DMA pin、bulk custody、install reservation或页权威
+不一致都在第一项 PTE effect 前拒绝。实现可用一块 kernel-private有界 scratch串行化该
+prepare，但 scratch 不是可复制 authority，也不能成为失败恢复的唯一真值。
+
+commit 清除全部 resident PTE并完成 exact-hart translation closure，然后释放属于该
+AddressSpace 的全部 exact attachments。一旦第一项 PTE 被清除，AddressSpace 永不返回
+Live/Frozen/DraftBound。每个 unique resident page 随后只有两种 disposition：
+
+- 删除本 AddressSpace 的全部 alias 后没有其它 attachment：page authority将其标为绑定
+  exact Process/Exit/AddressSpace 的 D90-detached，拒绝 install、pin、普通 release和复用；
+  HiveBase以同一 ResidentPageId/backing operation exact-idempotent scrub/revoke，kernel消费
+  `ScrubbedResidentReceipt` 后才推进page generation；
+- 仍有其它合法 `ReadBorrowed` attachment：保留同一 page identity，记录
+  `RetainedShared`、原claims与剩余 attachment-set digest。本次退出不擦除仍被其它 AddressSpace
+  合法只读借用的backing。Private、WriteTransferred与SystemSecret页不能走这个分支。
+
+scrub暂时失败时状态保持`DetachedAwaitingScrub`，PTE不可重建、旧page不可复用，下次从
+exact未完成页继续；响应不确定只以同一 request重试。全部zero-reference页均已擦除并回收后，
+composite才释放空页表根、ASID并推进AddressSpace generation，随后在没有可失败步骤的同一本地
+gate中铸造并立即消费move-only `AddressSpaceReclaimReceipt`。receipt至少绑定Process generation、
+ExitOperation、LifecycleEpoch、AddressSpace generation、translation closure、完整leaf/page set、
+逐页disposition、scrub/remaining-attachment digest和actual counts。它不进入Native ABI、普通IPC、
+PM handle table或序列化payload；PM回复丢失只重读同一CompletionRecord。
+
+`CompletionRecord` 的AddressSpace部分必须保存上述actual reclaim fact/digest，不能再保存由
+`record_reclaim_receipt(..., AddressSpace)`写入的布尔值。HandleTable同样不需要调用方先报
+“已回收”：IPC/Device等外部typed obligations完成后，finalize对exact table做全量preflight并在
+真实`close_all`旁生成完成事实。`ReclaimDomain`因此整体删除，不保留兼容入口。
+
+boot materializer dense journal只可为已发布BootRoot提供expected mapping/page-set约束和generation
+rollback计数；它不能代签普通D90 receipt。已StartCommit的BootRoot rollback复用这条composite，
+未发布的Building/Materializing对象仍走prepublication rollback。完整裁决与实现分片见
+[`D130-address-space-reclaim.md`](../../decisions/D130-address-space-reclaim.md)。在该切片完成前，
+generic D90与SystemSecret/Entropy/Credential production root均保持fail closed。
 
 production 内核现在已经把 lifecycle、`BootGenerationLedger`、Buffer/Device、IPC arenas、
 `WaitCore`、root-pinned `MemoryControl`、generation-local `DeviceGenerationOwnerSlot` 和 Endpoint publication permits 放入同一个

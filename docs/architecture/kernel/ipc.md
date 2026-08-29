@@ -535,7 +535,9 @@ Invocation 的 terminal/request-scope/bulk mapping prepare仍必须在该份首�
 Closing->Dead也必须先证明无Pending Invocation、无bulk journal和无BorrowScope。完成证据由IPC authority
 私有构造，lifecycle 的
 `record_ipc_reclaim_receipt` 还要重查 exact Process/ExitOperation 与 `requires_ipc`，普通
-`record_reclaim_receipt` 只处理 HandleTable/AddressSpace，不能表达 IPC 完成。
+raw reclaim入口不能表达 IPC 完成。D130同时删除旧`record_reclaim_receipt`及其
+HandleTable/AddressSpace枚举：HandleTable在actual close旁形成事实，AddressSpace只接受kernel-local
+typed composite产生的receipt；这不改变`IpcReclaimReceipt`必须由IPC authority私有构造并单独消费的边界。
 
 `requires_ipc` 不是“初始表里出现过 Endpoint handle”的近似值。client handle 不承担 provider
 清退责任；Boot StartCommit 必须从同一组合门内已经认证且即将提交的 `EndpointProvider` publication

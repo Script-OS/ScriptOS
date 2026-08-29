@@ -366,4 +366,14 @@ AddressSpace/BootGeneration/RootRole/seal、PTE/resident 与 device ledger，再
 在真实资源动作旁写入 completion；任何聚合 coordinator 都不能代签。HiveBase 只有在全部 typed
 terminal receipts 与 generation ledger 全等后才能复用 workspace/G-stage 资源。
 
+D130进一步把这一原则统一到所有AddressSpace：boot materializer的dense journal只提供expected-set
+等值约束，不拥有删除权；普通D90和已发布BootRoot rollback都由同一个kernel-local
+lifecycle/VM/resident/HiveBase composite推进。全地址空间prepare固定全部resident leaf与attachment后才允许
+首个PTE effect；detach以后以page authority中的exact teardown key保存恢复真值。zero-reference page必须
+消费HiveBase scrub receipt并推进resident generation；仍有其它合法`ReadBorrowed` attachment的page只移除
+本AS引用、保留原claims并记录`RetainedShared`，不得误擦除。Private、WriteTransferred和SystemSecret不能用共享
+保留完成。只有空root、ASID与旧AddressSpace generation真实回收后，private typed receipt才能在同一本地
+gate写入lifecycle；raw `ReclaimDomain`/布尔代签全部删除。完整字段、失败状态与实现顺序见
+[`D130-address-space-reclaim.md`](../../decisions/D130-address-space-reclaim.md)。
+
 **明确拒绝**：影子页表；把 MM 策略搬进内核；把 G 阶段建表搬进 guest；Linux buddy/slab/VMA；把 G-stage fault 当普通进程 page-in；因一个获授权的 4KiB sealed page 就给 workspace 暴露包含其他安全域数据的整块 2MiB leaf；PT-1 就改 `-device loader` 地址。

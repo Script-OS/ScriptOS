@@ -1040,16 +1040,21 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   SYSTEM MM 真实 ResidentPage/PageAuthority、pager trap/endpoint 和 PM reclaim
   orchestration 尚未接入；旧 `create_process`/`exit_process` 仅冻结到 C7，不能
   作为另一套 formal runtime 或从 PID/镜像补写身份与初始 CAP。
-- **Architecture debt（2026-08-29，typed AddressSpace reclaim/scrub）**：对SystemSecret路径的
-  对抗审计确认，当前`record_reclaim_receipt(..., ReclaimDomain::AddressSpace)`仍允许raw enum代签，
-  resident `commit_release`只撤attachment而没有完成exact backing scrub/recycle。页authority会阻止缺
-  scrub receipt的generation复用，所以当前结果是隔离滞留而非跨owner复用，但Process可以先Completed，
-  不满足完整D90回收活性。必须以通用MM/resident teardown composite铸造typed receipt，绑定exact
-  Process/ExitOperation/AddressSpace generation/page set/scrub digest；scrub失败保持不可映射、不可复用并
-  exact-idempotent重试，receipt前不得记录AddressSpace reclaimed。该切片服务所有地址空间，不增加
-  Entropy/Credential私有reclaim状态机，并是二者production reachability的前置门。
+- **Architecture frozen（2026-08-29，D130 typed AddressSpace reclaim/scrub；实现待接线）**：
+  对SystemSecret路径的对抗审计确认，当前`record_reclaim_receipt(...,
+  ReclaimDomain::AddressSpace)`允许raw enum代签，resident `commit_release`只撤attachment而未完成exact
+  backing scrub/recycle。页authority会阻止缺scrub receipt的generation复用，所以当前是隔离滞留而非
+  跨owner复用，但Process可以先Completed。D130已裁决：删除整个`ReclaimDomain`；HandleTable由finalize在
+  actual `close_all`旁形成事实；AddressSpace由kernel-local lifecycle/VM/resident/HiveBase composite以
+  `DetachPrepared -> DetachedAwaitingScrub -> Reclaimed`推进，并在actual root/ASID/AS generation回收后
+  原地铸造/消费opaque receipt。receipt绑定exact Process/Exit/LifecycleEpoch/AddressSpace、完整leaf/page
+  set、逐页disposition与actual counts。zero-reference页必须scrub/recycle；仍被其它AS合法ReadBorrowed的
+  页只记录`RetainedShared`，Private/WriteTransferred/SystemSecret不得走共享保留。scrub失败保持PTE永久
+  关闭和page不可复用，以同一page/backing operation exact-idempotent重试。该通用切片不调用SYSTEM MM，
+  已发布BootRoot rollback也必须复用它；完成前generic D90与Entropy/Credential production reachability继续
+  fail closed。权威实现顺序见D130 §“实现切片”。
 - **Depends on**：AUTH-1、WAIT-1、IPC-1。
-- **Architecture**：`docs/architecture/execution/startup-and-exit.md` §2.17、§2.18.3–4，`docs/architecture/kernel/process-thread-and-scheduling.md` §2.21.2，`docs/architecture/kernel/faults-and-interrupts.md` §2.24.4–5 / D90/D92/D100/D110/D113。
+- **Architecture**：`docs/architecture/execution/startup-and-exit.md` §2.17、§2.18.3–4，`docs/architecture/kernel/process-thread-and-scheduling.md` §2.21.2，`docs/architecture/kernel/faults-and-interrupts.md` §2.24.4–5，`docs/decisions/D130-address-space-reclaim.md` / D90/D92/D100/D110/D113/D130。
 - **Goal**：实现 Draft/Prepared/Live/ExitPending/Reclaiming/Finalizing/Completed；scoped LaunchAuthority、typed linear StartPermit、InitialLayoutSeal/InitialThreadPlan、InitialHandleTable Move/Delegate staging、Process+AddressSpace+初始 Thread 原子 StartCommit、StartFact digest、lifecycle attachment gate、TerminationFact、reclaim receipt、FinalizePermit、CompletionRecord。
 - **Required invariants**：退出无需 PM 批准；freeze 后不返回用户态；资源 install 与 freeze 线性化；slot finalize 前不复用；正常/fault/kill 共用同一 teardown；reserve 耗尽保持 Frozen 并升级 unhealthy。
 - **Required gates**：T1–T5；重复 start/exit/finalize、start failure、attachment/freeze race、PM/provider crash、receipt 丢失、最后线程并发、waiter 多观察者。

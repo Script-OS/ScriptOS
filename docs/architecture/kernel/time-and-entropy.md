@@ -132,7 +132,10 @@ source scratch同样属于SystemSecret，但允许一条机器批准的例外：
 
 当前 resident backing 无 scrub receipt 不会被复用，但 D90 AddressSpace reclaim 与实际逐页 scrub/recycle
 仍未闭合；因此SystemSecret class传播完成不等于Entropy production root可达。该generic reclaim债务必须在
-Entropy/Credential root接线前独立清零，不能为本服务增加私有退出旁路。
+Entropy/Credential root接线前按
+[`D130-address-space-reclaim.md`](../../decisions/D130-address-space-reclaim.md)独立清零，不能为本服务增加
+私有退出旁路。特别是SystemSecret页不允许以`RetainedShared`完成D90；只有exact backing scrub receipt已消费、
+resident generation已推进且AddressSpace actual reclaim fact已进入CompletionRecord，服务退出才算完成。
 
 服务崩溃时，旧 endpoint generation 立即失效。replacement 不允许从可能回滚或泄露的普通文件恢复一份旧 DRBG memory image；在持久 secret store/anti-rollback 计数器尚未形成独立契约前，它必须重新取得 approved fresh seed，否则保持 `DegradedNoEntropy`。已经发给应用并被应用写入 data/safe 的随机结果只是应用数据，可以随该数据 rollback；但是 rollback 后再次请求必须来自新鲜服务状态，不能因为恢复了旧 workspace revision 而重放同一 output stream。
 

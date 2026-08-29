@@ -262,6 +262,27 @@ operation/page generation 不匹配、仍有 attachment 或 install prepared 时
 generation 耗尽的 slot 永久 `Retired`，禁止回绕后让旧 page id 重新有效。scrub 后同一
 GPA 可以由新的 backing receipt 重新授权，但得到的是新 generation 的 identity。
 
+上面的“释放全部 exact attachment”描述的是一个 resident page identity 被最终销毁的条件，
+不是“任意一个 AddressSpace 退出都擦除它”。D130 对 whole-AddressSpace teardown作如下分型：
+
+- composite先对该AddressSpace的全部leaf和alias做全量prepare，再清PTE、完成exact-hart
+  fence并只释放该AddressSpace的attachments；
+- 若某页由此变成zero-reference，它进入D90-detached状态，保存exact Process/Exit/
+  AddressSpace、ResidentPageId、backing operation与claims digest。该状态拒绝新的install、
+  DMA pin、bulk custody和普通unmap，直至HiveBase scrub receipt被消费并推进generation；
+- 若页仍有其它AddressSpace的合法`ReadBorrowed` attachments，它保持Live，不得scrub，
+  但本次reclaim fact必须绑定剩余attachment-set digest。`Private`与`WriteTransferred`不允许
+  以此方式越过owner closure，`MemorySecurityClass::SystemSecret`更不得共享保留；
+- Device leaf、live DMA pin和Buffer custody不是“剩余共享引用”。它们先走各自typed terminal
+  closure，未闭合时whole-AddressSpace prepare返回结构化阻塞，不能删PTE后猜外部资源已停止。
+
+这条路径由kernel-local lifecycle/VM/resident/HiveBase composite执行，不依赖SYSTEM MM RPC；
+否则MM自身D90会递归等待自己。PM只推进exact ExitOperation并观察进度。opaque
+`AddressSpaceReclaimReceipt`在actual root/ASID/AddressSpace generation回收后原地交给lifecycle，
+不发送给PM或普通服务。其canonical digest分别固定退出前完整leaf/page set，以及detach后的每个
+unique page disposition（`ScrubbedAndRecycled | RetainedShared`）和actual counts。实现契约见
+[`D130-address-space-reclaim.md`](../../decisions/D130-address-space-reclaim.md)。
+
 ##### formal HiveBase resident gateway 与私有物理页池
 
 生产 `BootResidentGateway` 不建立第二个物理内存分配器。它是现有 formal

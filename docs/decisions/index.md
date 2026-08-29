@@ -68,7 +68,7 @@
 > D47–D49 为 2026-08-14 交互闭环（Task J）用户确认决策，同样可推翻。
 > D36–D44 为 2026-08-14 clarify 会话用户确认决策（Cordis 借鉴落地与 Task F 拆分），同样可推翻。
 > D50 为 2026-08-15 用户确认决策（RAM disk 先行；FS 详细设计待用户）。
-> D51–D55 是旧 POC 阶段的文件系统、coreutils 与 Shell-app 决策。它们不再存在于当前 PLAN；仍然存在的机制由对应 crate README 明确标作当前实现事实。凡与 D66–D123 冲突之处均已被取代，不能再作为目标架构来源；本表自 D56 继续记录仍需追踪的取代链。
+> D51–D55 是旧 POC 阶段的文件系统、coreutils 与 Shell-app 决策。它们不再存在于当前 PLAN；仍然存在的机制由对应 crate README 明确标作当前实现事实。凡与 D66–D130 冲突之处均已被取代，不能再作为目标架构来源；本表自 D56 继续记录仍需追踪的取代链。
 
 ## 后续决策分卷
 
@@ -88,5 +88,6 @@
 | D127 | D127 当时在 Native ABI v4.1 分配root-pinned `MemoryControl=20`；当前 Native ABI v5.1 继承该 type tag，由exact SYSTEM MM初始表持有并在联合Ready激活。当前interface revision 3开放device layout四项机械操作、machine-approved pinned DMA publication与MM-selected non-DMA Endpoint bulk publication，不复用one-shot handoff、角色名或裸AddressSpace identity | [`D127-memory-control-authority.md`](D127-memory-control-authority.md) |
 | D128 | PM 在 required roots/trusted presentation Ready 后发布 generation-bound `InteractiveGateReady` fact；bootstrap assembler 内部以可重入激活循环串联认证、exact workspace admission、detached TerminalSession、shell StartCommit、ControllerReady 与 seat attach。M1 不新增 login root；后续跨 workspace 可复用窄认证状态但必须 fresh admission | [`D128-interactive-activation.md`](D128-interactive-activation.md) |
 | D129 | 正式版本名统一为 `vMAJOR.MINOR`；major 是破坏性变化，minor 只允许兼容新增。现有 `xxx-vN` 迁移为 `xxx-vN.1`；wire 整数与 magic/domain 仍表达 major，不能借 minor 偷用 reserved bytes | [`D129-interface-versioning.md`](D129-interface-versioning.md) |
+| D130 | D90 AddressSpace reclaim由kernel-local lifecycle/VM/resident/HiveBase composite完成；raw reclaim enum与caller-writable bool删除，opaque receipt只在实际PTE closure、逐页分型scrub/recycle和root/ASID回收后原地消费。共享只读页保留，Private/SystemSecret页必须擦除；boot rollback复用同一机制 | [`D130-address-space-reclaim.md`](D130-address-space-reclaim.md) |
 
-这些文件共同组成 §4 的 ADR 记录；本索引只负责导航与取代链摘要，不能被当成 D56–D129 正文的替代品。
+这些文件共同组成 §4 的 ADR 记录；本索引只负责导航与取代链摘要，不能被当成 D56–D130 正文的替代品。
