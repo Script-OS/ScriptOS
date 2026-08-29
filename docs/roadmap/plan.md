@@ -3853,6 +3853,23 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   全部通过，债务未增长；当前raw-store SYSTEM revision为
   `bb16e694ed0d788a04844b87e78df2348c16ffb4c340ef937a78f8b746559163`、image 581632 bytes、bulk mapping
   `3,4`、staging mapping `5`。
+- **Progress（2026-08-29，Existing Object + Insert claim耐久提交）**：Fresh四态中的
+  `Existing + Insert`不再以零Write的`Unavailable`退回。实现先完成`ObjectPutDeduplicated` Receipt layout，再从
+  typed claim-insert authorization派生Ref shape；insert必须得到`begin_left_boundary_verification = None`，随后按
+  Receipt的next cursor形成Ref layout并线性消费mounted owner进入`RawStoreRefMutationPlan`。完整一代继续复用唯一
+  durable-generation writer，顺序严格为`Receipt -> Ref -> Allocation -> transaction -> Flush -> inactive anchor ->
+  Flush`；promotion只新增该domain的一项internal claim、claim count与完整record charge，Object root、object
+  record count及business Ref数保持不变，结果仍固定为`Deduplicated`。只有typed
+  `InvalidAllocationCursor`可在零I/O下恢复owner/ticket并返回`ResourceExhausted`；其余layout/planning漂移、首个
+  成功Write后的任何不确定失败及promotion/owner槽异常全部fail-stop。Existing两分支现在共用一个私有runtime
+  plan executor和一个结果finalizer：generation只从promotion后的新owner读取，disposition在plan-specific helper
+  内绑定进commit outcome，finalizer不能再接受游离标量改写durable事实；所有terminal路径均先整体scrub mutation
+  scratch，再执行exact ticket的finish或pre-I/O resume。`Insert + Insert`仍保持零Write的`Unavailable`退回，
+  Receive/Reply terminal loop与Ready亦未接入，所以这仍是custom target可编译、shared语义测试覆盖而生产不可达的
+  实现缝，不是已发布服务；raw-store SYSTEM revision/image仍为
+  `bb16e694ed0d788a04844b87e78df2348c16ffb4c340ef937a78f8b746559163` / 581632 bytes，恰好反映未被root入口引用的
+  代码尚未进入最终镜像。shared raw-store-format 181项、system-services lib 22项及formal host/cross/ELF/debt门
+  全部通过，债务未增长；独立对抗审计无P0/P1，生产控制流回归覆盖留给Receive/test BootGeneration切片闭合。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
