@@ -53,21 +53,22 @@ use shared::{
         RawStoreAllocationAuthoringPage, RawStoreAllocationClosureVerifier,
         RawStoreDomainChargeVerifier, RawStoreDomainId, RawStoreDurableGenerationPlan,
         RawStoreFormatError, RawStoreGeometry, RawStoreMergedObjectEntry, RawStoreObjectHeaderView,
-        RawStoreObjectLookupVerifier, RawStoreObjectMergeVerifier, RawStoreObjectRangeVerifier,
-        RawStorePhysicalPageLedger, RawStorePhysicalWriteSetVerifier, RawStoreRefLookupVerifier,
-        RawStoreReservedPrefixVerifier, RawStoreRootPair, RawStoreSegmentPageLedger,
-        RawStoreSelectedTransaction, RawStoreTransactionOperation, RawStoreTreeClosure,
-        RawStoreTreeClosureVerifier, RawStoreTreeKind, RawStoreWalkedObjectEntry,
-        RawStoreWalkedReceiptEntry, RawStoreWalkedRefEntry, RAW_STORE_ANCHOR_A_OFFSET,
-        RAW_STORE_ANCHOR_B_OFFSET, RAW_STORE_ARENA_OFFSET, RAW_STORE_PAGE_BYTES,
-        RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES,
-        RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES,
+        RawStoreObjectLookupVerifier, RawStoreObjectMergeVerifier, RawStoreObjectPutBeginAdmission,
+        RawStoreObjectRangeVerifier, RawStorePhysicalPageLedger, RawStorePhysicalWriteSetVerifier,
+        RawStoreRefLookupVerifier, RawStoreReservedPrefixVerifier, RawStoreRootPair,
+        RawStoreSegmentPageLedger, RawStoreSelectedTransaction, RawStoreTransactionOperation,
+        RawStoreTreeClosure, RawStoreTreeClosureVerifier, RawStoreTreeKind,
+        RawStoreWalkedObjectEntry, RawStoreWalkedReceiptEntry, RawStoreWalkedRefEntry,
+        RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET, RAW_STORE_ARENA_OFFSET,
+        RAW_STORE_PAGE_BYTES, RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES,
+        RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES, RAW_STORE_TREE_PATH_MAX_PAGES,
     },
     raw_store_service::{
         resolve_raw_store_boot_domain, RawStoreBoundBufferWindow, RawStoreEndpointRequest,
-        RawStoreObjectPutStagingArena, RawStoreObjectPutStreamError, RawStoreObjectPutStreamTable,
-        RawStoreProviderStatus, RawStoreRefObservation, RawStoreServiceReply,
-        RawStoreSessionObservation, RAW_STORE_SERVICE_MAX_CHUNK_BYTES,
+        RawStoreObjectPutAbortResult, RawStoreObjectPutStagingArena, RawStoreObjectPutStreamError,
+        RawStoreObjectPutStreamObservation, RawStoreObjectPutStreamTable, RawStoreProviderStatus,
+        RawStoreRefObservation, RawStoreServiceReply, RawStoreSessionObservation,
+        RAW_STORE_SERVICE_MAX_CHUNK_BYTES,
     },
     system_boot::{
         raw_store_block_endpoint_handle, raw_store_boot_clock_handle, raw_store_failure_digest,
@@ -89,7 +90,7 @@ const BLOCK_BUFFER_BYTES: usize = RAW_STORE_BLOCK_BUFFER_PAGE_COUNT as usize * P
 #[cfg(target_os = "scriptos")]
 const OBJECT_PUT_STAGING_PAGES: usize = C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT as usize;
 #[cfg(target_os = "scriptos")]
-const READ_RESULT_BYTES: usize = RAW_STORE_SERVICE_MAX_CHUNK_BYTES as usize;
+const TRANSFER_SCRATCH_BYTES: usize = RAW_STORE_SERVICE_MAX_CHUNK_BYTES as usize;
 
 #[cfg(target_os = "scriptos")]
 #[repr(C, align(4096))]
@@ -119,9 +120,9 @@ unsafe impl<T> Sync for SingleThreadState<T> {}
 /// Construction consumes the promoted generation owner and binds it to the kernel-sealed boot
 /// context, both block data-plane buffers and the exact staging/table pair. There is no state in
 /// which Receive can observe only a subset of these facts. Dropping this value scrubs the segment
-/// ledger, stream metadata and staging bytes through their existing owners.
+/// ledger, stream metadata, transfer scratch and staging bytes through their existing owners.
 #[cfg(target_os = "scriptos")]
-struct RawStoreServiceOwner<'ledger, 'staging, 'read_result> {
+struct RawStoreServiceOwner<'ledger, 'staging, 'transfer> {
     boot_context: ProcessBootContextObservation,
     geometry: RawStoreGeometry,
     read_buffer: RawHandle,
@@ -129,11 +130,11 @@ struct RawStoreServiceOwner<'ledger, 'staging, 'read_result> {
     mounted: RawStoreAdmittedGeneration<'ledger>,
     staging: RawStoreObjectPutStagingArena<'staging, C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT>,
     streams: RawStoreObjectPutStreamTable<C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT>,
-    read_result: &'read_result mut [u8; READ_RESULT_BYTES],
+    transfer_scratch: &'transfer mut [u8; TRANSFER_SCRATCH_BYTES],
 }
 
 #[cfg(target_os = "scriptos")]
-impl<'ledger, 'staging, 'read_result> RawStoreServiceOwner<'ledger, 'staging, 'read_result> {
+impl<'ledger, 'staging, 'transfer> RawStoreServiceOwner<'ledger, 'staging, 'transfer> {
     fn new(
         boot_context: ProcessBootContextObservation,
         geometry: RawStoreGeometry,
@@ -141,7 +142,7 @@ impl<'ledger, 'staging, 'read_result> RawStoreServiceOwner<'ledger, 'staging, 'r
         write_buffer: RawHandle,
         mounted: RawStoreAdmittedGeneration<'ledger>,
         staging_pages: &'staging mut [[u8; PAGE_BYTES]],
-        read_result: &'read_result mut [u8; READ_RESULT_BYTES],
+        transfer_scratch: &'transfer mut [u8; TRANSFER_SCRATCH_BYTES],
     ) -> Result<Self, RawStoreObjectPutStreamError> {
         let read = read_buffer
             .decode()
@@ -176,7 +177,7 @@ impl<'ledger, 'staging, 'read_result> RawStoreServiceOwner<'ledger, 'staging, 'r
             mounted,
             staging,
             streams,
-            read_result,
+            transfer_scratch,
         })
     }
 
@@ -360,7 +361,7 @@ impl<'ledger, 'staging, 'read_result> RawStoreServiceOwner<'ledger, 'staging, 'r
         }
     }
 
-    fn dispatch_read_only(
+    fn dispatch_non_durable(
         &mut self,
         request: RawStoreEndpointRequest,
         domain: RawStoreDomainId,
@@ -411,10 +412,45 @@ impl<'ledger, 'staging, 'read_result> RawStoreServiceOwner<'ledger, 'staging, 'r
                 )
                 .unwrap_or_else(|| fail_after_ready()))
             }
-            RawStoreEndpointRequest::BeginObjectPut { .. }
-            | RawStoreEndpointRequest::WriteObjectChunk { .. }
-            | RawStoreEndpointRequest::CommitObjectPut { .. }
-            | RawStoreEndpointRequest::AbortObjectPut { .. }
+            RawStoreEndpointRequest::BeginObjectPut { .. } => {
+                self.begin_object_put(request, domain, deadline)
+            }
+            RawStoreEndpointRequest::WriteObjectChunk {
+                operation_id,
+                object_offset,
+                ..
+            } => {
+                let bound = bind_request_buffer(request, deadline)?;
+                let streams = &mut self.streams;
+                let staging = &mut self.staging;
+                let observation =
+                    with_buffer_snapshot(bound, self.transfer_scratch, deadline, |bytes| {
+                        streams
+                            .write_chunk(domain, operation_id, object_offset, bytes, staging)
+                            .map_err(stream_provider_status)
+                    })?;
+                Ok(object_put_progress_reply(request.operation(), observation))
+            }
+            RawStoreEndpointRequest::AbortObjectPut { operation_id } => {
+                let result = self
+                    .streams
+                    .abort(domain, operation_id, &mut self.staging)
+                    .map_err(stream_provider_status)?;
+                Ok(match result {
+                    RawStoreObjectPutAbortResult::VolatileAborted => {
+                        RawStoreServiceReply::object_put_aborted()
+                    }
+                    RawStoreObjectPutAbortResult::Durable {
+                        anchor_generation,
+                        disposition,
+                    } => RawStoreServiceReply::object_put_abort_replay(
+                        anchor_generation,
+                        disposition,
+                    )
+                    .unwrap_or_else(|| fail_after_ready()),
+                })
+            }
+            RawStoreEndpointRequest::CommitObjectPut { .. }
             | RawStoreEndpointRequest::CompareExchangeRef { .. }
             | RawStoreEndpointRequest::ReleaseObject { .. } => {
                 Err(RawStoreProviderStatus::Unavailable)
@@ -460,7 +496,7 @@ impl<'ledger, 'staging, 'read_result> RawStoreServiceOwner<'ledger, 'staging, 'r
             header,
             object_offset,
             requested_bytes,
-            &mut self.read_result[..output_bytes],
+            &mut self.transfer_scratch[..output_bytes],
         )
         .map_err(|error| match error {
             RawStoreFormatError::InvalidObjectPayload => RawStoreProviderStatus::InvalidRequest,
@@ -483,12 +519,68 @@ impl<'ledger, 'staging, 'read_result> RawStoreServiceOwner<'ledger, 'staging, 'r
         drop(verifier);
         Ok(result)
     }
+
+    fn begin_object_put(
+        &mut self,
+        request: RawStoreEndpointRequest,
+        domain: RawStoreDomainId,
+        deadline: AbsoluteDeadline,
+    ) -> Result<RawStoreServiceReply, RawStoreProviderStatus> {
+        let intent = request
+            .durable_object_put_intent(self.mounted.anchor().store_id, domain)
+            .ok_or(RawStoreProviderStatus::InvalidRequest)?;
+        let geometry = self.geometry;
+        let read_buffer = self.read_buffer;
+        let path_bytes = RAW_STORE_TREE_PATH_MAX_PAGES
+            .checked_mul(PAGE_BYTES)
+            .unwrap_or_else(|| fail_after_ready());
+        let path_scratch = transfer_path_scratch(&mut self.transfer_scratch[..path_bytes]);
+        let mut verifier = self
+            .mounted
+            .begin_mutation_admission(intent.mutation_intent(), path_scratch)
+            .unwrap_or_else(|_| fail_after_ready());
+        loop {
+            let Some(page) = verifier
+                .next_request()
+                .unwrap_or_else(|_| fail_after_ready())
+            else {
+                break;
+            };
+            if let Err(error) = read_runtime_page(geometry, read_buffer, page.offset(), deadline) {
+                drop(verifier);
+                self.transfer_scratch[..path_bytes].fill(0);
+                return Err(error);
+            }
+            // SAFETY: the verifier copies the exact authenticated path page into owner-private
+            // transfer scratch before the block read mapping can be reused.
+            verifier
+                .consume(unsafe { &*BLOCK_READ_BUFFER.0.get() })
+                .unwrap_or_else(|_| fail_after_ready());
+        }
+        let admission = verifier
+            .finish_object_put_begin(intent)
+            .unwrap_or_else(|_| fail_after_ready());
+        let observation = match admission {
+            RawStoreObjectPutBeginAdmission::Fresh(fresh) => self
+                .streams
+                .begin_fresh(fresh, &mut self.staging)
+                .map_err(stream_provider_status)?,
+            RawStoreObjectPutBeginAdmission::Replay(receipt) => self
+                .streams
+                .install_replay(intent, receipt, &mut self.staging)
+                .map_err(stream_provider_status)?,
+            RawStoreObjectPutBeginAdmission::Stale => {
+                return Err(RawStoreProviderStatus::StaleOperation);
+            }
+        };
+        Ok(object_put_progress_reply(request.operation(), observation))
+    }
 }
 
 #[cfg(target_os = "scriptos")]
 impl Drop for RawStoreServiceOwner<'_, '_, '_> {
     fn drop(&mut self) {
-        self.read_result.fill(0);
+        self.transfer_scratch.fill(0);
     }
 }
 
@@ -511,8 +603,8 @@ static CONTROL_BYTES: Scratch<BLOCK_BUFFER_DESCRIPTOR_BYTES> =
     Scratch(UnsafeCell::new([0; BLOCK_BUFFER_DESCRIPTOR_BYTES]));
 
 #[cfg(target_os = "scriptos")]
-static READ_RESULT_SCRATCH: SingleThreadState<[u8; READ_RESULT_BYTES]> =
-    SingleThreadState(UnsafeCell::new([0; READ_RESULT_BYTES]));
+static TRANSFER_SCRATCH: SingleThreadState<[u8; TRANSFER_SCRATCH_BYTES]> =
+    SingleThreadState(UnsafeCell::new([0; TRANSFER_SCRATCH_BYTES]));
 
 #[cfg(target_os = "scriptos")]
 static TREE_WALKER: SingleThreadState<RawStoreTreeClosureVerifier> =
@@ -808,7 +900,7 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
         unsafe { core::slice::from_raw_parts_mut(staging_start, OBJECT_PUT_STAGING_PAGES) };
     // SAFETY: this distinct ordinary-BSS scratch is private to the same sole root thread. The
     // service owner keeps the only mutable reference and scrubs it before releasing the owner.
-    let read_result = unsafe { &mut *READ_RESULT_SCRATCH.0.get() };
+    let transfer_scratch = unsafe { &mut *TRANSFER_SCRATCH.0.get() };
     let _owner = RawStoreServiceOwner::new(
         boot_context,
         geometry,
@@ -816,7 +908,7 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
         write_buffer,
         mounted,
         staging_pages,
-        read_result,
+        transfer_scratch,
     )
     .unwrap_or_else(|_| {
         fail_before_ready(
@@ -1669,6 +1761,94 @@ fn publish_buffer_result(
     // No fallible service step may follow publication. Endpoint custody keeps the caller from
     // observing a partial copy; the reply commit is the next terminal IPC operation.
     Ok(())
+}
+
+#[cfg(target_os = "scriptos")]
+fn with_buffer_snapshot<T>(
+    bound: RawStoreBoundBufferWindow,
+    scratch: &mut [u8],
+    deadline: AbsoluteDeadline,
+    consume: impl FnOnce(&[u8]) -> Result<T, RawStoreProviderStatus>,
+) -> Result<T, RawStoreProviderStatus> {
+    let byte_count = usize::try_from(bound.transfer_bytes()).unwrap_or_else(|_| fail_after_ready());
+    if byte_count == 0 || byte_count > scratch.len() {
+        fail_after_ready();
+    }
+    let fresh = describe_runtime_buffer(bound.buffer(), deadline)?;
+    let bound = bound
+        .revalidate(fresh)
+        .unwrap_or_else(|_| fail_after_ready());
+    // SAFETY: the non-copyable bound fact proves this exact provider-local source range remains
+    // live and readable under Endpoint custody. Transfer scratch is owner-private and disjoint.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            bound.local_address() as *const u8,
+            scratch.as_mut_ptr(),
+            byte_count,
+        )
+    };
+    let final_observation = describe_runtime_buffer(bound.buffer(), deadline);
+    let result = match final_observation {
+        Ok(observation) => match bound.revalidate(observation) {
+            Ok(_) => consume(&scratch[..byte_count]),
+            Err(_) => fail_after_ready(),
+        },
+        Err(error) => Err(error),
+    };
+    scratch[..byte_count].fill(0);
+    result
+}
+
+#[cfg(target_os = "scriptos")]
+fn transfer_path_scratch(bytes: &mut [u8]) -> &mut [[u8; PAGE_BYTES]] {
+    if bytes.len() != RAW_STORE_TREE_PATH_MAX_PAGES * PAGE_BYTES {
+        fail_after_ready();
+    }
+    // SAFETY: `[u8; PAGE_BYTES]` has byte alignment, the source length is an exact multiple, and
+    // the returned slice remains inside the uniquely borrowed transfer scratch.
+    unsafe {
+        core::slice::from_raw_parts_mut(
+            bytes.as_mut_ptr().cast::<[u8; PAGE_BYTES]>(),
+            RAW_STORE_TREE_PATH_MAX_PAGES,
+        )
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn object_put_progress_reply(
+    operation: shared::kernel_abi::OperationId,
+    observation: RawStoreObjectPutStreamObservation,
+) -> RawStoreServiceReply {
+    let (accepted_prefix_bytes, total_object_bytes) = match observation {
+        RawStoreObjectPutStreamObservation::Staging {
+            accepted_prefix_bytes,
+            total_object_bytes,
+        } => (accepted_prefix_bytes, total_object_bytes),
+        RawStoreObjectPutStreamObservation::Durable {
+            total_object_bytes, ..
+        } => (total_object_bytes, total_object_bytes),
+    };
+    RawStoreServiceReply::object_put_progress(operation, accepted_prefix_bytes, total_object_bytes)
+        .unwrap_or_else(|| fail_after_ready())
+}
+
+#[cfg(target_os = "scriptos")]
+fn stream_provider_status(error: RawStoreObjectPutStreamError) -> RawStoreProviderStatus {
+    match error {
+        RawStoreObjectPutStreamError::Conflict
+        | RawStoreObjectPutStreamError::WrongState
+        | RawStoreObjectPutStreamError::RetryMismatch => RawStoreProviderStatus::Conflict,
+        RawStoreObjectPutStreamError::NotFound => RawStoreProviderStatus::NotFound,
+        RawStoreObjectPutStreamError::InvalidRange
+        | RawStoreObjectPutStreamError::IncompletePayload
+        | RawStoreObjectPutStreamError::InvalidPayload(_) => RawStoreProviderStatus::InvalidRequest,
+        RawStoreObjectPutStreamError::TicketExhausted => RawStoreProviderStatus::ResourceExhausted,
+        RawStoreObjectPutStreamError::InvalidPolicy
+        | RawStoreObjectPutStreamError::InvalidArena
+        | RawStoreObjectPutStreamError::DomainNotBound
+        | RawStoreObjectPutStreamError::IntentMismatch
+        | RawStoreObjectPutStreamError::StateDrift => fail_after_ready(),
+    }
 }
 
 #[cfg(target_os = "scriptos")]

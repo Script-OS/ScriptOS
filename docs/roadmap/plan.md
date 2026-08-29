@@ -3773,8 +3773,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `b8c2b310efff1096c0d97e3df930f875f50794608ba44dd22b18ff2862a140cc`、image仍为581632 bytes、bulk mapping为
   `3,4`、staging mapping为`5`。
 - **Progress（2026-08-29，read result custody与四项只读内部dispatch）**：长期owner新增exact 64 KiB
-  provider-private result scratch，位于普通private BSS并与四枚ObjectPut staging slot、两张block bulk mapping
-  分离；它不新增Handle、mapping或磁盘格式，range verifier和owner析构都清零暂存字节。内部只读dispatch已经
+  provider-private transfer scratch，位于普通private BSS并与四枚ObjectPut staging slot、两张block bulk mapping
+  分离；它不新增Handle、mapping或磁盘格式，互斥操作可顺序复用，range verifier、操作终结和owner析构都清零
+  暂存字节。内部只读dispatch已经
   绑定`DescribeSession / ReadObjectRange / ReadRef / DescribeCapacity`：前三项从原request与kernel-minted
   local-window observation生成不可复制bound fact；Object range先完成同域claim、Object/header、全部payload
   digest、zero tail与whole-object id验证，结果只留在owner scratch；发布前消费旧fact并用同一absolute deadline
@@ -3784,7 +3785,22 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   正是当前不可达边界证据，不得把本切片表述为可用read-only服务。formal host/cross/ELF/debt门通过且债务未增长；
   未发布代码不改变formal raw-store package identity，当前revision仍为
   `b8c2b310efff1096c0d97e3df930f875f50794608ba44dd22b18ff2862a140cc`、image为581632 bytes、bulk mapping为
-  `3,4`、staging mapping为`5`。下一切片接Begin/Chunk/Abort的volatile stream状态，仍不开放Receive/Ready。
+  `3,4`、staging mapping为`5`。
+- **Progress（2026-08-29，ObjectPut volatile stream内部dispatch）**：同一长期owner的非耐久内部dispatch已经
+  接入`BeginObjectPut / WriteObjectChunk / AbortObjectPut`。Begin从canonical request生成并保留exact typed
+  ObjectPut intent，使用transfer scratch前八页对current Receipt root做authenticated high-water下降；Fresh才
+  建立或重放同一Staging流，Replay只从Receipt安装DurableReplay且不恢复payload，Stale返回`StaleOperation`。
+  任一ordinary block read失败都会先丢弃verifier并清零path，不能把半条认证路径留到下一调用。Chunk先绑定
+  exact RO caller window，在复制前后以原absolute deadline逐字段重查，把至多64 KiB snapshot交给stream table
+  以后无论append、exact retry或拒绝都清零；只有第二次重查成功后才能推进accepted prefix。Abort只关闭并清零
+  Staging，或重放原Durable terminal；CommitPrepared拒绝Chunk/Abort。`Conflict / NotFound / InvalidRequest /
+  ResourceExhausted`只由明确的stream分类产生，policy/arena/intent/generation drift仍fail-stop。Commit、RefCAS、
+  Release、Receive/Reply terminal loop和Ready仍未接，entry继续`ServiceUnavailable`；下一切片必须闭合Commit的
+  current Receipt readmission、四态Object/claim验证和durable generation计划，不能先开放部分服务。
+  formal门通过（shared 207、packaging 33、runtime-native 3、system-services 22、kernel 476，debt未增长）；
+  由于整段dispatch仍不可达，raw-store package identity保持
+  `b8c2b310efff1096c0d97e3df930f875f50794608ba44dd22b18ff2862a140cc`、image 581632 bytes、bulk mapping
+  `3,4`、staging mapping `5`，这不能作为运行覆盖证据。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

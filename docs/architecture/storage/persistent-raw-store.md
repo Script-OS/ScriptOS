@@ -437,9 +437,10 @@ receipt编码、C3四项role→domain映射，并使ReadyContract与machine Endp
   Borrow Buffer。单次最多64 KiB；provider先从长期generation owner保存的current Ref/Object tree closure
   分别完成同domain internal claim与Object entry的exact lookup，再把entry绑定到exact header。即使只请求
   一个区间，也必须顺序验证对象全部payload page digest、zero tail与whole-object id；最多把命中的64 KiB
-  暂存在provider-private result scratch，全部验证成功并再次核对调用者Buffer local window以后才一次复制。
-  result scratch是长期owner独占的exact 64 KiB普通private BSS，不占用四个ObjectPut staging slot，也不新增
-  mapping、Handle或持久格式；range verifier或owner销毁时必须清零已经暂存的字节。任何复制前失败都不得改变
+  暂存在provider-private transfer scratch，全部验证成功并再次核对调用者Buffer local window以后才一次复制。
+  transfer scratch是长期owner独占的exact 64 KiB普通private BSS，不占用四个ObjectPut staging slot，也不新增
+  mapping、Handle或持久格式；互斥的只读结果、Receipt path下降和Chunk输入快照顺序复用同一块scratch，绝不
+  并发借用。range verifier、各操作终结或owner销毁时必须清零已经暂存的字节。任何复制前失败都不得改变
   调用者Buffer。`object_offset == total_object_bytes`成功复制0 bytes，超过末尾则是
   `InvalidRequest`。回复`[total_object_bytes, copied_bytes]`。知道全局content hash本身不授予跨domain读取权。
 - `ReadRef`：descriptor=`ref_key[4] + buffer_offset`，一个 RW Borrow Buffer。成功写入固定
@@ -553,6 +554,13 @@ local-window observation；只有稳定snapshot才交给stream owner。`offset =
 arena slot在首次占用、Abort、durable promotion和owner drop时完整清零；CommitPrepared之后禁止Chunk/Abort，
 只有尚未开始任何Block Write的planning失败可以凭exact commit ticket退回Staging。第一次Write之后出现未知
 设备效果仍按全服务fail-stop处理，不能借stream状态伪造可重试。
+
+Chunk snapshot复用上述64 KiB transfer scratch，而不是直接把caller GVA交给stream table。provider先用原
+baseline fact终查，复制后再以同一deadline取得fresh observation并消费bound fact做第二次全等核对；第二次
+核对完成以前不能改变accepted prefix或arena。无论第二次核对、stream append、exact retry还是typed拒绝如何
+结束，本次snapshot prefix都必须在返回前清零。Begin的Receipt high-water下降只复用其中前exact八页；
+`finish_object_put_begin`和所有ordinary I/O失败同样先清零path再返回。三种用途由单线程owner互斥串行，不能
+为了复用这片内存让任一borrow跨Invocation存活。
 
 完整prefix经whole-object verifier后，stream owner签发一次性commit ticket并冻结slot。只有同一ticket持有的
 verified pages完成Receipt/Object/Ref/Allocation plan、两次Flush和generation promotion以后，slot才清零并保存
