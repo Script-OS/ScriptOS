@@ -132,14 +132,17 @@ page digest、new Receipt closure和next cursor；随后从该cursor继续放置
 scratch/capacity/placement在I/O前失败时必须清零本次Allocation metadata scratch并返回原admitted owner，
 不得迫使服务重挂载，也不得留下半消费owner；Receipt layout本身仍不成为reservation。
 
-第二个完整business plan关闭RefCAS成功。它线性消费同一owner、已经核对的success Receipt layout与紧随其后的
-Ref layout，从Ref next cursor继续生成Allocation tree与transaction；成功一代的唯一物理顺序是
+第二个完整business plan关闭所有已授权的Ref mutation成功，目前包括RefCAS与ObjectRelease。两者在授权阶段
+保持不同typed proof，只有在得到exact Ref edit source后才汇入同一个`RawStoreRefMutationPlan`。它线性消费
+同一owner、已经核对的success Receipt layout与紧随其后的Ref layout，从Ref next cursor继续生成Allocation tree与
+transaction；成功一代的唯一物理顺序是
 `Receipt -> Ref(可为0页) -> Allocation -> transaction`，跨segment时把新header按实际offset并入ordered write
 set。transaction同时承诺new Receipt/Ref roots，inactive anchor只能在第一次Flush之后发布。planning失败清零
 Allocation scratch并归还owner；第二次Flush前不得promotion、回复Success或让下一mutation观察新generation。
 
-promotion按Ref path的真实增删更新relation：create加一、tombstone减一、replace不改business Ref数，sequence由
-proposed anchor generation唯一派生；Object root、object record数、internal claim数和logical charge都不得漂移。
+promotion按source proof的真实entry class更新relation：RefCAS create加一、tombstone减一、replace不改business
+Ref数，sequence由proposed anchor generation唯一派生；ObjectRelease只删一项internal claim，business Ref数
+不变，并采用授权闭包派生的new global logical charge。两者都保持Object root和object record数不变。
 物理claim不能按“整棵旧树已替换”粗略轮转：只有Receipt/Ref认证source path页降为base，仍被new root引用的旧
 sibling/subtree页继续是`current|base`，new COW页是`current`。root collapse复用的旧child也属于后者；empty root
 则没有current Ref页。这个区分由owner内的exact source path决定，不接受caller提交retained-page列表。
@@ -151,9 +154,10 @@ Receipt/Ref/Object/Allocation等页），独立transaction page，以及独立in
 physical ledger推进到新代；此前旧owner不能与plan并存。promotion重新绑定transaction的domain/operation id/
 request digest、base/proposed四棵root、write-set digest和anchor intent，并把上一代完整Allocation tree与被
 替换的Receipt path从current降为exact base、移除旧transaction、登记新页为current。失败
-terminal不得改变Object/Ref roots、业务ref/claim计数或logical charge。RefCAS成功已经使用上述Ref专用plan；
-ObjectPut/ObjectRelease成功仍需要各自的Object/Ref/object-record COW，不能复用terminal-failure或RefCAS plan
-伪装成功。
+terminal不得改变Object/Ref roots、业务ref/claim计数或logical charge。RefCAS与ObjectRelease成功已经共用上述
+Ref-mutation plan，但不能互换terminal：RefCAS只接受success sequence，ObjectRelease只接受authority派生的
+new domain charge。ObjectPut成功仍需要独立的Object/Ref/object-record COW，不能复用terminal-failure或
+Ref-mutation plan伪装成功。
 
 BootSession、terminal failure以及后续成功型business plan必须实现同一个authority-free durable-generation
 表面，只暴露上述write-set renderer、transaction offset/page与inactive anchor offset/page。生产raw-store只保留
@@ -495,7 +499,7 @@ Ref layout固定排在同一代Receipt layout之后，不能接受调用方提�
 逐页重放并核对Receipt layout，再从其`next_allocation_cursor`按leaf到root、同层从左到右的顺序放置0到17张
 Ref页；root collapse到旧child或整棵树变空时可以不放置Ref页。每张页的offset、segment generation、entry
 slice、child pair和digest全部由已认证source path及更低层已完成摘要派生。layout只返回new Ref root、可选
-tree closure、next cursor和逐页renderer，不预留磁盘，也不能脱离完整RefCAS generation执行Write。
+tree closure、next cursor和逐页renderer，不预留磁盘，也不能脱离完整Ref-mutation generation执行Write。
 
 删除全局最左leaf且该leaf变空时，原mutation path只认证了父页中的下一个child pair；父separator证明的是
 该subtree的最大key，不能证明新树的`first_key`。因此core只在这个边界生成一次额外的leftmost-descent请求，
