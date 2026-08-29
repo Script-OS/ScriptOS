@@ -349,7 +349,14 @@ ObjectPayload digest和`BLAKE3("ScriptOS RawStore Object v1\0" || exact used byt
 逐字相等才返回继续借用同一页集合的verified payload fact。page digest标量或whole-object hash标量都不能
 脱离这些bytes单独充当record author输入；该fact本身也不决定placement或产生Write authority。
 
-ObjectPut的current-state判定不是一个可由调用方报告的`deduplicated`布尔值。Object与调用domain的internal
+ObjectPut的current-state判定不是一个可由调用方报告的`deduplicated`布尔值。第一步必须从admitted generation
+的current Object root按ObjectId做authenticated lower-bound descent。空Object root只有在current object-record
+count为零时才能形成空路径；非空tree必须保留exact root-to-leaf pages与leaf insertion index。exact key命中只
+返回current Object entry并清除路径，因为immutable Object不得原地替换；它还必须继续完成record closure验证。
+真正缺失才返回可供Object COW消费的typed insertion path。payload长度与exact entry不一致是完整性错误，不得
+被重新分类为New。
+
+Object与调用domain的internal
 claim都存在时，唯一的no-tree-change source必须联合typed intent、verified staged pages、current generation的
 Object/Ref relation closure、exact claim/Object walker facts和完整验证过的object-record closure；store、roots、
 ObjectId、payload长度、record页数、header offset/digest、claim sequence以及record的generation/capacity/segment
@@ -364,6 +371,13 @@ insertion index。若leaf存在exact key，其value必须仍是同一ObjectId且
 current Object entry和完整object-record closure联合，派生`record_pages * 4096`及checked-add后的new global
 logical charge。该source仍返回`Deduplicated`业务结果，因为全局immutable Object未重写，但必须新增一项internal
 claim、令claim count加一并提交Ref COW；Object root、object record与business Ref count保持不变。
+
+只有Object path与claim path都证明absence，且二者的store、generation、Object/Ref roots与同一typed intent逐字
+相等，verified payload才能形成`ObjectPutNew` authorization。该线性值必须继续借用exact staged pages，因为后续
+object-record author需要写入这些bytes，不能像去重分支一样只保留摘要。它同时保留两条COW path、exact
+record charge与checked-add后的new global logical charge。Object absent但claim present没有合法typed transition：
+admitted generation的claim-to-current-Object闭包本应更早拒绝这种状态，Commit也不得把它修复或降级为
+Deduplicated。该authorization本身仍不决定record offset、tree-page placement或Write authority。
 
 同一次admission descent必须把root到目标leaf的exact page bytes复制进caller-owned固定scratch，最大深度为
 8页（level 7 root加leaf）。每个child仍由parent separator中的offset/digest选择，并复核level、exclusive

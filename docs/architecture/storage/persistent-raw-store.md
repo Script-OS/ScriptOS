@@ -469,6 +469,12 @@ Commit进入任何Object/Ref COW前，shared core只接受该typed intent与完�
 不授予offset、block Write或generation publication authority。M1生产root的staging custody与chunk retry表仍是
 后续service-owner切片，本切片不以固定全局BSS或提前写磁盘代替该边界。
 
+Commit的current-state分类先从admitted generation的current Object root按ObjectId做authenticated lower-bound
+descent。非空tree必须保留exact root-to-leaf pages与leaf insertion index，空root还要求current object-record
+count为零。exact key命中返回current Object entry并清除path；真正不存在才返回Object COW可消费的typed
+insertion path。调用方不能提供`object_exists`，也不能用普通lookup的NotFound替代absence path。exact entry的
+payload长度若与typed intent漂移属于完整性错误，不能把已有immutable Object当成New重写。
+
 若current Object与调用domain的direct claim已经同时存在，no-tree-change授权还必须把上述verified staged
 bytes与同一代`RawStoreRefRelationClosure`、current Ref root下的exact internal claim、current Object root下的
 exact Object entry以及完整读回并校验payload的`RawStoreObjectClosure`绑定。四者必须在store、roots、ObjectId、
@@ -486,6 +492,14 @@ index；空tree只在Ref计数和global logical charge均为零时形成空路�
 全局对象；但这一代必须执行Receipt+Ref+Allocation+transaction+anchor协议，新增一项internal claim并令claim
 count加一。Object root、object record数和business Ref数逐字不变。此路径不得伪装为Receipt-only成功，也不得
 为了复用代码构造一个假的RefCAS request；它只在typed proof闭合后汇入同一个Ref COW author。
+
+若current Object与该domain claim都不存在，只有两条absence path绑定同一store、generation、Object/Ref roots
+和typed intent后才能形成New authorization。该值继续借用verified staged pages，并保留Object path、claim path、
+exact record charge与checked-add后的new global logical charge；它不携带caller-selected offset或Write authority。
+Object缺失而claim存在没有修复型分支：mount admission的每项internal claim必须已经命中current Object root，若
+运行时仍观察到这一组合就是完整性失败，不能提交New或Deduplicated Receipt。后续ObjectPut-New author只能线性
+消费这份dual-absence authorization，再一次性关闭object record、Object COW、Ref claim COW、Receipt、Allocation、
+transaction与anchor；在完整plan落地前不得先写staging pages或单独发布任一新root。
 
 Release success authority按固定顺序闭合，不能由一个“引用计数为0”标量代替：Receipt先签发Fresh；current Ref
 root再对`(domain|2^63, object_id)`做exact lookup并保留删除所需的认证path，缺失得到durable NotFound；命中的
