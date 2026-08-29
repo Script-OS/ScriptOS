@@ -583,8 +583,8 @@ wait(Endpoint.RequestAvailable) → Receive。Reply 没有第二个 deadline，e
 attachment 才需要 descriptor；其他 operation 不得复用这条特例。
 
 v4代码只作为历史迁移证据；v5 shared/kernel/runtime与五个现有Native root已经在同一实现切片重编译，
-旧decoder/target已删除。该 hard-cut gate 允许后续 RandomInterface codec 以v5为唯一输入，但wire与trap
-route本身仍不等于production activation；production owner的物理形态已经不再是空白。
+旧decoder/target已删除。RandomInterface authority-free codec与Native typed wrapper现已只接受该v5输入，
+但codec与trap route本身仍不等于production activation；production owner的物理形态已经不再是空白。
 `ProductionRuntimeAuthority`的聚合体类型、build-profile容量与逐字段初始化协议位于kernel机制库；每个
 实际boot artifact只能在任何trap发生前实例化一次。legacy回归artifact和`formal-c3`是互斥装载的两个
 build product，不是同一runtime内的双轨；迁移期允许它们各自使用同一聚合体类型，但禁止一个artifact内

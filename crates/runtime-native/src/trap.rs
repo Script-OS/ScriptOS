@@ -33,6 +33,7 @@ use shared::kernel_abi::{
     START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_MASK, START_PERMIT_READY_TERMINAL,
 };
 use shared::memory_service::MmSystemMemoryRequest;
+use shared::random_service::{RandomEndpointRequest, RandomServiceReply};
 use shared::raw_store_service::{RawStoreEndpointRequest, RawStoreServiceReply};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -362,6 +363,35 @@ impl TrapCall {
         )
     }
 
+    /// Start one typed Random service request. `RandomFill` requires an immutable control Buffer
+    /// containing `RandomEndpointRequest::encode_buffer_descriptor`; DescribeState forbids one.
+    pub fn random_service_invoke_start(
+        endpoint: RawHandle,
+        request: RandomEndpointRequest,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        if !request.is_canonical() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let expected = request.attachment_count() != 0;
+        if expected != (descriptor != RawHandle::INVALID) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if expected {
+            require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        }
+        Self::endpoint_invoke_start(
+            endpoint,
+            request.operation(),
+            request.inline_count(),
+            request.inline_words(),
+            descriptor,
+            request.attachment_count(),
+            deadline,
+        )
+    }
+
     /// Enqueue a one-way provider invocation. Success only proves publication; provider completion
     /// remains the Receive linearization point and no caller InvocationHandle is returned.
     pub fn endpoint_send(
@@ -564,6 +594,24 @@ impl TrapCall {
             reply,
             status as u32,
             [source_epoch, batch_sequence],
+            RawHandle::INVALID,
+            0,
+        )
+    }
+
+    /// Commit a Random reply only after validating it against the exact received request.
+    pub fn random_service_reply_commit(
+        reply: RawHandle,
+        request: RandomEndpointRequest,
+        result: RandomServiceReply,
+    ) -> Result<Self, KernelStatus> {
+        if !result.is_valid_for(request) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::reply_commit(
+            reply,
+            result.status() as u32,
+            result.inline_words(),
             RawHandle::INVALID,
             0,
         )
@@ -3106,6 +3154,103 @@ mod tests {
             }
             .checked_add_ticks(1),
             None
+        );
+    }
+
+    #[test]
+    fn random_service_wrappers_are_typed_and_shape_bound() {
+        let endpoint = RawHandle::new(2, 1, HandleType::Endpoint).unwrap();
+        let buffer = RawHandle::new(3, 1, HandleType::Buffer).unwrap();
+        // The payload Buffer is distinct from the immutable control Buffer containing the
+        // encoded descriptor produced by RandomEndpointRequest::encode_buffer_descriptor.
+        let control = RawHandle::new(5, 1, HandleType::Buffer).unwrap();
+        let deadline = AbsoluteDeadline::new(100, 1);
+        let describe = shared::random_service::RandomEndpointRequest::describe_state();
+        let call =
+            TrapCall::random_service_invoke_start(endpoint, describe, RawHandle::INVALID, deadline)
+                .unwrap();
+        assert_eq!(
+            decode_request(call.call() as u64, call.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: endpoint,
+                control: CapInvokeControl::new(
+                    shared::random_service::RANDOM_SERVICE_OPERATION_DESCRIBE_STATE,
+                    InvokeMode::Start,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline,
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        let fill = shared::random_service::RandomEndpointRequest::random_fill(
+            32,
+            shared::random_service::RandomQuality::Cryptographic,
+            buffer,
+        )
+        .unwrap();
+        let fill_call =
+            TrapCall::random_service_invoke_start(endpoint, fill, control, deadline).unwrap();
+        assert_eq!(
+            decode_request(fill_call.call() as u64, fill_call.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: endpoint,
+                control: CapInvokeControl::new(
+                    shared::random_service::RANDOM_SERVICE_OPERATION_FILL,
+                    InvokeMode::Start,
+                    2,
+                    1,
+                )
+                .unwrap(),
+                deadline,
+                inline_words: [
+                    32,
+                    shared::random_service::RandomQuality::Cryptographic as u64
+                ],
+                descriptor: control,
+            }))
+        );
+        assert_eq!(
+            TrapCall::random_service_invoke_start(endpoint, fill, RawHandle::INVALID, deadline),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let non_buffer = RawHandle::new(6, 1, HandleType::File).unwrap();
+        assert_eq!(
+            TrapCall::random_service_invoke_start(endpoint, fill, non_buffer, deadline),
+            Err(KernelStatus::WrongHandleType)
+        );
+        assert_eq!(
+            TrapCall::random_service_invoke_start(endpoint, describe, buffer, deadline),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let invalid = shared::random_service::RandomEndpointRequest::RandomFill {
+            requested_length: 0,
+            quality: shared::random_service::RandomQuality::Cryptographic,
+            buffer,
+        };
+        assert_eq!(
+            TrapCall::random_service_invoke_start(endpoint, invalid, control, deadline),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let reply = RawHandle::new(4, 1, HandleType::Reply).unwrap();
+        let fill_reply = shared::random_service::RandomServiceReply::random_fill(1, 1).unwrap();
+        assert_eq!(
+            TrapCall::random_service_reply_commit(reply, describe, fill_reply),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let committed = TrapCall::random_service_reply_commit(reply, fill, fill_reply).unwrap();
+        assert_eq!(
+            decode_request(committed.call() as u64, committed.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: reply,
+                control: CapInvokeControl::new(REPLY_OPERATION_COMMIT, InvokeMode::Blocking, 2, 0)
+                    .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [1, 1],
+                descriptor: RawHandle::INVALID,
+            }))
         );
     }
 }

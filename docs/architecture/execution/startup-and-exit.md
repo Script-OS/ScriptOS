@@ -191,8 +191,8 @@ SealedCaller`链上把它降格为WorkspaceId；只需要计费归属的代码�
 PackageInstance 高水位移交给 runtime assembler。普通 workspace 在自己的 subject/workspace
 域中独立分配；任何只保存裸 `PackageInstanceId` 的授权接口都属于不完整身份。
 
-Native ABI v5切片必须删除`BootRootLaunchSpec.workspace_generation`：它与已经携带
-`WorkspaceGeneration`的`BoundExecutionContext`重复且可能分歧。boot launch scope只能从
+Native ABI v5切片已经删除`BootRootLaunchSpec.workspace_generation`：它与已经携带
+`WorkspaceGeneration`的`BoundExecutionContext`重复且可能分歧。boot launch scope现在只能从
 `spec.context.workspace`唯一派生；`validate_context`必须把signed ExecutionContext plan中的
 `workspace_id + workspace_generation`与BoundExecutionContext逐字段全等比较，所有materializer、ledger、
 handoff与StartFact equality gate同样不得再投影为裸WorkspaceId。

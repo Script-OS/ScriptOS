@@ -35,6 +35,7 @@ pub mod machine_generation;
 pub mod memory_service;
 #[cfg(feature = "platform-resource")]
 pub mod platform_resource;
+pub mod random_service;
 pub mod raw_store;
 pub mod raw_store_service;
 pub mod startup_abi;

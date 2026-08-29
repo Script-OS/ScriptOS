@@ -4057,6 +4057,14 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   runtime wrapper；再做无权威no_std DRBG/health core；最后才做Entropy ELF/五槽handle plan/secret mapping/
   Ready contract。当前generic D90 AddressSpace reclaim仍可由raw enum receipt代签且没有exact逐页scrub/
   recycle receipt，必须另以通用D90切片清零；class传播、codec或artifact可构建均不能冒充production Ready。
+- **Progress（2026-08-29，RandomInterface codec/runtime切片完成）**：新增唯一
+  `shared::random_service` canonical codec与Native typed Invoke/ReplyCommit wrapper；request只接受direct
+  `Own`语义、exact v5 received identity、DescribeState零payload或RandomFill的`1..=65536` length、closed
+  quality、offset 0与一枚Buffer，descriptor固定Borrow(Read|Write)。reply与exact request operation绑定，
+  五态/profile/epoch/sequence关系、scalar-free failure、transport/delivery和零result attachment均失败闭合；
+  hostile tests覆盖caller generation、Endpoint generation/epoch、reserved bits、未知值与operation错配。
+  该切片没有DRBG、additional-input hash、bulk authority、SystemSecret、root artifact或production Endpoint；
+  下一切片仍是独立的无权威no_std DRBG/health/state core。
 
 ### IDENTITY-1 本机用户、凭据、认证与单 workspace admission
 

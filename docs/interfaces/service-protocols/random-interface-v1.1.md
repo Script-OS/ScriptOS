@@ -7,6 +7,10 @@
 > 当前实现前置门：本接口只允许在 Native kernel ABI v5 的
 > `ReceivedInvocationEnvelope v2` 完成硬切换后进入 production artifact；v4/v1 信封不提供
 > `WorkspaceGeneration + Endpoint ObjectRef/Epoch`，不得用 payload 或固定启动槽补齐。
+>
+> 实现状态（2026-08-29）：§10切片1、2已完成。`shared::random_service`现提供authority-free canonical
+> request/reply codec，`runtime-native`只提供typed Invoke/ReplyCommit组装；这不包含DRBG、source health、
+> SystemSecret、Entropy root或production Endpoint publication，因而不能据此宣称Random服务可达。
 
 ## 1. 身份与版本
 
@@ -41,7 +45,8 @@ next OutputSequence:u64le
 quality profile:u8
 ```
 
-以上字段按所列顺序无padding串接；所有身份、epoch、sequence均必须nonzero。这组canonical bytes先经
+以上字段按所列顺序无padding串接；typed ID必须有效，普通标量identity、epoch与sequence均必须nonzero；
+ObjectRef的slot 0合法，只有其generation不得为零。这组canonical bytes先经
 SHA-256形成32-byte `additional_input`，再进入
 HMAC_DRBG Generate。`current_sender` 仍保留在通用信封中供审计；revision 1 不开放 delegated
 RandomFill，因此不定义中间代理替 origin 取随机数的授权语义。
@@ -249,7 +254,8 @@ VERIFY 的 `DeterministicTestV1` 也固定为HMAC_DRBG-SHA-256，但不声称ent
 personalization为ASCII `ScriptOS.DeterministicTest.v1`。它在ordinary Ready时直接发布
 `DeterministicTestReady, StateSequence=1, EntropyEpoch=1`，不持有`SOSENTSR` client或production
 signing/enrollment capability。Generate仍使用§1 caller domain和单调OutputSequence，因此同一test
-BootGeneration可复现，改变package、generation、endpoint或caller identity会有意改变stream。NORMAL
+package、BootGeneration、endpoint与caller domain可复现；改变公开seed、generation、endpoint或caller
+identity会有意改变stream。package/assembly差异本身由下述exact admission隔离，不伪装成未编码的stream域。NORMAL
 manifest必须按exact package/policy拒绝该provider，不能只靠调用方请求quality区分。
 
 ## 7. QEMU source admission 与 catastrophic screen
@@ -353,6 +359,8 @@ AddressSpace reclaim 与 exact scrub receipt，失败时允许 Process 退出等
 1. Native ABI v5：`WorkspaceGeneration` 贯穿 StartFact/SealedCaller，Receive envelope v2 增加 exact
    Endpoint ObjectRef/Epoch；删除 v4/v1 decoder，不保留双轨。
 2. shared `RandomInterface` codec、runtime typed wrappers和 hostile wire tests；此时仍无 production root。
+   **已完成（2026-08-29）**：唯一codec拒绝delegation/caller drift、未知quality/status、脏保留位、
+   非canonical Buffer descriptor与request/reply operation错配；runtime没有任意call escape hatch。
 3. 无权威 `no_std` DRBG/health/state core：SP 800-90A KAT、sequence/gap/reseed/overflow/reply-loss tests。
 4. `scriptos-entropy` artifact、secret mappings、source bulk、InitialHandlePlan、Ready contract与 machine policy；
    artifact 仍保持不可达。
