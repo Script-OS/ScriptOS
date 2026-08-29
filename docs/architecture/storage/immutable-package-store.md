@@ -107,8 +107,8 @@ D125 profile 和 `root_input_digest` 固定。这个分界使同一个 exact 包
 静态链接的PM v1与MM v3都没有运行时PackageRevision dependency；Rust crate dependency已经
 成为各自 exact ELF 内容，不伪造成 `/deps` 边。PM 的 package contract固定 entry/Ready vocabulary；
 MM的package contract还通过shared boot-memory stream revision、supported import profile与
-`MM_ENTRY_CONTRACT_ID` 固定其 bootstrap 行为。host producer只能选择canonical `pm-v1`或`mm-v4`；旧
-`mm-v2` selector已经删除，不存在并存或alias。调用方不能手填
+`MM_ENTRY_CONTRACT_ID` 固定其 bootstrap 行为。host producer只能选择canonical `pm-v1.1`或`mm-v4.1`；旧
+`mm-v2.1` selector已经删除，不存在并存或alias。调用方不能手填
 EntryContract/Ready digest；同一ELF以不同system-root contract生产时必须得到
 不同 PackageRevision并在 admission 时按 exact role拒绝错配。
 
@@ -117,6 +117,6 @@ EntryContract/Ready digest；同一ELF以不同system-root contract生产时必�
 package capability或第二种启动receipt。后续 manifest/profile producer从canonical plan回读revision；
 Package Store从persistent manifest/content独立重算revision，再按当前admission policy独立验证一个或
 多个attestation。v1 exact encoding、input digest与signature coverage由
-[`build-provenance-v1.md`](../../interfaces/storage-formats/build-provenance-v1.md)唯一固定；当前
+[`build-provenance-v1.1.md`](../../interfaces/storage-formats/build-provenance-v1.1.md)唯一固定；当前
 closed-world producer已经输出并自验该detached对象，旧的`NativeBuildContractDigest`不再进入
 PackageRevision公式。

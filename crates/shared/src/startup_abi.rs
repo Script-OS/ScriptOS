@@ -1,4 +1,4 @@
-//! ScriptOS EntryContract StartupData v1 authority-free wire decoder.
+//! ScriptOS EntryContract StartupData v1.1 authority-free wire decoder.
 //!
 //! StartupData carries bounded application input and a reference to an optional immutable
 //! EnvBlock. It never grants identity, handles, namespace access, or any other authority.

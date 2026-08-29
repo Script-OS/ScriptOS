@@ -55,7 +55,7 @@ durable flush 是唯一线性化点。HiveBase 只在分别认证 A/B、与 Last
 对账并持久写入新的 `boot_attempt + InFlight` 后才交付 source。运行期 candidate install/
 accept/fail 走同一 protected authority；若 block driver 已持有设备，必须先 quiesce并把 exact
 lease 归还，禁止 HiveBase 与 driver 双 queue并发。具体 wire 与 recovery 见
-[`boot-slot-v1.md`](../../interfaces/storage-formats/boot-slot-v1.md)。
+[`boot-slot-v1.1.md`](../../interfaces/storage-formats/boot-slot-v1.1.md)。
 
 bundle 验证后的 blueprint、全量资源预留、boot-only grant staging、permit 到 PM 的 exact
 pin 以及 PM-first generation 线性化遵循
@@ -70,13 +70,13 @@ digest 后再做内层语义验证。磁盘内自报的 digest、sequence 或一
 都不是 authority。SoS 只有在 `RootImagePlan`、ExecutionContext、InitialHandlePlan、
 StartAfter DAG 与全部对象验证完毕后才铸造本地 opaque `BootGenerationId`，并把它与 receipt
 的完整 digest 永久绑定；不得把 digest 截断值直接当 generation id。v1 内层 exact 编码见
-[`interfaces/storage-formats/boot-bundle-v1.md`](../../interfaces/storage-formats/boot-bundle-v1.md)。
+[`interfaces/storage-formats/boot-bundle-v1.1.md`](../../interfaces/storage-formats/boot-bundle-v1.1.md)。
 该本地 identity 随后经 boot-private handoff 把 D121 inventory 推进到 `Bound`；全部 root resident、
 source exact closure 与资源 authority 对账完成并取得同一 generation 的 `Frozen` receipt 后，才可
 进入下述 PM-first handoff。PM 没有铸造、替换、重绑或绕过 inventory generation 的权限。
 受保护 A/B slot、Ed25519 trust roster、写入/flush 顺序、选择与 QEMU M1 的 anti-rollback
 披露边界见
-[`interfaces/storage-formats/boot-slot-v1.md`](../../interfaces/storage-formats/boot-slot-v1.md)。
+[`interfaces/storage-formats/boot-slot-v1.1.md`](../../interfaces/storage-formats/boot-slot-v1.1.md)。
 
 root 的 ExecutionContext 使用
 `ExecutionSubject::BootRoot(local BootGenerationId, exact RootRoleId)`，绝不填充保留
@@ -135,6 +135,16 @@ BootServiceSet 的 boot handoff seal。PM 负责生命周期槽、死亡事实�
 也不能把普通 assembler permit 改造成 generation-root permit。
 
 root 集合不是内核硬编码的“五进程表”。一个可登录、可交互的 machine generation 通常至少列出 SYSTEM MM、bootstrap assembler、最小 block/store、Package Store、Identity Service、Credential Service、Entropy Service，以及 SYSTEM Terminal Provider；不提供登录的 headless/recovery generation 可以按其 exact policy 省略 terminal 或用户身份入口，但不能用硬编码默认 UserId 冒充已认证 normal session。Identity/Credential roots 在 persistent store ready 后恢复；Credential enrollment/rotation 还要等待 Entropy Service `CryptoReady`，不能反向要求 PM/handle/StartCommit 先取得 secure random。Workspace Environment Service 不必进入最小 root 集：assembler 可以用声明 `NoEnvironment` 的普通 EntryContract 启动它，待它恢复 EnvRevision 后再激活需要 env 的 shell/应用。MM 的 pager-critical 工作集和替换实例预算由 BootServiceSet 固定，不能等 MM 已经 fault/死亡后再向它自己申请。普通 shell、应用、可选 provider、用户安装的 driver 和 workspace daemon 禁止进入 BootServiceSet。
+
+PM 的机器启动职责在重查 exact-generation required-root/trusted-presentation Ready facts 并发布
+generation-bound `InteractiveGateReady` 后结束；该 fact 不是新的 BootGeneration phase 或授权。
+PM 不直接启动
+shell，也不重试密码、选择用户或消费 WorkspaceAdmissionHandle。bootstrap assembler 在同一
+健康 BootGeneration 内运行可重入 `InteractiveActivationLoop`，通过普通 LaunchAuthority/
+StartCommit 拉起 shell；一次认证、admission 或 controller attach 失败只清理该用户激活尝试。
+只有 required root 的 terminal failure/death 或 generation 自身不可恢复故障，才进入本节的
+`StrictGenerationUnhealthy`。这条边界也意味着当前 `normal_boot -> shell` 的 PM 直连路径是
+待删除 POC，不是允许保留的 M1 快捷方式。
 
 当前C3 headless test generation的exact 10-root顺序、role id与direct `StartAfter` DAG由
 [`D125`](../../decisions/D125-machine-generation-manifest.md)固定。它额外包含独立virtio-rng

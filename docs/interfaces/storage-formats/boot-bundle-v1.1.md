@@ -1,9 +1,12 @@
-# BootService bundle v1
+# BootService bundle v1.1
 
 > 状态：**versioned normative specification**。本文固定 persistent raw boot slot 中
 > `BootServiceSet` 的 canonical **内层**编码。外层 slot 的签名、key roster、A/B durable
-> commit 与 rollback floor 由 [`boot-slot-v1.md`](boot-slot-v1.md) 固定；实现不得因为
+> commit 与 rollback floor 由 [`boot-slot-v1.1.md`](boot-slot-v1.1.md) 固定；实现不得因为
 > 内层 digest 通过就宣称 bundle 已认证。
+
+发布名遵循 [`../versioning.md`](../versioning.md)。header `version = 1` 与 digest domain
+中的 `v1` 都表示 major family 1；本次命名为 v1.1 不改变 bundle bytes。
 
 唯一 Rust wire source 为 `crates/shared/src/boot_bundle.rs`；SoS 的真实性/对象完整性
 consumer 为 `crates/sos-kernel/src/boot_generation.rs`。两者都不是 slot 签名权威。
@@ -186,7 +189,7 @@ header 为 128 bytes，随后紧接 `mapping_count` 个 64-byte records；object
 | 16 | 2 | mapping_record_bytes | `64` |
 | 18 | 2 | execution_class | `1=NativeRv64Integer` |
 | 20 | 4 | kernel_abi_revision | exact `1=ScriptOsKernelImageAbiRevision` |
-| 24 | 4 | bootstrap_abi_revision | exact `1=KernelBootstrapAbiRevision`；机器状态见 [`kernel-bootstrap-abi-v1.md`](../kernel-abi/kernel-bootstrap-abi-v1.md) |
+| 24 | 4 | bootstrap_abi_revision | exact `1=KernelBootstrapAbiRevision`；机器状态见 [`kernel-bootstrap-abi-v1.1.md`](../kernel-abi/kernel-bootstrap-abi-v1.1.md) |
 | 28 | 4 | loader_policy_revision | exact `1=HiveBaseKernelLoaderPolicyRevision` |
 | 32 | 4 | mapping_count | `4..=12` |
 | 36 | 4 | kernel_image_bytes_object | 引用全局唯一 `KernelImageBytes` |
@@ -239,7 +242,7 @@ extent leases选择 HPA，允许 GPA 连续而 HPA 分散。entropy 不可用时
 唯一 `KernelBootstrapReceipt` 保存在 HiveBase，不进入 Native ABI，也不由 SoS materializer重建。
 三个窗口来自D125同一machine manifest并进入policy digest，不由本格式携带。v1 plan没有bootstrap
 GVA字段，SoS首个Sv39 root只能把每个final GPA同值映射为GVA；这不要求或暗示HPA恒等。
-bundle仍不携带最终group base；HiveBase只在bootstrap ABI v1首次入口以execution-record-derived
+bundle仍不携带最终group base；HiveBase只在bootstrap ABI v1.1首次入口以execution-record-derived
 `a1/a2/a3`传给SoS，并把完整entry register image纳入receipt digest。SoS须以本plan重新计算所有
 final mapping并核对，不能把寄存器坐标当作绕过plan或placement window的authority。
 
@@ -346,7 +349,7 @@ DownwardStack fault 补页。
 对象：首个 source_offset=0，后一个紧接前一个 end，最后 end 等于 object bytes。这样
 不能用未引用 tail、别名 source 或同一页多重解释隐藏输入。`entry/stack/tls` index/kind/
 权限/offset 必须匹配上述规则。`startup_mapping_index` 指向的 source range 必须由共享
-StartupData v1 decoder 回读，revision/total bytes/EntryContractId/NoEnvironment 全部合法；C3
+StartupData v1.1 decoder 回读，revision/total bytes/EntryContractId/NoEnvironment 全部合法；C3
 不接受 EnvironmentPresent root。结构合法只证明 EntryContractId nonzero；SoS semantic verifier
 必须把解析后的 exact id 连同 plan header 交给独立 BootRootPolicy 审批，再将批准值投影进
 BootRootBlueprint/BootRootInput v3。RootImagePlan v1 从未激活，consumer 不保留旧 magic/version
@@ -424,7 +427,7 @@ record：
 
 | value | kind | cross-object rule |
 |---:|---|---|
-| 1 | ProcessSelf | 当前 Process observation；无 source root/resource key；interface 必须是 Native ABI `ProcessSelf v1` exact id/revision，rights 必须等于 known-rights bit0，budget nonzero、delegation/units为0 |
+| 1 | ProcessSelf | 当前 Process observation；无 source root/resource key；interface 必须是 Native ABI `ProcessSelf v2.1` exact id/revision，rights 必须是 known-rights `0x3` 的非空 exact 子集，budget nonzero、delegation/units为0；machine policy逐root审批精确子集，当前raw-store为bit0|bit1，其余已定义root为bit0 |
 | 2 | RootStartPermit | 只允许 PM plan；source_root 指向一个 non-PM root，且每个 non-PM 恰有一条 |
 | 3 | EndpointProvider | source_root 必须是当前 root；resource key 全 bundle 唯一 provider |
 | 4 | EndpointClient | 指向 exact provider root/key；interface/revision/queue units 必须一致 |

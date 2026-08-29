@@ -362,7 +362,7 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --provenance "$KERNEL_ARTIFACT_DIR/pm.provenance" \
     --root-image-object 1 \
     --stack-bytes 65536 \
-    --system-root-contract pm-v1 \
+    --system-root-contract pm-v1.1 \
     --compiler-contract "$FORMAL_NATIVE_COMPILER_CONTRACT" \
     --target-spec "$FORMAL_NATIVE_TARGET" \
     --cargo-contract "$FORMAL_NATIVE_CARGO_CONTRACT" \
@@ -385,7 +385,7 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --provenance "$KERNEL_ARTIFACT_DIR/mm.provenance" \
     --root-image-object 2 \
     --stack-bytes 65536 \
-    --system-root-contract mm-v4 \
+    --system-root-contract mm-v4.1 \
     --compiler-contract "$FORMAL_NATIVE_COMPILER_CONTRACT" \
     --target-spec "$FORMAL_NATIVE_TARGET" \
     --cargo-contract "$FORMAL_NATIVE_CARGO_CONTRACT" \
@@ -408,7 +408,7 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --provenance "$KERNEL_ARTIFACT_DIR/block.provenance" \
     --root-image-object 3 \
     --stack-bytes 65536 \
-    --system-root-contract block-v1 \
+    --system-root-contract block-v1.1 \
     --compiler-contract "$FORMAL_NATIVE_COMPILER_CONTRACT" \
     --target-spec "$FORMAL_NATIVE_TARGET" \
     --cargo-contract "$FORMAL_NATIVE_CARGO_CONTRACT" \
@@ -431,7 +431,7 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --provenance "$KERNEL_ARTIFACT_DIR/rng.provenance" \
     --root-image-object 4 \
     --stack-bytes 65536 \
-    --system-root-contract rng-v1 \
+    --system-root-contract rng-v1.1 \
     --compiler-contract "$FORMAL_NATIVE_COMPILER_CONTRACT" \
     --target-spec "$FORMAL_NATIVE_TARGET" \
     --cargo-contract "$FORMAL_NATIVE_CARGO_CONTRACT" \
@@ -454,7 +454,7 @@ env RUSTC="$RUSTC_BIN" "$CARGO_BIN" run -p packaging --release \
     --provenance "$KERNEL_ARTIFACT_DIR/raw-store.provenance" \
     --root-image-object 5 \
     --stack-bytes 65536 \
-    --system-root-contract raw-store-v1 \
+    --system-root-contract raw-store-v1.1 \
     --compiler-contract "$FORMAL_NATIVE_COMPILER_CONTRACT" \
     --target-spec "$FORMAL_NATIVE_TARGET" \
     --cargo-contract "$FORMAL_NATIVE_CARGO_CONTRACT" \

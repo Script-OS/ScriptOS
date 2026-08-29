@@ -1,6 +1,6 @@
 //! C3 SYSTEM MM root: import the complete immutable boot registry before publishing Ready.
 //!
-//! The mm-v4 artifact deliberately has one bootstrap/runtime thread and a statically wired registry. It
+//! The mm-v4.1 artifact deliberately has one bootstrap/runtime thread and a statically wired registry. It
 //! performs no heap allocation, paging, VFS or ordinary IPC before the handoff linearization point.
 
 #![cfg_attr(target_os = "scriptos", no_std)]
@@ -60,7 +60,7 @@ use shared::{
 struct RegistryCell(UnsafeCell<C3MmBootRegistry>);
 
 #[cfg(target_os = "scriptos")]
-// SAFETY: mm-v4 has one bootstrap/runtime thread. Future workers must replace this with the MM's
+// SAFETY: mm-v4.1 has one bootstrap/runtime thread. Future workers must replace this with the MM's
 // own explicit lock before adding another access path.
 unsafe impl Sync for RegistryCell {}
 
@@ -71,7 +71,7 @@ static REGISTRY: RegistryCell = RegistryCell(UnsafeCell::new(C3MmBootRegistry::n
 struct ReceiveBufferCell(UnsafeCell<[u8; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES]>);
 
 #[cfg(target_os = "scriptos")]
-// SAFETY: the mm-v4 service contract has exactly one runtime request thread.
+// SAFETY: the mm-v4.1 service contract has exactly one runtime request thread.
 unsafe impl Sync for ReceiveBufferCell {}
 
 #[cfg(target_os = "scriptos")]
@@ -178,7 +178,7 @@ fn mm_main(context: StartupContext<'static>) -> ! {
 
 #[cfg(target_os = "scriptos")]
 fn private_registry() -> &'static mut C3MmBootRegistry {
-    // SAFETY: `RegistryCell` has a single SYSTEM MM bootstrap/runtime-thread owner in mm-v4.
+    // SAFETY: `RegistryCell` has a single SYSTEM MM bootstrap/runtime-thread owner in mm-v4.1.
     unsafe { &mut *REGISTRY.0.get() }
 }
 
@@ -191,14 +191,14 @@ fn import_window_description(
     invoke(call).and_then(BootMemoryImportWindowDescription::from_call_success)
 }
 
-/// Prove the complete mm-v4 initial-table contract before publishing Ready. MemoryControl itself
+/// Prove the complete mm-v4.1 initial-table contract before publishing Ready. MemoryControl itself
 /// remains Prepared until the Ready composite, so this gate exercises only ProcessSelf, the
 /// BootMonotonic Clock and the provider Endpoint wait facet. A request already visible before
 /// Ready proves a broken StartAfter/invocation-policy graph and is not dequeued.
 #[cfg(target_os = "scriptos")]
 fn preflight_runtime_contract() -> Result<(), KernelCallError> {
     let deadline = service_deadline(MM_SYSTEM_MEMORY_RECEIVE_WINDOW_TICKS)?;
-    // SAFETY: the mm-v4 artifact has one thread and no request can be received before this gate.
+    // SAFETY: the mm-v4.1 artifact has one thread and no request can be received before this gate.
     unsafe {
         (*CONTROL_WORDS.0.get())[0] = 0x534f_534d_4d50_5246;
     }
@@ -820,7 +820,7 @@ fn snapshot_control_words(
     if words.is_empty() || words.len() > MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS {
         return Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor));
     }
-    // SAFETY: the mm-v4 provider has one request thread. SnapshotControlBuffer copies the exact
+    // SAFETY: the mm-v4.1 provider has one request thread. SnapshotControlBuffer copies the exact
     // prefix synchronously before this backing array may be reused.
     unsafe {
         let control_words = &mut *CONTROL_WORDS.0.get();

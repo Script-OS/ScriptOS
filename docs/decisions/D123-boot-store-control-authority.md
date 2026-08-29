@@ -1,7 +1,7 @@
 # Boot store 机器策略、control state 与受保护 I/O 权威（D123）
 
 > 状态：**已确认**（2026-08-25）。线级格式见
-> [`boot-slot-v1.md`](../interfaces/storage-formats/boot-slot-v1.md)，启动事务见
+> [`boot-slot-v1.1.md`](../interfaces/storage-formats/boot-slot-v1.1.md)，启动事务见
 > [`startup-and-exit.md` §2.18.5](../architecture/execution/startup-and-exit.md#2185-bootgeneration-物化事务与-pm-first-线性化)，
 > production boot block transport 见 [`D124`](D124-modern-virtio-boot-block.md)，
 > machine-generation provisioning 与默认单 workspace 见
@@ -221,7 +221,7 @@ SoS kernel 先以 VS Bare 进入；新的 formal entry 不重新使用 legacy �
 source/control 固定 window 只以 `U=0` 挂入。普通 AddressSpace root 永远不挂 private branch。
 由于v1 plan没有第二组virtual address，bootstrap root固定以final GPA同值作为GVA；该临时恒等不
 表示GPA=HPA，也不替代后续正式AddressSpace随机布局。
-由于三组 placement base 只能由 HiveBase 选择，bootstrap ABI v1 以 `a1/a2/a3` 传入 exact
+由于三组 placement base 只能由 HiveBase 选择，bootstrap ABI v1.1 以 `a1/a2/a3` 传入 exact
 image/stack/VS-table group base，并以`a4=revision`、`a5..a7=0`保留未来扩展；这些值只来自live
 execution record并进入receipt digest，不是bundle字段或authority。SoS必须在建立`vsatp`前结合signed
 plan和当前PC/SP复核。
@@ -448,7 +448,7 @@ release方法。
    推进`Quiesced(source-closed)`；
 5. 从 verified source 中全局唯一 kernel pair 生成 D121 typed boot-workspace reservation，完成
    load-ready kernel copy/zero/seal、Sv39x4 G-stage、stack/guard 与 VS bootstrap page-table arena；
-   只从 exact `KernelBootstrapExecutionRecord` 以 bootstrap ABI v1 进入 SoS，不能经过旧
+   只从 exact `KernelBootstrapExecutionRecord` 以 bootstrap ABI v1.1 进入 SoS，不能经过旧
    `GuestContext/run_rotation`；
 6. 实现唯一 `BootPrivateHandoffPage`/source aperture/doorbell，接 SoS generation bind、
    source-release/rollback 与 inventory `Discovered -> Bound -> Frozen | Failed`，同时删除泛型

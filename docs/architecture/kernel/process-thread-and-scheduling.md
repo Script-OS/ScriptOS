@@ -33,7 +33,7 @@
 - R3 跨 hart 唤醒只经 `kick_hart(hart)` 边界（单 hart 下 no-op；多 hart = SBI IPI）；禁止直接写其它 hart 的状态。
 - R4 调度/分配器诊断行由决策 hart 独占打印（central 形态 = hart 0）。
 - R5 每 hart 定时器循环：mtimecmp 重编程以「该 hart 的 guest 集」为单位（现集合 = 全集，未来 = 分区）。
-- R6 per-hart 执行环境自足：HOST_FRAME/CURRENT_GUEST/轮转 static/HS 栈全部 per-hart；boot 契约显式化。formal bootstrap ABI v1 的 `a0` 是 execution-record-derived nonzero decision **virtual** hart，只在完整 D126 复核后导入单位 schedulable domain；旧 `GuestContext` 启动时 `a0=0` 只是 legacy fixture 初值，绝不是可信 hart 来源。未来多 vCPU 入口按新 bootstrap ABI route descriptor 分流（唯一全局初始化 owner + per-vHart 初始化），停靠协议兼作 `.bss` 安全屏障（其它 vHart 在 owner 完成初始化前不碰任何全局——K210 教训）。
+- R6 per-hart 执行环境自足：HOST_FRAME/CURRENT_GUEST/轮转 static/HS 栈全部 per-hart；boot 契约显式化。formal bootstrap ABI v1.1 的 `a0` 是 execution-record-derived nonzero decision **virtual** hart，只在完整 D126 复核后导入单位 schedulable domain；旧 `GuestContext` 启动时 `a0=0` 只是 legacy fixture 初值，绝不是可信 hart 来源。未来多 vCPU 入口按新 bootstrap ABI route descriptor 分流（唯一全局初始化 owner + per-vHart 初始化），停靠协议兼作 `.bss` 安全屏障（其它 vHart 在 owner 完成初始化前不碰任何全局——K210 教训）。
 - R7 控制台行原子性（D59）：record 级串行化，见下。
 - R8 输入路径串行化：`uart_poke_rx` + getchar 序列只允许前台 guest 的宿主 hart 执行；后台 hart 只查 FOREGROUND 标志返回 NoData，不碰 UART 寄存器。
 - R9 分配器永归决策 hart：REGIONS/PT_POOL/ws 表所有权不随形态演进转移（分配器上锁无限期推迟）。
@@ -110,7 +110,7 @@ Ready | Running | Waiting
 - VU trap 入口先保存 `t1` 和完整整数 frame，再清 `sscratch` 进入 kernel
   domain。kernel domain 的 trap/错误重入直接 panic，不再用 `sepc` 高低地址猜
   from-U/from-S。返回统一清 `SPP/SIE/VS/FS/SUM/MXR`、置 `SPIE`；FPU/vector
-  在出现 per-Thread save/restore 前保持 Off。定量布局见 `docs/interfaces/kernel-abi/native-abi-v4.md`
+  在出现 per-Thread save/restore 前保持 Off。定量布局见 `docs/interfaces/kernel-abi/native-abi-v4.1.md`
   §2.1。
 - 旧 IPC 仍把 queue 放在 Process 中，但 recv 空队列只把当前 Thread 置为
   `WaitingLegacyIpc`，wake 只把 exact initial Thread 放回 Ready。它仍会从等待
@@ -210,7 +210,7 @@ wake，不同level拒绝；Terminal以后不能再发布普通readiness。对象
 registration，完成它自己的外部资源关闭与D90记录后，才销毁WaitSource并推进generation。`ProviderDead`
 错误销毁只用于没有typed Terminal level的source，不能让同一对象同时维护两种终结顺序。
 
-单 source 是 SYSTEM service 和普通 runtime 的高频路径，因此 Native ABI v4 在同一
+单 source 是 SYSTEM service 和普通 runtime 的高频路径，因此 Native ABI v4.1 在同一
 `wait_control` 中提供 `WaitOne`：target、interest 和 observed sequence 直接使用已保留的
 `a3..a5`，不要求调用方先制造一个只容纳 32 bytes 的 Buffer。它只是单项
 `WaitSpec` 的 canonical inline 编码；进入内核后必须与 `WaitMany` 走同一个

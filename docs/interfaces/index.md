@@ -2,12 +2,15 @@
 
 > 状态：精确 ABI、协议和持久化格式的**规范归属目录**。架构语义由 `architecture/` 定义；本目录中只有明确标记为 versioned normative specification 的文件才固定定量编码。索引槽位和“待建”说明不产生默认值，也不能被实现当作已经完成的规格。
 
+所有正式版本名遵循 [`versioning.md`](versioning.md)：统一使用 `vMAJOR.MINOR`；major
+表示破坏性、不向后兼容，minor 只允许新增且必须保持同 major 的既有语义。
+
 | 子目录 | 内容 |
 |---|---|
-| `kernel-abi/` | VU→VS 陷入 ABI：`native-abi-v4.md`；HiveBase→SoS 首次执行状态：`kernel-bootstrap-abi-v1.md`；formal resident私有wire：`boot-resident-gateway-v1.md`。各revision domain分离 |
+| `kernel-abi/` | VU→VS 陷入 ABI：`native-abi-v4.1.md`；HiveBase→SoS 首次执行状态：`kernel-bootstrap-abi-v1.1.md`；formal resident私有wire：`boot-resident-gateway-v1.1.md`。各revision domain分离 |
 | `service-protocols/` | 服务间 IPC 协议（VFS/block/Identity/Credential 等）；目标以 versioned interface schema 表达，见 `architecture/kernel/ipc.md` §2.16.5 |
 | `executable-formats/` | ScriptOS Native ELF / WASM 执行格式的定量编码（待建；语义见 `architecture/execution/`） |
-| `storage-formats/` | 持久化格式；BootService bundle v1 内层已固定，raw store/slot 外层继续按各自规格状态执行 |
+| `storage-formats/` | 持久化格式；BootService bundle v1.1 内层已固定，raw store/slot 外层继续按各自规格状态执行 |
 | `userspace-contracts/` | 用户态契约（StartupData/EnvBlock、InteractiveShellEntryContract 等；待建） |
 
 wire 纪律：每种格式只有一个 Rust wire source（Native kernel ABI =

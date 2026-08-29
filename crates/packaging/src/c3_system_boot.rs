@@ -127,7 +127,7 @@ impl From<BootRootEncodeError> for C3SystemBootBuildError {
     }
 }
 
-/// Produce the exact `mm-v4` signed-plan bytes and matching QEMU C3 machine-owned handle policy.
+/// Produce the exact `mm-v4.1` signed-plan bytes and matching QEMU C3 machine-owned handle policy.
 pub fn build_mm_initial_handle_artifact(
 ) -> Result<C3MmInitialHandleArtifact, C3SystemBootBuildError> {
     let bytes = encode_initial_handle_plan(
@@ -155,7 +155,8 @@ mod tests {
         kernel_abi::{
             HandleType, InvokeMode, BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, BUFFER_RIGHT_READ,
             BUFFER_RIGHT_WRITE, ENDPOINT_RIGHT_RECEIVE, ENDPOINT_RIGHT_WAIT_RECEIVE,
-            PROCESS_SELF_INTERFACE_ID, PROCESS_SELF_INTERFACE_REVISION,
+            PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER, PROCESS_SELF_INTERFACE_ID,
+            PROCESS_SELF_INTERFACE_REVISION,
         },
         memory_service::{
             MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
@@ -171,8 +172,9 @@ mod tests {
             PM_BOOT_CLOCK_SLOT, PM_PROCESS_SELF_SLOT, RAW_STORE_BLOCK_ENDPOINT_SLOT,
             RAW_STORE_BLOCK_READ_PROFILE_KEY, RAW_STORE_BLOCK_WRITE_PROFILE_KEY,
             RAW_STORE_BOOT_CLOCK_SLOT, RAW_STORE_MEMORY_ENDPOINT_SLOT,
-            RAW_STORE_SERVICE_ENDPOINT_SLOT, RNG_DRIVER_BOOT_CLOCK_SLOT, RNG_DRIVER_DEVICE_SLOT,
-            RNG_DRIVER_MEMORY_ENDPOINT_SLOT, RNG_DRIVER_SOURCE_ENDPOINT_SLOT,
+            RAW_STORE_PROCESS_SELF_RIGHTS, RAW_STORE_SERVICE_ENDPOINT_SLOT,
+            RNG_DRIVER_BOOT_CLOCK_SLOT, RNG_DRIVER_DEVICE_SLOT, RNG_DRIVER_MEMORY_ENDPOINT_SLOT,
+            RNG_DRIVER_SOURCE_ENDPOINT_SLOT,
         },
     };
 
@@ -458,6 +460,10 @@ mod tests {
                 artifact.object_digest
             );
         }
+        assert_eq!(
+            plan.intent(0).unwrap().rights,
+            PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER
+        );
 
         let provider = plan
             .intent(RNG_DRIVER_SOURCE_ENDPOINT_SLOT as usize)
@@ -559,6 +565,10 @@ mod tests {
                 artifact.object_digest
             );
         }
+        assert_eq!(
+            plan.intent(0).unwrap().rights,
+            RAW_STORE_PROCESS_SELF_RIGHTS
+        );
 
         let provider = plan
             .intent(RAW_STORE_SERVICE_ENDPOINT_SLOT as usize)
@@ -657,7 +667,7 @@ mod tests {
             assert_eq!(intent.target_slot, index as u32);
             if index == PM_PROCESS_SELF_SLOT as usize {
                 assert_eq!(intent.source_kind, BootHandleSourceKind::ProcessSelf);
-                assert_eq!(intent.rights, shared::kernel_abi::PROCESS_KNOWN_RIGHTS);
+                assert_eq!(intent.rights, PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER);
                 assert_eq!(intent.operation_budget, 1);
             } else {
                 assert_eq!(intent.source_kind, BootHandleSourceKind::RootStartPermit);

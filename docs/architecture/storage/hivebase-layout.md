@@ -9,7 +9,7 @@
 - **统一底座**：软件包仓库与 workspace 数据同步**共用同一套 lore 存储原语**（去重、只读共享、按需物化天然满足"包只读共享不占额外硬盘"）。
 - **persistent raw store 是权威介质**：QEMU 挂载的 raw 磁盘承载 lore 对象、manifest、不可变包版本、依赖对象、workspace 数据和引用账本。FAT `/disk` 仅是经授权的普通/可移除数据面，不承载系统二进制权威。
 - **正式 data 格式与服务边界**：normal suffix 使用
-  [`raw-store v1`](../../interfaces/storage-formats/raw-store-v1.md)；mount/recovery、BootSession、
+  [`raw-store v1`](../../interfaces/storage-formats/raw-store-v1.1.md)；mount/recovery、BootSession、
   StoreDomain、对象流、reference CAS 与 block/MM Buffer 边界见
   [`persistent-raw-store.md`](persistent-raw-store.md)。旧 `DiskBackend` 的512-byte superblock、
   half claim、自动format和内存索引不属于兼容输入。
@@ -17,7 +17,7 @@
   boot-control state 由 HiveBase machine generation 的 `BootMachinePolicy` 固定并从普通 block
   namespace 永久排除；磁盘 superblock 只能描述/校验普通 store，不得重新解释、覆盖或扩大
   protected set。exact 事务与 threat boundary 见
-  [`boot-slot-v1.md`](../../interfaces/storage-formats/boot-slot-v1.md) 与
+  [`boot-slot-v1.1.md`](../../interfaces/storage-formats/boot-slot-v1.1.md) 与
   [`D123`](../../decisions/D123-boot-store-control-authority.md)。
 - **shadow 是授权后的上层模式**：只能覆盖明确授权的 subtree，并携带 revision 与 provenance；底层仍由 lore 修订链驱动。
 - **同步默认不传播**：temp 永不同步；safe 仅显式 opt-in 且端到端加密；data 按对象 `SyncPolicy`；package bytes 只由 Package Store 管理。远端变更先进入 quarantine branch，绝不直接成为当前 data root、exec 来源或 assembly 输入。

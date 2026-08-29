@@ -249,11 +249,17 @@ ObjectRef并封存到table snapshot，reservation只绑定authenticated profile�
 
 ## MM 五槽 producer 与机器策略分层（2026-08-28）
 
-closed-world package契约直接推进为`mm-v4`，不保留`mm-v3` selector、InterfaceId或兼容decoder。QEMU C3
+`ProcessSelf`当前直接使用v2.1 exact interface/revision/opset。signed `InitialHandlePlan`只允许声明
+known-rights `0x3`的非空子集，machine policy再逐root批准exact rights：raw-store取得
+`SnapshotControlBuffer|DescribeBootContext`，PM、SYSTEM MM、block与rng只取得
+`SnapshotControlBuffer`。bit1不是boot root默认权利；增加或换绑它必须提升该root的
+`grant_policy_revision`并重算完整plan/policy/ReadyContract。
+
+closed-world package契约直接推进为`mm-v4.1`，不保留`mm-v3.1` selector、InterfaceId或兼容decoder。QEMU C3
 machine source保存两类不同事实，但不把它们混成一个disk manifest：
 
 - `MM_INITIAL_HANDLE_INTENTS`是将进入signed `InitialHandlePlan`的需求，固定dense slot 0..4、
-  `grant_policy_revision=2`、exact interface/right/budget、SystemMemory symbolic resource key与4-entry provider
+  `grant_policy_revision=4`、exact interface/right/budget、SystemMemory symbolic resource key与4-entry provider
   queue。它不含ObjectRef、deadline absolute instant、EndpointEpoch或runtime authority；
 - `mm_initial_handle_policies(plan_digest)`是machine-owned审批，只接受nonzero exact BootObject digest，按
   record index给出有限generation-lifetime grant window，并只给Clock挂BootMonotonic facet、给slot 4挂
@@ -285,7 +291,7 @@ client/provider ancestry现由SoS semantic verifier对canonical RootImagePlan和
 完整RW+NX `ZeroedPrivate` mapping、exact page count、非stack/TLS/startup/env、唯一non-delegated
 SystemMemory Invoke client、含`Device.BindDma`的Device，并复用通用Endpoint graph证明provider位于
 StartAfter ancestry。验证结果以profile count + domain-separated set digest进入`BootRootBlueprint`和
-`BootRootInput v4`，完整profile不复制为第二份kernel policy；运行期只能由受信machine resolver重新呈示并
+`BootRootInput v5`，完整profile不复制为第二份kernel policy；运行期只能由受信machine resolver重新呈示并
 复算全等。
 block与rng两个真实driver client plan、Native ELF、DMA mapping和package artifacts现均已存在。剩余原子门
 收窄为：完成raw-store、Entropy、Package、Identity、Credential和assembler六个root artifact，再把十root
@@ -297,7 +303,7 @@ production boot仍不可宣称任何post-MM Device root可达。
 第四个canonical root的`InitialHandlePlan`固定为dense slot 0..4：`ProcessSelf / SOSENTSR provider /
 BootMonotonic Clock / entropy Device / SOSMMPRO client`，direct `StartAfter`仅指向SYSTEM MM。machine-owned
 Device profile绑定C3 exact entropy resource digest、`DeviceClass::Entropy + NoIommuBounce`与known rights；
-DMA profile绑定从`rng-v1` ELF唯一8KiB DMA `PT_LOAD`导出的mapping index、profile-key 1、两页
+DMA profile绑定从`rng-v1.1` ELF唯一8KiB DMA `PT_LOAD`导出的mapping index、profile-key 1、两页
 `DriverPrivateBounce`和`DeviceWrites`。这些事实与block的Bidirectional profile不同，不能共用一个“通用
 driver默认值”。
 

@@ -88,13 +88,13 @@ flags、linker script与构建环境只进入signed provenance。loader不能相
 Package Store可用前由[`immutable-package-store.md` §2.12.5](../storage/immutable-package-store.md)的
 offline producer完成同一revision重算并输出detached signed provenance。
 
-closed-world目标工具链以同一custom target产出真实SYSTEM root：`scriptos-pm`对应`pm-v1`，
-`scriptos-mm`对应`mm-v4`，block driver对应`block-v1`，virtio-rng driver对应`rng-v1`；旧`mm-v2/mm-v3`已
+closed-world目标工具链以同一custom target产出真实SYSTEM root：`scriptos-pm`对应`pm-v1.1`，
+`scriptos-mm`对应`mm-v4.1`，block driver对应`block-v1.1`，virtio-rng driver对应`rng-v1.1`；旧`mm-v2.1/mm-v3.1`已
 删除且没有alias。所有root都必须是
 zero-entry、无 interpreter、无 runtime
 relocation、无 W+X `PT_LOAD` 的 RV64 ET_DYN；MM 使用 handoff-owned `RO+NX` import window顺序解析
 import stream，只为有界parser scratch与最终private registry预留BootWired内存，不再为最大serialized
-stream固定预留整份`.bss`。`block-v1`与`rng-v1`都必须使用driver linker产生一个与普通`.bss`分离的8KiB
+stream固定预留整份`.bss`。`block-v1.1`与`rng-v1.1`都必须使用driver linker产生一个与普通`.bss`分离的8KiB
 zero-file-byte RW+NX `PT_LOAD`；离线producer以唯一absolute marker核验其起点并导出mapping index，不能
 从“第N个可写段”或手填常量猜测DMA profile。marker与section table都是构建证据，运行时只相信签名plan
 及machine profile的交叉验证。root producer分别把 raw ELF 与 exact

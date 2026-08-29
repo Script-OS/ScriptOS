@@ -1,7 +1,7 @@
 # Persistent raw store
 
 > 状态：**权威架构**。磁盘线级格式见
-> [`raw-store-v1.md`](../../interfaces/storage-formats/raw-store-v1.md)，普通块设备边界见
+> [`raw-store-v1.1.md`](../../interfaces/storage-formats/raw-store-v1.1.md)，普通块设备边界见
 > [`device-and-resource.md`](../system-services/device-and-resource.md)，启动顺序见
 > [`boot-and-initialization.md`](../lifecycle/boot-and-initialization.md)。
 
@@ -36,8 +36,10 @@ handle table 固定为：
 5. SYSTEM MM memory-projection client Endpoint。
 
 root 不持有 DeviceHandle、MMIO、DMA、physical lease、MemoryControl 或 HiveBase gateway。启动时它先验证
-BootMonotonic Clock，并按 machine-approved profile key 向 SYSTEM MM 取得两枚 owner-local Buffer；随后从
-block Endpoint 取得 logical namespace observation：
+BootMonotonic Clock，再以自己slot 0的`ProcessSelf::DescribeBootContext`取得并封存exact
+`(BootGenerationId, raw-store RootRoleId, SYSTEM WorkspaceId)`；role不是raw-store立即fail-before-Ready。
+随后才按machine-approved profile key向SYSTEM MM取得两枚owner-local Buffer，并从block Endpoint取得
+logical namespace observation：
 
 - block-read Buffer：owner RW，调用 block `Read` 时 provider 获得 exact `WriteTransferred` RW
   projection；
@@ -72,6 +74,13 @@ Read/Write/Flush 的成功与失败回复继续 scalar-free。`DescribeNamespace
 package hash或workspace quota。C3 root 以 kernel-minted `ReceivedCallerIdentity` 选择 machine-approved
 domain：Package、Identity、Credential、assembler 等 root 即使升级 PackageRevision，仍落在同一持久
 domain；未知 role、User subject、另一 BootGeneration 或 caller drift 全部拒绝。
+
+raw-store长期service owner必须保存启动时由内核返回的BootGeneration与SYSTEM WorkspaceId，不能从
+StartupData、environment、机器常量、首个caller或业务payload取得这些值。每次Endpoint Receive以后，
+domain resolver只接受Receive信封中的kernel-authenticated origin，并要求其
+`BootRoot/BootServiceSet kind + generation + issuer revision + SYSTEM workspace + root role`与owner保存的
+启动域和machine-approved binding逐项一致。当前sender与origin不同、未知role、User subject或任一字段漂移
+都在读取业务树、绑定Buffer、建立mutation stream以前返回`NotAuthorized`。
 
 base domain只使用`1..2^63-1`；最高位为1的值从不分配给caller，而是同一base domain在Ref tree中的内部
 object-claim namespace。C3 canonical mapping固定为Package→1、Identity→2、Credential→3、bootstrap
@@ -321,10 +330,11 @@ Buffer、Endpoint或Device authority。正式producer只接受三个互异的唯
 `__scriptos_raw_store_read_buffer_start`、`__scriptos_raw_store_write_buffer_start`与
 `__scriptos_raw_store_staging_start`；前两者必须分别命中不同的exact一页zero-file-byte load mapping，第三者
 必须命中exact 256页zero-file-byte load mapping。driver DMA marker、映射别名、普通BSS别名和额外文件内容
-全部不能替代。`raw-store-v1` Native package及其detached provenance已进入formal ABI门，package chain已经
+全部不能替代。`raw-store-v1.1` Native package及其detached provenance已进入formal ABI门，package chain已经
 联合证明两条bulk mapping与一条staging mapping。正式entry现按以下fail-before-Ready顺序执行受权bootstrap：
 
-1. 校验EntryContract并读取BootMonotonic；
+1. 校验EntryContract并读取BootMonotonic；通过slot 0的exact `ProcessSelf v2.1` handle取得sealed boot
+   context，只接受当前raw-store role并把generation/SYSTEM workspace保存进唯一长期owner；
 2. 以不同的nonzero request id和profile key向SYSTEM MM申请read/write Buffer；Pending、调用deadline与
    clock epoch换代只重试同一request，其他失败终止本root；
 3. 逐枚要求typed success返回的Buffer handle、owner GVA和长度分别精确等于producer验证过的两个mapping

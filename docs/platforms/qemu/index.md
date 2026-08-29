@@ -211,7 +211,7 @@ boot block transport-local层已具备 D124 的 Version=2 mandatory-feature nego
 snapshot、8-entry modern split-ring activation与单 in-flight READ/WRITE/FLUSH journal。queue/source
 均由opaque FrameLedger lease支持，policy-bounded reader/writer、request-aware quiesce/source seal、
 private source/control aperture、typed terminal receipt与one-shot SBH1 dispatcher机制已经存在。
-但当前正式启动尚未构造raw-slot kernel的typed workspace/G-stage root，也没有bootstrap ABI v1
+但当前正式启动尚未构造raw-slot kernel的typed workspace/G-stage root，也没有bootstrap ABI v1.1
 entry、execution-record-only trap route或modern QEMU BootGeneration harness；因此这些机制仍不是
 production raw boot闭环。旧legacy harness不计入该进度，也不能为新路径提供bridge。
 

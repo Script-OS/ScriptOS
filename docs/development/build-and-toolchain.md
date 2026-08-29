@@ -44,7 +44,7 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
 - 真实 SYSTEM root 的host入口是`cargo run -p packaging --bin build-system-root-artifact --
   --elf <root.elf> --plan <root.plan> --image <root.image> --provenance <root.provenance>
   --root-image-object <bundle-index>
-  --stack-bytes <page-multiple> --system-root-contract <pm-v1/...>
+  --stack-bytes <page-multiple> --system-root-contract <pm-v1.1/...>
   --compiler-contract <exact-rustc-vV> --target-spec <target.json>
   --cargo-contract <exact-build-std-args> --codegen-contract <exact-rustflags>
   --linker-script <linker.ld> --source-revision-digest <64-hex>
@@ -54,8 +54,8 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
   [--dependency-binding <slot:64-hex>]...`。root contract来自shared
   canonical vocabulary，不接受外部Entry/Ready digest；producer从raw ELF、canonical Native runtime
   semantic profile与严格递增的exact dependency slot bindings派生PackageRevision；实际构建契约只进入
-  detached、signed provenance。当前selector为`pm-v1`、`mm-v3`与`block-v1`；旧`mm-v2`不会被parser接受。
-  `block-v1`额外要求由`crates/runtime-native/driver-linker.ld`声明的唯一8KiB、无file bytes、RW+NX
+  detached、signed provenance。当前selector为`pm-v1.1`、`mm-v4.1`与`block-v1.1`；旧`mm-v2.1/mm-v3.1`不会被parser接受。
+  `block-v1.1`额外要求由`crates/runtime-native/driver-linker.ld`声明的唯一8KiB、无file bytes、RW+NX
   `PT_LOAD`，且全局绝对符号`__scriptos_driver_dma_start`必须恰好等于该mapping起点；producer据此导出
   `driver_dma_mapping_index`，拒绝缺失、尺寸漂移或第二个同形mapping。这个符号只服务离线构建，不进入
   StartupData或运行时ABI。`scriptos-pm` 与 `scriptos-mm` 都是 relocation-free、zero-entry

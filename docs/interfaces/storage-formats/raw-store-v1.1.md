@@ -1,7 +1,11 @@
-# Persistent raw store v1
+# Persistent raw store v1.1
 
 > 状态：**versioned normative specification**。本文只固定normal block namespace中的持久格式；
 > D123 protected boot prefix不在该namespace内，也不由本文描述或选择。
+
+发布名遵循 [`../versioning.md`](../versioning.md)。页内 `version = 1`、magic 与 digest domain
+表示 major family 1；本次命名为 v1.1 不改变磁盘 bytes。当前格式没有 optional wire extension，
+任何线级或 mandatory 语义变化都必须进入下一 major。
 
 ## 1. Geometry
 

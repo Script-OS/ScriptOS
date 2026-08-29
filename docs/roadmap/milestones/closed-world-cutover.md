@@ -11,7 +11,7 @@
 | 顺序 | Task | 当前动作 |
 |---|---|---|
 | 1 | P0-A | 已完成本计划重写 |
-| 2 | ABI-4 | 固定 formal ABI v4 的代码类型、布局测试与规格 |
+| 2 | ABI-4 | 固定 formal ABI v4.1 的代码类型、布局测试与规格 |
 | 3 | P0-B/P0-C | 两者已实现第一条外部 ABI/债务门；继续迁出 production VERIFY 场景 |
 | 4 | CORE-1 | 第一轮纵向切换已实现并通过 T0/T2/T3；补 T4/T5 后才能 VERIFIED |
 | 5 | AUTH-1 | generational handle 与可信 CallerContext |
@@ -33,7 +33,7 @@ Git 保存；新闭包只能在 host/cross tests 和独立 test BootGeneration �
 | C2 资源与内存机制闭包 | DEV-1 single-pass DTB inventory substrate；MM-1、MM-2 minimal、PAGER-1、PAGER-2 anonymous/stack slice；全 DTB RAM ranges/hart/device identity 的有界、失败闭合 consumer；sealed-unbound AddressSpace、per-AS random layout、系统 stack、逐 fault pager | host/cross + resource-only QEMU harness 证明 D121 parser/inventory/authority 集合对账、全部 enabled hart online mechanism、RAM 账本与 remote shootdown；独立地址空间 PC/SP/W^X/guard/pager 负向全过；不要求尚不存在的正式 BootGeneration/normal workspace data plane |
 | C3 引导、存储与 SYSTEM 根闭包 | raw boot slot、load-ready SoS kernel pair、HiveBase typed boot workspace/VS-Bare bootstrap、PM-first BOOT-1、把 Discovered inventory 绑定/冻结到 exact BootGeneration、DEV/STORE/Package Store、RNG-1 与 IDENTITY-1 roots；block config capacity 发布与完整合法 LBA 数据面；root Wired plans 与 PM exact permit DAG | test BootGeneration 的 kernel与SYSTEM roots均来自同一raw slot且只先PM；QEMU loader不供kernel/root bytes；单 normal workspace消费全部enabled hart；不同image size均识别完整容量但不自动扩大workspace grant；SYSTEM stores重挂载/unclean recovery、virtio-rng→CryptoReady、首用户事务可验证 |
 | C4 控制面与执行闭包 | ASM-1、ENV-1、NATIVE-1 + PAGER-2 sealed-package integration；custom target/CRT/libOS/package builder、ActionHandle、EnvBlock、StartCommit | hello/coreutils 由真实 PackageRevision/Action 启动，A@1.1/A@1.2 与多-member ELF corpus 通过 |
-| C5 用户闭包 | IDENTITY-1 trusted terminal integration、VFS-1/2/3/4 minimal、STREAM-1、TERM-1/SHELL-1 minimal、POWER-1/2/3 | test generation 中以真实 credential 登录后完成 shell、env/cwd/symlink/容量、pipeline、凭据不随 snapshot 回滚、持久重启和 clean shutdown |
+| C5 用户闭包 | IDENTITY-1 trusted terminal integration、VFS-1/2/3/4 minimal、STREAM-1、TERM-1/SHELL-1 minimal、POWER-1/2/3 | test generation 到 `InteractiveGateReady` 后，以真实 credential 依次完成 exact workspace admission、assembly/env/namespace、detached TerminalSession、shell StartCommit、ControllerReady 与 seat attach；shell/env/cwd/symlink/容量/pipeline 可用，失败与 exit 回到 trusted login，凭据不随 snapshot 回滚，持久重启和 clean shutdown 可验证 |
 | C6 Cutover rehearsal | 外部 harness 对完整 test BootGeneration 执行 T0–T4/T6 与 D121 `-m/-smp/block-size` 资源矩阵；debt scan 生成“切换删除清单” | 不依赖 production mode branch；DTB/input 与 inventory/authority 集合逐项相等；所有 cutover 输入/输出/rollback 都可重复 |
 | C7 原子 production cutover | 同一变更启用 0/1/2 和新 BootGeneration，删除旧 0–12、Message、分散 DTB 解析、固定 RAM/hart 集猜测/virtio/capacity、固定地址/flat loader、FAT executable、NORMAL/VERIFY/A/V/D/N 分支与旧 harness | 只有一个 runtime 世界；M1 验收从正式启动路径全绿，debt 对应项为 0 |
 
@@ -55,11 +55,11 @@ SRST 或 test exit mode 留进 production kernel。
 
 | 阶段 | 入口（构建内容） | 前置门（可进入） | 出口锚点（完成门） | 强依赖 |
 |---|---|---|---|---|
-| C1 机制闭包 | ABI-4、CORE-1、AUTH-1、WAIT-1、IPC-1、LIFE-1 全部 host/cross 可测；typed LaunchAuthority/StartPermit 取代 generic KernelPermit | P0 绿色基线（`c581511`，债务门 exit 0）；ABI-4 wire 与 native-abi-v4 §4.3 schema 固定 | 无旧 PID/地址输入的机制测试；Start/D90/IPC/wait 失败原子性闭合；StartPermit 首次 staging coordinator pin、D90 闭包 abort 与最后 release hook 有对抗性证据 | P0-A/B/C |
+| C1 机制闭包 | ABI-4、CORE-1、AUTH-1、WAIT-1、IPC-1、LIFE-1 全部 host/cross 可测；typed LaunchAuthority/StartPermit 取代 generic KernelPermit | P0 绿色基线（`c581511`，债务门 exit 0）；ABI-4 wire 与 native-abi-v4.1 §4.3 schema 固定 | 无旧 PID/地址输入的机制测试；Start/D90/IPC/wait 失败原子性闭合；StartPermit 首次 staging coordinator pin、D90 闭包 abort 与最后 release hook 有对抗性证据 | P0-A/B/C |
 | C2 资源与内存机制闭包 | DEV-1 single-pass DTB inventory substrate；MM-1、MM-2 minimal、PAGER-1、PAGER-2 anonymous/stack slice；全 DTB RAM ranges/hart/device identity 的有界、失败闭合 consumer；sealed-unbound AddressSpace、per-AS random layout、系统 stack、逐 fault pager；code mapping 先用 typed sealed fixture | C1 出口 | host/cross + resource-only QEMU harness 证明 D121 parser/inventory/authority 集合对账、全部 enabled hart online mechanism、RAM 账本与 remote shootdown；独立地址空间 PC/SP/W^X/guard/pager 负向全过；不要求尚不存在的正式 BootGeneration/normal workspace data plane | C1 |
 | C3 引导、存储与 SYSTEM 根闭包 | raw boot slot、load-ready SoS kernel pair、HiveBase typed boot workspace/VS-Bare bootstrap、PM-first BOOT-1、把 Discovered inventory 绑定/冻结到 exact BootGeneration、DEV/STORE/Package Store、RNG-1 与 IDENTITY-1 roots；block config capacity 发布与完整 LBA 数据面；root Wired plans 与 PM exact permit DAG | C2 出口（kernel/root Wired均依赖D121与4KiB/PTE/W^X机制）；BOOT-1 schema/host parser可提前开发，QEMU正式kernel/root启动证据必须等C2 | test BootGeneration的kernel与SYSTEM roots均来自同一raw slot且只先PM；QEMU loader不供bytes；单normal workspace消费全部enabled hart；不同image size完整容量可识别、越界拒绝且workspace grant不自动变化；SYSTEM stores重挂载/unclean recovery、virtio-rng→CryptoReady、首用户事务可验证 | C2 + DEV-1（boot-only block reader） |
 | C4 控制面与执行闭包 | ASM-1、ENV-1、NATIVE-1 + PAGER-2 sealed-package integration；custom target/CRT/libOS/package builder、ActionHandle、EnvBlock、StartCommit | C3 出口（PackageRevision 闭环成立） | hello/coreutils 由真实 PackageRevision/Action 启动，A@1.1/A@1.2 与多-member ELF corpus 通过 | C3 |
-| C5 用户闭包 | IDENTITY-1 trusted terminal integration、VFS-1/2/3/4 minimal、STREAM-1、TERM-1/SHELL-1 minimal、POWER-1/2/3 | C3 + C4 出口 | test generation 中以真实 credential 登录后完成 shell、env/cwd/symlink/容量、pipeline、凭据不随 snapshot 回滚、持久重启和 clean shutdown | C3 + C4；POWER 收口依赖 C5 其它项 |
+| C5 用户闭包 | IDENTITY-1 trusted terminal integration、VFS-1/2/3/4 minimal、STREAM-1、TERM-1/SHELL-1 minimal、POWER-1/2/3 | C3 + C4 出口 | test generation 到 `InteractiveGateReady` 后，以真实 credential 依次完成 exact workspace admission、assembly/env/namespace、detached TerminalSession、shell StartCommit、ControllerReady 与 seat attach；失败与 exit 回到 trusted login，凭据不随 snapshot 回滚，持久重启和 clean shutdown 可验证 | C3 + C4；POWER 收口依赖 C5 其它项 |
 | C6 Cutover rehearsal | 外部 harness 对完整 test BootGeneration 执行 T0–T4/T6 与 D121 资源矩阵；建立旧断言→新测试覆盖映射表；debt scan 生成“切换删除清单”；回滚演练 | C5 出口 | 不依赖 production mode branch；QEMU DTB/input 与 resource inventory/authority 集合相等；所有 cutover 输入/输出/rollback 都可重复；覆盖映射无缺口 | C1–C5 |
 
 C7 前置门 = C6 出口全绿 + 覆盖映射无缺口 + 回滚演练通过 + 切换删除清单与待提交内容一致。
@@ -91,7 +91,7 @@ C7 前置门 = C6 出口全绿 + 覆盖映射无缺口 + 回滚演练通过 + �
   `RootProcessSpec`集与root plans/images。QEMU `-device loader`不提供kernel/root bytes；boot-only
   block reader只读该区、越界/写普通区域失败，正式block driver Ready后撤销。
 - **kernel bootstrap**：HiveBase 从 D121 typed backing建立kernel resident、G-stage root、独占
-  stack/guard与VS page-table arena，以bootstrap ABI v1从VS Bare进入；SoS独立复核同一kernel pair。
+  stack/guard与VS page-table arena，以bootstrap ABI v1.1从VS Bare进入；SoS独立复核同一kernel pair。
   HiveBase kernel receipt与SoS root materializer所有权分离，terminal digest再把二者绑定。
 - **kernel boot verifier**：验证 bundle 后机械准备 Wired roots（pager-exempt 仅绕开普通 pager 依赖，**不绕开** MM-1 的 4KiB/PTE/W^X 机制），并**只先 StartCommit PM**（PM genesis commit）。
 - **RootProcessSpec**：role、Wired AddressSpace/stack plan、grant/StartPermit 集、`StartAfter` DAG 边；root 数量不硬编码；root 失败 → generation unhealthy → 受控重启；原地 restart/role lease/multi-generation 后置。

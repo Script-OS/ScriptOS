@@ -131,10 +131,10 @@ ExecutionContext、AddressSpace、首 Thread 和目标 HandleTable 都在 Draft/
 
 Native libOS 可以把三个标准槽在进程内部适配成 `0/1/2`，WASI adapter 可以映射到同一组 host streams；数字 fd 与 WASI resource 都只是局部 ABI，不成为内核公共命名空间。没有输入输出的 headless service 可以缺省相应槽，应用必须看到明确的 `NoStandardStream`，不能自动回落裸 UART。
 
-### StartupData v1 的固定边界
+### StartupData v1.1 的固定边界
 
-StartupData v1 的 exact wire、容量和首次 entry 寄存器由
-[`native-abi-v4.md`](../../interfaces/kernel-abi/native-abi-v4.md#44-entrycontract-v1-与-startupdata-v1)
+StartupData v1.1 的 exact wire、容量和首次 entry 寄存器由
+[`native-abi-v4.1.md`](../../interfaces/kernel-abi/native-abi-v4.1.md#44-entrycontract-v11-与-startupdata-v11)
 唯一规定。这里的服务契约只拥有 EnvBlock 内容和 EnvView 生命周期，不能另造 StartupData
 变体。`a0/a1/a2` 分别发布 StartupData VA、exact bytes 和 revision；StartupData 必须是
 RO+NX、完整 resident、content-sealed 的独立 mapping range，EnvBlock 如存在则是另一块满足

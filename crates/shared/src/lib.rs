@@ -1,6 +1,6 @@
 //! `shared` —— 跨 crate 公共契约。
 //!
-//! [`kernel_abi`] 是 D110 定义的 ScriptOS Native kernel ABI v4 权威线级契约。
+//! [`kernel_abi`] 是 D110 定义的 ScriptOS Native kernel ABI v4.1 权威线级契约。
 //! 本文件顶层保留的 `SYSCALL_*`、[`Message`] 与 [`Error`] 只服务尚未迁出的
 //! 历史 POC；它们不是正式 ABI，也不再遵循“只可追加”的演进规则。P1 切换
 //! 完成后必须整体删除，禁止为它们建立兼容 personality 或双 ABI 分发。

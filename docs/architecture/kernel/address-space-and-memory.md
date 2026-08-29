@@ -103,7 +103,7 @@ formal SoS 首次进入时 `vsatp=Bare`，只依赖完整 G-stage root；随后�
 D123 source/control 固定 window 在 VS-stage 必须为 `U=0`，普通 AddressSpace 永不挂该 branch。
 这里不改变上文“G-stage leaf U=1”的硬件要求：前者是 VS PTE 的用户可达位，后者是 H-extension
 G-stage leaf 的合法翻译要求，二者不能混为同一安全位。完整机器入口见
-[`kernel-bootstrap-abi-v1.md`](../../interfaces/kernel-abi/kernel-bootstrap-abi-v1.md)。
+[`kernel-bootstrap-abi-v1.1.md`](../../interfaces/kernel-abi/kernel-bootstrap-abi-v1.1.md)。
 
 formal boot workspace 的长期 resident arena同样遵守这条边界。当前M1由HiveBase在进入SoS前取得两个
 typed 2MiB extents，并在source/control所属private G-stage branch中发布连续4MiB RW+NX megapage；这是

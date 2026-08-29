@@ -98,7 +98,7 @@ const RAW_STORE_ROOT_ROLE: u64 = C3_ROOT_ROLE_IDS[4];
 struct DriverDmaRegion(UnsafeCell<[u8; DMA_BYTES]>);
 
 #[cfg(target_os = "scriptos")]
-// SAFETY: block-v1 has one runtime thread. Device access is ordered by the explicit DMA fences,
+// SAFETY: block-v1.1 has one runtime thread. Device access is ordered by the explicit DMA fences,
 // and no second CPU owner exists.
 unsafe impl Sync for DriverDmaRegion {}
 
@@ -110,7 +110,7 @@ static DRIVER_DMA: DriverDmaRegion = DriverDmaRegion(UnsafeCell::new([0; DMA_BYT
 struct Scratch<const N: usize>(UnsafeCell<[u8; N]>);
 
 #[cfg(target_os = "scriptos")]
-// SAFETY: every scratch region is synchronously consumed by block-v1's sole thread.
+// SAFETY: every scratch region is synchronously consumed by block-v1.1's sole thread.
 unsafe impl<const N: usize> Sync for Scratch<N> {}
 
 #[cfg(target_os = "scriptos")]

@@ -168,7 +168,7 @@ HandleType，也不向 Package Store暴露 LBA/key/control bytes。
 
 ## 3. DeviceHandle 对象与激活事务
 
-Native ABI v4 固定 `Device` type tag 19；18 已保留给 `EnvView`。一个 DeviceHandle
+Native ABI v4.1 固定 `Device` type tag 19；18 已保留给 `EnvView`。一个 DeviceHandle
 解析到内核 Device authority 中的 `(slot, object_generation)`，live record 至少固定：
 
 ```text
@@ -680,7 +680,7 @@ HPA/GPA，也不得请求超出 HiveBase receipt ceiling 的子窗口。
 SYSTEM MM从kernel-minted current_sender BootGeneration/root/workspace/package事实解析driver自己的exact
 AddressSpace。v1禁止delegation和resource-service代调。Reserve/Release共用driver单调request id定义同一
 reservation生命周期，回复丢失只能重放同key同字段；完整inline wire、provider status与recovery规则见
-[`memory-service.md` §SystemMemory Endpoint v1](memory-service.md#systemmemory-endpoint-v1)。这条Endpoint
+[`memory-service.md` §SystemMemory Endpoint v1.1](memory-service.md#systemmemory-endpoint-v11)。这条Endpoint
 client由BootGeneration直接装入exact driver InitialHandleTable且禁止跨Process transfer/delegation；MM在首个
 合法调用上绑定exact Process generation。该Endpoint capability只允许发起machine policy列出的布局/DMA
 window请求，本身不授予Device、MMIO、pin或MemoryControl；Acquire成功后另行Delegate的Buffer也只授予
@@ -1054,7 +1054,7 @@ driver 共用的全局 fd 表：
 
 | slot | handle | source | exact contract |
 |---:|---|---|---|
-| 0 | ProcessSelf | 当前 root | ProcessSelf v1，完整已批准 Process rights |
+| 0 | ProcessSelf | 当前 root | ProcessSelf v2.1，只授予 `SnapshotControlBuffer` bit0 |
 | 1 | block provider Endpoint | 当前 root | `SOSBLOCK/v1`，只含 Receive/WaitReceive |
 | 2 | BootMonotonic Clock | machine facet | Clock v1，只含 ReadNow |
 | 3 | Device | Frozen HiveBase inventory | QEMU boot block resource，Block、NoIommuBounce，MapMmio/BindDma/Control |
@@ -1132,7 +1132,7 @@ raw Buffer handle已经转换成provider table中的Invocation-scoped local hand
 Device authority在每次Device操作与terminal closure中组合。固定顺序是：
 
 1. 解码canonical envelope并认证kernel-minted origin；
-2. 对信封中的exact provider-local Buffer handle执行Native ABI v4
+2. 对信封中的exact provider-local Buffer handle执行Native ABI v4.1
    `Buffer::DescribeLocalWindow(OperationId=1)`；kernel在同一formal runtime gate核对`Buffer.Read` grant、
    deadline/revocation、当前Live provider Process/AddressSpace与`Published` custody，并只返回kernel-minted
    GVA、window length和`RO(0x1)|RW(0x3)`观察；请求没有任何字段可以覆盖这些值；
@@ -1186,14 +1186,14 @@ artifact尚未形成，故该operation仍不能据此宣称production BootGenera
 machine source和packaging已能从同一typed输入生成exact五项InitialHandlePlan及其Endpoint/Clock/Device
 publication policy，`runtime-native`提供typed Read/Write/Flush/Describe Start、分型Reply和Device Wait/Ack
 构造，`scriptos-system-services`只在受信adapter呈示`BoundBufferWindow`后才把wire转换成既有block queue
-request。root producer的`block-v1` admission现要求driver linker给出唯一8KiB、zero-file-byte、RW+NX
+request。root producer的`block-v1.1` admission现要求driver linker给出唯一8KiB、zero-file-byte、RW+NX
 专用`PT_LOAD`及exact absolute start marker，并导出mapping index；QEMU C3 machine source只从该index构造
 profile-key-1、两页、DriverPrivateBounce/Bidirectional profile，不接受越界index。真实
 `scriptos-block` binary已经消费这个闭包：它经MM服务取得MMIO reservation与exact两页pinned DMA
 window，经Device Map/Bind后激活modern VirtIO queue，查询上述normal suffix，随后才提交Ready；单
 in-flight循环已经把Endpoint caller、Buffer revalidation、bounce、descriptor发布、Wait/Ack、used/status
 核对和reset结果接入同一状态机。formal verifier会交叉构建普通Native ELF与driver linker ELF，并让
-`block-v1` producer实际生成plan/image/provenance。仍未完成的是完整BootGeneration producer对第三root
+`block-v1.1` producer实际生成plan/image/provenance。仍未完成的是完整BootGeneration producer对第三root
 package的消费和formal production trap可达性；因此当前证明的是可验收artifact与root机制，不是QEMU中的
 第三root已经启动，更不能用host fixture替代Device/Endpoint authority。
 
@@ -1243,7 +1243,7 @@ admission全部由Entropy Service按[`time-and-entropy.md`](../kernel/time-and-e
 因此只表示Device/MMIO/DMA/interrupt/queue和provider Endpoint均可工作，不表示系统已有安全随机数。
 
 截至2026-08-28，`scriptos-rng`已经以ScriptOS Native custom target构建真实RV64 ET_DYN，专用linker和
-`rng-v1` producer共同验证唯一8KiB DMA `PT_LOAD`并生成plan/image/provenance；shared wire、typed runtime
+`rng-v1.1` producer共同验证唯一8KiB DMA `PT_LOAD`并生成plan/image/provenance；shared wire、typed runtime
 client/reply、machine handle/Endpoint/Device/DMA policy及partial-completion hostile tests均已落地。它仍只
 是不可达root artifact：完整十root profile尚未原子进入`MachineGenerationManifest`、signed bundle、raw
 image和formal trap route，当前QEMU不能宣称第四root已Ready。禁止为单独演示rng而增加旁路、占位Entropy

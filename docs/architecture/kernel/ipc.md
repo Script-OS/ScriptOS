@@ -561,7 +561,7 @@ provider Receive 领取 Send 时不签发 ReplyHandle。固定成本 kernel audi
 fail closed；root 与嵌套 `DelegatedCall` 都取得独立 `AuditEventId`，同一调用链共享
 `AuditTraceId` 并按 event sequence 排空。尚未展开的是 AUDIT-1 drain consumer/SYSTEM
 reserve/hash-chain/持久化，以及跨 scheduler/MM/device 的实际 resource consumption。
-`BudgetSet` 与 per-origin/provider-policy reservation ledger 已闭合。Native ABI v4 与
+`BudgetSet` 与 per-origin/provider-policy reservation ledger 已闭合。Native ABI v4.1 与
 `runtime-native` 现已一次固定完整 ordinary IPC wire：Endpoint Start/Send、Endpoint Receive 的
 `ReceivedInvocationEnvelope v1`、Invocation Cancel/TakeResult、Reply Commit，以及把 immutable
 terminal fact 和独立 attachment delivery status 分开的 `InvocationResultEnvelope v1`。v4 不开放
@@ -1078,7 +1078,7 @@ death、deadline 或 D90 进入同一 mapping cleanup/quarantine composite；只
 尚无 provider PTE effect，才允许单独推进 epoch，且 Prepared publication 会因 stamp 漂移在改 PTE 前失败。
 
 provider领取Received信封以后，不从信封、descriptor或client raw handle猜测数据面地址。它使用信封中已经
-换成provider-local、同一BorrowScope的BufferHandle调用Native ABI v4
+换成provider-local、同一BorrowScope的BufferHandle调用Native ABI v4.1
 `Buffer::DescribeLocalWindow(OperationId=1)`。formal lifecycle dispatcher在同一trap gate内先解析当前Live
 provider `StartFact`、HandleTable、`Buffer.Read` grant、deadline与revocation，再由真实ObjectAuthority要求
 exact bulk generation仍处于`Published`、binding中的provider Process/AddressSpace与当前事实相同，最后才
@@ -1219,7 +1219,7 @@ mapping 与 IPC 机制都存在”
 解释为 bulk data plane
 已可用。Buffer 仍不提供 WaitSource。
 
-控制 Buffer 的引导入口固定为 Native ABI v4 `ProcessSelf::SnapshotControlBuffer`，不新增
+控制 Buffer 的引导入口固定为 Native ABI v4.1 `ProcessSelf::SnapshotControlBuffer`，不新增
 `BufferFactory` handle或SYSTEM服务。它只允许当前Live Process把自己当前AddressSpace中的
 `1..=480` bytes做一次受检复制，成功后返回与原VA脱钩的kernel-owned immutable Buffer。
 内核必须先核对ProcessSelf grant、lifecycle/AddressSpace、完整U=1 readable resident range、
@@ -1235,7 +1235,7 @@ Buffer slot/generation 上限也已经与 24-bit RawHandle 可表示域一致。
 `Empty`，所以 wire 实际无副作用返回 `UnsupportedOperation`，不会因代码入口存在而提前开放。
 
 这里的“同一提交”不要求把尚未具备 immutable operation-policy registry 的 Endpoint IPC 一并
-开放。`SnapshotControlBuffer` 是关闭 descriptor bootstrap 环的唯一 ProcessSelf operation，可以先在
+开放。`SnapshotControlBuffer` 是关闭 descriptor bootstrap 环的唯一 ProcessSelf control-Buffer operation，可以先在
 一个更窄的 production composite 中独立闭合：trap gate 必须同时观察 `BootGenerationLedger=Active`、
 current scheduler publication、exact Live `StartFact`、caller 唯一 HandleTable 与同一
 `ProductionRuntimeAuthority` 内的 control Buffer arena；随后以该 `StartFact` 取得一次性
@@ -1243,6 +1243,11 @@ current scheduler publication、exact Live `StartFact`、caller 唯一 HandleTab
 执行 copy 和 publish。任何检查、copy、mint 或 handle issue 失败均零发布。`Unhealthy` 不等于普通
 runtime 可继续铸造控制对象，本 operation 在该 phase 仍 fail closed；恢复、审计和关机使用各自
 显式授权的控制路径，不能借 ProcessSelf 绕行。
+
+`DescribeBootContext`是同一接口上独立的authority-free标量观察，只向exact BootRoot返回自身sealed
+generation/role/SYSTEM-workspace；它不创建descriptor Buffer，也不使Endpoint或另一个Process的身份提前
+可达。provider只能把该本地观察与Receive信封中的kernel-authenticated caller identity联合使用，不能从
+payload、StartupData或environment补造任一身份字段。
 
 M1 的 `ProductionRuntimeAuthority` 在一次 kernel lifetime 中只承载一个、激活后不可替换的
 BootGeneration，所以普通 assembler 启动的 User process 与该 owner 同域，BootRoot 还必须由

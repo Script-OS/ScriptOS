@@ -1,8 +1,11 @@
-# Protected boot slot v1
+# Protected boot slot v1.1
 
 > 状态：**versioned normative specification**。本文固定 M1 raw store 的 A/B boot slot
 > 外层认证、写入顺序和选择边界；内层 `BootServiceSet` 见
-> [`boot-bundle-v1.md`](boot-bundle-v1.md)。
+> [`boot-bundle-v1.1.md`](boot-bundle-v1.1.md)。
+
+发布名遵循 [`../versioning.md`](../versioning.md)。slot/control `version = 1`、magic 与 digest
+domain 表示 major family 1；本次命名为 v1.1 不改变磁盘 bytes。
 
 唯一 Rust wire/strict-verification mechanism source 为 `crates/shared/src/boot_slot.rs`；
 `boot-auth` feature 只由 HiveBase machine-trust consumer 启用。是否信任哪组 key、当前
@@ -88,7 +91,7 @@ header block 恰为 4096 bytes；全部整数 little-endian。`header_bytes=256`
 | 48 | 8 | bundle_bytes | `1..=64 MiB`，checked end ≤ slot_bytes |
 | 56 | 8 | reserved | `0` |
 | 64 | 32 | signing_key_id | HiveBase trust roster 的 opaque exact id；不从 disk key 推导 trust |
-| 96 | 32 | bundle_digest | Boot bundle v1 domain-separated BLAKE3-256 |
+| 96 | 32 | bundle_digest | Boot bundle v1.1 domain-separated BLAKE3-256 |
 | 128 | 64 | signature | Ed25519 signature over exact bytes `[0,128)` |
 | 192 | 64 | reserved | 全零 |
 

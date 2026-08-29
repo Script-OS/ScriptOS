@@ -1,9 +1,9 @@
-//! Canonical BootService bundle v1 wire contract.
+//! Canonical BootService bundle v1.1 wire contract.
 //!
 //! This module is intentionally authority-free.  It rejects non-canonical byte images and
 //! exposes decoded facts, but it does not authenticate a disk, mint a BootGenerationId, verify
 //! root-plan semantics, or publish any lifecycle state.  The exact format is specified by
-//! `docs/interfaces/storage-formats/boot-bundle-v1.md`.
+//! `docs/interfaces/storage-formats/boot-bundle-v1.1.md`.
 
 use core::convert::TryFrom;
 

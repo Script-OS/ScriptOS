@@ -1,7 +1,7 @@
 # Kernel bootstrap placement registers 与扩展预留（D126）
 
 > 状态：**已确认**（2026-08-25）。本决策原位修正尚未发布的
-> [`KernelBootstrapAbiRevision=1`](../interfaces/kernel-abi/kernel-bootstrap-abi-v1.md)，不保留旧
+> [`KernelBootstrapAbiRevision=1`](../interfaces/kernel-abi/kernel-bootstrap-abi-v1.1.md)，不保留旧
 > `a1..a7=0` 入口。raw-slot kernel bootstrap 总体边界见
 > [`D123`](D123-boot-store-control-authority.md)。
 
@@ -14,7 +14,7 @@ base。SoS 第一次执行时仍为 VS Bare：当前 `pc`/`sp`最多帮助反推
 
 ## 决策
 
-bootstrap ABI v1 的首次整数寄存器映像固定为：
+bootstrap ABI v1.1 的首次整数寄存器映像固定为：
 
 | register | exact v1 value |
 |---|---|

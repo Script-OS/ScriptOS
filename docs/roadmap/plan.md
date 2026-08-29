@@ -87,7 +87,7 @@ BootGeneration begin/bind/materialize/PM-first/MM/post-MM/Device 的 production-
 `formal-c3` 仍在建立 bootstrap fact 与 Empty runtime owner 后 fail closed，首次 MM Ready、Device trap、PLIC/VSEIP、
 真实 resident/device private gateway 与 driver Ready 均未接线。第三个root的五项InitialHandlePlan、
 machine Endpoint/Clock/Device publication policy与typed Device Wait client现已形成host artifact；
-`block-v1` producer admission、driver linker专用DMA PT_LOAD、producer-derived mapping index/profile构造、
+`block-v1.1` producer admission、driver linker专用DMA PT_LOAD、producer-derived mapping index/profile构造、
 真实block binary及其单in-flight queue/interrupt主循环也已经闭合，并由formal artifact gate构建验证。
 production BootGeneration producer尚未消费第三root package，Device/Endpoint trap仍未随完整root set原子
 开放。因此当前证据只能证明正式路径所需的artifact、状态机、原子顺序和所有权组合能够闭合，不能写成
@@ -221,7 +221,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 ## 7. P1：formal ABI 与微内核主干
 
-### ABI-4 Native kernel ABI v4
+### ABI-4 Native kernel ABI v4.1
 
 - **Status**：`ACTIVE`
 - **Architecture**：`docs/architecture/kernel/faults-and-interrupts.md` §2.24 / D110。
@@ -278,7 +278,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   v3：Project/Cancel/Observe/Acknowledge四项device-layout operation、machine-approved pinned DMA
   publication与MM-selected ordinary bulk publication；它不授权普通map/protect、MMIO或物理地址。
   旧interface v1/v2、Native ABI v1–v3和旧BootGeneration均不保留decoder或兼容支路。
-- **Progress（2026-08-27，Native ABI v4 wire/type closure）**：Rust单一常量和formal kernel ELF
+- **Progress（2026-08-27，Native ABI v4.1 wire/type closure）**：Rust单一常量和formal kernel ELF
   assertion已原子推进到revision 4，`HandleType::MemoryControl=20`、四项operation/right、exact
   Buffer word schema、AddressSpace generation selector、reservation observation与runtime typed call/result
   已固定；通用Close/Restrict/Duplicate和table-to-table transfer均拒绝type20。SYSTEM root
@@ -486,7 +486,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     2100 次切片及双 workspace close-out）通过。旧 syscall 文本债务同时从 87
     收紧到 84。
   - 2026-08-20 已收口此前 ABI 阻塞项：当时按 revision 1 修正 `HandleAttachment` 为
-    40 bytes；该历史 revision 现已由 Native ABI v4 取代，当前规格仍为
+    40 bytes；该历史 revision 现已由 Native ABI v4.1 取代，当前规格仍为
     40 bytes，新增 `u64 operation_budget_ceiling`；该标量只在 exact
     `(HandleType, InterfaceRevision)` domain 内解释，CPU/内存/I/O 等多维配额仍由
     CallContext/BudgetSet 记账。Restrict/Duplicate 使用 `a6:BufferHandle` 指向
@@ -1412,7 +1412,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   等待C3真实SYSTEM MM adapter、BootGeneration owner和初始handle整提交接线。
 - **Decision（2026-08-27，control Buffer bootstrap closure）**：Device MapMmio、IPC descriptor、
   WaitMany与Restrict/Duplicate共同依赖BufferHandle；若要求先经MM Endpoint创建Buffer，则第一次
-  Endpoint descriptor本身形成循环。v3因此在既有ProcessSelf v1上定义唯一
+  Endpoint descriptor本身形成循环。该阶段的v3因此在当时的ProcessSelf revision 1上定义唯一
   `SnapshotControlBuffer=1`：以两个inline word携带当前进程local VA与`1..=480`长度，内核从exact
   Live StartFact/AddressSpace验证完整U=1 readable resident且非Device/guard的range后一次复制，返回
   kernel-owned immutable BufferHandle。它不新增HandleType/服务/持久状态，不保存VA，不可用于bulk、
@@ -1941,7 +1941,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 - **Progress（2026-08-27，PackageRevision/provenance分层闭合）**：closed-world producer 已删除
   `NativeBuildContractDigest`对PackageRevision的污染；revision现只绑定raw ELF、canonical Native RV64
   semantic profile、Kernel/Trap/Startup/loader/Entry/Ready contract与exact dependency bindings。
-  `BuildProvenanceAttestation v1`另以512-byte canonical detached对象绑定exact revision、source/compiler/
+  `BuildProvenanceAttestation v1.1`另以512-byte canonical detached对象绑定exact revision、source/compiler/
   target spec/Cargo/codegen/linker/environment/builder、trust-policy epoch与policy-selected Ed25519 key；shared
   parser/strict verifier、CLI三输出no-clobber rollback和formal PM/MM producer均已接线。identity corpus证明
   同bytes/同semantic contract/不同provenance保持同revision但attestation不同；旧公式/decoder不存在。
@@ -2076,7 +2076,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   Endpoint/machine/mapping typed reclaim已完成。三-root closed loop覆盖 service首次 fault、MM随后退出
   不覆盖首因和 exact retry。production router/statics仍待 C3 接线。
 - **Progress（2026-08-27，ordinary BootRoot ReadyFailed transaction）**：补齐普通 post-MM service
-  的 typed 初始化失败闭环。Native ABI v4 `current_execution operation=4` 固定
+  的 typed 初始化失败闭环。Native ABI v4.1 `current_execution operation=4` 固定
   `status + nonzero failure_digest`，不复用 caller-reported ProcessExit reason；kernel从 current Live
   StartFact派生 root identity，并固定 `ProcessSelf + InitializationFailed`。联合事务先完成D90 freeze，
   再以同一TerminationFact提交ledger `RootReadyFailed`与所有未启动permit Terminal；generic RootLost
@@ -2295,7 +2295,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   不可见、错误 count 零修改、exact abort release 与正式 publish。下一步仍需把 ProcessSelf、
   RootStartPermit、Endpoint pair、HiveBase facet、BootMonotonic 与 BootMemoryHandoff 各自的 typed
   producer 接到唯一 materializer journal；机制完成不等于 producer/receipt 闭环。
-- **Progress（2026-08-25，BootMemoryHandoff 渐进绑定 authority）**：Native ABI v4 的
+- **Progress（2026-08-25，BootMemoryHandoff 渐进绑定 authority）**：Native ABI v4.1 的
   `HandleType::BootMemoryHandoff=32` 已落到 generation-local 单槽线性对象：mint 先固定 exact
   generation/MM role/MM Process/prepared lifecycle epoch/registry snapshot，BootStaged 提交后再以
   exact target table 计算出的 `HandleTableSnapshotId` 推进为 Prepared；StartCommit 前的 arm plan
@@ -2807,8 +2807,8 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   旁路；现有`ProcessSelf::SnapshotControlBuffer`已由production current-AS uaccess实现，MM在自身resident
   private bytes中编码descriptor后一次性快照。runtime typed client现验证返回的exact Buffer type/byte count/
   reserved word，并提供只适用于Buffer的canonical Close；临时Buffer identity不进入MemoryControl幂等键。
-  该阶段最初以`mm-v2`/DeviceLayout两operation完成layout路径；2026-08-28已由下述无兼容切片原位取代。
-  当前`mm-v3` closed-world MM initial table固定slot 0 ProcessSelf、slot 1 BootMemoryHandoff、slot 2
+  该阶段最初以`mm-v2.1`/DeviceLayout两operation完成layout路径；2026-08-28已由下述无兼容切片原位取代。
+  当前`mm-v3.1` closed-world MM initial table固定slot 0 ProcessSelf、slot 1 BootMemoryHandoff、slot 2
   MemoryControl、slot 3 BootMonotonic Clock、slot 4 DriverMemory provider Endpoint，均为generation 1；这是
   SYSTEM MM PackageRevision/BootGeneration契约而非全局ABI槽位。memory-manager现已用该机制实际驱动runtime
   layout ledger，并保证任何control success/failure在解释前先typed Close临时Buffer；但正式signed
@@ -2829,14 +2829,14 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   派生domain-separated确定性stream，保存`entropy_quality = 0`与binding digest，明确作为
   `DegradedNoEntropy`而非ASLR声明；caller不能提交seed或quality，exact abort重试保持同一binding，不同request
   域分离。approved Entropy provider integration只影响后续新reservation，不再阻塞基本接口可达性。
-  当时的`mm-v2` artifact接入唯一串行wait/receive/reply loop：Ready前验证Clock、ProcessSelf Snapshot/Close与
+  当时的`mm-v2.1` artifact接入唯一串行wait/receive/reply loop：Ready前验证Clock、ProcessSelf Snapshot/Close与
   provider Endpoint wait，Ready后Reserve先Observe再Project，Release先Observe且只对Released执行ack；
   noncanonical boundary与Buffer Close失败均fail-stop。C3 producer现已生成canonical五槽
   InitialHandlePlan、BootObject digest以及同digest/record index绑定的五条QEMU machine handle policy；
   ProcessSelf exact v1、Clock facet、slot 4 Receive/WaitReceive publication、4-entry queue和Reserve/Release
   complete direct-Start rule set均有host闭环，且不把部署grant塞进PackageRevision。2026-08-28的首个
   MM-backed Buffer裁决已经取代“直接生成driver artifact”的顺序：必须先把该旧两operation provider原子
-  升级为下述DriverMemory/mm-v3/MemoryControl v2，并形成可签名的DMA window profile；随后才能在block与
+  升级为下述DriverMemory/mm-v3.1/MemoryControl v2，并形成可签名的DMA window profile；随后才能在block与
   virtio-rng两个真实driver artifact中加入direct client intent和专用ZeroedPrivate mapping，再把
   PM/MM/driver子图并入最终十root profile。前一项随后已经完成，后一项仍等待其余六root；在完整profile进入machine-policy digest、signed bundle与raw
   image以前，adapter虽存在但接口仍不可达。
@@ -2861,9 +2861,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   rights/absolute deadline/budget/revocation并只把depth减为0。MM保留provider reference，相同request重试只转交同一object，不产生
   第二pin；v1不开放Release/Unpin/Unbind，D90按queue/interrupt reset→device unmap→backing unpin→resident
   detach逆序回收。
-- **Progress（2026-08-28，DriverMemory/mm-v3/MemoryControl v2 schema cutover）**：shared ABI、runtime typed
+- **Progress（2026-08-28，DriverMemory/mm-v3.1/MemoryControl v2 schema cutover）**：shared ABI、runtime typed
   client、SYSTEM MM artifact、Entry/Ready contract、C3 machine handle policy、producer selector与host/RV64
-  fixtures已经整提交形态推进到`mm-v3 + SOSMMDRV/v1 + MemoryControl v2`；旧`mm-v2` selector、
+  fixtures已经整提交形态推进到`mm-v3.1 + SOSMMDRV/v1 + MemoryControl v2`；旧`mm-v2.1` selector、
   `SOSMMDLY` InterfaceId/operation set、decoder、alias和双provider均不存在。DriverMemory policy canonical
   rule set为Reserve/Release/Acquire三项direct Start；普通result envelope保持两个inline word，所以Acquire
   success固定`[gva,length] + exact one Buffer attachment`，request id只由invocation/MM ledger绑定，不扩张
@@ -2937,7 +2937,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   Wait结果，interrupt ack仍重呈同一Device+sequence。本切片没有虚构DMA `mapping_index`；随后完成的
   ELF/DMA producer gate已经提供唯一派生机制；后续真实block binary与主循环已消费该契约。完整root package
   尚未进入production BootGeneration，formal route仍未开放，因而不改变C3 production reachability。
-- **Progress（2026-08-28，C3 block ELF/DMA producer gate）**：SYSTEM root producer新增唯一`block-v1`
+- **Progress（2026-08-28，C3 block ELF/DMA producer gate）**：SYSTEM root producer新增唯一`block-v1.1`
   selector并绑定既定Entry/Ready contract；driver专用linker以独立PHDR生成exact 8KiB、zero-file-byte、
   RW+NX `PT_LOAD`，并用全局absolute `__scriptos_driver_dma_start`标出起点。root admission只有在该marker
   恰好命中唯一同形mapping时才导出`driver_dma_mapping_index`，缺symbol、错误页数、与普通bss合并或第二个
@@ -2965,7 +2965,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   真实root现完成MM Reserve→Device Map、MM pinned DMA→Device Bind、Version=2 feature/queue activation、
   Ready、受信raw-store caller校验、Buffer双次revalidation、bounce/direct descriptor、
   `Staged->Dispatched->completion/reset`、Device Wait/interrupt Ack及scalar-free Reply闭环。专用linker输出唯一
-  8KiB zero-file-byte RW+NX DMA `PT_LOAD`；formal ABI脚本以该linker独立cross build，并让`block-v1`
+  8KiB zero-file-byte RW+NX DMA `PT_LOAD`；formal ABI脚本以该linker独立cross build，并让`block-v1.1`
   producer实际生成plan/image/provenance。这个driver是获准直接MMIO的immutable SYSTEM TCB；suffix约束防止
   普通API误触protected prefix，不声称能沙箱恶意授权driver。剩余C3门是让完整BootGeneration producer消费
   第三root package，并与Device/Endpoint/interrupt production route原子开放；在此前QEMU中仍没有可宣称的
@@ -2989,12 +2989,12 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
   block/rng共用的modern MMIO reset、feature、split-queue与interrupt纯机制从block专属实现提取到无权威
   `virtio-mmio-core`；block config/geometry/request/completion仍只在`virtio-block-core`。formal verifier现
-  cross build `scriptos-rng`并让`rng-v1` producer实际生成plan/image/provenance，host/shared/runtime/
+  cross build `scriptos-rng`并让`rng-v1.1` producer实际生成plan/image/provenance，host/shared/runtime/
   packaging/system-services与两个VirtIO core回归均通过。该artifact仍不可达：其余六root、完整十root
   profile、machine-policy digest、signed bundle/raw image与formal trap route必须一次切换，当前不允许以
   rng单root旁路声称C3 production进度。
-- **Decision（2026-08-28，SystemMemory/mm-v4与ordinary bulk profile）**：尚未production-reachable的
-  `mm-v3 + SOSMMDRV/v1`直接由`mm-v4 + SOSMMPRO/v1`取代，不保留selector、InterfaceId、decoder或package
+- **Decision（2026-08-28，SystemMemory/mm-v4.1与ordinary bulk profile）**：尚未production-reachable的
+  `mm-v3.1 + SOSMMDRV/v1`直接由`mm-v4.1 + SOSMMPRO/v1`取代，不保留selector、InterfaceId、decoder或package
   兼容分支。前三项device-layout/DMA operation保持语义，append operation 4
   `AcquireBulkBufferWindow(request_id,BulkBufferProfileKey)`；它从
   `MachineBulkBufferWindowProfile`重建owner完整ZeroedPrivate mapping、exact Endpoint client/provider、
@@ -3003,8 +3003,8 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   mapping/profile。该裁决不新增HandleType、VolumeHandle、Buffer服务或boot临时Buffer源。当前权威文档
   已更新，shared/runtime/MM/machine producer/kernel composite尚未改名/实现，债务必须以一个closed-world
   原子切片归零后才可进入raw-store root。
-- **Progress（2026-08-28，SystemMemory/mm-v4 schema与boot语义门）**：旧代码名、selector、InterfaceId与
-  operation set已整提交形态切到`mm-v4 + SOSMMPRO/v1`；ReadyContract和machine Endpoint policy绑定四项
+- **Progress（2026-08-28，SystemMemory/mm-v4.1 schema与boot语义门）**：旧代码名、selector、InterfaceId与
+  operation set已整提交形态切到`mm-v4.1 + SOSMMPRO/v1`；ReadyContract和machine Endpoint policy绑定四项
   direct Start，shared/runtime typed request/reply严格区分DMA与ordinary bulk success。MemoryControl直接
   推进为v3/六项rights并新增六字descriptor的op6；SYSTEM MM仍是唯一provider placement owner，调用应用只
   提交profile key。`BootServiceSetPolicy v5`现纳入canonical `MachineBulkBufferWindowProfile`，语义门验证
@@ -3177,7 +3177,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 - **Status**：`ACTIVE`
 - **Architecture**：`docs/architecture/storage/persistent-raw-store.md`；线级格式为
-  `docs/interfaces/storage-formats/raw-store-v1.md`。
+  `docs/interfaces/storage-formats/raw-store-v1.1.md`。
 - **Evidence limit**：当前 `DiskBackend` 仅存在 host 去重/分区/重挂载机制证据（QEMU 生产接入已于 2026-08-23 撤回）；尚未证明 typed block data plane、单一权威、boot recovery 与 durable receipt，因此不是 `VERIFIED`。
 - **Progress（2026-08-23，生产接入撤回）**：按用户裁决撤回 37e2bb1 的 raw virtio DiskBackend 生产接入（service-store/service-blk 接线与 run.sh 第二台 lore raw 盘），`pid_message_ipc` 债务回落至基线；lore raw disk 仅保留 host 侧机制证据（lore-store host tests），正式路径（EndpointHandle + DeviceHandle/BufferHandle）完成前不再进入生产 QEMU 服务链。
 - **Decision（2026-08-28，raw-store v1 authority/format/root closure）**：NORMAL绝不自动format未知介质；
@@ -3188,15 +3188,15 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   object上限256 KiB、chunk上限64 KiB。旧`DiskBackend`的autoformat/half claim/512-byte superblock/
   RAM index不进入生产格式。raw-store root经SystemMemory的两条独立
   `MachineBulkBufferWindowProfile`取得block-read WriteTransferred与block-write ReadBorrowed Buffer；
-  不新增VolumeHandle、Buffer服务或DMA旁路。实现门按Block Describe、mm-v4 bulk profile/composite、
+  不新增VolumeHandle、Buffer服务或DMA旁路。实现门按Block Describe、mm-v4.1 bulk profile/composite、
   pure raw format core、离线provisioning、真实root/artifact与掉电矩阵推进；首门完成状态见下一条。
 - **Progress（2026-08-28，Block DescribeNamespace）**：`SOSBLOCK/v1` append operation 4已完成
   authority-free request/typed reply、runtime Start/Reply、machine rule、ReadyContract与真实block root接线。
   exact raw-store caller通过后，driver在Endpoint–Buffer adapter、queue credit和VirtIO descriptor之前返回
   Ready时封存的`normal_capacity_blocks + logical_block_bytes`；失败reply保持全零，I/O reply继续scalar-free，
   且I/O adapter显式拒绝Describe。raw-store client artifact尚未存在，因此本切片只闭合provider；当时的
-  下一门是SystemMemory/mm-v4 bulk profile与两枚directional Buffer，其完成状态见下一条。
-- **Progress（2026-08-28，raw-store mount admission core）**：mm-v4两枚directional
+  下一门是SystemMemory/mm-v4.1 bulk profile与两枚directional Buffer，其完成状态见下一条。
+- **Progress（2026-08-28，raw-store mount admission core）**：mm-v4.1两枚directional
   Buffer及其production MemoryControl联合发布门已经闭合；下一原子切片不直接接raw BootGeneration，也不
   复用legacy `DiskBackend`。先在authority-free共享格式核心中实现namespace geometry、Anchor A/B exact
   codec/唯一最高generation选择，以及`8192..1 MiB`保留前缀的有序流式全零证明。该核心只返回已验证数据
@@ -3265,7 +3265,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   publication policy。两个独立bulk profile只接受从root plan导出的不同mapping index，分别把block-read
   Buffer设为`WriteTransferred`、block-write Buffer设为`ReadBorrowed`。第十一切片已增加独立raw-store
   linker与Native root package：offline producer只接受两个唯一absolute marker各自命中不同的exact一页
-  `ZeroedPrivate RW+NX` load mapping，formal ABI门实际构建ELF、检查marker并经`raw-store-v1` package/
+  `ZeroedPrivate RW+NX` load mapping，formal ABI门实际构建ELF、检查marker并经`raw-store-v1.1` package/
   provenance producer重验。第十二切片已把真实entry接到BootMonotonic、SYSTEM MM与block Endpoint：它用
   两个stable request id取得profile 1/2的typed BulkBufferWindow，逐项核对返回Buffer的owner GVA和exact一页
   长度，再发起scalar-free `DescribeNamespace`并以`RawStoreGeometry`关闭块大小、容量overflow与16 MiB下限。
@@ -3742,6 +3742,16 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
   `51788c1ef406fa06f87ba13962950f5f68ccb0795c51df513e1c12c86b97d82d`、plan为640 bytes、image为
   581632 bytes、bulk mapping为`3,4`、staging mapping为`5`。
+- **Progress（2026-08-29，ProcessSelf v2.1 sealed boot-context observation）**：为使raw-store的
+  caller→StoreDomain resolver不再依赖StartupData、environment、payload、机器常量或首个caller，Native ABI
+  直接把尚未发布的ProcessSelf revision 1替换为v2.1：保留bit0 `SnapshotControlBuffer`，新增独立bit1
+  `DescribeBootContext`。production route只在Active generation内接受当前Live BootRoot自己的exact handle，
+  从同一StartFact/BootServiceSet返回authority-free `(BootGenerationId, RootRoleId, SYSTEM WorkspaceId)`；User、
+  foreign/stale Process、另一代与Unhealthy全部无副作用拒绝。InitialHandlePlan允许known-rights非空子集，
+  machine policy只给raw-store两项rights，PM/MM/block/rng仍为snapshot-only；相应root policy revision与
+  raw-store ReadyContract vocabulary一并提升。正式raw-store entry已在Buffer、mount owner与Receive之前取得并
+  核对raw-store role；下一生产切片必须把generation/workspace保存进唯一长期owner，再只与Receive信封中的
+  kernel-authenticated origin联合解析domain。当前仍不发布Ready。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
@@ -3763,9 +3773,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 - **Status**：`ACTIVE`
 - **Depends on**：STORE-1、RNG-1、BOOT-1、AUTH-1、IPC-1、LIFE-1。
-- **Architecture**：`docs/architecture/system-services/identity-and-credentials.md` §2.25 / D117–D120。
-- **Goal**：在 SYSTEM control workspace 实现分离的 Identity/Credential roots；固定稳定不复用 UserId、UserRecord/CredentialRecord journal、SecretBufferHandle、memory-hard password verifier 规格、typed AuthenticatedSession/WorkspaceAdmission handles、单 workspace direct User membership、disable/rotate/revoke 和 store-empty + trusted local seat + CryptoReady 的首用户 bootstrap。IDENTITY-1 提供 exact admission→LaunchAuthority 的消费者契约；真实 terminal 登录到普通 shell 的集成证据在 C5 由 ASM/TERM/SHELL 共同给出。
-- **Required gates**：T1–T6；store→Identity→Credential StartAfter 无循环、无默认/空密码、secret 不进入 argv/env/log/scrollback/dump、unknown-user与bad-password等价失败、KDF 并发/限速耗尽、bootstrap并发/ACK丢失、credential/identity root死亡恢复、旧service epoch session、rename/tombstone/同名重建、disable与launch竞争、snapshot/rollback/clone不复活凭据或复制membership、固定UserId/可编辑passwd-shadow debt归零。
+- **Architecture**：`docs/architecture/system-services/identity-and-credentials.md` §2.25 / D117–D120、D128。
+- **Goal**：在 SYSTEM control workspace 实现分离的 Identity/Credential roots；固定稳定不复用 UserId、UserRecord/CredentialRecord journal、SecretBufferHandle、memory-hard password verifier 规格、typed AuthenticatedSession/WorkspaceAdmission handles、单 workspace direct User membership、disable/rotate/revoke 和 store-empty + trusted local seat + CryptoReady 的首用户 bootstrap。IDENTITY-1 提供 exact admission→LaunchAuthority 的消费者契约；bootstrap assembler 内的 `InteractiveActivationLoop` 消费它，首用户完成后也返回正常登录，不新增 login root。真实 terminal 登录到普通 shell 的集成证据在 C5 由 ASM/TERM/SHELL 共同给出。
+- **Required gates**：T1–T6；store→Identity→Credential StartAfter 无循环、无默认/空密码、secret 只能以 `SecretBufferHandle` Move 给 Credential 且不进入 argv/env/log/scrollback/dump、unknown-user与bad-password等价失败、KDF 并发/限速耗尽、bootstrap并发/ACK丢失且不自动登录、credential/identity root死亡恢复、旧service epoch session、rename/tombstone/同名重建、disable/revoke 与 admission 消费竞争、snapshot/rollback/clone不复活凭据或复制membership、固定UserId/可编辑passwd-shadow debt归零。
 - **M1 boundary**：一个本地 UserId、一个 normal workspace 和 direct User grants 必须真实可用；多用户完整对象 enforcement、跨 workspace 创建事务、group CRUD/派生授权属于 IDENTITY-2。
 
 ### PKG-1 SYSTEM Package Store
@@ -3836,6 +3846,19 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 ## 11. P5：workspace env、stdio、terminal、focus 与 shell
 
+C5 的 M1 交互闭包只接受一条顺序：
+
+```text
+InteractiveGateReady
+  -> trusted login -> authentication -> exact workspace admission
+  -> assembly/namespace/env prepared -> detached TerminalSession
+  -> shell StartCommit -> ControllerReady -> local seat attach
+```
+
+这不是新的 task 或服务，而是 IDENTITY-1、ASM-1、ENV-1、STREAM-1、TERM-1 与 SHELL-1
+共同交付的集成事务。PM 直启 shell、默认 UserId、raw getchar、shell Live 后直接抢 UART、
+以及 shell exit 推导 machine shutdown，都必须在 C5/C7 对应删除门归零。
+
 ### ENV-1 Workspace Environment Service
 
 - **Status**：`TODO`
@@ -3849,7 +3872,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 - **Status**：`TODO`
 - **Depends on**：LIFE-1、ASM-1、ENV-1、WAIT-1、VFS-1。
-- **Goal**：在已固定的 StartupData v1/首次寄存器发布之上，完成 exact EnvBlock content schema、
+- **Goal**：在已固定的 StartupData v1.1/首次寄存器发布之上，完成 exact EnvBlock content schema、
   EntryContract 固定 slot/type/interface 与显式 initial handles；只使用 Process 的唯一 HandleTable，
   不增加 InitialHandleVector。实现 ByteSource/Sink、credit/backpressure、partial I/O、last-writer EOF、
   all-reader BrokenStream、AtomicWriteLimit；文件与匿名 channel 使用同一 stream contract。
@@ -3860,23 +3883,23 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 - **Status**：`TODO`
 - **Depends on**：STREAM-1、BOOT-1、DEV-1；M1 trusted login integration 另依赖 IDENTITY-1。
-- **Goal**：M1 先完成单 local InteractiveSeat/单 workspace-scoped TerminalSession、UART adapter、cooked/raw profile、输入/输出 backpressure、presentation state、有界 scrollback和 escape/trusted-overlay 分域；后续扩展多 session/controller handoff。
-- **Required gates**：T1–T5；detach 不 EOF、后台输出不串线、scrollback truncation marker、output flood backpressure、clipboard/file escape拒绝、provider crash SessionLost。
+- **Goal**：M1 先完成单 local InteractiveSeat、绑定 exact `(UserId, WorkspaceGeneration)` 的单 TerminalSession、UART adapter、cooked/raw profile、输入/输出 backpressure、presentation state、有界 scrollback和 escape/trusted-overlay 分域；实现 `TrustedPresentation <-> TerminalSession(exact generation)` 的互斥 SeatMode，只有 shell `ControllerReady` 后才 attach。后续再扩展多 session/controller handoff。
+- **Required gates**：T1–T5；任一时刻一个 input consumer、trusted ingress 残留 scrub/丢弃并记 gap、旧 trusted-input generation 失效、ready/attach 前 shell 读不到输入、detach 不 EOF、后台输出不串线、scrollback truncation marker、output flood backpressure、clipboard/file escape拒绝、provider crash SessionLost、失败/exit 回到 trusted presentation。
 
 ### FOCUS-1 HiveBase WorkspaceFocusOperation
 
 - **Status**：`TODO`
-- **Depends on**：TERM-1、WAIT-1、ASM-1。
-- **Goal**：FocusEpoch 唯一提交、one-shot SeatBindingPermit、Seat/Foreground/Controller epoch 分离；commit window input fail-closed。
-- **Required gates**：T3–T5；A↔B 往返、旧 batch、并发/重放、target death、commit 前/后 provider crash、freeze timeout、shutdown 竞争。
+- **Depends on**：TERM-1、WAIT-1、ASM-1、IDENTITY-2。
+- **Goal**：把 M1 provider-local seat attach 推广为多 workspace `TerminalSession(A) <-> TerminalSession(B)`：复用仍满足 freshness 的窄 workspace-entry auth state，但对 target exact generation fresh admission；随后以 FocusEpoch 唯一提交、one-shot SeatBindingPermit 和分离的 Seat/Foreground/Controller epoch 同时切换 scheduler/seat，commit window input fail-closed。任何 membership、resource handle 或 process context 都不从 A 转移到 B。
+- **Required gates**：T3–T5；同一 UserId 有/无 B membership、认证状态有效/过期/撤销、既有 B session reattach 仍 fresh admission、A↔B 往返、旧 batch、并发/重放、target death、commit 前/后 provider crash、freeze timeout、shutdown 竞争、`exit` 与跨 workspace `logout` 分离。
 - **Deletes**：workspace syscall passthrough、shell轮询前台 id、UART 当前 PID 路由。
 
-### SHELL-1 InteractiveShellEntryContract-v1
+### SHELL-1 InteractiveShellEntryContract-v1.1
 
 - **Status**：`TODO`
 - **Depends on（M1）**：IDENTITY-1、ASM-1、ENV-1、STREAM-1、TERM-1、VFS-2/3；完整多 workspace 形态再依赖 FOCUS-1。
-- **Goal**：shell 是普通 Action。M1 实现单 session REPL、ActionHandle lookup、argv/quoting、cwd、session env `export`、显式 workspace env commit、退出码、重定向、并发 bounded pipeline、CompletionRecord 与 coreutils；完整形态再实现 ControllerLease/Handoff、foreground exact ProcessHandle set、controller-loss恢复并用至少两个 shell package 验证兼容。
-- **Required gates**：M1 T3–T4：真实用户命令闭环、export/新进程 snapshot、cwd/symlink、stdin/out/err重定向、三段并发 pipeline、部分 stage 启动失败、Ctrl-C typed stop、shell crash 后 channel/child 收口、无固定 PID/process group/signal；完整 T5 再覆盖多 TerminalSession、nested handoff、old lease 和 workspace A↔B。
+- **Goal**：shell 是普通 Action。M1 实现单 session REPL、StartupData/initial handles 校验后的最小 `ControllerReady`、ActionHandle lookup、argv/quoting、cwd、session env `export`、显式 workspace env commit、退出码、重定向、并发 bounded pipeline、CompletionRecord 与 coreutils；普通 `exit` 关闭当前用户激活并回到 trusted login，不触发 shutdown。完整形态再实现 ControllerLease/Handoff、foreground exact ProcessHandle set、controller-loss恢复并用至少两个 shell package 验证兼容。
+- **Required gates**：M1 T3–T4：真实 credential→admission→shell StartCommit→ControllerReady→seat attach 命令闭环，StartCommit 前失败无进程发布，StartCommit 后 ready/attach 失败由 D90 停止 exact shell/BoundToLauncher 并关闭 session；export/新进程 snapshot、cwd/symlink、stdin/out/err重定向、三段并发 pipeline、部分 stage 启动失败、Ctrl-C typed stop、shell crash/exit 后 channel/child/session 收口并恢复 trusted login、无固定 PID/process group/signal；完整 T5 再覆盖多 TerminalSession、nested handoff、old lease 和 workspace A↔B。
 
 ## 12. P6：workspace stop 与整机 power
 
@@ -3909,8 +3932,8 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 - **Status**：`TODO`
 - **Depends on**：IDENTITY-1、ASM-1、VFS-1/2、STORE-1，以及 HiveBase workspace draft/commit/tombstone lifecycle。
 - **Architecture**：`docs/architecture/system-services/identity-and-credentials.md` §2.25.5–9 / D119–D120。
-- **Goal**：完成 WorkspaceCreatePermit → HiveBase invisible Draft → Membership/Assembly prepared receipts → WorkspaceCreatedFact 的唯一提交事务和幂等恢复；实现多 User direct membership/revocation。其后按独立可验收切片加入稳定 GroupId、扁平 User→Group、group-derived Grant/DataGrant/workspace membership、VFS group owner/DefaultCreateGroup，最后按 Linux personality 的真实需求提供 adapter-local uid/gid mapping。
-- **Required gates**：T1–T6；pre/post-commit每个崩溃点、reply丢失不创建B2、receipt跨generation/digest伪造、clone不复制成员/group、rollback不恢复撤销、parent不继承权限、账户disable与既有进程策略、GroupId同名重建/epoch失效、非成员DefaultCreateGroup、无group password/nesting/core numeric gid。
+- **Goal**：完成 WorkspaceCreatePermit → HiveBase invisible Draft → Membership/Assembly prepared receipts → WorkspaceCreatedFact 的唯一提交事务和幂等恢复；实现多 User direct membership/revocation，并提供只含 UserId、认证 epoch/freshness 与允许 operation ceiling 的窄 workspace-entry auth view，供 FOCUS-1 对每个 target generation 重新 admission，不把完整 credential session 或 source workspace authority传递过去。其后按独立可验收切片加入稳定 GroupId、扁平 User→Group、group-derived Grant/DataGrant/workspace membership、VFS group owner/DefaultCreateGroup，最后按 Linux personality 的真实需求提供 adapter-local uid/gid mapping。
+- **Required gates**：T1–T6；pre/post-commit每个崩溃点、reply丢失不创建B2、receipt跨generation/digest伪造、同一 User 对 A/B 的 admission 独立、旧/撤销 auth view 或旧 B generation reattach 失败、clone不复制成员/group、rollback不恢复撤销、parent不继承权限、账户disable与既有进程策略、GroupId同名重建/epoch失效、非成员DefaultCreateGroup、无group password/nesting/core numeric gid。
 - **Deferred**：group nesting、跨设备身份联邦、账户恢复介质、设备根密钥与凭据 at-rest encryption必须先有独立ADR。
 
 ### AUDIT-1 安全审计与资源归因

@@ -639,7 +639,7 @@ last-release tombstone并推进slot generation。ack失败或回复不明保持R
 当前 M1 的 MemoryControlEpoch由kernel-owned object generation派生，与PagerEpoch是不同编号域；调用方
 不能提交或选择该epoch。Ready ledger同时保存handoff与control activation摘要，避免只提交一半权威。
 
-closed-world SYSTEM MM package契约直接推进为`mm-v4`，不保留`mm-v1/mm-v2/mm-v3`兼容入口。它要求sealed
+closed-world SYSTEM MM package契约直接推进为`mm-v4.1`，不保留`mm-v1.1/mm-v2.1/mm-v3.1`兼容入口。它要求sealed
 InitialHandlePlan安装五条连续、generation均为1的exact handle：slot 0=`ProcessSelf`，slot 1=one-shot
 `BootMemoryHandoff`，slot 2=root-pinned `MemoryControl`，slot 3=`BootMonotonic Clock`，slot 4=
 SystemMemory provider `Endpoint`。Endpoint只授予`Receive | WaitReceive`，不授予Invoke/Send；其sealed
@@ -647,7 +647,7 @@ invocation policy只接受本节revision 1的Reserve/Release/AcquirePinnedDmaWin
 attachment与零delegation。这里的槽位属于SYSTEM MM PackageRevision与BootGeneration联合装配契约，
 不是Native ABI全局保留槽；MM不扫描类型、不接受argv/env提示，也不在运行时猜测槽位。
 
-`mm-v4` ReadyContract digest同时绑定import schema revision、五个raw handle、SystemMemory InterfaceId/
+`mm-v4.1` ReadyContract digest同时绑定import schema revision、五个raw handle、SystemMemory InterfaceId/
 InterfaceRevision/OperationSetId、四个operation id、provider rights与有限receive window。Candidate完成后，
 MM在Ready前先用Clock构造有限deadline，以ProcessSelf对一字resident private memory执行一次
 `SnapshotControlBuffer + Close(Buffer)`，再对slot 4执行一次短deadline的Endpoint wait。该wait只能以
@@ -665,7 +665,7 @@ descriptor。MemoryControl 的重试 identity 是 AddressSpace + reservation + e
 success shape 或 Close 失败，MM request adapter 必须停止推进该请求并进入自身 unhealthy/恢复路径，不能
 把可能泄漏的本地 handle 当成下一次调用的输入。
 
-##### SystemMemory Endpoint v1
+##### SystemMemory Endpoint v1.1
 
 boot SYSTEM root到SYSTEM MM的policy-keyed memory projection使用同一个Endpoint interface，而不是调用
 MemoryControl、提交AddressSpaceId或复用普通heap/pager operation。device layout、boot-resident DMA与
@@ -820,9 +820,9 @@ mapping或滚动deadline。一个profile只铸造一个Buffer；需要双向协�
 MM、Endpoint与bulk custody机制，但为DMA和ordinary bulk保留不同profile/operation/rights，从类型上阻止
 raw-store Buffer被拿去BindDma，也阻止driver DMA pool被当作跨服务数据面。
 
-**迁移事实（2026-08-28，已由mm-v4/SystemMemory裁决取代）**：artifact、shared wire、runtime client、
+**迁移事实（2026-08-28，已由mm-v4.1/SystemMemory裁决取代）**：artifact、shared wire、runtime client、
 MM adapter、machine handle policy与C3 producer曾作为一个无兼容切片推进到
-`mm-v3 + SOSMMDRV/v1 + MemoryControl v2`。当时ReadyContract绑定三个DriverMemory
+`mm-v3.1 + SOSMMDRV/v1 + MemoryControl v2`。当时ReadyContract绑定三个DriverMemory
 operation，旧常量、decoder、selector和名称已删除；Acquire reply verifier严格要求`[gva,length]`与exact一个
 Buffer attachment。该历史切片中SYSTEM MM对Acquire返回`Unavailable`，kernel对canonical
 `PublishPinnedDmaWindow`返回`UnsupportedOperation`。后续权威实现不保留这个旁路状态：kernel-private联合
@@ -916,7 +916,7 @@ active machine profile已经绑定的boot-resident专用mapping；它不是普�
 也不把“MemoryControl”解释成任意内核内存管理员。每次调用从current sealed caller、Live StartFact与
 control binding复核exact MM Process/LifecycleEpoch/AddressSpace/BootGeneration/epoch；target AS与
 reservation/Process/profile key只是选择器。Observe无副作用返回projection phase及存在时的attachment/mapping identity，
-使Map/Unmap回复丢失可以按同一identity reconcile，而不另取reservation。具体wire见Native ABI v4；
+使Map/Unmap回复丢失可以按同一identity reconcile，而不另取reservation。具体wire见Native ABI v4.1；
 boot source kind属于独立storage revision，不能与HandleType数值互换。
 
 第六项是ordinary bulk的唯一kernel执行面，也不是让kernel代替MM选址。SYSTEM MM先从sealed

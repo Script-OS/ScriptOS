@@ -153,7 +153,7 @@ pub enum ThreadState {
 pub enum ProcessAbi {
     /// 历史 0-12 POC syscall 面（迁移期窗口，C7 原子切换时删除）。
     LegacySyscall = 0,
-    /// Native ABI v4（`shared::kernel_abi` / docs/interfaces/kernel-abi/native-abi-v4.md revision 4）。
+    /// Native ABI v4.1（`shared::kernel_abi` / docs/interfaces/kernel-abi/native-abi-v4.1.md revision 4）。
     ScriptOsNative = 1,
 }
 
@@ -740,6 +740,28 @@ pub fn snapshot_current_control_buffer(
     snapshot_control_buffer(lifecycle, caller, table, objects, &mut source, request, now)
 }
 
+/// The only production composite for `ProcessSelf::DescribeBootContext`.
+///
+/// The Active-generation check and exact current ProcessSelf grant are both required before the
+/// authority-free generation/role/workspace tuple can leave the kernel.
+pub fn describe_current_boot_context(
+    process_slot: usize,
+    request: CapInvokeRequest,
+    now: Deadline,
+) -> Result<[u64; 3], KernelStatus> {
+    let caller = process_object_ref(process_slot).ok_or(KernelStatus::InvalidHandle)?;
+    let runtime = production_runtime_authority_ptr();
+    // SAFETY: formal trap execution is the unique single-hart runtime gate; both projections are
+    // immutable and the caller table cannot mutate during this synchronous observation.
+    let lifecycle = unsafe { &*ProductionRuntimeAuthority::lifecycle_ptr(runtime) };
+    let ledger = unsafe { &*ProductionRuntimeAuthority::boot_generation_ptr(runtime) };
+    let _fact = active_runtime_caller(lifecycle, ledger, caller)?;
+    let table = unsafe { &*core::ptr::addr_of!((*production_process_ptr(process_slot)).handles) };
+    lifecycle
+        .describe_boot_process_context(caller, table, request, now)
+        .map(|observation| observation.to_result_words())
+}
+
 /// The only production composite for ordinary Endpoint Start/Send/Receive.
 ///
 /// It never exposes the aggregate owner or a Process table reference. The provider table is
@@ -1189,7 +1211,7 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
             // Native ABI profile 固定，不能借 mapping placement alignment 推导。
             // 无 TLS 时明确置 0。
             t.frame.regs[4] = publication.tls_tp.unwrap_or(0) as usize;
-            // EntryContract v1：StartupData 只读 mapping 与 exact byte length 已由
+            // EntryContract v1.1：StartupData 只读 mapping 与 exact byte length 已由
             // InitialLayoutSeal/StartCommit preflight 重查。TrapFrame 从 vacant 全零
             // 重建，因此 a3..a7、ra 与其余未声明 GPR 保持 0。
             t.frame.regs[10] = publication.startup_data_va as usize;

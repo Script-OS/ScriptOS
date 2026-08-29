@@ -744,7 +744,8 @@ fn validate_handle_shape(intent: InitialHandleIntent) -> Result<(), BootRootPlan
                 || intent.source_root_index != NO_ROOT_INDEX
                 || intent.interface_revision != crate::kernel_abi::PROCESS_SELF_INTERFACE_REVISION
                 || intent.interface_id != crate::kernel_abi::PROCESS_SELF_INTERFACE_ID
-                || intent.rights != crate::kernel_abi::PROCESS_KNOWN_RIGHTS
+                || intent.rights == 0
+                || intent.rights & !crate::kernel_abi::PROCESS_KNOWN_RIGHTS != 0
                 || intent.operation_budget == 0
                 || intent.delegation_depth != 0
                 || intent.resource_units != 0
@@ -1009,7 +1010,11 @@ mod tests {
             BootHandleSourceKind::ProcessSelf as u16,
         );
         put_u32(&mut bytes, record + 16, NO_ROOT_INDEX);
-        put_u32(&mut bytes, record + 20, 1);
+        put_u32(
+            &mut bytes,
+            record + 20,
+            crate::kernel_abi::PROCESS_SELF_INTERFACE_REVISION,
+        );
         put_u64(&mut bytes, record + 24, 1);
         put_u64(&mut bytes, record + 32, 1);
         put_u64(
@@ -1193,7 +1198,7 @@ mod tests {
     }
 
     #[test]
-    fn process_self_intent_accepts_only_the_native_v1_contract() {
+    fn process_self_intent_accepts_only_the_native_v2_contract_and_known_right_subsets() {
         let canonical = valid_handle_plan();
         assert!(InitialHandlePlanView::parse(&canonical).is_ok());
         let record = INITIAL_HANDLE_PLAN_HEADER_BYTES;
@@ -1216,14 +1221,29 @@ mod tests {
             BootRootPlanError::InvalidHandleEntry
         );
 
-        let mut expanded_rights = canonical;
+        let mut least_rights = canonical.clone();
+        put_u64(
+            &mut least_rights,
+            record + 24,
+            crate::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
+        );
+        assert!(InitialHandlePlanView::parse(&least_rights).is_ok());
+
+        let mut expanded_rights = canonical.clone();
         put_u64(
             &mut expanded_rights,
             record + 24,
-            crate::kernel_abi::PROCESS_KNOWN_RIGHTS | (1 << 1),
+            crate::kernel_abi::PROCESS_KNOWN_RIGHTS | (1 << 2),
         );
         assert_eq!(
             InitialHandlePlanView::parse(&expanded_rights).unwrap_err(),
+            BootRootPlanError::InvalidHandleEntry
+        );
+
+        let mut no_rights = canonical;
+        put_u64(&mut no_rights, record + 24, 0);
+        assert_eq!(
+            InitialHandlePlanView::parse(&no_rights).unwrap_err(),
             BootRootPlanError::InvalidHandleEntry
         );
     }

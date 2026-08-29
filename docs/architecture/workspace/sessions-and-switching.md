@@ -12,7 +12,7 @@ ScriptOS 的交互不能建立在“当前 UART 属于哪个 PID”上。标准�
 1. 应用的 stdio 始终连接稳定的 `TerminalSession` 或其他 exact stream endpoint；workspace 切换只替换 session 外侧的 seat binding。
 2. `WorkspaceFocusOperation` 由 HiveBase 线性化；调度 foreground 与交互绑定引用同一个 `FocusEpoch`，切换窗口内输入 fail-closed，旧事件不得改标签投递给新 workspace。
 3. terminal detach 不产生 EOF；presentation state 与有界 scrollback 留在原 session，超限历史可以显式截断，但需要可靠保存的输出必须写文件或日志 sink。
-4. shell 遵守 `InteractiveShellEntryContract-v1`，每个 session 同时只有一个 controller lease；并行 shell 使用多个 session，同 session 的嵌套/替换使用事务化 `ControllerHandoff`，不依赖固定 shell PID、内核 process group 或 shell 专用 syscall。
+4. shell 遵守 `InteractiveShellEntryContract-v1.1`，每个 session 同时只有一个 controller lease；并行 shell 使用多个 session，同 session 的嵌套/替换使用事务化 `ControllerHandoff`，不依赖固定 shell PID、内核 process group 或 shell 专用 syscall。
 
 ### 2.22.4 TerminalSession 是稳定中间层
 
@@ -30,7 +30,8 @@ physical input/output device
 
 `InteractiveSeat` 表示一套可以承载本地交互的物理输入与显示输出。当前基线只有一个 local seat 和一个机器级 foreground workspace；`SeatId` 仍必须 generational，为未来多 seat 保留无歧义身份。未来多 seat 若需要同时影响 scheduler foreground，必须先定义新的 focus-domain policy，不能让两个 provider 各自声称“全机前台”。一个 workspace 可以拥有多个 TerminalSession；一个 session 在当前基线最多绑定一个可输入 seat，不提供多个 seat 同时控制同一 session。只读镜像也后置，避免借“镜像”产生第二个输入源或 controller。
 
-`TerminalSession` 是 SYSTEM Terminal Provider 持有的 workspace-scoped 虚拟终端，绑定 exact WorkspaceGeneration，并至少拥有：
+`TerminalSession` 是 SYSTEM Terminal Provider 持有的 user-and-workspace-scoped 虚拟终端，
+同时绑定 exact UserId 与 WorkspaceGeneration，并至少拥有：
 
 - terminal input/output endpoints 与 terminal profile；
 - current presentation/screen state、geometry revision、有界 scrollback；
@@ -53,6 +54,19 @@ workspace TerminalSession，不把口令写入 scrollback、shell history、env 
 WorkspaceAdmissionHandle，assembler 才创建用户 session 与 shell。完整边界见
 [`system-services/identity-and-credentials.md`](../system-services/identity-and-credentials.md)
 §2.25.3–4/7。
+
+M1 不运行 workspace focus transaction：默认唯一 normal workspace 已是 scheduler foreground。
+provider 只在 local seat 内执行 `TrustedPresentation -> TerminalSession(exact generation)` 的
+单消费者切换，并且必须等 shell 的 `ControllerReady`。失败或 shell exit 则反向撤销 endpoint、
+scrub 未归属输入并回到 trusted presentation。该切换的认证、admission、StartCommit 与故障
+顺序由 [`identity-and-credentials.md` §2.25.11](../system-services/identity-and-credentials.md#22511-从-interactivegateready-到用户-shell)
+定义；本章后续的 `WorkspaceFocusOperation` 只在多 workspace 路标启用。
+
+同一个 UserId 有权进入多个 workspace，并不意味着它们共享 authority。A→B 时可以复用尚满足
+freshness 的窄 workspace-entry 认证状态以省去重复输密码，但 B 的 exact generation 必须重新
+经过 Identity admission；A 的 membership、resource handle、TerminalSession 与进程 context 都
+不能转移给 B。恢复一个 detached B session 也必须先完成这次 admission，再由 FOCUS-1 提交 seat
+与 scheduler foreground 的同一切换事实。
 
 ### 2.22.5 四类 epoch 必须分开
 
@@ -96,7 +110,7 @@ commit 前任何校验、target resume、presentation prepare 或 permit 步骤�
 并发请求按 HiveBase operation id/FocusEpoch 串行；后到请求引用陈旧 old epoch 时返回 `StaleFocus`。D99 `ShutdownCommitted` 关闭新的 focus admission：未提交 operation abort，已提交 operation 只完成 fail-closed 收口后进入 shutdown。target workspace 在 commit 前死亡或 generation 变化会使 permit 失效；commit 后死亡则进入无交互目标/恢复策略，绝不能把同 id 的新 generation 自动接到旧 seat。
 
 
-> InteractiveShellEntryContract-v1 与多 shell（原 §2.22.9）已迁至 [`execution/shell-and-command-execution.md`](../execution/shell-and-command-execution.md)。
+> InteractiveShellEntryContract-v1.1 与多 shell（原 §2.22.9）已迁至 [`execution/shell-and-command-execution.md`](../execution/shell-and-command-execution.md)。
 
 ### 2.22.10 detach、background、freeze 与生命周期
 
@@ -146,7 +160,7 @@ Terminal Provider crash 是 fail-stop 边界，而不是透明热备承诺：匿
 2. 实现有界 ByteChannel、readiness/credit/EOF/BrokenStream，把 PIPE-1 从 capture 文件迁成并发 pipeline；CompletionRecord取代 W-block status。
 3. 启动 SYSTEM Terminal Provider，建立单 local InteractiveSeat、TerminalSession、presentation与 input profile；禁止普通应用直接写 raw UART。
 4. 实现 HiveBase WorkspaceFocusOperation、one-shot SeatBindingPermit、四类 epoch和切换 fault injection，再把现有 foreground ws polling迁出 shell/应用。
-5. 实现 InteractiveProfile、InteractiveShellEntryContract-v1、ControllerLease/Handoff/controller-loss恢复；用两个不同 shell package和同 workspace多 session验证兼容性。
+5. 实现 InteractiveProfile、InteractiveShellEntryContract-v1.1、ControllerLease/Handoff/controller-loss恢复；用两个不同 shell package和同 workspace多 session验证兼容性。
 6. 最后加入 detach/freeze/shutdown/provider-crash、旧输入重放、输出洪泛、escape滥用、partial pipeline launch和nested handoff极限测试，再根据测量确定 buffer/scrollback/atomic-write等定量默认值。
 
 实现过程中不得为了保留当前 syscall号、W-block布局、固定 PID或 `/tmp/.pipe` 行为而扭曲这些契约；项目无后向兼容义务，迁移完成后应删除旧旁路。

@@ -37,7 +37,8 @@ use shared::kernel_abi::{
     BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE, CLOCK_RIGHT_READ_NOW,
     MEMORY_CONTROL_DESCRIPTOR_MAX_WORDS, MEMORY_CONTROL_INTERFACE_ID,
     MEMORY_CONTROL_INTERFACE_REVISION, MEMORY_CONTROL_KNOWN_RIGHTS, MEMORY_CONTROL_PAGE_BYTES,
-    PROCESS_KNOWN_RIGHTS, PROCESS_SELF_INTERFACE_ID, PROCESS_SELF_INTERFACE_REVISION,
+    PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER, PROCESS_SELF_INTERFACE_ID,
+    PROCESS_SELF_INTERFACE_REVISION,
 };
 use shared::machine_generation::{MachineBootRange, MachineGenerationManifest};
 use shared::memory_service::{
@@ -70,10 +71,11 @@ use shared::system_boot::{
     PM_LAST_CHILD_PERMIT_SLOT, PM_PROCESS_SELF_SLOT, RAW_STORE_BLOCK_CLIENT_RIGHTS,
     RAW_STORE_BLOCK_ENDPOINT_SLOT, RAW_STORE_BLOCK_READ_PROFILE_KEY,
     RAW_STORE_BLOCK_WRITE_PROFILE_KEY, RAW_STORE_BOOT_CLOCK_SLOT, RAW_STORE_INITIAL_HANDLE_COUNT,
-    RAW_STORE_MEMORY_CLIENT_RIGHTS, RAW_STORE_MEMORY_ENDPOINT_SLOT, RAW_STORE_PROCESS_SELF_SLOT,
-    RAW_STORE_SERVICE_ENDPOINT_SLOT, RAW_STORE_SERVICE_PROVIDER_RIGHTS, RNG_DRIVER_BOOT_CLOCK_SLOT,
-    RNG_DRIVER_DEVICE_RIGHTS, RNG_DRIVER_DEVICE_SLOT, RNG_DRIVER_MEMORY_CLIENT_RIGHTS,
-    RNG_DRIVER_MEMORY_ENDPOINT_SLOT, RNG_DRIVER_PROCESS_SELF_SLOT, RNG_DRIVER_SOURCE_ENDPOINT_SLOT,
+    RAW_STORE_MEMORY_CLIENT_RIGHTS, RAW_STORE_MEMORY_ENDPOINT_SLOT, RAW_STORE_PROCESS_SELF_RIGHTS,
+    RAW_STORE_PROCESS_SELF_SLOT, RAW_STORE_SERVICE_ENDPOINT_SLOT,
+    RAW_STORE_SERVICE_PROVIDER_RIGHTS, RNG_DRIVER_BOOT_CLOCK_SLOT, RNG_DRIVER_DEVICE_RIGHTS,
+    RNG_DRIVER_DEVICE_SLOT, RNG_DRIVER_MEMORY_CLIENT_RIGHTS, RNG_DRIVER_MEMORY_ENDPOINT_SLOT,
+    RNG_DRIVER_PROCESS_SELF_SLOT, RNG_DRIVER_SOURCE_ENDPOINT_SLOT,
     RNG_DRIVER_SOURCE_PROVIDER_RIGHTS,
 };
 
@@ -81,9 +83,9 @@ pub const MACHINE_POLICY_EPOCH: u64 = 1;
 pub const LOGICAL_BLOCK_BYTES: u32 = 512;
 pub const CANDIDATE_ATTEMPT_CEILING: u32 = 3;
 
-/// Exact deployment contract for the `mm-v4` initial table. These values are signed plan and
+/// Exact deployment contract for the `mm-v4.1` initial table. These values are signed plan and
 /// machine-policy inputs; they are not global Native ABI slots or runtime-minted authority.
-pub const MM_GRANT_POLICY_REVISION: u32 = 3;
+pub const MM_GRANT_POLICY_REVISION: u32 = 4;
 pub const MM_SYSTEM_MEMORY_RESOURCE_KEY: u64 = 0x534f_534d_5052_5201;
 pub const MM_SYSTEM_MEMORY_ENDPOINT_QUEUE_UNITS: u32 = 4;
 pub const MM_PROCESS_SELF_OPERATION_BUDGET: u64 =
@@ -91,11 +93,11 @@ pub const MM_PROCESS_SELF_OPERATION_BUDGET: u64 =
 pub const MM_MEMORY_CONTROL_OPERATION_BUDGET: u64 =
     MM_DEVICE_LAYOUT_MAX_BYTES / MEMORY_CONTROL_PAGE_BYTES;
 pub const MM_BOOT_CLOCK_OPERATION_BUDGET: u64 = 1;
-pub const PM_GRANT_POLICY_REVISION: u32 = 1;
+pub const PM_GRANT_POLICY_REVISION: u32 = 2;
 pub const PM_PROCESS_SELF_OPERATION_BUDGET: u64 = 1;
 pub const PM_BOOT_CLOCK_OPERATION_BUDGET: u64 = 1;
 pub const MM_SYSTEM_MEMORY_PROVIDER_OPERATION_BUDGET: u64 = 1;
-pub const BLOCK_DRIVER_GRANT_POLICY_REVISION: u32 = 1;
+pub const BLOCK_DRIVER_GRANT_POLICY_REVISION: u32 = 2;
 pub const BLOCK_DRIVER_SERVICE_RESOURCE_KEY: u64 = 0x534f_5342_4c4b_5201;
 pub const BLOCK_DRIVER_DEVICE_RESOURCE_KEY: u64 = 0x534f_5342_4c4b_4401;
 pub const BLOCK_DRIVER_SERVICE_ENDPOINT_QUEUE_UNITS: u32 = 4;
@@ -108,7 +110,7 @@ pub const BLOCK_DRIVER_DEVICE_ACTIVATION_POLICY_REVISION: u64 = 1;
 pub const BLOCK_DRIVER_DMA_BUFFER_OPERATION_BUDGET: u64 = 1;
 pub const BLOCK_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS: u64 =
     SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS;
-pub const RNG_DRIVER_GRANT_POLICY_REVISION: u32 = 1;
+pub const RNG_DRIVER_GRANT_POLICY_REVISION: u32 = 2;
 pub const RNG_DRIVER_SOURCE_RESOURCE_KEY: u64 = 0x534f_5345_4e54_5201;
 pub const RNG_DRIVER_DEVICE_RESOURCE_KEY: u64 = 0x534f_5352_4e47_4401;
 pub const RNG_DRIVER_SOURCE_ENDPOINT_QUEUE_UNITS: u32 = 2;
@@ -121,7 +123,7 @@ pub const RNG_DRIVER_DEVICE_ACTIVATION_POLICY_REVISION: u64 = 1;
 pub const RNG_DRIVER_DMA_BUFFER_OPERATION_BUDGET: u64 = 1;
 pub const RNG_DRIVER_DMA_BUFFER_DEADLINE_WINDOW_TICKS: u64 =
     SYSTEM_ROOT_HANDLE_DEADLINE_WINDOW_TICKS;
-pub const RAW_STORE_GRANT_POLICY_REVISION: u32 = 1;
+pub const RAW_STORE_GRANT_POLICY_REVISION: u32 = 2;
 pub const RAW_STORE_SERVICE_RESOURCE_KEY: u64 = 0x534f_5352_4157_5201;
 pub const RAW_STORE_SERVICE_ENDPOINT_QUEUE_UNITS: u32 = 4;
 pub const RAW_STORE_PROCESS_SELF_OPERATION_BUDGET: u64 = 1;
@@ -165,7 +167,7 @@ pub const BLOCK_DRIVER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
         resource_key: 0,
         source_root_index: NO_ROOT_INDEX,
         interface_revision: PROCESS_SELF_INTERFACE_REVISION,
-        rights: PROCESS_KNOWN_RIGHTS,
+        rights: PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
         operation_budget: BLOCK_DRIVER_PROCESS_SELF_OPERATION_BUDGET,
         delegation_depth: 0,
         resource_units: 0,
@@ -228,7 +230,7 @@ pub const RNG_DRIVER_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
         resource_key: 0,
         source_root_index: NO_ROOT_INDEX,
         interface_revision: PROCESS_SELF_INTERFACE_REVISION,
-        rights: PROCESS_KNOWN_RIGHTS,
+        rights: PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
         operation_budget: RNG_DRIVER_PROCESS_SELF_OPERATION_BUDGET,
         delegation_depth: 0,
         resource_units: 0,
@@ -291,7 +293,7 @@ pub const RAW_STORE_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; RAW_STORE_INIT
         resource_key: 0,
         source_root_index: NO_ROOT_INDEX,
         interface_revision: PROCESS_SELF_INTERFACE_REVISION,
-        rights: PROCESS_KNOWN_RIGHTS,
+        rights: RAW_STORE_PROCESS_SELF_RIGHTS,
         operation_budget: RAW_STORE_PROCESS_SELF_OPERATION_BUDGET,
         delegation_depth: 0,
         resource_units: 0,
@@ -354,7 +356,7 @@ pub const MM_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; 5] = [
         resource_key: 0,
         source_root_index: NO_ROOT_INDEX,
         interface_revision: PROCESS_SELF_INTERFACE_REVISION,
-        rights: PROCESS_KNOWN_RIGHTS,
+        rights: PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
         operation_budget: MM_PROCESS_SELF_OPERATION_BUDGET,
         delegation_depth: 0,
         resource_units: 0,
@@ -865,7 +867,7 @@ pub const fn rng_driver_dma_window_profile(
     })
 }
 
-/// Complete machine-owned half of the five exact `mm-v4` initial grants. The caller must pass the
+/// Complete machine-owned half of the five exact `mm-v4.1` initial grants. The caller must pass the
 /// BootObject digest of the canonical plan bytes; a zero digest is rejected before profile use.
 pub fn mm_initial_handle_policies(
     initial_handle_plan_digest: [u8; 32],
@@ -913,7 +915,7 @@ pub const PM_INITIAL_HANDLE_INTENTS: [InitialHandleIntent; PM_BOOT_CLOCK_SLOT as
         resource_key: 0,
         source_root_index: NO_ROOT_INDEX,
         interface_revision: PROCESS_SELF_INTERFACE_REVISION,
-        rights: PROCESS_KNOWN_RIGHTS,
+        rights: PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
         operation_budget: PM_PROCESS_SELF_OPERATION_BUDGET,
         delegation_depth: 0,
         resource_units: 0,

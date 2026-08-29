@@ -23,7 +23,8 @@ use crate::{
     device_gateway::DEVICE_KNOWN_RIGHTS,
     kernel_abi::{
         BulkBufferProfileKey, DmaWindowProfileKey, HandleType, RawHandle, ENDPOINT_RIGHT_INVOKE,
-        ENDPOINT_RIGHT_RECEIVE, ENDPOINT_RIGHT_WAIT_RECEIVE,
+        ENDPOINT_RIGHT_RECEIVE, ENDPOINT_RIGHT_WAIT_RECEIVE, PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT,
+        PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
     },
     startup_abi::EntryContractId,
 };
@@ -62,6 +63,8 @@ use crate::{
         BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE, CLOCK_RIGHT_READ_NOW,
         DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA,
         DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE, DEVICE_OPERATION_MAP_MMIO,
+        PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT, PROCESS_SELF_INTERFACE_ID,
+        PROCESS_SELF_INTERFACE_REVISION, PROCESS_SELF_OPERATION_SET_ID,
     },
 };
 
@@ -280,6 +283,8 @@ pub const RAW_STORE_BOOT_CLOCK_SLOT: u32 = 2;
 pub const RAW_STORE_BLOCK_ENDPOINT_SLOT: u32 = 3;
 pub const RAW_STORE_MEMORY_ENDPOINT_SLOT: u32 = 4;
 pub const RAW_STORE_INITIAL_HANDLE_COUNT: usize = 5;
+pub const RAW_STORE_PROCESS_SELF_RIGHTS: u64 =
+    PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER | PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT;
 pub const RAW_STORE_SERVICE_PROVIDER_RIGHTS: u64 =
     ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE;
 pub const RAW_STORE_BLOCK_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
@@ -800,6 +805,12 @@ pub fn raw_store_ready_contract_digest() -> [u8; 32] {
     ] {
         hasher.update(&handle.raw().to_le_bytes());
     }
+    hasher.update(&PROCESS_SELF_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&PROCESS_SELF_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&PROCESS_SELF_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&PROCESS_SELF_OPERATION_SET_ID.to_le_bytes());
+    hasher.update(&PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT.0.to_le_bytes());
+    hasher.update(&RAW_STORE_PROCESS_SELF_RIGHTS.to_le_bytes());
     hasher.update(&RAW_STORE_SERVICE_INTERFACE_ID[0].to_le_bytes());
     hasher.update(&RAW_STORE_SERVICE_INTERFACE_ID[1].to_le_bytes());
     hasher.update(&RAW_STORE_SERVICE_INTERFACE_REVISION.to_le_bytes());

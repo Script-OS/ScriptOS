@@ -1,7 +1,7 @@
 # 现代 VirtIO boot block adapter（D124）
 
 > 状态：**已确认**（2026-08-25）。本文收口 D123 的 protected boot I/O 如何落到
-> QEMU `virt` 的块设备。`boot-slot-v1`/`boot-control-v1` 中的 `v1` 是 ScriptOS 持久格式
+> QEMU `virt` 的块设备。`boot-slot-v1.1`/`boot-control-v1.1` 中的 `v1` 是 ScriptOS 持久格式
 > 版本，不是 VirtIO legacy transport。资源发现仍以
 > [`D121`](D121-dtb-resource-adaptation.md) 为准，protected store authority 仍以
 > [`D123`](D123-boot-store-control-authority.md) 为准。

@@ -368,11 +368,11 @@ enum SystemRootContract {
 impl SystemRootContract {
     fn parse(value: &OsStr) -> Result<Self, String> {
         match value.to_str() {
-            Some("pm-v1") => Ok(Self::PmV1),
-            Some("mm-v4") => Ok(Self::MmV4),
-            Some("block-v1") => Ok(Self::BlockV1),
-            Some("rng-v1") => Ok(Self::RngV1),
-            Some("raw-store-v1") => Ok(Self::RawStoreV1),
+            Some("pm-v1.1") => Ok(Self::PmV1),
+            Some("mm-v4.1") => Ok(Self::MmV4),
+            Some("block-v1.1") => Ok(Self::BlockV1),
+            Some("rng-v1.1") => Ok(Self::RngV1),
+            Some("raw-store-v1.1") => Ok(Self::RawStoreV1),
             Some(value) => Err(format!("unknown SYSTEM root contract {value}")),
             None => Err("SYSTEM root contract is not UTF-8".into()),
         }
@@ -468,7 +468,7 @@ mod tests {
             "--stack-bytes",
             "65536",
             "--system-root-contract",
-            "pm-v1",
+            "pm-v1.1",
             "--compiler-contract",
             "rustc exact",
             "--target-spec",
@@ -553,17 +553,24 @@ mod tests {
     }
 
     #[test]
+    fn rejects_pre_normalization_contract_names() {
+        for legacy in ["pm-v1", "mm-v4", "block-v1", "rng-v1", "raw-store-v1"] {
+            assert!(SystemRootContract::parse(OsStr::new(legacy)).is_err());
+        }
+    }
+
+    #[test]
     fn mm_contract_selects_the_exact_entry_and_ready_contracts() {
-        let contract = SystemRootContract::parse(OsStr::new("mm-v4")).unwrap();
+        let contract = SystemRootContract::parse(OsStr::new("mm-v4.1")).unwrap();
         assert_eq!(contract, SystemRootContract::MmV4);
         assert_eq!(contract.entry_contract(), MM_ENTRY_CONTRACT_ID);
         assert_eq!(contract.ready_contract_digest(), mm_ready_contract_digest());
-        assert!(SystemRootContract::parse(OsStr::new("mm-v2")).is_err());
+        assert!(SystemRootContract::parse(OsStr::new("mm-v2.1")).is_err());
     }
 
     #[test]
     fn block_contract_requires_the_exact_entry_ready_and_dma_shape() {
-        let contract = SystemRootContract::parse(OsStr::new("block-v1")).unwrap();
+        let contract = SystemRootContract::parse(OsStr::new("block-v1.1")).unwrap();
         assert_eq!(contract, SystemRootContract::BlockV1);
         assert_eq!(contract.entry_contract(), BLOCK_DRIVER_ENTRY_CONTRACT_ID);
         assert_eq!(
@@ -580,7 +587,7 @@ mod tests {
 
     #[test]
     fn rng_contract_requires_the_exact_entry_ready_and_dma_shape() {
-        let contract = SystemRootContract::parse(OsStr::new("rng-v1")).unwrap();
+        let contract = SystemRootContract::parse(OsStr::new("rng-v1.1")).unwrap();
         assert_eq!(contract, SystemRootContract::RngV1);
         assert_eq!(contract.entry_contract(), RNG_DRIVER_ENTRY_CONTRACT_ID);
         assert_eq!(
@@ -595,7 +602,7 @@ mod tests {
 
     #[test]
     fn raw_store_contract_requires_exact_entry_ready_and_two_bulk_mappings() {
-        let contract = SystemRootContract::parse(OsStr::new("raw-store-v1")).unwrap();
+        let contract = SystemRootContract::parse(OsStr::new("raw-store-v1.1")).unwrap();
         assert_eq!(contract, SystemRootContract::RawStoreV1);
         assert_eq!(contract.entry_contract(), RAW_STORE_ENTRY_CONTRACT_ID);
         assert_eq!(

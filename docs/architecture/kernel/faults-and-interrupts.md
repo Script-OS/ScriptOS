@@ -7,7 +7,7 @@
 
 正式 syscall ABI 不能从当前 0–12 编号表继续追加出来。当前表把 raw console、PID IPC、进程创建、2MiB GPA 映射、死亡 watch、mtime 和 workspace 控制全塞进 VU `ecall`，它验证了 trap/调度/服务链可以跑通，但已经和 D66–D109 的职责分层冲突。目标边界更简单：只有必须修改内核调度状态、handle table、wait registration、PTE/AddressSpace 机制或当前执行上下文的动作才陷入微内核；文件、包、terminal、设备、随机数和策略对象都留在 typed provider。
 
-D110 的定量 revision 4 已独立固定在 `docs/interfaces/kernel-abi/native-abi-v4.md`，Rust 线级定义在
+D110 的定量 revision 4 已独立固定在 `docs/interfaces/kernel-abi/native-abi-v4.1.md`，Rust 线级定义在
 `shared::kernel_abi`。本节继续作为职责、安全与状态机权威；寄存器编号、位布局、
 保留位和稳定状态码以该定量规格为准。当前 POC runtime 尚未激活它，这一点不能
 因规格已经写出而被误报为实现完成。
@@ -92,7 +92,7 @@ Stream 仍按 D84：先对 EndpointHandle 做 control invoke，得到 BufferHand
 跨进程 transfer 仍只能作为已校验 40-byte HandleAttachment 以
 `Borrow/Move/Delegate/DelegateExact` 发生，payload 中的整数永远不是 handle。
 
-逻辑同步调用严格等于 `InvokeStart -> wait_many(InvocationHandle) -> TakeResult`；provider 的阻塞接收严格等于 `wait(endpoint readiness) -> Receive`。Native ABI v4 只编码这两条可完整表达结果信封与返回附件的拆分路径，不提供 Endpoint `InvokeMode::Blocking` trap。未来 revision 可以把它们融合成一次 trap/direct handoff，减少切换和 copy，但 timeout、cancel、ReplyHandle、ReadinessSeq、D90 freeze 与资源归因必须和拆分路径完全一致。fastpath 失败只退回等价慢路径，不能换错误、扩权或自动重放 operation。
+逻辑同步调用严格等于 `InvokeStart -> wait_many(InvocationHandle) -> TakeResult`；provider 的阻塞接收严格等于 `wait(endpoint readiness) -> Receive`。Native ABI v4.1 只编码这两条可完整表达结果信封与返回附件的拆分路径，不提供 Endpoint `InvokeMode::Blocking` trap。未来 revision 可以把它们融合成一次 trap/direct handoff，减少切换和 copy，但 timeout、cancel、ReplyHandle、ReadinessSeq、D90 freeze 与资源归因必须和拆分路径完全一致。fastpath 失败只退回等价慢路径，不能换错误、扩权或自动重放 operation。
 
 ### 2.24.3 `wait_control`：只保留一个阻塞核心
 
@@ -179,7 +179,7 @@ v1 参数传递遵守下面的边界：
 
 正式 trap entry 必须先把用户态完整可见状态保存到当前 Thread 的 kernel-owned trap frame，再使用 scratch registers、切换内核栈或调用 Rust；不能像当前 POC 那样在保存 `t1` 前把它当 trap 判别临时寄存器，最后要求所有调用方靠额外 asm clobber 猜内核行为。
 
-revision 4 的寄存器、结果清零和 preservation 集已在 `docs/interfaces/kernel-abi/native-abi-v4.md` 固定；
+revision 4 的寄存器、结果清零和 preservation 集已在 `docs/interfaces/kernel-abi/native-abi-v4.1.md` 固定；
 实现仍必须把下列 trap-frame 不变量逐项证明并纳入 CORE-1 验证：
 
 - `ecall` 使用的 class/argument/result registers，以及唯一允许改变的返回寄存器；其余 GPR（尤其 `tp`）按契约保存；
@@ -259,7 +259,7 @@ Native libOS 可以映射为自己的 error type或兼容 errno，但内核不�
 
 迁移先定义 `KernelABIRevision`、三类 logical request/result、typed target dispatch、KernelStatus 与 trap-frame preservation；随后用 EndpointHandle 替换 PID IPC，并把 wait_many/direct handoff贯通。再依次用 Process/Thread/Mapping permits替换 process_create/map/watch/exit，接 ClockHandle和 HiveBase gateway，最后删除 raw console/workspace/0–12 wrapper。Native SDK/libOS 与一个真实 Native ELF作为第一消费者；WASI adapter复用同一 handles做交叉验证。
 
-定量 ABI 不再停留在“之后再定”。`docs/interfaces/kernel-abi/native-abi-v4.md` 与
+定量 ABI 不再停留在“之后再定”。`docs/interfaces/kernel-abi/native-abi-v4.1.md` 与
 `shared::kernel_abi` 已经固定 revision 4 的 `a7=0/1/2`、argument/result
 registers、inline word ceiling、descriptor/attachment/wait wire layout、
 `RawHandle = slot24 + generation24 + type16` 和 KernelStatus 数值；Rust host

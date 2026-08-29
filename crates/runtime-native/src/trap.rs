@@ -13,8 +13,8 @@ use shared::kernel_abi::{
     decode_request, unpack_wait_observation, AbsoluteDeadline, CapInvokeControl, CapInvokeRequest,
     CurrentExecutionRequest, DecodedKernelRequest, DeviceBlockNamespaceObservation,
     DeviceDmaBindDescriptor, DeviceMmioMapDescriptor, InvokeMode, KernelCall, KernelStatus,
-    MmInitializationFailureStage, OperationId, RawHandle, TrapRequestWords, WaitArguments,
-    WaitControlRequest, WaitControlWord, WaitOperation,
+    MmInitializationFailureStage, OperationId, ProcessBootContextObservation, RawHandle,
+    TrapRequestWords, WaitArguments, WaitControlRequest, WaitControlWord, WaitOperation,
     BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE, BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW,
     CLOCK_OPERATION_NOW, DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA,
     DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE, DEVICE_OPERATION_MAP_MMIO,
@@ -27,10 +27,10 @@ use shared::kernel_abi::{
     MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT,
     MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW,
     MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW, META_OPERATION_CLOSE,
-    PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
-    RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES, RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
-    REPLY_OPERATION_COMMIT, START_PERMIT_OPERATION_COMMIT, START_PERMIT_READY_COMMIT_ELIGIBLE,
-    START_PERMIT_READY_MASK, START_PERMIT_READY_TERMINAL,
+    PROCESS_CONTROL_BUFFER_MAX_BYTES, PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT,
+    PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER, RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES,
+    RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES, REPLY_OPERATION_COMMIT, START_PERMIT_OPERATION_COMMIT,
+    START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_MASK, START_PERMIT_READY_TERMINAL,
 };
 use shared::memory_service::MmSystemMemoryRequest;
 use shared::raw_store_service::{RawStoreEndpointRequest, RawStoreServiceReply};
@@ -152,6 +152,32 @@ impl TrapCall {
             .expect("ProcessSelf::SnapshotControlBuffer fixed control is canonical"),
             deadline,
             inline_words: [local_va, bytes],
+            descriptor: RawHandle::INVALID,
+        })
+    }
+
+    /// Observe the kernel-sealed BootGeneration, RootRole and SYSTEM Workspace of this exact live
+    /// BootRoot. The operation returns only authority-free scalar identity and is unavailable to
+    /// User subjects or a foreign/stale Process handle.
+    pub fn process_describe_boot_context(
+        process_self: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(process_self, shared::kernel_abi::HandleType::Process)?;
+        if deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::cap_invoke(CapInvokeRequest {
+            target: process_self,
+            control: CapInvokeControl::new(
+                PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .expect("ProcessSelf::DescribeBootContext fixed control is canonical"),
+            deadline,
+            inline_words: [0, 0],
             descriptor: RawHandle::INVALID,
         })
     }
@@ -1049,6 +1075,13 @@ pub struct KernelCallSuccess {
     pub words: [u64; 3],
 }
 
+pub fn process_boot_context_from_call_success(
+    result: KernelCallSuccess,
+) -> Result<ProcessBootContextObservation, KernelCallError> {
+    ProcessBootContextObservation::from_result_words(result.words)
+        .ok_or(KernelCallError::NonCanonicalSuccess)
+}
+
 /// Caller-local immutable Buffer created by `ProcessSelf::SnapshotControlBuffer`.
 ///
 /// This is only a typed decoding result. The handle remains an owned entry in the caller's table
@@ -1781,6 +1814,24 @@ mod tests {
                 descriptor: RawHandle::INVALID,
             }))
         );
+        let boot_context =
+            TrapCall::process_describe_boot_context(process, snapshot_deadline).unwrap();
+        assert_eq!(
+            decode_request(boot_context.call() as u64, boot_context.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: process,
+                control: CapInvokeControl::new(
+                    PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline: snapshot_deadline,
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
         for result in [
             TrapCall::snapshot_control_buffer(process, 0, 48, snapshot_deadline),
             TrapCall::snapshot_control_buffer(process, 0x8000, 0, snapshot_deadline),
@@ -2313,6 +2364,17 @@ mod tests {
                 }))
             );
         }
+        let boot_context = ProcessBootContextObservation::new(11, 5, 17).unwrap();
+        assert_eq!(
+            process_boot_context_from_call_success(KernelCallSuccess {
+                words: boot_context.to_result_words(),
+            }),
+            Ok(boot_context)
+        );
+        assert_eq!(
+            process_boot_context_from_call_success(KernelCallSuccess { words: [11, 0, 17] }),
+            Err(KernelCallError::NonCanonicalSuccess)
+        );
         assert_eq!(
             TrapCall::memory_control_project_device_layout(
                 RawHandle::new(14, 2, HandleType::File).unwrap(),

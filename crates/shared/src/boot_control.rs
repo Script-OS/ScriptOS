@@ -1,7 +1,7 @@
 //! Authority-free wire contract for the protected A/B boot-control pages.
 //!
 //! This module only decodes and encodes the canonical 4096-byte record described by
-//! `docs/interfaces/storage-formats/boot-slot-v1.md`.  It does not select a device, trust a
+//! `docs/interfaces/storage-formats/boot-slot-v1.1.md`.  It does not select a device, trust a
 //! machine policy, authenticate a slot, or mint a boot capability.  Those decisions remain in
 //! HiveBase.  In particular, the CRC and commit marker are integrity checks, not authentication.
 

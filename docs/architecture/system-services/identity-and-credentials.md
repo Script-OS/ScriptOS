@@ -414,3 +414,102 @@ adapter按路线图分阶段实现。M1 的 schema 使用 PrincipalRef 是为避
 
 前五步未闭合时，不得用固定 UserId、环境变量 `USER`、空密码、测试 harness 注入身份或
 可编辑 members 文件冒充 M1 身份系统完成。
+
+### 2.25.11 从 InteractiveGateReady 到用户 shell
+
+机器启动和用户激活是两台相邻但独立的状态机。BootServiceSet required roots、身份/凭据
+store 和 trusted local presentation 都 Ready 后，PM 重查这些
+exact-generation facts 并发布 generation-bound `InteractiveGateReady`；它不是新的
+BootGeneration phase、用户 admission 或可转授 authority，也不以某个用户成功登录为健康条件。
+空 identity store 的 enrollment 分支还必须等待 CryptoReady；已有 verifier 的正常登录不把
+CryptoReady 误设为前置门。
+generation 进入 unhealthy 后该 fact 不得再开始新的激活尝试。之后每次登录、退出或 shell
+崩溃都由 bootstrap assembler 内部的可重入 `InteractiveActivationLoop` 处理。M1 不为这段
+逻辑新增 login daemon、session supervisor 或新的 SystemService root。
+
+```text
+MachineBoot
+  -> RequiredRootsReady
+  -> InteractiveGateReady
+
+InteractiveActivationAttempt
+  -> TrustedLogin
+  -> Authenticated
+  -> WorkspaceAdmitted
+  -> WorkspacePrepared
+  -> TerminalSessionPrepared(detached)
+  -> ShellStartCommitted
+  -> ControllerReady
+  -> SeatAttached
+  -> Interactive
+
+pre-StartCommit failure -> scrub attempt -> TrustedLogin
+post-StartCommit failure -> D90 stop + close session -> TrustedLogin
+shell exit/fault -> close activation -> TrustedLogin
+```
+
+一次 M1 激活严格按下列顺序执行：
+
+1. Terminal Provider 令 local seat 处于 `TrustedPresentation`，向 BootServiceSet 绑定的
+   trusted login client 提供不可被普通 workspace 覆盖的输入/显示域。登录 client 属于
+   assembler 的协议角色，不持用户数据库、workspace 成员关系或启动权威；口令只写入
+   `SecretBufferHandle`，该 handle 只能 Move 给 Credential Service；
+2. Credential Service 验证登录并返回绑定 exact UserId、credential/authentication epoch、
+   machine epoch 与 deadline 的 `AuthenticatedSessionHandle`。首用户 enrollment 成功后也
+   必须回到这一正常认证步骤，不能把 bootstrap permit 当自动登录；
+3. assembler 从 HiveBase committed catalog 选择 M1 唯一 normal WorkspaceGeneration，交给
+   Identity Service 执行 `EvaluateWorkspaceAdmission`。Identity Service 在消费点线性化账户
+   state、session epoch、direct membership revision 和目标 generation；disable/revoke 先提交则
+   admission 失败，admission 先提交则本次激活可继续。立即清退已提交进程属于后续 revocation
+   policy，不在登录路径伪装成回滚；
+4. assembler 消费一次性 `WorkspaceAdmissionHandle`，固定目标 AssemblyRevision、
+   `InteractiveProfile` 和 exact `ShellAction`，构造 NamespaceRevision、`/data/<username>` 到
+   exact UserId 的绑定、working directory 与 immutable EnvBlock。用户名、`HOME` 和 workspace
+   显示名都不参与授权；
+5. Terminal Provider 为 exact `(UserId, WorkspaceGeneration)` 创建 detached
+   TerminalSession。assembler 把 session stdio/controller/event handles、Namespace、cwd、
+   EnvBlock 与窄 action lookup/launch interface 放入 shell 的 InitialHandleTable；
+6. assembler 以普通进程启动路径提交 shell。内核只接受已密封的 exact context：
+
+   ```text
+   ExecutionContext
+     Subject = User(UserId)
+     Workspace = WorkspaceGeneration
+     PackageInstance = exact PackageInstanceId
+
+   TerminalSession
+     Identity = TerminalSessionId + generation
+     Owner = UserId
+     Workspace = exact WorkspaceGeneration
+   ```
+
+   `StartCommit` 是 UserId/WorkspaceGeneration 进入进程可信 CallContext 的唯一提交点；PM
+   不选择用户、workspace 或 shell，也不能从路径、PID、环境变量补字段；
+7. shell 校验 StartupData 和初始 handles 后，以最小 `ControllerReady` 操作证明自己能够
+   接收 terminal control。Terminal Provider 随后暂停 trusted ingress，丢弃并记录尚未归属
+   session 的残留输入，推进 SeatBindingEpoch、使旧 trusted-input generation 失效，再启用
+   shell 输入。M1 的 `SeatMode` 只有 `TrustedPresentation` 与
+   `TerminalSession(exact generation)`，任一时刻只有一个 input consumer；单 normal workspace
+   已是 scheduler foreground，因此这次 provider-local attach 不依赖 FOCUS-1。
+
+assembler 不把完整 `AuthenticatedSessionHandle` 交给 shell。shell 获得的是 StartCommit 后
+已密封的 UserId、workspace-scoped handles 和完成日常资源操作所需的窄 grants；敏感管理操作
+仍须另取满足 assurance/freshness 的认证会话。权限校验因此分四层：Credential 证明“是谁”，
+Identity 决定“能否进入此 exact workspace”，assembler 与内核决定“以什么 context 启动”，
+各资源 provider 依据 typed handle、CallContext 与本地 epoch 决定“能否执行这次操作”。
+
+失败不能制造不存在的原子回滚。`StartCommit` 前失败只撤销准备状态、scrub secret/ingress 并
+回到 trusted login；`StartCommit` 后若 `ControllerReady`、seat attach 或初始化失败，assembler
+按 D90 停止 exact shell 及其 `BoundToLauncher` 子项、关闭 TerminalSession，再回到登录界面。
+M1 中 shell 正常 `exit` 同样结束本次用户激活：provider 先禁止输入并撤销 session endpoints，
+assembler 回收环境/session 与 launcher-bound 进程，scrub presentation 后恢复
+`TrustedPresentation`。它不是 machine shutdown；跨 workspace 认证会话与 `exit`/`logout`
+分离要等后续多 workspace 路标。
+
+后续 workspace A→B 不传递 A 的权限、handle 或进程 context。若同一 UserId 已持有仍有效且
+允许 workspace-entry 的窄认证会话，UI 可以省略重复输入口令，但 Identity Service 仍须对 B 的
+exact WorkspaceGeneration 重新 admission；然后恢复/新建绑定同一 UserId 与 B generation 的
+TerminalSession，最后由 FOCUS-1 原子切换 seat。重新 attach 一个既有 B session 也要做 fresh
+admission。此时才把 M1 的 provider-local `TrustedPresentation <-> TerminalSession` 切换推广为
+`TerminalSession(A) <-> TerminalSession(B)`，并区分 `exit`（关闭当前 terminal session）与
+`logout`（结束可跨 workspace 使用的认证会话）。

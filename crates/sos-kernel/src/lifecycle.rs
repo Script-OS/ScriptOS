@@ -2,7 +2,7 @@
 //! StartStageHandles → StartCommit → Process Live + Thread Ready → D90
 //! freeze/reclaim/finalize` 的 host-testable 提交点。
 //!
-//! wire 唯一权威是 `docs/interfaces/kernel-abi/native-abi-v4.md` §4.3；本模块
+//! wire 唯一权威是 `docs/interfaces/kernel-abi/native-abi-v4.1.md` §4.3；本模块
 //! 只实现其状态机，不重写 wire。StartPrepare 原子完成 AddressSpace
 //! `sealed-unbound -> DraftBound`、分配 Draft Process/Thread、seal StartPermit
 //! 并安装 a1=ProcessHandle / a2=StartPermit 到 caller table；StartCommit 拆成
@@ -73,10 +73,12 @@ use shared::boot_root::MAX_INITIAL_HANDLE_ENTRIES;
 use shared::kernel_abi::{
     AbsoluteDeadline, CapInvokeRequest, CurrentExecutionRequest, ExecutionClass, HandleType,
     InvokeMode, KernelStatus, MemoryControlDeviceLayoutObservation, MemoryControlDeviceLayoutPhase,
-    RawHandle, TransferMode, TrapResultWords, VirtualLayoutReservationId,
-    BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW, CLOCK_OPERATION_NOW, CLOCK_RIGHT_READ_NOW,
-    KERNEL_ABI_REVISION, LAUNCH_AUTHORITY_OPERATION_START_PREPARE as OP_START_PREPARE,
-    MAX_HANDLE_ATTACHMENTS, META_OPERATION_CLOSE, PROCESS_CONTROL_BUFFER_MAX_BYTES,
+    ProcessBootContextObservation, RawHandle, TransferMode, TrapResultWords,
+    VirtualLayoutReservationId, BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW, CLOCK_OPERATION_NOW,
+    CLOCK_RIGHT_READ_NOW, KERNEL_ABI_REVISION,
+    LAUNCH_AUTHORITY_OPERATION_START_PREPARE as OP_START_PREPARE, MAX_HANDLE_ATTACHMENTS,
+    META_OPERATION_CLOSE, PROCESS_CONTROL_BUFFER_MAX_BYTES,
+    PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT, PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT,
     START_PERMIT_OPERATION_COMMIT as OP_START_COMMIT,
     START_PERMIT_OPERATION_STAGE_HANDLES as OP_START_STAGE_HANDLES,
 };
@@ -1308,7 +1310,7 @@ pub struct InitialThreadPublication {
     pub initial_sp: u64,
     /// Native RISC-V `tp` (x4)；无 PT_TLS 时为 None，发布器必须置 0。
     pub tls_tp: Option<u64>,
-    /// EntryContract v1: `a0/a1/a2`。revision 只占 a2 low 32；high 32 必须为 0。
+    /// EntryContract v1.1: `a0/a1/a2`。revision 只占 a2 low 32；high 32 必须为 0。
     pub startup_data_va: u64,
     pub startup_data_bytes: u32,
     pub startup_abi_revision: u16,
@@ -10992,6 +10994,78 @@ impl<
         self.boot_process_revocation(process, fact.lifecycle_epoch)
     }
 
+    /// Mechanism half of `ProcessSelf::DescribeBootContext`.
+    ///
+    /// Production must first prove the same `StartFact` belongs to the Active BootGeneration. This
+    /// helper then binds the request to the caller's exact ProcessSelf grant and returns only the
+    /// sealed BootRoot generation/role/workspace tuple. User subjects and foreign Process handles
+    /// cannot obtain a boot-shaped observation.
+    #[doc(hidden)]
+    pub fn describe_boot_process_context<const TABLE_HANDLES: usize>(
+        &self,
+        caller: ObjectRef,
+        table: &HandleTable<TABLE_HANDLES>,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> Result<ProcessBootContextObservation, KernelStatus> {
+        if request.control.operation() != PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT
+            || request.control.mode() != InvokeMode::Blocking
+            || request.control.inline_count() != 0
+            || request.control.attachment_count() != 0
+            || request.deadline.clock_epoch == 0
+            || !request.deadline.is_well_formed()
+            || request.inline_words != [0, 0]
+            || request.descriptor != RawHandle::INVALID
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let requested_deadline =
+            Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
+        if requested_deadline.clock_epoch != now.clock_epoch {
+            return Err(KernelStatus::ClockEpochMismatch);
+        }
+        if requested_deadline.ticks < now.ticks {
+            return Err(KernelStatus::DeadlineExceeded);
+        }
+
+        let required = Rights::from_bits(PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT);
+        let target = *table.resolve(request.target, HandleType::Process, required)?;
+        if target.object != caller {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let fact = self.start_fact(caller)?;
+        if fact.process != caller || fact.context.process != caller {
+            return Err(KernelStatus::StalePermit);
+        }
+        target
+            .grant
+            .permits(
+                required,
+                requested_deadline,
+                1,
+                self.live_process_revocation(caller)?,
+            )
+            .map_err(map_grant_use_error)?;
+        let (
+            ExecutionSubject::BootRoot { generation, role },
+            PermitIssuer::BootServiceSet {
+                generation: issuer_generation,
+            },
+        ) = (fact.context.subject, fact.issuer)
+        else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        if generation != issuer_generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        ProcessBootContextObservation::new(
+            generation.raw(),
+            role.raw(),
+            fact.context.workspace.raw(),
+        )
+        .ok_or(KernelStatus::StalePermit)
+    }
+
     /// ProcessHandle 的状态查询（wire：Live 前只允许状态查询/取消）：返回该
     /// 进程的首 Thread。
     pub fn initial_thread(&self, process: ObjectRef) -> Result<ObjectRef, KernelStatus> {
@@ -12611,7 +12685,7 @@ impl<
     /// 计算 InitialGrantDigest（审计 only）：domain-separated BLAKE3-256。
     /// 按目标 slot 升序遍历 staging；失败与 staged-grant 重查同源。
     ///
-    /// canonical 字节格式（native-abi-v4.md §4.3，与文档逐字节一致）：
+    /// canonical 字节格式（native-abi-v4.1.md §4.3，与文档逐字节一致）：
     /// 域分离串 `"ScriptOS InitialGrantDigest v1\0"`，随后每条 staged grant
     /// （目标 slot 升序）依次编码：target slot(u64 LE)、target slot
     /// generation(u32 LE)、object slot(u32 LE)、object type(u16 LE)、object
@@ -20030,7 +20104,7 @@ mod tests {
 
     #[test]
     fn digest_is_deterministic_and_domain_separated() {
-        // 独立重算 canonical 编码（native-abi-v4.md §4.3 文档格式），验证
+        // 独立重算 canonical 编码（native-abi-v4.1.md §4.3 文档格式），验证
         // StartFact digest = golden：target slot(u64) + target slot
         // generation(u32) + object slot(u32) + type(u16) + object
         // generation(u32) + rights/deadline/budget/delegation/revocation/mode。
@@ -20580,6 +20654,90 @@ mod tests {
                 .unwrap(),
         );
         (auth, fact)
+    }
+
+    #[test]
+    fn process_self_boot_context_binds_exact_live_root_and_describe_right() {
+        let (mut auth, ordinary_fact) = current_fake_auth();
+        let generation = BootGenerationId::new(70).unwrap();
+        let role = RootRoleId::new(1).unwrap();
+        let fact = StartFact {
+            issuer: PermitIssuer::BootServiceSet { generation },
+            context: BoundExecutionContext {
+                subject: ExecutionSubject::BootRoot { generation, role },
+                ..ordinary_fact.context
+            },
+            ..ordinary_fact
+        };
+        // This mechanism-level test seals the same fact shape that the boot StartCommit composite
+        // publishes. The production wrapper separately proves that its generation is Active.
+        let process_slot = fact.process.slot as usize;
+        let ProcessSlot::Live {
+            generation: process_generation,
+            ipc_reclaim_required,
+            device_reclaim_required,
+            ..
+        } = auth.processes[process_slot]
+        else {
+            panic!("fixture must have published a live process");
+        };
+        auth.processes[process_slot] = ProcessSlot::Live {
+            generation: process_generation,
+            fact,
+            ipc_reclaim_required,
+            device_reclaim_required,
+        };
+        let mut table: HandleTable<4> = HandleTable::new();
+        let rights = Rights::from_bits(PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT);
+        let grant = GrantCeiling::new(
+            GrantBounds::new(rights, Deadline::new(100, 3), 1, 0),
+            auth.live_process_revocation(fact.process).unwrap(),
+        );
+        let process_self = table.issue(fact.process, grant).unwrap();
+        let request = CapInvokeRequest {
+            target: process_self,
+            control: CapInvokeControl::new(
+                PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .unwrap(),
+            deadline: AbsoluteDeadline::new(90, 3),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        };
+        let observation = auth
+            .describe_boot_process_context(fact.process, &table, request, Deadline::new(50, 3))
+            .unwrap();
+        assert_eq!(observation.boot_generation(), generation.raw());
+        assert_eq!(observation.root_role(), role.raw());
+        assert_eq!(observation.system_workspace(), fact.context.workspace.raw());
+
+        let mut snapshot_only: HandleTable<4> = HandleTable::new();
+        let snapshot_grant = GrantCeiling::new(
+            GrantBounds::new(
+                Rights::from_bits(shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER),
+                Deadline::new(100, 3),
+                1,
+                0,
+            ),
+            auth.live_process_revocation(fact.process).unwrap(),
+        );
+        let snapshot_handle = snapshot_only.issue(fact.process, snapshot_grant).unwrap();
+        let denied = CapInvokeRequest {
+            target: snapshot_handle,
+            ..request
+        };
+        assert_eq!(
+            auth.describe_boot_process_context(
+                fact.process,
+                &snapshot_only,
+                denied,
+                Deadline::new(50, 3),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
     }
 
     #[test]

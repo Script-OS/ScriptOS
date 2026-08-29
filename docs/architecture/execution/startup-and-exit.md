@@ -559,13 +559,15 @@ aggregate 临时。初始化后的 ledger 仍为 Empty，所有 Process/Thread �
 当前 `formal-c3` 随即 fail closed。因此这一切只证明正式 storage/publication gate 可承载后续 raw producer，
 不代表 PM StartCommit、首 Thread Ready→Running、trap dispatcher 或 PLIC 已经接线。
 
-第一个允许从该聚合体开放的普通 runtime operation 是
-`ProcessSelf::SnapshotControlBuffer`，但它不是绕过 C3 的例外：只有 ledger 已进入 `Active`，且同一
-trap gate 联合借用 current Live StartFact、caller 唯一 HandleTable、control Buffer arena 与
-current-AddressSpace uaccess permit 时才可提交。`Unhealthy` 继续拒绝新控制 Buffer；BootRoot 的
-subject/issuer generation 必须精确匹配。M1 单代、激活后不可替换，因此 User process 由同一
-runtime owner 隐含绑定；将来支持并存/替换 generation 前必须显式扩展 StartFact/object domain，不能
-让单代假设悄悄变成多代授权。
+允许从该聚合体开放的两条普通 `ProcessSelf v2.1` runtime operation都只观察当前self，也都要求ledger
+已经进入`Active`。`SnapshotControlBuffer`在同一trap gate联合借用current Live StartFact、caller唯一
+HandleTable、control Buffer arena与current-AddressSpace uaccess permit后才可提交。
+`DescribeBootContext`不发布对象，只允许subject=`BootRoot`且issuer为同一代`BootServiceSet`的调用者读取
+自己StartFact中sealed的`(BootGenerationId, RootRoleId, SYSTEM WorkspaceId)`；User process、foreign/stale
+Process和调用方自报身份全部拒绝。`Unhealthy`继续拒绝两条operation。raw-store把这个观察与Receive提供的
+kernel-authenticated caller identity联合用于持久domain解析，StartupData/env/payload不能替代它。M1单代、
+激活后不可替换，因此普通User process仍由同一runtime owner隐含绑定；将来支持并存/替换generation前必须
+显式扩展StartFact/object domain，不能让单代假设悄悄变成多代授权。
 
 BootServiceSet的Device initial handle只允许出现在boot-critical driver root：一个root最多一个，PM
 genesis和SYSTEM MM root均禁止声明。该限制同时存在于D125 machine profile构造与SoS semantic verifier，
@@ -596,7 +598,7 @@ ExecutionContext、初始 capability 或 BootServiceSet 角色。formal ABI 机�
 
 SoS 到达本节之前，HiveBase 已经从同一 signed source 的全局唯一
 `KernelBootstrapPlan + KernelImageBytes` 物化当前 kernel，并以
-[`KernelBootstrapAbiRevision=1`](../../interfaces/kernel-abi/kernel-bootstrap-abi-v1.md) 的
+[`KernelBootstrapAbiRevision=1`](../../interfaces/kernel-abi/kernel-bootstrap-abi-v1.1.md) 的
 VS-Bare状态完成一次正式 entry。该事实只产生 HiveBase-private
 `KernelBootstrapReceipt/ExecutionRecord`，不产生 BootRoot、MemoryObject、StartPermit 或 Native
 handle；SoS 必须从下面仍存活的 source 独立重算 kernel pair digest，不能把“我已经在执行”当成
@@ -1400,7 +1402,7 @@ Native ABI v1 interface与40-byte control-snapshot ceiling，MemoryControl ceili
 digest、bundle签名并由boot verifier接收后，materializer才能据此铸造句柄。
 
 目标producer、shared/runtime wire、MM artifact、machine handle policy与ReadyContract必须以一个无兼容
-切片推进到`mm-v4 + SOSMMPRO/v1 + MemoryControl v3`：SystemMemory policy完整列出Reserve、Release、
+切片推进到`mm-v4.1 + SOSMMPRO/v1 + MemoryControl v3`：SystemMemory policy完整列出Reserve、Release、
 AcquirePinnedDmaWindow与AcquireBulkBufferWindow四项direct Start；旧InterfaceId、operation set、selector、
 decoder、alias和双provider必须同时消失。当前shared/runtime/MM/machine producer已经完成这次closed-world
 切换，BootGeneration语义门也会把bulk profile的owner mapping、exact非SystemMemory Endpoint client、

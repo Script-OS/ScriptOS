@@ -1,8 +1,11 @@
-# Boot Resident Gateway v1
+# Boot Resident Gateway v1.1
 
 > 状态：**versioned normative specification**。本规格只定义 formal SoS kernel 与 HiveBase
 > 之间的 machine-private resident operation wire；它不是 Native ABI、SBI、IPC 服务协议或 capability
 > 格式。唯一 Rust wire source 是 `crates/shared/src/boot_resident_gateway.rs`。
+
+发布名遵循 [`../versioning.md`](../versioning.md)。wire 中的 `revision = 1` 和 domain `v1`
+都表示 major family 1；本次命名为 v1.1 不改任何 control-page bytes。
 
 该wire尚未进入可用系统或对外发布，项目也不承诺内部boot wire后向兼容；本页的280-byte body是v1唯一
 canonical形态，不接受此前开发期272-byte草案，也不设置dual parser或revision fallback。

@@ -43,7 +43,7 @@ use security::Deadline;
 use shared::kernel_abi::{
     decode_request, pack_wait_observation, CapInvokeRequest, CurrentExecutionRequest,
     DecodedKernelRequest, HandleType, KernelStatus, TrapRequestWords, WaitControlRequest,
-    PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+    PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
 };
 use shared::{
     SYSCALL_GETCHAR, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_MAP_BLOCK, SYSCALL_PRINT,
@@ -488,7 +488,7 @@ fn death_switch(after_thread: usize) -> usize {
 
 // ---------------------------------------------------------------------------
 // 迁移支架（docs/roadmap/milestones/closed-world-cutover.md C7 原子切换）：
-// formal Native ABI v4 生产接线。C7 旧 0-12 dispatcher 原子切换删除时，
+// formal Native ABI v4.1 生产接线。C7 旧 0-12 dispatcher 原子切换删除时，
 // 本段成为唯一 trap 分发路径，与本段互指的窗口期注释（分流点）随之收口。
 // ---------------------------------------------------------------------------
 
@@ -564,6 +564,19 @@ fn formal_cap_invoke(cur_thread: usize, cur_process: usize, request: CapInvokeRe
             .is_some_and(|parts| parts.kind == HandleType::Process)
     {
         return match proc::snapshot_current_control_buffer(cur_process, request, now) {
+            Ok([a1, a2, a3]) => {
+                formal_return(cur_thread, [KernelStatus::Success as u64, a1, a2, a3])
+            }
+            Err(status) => formal_failure(cur_thread, status),
+        };
+    }
+    if request.control.operation() == PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT
+        && request
+            .target
+            .decode()
+            .is_some_and(|parts| parts.kind == HandleType::Process)
+    {
+        return match proc::describe_current_boot_context(cur_process, request, now) {
             Ok([a1, a2, a3]) => {
                 formal_return(cur_thread, [KernelStatus::Success as u64, a1, a2, a3])
             }

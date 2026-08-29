@@ -1,13 +1,16 @@
-# ScriptOS kernel bootstrap ABI v1
+# ScriptOS kernel bootstrap ABI v1.1
 
 > 状态：**权威机器入口契约**。本文只定义 HiveBase 第一次进入 SoS kernel 时的执行状态，
 > 不属于 Native VU ABI，不分配 `HandleType`，也不为旧 QEMU loader binary 提供兼容入口。
+
+发布名遵循 [`../versioning.md`](../versioning.md)。`KernelBootstrapAbiRevision = 1` 表示 major
+family 1；本次命名为 v1.1 不改变寄存器或 bundle bytes。
 
 ## 1. 适用边界
 
 `KernelBootstrapAbiRevision = 1` 只接受
 `ExecutionClass::NativeRv64Integer` 与 `ScriptOsKernelImageAbiRevision = 1`。输入镜像必须来自
-[`boot-bundle-v1.md`](../storage-formats/boot-bundle-v1.md) 中全局唯一的
+[`boot-bundle-v1.1.md`](../storage-formats/boot-bundle-v1.1.md) 中全局唯一的
 `KernelBootstrapPlan + KernelImageBytes`，并已经由 HiveBase 完成 copy/zero、digest、W^X、
 G-stage 和 stack/guard 物化。ELF 只是离线 builder 输入；入口不执行 relocation、symbol lookup、
 依赖搜索、镜像复制或固定链接地址修补。
@@ -134,7 +137,7 @@ vstvec/vsie/vsscratch/vsepc`，恢复 exact HS continuation 后只接受 `scause
 核对 decision hart、当前 `hgatp`、record workspace/root 与 live FrameLedger owner。`SBH1`只允许
 两个零寄存器payload的独立function：source handoff `Exchange=0`与resident gateway
 `ResidentExchange=1`；后者的精确wire见
-[`boot-resident-gateway-v1.md`](boot-resident-gateway-v1.md)。它们共享trap provenance但不共享codec或
+[`boot-resident-gateway-v1.1.md`](boot-resident-gateway-v1.1.md)。它们共享trap provenance但不共享codec或
 状态机。成功写回 response 后 `sepc += 4` 并恢复同一kernel；其他 interrupt、exception、SBH1
 function、错 root/hart 或 gateway error 全部使本次启动失败，且SBH1请求不得fallback到
 `hs_trap_handle`、device gateway或`run_rotation`。独立Device extension仍按其自身私有gateway规格由同一

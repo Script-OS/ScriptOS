@@ -94,7 +94,7 @@ const ENTROPY_ROOT_ROLE: u64 = C3_ROOT_ROLE_IDS[5];
 struct DriverDmaRegion(UnsafeCell<[u8; DMA_BYTES]>);
 
 #[cfg(target_os = "scriptos")]
-// SAFETY: rng-v1 has one runtime thread and all device visibility is explicitly fenced.
+// SAFETY: rng-v1.1 has one runtime thread and all device visibility is explicitly fenced.
 unsafe impl Sync for DriverDmaRegion {}
 
 #[cfg(target_os = "scriptos")]

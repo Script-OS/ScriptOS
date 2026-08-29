@@ -113,9 +113,9 @@ target AddressSpace generation 全等复核。payload 中的 process/root/worksp
 range、permissions 或 terminal fact 一律失败且零副作用。`Observe` 是 observation，不是 receipt 或
 capability。它不能返回 HPA/GPA，也不能把已经释放的 attachment 复活。
 
-### mm-v4 service adapter与恢复线性点
+### mm-v4.1 service adapter与恢复线性点
 
-SYSTEM MM package契约直接推进到`mm-v4`：slot 0 ProcessSelf、slot 1 BootMemoryHandoff、slot 2
+SYSTEM MM package契约直接推进到`mm-v4.1`：slot 0 ProcessSelf、slot 1 BootMemoryHandoff、slot 2
 MemoryControl、slot 3 BootMonotonic Clock、slot 4 SystemMemory provider Endpoint，五者generation均为1。
 Endpoint只带Receive/WaitReceive；ReadyContract digest绑定五个raw handle、SystemMemory interface/revision/
 operation-set、Reserve/Release/AcquirePinnedDmaWindow/AcquireBulkBufferWindow四项operation、provider rights与

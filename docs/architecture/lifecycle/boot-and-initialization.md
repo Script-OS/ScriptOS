@@ -42,7 +42,7 @@ owner 开始 raw generation transaction，不能复制 host composite、回接 l
    store client、bootstrap Package Store/assembler 和该 generation 声明的
    Identity/Credential/Entropy roots 所需对象。HiveBase 从 D121 typed boot-workspace backing
    物化 kernel、G-stage root、独占 stack/guard 与 VS bootstrap page-table arena，以
-   [`KernelBootstrapAbiRevision=1`](../../interfaces/kernel-abi/kernel-bootstrap-abi-v1.md) 的
+   [`KernelBootstrapAbiRevision=1`](../../interfaces/kernel-abi/kernel-bootstrap-abi-v1.1.md) 的
    VS-Bare 状态在唯一 decision hart 首次进入 SoS；此时尚不存在可由 VU 观察的 bootfs，
    QEMU loader/machine image 中的 kernel 副本不属于启动权威；
 2. SoS 从同一 read-only source aperture 独立复核 authenticated generation、kernel pair 与
@@ -92,10 +92,22 @@ owner 开始 raw generation transaction，不能复制 host composite、回接 l
    BootGeneration 替换 MM；不保留 `MmReadyFailure*` 专用整代状态机；
 5. PM 在 MM Ready 后继续按 DAG 启动其余 bootstrap roots；block服务建立唯一受控的数据面并向exact
    raw-store root发布normal namespace geometry。raw-store按
-   [`raw-store-v1`](../../interfaces/storage-formats/raw-store-v1.md)选择anchor、验证metadata闭包，提交
+   [`raw-store-v1.1`](../../interfaces/storage-formats/raw-store-v1.1.md)选择anchor、验证metadata闭包，提交
    durable `Open/RecoveredOpen` 后才发布Ready；未知或空介质不得由NORMAL启动路径自动format；
 6. SYSTEM Package Store 恢复对象索引、引用账本与 sealed cache；Identity/Credential Service 恢复各自 SYSTEM-reserved store并发布 ready epoch；Entropy Service 恢复时不得重放旧 DRBG state，只有 approved source 通过 health policy 后才发布 CryptoReady；
-7. 对需登录的 normal workspace，Identity Service 验证认证会话与 membership并签发 WorkspaceAdmissionHandle；bootstrap assembler 读取目标 workspace 的 AssemblyHead/AssemblyRevision，构造最终 NamespaceRevision；
-8. 对最终 root 执行原子 pivot；bootfs 从普通 namespace 隐藏并在不再被 bootstrap 引用时回收，`/tmp` 重新建立而不是继承 bootfs 内容。
+7. 所有 BootServiceSet required roots、persistent control stores 与 trusted local presentation
+   闭包 Ready 后，PM 重查 exact generation 的 Ready facts 并发布 generation-bound
+   `InteractiveGateReady`。这是机器启动状态机的成功出口，不是新的 BootGeneration phase，
+   也不是用户 admission 或 capability，
+   不是“用户已经登录”或“shell 已经运行”；密码错误、用户取消和 workspace admission 拒绝都
+   只能结束一次用户激活尝试，不能把健康的 BootGeneration 改成 unhealthy；
+8. bootstrap assembler 在自身内部运行可重入 `InteractiveActivationLoop`：trusted login client
+   取得认证会话，Identity Service 对 exact normal WorkspaceGeneration 做 admission，assembler
+   固定 AssemblyRevision/NamespaceRevision/InteractiveProfile，Terminal Provider 建立 detached
+   TerminalSession，随后 assembler 才为 shell 提交普通 StartCommit。shell 报告
+   `ControllerReady` 后，provider 才把 local seat 从 trusted presentation 原子切到该 session。
+   完整事务与失败语义见
+   [`identity-and-credentials.md` §2.25.11](../system-services/identity-and-credentials.md#22511-从-interactivegateready-到用户-shell)；
+9. 对最终 root 执行原子 pivot；bootfs 从普通 namespace 隐藏并在不再被 bootstrap 引用时回收，`/tmp` 重新建立而不是继承 bootfs 内容。
 
 不得把 bootfs、FAT `/disk` 或临时 RAM store 当作 NORMAL 环境的持久根。恢复环境必须明确展示失败原因，并且不能把不完整环境发布成当前 AssemblyRevision。

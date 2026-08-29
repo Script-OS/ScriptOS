@@ -199,7 +199,7 @@ impl KernelBootstrapPlacementProfile {
     }
 }
 
-/// Exact integer-register image for the first VS-Bare instruction of bootstrap ABI v1.
+/// Exact integer-register image for the first VS-Bare instruction of bootstrap ABI v1.1.
 ///
 /// These words are execution coordinates, not authority. HiveBase may construct this value only
 /// from its live kernel execution record; the SoS kernel must still cross-check the three group

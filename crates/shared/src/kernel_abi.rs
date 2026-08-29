@@ -2,7 +2,7 @@
 //!
 //! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
 //! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
-//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v4.md`。
+//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v4.1.md`。
 
 use core::mem::{align_of, size_of};
 
@@ -349,15 +349,63 @@ pub const ENDPOINT_RIGHT_SEND: u64 = 1 << 1;
 pub const ENDPOINT_RIGHT_RECEIVE: u64 = 1 << 2;
 pub const ENDPOINT_RIGHT_WAIT_RECEIVE: u64 = 1 << 3;
 
-/// ProcessSelf v1 local control-snapshot interface. The local address is consumed immediately in
-/// the caller's current AddressSpace and never becomes an object identity or transferable fact.
+/// ProcessSelf v2 local control and sealed BootRoot-context interface. The local address used by
+/// SnapshotControlBuffer is consumed immediately in the caller's current AddressSpace and never
+/// becomes an object identity or transferable fact.
 pub const PROCESS_SELF_INTERFACE_ID: [u64; 2] = [0x534f_5350_524f_4353, 0x0000_0000_0000_0001];
-pub const PROCESS_SELF_INTERFACE_REVISION: u32 = 1;
-pub const PROCESS_SELF_OPERATION_SET_ID: u64 = 0x534f_5350_5243_0001;
+pub const PROCESS_SELF_INTERFACE_REVISION: u32 = 2;
+pub const PROCESS_SELF_OPERATION_SET_ID: u64 = 0x534f_5350_5243_0002;
 pub const PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER: OperationId = OperationId(1);
+pub const PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT: OperationId = OperationId(2);
 pub const PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER: u64 = 1;
-pub const PROCESS_KNOWN_RIGHTS: u64 = PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER;
+pub const PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT: u64 = 1 << 1;
+pub const PROCESS_KNOWN_RIGHTS: u64 =
+    PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER | PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT;
 pub const PROCESS_CONTROL_BUFFER_MAX_BYTES: u64 = MAX_INVOCATION_DESCRIPTOR_BYTES as u64;
+
+/// Authority-free observation returned only by an exact live BootRoot's own ProcessSelf handle.
+/// It deliberately omits Process/ObjectRef and package-instance identities; callers cannot use it
+/// to name or operate on another process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessBootContextObservation {
+    boot_generation: u64,
+    root_role: u64,
+    system_workspace: u64,
+}
+
+impl ProcessBootContextObservation {
+    pub const fn new(boot_generation: u64, root_role: u64, system_workspace: u64) -> Option<Self> {
+        if boot_generation == 0 || root_role == 0 || system_workspace == 0 {
+            None
+        } else {
+            Some(Self {
+                boot_generation,
+                root_role,
+                system_workspace,
+            })
+        }
+    }
+
+    pub const fn boot_generation(self) -> u64 {
+        self.boot_generation
+    }
+
+    pub const fn root_role(self) -> u64 {
+        self.root_role
+    }
+
+    pub const fn system_workspace(self) -> u64 {
+        self.system_workspace
+    }
+
+    pub const fn to_result_words(self) -> [u64; 3] {
+        [self.boot_generation, self.root_role, self.system_workspace]
+    }
+
+    pub const fn from_result_words(words: [u64; 3]) -> Option<Self> {
+        Self::new(words[0], words[1], words[2])
+    }
+}
 
 /// Buffer v1 rights. `BindDma` is deliberately separate from ordinary data access: only an
 /// MM-backed window with a live SYSTEM-MM pin may carry it. Kernel-owned control snapshots carry
@@ -3208,6 +3256,24 @@ mod tests {
         assert_eq!(HandleType::from_tag(33), None);
         assert_eq!(HandleType::from_tag(63), None);
         assert_eq!(HandleType::from_tag(64), None);
+    }
+
+    #[test]
+    fn process_boot_context_observation_requires_three_nonzero_sealed_ids() {
+        let observation = ProcessBootContextObservation::new(7, 11, 13).unwrap();
+        assert_eq!(observation.boot_generation(), 7);
+        assert_eq!(observation.root_role(), 11);
+        assert_eq!(observation.system_workspace(), 13);
+        assert_eq!(
+            ProcessBootContextObservation::from_result_words(observation.to_result_words()),
+            Some(observation)
+        );
+        for words in [[0, 11, 13], [7, 0, 13], [7, 11, 0]] {
+            assert_eq!(
+                ProcessBootContextObservation::from_result_words(words),
+                None
+            );
+        }
     }
 
     #[test]

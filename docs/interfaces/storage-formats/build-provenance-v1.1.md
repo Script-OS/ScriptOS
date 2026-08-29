@@ -1,9 +1,12 @@
-# BuildProvenanceAttestation v1
+# BuildProvenanceAttestation v1.1
 
 > 状态：**versioned normative specification**。Rust 单一 wire source 是
 > `crates/shared/src/build_provenance.rs`；host producer 是
 > `crates/packaging/src/system_root_package.rs`。本格式只证明构建来源，不是 package、启动或执行
 > capability。
+
+发布名遵循 [`../versioning.md`](../versioning.md)。attestation `version = 1` 和所有既有
+domain `v1` 表示 major family 1；本次命名为 v1.1 不改变签名或 digest 输入。
 
 ## 1. PackageRevision 与 provenance 分域
 

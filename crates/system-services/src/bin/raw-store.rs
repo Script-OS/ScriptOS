@@ -24,8 +24,9 @@ use core::hint::spin_loop;
 #[cfg(target_os = "scriptos")]
 use runtime_native::{
     trap::{
-        invoke, BootMonotonicInstant, ControlBufferSnapshot, InvocationStartResult,
-        InvocationTakeResultDelivery, IpcWaitResult, KernelCallError, KernelCallSuccess, TrapCall,
+        invoke, process_boot_context_from_call_success, BootMonotonicInstant,
+        ControlBufferSnapshot, InvocationStartResult, InvocationTakeResultDelivery, IpcWaitResult,
+        KernelCallError, KernelCallSuccess, TrapCall,
     },
     StartupContext,
 };
@@ -64,9 +65,10 @@ use shared::{
         raw_store_block_endpoint_handle, raw_store_boot_clock_handle, raw_store_failure_digest,
         raw_store_memory_endpoint_handle, raw_store_process_self_handle,
         C3_RAW_STORE_BOOT_DOMAIN_BINDINGS, C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT,
-        C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT, RAW_STORE_BLOCK_BUFFER_PAGE_COUNT,
-        RAW_STORE_BLOCK_READ_PROFILE_KEY, RAW_STORE_BLOCK_WRITE_PROFILE_KEY,
-        RAW_STORE_ENTRY_CONTRACT_ID, RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES,
+        C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT, C3_RAW_STORE_ROOT_INDEX, C3_ROOT_ROLE_IDS,
+        RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, RAW_STORE_BLOCK_READ_PROFILE_KEY,
+        RAW_STORE_BLOCK_WRITE_PROFILE_KEY, RAW_STORE_ENTRY_CONTRACT_ID,
+        RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES,
         RAW_STORE_MOUNT_MAX_COMMITTED_CAPACITY_BYTES, RAW_STORE_MOUNT_MAX_SEGMENT_COUNT,
         RAW_STORE_REQUEST_WINDOW_TICKS,
     },
@@ -92,14 +94,14 @@ unsafe impl Sync for RawStoreBlockBuffer {}
 struct Scratch<const N: usize>(UnsafeCell<[u8; N]>);
 
 #[cfg(target_os = "scriptos")]
-// SAFETY: raw-store-v1 has one thread and consumes each delivered result before scratch reuse.
+// SAFETY: raw-store-v1.1 has one thread and consumes each delivered result before scratch reuse.
 unsafe impl<const N: usize> Sync for Scratch<N> {}
 
 #[cfg(target_os = "scriptos")]
 struct SingleThreadState<T>(UnsafeCell<T>);
 
 #[cfg(target_os = "scriptos")]
-// SAFETY: raw-store-v1 has one thread and never publishes references to mount-verifier state.
+// SAFETY: raw-store-v1.1 has one thread and never publishes references to mount-verifier state.
 unsafe impl<T> Sync for SingleThreadState<T> {}
 
 #[cfg(target_os = "scriptos")]
@@ -164,6 +166,13 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
             kernel_call_failure_status(error),
         )
     });
+    let boot_context = describe_boot_context();
+    if boot_context.root_role() != C3_ROOT_ROLE_IDS[C3_RAW_STORE_ROOT_INDEX as usize] {
+        fail_before_ready(
+            RawStoreBootstrapFailureStage::EntryContract,
+            KernelStatus::OperationDenied,
+        );
+    }
 
     let read_request = MmSystemMemoryRequest::AcquireBulkBufferWindow {
         request: request_id(1),
@@ -429,6 +438,28 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
         RawStoreBootstrapFailureStage::ServiceUnavailable,
         KernelStatus::UnsupportedOperation,
     )
+}
+
+#[cfg(target_os = "scriptos")]
+fn describe_boot_context() -> shared::kernel_abi::ProcessBootContextObservation {
+    let deadline = service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS).unwrap_or_else(|error| {
+        fail_before_ready(
+            RawStoreBootstrapFailureStage::Clock,
+            kernel_call_failure_status(error),
+        )
+    });
+    let call = TrapCall::process_describe_boot_context(raw_store_process_self_handle(), deadline)
+        .unwrap_or_else(|status| {
+            fail_before_ready(RawStoreBootstrapFailureStage::EntryContract, status)
+        });
+    invoke(call)
+        .and_then(process_boot_context_from_call_success)
+        .unwrap_or_else(|error| {
+            fail_before_ready(
+                RawStoreBootstrapFailureStage::EntryContract,
+                kernel_call_failure_status(error),
+            )
+        })
 }
 
 #[cfg(target_os = "scriptos")]

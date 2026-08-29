@@ -148,7 +148,7 @@ struct FormalPublicationState {
     current_context: usize,
     current_address_space_satp: usize,
     current_kernel_stack_top: usize,
-    /// Immutable bootstrap ABI v1 route identity. It has no authority without a matching exact
+    /// Immutable bootstrap ABI v1.1 route identity. It has no authority without a matching exact
     /// Running scheduler publication.
     virtual_hart: u8,
 }
@@ -709,7 +709,7 @@ fn single_vhart_domain(decision_vhart: u64) -> Result<(u8, u64), KernelStatus> {
 /// 在 formal bootstrap root 已经激活、任何 trap/Process publication 之前，原地发布唯一 runtime。
 ///
 /// `decision_vhart` 只能来自已通过 D126 全部 machine/plan/entry 复核的
-/// `KernelBootstrapExecutionRecord`。bootstrap ABI v1 的 workspace CPU route 恰为这一个
+/// `KernelBootstrapExecutionRecord`。bootstrap ABI v1.1 的 workspace CPU route 恰为这一个
 /// virtual hart；它在 runtime 可见前一次安装为 VM 的不可变 hart domain。
 /// BootGeneration/VU/IPC 只能绑定或使用该 ceiling，不能扩大它。未来多 hart
 /// 必须由新 bootstrap ABI revision 的 canonical route descriptor 取代该单位规则。

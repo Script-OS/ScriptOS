@@ -3,7 +3,7 @@
 > 迁移说明（2026-08-21 docs 重组）：本文件自原 `docs/IMPLEMENTATION-GUIDELINES.md` 迁入，正文未改写。
 
 > 状态：**开发者权威指南**。`docs/architecture/` 的对应正文决定系统职责、安全不变量和状态机，
-> `docs/interfaces/kernel-abi/native-abi-v4.md` 决定线级 ABI，`docs/roadmap/plan.md` 决定依赖、里程碑与证据；本文件规定人类或
+> `docs/interfaces/kernel-abi/native-abi-v4.1.md` 决定线级 ABI，`docs/roadmap/plan.md` 决定依赖、里程碑与证据；本文件规定人类或
 > AI 在实现这些决策时必须遵守的工程边界。冲突时不得自行折中，应停止实现并同步
 > 修正文档。
 
@@ -101,7 +101,7 @@ fail-closed 测试。同一 revision 内不能把旧保留值重新解释成新�
 - BootGeneration 只可为当前 BootServiceSet 的 unpublished `BootWired` roots 调用该算法；
   MM Ready typed handoff 后 genesis sealer 必须永久关闭，普通 launch 不得走这条路径；
 - SoS kernel 本身不是 `BootRootMaterializer` 的一个 root。HiveBase 只从 raw bundle 全局唯一的
-  load-ready kernel pair，以 D121 typed boot workspace和bootstrap ABI v1建立kernel/G-stage/stack/
+  load-ready kernel pair，以 D121 typed boot workspace和bootstrap ABI v1.1建立kernel/G-stage/stack/
   VS page tables；kernel pair digest进入terminal operation，backing不进入`BootMemoryHandoff`；
 - `BootRootMaterializer` 是唯一启动期对象/layout owner；M1 必须逐 RootImageMapping
   一对一铸造 MemoryObject，不得跨 root/package digest 去重，不得用测试 MappingRecord、

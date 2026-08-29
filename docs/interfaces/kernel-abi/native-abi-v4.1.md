@@ -1,9 +1,13 @@
-# ScriptOS Native kernel ABI v4
+# ScriptOS Native kernel ABI v4.1
+
+> 版本说明：发布名遵循 [`../versioning.md`](../versioning.md)。`KernelABIRevision = 4`
+> 表示 major family 4；本次命名为 v4.1 不改变 trap、descriptor 或 StartupData bytes。
 
 > 维护说明（2026-08-27）：Native ABI v1/v2 都从未激活。v2 只固定了
 > `BootMemoryHandoff` type tag；v3 增加普通 BootRoot 的 typed Ready/ReadyFailed 声明但仍未激活；
 > D127 的 `MemoryControl` 使当前权威规格直接推进为v4并取代v1–v3，不保留decoder、target或
-> compatibility route。
+> compatibility route。v4.1 的初始发布同时包含独立版本化的 `ProcessSelf v2.1`；它不改变
+> `KernelABIRevision = 4`。
 
 本文是 D110 的定量执行规格。`docs/architecture/kernel/faults-and-interrupts.md` 决定职责和安全语义，
 本文决定 revision 4 的位布局、寄存器、保留位和失败行为，
@@ -11,7 +15,7 @@
 同时修正，不能让汇编、Rust wrapper 和内核各自保留一份“差不多相同”的常量。
 
 当前状态：**kernel call/通用 descriptor、D113 启动 schema、完整 IPC client/provider wire、
-EntryContract v1 与 StartupData v1 已固定，production runtime 尚未激活**；EnvBlock 内部字节布局仍由 ENV-1 固定，
+EntryContract v1.1 与 StartupData v1.1 已固定，production runtime 尚未激活**；EnvBlock 内部字节布局仍由 ENV-1 固定，
 但 StartupData 对 EnvBlock 的引用字段已经是本 ABI 的一部分。现有内核仍
 执行历史 0–12 POC syscall；formal 0/1/2 dispatcher、typed LaunchAuthority/
 StartPermit 与 D90 route 已编译接线，但 D114/C3 尚未提供可启动的完整 Native
@@ -292,28 +296,33 @@ BufferHandle 的授权窗口必须恰好覆盖这 32 bytes；它不是普通
 Duplicate 只有在新 local slot 和 kernel-local object reference 都已预留后才发布新
 RawHandle。任一收窄检查失败时 parent 不变。
 
-### 3.1 ProcessSelf v1 与第一个控制 Buffer
+### 3.1 ProcessSelf v2.1：控制 Buffer 与 sealed Boot context
 
-`ProcessSelf` v1 定义 right bit 0 `SnapshotControlBuffer` 与 `OperationId=1`。它解决的是
-descriptor 体系的引导闭环：调用方在尚无任何 BufferHandle 时，必须能把自己当前
+`ProcessSelf` v2.1 定义两条互不蕴含的窄 operation。right bit 0
+`SnapshotControlBuffer`/`OperationId=1` 解决 descriptor 体系的引导闭环：调用方在尚无任何 BufferHandle 时，必须能把自己当前
 AddressSpace 中的一小段普通内存固化成第一个不可变控制 Buffer；否则 Device、IPC、WaitMany
-和 Restrict/Duplicate 都会循环依赖一个无法合法创建的 descriptor handle。
+和 Restrict/Duplicate 都会循环依赖一个无法合法创建的 descriptor handle。right bit 1
+`DescribeBootContext`/`OperationId=2` 只让 exact BootRoot 观察系统已经封存到自己
+`StartFact` 中的启动域身份，供 provider 对 kernel-authenticated Receive caller 做域解析；它不创建
+capability，也不开放一般 Process metadata 查询。
 
 ```text
 InterfaceId       [0x534f_5350_524f_4353, 0x0000_0000_0000_0001]
-InterfaceRevision 1
-OperationSetId    0x534f_5350_5243_0001
-rights            SnapshotControlBuffer=bit0；known-rights=0x1
+InterfaceRevision 2
+OperationSetId    0x534f_5350_5243_0002
+rights            SnapshotControlBuffer=bit0；DescribeBootContext=bit1；known-rights=0x3
 ```
 
-`InitialHandlePlan` 中的 `ProcessSelf` 必须逐项等于这组 v1 词汇，不能只要求 interface、revision、
-rights“非零”。该 intent 仍只能解析为目标 root 自身的 exact Process observation；相同 HandleType、
+`InitialHandlePlan` 中的 `ProcessSelf` 必须逐项等于这组 v2 词汇，rights 必须是 known-rights 的
+非空 exact 子集。machine policy再逐root批准精确子集：当前raw-store root取得bit0|bit1，PM、SYSTEM MM、
+block与rng root只取得bit0；这不是所有BootRoot默认获得bit1的全局扩权。该 intent 仍只能解析为目标 root 自身的 exact Process observation；相同 HandleType、
 相同 right bit但不同 InterfaceId 的声明必须在 canonical plan decoder 阶段拒绝，不能留到 trap route
 再猜测接口含义。
 
 | target | operation | mode | deadline | inline | attachment/descriptor | success |
 |---|---:|---|---|---|---|---|
 | Process | 1 (`SnapshotControlBuffer`) | Blocking | 有限 BootMonotonic | `local_va`,`bytes` | 0 / INVALID | `a1=BufferHandle`,`a2=bytes`,`a3=0` |
+| Process | 2 (`DescribeBootContext`) | Blocking | 有限 BootMonotonic | 0 | 0 / INVALID | `a1=BootGenerationId`,`a2=RootRoleId`,`a3=SYSTEM WorkspaceId` |
 
 `bytes` 必须为 `1..=480`，`local_va + bytes` 必须无溢出。target 必须是当前 Live Process 自己的
 exact `ProcessSelf` handle，并具有 current lifecycle revocation、right bit 0、未到期 deadline 与
@@ -329,6 +338,19 @@ Device/MMIO、非 guard 且不会触发 pager，然后在一个受控 SUM/uacces
 它不是 MM-backed shared/bulk Buffer，不可用于 DMA，不保存原 VA，也不保持对原 mapping 的引用；
 调用返回后原内存可以立刻修改而不改变 snapshot。若需要大于 480 bytes、共享、可写转移或 DMA，
 必须通过 SYSTEM MM/相应 provider 的 typed Endpoint 获取现有 MemoryObject 的受限 Buffer view。
+
+`DescribeBootContext` 的 target同样必须是当前 Live Process 自己的exact `ProcessSelf` handle，并具有
+current lifecycle revocation、right bit 1、未到期deadline与足够operation budget。内核只在
+BootGeneration仍为`Active`时接受请求，并要求当前`StartFact`同时满足：subject是
+`BootRoot(generation, role)`、issuer是同一generation的`BootServiceSet`、workspace是非零SYSTEM
+workspace。User subject、foreign/stale Process、另一generation、`Unhealthy`以及任何pre-Active phase
+全部无副作用拒绝。调用方没有字段可以自报generation、role或workspace。
+
+成功的三个word只是authority-free即时观察：不包含Process/Thread/AddressSpace/ObjectRef、PackageRevision、
+handle或用户身份，不能命名另一个root，也不创建或延长任何lease。raw-store必须在建立长期service owner、
+接收业务调用或解析`StoreDomainId`之前取得并保存自己的这组sealed事实，再把它与每次Endpoint Receive提供的
+`ReceivedCallerIdentity`联合核对。StartupData、environment、IPC payload、常量和“首个caller”都不是这组
+身份的替代来源。
 
 Buffer v1的right位固定为bit0 `Read`、bit1 `Write`、bit2 `BindDma`，其余位拒绝。`Write`只允许SYSTEM MM
 在铸造MM-backed writable/bulk Buffer时按sealed access shape授予；它不等于control snapshot或任意
@@ -370,11 +392,12 @@ mutation gate，复制在同一 gate 内完成；单 hart 由 trap gate 保证�
 保持等价原子性。SUM 只在 permit 覆盖的 exact range copy 期间打开，随后立即关闭。任何 copy fault
 统一为 `InvalidUserBuffer`，不派发用户 pager；需要跨调用持有的内存必须改用 Buffer/MemoryObject。
 
-production kernel 已包含按值消费 permit 的 from-user/to-user adapter 及上述 exact-PC fault fixup，
-`ProcessSelf::SnapshotControlBuffer` 的 production 接线已作为一个窄联合事务出现：同一 trap gate
-观察 Active BootGeneration、current Live StartFact、caller HandleTable 与 generation-local Buffer
-arena，并核对 uaccess permit 的 process/lifecycle epoch/AddressSpace 后才复制和发布。BootGeneration
-尚未 Active 或已 Unhealthy 时无副作用返回 `UnsupportedOperation`。该 bootstrap operation 的闭合不
+production kernel 已包含按值消费 permit 的 from-user/to-user adapter 及上述 exact-PC fault fixup。
+`ProcessSelf` 两条operation的production接线都只能借用同一Active-generation/current-self联合门：
+`SnapshotControlBuffer`观察current Live StartFact、caller HandleTable与generation-local Buffer arena，
+并核对uaccess permit的process/lifecycle epoch/AddressSpace后才复制和发布；`DescribeBootContext`从同一个
+StartFact返回sealed BootRoot tuple且不发布对象。BootGeneration尚未Active或已Unhealthy时，两者都无副作用
+返回`UnsupportedOperation`。这两条窄operation的闭合不
 开放 Endpoint/Invocation/Reply；后者仍必须等待 immutable operation-policy registry 与 IPC owner 的
 完整联合路由，不能因 leaf helper 已经存在就用 legacy usercopy、synthetic Buffer 或未绑定 generation
 的 arena 提前开放。
@@ -980,7 +1003,7 @@ descriptor，再通过 `ProcessSelf::SnapshotControlBuffer` 取得 caller-local 
 必须返回 exact Buffer type、exact requested byte count 与零保留结果字。每次 MemoryControl 返回后，
 caller 以 canonical zero-deadline `Close(Buffer)` 释放该本地 entry。descriptor 的语义重放按下表中的
 reservation identity 与字段判断，临时descriptor Buffer handle不进入幂等键，也不得缓存、转移或作为结果返回。
-当前权威`mm-v4` SYSTEM MM的sealed root-package/BootGeneration契约是
+当前权威`mm-v4.1` SYSTEM MM的sealed root-package/BootGeneration契约是
 `ProcessSelf=slot 0`、`BootMemoryHandoff=slot 1`、`MemoryControl=slot 2`、
 `BootMonotonic Clock=slot 3`、`SystemMemory provider Endpoint=slot 4`，五者generation均为1；它们不是
 所有Native进程共享的ABI槽位。Endpoint只授予Receive/WaitReceive，并由sealed policy把provider侧调用面
@@ -1201,7 +1224,7 @@ D90后续阶段，不能因 generation已记 RootLost就报告资源回收成功
 result attachment 必须以 `OperationDenied` 拒绝 StartPermit；仅 lifecycle-owned
 InitialHandle transaction 可以执行终态前的线性 Move。
 
-### 4.4 EntryContract v1 与 StartupData v1
+### 4.4 EntryContract v1.1 与 StartupData v1.1
 
 首次 VU entry 使用唯一寄存器契约；它不是普通函数调用，也没有旧 CRT 分支：
 
@@ -1220,7 +1243,7 @@ StartupData 在首次 entry 前必须完整 resident、RO+NX、content-sealed，
 InitialLayoutSeal v5 绑定 exact mapping/range/revision；EnvBlock 是另一块 RO+NX sealed
 mapping。任何保留寄存器获得语义都必须提升 Startup ABI revision，不能用旧二进制探测。
 
-StartupData v1 是 little-endian、4KiB-aligned mapping 中的 canonical byte sequence；总长度
+StartupData v1.1 是 little-endian、4KiB-aligned mapping 中的 canonical byte sequence；总长度
 `128..=65536` bytes。header 后紧接 `argv_count` 个 8-byte `(offset:u32,length:u32)` record，
 随后是无间隙 argv payload 和可选 action-display payload。最多 256 个 argv，每项最多
 4096 bytes；argv 和 display 必须是无 NUL 的 UTF-8。所有 offset 相对 StartupData 起点：
