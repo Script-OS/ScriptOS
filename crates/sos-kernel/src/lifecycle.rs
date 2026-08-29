@@ -723,6 +723,59 @@ struct ExitRecord {
     requires_device: bool,
 }
 
+/// Effect-free D130 reclaim plan minted only from an exact `ProcessSlot::Reclaiming` record.
+/// It is move-only, kernel-local and cannot be reconstructed from raw ids or serialized state.
+#[must_use = "prepared address-space reclaim must be consumed in the same lifecycle decision"]
+pub(crate) struct PreparedAddressSpaceReclaim {
+    process: ObjectRef,
+    exit: ExitOperationId,
+    lifecycle_epoch: LifecycleEpoch,
+    address_space: AddressSpaceId,
+    asid: u16,
+    root: vm::TableRef,
+    initial_layout_seal_digest: [u8; 32],
+    resident_vm_leaf_digest: [u8; 32],
+    resident_vm_leaf_count: u32,
+}
+
+impl PreparedAddressSpaceReclaim {
+    pub(crate) const fn process(&self) -> ObjectRef {
+        self.process
+    }
+
+    pub(crate) const fn exit(&self) -> ExitOperationId {
+        self.exit
+    }
+
+    pub(crate) const fn lifecycle_epoch(&self) -> LifecycleEpoch {
+        self.lifecycle_epoch
+    }
+
+    pub(crate) const fn address_space(&self) -> AddressSpaceId {
+        self.address_space
+    }
+
+    pub(crate) const fn asid(&self) -> u16 {
+        self.asid
+    }
+
+    pub(crate) const fn root(&self) -> vm::TableRef {
+        self.root
+    }
+
+    pub(crate) const fn initial_layout_seal_digest(&self) -> [u8; 32] {
+        self.initial_layout_seal_digest
+    }
+
+    pub(crate) const fn resident_vm_leaf_digest(&self) -> [u8; 32] {
+        self.resident_vm_leaf_digest
+    }
+
+    pub(crate) const fn resident_vm_leaf_count(&self) -> u32 {
+        self.resident_vm_leaf_count
+    }
+}
+
 #[derive(Clone, Copy)]
 struct SlotTombstone {
     generation: u32,
@@ -12820,6 +12873,109 @@ impl<
         self.reclaim_address_space_with_resident(space, &mut TestResidentPageLifecycle)
     }
 
+    fn prepare_reclaim_address_space<R: ResidentPageLifecycle>(
+        &self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        resident_lifecycle: &R,
+    ) -> Result<PreparedAddressSpaceReclaim, KernelStatus> {
+        if let Some(_completion) = self.completion_of(process) {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        let process_slot = self.locate_process(process)?;
+        let record = match self.processes[process_slot] {
+            ProcessSlot::Reclaiming { exit: record, .. } if record.operation == exit => record,
+            ProcessSlot::Reclaiming { .. } => return Err(KernelStatus::AlreadyCompleted),
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if record.termination.process != process || record.termination.exit != exit {
+            return Err(KernelStatus::StalePermit);
+        }
+        let lifecycle_epoch = record.termination.lifecycle_epoch;
+        if !record.requires_address_space {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let address_space = record
+            .termination
+            .address_space
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let address_slot = self.locate_address_space(address_space)?;
+        let (asid, root, layout) = match self.address_spaces[address_slot] {
+            AddressSpaceSlot::DraftBound {
+                generation,
+                asid,
+                root,
+                layout,
+                process: owner,
+            } if generation == address_space.generation && owner == process => (asid, root, layout),
+            AddressSpaceSlot::Frozen {
+                generation,
+                asid,
+                root,
+                layout,
+                process: owner,
+            } if generation == address_space.generation && owner == process => (asid, root, layout),
+            AddressSpaceSlot::TerminalRollback {
+                generation,
+                asid,
+                root,
+                layout,
+                process: owner,
+                exit: bound_exit,
+                initial_reservations,
+            } if generation == address_space.generation
+                && owner == process
+                && bound_exit == exit
+                && initial_reservations.iter().all(|reservation| {
+                    matches!(reservation, InitialMappingReservation::Vacant)
+                }) =>
+            {
+                (asid, root, layout)
+            }
+            AddressSpaceSlot::Live { .. } => return Err(KernelStatus::OperationDenied),
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        self.preflight_reclaim_address_space(address_space, resident_lifecycle)?;
+        let initial_layout_seal_digest = initial_layout_seal_digest(&layout.seal);
+        if initial_layout_seal_digest == [0; 32] {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let mut digest = begin_prepared_address_space_reclaim_digest(
+            process,
+            exit,
+            lifecycle_epoch,
+            address_space,
+            asid,
+            initial_layout_seal_digest,
+        );
+        let mut leaf_count = 0u32;
+        self.vm
+            .for_each_4k_leaf_resident(root, &mut |gva, perms, resident| {
+                leaf_count = leaf_count.checked_add(1).ok_or(vm::VmError::Overflow)?;
+                digest.update(&gva.to_le_bytes());
+                digest.update(&[perms.read as u8, perms.write as u8, perms.execute as u8]);
+                digest.update(&resident.slot_for_authority().to_le_bytes());
+                digest.update(&resident.generation_for_authority().to_le_bytes());
+                Ok(())
+            })
+            .map_err(vm_status)?;
+        let resident_vm_leaf_digest = *digest.finalize().as_bytes();
+        if resident_vm_leaf_digest == [0; 32] {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedAddressSpaceReclaim {
+            process,
+            exit,
+            lifecycle_epoch,
+            address_space,
+            asid,
+            root,
+            initial_layout_seal_digest,
+            resident_vm_leaf_digest,
+            resident_vm_leaf_count: leaf_count,
+        })
+    }
+
     fn preflight_reclaim_address_space<R: ResidentPageLifecycle>(
         &self,
         space: AddressSpaceId,
@@ -13539,6 +13695,28 @@ fn initial_layout_seal_digest(seal: &InitialLayoutSeal) -> [u8; 32] {
 /// lifecycle digest algorithm that originally accepted it.
 pub(crate) fn initial_layout_seal_digest_for_authority(seal: &InitialLayoutSeal) -> [u8; 32] {
     initial_layout_seal_digest(seal)
+}
+
+fn begin_prepared_address_space_reclaim_digest(
+    process: ObjectRef,
+    exit: ExitOperationId,
+    lifecycle_epoch: LifecycleEpoch,
+    address_space: AddressSpaceId,
+    asid: u16,
+    initial_layout_seal_digest: [u8; 32],
+) -> blake3::Hasher {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ScriptOS PreparedAddressSpaceReclaim v1\0");
+    hasher.update(&(process.kind as u16).to_le_bytes());
+    hasher.update(&process.slot.to_le_bytes());
+    hasher.update(&process.generation.to_le_bytes());
+    hasher.update(&exit.raw().to_le_bytes());
+    hasher.update(&lifecycle_epoch.raw().to_le_bytes());
+    hasher.update(&address_space.slot.to_le_bytes());
+    hasher.update(&address_space.generation.to_le_bytes());
+    hasher.update(&asid.to_le_bytes());
+    hasher.update(&initial_layout_seal_digest);
+    hasher
 }
 
 /// 槽归还：generation 耗尽进 `Retired`，否则 `Reclaimed`（可再次 Building）。
@@ -17039,6 +17217,344 @@ mod tests {
         assert_eq!(
             auth.address_space_phase(space_ref),
             Ok(AddressSpacePhase::Reclaimed)
+        );
+    }
+
+    #[test]
+    fn prepared_address_space_reclaim_requires_exact_reclaiming_process_exit_and_owner() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let (process, _, _, _) = live(&mut auth);
+        let exit = exit_id();
+        auth.declare_exit(
+            process,
+            exit,
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            auth.prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+                .err(),
+            Some(KernelStatus::StalePermit)
+        );
+
+        auth.begin_reclaim(process, exit).unwrap();
+        let wrong_exit = ExitOperationId::new(exit.raw() + 1).unwrap();
+        assert_eq!(
+            auth.prepare_reclaim_address_space(process, wrong_exit, &TestResidentPageLifecycle)
+                .err(),
+            Some(KernelStatus::AlreadyCompleted)
+        );
+
+        let other = auth.allocate_draft(epoch()).unwrap();
+        let space = auth
+            .termination_fact(process)
+            .unwrap()
+            .address_space
+            .unwrap();
+        let slot = space.slot as usize;
+        let (generation, asid, root, layout) = match auth.address_spaces[slot] {
+            AddressSpaceSlot::Frozen {
+                generation,
+                asid,
+                root,
+                layout,
+                ..
+            } => (generation, asid, root, layout),
+            _ => unreachable!("declared exit must freeze the bound AddressSpace"),
+        };
+        auth.address_spaces[slot] = AddressSpaceSlot::Frozen {
+            generation,
+            asid,
+            root,
+            layout,
+            process: other,
+        };
+        assert_eq!(
+            auth.prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+                .err(),
+            Some(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn prepared_address_space_reclaim_accepts_frozen_process_and_is_stable() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let (process, _, _, _) = live(&mut auth);
+        let start = auth.start_fact(process).unwrap();
+        let exit = exit_id();
+        let termination = auth
+            .declare_exit(
+                process,
+                exit,
+                TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf,
+                0,
+            )
+            .unwrap();
+        auth.begin_reclaim(process, exit).unwrap();
+
+        let space = termination.address_space.unwrap();
+        let space_ref =
+            ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation).unwrap();
+        let pool_before = auth.address_space_free_pool_pages();
+        let (expected_asid, expected_root, expected_seal_digest) =
+            match auth.address_spaces[space.slot as usize] {
+                AddressSpaceSlot::Frozen {
+                    asid,
+                    root,
+                    layout,
+                    process: owner,
+                    ..
+                } if owner == process => (asid, root, initial_layout_seal_digest(&layout.seal)),
+                _ => unreachable!("D90 process must own a Frozen AddressSpace"),
+            };
+
+        let prepared = auth
+            .prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+            .unwrap();
+        let prepared_again = auth
+            .prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+            .unwrap();
+
+        assert_eq!(prepared.process(), process);
+        assert_eq!(prepared.exit(), exit);
+        assert_eq!(prepared.lifecycle_epoch(), termination.lifecycle_epoch);
+        assert_eq!(prepared.address_space(), start.address_space);
+        assert_eq!(prepared.asid(), expected_asid);
+        assert_eq!(prepared.root(), expected_root);
+        assert_eq!(prepared.initial_layout_seal_digest(), expected_seal_digest);
+        assert!(prepared.resident_vm_leaf_count() > 0);
+        assert_eq!(
+            prepared.resident_vm_leaf_digest(),
+            prepared_again.resident_vm_leaf_digest()
+        );
+        assert_eq!(
+            prepared.resident_vm_leaf_count(),
+            prepared_again.resident_vm_leaf_count()
+        );
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::Reclaiming)
+        );
+        assert_eq!(
+            auth.address_space_phase(space_ref),
+            Ok(AddressSpacePhase::Frozen)
+        );
+        assert_eq!(auth.address_space_free_pool_pages(), pool_before);
+    }
+
+    #[test]
+    fn prepared_address_space_reclaim_accepts_draftbound_start_failed_process() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let mut source: HandleTable<4> = HandleTable::new();
+        let (_, process, permit) = prepared(&mut auth, &mut source);
+        auth.close_permit(&mut source, permit, &mut FakeObjects::new())
+            .unwrap();
+        let exit = exit_id();
+        let termination = auth
+            .declare_exit(
+                process,
+                exit,
+                TerminationCause::StartFailed,
+                TerminationActor::Kernel,
+                0,
+            )
+            .unwrap();
+        auth.begin_reclaim(process, exit).unwrap();
+
+        let space = termination.address_space.unwrap();
+        let space_ref =
+            ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation).unwrap();
+        let prepared = auth
+            .prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+            .unwrap();
+
+        assert_eq!(prepared.process(), process);
+        assert_eq!(prepared.exit(), exit);
+        assert_eq!(prepared.lifecycle_epoch(), termination.lifecycle_epoch);
+        assert_eq!(prepared.address_space(), space);
+        assert!(prepared.resident_vm_leaf_count() > 0);
+        assert_eq!(
+            auth.address_space_phase(space_ref),
+            Ok(AddressSpacePhase::DraftBound)
+        );
+    }
+
+    #[test]
+    fn prepared_address_space_reclaim_rejects_terminal_rollback_with_resident_leaves() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let generation = BootGenerationId::new(91).unwrap();
+        let role = RootRoleId::new(1).unwrap();
+        let draft = boot_draft(
+            &mut auth,
+            generation,
+            role,
+            LaunchOperationId::new(501).unwrap(),
+            0,
+        );
+        let process = draft.process();
+        let space = draft.address_space();
+        let expected_seal_digest = match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::DraftBound { layout, .. } => initial_layout_seal_digest(&layout.seal),
+            _ => unreachable!("boot draft must own a DraftBound AddressSpace"),
+        };
+        let handle_abort = auth.prepare_boot_root_handle_abort(&draft).unwrap();
+        assert_eq!(
+            auth.commit_boot_root_handle_abort(handle_abort, &mut FakeObjects::new()),
+            0
+        );
+        let failure = auth.prepare_boot_start_failure(&draft, None).unwrap();
+        let exit = auth.commit_boot_start_failure(failure, 0).exit;
+        let rollback = auth
+            .prepare_boot_terminal_layout_rollback(
+                process,
+                exit,
+                generation,
+                role,
+                expected_seal_digest,
+            )
+            .unwrap();
+        auth.commit_boot_terminal_layout_rollback(rollback);
+        auth.begin_reclaim(process, exit).unwrap();
+
+        assert_eq!(
+            auth.prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+                .err(),
+            Some(KernelStatus::OperationDenied)
+        );
+    }
+
+    #[test]
+    fn prepared_address_space_reclaim_digest_tracks_leaf_and_page_identity_and_rejects_drift() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let (process, _, _, _) = live(&mut auth);
+        let start = auth.start_fact(process).unwrap();
+        let (root, layout) = match auth.address_spaces[start.address_space.slot as usize] {
+            AddressSpaceSlot::Live { root, layout, .. } => (root, layout),
+            _ => unreachable!("fixture process must own a Live AddressSpace"),
+        };
+        let stack = *layout_record(&layout, testutil::FIXTURE_STACK).unwrap();
+        let (initial_start, _) = initial_mapped_range(&stack).unwrap();
+        let growth_va = initial_start - vm::PAGE_SIZE;
+        let exit = exit_id();
+        auth.declare_exit(
+            process,
+            exit,
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        auth.begin_reclaim(process, exit).unwrap();
+        let baseline = auth
+            .prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+            .unwrap();
+        auth.vm
+            .map_4k(
+                root,
+                growth_va,
+                vm::PagePerms {
+                    read: true,
+                    write: true,
+                    execute: false,
+                },
+            )
+            .unwrap();
+        let grown = auth
+            .prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+            .unwrap();
+        assert_eq!(
+            grown.resident_vm_leaf_count(),
+            baseline.resident_vm_leaf_count() + 1
+        );
+        assert_ne!(
+            grown.resident_vm_leaf_digest(),
+            baseline.resident_vm_leaf_digest()
+        );
+
+        let mut auth = Auth::new(NoopPublication::new());
+        let (process, _, _, _) = live(&mut auth);
+        let start = auth.start_fact(process).unwrap();
+        let (root, layout) = match auth.address_spaces[start.address_space.slot as usize] {
+            AddressSpaceSlot::Live { root, layout, .. } => (root, layout),
+            _ => unreachable!("fixture process must own a Live AddressSpace"),
+        };
+        let entry = layout_record(&layout, testutil::FIXTURE_ENTRY).unwrap();
+        let entry_va = record_pages(entry).next().unwrap();
+        auth.declare_exit(
+            process,
+            exit,
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        auth.begin_reclaim(process, exit).unwrap();
+        let baseline = auth
+            .prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+            .unwrap();
+        let previous_page = auth.vm.unmap_4k(root, entry_va).unwrap();
+        auth.vm
+            .map_resident_4k(
+                root,
+                entry_va,
+                vm::ResolvedResidentPage::for_test(0x5A5A),
+                vm::PagePerms {
+                    read: true,
+                    write: false,
+                    execute: true,
+                },
+            )
+            .unwrap();
+        let remapped_page = auth.vm.query_resident(root, entry_va).unwrap().unwrap();
+        assert_ne!(previous_page, remapped_page);
+        let remapped = auth
+            .prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+            .unwrap();
+        assert_eq!(
+            remapped.resident_vm_leaf_count(),
+            baseline.resident_vm_leaf_count()
+        );
+        assert_ne!(
+            remapped.resident_vm_leaf_digest(),
+            baseline.resident_vm_leaf_digest()
+        );
+
+        let mut auth = Auth::new(NoopPublication::new());
+        let (process, _, _, _) = live(&mut auth);
+        let start = auth.start_fact(process).unwrap();
+        let (root, layout) = match auth.address_spaces[start.address_space.slot as usize] {
+            AddressSpaceSlot::Live { root, layout, .. } => (root, layout),
+            _ => unreachable!("fixture process must own a Live AddressSpace"),
+        };
+        let entry = layout_record(&layout, testutil::FIXTURE_ENTRY).unwrap();
+        let entry_va = record_pages(entry).next().unwrap();
+        auth.declare_exit(
+            process,
+            exit,
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        auth.begin_reclaim(process, exit).unwrap();
+        auth.vm
+            .protect_4k(
+                root,
+                entry_va,
+                vm::PagePerms {
+                    read: true,
+                    write: true,
+                    execute: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            auth.prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+                .err(),
+            Some(KernelStatus::OperationDenied)
         );
     }
 
