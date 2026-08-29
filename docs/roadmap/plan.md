@@ -1053,43 +1053,42 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   关闭和page不可复用，以同一page/backing operation exact-idempotent重试。该通用切片不调用SYSTEM MM，
   已发布BootRoot rollback也必须复用它；完成前generic D90与Entropy/Credential production reachability继续
   fail closed。权威实现顺序见D130 §“实现切片”。
-- **Implementation checkpoint（2026-08-29，effect-free prepare 已闭合）**：resident-local typed
-  detach/scrub/recycle 原语已完成，raw teardown key constructor 不可被其它 crate module 伪造，
-  `RetainedShared` 只输出 candidate，尚未获得 production caller。lifecycle 现在可以从 exact
-  `Reclaiming` Process/Exit 铸造 zero-reference 子集的 move-only `PreparedAddressSpaceReclaim`：
-  它绑定 LifecycleEpoch、AddressSpace/root/ASID/layout closure、每条 VM leaf、完整 resident backing/
-  content/claims 和 actual counts；GVA 正向扫描要求每条 leaf 存在唯一 exact target attachment，
-  ResidentPageId 反向扫描再证明 target attachment 总数相等，因此形成确定性双射，不另外定义
-  XOR/sum 或其它概率型 unordered-multiset authority。重复 prepare 只重算相同事实，不改变 VM、
-  resident 或 lifecycle 状态；VM/resident 任一方向多页、少页、identity/epoch/charge 漂移，以及
-  sealed record 外动态 leaf 都在首个 PTE effect 前拒绝。当前 token 明确只覆盖所有 unique page
-  均为 zero-reference/`RequiresScrub` 的子集；remaining owner、完整 dynamic `KernelMappingView` 与
-  `MemorySecurityClass` 未绑定以前，generic D130 production 仍保持 fail closed。
-- **Next implementation slice（2026-08-29，短本地 detach）**：production aggregate 的窄联合 gate
-  不接收调用者先前保存的 prepare token，而是在同一个 `&mut` transaction 中完成 prepare、VM
-  recheck 与 commit。VM 侧只新增一个 move-only root-detach prepare/fact：它在 effect 前固定 exact
-  root、全部 resident leaf 与 inactive-ASID 条件，commit 先清除该 root 的全部 resident PTE/leaf
-  ledger，再对 exact resident-hart set 做一次 translation closure；不暴露逐 leaf no-fence 原语。
-  lifecycle 在第一项 PTE effect 前先把 AddressSpace 单向推进到 `DetachPrepared`，closure 后按
-  ResidentPageId 顺序让 resident authority 删除本 AddressSpace 的全部 alias attachment；zero-reference
-  页必须进入绑定同一 teardown key/backing operation 的 `Detached` slot。全部本地 detach 完成后才推进
-  `DetachedAwaitingScrub`，并保存 page-set/closure/disposition digest、actual counts 与 canonical cursor。
-  第一项 effect 后任何结构漂移都是 kernel invariant failure，不能返回可恢复错误；HiveBase I/O 仍不在
-  这个短 gate 内。该路径不保留全页长期 scratch；首个 PTE 效果后恢复真值仅在
-  AddressSpace progress fact 与 exact resident `Detached` slot。HiveBase scrub 在短 gate 外按页
-  bounded retry，receipt 消费、accumulator 更新与 page generation 推进联合提交。新路径
-  完整且通过 host/cross/formal gate 后，production 接线、HandleTable actual `close_all`
-  fact、raw `ReclaimDomain`/布尔入口删除作为单个原子切换；不建立双 dispatcher
-  或 compatibility switch。
-  move-only reclaim plan 不得持久化到 PM、AddressSpace slot 或任何可重放 journal；gate 释放后若未
-  进入 `DetachPrepared`，只能重新 prepare，不能回放 stale plan。双 canonical 扫描证明的是 VM leaf
-  multiset 与 resident target attachments 精确相等，duplicate/foreign/alias 计数漂移都必须在首个
-  PTE effect 前拒绝。
-  retained proof 中的剩余 owner 只限 exact `DraftBound|Live|Frozen` AddressSpace；
-  `Frozen` 必须可作为 owner，避免共享只读页的多进程同时退出死锁。
-  `Building|InitialLayoutSealed` 仍留在 prepublication teardown authority，不跨界引入 D130。
-  短 gate 只冻结 remaining-owner 的 mapping/resident mutation，不要求其 inactive；它们未变的
-  只读 PTE 可继续执行。只有退出目标必须不可执行并完成 exact-hart translation closure。
+- **Implementation checkpoint（2026-08-30，zero-reference 本地 detach 已闭合）**：resident-local
+  typed detach/scrub/recycle 原语、effect-free全地址空间prepare和短本地detach已经串成同一个
+  production-compiled但尚不可达的lifecycle composite。调用方不能提交旧prepare token；同一`&mut`
+  transaction先从exact `Reclaiming` Process/Exit重算GVA/ResidentPageId双向闭包，再由VM move-only
+  root plan重查exact root、ASID、resident leaf set与inactive条件。lifecycle在首个PTE effect前持久化
+  `DetachPrepared`，随后不可失败地清除整根resident PTE/leaf ledger、对exact resident-hart set只做
+  一次translation closure，并按ResidentPageId顺序删除本AddressSpace的全部alias attachment。
+  zero-reference page全部进入绑定同一teardown key/backing operation的`Detached` slot后，AddressSpace
+  才推进`DetachedAwaitingScrub`。持久事实绑定exact AddressSpace/root pool identity/root GPA/ASID、
+  Process/Exit/LifecycleEpoch、layout/page-set/prepare digests、target harts、VM leaf digest、resident
+  disposition digest、actual leaf/unique/scrub/attachment counts和canonical scrub cursor；scrub accumulator
+  的seed同样绑定完整translation/detach闭包，不能从游离计数重建。第一项effect后的任何漂移均为
+  kernel invariant failure，不返回可恢复error。host全量513项覆盖正常多页、空root、真正active ASID
+  零效果拒绝、隐藏leaf以及同一resident page在两个GVA的alias计数；旧raw reclaim入口在新状态拒绝。
+  当前仍只覆盖所有unique page均为zero-reference/`RequiresScrub`的子集，没有HiveBase I/O、root/ASID/
+  AddressSpace generation回收或production coordinator caller；remaining-owner/`RetainedShared` proof、
+  完整dynamic `KernelMappingView`与`MemorySecurityClass`未闭合前，generic D130继续fail closed。
+- **Next implementation slice（2026-08-30，bounded scrub progress）**：只在
+  `DetachedAwaitingScrub` 上增加规范化的下一页观察和receipt提交，不接production dispatcher。下一请求
+  必须由AddressSpace保存的exact Process/Exit/LifecycleEpoch/cursor定位同一resident `Detached` fact，
+  再导出既有`ResidentScrubRequest(ResidentPageId, backing operation)`；请求是数据事实，不是reclaim
+  capability。HiveBase失败或回复不确定保持状态不变并以逐字段相同请求重试。返回
+  `ScrubbedResidentReceipt`后，短联合gate先同时preflight AddressSpace cursor/accumulator与resident
+  `prepare_detached_recycle`，再在一个不可失败本地提交中消费receipt、推进resident generation、递增
+  actual scrub count/cursor并滚动digest；错误page/operation、跳页、重复receipt和旧generation全部零修改。
+  最后一页完成后只重查“无下一Detached页、remaining=0、actual counts与accumulator闭合”，AddressSpace仍以
+  `DetachedAwaitingScrub`持有已经为空但尚未释放的root/ASID；这是一种安全、可恢复且不可执行的本地状态，
+  不是reclaim完成事实。必须覆盖第N页HiveBase失败、响应丢失后的exact retry、错误operation、重复提交、
+  alias按unique page只擦除一次和空root无请求。该切片不得提前释放root/ASID、铸造receipt、删除raw
+  `ReclaimDomain`或接旧coordinator：当前`ExitRecord`/`CompletionRecord`仍只有旧caller-writable布尔路径，
+  若单独完成root释放只能丢失typed fact或制造临时双完成状态。后续先闭合remaining-owner/
+  `RetainedShared`、dynamic `KernelMappingView`与`MemorySecurityClass` proof；随后在同一个production原子切换中
+  以move-only VM/root release plan释放root和ASID、推进AddressSpace generation、原地铸造并消费opaque
+  `AddressSpaceReclaimReceipt`，同时用actual HandleTable `close_all` fact替换旧布尔并删除整个raw
+  `ReclaimDomain`/旧dispatcher。generation耗尽进入`Retired`也是合法完成，不建立双dispatcher或
+  compatibility switch。
 - **Depends on**：AUTH-1、WAIT-1、IPC-1。
 - **Architecture**：`docs/architecture/execution/startup-and-exit.md` §2.17、§2.18.3–4，`docs/architecture/kernel/process-thread-and-scheduling.md` §2.21.2，`docs/architecture/kernel/faults-and-interrupts.md` §2.24.4–5，`docs/decisions/D130-address-space-reclaim.md` / D90/D92/D100/D110/D113/D130。
 - **Goal**：实现 Draft/Prepared/Live/ExitPending/Reclaiming/Finalizing/Completed；scoped LaunchAuthority、typed linear StartPermit、InitialLayoutSeal/InitialThreadPlan、InitialHandleTable Move/Delegate staging、Process+AddressSpace+初始 Thread 原子 StartCommit、StartFact digest、lifecycle attachment gate、TerminationFact、reclaim receipt、FinalizePermit、CompletionRecord。
