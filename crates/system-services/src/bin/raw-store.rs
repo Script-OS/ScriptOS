@@ -52,19 +52,20 @@ use shared::{
         bind_selected_raw_store_transaction, select_newest_anchor, RawStoreAdmittedGeneration,
         RawStoreAllocationAuthoringPage, RawStoreAllocationClosureVerifier,
         RawStoreAuthorizedObjectPutClaimInsert, RawStoreAuthorizedObjectPutDeduplicated,
-        RawStoreDomainChargeVerifier, RawStoreDomainId, RawStoreDurableGenerationPlan,
-        RawStoreFormatError, RawStoreGeometry, RawStoreMergedObjectEntry, RawStoreMutationTerminal,
-        RawStoreObjectAuthoringPage, RawStoreObjectClosure, RawStoreObjectHeaderView,
-        RawStoreObjectLookupVerifier, RawStoreObjectMergeVerifier, RawStoreObjectPutBeginAdmission,
-        RawStoreObjectPutClaimMatch, RawStoreObjectPutIntent, RawStoreObjectPutObjectMatch,
-        RawStoreObjectRangeVerifier, RawStoreObjectRecordVerifier, RawStorePhysicalPageLedger,
-        RawStorePhysicalWriteSetVerifier, RawStoreReceiptAuthoringPage, RawStoreReceiptCowPath,
-        RawStoreRefAuthoringPage, RawStoreRefLookupVerifier, RawStoreReservedPrefixVerifier,
-        RawStoreRootPair, RawStoreSegmentPageLedger, RawStoreSelectedTransaction,
-        RawStoreTransactionOperation, RawStoreTreeClosure, RawStoreTreeClosureVerifier,
-        RawStoreTreeKind, RawStoreWalkedObjectEntry, RawStoreWalkedReceiptEntry,
-        RawStoreWalkedRefEntry, RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET,
-        RAW_STORE_ARENA_OFFSET, RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES, RAW_STORE_PAGE_BYTES,
+        RawStoreAuthorizedObjectPutNew, RawStoreDomainChargeVerifier, RawStoreDomainId,
+        RawStoreDurableGenerationPlan, RawStoreFormatError, RawStoreGeometry,
+        RawStoreMergedObjectEntry, RawStoreMutationTerminal, RawStoreObjectAuthoringPage,
+        RawStoreObjectClosure, RawStoreObjectHeaderView, RawStoreObjectLookupVerifier,
+        RawStoreObjectMergeVerifier, RawStoreObjectPutBeginAdmission, RawStoreObjectPutClaimMatch,
+        RawStoreObjectPutIntent, RawStoreObjectPutObjectMatch, RawStoreObjectRangeVerifier,
+        RawStoreObjectRecordVerifier, RawStorePhysicalPageLedger, RawStorePhysicalWriteSetVerifier,
+        RawStoreReceiptAuthoringPage, RawStoreReceiptCowPath, RawStoreRefAuthoringPage,
+        RawStoreRefLookupVerifier, RawStoreReservedPrefixVerifier, RawStoreRootPair,
+        RawStoreSegmentPageLedger, RawStoreSelectedTransaction, RawStoreTransactionOperation,
+        RawStoreTreeClosure, RawStoreTreeClosureVerifier, RawStoreTreeKind,
+        RawStoreWalkedObjectEntry, RawStoreWalkedReceiptEntry, RawStoreWalkedRefEntry,
+        RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET, RAW_STORE_ARENA_OFFSET,
+        RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES, RAW_STORE_PAGE_BYTES,
         RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES, RAW_STORE_REF_COW_MAX_AUTHORED_PAGES,
         RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES,
         RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES, RAW_STORE_TREE_PATH_MAX_PAGES,
@@ -762,10 +763,31 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     (
                         RawStoreObjectPutObjectMatch::Insert(object_path),
                         RawStoreObjectPutClaimMatch::Insert(claim_path),
-                    ) => payload
-                        .authorize_new(object_path, claim_path)
-                        .map(drop)
-                        .map_err(|_| RawStorePreIoVerificationError::Integrity),
+                    ) => match payload.authorize_new(object_path, claim_path) {
+                        Ok(authorized) => {
+                            let result = commit_new_object_put(
+                                &mut self.mounted,
+                                self.geometry,
+                                self.write_buffer,
+                                receipt_path,
+                                authorized,
+                                ticket,
+                                deadline,
+                                // SAFETY: the static authoring scratch is private to this sole
+                                // root thread and is disjoint from all owner mappings.
+                                unsafe { &mut *ALLOCATION_AUTHORING.0.get() },
+                                &mut self.mutation_scratch.receipt_pages,
+                                &mut self.mutation_scratch.object_pages,
+                                &mut self.mutation_scratch.ref_pages,
+                            );
+                            return self.finish_object_put_commit(result);
+                        }
+                        Err(_) => {
+                            drop(receipt_path);
+                            self.mutation_scratch.scrub();
+                            fail_after_ready()
+                        }
+                    },
                     (
                         RawStoreObjectPutObjectMatch::Insert(object_path),
                         RawStoreObjectPutClaimMatch::AlreadyClaimed(claim),
@@ -1101,6 +1123,157 @@ impl Drop for RawStoreServiceOwner<'_, '_, '_, '_> {
         self.transfer_scratch.fill(0);
         self.mutation_scratch.scrub();
     }
+}
+
+#[cfg(target_os = "scriptos")]
+#[allow(clippy::too_many_arguments)]
+fn commit_new_object_put<
+    'ledger,
+    'pages,
+    'object_path,
+    'claim_path,
+    'receipt,
+    'object_pages,
+    'ref_pages,
+>(
+    mounted_slot: &mut Option<RawStoreAdmittedGeneration<'ledger>>,
+    geometry: RawStoreGeometry,
+    write_buffer: RawHandle,
+    receipt_path: RawStoreReceiptCowPath<'receipt>,
+    authorized: RawStoreAuthorizedObjectPutNew<'pages, 'object_path, 'claim_path>,
+    ticket: RawStoreObjectPutCommitTicket,
+    deadline: AbsoluteDeadline,
+    allocation: &'receipt mut [RawStoreAllocationAuthoringPage],
+    receipt_pages: &'receipt mut [RawStoreReceiptAuthoringPage],
+    object_pages: &'object_pages mut [RawStoreObjectAuthoringPage],
+    ref_pages: &'ref_pages mut [RawStoreRefAuthoringPage],
+) -> RawStoreCommitOutcome {
+    let shape = match receipt_path.plan_terminal(RawStoreMutationTerminal::ObjectPutNew) {
+        Ok(shape) => shape,
+        Err(_) => {
+            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+            drop(authorized);
+            return RawStoreCommitOutcome::Fatal;
+        }
+    };
+    let Some(mounted) = mounted_slot.as_ref() else {
+        allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+        drop(authorized);
+        return RawStoreCommitOutcome::Fatal;
+    };
+    let receipt = match mounted.layout_receipt_cow(shape, receipt_pages) {
+        Ok(v) => v,
+        Err(RawStoreFormatError::InvalidAllocationCursor) => {
+            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+            drop(authorized);
+            return RawStoreCommitOutcome::Provider {
+                status: RawStoreProviderStatus::ResourceExhausted,
+                ticket,
+            };
+        }
+        Err(_) => {
+            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+            drop(authorized);
+            return RawStoreCommitOutcome::Fatal;
+        }
+    };
+    let record = match mounted.layout_object_put_new_record(&receipt, authorized) {
+        Ok(v) => v,
+        Err(RawStoreFormatError::InvalidAllocationCursor) => {
+            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+            return RawStoreCommitOutcome::Provider {
+                status: RawStoreProviderStatus::ResourceExhausted,
+                ticket,
+            };
+        }
+        Err(_) => {
+            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+            return RawStoreCommitOutcome::Fatal;
+        }
+    };
+    let object_shape = match record.plan_object_cow_shape() {
+        Ok(v) => v,
+        Err(_) => {
+            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+            return RawStoreCommitOutcome::Fatal;
+        }
+    };
+    let object =
+        match mounted.layout_object_put_new_object_cow(&receipt, object_shape, object_pages) {
+            Ok(v) => v,
+            Err(RawStoreFormatError::InvalidAllocationCursor) => {
+                allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+                return RawStoreCommitOutcome::Provider {
+                    status: RawStoreProviderStatus::ResourceExhausted,
+                    ticket,
+                };
+            }
+            Err(_) => {
+                allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+                return RawStoreCommitOutcome::Fatal;
+            }
+        };
+    let ref_shape = match object.plan_ref_cow_shape() {
+        Ok(v) => v,
+        Err(_) => {
+            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+            return RawStoreCommitOutcome::Fatal;
+        }
+    };
+    let reference = match mounted.layout_object_put_new_ref_cow(&receipt, ref_shape, ref_pages) {
+        Ok(v) => v,
+        Err(RawStoreFormatError::InvalidAllocationCursor) => {
+            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+            return RawStoreCommitOutcome::Provider {
+                status: RawStoreProviderStatus::ResourceExhausted,
+                ticket,
+            };
+        }
+        Err(_) => {
+            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+            return RawStoreCommitOutcome::Fatal;
+        }
+    };
+    let Some(mounted) = mounted_slot.take() else {
+        allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+        return RawStoreCommitOutcome::Fatal;
+    };
+    allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+    let plan = match mounted.plan_object_put_new(receipt, reference, allocation) {
+        Ok(v) => v,
+        Err(failure) => {
+            let error = failure.error();
+            let mounted = failure.into_admitted_generation();
+            if mounted_slot.is_some() {
+                drop(mounted);
+                allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+                return RawStoreCommitOutcome::Fatal;
+            }
+            *mounted_slot = Some(mounted);
+            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+            return if error == RawStoreFormatError::InvalidAllocationCursor {
+                RawStoreCommitOutcome::Provider {
+                    status: RawStoreProviderStatus::ResourceExhausted,
+                    ticket,
+                }
+            } else {
+                RawStoreCommitOutcome::Fatal
+            };
+        }
+    };
+    let outcome = commit_runtime_generation_plan(
+        geometry,
+        write_buffer,
+        plan,
+        RawStoreCommitDisposition::New,
+        ticket,
+        deadline,
+        mounted_slot,
+        |plan| plan.recover_before_device_effect(),
+        |plan| plan.promote_after_durable(),
+    );
+    allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+    outcome
 }
 
 #[cfg(target_os = "scriptos")]

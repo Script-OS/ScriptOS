@@ -17652,6 +17652,7 @@ mod tests {
             .unwrap()
             .authorize_new(object_path, claim_path)
             .unwrap();
+        let relation_before = admitted.ref_relation_closure();
         let record = admitted
             .layout_object_put_new_record(&receipt, source)
             .unwrap();
@@ -17663,6 +17664,10 @@ mod tests {
             [RawStoreObjectAuthoringPage::EMPTY; RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES];
         let layout = admitted
             .layout_object_put_new_object_cow(&receipt, shape, &mut object_scratch)
+            .unwrap();
+        let exact_record_charge = u64::try_from(layout.record_page_count())
+            .unwrap()
+            .checked_mul(RAW_STORE_PAGE_BYTES as u64)
             .unwrap();
         assert_eq!(layout.object_page_count(), 3);
         assert_eq!(layout.tree_closure().page_count(), 3);
@@ -17705,10 +17710,21 @@ mod tests {
             .unwrap();
         assert_eq!(plan.write_set_page_count(), 8);
         let promoted = plan.promote_after_durable().unwrap();
+        let relation_after = promoted.ref_relation_closure();
         assert_eq!(
-            promoted.ref_relation_closure().object_root(),
-            proposed_object_root
+            relation_after.business_ref_count(),
+            relation_before.business_ref_count()
         );
+        assert_eq!(relation_after.business_ref_count(), 0);
+        assert_eq!(
+            relation_after.object_claim_count(),
+            relation_before.object_claim_count() + 1
+        );
+        assert_eq!(
+            relation_after.logical_charged_bytes(),
+            relation_before.logical_charged_bytes() + exact_record_charge
+        );
+        assert_eq!(relation_after.object_root(), proposed_object_root);
         assert_eq!(promoted.physical.expected_current_object_records, 42);
         assert_eq!(promoted.physical.observed_existing_object_records, 41);
         assert_eq!(promoted.physical.observed_new_object_records, 1);

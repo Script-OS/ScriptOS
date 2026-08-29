@@ -3870,6 +3870,21 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `bb16e694ed0d788a04844b87e78df2348c16ffb4c340ef937a78f8b746559163` / 581632 bytes，恰好反映未被root入口引用的
   代码尚未进入最终镜像。shared raw-store-format 181项、system-services lib 22项及formal host/cross/ELF/debt门
   全部通过，债务未增长；独立对抗审计无P0/P1，生产控制流回归覆盖留给Receive/test BootGeneration切片闭合。
+- **Progress（2026-08-29，Insert Object + Insert claim耐久提交）**：Fresh四态中的唯一New分支已消费
+  dual-absence authorization和仍由exact commit ticket持有的verified staging payload，按
+  `ObjectPutNew Receipt -> immutable record -> Object COW -> internal-claim Ref COW -> Allocation -> transaction ->
+  Flush -> inactive anchor -> Flush`形成并提交同一代；record、Object root或claim root中的任一片段都没有独立
+  Write入口。mounted owner只在全部authority-free layout完成后被线性取走，pre-I/O planning或首笔Write明确
+  `Cancelled/Unavailable`时恢复同一owner并保留Staging供原operation重试；首个成功Write后的失败继续fail-stop。
+  每一placement/complete-plan阶段仍只有`InvalidAllocationCursor`能以`ResourceExhausted`普通返回，其余根、计数、
+  digest、segment状态或write-set漂移均为完整性失败。第二次Flush后promotion从新owner取得generation，并由
+  plan-specific helper把结果绑定为`New`；它精确令Object record与internal claim各加一、global logical charge增加
+  实际record页charge，business Ref数不变。既有New promotion测试已补为同一用例直接断言这三个聚合不变量，
+  同时保留Object root、record count与physical claim检查。至此Fresh的三种合法状态均已有同一writer/finalizer
+  的耐久接线，`Insert Object + AlreadyClaimed`仍是无修复分支的完整性错误；但Receive/Reply terminal loop与Ready
+  尚未接入，所以全部runtime commit helper仍不进入最终root镜像。formal host/cross/ELF/debt门与shared 181项测试
+  通过、独立对抗审计无P0/P1；raw-store SYSTEM revision/image保持
+  `bb16e694ed0d788a04844b87e78df2348c16ffb4c340ef937a78f8b746559163` / 581632 bytes。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
