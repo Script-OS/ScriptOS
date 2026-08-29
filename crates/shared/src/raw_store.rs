@@ -8567,6 +8567,227 @@ impl RawStoreReceiptCowLayout<'_, '_> {
     }
 }
 
+#[cfg(feature = "raw-store-format")]
+impl<'scratch> RawStoreAdmittedGeneration<'scratch> {
+    pub fn layout_object_put_new_record<'pages, 'object_path, 'claim_path>(
+        &self,
+        receipt: &RawStoreReceiptCowLayout<'_, '_>,
+        source: RawStoreAuthorizedObjectPutNew<'pages, 'object_path, 'claim_path>,
+    ) -> Result<
+        RawStoreObjectPutNewRecordLayout<'pages, 'object_path, 'claim_path>,
+        RawStoreFormatError,
+    > {
+        raw_store_validate_receipt_cow_layout(self, receipt)?;
+        raw_store_validate_object_put_new_source(self, receipt, &source)?;
+        let anchor = self.anchor();
+        let page_count = source.payload.record_page_count();
+        let (header_offset, next_allocation_cursor) = raw_store_place_object_record(
+            receipt.next_allocation_cursor(),
+            page_count,
+            anchor.committed_capacity_bytes,
+        )?;
+        let segment_generation = raw_store_validate_object_record_placement(
+            &self.physical,
+            receipt.pages,
+            header_offset,
+            page_count,
+        )?;
+        let created_anchor_generation = anchor
+            .anchor_generation
+            .checked_add(1)
+            .filter(|generation| *generation != u64::MAX)
+            .ok_or(RawStoreFormatError::InvalidGeneration)?;
+        let mut header = [0u8; RAW_STORE_PAGE_BYTES];
+        encode_raw_store_object_put_new_header(
+            &source,
+            header_offset,
+            segment_generation,
+            created_anchor_generation,
+            &mut header,
+        )?;
+        let view = RawStoreObjectHeaderView::parse(&header, anchor.committed_capacity_bytes)?;
+        Ok(RawStoreObjectPutNewRecordLayout {
+            source,
+            header_offset,
+            segment_generation,
+            created_anchor_generation,
+            header_digest: view.page_digest(),
+            next_allocation_cursor,
+        })
+    }
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_validate_object_put_new_source(
+    admitted: &RawStoreAdmittedGeneration<'_>,
+    receipt: &RawStoreReceiptCowLayout<'_, '_>,
+    source: &RawStoreAuthorizedObjectPutNew<'_, '_, '_>,
+) -> Result<(), RawStoreFormatError> {
+    let relation = source.relation();
+    let anchor = admitted.anchor();
+    let object = admitted.physical.current_trees[raw_store_tree_index(RawStoreTreeKind::Object)];
+    let reference = admitted.physical.current_trees[raw_store_tree_index(RawStoreTreeKind::Ref)];
+    if receipt.terminal() != RawStoreMutationTerminal::ObjectPutNew
+        || receipt.fresh_mutation().intent() != source.intent().mutation_intent()
+        || relation != admitted.ref_relation_closure()
+        || relation.store_id() != anchor.store_id
+        || relation.anchor_generation() != anchor.anchor_generation
+        || relation.committed_capacity_bytes() != anchor.committed_capacity_bytes
+        || relation.object_root() != raw_store_anchor_root(anchor, RawStoreTreeKind::Object)
+        || relation.ref_root() != raw_store_anchor_root(anchor, RawStoreTreeKind::Ref)
+        || object.kind != RawStoreTreeKind::Object
+        || object.root != relation.object_root()
+        || !object.closed
+        || reference.kind != RawStoreTreeKind::Ref
+        || reference.root != relation.ref_root()
+        || !reference.closed
+        || source.record_charge()
+            != raw_store_logical_object_charge(source.intent().total_bytes())
+                .ok_or(RawStoreFormatError::InvalidChargedBytes)?
+        || source.new_global_charged_bytes()
+            != relation
+                .logical_charged_bytes()
+                .checked_add(source.record_charge())
+                .ok_or(RawStoreFormatError::InvalidChargedBytes)?
+    {
+        return Err(RawStoreFormatError::InvalidAnchorBinding);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_place_object_record(
+    cursor: u64,
+    page_count: usize,
+    committed_capacity_bytes: u64,
+) -> Result<(u64, u64), RawStoreFormatError> {
+    if !(2..=65).contains(&page_count) || !valid_data_page_offset(cursor, committed_capacity_bytes)
+    {
+        return Err(RawStoreFormatError::InvalidObjectPayload);
+    }
+    let cursor_page = raw_store_segment_data_page_index(cursor)?;
+    let header_offset = if cursor_page
+        .checked_add(page_count - 1)
+        .is_some_and(|last| last <= RAW_STORE_SEGMENT_DATA_PAGE_COUNT)
+    {
+        cursor
+    } else {
+        let next_segment = raw_store_segment_index(cursor)?
+            .checked_add(1)
+            .ok_or(RawStoreFormatError::CapacityOverflow)?;
+        raw_store_segment_offset(next_segment)?
+            .checked_add(RAW_STORE_PAGE_BYTES as u64)
+            .filter(|offset| valid_data_page_offset(*offset, committed_capacity_bytes))
+            .ok_or(RawStoreFormatError::InvalidAllocationCursor)?
+    };
+    let mut next = header_offset;
+    for _ in 0..page_count {
+        let (_, after) = raw_store_allocate_data_page(next, committed_capacity_bytes)?;
+        next = after;
+    }
+    Ok((header_offset, next))
+}
+
+#[cfg(feature = "raw-store-format")]
+fn raw_store_validate_object_record_placement(
+    physical: &RawStorePhysicalPageLedger<'_>,
+    receipt_pages: &[RawStoreReceiptAuthoringPage],
+    header_offset: u64,
+    page_count: usize,
+) -> Result<u64, RawStoreFormatError> {
+    let segment_index = raw_store_segment_index(header_offset)?;
+    let header_page_index = raw_store_segment_data_page_index(header_offset)?;
+    if !(2..=65).contains(&page_count)
+        || header_page_index
+            .checked_add(page_count - 1)
+            .is_none_or(|last| last > RAW_STORE_SEGMENT_DATA_PAGE_COUNT)
+    {
+        return Err(RawStoreFormatError::InvalidObjectHeader);
+    }
+    let segment = physical
+        .segments
+        .get(segment_index)
+        .ok_or(RawStoreFormatError::InvalidAllocationCursor)?;
+    let state = RawStoreSegmentState::from_raw(segment.state)?;
+    let receipt_precedes_in_segment = receipt_pages
+        .last()
+        .is_some_and(|page| raw_store_segment_index(page.offset).ok() == Some(segment_index));
+    if !segment.inventory_present
+        || !matches!(
+            state,
+            RawStoreSegmentState::Active | RawStoreSegmentState::Free
+        )
+        || state == RawStoreSegmentState::Free
+            && !receipt_precedes_in_segment
+            && header_page_index != 1
+        || segment.claims[header_page_index - 1..header_page_index - 1 + page_count]
+            .iter()
+            .any(|claim| claim & RAW_STORE_PAGE_CLAIM_ROLE_MASK != 0)
+    {
+        return Err(RawStoreFormatError::AllocationWrongState);
+    }
+    if state == RawStoreSegmentState::Free {
+        segment
+            .segment_generation
+            .checked_add(1)
+            .filter(|generation| *generation != u64::MAX)
+            .ok_or(RawStoreFormatError::InvalidGeneration)
+    } else if segment.segment_generation == 0 || segment.segment_generation == u64::MAX {
+        Err(RawStoreFormatError::InvalidGeneration)
+    } else {
+        Ok(segment.segment_generation)
+    }
+}
+
+#[cfg(feature = "raw-store-format")]
+fn encode_raw_store_object_put_new_header(
+    source: &RawStoreAuthorizedObjectPutNew<'_, '_, '_>,
+    header_offset: u64,
+    segment_generation: u64,
+    created_anchor_generation: u64,
+    output: &mut [u8; RAW_STORE_PAGE_BYTES],
+) -> Result<(), RawStoreFormatError> {
+    if segment_generation == 0
+        || created_anchor_generation == 0
+        || created_anchor_generation == u64::MAX
+    {
+        return Err(RawStoreFormatError::InvalidGeneration);
+    }
+    output.fill(0);
+    output[..8].copy_from_slice(&RAW_STORE_OBJECT_HEADER_MAGIC);
+    put_u16(output, 8, RAW_STORE_FORMAT_VERSION);
+    put_u16(output, 10, RAW_STORE_OBJECT_HEADER_BYTES as u16);
+    put_u16(output, 12, RawStorePageKind::ObjectHeader as u16);
+    put_u64(output, 16, segment_generation);
+    put_u64(output, 24, header_offset);
+    output[32..64].copy_from_slice(&source.payload.object_id());
+    put_u64(output, 64, source.payload.payload_bytes());
+    put_u32(
+        output,
+        72,
+        u32::try_from(source.payload.payload_page_count())
+            .map_err(|_| RawStoreFormatError::InvalidObjectPayload)?,
+    );
+    put_u32(
+        output,
+        76,
+        u32::try_from(source.payload.record_page_count())
+            .map_err(|_| RawStoreFormatError::InvalidObjectPayload)?,
+    );
+    put_u64(output, 80, created_anchor_generation);
+    for index in 0..source.payload.payload_page_count() {
+        let digest = source
+            .payload
+            .payload_page_digest(index)
+            .ok_or(RawStoreFormatError::InvalidObjectPayload)?;
+        let start = 96 + index * 32;
+        output[start..start + 32].copy_from_slice(&digest);
+    }
+    let digest = raw_store_page_digest(RawStorePageKind::ObjectHeader, output)?;
+    output[RAW_STORE_PAGE_DIGEST_OFFSET..].copy_from_slice(&digest);
+    Ok(())
+}
+
 /// Recoverable failure while turning an authority-free Receipt layout into one linearly owned
 /// durable Receipt-only generation plan.
 ///
@@ -10580,6 +10801,120 @@ impl RawStoreAuthorizedObjectPutNew<'_, '_, '_> {
 
     pub const fn new_global_charged_bytes(&self) -> u64 {
         self.new_global_charged_bytes
+    }
+
+    pub const fn relation(&self) -> RawStoreRefRelationClosure {
+        self.object_path.relation
+    }
+}
+
+/// Deterministic single-segment layout of one newly authorized immutable Object record.
+///
+/// The layout owns the exact staged payload and both authenticated absence paths. It is not yet a
+/// durable generation: the later Object/Ref COW planner must consume it together with the same
+/// Receipt layout. If the current segment tail cannot contain the whole record, placement advances
+/// to data page 1 of the next segment and leaves the unused tail unclaimed.
+#[cfg(feature = "raw-store-format")]
+#[derive(Debug, PartialEq, Eq)]
+pub struct RawStoreObjectPutNewRecordLayout<'pages, 'object_path, 'claim_path> {
+    source: RawStoreAuthorizedObjectPutNew<'pages, 'object_path, 'claim_path>,
+    header_offset: u64,
+    segment_generation: u64,
+    created_anchor_generation: u64,
+    header_digest: [u8; 32],
+    next_allocation_cursor: u64,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreObjectPutNewRecordLayout<'_, '_, '_> {
+    pub const fn header_offset(&self) -> u64 {
+        self.header_offset
+    }
+
+    pub const fn segment_generation(&self) -> u64 {
+        self.segment_generation
+    }
+
+    pub const fn created_anchor_generation(&self) -> u64 {
+        self.created_anchor_generation
+    }
+
+    pub const fn page_count(&self) -> usize {
+        self.source.payload.record_page_count()
+    }
+
+    pub const fn next_allocation_cursor(&self) -> u64 {
+        self.next_allocation_cursor
+    }
+
+    pub const fn record_closure(&self) -> RawStoreObjectClosure {
+        RawStoreObjectClosure {
+            header_offset: self.header_offset,
+            header_digest: self.header_digest,
+            segment_generation: self.segment_generation,
+            object_id: self.source.payload.object_id(),
+            payload_bytes: self.source.payload.payload_bytes(),
+            payload_page_count: self.source.payload.payload_page_count() as u32,
+            created_anchor_generation: self.created_anchor_generation,
+        }
+    }
+
+    pub fn render_page(
+        &self,
+        ordinal: usize,
+        output: &mut [u8; RAW_STORE_PAGE_BYTES],
+    ) -> Result<RawStoreAuthoredPage, RawStoreFormatError> {
+        let offset = self
+            .header_offset
+            .checked_add(
+                u64::try_from(ordinal)
+                    .ok()
+                    .and_then(|ordinal| ordinal.checked_mul(RAW_STORE_PAGE_BYTES as u64))
+                    .ok_or(RawStoreFormatError::CapacityOverflow)?,
+            )
+            .ok_or(RawStoreFormatError::CapacityOverflow)?;
+        if ordinal == 0 {
+            encode_raw_store_object_put_new_header(
+                &self.source,
+                self.header_offset,
+                self.segment_generation,
+                self.created_anchor_generation,
+                output,
+            )?;
+            let view = RawStoreObjectHeaderView::parse(
+                output,
+                self.source.relation().committed_capacity_bytes(),
+            )?;
+            if view.self_offset() != self.header_offset
+                || view.segment_generation() != self.segment_generation
+                || view.created_anchor_generation() != self.created_anchor_generation
+                || !constant_time_eq::constant_time_eq_32(&view.page_digest(), &self.header_digest)
+            {
+                return Err(RawStoreFormatError::InvalidPageDigest);
+            }
+            return Ok(RawStoreAuthoredPage {
+                offset,
+                kind: RawStorePageKind::ObjectHeader,
+                digest: self.header_digest,
+            });
+        }
+
+        let payload_index = ordinal - 1;
+        let payload = self
+            .source
+            .payload
+            .payload_page(payload_index)
+            .ok_or(RawStoreFormatError::InvalidWriteSet)?;
+        output.copy_from_slice(payload);
+        let digest = raw_store_object_payload_page_digest(output)?;
+        if self.source.payload.payload_page_digest(payload_index) != Some(digest) {
+            return Err(RawStoreFormatError::InvalidPageDigest);
+        }
+        Ok(RawStoreAuthoredPage {
+            offset,
+            kind: RawStorePageKind::ObjectPayload,
+            digest,
+        })
     }
 }
 
@@ -14756,6 +15091,129 @@ mod tests {
         assert!(exact_scratch
             .iter()
             .all(|page| *page == [0; RAW_STORE_PAGE_BYTES]));
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn object_put_new_record_layout_aligns_whole_record_without_padding_claims() {
+        const SEGMENTS: usize = 15;
+        let domain = RawStoreDomainId::new(7).unwrap();
+        let payload_pages = [[0u8; RAW_STORE_PAGE_BYTES]; 1];
+        let object_id = object_id_for_pages(0, &payload_pages);
+        let intent = RawStoreObjectPutIntent::new([0x51; 32], domain, 1, object_id, 0).unwrap();
+        let mut anchor = committed_anchor(12);
+        anchor.object_root_offset = 0;
+        anchor.object_root_digest = [0; 32];
+        anchor.ref_root_offset = 0;
+        anchor.ref_root_digest = [0; 32];
+        anchor.receipt_root_offset = 0;
+        anchor.receipt_root_digest = [0; 32];
+        // Receipt consumes data page 254. Only page 255 remains, so the two-page immutable
+        // record must start at data page 1 of the next segment.
+        anchor.allocation_cursor = RAW_STORE_ARENA_OFFSET + 254 * RAW_STORE_PAGE_BYTES as u64;
+        let mut ledger = [RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+        let mut admitted = admitted_for_ref_layout(anchor, &mut ledger, None, None);
+        admitted.physical.current_trees[raw_store_tree_index(RawStoreTreeKind::Allocation)]
+            .closed = true;
+        admitted.physical.current_trees[raw_store_tree_index(RawStoreTreeKind::Object)].closed =
+            true;
+        admitted.physical.current_object_records_closed = true;
+        admitted.physical.selected_base_anchor_generation = 11;
+        admitted.physical.object_merge_closed = true;
+        admitted.physical.current_ref_bindings_closed = true;
+        admitted.physical.transaction_receipt_closed = true;
+
+        let mut receipt_path_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let receipt_path = match admitted
+            .begin_mutation_admission(intent.mutation_intent(), &mut receipt_path_scratch)
+            .unwrap()
+            .finish()
+            .unwrap()
+        {
+            RawStoreMutationAdmission::Fresh(path) => path,
+            other => panic!("expected Fresh, got {other:?}"),
+        };
+        let mut receipt_scratch =
+            [RawStoreReceiptAuthoringPage::EMPTY; RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES];
+        let receipt = admitted
+            .layout_receipt_cow(
+                receipt_path
+                    .plan_terminal(RawStoreMutationTerminal::ObjectPutNew)
+                    .unwrap(),
+                &mut receipt_scratch,
+            )
+            .unwrap();
+        assert_eq!(
+            receipt.next_allocation_cursor(),
+            RAW_STORE_ARENA_OFFSET + 255 * RAW_STORE_PAGE_BYTES as u64
+        );
+
+        let mut object_path_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let object_path = match admitted
+            .begin_object_put_object_match(intent, &mut object_path_scratch)
+            .unwrap()
+            .finish()
+            .unwrap()
+        {
+            RawStoreObjectPutObjectMatch::Insert(path) => path,
+            RawStoreObjectPutObjectMatch::Existing(_) => unreachable!(),
+        };
+        let mut claim_path_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let claim_path = match admitted
+            .begin_object_put_claim_match(intent, &mut claim_path_scratch)
+            .unwrap()
+            .finish()
+            .unwrap()
+        {
+            RawStoreObjectPutClaimMatch::Insert(path) => path,
+            RawStoreObjectPutClaimMatch::AlreadyClaimed(_) => unreachable!(),
+        };
+        let source = intent
+            .verify_staged_payload(&payload_pages)
+            .unwrap()
+            .authorize_new(object_path, claim_path)
+            .unwrap();
+        let layout = admitted
+            .layout_object_put_new_record(&receipt, source)
+            .unwrap();
+        let expected_header =
+            RAW_STORE_ARENA_OFFSET + RAW_STORE_SEGMENT_BYTES + RAW_STORE_PAGE_BYTES as u64;
+        assert_eq!(layout.header_offset(), expected_header);
+        assert_eq!(layout.segment_generation(), 2);
+        assert_eq!(layout.created_anchor_generation(), 13);
+        assert_eq!(layout.page_count(), 2);
+        assert_eq!(
+            layout.next_allocation_cursor(),
+            expected_header + 2 * RAW_STORE_PAGE_BYTES as u64
+        );
+        assert_eq!(layout.record_closure().object_id(), object_id);
+
+        let mut rendered = [0u8; RAW_STORE_PAGE_BYTES];
+        let header_fact = layout.render_page(0, &mut rendered).unwrap();
+        assert_eq!(header_fact.offset(), expected_header);
+        assert_eq!(header_fact.kind(), RawStorePageKind::ObjectHeader);
+        let header =
+            RawStoreObjectHeaderView::parse(&rendered, anchor.committed_capacity_bytes).unwrap();
+        assert_eq!(header.record_pages(), 2);
+        assert_eq!(header.created_anchor_generation(), 13);
+        let payload_fact = layout.render_page(1, &mut rendered).unwrap();
+        assert_eq!(
+            payload_fact.offset(),
+            expected_header + RAW_STORE_PAGE_BYTES as u64
+        );
+        assert_eq!(payload_fact.kind(), RawStorePageKind::ObjectPayload);
+        assert_eq!(rendered, payload_pages[0]);
+
+        // The abandoned final page of segment 0 remains neither authored nor claimed.
+        assert_eq!(admitted.physical.segments[0].claims[254], 0);
+        assert_eq!(
+            raw_store_place_object_record(
+                RAW_STORE_ARENA_OFFSET + 255 * RAW_STORE_PAGE_BYTES as u64,
+                2,
+                RAW_STORE_ARENA_OFFSET + RAW_STORE_SEGMENT_BYTES,
+            ),
+            Err(RawStoreFormatError::InvalidAllocationCursor)
+        );
     }
 
     #[cfg(feature = "raw-store-format")]

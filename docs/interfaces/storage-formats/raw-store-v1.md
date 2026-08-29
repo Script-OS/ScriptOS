@@ -379,6 +379,20 @@ record charge与checked-add后的new global logical charge。Object absent但cla
 admitted generation的claim-to-current-Object闭包本应更早拒绝这种状态，Commit也不得把它修复或降级为
 Deduplicated。该authorization本身仍不决定record offset、tree-page placement或Write authority。
 
+`ObjectPutNew` record placement必须从同一generation的Receipt layout `next_allocation_cursor`派生。完整record按
+`ObjectHeader, ObjectPayload[0..n]`连续放置且不得跨segment；当前segment尾部容不下全部`2..65`页时，canonical
+start直接取下一segment的data page 1。被跳过的尾部slot保持未声明、未写入，不生成padding page，不进入
+write-set page count/digest、Allocation live/charged计数或object record charge；新的allocation cursor从record
+末尾继续，因而本append generation不再回填该尾部。若没有下一完整segment，或任一目标slot已被当前物理ledger
+声明，必须在I/O前失败。目标Active segment沿用其nonzero generation；目标Free segment只允许从data page 1
+进入并采用`old generation + 1`。
+
+record layout的header必须绑定proposed anchor generation、上述segment generation、derived self offset、typed
+ObjectId/payload length/record page counts，以及verified staged pages逐页复算的全部payload digest。renderer只能
+从仍被layout借用的同一staged page slice产生payload页，header必须重新通过§5 strict parser。该layout不是
+write authority；Object entry COW、domain claim COW、Receipt、Allocation、transaction、anchor及physical claim/
+write-set closure全部完成前，不得单独持久化record页。
+
 同一次admission descent必须把root到目标leaf的exact page bytes复制进caller-owned固定scratch，最大深度为
 8页（level 7 root加leaf）。每个child仍由parent separator中的offset/digest选择，并复核level、exclusive
 lower bound与exact upper bound；目标大于root maximum时选择最末child，小于minimum时选择首child。Fresh

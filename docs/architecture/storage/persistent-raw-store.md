@@ -501,6 +501,20 @@ Object缺失而claim存在没有修复型分支：mount admission的每项intern
 消费这份dual-absence authorization，再一次性关闭object record、Object COW、Ref claim COW、Receipt、Allocation、
 transaction与anchor；在完整plan落地前不得先写staging pages或单独发布任一新root。
 
+New record的物理布局已经固定为Receipt之后的第一段operation-specific数据。author先重放核对同一owner派生的
+`ObjectPutNew` Receipt layout与dual-absence authorization，再从Receipt的`next_allocation_cursor`尝试放置完整
+`header + 1..64 payload pages`。record必须连续且完全位于同一segment；若当前segment尾部剩余data slots不足，
+游标直接前进到下一segment的data page 1，未使用尾部保持unclaimed、unwritten且不计入write set/charged bytes，
+不引入padding page。由于record最多65页，每次这种对齐最多放弃64个尾部slot；v1 append generation不回填这些
+空洞，空间复用只由后续segment cleaning/reclaim完成。若下一完整segment不存在、目标slot已占用、segment状态不是
+Active/Free或generation溢出，布局在I/O前失败。
+
+`RawStoreObjectPutNewRecordLayout`继续线性持有exact staged pages与两条absence path，只派生header offset、
+segment generation、created anchor generation、header digest和next cursor。header逐项写入所有payload digest，
+每次render再经strict object-header parser复验；payload renderer只能复制先前验证并仍被该layout借用的exact页。
+它仍不是reservation或durable generation，不能单独交给Block Write。下一Object COW/Ref COW author必须消费这个
+layout，并把record全部页纳入同一generation的physical claims和ordered write set以后才可形成提交计划。
+
 Release success authority按固定顺序闭合，不能由一个“引用计数为0”标量代替：Receipt先签发Fresh；current Ref
 root再对`(domain|2^63, object_id)`做exact lookup并保留删除所需的认证path，缺失得到durable NotFound；命中的
 claim必须继续绑定current Object root的exact Object entry与record charge。随后从同一current Ref closure完整

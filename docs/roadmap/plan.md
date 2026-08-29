@@ -3648,6 +3648,19 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   475，debt未增长）；raw-store SYSTEM revision为
   `42f1dc6a320a7c9519f05494a4c0e6e06165c0d59530cc091d34ad5a2cfb155e`、image仍为573440 bytes、mapping仍为
   `3,4`。
+- **Progress（2026-08-29，ObjectPut New immutable-record layout）**：dual-absence source现可与同一owner
+  派生的`ObjectPutNew` Receipt layout联合，生成继续持有exact staged pages与两条absence path的typed record
+  layout。record固定为Receipt后的第一段operation-specific数据，header+payload必须连续留在单一segment；尾部
+  不足时直接对齐下一segment data page 1，被跳过slot保持unclaimed/unwritten，不伪造padding charge或write-set
+  page。Active/Free generation、occupied slot、committed capacity和proposed anchor generation均在I/O前核对；
+  header绑定exact ObjectId/长度/页数/逐页digest，header与payload renderer只能重放仍被同一layout借用的原始
+  verified bytes。覆盖Receipt落在data page 254、两页record整体进入下一segment、尾部零claim、Free generation
+  激活、header strict parse及无下一segment时容量失败。该layout仍无Write authority；下一切片实现Object
+  insertion COW并将record/Object/Ref接入唯一generation page plan，不能提前写record或发布Object root。
+  raw-store单feature shared 173项通过；formal ABI门通过（shared 199、packaging 33、runtime-native 3、
+  system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
+  `41c1281cb5baacfcb6b00ead4cfb6dcdf24fd2d1ddec1af1d4f36a61cab7a425`、image仍为573440 bytes、mapping仍为
+  `3,4`。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
