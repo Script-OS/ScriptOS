@@ -228,7 +228,7 @@ offset加固定observation size也必须checked可表示。
 provider status固定为`Success / InvalidRequest / NotAuthorized / NotFound / Conflict /
 StaleOperation / ResourceExhausted / Cancelled / Unavailable`。它没有`CompletionUnknown`业务回复：一旦
 mutation的设备效果无法证明，root必须fail-stop并保留Open session让下一次mount恢复，不能给client一个看似
-terminal的结果。reply schema revision、两个observation的exact size和全部operation id一起进入
+terminal的结果。当前reply schema revision为2；它、两个observation的exact size和全部operation id一起进入
 `ReadyContractDigest`；任一wire语义改变都必须形成新的contract。所有失败回复严格为零inline、零result
 attachment；成功回复按原request operation唯一解释：
 
@@ -252,15 +252,17 @@ attachment；成功回复按原request operation唯一解释：
 | `DescribeCapacity` | `committed_capacity_bytes, domain_charged_bytes` |
 | `BeginObjectPut` / `WriteObjectChunk` | `accepted_prefix_bytes, total_object_bytes` |
 | `CommitObjectPut` | `anchor_generation, New(1) / Deduplicated(2)` |
-| `AbortObjectPut` | `0, 0` |
+| `AbortObjectPut` | volatile stream已取消时`0, 0`；已耐久时原`anchor_generation, New(1) / Deduplicated(2)` |
 | `CompareExchangeRef` | `anchor_generation, new_ref_sequence` |
 | `ReleaseObject` | `anchor_generation, domain_charged_bytes` |
 
 同一组inline数值只能结合产生它的原request解释，result attachment始终为零；request中的Borrow Buffer通过
 原Invocation journal归还，不作为reply attachment再次发送。client decoder必须持有完整原request，而不能只
 传一个operation id：`ReadObjectRange`只接受`copied=min(requested,total-object_offset)`且
-`object_offset<=total`；Begin回复的total必须等于请求；Write回复的accepted prefix必须等于
-`object_offset+chunk_bytes`；Ref CAS成功必须满足`new_ref_sequence == anchor_generation`且严格大于request的
+`object_offset<=total`；Begin回复的total必须等于请求；新chunk的Write回复prefix必须等于
+`object_offset+chunk_bytes`，已写范围的exact retry则返回当前更大的accepted prefix；Abort的零/非零二态必须
+分别满足两字全零，或合法generation加commit disposition。Ref CAS成功必须满足
+`new_ref_sequence == anchor_generation`且严格大于request的
 expected sequence。CAS的desired object id允许按§5.3取ZERO表示tombstone，expected sequence不得为
 `u64::MAX`。这些检查发生在任何业务结果被上层采用
 之前。
@@ -466,8 +468,37 @@ Commit进入任何Object/Ref COW前，shared core只接受该typed intent与完�
 恰好提供一张全零payload页；非空对象页数必须等于`ceil(total/4096)`且不超过64。verifier逐页检查unused tail
 全零、复算payload page digest，并只对exact used bytes按顺序计算whole-object BLAKE3；最终ObjectId必须与intent
 逐字相等。成功fact继续借用同一组页，使后续record author不能把已经验证的identity与另一组bytes拼接；它仍
-不授予offset、block Write或generation publication authority。M1生产root的staging custody与chunk retry表仍是
-后续service-owner切片，本切片不以固定全局BSS或提前写磁盘代替该边界。
+不授予offset、block Write或generation publication authority。M1生产root必须使用下述staging custody与chunk
+retry表，不能以裸全局BSS或提前写磁盘代替该边界。
+
+M1 staging是长期service owner内部的显式arena，不是磁盘临时对象，也不能因为底层字节位于zero-file-byte
+private mapping就把BSS本身当authority。owner绑定exact mounted store id；Boot policy至多发布16个互异base
+domain，service owner为每个已发布domain固定一枚256 KiB slot，未绑定slot始终为零。其他store的Fresh或Receipt
+即使domain数值相同也不能进入该owner。domain只能占用自己的slot，所以一个不结束的上传最多阻塞自身，不得
+耗尽其他domain的stream capacity。slot metadata与payload arena分别由一个不可复制owner联合管理；RawHandle、
+caller GVA、workspace id和Buffer attachment均不得存入跨调用状态。
+
+slot只允许`Empty -> Staging -> CommitPrepared -> DurableReplay`。Begin必须先经current Receipt high-water
+分类：Fresh才可把exact typed intent装入Empty或替换已经被更高operation覆盖的DurableReplay；同intent重试只
+返回已有prefix，其他同domain Begin返回Conflict。Replay不恢复staging bytes，而是从authenticated Receipt安装
+DurableReplay；Stale不触碰slot。generation在别的domain提交后会变化，因此Begin时的Fresh只是buffer-effect
+前置门；slot记录见过的generation floor，之后不得用更旧Fresh倒退。Commit仍须针对届时current owner重新执行
+一次admission，并把那次下降保留为Receipt COW source。
+
+Write先把caller Buffer的exact范围复制进provider-private至多64 KiB snapshot，并在复制前后逐字重查同一个
+local-window observation；只有稳定snapshot才交给stream owner。`offset == accepted_prefix`时追加；
+`offset + length <= accepted_prefix`时只与已经staged的同范围逐字比较，相等返回当前prefix，不相等拒绝；
+部分覆盖prefix或跳跃写入一律拒绝。这样chunk边界无需进入durable digest，也不需要无界retry journal。
+arena slot在首次占用、Abort、durable promotion和owner drop时完整清零；CommitPrepared之后禁止Chunk/Abort，
+只有尚未开始任何Block Write的planning失败可以凭exact commit ticket退回Staging。第一次Write之后出现未知
+设备效果仍按全服务fail-stop处理，不能借stream状态伪造可重试。
+
+完整prefix经whole-object verifier后，stream owner签发一次性commit ticket并冻结slot。只有同一ticket持有的
+verified pages完成Receipt/Object/Ref/Allocation plan、两次Flush和generation promotion以后，slot才清零并保存
+`(intent, anchor_generation, New|Deduplicated)`为DurableReplay。reply丢失时同domain的Commit或Abort可以返回这份
+原terminal；进程重启后则从Receipt重新安装同一terminal。Abort一个Staging流返回`[0,0]`；Abort已耐久操作
+返回原`[anchor_generation, disposition]`且绝不删除对象。没有active metadata的Chunk不能仅凭operation id重建
+intent或字节，调用方恢复流程必须先重放Begin或查询durable Receipt。
 
 Commit的current-state分类先从admitted generation的current Object root按ObjectId做authenticated lower-bound
 descent。非空tree必须保留exact root-to-leaf pages与leaf insertion index，空root还要求current object-record
@@ -647,8 +678,9 @@ sequence与desired object；ObjectRelease绑定object id。chunk边界和Buffer 
 因此同一内容可以改变分块重试；payload内容由expected object id和commit时whole-object复算闭合。Receipt
 admission发生在任何COW分配、Buffer读取或block I/O以前。只有Success以及已经读取current roots才能确定的
 terminal `NotFound/Conflict`写入新Receipt并推进high-water；InvalidRequest/NotAuthorized/StaleOperation和
-未产生效果的Cancelled/ResourceExhausted/Unavailable不写Receipt。AbortObjectPut只关闭易失stream，不是
-磁盘transaction。
+未产生效果的Cancelled/ResourceExhausted/Unavailable不写Receipt。AbortObjectPut只对易失stream执行关闭并
+返回`0, 0`；operation已经耐久时不删除对象、不回退磁盘transaction，而是精确重放原
+`anchor_generation, disposition`。
 
 ## 7. Mount、recovery 与 BootSession
 

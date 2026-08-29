@@ -3694,6 +3694,23 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
   `5cb643f73188dd1071410fe1c6784940bce51b23cf1b2e1d6e4a6c0285265231`、image为581632 bytes、mapping为
   `3,4`。
+- **Decision / Progress（2026-08-29，ObjectPut staging custody与bounded retry）**：M1长期service owner为最多16个
+  boot-sealed base domain各持有一枚256 KiB private staging slot；table绑定exact mounted store id并单调保存
+  每个live slot见过的generation floor。slot bytes与metadata由显式arena/table owner联合管理，不能用裸BSS、
+  caller Buffer或未引用磁盘页代替custody。状态固定为
+  `Empty -> Staging -> CommitPrepared -> DurableReplay`，同domain只允许一条stream，不能跨domain抢slot。
+  Chunk只允许从accepted prefix追加；已落在prefix内的范围必须与staged bytes逐字相同才作为幂等retry，部分
+  overlap和gap拒绝，因此无需保存无界chunk journal。Commit ticket冻结exact intent/pages，只有两次Flush及
+  generation promotion完成后才scrub bytes并保存durable terminal；Block Write前的planning失败才可退回
+  Staging。Abort易失stream返回`[0,0]`，已耐久operation返回原generation/disposition且不删除对象；这项线级
+  修正直接替换尚未Ready的reply schema，不保留旧分支。shared core现已实现const-bounded arena/table、
+  Begin-only Fresh fact及path scrub、append/exact-retry判定、commit freeze/resume ticket、durable terminal replay
+  与完整slot/owner scrub；覆盖跨页5000-byte payload、旧范围重试、内容漂移、partial overlap、跨domain隔离、
+  invalid payload仍可Abort、durable Abort及重启后Receipt replay。raw-store单feature shared 178项通过；formal
+  ABI门通过（shared 204、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store
+  SYSTEM revision为`da8cfbe97d8be24050f34c6313b43994f209726e7d4346d1091f612fd6c77f54`、image为
+  581632 bytes、mapping为`3,4`。caller Buffer双重window重查、Commit current Receipt readmission及生产receive
+  loop仍是后续接线，不由pure table冒充Ready。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

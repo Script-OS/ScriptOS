@@ -786,6 +786,27 @@ impl RawStoreWalkedReceiptEntry {
     pub const fn anchor_generation(self) -> u64 {
         self.anchor_generation
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        intent: RawStoreMutationIntent,
+        provider_status: u32,
+        result0: u64,
+        result1: u64,
+        anchor_generation: u64,
+    ) -> Self {
+        Self {
+            root: RawStoreRootPair::EMPTY,
+            domain_id: intent.domain().raw(),
+            operation_id: intent.operation_id(),
+            request_digest: intent.request_digest(),
+            operation: intent.operation(),
+            provider_status,
+            result0,
+            result1,
+            anchor_generation,
+        }
+    }
 }
 
 #[cfg(feature = "raw-store-format")]
@@ -11678,6 +11699,59 @@ pub enum RawStoreMutationAdmission<'path> {
     Stale,
 }
 
+/// Receipt-gated admission for opening one volatile ObjectPut stream.
+///
+/// Fresh intentionally carries no Receipt COW path: a stream may span generations, so Commit must
+/// re-admit against the then-current owner. The Begin-only producer scrubs its authenticated path
+/// before returning this fact.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RawStoreObjectPutBeginAdmission {
+    Fresh(RawStoreFreshObjectPutStream),
+    Replay(RawStoreWalkedReceiptEntry),
+    Stale,
+}
+
+/// Exact Fresh fact that may open provider-private staging, but cannot author a Receipt or write
+/// any store page.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreFreshObjectPutStream {
+    fresh: RawStoreFreshMutation,
+    intent: RawStoreObjectPutIntent,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreFreshObjectPutStream {
+    pub const fn fresh_mutation(self) -> RawStoreFreshMutation {
+        self.fresh
+    }
+
+    pub const fn intent(self) -> RawStoreObjectPutIntent {
+        self.intent
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        intent: RawStoreObjectPutIntent,
+        anchor_generation: u64,
+    ) -> Option<Self> {
+        if anchor_generation == 0 || anchor_generation == u64::MAX {
+            return None;
+        }
+        Some(Self {
+            fresh: RawStoreFreshMutation {
+                store_id: intent.mutation_intent().store_id(),
+                anchor_generation,
+                committed_capacity_bytes: RAW_STORE_MINIMUM_CAPACITY_BYTES,
+                receipt_root: RawStoreRootPair::EMPTY,
+                intent: intent.mutation_intent(),
+            },
+            intent,
+        })
+    }
+}
+
 #[cfg(feature = "raw-store-format")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RawStoreMutationAdmissionState {
@@ -11957,6 +12031,36 @@ impl<'path> RawStoreMutationAdmissionVerifier<'path> {
                 Ok(RawStoreMutationAdmission::Stale)
             }
         }
+    }
+
+    /// Finish the Begin-time high-water check without retaining a COW path across IPC calls.
+    /// Commit must run the ordinary admission again and keep that later path for its generation.
+    pub fn finish_object_put_begin(
+        self,
+        intent: RawStoreObjectPutIntent,
+    ) -> Result<RawStoreObjectPutBeginAdmission, RawStoreFormatError> {
+        if self.intent != intent.mutation_intent() || !self.finished || self.pending.is_some() {
+            self.path_scratch.fill([0; RAW_STORE_PAGE_BYTES]);
+            return Err(RawStoreFormatError::InvalidTransaction);
+        }
+        let Some(state) = self.admission else {
+            self.path_scratch.fill([0; RAW_STORE_PAGE_BYTES]);
+            return Err(RawStoreFormatError::TreeLookupWrongState);
+        };
+        let admission = match state {
+            RawStoreMutationAdmissionState::Fresh(fresh) => {
+                RawStoreObjectPutBeginAdmission::Fresh(RawStoreFreshObjectPutStream {
+                    fresh,
+                    intent,
+                })
+            }
+            RawStoreMutationAdmissionState::Replay(receipt) => {
+                RawStoreObjectPutBeginAdmission::Replay(receipt)
+            }
+            RawStoreMutationAdmissionState::Stale => RawStoreObjectPutBeginAdmission::Stale,
+        };
+        self.path_scratch.fill([0; RAW_STORE_PAGE_BYTES]);
+        Ok(admission)
     }
 
     fn close(&mut self, admission: RawStoreMutationAdmissionState) {
@@ -22875,6 +22979,38 @@ mod tests {
             Err(RawStoreFormatError::InvalidRoot)
         ));
         assert_eq!(anchor.committed_capacity_bytes, CAPACITY);
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn object_put_begin_admission_scrubs_the_non_authoring_path() {
+        let anchor = committed_anchor(12);
+        let domain = RawStoreDomainId::new(7).unwrap();
+        let empty_page = [[0u8; RAW_STORE_PAGE_BYTES]];
+        let intent = RawStoreObjectPutIntent::new(
+            anchor.store_id,
+            domain,
+            9,
+            object_id_for_pages(0, &empty_page),
+            0,
+        )
+        .unwrap();
+        let mut scratch = [[0xa5; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let verifier = RawStoreMutationAdmissionVerifier::new(
+            anchor,
+            None,
+            intent.mutation_intent(),
+            &mut scratch,
+        )
+        .unwrap();
+        let admitted = verifier.finish_object_put_begin(intent).unwrap();
+        assert!(matches!(
+            admitted,
+            RawStoreObjectPutBeginAdmission::Fresh(fresh)
+                if fresh.intent() == intent
+                    && fresh.fresh_mutation().anchor_generation() == anchor.anchor_generation
+        ));
+        assert!(scratch.iter().flatten().all(|byte| *byte == 0));
     }
 
     #[cfg(feature = "raw-store-format")]
