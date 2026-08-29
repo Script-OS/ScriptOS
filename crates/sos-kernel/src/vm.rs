@@ -305,6 +305,74 @@ impl PreparedPageProtect {
     }
 }
 
+/// D130 local whole-root detach 的 effect-free VM plan。它只证明某个 exact
+/// root/ASID 当前可以一次性撤销全部 resident 4KiB leaf，且目标 hart 集与
+/// canonical leaf 集已经冻结；commit 仍必须重新核对这些事实后才做首个 PTE
+/// effect。token 不实现 Copy/Clone，不能跨 mutation gate 保存或重放。
+#[must_use = "a prepared resident root detach must be committed in the same mutation gate"]
+pub(crate) struct PreparedResidentRootDetach {
+    root: TableRef,
+    asid: u16,
+    target_harts: u64,
+    leaf_count: u32,
+    leaf_digest: [u8; 32],
+}
+
+impl PreparedResidentRootDetach {
+    pub(crate) const fn root(&self) -> TableRef {
+        self.root
+    }
+
+    pub(crate) const fn asid(&self) -> u16 {
+        self.asid
+    }
+
+    pub(crate) const fn target_harts(&self) -> u64 {
+        self.target_harts
+    }
+
+    pub(crate) const fn leaf_count(&self) -> u32 {
+        self.leaf_count
+    }
+
+    pub(crate) const fn leaf_digest(&self) -> [u8; 32] {
+        self.leaf_digest
+    }
+}
+
+/// D130 local whole-root detach 成功后的只读事实。它只证明 exact resident
+/// leaf 集已从这个 root 的 VS PTE 与 sparse leaf ledger 中一起撤下，并已完成
+/// 同一批 target harts 的 whole-root closure；root、ASID 与中间表仍保持占用。
+pub(crate) struct ResidentRootDetachFact {
+    root: TableRef,
+    asid: u16,
+    target_harts: u64,
+    leaf_count: u32,
+    leaf_digest: [u8; 32],
+}
+
+impl ResidentRootDetachFact {
+    pub(crate) const fn root(&self) -> TableRef {
+        self.root
+    }
+
+    pub(crate) const fn asid(&self) -> u16 {
+        self.asid
+    }
+
+    pub(crate) const fn target_harts(&self) -> u64 {
+        self.target_harts
+    }
+
+    pub(crate) const fn leaf_count(&self) -> u32 {
+        self.leaf_count
+    }
+
+    pub(crate) const fn leaf_digest(&self) -> [u8; 32] {
+        self.leaf_digest
+    }
+}
+
 /// Device authority 为一个 device-only PTE attachment 铸造的 owner identity。
 /// 它只在内核 mutation gate 中流动，不是 Handle、wire 或物理地址。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -964,6 +1032,112 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
                 .expect("preflighted detached page-table storage must be releasable");
         }
         Ok(())
+    }
+
+    /// D130 whole-root resident detach 的唯一可失败 VM 预检：固定 exact root/ASID、
+    /// `resident_harts` snapshot 与 canonical resident leaf 集，但不改任何 PTE、
+    /// attachment、root、ASID 或中间表。L1/L2 huge leaf、device leaf、corrupt
+    /// attachment、active hart 均 fail closed。
+    pub(crate) fn prepare_detach_resident_root(
+        &self,
+        root: TableRef,
+    ) -> Result<PreparedResidentRootDetach, VmError> {
+        let root_index = self.page_index(root)?;
+        let binding_slot = self.asid_slot_for_root(root)?.ok_or(VmError::Corrupt)?;
+        let binding = self.asid_bindings[binding_slot];
+        if binding.root != Some(root) {
+            return Err(VmError::Corrupt);
+        }
+        if binding.active_harts != 0 {
+            return Err(VmError::AddressSpaceActive);
+        }
+        let asid = binding.asid;
+        if asid == 0 {
+            return Err(VmError::Corrupt);
+        }
+        let target_harts = binding.resident_harts;
+        let (leaf_count, leaf_digest) =
+            self.count_and_hash_detachable_root_leaves(root, root_index, asid, target_harts)?;
+        Ok(PreparedResidentRootDetach {
+            root,
+            asid,
+            target_harts,
+            leaf_count,
+            leaf_digest,
+        })
+    }
+
+    /// whole-root detach 的不可失败半段。调用前必须在同一 mutation gate 中完成
+    /// `prepare_detach_resident_root`；commit 先完整重查 exact root/ASID/target
+    /// hart/leaf digest，再把全部 resident PTE 失效，执行一次 whole-root exact-hart
+    /// shootdown，最后清对应 sparse leaf ledger。它不释放 root、ASID 或任何中间表。
+    pub(crate) fn commit_prepared_detach_resident_root(
+        &mut self,
+        prepared: PreparedResidentRootDetach,
+    ) -> ResidentRootDetachFact {
+        let root_index = self
+            .page_index(prepared.root)
+            .expect("prepared detach root must remain exact");
+        let binding_slot = self
+            .asid_slot_for_root(prepared.root)
+            .expect("prepared detach root binding lookup must stay well-formed")
+            .expect("prepared detach root must keep an ASID binding");
+        let binding = self.asid_bindings[binding_slot];
+        assert_eq!(
+            binding.root,
+            Some(prepared.root),
+            "prepared detach root binding must remain exact"
+        );
+        assert_eq!(
+            binding.asid, prepared.asid,
+            "prepared detach ASID must remain exact"
+        );
+        assert_eq!(
+            binding.active_harts, 0,
+            "prepared detach requires a fully inactive address space"
+        );
+        assert_eq!(
+            binding.resident_harts, prepared.target_harts,
+            "prepared detach target hart set must remain exact"
+        );
+        let (leaf_count, leaf_digest) = self
+            .count_and_hash_detachable_root_leaves(
+                prepared.root,
+                root_index,
+                prepared.asid,
+                prepared.target_harts,
+            )
+            .expect("prepared detach leaf set must remain structurally exact");
+        assert_eq!(
+            leaf_count, prepared.leaf_count,
+            "prepared detach leaf count must remain exact"
+        );
+        assert_eq!(
+            leaf_digest, prepared.leaf_digest,
+            "prepared detach canonical leaf digest must remain exact"
+        );
+        let retired = self
+            .retire_root_resident_leaf_set(prepared.root)
+            .expect("prepared detach must retire the exact resident leaf set");
+        assert_eq!(
+            retired, prepared.leaf_count,
+            "prepared detach must retire the exact prepared leaf count"
+        );
+        self.shootdown(prepared.root, 0, 0);
+        let cleared = self
+            .clear_root_retiring_leaf_set(prepared.root)
+            .expect("prepared detach must clear the exact retired leaf set");
+        assert_eq!(
+            cleared, prepared.leaf_count,
+            "prepared detach must clear the exact prepared leaf count"
+        );
+        ResidentRootDetachFact {
+            root: prepared.root,
+            asid: prepared.asid,
+            target_harts: prepared.target_harts,
+            leaf_count: prepared.leaf_count,
+            leaf_digest: prepared.leaf_digest,
+        }
     }
 
     /// 安装一个 4KiB leaf。W+X / 空权限 / 非 canonical / 重复映射一律
@@ -2284,6 +2458,247 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         }
         Ok(found)
     }
+
+    fn count_and_hash_detachable_root_leaves(
+        &self,
+        root: TableRef,
+        root_index: usize,
+        asid: u16,
+        target_harts: u64,
+    ) -> Result<(u32, [u8; 32]), VmError> {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"ScriptOS Vm PreparedResidentRootDetach v1\0");
+        hasher.update(&(root_index as u64).to_le_bytes());
+        hasher.update(&root.generation.to_le_bytes());
+        hasher.update(&asid.to_le_bytes());
+        hasher.update(&target_harts.to_le_bytes());
+        let mut leaf_count = 0u32;
+        for l2 in 0..PT_ENTRIES {
+            let entry2 = self.pages[root_index][l2];
+            if entry2 & PTE_V == 0 {
+                if entry2 != 0 {
+                    return Err(VmError::Corrupt);
+                }
+                continue;
+            }
+            if entry2 & PTE_PERM_MASK != 0 {
+                return Err(VmError::HugeLeaf);
+            }
+            let mid = self.live_child(entry2)?;
+            for l1 in 0..PT_ENTRIES {
+                let entry1 = self.pages[mid][l1];
+                if entry1 & PTE_V == 0 {
+                    if entry1 != 0 {
+                        return Err(VmError::Corrupt);
+                    }
+                    continue;
+                }
+                if entry1 & PTE_PERM_MASK != 0 {
+                    return Err(VmError::HugeLeaf);
+                }
+                let leaf_table = self.live_child(entry1)?;
+                for l0 in 0..PT_ENTRIES {
+                    let entry0 = self.pages[leaf_table][l0];
+                    let live = leaf_pte_is_live(entry0)?;
+                    let attachment = self.leaf_attachment(leaf_table, l0)?;
+                    match (live, attachment) {
+                        (false, None) => continue,
+                        (true, Some((_, attachment)))
+                            if !attachment.is_reserved() && !attachment.is_retiring() =>
+                        {
+                            let LeafOwner::Resident(resident) = attachment.owner else {
+                                return Err(VmError::LeafOwnerMismatch);
+                            };
+                            leaf_count = leaf_count.checked_add(1).ok_or(VmError::Overflow)?;
+                            let gva = leaf_va(l2, l1, l0);
+                            let perms = perms_of(entry0);
+                            hasher.update(&gva.to_le_bytes());
+                            hasher.update(&[
+                                perms.read as u8,
+                                perms.write as u8,
+                                perms.execute as u8,
+                            ]);
+                            hasher.update(&resident.slot.to_le_bytes());
+                            hasher.update(&resident.generation.to_le_bytes());
+                        }
+                        (true, Some(_)) | (false, Some(_)) | (true, None) => {
+                            return Err(VmError::Corrupt);
+                        }
+                    }
+                }
+            }
+        }
+        for attachment in self.leaf_attachments.iter().copied() {
+            self.validate_leaf_attachment(attachment)?;
+            if attachment.is_empty() {
+                continue;
+            }
+            let (reachable, leaf_table) =
+                self.table_membership_in_root(root_index, attachment.table())?;
+            if !reachable {
+                continue;
+            }
+            if !leaf_table
+                || attachment.is_reserved()
+                || attachment.is_retiring()
+                || !matches!(attachment.owner, LeafOwner::Resident(_))
+                || !leaf_pte_is_live(self.pages[attachment.table()][attachment.slot()])?
+            {
+                return Err(VmError::Corrupt);
+            }
+        }
+        Ok((leaf_count, *hasher.finalize().as_bytes()))
+    }
+
+    /// Return whether `target` is reachable from this exact Sv39 root and, when it is,
+    /// whether it is reached at the L0-table level where leaf attachments are legal.
+    /// The walk is structurally bounded by Sv39's fixed depth and needs no pool-sized journal.
+    fn table_membership_in_root(
+        &self,
+        root_index: usize,
+        target: usize,
+    ) -> Result<(bool, bool), VmError> {
+        if root_index >= POOL_PAGES || target >= POOL_PAGES {
+            return Err(VmError::Corrupt);
+        }
+        if root_index == target {
+            return Ok((true, false));
+        }
+        for l2 in 0..PT_ENTRIES {
+            let entry2 = self.pages[root_index][l2];
+            if entry2 & PTE_V == 0 {
+                if entry2 != 0 {
+                    return Err(VmError::Corrupt);
+                }
+                continue;
+            }
+            if entry2 & PTE_PERM_MASK != 0 {
+                return Err(VmError::HugeLeaf);
+            }
+            let mid = self.live_child(entry2)?;
+            if mid == target {
+                return Ok((true, false));
+            }
+            for l1 in 0..PT_ENTRIES {
+                let entry1 = self.pages[mid][l1];
+                if entry1 & PTE_V == 0 {
+                    if entry1 != 0 {
+                        return Err(VmError::Corrupt);
+                    }
+                    continue;
+                }
+                if entry1 & PTE_PERM_MASK != 0 {
+                    return Err(VmError::HugeLeaf);
+                }
+                if self.live_child(entry1)? == target {
+                    return Ok((true, true));
+                }
+            }
+        }
+        Ok((false, false))
+    }
+
+    fn retire_root_resident_leaf_set(&mut self, root: TableRef) -> Result<u32, VmError> {
+        let root_index = self.page_index(root)?;
+        let mut retired = 0u32;
+        for l2 in 0..PT_ENTRIES {
+            let entry2 = self.pages[root_index][l2];
+            if entry2 & PTE_V == 0 {
+                if entry2 != 0 {
+                    return Err(VmError::Corrupt);
+                }
+                continue;
+            }
+            if entry2 & PTE_PERM_MASK != 0 {
+                return Err(VmError::HugeLeaf);
+            }
+            let mid = self.live_child(entry2)?;
+            for l1 in 0..PT_ENTRIES {
+                let entry1 = self.pages[mid][l1];
+                if entry1 & PTE_V == 0 {
+                    if entry1 != 0 {
+                        return Err(VmError::Corrupt);
+                    }
+                    continue;
+                }
+                if entry1 & PTE_PERM_MASK != 0 {
+                    return Err(VmError::HugeLeaf);
+                }
+                let leaf_table = self.live_child(entry1)?;
+                for l0 in 0..PT_ENTRIES {
+                    let entry0 = self.pages[leaf_table][l0];
+                    if !leaf_pte_is_live(entry0)? {
+                        continue;
+                    }
+                    let (attachment_index, attachment) = self
+                        .leaf_attachment(leaf_table, l0)?
+                        .ok_or(VmError::Corrupt)?;
+                    if attachment.is_reserved() || attachment.is_retiring() {
+                        return Err(VmError::Corrupt);
+                    }
+                    match attachment.owner {
+                        LeafOwner::Resident(_) => {}
+                        LeafOwner::Device(_) => return Err(VmError::LeafOwnerMismatch),
+                        LeafOwner::Empty => return Err(VmError::Corrupt),
+                    }
+                    self.leaf_attachments[attachment_index] = attachment.retire();
+                    self.pages[leaf_table][l0] = 0;
+                    retired = retired.checked_add(1).ok_or(VmError::Overflow)?;
+                }
+            }
+        }
+        Ok(retired)
+    }
+
+    fn clear_root_retiring_leaf_set(&mut self, root: TableRef) -> Result<u32, VmError> {
+        let root_index = self.page_index(root)?;
+        let mut cleared = 0u32;
+        for l2 in 0..PT_ENTRIES {
+            let entry2 = self.pages[root_index][l2];
+            if entry2 & PTE_V == 0 {
+                if entry2 != 0 {
+                    return Err(VmError::Corrupt);
+                }
+                continue;
+            }
+            if entry2 & PTE_PERM_MASK != 0 {
+                return Err(VmError::HugeLeaf);
+            }
+            let mid = self.live_child(entry2)?;
+            for l1 in 0..PT_ENTRIES {
+                let entry1 = self.pages[mid][l1];
+                if entry1 & PTE_V == 0 {
+                    if entry1 != 0 {
+                        return Err(VmError::Corrupt);
+                    }
+                    continue;
+                }
+                if entry1 & PTE_PERM_MASK != 0 {
+                    return Err(VmError::HugeLeaf);
+                }
+                let leaf_table = self.live_child(entry1)?;
+                if !self.table_is_empty(leaf_table) {
+                    return Err(VmError::Corrupt);
+                }
+                for index in 0..LEAF_ATTACHMENTS {
+                    let attachment = self.leaf_attachments[index];
+                    self.validate_leaf_attachment(attachment)?;
+                    if attachment.is_empty() || attachment.table() != leaf_table {
+                        continue;
+                    }
+                    if !attachment.is_retiring()
+                        || attachment.is_reserved()
+                        || !matches!(attachment.owner, LeafOwner::Resident(_))
+                    {
+                        return Err(VmError::Corrupt);
+                    }
+                    self.leaf_attachments[index] = LeafAttachment::EMPTY;
+                    cleared = cleared.checked_add(1).ok_or(VmError::Overflow)?;
+                }
+            }
+        }
+        Ok(cleared)
+    }
 }
 
 #[cfg(test)]
@@ -3088,6 +3503,175 @@ mod tests {
             "failed release must be effect-free"
         );
         assert_eq!(core.query_perms(root, 0x4000_0000), Ok(Some(RW)));
+    }
+
+    #[test]
+    fn prepare_detach_resident_root_accepts_empty_root_without_effect() {
+        let mut core = Core::new();
+        let (root, asid) = alloc_space(&mut core);
+        let free_pages = core.free_pages();
+        let free_attachments = core.free_leaf_attachments();
+        let shootdowns = core.test_translation_closures();
+
+        let prepared = core.prepare_detach_resident_root(root).unwrap();
+        assert_eq!(prepared.root(), root);
+        assert_eq!(prepared.asid(), asid);
+        assert_eq!(prepared.target_harts(), 0);
+        assert_eq!(prepared.leaf_count(), 0);
+        assert_ne!(prepared.leaf_digest(), [0; 32]);
+        assert_eq!(core.free_pages(), free_pages);
+        assert_eq!(core.free_leaf_attachments(), free_attachments);
+        assert_eq!(core.test_translation_closures(), shootdowns);
+
+        let fact = core.commit_prepared_detach_resident_root(prepared);
+        assert_eq!(fact.root(), root);
+        assert_eq!(fact.asid(), asid);
+        assert_eq!(fact.target_harts(), 0);
+        assert_eq!(fact.leaf_count(), 0);
+        assert_ne!(fact.leaf_digest(), [0; 32]);
+        assert_eq!(core.first_4k_leaf(root), Ok(None));
+        assert_eq!(core.test_translation_closures(), shootdowns + 1);
+        assert_eq!(core.test_last_shootdown_harts(), 0);
+        core.free_root(root).unwrap();
+        core.release_asid(asid).unwrap();
+    }
+
+    #[test]
+    fn commit_prepared_detach_resident_root_closes_all_leaves_with_one_shootdown() {
+        let mut core = Core::new();
+        let (root, asid) = alloc_space(&mut core);
+        core.adopt_schedulable_harts(0b0101).unwrap();
+        core.switch_asid(None, Some(asid), 0, || {}).unwrap();
+        core.switch_asid(None, Some(asid), 2, || {}).unwrap();
+        let first = 0x4000_0000;
+        let second = first + PAGE_SIZE;
+        let third = second + PAGE_SIZE;
+        core.map_4k(root, first, RW).unwrap();
+        core.map_4k(root, second, RO).unwrap();
+        core.map_4k(root, third, RX).unwrap();
+        core.switch_asid(Some(asid), None, 0, || {}).unwrap();
+        core.switch_asid(Some(asid), None, 2, || {}).unwrap();
+        let map_shootdowns = core.test_translation_closures();
+
+        let prepared = core.prepare_detach_resident_root(root).unwrap();
+        assert_eq!(prepared.asid(), asid);
+        assert_eq!(prepared.target_harts(), 0b0101);
+        assert_eq!(prepared.leaf_count(), 3);
+        let prepared_digest = prepared.leaf_digest();
+        assert_eq!(core.query_perms(root, first), Ok(Some(RW)));
+        assert_eq!(core.query_perms(root, second), Ok(Some(RO)));
+        assert_eq!(core.query_perms(root, third), Ok(Some(RX)));
+
+        let fact = core.commit_prepared_detach_resident_root(prepared);
+        assert_eq!(fact.root(), root);
+        assert_eq!(fact.asid(), asid);
+        assert_eq!(fact.target_harts(), 0b0101);
+        assert_eq!(fact.leaf_count(), 3);
+        assert_eq!(fact.leaf_digest(), prepared_digest);
+        assert_eq!(core.query_perms(root, first), Ok(None));
+        assert_eq!(core.query_perms(root, second), Ok(None));
+        assert_eq!(core.query_perms(root, third), Ok(None));
+        assert_eq!(core.first_4k_leaf(root), Ok(None));
+        assert_eq!(core.test_translation_closures(), map_shootdowns + 1);
+        assert_eq!(core.test_last_shootdown_harts(), 0b0101);
+        assert_eq!(core.asid_bindings[0].resident_harts, 0);
+        core.free_root(root).unwrap();
+        core.release_asid(asid).unwrap();
+    }
+
+    #[test]
+    fn prepare_detach_resident_root_rejects_active_address_space() {
+        let mut core = Core::new();
+        let (root, asid) = alloc_space(&mut core);
+        core.adopt_schedulable_harts(0b1).unwrap();
+        core.switch_asid(None, Some(asid), 0, || {}).unwrap();
+        core.map_4k(root, 0x4000_0000, RW).unwrap();
+        let shootdowns = core.test_translation_closures();
+
+        assert!(matches!(
+            core.prepare_detach_resident_root(root),
+            Err(VmError::AddressSpaceActive)
+        ));
+        assert_eq!(core.query_perms(root, 0x4000_0000), Ok(Some(RW)));
+        assert_eq!(core.test_translation_closures(), shootdowns);
+
+        core.switch_asid(Some(asid), None, 0, || {}).unwrap();
+        core.unmap_4k(root, 0x4000_0000).unwrap();
+        core.free_root(root).unwrap();
+        core.release_asid(asid).unwrap();
+    }
+
+    #[test]
+    fn prepare_detach_resident_root_rejects_hidden_leaf_reservation() {
+        let mut core = Core::new();
+        let (root, asid) = alloc_space(&mut core);
+        let resident = ResolvedResidentPage::for_test(0x5d0);
+        let reservation = core
+            .reserve_resident_leaf(root, 0x4000_0000, resident.id, RW)
+            .unwrap();
+        let free_pages = core.free_pages();
+        let free_attachments = core.free_leaf_attachments();
+
+        assert!(matches!(
+            core.prepare_detach_resident_root(root),
+            Err(VmError::Corrupt)
+        ));
+        assert_eq!(core.query_perms(root, 0x4000_0000), Ok(None));
+        assert_eq!(core.free_pages(), free_pages);
+        assert_eq!(core.free_leaf_attachments(), free_attachments);
+
+        core.abort_leaf_reservation(reservation);
+        core.free_root(root).unwrap();
+        core.release_asid(asid).unwrap();
+    }
+
+    #[test]
+    fn prepare_detach_resident_root_fails_closed_on_device_leaf() {
+        let mut core = Core::new();
+        let (root, asid) = alloc_space(&mut core);
+        let owner = DevicePteOwner::new(1, 1, 1).unwrap();
+        let prepared = core
+            .prepare_map_device_4k(root, 0x4000_0000, owner, true)
+            .unwrap();
+        let page = ResolvedDevicePage::new(owner, 0x9000_0000).unwrap();
+        core.commit_prepared_device_map(prepared, page);
+        let shootdowns = core.test_translation_closures();
+
+        assert!(matches!(
+            core.prepare_detach_resident_root(root),
+            Err(VmError::LeafOwnerMismatch)
+        ));
+        assert_eq!(core.query_device_owner(root, 0x4000_0000), Ok(Some(owner)));
+        assert_eq!(core.test_translation_closures(), shootdowns);
+
+        core.unmap_device_4k(root, 0x4000_0000, owner).unwrap();
+        core.free_root(root).unwrap();
+        core.release_asid(asid).unwrap();
+    }
+
+    #[test]
+    fn prepare_detach_resident_root_fails_closed_on_corrupt_attachment() {
+        let mut core = Core::new();
+        let (root, asid) = alloc_space(&mut core);
+        let va = 0x4000_0000;
+        core.map_4k(root, va, RW).unwrap();
+        let shootdowns = core.test_translation_closures();
+        let (table, slot) = core.walk_read(root, va).unwrap().unwrap();
+        let original = core.leaf_attachments[0];
+        core.leaf_attachments[0].location = LeafAttachment::EMPTY_LOCATION;
+
+        assert!(matches!(
+            core.prepare_detach_resident_root(root),
+            Err(VmError::Corrupt)
+        ));
+        assert_eq!(core.query_resident(root, va), Err(VmError::Corrupt));
+        assert_eq!(core.test_translation_closures(), shootdowns);
+
+        core.leaf_attachments[0] = original;
+        assert!(core.leaf_attachments[0].matches(table, slot));
+        core.unmap_4k(root, va).unwrap();
+        core.free_root(root).unwrap();
+        core.release_asid(asid).unwrap();
     }
 
     #[test]
