@@ -1064,6 +1064,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   完整且通过 host/cross/formal gate 后，production 接线、HandleTable actual `close_all`
   fact、raw `ReclaimDomain`/布尔入口删除作为单个原子切换；不建立双 dispatcher
   或 compatibility switch。
+  retained proof 中的剩余 owner 只限 exact `DraftBound|Live|Frozen` AddressSpace；
+  `Frozen` 必须可作为 owner，避免共享只读页的多进程同时退出死锁。
+  `Building|InitialLayoutSealed` 仍留在 prepublication teardown authority，不跨界引入 D130。
 - **Depends on**：AUTH-1、WAIT-1、IPC-1。
 - **Architecture**：`docs/architecture/execution/startup-and-exit.md` §2.17、§2.18.3–4，`docs/architecture/kernel/process-thread-and-scheduling.md` §2.21.2，`docs/architecture/kernel/faults-and-interrupts.md` §2.24.4–5，`docs/decisions/D130-address-space-reclaim.md` / D90/D92/D100/D110/D113/D130。
 - **Goal**：实现 Draft/Prepared/Live/ExitPending/Reclaiming/Finalizing/Completed；scoped LaunchAuthority、typed linear StartPermit、InitialLayoutSeal/InitialThreadPlan、InitialHandleTable Move/Delegate staging、Process+AddressSpace+初始 Thread 原子 StartCommit、StartFact digest、lifecycle attachment gate、TerminationFact、reclaim receipt、FinalizePermit、CompletionRecord。

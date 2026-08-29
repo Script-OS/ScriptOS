@@ -564,7 +564,10 @@ prepare，但 scratch 不是可复制 authority，也不能成为失败恢复的
 并以 exact-hart closure 处理其它 hart 的执行与 translation observation。实现以
 GVA 顺序与 ResidentPageId 顺序各扫描一次，仅保留 canonical digest/counts，不创建
 另一份全页长期 journal。`RetainedShared` 不由 resident-local 候选事实直接成立；
-外层还必须核对每个剩余 owner 的 live AddressSpace、exact read-only leaf 和未漂移 claims。
+外层还必须核对每个剩余 owner 的 exact `DraftBound|Live|Frozen` AddressSpace、
+exact read-only leaf 和未漂移 claims。`Frozen` 在这里表示仍由 D90 持有的有效空间，
+不是“仍可运行”；允许它是避免多个共享 owner 同时退出死锁的必要条件。
+`Building|InitialLayoutSealed` 仍由 prepublication teardown 管理，不能借 D130 跨越 authority。
 
 commit 清除全部 resident PTE并完成 exact-hart translation closure，然后释放属于该
 AddressSpace 的全部 exact attachments。一旦第一项 PTE 被清除，AddressSpace 永不返回

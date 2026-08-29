@@ -38,7 +38,10 @@ page 只出现一次：
 - 删除本 AddressSpace 的全部 alias 后 attachment 为零：resident authority把 exact live page
   标成 D90-detached，保存 teardown key与backing operation；此后只有同一 scrub/recycle路径可改变它；
 - 删除后仍有 attachment：只有原 claims 为可多方只读的 `ReadBorrowed`、剩余 attachment 全部
-  仍由其它 live AddressSpace持有且保持原source/object/security/charge语义与只读权限时，才能记录 `RetainedShared`；
+  仍由其它 D90-owned `DraftBound|Live|Frozen` AddressSpace持有且保持原
+  source/object/security/charge语义与只读权限时，才能记录 `RetainedShared`。
+  这里的 owner 存活指 exact AddressSpace generation 仍由 D90 管理，不是要求进程仍处于
+  `ProcessLifecycle::Live`；其它共享 owner 已 `Frozen` 仍是合法的；
 - `Private`、`WriteTransferred`、live DMA pin、bulk custody、install-prepared、device projection或
   无法解释的 attachment组合都不能降格为共享保留。前四项必须先由各自 typed terminal路径闭合，
   完整性漂移则 fail-stop。
@@ -70,8 +73,12 @@ translation observation 退出；不能只依赖单核 `&mut` 借用来代表多
    resident identity 与 leaf digest；
 2. 以 `ResidentPageId(slot,generation)` 升序扫描页权威，证明 VM leaf multiset 与
    目标 AddressSpace attachments 精确相等。如果页在删除目标 attachments 后仍有
-   借用，还必须证明每个剩余 owner 都是当前 live AddressSpace，其 exact GVA leaf
-   仍只读地映射同一 page，且 source/object/security/charge 语义未漂移。
+   借用，还必须证明每个剩余 owner 都是 exact `DraftBound|Live|Frozen`
+   AddressSpace，其 GVA leaf 仍只读地映射同一 page，且
+   source/object/security/charge 语义未漂移。`Frozen` 必须允许，否则两个共享只读页的
+   进程同时退出会相互等待。`Building|InitialLayoutSealed` 仍属于 prepublication
+   teardown authority，不得借 D130 保留；`TerminalRollback` 按契约应已无 leaf/attachment，
+   任何残留都是完整性漂移。
 
 这两次扫描只形成绑定 canonical digest 和 actual counts 的 move-only plan，不保留
 `MAX_LEAVES` 份页事实副本。在同一 mutation gate 内重查 plan 后，lifecycle 先持久化
