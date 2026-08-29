@@ -3367,6 +3367,10 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             || fact.claims().share != site.record.binding.share
             || fact.claims().security_scope != site.record.binding.security_scope
             || fact.claims().workspace != site.record.binding.workspace
+            || required_resident_source(
+                PageMaterialization::ExistingResident,
+                site.record.binding.kind,
+            ) != Some(fact.claims().source)
         {
             return Err(KernelStatus::OperationDenied);
         }
@@ -3393,6 +3397,13 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             page: fact.page(),
             object: fact.claims().object,
             object_page_index: fact.claims().object_page_index,
+            resolved: fact.resolved(),
+            backing_operation: fact.backing_operation(),
+            hivebase_workspace: fact.hivebase_workspace(),
+            boot_identity: fact.boot_identity(),
+            content_operation: fact.content_operation(),
+            content_digest: fact.content_digest(),
+            seal_epoch: fact.seal_epoch(),
             share: fact.claims().share,
             security_scope: fact.claims().security_scope,
             workspace: fact.claims().workspace,
@@ -4543,6 +4554,13 @@ pub(crate) struct ResidentReclaimPageObservation {
     pub(crate) page: vm::ResidentPageId,
     pub(crate) object: MemoryObjectId,
     pub(crate) object_page_index: u64,
+    pub(crate) resolved: vm::ResolvedResidentPage,
+    pub(crate) backing_operation: u64,
+    pub(crate) hivebase_workspace: WorkspaceResourceIdentity,
+    pub(crate) boot_identity: Option<BootResidentPageIdentity>,
+    pub(crate) content_operation: u64,
+    pub(crate) content_digest: [u8; 32],
+    pub(crate) seal_epoch: u64,
     pub(crate) share: PageShareMode,
     pub(crate) security_scope: SecurityScopeId,
     pub(crate) workspace: WorkspaceId,
@@ -7893,6 +7911,16 @@ mod tests {
         assert_eq!(observation.page, page);
         assert_eq!(observation.object, view.object);
         assert_eq!(observation.object_page_index, 0);
+        assert_eq!(observation.resolved, resolved);
+        assert_eq!(observation.backing_operation, 83);
+        assert_eq!(
+            observation.hivebase_workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap()
+        );
+        assert_eq!(observation.boot_identity, None);
+        assert_eq!(observation.content_operation, 0);
+        assert_eq!(observation.content_digest, [0; 32]);
+        assert_eq!(observation.seal_epoch, 0);
         assert_eq!(observation.share, PageShareMode::ReadBorrowed);
         assert_eq!(observation.security_scope, view.security_scope);
         assert_eq!(observation.workspace, view.workspace);
@@ -7991,6 +8019,129 @@ mod tests {
                         read: record.read,
                         write: record.write,
                         execute: record.execute,
+                    },
+                },
+                &mut |_| Ok(()),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    #[test]
+    fn d130_reclaim_inspection_rejects_illegal_source_kind_pairs() {
+        let mut stack_pages: ResidentPageAuthority<1, 2> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let stack_view = stack_view();
+        let stack_record = mapping_record(
+            stack_view,
+            741,
+            10,
+            STACK_BASE,
+            PAGE,
+            stack_view.max_perms,
+            crate::lifecycle::MappingPopulation::DownwardStack {
+                committed_size: PAGE,
+            },
+        );
+        let stack_receipt = ResidentBackingReceipt::from_hivebase(
+            stack_view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_4210_0000,
+            ResidentPageSource::FreshExclusiveUninitialized,
+            86,
+        )
+        .unwrap();
+        let (stack_resolved, _) = stack_pages
+            .register_backing(
+                stack_receipt,
+                stack_view.object,
+                stack_view.object_page_base,
+                stack_view.share,
+                stack_view.security_scope,
+            )
+            .unwrap();
+        let prepared = stack_pages
+            .prepare_initial_install(stack_resolved, space_id(), stack_record, stack_record.base)
+            .unwrap();
+        stack_pages.commit_fault_install(prepared);
+        let stack_page = stack_resolved.resident_id();
+        match &mut stack_pages.pages[stack_page.slot_for_authority() as usize] {
+            ResidentPageSlot::Live { claims, .. } => {
+                claims.source = ResidentPageSource::VerifiedImmutable;
+            }
+            _ => unreachable!("installed stack page must stay live"),
+        }
+        assert_eq!(
+            stack_pages.inspect_reclaim_site(
+                &reclaim_seed(space_id()),
+                ResidentReclaimSite {
+                    page: stack_page,
+                    address_space: space_id(),
+                    record: stack_record,
+                    gva: stack_record.base,
+                    perms: vm::PagePerms {
+                        read: stack_record.read,
+                        write: stack_record.write,
+                        execute: stack_record.execute,
+                    },
+                },
+                &mut |_| Ok(()),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let mut code_pages: ResidentPageAuthority<1, 2> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let code_view = code_view();
+        let code_record = mapping_record(
+            code_view,
+            742,
+            11,
+            CODE_BASE,
+            PAGE,
+            code_view.max_perms,
+            crate::lifecycle::MappingPopulation::FullyMapped,
+        );
+        let code_receipt = ResidentBackingReceipt::from_hivebase(
+            code_view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_4220_0000,
+            ResidentPageSource::VerifiedImmutable,
+            87,
+        )
+        .unwrap();
+        let (code_resolved, _) = code_pages
+            .register_backing(
+                code_receipt,
+                code_view.object,
+                code_view.object_page_base,
+                code_view.share,
+                code_view.security_scope,
+            )
+            .unwrap();
+        let prepared = code_pages
+            .prepare_initial_install(code_resolved, space_id(), code_record, code_record.base)
+            .unwrap();
+        code_pages.commit_fault_install(prepared);
+        let code_page = code_resolved.resident_id();
+        match &mut code_pages.pages[code_page.slot_for_authority() as usize] {
+            ResidentPageSlot::Live { claims, .. } => {
+                claims.source = ResidentPageSource::OwnedInitialized;
+            }
+            _ => unreachable!("installed code page must stay live"),
+        }
+        assert_eq!(
+            code_pages.inspect_reclaim_site(
+                &reclaim_seed(space_id()),
+                ResidentReclaimSite {
+                    page: code_page,
+                    address_space: space_id(),
+                    record: code_record,
+                    gva: code_record.base,
+                    perms: vm::PagePerms {
+                        read: code_record.read,
+                        write: code_record.write,
+                        execute: code_record.execute,
                     },
                 },
                 &mut |_| Ok(()),
