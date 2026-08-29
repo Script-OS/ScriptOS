@@ -3925,6 +3925,22 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   证据，raw-store SYSTEM revision/image仍为
   `0224120b45108401ee0f344b40dcde9c7988879264c5dcb62b01db20c55f22a2` / 581632 bytes，bulk/staging mapping仍为
   `3,4`/`5`。Release与Ready publication均未进入本切片。
+- **Progress（2026-08-29，complete internal ObjectRelease generation）**：production owner现从decoded
+  `ReleaseObject`与provider-selected domain直接派生typed intent，并先完成Receipt admission。Replay只校验
+  exact durable Receipt，Stale零写返回；Fresh先取得exact internal-claim delete path，claim缺失提交耐久
+  `NotFound`，随后完整扫描同一base domain的business Ref range，只有full-scan closure发现引用时才提交耐久
+  `Conflict`。未引用路径继续核对同代exact Object，并对该domain的全部internal claim逐项绑定current Object以
+  重算logical charge；每个claim leaf先复制到owner-private write-side页，嵌套Object lookup才允许复用read-side
+  页，没有新增scratch、cache或反向索引。claim存在但Object缺失、任一closure/root/generation/value漂移均保持
+  完整性失败。shared `authorize`一次消费claim path、Object、reference closure与charge closure，success charge
+  只能由其派生；随后复用唯一Ref-mutation layout、left-boundary verifier、generation writer、two-Flush与promotion，
+  只删除internal claim并更新claim/global/domain charge，Object root、Object entry与record physical claims保持
+  不变。shared raw-store-format 182项、system-services 22项及formal host/cross/ELF/debt门通过，独立对抗审计无
+  P0/P1/P2。新增公开typed intent projection使raw-store SYSTEM revision更新为
+  `78dbf92a1d3bb5811f2041f96b225411aa843671e06bebb1e6c4ad38bbf693b5`；image仍为581632 bytes，bulk/staging
+  mapping仍为`3,4`/`5`。root仍fail-before-Ready，Receive/Reply与运行时fault-injection尚未接入，因此这只是
+  internal production-owner闭环，不是已发布服务；后续入口切片必须覆盖Replay/Stale/NotFound/Conflict/success
+  以及首笔Write、两次Flush各故障点。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

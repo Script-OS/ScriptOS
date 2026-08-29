@@ -607,6 +607,28 @@ impl RawStoreEndpointRequest {
             _ => None,
         }
     }
+
+    /// Preserve the exact ObjectRelease request fields together with their durable mutation
+    /// digest.
+    #[cfg(feature = "raw-store-format")]
+    pub fn durable_object_release_intent(
+        self,
+        store_id: [u8; 32],
+        domain: RawStoreDomainId,
+    ) -> Option<RawStoreObjectReleaseIntent> {
+        match self {
+            Self::ReleaseObject {
+                operation_id,
+                object_id,
+            } => RawStoreObjectReleaseIntent::new(
+                store_id,
+                domain,
+                operation_id,
+                words_to_id(object_id),
+            ),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2954,6 +2976,25 @@ mod tests {
             )),
             Err(RawStoreServiceProtocolError::InvalidShape)
         );
+        #[cfg(feature = "raw-store-format")]
+        {
+            let request = RawStoreEndpointRequest::ReleaseObject {
+                operation_id: 9,
+                object_id: [1, 2, 3, 4],
+            };
+            let typed = request
+                .durable_object_release_intent(store_id, domain)
+                .unwrap();
+            assert_eq!(typed.domain(), domain);
+            assert_eq!(typed.object_id(), words_to_id([1, 2, 3, 4]));
+            assert_eq!(
+                request.durable_mutation_intent(store_id, domain),
+                Some(typed.mutation_intent())
+            );
+            assert!(RawStoreEndpointRequest::CommitObjectPut { operation_id: 9 }
+                .durable_object_release_intent(store_id, domain)
+                .is_none());
+        }
         assert_eq!(
             RawStoreEndpointRequest::decode(envelope(
                 RAW_STORE_OPERATION_COMMIT_OBJECT_PUT,
