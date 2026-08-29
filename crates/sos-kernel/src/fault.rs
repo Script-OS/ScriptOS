@@ -3458,6 +3458,86 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         Ok(())
     }
 
+    /// Return the next live resident page that still carries at least one attachment owned by the
+    /// seed's target AddressSpace, in canonical `ResidentPageId(slot, generation)` order. A
+    /// detached page from the same teardown lineage is accepted as the previous cursor so the
+    /// caller can advance after a successful detach without reconstructing any raw authority.
+    pub(crate) fn next_reclaim_target_page(
+        &self,
+        seed: &PreparedAddressSpaceReclaimVmSeed,
+        after_detached: Option<vm::ResidentPageId>,
+    ) -> Result<Option<vm::ResidentPageId>, KernelStatus> {
+        let teardown_key = reclaim_teardown_key_from_seed(seed)?;
+        let start_slot = self.validate_reclaim_cursor(teardown_key, after_detached)?;
+        let address_space = teardown_key.address_space();
+        for (page_slot, slot) in self.pages.iter().enumerate().skip(start_slot) {
+            let ResidentPageSlot::Live {
+                generation,
+                attachments,
+                ..
+            } = slot
+            else {
+                continue;
+            };
+            if !attachments
+                .iter()
+                .flatten()
+                .any(|attachment| attachment.address_space == address_space)
+            {
+                continue;
+            }
+            let page = vm::ResidentPageId::new(page_slot as u32, *generation)
+                .ok_or(KernelStatus::OperationDenied)?;
+            let (_prepared, _fact) = self.prepare_address_space_detach(page, teardown_key)?;
+            return Ok(Some(page));
+        }
+        Ok(None)
+    }
+
+    /// Effect-free seed-bound detach helper for one exact resident page. This keeps teardown-key
+    /// derivation private to resident authority and lets the outer D130 transaction stay on
+    /// canonical page ids rather than raw teardown material.
+    pub(crate) fn prepare_reclaim_target_detach(
+        &self,
+        seed: &PreparedAddressSpaceReclaimVmSeed,
+        page: vm::ResidentPageId,
+    ) -> Result<
+        (
+            PreparedResidentDetach<ATTACHMENTS>,
+            ResidentDetachFact<ATTACHMENTS>,
+        ),
+        KernelStatus,
+    > {
+        let teardown_key = reclaim_teardown_key_from_seed(seed)?;
+        self.prepare_address_space_detach(page, teardown_key)
+    }
+
+    fn validate_reclaim_cursor(
+        &self,
+        teardown_key: ResidentTeardownKey,
+        after_detached: Option<vm::ResidentPageId>,
+    ) -> Result<usize, KernelStatus> {
+        let Some(after_detached) = after_detached else {
+            return Ok(0);
+        };
+        let page_slot = after_detached.slot_for_authority() as usize;
+        let Some(slot) = self.pages.get(page_slot) else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        match slot {
+            ResidentPageSlot::Detached { fact }
+                if fact.page() == after_detached && fact.teardown_key() == teardown_key => {}
+            ResidentPageSlot::Live { generation, .. }
+                if *generation == after_detached.generation_for_authority() =>
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+            ResidentPageSlot::Detached { .. } => return Err(KernelStatus::OperationDenied),
+            _ => return Err(KernelStatus::StaleHandle),
+        }
+        Ok(page_slot.saturating_add(1))
+    }
+
     pub fn prepare_release(
         &self,
         page: vm::ResidentPageId,
@@ -8234,6 +8314,390 @@ mod tests {
                 gva: alias.base,
                 charge_owner: alias.charge_owner,
             })
+        );
+    }
+
+    #[test]
+    fn d130_reclaim_target_page_cursor_visits_alias_page_once_and_is_stable() {
+        let mut pages: ResidentPageAuthority<1, 3> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let view = stack_view();
+        let receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_4310_0000,
+            ResidentPageSource::FreshExclusiveUninitialized,
+            88,
+        )
+        .unwrap();
+        let (resolved, _) = pages
+            .register_backing(
+                receipt,
+                view.object,
+                view.object_page_base,
+                view.share,
+                view.security_scope,
+            )
+            .unwrap();
+        let page = resolved.resident_id();
+        let primary = mapping_record(
+            view,
+            752,
+            12,
+            STACK_BASE,
+            PAGE,
+            view.max_perms,
+            crate::lifecycle::MappingPopulation::DownwardStack {
+                committed_size: PAGE,
+            },
+        );
+        let alias = mapping_record(
+            view,
+            753,
+            13,
+            STACK_BASE + 2 * PAGE,
+            PAGE,
+            view.max_perms,
+            crate::lifecycle::MappingPopulation::FullyMapped,
+        );
+        let prepared = pages
+            .prepare_initial_install(resolved, space_id(), primary, primary.base)
+            .unwrap();
+        pages.commit_fault_install(prepared);
+        let prepared = pages
+            .prepare_initial_install(resolved, space_id(), alias, alias.base)
+            .unwrap();
+        pages.commit_fault_install(prepared);
+
+        let seed = reclaim_seed(space_id());
+        assert_eq!(
+            pages.next_reclaim_target_page(&seed, None).unwrap(),
+            Some(page)
+        );
+        assert_eq!(
+            pages.next_reclaim_target_page(&seed, Some(page)),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            pages.next_reclaim_target_page(&seed, None).unwrap(),
+            Some(page)
+        );
+    }
+
+    #[test]
+    fn d130_reclaim_target_page_cursor_advances_after_detach_commit() {
+        let mut pages: ResidentPageAuthority<2, 2> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let view = stack_view();
+        let first_receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_4320_0000,
+            ResidentPageSource::FreshExclusiveUninitialized,
+            89,
+        )
+        .unwrap();
+        let second_receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_4330_0000,
+            ResidentPageSource::FreshExclusiveUninitialized,
+            90,
+        )
+        .unwrap();
+        let (first_resolved, _) = pages
+            .register_backing(
+                first_receipt,
+                view.object,
+                view.object_page_base,
+                view.share,
+                view.security_scope,
+            )
+            .unwrap();
+        let (second_resolved, _) = pages
+            .register_backing(
+                second_receipt,
+                MemoryObjectId {
+                    slot: view.object.slot + 1,
+                    generation: view.object.generation,
+                },
+                view.object_page_base,
+                view.share,
+                view.security_scope,
+            )
+            .unwrap();
+        let first_page = first_resolved.resident_id();
+        let second_page = second_resolved.resident_id();
+        let first_record = mapping_record(
+            view,
+            754,
+            14,
+            STACK_BASE,
+            PAGE,
+            view.max_perms,
+            crate::lifecycle::MappingPopulation::DownwardStack {
+                committed_size: PAGE,
+            },
+        );
+        let mut second_view = view;
+        second_view.object = MemoryObjectId {
+            slot: view.object.slot + 1,
+            generation: view.object.generation,
+        };
+        let second_record = mapping_record(
+            second_view,
+            755,
+            15,
+            STACK_BASE + 2 * PAGE,
+            PAGE,
+            second_view.max_perms,
+            crate::lifecycle::MappingPopulation::DownwardStack {
+                committed_size: PAGE,
+            },
+        );
+        let prepared = pages
+            .prepare_initial_install(first_resolved, space_id(), first_record, first_record.base)
+            .unwrap();
+        pages.commit_fault_install(prepared);
+        let prepared = pages
+            .prepare_initial_install(
+                second_resolved,
+                space_id(),
+                second_record,
+                second_record.base,
+            )
+            .unwrap();
+        pages.commit_fault_install(prepared);
+
+        let seed = reclaim_seed(space_id());
+        assert_eq!(
+            pages.next_reclaim_target_page(&seed, None).unwrap(),
+            Some(first_page)
+        );
+        let (prepared, fact) = pages
+            .prepare_reclaim_target_detach(&seed, first_page)
+            .unwrap();
+        assert_eq!(fact.page(), first_page);
+        let ResidentDetachOutcome::RequiresScrub(detached) =
+            pages.commit_address_space_detach(prepared)
+        else {
+            panic!("zero-reference page must detach into scrub state");
+        };
+        assert_eq!(detached.page(), first_page);
+        assert_eq!(
+            pages
+                .next_reclaim_target_page(&seed, Some(first_page))
+                .unwrap(),
+            Some(second_page)
+        );
+        assert_eq!(
+            pages.next_reclaim_target_page(&seed, Some(second_page)),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    #[test]
+    fn d130_reclaim_target_page_cursor_skips_foreign_pages() {
+        let mut pages: ResidentPageAuthority<2, 2> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let view = stack_view();
+        let target_receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_4340_0000,
+            ResidentPageSource::FreshExclusiveUninitialized,
+            91,
+        )
+        .unwrap();
+        let foreign_receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_4350_0000,
+            ResidentPageSource::FreshExclusiveUninitialized,
+            92,
+        )
+        .unwrap();
+        let (target_resolved, _) = pages
+            .register_backing(
+                target_receipt,
+                view.object,
+                view.object_page_base,
+                view.share,
+                view.security_scope,
+            )
+            .unwrap();
+        let (foreign_resolved, _) = pages
+            .register_backing(
+                foreign_receipt,
+                MemoryObjectId {
+                    slot: view.object.slot + 1,
+                    generation: view.object.generation,
+                },
+                view.object_page_base,
+                view.share,
+                view.security_scope,
+            )
+            .unwrap();
+        let target_record = mapping_record(
+            view,
+            756,
+            16,
+            STACK_BASE,
+            PAGE,
+            view.max_perms,
+            crate::lifecycle::MappingPopulation::DownwardStack {
+                committed_size: PAGE,
+            },
+        );
+        let mut foreign_view = view;
+        foreign_view.object = MemoryObjectId {
+            slot: view.object.slot + 1,
+            generation: view.object.generation,
+        };
+        let foreign_record = mapping_record(
+            foreign_view,
+            757,
+            17,
+            STACK_BASE + 2 * PAGE,
+            PAGE,
+            foreign_view.max_perms,
+            crate::lifecycle::MappingPopulation::DownwardStack {
+                committed_size: PAGE,
+            },
+        );
+        let prepared = pages
+            .prepare_initial_install(
+                target_resolved,
+                space_id(),
+                target_record,
+                target_record.base,
+            )
+            .unwrap();
+        pages.commit_fault_install(prepared);
+        let foreign_space = AddressSpaceId::new(9, 1).unwrap();
+        let prepared = pages
+            .prepare_initial_install(
+                foreign_resolved,
+                foreign_space,
+                foreign_record,
+                foreign_record.base,
+            )
+            .unwrap();
+        pages.commit_fault_install(prepared);
+
+        let seed = reclaim_seed(space_id());
+        assert_eq!(
+            pages.next_reclaim_target_page(&seed, None).unwrap(),
+            Some(target_resolved.resident_id())
+        );
+        assert_eq!(
+            pages.next_reclaim_target_page(&seed, Some(target_resolved.resident_id())),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    #[test]
+    fn d130_reclaim_target_page_cursor_rejects_foreign_or_stale_previous_page() {
+        let mut pages: ResidentPageAuthority<2, 2> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let view = stack_view();
+        let target_receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_4360_0000,
+            ResidentPageSource::FreshExclusiveUninitialized,
+            93,
+        )
+        .unwrap();
+        let foreign_receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_4370_0000,
+            ResidentPageSource::FreshExclusiveUninitialized,
+            94,
+        )
+        .unwrap();
+        let (target_resolved, _) = pages
+            .register_backing(
+                target_receipt,
+                view.object,
+                view.object_page_base,
+                view.share,
+                view.security_scope,
+            )
+            .unwrap();
+        let (foreign_resolved, _) = pages
+            .register_backing(
+                foreign_receipt,
+                MemoryObjectId {
+                    slot: view.object.slot + 1,
+                    generation: view.object.generation,
+                },
+                view.object_page_base,
+                view.share,
+                view.security_scope,
+            )
+            .unwrap();
+        let target_record = mapping_record(
+            view,
+            758,
+            18,
+            STACK_BASE,
+            PAGE,
+            view.max_perms,
+            crate::lifecycle::MappingPopulation::DownwardStack {
+                committed_size: PAGE,
+            },
+        );
+        let mut foreign_view = view;
+        foreign_view.object = MemoryObjectId {
+            slot: view.object.slot + 1,
+            generation: view.object.generation,
+        };
+        let foreign_record = mapping_record(
+            foreign_view,
+            759,
+            19,
+            STACK_BASE + 2 * PAGE,
+            PAGE,
+            foreign_view.max_perms,
+            crate::lifecycle::MappingPopulation::DownwardStack {
+                committed_size: PAGE,
+            },
+        );
+        let prepared = pages
+            .prepare_initial_install(
+                target_resolved,
+                space_id(),
+                target_record,
+                target_record.base,
+            )
+            .unwrap();
+        pages.commit_fault_install(prepared);
+        let foreign_space = AddressSpaceId::new(9, 1).unwrap();
+        let prepared = pages
+            .prepare_initial_install(
+                foreign_resolved,
+                foreign_space,
+                foreign_record,
+                foreign_record.base,
+            )
+            .unwrap();
+        pages.commit_fault_install(prepared);
+
+        let seed = reclaim_seed(space_id());
+        assert_eq!(
+            pages.next_reclaim_target_page(&seed, Some(foreign_resolved.resident_id())),
+            Err(KernelStatus::OperationDenied)
+        );
+        let stale = vm::ResidentPageId::new(
+            target_resolved.resident_id().slot_for_authority(),
+            target_resolved.resident_id().generation_for_authority() + 1,
+        )
+        .unwrap();
+        assert_eq!(
+            pages.next_reclaim_target_page(&seed, Some(stale)),
+            Err(KernelStatus::StaleHandle)
         );
     }
 
