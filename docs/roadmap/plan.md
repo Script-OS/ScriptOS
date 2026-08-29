@@ -3899,6 +3899,19 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   mapping仍为`3,4`/`5`；RefCAS/Release dispatch仍返回`Unavailable`且root入口仍fail-before-Ready，因此revision
   变化不是生产可达性证据。下一切片先复用同一mutation-admission下降并闭合RefCAS的耐久
   NotFound/Conflict，再单独接desired claim/Object authorization与success Ref COW。
+- **Progress（2026-08-29，RefCAS durable terminal failures）**：production owner现复用唯一Receipt mutation
+  admission walker，并以typed RefCAS intent驱动当前Ref tree的authenticated match。Replay只校验Receipt中的exact
+  intent、generation与canonical terminal shape，不重读business tree；Stale直接返回`StaleOperation`；Fresh下只有
+  authenticated `NotFound`/`Conflict`进入Receipt-only generation，沿同一operation-neutral writer完成write-set、
+  transaction、两次Flush、inactive anchor与promotion，durable失败Receipt保持零result scalar。首次成功Write前的
+  provider失败恢复exact mounted owner，完整性漂移或未知设备效果仍fail-stop；所有分支都在普通返回前scrub
+  Receipt/Ref path scratch，可能线性移走owner的提交终结器还会显式断言mounted owner已恢复或完成promotion。
+  `Ready`仍丢弃两条path并以零写入返回`Unavailable`，因此本切片没有
+  提前接desired claim/Object authorization、success Ref COW、Release或Ready发布。raw-store-format 182项、
+  system-services 22项及formal host/cross/ELF/debt门通过；root入口仍fail-before-Ready，未可达代码被消除，
+  raw-store SYSTEM revision/image因此仍为
+  `0224120b45108401ee0f344b40dcde9c7988879264c5dcb62b01db20c55f22a2` / 581632 bytes，bulk/staging mapping仍为
+  `3,4`/`5`，不得把该结果表述为已发布服务。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
