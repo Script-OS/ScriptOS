@@ -182,6 +182,26 @@ BootSession、Receipt-only以及后续成功型business plan必须实现同一�
 一个泛型commit函数消费这个表面；禁止为不同operation复制Flush顺序、建立第二条anchor发布路径，或让trait
 本身持有Block endpoint。这样“先数据后事务、第一次Flush、再anchor、第二次Flush”只有一份生产实现。
 
+三类业务plan还各自提供同构的`recover_before_device_effect(self)`可信边界，而不把恢复权放进上述公共
+durable-generation trait。它只取回plan线性持有、尚未被磁盘效果取代的原`RawStoreAdmittedGeneration`；
+shared core和plan本身都无法观察外部Block I/O，所以这个方法与`promote_after_durable`一样不是自证authority，
+只能由正式raw-store root的唯一writer控制流调用。合法调用边严格限定为：本次plan创建后没有任何一笔Block
+`Write`返回typed `Success`，且第一笔write尝试返回provider明确保证尚未发布设备效果的`Cancelled`或
+`Unavailable`。`QueueExhausted`只能在原invocation absolute deadline内重试同一请求；kernel transport/delivery
+错误、malformed reply、`DeviceError`与`CompletionUnknown`都不能作为恢复证据。成功恢复后，root必须先把
+mounted空槽填回原owner，再清零Receipt/Object/Ref/Allocation authoring scratch，最后凭exact commit ticket把
+stream从`CommitPrepared`退回`Staging`并返回对应普通失败。这个方法不得出现在BootSession plan，也不得在
+任何成功Write、transaction写入、Flush或anchor写入之后调用；一旦首个Write成功，后续失败只能fail-stop，
+由下一次mount选择最后durable anchor并清理未引用尾部。裸`into_admitted_generation`、可复制rollback token或
+把“尚未发生设备效果”作为调用方布尔参数传入都会扩大伪造面，禁止采用。
+
+运行时对author/layout/complete-plan失败的分类也必须闭合：只有在所有输入都来自同一authenticated owner、
+typed authorization和core派生的next cursor以后，由placement返回的`InvalidAllocationCursor`表示本代没有足够
+committed data slot，可以在零I/O下清scratch、恢复owner与ticket并返回`ResourceExhausted`。`CapacityOverflow`、
+`TreeWalkCapacity`、`AllocationWrongState`、generation/root/digest/identity/layout不一致以及所有其他
+`RawStoreFormatError`都表示实现或mounted closure漂移；即使typed planning failure能机械归还owner，也必须先
+把owner放回唯一mounted空槽并显式scrub，再fail-stop，不能把它们降格成容量不足或普通重试。
+
 domain charge与anchor中的physical charged bytes是两本账。前者按该domain持有的distinct object claim计算：
 `record_pages * 4096`，包含一个header页和至少一个payload页；同一domain重复put同一object不重复计费，另一
 domain命中全局去重仍须建立自己的claim并承担同样logical charge。Ref tree内部claim key使用
@@ -552,10 +572,12 @@ drift，不能用新的admission覆盖。由此Receipt path不会在payload冻�
 Object/claim四态授权，且马上要调用会消费generation owner的plan API时，才允许一次
 `Some -> None`。这个None只能存在于同一单线程invocation的短事务内：pre-I/O planning的明确
 容量失败必须从typed planning failure取回原owner，先做`None -> Some(original)`，再凭exact
-ticket把stream退回Staging；第二次Flush成功后则只能用`promote_after_durable`得到新owner并填回
-空槽。任何其他路径观察到None、试图覆写Some、丢失planning failure中的owner，或在第一次Block
-Write之后还原旧owner，都是authority损坏并必须fail-stop。不允许通过clone/copy、重挂载或第二个
-mount owner绕过这个线性边界。
+ticket把stream退回Staging；完整plan已经成功形成、但第一笔Block Write收到上述typed no-effect终态时，
+则只能消费plan的`recover_before_device_effect`取回同一个original owner，并按同样顺序恢复空槽、清scratch、
+resume ticket；第二次Flush成功后只能用`promote_after_durable`得到新owner并填回空槽。任何其他路径观察到
+None、试图覆写Some、丢失planning failure或pre-effect recovery中的owner，或在第一次成功Block Write之后
+还原旧owner，都是authority损坏并必须fail-stop。不允许通过clone/copy、重挂载或第二个mount owner绕过这个
+线性边界。
 
 Commit也不能复用上述64 KiB transfer scratch。最宽的`absent Object + absent claim`Fresh路径需要
 同时保留Receipt、Object和claim三条各8页的authenticated root-to-leaf path，以及Receipt、Object和
@@ -573,8 +595,8 @@ local-window observation；只有稳定snapshot才交给stream owner。`offset =
 `offset + length <= accepted_prefix`时只与已经staged的同范围逐字比较，相等返回当前prefix，不相等拒绝；
 部分覆盖prefix或跳跃写入一律拒绝。这样chunk边界无需进入durable digest，也不需要无界retry journal。
 arena slot在首次占用、Abort、durable promotion和owner drop时完整清零；CommitPrepared之后禁止Chunk/Abort，
-只有尚未开始任何Block Write的planning失败可以凭exact commit ticket退回Staging。第一次Write之后出现未知
-设备效果仍按全服务fail-stop处理，不能借stream状态伪造可重试。
+只有typed planning failure或完整plan在首个成功Write前取得的上述no-effect recovery，才可以凭exact commit
+ticket退回Staging。第一次成功Write之后出现任何失败仍按全服务fail-stop处理，不能借stream状态伪造可重试。
 
 Chunk snapshot复用上述64 KiB transfer scratch，而不是直接把caller GVA交给stream table。provider先用原
 baseline fact终查，复制后再以同一deadline取得fresh observation并消费bound fact做第二次全等核对；第二次
