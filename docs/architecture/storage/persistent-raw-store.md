@@ -801,6 +801,23 @@ success、推进内存root或复用旧segment。write completion、host cache、
 换inactive anchor、重算operation id或用RAM backend继续。Commit回复丢失后，相同request从receipt tree
 返回同一结果，不执行第二次写。
 
+运行期只允许一条operation-neutral durable-generation executor。它只接收已经完整闭合的generation plan、
+原Invocation absolute deadline以及由具体operation持有的不透明completion context；它只负责严格重放
+ordered write set、写transaction、第一次Flush、写inactive anchor、第二次Flush，并在零设备效果的typed
+终态从plan取回原admitted-generation owner，或在第二次Flush成功后从promotion得到新owner。executor不得理解
+ObjectPut ticket/disposition、RefCAS expected/desired、ObjectRelease charge，也不得接收游离的generation、
+provider result word或request字段。pre-effect普通失败只能返回恢复后的exact owner与原样context；durable成功
+只能从promoted owner读取generation并连同原样context交给operation-specific finalizer。ObjectPut finalizer据此
+完成stream ticket，RefCAS/ObjectRelease finalizer则只解释各自typed terminal；任何路径都不得复制第二套
+Write/Flush/anchor控制流。
+
+持久Receipt的重放同样留在shared语义核心。运行期必须把authenticated Receipt与该request派生的exact typed
+mutation intent、current anchor generation及committed-capacity边界一起交给canonical replay validator；validator
+逐项核对domain、operation id、operation kind、request digest、非未来的anchor generation、provider status和terminal result shape后，
+才返回operation-bound reply。RefCAS success要求`result0 == result1 == anchor_generation`，ObjectRelease success
+要求`result0 == anchor_generation`且charge按页对齐并不超过committed capacity；NotFound/Conflict必须是零result
+failure。生产runtime不得直接读取两个result word再拼装回复，也不得因重放而重新读取business tree。
+
 business request digest统一绑定store id、base domain、transaction operation、domain内operation id及完整
 规范化语义字段：ObjectPut绑定expected object id和total bytes；RefCAS绑定ref key、expected object/
 sequence与desired object；ObjectRelease绑定object id。chunk边界和Buffer handle不进入ObjectPut digest，
