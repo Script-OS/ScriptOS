@@ -3885,6 +3885,20 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   尚未接入，所以全部runtime commit helper仍不进入最终root镜像。formal host/cross/ELF/debt门与shared 181项测试
   通过、独立对抗审计无P0/P1；raw-store SYSTEM revision/image保持
   `bb16e694ed0d788a04844b87e78df2348c16ffb4c340ef937a78f8b746559163` / 581632 bytes。
+- **Decision / Progress（2026-08-29，operation-neutral runtime executor与direct Receipt replay）**：唯一
+  runtime durable-generation executor不再携带ObjectPut专属ticket/disposition字段；它现只消费完整plan、原
+  deadline与不透明operation-local context，零设备效果时从plan恢复exact mounted owner并原样返回context，
+  第二次Flush成功后则只从promoted owner读取generation。三条ObjectPut路径仍由各自helper绑定
+  `(ticket, New|Deduplicated)`，统一finalizer只在writer返回后解释该context；没有复制第二条Write/Flush/anchor
+  控制流，也没有让caller提交generation或result scalar。shared reply core同时新增RefCAS与ObjectRelease两条
+  typed Receipt replay validator：它们核对exact mutation identity、拒绝未来generation，只接受Success或耐久
+  NotFound/Conflict的canonical result shape；失败reply保持零scalar且不重读business tree。默认不启用
+  raw-store-format的shared build、raw-store-format 182项测试、system-services 22项及formal host/cross/ELF/debt
+  门全部通过。公开shared语义表面的变化使raw-store SYSTEM revision更新为
+  `0224120b45108401ee0f344b40dcde9c7988879264c5dcb62b01db20c55f22a2`，image仍为581632 bytes、bulk/staging
+  mapping仍为`3,4`/`5`；RefCAS/Release dispatch仍返回`Unavailable`且root入口仍fail-before-Ready，因此revision
+  变化不是生产可达性证据。下一切片先复用同一mutation-admission下降并闭合RefCAS的耐久
+  NotFound/Conflict，再单独接desired claim/Object authorization与success Ref COW。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

@@ -17,8 +17,9 @@ use crate::raw_store::{
 #[cfg(feature = "raw-store-format")]
 use crate::raw_store::{
     RawStoreFormatError, RawStoreFreshObjectPutStream, RawStoreMutationAdmission,
-    RawStoreMutationIntent, RawStoreObjectPutIntent, RawStoreReceiptCowPath, RawStoreRefCasIntent,
-    RawStoreTransactionOperation, RawStoreVerifiedObjectPutPayload, RawStoreWalkedReceiptEntry,
+    RawStoreMutationIntent, RawStoreObjectPutIntent, RawStoreObjectReleaseIntent,
+    RawStoreReceiptCowPath, RawStoreRefCasIntent, RawStoreTransactionOperation,
+    RawStoreVerifiedObjectPutPayload, RawStoreWalkedReceiptEntry,
 };
 
 pub const RAW_STORE_SERVICE_INTERFACE_ID: [u64; 2] = [0x534f_5352_4157_5354, 0x0000_0000_0000_0001];
@@ -1581,6 +1582,96 @@ impl RawStoreServiceReply {
                 RAW_STORE_OPERATION_RELEASE_OBJECT,
                 [anchor_generation, domain_charged_bytes],
             ))
+        }
+    }
+
+    /// Replays a durable RefCAS receipt without consulting the business tree.
+    #[cfg(feature = "raw-store-format")]
+    pub fn replay_ref_cas(
+        intent: RawStoreRefCasIntent,
+        receipt: RawStoreWalkedReceiptEntry,
+        current_anchor_generation: u64,
+    ) -> Option<Self> {
+        let mutation = intent.mutation_intent();
+        let generation = receipt.anchor_generation();
+        if receipt.domain_id() != intent.domain().raw()
+            || receipt.operation_id() != mutation.operation_id()
+            || receipt.request_digest() != mutation.request_digest()
+            || receipt.operation() != RawStoreTransactionOperation::RefCompareExchange
+            || generation == 0
+            || generation == u64::MAX
+            || current_anchor_generation == 0
+            || current_anchor_generation == u64::MAX
+            || generation > current_anchor_generation
+        {
+            return None;
+        }
+        let status = RawStoreProviderStatus::from_raw(receipt.provider_status())?;
+        match status {
+            RawStoreProviderStatus::Success => {
+                if receipt.result0() != generation
+                    || receipt.result1() != generation
+                    || generation <= intent.expected_ref_sequence()
+                {
+                    None
+                } else {
+                    Self::ref_compared_exchange(generation, generation)
+                }
+            }
+            RawStoreProviderStatus::NotFound | RawStoreProviderStatus::Conflict => {
+                if receipt.result0() != 0 || receipt.result1() != 0 {
+                    None
+                } else {
+                    Self::failure(RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF, status)
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Replays a durable object-release receipt without consulting the business tree.
+    #[cfg(feature = "raw-store-format")]
+    pub fn replay_object_release(
+        intent: RawStoreObjectReleaseIntent,
+        receipt: RawStoreWalkedReceiptEntry,
+        committed_capacity: u64,
+        current_anchor_generation: u64,
+    ) -> Option<Self> {
+        let mutation = intent.mutation_intent();
+        let generation = receipt.anchor_generation();
+        if receipt.domain_id() != intent.domain().raw()
+            || receipt.operation_id() != mutation.operation_id()
+            || receipt.request_digest() != mutation.request_digest()
+            || receipt.operation() != RawStoreTransactionOperation::ObjectRelease
+            || generation == 0
+            || generation == u64::MAX
+            || current_anchor_generation == 0
+            || current_anchor_generation == u64::MAX
+            || generation > current_anchor_generation
+        {
+            return None;
+        }
+        let status = RawStoreProviderStatus::from_raw(receipt.provider_status())?;
+        match status {
+            RawStoreProviderStatus::Success => {
+                let charged = receipt.result1();
+                if receipt.result0() != generation
+                    || charged % RAW_STORE_PAGE_BYTES as u64 != 0
+                    || charged > committed_capacity
+                {
+                    None
+                } else {
+                    Self::object_released(generation, charged)
+                }
+            }
+            RawStoreProviderStatus::NotFound | RawStoreProviderStatus::Conflict => {
+                if receipt.result0() != 0 || receipt.result1() != 0 {
+                    None
+                } else {
+                    Self::failure(RAW_STORE_OPERATION_RELEASE_OBJECT, status)
+                }
+            }
+            _ => None,
         }
     }
 
@@ -3248,5 +3339,190 @@ mod tests {
         let mut malformed_ref = ref_bytes;
         malformed_ref[12] = 1;
         assert_eq!(RawStoreRefObservation::from_le_bytes(malformed_ref), None);
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn direct_receipt_replay_is_strict_and_scalar_free_on_failures() {
+        let store = [0x31; 32];
+        let domain = RawStoreDomainId::new(7).unwrap();
+        let ref_intent =
+            RawStoreRefCasIntent::new(store, domain, 9, [1; 32], [2; 32], 4, [3; 32]).unwrap();
+        let ref_receipt = |status, a, b, generation| {
+            RawStoreWalkedReceiptEntry::for_test(
+                ref_intent.mutation_intent(),
+                status,
+                a,
+                b,
+                generation,
+            )
+        };
+        assert!(
+            RawStoreServiceReply::replay_ref_cas(ref_intent, ref_receipt(0, 8, 8, 8), 8).is_some()
+        );
+        for status in [
+            RawStoreProviderStatus::NotFound as u32,
+            RawStoreProviderStatus::Conflict as u32,
+        ] {
+            let replay =
+                RawStoreServiceReply::replay_ref_cas(ref_intent, ref_receipt(status, 0, 0, 8), 8)
+                    .unwrap();
+            assert_eq!(replay.operation, RAW_STORE_OPERATION_COMPARE_EXCHANGE_REF);
+            assert_eq!(
+                replay.status,
+                RawStoreProviderStatus::from_raw(status).unwrap()
+            );
+            assert_eq!(replay.inline_words, [0, 0]);
+            assert!(RawStoreServiceReply::replay_ref_cas(
+                ref_intent,
+                ref_receipt(status, 1, 0, 8),
+                8
+            )
+            .is_none());
+        }
+        assert!(
+            RawStoreServiceReply::replay_ref_cas(ref_intent, ref_receipt(0, 7, 8, 8), 8).is_none()
+        );
+        assert!(
+            RawStoreServiceReply::replay_ref_cas(ref_intent, ref_receipt(0, 4, 4, 4), 8).is_none()
+        );
+        assert!(
+            RawStoreServiceReply::replay_ref_cas(ref_intent, ref_receipt(0, 9, 9, 9), 8).is_none()
+        );
+        assert!(RawStoreServiceReply::replay_ref_cas(
+            ref_intent,
+            ref_receipt(RawStoreProviderStatus::InvalidRequest as u32, 0, 0, 8),
+            8
+        )
+        .is_none());
+        let wrong =
+            RawStoreRefCasIntent::new(store, domain, 10, [1; 32], [2; 32], 4, [3; 32]).unwrap();
+        assert!(RawStoreServiceReply::replay_ref_cas(wrong, ref_receipt(0, 8, 8, 8), 8).is_none());
+        let other_domain = RawStoreRefCasIntent::new(
+            store,
+            RawStoreDomainId::new(8).unwrap(),
+            9,
+            [1; 32],
+            [2; 32],
+            4,
+            [3; 32],
+        )
+        .unwrap();
+        assert!(
+            RawStoreServiceReply::replay_ref_cas(other_domain, ref_receipt(0, 8, 8, 8), 8)
+                .is_none()
+        );
+        let digest_drift =
+            RawStoreRefCasIntent::new(store, domain, 9, [4; 32], [2; 32], 4, [3; 32]).unwrap();
+        assert!(
+            RawStoreServiceReply::replay_ref_cas(digest_drift, ref_receipt(0, 8, 8, 8), 8)
+                .is_none()
+        );
+        let release_probe = RawStoreObjectReleaseIntent::new(store, domain, 9, [9; 32]).unwrap();
+        let release_receipt =
+            RawStoreWalkedReceiptEntry::for_test(release_probe.mutation_intent(), 0, 8, 4096, 8);
+        assert!(RawStoreServiceReply::replay_ref_cas(ref_intent, release_receipt, 8).is_none());
+        assert!(
+            RawStoreServiceReply::replay_ref_cas(ref_intent, ref_receipt(0, 8, 8, 8), 0).is_none()
+        );
+
+        let release = RawStoreObjectReleaseIntent::new(store, domain, 11, [9; 32]).unwrap();
+        let receipt = |status, a, b, generation| {
+            RawStoreWalkedReceiptEntry::for_test(
+                release.mutation_intent(),
+                status,
+                a,
+                b,
+                generation,
+            )
+        };
+        assert!(RawStoreServiceReply::replay_object_release(
+            release,
+            receipt(0, 8, 4096, 8),
+            8192,
+            8
+        )
+        .is_some());
+        assert!(RawStoreServiceReply::replay_object_release(
+            release,
+            receipt(0, 7, 4096, 8),
+            8192,
+            8
+        )
+        .is_none());
+        let release_domain =
+            RawStoreObjectReleaseIntent::new(store, RawStoreDomainId::new(8).unwrap(), 11, [9; 32])
+                .unwrap();
+        assert!(RawStoreServiceReply::replay_object_release(
+            release_domain,
+            receipt(0, 8, 4096, 8),
+            8192,
+            8
+        )
+        .is_none());
+        let release_digest = RawStoreObjectReleaseIntent::new(store, domain, 11, [8; 32]).unwrap();
+        assert!(RawStoreServiceReply::replay_object_release(
+            release_digest,
+            receipt(0, 8, 4096, 8),
+            8192,
+            8
+        )
+        .is_none());
+        let release_wrong_op =
+            RawStoreWalkedReceiptEntry::for_test(ref_intent.mutation_intent(), 0, 8, 4096, 8);
+        assert!(
+            RawStoreServiceReply::replay_object_release(release, release_wrong_op, 8192, 8)
+                .is_none()
+        );
+        assert!(RawStoreServiceReply::replay_object_release(
+            release,
+            receipt(0, 8, 4096, 8),
+            8192,
+            u64::MAX
+        )
+        .is_none());
+        for status in [
+            RawStoreProviderStatus::NotFound as u32,
+            RawStoreProviderStatus::Conflict as u32,
+        ] {
+            let replay = RawStoreServiceReply::replay_object_release(
+                release,
+                receipt(status, 0, 0, 8),
+                8192,
+                8,
+            )
+            .unwrap();
+            assert_eq!(replay.operation, RAW_STORE_OPERATION_RELEASE_OBJECT);
+            assert_eq!(
+                replay.status,
+                RawStoreProviderStatus::from_raw(status).unwrap()
+            );
+            assert_eq!(replay.inline_words, [0, 0]);
+            assert!(RawStoreServiceReply::replay_object_release(
+                release,
+                receipt(status, 1, 0, 8),
+                8192,
+                8
+            )
+            .is_none());
+        }
+        assert!(
+            RawStoreServiceReply::replay_object_release(release, receipt(0, 8, 1, 8), 8192, 8)
+                .is_none()
+        );
+        assert!(RawStoreServiceReply::replay_object_release(
+            release,
+            receipt(0, 8, 12288, 8),
+            8192,
+            8
+        )
+        .is_none());
+        assert!(RawStoreServiceReply::replay_object_release(
+            release,
+            receipt(0, 8, 4096, 9),
+            8192,
+            8
+        )
+        .is_none());
     }
 }

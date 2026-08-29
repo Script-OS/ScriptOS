@@ -821,14 +821,13 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
 
     fn finish_object_put_commit(
         &mut self,
-        outcome: RawStoreCommitOutcome,
+        outcome: RawStoreCommitOutcome<(RawStoreObjectPutCommitTicket, RawStoreCommitDisposition)>,
     ) -> Result<RawStoreServiceReply, RawStoreProviderStatus> {
         self.mutation_scratch.scrub();
         match outcome {
             RawStoreCommitOutcome::Durable {
                 generation,
-                disposition,
-                ticket,
+                context: (ticket, disposition),
             } => {
                 let observation = self
                     .streams
@@ -846,7 +845,10 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                     _ => fail_after_ready(),
                 }
             }
-            RawStoreCommitOutcome::Provider { status, ticket } => {
+            RawStoreCommitOutcome::Provider {
+                status,
+                context: (ticket, _),
+            } => {
                 self.streams
                     .resume_before_io(ticket)
                     .unwrap_or_else(|_| fail_after_ready());
@@ -1147,7 +1149,7 @@ fn commit_new_object_put<
     receipt_pages: &'receipt mut [RawStoreReceiptAuthoringPage],
     object_pages: &'object_pages mut [RawStoreObjectAuthoringPage],
     ref_pages: &'ref_pages mut [RawStoreRefAuthoringPage],
-) -> RawStoreCommitOutcome {
+) -> RawStoreCommitOutcome<(RawStoreObjectPutCommitTicket, RawStoreCommitDisposition)> {
     let shape = match receipt_path.plan_terminal(RawStoreMutationTerminal::ObjectPutNew) {
         Ok(shape) => shape,
         Err(_) => {
@@ -1168,7 +1170,7 @@ fn commit_new_object_put<
             drop(authorized);
             return RawStoreCommitOutcome::Provider {
                 status: RawStoreProviderStatus::ResourceExhausted,
-                ticket,
+                context: (ticket, RawStoreCommitDisposition::New),
             };
         }
         Err(_) => {
@@ -1183,7 +1185,7 @@ fn commit_new_object_put<
             allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
             return RawStoreCommitOutcome::Provider {
                 status: RawStoreProviderStatus::ResourceExhausted,
-                ticket,
+                context: (ticket, RawStoreCommitDisposition::New),
             };
         }
         Err(_) => {
@@ -1205,7 +1207,7 @@ fn commit_new_object_put<
                 allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
                 return RawStoreCommitOutcome::Provider {
                     status: RawStoreProviderStatus::ResourceExhausted,
-                    ticket,
+                    context: (ticket, RawStoreCommitDisposition::New),
                 };
             }
             Err(_) => {
@@ -1226,7 +1228,7 @@ fn commit_new_object_put<
             allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
             return RawStoreCommitOutcome::Provider {
                 status: RawStoreProviderStatus::ResourceExhausted,
-                ticket,
+                context: (ticket, RawStoreCommitDisposition::New),
             };
         }
         Err(_) => {
@@ -1254,7 +1256,7 @@ fn commit_new_object_put<
             return if error == RawStoreFormatError::InvalidAllocationCursor {
                 RawStoreCommitOutcome::Provider {
                     status: RawStoreProviderStatus::ResourceExhausted,
-                    ticket,
+                    context: (ticket, RawStoreCommitDisposition::New),
                 }
             } else {
                 RawStoreCommitOutcome::Fatal
@@ -1265,8 +1267,7 @@ fn commit_new_object_put<
         geometry,
         write_buffer,
         plan,
-        RawStoreCommitDisposition::New,
-        ticket,
+        (ticket, RawStoreCommitDisposition::New),
         deadline,
         mounted_slot,
         |plan| plan.recover_before_device_effect(),
@@ -1287,7 +1288,7 @@ fn commit_existing_claim_fields<'ledger, 'pages, 'path, 'receipt>(
     deadline: AbsoluteDeadline,
     allocation: &'receipt mut [RawStoreAllocationAuthoringPage],
     receipt_pages: &'receipt mut [RawStoreReceiptAuthoringPage],
-) -> RawStoreCommitOutcome {
+) -> RawStoreCommitOutcome<(RawStoreObjectPutCommitTicket, RawStoreCommitDisposition)> {
     let shape = match receipt_path.plan_terminal(RawStoreMutationTerminal::ObjectPutDeduplicated) {
         Ok(shape) => shape,
         Err(_) => {
@@ -1309,7 +1310,7 @@ fn commit_existing_claim_fields<'ledger, 'pages, 'path, 'receipt>(
                 drop(authorized);
                 return RawStoreCommitOutcome::Provider {
                     status: RawStoreProviderStatus::ResourceExhausted,
-                    ticket,
+                    context: (ticket, RawStoreCommitDisposition::Deduplicated),
                 };
             }
             Err(_) => {
@@ -1341,7 +1342,7 @@ fn commit_existing_claim_fields<'ledger, 'pages, 'path, 'receipt>(
             if error == RawStoreFormatError::InvalidAllocationCursor {
                 return RawStoreCommitOutcome::Provider {
                     status: RawStoreProviderStatus::ResourceExhausted,
-                    ticket,
+                    context: (ticket, RawStoreCommitDisposition::Deduplicated),
                 };
             }
             return RawStoreCommitOutcome::Fatal;
@@ -1352,8 +1353,7 @@ fn commit_existing_claim_fields<'ledger, 'pages, 'path, 'receipt>(
         geometry,
         write_buffer,
         plan,
-        RawStoreCommitDisposition::Deduplicated,
-        ticket,
+        (ticket, RawStoreCommitDisposition::Deduplicated),
         deadline,
         mounted_slot,
         |plan| plan.recover_before_device_effect(),
@@ -1364,17 +1364,16 @@ fn commit_existing_claim_fields<'ledger, 'pages, 'path, 'receipt>(
 }
 
 #[cfg(target_os = "scriptos")]
-fn commit_runtime_generation_plan<'ledger, P, R, M>(
+fn commit_runtime_generation_plan<'ledger, P, C, R, M>(
     geometry: RawStoreGeometry,
     write_buffer: RawHandle,
     plan: P,
-    disposition: RawStoreCommitDisposition,
-    ticket: RawStoreObjectPutCommitTicket,
+    context: C,
     deadline: AbsoluteDeadline,
     mounted_slot: &mut Option<RawStoreAdmittedGeneration<'ledger>>,
     recover: R,
     promote: M,
-) -> RawStoreCommitOutcome
+) -> RawStoreCommitOutcome<C>
 where
     P: RawStoreDurableGenerationPlan,
     R: FnOnce(P) -> RawStoreAdmittedGeneration<'ledger>,
@@ -1394,7 +1393,7 @@ where
                 return RawStoreCommitOutcome::Fatal;
             }
             *mounted_slot = Some(mounted);
-            return RawStoreCommitOutcome::Provider { status, ticket };
+            return RawStoreCommitOutcome::Provider { status, context };
         }
         Err(RawStoreGenerationError::Fatal) => {
             drop(plan);
@@ -1413,8 +1412,7 @@ where
     *mounted_slot = Some(mounted);
     RawStoreCommitOutcome::Durable {
         generation,
-        disposition,
-        ticket,
+        context,
     }
 }
 
@@ -1431,7 +1429,7 @@ fn commit_existing_claim_insert<'ledger, 'pages, 'path, 'receipt, 'ref_pages>(
     allocation: &'receipt mut [RawStoreAllocationAuthoringPage],
     receipt_pages: &'receipt mut [RawStoreReceiptAuthoringPage],
     ref_pages: &'ref_pages mut [RawStoreRefAuthoringPage],
-) -> RawStoreCommitOutcome {
+) -> RawStoreCommitOutcome<(RawStoreObjectPutCommitTicket, RawStoreCommitDisposition)> {
     let shape = match receipt_path.plan_terminal(RawStoreMutationTerminal::ObjectPutDeduplicated) {
         Ok(shape) => shape,
         Err(_) => {
@@ -1450,7 +1448,7 @@ fn commit_existing_claim_insert<'ledger, 'pages, 'path, 'receipt, 'ref_pages>(
             allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
             return RawStoreCommitOutcome::Provider {
                 status: RawStoreProviderStatus::ResourceExhausted,
-                ticket,
+                context: (ticket, RawStoreCommitDisposition::Deduplicated),
             };
         }
         Err(_) => {
@@ -1476,7 +1474,7 @@ fn commit_existing_claim_insert<'ledger, 'pages, 'path, 'receipt, 'ref_pages>(
             allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
             return RawStoreCommitOutcome::Provider {
                 status: RawStoreProviderStatus::ResourceExhausted,
-                ticket,
+                context: (ticket, RawStoreCommitDisposition::Deduplicated),
             };
         }
         Err(_) => {
@@ -1504,7 +1502,7 @@ fn commit_existing_claim_insert<'ledger, 'pages, 'path, 'receipt, 'ref_pages>(
             return if error == RawStoreFormatError::InvalidAllocationCursor {
                 RawStoreCommitOutcome::Provider {
                     status: RawStoreProviderStatus::ResourceExhausted,
-                    ticket,
+                    context: (ticket, RawStoreCommitDisposition::Deduplicated),
                 }
             } else {
                 RawStoreCommitOutcome::Fatal
@@ -1515,8 +1513,7 @@ fn commit_existing_claim_insert<'ledger, 'pages, 'path, 'receipt, 'ref_pages>(
         geometry,
         write_buffer,
         plan,
-        RawStoreCommitDisposition::Deduplicated,
-        ticket,
+        (ticket, RawStoreCommitDisposition::Deduplicated),
         deadline,
         mounted_slot,
         |plan| plan.recover_before_device_effect(),
@@ -1927,15 +1924,14 @@ enum RawStoreGenerationError {
 }
 
 #[cfg(target_os = "scriptos")]
-enum RawStoreCommitOutcome {
+enum RawStoreCommitOutcome<C> {
     Durable {
         generation: u64,
-        disposition: RawStoreCommitDisposition,
-        ticket: RawStoreObjectPutCommitTicket,
+        context: C,
     },
     Provider {
         status: RawStoreProviderStatus,
-        ticket: RawStoreObjectPutCommitTicket,
+        context: C,
     },
     Fatal,
 }
