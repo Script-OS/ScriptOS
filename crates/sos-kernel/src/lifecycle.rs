@@ -60,7 +60,8 @@ use crate::device::{
 };
 use crate::fault::{
     PagerBinding, PreparedResidentBulkPublication, PreparedResidentBulkReturn,
-    ResidentPageAuthority,
+    ResidentDetachDispositionKind, ResidentPageAuthority, ResidentReclaimAttachmentObservation,
+    ResidentReclaimPageObservation, ResidentReclaimSite,
 };
 use crate::ipc_core::{
     IpcAuthority, IpcReclaimReceipt, PreparedCallerInvocation, ReplyCommit, ReplyRequest,
@@ -798,6 +799,21 @@ impl PreparedAddressSpaceReclaimVmSeed {
             resident_vm_leaf_count: 1,
         }
     }
+}
+
+/// Effect-free D130 detach plan for the currently closed zero-reference subset. It is minted only
+/// after lifecycle/VM leaves and concrete resident attachments have been proven equal in both
+/// directions. This is not an AddressSpace reclaim receipt: no PTE, attachment, backing, root or
+/// ASID has changed yet. Retained-shared pages remain fail-closed until the foreign-owner proof is
+/// added to the same prepare gate.
+#[must_use = "prepared address-space reclaim must be consumed by the same mutation gate"]
+pub(crate) struct PreparedAddressSpaceReclaim {
+    seed: PreparedAddressSpaceReclaimVmSeed,
+    page_set_digest: [u8; 32],
+    prepare_digest: [u8; 32],
+    leaf_count: u32,
+    unique_page_count: u32,
+    scrub_page_count: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -13000,6 +13016,214 @@ impl<
         })
     }
 
+    fn prepare_reclaim_address_space<
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        resident: &ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    ) -> Result<PreparedAddressSpaceReclaim, KernelStatus> {
+        let seed = self.prepare_reclaim_address_space_vm_seed(process, exit, resident)?;
+        let layout = self.reclaim_layout_for_vm_seed(&seed)?;
+
+        let mut leaf_hasher = begin_reclaim_leaf_set_digest(&seed);
+        let mut forward_leaf_count = 0u32;
+        let mut forward_error = None;
+        self.vm
+            .for_each_4k_leaf_resident(seed.root, &mut |gva, perms, page| {
+                if forward_error.is_some() {
+                    return Ok(());
+                }
+                let checked = (|| {
+                    let record = reclaim_mapping_for_gva(&layout, gva)?;
+                    if perms != mapping_page_perms(&record) {
+                        return Err(KernelStatus::OperationDenied);
+                    }
+                    let observation = resident.inspect_reclaim_site(
+                        &seed,
+                        ResidentReclaimSite {
+                            page,
+                            address_space: seed.address_space,
+                            record,
+                            gva,
+                            perms,
+                        },
+                        &mut |_| Err(KernelStatus::OperationDenied),
+                    )?;
+                    if observation.disposition != ResidentDetachDispositionKind::RequiresScrub
+                        || observation.remaining_attachment_count != 0
+                    {
+                        return Err(KernelStatus::OperationDenied);
+                    }
+                    forward_leaf_count = forward_leaf_count
+                        .checked_add(1)
+                        .ok_or(KernelStatus::ResourceExhausted)?;
+                    hash_reclaim_leaf(&mut leaf_hasher, gva, perms, record, observation);
+                    Ok(())
+                })();
+                if let Err(error) = checked {
+                    forward_error = Some(error);
+                }
+                Ok(())
+            })
+            .map_err(vm_status)?;
+        if let Some(error) = forward_error {
+            return Err(error);
+        }
+        if forward_leaf_count != seed.resident_vm_leaf_count {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let leaf_set_digest = *leaf_hasher.finalize().as_bytes();
+        if leaf_set_digest == [0; 32] {
+            return Err(KernelStatus::OperationDenied);
+        }
+
+        let mut resident_hasher = begin_reclaim_resident_set_digest(&seed);
+        let mut reverse_attachment_count = 0u32;
+        let mut unique_page_count = 0u32;
+        let mut previous_page = None;
+        resident.for_each_reclaim_target_attachment(&seed, &mut |attachment| {
+            reverse_attachment_count = reverse_attachment_count
+                .checked_add(1)
+                .ok_or(KernelStatus::ResourceExhausted)?;
+            if attachment.address_space != seed.address_space {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let page = self
+                .vm
+                .query_resident(seed.root, attachment.gva)
+                .map_err(vm_status)?
+                .ok_or(KernelStatus::OperationDenied)?;
+            let perms = self
+                .vm
+                .query_perms(seed.root, attachment.gva)
+                .map_err(vm_status)?
+                .ok_or(KernelStatus::OperationDenied)?;
+            if page != attachment.page {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let record = reclaim_mapping_for_gva(&layout, attachment.gva)?;
+            if perms != mapping_page_perms(&record)
+                || record.id != attachment.mapping
+                || record.generation != attachment.mapping_epoch
+                || record.charge_owner != attachment.charge_owner
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let observation = resident.inspect_reclaim_site(
+                &seed,
+                ResidentReclaimSite {
+                    page,
+                    address_space: seed.address_space,
+                    record,
+                    gva: attachment.gva,
+                    perms,
+                },
+                &mut |_| Err(KernelStatus::OperationDenied),
+            )?;
+            if observation.disposition != ResidentDetachDispositionKind::RequiresScrub
+                || observation.remaining_attachment_count != 0
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+            hash_reclaim_attachment(&mut resident_hasher, attachment);
+            if previous_page != Some(page) {
+                unique_page_count = unique_page_count
+                    .checked_add(1)
+                    .ok_or(KernelStatus::ResourceExhausted)?;
+                hash_reclaim_page(&mut resident_hasher, observation);
+                previous_page = Some(page);
+            }
+            Ok(())
+        })?;
+        // Forward inspection proves a unique exact target attachment for every distinct VM GVA;
+        // the reverse count therefore closes the bijection without a probabilistic multiset hash.
+        if reverse_attachment_count != forward_leaf_count {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let resident_set_digest = *resident_hasher.finalize().as_bytes();
+        if resident_set_digest == [0; 32] {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let page_set_digest = reclaim_page_set_digest(
+            &seed,
+            leaf_set_digest,
+            resident_set_digest,
+            forward_leaf_count,
+            unique_page_count,
+        );
+        let root_gpa = self.vm.root_gpa(seed.root).map_err(vm_status)?;
+        let prepare_digest = reclaim_prepare_digest(
+            &seed,
+            root_gpa,
+            page_set_digest,
+            forward_leaf_count,
+            unique_page_count,
+            unique_page_count,
+            0,
+        );
+        if page_set_digest == [0; 32] || prepare_digest == [0; 32] {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedAddressSpaceReclaim {
+            seed,
+            page_set_digest,
+            prepare_digest,
+            leaf_count: forward_leaf_count,
+            unique_page_count,
+            scrub_page_count: unique_page_count,
+        })
+    }
+
+    fn reclaim_layout_for_vm_seed(
+        &self,
+        seed: &PreparedAddressSpaceReclaimVmSeed,
+    ) -> Result<SealedLayout, KernelStatus> {
+        let slot = self.locate_address_space(seed.address_space)?;
+        let (asid, root, layout, owner, bound_exit) = match self.address_spaces[slot] {
+            AddressSpaceSlot::DraftBound {
+                asid,
+                root,
+                layout,
+                process,
+                ..
+            }
+            | AddressSpaceSlot::Frozen {
+                asid,
+                root,
+                layout,
+                process,
+                ..
+            } => (asid, root, layout, process, None),
+            AddressSpaceSlot::TerminalRollback {
+                asid,
+                root,
+                layout,
+                process,
+                exit,
+                initial_reservations,
+                ..
+            } if initial_reservations
+                .iter()
+                .all(|reservation| matches!(reservation, InitialMappingReservation::Vacant)) =>
+            {
+                (asid, root, layout, process, Some(exit))
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if asid != seed.asid
+            || root != seed.root
+            || owner != seed.process
+            || bound_exit.is_some_and(|found| found != seed.exit)
+            || initial_layout_seal_digest(&layout.seal) != seed.initial_layout_seal_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(layout)
+    }
+
     fn preflight_reclaim_address_space<R: ResidentPageLifecycle>(
         &self,
         space: AddressSpaceId,
@@ -13741,6 +13965,214 @@ fn begin_prepared_address_space_reclaim_vm_seed_digest(
     hasher.update(&asid.to_le_bytes());
     hasher.update(&initial_layout_seal_digest);
     hasher
+}
+
+fn reclaim_mapping_for_gva(layout: &SealedLayout, gva: u64) -> Result<MappingRecord, KernelStatus> {
+    let mut found = None;
+    for record in layout.mappings.iter().flatten().copied() {
+        let end = record
+            .base
+            .checked_add(record.size)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if gva >= record.base && gva < end {
+            if found.is_some() || record.generation != layout.seal.layout_generation {
+                return Err(KernelStatus::OperationDenied);
+            }
+            found = Some(record);
+        }
+    }
+    found.ok_or(KernelStatus::OperationDenied)
+}
+
+const fn mapping_page_perms(record: &MappingRecord) -> vm::PagePerms {
+    vm::PagePerms {
+        read: record.read,
+        write: record.write,
+        execute: record.execute,
+    }
+}
+
+fn begin_reclaim_leaf_set_digest(seed: &PreparedAddressSpaceReclaimVmSeed) -> blake3::Hasher {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ScriptOS AddressSpaceReclaimLeafSet v1\0");
+    hash_reclaim_seed_identity(&mut hasher, seed);
+    hasher
+}
+
+fn begin_reclaim_resident_set_digest(seed: &PreparedAddressSpaceReclaimVmSeed) -> blake3::Hasher {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ScriptOS AddressSpaceReclaimResidentSet v1\0");
+    hash_reclaim_seed_identity(&mut hasher, seed);
+    hasher
+}
+
+fn hash_reclaim_seed_identity(
+    hasher: &mut blake3::Hasher,
+    seed: &PreparedAddressSpaceReclaimVmSeed,
+) {
+    hasher.update(&(seed.process.kind as u16).to_le_bytes());
+    hasher.update(&seed.process.slot.to_le_bytes());
+    hasher.update(&seed.process.generation.to_le_bytes());
+    hasher.update(&seed.exit.raw().to_le_bytes());
+    hasher.update(&seed.lifecycle_epoch.raw().to_le_bytes());
+    hasher.update(&seed.address_space.slot.to_le_bytes());
+    hasher.update(&seed.address_space.generation.to_le_bytes());
+    hasher.update(&seed.asid.to_le_bytes());
+    hasher.update(&seed.initial_layout_seal_digest);
+    hasher.update(&seed.resident_vm_leaf_digest);
+    hasher.update(&seed.resident_vm_leaf_count.to_le_bytes());
+}
+
+fn hash_reclaim_leaf(
+    hasher: &mut blake3::Hasher,
+    gva: u64,
+    perms: vm::PagePerms,
+    record: MappingRecord,
+    observation: ResidentReclaimPageObservation,
+) {
+    hasher.update(&gva.to_le_bytes());
+    hasher.update(&[perms.read as u8, perms.write as u8, perms.execute as u8]);
+    hash_mapping_record_identity(hasher, record);
+    hash_reclaim_page_observation(hasher, observation);
+}
+
+fn hash_reclaim_attachment(
+    hasher: &mut blake3::Hasher,
+    attachment: ResidentReclaimAttachmentObservation,
+) {
+    hasher.update(&attachment.page.slot_for_authority().to_le_bytes());
+    hasher.update(&attachment.page.generation_for_authority().to_le_bytes());
+    hasher.update(&attachment.address_space.slot.to_le_bytes());
+    hasher.update(&attachment.address_space.generation.to_le_bytes());
+    hasher.update(&attachment.mapping.raw().to_le_bytes());
+    hasher.update(&attachment.mapping_epoch.to_le_bytes());
+    hasher.update(&attachment.gva.to_le_bytes());
+    hash_charge_owner(hasher, attachment.charge_owner);
+}
+
+fn hash_reclaim_page(hasher: &mut blake3::Hasher, observation: ResidentReclaimPageObservation) {
+    hasher.update(b"page\0");
+    hash_reclaim_page_observation(hasher, observation);
+}
+
+fn hash_reclaim_page_observation(
+    hasher: &mut blake3::Hasher,
+    observation: ResidentReclaimPageObservation,
+) {
+    hasher.update(&observation.page.slot_for_authority().to_le_bytes());
+    hasher.update(&observation.page.generation_for_authority().to_le_bytes());
+    hasher.update(&observation.object.slot.to_le_bytes());
+    hasher.update(&observation.object.generation.to_le_bytes());
+    hasher.update(&observation.object_page_index.to_le_bytes());
+    hasher.update(
+        &observation
+            .resolved
+            .resident_id()
+            .slot_for_authority()
+            .to_le_bytes(),
+    );
+    hasher.update(
+        &observation
+            .resolved
+            .resident_id()
+            .generation_for_authority()
+            .to_le_bytes(),
+    );
+    hasher.update(&observation.resolved.gpa_for_authority().to_le_bytes());
+    hasher.update(&observation.backing_operation.to_le_bytes());
+    hasher.update(&observation.hivebase_workspace.packed().to_le_bytes());
+    match observation.boot_identity {
+        None => {
+            hasher.update(&[0]);
+        }
+        Some(identity) => {
+            hasher.update(&[1]);
+            hasher.update(&identity.generation().raw().to_le_bytes());
+            hasher.update(&identity.source_lease_epoch().to_le_bytes());
+            hasher.update(&identity.root_index().to_le_bytes());
+            hasher.update(&identity.mapping_index().to_le_bytes());
+            hasher.update(&identity.page_index().to_le_bytes());
+        }
+    }
+    hasher.update(&observation.content_operation.to_le_bytes());
+    hasher.update(&observation.content_digest);
+    hasher.update(&observation.seal_epoch.to_le_bytes());
+    hasher.update(&[observation.share as u8]);
+    hasher.update(&observation.security_scope.raw().to_le_bytes());
+    hasher.update(&observation.workspace.raw().to_le_bytes());
+    hasher.update(&[observation.source as u8]);
+    hasher.update(&[match observation.disposition {
+        ResidentDetachDispositionKind::RequiresScrub => 0,
+        ResidentDetachDispositionKind::RetainedSharedCandidate => 1,
+    }]);
+    hasher.update(&observation.detached_attachment_count.to_le_bytes());
+    hasher.update(&observation.remaining_attachment_count.to_le_bytes());
+}
+
+fn hash_mapping_record_identity(hasher: &mut blake3::Hasher, record: MappingRecord) {
+    hasher.update(&record.id.raw().to_le_bytes());
+    hasher.update(&record.generation.to_le_bytes());
+    hasher.update(&record.binding.object.slot.to_le_bytes());
+    hasher.update(&record.binding.object.generation.to_le_bytes());
+    hasher.update(&record.binding.object_page_base.to_le_bytes());
+    hasher.update(&[record.binding.kind as u8, record.binding.share as u8]);
+    hasher.update(&record.binding.security_scope.raw().to_le_bytes());
+    hasher.update(&record.binding.workspace.raw().to_le_bytes());
+    hash_charge_owner(hasher, record.charge_owner);
+}
+
+fn hash_charge_owner(hasher: &mut blake3::Hasher, owner: ChargeOwner) {
+    match owner.subject {
+        ExecutionSubject::User(user) => {
+            hasher.update(&[0]);
+            hasher.update(&user.raw().to_le_bytes());
+        }
+        ExecutionSubject::BootRoot { generation, role } => {
+            hasher.update(&[1]);
+            hasher.update(&generation.raw().to_le_bytes());
+            hasher.update(&role.raw().to_le_bytes());
+        }
+    }
+    hasher.update(&owner.workspace.raw().to_le_bytes());
+    hasher.update(&owner.package_instance.raw().to_le_bytes());
+}
+
+fn reclaim_page_set_digest(
+    seed: &PreparedAddressSpaceReclaimVmSeed,
+    leaf_set_digest: [u8; 32],
+    resident_set_digest: [u8; 32],
+    leaf_count: u32,
+    unique_page_count: u32,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ScriptOS AddressSpaceReclaimPageSet v1\0");
+    hash_reclaim_seed_identity(&mut hasher, seed);
+    hasher.update(&leaf_set_digest);
+    hasher.update(&resident_set_digest);
+    hasher.update(&leaf_count.to_le_bytes());
+    hasher.update(&unique_page_count.to_le_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+fn reclaim_prepare_digest(
+    seed: &PreparedAddressSpaceReclaimVmSeed,
+    root_gpa: usize,
+    page_set_digest: [u8; 32],
+    leaf_count: u32,
+    unique_page_count: u32,
+    scrub_page_count: u32,
+    retained_page_count: u32,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ScriptOS PreparedAddressSpaceReclaim v1\0");
+    hash_reclaim_seed_identity(&mut hasher, seed);
+    hasher.update(&(root_gpa as u64).to_le_bytes());
+    hasher.update(&page_set_digest);
+    hasher.update(&leaf_count.to_le_bytes());
+    hasher.update(&unique_page_count.to_le_bytes());
+    hasher.update(&scrub_page_count.to_le_bytes());
+    hasher.update(&retained_page_count.to_le_bytes());
+    *hasher.finalize().as_bytes()
 }
 
 /// 槽归还：generation 耗尽进 `Retired`，否则 `Reclaimed`（可再次 Building）。
@@ -15615,6 +16047,94 @@ mod tests {
         let (_, process, permit) = prepared(auth, &mut source);
         let fact = commit(auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
         (process, fact.thread, permit, source)
+    }
+
+    fn resident_backed_live(
+        auth: &mut Auth,
+    ) -> (ObjectRef, ResidentPageAuthority<8, 8>, SealedLayout) {
+        fn fixture_resident_source(record: &MappingRecord) -> ResidentPageSource {
+            match record.binding.kind {
+                MappingObjectKind::SealedPackage | MappingObjectKind::FileRevision => {
+                    ResidentPageSource::VerifiedImmutable
+                }
+                MappingObjectKind::Anonymous | MappingObjectKind::Stack => {
+                    ResidentPageSource::OwnedInitialized
+                }
+            }
+        }
+
+        let mut layout = testutil::fixture_layout(launch(), assembly());
+        let space_object = auth.address_space_begin().unwrap();
+        let space = AddressSpaceId::new(space_object.slot, space_object.generation).unwrap();
+        layout.seal.pager.bind_fixture_address_space(space);
+
+        let mut resident: ResidentPageAuthority<8, 8> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        for record in layout.mappings.iter().flatten().copied() {
+            let mut resolved_pages = [None; 4];
+            let mut prepared_installs = [const { None }; 4];
+            let (initial_start, initial_end) =
+                initial_mapped_range(&record).expect("fixture record must expose initial pages");
+            for (step, gva) in (initial_start..initial_end)
+                .step_by(vm::PAGE_SIZE as usize)
+                .enumerate()
+            {
+                let object_page_index =
+                    record.binding.object_page_base + (gva - record.base) / vm::PAGE_SIZE;
+                let backing = ResidentBackingReceipt::from_hivebase(
+                    record.binding.workspace,
+                    WorkspaceResourceIdentity::new(1, 1).unwrap(),
+                    0x0000_0002_5000_0000
+                        + record.id.raw() * 0x10_000
+                        + step as u64 * vm::PAGE_SIZE,
+                    fixture_resident_source(&record),
+                    900 + record.id.raw() + step as u64,
+                )
+                .unwrap();
+                let (resolved, _) = resident
+                    .register_backing(
+                        backing,
+                        record.binding.object,
+                        object_page_index,
+                        record.binding.share,
+                        record.binding.security_scope,
+                    )
+                    .unwrap();
+                resolved_pages[step] = Some(resolved);
+                prepared_installs[step] = Some(
+                    resident
+                        .prepare_initial_install(resolved, space, record, gva)
+                        .unwrap(),
+                );
+            }
+            auth.address_space_map_with(space_object, record, |step, _| {
+                Ok(resolved_pages[step as usize].unwrap())
+            })
+            .unwrap();
+            for install in prepared_installs.into_iter().flatten() {
+                resident.commit_fault_install(install);
+            }
+        }
+        auth.address_space_seal(space_object, layout.seal).unwrap();
+
+        let mut source: HandleTable<4> = HandleTable::new();
+        let authority = auth
+            .mint_launch_authority(testutil::fixture_scope(package()))
+            .unwrap();
+        let prepared = testutil::prepare_launch(
+            auth,
+            &mut source,
+            authority,
+            space_object,
+            &testutil::fixture_words(launch(), assembly(), package()),
+        )
+        .unwrap();
+        let process =
+            testutil::resolve_ref(&source, prepared.process, HandleType::Process).unwrap();
+        let permit =
+            testutil::resolve_ref(&source, prepared.permit, HandleType::StartPermit).unwrap();
+        commit(auth, &mut source, permit, &mut FakeObjects::new()).unwrap();
+        (process, resident, layout)
     }
 
     fn finish_reclaim(auth: &mut Auth, process: ObjectRef, exit: ExitOperationId) {
@@ -17584,6 +18104,154 @@ mod tests {
                 .err(),
             Some(KernelStatus::OperationDenied)
         );
+    }
+
+    #[test]
+    fn prepared_address_space_reclaim_proves_zero_reference_subset_and_is_stable() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let (process, resident, _) = resident_backed_live(&mut auth);
+        let exit = exit_id();
+        auth.declare_exit(
+            process,
+            exit,
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        auth.begin_reclaim(process, exit).unwrap();
+        let prepared = auth
+            .prepare_reclaim_address_space(process, exit, &resident)
+            .unwrap();
+        let prepared_again = auth
+            .prepare_reclaim_address_space(process, exit, &resident)
+            .unwrap();
+
+        assert_eq!(prepared.seed.process(), process);
+        assert_eq!(prepared.seed.exit(), exit);
+        assert!(prepared.leaf_count > 0);
+        assert_eq!(prepared.leaf_count, prepared.seed.resident_vm_leaf_count());
+        assert_eq!(prepared.unique_page_count, prepared.scrub_page_count);
+        assert_eq!(prepared.page_set_digest, prepared_again.page_set_digest);
+        assert_eq!(prepared.prepare_digest, prepared_again.prepare_digest);
+        assert_eq!(prepared.leaf_count, prepared_again.leaf_count);
+        assert_eq!(prepared.unique_page_count, prepared_again.unique_page_count);
+        assert_eq!(
+            auth.process_lifecycle(process),
+            Ok(ProcessLifecycle::Reclaiming)
+        );
+    }
+
+    #[test]
+    fn prepared_address_space_reclaim_rejects_vm_leaf_without_matching_resident_fact() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let (process, resident, layout) = resident_backed_live(&mut auth);
+        let start = auth.start_fact(process).unwrap();
+        let (root, entry) = match auth.address_spaces[start.address_space.slot as usize] {
+            AddressSpaceSlot::Live { root, .. } => (
+                root,
+                *layout_record(&layout, testutil::FIXTURE_ENTRY).unwrap(),
+            ),
+            _ => unreachable!("fixture process must own a Live AddressSpace"),
+        };
+        let entry_va = record_pages(&entry).next().unwrap();
+        let original_page = auth.vm.unmap_4k(root, entry_va).unwrap();
+        auth.vm
+            .map_resident_4k(
+                root,
+                entry_va,
+                vm::ResolvedResidentPage::for_test(0xD130_0001),
+                vm::PagePerms {
+                    read: true,
+                    write: false,
+                    execute: true,
+                },
+            )
+            .unwrap();
+        let exit = exit_id();
+        auth.declare_exit(
+            process,
+            exit,
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        auth.begin_reclaim(process, exit).unwrap();
+        assert!(matches!(
+            auth.prepare_reclaim_address_space(process, exit, &resident),
+            Err(KernelStatus::StaleHandle)
+        ));
+        assert_ne!(
+            auth.vm.query_resident(root, entry_va).unwrap().unwrap(),
+            original_page
+        );
+    }
+
+    #[test]
+    fn prepared_address_space_reclaim_rejects_record_outside_dynamic_leaf() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let (process, resident, layout) = resident_backed_live(&mut auth);
+        let start = auth.start_fact(process).unwrap();
+        let root = match auth.address_spaces[start.address_space.slot as usize] {
+            AddressSpaceSlot::Live { root, .. } => root,
+            _ => unreachable!("fixture process must own a Live AddressSpace"),
+        };
+        let outside_va = layout.seal.layout_window_start - vm::PAGE_SIZE;
+        auth.vm
+            .map_resident_4k(
+                root,
+                outside_va,
+                vm::ResolvedResidentPage::for_test(0xD130_0002),
+                vm::PagePerms {
+                    read: true,
+                    write: false,
+                    execute: true,
+                },
+            )
+            .unwrap();
+        let exit = exit_id();
+        auth.declare_exit(
+            process,
+            exit,
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        auth.begin_reclaim(process, exit).unwrap();
+        assert!(auth
+            .prepare_reclaim_address_space(process, exit, &resident)
+            .is_err());
+    }
+
+    #[test]
+    fn prepared_address_space_reclaim_rejects_resident_attachment_without_vm_leaf() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let (process, resident, layout) = resident_backed_live(&mut auth);
+        let start = auth.start_fact(process).unwrap();
+        let root = match auth.address_spaces[start.address_space.slot as usize] {
+            AddressSpaceSlot::Live { root, .. } => root,
+            _ => unreachable!("fixture process must own a Live AddressSpace"),
+        };
+        let entry = *layout_record(&layout, testutil::FIXTURE_ENTRY).unwrap();
+        let entry_va = record_pages(&entry).next().unwrap();
+        auth.vm.unmap_4k(root, entry_va).unwrap();
+        assert!(matches!(auth.vm.query_resident(root, entry_va), Ok(None)));
+
+        let exit = exit_id();
+        auth.declare_exit(
+            process,
+            exit,
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        auth.begin_reclaim(process, exit).unwrap();
+        assert!(auth
+            .prepare_reclaim_address_space(process, exit, &resident)
+            .is_err());
     }
 
     #[test]
