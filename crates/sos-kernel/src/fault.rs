@@ -44,6 +44,7 @@ use crate::wait::ThreadKey;
 use shared::boot_bundle::MAX_BOOT_ROOTS;
 use shared::device_gateway::WorkspaceResourceIdentity;
 use shared::kernel_abi::{HandleType, KernelStatus};
+use shared::memory_security::MemorySecurityClass;
 
 /// C2 resource profile：单个 DMA pin 可固定的 resident page 数。该值是
 /// BootGeneration admission ceiling，不属于 Native ABI；扩大时必须同时核算
@@ -227,6 +228,7 @@ pub struct KernelMappingView {
     pub content_sealed: bool,
     pub share: PageShareMode,
     pub security_scope: SecurityScopeId,
+    pub security_class: MemorySecurityClass,
     /// 页面归属的 workspace（InstallPage 的 resident 必须一致）。
     pub workspace: WorkspaceId,
     /// 计费归属随 mapping 固定，handle transfer/共享不会自动把
@@ -255,6 +257,7 @@ impl KernelMappingView {
             content_sealed: record.content_sealed,
             share: record.binding.share,
             security_scope: record.binding.security_scope,
+            security_class: record.binding.security_class,
             workspace: record.binding.workspace,
             charge_owner: record.charge_owner,
             state,
@@ -398,6 +401,7 @@ pub(crate) struct ResidentPageClaims {
     /// exact MemoryObject 页；同一对象的相邻 resident capability 不能替换。
     pub(crate) object_page_index: u64,
     pub(crate) share: PageShareMode,
+    pub(crate) security_class: MemorySecurityClass,
     pub(crate) security_scope: SecurityScopeId,
     pub(crate) workspace: WorkspaceId,
     pub(crate) source: ResidentPageSource,
@@ -466,7 +470,7 @@ fn resident_page_integrity_tag(
     claims: ResidentPageClaims,
 ) -> [u8; 16] {
     let mut hasher = blake3::Hasher::new_keyed(&key.0);
-    hasher.update(b"ScriptOS ResidentPageHandle v1\0");
+    hasher.update(b"ScriptOS ResidentPageHandle v2\0");
     hasher.update(&slot.to_le_bytes());
     hasher.update(&generation.to_le_bytes());
     hasher.update(&authorization_epoch.to_le_bytes());
@@ -474,6 +478,7 @@ fn resident_page_integrity_tag(
     hasher.update(&claims.object.generation.to_le_bytes());
     hasher.update(&claims.object_page_index.to_le_bytes());
     hasher.update(&[claims.share as u8]);
+    hasher.update(&[claims.security_class.raw()]);
     hasher.update(&claims.security_scope.raw().to_le_bytes());
     hasher.update(&claims.workspace.raw().to_le_bytes());
     hasher.update(&[claims.source as u8]);
@@ -535,6 +540,7 @@ impl ResidentPageHandle {
         object: MemoryObjectId,
         object_page_index: u64,
         share: PageShareMode,
+        security_class: MemorySecurityClass,
         security_scope: SecurityScopeId,
         workspace: WorkspaceId,
         source: ResidentPageSource,
@@ -543,6 +549,7 @@ impl ResidentPageHandle {
             object,
             object_page_index,
             share,
+            security_class,
             security_scope,
             workspace,
             source,
@@ -810,6 +817,7 @@ pub(crate) struct BootResidentClaims {
     pub(crate) object_page_index: u64,
     pub(crate) kind: MappingObjectKind,
     pub(crate) share: PageShareMode,
+    pub(crate) security_class: MemorySecurityClass,
     pub(crate) security_scope: SecurityScopeId,
     pub(crate) workspace: WorkspaceId,
 }
@@ -2427,6 +2435,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             object: claims.object,
             object_page_index: claims.object_page_index,
             share: claims.share,
+            security_class: claims.security_class,
             security_scope: claims.security_scope,
             workspace: claims.workspace,
             source: prepared.source,
@@ -2542,6 +2551,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         object: MemoryObjectId,
         object_page_index: u64,
         share: PageShareMode,
+        security_class: MemorySecurityClass,
         security_scope: SecurityScopeId,
     ) -> Result<(vm::ResolvedResidentPage, ResidentPageHandle), KernelStatus> {
         if object.generation == 0 || security_scope.raw() == 0 {
@@ -2551,6 +2561,14 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             && share != PageShareMode::Private
         {
             return Err(KernelStatus::InvalidDescriptor);
+        }
+        if security_class == MemorySecurityClass::SystemSecret && share != PageShareMode::Private {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if security_class == MemorySecurityClass::SystemSecret
+            && receipt.source == ResidentPageSource::VerifiedImmutable
+        {
+            return Err(KernelStatus::OperationDenied);
         }
         if self.pages.iter().any(|slot| {
             matches!(
@@ -2583,6 +2601,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             object,
             object_page_index,
             share,
+            security_class,
             security_scope,
             workspace: receipt.workspace,
             source: receipt.source,
@@ -2724,6 +2743,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             || claims.object != request.expected_object
             || claims.object_page_index != request.object_page_index
             || claims.share != request.expected_share
+            || claims.security_class != request.expected_security_class
             || claims.security_scope != request.expected_security_scope
             || claims.workspace != request.expected_workspace
             || !resident_source_matches(&request, claims.source)
@@ -2872,6 +2892,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             expected_object: record.binding.object,
             expected_object_kind: record.binding.kind,
             expected_share: record.binding.share,
+            expected_security_class: record.binding.security_class,
             expected_security_scope: record.binding.security_scope,
             expected_workspace: record.binding.workspace,
             charge_owner: record.charge_owner,
@@ -3051,7 +3072,10 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         );
         let disposition = if remaining_attachment_count == 0 {
             ResidentDetachDispositionKind::RequiresScrub
-        } else if claims.share == PageShareMode::ReadBorrowed && private_owner.is_none() {
+        } else if claims.security_class == MemorySecurityClass::Ordinary
+            && claims.share == PageShareMode::ReadBorrowed
+            && private_owner.is_none()
+        {
             ResidentDetachDispositionKind::RetainedSharedCandidate
         } else {
             return Err(KernelStatus::OperationDenied);
@@ -3150,7 +3174,10 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             claims: *claims,
             disposition: if remaining_count == 0 {
                 ResidentDetachDispositionKind::RequiresScrub
-            } else if claims.share == PageShareMode::ReadBorrowed && private_owner.is_none() {
+            } else if claims.security_class == MemorySecurityClass::Ordinary
+                && claims.share == PageShareMode::ReadBorrowed
+                && private_owner.is_none()
+            {
                 ResidentDetachDispositionKind::RetainedSharedCandidate
             } else {
                 return Err(KernelStatus::OperationDenied);
@@ -3255,6 +3282,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             ResidentDetachDispositionKind::RetainedSharedCandidate => {
                 assert!(remaining_count > 0);
                 assert_eq!(claims.share, PageShareMode::ReadBorrowed);
+                assert_eq!(claims.security_class, MemorySecurityClass::Ordinary);
                 assert!(private_owner.is_none());
                 self.pages[prepared.page_slot] = ResidentPageSlot::Live {
                     generation,
@@ -3413,6 +3441,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         if fact.claims().object != site.record.binding.object
             || fact.claims().object_page_index != expected_object_page_index
             || fact.claims().share != site.record.binding.share
+            || fact.claims().security_class != site.record.binding.security_class
             || fact.claims().security_scope != site.record.binding.security_scope
             || fact.claims().workspace != site.record.binding.workspace
             || required_resident_source(
@@ -3453,6 +3482,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             content_digest: fact.content_digest(),
             seal_epoch: fact.seal_epoch(),
             share: fact.claims().share,
+            security_class: fact.claims().security_class,
             security_scope: fact.claims().security_scope,
             workspace: fact.claims().workspace,
             source: fact.claims().source,
@@ -3703,6 +3733,9 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         provider_gva: u64,
         mode: PageShareMode,
     ) -> Result<PreparedResidentBulkPublication, KernelStatus> {
+        if owner_record.binding.security_class == MemorySecurityClass::SystemSecret {
+            return Err(KernelStatus::OperationDenied);
+        }
         let (owner_attachment, provider_attachment, object_page_index) = bulk_resident_attachments(
             owner_space,
             owner_record,
@@ -3740,6 +3773,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             || claims.object != owner_record.binding.object
             || claims.object_page_index != object_page_index
             || claims.share != owner_record.binding.share
+            || claims.security_class != owner_record.binding.security_class
             || claims.security_scope != owner_record.binding.security_scope
             || claims.workspace != owner_record.binding.workspace
             || (mode == PageShareMode::WriteTransferred
@@ -3897,6 +3931,9 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         provider_gva: u64,
         mode: PageShareMode,
     ) -> Result<PreparedResidentBulkReturn, KernelStatus> {
+        if owner_record.binding.security_class == MemorySecurityClass::SystemSecret {
+            return Err(KernelStatus::OperationDenied);
+        }
         let (owner_attachment, provider_attachment, object_page_index) = bulk_resident_attachments(
             owner_space,
             owner_record,
@@ -3938,6 +3975,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             || claims.object != owner_record.binding.object
             || claims.object_page_index != object_page_index
             || claims.share != owner_record.binding.share
+            || claims.security_class != owner_record.binding.security_class
             || claims.security_scope != owner_record.binding.security_scope
             || claims.workspace != owner_record.binding.workspace
         {
@@ -4094,6 +4132,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         first_object_page: u64,
         workspace: WorkspaceId,
         security_scope: SecurityScopeId,
+        expected_security_class: MemorySecurityClass,
         expected_share: PageShareMode,
         resolved_pages: &[vm::ResolvedResidentPage],
     ) -> Result<PreparedResidentDmaPin, KernelStatus> {
@@ -4140,7 +4179,9 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 || claims.object_page_index != expected_object_page
                 || claims.workspace != workspace
                 || claims.security_scope != security_scope
+                || claims.security_class != expected_security_class
                 || claims.share != expected_share
+                || expected_security_class == MemorySecurityClass::SystemSecret
                 || claims.source != ResidentPageSource::OwnedInitialized
                 || *backing_operation == 0
                 || *install_prepared
@@ -4192,6 +4233,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         first_object_page: u64,
         workspace: WorkspaceId,
         security_scope: SecurityScopeId,
+        expected_security_class: MemorySecurityClass,
         expected_share: PageShareMode,
         resolved_pages: &[vm::ResolvedResidentPage],
     ) -> Result<PreparedResidentDmaPin, KernelStatus> {
@@ -4238,7 +4280,9 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 || claims.object_page_index != expected_object_page
                 || claims.workspace != workspace
                 || claims.security_scope != security_scope
+                || claims.security_class != expected_security_class
                 || claims.share != expected_share
+                || expected_security_class == MemorySecurityClass::SystemSecret
                 || claims.source != ResidentPageSource::OwnedInitialized
                 || *backing_operation == 0
                 || *install_prepared
@@ -4620,6 +4664,7 @@ pub struct FaultInstallRequest {
     pub(crate) expected_object: MemoryObjectId,
     pub(crate) expected_object_kind: MappingObjectKind,
     pub(crate) expected_share: PageShareMode,
+    pub(crate) expected_security_class: MemorySecurityClass,
     pub(crate) expected_security_scope: SecurityScopeId,
     pub(crate) expected_workspace: WorkspaceId,
     pub charge_owner: ChargeOwner,
@@ -4640,6 +4685,7 @@ struct ResidentInstallRequest {
     expected_object: MemoryObjectId,
     expected_object_kind: MappingObjectKind,
     expected_share: PageShareMode,
+    expected_security_class: MemorySecurityClass,
     expected_security_scope: SecurityScopeId,
     expected_workspace: WorkspaceId,
     charge_owner: ChargeOwner,
@@ -4659,6 +4705,7 @@ impl ResidentInstallRequest {
             expected_object: request.expected_object,
             expected_object_kind: request.expected_object_kind,
             expected_share: request.expected_share,
+            expected_security_class: request.expected_security_class,
             expected_security_scope: request.expected_security_scope,
             expected_workspace: request.expected_workspace,
             charge_owner: request.charge_owner,
@@ -4692,6 +4739,7 @@ pub(crate) struct ResidentReclaimPageObservation {
     pub(crate) content_digest: [u8; 32],
     pub(crate) seal_epoch: u64,
     pub(crate) share: PageShareMode,
+    pub(crate) security_class: MemorySecurityClass,
     pub(crate) security_scope: SecurityScopeId,
     pub(crate) workspace: WorkspaceId,
     pub(crate) source: ResidentPageSource,
@@ -4734,6 +4782,7 @@ fn bulk_resident_attachments(
         || owner_record.binding.object != provider_record.binding.object
         || owner_record.binding.kind != provider_record.binding.kind
         || owner_record.binding.share != provider_record.binding.share
+        || owner_record.binding.security_class != provider_record.binding.security_class
         || owner_record.binding.security_scope != provider_record.binding.security_scope
         || owner_record.binding.workspace != provider_record.binding.workspace
         || owner_record.content_sealed != provider_record.content_sealed
@@ -5594,6 +5643,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
                             expected_object: view.object,
                             expected_object_kind: view.kind,
                             expected_share: view.share,
+                            expected_security_class: view.security_class,
                             expected_security_scope: view.security_scope,
                             expected_workspace: view.workspace,
                             charge_owner: view.charge_owner,
@@ -5867,6 +5917,7 @@ fn boot_content_policy_matches_claims(
         } => {
             claims.kind == MappingObjectKind::Anonymous
                 && claims.share == PageShareMode::Private
+                && claims.security_class == MemorySecurityClass::Ordinary
                 && !root_image_digest.iter().all(|byte| *byte == 0)
                 && source_bytes != 0
                 && source_bytes as u64 <= vm::PAGE_SIZE
@@ -5879,6 +5930,7 @@ fn boot_content_policy_matches_claims(
         } => {
             claims.kind == MappingObjectKind::SealedPackage
                 && claims.share == PageShareMode::ReadBorrowed
+                && claims.security_class == MemorySecurityClass::Ordinary
                 && !root_image_digest.iter().all(|byte| *byte == 0)
                 && source_bytes != 0
                 && source_bytes as u64 <= vm::PAGE_SIZE
@@ -5924,6 +5976,7 @@ fn test_resident_handle_matches(request: &FaultInstallRequest) -> bool {
         object: request.expected_object,
         object_page_index: request.object_page_index,
         share: request.expected_share,
+        security_class: request.expected_security_class,
         security_scope: request.expected_security_scope,
         workspace: request.expected_workspace,
         source,
@@ -6010,6 +6063,18 @@ fn validate_new_view<const VIEWS: usize>(
     if view.epoch != 0 {
         // epoch 是内核分配的 AS-local 事实，安装输入必须为 0（不可自选）。
         return Err(KernelStatus::InvalidDescriptor);
+    }
+    if view.security_class == MemorySecurityClass::SystemSecret
+        && (!matches!(
+            view.kind,
+            MappingObjectKind::Anonymous | MappingObjectKind::Stack
+        ) || view.share != PageShareMode::Private
+            || !view.max_perms.read
+            || !view.max_perms.write
+            || view.max_perms.execute
+            || view.content_sealed)
+    {
+        return Err(KernelStatus::OperationDenied);
     }
     if view.max_perms.is_empty() || (view.max_perms.write && !view.max_perms.read) {
         return Err(KernelStatus::InvalidDescriptor);
@@ -6198,6 +6263,28 @@ mod tests {
             .iter()
             .all(|slot| matches!(slot, ResidentPageSlot::Vacant { next_generation: 1 })));
     }
+
+    #[test]
+    fn resident_integrity_tag_binds_security_class() {
+        let base = ResidentPageClaims {
+            object: MemoryObjectId {
+                slot: 7,
+                generation: 1,
+            },
+            object_page_index: 0,
+            share: PageShareMode::Private,
+            security_class: MemorySecurityClass::Ordinary,
+            security_scope: SecurityScopeId::new(70).unwrap(),
+            workspace: WorkspaceId::new(20).unwrap(),
+            source: ResidentPageSource::OwnedInitialized,
+        };
+        let mut secret = base;
+        secret.security_class = MemorySecurityClass::SystemSecret;
+        assert_ne!(
+            resident_page_integrity_tag(ResidentCapabilityKey::for_test(), 0, 1, 1, base),
+            resident_page_integrity_tag(ResidentCapabilityKey::for_test(), 0, 1, 1, secret)
+        );
+    }
     const CODE_SIZE: u64 = 0x2000;
     const STACK_BASE: u64 = 0x0000_4100_0000;
     const STACK_SIZE: u64 = 0x3000;
@@ -6238,6 +6325,7 @@ mod tests {
             },
             content_sealed: true,
             share: PageShareMode::Private,
+            security_class: MemorySecurityClass::Ordinary,
             security_scope: SecurityScopeId::new(70).unwrap(),
             workspace: WorkspaceId::new(20).unwrap(),
             charge_owner: charge_owner(),
@@ -6264,6 +6352,7 @@ mod tests {
             },
             content_sealed: false,
             share: PageShareMode::Private,
+            security_class: MemorySecurityClass::Ordinary,
             security_scope: SecurityScopeId::new(70).unwrap(),
             workspace: WorkspaceId::new(20).unwrap(),
             charge_owner: charge_owner(),
@@ -6528,6 +6617,48 @@ mod tests {
     }
 
     #[test]
+    fn system_secret_views_require_private_rw_nx_unsealed_anonymous_or_stack() {
+        let mut valid_stack = stack_view();
+        valid_stack.security_class = MemorySecurityClass::SystemSecret;
+        valid_stack.state = MappingViewState::Reserved;
+        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+        assert_eq!(
+            authority.install_address_space(space_id(), binding(), &[valid_stack]),
+            Ok(())
+        );
+
+        let mut valid_anonymous = valid_stack;
+        valid_anonymous.mapping = MappingId::new(300).unwrap();
+        valid_anonymous.base = 0x0000_4200_0000;
+        valid_anonymous.kind = MappingObjectKind::Anonymous;
+        valid_anonymous.state = MappingViewState::Active;
+        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+        assert_eq!(
+            authority.install_address_space(space_id(), binding(), &[valid_anonymous]),
+            Ok(())
+        );
+
+        for malformed in 0..5 {
+            let mut view = valid_anonymous;
+            view.mapping = MappingId::new(310 + malformed).unwrap();
+            view.base = 0x0000_4300_0000 + malformed as u64 * 0x10_0000;
+            match malformed {
+                0 => view.kind = MappingObjectKind::SealedPackage,
+                1 => view.share = PageShareMode::ReadBorrowed,
+                2 => view.max_perms.write = false,
+                3 => view.max_perms.execute = true,
+                4 => view.content_sealed = true,
+                _ => unreachable!(),
+            }
+            let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+            assert_eq!(
+                authority.install_address_space(space_id(), binding(), &[view]),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+    }
+
+    #[test]
     fn initial_mapping_record_projects_one_exact_fault_view() {
         let layout = crate::lifecycle::testutil::fixture_layout(
             crate::lifecycle::LaunchOperationId::new(50).unwrap(),
@@ -6542,6 +6673,7 @@ mod tests {
         assert_eq!(view.kind, record.binding.kind);
         assert_eq!(view.share, record.binding.share);
         assert_eq!(view.security_scope, record.binding.security_scope);
+        assert_eq!(view.security_class, record.binding.security_class);
         assert_eq!(view.workspace, record.binding.workspace);
         assert_eq!(view.charge_owner, record.charge_owner);
 
@@ -6744,6 +6876,7 @@ mod tests {
             object_slot,
             object_page_index,
             share,
+            MemorySecurityClass::Ordinary,
             security_scope,
             workspace,
             ResidentPageSource::VerifiedImmutable,
@@ -6754,6 +6887,7 @@ mod tests {
         object_slot: u32,
         object_page_index: u64,
         share: PageShareMode,
+        security_class: MemorySecurityClass,
         security_scope: SecurityScopeId,
         workspace: WorkspaceId,
         source: ResidentPageSource,
@@ -6766,6 +6900,7 @@ mod tests {
             },
             object_page_index,
             share,
+            security_class,
             security_scope,
             workspace,
             source,
@@ -6786,6 +6921,7 @@ mod tests {
             object_slot,
             object_page_index,
             PageShareMode::Private,
+            MemorySecurityClass::Ordinary,
             SecurityScopeId::new(70).unwrap(),
             WorkspaceId::new(20).unwrap(),
             ResidentPageSource::FreshExclusiveUninitialized,
@@ -6833,6 +6969,7 @@ mod tests {
             expected_object: view.object,
             expected_object_kind: view.kind,
             expected_share: view.share,
+            expected_security_class: view.security_class,
             expected_security_scope: view.security_scope,
             expected_workspace: view.workspace,
             charge_owner: view.charge_owner,
@@ -6880,6 +7017,7 @@ mod tests {
                 share: view.share,
                 security_scope: view.security_scope,
                 workspace: view.workspace,
+                security_class: view.security_class,
             },
             charge_owner: view.charge_owner,
             read: perms.read,
@@ -6912,6 +7050,7 @@ mod tests {
                 share: view.share,
                 security_scope: view.security_scope,
                 workspace: view.workspace,
+                security_class: view.security_class,
             },
             charge_owner: view.charge_owner,
             read: true,
@@ -6949,6 +7088,7 @@ mod tests {
                 view.object,
                 view.object_page_base,
                 view.share,
+                view.security_class,
                 view.security_scope,
             )
             .unwrap();
@@ -6980,6 +7120,7 @@ mod tests {
                 view.object,
                 view.object_page_base,
                 view.share,
+                view.security_class,
                 view.security_scope,
             )
             .unwrap();
@@ -7038,6 +7179,7 @@ mod tests {
                 MemoryObjectId::new(8, 1).unwrap(),
                 0,
                 PageShareMode::Private,
+                MemorySecurityClass::Ordinary,
                 SecurityScopeId::new(9).unwrap(),
             ),
             Err(KernelStatus::ResourceExhausted)
@@ -7048,6 +7190,7 @@ mod tests {
             object_page_index: 9,
             kind: MappingObjectKind::SealedPackage,
             share: PageShareMode::ReadBorrowed,
+            security_class: MemorySecurityClass::Ordinary,
             security_scope: SecurityScopeId::new(5).unwrap(),
             workspace: WorkspaceId::new(20).unwrap(),
         };
@@ -7151,6 +7294,7 @@ mod tests {
             object_page_index: 0,
             kind: MappingObjectKind::Stack,
             share: PageShareMode::Private,
+            security_class: MemorySecurityClass::Ordinary,
             security_scope: scope,
             workspace,
         };
@@ -7159,9 +7303,18 @@ mod tests {
             share: PageShareMode::ReadBorrowed,
             ..stack
         };
+        let secret = BootResidentClaims {
+            security_class: MemorySecurityClass::SystemSecret,
+            ..stack
+        };
         let zero = BootResidentContentPolicy::ZeroPrivate;
         let copy_sealed = BootResidentContentPolicy::CopySealed {
             root_image_digest: [0x70; 32],
+            source_offset: 0,
+            source_bytes: vm::PAGE_SIZE as u32,
+        };
+        let copy_private = BootResidentContentPolicy::CopyPrivate {
+            root_image_digest: [0x71; 32],
             source_offset: 0,
             source_bytes: vm::PAGE_SIZE as u32,
         };
@@ -7169,6 +7322,9 @@ mod tests {
         assert!(!boot_content_policy_matches_claims(zero, sealed));
         assert!(boot_content_policy_matches_claims(copy_sealed, sealed));
         assert!(!boot_content_policy_matches_claims(copy_sealed, stack));
+        assert!(boot_content_policy_matches_claims(zero, secret));
+        assert!(!boot_content_policy_matches_claims(copy_private, secret));
+        assert!(!boot_content_policy_matches_claims(copy_sealed, secret));
     }
 
     #[test]
@@ -7184,6 +7340,7 @@ mod tests {
             object_page_index: 0,
             kind: MappingObjectKind::Anonymous,
             share: PageShareMode::Private,
+            security_class: MemorySecurityClass::Ordinary,
             security_scope: SecurityScopeId::new(6).unwrap(),
             workspace: WorkspaceId::new(20).unwrap(),
         };
@@ -7266,6 +7423,7 @@ mod tests {
                 view.object,
                 view.object_page_base,
                 view.share,
+                view.security_class,
                 view.security_scope,
             )
             .unwrap();
@@ -7289,6 +7447,7 @@ mod tests {
                 share: view.share,
                 security_scope: view.security_scope,
                 workspace: view.workspace,
+                security_class: view.security_class,
             },
             charge_owner: view.charge_owner,
             read: true,
@@ -7444,6 +7603,7 @@ mod tests {
                 view.object,
                 view.object_page_base,
                 view.share,
+                view.security_class,
                 view.security_scope,
             )
             .unwrap();
@@ -7529,6 +7689,7 @@ mod tests {
                     owner_record.binding.object_page_base,
                     owner_record.binding.workspace,
                     owner_record.binding.security_scope,
+                    owner_record.binding.security_class,
                     owner_record.binding.share,
                     &[resolved],
                 ),
@@ -7628,7 +7789,14 @@ mod tests {
         )
         .unwrap();
         let (resolved, handle) = pages
-            .register_backing(receipt, view.object, 0, view.share, view.security_scope)
+            .register_backing(
+                receipt,
+                view.object,
+                0,
+                view.share,
+                view.security_class,
+                view.security_scope,
+            )
             .unwrap();
         let page = resolved.resident_id();
         let request = resident_request(
@@ -7713,10 +7881,36 @@ mod tests {
                 },
                 0,
                 PageShareMode::ReadBorrowed,
+                view.security_class,
                 view.security_scope,
             ),
             Err(KernelStatus::OperationDenied)
         ));
+    }
+
+    #[test]
+    fn resident_secret_rejects_verified_immutable_backing() {
+        let mut pages: ResidentPageAuthority<1, 1> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let receipt = ResidentBackingReceipt::from_hivebase(
+            WorkspaceId::new(20).unwrap(),
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_6000_0000,
+            ResidentPageSource::VerifiedImmutable,
+            91,
+        )
+        .unwrap();
+        assert_eq!(
+            pages.register_backing(
+                receipt,
+                MemoryObjectId::new(9, 1).unwrap(),
+                0,
+                PageShareMode::Private,
+                MemorySecurityClass::SystemSecret,
+                SecurityScopeId::new(70).unwrap(),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
     }
 
     #[test]
@@ -7738,6 +7932,7 @@ mod tests {
                 view.object,
                 view.object_page_base,
                 view.share,
+                view.security_class,
                 view.security_scope,
             )
             .unwrap();
@@ -7830,6 +8025,7 @@ mod tests {
                 stack_view().object_page_base,
                 stack_view().workspace,
                 stack_view().security_scope,
+                stack_view().security_class,
                 stack_view().share,
                 &[resolved],
             ),
@@ -7899,7 +8095,14 @@ mod tests {
         )
         .unwrap();
         let (resolved, handle) = pages
-            .register_backing(receipt, view.object, 0, view.share, view.security_scope)
+            .register_backing(
+                receipt,
+                view.object,
+                0,
+                view.share,
+                view.security_class,
+                view.security_scope,
+            )
             .unwrap();
         let page = resolved.resident_id();
         let owner_request = resident_request(
@@ -7922,6 +8125,23 @@ mod tests {
         let prepared = pages.prepare_fault_install(&provider_request).unwrap();
         pages.commit_fault_install(prepared);
         let provider_attachment = resident_attachment(&provider_request);
+
+        // A secret claim must never take the retained-shared path, even if an internal
+        // projection is corrupted after publication.
+        if let ResidentPageSlot::Live { claims, .. } = &mut pages.pages[0] {
+            claims.security_class = MemorySecurityClass::SystemSecret;
+        } else {
+            panic!("registered page must be live");
+        }
+        assert!(matches!(
+            pages.prepare_address_space_detach(page, teardown_key(space_id())),
+            Err(KernelStatus::OperationDenied)
+        ));
+        if let ResidentPageSlot::Live { claims, .. } = &mut pages.pages[0] {
+            claims.security_class = MemorySecurityClass::Ordinary;
+        } else {
+            panic!("registered page must remain live");
+        }
 
         let (prepared, fact) = pages
             .prepare_address_space_detach(page, teardown_key(space_id()))
@@ -7982,7 +8202,14 @@ mod tests {
         )
         .unwrap();
         let (resolved, handle) = pages
-            .register_backing(receipt, view.object, 0, view.share, view.security_scope)
+            .register_backing(
+                receipt,
+                view.object,
+                0,
+                view.share,
+                view.security_class,
+                view.security_scope,
+            )
             .unwrap();
         let page = resolved.resident_id();
         let owner_request = resident_request(
@@ -8052,6 +8279,7 @@ mod tests {
         assert_eq!(observation.content_digest, [0; 32]);
         assert_eq!(observation.seal_epoch, 0);
         assert_eq!(observation.share, PageShareMode::ReadBorrowed);
+        assert_eq!(observation.security_class, view.security_class);
         assert_eq!(observation.security_scope, view.security_scope);
         assert_eq!(observation.workspace, view.workspace);
         assert_eq!(observation.source, ResidentPageSource::VerifiedImmutable);
@@ -8105,6 +8333,7 @@ mod tests {
                 view.object,
                 view.object_page_base,
                 view.share,
+                view.security_class,
                 view.security_scope,
             )
             .unwrap();
@@ -8187,6 +8416,7 @@ mod tests {
                 stack_view.object,
                 stack_view.object_page_base,
                 stack_view.share,
+                stack_view.security_class,
                 stack_view.security_scope,
             )
             .unwrap();
@@ -8246,6 +8476,7 @@ mod tests {
                 code_view.object,
                 code_view.object_page_base,
                 code_view.share,
+                code_view.security_class,
                 code_view.security_scope,
             )
             .unwrap();
@@ -8299,6 +8530,7 @@ mod tests {
                 view.object,
                 view.object_page_base,
                 view.share,
+                view.security_class,
                 view.security_scope,
             )
             .unwrap();
@@ -8386,6 +8618,7 @@ mod tests {
                 view.object,
                 view.object_page_base,
                 view.share,
+                view.security_class,
                 view.security_scope,
             )
             .unwrap();
@@ -8461,6 +8694,7 @@ mod tests {
                 view.object,
                 view.object_page_base,
                 view.share,
+                view.security_class,
                 view.security_scope,
             )
             .unwrap();
@@ -8473,6 +8707,7 @@ mod tests {
                 },
                 view.object_page_base,
                 view.share,
+                view.security_class,
                 view.security_scope,
             )
             .unwrap();
@@ -8573,6 +8808,7 @@ mod tests {
                 view.object,
                 view.object_page_base,
                 view.share,
+                view.security_class,
                 view.security_scope,
             )
             .unwrap();
@@ -8585,6 +8821,7 @@ mod tests {
                 },
                 view.object_page_base,
                 view.share,
+                view.security_class,
                 view.security_scope,
             )
             .unwrap();
@@ -8673,6 +8910,7 @@ mod tests {
                 view.object,
                 view.object_page_base,
                 view.share,
+                view.security_class,
                 view.security_scope,
             )
             .unwrap();
@@ -8685,6 +8923,7 @@ mod tests {
                 },
                 view.object_page_base,
                 view.share,
+                view.security_class,
                 view.security_scope,
             )
             .unwrap();
@@ -8832,6 +9071,7 @@ mod tests {
                 view.object,
                 view.object_page_base,
                 view.share,
+                view.security_class,
                 view.security_scope,
             )
             .unwrap();
@@ -8919,6 +9159,7 @@ mod tests {
                 view.object,
                 view.object_page_base,
                 view.share,
+                view.security_class,
                 view.security_scope,
             )
             .unwrap();
@@ -8956,6 +9197,7 @@ mod tests {
                 owner_record.binding.object_page_base,
                 owner_record.binding.workspace,
                 owner_record.binding.security_scope,
+                owner_record.binding.security_class,
                 owner_record.binding.share,
                 &[dma_resolved],
             )
@@ -8972,6 +9214,7 @@ mod tests {
                 owner_record.binding.object_page_base,
                 owner_record.binding.workspace,
                 owner_record.binding.security_scope,
+                owner_record.binding.security_class,
                 owner_record.binding.share,
                 &[dma_resolved],
             )
@@ -9029,6 +9272,7 @@ mod tests {
                     object: stack_view().object,
                     object_page_index: 0,
                     share: PageShareMode::Private,
+                    security_class: MemorySecurityClass::Ordinary,
                     security_scope: stack_view().security_scope,
                     workspace: stack_view().workspace,
                     source: ResidentPageSource::OwnedInitialized,
@@ -9072,6 +9316,7 @@ mod tests {
                 view.object,
                 view.object_page_base,
                 view.share,
+                view.security_class,
                 view.security_scope,
             )
             .unwrap();
@@ -9822,6 +10067,7 @@ mod tests {
             8,
             1,
             PageShareMode::Private,
+            MemorySecurityClass::Ordinary,
             SecurityScopeId::new(70).unwrap(),
             WorkspaceId::new(20).unwrap(),
             ResidentPageSource::OwnedInitialized,
@@ -9846,6 +10092,7 @@ mod tests {
             7,
             1,
             PageShareMode::Private,
+            MemorySecurityClass::Ordinary,
             SecurityScopeId::new(70).unwrap(),
             WorkspaceId::new(20).unwrap(),
             ResidentPageSource::FreshExclusiveUninitialized,

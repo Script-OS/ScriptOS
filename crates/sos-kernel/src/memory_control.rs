@@ -1206,6 +1206,7 @@ impl MemoryControlAuthority {
             target,
             mapping.binding.workspace,
             mapping.binding.security_scope,
+            mapping.binding.security_class,
             object_offset,
             mapping.size,
             profile.kind,

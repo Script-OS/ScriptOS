@@ -7,13 +7,14 @@
 use crate::{
     boot_bundle::MAX_BOOT_ROOTS,
     boot_root::{MAX_INITIAL_HANDLE_ENTRIES, MAX_ROOT_IMAGE_MAPPINGS},
+    memory_security::MemorySecurityClass,
 };
 
-pub const BOOT_MEMORY_IMPORT_STREAM_MAGIC: u64 = u64::from_le_bytes(*b"SOSMMI4\0");
-pub const BOOT_MEMORY_IMPORT_STREAM_REVISION: u32 = 4;
+pub const BOOT_MEMORY_IMPORT_STREAM_MAGIC: u64 = u64::from_le_bytes(*b"SOSMMI5\0");
+pub const BOOT_MEMORY_IMPORT_STREAM_REVISION: u32 = 5;
 pub const BOOT_MEMORY_IMPORT_STREAM_FLAGS: u32 = 0;
 pub const BOOT_MEMORY_IMPORT_TRANSFER_DOMAIN: &[u8] =
-    b"ScriptOS Boot Memory Import Substrate Stream v4\0";
+    b"ScriptOS Boot Memory Import Substrate Stream v5\0";
 
 pub const BOOT_MEMORY_IMPORT_HEADER_WORDS: usize = 24;
 pub const BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS: usize = 3;
@@ -107,6 +108,7 @@ pub struct BootMemoryImportObjectRecord {
     pub mapping_id: u64,
     pub mapping_generation: u32,
     pub security_scope: u64,
+    pub security_class: MemorySecurityClass,
     pub workspace: u64,
     pub package_instance: u64,
     pub kind: u8,
@@ -504,6 +506,8 @@ fn decode_object_record(
         guard_low_size: record[17],
         guard_high_size: record[18],
         source_kind,
+        security_class: MemorySecurityClass::from_raw(record[46])
+            .ok_or(BootMemoryImportStreamError::InvalidRecord)?,
         source_digest,
         source_offset,
         source_bytes,
@@ -680,6 +684,7 @@ fn validate_object_records(
         let kind = record[12] & 0xff;
         let share = (record[12] >> 8) & 0xff;
         let permissions = (record[12] >> 16) & 0x7;
+        let security_class = MemorySecurityClass::from_raw(record[46]);
         if record[12] >> 19 != 0
             || kind > 3
             || share > 2
@@ -698,6 +703,12 @@ fn validate_object_records(
             || record[14] & (record[16] - 1) != 0
             || record[17] & (PAGE_BYTES - 1) != 0
             || record[18] & (PAGE_BYTES - 1) != 0
+            || security_class.is_none()
+            || (security_class == Some(MemorySecurityClass::SystemSecret)
+                && (kind > 1
+                    || share != 0
+                    || permissions != 0b011
+                    || record[19] != MEMORY_SOURCE_ZERO))
         {
             return Err(BootMemoryImportStreamError::InvalidRecord);
         }
@@ -766,7 +777,8 @@ fn validate_object_records(
             || record[43] != record[17]
             || record[44] != record[18]
             || !packed_identity_valid(record[45])
-            || record[46..].iter().any(|word| *word != 0)
+            || MemorySecurityClass::from_raw(record[46]).is_none()
+            || record[47..].iter().any(|word| *word != 0)
         {
             return Err(BootMemoryImportStreamError::InvalidRecord);
         }
@@ -1589,5 +1601,27 @@ mod tests {
             BootMemoryImportStreamView::parse(&misaligned_base),
             Err(BootMemoryImportStreamError::InvalidRecord)
         );
+    }
+
+    #[test]
+    fn security_class_is_closed_and_reserved_tail_is_not_a_compatibility_area() {
+        let baseline = fixture();
+        let mut old_magic = baseline.clone();
+        old_magic[0] = u64::from_le_bytes(*b"SOSMMI4\0");
+        assert!(matches!(
+            BootMemoryImportStreamView::parse(&old_magic),
+            Err(BootMemoryImportStreamError::InvalidHeader)
+        ));
+        let object_start = BOOT_MEMORY_IMPORT_HEADER_WORDS
+            + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS
+            + BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS
+            + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS;
+        for (offset, value) in [(46, 2), (46, u64::MAX), (47, 1)] {
+            let mut words = baseline.clone();
+            words[object_start + BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS + offset] = value;
+            let digest = compute_transfer_digest(&words);
+            put_digest(&mut words, TRANSFER_DIGEST_START, digest);
+            assert!(BootMemoryImportStreamView::parse(&words).is_err());
+        }
     }
 }

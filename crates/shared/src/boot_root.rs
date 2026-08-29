@@ -1,4 +1,4 @@
-//! Canonical BootService root plan v2 object contracts.
+//! Canonical BootService root plan v3 object contracts.
 //!
 //! These decoders are authority-free. They reject ambiguous bytes and expose signed intent, but
 //! they do not approve machine policy, mint runtime identities/handles, or reserve resident pages.
@@ -10,22 +10,23 @@ use crate::kernel_abi::{
     BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION, CLOCK_RIGHT_READ_NOW, MEMORY_CONTROL_INTERFACE_ID,
     MEMORY_CONTROL_INTERFACE_REVISION, MEMORY_CONTROL_KNOWN_RIGHTS,
 };
+use crate::memory_security::MemorySecurityClass;
 use crate::startup_abi::{
     StartupDataError, StartupDataView, StartupEnvironment, STARTUP_ABI_REVISION,
     STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAX_BYTES,
 };
 
-pub const ROOT_IMAGE_PLAN_MAGIC: [u8; 8] = *b"SOSRIMG2";
-pub const ROOT_IMAGE_PLAN_VERSION: u16 = 2;
+pub const ROOT_IMAGE_PLAN_MAGIC: [u8; 8] = *b"SOSRIMG3";
+pub const ROOT_IMAGE_PLAN_VERSION: u16 = 3;
 pub const ROOT_IMAGE_PLAN_HEADER_BYTES: usize = 128;
 pub const ROOT_IMAGE_MAPPING_BYTES: usize = 64;
 pub const ROOT_IMAGE_FLAG_WIRED_ONLY: u32 = 1;
 pub const MAX_ROOT_IMAGE_MAPPINGS: usize = 8;
 pub const ROOT_PAGE_BYTES: u64 = 4096;
 pub const NO_MAPPING_INDEX: u32 = u32::MAX;
-/// Exact StartupBlock contract accepted by BootServiceSet root plan v2.
+/// Exact StartupBlock contract accepted by BootServiceSet root plan v3.
 pub const ROOT_STARTUP_ABI_REVISION: u16 = STARTUP_ABI_REVISION;
-/// Exact offline ELF-to-page-template policy accepted by BootServiceSet root plan v2.
+/// Exact offline ELF-to-page-template policy accepted by BootServiceSet root plan v3.
 pub const ROOT_LOADER_POLICY_REVISION: u32 = 1;
 
 pub const BOOT_EXECUTION_CONTEXT_MAGIC: [u8; 8] = *b"SOSXCTX1";
@@ -45,7 +46,6 @@ pub const MAX_BOOT_DELEGATION_DEPTH: u8 = 8;
 const PERMISSION_READ: u16 = 1 << 0;
 const PERMISSION_WRITE: u16 = 1 << 1;
 const PERMISSION_EXECUTE: u16 = 1 << 2;
-const KNOWN_PERMISSIONS: u16 = PERMISSION_READ | PERMISSION_WRITE | PERMISSION_EXECUTE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootRootPlanError {
@@ -60,6 +60,7 @@ pub enum BootRootPlanError {
     ZeroDigest,
     InvalidMappingKind,
     InvalidPermissions,
+    InvalidSecurityClass,
     InvalidMapping,
     InvalidPlacementOrder,
     PlacementOverlap,
@@ -114,7 +115,7 @@ impl RootImagePermissions {
     }
 
     pub const fn bits(self) -> u16 {
-        self.0
+        self.0 & 0x00ff
     }
 }
 
@@ -148,6 +149,7 @@ pub struct RootImagePlanHeader {
 pub struct RootImageMapping {
     pub kind: RootImageMappingKind,
     pub permissions: RootImagePermissions,
+    pub security_class: MemorySecurityClass,
     pub placement_group: u32,
     pub relative_offset: u64,
     pub memory_bytes: u64,
@@ -285,12 +287,15 @@ impl<'a> RootImagePlanView<'a> {
         let kind = RootImageMappingKind::from_raw(read_u16(record, 0)?)
             .ok_or(BootRootPlanError::InvalidMappingKind)?;
         let raw_permissions = read_u16(record, 2)?;
-        if raw_permissions & !KNOWN_PERMISSIONS != 0 {
+        if raw_permissions & 0x00f8 != 0 {
             return Err(BootRootPlanError::InvalidPermissions);
         }
+        let security_class = MemorySecurityClass::from_raw((raw_permissions >> 8) as u64)
+            .ok_or(BootRootPlanError::InvalidSecurityClass)?;
         Ok(RootImageMapping {
             kind,
-            permissions: RootImagePermissions(raw_permissions),
+            permissions: RootImagePermissions(raw_permissions & 0x00ff),
+            security_class,
             placement_group: read_u32(record, 4)?,
             relative_offset: read_u64(record, 8)?,
             memory_bytes: read_u64(record, 16)?,
@@ -374,6 +379,9 @@ impl<'a> RootImagePlanView<'a> {
                     {
                         return Err(BootRootPlanError::InvalidPermissions);
                     }
+                    if mapping.security_class == MemorySecurityClass::SystemSecret {
+                        return Err(BootRootPlanError::InvalidSecurityClass);
+                    }
                     expected_source = validate_source(mapping, expected_source)?;
                 }
                 RootImageMappingKind::PrivateImage => {
@@ -382,6 +390,9 @@ impl<'a> RootImagePlanView<'a> {
                         || mapping.guard_high_bytes != 0
                     {
                         return Err(BootRootPlanError::InvalidPermissions);
+                    }
+                    if mapping.security_class == MemorySecurityClass::SystemSecret {
+                        return Err(BootRootPlanError::InvalidSecurityClass);
                     }
                     expected_source = validate_source(mapping, expected_source)?;
                 }
@@ -393,6 +404,11 @@ impl<'a> RootImagePlanView<'a> {
                         || mapping.guard_high_bytes != 0
                     {
                         return Err(BootRootPlanError::InvalidMapping);
+                    }
+                    if mapping.security_class == MemorySecurityClass::SystemSecret
+                        && (mapping.permissions.bits() != PERMISSION_READ | PERMISSION_WRITE)
+                    {
+                        return Err(BootRootPlanError::InvalidSecurityClass);
                     }
                 }
                 RootImageMappingKind::Stack => {
@@ -1151,6 +1167,58 @@ mod tests {
         assert_eq!(
             RootImagePlanView::parse(&short_startup).unwrap_err(),
             BootRootPlanError::InvalidHeader
+        );
+    }
+
+    #[test]
+    fn image_plan_rejects_unknown_and_high_security_class_bits() {
+        let valid = valid_image_plan();
+        let mut old_magic = valid.clone();
+        old_magic[0..8].copy_from_slice(b"SOSRIMG2");
+        assert_eq!(
+            RootImagePlanView::parse(&old_magic).unwrap_err(),
+            BootRootPlanError::InvalidMagic
+        );
+        let mut unknown = valid.clone();
+        put_u16(
+            &mut unknown,
+            ROOT_IMAGE_PLAN_HEADER_BYTES + 2,
+            (2u16 << 8) | PERMISSION_READ | PERMISSION_EXECUTE,
+        );
+        assert_eq!(
+            RootImagePlanView::parse(&unknown).unwrap_err(),
+            BootRootPlanError::InvalidSecurityClass
+        );
+
+        let mut high_bits = valid;
+        put_u16(
+            &mut high_bits,
+            ROOT_IMAGE_PLAN_HEADER_BYTES + 2,
+            0x0200 | PERMISSION_READ | PERMISSION_EXECUTE,
+        );
+        assert_eq!(
+            RootImagePlanView::parse(&high_bits).unwrap_err(),
+            BootRootPlanError::InvalidSecurityClass
+        );
+    }
+
+    #[test]
+    fn image_plan_permissions_strip_security_class_from_internal_flags() {
+        let mut encoded = valid_image_plan();
+        let stack = ROOT_IMAGE_PLAN_HEADER_BYTES + 2 * ROOT_IMAGE_MAPPING_BYTES;
+        put_u16(
+            &mut encoded,
+            stack + 2,
+            (MemorySecurityClass::SystemSecret.raw() as u16) << 8
+                | PERMISSION_READ
+                | PERMISSION_WRITE,
+        );
+        let view = RootImagePlanView::parse(&encoded).unwrap();
+        let mapping = view.mapping(2).unwrap();
+        assert_eq!(mapping.security_class, MemorySecurityClass::SystemSecret);
+        assert_eq!(
+            mapping.permissions.bits(),
+            PERMISSION_READ | PERMISSION_WRITE
         );
     }
 

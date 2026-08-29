@@ -22,7 +22,7 @@ use crate::{
 
 const HANDOFF_SLOT: u32 = 0;
 const HANDOFF_REVOCATION_AUTHORITY: u64 = 0x534f_5342_4d48_4f46;
-const IMPORT_OPERATION_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryImportOperation v2\0";
+const IMPORT_OPERATION_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryImportOperation v3\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootMemoryHandoffPhase {

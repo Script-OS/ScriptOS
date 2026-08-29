@@ -3838,6 +3838,7 @@ mod tests {
         RootRoleId, WorkspaceId,
     };
     use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
+    use shared::memory_security::MemorySecurityClass;
     use std::{cell::RefCell, rc::Rc};
 
     struct NoDmaControlPage;
@@ -3924,6 +3925,7 @@ mod tests {
             },
             WorkspaceId::new(1).unwrap(),
             crate::lifecycle::SecurityScopeId::new(1).unwrap(),
+            MemorySecurityClass::Ordinary,
             0,
             crate::device::DEVICE_PAGE_SIZE,
             shared::device_gateway::PinnedDmaKind::DriverPrivateBounce,

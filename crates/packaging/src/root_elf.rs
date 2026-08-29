@@ -10,6 +10,7 @@ use shared::{
         ROOT_LOADER_POLICY_REVISION, ROOT_PAGE_BYTES, ROOT_STARTUP_ABI_REVISION,
     },
     kernel_abi::{TrapAbiClass, KERNEL_ABI_REVISION},
+    memory_security::MemorySecurityClass,
     startup_abi::{EntryContractId, STARTUP_DATA_HEADER_BYTES},
 };
 
@@ -230,6 +231,7 @@ pub fn build_root_elf_artifact(
             } else {
                 RootImageMappingKind::SealedImage
             },
+            security_class: MemorySecurityClass::Ordinary,
             read: mapping.read,
             write: mapping.write,
             execute: mapping.execute,
@@ -249,6 +251,7 @@ pub fn build_root_elf_artifact(
         u64::try_from(template.image.len()).map_err(|_| RootElfBuildError::SizeOverflow)?;
     mappings.push(RootImageMappingSpec {
         kind: RootImageMappingKind::SealedImage,
+        security_class: MemorySecurityClass::Ordinary,
         read: true,
         write: false,
         execute: false,
@@ -264,6 +267,7 @@ pub fn build_root_elf_artifact(
     let stack_mapping_index = mappings.len();
     mappings.push(RootImageMappingSpec {
         kind: RootImageMappingKind::Stack,
+        security_class: MemorySecurityClass::Ordinary,
         read: true,
         write: true,
         execute: false,

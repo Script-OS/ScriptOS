@@ -32,7 +32,9 @@ pub mod invocation_policy;
 pub mod kernel_abi;
 #[cfg(feature = "machine-generation")]
 pub mod machine_generation;
+pub mod memory_security;
 pub mod memory_service;
+pub use memory_security::MemorySecurityClass;
 #[cfg(feature = "platform-resource")]
 pub mod platform_resource;
 pub mod random_service;

@@ -31,6 +31,7 @@ use shared::{
         MAX_INITIAL_HANDLE_ENTRIES, MAX_ROOT_IMAGE_MAPPINGS, NO_MAPPING_INDEX, ROOT_PAGE_BYTES,
     },
     kernel_abi::{AbsoluteDeadline, HandleType, KernelStatus, MmInitializationFailureStage},
+    memory_security::MemorySecurityClass,
     system_boot::MM_BOOT_IMPORT_MAX_BYTES,
 };
 
@@ -93,11 +94,11 @@ use crate::{
     wait::{WaitCore, WakeBatch},
 };
 
-const OBJECT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootObjectSet v2\0";
-const OBJECT_REGISTRY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryObjectRegistry v2\0";
-const CAPACITY_RECEIPT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootCapacityJournal v3\0";
-const ROOT_MATERIALIZATION_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootMaterialization v3\0";
-const MATERIALIZER_ROLLBACK_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMaterializerRollback v1\0";
+const OBJECT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootObjectSet v3\0";
+const OBJECT_REGISTRY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryObjectRegistry v3\0";
+const CAPACITY_RECEIPT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootCapacityJournal v4\0";
+const ROOT_MATERIALIZATION_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootMaterialization v4\0";
+const MATERIALIZER_ROLLBACK_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMaterializerRollback v2\0";
 pub(crate) const MAX_BOOT_MEMORY_OBJECTS: usize = MAX_BOOT_ROOTS * MAX_ROOT_IMAGE_MAPPINGS;
 pub(crate) const MAX_BOOT_RESIDENT_PAGES: usize = vm::PRODUCTION_VM_LEAF_ATTACHMENTS;
 pub(crate) const MAX_BOOT_INITIAL_HANDLES: usize = MAX_BOOT_ROOTS * MAX_INITIAL_HANDLE_ENTRIES;
@@ -355,6 +356,7 @@ pub(crate) struct BootMemoryObjectRecord {
     mapping: MappingId,
     mapping_generation: u32,
     security_scope: SecurityScopeId,
+    security_class: MemorySecurityClass,
     workspace: WorkspaceId,
     charge_owner: ChargeOwner,
     kind: MappingObjectKind,
@@ -410,6 +412,7 @@ struct PreparedBootMemoryObject {
     mapping_index: u32,
     kind: MappingObjectKind,
     share: PageShareMode,
+    security_class: MemorySecurityClass,
     page_count: u64,
     base: u64,
     size: u64,
@@ -1599,6 +1602,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 mapping_index: mapping_index as u32,
                 kind,
                 share,
+                security_class: signed.security_class,
                 page_count: signed.memory_bytes / ROOT_PAGE_BYTES,
                 base: placed.base(),
                 size: signed.memory_bytes,
@@ -1669,6 +1673,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 mapping,
                 mapping_generation: prepared.layout_generation,
                 security_scope,
+                security_class: object_plan.security_class,
                 workspace: prepared.context.workspace.workspace,
                 charge_owner,
                 kind: object_plan.kind,
@@ -4681,6 +4686,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 self.mapping_address_spaces[index].ok_or(BootMaterializerError::WrongPhase)?;
             if mapping.binding.object != object.object
                 || mapping.binding.security_scope != object.security_scope
+                || mapping.binding.security_class != object.security_class
                 || mapping.binding.workspace != object.workspace
                 || address_space.generation == 0
             {
@@ -5417,6 +5423,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         if expected_gva != location.gva
             || mapping.binding.object != object.object
             || mapping.binding.security_scope != object.security_scope
+            || mapping.binding.security_class != object.security_class
             || mapping.binding.workspace != object.workspace
         {
             return Err(BootMaterializerError::InvalidLayout);
@@ -7059,6 +7066,7 @@ fn mapping_record_from_object(object: BootMemoryObjectRecord) -> MappingRecord {
             share: object.share,
             security_scope: object.security_scope,
             workspace: object.workspace,
+            security_class: object.security_class,
         },
         charge_owner: object.charge_owner,
         read: object.read,
@@ -7086,6 +7094,7 @@ fn page_claims_and_policy(
         object_page_index: u64::from(page_index),
         kind: object.kind,
         share: object.share,
+        security_class: object.security_class,
         security_scope: object.security_scope,
         workspace: object.workspace,
     };
@@ -7314,6 +7323,7 @@ fn encode_boot_memory_import_object(
     output[43] = mapping.guard_low_size;
     output[44] = mapping.guard_high_size;
     output[45] = pack_identity(address_space.slot, address_space.generation);
+    output[46] = u64::from(record.security_class.raw());
     Ok(())
 }
 
@@ -7481,6 +7491,7 @@ fn prepared_object_set_digest(
     for object in objects.iter().flatten() {
         hasher.update(&object.mapping_index.to_le_bytes());
         hasher.update(&[object.kind as u8, object.share as u8]);
+        hasher.update(&[object.security_class.raw()]);
         hasher.update(&object.page_count.to_le_bytes());
         hasher.update(&object.base.to_le_bytes());
         hasher.update(&object.size.to_le_bytes());
@@ -7588,6 +7599,7 @@ fn hash_mapping_record(hasher: &mut blake3::Hasher, record: MappingRecord) {
     hasher.update(&record.binding.object_page_base.to_le_bytes());
     hasher.update(&[record.binding.kind as u8, record.binding.share as u8]);
     hasher.update(&record.binding.security_scope.raw().to_le_bytes());
+    hasher.update(&[record.binding.security_class.raw()]);
     hasher.update(&record.binding.workspace.raw().to_le_bytes());
     hash_charge_owner(hasher, record.charge_owner);
     hasher.update(&[
@@ -7773,6 +7785,7 @@ fn hash_record(hasher: &mut blake3::Hasher, record: BootMemoryObjectRecord) {
     hasher.update(&record.mapping.raw().to_le_bytes());
     hasher.update(&record.mapping_generation.to_le_bytes());
     hasher.update(&record.security_scope.raw().to_le_bytes());
+    hasher.update(&[record.security_class.raw()]);
     hasher.update(&record.workspace.raw().to_le_bytes());
     hash_charge_owner(hasher, record.charge_owner);
     hasher.update(&[record.kind as u8, record.share as u8]);

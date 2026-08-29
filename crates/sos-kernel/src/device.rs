@@ -36,6 +36,7 @@ use shared::kernel_abi::{
     VirtualLayoutReservationId, DEVICE_READY_INTERRUPT_PENDING, DEVICE_READY_MASK,
     DEVICE_READY_TERMINAL,
 };
+use shared::memory_security::MemorySecurityClass;
 
 pub const DEVICE_PAGE_SIZE: u64 = DEVICE_PAGE_BYTES;
 pub const MAX_DEVICE_WINDOWS: usize = DEVICE_WINDOW_LIMIT;
@@ -698,6 +699,7 @@ pub struct PinnedDmaBufferReceipt {
     custodian: ObjectRef,
     workspace: WorkspaceId,
     security_scope: SecurityScopeId,
+    security_class: MemorySecurityClass,
     object_offset: u64,
     length: u64,
     kind: PinnedDmaKind,
@@ -719,6 +721,7 @@ impl PinnedDmaBufferReceipt {
         custodian: ObjectRef,
         workspace: WorkspaceId,
         security_scope: SecurityScopeId,
+        security_class: MemorySecurityClass,
         object_offset: u64,
         length: u64,
         kind: PinnedDmaKind,
@@ -745,6 +748,7 @@ impl PinnedDmaBufferReceipt {
             custodian,
             workspace,
             security_scope,
+            security_class,
             object_offset,
             length,
             kind,
@@ -766,6 +770,7 @@ pub struct MmDmaPinPlan {
     custodian: ObjectRef,
     workspace: WorkspaceId,
     security_scope: SecurityScopeId,
+    security_class: MemorySecurityClass,
     object_offset: u64,
     length: u64,
     kind: PinnedDmaKind,
@@ -783,6 +788,7 @@ impl MmDmaPinPlan {
         custodian: ObjectRef,
         workspace: WorkspaceId,
         security_scope: SecurityScopeId,
+        security_class: MemorySecurityClass,
         object_offset: u64,
         length: u64,
         kind: PinnedDmaKind,
@@ -795,6 +801,7 @@ impl MmDmaPinPlan {
             || custodian.kind as u16 != HandleType::Process as u16
             || custodian.generation == 0
             || security_scope.raw() == 0
+            || security_class.raw() != MemorySecurityClass::Ordinary.raw()
             || length == 0
             || object_offset % DEVICE_PAGE_SIZE != 0
             || length % DEVICE_PAGE_SIZE != 0
@@ -812,6 +819,7 @@ impl MmDmaPinPlan {
                 custodian,
                 workspace,
                 security_scope,
+                security_class,
                 object_offset,
                 length,
                 kind,
@@ -1154,6 +1162,7 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
                 plan.object_offset / DEVICE_PAGE_SIZE,
                 plan.workspace,
                 plan.security_scope,
+                plan.security_class,
                 expected_share,
                 resolved_pages,
             )?;
@@ -1193,6 +1202,7 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
             first_object_page,
             plan.workspace,
             plan.security_scope,
+            plan.security_class,
             expected_share,
             resolved_pages,
         )?;
@@ -1211,6 +1221,7 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
             plan.custodian,
             plan.workspace,
             plan.security_scope,
+            plan.security_class,
             plan.object_offset,
             plan.length,
             plan.kind,
@@ -1729,6 +1740,7 @@ fn dma_pin_record_matches_plan(
         && record.receipt.custodian == plan.custodian
         && record.receipt.workspace == plan.workspace
         && record.receipt.security_scope == plan.security_scope
+        && record.receipt.security_class == plan.security_class
         && record.receipt.object_offset == plan.object_offset
         && record.receipt.length == plan.length
         && record.receipt.kind == plan.kind
@@ -4388,6 +4400,7 @@ mod tests {
     use shared::device_gateway::{
         DeviceGatewayOperationId, DeviceWindowGrant, WorkspaceResourceIdentity,
     };
+    use shared::memory_security::MemorySecurityClass;
 
     type Devices = DeviceAuthority<3, 6>;
 
@@ -4841,6 +4854,7 @@ mod tests {
             driver,
             WorkspaceId::new(9).unwrap(),
             SecurityScopeId::new(10).unwrap(),
+            MemorySecurityClass::Ordinary,
             0,
             DEVICE_PAGE_SIZE * 2,
             kind,
@@ -4894,7 +4908,14 @@ mod tests {
             )
             .unwrap();
             *output = authority
-                .register_backing(receipt, object, index as u64, share, scope)
+                .register_backing(
+                    receipt,
+                    object,
+                    index as u64,
+                    share,
+                    MemorySecurityClass::Ordinary,
+                    scope,
+                )
                 .unwrap()
                 .0;
         }
@@ -4927,12 +4948,44 @@ mod tests {
             driver,
             WorkspaceId::new(9).unwrap(),
             SecurityScopeId::new(10).unwrap(),
+            MemorySecurityClass::Ordinary,
             0,
             2 * DEVICE_PAGE_SIZE,
             kind,
             direction,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn dma_pin_resume_identity_binds_security_class() {
+        let driver = process(1);
+        let plan = pin_plan(
+            driver,
+            MemoryObjectId {
+                slot: 8,
+                generation: 2,
+            },
+            PinnedDmaKind::DriverPrivateBounce,
+            DmaDirection::Bidirectional,
+        );
+        let receipt = pin(driver, PinnedDmaKind::DriverPrivateBounce);
+        let record = DmaPinRecord {
+            receipt,
+            hivebase_workspace: WorkspaceResourceIdentity::new(9, 1).unwrap(),
+            backing: None,
+            pin_operation: None,
+            page_set_digest: [0; 32],
+            page_count: 0,
+            pages: [None; MAX_RESIDENT_DMA_PIN_PAGES],
+            prepared_use: None,
+            attached_use: None,
+        };
+        assert!(dma_pin_record_matches_plan(&record, plan, &[]));
+
+        let mut drifted = record;
+        drifted.receipt.security_class = MemorySecurityClass::SystemSecret;
+        assert!(!dma_pin_record_matches_plan(&drifted, plan, &[]));
     }
 
     #[derive(Default)]

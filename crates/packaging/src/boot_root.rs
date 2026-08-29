@@ -1,4 +1,4 @@
-//! Host-only canonical BootServiceSet root-plan v2 encoders.
+//! Host-only canonical BootServiceSet root-plan v3 encoders.
 //!
 //! These functions serialize already-selected root image, execution-context and initial-handle
 //! requirements, then immediately pass the result through the shared authority-free decoder.
@@ -16,6 +16,7 @@ use shared::{
         ROOT_IMAGE_PLAN_VERSION,
     },
     kernel_abi::{ExecutionClass, TrapAbiClass},
+    memory_security::MemorySecurityClass,
     startup_abi::{
         EntryContractId, StartupDataView, STARTUP_ABI_REVISION, STARTUP_ARG_RECORD_BYTES,
         STARTUP_DATA_FLAG_NO_ENVIRONMENT, STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAGIC,
@@ -25,6 +26,7 @@ use shared::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RootImageMappingSpec {
     pub kind: RootImageMappingKind,
+    pub security_class: MemorySecurityClass,
     pub read: bool,
     pub write: bool,
     pub execute: bool,
@@ -142,7 +144,8 @@ pub fn encode_root_image_plan(spec: &RootImagePlanSpec) -> Result<Vec<u8>, BootR
         let offset = ROOT_IMAGE_PLAN_HEADER_BYTES + index * ROOT_IMAGE_MAPPING_BYTES;
         let permissions = u16::from(mapping.read)
             | (u16::from(mapping.write) << 1)
-            | (u16::from(mapping.execute) << 2);
+            | (u16::from(mapping.execute) << 2)
+            | (u16::from(mapping.security_class.raw()) << 8);
         put_u16(&mut bytes, offset, mapping.kind as u16);
         put_u16(&mut bytes, offset + 2, permissions);
         put_u32(&mut bytes, offset + 4, mapping.placement_group);
@@ -267,6 +270,7 @@ mod tests {
             mappings: vec![
                 RootImageMappingSpec {
                     kind: RootImageMappingKind::SealedImage,
+                    security_class: MemorySecurityClass::Ordinary,
                     read: true,
                     write: false,
                     execute: true,
@@ -281,6 +285,7 @@ mod tests {
                 },
                 RootImageMappingSpec {
                     kind: RootImageMappingKind::SealedImage,
+                    security_class: MemorySecurityClass::Ordinary,
                     read: true,
                     write: false,
                     execute: false,
@@ -295,6 +300,7 @@ mod tests {
                 },
                 RootImageMappingSpec {
                     kind: RootImageMappingKind::Stack,
+                    security_class: MemorySecurityClass::Ordinary,
                     read: true,
                     write: true,
                     execute: false,

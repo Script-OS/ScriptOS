@@ -85,6 +85,7 @@ use shared::kernel_abi::{
     START_PERMIT_OPERATION_COMMIT as OP_START_COMMIT,
     START_PERMIT_OPERATION_STAGE_HANDLES as OP_START_STAGE_HANDLES,
 };
+use shared::memory_security::MemorySecurityClass;
 use shared::startup_abi::{
     STARTUP_ABI_REVISION, STARTUP_DATA_HEADER_BYTES, STARTUP_DATA_MAX_BYTES,
 };
@@ -1039,6 +1040,7 @@ pub struct MappingObjectBinding {
     pub share: PageShareMode,
     pub security_scope: SecurityScopeId,
     pub workspace: WorkspaceId,
+    pub security_class: MemorySecurityClass,
 }
 
 /// MappingRecord 的 PTE population contract。初始布局只允许 `FullyMapped` 或
@@ -11642,6 +11644,7 @@ impl<
         if matches!(mode, PageShareMode::Private)
             || owner_mapping.population != MappingPopulation::FullyMapped
             || owner_mapping.binding.share != PageShareMode::Private
+            || owner_mapping.binding.security_class == MemorySecurityClass::SystemSecret
             || !owner_mapping.read
             || !owner_mapping.write
             || owner_mapping.execute
@@ -14096,6 +14099,18 @@ fn validate_mapping_object_binding(record: &MappingRecord) -> Result<(), KernelS
     {
         return Err(KernelStatus::InvalidDescriptor);
     }
+    if record.binding.security_class == MemorySecurityClass::SystemSecret
+        && (!matches!(
+            record.binding.kind,
+            MappingObjectKind::Anonymous | MappingObjectKind::Stack
+        ) || record.binding.share != PageShareMode::Private
+            || !record.read
+            || !record.write
+            || record.execute
+            || record.content_sealed)
+    {
+        return Err(KernelStatus::OperationDenied);
+    }
     if matches!(
         record.binding.kind,
         MappingObjectKind::Anonymous | MappingObjectKind::Stack
@@ -14267,9 +14282,8 @@ fn layout_mapping_digest(mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS]
     }
 
     let mut hasher = blake3::Hasher::new();
-    // v5 把 ChargeOwner 的 UserId 改为封闭 ExecutionSubject；BootRoot 不得
-    // 冒充用户。旧 schema 不可混用。
-    hasher.update(b"ScriptOS LayoutMappingSet v5\0");
+    // v6 额外绑定封闭的内存安全类别；旧 schema 不可混用。
+    hasher.update(b"ScriptOS LayoutMappingSet v6\0");
     hasher.update(&(count as u32).to_le_bytes());
     for record in ordered[..count].iter().flatten() {
         hasher.update(&record.id.raw().to_le_bytes());
@@ -14278,6 +14292,7 @@ fn layout_mapping_digest(mappings: &[Option<MappingRecord>; MAX_LAYOUT_MAPPINGS]
         hasher.update(&record.binding.object.generation.to_le_bytes());
         hasher.update(&record.binding.object_page_base.to_le_bytes());
         hasher.update(&[record.binding.kind as u8, record.binding.share as u8]);
+        hasher.update(&[record.binding.security_class.raw()]);
         hasher.update(&record.binding.security_scope.raw().to_le_bytes());
         hasher.update(&record.binding.workspace.raw().to_le_bytes());
         match record.charge_owner.subject {
@@ -14439,14 +14454,14 @@ const fn mapping_page_perms(record: &MappingRecord) -> vm::PagePerms {
 
 fn begin_reclaim_leaf_set_digest(seed: &PreparedAddressSpaceReclaimVmSeed) -> blake3::Hasher {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS AddressSpaceReclaimLeafSet v1\0");
+    hasher.update(b"ScriptOS AddressSpaceReclaimLeafSet v2\0");
     hash_reclaim_seed_identity(&mut hasher, seed);
     hasher
 }
 
 fn begin_reclaim_resident_set_digest(seed: &PreparedAddressSpaceReclaimVmSeed) -> blake3::Hasher {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS AddressSpaceReclaimResidentSet v1\0");
+    hasher.update(b"ScriptOS AddressSpaceReclaimResidentSet v2\0");
     hash_reclaim_seed_identity(&mut hasher, seed);
     hasher
 }
@@ -14543,6 +14558,7 @@ fn hash_reclaim_page_observation(
     hasher.update(&observation.content_digest);
     hasher.update(&observation.seal_epoch.to_le_bytes());
     hasher.update(&[observation.share as u8]);
+    hasher.update(&[observation.security_class.raw()]);
     hasher.update(&observation.security_scope.raw().to_le_bytes());
     hasher.update(&observation.workspace.raw().to_le_bytes());
     hasher.update(&[observation.source as u8]);
@@ -14561,6 +14577,7 @@ fn hash_mapping_record_identity(hasher: &mut blake3::Hasher, record: MappingReco
     hasher.update(&record.binding.object.generation.to_le_bytes());
     hasher.update(&record.binding.object_page_base.to_le_bytes());
     hasher.update(&[record.binding.kind as u8, record.binding.share as u8]);
+    hasher.update(&[record.binding.security_class.raw()]);
     hasher.update(&record.binding.security_scope.raw().to_le_bytes());
     hasher.update(&record.binding.workspace.raw().to_le_bytes());
     hash_charge_owner(hasher, record.charge_owner);
@@ -14649,7 +14666,7 @@ fn hash_reclaim_identity(hasher: &mut blake3::Hasher, reclaim: &AddressSpaceRecl
 
 fn begin_detached_resident_digest(reclaim: &AddressSpaceReclaimIdentity) -> blake3::Hasher {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS AddressSpaceDetachedResidentSet v1\0");
+    hasher.update(b"ScriptOS AddressSpaceDetachedResidentSet v2\0");
     hash_reclaim_identity(&mut hasher, reclaim);
     hasher
 }
@@ -14729,6 +14746,7 @@ fn hash_detached_resident_fact<const ATTACHMENTS: usize>(
             content_digest: fact.content_digest(),
             seal_epoch: fact.seal_epoch(),
             share: claims.share,
+            security_class: claims.security_class,
             security_scope: claims.security_scope,
             workspace: claims.workspace,
             source: claims.source,
@@ -15817,6 +15835,7 @@ pub(crate) mod testutil {
             share,
             security_scope: SecurityScopeId::new(40).expect("fixture security scope"),
             workspace: WorkspaceId::new(20).expect("fixture workspace"),
+            security_class: MemorySecurityClass::Ordinary,
         }
     }
 
@@ -16722,6 +16741,7 @@ mod tests {
                             record.binding.object,
                             object_page_index,
                             record.binding.share,
+                            record.binding.security_class,
                             record.binding.security_scope,
                         )
                         .unwrap();
@@ -18558,6 +18578,39 @@ mod tests {
             auth.address_space_phase(space_ref),
             Ok(AddressSpacePhase::DraftBound)
         );
+    }
+
+    #[test]
+    fn reclaim_page_observation_digest_binds_security_class() {
+        let resolved = vm::ResolvedResidentPage::for_test(42);
+        let ordinary = ResidentReclaimPageObservation {
+            page: resolved.resident_id(),
+            object: MemoryObjectId::new(7, 1).unwrap(),
+            object_page_index: 3,
+            resolved,
+            backing_operation: 11,
+            hivebase_workspace: WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            boot_identity: None,
+            content_operation: 0,
+            content_digest: [0; 32],
+            seal_epoch: 0,
+            share: PageShareMode::Private,
+            security_class: MemorySecurityClass::Ordinary,
+            security_scope: SecurityScopeId::new(70).unwrap(),
+            workspace: WorkspaceId::new(20).unwrap(),
+            source: ResidentPageSource::OwnedInitialized,
+            disposition: ResidentDetachDispositionKind::RequiresScrub,
+            detached_attachment_count: 1,
+            remaining_attachment_count: 0,
+        };
+        let mut secret = ordinary;
+        secret.security_class = MemorySecurityClass::SystemSecret;
+        let digest = |observation| {
+            let mut hasher = blake3::Hasher::new();
+            hash_reclaim_page(&mut hasher, observation);
+            *hasher.finalize().as_bytes()
+        };
+        assert_ne!(digest(ordinary), digest(secret));
     }
 
     #[test]
@@ -21012,6 +21065,7 @@ mod tests {
                                 owner_mapping.binding.object,
                                 owner_mapping.binding.object_page_base + step as u64,
                                 owner_mapping.binding.share,
+                                owner_mapping.binding.security_class,
                                 owner_mapping.binding.security_scope,
                             )
                             .unwrap()
@@ -21952,6 +22006,67 @@ mod tests {
     }
 
     #[test]
+    fn system_secret_mapping_records_require_private_rw_nx_unsealed_data() {
+        let mut auth = Auth::new(NoopPublication::new());
+        let space = auth.address_space_begin().unwrap();
+        let mut anonymous = MappingRecord {
+            id: MappingId::new(500).unwrap(),
+            generation: 1,
+            binding: fixture_mapping_binding(
+                500,
+                MappingObjectKind::Anonymous,
+                PageShareMode::Private,
+            ),
+            charge_owner: fixture_charge_owner(),
+            read: true,
+            write: true,
+            execute: false,
+            content_sealed: false,
+            base: 0x5000_0000,
+            size: vm::PAGE_SIZE,
+            population: MappingPopulation::FullyMapped,
+            alignment: 0,
+            guard_low_size: 0,
+            guard_high_size: 0,
+        };
+        anonymous.binding.security_class = MemorySecurityClass::SystemSecret;
+        assert_eq!(auth.address_space_map(space, anonymous), Ok(()));
+
+        let mut stack = anonymous;
+        stack.id = MappingId::new(501).unwrap();
+        stack.binding.object.slot = 501;
+        stack.binding.kind = MappingObjectKind::Stack;
+        stack.base = 0x5100_0000;
+        stack.population = MappingPopulation::DownwardStack {
+            committed_size: vm::PAGE_SIZE,
+        };
+        stack.alignment = 16;
+        stack.guard_low_size = vm::PAGE_SIZE;
+        stack.guard_high_size = vm::PAGE_SIZE;
+        assert_eq!(auth.address_space_map(space, stack), Ok(()));
+
+        for malformed in 0..5 {
+            let mut record = anonymous;
+            record.id = MappingId::new(510 + malformed).unwrap();
+            record.base = 0x5200_0000 + malformed as u64 * 0x10_0000;
+            match malformed {
+                0 => record.binding.kind = MappingObjectKind::SealedPackage,
+                1 => record.binding.share = PageShareMode::ReadBorrowed,
+                2 => record.write = false,
+                3 => record.execute = true,
+                4 => record.content_sealed = true,
+                _ => unreachable!(),
+            }
+            let mut authority = Auth::new(NoopPublication::new());
+            let space = authority.address_space_begin().unwrap();
+            assert_eq!(
+                authority.address_space_map(space, record),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+    }
+
+    #[test]
     fn guard_ranges_are_permanently_unmappable_and_records_must_not_overlap() {
         let mut auth = Auth::new(NoopPublication::new());
         let space = auth.address_space_begin().unwrap();
@@ -22223,6 +22338,10 @@ mod tests {
             mappings[1].as_mut().unwrap().binding.security_scope =
                 SecurityScopeId::new(41).unwrap();
         });
+        let changed_class = testutil::mutate_layout(&base, |mappings| {
+            let mapping = mappings[1].as_mut().unwrap();
+            mapping.binding.security_class = MemorySecurityClass::SystemSecret;
+        });
         assert_ne!(
             base.seal.mapping_set_digest,
             larger_initial.seal.mapping_set_digest
@@ -22246,6 +22365,10 @@ mod tests {
         assert_ne!(
             base.seal.mapping_set_digest,
             changed_scope.seal.mapping_set_digest
+        );
+        assert_ne!(
+            base.seal.mapping_set_digest,
+            changed_class.seal.mapping_set_digest
         );
 
         let base_seal_digest = initial_layout_seal_digest(&base.seal);

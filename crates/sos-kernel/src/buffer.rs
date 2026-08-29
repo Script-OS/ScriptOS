@@ -139,6 +139,7 @@ impl BulkBufferBinding {
             || Some(provider_mapping.binding.object_page_base) != expected_provider_object_page
             || provider_mapping.binding.kind != owner_mapping.binding.kind
             || provider_mapping.binding.share != owner_mapping.binding.share
+            || provider_mapping.binding.security_class != owner_mapping.binding.security_class
             || provider_mapping.binding.security_scope != owner_mapping.binding.security_scope
             || provider_mapping.binding.workspace != owner_mapping.binding.workspace
             || provider_mapping.charge_owner != owner_mapping.charge_owner

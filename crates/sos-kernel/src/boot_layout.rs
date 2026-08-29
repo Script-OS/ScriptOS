@@ -632,6 +632,7 @@ fn placement_digest(
         hasher.update(&placement.mapping_index.to_le_bytes());
         hasher.update(&(mapping.kind as u16).to_le_bytes());
         hasher.update(&mapping.permissions.bits().to_le_bytes());
+        hasher.update(&[mapping.security_class.raw()]);
         hasher.update(&mapping.placement_group.to_le_bytes());
         hasher.update(&mapping.relative_offset.to_le_bytes());
         hasher.update(&mapping.memory_bytes.to_le_bytes());
