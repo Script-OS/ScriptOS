@@ -393,6 +393,19 @@ ObjectId/payload length/record page counts，以及verified staged pages逐页�
 write authority；Object entry COW、domain claim COW、Receipt、Allocation、transaction、anchor及physical claim/
 write-set closure全部完成前，不得单独持久化record页。
 
+New Object-tree mutation只能把上述record closure编码为一个新leaf entry；没有replace/delete编码路径。leaf
+entry的key固定为`zero_u64 || ObjectId`，value固定取record的`header_offset, payload_bytes, record_pages,
+zero_u32, header_digest`。Object leaf最多41项，internal最多49项；插入后的canonical split为
+`left=ceil(total/2), right=total-left`，所以42项固定21/21。authored顺序固定为leaf outputs、逐层parent
+outputs、必要时唯一new root，offset从record末尾继续。新页必须使用与其physical segment一致的generation，
+每页重新通过通用tree envelope和Object value parser；caller不能提供entry、child pointer、separator或digest。
+
+非空树的new closure只能按`old page_count - authenticated path pages + authored pages`和
+`old leaf_count - 1 + leaf outputs`计算；first key只在插入原全局首项时更新，last key取actual new root maximum。
+空Object root首次插入要求mounted current object-record count为零，并固定得到单页、单leaf closure。Object COW
+layout仍线性持有record layout与原dual-absence proof；Ref claim COW及generation write-set未关闭前，它不能作为
+已提交Object root或被单独写盘。
+
 同一次admission descent必须把root到目标leaf的exact page bytes复制进caller-owned固定scratch，最大深度为
 8页（level 7 root加leaf）。每个child仍由parent separator中的offset/digest选择，并复核level、exclusive
 lower bound与exact upper bound；目标大于root maximum时选择最末child，小于minimum时选择首child。Fresh

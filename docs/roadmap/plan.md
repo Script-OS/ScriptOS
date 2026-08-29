@@ -3661,6 +3661,18 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
   `41c1281cb5baacfcb6b00ead4cfb6dcdf24fd2d1ddec1af1d4f36a61cab7a425`、image仍为573440 bytes、mapping仍为
   `3,4`。
+- **Progress（2026-08-29，ObjectPut New Object insertion COW）**：immutable-record layout现成为Object COW
+  shape的唯一source，并继续持有dual-absence authority；Object mutation只允许insert，不存在replace/delete
+  构造路径。shape从exact old path计算逐层split与最大17页上界；Object leaf 41、internal 49，满leaf插入固定
+  21/21并在root split时追加唯一高一级root。layout从record next cursor继续放置leaf/parent/root，每页的offset、
+  segment generation、entry/child pointer和digest均由core重建并交strict parser复验；new closure只由base
+  closure、old authenticated path和actual authored pages派生。覆盖空root单leaf、新entry逐字段绑定record，
+  以及满41项leaf的21/21+root split、目标Object只出现一次。该layout仍线性拥有record与claim path，无Write
+  authority；下一切片用其中的exact claim-absence path生成Ref claim COW，再统一扩展generation page plan、
+  Allocation/transaction/anchor与promotion。raw-store单feature shared 174项通过；formal ABI门通过（shared 200、
+  packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
+  `46b6339494f4072c9bad9896fe4394d429713360c22967743658cd06aedc300d`、image仍为573440 bytes、mapping仍为
+  `3,4`。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

@@ -515,6 +515,20 @@ segment generation、created anchor generation、header digest和next cursor。h
 它仍不是reservation或durable generation，不能单独交给Block Write。下一Object COW/Ref COW author必须消费这个
 layout，并把record全部页纳入同一generation的physical claims和ordered write set以后才可形成提交计划。
 
+Object index的New变更只有一种合法shape：消费上述record layout和其中仍被保留的authenticated Object
+absence path，插入由record closure唯一编码的Object entry。不存在replace/delete入口；immutable ObjectId exact
+命中早已转入dedup分类，不能在这里覆写。Object leaf容量为41项，internal容量为49项，split仍固定采用左侧
+ceil-half；因此满41项leaf插入后必须形成21/21，若它原本是root则再生成唯一两项level-1 root。逐层split传播、
+level-7溢出和最多17张authored metadata页都在placement前关闭。
+
+Object COW页从record `next_allocation_cursor`按`leaf outputs -> copied parents -> optional split root`继续递增
+放置，Active/Free generation、data-page-1入口、occupied slot与capacity规则和Receipt一致。每张leaf的新entry只
+接受record layout的ObjectId、header offset/digest、payload bytes与record pages；internal child只能引用已经完成
+digest的低层新页或保留的authenticated sibling。renderer随后交strict Object-tree parser复验。new closure按
+`base pages - exact old path + authored pages`、`base leaves - 1 + leaf outputs`派生，empty root首次插入固定得到
+一页一leaf。`RawStoreObjectPutNewObjectCowLayout`继续拥有record与dual-absence authority；它虽可重放record/
+Object页，但仍不形成write authority，必须再完成同一claim path的Ref COW与完整generation plan。
+
 Release success authority按固定顺序闭合，不能由一个“引用计数为0”标量代替：Receipt先签发Fresh；current Ref
 root再对`(domain|2^63, object_id)`做exact lookup并保留删除所需的认证path，缺失得到durable NotFound；命中的
 claim必须继续绑定current Object root的exact Object entry与record charge。随后从同一current Ref closure完整
