@@ -411,8 +411,13 @@ cursor以及逐页重放接口，不产生Write authority；完整business mutat
 该business transaction新增data pages的最前部，但实际write-set仍按包含新segment header在内的全体物理
 offset严格升序提交。完整plan形成以前，不允许单独写这些Receipt页或据此更新anchor。
 
-v1首先关闭Receipt-only的business terminal failure：仅RefCAS/ObjectRelease的NotFound或Conflict可走此
-路径。author线性消费admitted-generation owner与layout，再次逐页核对layout全部owner-derived placement和
+v1的`RawStoreReceiptOnlyPlan`统一关闭所有不改Object/Ref事实的business generation，但不统一其语义授权。
+RefCAS/ObjectRelease只有NotFound或Conflict可由terminal-failure source进入；ObjectPut只有完整
+existing-object/existing-domain-claim authorization可由独立private source进入`Deduplicated`，裸terminal、
+调用方布尔值或只有ObjectId的fact都不够。ObjectPut source在构造plan时消费typed authorization，把intent、
+current relation、claim、Object entry、完整record与record charge密封进plan；staged bytes已经由该authorization
+闭合且此分支不写payload，因此无需跨两次Flush继续借用，但promotion必须重新验证密封事实与current owner完全
+一致。author线性消费admitted-generation owner与layout，再次逐页核对layout全部owner-derived placement和
 digest事实；从layout的next cursor全量生成Allocation tree，最后分配transaction。transaction必须写入原
 intent的nonzero StoreDomainId、operation、operation id与request digest，base/proposed Object和Ref root必须
 逐字相同，proposed Receipt root必须等于layout root。new Receipt、new Allocation和所有新启用segment header
@@ -423,8 +428,8 @@ intent的nonzero StoreDomainId、operation、operation id与request digest，bas
 上一代Allocation tree和被替换的Receipt source path只保留base claim，仍由new Receipt root引用的旧页保留
 `current|base`；上一代transaction不再live，新Receipt/Allocation/transaction成为current。physical charged
 pages只增不因不可达旧页回收，live pages则按current+exact base
-重新计算。terminal failure不得改变Object/Ref root、session/capacity、business ref/object claim数或logical
-charge。
+重新计算。任何Receipt-only结果都不得改变Object/Ref root、session/capacity、business ref/object claim数或
+logical charge。
 
 RefCAS与ObjectRelease成功使用同一`RawStoreRefMutationPlan`，不另设“先改Ref、再补Receipt”的阶段。两者在
 进入plan前仍保留不同typed authorization proof；入口线性消费exact owner、operation-matched success Receipt
@@ -454,7 +459,7 @@ Ref count不变。它随后与success Receipt layout进入同一Ref-mutation/All
 promotion后Object root逐字不变，只有exact claim path降为base，未改sibling仍保持`current|base`。
 
 所有完整generation plan共享一个无权威持久化表面：有序write-set逐页renderer、transaction page及inactive
-anchor page。BootSession和Receipt-only failure不得各自维护一套写盘/Flush实现；生产root对该表面执行唯一的
+anchor page。BootSession和Receipt-only plan不得各自维护一套写盘/Flush实现；生产root对该表面执行唯一的
 两次Flush函数。这个统一只消除控制流重复，不合并三个durability phase，也不把Block authority下沉到shared。
 
 ## 7. Session与capacity mutation

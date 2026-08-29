@@ -124,11 +124,15 @@ Object/Ref/object-record pages，最后放置Allocation tree和transaction；只
 核对layout的exact fresh/root/offset/segment facts，才关闭同代write-set。允许从同一owner产生多个无副作用
 layout用于容量预检，但只有一个完整plan能消费owner；这不是并行reservation或双提交入口。
 
-第一个完整business plan只覆盖不改Object/Ref事实的durable terminal failure：RefCAS或ObjectRelease的
-`NotFound/Conflict`。这不是“错误所以不写盘”的旁路；它必须推进该domain的Receipt high-water，因此仍按
-`new Receipt pages -> full Allocation COW -> transaction -> inactive anchor`关闭完整一代。入口线性消费
-admitted owner和exact Receipt layout，并重放核对fresh intent、base root、逐页offset、segment generation、
-page digest、new Receipt closure和next cursor；随后从该cursor继续放置Allocation tree与transaction。
+第一个完整business plan是所有“不改Object/Ref事实”的`RawStoreReceiptOnlyPlan`。它接受两类不可互换的private
+source：RefCAS/ObjectRelease的`NotFound/Conflict`，或“Object与本domain direct claim都已存在”的typed
+ObjectPut authorization。前者不是“错误所以不写盘”的旁路，后者也不能由裸`Deduplicated` terminal进入；两者
+都必须推进该domain的Receipt high-water，并按
+`new Receipt pages -> full Allocation COW -> transaction -> inactive anchor`关闭完整一代。ObjectPut source在
+进入plan时消费verified-payload authorization并密封其intent、relation、claim、Object entry、record和charge；
+由于此分支不会写入payload，plan不继续借用staging pages，但之后的planning与promotion仍逐项重验密封事实。
+入口线性消费admitted owner和exact Receipt layout，并重放核对fresh intent、base root、逐页offset、segment
+generation、page digest、new Receipt closure和next cursor；随后从该cursor继续放置Allocation tree与transaction。
 scratch/capacity/placement在I/O前失败时必须清零本次Allocation metadata scratch并返回原admitted owner，
 不得迫使服务重挂载，也不得留下半消费owner；Receipt layout本身仍不成为reservation。
 
@@ -153,15 +157,15 @@ Receipt/Ref/Object/Allocation等页），独立transaction page，以及独立in
 不执行I/O，也不能证明Flush发生。只有第二次Flush成功边才能消费plan调用`promote_after_durable`，把内存
 physical ledger推进到新代；此前旧owner不能与plan并存。promotion重新绑定transaction的domain/operation id/
 request digest、base/proposed四棵root、write-set digest和anchor intent，并把上一代完整Allocation tree与被
-替换的Receipt path从current降为exact base、移除旧transaction、登记新页为current。失败
-terminal不得改变Object/Ref roots、业务ref/claim计数或logical charge。RefCAS与ObjectRelease成功已经共用上述
+替换的Receipt path从current降为exact base、移除旧transaction、登记新页为current。Receipt-only promotion
+不得改变Object/Ref roots、业务ref/claim计数或logical charge。RefCAS与ObjectRelease成功已经共用上述
 Ref-mutation plan，但不能互换terminal：RefCAS只接受success sequence，ObjectRelease只接受authority派生的
 new domain charge。ObjectPut必须先关闭current Object存在/缺失与调用domain claim存在/缺失的四态；只有
 Object与该domain direct claim都已经存在并被同代authenticated roots和完整磁盘record联合证明时，
 `Deduplicated`才是合法的无Object/Ref变化成功。其余成功状态仍需要对应的Object record、Object tree或Ref claim
-COW，不能借terminal-failure plan伪装成功。
+COW，不能借Receipt-only plan伪装成功。
 
-BootSession、terminal failure以及后续成功型business plan必须实现同一个authority-free durable-generation
+BootSession、Receipt-only以及后续成功型business plan必须实现同一个authority-free durable-generation
 表面，只暴露上述write-set renderer、transaction offset/page与inactive anchor offset/page。生产raw-store只保留
 一个泛型commit函数消费这个表面；禁止为不同operation复制Flush顺序、建立第二条anchor发布路径，或让trait
 本身持有Block endpoint。这样“先数据后事务、第一次Flush、再anchor、第二次Flush”只有一份生产实现。

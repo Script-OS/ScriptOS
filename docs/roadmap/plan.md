@@ -3512,7 +3512,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   门通过（shared 188、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store
   SYSTEM revision为`16504cd1263d9cc858424eaac2c40e57e257a6596561e1c8bab54de517ace659`、image为
   573440 bytes、mapping仍为`3,4`。
-- **Progress（2026-08-29，single production generation writer）**：BootSession与terminal-failure plan已实现
+- **Progress（2026-08-29，single production generation writer）**：BootSession与Receipt-only plan已实现
   同一authority-free durable-generation表面；raw-store root原有两次Flush写入函数已泛化为唯一production
   writer，仍严格区分ordered write set、transaction与inactive anchor三阶段。后续success plan只能接入这条
   writer，不得复制Flush/anchor publication控制流。该切片不改变mount/format语义，也尚未发布Ready或接收
@@ -3610,6 +3610,18 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   formal ABI门通过（shared 194、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；
   raw-store SYSTEM revision为`23a01481c4ddb1dbf400755f38eaa6e4c9753c10fa08925b327ccf8c53500adc`、image仍为
   573440 bytes、mapping仍为`3,4`。
+- **Progress（2026-08-29，ObjectPut existing-claim durable generation）**：原先只容纳RefCAS/ObjectRelease
+  terminal failure的完整plan已按真实作用改名并收束为`RawStoreReceiptOnlyPlan`，仍只保留一套Receipt、
+  Allocation、transaction、anchor、promotion与durable-generation writer。private source严格区分失败终态与
+  ObjectPut existing-claim authorization；后者消费前一切片的typed proof并密封intent、current relation、claim、
+  Object entry、完整record与charge，裸`ObjectPutDeduplicated` Receipt仍在I/O前拒绝。成功generation保持
+  Object/Ref roots、business/claim计数与logical charge逐字不变，只推进Receipt high-water和物理Allocation；
+  promotion再次重验同一source并按current/base规则保留Object、Ref和record pages。覆盖短scratch owner返回、
+  裸terminal拒绝、完整write set/transaction、Deduplicated result以及promotion后relation与page claims不漂移。
+  raw-store单feature shared 169项通过；formal ABI门通过（shared 195、packaging 33、runtime-native 3、
+  system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
+  `e866abd7c10893f049b21fdc681c60b4f21ab0961044bb4d18e5eba4f79d6766`、image仍为573440 bytes、mapping仍为
+  `3,4`。其余三种Object/claim状态、staging custody、chunk retry与生产service loop仍是独立后续切片。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
