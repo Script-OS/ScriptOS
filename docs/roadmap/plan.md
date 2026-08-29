@@ -3760,6 +3760,17 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   future Receive的domain投影只存在为`owner.resolve_domain(kernel-authenticated origin)`，不接受StartupData、
   env或payload选择器。该owner已经在正式Native ELF构建路径中形成，但十项dispatch/Buffer custody/reply联合
   门尚未完成，所以entry继续提交typed `ServiceUnavailable`，不提前Ready或处理业务调用。
+- **Progress（2026-08-29，runtime authenticated read core）**：长期owner内部已接入从promoted generation
+  重建canonical Session observation、同域business Ref exact lookup、同域claim连续区间扫描与逐claim Object
+  绑定；range leaf在复用read Buffer前复制到owner独占且当时idle的4 KiB write Buffer，避免借用页被嵌套Object
+  lookup覆盖。运行期block Read使用Receive传入的同一absolute deadline，连descriptor snapshot也不得重新 mint
+  更晚deadline；只读QueueExhausted只在该deadline内重试，Cancel/deadline/epoch失效返回`Cancelled`，设备不可用
+  在caller Buffer尚未改变时返回`Unavailable`，认证闭包或owner漂移则走ProcessExitDeclare fail-stop。该切片尚未
+  接Receive、caller Buffer copy、ReadObjectRange和六条mutation，entry继续保持`ServiceUnavailable`；这些owner
+  method不能被文档冒充为已发布服务或Ready。formal ABI门通过（shared 207、packaging 33、runtime-native 3、
+  system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
+  `b8c2b310efff1096c0d97e3df930f875f50794608ba44dd22b18ff2862a140cc`、image仍为581632 bytes、bulk mapping为
+  `3,4`、staging mapping为`5`。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

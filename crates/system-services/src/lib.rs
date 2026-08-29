@@ -101,6 +101,7 @@ pub enum RawStoreBootstrapFailureStage {
     AnchorFlush = 29,
     OwnerPromotion = 30,
     ServiceUnavailable = 31,
+    RuntimeState = 32,
 }
 
 /// Validate one virtio-rng used-ring element for the single-descriptor queue. Entropy devices may

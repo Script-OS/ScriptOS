@@ -458,6 +458,15 @@ tree。closure、entry、header、payload与staged bytes都只是authority-free 
 custody、I/O Endpoint和最终Reply仍由同一个长期service owner联合持有。这个纯读取机制切片不发布Ready；
 只有十条operation全部装入该owner并通过同一Ready联合门以后，才能开放Endpoint。
 
+运行期的下游block调用继承Receive信封中的同一个absolute deadline；为block descriptor建立
+ControlBuffer snapshot时也必须使用这个deadline，不能在provider内部重新读取Clock并得到一个更晚的窗口。
+只读路径遇到`QueueExhausted`只能在该deadline内重试同一请求；typed Cancel、deadline耗尽或ClockEpoch失效
+返回raw-store `Cancelled`。`DeviceError / CompletionUnknown / Unavailable`发生在结果仍只位于provider-private
+scratch、尚未触碰caller Buffer时，可以丢弃scratch并返回`Unavailable`；它们不等价于mutation未知效果。
+block拒绝已经sealed的raw-store owner、reply非规范、页身份/摘要/树关系漂移或owner内部range不可能成立，都
+表示authority或持久闭包损坏，root必须按正式ProcessExitDeclare路径退出，不能降级成`NotFound`、空结果或
+新的Ready失败报告。
+
 range walker返回的leaf view只借用provider-private稳定页；root在复用block-read Buffer执行Object lookup前必须
 先把该leaf复制到独立4 KiB scratch，并在处理完view后才能覆盖。M1不保存per-domain charge表；未来允许缓存
 上述closure，但缓存只按`(store id, anchor generation, Ref/Object roots, domain, claim-set digest)`命中，丢失

@@ -49,21 +49,23 @@ use shared::{
     },
     raw_store::{
         bind_selected_raw_store_transaction, select_newest_anchor, RawStoreAdmittedGeneration,
-        RawStoreAllocationAuthoringPage, RawStoreAllocationClosureVerifier, RawStoreDomainId,
-        RawStoreDurableGenerationPlan, RawStoreFormatError, RawStoreGeometry,
-        RawStoreMergedObjectEntry, RawStoreObjectHeaderView, RawStoreObjectLookupVerifier,
-        RawStoreObjectMergeVerifier, RawStorePhysicalPageLedger, RawStorePhysicalWriteSetVerifier,
-        RawStoreRefLookupVerifier, RawStoreReservedPrefixVerifier, RawStoreRootPair,
-        RawStoreSegmentPageLedger, RawStoreSelectedTransaction, RawStoreTransactionOperation,
-        RawStoreTreeClosure, RawStoreTreeClosureVerifier, RawStoreTreeKind,
-        RawStoreWalkedObjectEntry, RawStoreWalkedReceiptEntry, RawStoreWalkedRefEntry,
-        RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET, RAW_STORE_ARENA_OFFSET,
-        RAW_STORE_PAGE_BYTES, RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES,
+        RawStoreAllocationAuthoringPage, RawStoreAllocationClosureVerifier,
+        RawStoreDomainChargeVerifier, RawStoreDomainId, RawStoreDurableGenerationPlan,
+        RawStoreFormatError, RawStoreGeometry, RawStoreMergedObjectEntry, RawStoreObjectHeaderView,
+        RawStoreObjectLookupVerifier, RawStoreObjectMergeVerifier, RawStorePhysicalPageLedger,
+        RawStorePhysicalWriteSetVerifier, RawStoreRefLookupVerifier,
+        RawStoreReservedPrefixVerifier, RawStoreRootPair, RawStoreSegmentPageLedger,
+        RawStoreSelectedTransaction, RawStoreTransactionOperation, RawStoreTreeClosure,
+        RawStoreTreeClosureVerifier, RawStoreTreeKind, RawStoreWalkedObjectEntry,
+        RawStoreWalkedReceiptEntry, RawStoreWalkedRefEntry, RAW_STORE_ANCHOR_A_OFFSET,
+        RAW_STORE_ANCHOR_B_OFFSET, RAW_STORE_ARENA_OFFSET, RAW_STORE_PAGE_BYTES,
+        RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES,
         RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES,
     },
     raw_store_service::{
         resolve_raw_store_boot_domain, RawStoreObjectPutStagingArena, RawStoreObjectPutStreamError,
-        RawStoreObjectPutStreamTable,
+        RawStoreObjectPutStreamTable, RawStoreProviderStatus, RawStoreRefObservation,
+        RawStoreSessionObservation,
     },
     system_boot::{
         raw_store_block_endpoint_handle, raw_store_boot_clock_handle, raw_store_failure_digest,
@@ -180,6 +182,166 @@ impl<'ledger, 'staging> RawStoreServiceOwner<'ledger, 'staging> {
             self.boot_context.system_workspace(),
             &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS,
         )
+    }
+
+    /// Reconstruct the public session projection only from the promoted owner and live device
+    /// geometry. A malformed projection means the supposedly admitted owner drifted and is not a
+    /// recoverable per-request failure.
+    fn session_observation(&self) -> RawStoreSessionObservation {
+        let anchor = self.mounted.anchor();
+        let physical = self.mounted.physical_closure();
+        RawStoreSessionObservation::new(
+            anchor.session_state,
+            anchor.logical_block_bytes,
+            anchor.store_id,
+            self.geometry.live_capacity_bytes(),
+            anchor.committed_capacity_bytes,
+            anchor.charged_bytes,
+            anchor.anchor_generation,
+            anchor.session_sequence,
+            anchor.clean_session_sequence,
+            anchor.unclean_recovery_count,
+            anchor.allocation_root_digest,
+            anchor.object_root_digest,
+            anchor.ref_root_digest,
+            anchor.receipt_root_digest,
+            physical.live_pages(),
+            physical.charged_pages(),
+        )
+        .unwrap_or_else(|| fail_after_ready())
+    }
+
+    /// Resolve one business Ref against the exact current Ref closure. `NotFound` is the only
+    /// ordinary lookup failure; authenticated-tree drift is mounted-store corruption and must
+    /// fail-stop instead of being flattened into a client-visible miss.
+    fn read_ref(
+        &self,
+        domain: RawStoreDomainId,
+        ref_key: [u8; 32],
+        deadline: AbsoluteDeadline,
+    ) -> Result<RawStoreRefObservation, RawStoreProviderStatus> {
+        let Some(tree) = self.mounted.current_ref_tree_closure() else {
+            return Err(RawStoreProviderStatus::NotFound);
+        };
+        let mut lookup = match RawStoreRefLookupVerifier::new(
+            tree,
+            domain.raw(),
+            ref_key,
+            self.mounted.anchor().committed_capacity_bytes,
+        ) {
+            Ok(lookup) => lookup,
+            Err(RawStoreFormatError::TreeLookupNotFound) => {
+                return Err(RawStoreProviderStatus::NotFound);
+            }
+            Err(_) => fail_after_ready(),
+        };
+        let reference = loop {
+            let request = match lookup.next_request() {
+                Ok(Some(request)) => request,
+                Ok(None) | Err(_) => fail_after_ready(),
+            };
+            read_runtime_page(self.geometry, self.read_buffer, request.offset(), deadline)?;
+            // SAFETY: the terminal block result restored this sole thread's exact owner mapping;
+            // the verifier consumes the page before another block invocation can overwrite it.
+            match lookup.consume(unsafe { &*BLOCK_READ_BUFFER.0.get() }) {
+                Ok(Some(reference)) => break reference,
+                Ok(None) => {}
+                Err(RawStoreFormatError::TreeLookupNotFound) => {
+                    return Err(RawStoreProviderStatus::NotFound);
+                }
+                Err(_) => fail_after_ready(),
+            }
+        };
+        let verified = self
+            .mounted
+            .ref_relation_closure()
+            .bind_business_ref(domain, reference)
+            .unwrap_or_else(|_| fail_after_ready());
+        Ok(
+            RawStoreRefObservation::new(verified.object_id(), verified.ref_sequence())
+                .unwrap_or_else(|| fail_after_ready()),
+        )
+    }
+
+    /// Recompute one domain's logical charge from its authenticated claim range. The leaf page is
+    /// copied into the otherwise idle write buffer before Object lookups reuse the read buffer;
+    /// neither buffer escapes this serial owner method.
+    fn domain_charged_bytes(
+        &self,
+        domain: RawStoreDomainId,
+        deadline: AbsoluteDeadline,
+    ) -> Result<u64, RawStoreProviderStatus> {
+        let relation = self.mounted.ref_relation_closure();
+        let mut verifier = RawStoreDomainChargeVerifier::new(
+            relation,
+            domain,
+            self.mounted.current_ref_tree_closure(),
+        )
+        .unwrap_or_else(|_| fail_after_ready());
+        loop {
+            let Some(request) = verifier
+                .next_request()
+                .unwrap_or_else(|_| fail_after_ready())
+            else {
+                break;
+            };
+            read_runtime_page(self.geometry, self.read_buffer, request.offset(), deadline)?;
+            // SAFETY: no write-side block invocation is live. Copying the authenticated Ref leaf
+            // preserves the borrowed view while the read buffer services nested Object lookups.
+            unsafe {
+                (&mut *BLOCK_WRITE_BUFFER.0.get()).copy_from_slice(&*BLOCK_READ_BUFFER.0.get())
+            };
+            // SAFETY: BLOCK_WRITE_BUFFER remains owner-private and unchanged until every entry in
+            // this leaf has been paired with its exact Object entry.
+            let leaf = verifier
+                .consume(unsafe { &*BLOCK_WRITE_BUFFER.0.get() })
+                .unwrap_or_else(|_| fail_after_ready());
+            let Some(leaf) = leaf else {
+                continue;
+            };
+            for index in 0..leaf.entry_count() {
+                let claim = leaf.entry(index).unwrap_or_else(|| fail_after_ready());
+                let object = self.lookup_object(claim.object_id(), deadline)?;
+                verifier
+                    .observe_claim_object(claim, object)
+                    .unwrap_or_else(|_| fail_after_ready());
+            }
+        }
+        Ok(verifier
+            .finish()
+            .unwrap_or_else(|_| fail_after_ready())
+            .logical_charged_bytes())
+    }
+
+    fn lookup_object(
+        &self,
+        object_id: [u8; 32],
+        deadline: AbsoluteDeadline,
+    ) -> Result<RawStoreWalkedObjectEntry, RawStoreProviderStatus> {
+        let tree = self
+            .mounted
+            .current_object_tree_closure()
+            .unwrap_or_else(|| fail_after_ready());
+        let mut lookup = RawStoreObjectLookupVerifier::new(
+            tree,
+            object_id,
+            self.mounted.anchor().committed_capacity_bytes,
+        )
+        .unwrap_or_else(|_| fail_after_ready());
+        loop {
+            let request = match lookup.next_request() {
+                Ok(Some(request)) => request,
+                Ok(None) | Err(_) => fail_after_ready(),
+            };
+            read_runtime_page(self.geometry, self.read_buffer, request.offset(), deadline)?;
+            // SAFETY: this sole thread consumes the exact terminally returned owner page before
+            // issuing the next request.
+            match lookup.consume(unsafe { &*BLOCK_READ_BUFFER.0.get() }) {
+                Ok(Some(object)) => return Ok(object),
+                Ok(None) => {}
+                Err(_) => fail_after_ready(),
+            }
+        }
     }
 }
 
@@ -1258,6 +1420,50 @@ fn read_page_into_owner_buffer(
     }
 }
 
+/// Runtime read path for the promoted service owner.
+///
+/// Unlike bootstrap reads this function never reports a new Ready failure. Side-effect-free queue
+/// pressure may retry only within the caller's original absolute deadline. Typed cancellation or
+/// an unavailable block provider remains an ordinary request failure; malformed transport or an
+/// authenticated store invariant violation terminates the root.
+#[cfg(target_os = "scriptos")]
+fn read_runtime_page(
+    geometry: RawStoreGeometry,
+    buffer: RawHandle,
+    absolute_offset: u64,
+    deadline: AbsoluteDeadline,
+) -> Result<(), RawStoreProviderStatus> {
+    let (lba, block_count) =
+        page_block_range(geometry, absolute_offset).unwrap_or_else(|| fail_after_ready());
+    let request = BlockEndpointRequest::read(lba, block_count, 0, buffer)
+        .unwrap_or_else(|| fail_after_ready());
+    loop {
+        match call_block_once(request, deadline) {
+            Ok(reply) => match reply.status() {
+                BlockServiceProviderStatus::Success => return Ok(()),
+                BlockServiceProviderStatus::QueueExhausted => yield_once(),
+                BlockServiceProviderStatus::Cancelled => {
+                    return Err(RawStoreProviderStatus::Cancelled);
+                }
+                BlockServiceProviderStatus::DeviceError
+                | BlockServiceProviderStatus::CompletionUnknown
+                | BlockServiceProviderStatus::Unavailable => {
+                    return Err(RawStoreProviderStatus::Unavailable);
+                }
+                BlockServiceProviderStatus::InvalidRequest
+                | BlockServiceProviderStatus::NotAuthorized => fail_after_ready(),
+            },
+            Err(KernelCallError::Kernel(
+                KernelStatus::Cancelled
+                | KernelStatus::DeadlineExceeded
+                | KernelStatus::ClockEpochMismatch,
+            )) => return Err(RawStoreProviderStatus::Cancelled),
+            Err(KernelCallError::Kernel(KernelStatus::WouldBlock)) => yield_once(),
+            Err(_) => fail_after_ready(),
+        }
+    }
+}
+
 #[cfg(target_os = "scriptos")]
 fn write_owner_buffer_page(
     geometry: RawStoreGeometry,
@@ -1464,7 +1670,7 @@ fn start_block_invocation(
     deadline: AbsoluteDeadline,
 ) -> Result<(RawHandle, Option<KernelCallError>), KernelCallError> {
     let snapshot = match request.encode_buffer_descriptor(deadline) {
-        Some(bytes) => Some(snapshot_control(&bytes)?),
+        Some(bytes) => Some(snapshot_control(&bytes, deadline)?),
         None if request.attachment_count() == 0 => None,
         None => return Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor)),
     };
@@ -1507,13 +1713,15 @@ fn finish_block_invocation<T>(
 }
 
 #[cfg(target_os = "scriptos")]
-fn snapshot_control(bytes: &[u8]) -> Result<ControlBufferSnapshot, KernelCallError> {
+fn snapshot_control(
+    bytes: &[u8],
+    deadline: AbsoluteDeadline,
+) -> Result<ControlBufferSnapshot, KernelCallError> {
     if bytes.len() != BLOCK_BUFFER_DESCRIPTOR_BYTES {
         return Err(KernelCallError::Kernel(KernelStatus::InvalidDescriptor));
     }
     // SAFETY: the sole root thread snapshots this exact descriptor before scratch reuse.
     unsafe { (&mut *CONTROL_BYTES.0.get()).copy_from_slice(bytes) };
-    let deadline = service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS)?;
     let call = TrapCall::snapshot_control_buffer(
         raw_store_process_self_handle(),
         CONTROL_BYTES.0.get() as u64,
@@ -1653,6 +1861,16 @@ fn fail_before_ready(stage: RawStoreBootstrapFailureStage, status: KernelStatus)
     {
         let _ = invoke(call);
     }
+    runtime_native::entry_contract_failure()
+}
+
+#[cfg(target_os = "scriptos")]
+fn fail_after_ready() -> ! {
+    let call = TrapCall::process_exit_declare(
+        KernelStatus::WrongState as u32,
+        RawStoreBootstrapFailureStage::RuntimeState as u32,
+    );
+    let _ = invoke(call);
     runtime_native::entry_contract_failure()
 }
 
