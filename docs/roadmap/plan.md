@@ -3717,7 +3717,8 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   bytes。Session/Object/Ref输出只接受exact RW，ObjectPut Chunk输入只接受exact RO；scalar request、范围越界、
   地址overflow和access不匹配在fact产生前拒绝。后续revalidation消费旧fact，只在fresh observation与baseline
   逐字段全等时返还，不能用新值刷新或在失败后继续使用旧GVA；该fact仍不持有Invocation、Buffer或copy authority。生产root中的receive identity保留、Chunk
-  私有snapshot copy前后重查、只读结果发布前/回复前终查仍为后续接线，不能据此发布Ready。raw-store单feature
+  私有snapshot copy前后重查、只读结果发布前的唯一终查仍为后续接线；结果复制后不得增加可能失败的第二次
+  Buffer检查，下一步只能提交typed Reply。不能据此发布Ready。raw-store单feature
   shared 179项通过；formal ABI门通过（shared 205、packaging 33、runtime-native 3、system-services 22、kernel
   475，debt未增长）；raw-store SYSTEM revision为
   `23ad0b753999b3c7713fb60a97f2e920530ba71e1ce260a88ee48bbef2ff208a`、image为581632 bytes、mapping为`3,4`。
@@ -3771,6 +3772,19 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
   `b8c2b310efff1096c0d97e3df930f875f50794608ba44dd22b18ff2862a140cc`、image仍为581632 bytes、bulk mapping为
   `3,4`、staging mapping为`5`。
+- **Progress（2026-08-29，read result custody与四项只读内部dispatch）**：长期owner新增exact 64 KiB
+  provider-private result scratch，位于普通private BSS并与四枚ObjectPut staging slot、两张block bulk mapping
+  分离；它不新增Handle、mapping或磁盘格式，range verifier和owner析构都清零暂存字节。内部只读dispatch已经
+  绑定`DescribeSession / ReadObjectRange / ReadRef / DescribeCapacity`：前三项从原request与kernel-minted
+  local-window observation生成不可复制bound fact；Object range先完成同域claim、Object/header、全部payload
+  digest、zero tail与whole-object id验证，结果只留在owner scratch；发布前消费旧fact并用同一absolute deadline
+  全等重查，然后在Endpoint custody内一次复制。复制后不再执行可失败的Buffer检查，下一步只能是typed Reply，
+  避免把已经改变caller bytes的路径降格成零副作用失败。该dispatch尚未接Receive/Reply terminal state machine，
+  六条mutation仍未装入总dispatch，正式entry仍提交`ServiceUnavailable`且没有Ready；源码中的dead-code warning
+  正是当前不可达边界证据，不得把本切片表述为可用read-only服务。formal host/cross/ELF/debt门通过且债务未增长；
+  未发布代码不改变formal raw-store package identity，当前revision仍为
+  `b8c2b310efff1096c0d97e3df930f875f50794608ba44dd22b18ff2862a140cc`、image为581632 bytes、bulk mapping为
+  `3,4`、staging mapping为`5`。下一切片接Begin/Chunk/Abort的volatile stream状态，仍不开放Receive/Ready。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

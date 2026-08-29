@@ -437,8 +437,10 @@ receipt编码、C3四项role→domain映射，并使ReadyContract与machine Endp
   Borrow Buffer。单次最多64 KiB；provider先从长期generation owner保存的current Ref/Object tree closure
   分别完成同domain internal claim与Object entry的exact lookup，再把entry绑定到exact header。即使只请求
   一个区间，也必须顺序验证对象全部payload page digest、zero tail与whole-object id；最多把命中的64 KiB
-  暂存在provider-private scratch，全部验证成功并再次核对调用者Buffer local window以后才一次复制。任何失败
-  都不得改变调用者Buffer。`object_offset == total_object_bytes`成功复制0 bytes，超过末尾则是
+  暂存在provider-private result scratch，全部验证成功并再次核对调用者Buffer local window以后才一次复制。
+  result scratch是长期owner独占的exact 64 KiB普通private BSS，不占用四个ObjectPut staging slot，也不新增
+  mapping、Handle或持久格式；range verifier或owner销毁时必须清零已经暂存的字节。任何复制前失败都不得改变
+  调用者Buffer。`object_offset == total_object_bytes`成功复制0 bytes，超过末尾则是
   `InvalidRequest`。回复`[total_object_bytes, copied_bytes]`。知道全局content hash本身不授予跨domain读取权。
 - `ReadRef`：descriptor=`ref_key[4] + buffer_offset`，一个 RW Borrow Buffer。成功写入固定
   `RawStoreRefObservation(object_id, ref_sequence)`，回复`[ref_sequence, observation_bytes]`。lookup key固定为
@@ -466,6 +468,12 @@ scratch、尚未触碰caller Buffer时，可以丢弃scratch并返回`Unavailabl
 block拒绝已经sealed的raw-store owner、reply非规范、页身份/摘要/树关系漂移或owner内部range不可能成立，都
 表示authority或持久闭包损坏，root必须按正式ProcessExitDeclare路径退出，不能降级成`NotFound`、空结果或
 新的Ready失败报告。
+
+只读结果发布的唯一可失败终查位于复制之前：provider先消费旧window fact，以同一request deadline重新取得
+exact handle/GVA/length/access observation并全等revalidate，然后在Endpoint仍持有caller Buffer custody时执行
+一次`copy_nonoverlapping`。复制之后不得再发起可能返回ordinary failure的service检查；下一步只能提交同一
+Invocation的typed Reply。这样deadline或revocation不会在caller bytes已经改变以后被伪装成“零副作用失败”。
+Reply与cancel竞争仍由IPC terminal-state machine裁决，不能靠第二次Buffer describe回滚已经复制的字节。
 
 range walker返回的leaf view只借用provider-private稳定页；root在复用block-read Buffer执行Object lookup前必须
 先把该leaf复制到独立4 KiB scratch，并在处理完view后才能覆盖。M1不保存per-domain charge表；未来允许缓存

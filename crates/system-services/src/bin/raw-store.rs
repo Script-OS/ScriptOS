@@ -25,8 +25,9 @@ use core::hint::spin_loop;
 use runtime_native::{
     trap::{
         invoke, process_boot_context_from_call_success, BootMonotonicInstant,
-        ControlBufferSnapshot, InvocationStartResult, InvocationTakeResultDelivery, IpcWaitResult,
-        KernelCallError, KernelCallSuccess, TrapCall,
+        BufferLocalWindowObservation as RuntimeBufferObservation, ControlBufferSnapshot,
+        InvocationStartResult, InvocationTakeResultDelivery, IpcWaitResult, KernelCallError,
+        KernelCallSuccess, TrapCall,
     },
     StartupContext,
 };
@@ -39,8 +40,8 @@ use shared::{
         BlockServiceProviderStatus, BlockServiceReply, BLOCK_BUFFER_DESCRIPTOR_BYTES,
     },
     kernel_abi::{
-        AbsoluteDeadline, HandleType, InvocationResultEnvelope, KernelStatus,
-        ProcessBootContextObservation, RawHandle, ReceivedCallerIdentity,
+        AbsoluteDeadline, BufferLocalWindowObservation, HandleType, InvocationResultEnvelope,
+        KernelStatus, ProcessBootContextObservation, RawHandle, ReceivedCallerIdentity,
         INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
     },
     memory_service::{
@@ -52,8 +53,8 @@ use shared::{
         RawStoreAllocationAuthoringPage, RawStoreAllocationClosureVerifier,
         RawStoreDomainChargeVerifier, RawStoreDomainId, RawStoreDurableGenerationPlan,
         RawStoreFormatError, RawStoreGeometry, RawStoreMergedObjectEntry, RawStoreObjectHeaderView,
-        RawStoreObjectLookupVerifier, RawStoreObjectMergeVerifier, RawStorePhysicalPageLedger,
-        RawStorePhysicalWriteSetVerifier, RawStoreRefLookupVerifier,
+        RawStoreObjectLookupVerifier, RawStoreObjectMergeVerifier, RawStoreObjectRangeVerifier,
+        RawStorePhysicalPageLedger, RawStorePhysicalWriteSetVerifier, RawStoreRefLookupVerifier,
         RawStoreReservedPrefixVerifier, RawStoreRootPair, RawStoreSegmentPageLedger,
         RawStoreSelectedTransaction, RawStoreTransactionOperation, RawStoreTreeClosure,
         RawStoreTreeClosureVerifier, RawStoreTreeKind, RawStoreWalkedObjectEntry,
@@ -63,9 +64,10 @@ use shared::{
         RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES,
     },
     raw_store_service::{
-        resolve_raw_store_boot_domain, RawStoreObjectPutStagingArena, RawStoreObjectPutStreamError,
-        RawStoreObjectPutStreamTable, RawStoreProviderStatus, RawStoreRefObservation,
-        RawStoreSessionObservation,
+        resolve_raw_store_boot_domain, RawStoreBoundBufferWindow, RawStoreEndpointRequest,
+        RawStoreObjectPutStagingArena, RawStoreObjectPutStreamError, RawStoreObjectPutStreamTable,
+        RawStoreProviderStatus, RawStoreRefObservation, RawStoreServiceReply,
+        RawStoreSessionObservation, RAW_STORE_SERVICE_MAX_CHUNK_BYTES,
     },
     system_boot::{
         raw_store_block_endpoint_handle, raw_store_boot_clock_handle, raw_store_failure_digest,
@@ -86,6 +88,8 @@ const PAGE_BYTES: usize = 4096;
 const BLOCK_BUFFER_BYTES: usize = RAW_STORE_BLOCK_BUFFER_PAGE_COUNT as usize * PAGE_BYTES;
 #[cfg(target_os = "scriptos")]
 const OBJECT_PUT_STAGING_PAGES: usize = C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT as usize;
+#[cfg(target_os = "scriptos")]
+const READ_RESULT_BYTES: usize = RAW_STORE_SERVICE_MAX_CHUNK_BYTES as usize;
 
 #[cfg(target_os = "scriptos")]
 #[repr(C, align(4096))]
@@ -117,7 +121,7 @@ unsafe impl<T> Sync for SingleThreadState<T> {}
 /// which Receive can observe only a subset of these facts. Dropping this value scrubs the segment
 /// ledger, stream metadata and staging bytes through their existing owners.
 #[cfg(target_os = "scriptos")]
-struct RawStoreServiceOwner<'ledger, 'staging> {
+struct RawStoreServiceOwner<'ledger, 'staging, 'read_result> {
     boot_context: ProcessBootContextObservation,
     geometry: RawStoreGeometry,
     read_buffer: RawHandle,
@@ -125,10 +129,11 @@ struct RawStoreServiceOwner<'ledger, 'staging> {
     mounted: RawStoreAdmittedGeneration<'ledger>,
     staging: RawStoreObjectPutStagingArena<'staging, C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT>,
     streams: RawStoreObjectPutStreamTable<C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT>,
+    read_result: &'read_result mut [u8; READ_RESULT_BYTES],
 }
 
 #[cfg(target_os = "scriptos")]
-impl<'ledger, 'staging> RawStoreServiceOwner<'ledger, 'staging> {
+impl<'ledger, 'staging, 'read_result> RawStoreServiceOwner<'ledger, 'staging, 'read_result> {
     fn new(
         boot_context: ProcessBootContextObservation,
         geometry: RawStoreGeometry,
@@ -136,6 +141,7 @@ impl<'ledger, 'staging> RawStoreServiceOwner<'ledger, 'staging> {
         write_buffer: RawHandle,
         mounted: RawStoreAdmittedGeneration<'ledger>,
         staging_pages: &'staging mut [[u8; PAGE_BYTES]],
+        read_result: &'read_result mut [u8; READ_RESULT_BYTES],
     ) -> Result<Self, RawStoreObjectPutStreamError> {
         let read = read_buffer
             .decode()
@@ -170,6 +176,7 @@ impl<'ledger, 'staging> RawStoreServiceOwner<'ledger, 'staging> {
             mounted,
             staging,
             streams,
+            read_result,
         })
     }
 
@@ -220,38 +227,7 @@ impl<'ledger, 'staging> RawStoreServiceOwner<'ledger, 'staging> {
         ref_key: [u8; 32],
         deadline: AbsoluteDeadline,
     ) -> Result<RawStoreRefObservation, RawStoreProviderStatus> {
-        let Some(tree) = self.mounted.current_ref_tree_closure() else {
-            return Err(RawStoreProviderStatus::NotFound);
-        };
-        let mut lookup = match RawStoreRefLookupVerifier::new(
-            tree,
-            domain.raw(),
-            ref_key,
-            self.mounted.anchor().committed_capacity_bytes,
-        ) {
-            Ok(lookup) => lookup,
-            Err(RawStoreFormatError::TreeLookupNotFound) => {
-                return Err(RawStoreProviderStatus::NotFound);
-            }
-            Err(_) => fail_after_ready(),
-        };
-        let reference = loop {
-            let request = match lookup.next_request() {
-                Ok(Some(request)) => request,
-                Ok(None) | Err(_) => fail_after_ready(),
-            };
-            read_runtime_page(self.geometry, self.read_buffer, request.offset(), deadline)?;
-            // SAFETY: the terminal block result restored this sole thread's exact owner mapping;
-            // the verifier consumes the page before another block invocation can overwrite it.
-            match lookup.consume(unsafe { &*BLOCK_READ_BUFFER.0.get() }) {
-                Ok(Some(reference)) => break reference,
-                Ok(None) => {}
-                Err(RawStoreFormatError::TreeLookupNotFound) => {
-                    return Err(RawStoreProviderStatus::NotFound);
-                }
-                Err(_) => fail_after_ready(),
-            }
-        };
+        let reference = self.lookup_ref(domain.raw(), ref_key, deadline)?;
         let verified = self
             .mounted
             .ref_relation_closure()
@@ -261,6 +237,46 @@ impl<'ledger, 'staging> RawStoreServiceOwner<'ledger, 'staging> {
             RawStoreRefObservation::new(verified.object_id(), verified.ref_sequence())
                 .unwrap_or_else(|| fail_after_ready()),
         )
+    }
+
+    fn lookup_ref(
+        &self,
+        tree_domain: u64,
+        ref_key: [u8; 32],
+        deadline: AbsoluteDeadline,
+    ) -> Result<RawStoreWalkedRefEntry, RawStoreProviderStatus> {
+        let Some(tree) = self.mounted.current_ref_tree_closure() else {
+            return Err(RawStoreProviderStatus::NotFound);
+        };
+        let mut lookup = match RawStoreRefLookupVerifier::new(
+            tree,
+            tree_domain,
+            ref_key,
+            self.mounted.anchor().committed_capacity_bytes,
+        ) {
+            Ok(lookup) => lookup,
+            Err(RawStoreFormatError::TreeLookupNotFound) => {
+                return Err(RawStoreProviderStatus::NotFound);
+            }
+            Err(_) => fail_after_ready(),
+        };
+        loop {
+            let request = match lookup.next_request() {
+                Ok(Some(request)) => request,
+                Ok(None) | Err(_) => fail_after_ready(),
+            };
+            read_runtime_page(self.geometry, self.read_buffer, request.offset(), deadline)?;
+            // SAFETY: the terminal block result restored this sole thread's exact owner mapping;
+            // the verifier consumes the page before another block invocation can overwrite it.
+            match lookup.consume(unsafe { &*BLOCK_READ_BUFFER.0.get() }) {
+                Ok(Some(reference)) => return Ok(reference),
+                Ok(None) => {}
+                Err(RawStoreFormatError::TreeLookupNotFound) => {
+                    return Err(RawStoreProviderStatus::NotFound);
+                }
+                Err(_) => fail_after_ready(),
+            }
+        }
     }
 
     /// Recompute one domain's logical charge from its authenticated claim range. The leaf page is
@@ -343,6 +359,137 @@ impl<'ledger, 'staging> RawStoreServiceOwner<'ledger, 'staging> {
             }
         }
     }
+
+    fn dispatch_read_only(
+        &mut self,
+        request: RawStoreEndpointRequest,
+        domain: RawStoreDomainId,
+        deadline: AbsoluteDeadline,
+    ) -> Result<RawStoreServiceReply, RawStoreProviderStatus> {
+        match request {
+            RawStoreEndpointRequest::DescribeSession { .. } => {
+                let bound = bind_request_buffer(request, deadline)?;
+                let observation = self.session_observation();
+                publish_buffer_result(bound, &observation.to_le_bytes(), deadline)?;
+                Ok(
+                    RawStoreServiceReply::describe_session(observation.anchor_generation())
+                        .unwrap_or_else(|| fail_after_ready()),
+                )
+            }
+            RawStoreEndpointRequest::ReadObjectRange {
+                object_id,
+                object_offset,
+                requested_bytes,
+                ..
+            } => {
+                let bound = bind_request_buffer(request, deadline)?;
+                let (total_object_bytes, copied_bytes) = self.read_object_range(
+                    domain,
+                    words_to_id(object_id),
+                    object_offset,
+                    requested_bytes,
+                    bound,
+                    deadline,
+                )?;
+                Ok(
+                    RawStoreServiceReply::read_object_range(total_object_bytes, copied_bytes)
+                        .unwrap_or_else(|| fail_after_ready()),
+                )
+            }
+            RawStoreEndpointRequest::ReadRef { ref_key, .. } => {
+                let bound = bind_request_buffer(request, deadline)?;
+                let observation = self.read_ref(domain, words_to_id(ref_key), deadline)?;
+                publish_buffer_result(bound, &observation.to_le_bytes(), deadline)?;
+                Ok(RawStoreServiceReply::read_ref(observation.ref_sequence())
+                    .unwrap_or_else(|| fail_after_ready()))
+            }
+            RawStoreEndpointRequest::DescribeCapacity => {
+                let charged = self.domain_charged_bytes(domain, deadline)?;
+                Ok(RawStoreServiceReply::describe_capacity(
+                    self.mounted.anchor().committed_capacity_bytes,
+                    charged,
+                )
+                .unwrap_or_else(|| fail_after_ready()))
+            }
+            RawStoreEndpointRequest::BeginObjectPut { .. }
+            | RawStoreEndpointRequest::WriteObjectChunk { .. }
+            | RawStoreEndpointRequest::CommitObjectPut { .. }
+            | RawStoreEndpointRequest::AbortObjectPut { .. }
+            | RawStoreEndpointRequest::CompareExchangeRef { .. }
+            | RawStoreEndpointRequest::ReleaseObject { .. } => {
+                Err(RawStoreProviderStatus::Unavailable)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn read_object_range(
+        &mut self,
+        domain: RawStoreDomainId,
+        object_id: [u8; 32],
+        object_offset: u64,
+        requested_bytes: u64,
+        bound: RawStoreBoundBufferWindow,
+        deadline: AbsoluteDeadline,
+    ) -> Result<(u64, u64), RawStoreProviderStatus> {
+        let claim = self.lookup_ref(domain.claim_tree_domain_raw(), object_id, deadline)?;
+        let object = self.lookup_object(object_id, deadline)?;
+        read_runtime_page(
+            self.geometry,
+            self.read_buffer,
+            object.header_offset(),
+            deadline,
+        )?;
+        // SAFETY: no write-side invocation is live. The header must remain stable while payload
+        // reads reuse BLOCK_READ_BUFFER, so copy the complete authenticated page first.
+        unsafe { (&mut *BLOCK_WRITE_BUFFER.0.get()).copy_from_slice(&*BLOCK_READ_BUFFER.0.get()) };
+        // SAFETY: BLOCK_WRITE_BUFFER remains unchanged until the range verifier is dropped.
+        let header = RawStoreObjectHeaderView::parse(
+            unsafe { &*BLOCK_WRITE_BUFFER.0.get() },
+            self.mounted.anchor().committed_capacity_bytes,
+        )
+        .unwrap_or_else(|_| fail_after_ready());
+        let output_bytes = usize::try_from(requested_bytes).unwrap_or_else(|_| fail_after_ready());
+        let geometry = self.geometry;
+        let read_buffer = self.read_buffer;
+        let mut verifier = RawStoreObjectRangeVerifier::new(
+            self.mounted.ref_relation_closure(),
+            domain,
+            claim,
+            object,
+            header,
+            object_offset,
+            requested_bytes,
+            &mut self.read_result[..output_bytes],
+        )
+        .map_err(|error| match error {
+            RawStoreFormatError::InvalidObjectPayload => RawStoreProviderStatus::InvalidRequest,
+            _ => fail_after_ready(),
+        })?;
+        while let Some(page) = verifier.next_request() {
+            read_runtime_page(geometry, read_buffer, page.offset(), deadline)?;
+            // SAFETY: the verifier consumes this exact terminally returned page before reuse.
+            verifier
+                .consume(page.offset(), unsafe { &*BLOCK_READ_BUFFER.0.get() })
+                .unwrap_or_else(|_| fail_after_ready());
+        }
+        let result = {
+            let verified = verifier.finish().unwrap_or_else(|_| fail_after_ready());
+            let total = verified.total_object_bytes();
+            let copied = verified.bytes().len() as u64;
+            publish_buffer_result(bound, verified.bytes(), deadline)?;
+            (total, copied)
+        };
+        drop(verifier);
+        Ok(result)
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+impl Drop for RawStoreServiceOwner<'_, '_, '_> {
+    fn drop(&mut self) {
+        self.read_result.fill(0);
+    }
 }
 
 #[cfg(target_os = "scriptos")]
@@ -362,6 +509,10 @@ static RESULT_BYTES: Scratch<INVOCATION_RESULT_ENVELOPE_MAX_BYTES> =
 #[cfg(target_os = "scriptos")]
 static CONTROL_BYTES: Scratch<BLOCK_BUFFER_DESCRIPTOR_BYTES> =
     Scratch(UnsafeCell::new([0; BLOCK_BUFFER_DESCRIPTOR_BYTES]));
+
+#[cfg(target_os = "scriptos")]
+static READ_RESULT_SCRATCH: SingleThreadState<[u8; READ_RESULT_BYTES]> =
+    SingleThreadState(UnsafeCell::new([0; READ_RESULT_BYTES]));
 
 #[cfg(target_os = "scriptos")]
 static TREE_WALKER: SingleThreadState<RawStoreTreeClosureVerifier> =
@@ -655,6 +806,9 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
     }
     let staging_pages =
         unsafe { core::slice::from_raw_parts_mut(staging_start, OBJECT_PUT_STAGING_PAGES) };
+    // SAFETY: this distinct ordinary-BSS scratch is private to the same sole root thread. The
+    // service owner keeps the only mutable reference and scrubs it before releasing the owner.
+    let read_result = unsafe { &mut *READ_RESULT_SCRATCH.0.get() };
     let _owner = RawStoreServiceOwner::new(
         boot_context,
         geometry,
@@ -662,6 +816,7 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
         write_buffer,
         mounted,
         staging_pages,
+        read_result,
     )
     .unwrap_or_else(|_| {
         fail_before_ready(
@@ -1462,6 +1617,85 @@ fn read_runtime_page(
             Err(_) => fail_after_ready(),
         }
     }
+}
+
+#[cfg(target_os = "scriptos")]
+fn bind_request_buffer(
+    request: RawStoreEndpointRequest,
+    deadline: AbsoluteDeadline,
+) -> Result<RawStoreBoundBufferWindow, RawStoreProviderStatus> {
+    let buffer = match request {
+        RawStoreEndpointRequest::DescribeSession { buffer, .. }
+        | RawStoreEndpointRequest::ReadObjectRange { buffer, .. }
+        | RawStoreEndpointRequest::ReadRef { buffer, .. }
+        | RawStoreEndpointRequest::WriteObjectChunk { buffer, .. } => buffer,
+        RawStoreEndpointRequest::DescribeCapacity
+        | RawStoreEndpointRequest::BeginObjectPut { .. }
+        | RawStoreEndpointRequest::CommitObjectPut { .. }
+        | RawStoreEndpointRequest::AbortObjectPut { .. }
+        | RawStoreEndpointRequest::CompareExchangeRef { .. }
+        | RawStoreEndpointRequest::ReleaseObject { .. } => {
+            return Err(RawStoreProviderStatus::InvalidRequest);
+        }
+    };
+    let observation = describe_runtime_buffer(buffer, deadline)?;
+    request
+        .bind_buffer_window(observation)
+        .map_err(|_| RawStoreProviderStatus::InvalidRequest)
+}
+
+#[cfg(target_os = "scriptos")]
+fn publish_buffer_result(
+    bound: RawStoreBoundBufferWindow,
+    bytes: &[u8],
+    deadline: AbsoluteDeadline,
+) -> Result<(), RawStoreProviderStatus> {
+    if bytes.len() as u64 > bound.transfer_bytes() {
+        fail_after_ready();
+    }
+    let fresh = describe_runtime_buffer(bound.buffer(), deadline)?;
+    let bound = bound
+        .revalidate(fresh)
+        .unwrap_or_else(|_| fail_after_ready());
+    // SAFETY: the non-copyable bound fact proves this exact provider-local range is live, writable
+    // and large enough. The source is owner-private and cannot alias a caller Buffer mapping.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            bytes.as_ptr(),
+            bound.local_address() as *mut u8,
+            bytes.len(),
+        )
+    };
+    // No fallible service step may follow publication. Endpoint custody keeps the caller from
+    // observing a partial copy; the reply commit is the next terminal IPC operation.
+    Ok(())
+}
+
+#[cfg(target_os = "scriptos")]
+fn describe_runtime_buffer(
+    buffer: RawHandle,
+    deadline: AbsoluteDeadline,
+) -> Result<BufferLocalWindowObservation, RawStoreProviderStatus> {
+    let call = TrapCall::buffer_describe_local_window(buffer, deadline)
+        .unwrap_or_else(|_| fail_after_ready());
+    match invoke(call).and_then(RuntimeBufferObservation::from_call_success) {
+        Ok(observation) => Ok(observation.get()),
+        Err(KernelCallError::Kernel(
+            KernelStatus::Cancelled
+            | KernelStatus::DeadlineExceeded
+            | KernelStatus::ClockEpochMismatch,
+        )) => Err(RawStoreProviderStatus::Cancelled),
+        Err(_) => fail_after_ready(),
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn words_to_id(words: [u64; 4]) -> [u8; 32] {
+    let mut id = [0; 32];
+    for (index, word) in words.into_iter().enumerate() {
+        id[index * 8..index * 8 + 8].copy_from_slice(&word.to_le_bytes());
+    }
+    id
 }
 
 #[cfg(target_os = "scriptos")]
