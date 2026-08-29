@@ -67,6 +67,22 @@ boot stream与普通调用方都不能自选epoch。没有exact view或epoch不�
 把该attachment解释为合法剩余owner。这个顺序不把退出依赖交给SYSTEM MM：D90只读取内核已经保存的
 view事实，不发pager RPC。
 
+初始view登记不是一个可提前暴露的普通`install_view`调用。唯一fault owner为每个AddressSpace维护
+`Vacant -> Staged -> Unpublished -> Published -> Frozen/released`注册相位。Staged输入必须是从已经接受的
+MappingRecord机械投影、按MappingId严格升序的完整集合；所有range、重叠、W^X、object/share/class/
+scope/workspace/ChargeOwner检查先完成，随后才为整组分配AS-local nonzero epoch。prepare token与后续
+unpublished lease均为kernel-private、move-only并绑定exact AddressSpace generation、初始pager mode、
+canonical view-set digest/count与每条已分配epoch；不存在从digest、record generation或数组ordinal
+重新构造token的入口。
+
+materializer只能携带token向同一个owner查询exact mapping view，再以该view准备resident attachment；
+全部页/content/PTE reserve闭合后，view集合先提交为Unpublished，attachment与PTE才按同一epoch发布。
+Unpublished不是fault路由：没有Thread可绑定，classify/dispatch拒绝。StartCommit的auxiliary commit在
+Process/Thread进入production publication之前消费lease，把route推进Published并绑定exact Thread事实。
+StartCommit前失败按相反顺序清除PTE/attachment，再消费同一lease删除view；lease一旦发布就失去
+prepublication rollback权，后续只能经过D90 freeze/release。abort/retry不得复用已经分配过的epoch，
+即使先前view从未对VU可见，也不能让stale internal token获得ABA含义。
+
 ### 2.19.2 四层权威不能合并
 
 | 层 | 权威 | 收到什么 | 明确不能做什么 |
@@ -1617,6 +1633,14 @@ PagerBinding
 ```
 
 普通进程的 binding 来自 assembler 锁定的 LaunchOperation；bootstrap/root 地址空间来自 immutable BootServiceSet。应用不能通过 syscall、payload、环境变量或文件替换自己的 pager。endpoint 使用既有 typed IPC 机制，但直接保存在内核 AddressSpace 对象中，不经过 PID、字符串服务名或运行期 registry lookup；只有内核 fault origin 可以 Invoke，只有当前 pager holder 可以消费一次性 reply。
+
+`FaultDispatchAuthority`必须随唯一`ProductionRuntimeAuthority`原地构造，但其reply capability key初始
+为`Unarmed`。view/epoch registry不依赖秘密，因此BootWired roots可以先完成上述初始view与Thread owner登记；
+这种Thread状态不可派发，fault只形成bootstrap invariant failure。ServicePager route、可派发Thread状态、
+dispatch与reply全部要求key已经由approved boot entropy一次性
+装载。全零、退化布局seed、bundle可见字段、SYSTEM MM自报bytes、测试常量和第二次装载均拒绝。
+`Unarmed`不是允许无MAC运行的降级模式；在它持续期间，系统只能运行完整Wired闭包，不能启动依赖
+page-fault IPC的普通进程。
 
 启动时不能先依赖尚未运行的 MM。PM、MM、bootstrap assembler 和 pager-critical provider 先以 BootServiceSet 的 `WiredOnly` root 形态启动：其 `InitialLayoutSeal` 保存的是 typed `InitialPagerMode::BootWired(BootGenerationId, RootRoleId)`，不是指向虚构 MM/endpoint 的普通 PagerBinding。所有启动期可能触达的 code、rodata、private data、TLS、页表、kernel stack 与带双侧 guard 的完整初始用户 stack 都已经安装并计入 boot-reserved resident ledger；PagerReady 之前出现任何额外 VU fault 都是 generation/bootstrap 不变量破坏，必须使该 root/generation unhealthy，不能把 fault 排队等待尚不存在的 MM。
 

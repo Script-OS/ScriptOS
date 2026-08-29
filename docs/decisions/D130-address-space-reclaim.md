@@ -14,6 +14,8 @@
 | D130-D | receipt 不进入 Native ABI、普通 IPC、PM handle table 或可序列化 payload；constructor 只在内核 composite 内可见，并在铸造后立即由 lifecycle 消费。HiveBase 的逐页 `ScrubbedResidentReceipt` 仍是外部 exact-idempotent事实：响应不确定时以同一 `(ResidentPageId, backing operation)` 重试，错误 receipt 不推进 resident generation。kernel crash 不承诺在线恢复，无法证明 closure 时由 HiveBase 保留/quarantine backing | 省去一套 receipt delivery/ack 状态机；丢失 PM 回复只重读 CompletionRecord，不会重做 scrub 或让 PM 持有物理回收 capability |
 | D130-E | boot materializer 的 dense journal只可作为 expected-set 约束和 generation rollback 计数来源，不能继续拥有另一套 AddressSpace reclaim authority。已 StartCommit 的 BootRoot rollback与普通进程退出复用 D130 composite；未发布的 Building/Materializing 资源仍走既有 prepublication rollback。SystemSecret、Credential 或 Entropy 不得建立私有 teardown 状态机 | boot journal知道“期望装了什么”，VM/resident/lifecycle authority才知道“现在真实存在什么”。复用一个机械 composite避免普通退出、root rollback和秘密服务退出形成三套相互漂移的回收协议 |
 | D130-F | `RetainedShared` 必须由同一个 kernel mutation gate 逐 owner 核验 exact lifecycle state、AddressSpace generation、当前 `KernelMappingView`、resident PTE、attachment 与 `MemorySecurityClass`。`ResidentAttachment.mapping_epoch` 只表示内核实际安装的 `KernelMappingView.epoch`，绝不表示 `MappingRecord.generation`；初始 sealed mapping 也必须先注册 kernel view、取得非零 epoch，再建立 attachment/PTE | sealed layout generation 不能证明后来仍在执行的 mapping view；若允许初始映射复用 layout generation、动态映射使用 view epoch，D130 会把同一字段按两种语义解释，stale/revoked view 便可能被误认成合法剩余 owner |
+| D130-G | 唯一production `FaultDispatchAuthority`从kernel aggregate初始化时就持有view/epoch registry，但fault-reply MAC key初始为`Unarmed`。BootWired初始view与exact Thread owner登记不依赖key，且其fault只能形成bootstrap invariant failure；只有受信approved boot entropy一次性装载nonzero key以后，ServicePager route、可派发Thread状态、dispatch和reply capability才可启用。key不能由bundle字段、退化布局seed、SYSTEM MM payload或测试常量派生，也不能re-arm | BootWired PM/MM/Entropy必须先于普通pager运行；若构造authority本身要求已有Entropy service，就形成启动环。反过来，无密钥继续派发会把one-shot reply降成可猜bearer。把两者作为同一owner的正交相位，既不增加第二个dispatcher，也不放宽认证边界 |
+| D130-H | initial view注册使用kernel-private线性事务：`Staged -> Unpublished -> Published`。Staged一次校验整个AddressSpace的canonical MappingId序列并分配不复用的nonzero epoch；只有持有exact move-only token的materializer能读取对应view用于resident/PTE prepare。全部页准备完成后先提交为Unpublished，再按view epoch发布attachment/PTE；StartCommit auxiliary gate在Process/Thread对scheduler可见以前消费lease、发布route并绑定exact Thread。任一pre-StartCommit失败必须先撤PTE/attachment，再消费同一lease删除view；已Published只能走D90 | 立即把半成品view当Registered会给失败路径留下假运行态；等到PTE以后才分配epoch又迫使attachment伪造layout generation。三相事务给prepare、物化和StartCommit各一个明确线性点，并把回滚权限制在尚未发布的exact root |
 
 ## 线性化与失败边界
 
@@ -133,8 +135,10 @@ lifecycle 消费；对外只留 `CompletionRecord` 中的实际事实。
    `AddressSpaceReclaimLeafSet`、`AddressSpaceReclaimResidentSet`和
    `AddressSpaceDetachedResidentSet`同步升v2；只转运opaque child digest且schema未变的
    PageSet/Prepared/ScrubProgress envelope保持v1。
-3. 把 `FaultDispatchAuthority` 纳入唯一 production aggregate，并统一 initial/dynamic view 的
-   kernel-minted nonzero epoch。随后建立 D130 专用的全有或全无 mutation reservation 和上述
+3. 把 `FaultDispatchAuthority` 纳入唯一 production aggregate，按D130-G/H完成unarmed reply-key、
+   staged/unpublished/published initial view事务，并统一 initial/dynamic view 的kernel-minted nonzero
+   epoch。materializer、StartCommit与prepublication rollback必须消费同一线性lease；不得为BootWired伪造
+   PagerBinding，也不得让unpublished view进入fault routing。随后建立 D130 专用的全有或全无 mutation reservation 和上述
    remaining-owner proof；同一页 alias、动态 mapping、外部 `ReadBorrowed` owner、exact-hart
    closure 和 prepare 失败零效果均须覆盖。
 4. 加入 `RetainedShared` disposition 与 canonical remaining-owner digest；覆盖 active/frozen

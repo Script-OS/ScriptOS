@@ -581,6 +581,20 @@ reservation内读取每个remaining owner的exact lifecycle、active view、只�
 `MemorySecurityClass`，且不向SYSTEM MM发RPC。缺少view、view为`Reserved`、epoch/class/claims漂移或
 PTE与attachment不成对时一律拒绝`RetainedShared`。
 
+这里的“先注册”具体分成三个内核相位，不把半成品暴露为可fault状态。materializer先向唯一
+`FaultDispatchAuthority`提交完整canonical initial view set，取得绑定exact AddressSpace generation、
+pager mode、view-set digest/count与已分配epoch的move-only staged token；它只能据此读取view并准备
+resident attachment/PTE。全部可失败页准备完成后，token提交为Unpublished lease，随后才能发布
+attachment和PTE。StartCommit preflight还要准备exact Thread/fault-origin绑定；`commit_boot_start_with`
+的auxiliary closure在Process/Thread对production scheduler可见以前消费lease，把route与Thread一并
+推进Published。这个commit以后不存在boot私有unregister；只能freeze并进入D90。
+
+失败顺序反过来：Staged可以直接abort且epoch不回退；Unpublished必须先清除exact PTE和resident
+attachment，再消费同一lease撤下view。没有lease、view已经Published、Thread已经绑定、任一pending
+fault存在或digest/count/epoch漂移，都不能走prepublication rollback。BootWired使用同一view registry但
+不伪造PagerBinding；其Thread fault只形成bootstrap invariant failure，不能在reply-key未arm时退化成
+无认证pager IPC。
+
 这里的双扫描证明的是 VM leaf multiset 与 resident target attachments 的精确相等，不是两个
 独立遍历各自“没有明显问题”。duplicate leaf、duplicate attachment、foreign attachment、
 alias 计数不平、canonical 顺序漂移、仅有 layout seal 但当前 leaf 真值已变化，都会在第一项

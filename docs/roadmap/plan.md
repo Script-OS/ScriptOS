@@ -1086,7 +1086,11 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 - **Next implementation slices（2026-08-30，RetainedShared 前置链）**：先把`FaultDispatchAuthority`纳入唯一
   `ProductionRuntimeAuthority`，由内核为initial与dynamic mapping统一分配nonzero
   `KernelMappingView.epoch`；`ResidentAttachment.mapping_epoch`只保存该epoch，初始映射必须先注册view再
-  attach/map，SYSTEM MM/assembler/stream不能自选。最后增加D130专用全有或全无mutation reservation，
+  attach/map，SYSTEM MM/assembler/stream不能自选。fault owner随aggregate以unarmed key原地构造；
+  BootWired view与non-dispatchable Thread owner登记不依赖key，ServicePager route/thread dispatch/reply只有在approved boot entropy一次性arm
+  nonzero key后可用。initial登记必须实现`Staged -> Unpublished -> Published`与move-only rollback lease：
+  materializer用staged view epoch准备resident/PTE，StartCommit auxiliary gate在scheduler publication前
+  发布route与Thread；失败先撤PTE/attachment再消费lease，已Published禁止boot私有unregister。最后增加D130专用全有或全无mutation reservation，
   在同一个短gate中核验每个remaining owner的exact lifecycle/AddressSpace generation、active view、
   read-only PTE、attachment、claims与class，形成canonical `RetainedShared` digest；D90不向SYSTEM MM发RPC。
   这些切片都不接production dispatcher。随后在同一个production原子切换中
@@ -1246,6 +1250,12 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   pending 清零且所有 FaultWait 解绑后才可释放并安装下一代。production scause
   trap、真实 Endpoint Invoke、ResidentPage authority/charge reserve 与 scheduler
   FaultBlocked/Ready 接线仍待 C3。
+- **Architecture refinement（2026-08-30）**：production owner不再要求在aggregate构造时已经有
+  FaultReply key。唯一authority将view/epoch registry与reply-MAC armed相位正交保存：BootWired initial
+  view先以linear staged/unpublished lease登记，ServicePager和fault IPC必须等待approved boot entropy
+  一次性arm。initial attachment、fault reply、动态view和D130统一只使用`KernelMappingView.epoch`；
+  `MappingRecord.generation`不得继续出现在`ResidentAttachment.mapping_epoch`。完整事务与失败顺序见
+  D130-G/H及`memory-service.md` §2.19.1。
 - **Depends on**：MM-2、IPC-1、WAIT-1。
 - **Goal**：每 AddressSpace 在 StartCommit 前绑定 exact SYSTEM MM endpoint；fault 生成可信 FaultContext/one-shot reply，线程进入 FaultBlocked，MM 返回 typed Install/Reject/Fail/Cancel。
 - **Required gates**：T3–T5；随机地址不淹 pager、supervisor fault 不派发、stale reply、duplicate reply、mapping/revoke/freeze race、pager death保留 FaultWait、低内存 reserve。
