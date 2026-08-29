@@ -9792,7 +9792,7 @@ impl<'scratch> RawStoreReceiptOnlyPlanningFailure<'scratch> {
         self.error
     }
 
-    pub fn into_admitted_generation(self) -> RawStoreAdmittedGeneration<'scratch> {
+    pub fn recover_before_device_effect(self) -> RawStoreAdmittedGeneration<'scratch> {
         self.admitted
     }
 }
@@ -10149,7 +10149,7 @@ impl<'scratch> RawStoreRefMutationPlanningFailure<'scratch> {
         self.error
     }
 
-    pub fn into_admitted_generation(self) -> RawStoreAdmittedGeneration<'scratch> {
+    pub fn recover_before_device_effect(self) -> RawStoreAdmittedGeneration<'scratch> {
         self.admitted
     }
 }
@@ -10465,7 +10465,7 @@ impl<'scratch> RawStoreObjectPutNewPlanningFailure<'scratch> {
         self.error
     }
 
-    pub fn into_admitted_generation(self) -> RawStoreAdmittedGeneration<'scratch> {
+    pub fn recover_before_device_effect(self) -> RawStoreAdmittedGeneration<'scratch> {
         self.admitted
     }
 }
@@ -17893,7 +17893,7 @@ mod tests {
             failure.error(),
             RawStoreFormatError::AllocationScratchMismatch
         );
-        let admitted = failure.into_admitted_generation();
+        let admitted = failure.recover_before_device_effect();
 
         let mut retry_path_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
         let retry_path = match admitted
@@ -19714,7 +19714,7 @@ mod tests {
             failure.error(),
             RawStoreFormatError::AllocationScratchMismatch
         );
-        let promoted = failure.into_admitted_generation();
+        let promoted = failure.recover_before_device_effect();
 
         let mut second_path_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
         let admission = promoted

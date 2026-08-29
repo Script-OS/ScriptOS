@@ -240,17 +240,6 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         self.mounted.as_ref().unwrap_or_else(|| fail_after_ready())
     }
 
-    fn take_mounted(&mut self) -> RawStoreAdmittedGeneration<'ledger> {
-        self.mounted.take().unwrap_or_else(|| fail_after_ready())
-    }
-
-    fn restore_mounted(&mut self, mounted: RawStoreAdmittedGeneration<'ledger>) {
-        if self.mounted.is_some() {
-            fail_after_ready();
-        }
-        self.mounted = Some(mounted);
-    }
-
     /// The only caller-to-domain projection allowed to the service Receive loop. The request and
     /// StartupData provide none of the selectors used here.
     fn resolve_domain(&self, caller: ReceivedCallerIdentity) -> Option<RawStoreDomainId> {
@@ -598,7 +587,6 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                             write_buffer,
                             receipt_path,
                             terminal,
-                            terminal,
                             deadline,
                             // SAFETY: this static scratch is private to the sole root thread.
                             unsafe { &mut *ALLOCATION_AUTHORING.0.get() },
@@ -637,7 +625,6 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                         geometry,
                         write_buffer,
                         receipt_path,
-                        terminal,
                         terminal,
                         deadline,
                         // SAFETY: this static scratch is private to the sole root thread.
@@ -867,7 +854,6 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                             self.write_buffer,
                             receipt_path,
                             terminal,
-                            terminal,
                             deadline,
                             // SAFETY: this static scratch is private to the sole root thread.
                             unsafe { &mut *ALLOCATION_AUTHORING.0.get() },
@@ -882,7 +868,6 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                             geometry,
                             self.write_buffer,
                             receipt_path,
-                            terminal,
                             terminal,
                             deadline,
                             // SAFETY: this static scratch is private to the sole root thread.
@@ -934,7 +919,6 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                                     self.write_buffer,
                                     receipt_path,
                                     terminal,
-                                    terminal,
                                     deadline,
                                     // SAFETY: this static scratch is private to the sole root thread.
                                     unsafe { &mut *ALLOCATION_AUTHORING.0.get() },
@@ -971,7 +955,6 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                                     geometry,
                                     self.write_buffer,
                                     receipt_path,
-                                    terminal,
                                     terminal,
                                     deadline,
                                     // SAFETY: this static scratch is private to the sole root thread.
@@ -2207,7 +2190,7 @@ fn commit_new_object_put<
         Ok(v) => v,
         Err(failure) => {
             let error = failure.error();
-            let mounted = failure.into_admitted_generation();
+            let mounted = failure.recover_before_device_effect();
             if mounted_slot.is_some() {
                 drop(mounted);
                 allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
@@ -2293,7 +2276,7 @@ fn commit_existing_claim_fields<'ledger, 'pages, 'path, 'receipt>(
         Ok(plan) => plan,
         Err(failure) => {
             let error = failure.error();
-            let mounted = failure.into_admitted_generation();
+            let mounted = failure.recover_before_device_effect();
             if mounted_slot.is_some() {
                 drop(mounted);
                 allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
@@ -2379,17 +2362,16 @@ where
 }
 
 #[cfg(target_os = "scriptos")]
-fn commit_terminal_failure<'ledger, 'path, 'receipt, 'allocation, C>(
+fn commit_terminal_failure<'ledger, 'path, 'receipt, 'allocation>(
     mounted_slot: &mut Option<RawStoreAdmittedGeneration<'ledger>>,
     geometry: RawStoreGeometry,
     write_buffer: RawHandle,
     receipt_path: RawStoreReceiptCowPath<'path>,
     terminal: RawStoreMutationTerminal,
-    context: C,
     deadline: AbsoluteDeadline,
     allocation: &'allocation mut [RawStoreAllocationAuthoringPage],
     receipt_pages: &'receipt mut [RawStoreReceiptAuthoringPage],
-) -> RawStoreCommitOutcome<C> {
+) -> RawStoreCommitOutcome<RawStoreMutationTerminal> {
     let shape = match receipt_path.plan_terminal(terminal) {
         Ok(shape) => shape,
         Err(_) => {
@@ -2408,7 +2390,7 @@ fn commit_terminal_failure<'ledger, 'path, 'receipt, 'allocation, C>(
                 allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
                 return RawStoreCommitOutcome::Provider {
                     status: RawStoreProviderStatus::ResourceExhausted,
-                    context,
+                    context: terminal,
                 };
             }
             Err(_) => {
@@ -2426,7 +2408,7 @@ fn commit_terminal_failure<'ledger, 'path, 'receipt, 'allocation, C>(
         Ok(plan) => plan,
         Err(failure) => {
             let error = failure.error();
-            let mounted = failure.into_admitted_generation();
+            let mounted = failure.recover_before_device_effect();
             if mounted_slot.is_some() {
                 drop(mounted);
                 allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
@@ -2437,7 +2419,7 @@ fn commit_terminal_failure<'ledger, 'path, 'receipt, 'allocation, C>(
             return if error == RawStoreFormatError::InvalidAllocationCursor {
                 RawStoreCommitOutcome::Provider {
                     status: RawStoreProviderStatus::ResourceExhausted,
-                    context,
+                    context: terminal,
                 }
             } else {
                 RawStoreCommitOutcome::Fatal
@@ -2448,7 +2430,7 @@ fn commit_terminal_failure<'ledger, 'path, 'receipt, 'allocation, C>(
         geometry,
         write_buffer,
         plan,
-        context,
+        terminal,
         deadline,
         mounted_slot,
         |plan| plan.recover_before_device_effect(),
@@ -2534,7 +2516,7 @@ fn commit_ref_mutation<'ledger, 'path, 'receipt, 'ref_pages, C>(
         Ok(v) => v,
         Err(failure) => {
             let error = failure.error();
-            let mounted = failure.into_admitted_generation();
+            let mounted = failure.recover_before_device_effect();
             if mounted_slot.is_some() {
                 drop(mounted);
                 allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
