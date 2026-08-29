@@ -564,11 +564,18 @@ prepare，但 scratch 不是可复制 authority，也不能成为失败恢复的
 VM/resident 变更。目标 AS 必须已不可执行，并在清 PTE 时对其做 exact-hart
 translation closure；remaining owner 的只读 PTE 不变，可继续在 active hart 上执行。实现以
 GVA 顺序与 ResidentPageId 顺序各扫描一次，仅保留 canonical digest/counts，不创建
-另一份全页长期 journal。`RetainedShared` 不由 resident-local 候选事实直接成立；
+另一份全页长期 journal。该 move-only plan 不得落盘、不得写回 PM，也不能在 gate 结束后
+作为 stale plan 重新提交；gate 释放后只能依赖 `DetachPrepared` /
+`DetachedAwaitingScrub` 的持久事实继续。`RetainedShared` 不由 resident-local 候选事实直接成立；
 外层还必须核对每个剩余 owner 的 exact `DraftBound|Live|Frozen` AddressSpace、
 exact read-only leaf 和未漂移 claims。`Frozen` 在这里表示仍由 D90 持有的有效空间，
 不是“仍可运行”；允许它是避免多个共享 owner 同时退出死锁的必要条件。
 `Building|InitialLayoutSealed` 仍由 prepublication teardown 管理，不能借 D130 跨越 authority。
+
+这里的双扫描证明的是 VM leaf multiset 与 resident target attachments 的精确相等，不是两个
+独立遍历各自“没有明显问题”。duplicate leaf、duplicate attachment、foreign attachment、
+alias 计数不平、canonical 顺序漂移、仅有 layout seal 但当前 leaf 真值已变化，都会在第一项
+PTE effect 前拒绝。
 
 commit 清除全部 resident PTE并完成 exact-hart translation closure，然后释放属于该
 AddressSpace 的全部 exact attachments。一旦第一项 PTE 被清除，AddressSpace 永不返回

@@ -1064,6 +1064,10 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   完整且通过 host/cross/formal gate 后，production 接线、HandleTable actual `close_all`
   fact、raw `ReclaimDomain`/布尔入口删除作为单个原子切换；不建立双 dispatcher
   或 compatibility switch。
+  move-only reclaim plan 不得持久化到 PM、AddressSpace slot 或任何可重放 journal；gate 释放后若未
+  进入 `DetachPrepared`，只能重新 prepare，不能回放 stale plan。双 canonical 扫描证明的是 VM leaf
+  multiset 与 resident target attachments 精确相等，duplicate/foreign/alias 计数漂移都必须在首个
+  PTE effect 前拒绝。
   retained proof 中的剩余 owner 只限 exact `DraftBound|Live|Frozen` AddressSpace；
   `Frozen` 必须可作为 owner，避免共享只读页的多进程同时退出死锁。
   `Building|InitialLayoutSealed` 仍留在 prepublication teardown authority，不跨界引入 D130。

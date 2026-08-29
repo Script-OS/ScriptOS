@@ -60,7 +60,10 @@ composite 是 `ProductionRuntimeAuthority` 内的窄联合事务，不是新的�
 whole-owner accessor。lifecycle 是唯一能从 exact `Reclaiming` exit record 铸造
 move-only `PreparedAddressSpaceReclaim` 的 authority；该 token 绑定 Process generation、
 ExitOperation、LifecycleEpoch、AddressSpace generation、root、ASID 与初始 layout closure，
-不得从 PM 提供的 raw id 或序列化 payload 恢复。production gate 只借用 lifecycle/VM、
+不得从 PM 提供的 raw id 或序列化 payload 恢复。token 也不得写回
+AddressSpace slot、PM 状态或任何可重放 journal；一旦这次短 mutation gate 结束，后续恢复
+只能从 `DetachPrepared` / `DetachedAwaitingScrub` 的持久事实继续，不能回放旧 prepare
+plan。production gate 只借用 lifecycle/VM、
 resident authority 和最小 HiveBase scrub facet 这些互不重叠字段，不对外暴露它们的
 可变引用。
 
@@ -81,6 +84,10 @@ AddressSpace、全部 remaining-owner AddressSpace 和候选共享页相关的 V
    进程同时退出会相互等待。`Building|InitialLayoutSealed` 仍属于 prepublication
    teardown authority，不得借 D130 保留；`TerminalRollback` 按契约应已无 leaf/attachment，
    任何残留都是完整性漂移。
+
+两次扫描证明的是 canonical multiset 完全相等，不是“各自看起来都差不多”。duplicate leaf、
+duplicate attachment、foreign attachment、alias 计数不平、canonical 顺序漂移、layout seal
+与当前 leaf 事实不一致，都必须在第一项 PTE effect 之前拒绝。
 
 这两次扫描只形成绑定 canonical digest 和 actual counts 的 move-only plan，不保留
 `MAX_LEAVES` 份页事实副本。在同一 mutation gate 内重查 plan 后，lifecycle 先持久化
