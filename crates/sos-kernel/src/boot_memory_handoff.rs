@@ -22,7 +22,7 @@ use crate::{
 
 const HANDOFF_SLOT: u32 = 0;
 const HANDOFF_REVOCATION_AUTHORITY: u64 = 0x534f_5342_4d48_4f46;
-const IMPORT_OPERATION_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryImportOperation v1\0";
+const IMPORT_OPERATION_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryImportOperation v2\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootMemoryHandoffPhase {
@@ -750,7 +750,8 @@ fn hash_start_fact(hasher: &mut blake3::Hasher, fact: StartFact) {
         }
     }
     hash_subject(hasher, fact.context.subject);
-    hasher.update(&fact.context.workspace.raw().to_le_bytes());
+    hasher.update(&fact.context.workspace.workspace.raw().to_le_bytes());
+    hasher.update(&fact.context.workspace.generation.to_le_bytes());
     hasher.update(&fact.context.package_instance.raw().to_le_bytes());
     hash_object_ref(hasher, fact.context.process);
     hasher.update(&fact.abi_revision.to_le_bytes());
@@ -970,7 +971,10 @@ mod tests {
             issuer: PermitIssuer::BootServiceSet { generation },
             context: BoundExecutionContext {
                 subject: ExecutionSubject::BootRoot { generation, role },
-                workspace: WorkspaceId::new(12).unwrap(),
+                workspace: crate::lifecycle::WorkspaceGeneration {
+                    workspace: WorkspaceId::new(12).unwrap(),
+                    generation: 1,
+                },
                 package_instance: PackageInstanceId::new(13).unwrap(),
                 process,
             },

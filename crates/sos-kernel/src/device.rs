@@ -2383,7 +2383,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
                     reservation.spec.driver_lifecycle_epoch,
                     fact.lifecycle_epoch
                 );
-                assert_eq!(reservation.spec.workspace, fact.context.workspace);
+                assert_eq!(reservation.spec.workspace, fact.context.workspace.workspace);
                 assert_eq!(reservation.spec.address_space, fact.address_space);
                 assert_eq!(reservation.initial_handle_table, Some(initial_handle_table));
                 record.boot_reservation = None;
@@ -2915,7 +2915,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         let device_slot = self.locate_live(device)?;
         let record = self.record(device_slot)?;
         if caller.process != record.binding.driver
-            || caller.workspace != record.binding.workspace
+            || caller.workspace.workspace != record.binding.workspace
             || request.address_space != record.binding.address_space
             || request.length == 0
             || request.gva % DEVICE_PAGE_SIZE != 0
@@ -3235,7 +3235,7 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         let receipt = prepared.receipt;
         let use_claim = prepared.use_claim;
         if caller.process != record.binding.driver
-            || caller.workspace != record.binding.workspace
+            || caller.workspace.workspace != record.binding.workspace
             || use_claim.device != device
             || receipt.custodian != record.binding.driver
             || receipt.workspace != record.binding.workspace
@@ -4475,7 +4475,10 @@ mod tests {
         SealedCaller {
             process: driver,
             subject: ExecutionSubject::User(UserId::new(8).unwrap()),
-            workspace: WorkspaceId::new(9).unwrap(),
+            workspace: crate::lifecycle::WorkspaceGeneration {
+                workspace: WorkspaceId::new(9).unwrap(),
+                generation: 1,
+            },
             package_instance: PackageInstanceId::new(7).unwrap(),
             issuer: PermitIssuer::Assembler {
                 assembly: AssemblyRevision::new(6).unwrap(),

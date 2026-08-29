@@ -1990,7 +1990,7 @@ fn validate_live_driver<
     let principal = lifecycle.device_activation_principal(caller)?;
     let binding = objects.devices().binding(device)?;
     if principal.caller.process != binding.driver
-        || principal.caller.workspace != binding.workspace
+        || principal.caller.workspace.workspace != binding.workspace
         || principal.lifecycle_epoch != binding.driver_lifecycle_epoch
         || principal.address_space != binding.address_space
     {
@@ -2646,7 +2646,7 @@ pub(crate) fn activate_device<
         physical_grant,
         driver,
         activation.driver.lifecycle_epoch,
-        activation.driver.caller.workspace,
+        activation.driver.caller.workspace.workspace,
         activation.driver.address_space,
         activation.interface_revision,
         activation.grant.revocation,
@@ -4841,7 +4841,7 @@ mod tests {
             grant,
             driver,
             fact.lifecycle_epoch,
-            fact.context.workspace,
+            fact.context.workspace.workspace,
             fact.address_space,
             1,
             RevocationStamp::new(9, 1),
@@ -4879,7 +4879,7 @@ mod tests {
                 logical_block_bytes: 512,
                 driver,
                 driver_lifecycle_epoch: fact.lifecycle_epoch,
-                workspace: fact.context.workspace,
+                workspace: fact.context.workspace.workspace,
                 address_space: fact.address_space,
                 grant_bounds: GrantBounds::new(DEVICE_CONTROL, Deadline::new(100, 3), 8, 0),
             })
@@ -4930,7 +4930,7 @@ mod tests {
             grant,
             driver,
             fact.lifecycle_epoch,
-            fact.context.workspace,
+            fact.context.workspace.workspace,
             fact.address_space,
             shared::device_gateway::DEVICE_INTERFACE_REVISION,
             ceiling.revocation,

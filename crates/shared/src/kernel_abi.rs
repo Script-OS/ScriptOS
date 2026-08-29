@@ -1,15 +1,15 @@
-//! ScriptOS Native kernel ABI revision 4 的线级契约。
+//! ScriptOS Native kernel ABI revision 5 的线级契约。
 //!
 //! 本模块只描述“位如何解释”，不放进程、调度、授权或 provider 策略。所有
 //! 来自非可信调用方的整数都必须先经过本模块定义的解码和保留位校验，不能
-//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v4.1.md`。
+//! 直接转成 Rust `enum`。完整寄存器语义见 `docs/interfaces/kernel-abi/native-abi-v5.1.md`。
 
 use core::mem::{align_of, size_of};
 
 /// ScriptOS Native kernel ABI 的精确修订号。
 ///
 /// `StartCommit` 必须要求调用方和系统支持完全相同的值；不存在向后兼容范围。
-pub const KERNEL_ABI_REVISION: u32 = 4;
+pub const KERNEL_ABI_REVISION: u32 = 5;
 
 /// Native ELF manifest 中声明的 trap ABI class。
 #[repr(u16)]
@@ -285,7 +285,7 @@ pub const META_OPERATION_RESTRICT: OperationId = OperationId(0xffff_ff01);
 pub const META_OPERATION_DUPLICATE: OperationId = OperationId(0xffff_ff02);
 
 /// LaunchAuthority / StartPermit are kernel-intrinsic interfaces. Their operation numbers are
-/// part of Native ABI revision 4 and therefore live in the shared wire schema rather than in a
+/// part of Native ABI revision 5 and therefore live in the shared wire schema rather than in a
 /// kernel implementation module.
 pub const LAUNCH_AUTHORITY_OPERATION_START_PREPARE: OperationId = OperationId(1);
 pub const START_PERMIT_OPERATION_STAGE_HANDLES: OperationId = OperationId(1);
@@ -1427,9 +1427,9 @@ impl AbsoluteDeadline {
 
 /// 每次调用允许直接放在 `a4..a5` 的小参数数量。
 pub const MAX_INLINE_WORDS: u8 = 2;
-/// revision 4 的每次调用 attachment 上限。
+/// revision 5 的每次调用 attachment 上限。
 pub const MAX_HANDLE_ATTACHMENTS: u8 = 8;
-/// revision 4 invocation descriptor 中的额外 `u64` 参数上限。
+/// revision 5 invocation descriptor 中的额外 `u64` 参数上限。
 pub const MAX_DESCRIPTOR_WORDS: u16 = 16;
 /// canonical header + 16 words + 8 attachments 的最大精确窗口。
 pub const MAX_INVOCATION_DESCRIPTOR_BYTES: u32 = 32 + 16 * 8 + 8 * 40;
@@ -1447,9 +1447,9 @@ pub const REPLY_OPERATION_COMMIT: OperationId = OperationId(1);
 pub const ENDPOINT_REQUEST_AVAILABLE: u32 = 1 << 0;
 pub const INVOCATION_TERMINAL: u32 = 1 << 0;
 /// Revision of the kernel-minted request envelope copied into the current provider AddressSpace.
-pub const RECEIVED_INVOCATION_ENVELOPE_REVISION: u32 = 1;
+pub const RECEIVED_INVOCATION_ENVELOPE_REVISION: u32 = 2;
 /// Fixed prefix containing trusted call and caller identity facts.
-pub const RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES: usize = 176;
+pub const RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES: usize = 192;
 /// Header + two inline words + sixteen descriptor words + eight provider-local handles.
 pub const RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES: usize = RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES
     + MAX_INLINE_WORDS as usize * 8
@@ -1464,7 +1464,7 @@ pub const INVOCATION_RESULT_ENVELOPE_HEADER_BYTES: usize = 48;
 /// Header plus the maximum delivered caller-local handle array.
 pub const INVOCATION_RESULT_ENVELOPE_MAX_BYTES: usize =
     INVOCATION_RESULT_ENVELOPE_HEADER_BYTES + MAX_HANDLE_ATTACHMENTS as usize * 8;
-/// revision 4 的单次 wait-many 目标上限。
+/// revision 5 的单次 wait-many 目标上限。
 pub const MAX_WAIT_SPECS: u8 = 16;
 
 /// `StartPermit` 的内在 wait facet：exact StartAfter 依赖已全部 Ready，
@@ -1478,7 +1478,7 @@ pub const START_PERMIT_READY_MASK: u32 =
 /// `cap_invoke.a1` 的位级控制字。
 ///
 /// 低到高依次为 operation:32、mode:8、inline_count:8、attachment_count:8、
-/// flags:8。revision 4 的 flags 必须为 0。
+/// flags:8。revision 5 的 flags 必须为 0。
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CapInvokeControl(u64);
@@ -1566,7 +1566,7 @@ impl WaitOperation {
 
 /// `wait_control.a0` 的位级控制字。
 ///
-/// operation:8、spec_count:8、flags:16、reserved:32；revision 4 中 flags 与
+/// operation:8、spec_count:8、flags:16、reserved:32；revision 5 中 flags 与
 /// reserved 都必须为 0。
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1797,7 +1797,7 @@ pub struct GrantRestriction {
     pub operation_budget_ceiling: u64,
     pub deadline_epoch: u32,
     pub delegation_depth: u8,
-    /// revision 4 必须全部为 0。
+    /// revision 5 必须全部为 0。
     pub reserved: [u8; 3],
 }
 
@@ -1879,7 +1879,7 @@ impl GrantRestriction {
 pub struct InvocationDescriptorHeader {
     pub abi_revision: u32,
     pub header_bytes: u16,
-    /// revision 4 只允许 [`INVOCATION_DESCRIPTOR_DELEGATED`]。
+    /// revision 5 只允许 [`INVOCATION_DESCRIPTOR_DELEGATED`]。
     pub flags: u16,
     pub word_count: u16,
     pub attachment_count: u16,
@@ -2073,6 +2073,8 @@ pub struct ReceivedCallerIdentity {
     pub process_generation: u32,
     pub subject_kind: ReceivedSubjectKind,
     pub issuer_kind: ReceivedIssuerKind,
+    /// Exact nonzero WorkspaceGeneration, never inferred from workspace or payload.
+    pub workspace_generation: u32,
     /// UserId for User; BootGenerationId for BootRoot.
     pub subject_primary: u64,
     /// Zero for User; RootRoleId for BootRoot.
@@ -2088,6 +2090,7 @@ impl ReceivedCallerIdentity {
 
     pub const fn is_well_formed(self) -> bool {
         if self.process_generation == 0
+            || self.workspace_generation == 0
             || self.subject_primary == 0
             || self.workspace_id == 0
             || self.package_instance_id == 0
@@ -2113,13 +2116,7 @@ impl ReceivedCallerIdentity {
             Some(kind) => kind,
             None => return None,
         };
-        if bytes[10] != 0
-            || bytes[11] != 0
-            || bytes[12] != 0
-            || bytes[13] != 0
-            || bytes[14] != 0
-            || bytes[15] != 0
-        {
+        if bytes[10] != 0 || bytes[11] != 0 {
             return None;
         }
         let identity = Self {
@@ -2127,6 +2124,7 @@ impl ReceivedCallerIdentity {
             process_generation: u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
             subject_kind,
             issuer_kind,
+            workspace_generation: u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
             subject_primary: u64::from_le_bytes([
                 bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22],
                 bytes[23],
@@ -2176,10 +2174,10 @@ impl ReceivedCallerIdentity {
             self.issuer_kind as u8,
             0,
             0,
-            0,
-            0,
-            0,
-            0,
+            self.workspace_generation.to_le_bytes()[0],
+            self.workspace_generation.to_le_bytes()[1],
+            self.workspace_generation.to_le_bytes()[2],
+            self.workspace_generation.to_le_bytes()[3],
             subject_primary[0],
             subject_primary[1],
             subject_primary[2],
@@ -2242,6 +2240,10 @@ pub struct ReceivedInvocationEnvelope {
     pub call_generation: u32,
     pub audit_trace_epoch: u32,
     pub audit_trace_sequence: u64,
+    /// Exact received Endpoint ObjectRef; this is not a provider-local handle.
+    pub endpoint_slot: u32,
+    pub endpoint_generation: u32,
+    pub endpoint_epoch: u64,
     pub origin: ReceivedCallerIdentity,
     pub current_sender: ReceivedCallerIdentity,
     pub inline_words: [u64; MAX_INLINE_WORDS as usize],
@@ -2268,6 +2270,8 @@ impl ReceivedInvocationEnvelope {
             && self.descriptor_word_count as u16 <= MAX_DESCRIPTOR_WORDS
             && self.attachment_count <= MAX_HANDLE_ATTACHMENTS
             && self.call_generation != 0
+            && self.endpoint_generation != 0
+            && self.endpoint_epoch != 0
             && self.audit_trace_epoch != 0
             && self.audit_trace_sequence != 0
             && self.deadline.clock_epoch != 0
@@ -2330,8 +2334,11 @@ impl ReceivedInvocationEnvelope {
         output[44..48].copy_from_slice(&self.call_generation.to_le_bytes());
         output[48..52].copy_from_slice(&self.audit_trace_epoch.to_le_bytes());
         output[56..64].copy_from_slice(&self.audit_trace_sequence.to_le_bytes());
-        output[64..120].copy_from_slice(&self.origin.to_le_bytes());
-        output[120..176].copy_from_slice(&self.current_sender.to_le_bytes());
+        output[64..68].copy_from_slice(&self.endpoint_slot.to_le_bytes());
+        output[68..72].copy_from_slice(&self.endpoint_generation.to_le_bytes());
+        output[72..80].copy_from_slice(&self.endpoint_epoch.to_le_bytes());
+        output[80..136].copy_from_slice(&self.origin.to_le_bytes());
+        output[136..192].copy_from_slice(&self.current_sender.to_le_bytes());
         let mut cursor = RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES;
         for word in &self.inline_words[..self.inline_count as usize] {
             output[cursor..cursor + 8].copy_from_slice(&word.to_le_bytes());
@@ -2407,9 +2414,9 @@ impl ReceivedInvocationEnvelope {
             return Err(KernelStatus::InvalidDescriptor);
         }
         let mut origin_bytes = [0u8; ReceivedCallerIdentity::BYTE_LEN];
-        origin_bytes.copy_from_slice(&input[64..120]);
+        origin_bytes.copy_from_slice(&input[80..136]);
         let mut sender_bytes = [0u8; ReceivedCallerIdentity::BYTE_LEN];
-        sender_bytes.copy_from_slice(&input[120..176]);
+        sender_bytes.copy_from_slice(&input[136..192]);
         let origin = ReceivedCallerIdentity::from_le_bytes(origin_bytes)
             .ok_or(KernelStatus::InvalidDescriptor)?;
         let current_sender = ReceivedCallerIdentity::from_le_bytes(sender_bytes)
@@ -2444,6 +2451,9 @@ impl ReceivedInvocationEnvelope {
             call_generation: u32_at(44),
             audit_trace_epoch: u32_at(48),
             audit_trace_sequence: u64_at(56),
+            endpoint_slot: u32_at(64),
+            endpoint_generation: u32_at(68),
+            endpoint_epoch: u64_at(72),
             origin,
             current_sender,
             inline_words,
@@ -2619,7 +2629,7 @@ impl InvocationResultEnvelope {
 pub struct WaitSpec {
     pub target: RawHandle,
     pub interests: u32,
-    /// revision 4 必须为 0。
+    /// revision 5 必须为 0。
     pub flags: u32,
     pub expected: u64,
     pub user_key: u64,
@@ -3240,7 +3250,7 @@ mod tests {
     }
 
     #[test]
-    fn v4_handle_type_partitions_are_exact_and_reserved_tags_fail_closed() {
+    fn v5_handle_type_partitions_are_exact_and_reserved_tags_fail_closed() {
         assert_eq!(HandleType::EnvView as u16, 18);
         assert_eq!(HandleType::Device as u16, 19);
         assert_eq!(HandleType::MemoryControl as u16, 20);
@@ -3598,7 +3608,7 @@ mod tests {
     }
 
     #[test]
-    fn audit_and_reentrancy_statuses_remain_exact_v4_transport_errors() {
+    fn audit_and_reentrancy_statuses_remain_exact_v5_transport_errors() {
         assert_eq!(KernelStatus::AuditUnavailable as u64, 20);
         assert_eq!(
             KernelStatus::from_raw(20),
@@ -4656,6 +4666,7 @@ mod tests {
             process_generation: 7,
             subject_kind: ReceivedSubjectKind::User,
             issuer_kind: ReceivedIssuerKind::Assembler,
+            workspace_generation: 1,
             subject_primary: 11,
             subject_role: 0,
             workspace_id: 13,
@@ -4667,6 +4678,7 @@ mod tests {
             process_generation: 29,
             subject_kind: ReceivedSubjectKind::BootRoot,
             issuer_kind: ReceivedIssuerKind::BootServiceSet,
+            workspace_generation: 1,
             subject_primary: 31,
             subject_role: 37,
             workspace_id: 41,
@@ -4688,6 +4700,9 @@ mod tests {
             call_generation: 73,
             audit_trace_epoch: 79,
             audit_trace_sequence: 83,
+            endpoint_slot: 107,
+            endpoint_generation: 109,
+            endpoint_epoch: 113,
             origin,
             current_sender: sender,
             inline_words: [89, 97],
@@ -4705,7 +4720,12 @@ mod tests {
         };
         let mut bytes = [0xa5; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES];
         let len = envelope.encode(&mut bytes).unwrap();
+        assert_eq!(RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES, 192);
+        assert_eq!(RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES, 400);
         assert_eq!(len, RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES + 40);
+        assert_eq!(&bytes[64..68], &107u32.to_le_bytes());
+        assert_eq!(&bytes[68..72], &109u32.to_le_bytes());
+        assert_eq!(&bytes[72..80], &113u64.to_le_bytes());
         assert_eq!(
             ReceivedInvocationEnvelope::decode(&bytes[..len]),
             Ok(envelope)
@@ -4713,7 +4733,25 @@ mod tests {
         assert!(bytes[len..].iter().all(|byte| *byte == 0xa5));
 
         let mut malformed = bytes;
-        malformed[74] = 1;
+        malformed[90] = 1;
+        assert_eq!(
+            ReceivedInvocationEnvelope::decode(&malformed[..len]),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        malformed = bytes;
+        malformed[92..96].fill(0);
+        assert_eq!(
+            ReceivedInvocationEnvelope::decode(&malformed[..len]),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        malformed = bytes;
+        malformed[68..72].fill(0);
+        assert_eq!(
+            ReceivedInvocationEnvelope::decode(&malformed[..len]),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        malformed = bytes;
+        malformed[72..80].fill(0);
         assert_eq!(
             ReceivedInvocationEnvelope::decode(&malformed[..len]),
             Err(KernelStatus::InvalidDescriptor)

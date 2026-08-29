@@ -6,8 +6,9 @@
 > 内层 digest 通过就宣称 bundle 已认证。
 >
 > 迁移边界（2026-08-29）：§2.6 已先行固定RootImagePlan v3/SystemSecret与KernelABIRevision 5目标；
-> 当前Rust producer/decoder和五个已构建root仍是v2/revision4迁移事实。ABI v5 + plan v3实现切片必须
-> 整提交替换它们并删除旧decoder；在此之前不得生成或宣称完整十root production bundle。
+> 当前Rust producer/decoder和五个已构建root已完成ABI v5硬切，但仍是RootImagePlan v2迁移事实。
+> 后续plan v3/SystemSecret切片必须整提交替换v2 plan并删除旧decoder；在此之前不得生成或宣称完整
+> 十root production bundle。
 
 发布名遵循 [`../versioning.md`](../versioning.md)。header `version = 1` 与 digest domain
 中的 `v1` 都表示 major family 1；本次命名为 v1.1 不改变 bundle bytes。

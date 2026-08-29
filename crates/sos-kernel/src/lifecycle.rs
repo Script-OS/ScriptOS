@@ -2,7 +2,7 @@
 //! StartStageHandles → StartCommit → Process Live + Thread Ready → D90
 //! freeze/reclaim/finalize` 的 host-testable 提交点。
 //!
-//! wire 唯一权威是 `docs/interfaces/kernel-abi/native-abi-v4.1.md` §4.3；本模块
+//! wire 唯一权威是 `docs/interfaces/kernel-abi/native-abi-v5.1.md` §4.3；本模块
 //! 只实现其状态机，不重写 wire。StartPrepare 原子完成 AddressSpace
 //! `sealed-unbound -> DraftBound`、分配 Draft Process/Thread、seal StartPermit
 //! 并安装 a1=ProcessHandle / a2=StartPermit 到 caller table；StartCommit 拆成
@@ -324,7 +324,7 @@ impl AddressSpaceId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExecutionContext {
     pub subject: ExecutionSubject,
-    pub workspace: WorkspaceId,
+    pub workspace: WorkspaceGeneration,
     pub package_instance: PackageInstanceId,
 }
 
@@ -363,6 +363,7 @@ pub struct LaunchAuthorityScope {
 impl LaunchAuthorityScope {
     pub const fn is_well_formed(&self) -> bool {
         self.abi_revision == KERNEL_ABI_REVISION
+            && self.workspace.generation != 0
             && self.deadline.is_well_formed()
             // 拒绝以 ExecutionClass::None 启动 Ready Thread。
             && matches!(self.execution_class, ExecutionClass::NativeRv64Integer)
@@ -481,7 +482,7 @@ pub(crate) struct D90IpcReclaimProgress<const THREADS: usize> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BoundExecutionContext {
     pub subject: ExecutionSubject,
-    pub workspace: WorkspaceId,
+    pub workspace: WorkspaceGeneration,
     pub package_instance: PackageInstanceId,
     pub process: ObjectRef,
 }
@@ -493,7 +494,7 @@ pub struct BoundExecutionContext {
 pub struct SealedCaller {
     pub process: ObjectRef,
     pub subject: ExecutionSubject,
-    pub workspace: WorkspaceId,
+    pub workspace: WorkspaceGeneration,
     pub package_instance: PackageInstanceId,
     pub issuer: PermitIssuer,
 }
@@ -1904,7 +1905,6 @@ impl PreparedBootLaunchCapacity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BootRootLaunchSpec {
     pub(crate) context: BoundExecutionContext,
-    pub(crate) workspace_generation: u32,
     pub(crate) launch: LaunchOperationId,
     pub(crate) assembly: AssemblyRevision,
     pub(crate) abi_revision: u32,
@@ -3363,7 +3363,7 @@ impl<
                     generation: boot_generation,
                     role,
                 })
-            || spec.workspace_generation == 0
+            || spec.context.workspace.generation == 0
             || spec.abi_revision != KERNEL_ABI_REVISION
             || spec.execution_class != ExecutionClass::NativeRv64Integer
             || !spec.deadline.is_well_formed()
@@ -3374,10 +3374,7 @@ impl<
         let scope = LaunchAuthorityScope {
             issuer: IssuerClass::BootServiceSet,
             subject: spec.context.subject,
-            workspace: WorkspaceGeneration {
-                workspace: spec.context.workspace,
-                generation: spec.workspace_generation,
-            },
+            workspace: spec.context.workspace,
             abi_revision: spec.abi_revision,
             execution_class: spec.execution_class,
             deadline: spec.deadline,
@@ -9084,7 +9081,7 @@ impl<
         .expect("permit generation must be non-zero");
         let context = ExecutionContext {
             subject: scope.subject,
-            workspace: scope.workspace.workspace,
+            workspace: scope.workspace,
             package_instance: descriptor.package_instance,
         };
         let plan = InitialThreadPlan {
@@ -11061,7 +11058,7 @@ impl<
         ProcessBootContextObservation::new(
             generation.raw(),
             role.raw(),
-            fact.context.workspace.raw(),
+            fact.context.workspace.workspace.raw(),
         )
         .ok_or(KernelStatus::StalePermit)
     }
@@ -11531,7 +11528,7 @@ impl<
             process_slot,
             process,
             lifecycle_epoch: fact.lifecycle_epoch,
-            workspace: fact.context.workspace,
+            workspace: fact.context.workspace.workspace,
             address_space: fact.address_space,
             grant,
         })
@@ -11553,7 +11550,7 @@ impl<
         };
         assert_eq!(fact.process, prepared.process);
         assert_eq!(fact.lifecycle_epoch, prepared.lifecycle_epoch);
-        assert_eq!(fact.context.workspace, prepared.workspace);
+        assert_eq!(fact.context.workspace.workspace, prepared.workspace);
         assert_eq!(fact.address_space, prepared.address_space);
         let binding = objects
             .device_binding(device)
@@ -12685,7 +12682,7 @@ impl<
     /// 计算 InitialGrantDigest（审计 only）：domain-separated BLAKE3-256。
     /// 按目标 slot 升序遍历 staging；失败与 staged-grant 重查同源。
     ///
-    /// canonical 字节格式（native-abi-v4.1.md §4.3，与文档逐字节一致）：
+    /// canonical 字节格式（native-abi-v5.1.md §4.3，与文档逐字节一致）：
     /// 域分离串 `"ScriptOS InitialGrantDigest v1\0"`，随后每条 staged grant
     /// （目标 slot 升序）依次编码：target slot(u64 LE)、target slot
     /// generation(u32 LE)、object slot(u32 LE)、object type(u16 LE)、object
@@ -15149,11 +15146,13 @@ mod tests {
                 BootRootLaunchSpec {
                     context: BoundExecutionContext {
                         subject: ExecutionSubject::BootRoot { generation, role },
-                        workspace: WorkspaceId::new(20).unwrap(),
+                        workspace: WorkspaceGeneration {
+                            workspace: WorkspaceId::new(20).unwrap(),
+                            generation: 1,
+                        },
                         package_instance: PackageInstanceId::new(u64::from(role.raw())).unwrap(),
                         process: capacity.process(),
                     },
-                    workspace_generation: 1,
                     launch,
                     assembly: assembly(),
                     abi_revision: KERNEL_ABI_REVISION,
@@ -17533,7 +17532,7 @@ mod tests {
             physical_grant,
             process,
             fact.lifecycle_epoch,
-            fact.context.workspace,
+            fact.context.workspace.workspace,
             fact.address_space,
             1,
             RevocationStamp::new(11, 9),
@@ -17899,7 +17898,7 @@ mod tests {
             sealed.subject,
             ExecutionSubject::User(UserId::new(10).unwrap())
         );
-        assert_eq!(sealed.workspace, WorkspaceId::new(20).unwrap());
+        assert_eq!(sealed.workspace.workspace, WorkspaceId::new(20).unwrap());
         assert_eq!(
             sealed.package_instance,
             PackageInstanceId::new(package()).unwrap()
@@ -20104,7 +20103,7 @@ mod tests {
 
     #[test]
     fn digest_is_deterministic_and_domain_separated() {
-        // 独立重算 canonical 编码（native-abi-v4.1.md §4.3 文档格式），验证
+        // 独立重算 canonical 编码（native-abi-v5.1.md §4.3 文档格式），验证
         // StartFact digest = golden：target slot(u64) + target slot
         // generation(u32) + object slot(u32) + type(u16) + object
         // generation(u32) + rights/deadline/budget/delegation/revocation/mode。
@@ -20517,6 +20516,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn zero_workspace_generation_is_rejected_at_authority_mint() {
+        let mut auth = Auth::new(NoopPublication::new());
+        assert_eq!(
+            auth.mint_launch_authority(LaunchAuthorityScope {
+                workspace: WorkspaceGeneration {
+                    workspace: WorkspaceId::new(20).unwrap(),
+                    generation: 0,
+                },
+                ..testutil::fixture_scope(package())
+            }),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
     /// 模拟 production reservation 语义的 fake 发布器：记录 reserve/preflight/
     /// release 序列，并可按需在 preflight 拒绝（旧 generation reservation）。
     #[derive(Default)]
@@ -20712,7 +20726,10 @@ mod tests {
             .unwrap();
         assert_eq!(observation.boot_generation(), generation.raw());
         assert_eq!(observation.root_role(), role.raw());
-        assert_eq!(observation.system_workspace(), fact.context.workspace.raw());
+        assert_eq!(
+            observation.system_workspace(),
+            fact.context.workspace.workspace.raw()
+        );
 
         let mut snapshot_only: HandleTable<4> = HandleTable::new();
         let snapshot_grant = GrantCeiling::new(
@@ -20989,7 +21006,7 @@ mod tests {
     }
 
     #[test]
-    fn boot_draft_is_preflighted_without_observation_and_handback_uses_d90() {
+    fn boot_draft_rejects_zero_workspace_generation_before_observation_and_handback_uses_d90() {
         let mut auth = FakeAuth::new(FakePublication::default());
         let generation = BootGenerationId::new(70).unwrap();
         let role = RootRoleId::new(1).unwrap();
@@ -21005,11 +21022,13 @@ mod tests {
         let spec = BootRootLaunchSpec {
             context: BoundExecutionContext {
                 subject: ExecutionSubject::BootRoot { generation, role },
-                workspace: WorkspaceId::new(20).unwrap(),
+                workspace: WorkspaceGeneration {
+                    workspace: WorkspaceId::new(20).unwrap(),
+                    generation: 1,
+                },
                 package_instance: PackageInstanceId::new(1).unwrap(),
                 process: capacity.process(),
             },
-            workspace_generation: 1,
             launch: launch(),
             assembly: assembly(),
             abi_revision: KERNEL_ABI_REVISION,
@@ -21023,6 +21042,13 @@ mod tests {
             tls_offset: 0,
             initial_handle_count: 2,
         };
+
+        let mut zero_workspace_generation = spec;
+        zero_workspace_generation.context.workspace.generation = 0;
+        assert!(matches!(
+            auth.prepare_boot_root_launch_draft(&capacity, zero_workspace_generation),
+            Err(KernelStatus::InvalidDescriptor)
+        ));
 
         // Effect-free prepare：所有 lifecycle slots 仍是 BootReserved，AS 仍 sealed，
         // target InitialHandleTable 与外部 publication 均没有新观察。

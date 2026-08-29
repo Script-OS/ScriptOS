@@ -13,7 +13,7 @@
 | `docs/architecture/` | **权威系统架构**（单一事实来源）：分层、模块边界、不变量、ADR 对应正文（入口 `architecture/index.md`，含章节地图） |
 | `docs/roadmap/` | 实施计划（`roadmap/plan.md`）、里程碑（`roadmap/milestones/`）与演进触发条件（`roadmap/deferred/`） |
 | `docs/development/` | 人类/AI 实现纪律（`implementation-guidelines.md`）、构建/测试/调试手册 |
-| `docs/interfaces/` | 精确 ABI/协议/格式：Native kernel ABI v4.1 在 `interfaces/kernel-abi/native-abi-v4.1.md` |
+| `docs/interfaces/` | 精确 ABI/协议/格式：Native kernel ABI v5.1 在 `interfaces/kernel-abi/native-abi-v5.1.md` |
 | `docs/decisions/` | 架构决策记录（ADR，编号 DNNN） |
 | `docs/reference/` | 术语表、不变量/状态机/对象索引、错误码 |
 | `docs/operations/` | 使用、诊断与恢复 |

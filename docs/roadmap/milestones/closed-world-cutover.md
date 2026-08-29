@@ -11,7 +11,7 @@
 | 顺序 | Task | 当前动作 |
 |---|---|---|
 | 1 | P0-A | 已完成本计划重写 |
-| 2 | ABI-5 | 无兼容固定 formal ABI v5.1、Received envelope v2 与完整 workspace generation 身份链 |
+| 2 | ABI-5 | hard-cut输入门已完成；以 formal ABI v5.1、Received envelope v2 与完整 workspace generation 身份链作为C3唯一Native输入 |
 | 3 | P0-B/P0-C | 两者已实现第一条外部 ABI/债务门；继续迁出 production VERIFY 场景 |
 | 4 | CORE-1 | 第一轮纵向切换已实现并通过 T0/T2/T3；补 T4/T5 后才能 VERIFIED |
 | 5 | AUTH-1 | generational handle 与可信 CallerContext |
@@ -64,13 +64,13 @@ SRST 或 test exit mode 留进 production kernel。
 
 C7 前置门 = C6 出口全绿 + 覆盖映射无缺口 + 回滚演练通过 + 切换删除清单与待提交内容一致。
 
-### 15.2.1 当前 phase 游标（2026-08-24）
+### 15.2.1 当前 phase 游标（2026-08-29）
 
 | 阶段 | 状态事实 | 证据边界 |
 |---|---|---|
-| C1 | **MECHANISM EXIT / ABI-5 SUPERSEDING GATE ACTIVE** | v4 formal机制、typed authority/wait/IPC/lifecycle的host + RISC-V cross证据可复用；但v5身份与wire硬切尚未完成，不能作为C3 target artifact入口 |
+| C1 | **MECHANISM EXIT / ABI-5 HARD-CUT GATE COMPLETE** | v5身份链、Received envelope v2、boot digest换域、五个现有root重建及host/RISC-V/ScriptOS-target/ELF/debt门已闭合；production激活仍只能随C3/C7推进 |
 | C2 | **EXIT REACHED** | 4KiB AddressSpace/W^X/guard、random layout、anonymous/stack fault、exact resident-page authority 的 host/cross 门闭合；resource-only QEMU 对 `-smp 1/2/4` exact enabled/online/remote translation+I-cache ACK，以及 `-m 512M/1024M` 全 RAM extent ledger/高位帧往返完成对账 |
-| C3 | **ACTIVE, ABI-5 GATED** | 已完成的raw boot-slot/schema工作保留；新root target artifact与formal producer必须等待ABI-5 hard cut，随后再闭合exact BootGeneration bind/freeze、PM-first root DAG、block/STORE/Package/Entropy/Identity SYSTEM roots |
+| C3 | **ACTIVE, ROOT-IMAGE-v3 / COMPLETE BUNDLE GATED** | ABI-5已是唯一Native输入；现有五root仍是RootImagePlan v2，须先完成SystemSecret/plan v3重建，再闭合exact BootGeneration bind/freeze、PM-first root DAG及block/STORE/Package/Entropy/Identity完整SYSTEM root集合 |
 
 这里的 `EXIT REACHED` 是本节定义的 closed-world **phase exit**，不是对应长期 task 的
 `VERIFIED`，更不是可部署 runtime：production trap/driver/pager binding、normal workspace、

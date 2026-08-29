@@ -1594,6 +1594,7 @@ mod tests {
             subject_primary: 7,
             subject_role: 2,
             workspace_id: 3,
+            workspace_generation: 1,
             package_instance_id: 4,
             issuer_revision: 7,
         }

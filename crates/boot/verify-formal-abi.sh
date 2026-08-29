@@ -12,16 +12,17 @@ REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
 TOOLCHAIN=${SCRIPTOS_RUST_TOOLCHAIN:-stable}
 FORMAL_KERNEL_TOOLCHAIN=${SCRIPTOS_FORMAL_KERNEL_TOOLCHAIN:-nightly-2026-07-20}
 TARGET=riscv64gc-unknown-none-elf
-KERNEL_ELF="$REPO_ROOT/target/$TARGET/release/sos-kernel"
-FORMAL_BOOT_ELF="$REPO_ROOT/target/$TARGET/release/boot-formal-c3"
+SCRIPTOS_BUILD_TARGET_DIR=${CARGO_TARGET_DIR:-"$REPO_ROOT/target"}
+KERNEL_ELF="$SCRIPTOS_BUILD_TARGET_DIR/$TARGET/release/sos-kernel"
+FORMAL_BOOT_ELF="$SCRIPTOS_BUILD_TARGET_DIR/$TARGET/release/boot-formal-c3"
 FORMAL_NATIVE_TARGET=targets/scriptos-rv64.json
-FORMAL_KERNEL_ELF="$REPO_ROOT/target/scriptos-rv64/release/sos-kernel-formal-c3"
-FORMAL_NATIVE_PROBE_ELF="$REPO_ROOT/target/scriptos-rv64/release/scriptos-native-contract-probe"
-FORMAL_PM_ELF="$REPO_ROOT/target/scriptos-rv64/release/scriptos-pm"
-FORMAL_MM_ELF="$REPO_ROOT/target/scriptos-rv64/release/scriptos-mm"
-FORMAL_BLOCK_ELF="$REPO_ROOT/target/scriptos-rv64/release/scriptos-block"
-FORMAL_RNG_ELF="$REPO_ROOT/target/scriptos-rv64/release/scriptos-rng"
-FORMAL_RAW_STORE_ELF="$REPO_ROOT/target/scriptos-rv64/release/scriptos-raw-store"
+FORMAL_KERNEL_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/sos-kernel-formal-c3"
+FORMAL_NATIVE_PROBE_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-native-contract-probe"
+FORMAL_PM_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-pm"
+FORMAL_MM_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-mm"
+FORMAL_BLOCK_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-block"
+FORMAL_RNG_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-rng"
+FORMAL_RAW_STORE_ELF="$SCRIPTOS_BUILD_TARGET_DIR/scriptos-rv64/release/scriptos-raw-store"
 FORMAL_NATIVE_CODEGEN_CONTRACT="-Zunstable-options -C panic=immediate-abort \
     -C link-arg=-pie -C link-arg=--no-dynamic-linker \
     -C link-arg=-z -C link-arg=rodynamic -C link-arg=--build-id=none \
@@ -497,7 +498,7 @@ expect_absolute_symbol() {
     fi
 }
 
-expect_absolute_symbol 0000000000000004 SOS_KERNEL_ABI_REVISION
+expect_absolute_symbol 0000000000000005 SOS_KERNEL_ABI_REVISION
 expect_absolute_symbol 0000000000000001 SOS_NATIVE_TRAP_ABI
 expect_absolute_symbol 0000000000000000 SOS_CALL_CAP_INVOKE
 expect_absolute_symbol 0000000000000001 SOS_CALL_WAIT_CONTROL

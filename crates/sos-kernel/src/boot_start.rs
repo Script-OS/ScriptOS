@@ -1276,7 +1276,7 @@ pub(crate) fn start_post_mm_root<
             root.role(),
             provider,
             lifecycle_plan.lifecycle_epoch(),
-            context.workspace,
+            context.workspace.workspace,
             root.address_space(),
             lifecycle_plan.initial_handle_table(),
         ) {

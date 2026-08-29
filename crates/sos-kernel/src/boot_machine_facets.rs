@@ -592,7 +592,10 @@ mod tests {
                     generation: binding.generation,
                     role: binding.root_role,
                 },
-                workspace: WorkspaceId::new(12).unwrap(),
+                workspace: crate::lifecycle::WorkspaceGeneration {
+                    workspace: WorkspaceId::new(12).unwrap(),
+                    generation: 1,
+                },
                 package_instance: PackageInstanceId::new(13).unwrap(),
                 process: binding.process,
             },

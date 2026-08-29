@@ -953,6 +953,7 @@ mod tests {
             subject_primary: 11,
             subject_role: 7,
             workspace_id: 13,
+            workspace_generation: 1,
             package_instance_id: 17,
             issuer_revision: 11,
         }
@@ -988,6 +989,9 @@ mod tests {
             deadline: AbsoluteDeadline::new(100, 7),
             call_slot,
             call_generation,
+            endpoint_slot: 9,
+            endpoint_generation: 1,
+            endpoint_epoch: 1,
             audit_trace_epoch: 19,
             audit_trace_sequence: u64::from(call_slot) + 23,
             origin: caller,

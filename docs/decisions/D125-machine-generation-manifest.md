@@ -294,9 +294,10 @@ SystemMemory Invoke client、含`Device.BindDma`的Device，并复用通用Endpo
 StartAfter ancestry。验证结果以profile count + domain-separated set digest进入`BootRootBlueprint`和
 `BootRootInput v5`，完整profile不复制为第二份kernel policy；运行期只能由受信machine resolver重新呈示并
 复算全等。
-PM、MM、block、rng与raw-store已有五份源代码/artifact形态，但它们仍按当前ABI v4/RootImagePlan v2
-生成；目标ABI v5/plan v3 generation-ready artifact当前为零，五份既有artifact必须随硬切换全部重建。
-同时还要完成Entropy、Package、Identity、Credential和assembler五个root artifact，再把十root
+PM、MM、block、rng与raw-store已有五份按当前ABI v5/RootImagePlan v2重建的源代码/artifact形态；
+ABI v4 target/decoder已删除。目标plan v3/SystemSecret generation-ready artifact当前仍为零，五份既有
+artifact必须在后续class切片再次重建。同时还要完成Entropy、Package、Identity、Credential和assembler
+五个root artifact，再把十root
 profile、machine-policy digest、formal kernel、signed bundle和raw image一起生成并对账；缺一项时
 production boot仍不可宣称任何post-MM Device root可达。
 

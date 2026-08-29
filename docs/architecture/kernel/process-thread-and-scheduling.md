@@ -110,7 +110,7 @@ Ready | Running | Waiting
 - VU trap 入口先保存 `t1` 和完整整数 frame，再清 `sscratch` 进入 kernel
   domain。kernel domain 的 trap/错误重入直接 panic，不再用 `sepc` 高低地址猜
   from-U/from-S。返回统一清 `SPP/SIE/VS/FS/SUM/MXR`、置 `SPIE`；FPU/vector
-  在出现 per-Thread save/restore 前保持 Off。定量布局见 `docs/interfaces/kernel-abi/native-abi-v4.1.md`
+  在出现 per-Thread save/restore 前保持 Off。定量布局见 `docs/interfaces/kernel-abi/native-abi-v5.1.md`
   §2.1。
 - 旧 IPC 仍把 queue 放在 Process 中，但 recv 空队列只把当前 Thread 置为
   `WaitingLegacyIpc`，wake 只把 exact initial Thread 放回 Ready。它仍会从等待
@@ -210,7 +210,7 @@ wake，不同level拒绝；Terminal以后不能再发布普通readiness。对象
 registration，完成它自己的外部资源关闭与D90记录后，才销毁WaitSource并推进generation。`ProviderDead`
 错误销毁只用于没有typed Terminal level的source，不能让同一对象同时维护两种终结顺序。
 
-单 source 是 SYSTEM service 和普通 runtime 的高频路径，因此 Native ABI v4.1 在同一
+单 source 是 SYSTEM service 和普通 runtime 的高频路径，因此 Native ABI v5.1 在同一
 `wait_control` 中提供 `WaitOne`：target、interest 和 observed sequence 直接使用已保留的
 `a3..a5`，不要求调用方先制造一个只容纳 32 bytes 的 Buffer。它只是单项
 `WaitSpec` 的 canonical inline 编码；进入内核后必须与 `WaitMany` 走同一个

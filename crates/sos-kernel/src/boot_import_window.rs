@@ -1559,11 +1559,13 @@ mod tests {
         let spec = BootRootLaunchSpec {
             context: BoundExecutionContext {
                 subject: ExecutionSubject::BootRoot { generation, role },
-                workspace: WorkspaceId::new(20).unwrap(),
+                workspace: crate::lifecycle::WorkspaceGeneration {
+                    workspace: WorkspaceId::new(20).unwrap(),
+                    generation: 1,
+                },
                 package_instance: PackageInstanceId::new(1).unwrap(),
                 process: capacity.process(),
             },
-            workspace_generation: 1,
             launch,
             assembly,
             abi_revision: KERNEL_ABI_REVISION,

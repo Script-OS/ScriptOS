@@ -1847,7 +1847,7 @@ pub(crate) fn pin_boot_staged_start_permits<const T: usize>(
 
 /// StartCommit digest 收集用的只读 staging 视图（不发布任何 mutation）。
 /// `target_generation` 是目标槽在该次 staging 预留时的 generation——digest
-/// 因此携带 exact 目标槽身份（native-abi-v4.1.md §4.3 canonical 字节格式）。
+/// 因此携带 exact 目标槽身份（native-abi-v5.1.md §4.3 canonical 字节格式）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StagedGrantView {
     pub target_slot: u32,

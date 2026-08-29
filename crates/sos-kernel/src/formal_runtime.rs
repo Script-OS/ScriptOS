@@ -808,7 +808,10 @@ mod tests {
             },
             context: BoundExecutionContext {
                 subject: ExecutionSubject::User(UserId::new(1).unwrap()),
-                workspace: WorkspaceId::new(1).unwrap(),
+                workspace: crate::lifecycle::WorkspaceGeneration {
+                    workspace: WorkspaceId::new(1).unwrap(),
+                    generation: 1,
+                },
                 package_instance: PackageInstanceId::new(1).unwrap(),
                 process,
             },

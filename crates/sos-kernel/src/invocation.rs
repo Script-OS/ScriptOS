@@ -232,7 +232,7 @@ impl InvocationAuditBinding {
         self.provider_identity.process == provider
             && self.provider_package_instance_id
                 == [self.provider_identity.package_instance.raw(), 0]
-            && self.provider_workspace_id == [self.provider_identity.workspace.raw(), 0]
+            && self.provider_workspace_id == [self.provider_identity.workspace.workspace.raw(), 0]
             && self.interface_id != [0; 2]
             && self.interface_revision == request.expected_interface_revision
             && self.operation_set_id != 0
@@ -388,7 +388,7 @@ fn first_hop_context(
     binding: InvocationBinding,
 ) -> CallContext {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS DelegationChain root v2\0");
+    hasher.update(b"ScriptOS DelegationChain root v3\0");
     hasher.update(&call.slot.to_le_bytes());
     hasher.update(&call.generation.to_le_bytes());
     hasher.update(&audit_trace.clock_epoch.to_le_bytes());
@@ -425,7 +425,7 @@ fn delegated_context(
     delegation_limit: u8,
 ) -> CallContext {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS DelegationChain delegated v2\0");
+    hasher.update(b"ScriptOS DelegationChain delegated v3\0");
     hasher.update(&parent.context.delegation.digest);
     hasher.update(&parent.call.slot.to_le_bytes());
     hasher.update(&parent.call.generation.to_le_bytes());
@@ -472,7 +472,8 @@ fn hash_sealed_caller(hasher: &mut blake3::Hasher, caller: SealedCaller) {
             hasher.update(&role.raw().to_le_bytes());
         }
     }
-    hasher.update(&caller.workspace.raw().to_le_bytes());
+    hasher.update(&caller.workspace.workspace.raw().to_le_bytes());
+    hasher.update(&caller.workspace.generation.to_le_bytes());
     hasher.update(&caller.package_instance.raw().to_le_bytes());
     match caller.issuer {
         PermitIssuer::Assembler { assembly } => {
@@ -562,7 +563,7 @@ impl InvocationChargeKey {
         Self {
             owner: ChargeOwner {
                 subject: owner.subject,
-                workspace: owner.workspace,
+                workspace: owner.workspace.workspace,
                 package_instance: owner.package_instance,
             },
             domain,
@@ -1966,7 +1967,10 @@ mod tests {
         SealedCaller {
             process,
             subject: ExecutionSubject::User(UserId::new(1).unwrap()),
-            workspace: WorkspaceId::new(2).unwrap(),
+            workspace: crate::lifecycle::WorkspaceGeneration {
+                workspace: WorkspaceId::new(2).unwrap(),
+                generation: 1,
+            },
             package_instance: PackageInstanceId::new(3).unwrap(),
             issuer: PermitIssuer::Assembler {
                 assembly: AssemblyRevision::new(5).unwrap(),
@@ -2025,6 +2029,54 @@ mod tests {
                 attachment_count: 0,
             },
         }
+    }
+
+    fn root_delegation_digest_for_workspace_generation(generation: u32) -> [u8; 32] {
+        let caller = object(HandleType::Process, 1);
+        let provider = object(HandleType::Process, 2);
+        let endpoint = object(HandleType::Endpoint, 3);
+        let mut input = binding(caller, provider, endpoint, 9, Deadline::new(100, 6));
+        input.caller.workspace.generation = generation;
+        first_hop_context(
+            CallId {
+                slot: 0,
+                generation: 1,
+            },
+            AuditTraceId {
+                clock_epoch: 6,
+                sequence: 1,
+            },
+            input,
+        )
+        .delegation
+        .digest
+    }
+
+    fn delegated_digest_for_workspace_generation(generation: u32) -> [u8; 32] {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let origin = object(HandleType::Process, 1);
+        let provider_a = object(HandleType::Process, 2);
+        let provider_b = object(HandleType::Process, 3);
+        let endpoint_a = object(HandleType::Endpoint, 4);
+        let endpoint_b = object(HandleType::Endpoint, 5);
+        let mut root = binding(origin, provider_a, endpoint_a, 9, Deadline::new(100, 6));
+        root.policy.reservation = InvocationBudgetSet::new(10, 2, 100, 2);
+        root.audit.provider_identity.workspace.generation = generation;
+        let mut child = binding(provider_a, provider_b, endpoint_b, 10, Deadline::new(80, 6));
+        child.policy.reservation = InvocationBudgetSet::new(6, 1, 60, 1);
+        child.caller.workspace.generation = generation;
+
+        let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+        let root = authority.create(root, Deadline::new(1, 6)).unwrap();
+        authority
+            .publish_dispatched(root, Deadline::new(2, 6))
+            .unwrap();
+        authority.mark_received(root, Deadline::new(3, 6)).unwrap();
+        let child = authority
+            .create_delegated(child, root, Deadline::new(4, 6))
+            .unwrap();
+        authority.call_context(child).unwrap().delegation.digest
     }
 
     fn reply_authority(
@@ -2205,6 +2257,18 @@ mod tests {
         assert_ne!(
             second_context.delegation.digest,
             first_context.delegation.digest
+        );
+    }
+
+    #[test]
+    fn root_and_delegated_digests_bind_workspace_generation() {
+        assert_ne!(
+            root_delegation_digest_for_workspace_generation(1),
+            root_delegation_digest_for_workspace_generation(2)
+        );
+        assert_ne!(
+            delegated_digest_for_workspace_generation(1),
+            delegated_digest_for_workspace_generation(2)
         );
     }
 

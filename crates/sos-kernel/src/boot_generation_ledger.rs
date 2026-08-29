@@ -44,10 +44,10 @@ use crate::{
 use shared::kernel_abi::KERNEL_ABI_REVISION;
 
 const ROOT_INPUT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootInput v5\0";
-const RESIDENT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootResidentRootSet v1\0";
+const RESIDENT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootResidentRootSet v2\0";
 const PM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootPmHandoff v1\0";
-const MM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmHandoffCommit v1\0";
-const MM_MEMORY_CONTROL_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmMemoryControl v2\0";
+const MM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmHandoffCommit v2\0";
+const MM_MEMORY_CONTROL_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmMemoryControl v3\0";
 
 /// Current M1 build profile: every production Endpoint can bind one complete immutable policy
 /// set, and every set can consume the shared canonical maximum rule count. These are kernel
@@ -4103,7 +4103,8 @@ fn hash_start_fact(hasher: &mut blake3::Hasher, fact: StartFact) {
             hasher.update(&role.raw().to_le_bytes());
         }
     }
-    hasher.update(&fact.context.workspace.raw().to_le_bytes());
+    hasher.update(&fact.context.workspace.workspace.raw().to_le_bytes());
+    hasher.update(&fact.context.workspace.generation.to_le_bytes());
     hasher.update(&fact.context.package_instance.raw().to_le_bytes());
     hash_object_ref(hasher, fact.context.process);
     hasher.update(&fact.abi_revision.to_le_bytes());
@@ -4174,7 +4175,15 @@ fn hash_root_materialization_receipt(
             unreachable!("root receipt constructor rejects a user execution subject")
         }
     }
-    hasher.update(&root.expected_context.workspace.raw().to_le_bytes());
+    hasher.update(
+        &root
+            .expected_context
+            .workspace
+            .workspace
+            .raw()
+            .to_le_bytes(),
+    );
+    hasher.update(&root.expected_context.workspace.generation.to_le_bytes());
     hasher.update(&root.expected_context.package_instance.raw().to_le_bytes());
     hash_object_ref(hasher, root.expected_context.process);
     hasher.update(&root.final_layout_digest);

@@ -8059,8 +8059,36 @@ mod tests {
         let root1_context = materializer.root_context(1).unwrap();
         assert_eq!(root0_context.process.slot, 0);
         assert_eq!(root1_context.process.slot, 1);
-        assert_eq!(root0_context.workspace, WorkspaceId::new(7).unwrap());
-        assert_eq!(root1_context.workspace, WorkspaceId::new(7).unwrap());
+        assert_eq!(
+            root0_context.workspace.workspace,
+            WorkspaceId::new(7).unwrap()
+        );
+        assert_eq!(
+            root1_context.workspace.workspace,
+            WorkspaceId::new(7).unwrap()
+        );
+        let root0_source = transaction.root(0).unwrap();
+        let root1_source = transaction.root(1).unwrap();
+        assert_eq!(
+            root0_context.workspace.generation,
+            root0_source.execution_context.workspace_generation
+        );
+        assert_eq!(
+            root1_context.workspace.generation,
+            root1_source.execution_context.workspace_generation
+        );
+        assert!(ALLOW_ROOTS.allows_execution_context(
+            0,
+            root0_source.blueprint.role.raw(),
+            root0_source.execution_context,
+        ));
+        let mut generation_drift = root0_source.execution_context;
+        generation_drift.workspace_generation += 1;
+        assert!(!ALLOW_ROOTS.allows_execution_context(
+            0,
+            root0_source.blueprint.role.raw(),
+            generation_drift,
+        ));
         assert_eq!(
             root0_context.package_instance,
             PackageInstanceId::new(1).unwrap()
@@ -8891,7 +8919,10 @@ mod tests {
                     generation,
                     role: root.role,
                 },
-                workspace: WorkspaceId::new(7).unwrap(),
+                workspace: crate::lifecycle::WorkspaceGeneration {
+                    workspace: WorkspaceId::new(7).unwrap(),
+                    generation: 1,
+                },
                 package_instance: PackageInstanceId::new(9).unwrap(),
                 process,
             },
@@ -8921,7 +8952,10 @@ mod tests {
             issuer: PermitIssuer::BootServiceSet { generation },
             context: BoundExecutionContext {
                 subject: crate::lifecycle::ExecutionSubject::BootRoot { generation, role },
-                workspace: WorkspaceId::new(7).unwrap(),
+                workspace: crate::lifecycle::WorkspaceGeneration {
+                    workspace: WorkspaceId::new(7).unwrap(),
+                    generation: 1,
+                },
                 package_instance: PackageInstanceId::new(9).unwrap(),
                 process: receipt.process(),
             },
@@ -8946,7 +8980,10 @@ mod tests {
             address_space: Some(AddressSpaceId::new(receipt.process().slot, 1).unwrap()),
             context: Some(BoundExecutionContext {
                 subject: crate::lifecycle::ExecutionSubject::BootRoot { generation, role },
-                workspace: WorkspaceId::new(7).unwrap(),
+                workspace: crate::lifecycle::WorkspaceGeneration {
+                    workspace: WorkspaceId::new(7).unwrap(),
+                    generation: 1,
+                },
                 package_instance: PackageInstanceId::new(9).unwrap(),
                 process: receipt.process(),
             }),

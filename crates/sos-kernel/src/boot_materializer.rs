@@ -84,7 +84,7 @@ use crate::{
         PreparedInitialLayoutSeal, PreparedInitialMapping, PreparedInitialMappingRemoval,
         PreparedMappingSlot, ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId,
         SecurityScopeId, StartCommitAuthority, StartFact, TerminationActor, TerminationCause,
-        TerminationFact, WorkspaceId,
+        TerminationFact, WorkspaceGeneration, WorkspaceId,
     },
     memory_control::{
         MemoryControlAuthority, MemoryControlBulkProfileBinding, MemoryControlDmaProfileBinding,
@@ -93,10 +93,10 @@ use crate::{
     wait::{WaitCore, WakeBatch},
 };
 
-const OBJECT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootObjectSet v1\0";
-const OBJECT_REGISTRY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryObjectRegistry v1\0";
-const CAPACITY_RECEIPT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootCapacityJournal v2\0";
-const ROOT_MATERIALIZATION_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootMaterialization v2\0";
+const OBJECT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootObjectSet v2\0";
+const OBJECT_REGISTRY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMemoryObjectRegistry v2\0";
+const CAPACITY_RECEIPT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootCapacityJournal v3\0";
+const ROOT_MATERIALIZATION_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootMaterialization v3\0";
 const MATERIALIZER_ROLLBACK_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMaterializerRollback v1\0";
 pub(crate) const MAX_BOOT_MEMORY_OBJECTS: usize = MAX_BOOT_ROOTS * MAX_ROOT_IMAGE_MAPPINGS;
 pub(crate) const MAX_BOOT_RESIDENT_PAGES: usize = vm::PRODUCTION_VM_LEAF_ATTACHMENTS;
@@ -1276,7 +1276,10 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 generation: self.generation,
                 role: root.blueprint.role,
             },
-            workspace,
+            workspace: WorkspaceGeneration {
+                workspace,
+                generation: root.execution_context.workspace_generation,
+            },
             package_instance,
             process: prepared.process(),
         };
@@ -1646,7 +1649,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             .expect("preflight fixed non-zero security-scope namespace");
         let charge_owner = ChargeOwner {
             subject: prepared.context.subject,
-            workspace: prepared.context.workspace,
+            workspace: prepared.context.workspace.workspace,
             package_instance: prepared.context.package_instance,
         };
         for local in 0..prepared.mapping_count as usize {
@@ -1666,7 +1669,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 mapping,
                 mapping_generation: prepared.layout_generation,
                 security_scope,
-                workspace: prepared.context.workspace,
+                workspace: prepared.context.workspace.workspace,
                 charge_owner,
                 kind: object_plan.kind,
                 share: object_plan.share,
@@ -2593,7 +2596,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             }
             let spec = BootRootLaunchSpec {
                 context: self.root_contexts[root_index].ok_or(BootMaterializerError::WrongPhase)?,
-                workspace_generation: source.execution_context.workspace_generation,
                 launch: seal.launch_operation,
                 assembly: seal.assembly_revision,
                 abi_revision: header.kernel_abi_revision,
@@ -3027,7 +3029,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 logical_block_bytes: profile.logical_block_bytes,
                 driver: draft.process(),
                 driver_lifecycle_epoch: draft.lifecycle_epoch(),
-                workspace: draft.context().workspace,
+                workspace: draft.context().workspace.workspace,
                 address_space: draft.address_space(),
                 grant_bounds: bounds,
             })
@@ -3120,7 +3122,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     let context = draft.context();
                     let publication = EndpointPublication {
                         package_instance_id: [context.package_instance.raw(), 0],
-                        workspace_id: [context.workspace.raw(), 0],
+                        workspace_id: [context.workspace.workspace.raw(), 0],
                         interface_id: intent.interface_id,
                         interface_revision: intent.interface_revision,
                         operation_set_id: profile.operation_set_id,
@@ -7020,7 +7022,8 @@ fn validate_context(
 ) -> Result<(), BootMaterializerError> {
     if context.process.kind != HandleType::Process
         || context.process.generation == 0
-        || context.workspace.raw() != root.execution_context.system_workspace_id
+        || context.workspace.workspace.raw() != root.execution_context.system_workspace_id
+        || context.workspace.generation != root.execution_context.workspace_generation
         || context.subject
             != (ExecutionSubject::BootRoot {
                 generation,
@@ -7785,7 +7788,8 @@ fn hash_record(hasher: &mut blake3::Hasher, record: BootMemoryObjectRecord) {
 
 fn hash_context(hasher: &mut blake3::Hasher, context: BoundExecutionContext) {
     hash_subject(hasher, context.subject);
-    hasher.update(&context.workspace.raw().to_le_bytes());
+    hasher.update(&context.workspace.workspace.raw().to_le_bytes());
+    hasher.update(&context.workspace.generation.to_le_bytes());
     hasher.update(&context.package_instance.raw().to_le_bytes());
     hash_object_ref(hasher, context.process);
 }

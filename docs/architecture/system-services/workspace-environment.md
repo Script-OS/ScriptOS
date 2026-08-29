@@ -134,7 +134,7 @@ Native libOS 可以把三个标准槽在进程内部适配成 `0/1/2`，WASI ada
 ### StartupData v1.1 的固定边界
 
 StartupData v1.1 的 exact wire、容量和首次 entry 寄存器由
-[`native-abi-v4.1.md`](../../interfaces/kernel-abi/native-abi-v4.1.md#44-entrycontract-v11-与-startupdata-v11)
+[`native-abi-v5.1.md`](../../interfaces/kernel-abi/native-abi-v5.1.md#44-entrycontract-v11-与-startupdata-v11)
 唯一规定。这里的服务契约只拥有 EnvBlock 内容和 EnvView 生命周期，不能另造 StartupData
 变体。`a0/a1/a2` 分别发布 StartupData VA、exact bytes 和 revision；StartupData 必须是
 RO+NX、完整 resident、content-sealed 的独立 mapping range，EnvBlock 如存在则是另一块满足

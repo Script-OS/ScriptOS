@@ -1149,7 +1149,7 @@ impl MemoryControlAuthority {
         let device_binding = objects.devices().binding(device_capability.object)?;
         if device_binding.driver != target
             || device_binding.driver_lifecycle_epoch != target_start.lifecycle_epoch
-            || device_binding.workspace != target_start.context.workspace
+            || device_binding.workspace != target_start.context.workspace.workspace
             || device_binding.address_space != target_address_space
         {
             return Err(KernelStatus::StalePermit);
@@ -1164,7 +1164,7 @@ impl MemoryControlAuthority {
             page_count,
             &mut page_views,
         )?;
-        if mapping.binding.workspace != target_start.context.workspace {
+        if mapping.binding.workspace != target_start.context.workspace.workspace {
             return Err(KernelStatus::StalePermit);
         }
         let first_resident = page_views[0].ok_or(KernelStatus::StalePermit)?;
@@ -2401,7 +2401,10 @@ mod tests {
             issuer: PermitIssuer::BootServiceSet { generation },
             context: BoundExecutionContext {
                 subject: ExecutionSubject::BootRoot { generation, role },
-                workspace: WorkspaceId::new(12).unwrap(),
+                workspace: crate::lifecycle::WorkspaceGeneration {
+                    workspace: WorkspaceId::new(12).unwrap(),
+                    generation: 1,
+                },
                 package_instance: PackageInstanceId::new(13).unwrap(),
                 process,
             },

@@ -177,10 +177,10 @@ SP 800-90C RBG2(NP)形态设计，不声称NIST/FIPS certification。算法基�
 [SP 800-90B](https://csrc.nist.gov/pubs/sp/800/90/b/final) 与
 [SP 800-90C](https://csrc.nist.gov/pubs/sp/800/90/c/final)。
 
-当前已有源代码/artifact形态的是PM、MM、block、virtio-rng与raw-store五个root，但它们仍是ABI v4/
+当前已有源代码/artifact形态的是PM、MM、block、virtio-rng与raw-store五个root，但它们已是ABI v5/
 RootImagePlan v2产物；目标ABI v5/plan v3 generation-ready artifact当前为零。Entropy、Package、Identity、
-Credential和bootstrap assembler也尚缺，完整十root BootGeneration不可达。实现顺序固定为：Native ABI v5
-先贯通 WorkspaceGeneration 与 received Endpoint identity并删除v4/v1 decoder；随后完成shared
+Credential和bootstrap assembler也尚缺，完整十root BootGeneration不可达。Native ABI v5 已
+贯通 WorkspaceGeneration 与 received Endpoint identity并删除v4/v1 decoder；随后完成shared
 RandomInterface codec、无权威DRBG/health core、Entropy artifact/secret-memory/bulk/Ready contract；最后与
 其余四个缺失root形成完整bundle后才接formal-c3。VERIFY deterministic provider始终是另一
 PackageRevision/AssemblyRevision，不进入production binary。需要覆盖无source、常量/重复/跳序、reply丢失、

@@ -63,14 +63,15 @@ HMAC_DRBG-SHA-256与QEMU virtio-rng non-physical approved source；source screen
 传输错误，不宣称完成SP 800-90B entropy assessment。`RandomFill`固定为direct、non-idempotent、
 `WriteTransferred Buffer + invocation-scoped Borrow`，最大64KiB；无BestEffort或弱随机fallback。
 
-对抗审计同时确认D109要求的域事实已存在于内核权威，但当前Native ABI v4在两处丢失：
+对抗审计同时确认D109要求的域事实已存在于内核权威，但审计当时的Native ABI v4在两处丢失：
 `LaunchAuthorityScope`中的`WorkspaceGeneration`没有进入StartFact/SealedCaller，Endpoint
 `ObjectRef + EndpointEpoch`没有进入Receive envelope。裁决为无兼容硬切Native ABI v5：
 `ExecutionContext/BoundExecutionContext/SealedCaller`统一持有既有`WorkspaceGeneration`；
 `ReceivedCallerIdentity`使用原56-byte record的reserved 12..16承载nonzero generation；
 `ReceivedInvocationEnvelope v2`在header加入exact Endpoint slot/generation/epoch，header由176增至192、
 最大值由384增至400。v4/v1 decoder、target和双轨分支必须删除，不能由RandomInterface payload、启动槽或
-provider本地配置补齐身份。
+provider本地配置补齐身份。该硬切已于2026-08-29完成，当前仓库只保留Native ABI v5与
+`ReceivedInvocationEnvelope v2`；下文“必须”描述的是已经执行完毕、仍须保持的迁移不变量。
 
 v5切片还必须删除`BootRootLaunchSpec.workspace_generation`这份重复authority，LaunchAuthorityScope唯一从
 `BoundExecutionContext.workspace`派生；signed ExecutionContext、materializer、StartFact和所有equality gate

@@ -387,6 +387,8 @@ pub enum ReceiveResult<const THREADS: usize> {
         envelope_bytes: usize,
         call: CallId,
         caller: ObjectRef,
+        endpoint: ObjectRef,
+        endpoint_epoch: u64,
         context: CallContext,
         request: InvocationRequest,
         attachment_count: u8,
@@ -432,9 +434,10 @@ fn received_caller_identity(
         process_generation: caller.process.generation,
         subject_kind,
         issuer_kind,
+        workspace_generation: caller.workspace.generation,
         subject_primary,
         subject_role,
-        workspace_id: caller.workspace.raw(),
+        workspace_id: caller.workspace.workspace.raw(),
         package_instance_id: caller.package_instance.raw(),
         issuer_revision,
     };
@@ -451,6 +454,8 @@ pub(crate) fn prepare_received_invocation_envelope(
     expects_reply: bool,
     call: CallId,
     caller: ObjectRef,
+    endpoint: ObjectRef,
+    endpoint_epoch: u64,
     context: CallContext,
     request: InvocationRequest,
     attachment_count: u8,
@@ -459,6 +464,9 @@ pub(crate) fn prepare_received_invocation_envelope(
     if call != context.call
         || caller != context.current_sender.process
         || attachment_count != request.attachment_count
+        || endpoint.kind != HandleType::Endpoint
+        || endpoint.generation == 0
+        || endpoint_epoch == 0
     {
         return Err(KernelStatus::InvalidDescriptor);
     }
@@ -479,6 +487,9 @@ pub(crate) fn prepare_received_invocation_envelope(
         call_generation: call.generation,
         audit_trace_epoch: context.audit_trace.clock_epoch,
         audit_trace_sequence: context.audit_trace.sequence,
+        endpoint_slot: endpoint.slot,
+        endpoint_generation: endpoint.generation,
+        endpoint_epoch,
         origin: received_caller_identity(context.origin)?,
         current_sender: received_caller_identity(context.current_sender)?,
         inline_words: request.inline,
@@ -503,6 +514,8 @@ pub(crate) fn encode_received_invocation_envelope<const THREADS: usize>(
         reply,
         call,
         caller,
+        endpoint,
+        endpoint_epoch,
         context,
         request,
         attachment_count,
@@ -516,6 +529,8 @@ pub(crate) fn encode_received_invocation_envelope<const THREADS: usize>(
         *reply != RawHandle::INVALID,
         *call,
         *caller,
+        *endpoint,
+        *endpoint_epoch,
         *context,
         *request,
         *attachment_count,
@@ -2203,6 +2218,8 @@ impl<
                 expects_reply,
                 binding.call,
                 binding.caller,
+                endpoint_capability.object,
+                route.endpoint_epoch,
                 context,
                 request,
                 attachment_count,
@@ -2317,6 +2334,8 @@ impl<
                 envelope_bytes,
                 call: binding.call,
                 caller: binding.caller,
+                endpoint: endpoint_capability.object,
+                endpoint_epoch: route.endpoint_epoch,
                 context,
                 request,
                 attachment_count,
@@ -4697,6 +4716,13 @@ mod tests {
         assert_eq!(envelope.inline_words[0], 0xCAFE);
         assert_eq!(envelope.origin.process_slot, caller.slot);
         assert_eq!(envelope.origin.process_generation, caller.generation);
+        assert_ne!(envelope.origin.workspace_generation, 0);
+        assert_eq!(
+            envelope.endpoint_slot,
+            provider_endpoint.decode().unwrap().slot
+        );
+        assert_ne!(envelope.endpoint_generation, 0);
+        assert_ne!(envelope.endpoint_epoch, 0);
         assert_eq!(envelope.current_sender, envelope.origin);
         let ReceiveResult::Delivered {
             reply,
@@ -4782,7 +4808,7 @@ mod tests {
             audit.provider.subject,
             crate::lifecycle::ExecutionSubject::User(crate::lifecycle::UserId::new(10).unwrap())
         );
-        assert_eq!(audit.provider.workspace.raw(), 20);
+        assert_eq!(audit.provider.workspace.workspace.raw(), 20);
         assert_eq!(audit.provider.package_instance.raw(), 31);
         assert_eq!(audit.provider_package_instance_id, [31, 0]);
         assert_eq!(audit.provider_workspace_id, [20, 0]);

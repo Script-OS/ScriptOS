@@ -168,7 +168,7 @@ HandleType，也不向 Package Store暴露 LBA/key/control bytes。
 
 ## 3. DeviceHandle 对象与激活事务
 
-Native ABI v4.1 固定 `Device` type tag 19；18 已保留给 `EnvView`。一个 DeviceHandle
+Native ABI v5.1 固定 `Device` type tag 19；18 已保留给 `EnvView`。一个 DeviceHandle
 解析到内核 Device authority 中的 `(slot, object_generation)`，live record 至少固定：
 
 ```text
@@ -1132,7 +1132,7 @@ raw Buffer handle已经转换成provider table中的Invocation-scoped local hand
 Device authority在每次Device操作与terminal closure中组合。固定顺序是：
 
 1. 解码canonical envelope并认证kernel-minted origin；
-2. 对信封中的exact provider-local Buffer handle执行Native ABI v4.1
+2. 对信封中的exact provider-local Buffer handle执行Native ABI v5.1
    `Buffer::DescribeLocalWindow(OperationId=1)`；kernel在同一formal runtime gate核对`Buffer.Read` grant、
    deadline/revocation、当前Live provider Process/AddressSpace与`Published` custody，并只返回kernel-minted
    GVA、window length和`RO(0x1)|RW(0x3)`观察；请求没有任何字段可以覆盖这些值；

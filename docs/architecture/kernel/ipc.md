@@ -569,21 +569,22 @@ provider Receive 领取 Send 时不签发 ReplyHandle。固定成本 kernel audi
 fail closed；root 与嵌套 `DelegatedCall` 都取得独立 `AuditEventId`，同一调用链共享
 `AuditTraceId` 并按 event sequence 排空。尚未展开的是 AUDIT-1 drain consumer/SYSTEM
 reserve/hash-chain/持久化，以及跨 scheduler/MM/device 的实际 resource consumption。
-`BudgetSet` 与 per-origin/provider-policy reservation ledger 已闭合。Native ABI v4.1 与
-`runtime-native` 已经形成完整ordinary IPC v1机制，但D109审计确认它缺少WorkspaceGeneration与received
-Endpoint identity，不能成为RandomInterface的production输入。当前目标因此是一次硬切Native ABI v5：
-Endpoint Start/Send语义不变，Endpoint Receive改为`ReceivedInvocationEnvelope v2`，Invocation
-Cancel/TakeResult、Reply Commit及把immutable
-terminal fact 和独立 attachment delivery status 分开的 `InvocationResultEnvelope v1`。v4 不开放
+`BudgetSet` 与 per-origin/provider-policy reservation ledger 已闭合。D109 对此前 Native ABI v4 的审计
+确认其缺少 WorkspaceGeneration 与 received Endpoint identity，不能成为 RandomInterface 的 production
+输入；当前 Native ABI v5.1 已以无兼容硬切闭合这两项：`ExecutionContext -> StartFact ->
+SealedCaller` 保留完整 WorkspaceGeneration，Endpoint Receive 使用
+`ReceivedInvocationEnvelope v2`携带 exact received Endpoint ObjectRef/Epoch。Endpoint Start/Send语义
+不变；Invocation Cancel/TakeResult、Reply Commit保持原wire，terminal observation继续使用把immutable
+terminal fact 和独立 attachment delivery status 分开的 `InvocationResultEnvelope v1`。v5 不开放
 语义残缺的 Endpoint Blocking trap；同步调用由 runtime 组合
 InvokeStart → wait(Invocation.Terminal) → TakeResult，阻塞接收组合
 wait(Endpoint.RequestAvailable) → Receive。Reply 没有第二个 deadline，exact
 `(Reply,Commit)` 将 `a2.low32` 用作 provider status、保留两个完整 inline result word，只有结果
 attachment 才需要 descriptor；其他 operation 不得复用这条特例。
 
-切换前v4代码只作为迁移证据；v5 shared/kernel/runtime与所有Native root必须在同一实现切片重编译，删除旧
-decoder/target后才可把RandomInterface codec接入。wire与trap route本身仍不等于production activation，
-不过production owner的物理形态已经不再是空白。
+v4代码只作为历史迁移证据；v5 shared/kernel/runtime与五个现有Native root已经在同一实现切片重编译，
+旧decoder/target已删除。该 hard-cut gate 允许后续 RandomInterface codec 以v5为唯一输入，但wire与trap
+route本身仍不等于production activation；production owner的物理形态已经不再是空白。
 `ProductionRuntimeAuthority`的聚合体类型、build-profile容量与逐字段初始化协议位于kernel机制库；每个
 实际boot artifact只能在任何trap发生前实例化一次。legacy回归artifact和`formal-c3`是互斥装载的两个
 build product，不是同一runtime内的双轨；迁移期允许它们各自使用同一聚合体类型，但禁止一个artifact内
@@ -603,7 +604,7 @@ Active generation 与 Endpoint/MemoryControl 实例，因此这些路由继续�
 `1..=64` 个 FIFO unit；64 个 Invocation 槽、64 个 Reply 槽、16 个 publication permit 槽；
 28 个最大 480-byte 的不可变 control Buffer；以及 100 个 WaitSource 和 512 个 registration。
 100 的组成是 `16 Endpoint + 64 Invocation + 16 root StartPermit + 4 Device interrupt`，512 则是
-`32 Thread × ABI v4 MAX_WAIT_SPECS(16)`。这些值只是当前 build 的失败闭合资源 profile，既不是
+`32 Thread × ABI v5 MAX_WAIT_SPECS(16)`。这些值只是当前 build 的失败闭合资源 profile，既不是
 Native ABI，也不是所有 machine generation 的固定拓扑。bundle/machine policy 必须在任何对象
 铸造前证明实际 root graph、per-Endpoint `resource_units`、并发 Invocation/Reply 和 recovery reserve
 都落在该 profile 内；超出只能整代拒绝或换一个重新核算过的 kernel build，不能静默截断、共享隐藏
@@ -1132,7 +1133,7 @@ death、deadline 或 D90 进入同一 mapping cleanup/quarantine composite；只
 尚无 provider PTE effect，才允许单独推进 epoch，且 Prepared publication 会因 stamp 漂移在改 PTE 前失败。
 
 provider领取Received信封以后，不从信封、descriptor或client raw handle猜测数据面地址。它使用信封中已经
-换成provider-local、同一BorrowScope的BufferHandle调用Native ABI v4.1
+换成provider-local、同一BorrowScope的BufferHandle调用Native ABI v5.1
 `Buffer::DescribeLocalWindow(OperationId=1)`。formal lifecycle dispatcher在同一trap gate内先解析当前Live
 provider `StartFact`、HandleTable、`Buffer.Read` grant、deadline与revocation，再由真实ObjectAuthority要求
 exact bulk generation仍处于`Published`、binding中的provider Process/AddressSpace与当前事实相同，最后才
@@ -1273,7 +1274,7 @@ mapping 与 IPC 机制都存在”
 解释为 bulk data plane
 已可用。Buffer 仍不提供 WaitSource。
 
-控制 Buffer 的引导入口固定为 Native ABI v4.1 `ProcessSelf::SnapshotControlBuffer`，不新增
+控制 Buffer 的引导入口固定为 Native ABI v5.1 `ProcessSelf::SnapshotControlBuffer`，不新增
 `BufferFactory` handle或SYSTEM服务。它只允许当前Live Process把自己当前AddressSpace中的
 `1..=480` bytes做一次受检复制，成功后返回与原VA脱钩的kernel-owned immutable Buffer。
 内核必须先核对ProcessSelf grant、lifecycle/AddressSpace、完整U=1 readable resident range、

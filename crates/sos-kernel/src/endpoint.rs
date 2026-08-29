@@ -51,13 +51,13 @@ impl EndpointPublication {
     }
 
     fn matches_caller(self, caller: SealedCaller) -> bool {
-        wide_id_matches(self.workspace_id, caller.workspace.raw())
+        wide_id_matches(self.workspace_id, caller.workspace.workspace.raw())
             && wide_id_matches(self.package_instance_id, caller.package_instance.raw())
     }
 
     fn matches_boot_context(self, context: BoundExecutionContext) -> bool {
         context.process.kind == HandleType::Process
-            && wide_id_matches(self.workspace_id, context.workspace.raw())
+            && wide_id_matches(self.workspace_id, context.workspace.workspace.raw())
             && wide_id_matches(self.package_instance_id, context.package_instance.raw())
     }
 }
@@ -1784,11 +1784,13 @@ mod tests {
                 BootRootLaunchSpec {
                     context: BoundExecutionContext {
                         subject: ExecutionSubject::BootRoot { generation, role },
-                        workspace: WorkspaceId::new(20).unwrap(),
+                        workspace: crate::lifecycle::WorkspaceGeneration {
+                            workspace: WorkspaceId::new(20).unwrap(),
+                            generation: 1,
+                        },
                         package_instance: PackageInstanceId::new(41).unwrap(),
                         process: capacity.process(),
                     },
-                    workspace_generation: 1,
                     launch,
                     assembly,
                     abi_revision: KERNEL_ABI_REVISION,

@@ -928,7 +928,7 @@ active machine profile已经绑定的boot-resident专用mapping；它不是普�
 也不把“MemoryControl”解释成任意内核内存管理员。每次调用从current sealed caller、Live StartFact与
 control binding复核exact MM Process/LifecycleEpoch/AddressSpace/BootGeneration/epoch；target AS与
 reservation/Process/profile key只是选择器。Observe无副作用返回projection phase及存在时的attachment/mapping identity，
-使Map/Unmap回复丢失可以按同一identity reconcile，而不另取reservation。具体wire见Native ABI v4.1；
+使Map/Unmap回复丢失可以按同一identity reconcile，而不另取reservation。具体wire见Native ABI v5.1；
 boot source kind属于独立storage revision，不能与HandleType数值互换。
 
 第六项是non-DMA Endpoint bulk的唯一kernel执行面，也不是让kernel代替MM选址。SYSTEM MM先从sealed

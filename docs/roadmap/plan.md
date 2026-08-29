@@ -99,7 +99,7 @@ publication storage 实例化机制库中的唯一 runtime owner；该 owner 初
 Process、无 Running Thread 并 fail closed。审计不得把这个**最终生产接线门**误写成当前立刻可执行的
 下一切片：真实 raw entry 必须先拥有完整十 root artifact、exact `BootServiceSetPolicyProfile`、由它重算的
 machine-policy digest、signed bundle 与 protected raw image；当前只有 PM/MM/block/rng/raw-store 五个
-v4/v2 source/artifact形态，目标v5/v3 generation-ready artifact仍为零，且缺少Entropy、Package Store、
+v5/v2 source/artifact形态，目标v5/v3 generation-ready artifact仍为零，且缺少Entropy、Package Store、
 Identity、Credential与bootstrap assembler。ActiveBatch 的固定顺序是
 `ABI-5/RootImagePlan-v3硬切并重建既有五root -> 其余 SYSTEM root artifacts -> 完整十 root policy/bundle/raw image -> formal-c3
 原子接线`，不得用不完整 roster、host fixture 或静态 digest 越过这个构建闭包。
@@ -303,8 +303,18 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `BootMaterializerRollback v1`不编码ExecutionContext，本切片不改；后续SystemSecret必须在这些已升级
   domain之上再次换版，不能在同一版本加入class。
   v4/envelope-v1 decoder、target和所有正式Native root
-  package identity必须在同一切片删除/重生，不保留双轨。当前`native-abi-v4.1.md`在该实现切片完成前只记录
-  仓库现有wire；实现切片必须原子重命名/刷新为v5.1并更新全部引用。
+  package identity已在同一切片删除/重生，没有保留双轨。`native-abi-v5.1.md`现已记录
+  仓库唯一wire，旧文档路径和全部现行引用也已原子刷新。
+- **Progress（2026-08-29，Native ABI v5 identity/wire hard-cut gate完成）**：
+  `KERNEL_ABI_REVISION=5`、`ReceivedInvocationEnvelope v2`与192/400-byte边界已进入shared decoder、
+  runtime-native和kernel Receive copyout；WorkspaceGeneration从LaunchAuthority/BootExecutionContext贯穿
+  ExecutionContext、StartFact、SealedCaller与received identity，零generation在普通authority mint和
+  BootRoot draft观察前均失败关闭。received Endpoint ObjectRef/Epoch来自exact live route，不接受payload
+  回填。重复`BootRootLaunchSpec.workspace_generation`已删除，delegation换v3，八个直接编码context/start
+  fact的boot domain按上一条裁决升代，rollback与opaque outer domain保持原版本。v4文档路径、decoder、
+  target和兼容分支已删除，五个现有SYSTEM root按v5重建；host、RISC-V、自定义ScriptOS target、ELF符号、
+  package producer与architecture-debt联合门全绿。该进度完成ABI-5的hard-cut输入门，但不代表旧production
+  runtime已切换；本任务保持`ACTIVE`直到C3 test BootGeneration消费v5 root、C7原子删除旧0–12世界。
 - **Progress（2026-08-27，SOSIHPL3/MemoryControl boot authority）**：InitialHandlePlan 已无兼容分支
   推进到`SOSIHPL3`，`source_kind=9`只接受MemoryControl v3完整rights、nonzero budget和零resource/source/
   delegation/units；semantic verifier要求全bundle恰好一个、非PM、machine policy批准并与唯一
@@ -505,7 +515,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     2100 次切片及双 workspace close-out）通过。旧 syscall 文本债务同时从 87
     收紧到 84。
   - 2026-08-20 已收口此前 ABI 阻塞项：当时按 revision 1 修正 `HandleAttachment` 为
-    40 bytes；该历史 revision 现已由 Native ABI v4.1 取代，当前规格仍为
+    40 bytes；该历史 revision 现已由 Native ABI v5.1 取代，当前规格仍为
     40 bytes，新增 `u64 operation_budget_ceiling`；该标量只在 exact
     `(HandleType, InterfaceRevision)` domain 内解释，CPU/内存/I/O 等多维配额仍由
     CallContext/BudgetSet 记账。Restrict/Duplicate 使用 `a6:BufferHandle` 指向
@@ -802,7 +812,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     receipt。失败保持全对象集不变，exact retry 可返回零工作量但同一 provider identity；queue
     或 in-flight Reply 都不能让 caller 永久等待。
   - canonical invocation descriptor parser 已接入真实 HandleTable/Buffer object 读取
-    边界：revision 4 最多 16 个额外 `u64` words、8 个 attachment、480 bytes，只接受
+    边界：revision 5 最多 16 个额外 `u64` words、8 个 attachment、480 bytes，只接受
     exact `header -> words -> attachments` 紧凑布局和 exact Buffer window。kernel 在
     grant/deadline/revocation 校验后只读取一次，再把结果保存到 fixed kernel-owned
     arrays；count 不一致、gap/尾随、脏保留位、非法 transfer mode 与重复 source slot
@@ -816,7 +826,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     head 会先 terminal+cleanup 再继续 FIFO；Reply、Cancel、per-provider deadline 与
     provider death 都清理同一 reservation/BorrowScope。
   - result attachment 已实现反向 Reply Prepare → Success terminal publish → TakeResult
-    delivery/abandon。revision 4 result descriptor 不接收 scalar words，只允许
+    delivery/abandon。revision 5 result descriptor 不接收 scalar words，只允许
     Move/Delegate/DelegateExact；Borrow 与“把当前 ReplyHandle 当 result source”在 effect 前拒绝。
     child grant 若在 terminal 后失效，TakeResult 保留 immutable terminal fact、返回独立
     delivery status、释放整组 reservation 并一次性消费。caller 在 Reply 前关闭全部
@@ -860,6 +870,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
     不可失败 copyout permit，然后与 Reply/attachment publication 同门提交；映射/
     容量失败保持队头不变。后续 production uaccess sink 已按此契约接入；ordinary boot 尚未发布可达
     Endpoint，因此仍不得以旧的“只返回 ReplyHandle”adapter 或 route 存在声称 IPC-1 已激活。
+    该 2026-08-27 的 v4/envelope-v1 记录已由 2026-08-29 Native ABI v5/
+    `ReceivedInvocationEnvelope v2`（192-byte header、400-byte max、WorkspaceGeneration 与 received
+    Endpoint ObjectRef/Epoch）取代；当前实现不保留旧 decoder、target 或 384-byte wire。
   - **Progress（2026-08-27，Native IPC client/provider wire closure）**：在不新增 syscall、
     Buffer 类型或专用同步对象的前提下，ABI v4 与 `runtime-native` 已固定 Endpoint Start/Send、
     Invocation Cancel/TakeResult、Reply Commit 的唯一 typed shape。TakeResult 使用 current caller
@@ -974,7 +987,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   - host Blocking 融合已实现为 InvokeStart → Invocation.Terminal wait →
     TakeResult，并在领取后关闭内部 InvocationHandle。deadline 与 provider death
     走同一 WaitCore/Invocation terminal。阻塞 Receive 融合等于 wait(Endpoint
-    readiness) → Receive。v4不提供普通Endpoint Blocking trap，future fusion仍不得把
+    readiness) → Receive。v5不提供普通Endpoint Blocking trap，future fusion仍不得把
     挂起的 Thread 伪装成 syscall 已返回或改变结果信封语义。
   - 固定成本 kernel audit capsule 已完成：dispatch 前独立预留，完整记录
     sealed origin/provider identity、interface/operation/mode/count/timestamps/outcome，不含 payload；
