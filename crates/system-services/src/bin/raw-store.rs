@@ -52,15 +52,18 @@ use shared::{
         bind_selected_raw_store_transaction, select_newest_anchor, RawStoreAdmittedGeneration,
         RawStoreAllocationAuthoringPage, RawStoreAllocationClosureVerifier,
         RawStoreDomainChargeVerifier, RawStoreDomainId, RawStoreDurableGenerationPlan,
-        RawStoreFormatError, RawStoreGeometry, RawStoreMergedObjectEntry, RawStoreObjectHeaderView,
-        RawStoreObjectLookupVerifier, RawStoreObjectMergeVerifier, RawStoreObjectPutBeginAdmission,
-        RawStoreObjectRangeVerifier, RawStorePhysicalPageLedger, RawStorePhysicalWriteSetVerifier,
-        RawStoreRefLookupVerifier, RawStoreReservedPrefixVerifier, RawStoreRootPair,
-        RawStoreSegmentPageLedger, RawStoreSelectedTransaction, RawStoreTransactionOperation,
-        RawStoreTreeClosure, RawStoreTreeClosureVerifier, RawStoreTreeKind,
-        RawStoreWalkedObjectEntry, RawStoreWalkedReceiptEntry, RawStoreWalkedRefEntry,
-        RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET, RAW_STORE_ARENA_OFFSET,
-        RAW_STORE_PAGE_BYTES, RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES,
+        RawStoreFormatError, RawStoreGeometry, RawStoreMergedObjectEntry,
+        RawStoreObjectAuthoringPage, RawStoreObjectHeaderView, RawStoreObjectLookupVerifier,
+        RawStoreObjectMergeVerifier, RawStoreObjectPutBeginAdmission, RawStoreObjectRangeVerifier,
+        RawStorePhysicalPageLedger, RawStorePhysicalWriteSetVerifier, RawStoreReceiptAuthoringPage,
+        RawStoreRefAuthoringPage, RawStoreRefLookupVerifier, RawStoreReservedPrefixVerifier,
+        RawStoreRootPair, RawStoreSegmentPageLedger, RawStoreSelectedTransaction,
+        RawStoreTransactionOperation, RawStoreTreeClosure, RawStoreTreeClosureVerifier,
+        RawStoreTreeKind, RawStoreWalkedObjectEntry, RawStoreWalkedReceiptEntry,
+        RawStoreWalkedRefEntry, RAW_STORE_ANCHOR_A_OFFSET, RAW_STORE_ANCHOR_B_OFFSET,
+        RAW_STORE_ARENA_OFFSET, RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES, RAW_STORE_PAGE_BYTES,
+        RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES, RAW_STORE_REF_COW_MAX_AUTHORED_PAGES,
+        RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES,
         RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES, RAW_STORE_TREE_PATH_MAX_PAGES,
     },
     raw_store_service::{
@@ -115,26 +118,57 @@ struct SingleThreadState<T>(UnsafeCell<T>);
 // SAFETY: raw-store-v1.1 has one thread and never publishes references to mount-verifier state.
 unsafe impl<T> Sync for SingleThreadState<T> {}
 
+/// Owner-private metadata and path scratch reserved for the durable ObjectPut commit.
+///
+/// This is ordinary BSS, not a provider mapping or a disk structure.  The three paths must be
+/// simultaneously live while a commit prepares Receipt, Object and claim trees; allocation
+/// authoring remains in the existing mount scratch and is deliberately not duplicated here.
+#[cfg(target_os = "scriptos")]
+struct RawStoreMutationScratch {
+    receipt_path: [[u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES],
+    object_path: [[u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES],
+    claim_path: [[u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES],
+    receipt_pages: [RawStoreReceiptAuthoringPage; RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES],
+    object_pages: [RawStoreObjectAuthoringPage; RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES],
+    ref_pages: [RawStoreRefAuthoringPage; RAW_STORE_REF_COW_MAX_AUTHORED_PAGES],
+}
+
+#[cfg(target_os = "scriptos")]
+impl RawStoreMutationScratch {
+    fn scrub(&mut self) {
+        self.receipt_path.fill([0; RAW_STORE_PAGE_BYTES]);
+        self.object_path.fill([0; RAW_STORE_PAGE_BYTES]);
+        self.claim_path.fill([0; RAW_STORE_PAGE_BYTES]);
+        self.receipt_pages.fill(RawStoreReceiptAuthoringPage::EMPTY);
+        self.object_pages.fill(RawStoreObjectAuthoringPage::EMPTY);
+        self.ref_pages.fill(RawStoreRefAuthoringPage::EMPTY);
+    }
+}
+
 /// The sole post-mount raw-store service state.
 ///
 /// Construction consumes the promoted generation owner and binds it to the kernel-sealed boot
 /// context, both block data-plane buffers and the exact staging/table pair. There is no state in
 /// which Receive can observe only a subset of these facts. Dropping this value scrubs the segment
-/// ledger, stream metadata, transfer scratch and staging bytes through their existing owners.
+/// ledger, stream metadata, transfer scratch, mutation scratch and staging bytes through their
+/// existing owners.
 #[cfg(target_os = "scriptos")]
-struct RawStoreServiceOwner<'ledger, 'staging, 'transfer> {
+struct RawStoreServiceOwner<'ledger, 'staging, 'transfer, 'mutation> {
     boot_context: ProcessBootContextObservation,
     geometry: RawStoreGeometry,
     read_buffer: RawHandle,
     write_buffer: RawHandle,
-    mounted: RawStoreAdmittedGeneration<'ledger>,
+    mounted: Option<RawStoreAdmittedGeneration<'ledger>>,
     staging: RawStoreObjectPutStagingArena<'staging, C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT>,
     streams: RawStoreObjectPutStreamTable<C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT>,
     transfer_scratch: &'transfer mut [u8; TRANSFER_SCRATCH_BYTES],
+    mutation_scratch: &'mutation mut RawStoreMutationScratch,
 }
 
 #[cfg(target_os = "scriptos")]
-impl<'ledger, 'staging, 'transfer> RawStoreServiceOwner<'ledger, 'staging, 'transfer> {
+impl<'ledger, 'staging, 'transfer, 'mutation>
+    RawStoreServiceOwner<'ledger, 'staging, 'transfer, 'mutation>
+{
     fn new(
         boot_context: ProcessBootContextObservation,
         geometry: RawStoreGeometry,
@@ -143,7 +177,9 @@ impl<'ledger, 'staging, 'transfer> RawStoreServiceOwner<'ledger, 'staging, 'tran
         mounted: RawStoreAdmittedGeneration<'ledger>,
         staging_pages: &'staging mut [[u8; PAGE_BYTES]],
         transfer_scratch: &'transfer mut [u8; TRANSFER_SCRATCH_BYTES],
+        mutation_scratch: &'mutation mut RawStoreMutationScratch,
     ) -> Result<Self, RawStoreObjectPutStreamError> {
+        mutation_scratch.scrub();
         let read = read_buffer
             .decode()
             .filter(|parts| parts.kind == HandleType::Buffer);
@@ -174,11 +210,27 @@ impl<'ledger, 'staging, 'transfer> RawStoreServiceOwner<'ledger, 'staging, 'tran
             geometry,
             read_buffer,
             write_buffer,
-            mounted,
+            mounted: Some(mounted),
             staging,
             streams,
             transfer_scratch,
+            mutation_scratch,
         })
+    }
+
+    fn mounted(&self) -> &RawStoreAdmittedGeneration<'ledger> {
+        self.mounted.as_ref().unwrap_or_else(|| fail_after_ready())
+    }
+
+    fn take_mounted(&mut self) -> RawStoreAdmittedGeneration<'ledger> {
+        self.mounted.take().unwrap_or_else(|| fail_after_ready())
+    }
+
+    fn restore_mounted(&mut self, mounted: RawStoreAdmittedGeneration<'ledger>) {
+        if self.mounted.is_some() {
+            fail_after_ready();
+        }
+        self.mounted = Some(mounted);
     }
 
     /// The only caller-to-domain projection allowed to a future Receive loop. The request and
@@ -196,8 +248,9 @@ impl<'ledger, 'staging, 'transfer> RawStoreServiceOwner<'ledger, 'staging, 'tran
     /// geometry. A malformed projection means the supposedly admitted owner drifted and is not a
     /// recoverable per-request failure.
     fn session_observation(&self) -> RawStoreSessionObservation {
-        let anchor = self.mounted.anchor();
-        let physical = self.mounted.physical_closure();
+        let mounted = self.mounted();
+        let anchor = mounted.anchor();
+        let physical = mounted.physical_closure();
         RawStoreSessionObservation::new(
             anchor.session_state,
             anchor.logical_block_bytes,
@@ -230,7 +283,7 @@ impl<'ledger, 'staging, 'transfer> RawStoreServiceOwner<'ledger, 'staging, 'tran
     ) -> Result<RawStoreRefObservation, RawStoreProviderStatus> {
         let reference = self.lookup_ref(domain.raw(), ref_key, deadline)?;
         let verified = self
-            .mounted
+            .mounted()
             .ref_relation_closure()
             .bind_business_ref(domain, reference)
             .unwrap_or_else(|_| fail_after_ready());
@@ -246,14 +299,14 @@ impl<'ledger, 'staging, 'transfer> RawStoreServiceOwner<'ledger, 'staging, 'tran
         ref_key: [u8; 32],
         deadline: AbsoluteDeadline,
     ) -> Result<RawStoreWalkedRefEntry, RawStoreProviderStatus> {
-        let Some(tree) = self.mounted.current_ref_tree_closure() else {
+        let Some(tree) = self.mounted().current_ref_tree_closure() else {
             return Err(RawStoreProviderStatus::NotFound);
         };
         let mut lookup = match RawStoreRefLookupVerifier::new(
             tree,
             tree_domain,
             ref_key,
-            self.mounted.anchor().committed_capacity_bytes,
+            self.mounted().anchor().committed_capacity_bytes,
         ) {
             Ok(lookup) => lookup,
             Err(RawStoreFormatError::TreeLookupNotFound) => {
@@ -288,13 +341,11 @@ impl<'ledger, 'staging, 'transfer> RawStoreServiceOwner<'ledger, 'staging, 'tran
         domain: RawStoreDomainId,
         deadline: AbsoluteDeadline,
     ) -> Result<u64, RawStoreProviderStatus> {
-        let relation = self.mounted.ref_relation_closure();
-        let mut verifier = RawStoreDomainChargeVerifier::new(
-            relation,
-            domain,
-            self.mounted.current_ref_tree_closure(),
-        )
-        .unwrap_or_else(|_| fail_after_ready());
+        let mounted = self.mounted();
+        let relation = mounted.ref_relation_closure();
+        let mut verifier =
+            RawStoreDomainChargeVerifier::new(relation, domain, mounted.current_ref_tree_closure())
+                .unwrap_or_else(|_| fail_after_ready());
         loop {
             let Some(request) = verifier
                 .next_request()
@@ -336,13 +387,13 @@ impl<'ledger, 'staging, 'transfer> RawStoreServiceOwner<'ledger, 'staging, 'tran
         deadline: AbsoluteDeadline,
     ) -> Result<RawStoreWalkedObjectEntry, RawStoreProviderStatus> {
         let tree = self
-            .mounted
+            .mounted()
             .current_object_tree_closure()
             .unwrap_or_else(|| fail_after_ready());
         let mut lookup = RawStoreObjectLookupVerifier::new(
             tree,
             object_id,
-            self.mounted.anchor().committed_capacity_bytes,
+            self.mounted().anchor().committed_capacity_bytes,
         )
         .unwrap_or_else(|_| fail_after_ready());
         loop {
@@ -407,7 +458,7 @@ impl<'ledger, 'staging, 'transfer> RawStoreServiceOwner<'ledger, 'staging, 'tran
             RawStoreEndpointRequest::DescribeCapacity => {
                 let charged = self.domain_charged_bytes(domain, deadline)?;
                 Ok(RawStoreServiceReply::describe_capacity(
-                    self.mounted.anchor().committed_capacity_bytes,
+                    self.mounted().anchor().committed_capacity_bytes,
                     charged,
                 )
                 .unwrap_or_else(|| fail_after_ready()))
@@ -482,14 +533,14 @@ impl<'ledger, 'staging, 'transfer> RawStoreServiceOwner<'ledger, 'staging, 'tran
         // SAFETY: BLOCK_WRITE_BUFFER remains unchanged until the range verifier is dropped.
         let header = RawStoreObjectHeaderView::parse(
             unsafe { &*BLOCK_WRITE_BUFFER.0.get() },
-            self.mounted.anchor().committed_capacity_bytes,
+            self.mounted().anchor().committed_capacity_bytes,
         )
         .unwrap_or_else(|_| fail_after_ready());
         let output_bytes = usize::try_from(requested_bytes).unwrap_or_else(|_| fail_after_ready());
         let geometry = self.geometry;
         let read_buffer = self.read_buffer;
         let mut verifier = RawStoreObjectRangeVerifier::new(
-            self.mounted.ref_relation_closure(),
+            self.mounted().ref_relation_closure(),
             domain,
             claim,
             object,
@@ -526,17 +577,21 @@ impl<'ledger, 'staging, 'transfer> RawStoreServiceOwner<'ledger, 'staging, 'tran
         domain: RawStoreDomainId,
         deadline: AbsoluteDeadline,
     ) -> Result<RawStoreServiceReply, RawStoreProviderStatus> {
+        // Keep the authority and transfer scratch as disjoint field borrows.  The verifier
+        // retains the admitted-generation borrow while the path is filled; cloning or copying
+        // the admitted owner would violate its single-owner lifetime contract.
+        let (mounted_slot, transfer_scratch) = (&self.mounted, &mut self.transfer_scratch);
+        let mounted = mounted_slot.as_ref().unwrap_or_else(|| fail_after_ready());
         let intent = request
-            .durable_object_put_intent(self.mounted.anchor().store_id, domain)
+            .durable_object_put_intent(mounted.anchor().store_id, domain)
             .ok_or(RawStoreProviderStatus::InvalidRequest)?;
         let geometry = self.geometry;
         let read_buffer = self.read_buffer;
         let path_bytes = RAW_STORE_TREE_PATH_MAX_PAGES
             .checked_mul(PAGE_BYTES)
             .unwrap_or_else(|| fail_after_ready());
-        let path_scratch = transfer_path_scratch(&mut self.transfer_scratch[..path_bytes]);
-        let mut verifier = self
-            .mounted
+        let path_scratch = transfer_path_scratch(&mut transfer_scratch[..path_bytes]);
+        let mut verifier = mounted
             .begin_mutation_admission(intent.mutation_intent(), path_scratch)
             .unwrap_or_else(|_| fail_after_ready());
         loop {
@@ -548,7 +603,7 @@ impl<'ledger, 'staging, 'transfer> RawStoreServiceOwner<'ledger, 'staging, 'tran
             };
             if let Err(error) = read_runtime_page(geometry, read_buffer, page.offset(), deadline) {
                 drop(verifier);
-                self.transfer_scratch[..path_bytes].fill(0);
+                transfer_scratch[..path_bytes].fill(0);
                 return Err(error);
             }
             // SAFETY: the verifier copies the exact authenticated path page into owner-private
@@ -578,9 +633,10 @@ impl<'ledger, 'staging, 'transfer> RawStoreServiceOwner<'ledger, 'staging, 'tran
 }
 
 #[cfg(target_os = "scriptos")]
-impl Drop for RawStoreServiceOwner<'_, '_, '_> {
+impl Drop for RawStoreServiceOwner<'_, '_, '_, '_> {
     fn drop(&mut self) {
         self.transfer_scratch.fill(0);
+        self.mutation_scratch.scrub();
     }
 }
 
@@ -627,6 +683,18 @@ static ALLOCATION_AUTHORING: SingleThreadState<
 > = SingleThreadState(UnsafeCell::new(
     [RawStoreAllocationAuthoringPage::EMPTY; RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES],
 ));
+
+#[cfg(target_os = "scriptos")]
+static MUTATION_SCRATCH: SingleThreadState<RawStoreMutationScratch> =
+    SingleThreadState(UnsafeCell::new(RawStoreMutationScratch {
+        receipt_path: [[0; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES],
+        object_path: [[0; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES],
+        claim_path: [[0; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES],
+        receipt_pages: [RawStoreReceiptAuthoringPage::EMPTY;
+            RAW_STORE_RECEIPT_COW_MAX_AUTHORED_PAGES],
+        object_pages: [RawStoreObjectAuthoringPage::EMPTY; RAW_STORE_OBJECT_COW_MAX_AUTHORED_PAGES],
+        ref_pages: [RawStoreRefAuthoringPage::EMPTY; RAW_STORE_REF_COW_MAX_AUTHORED_PAGES],
+    }));
 
 #[cfg(target_os = "scriptos")]
 const _: () = assert!(
@@ -901,6 +969,9 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
     // SAFETY: this distinct ordinary-BSS scratch is private to the same sole root thread. The
     // service owner keeps the only mutable reference and scrubs it before releasing the owner.
     let transfer_scratch = unsafe { &mut *TRANSFER_SCRATCH.0.get() };
+    // SAFETY: this exact mutation metadata scratch is private to the sole root thread and is
+    // disjoint from block, staging and transfer mappings.
+    let mutation_scratch = unsafe { &mut *MUTATION_SCRATCH.0.get() };
     let _owner = RawStoreServiceOwner::new(
         boot_context,
         geometry,
@@ -909,6 +980,7 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
         mounted,
         staging_pages,
         transfer_scratch,
+        mutation_scratch,
     )
     .unwrap_or_else(|_| {
         fail_before_ready(

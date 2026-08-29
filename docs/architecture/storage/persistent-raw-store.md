@@ -547,6 +547,25 @@ intent对current Receipt root执行admission。stream owner不提供只收可复
 清零并删除已经不可能提交的Staging流。CommitPrepared或既有DurableReplay与这些结果不一致时属于service state
 drift，不能用新的admission覆盖。由此Receipt path不会在payload冻结与generation planning之间变成调用约定。
 
+长期service owner对admitted generation的持有是线性空槽，不是普通optional cache。稳定态下
+`mounted` 必须为`Some(owner)`；只有Fresh Commit已完成Receipt readmission、payload冻结与
+Object/claim四态授权，且马上要调用会消费generation owner的plan API时，才允许一次
+`Some -> None`。这个None只能存在于同一单线程invocation的短事务内：pre-I/O planning的明确
+容量失败必须从typed planning failure取回原owner，先做`None -> Some(original)`，再凭exact
+ticket把stream退回Staging；第二次Flush成功后则只能用`promote_after_durable`得到新owner并填回
+空槽。任何其他路径观察到None、试图覆写Some、丢失planning failure中的owner，或在第一次Block
+Write之后还原旧owner，都是authority损坏并必须fail-stop。不允许通过clone/copy、重挂载或第二个
+mount owner绕过这个线性边界。
+
+Commit也不能复用上述64 KiB transfer scratch。最宽的`absent Object + absent claim`Fresh路径需要
+同时保留Receipt、Object和claim三条各8页的authenticated root-to-leaf path，以及Receipt、Object和
+Ref三类各最多17页的COW authoring metadata。这些内存由唯一service owner的exact mutation scratch
+提供，位于独立普通private BSS；Allocation authoring仍线性复用mount时已有的exact scratch。它不新增
+Handle、mapping或磁盘格式，不借用其他StoreDomain的staging slot，也不把三条borrowed path压回同一
+buffer。scratch在owner构造的任何可失败检查前先清零；ordinary pre-I/O早退必须先丢弃所有借用值，
+显式清零已访问path并把authoring page复位为`EMPTY`；owner销毁时再整体scrub。Begin的单条Receipt
+high-water下降仍可与transfer scratch顺序复用，但它的borrow不得跨越invocation，也不得进入Commit plan。
+
 Write先把caller Buffer的exact范围复制进provider-private至多64 KiB snapshot，并在复制前后逐字重查同一个
 local-window observation；只有稳定snapshot才交给stream owner。`offset == accepted_prefix`时追加；
 `offset + length <= accepted_prefix`时只与已经staged的同范围逐字比较，相等返回当前prefix，不相等拒绝；

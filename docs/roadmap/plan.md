@@ -3801,6 +3801,15 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   由于整段dispatch仍不可达，raw-store package identity保持
   `b8c2b310efff1096c0d97e3df930f875f50794608ba44dd22b18ff2862a140cc`、image 581632 bytes、bulk mapping
   `3,4`、staging mapping `5`，这不能作为运行覆盖证据。
+- **Progress（2026-08-29，ObjectPut Commit线性owner与mutation scratch foundation）**：长期owner已把
+  admitted generation收紧为稳定态必为`Some`的私有线性空槽，预留唯一`take/restore`事务缝；
+  None不是可对外观察或可重挂载的service态，后续Fresh plan只能在最后的owner-consuming边界取走，
+  pre-I/O失败须从typed planning failure原样收回。同一owner新增独立普通BSS的exact mutation scratch：
+  Receipt/Object/claim三条各8页path，Receipt/Object/Ref三类各最多17页authoring metadata；
+  Allocation继续复用已有scratch，不借用transfer scratch、其他domain staging、block mapping，不新增Handle或
+  持久格式。scratch在owner构造入口的任何可失败检查之前与Drop时整体scrub；后续Commit接线还必须对每个ordinary
+  pre-I/O早退显式丢弃verifier并清理已访问scratch。本切片只安装该基础边界，Commit仍返回
+  `Unavailable`，没有Receive/Ready或新的运行覆盖声明；formal host/cross/ELF/debt门通过且债务未增长。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
