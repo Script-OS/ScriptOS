@@ -1276,7 +1276,8 @@ impl<const SLOTS: usize> RawStoreObjectPutStreamTable<SLOTS> {
         }
     }
 
-    /// Return a frozen stream to Staging only when no Block Write was started.
+    /// Return a frozen stream to Staging only when no Block Write reported Success and the
+    /// trusted writer proved that the attempted request published no device effect.
     pub fn resume_before_io(
         &mut self,
         ticket: RawStoreObjectPutCommitTicket,

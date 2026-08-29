@@ -3833,6 +3833,26 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   Write时scrub后resume并返回原status，后者scrub后fail-stop且不resume。实现没有为scratch清理新增
   raw pointer或unsafe；plan/COW authoring、Write/Flush、promotion、Receive/Ready仍未接入。formal host/cross/ELF/debt
   与system-services 22项测试通过，债务未增长。
+- **Progress（2026-08-29，Existing Object + AlreadyClaimed耐久提交）**：Fresh四态中的
+  `Existing + AlreadyClaimed`已消费完整record验证得到的typed deduplicated authorization，经Receipt terminal
+  shape、Receipt COW layout与`RawStoreReceiptOnlyPlan`关闭一代；只有在完整plan形成前后才把长期mounted owner
+  从`Some`短暂取为`None`。BootSession与运行期mutation现在共用唯一durable-generation writer，物理顺序固定为
+  ordered write set、transaction、第一次Flush、inactive anchor、第二次Flush；第二次Flush以前禁止promotion。
+  运行期writer把第一次成功Write作为不可逆边界：首笔Write只有typed `Cancelled/Unavailable`可凭
+  `recover_before_device_effect`取回原owner，随后按“恢复mounted空槽、清全部authoring/mutation scratch、凭exact
+  ticket退回Staging”的顺序返回普通失败；`QueueExhausted`只携带原operation deadline重试。任一成功Write之后的
+  provider/transport/protocol失败、`DeviceError/CompletionUnknown`、Flush失败或无法规范收割Invocation都fail-stop，
+  不恢复旧owner。operation deadline本身不滚动；第一次deadline/clock终态后只允许一次有界cleanup/reap grace
+  收割同一已取消Invocation，晚到envelope不重新暴露成业务Success或QueueExhausted，grace再次失败即退出。
+  mutation使用的block-read core也不再深层no-unwind：普通provider终态与integrity/transport损坏会返回最外层
+  Commit owner，先释放跨verifier borrow并整体scrub scratch，再resume或fail-stop。第二次Flush成功后才
+  `promote_after_durable`、装回新owner、scrub、`finish_durable(Deduplicated)`并形成committed reply。
+  `Existing + Insert`与`Insert + Insert`仍保持零Write的`Unavailable`退回，Receive/Reply terminal loop与Ready仍未
+  接入；`target_os = "scriptos"`路径因此只有cross-build与结构审计，尚无production-shaped QEMU状态矩阵覆盖，
+  不能表述为已发布服务。shared raw-store-format 181项、system-services lib 22项及formal host/cross/ELF/debt门
+  全部通过，债务未增长；当前raw-store SYSTEM revision为
+  `bb16e694ed0d788a04844b87e78df2348c16ffb4c340ef937a78f8b746559163`、image 581632 bytes、bulk mapping
+  `3,4`、staging mapping `5`。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

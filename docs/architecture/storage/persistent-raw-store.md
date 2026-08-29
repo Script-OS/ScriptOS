@@ -195,6 +195,17 @@ stream从`CommitPrepared`退回`Staging`并返回对应普通失败。这个方�
 由下一次mount选择最后durable anchor并清理未引用尾部。裸`into_admitted_generation`、可复制rollback token或
 把“尚未发生设备效果”作为调用方布尔参数传入都会扩大伪造面，禁止采用。
 
+这里的operation deadline不能被provider内部滚动续期。首次等待到期或ClockEpoch失效后，root可以只为同一个
+已经发出cancel的Invocation申请一次有界cleanup/reap grace，用来观察其唯一terminal、取得结果并关闭本地
+Invocation引用；这个cleanup deadline不进入Block request/descriptor，不允许发起新的Invoke、Write、Flush或
+`QueueExhausted`重试，也不能改变原operation deadline。cancel与完成竞争时，可以在cleanup grace内接收该原
+Invocation已经形成的typed终态以完成资源回收，但一旦进入cleanup阶段，该结果不得重新暴露成业务`Success`或
+`QueueExhausted`：只读操作向上返回原deadline终态，任何已经发出的Write/Flush按效果未知fail-stop。若这一次
+grace仍到期、epoch再次失效或终态无法规范取得，同样fail-stop并由Process生命周期回收剩余Invocation，禁止
+再次读取Clock生成第二个grace。原deadline终态也只能在terminal已观察、result已Take、Invocation handle与
+control snapshot都已成功Close后返回；其中任一步失败都属于custody不完整并必须fail-stop。由此“晚收割既有
+结果”不会被解释为“延长业务I/O期限”。
+
 运行时对author/layout/complete-plan失败的分类也必须闭合：只有在所有输入都来自同一authenticated owner、
 typed authorization和core派生的next cursor以后，由placement返回的`InvalidAllocationCursor`表示本代没有足够
 committed data slot，可以在零I/O下清scratch、恢复owner与ticket并返回`ResourceExhausted`。`CapacityOverflow`、
@@ -489,6 +500,12 @@ scratch、尚未触碰caller Buffer时，可以丢弃scratch并返回`Unavailabl
 block拒绝已经sealed的raw-store owner、reply非规范、页身份/摘要/树关系漂移或owner内部range不可能成立，都
 表示authority或持久闭包损坏，root必须按正式ProcessExitDeclare路径退出，不能降级成`NotFound`、空结果或
 新的Ready失败报告。
+
+需要在清理owner-private scratch后才能退出的调用链，不得让底层block helper直接执行no-unwind fail-stop。
+底层必须把普通provider终态与transport/protocol/authority损坏分成typed结果，逐层交回仍持有verifier、path、
+payload或authoring scratch的最外层owner；该owner先显式丢弃borrowed facts并清零对应scratch，再分别返回普通
+失败或调用正式退出路径。只读路径与mutation路径可以在最外层采用不同terminal策略，但不能为此复制Block
+调用循环，也不能依赖Rust `Drop`替代显式清理。
 
 只读结果发布的唯一可失败终查位于复制之前：provider先消费旧window fact，以同一request deadline重新取得
 exact handle/GVA/length/access observation并全等revalidate，然后在Endpoint仍持有caller Buffer custody时执行

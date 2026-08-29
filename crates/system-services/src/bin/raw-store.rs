@@ -51,13 +51,14 @@ use shared::{
     raw_store::{
         bind_selected_raw_store_transaction, select_newest_anchor, RawStoreAdmittedGeneration,
         RawStoreAllocationAuthoringPage, RawStoreAllocationClosureVerifier,
-        RawStoreDomainChargeVerifier, RawStoreDomainId, RawStoreDurableGenerationPlan,
-        RawStoreFormatError, RawStoreGeometry, RawStoreMergedObjectEntry,
-        RawStoreObjectAuthoringPage, RawStoreObjectClosure, RawStoreObjectHeaderView,
-        RawStoreObjectLookupVerifier, RawStoreObjectMergeVerifier, RawStoreObjectPutBeginAdmission,
-        RawStoreObjectPutClaimMatch, RawStoreObjectPutIntent, RawStoreObjectPutObjectMatch,
-        RawStoreObjectRangeVerifier, RawStoreObjectRecordVerifier, RawStorePhysicalPageLedger,
-        RawStorePhysicalWriteSetVerifier, RawStoreReceiptAuthoringPage, RawStoreRefAuthoringPage,
+        RawStoreAuthorizedObjectPutDeduplicated, RawStoreDomainChargeVerifier, RawStoreDomainId,
+        RawStoreDurableGenerationPlan, RawStoreFormatError, RawStoreGeometry,
+        RawStoreMergedObjectEntry, RawStoreMutationTerminal, RawStoreObjectAuthoringPage,
+        RawStoreObjectClosure, RawStoreObjectHeaderView, RawStoreObjectLookupVerifier,
+        RawStoreObjectMergeVerifier, RawStoreObjectPutBeginAdmission, RawStoreObjectPutClaimMatch,
+        RawStoreObjectPutIntent, RawStoreObjectPutObjectMatch, RawStoreObjectRangeVerifier,
+        RawStoreObjectRecordVerifier, RawStorePhysicalPageLedger, RawStorePhysicalWriteSetVerifier,
+        RawStoreReceiptAuthoringPage, RawStoreReceiptCowPath, RawStoreRefAuthoringPage,
         RawStoreRefLookupVerifier, RawStoreReservedPrefixVerifier, RawStoreRootPair,
         RawStoreSegmentPageLedger, RawStoreSelectedTransaction, RawStoreTransactionOperation,
         RawStoreTreeClosure, RawStoreTreeClosureVerifier, RawStoreTreeKind,
@@ -69,9 +70,9 @@ use shared::{
         RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES, RAW_STORE_TREE_PATH_MAX_PAGES,
     },
     raw_store_service::{
-        resolve_raw_store_boot_domain, RawStoreBoundBufferWindow, RawStoreEndpointRequest,
-        RawStoreObjectPutAbortResult, RawStoreObjectPutCommitAdmission,
-        RawStoreObjectPutStagingArena, RawStoreObjectPutStreamError,
+        resolve_raw_store_boot_domain, RawStoreBoundBufferWindow, RawStoreCommitDisposition,
+        RawStoreEndpointRequest, RawStoreObjectPutAbortResult, RawStoreObjectPutCommitAdmission,
+        RawStoreObjectPutCommitTicket, RawStoreObjectPutStagingArena, RawStoreObjectPutStreamError,
         RawStoreObjectPutStreamObservation, RawStoreObjectPutStreamTable, RawStoreProviderStatus,
         RawStoreRefObservation, RawStoreServiceReply, RawStoreSessionObservation,
         RAW_STORE_SERVICE_MAX_CHUNK_BYTES,
@@ -559,10 +560,15 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             let Some(page) = next_request else {
                 break;
             };
-            if let Err(error) = read_runtime_page(geometry, read_buffer, page.offset(), deadline) {
+            if let Err(error) =
+                read_runtime_page_core(geometry, read_buffer, page.offset(), deadline)
+            {
                 drop(verifier);
                 self.mutation_scratch.scrub();
-                return Err(error);
+                match error {
+                    RawStorePreIoVerificationError::Provider(status) => return Err(status),
+                    RawStorePreIoVerificationError::Integrity => fail_after_ready(),
+                }
             }
             // SAFETY: the terminal block result restored this sole thread's exact owner mapping;
             // the verifier consumes the page before another block invocation can overwrite it.
@@ -678,16 +684,80 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                         object,
                         deadline,
                     ) {
-                        Ok(record) => payload
-                            .authorize_existing_claim(
+                        Ok(record) => {
+                            let authorized = match payload.authorize_existing_claim(
                                 mounted.ref_relation_closure(),
                                 claim,
                                 object,
                                 record,
-                            )
-                            .map(drop)
-                            .map_err(|_| RawStorePreIoVerificationError::Integrity),
-                        Err(error) => Err(error),
+                            ) {
+                                Ok(authorized) => authorized,
+                                Err(_) => {
+                                    drop(receipt_path);
+                                    self.mutation_scratch.scrub();
+                                    fail_after_ready()
+                                }
+                            };
+                            let result = commit_existing_claim_fields(
+                                &mut self.mounted,
+                                self.geometry,
+                                self.write_buffer,
+                                receipt_path,
+                                authorized,
+                                ticket,
+                                deadline,
+                                // SAFETY: the static authoring scratch is private to this sole
+                                // root thread and is disjoint from all owner mappings.
+                                unsafe { &mut *ALLOCATION_AUTHORING.0.get() },
+                                &mut self.mutation_scratch.receipt_pages,
+                            );
+                            match result {
+                                RawStoreCommitOutcome::Durable { generation, ticket } => {
+                                    self.mutation_scratch.scrub();
+                                    let observation = self
+                                        .streams
+                                        .finish_durable(
+                                            ticket,
+                                            generation,
+                                            RawStoreCommitDisposition::Deduplicated,
+                                            &mut self.staging,
+                                        )
+                                        .unwrap_or_else(|_| fail_after_ready());
+                                    match observation {
+                                        RawStoreObjectPutStreamObservation::Durable {
+                                            anchor_generation,
+                                            disposition,
+                                            ..
+                                        } if anchor_generation == generation
+                                            && disposition
+                                                == RawStoreCommitDisposition::Deduplicated =>
+                                        {
+                                            return Ok(RawStoreServiceReply::object_put_committed(
+                                                generation,
+                                                disposition,
+                                            )
+                                            .unwrap_or_else(|| fail_after_ready()))
+                                        }
+                                        _ => fail_after_ready(),
+                                    }
+                                }
+                                RawStoreCommitOutcome::Provider { status, ticket } => {
+                                    self.mutation_scratch.scrub();
+                                    self.streams
+                                        .resume_before_io(ticket)
+                                        .unwrap_or_else(|_| fail_after_ready());
+                                    return Err(status);
+                                }
+                                RawStoreCommitOutcome::Fatal => {
+                                    self.mutation_scratch.scrub();
+                                    fail_after_ready()
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            drop(payload);
+                            Err(error)
+                        }
                     },
                     (
                         RawStoreObjectPutObjectMatch::Existing(object),
@@ -703,7 +773,10 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                             .authorize_claim_insert(claim_path, object, record)
                             .map(drop)
                             .map_err(|_| RawStorePreIoVerificationError::Integrity),
-                        Err(error) => Err(error),
+                        Err(error) => {
+                            drop(payload);
+                            Err(error)
+                        }
                     },
                     (
                         RawStoreObjectPutObjectMatch::Insert(object_path),
@@ -893,9 +966,11 @@ fn walk_object_put_object<'path>(
         let Some(request) = request else {
             break;
         };
-        if let Err(error) = read_runtime_page(geometry, read_buffer, request.offset(), deadline) {
+        if let Err(error) =
+            read_runtime_page_core(geometry, read_buffer, request.offset(), deadline)
+        {
             drop(verifier);
-            return Err(RawStorePreIoVerificationError::Provider(error));
+            return Err(error);
         }
         // SAFETY: this single-threaded owner consumes the terminally returned page before the
         // next block invocation can reuse the exact read-buffer projection.
@@ -938,9 +1013,11 @@ fn walk_object_put_claim<'path>(
         let Some(request) = request else {
             break;
         };
-        if let Err(error) = read_runtime_page(geometry, read_buffer, request.offset(), deadline) {
+        if let Err(error) =
+            read_runtime_page_core(geometry, read_buffer, request.offset(), deadline)
+        {
             drop(verifier);
-            return Err(RawStorePreIoVerificationError::Provider(error));
+            return Err(error);
         }
         // SAFETY: this single-threaded owner consumes the terminally returned page before the
         // next block invocation can reuse the exact read-buffer projection.
@@ -968,8 +1045,7 @@ fn verify_existing_object_record(
     object: RawStoreWalkedObjectEntry,
     deadline: AbsoluteDeadline,
 ) -> Result<RawStoreObjectClosure, RawStorePreIoVerificationError> {
-    read_runtime_page(geometry, read_buffer, object.header_offset(), deadline)
-        .map_err(RawStorePreIoVerificationError::Provider)?;
+    read_runtime_page_core(geometry, read_buffer, object.header_offset(), deadline)?;
     // SAFETY: no write-side block invocation is live.  The complete header must remain stable
     // while the following payload reads serially reuse the read-buffer mapping.
     unsafe { (&mut *BLOCK_WRITE_BUFFER.0.get()).copy_from_slice(&*BLOCK_READ_BUFFER.0.get()) };
@@ -990,8 +1066,7 @@ fn verify_existing_object_record(
     }
     let mut verifier = RawStoreObjectRecordVerifier::new(header);
     while let Some(request) = verifier.next_request() {
-        read_runtime_page(geometry, read_buffer, request.offset(), deadline)
-            .map_err(RawStorePreIoVerificationError::Provider)?;
+        read_runtime_page_core(geometry, read_buffer, request.offset(), deadline)?;
         // SAFETY: the verifier consumes the exact terminally returned payload page before the
         // next request can overwrite the owner-local read mapping.
         verifier
@@ -1009,6 +1084,121 @@ impl Drop for RawStoreServiceOwner<'_, '_, '_, '_> {
         self.transfer_scratch.fill(0);
         self.mutation_scratch.scrub();
     }
+}
+
+#[cfg(target_os = "scriptos")]
+fn commit_existing_claim_fields<'ledger, 'pages, 'path, 'receipt>(
+    mounted_slot: &mut Option<RawStoreAdmittedGeneration<'ledger>>,
+    geometry: RawStoreGeometry,
+    write_buffer: RawHandle,
+    receipt_path: RawStoreReceiptCowPath<'path>,
+    authorized: RawStoreAuthorizedObjectPutDeduplicated<'pages>,
+    ticket: RawStoreObjectPutCommitTicket,
+    deadline: AbsoluteDeadline,
+    allocation: &'receipt mut [RawStoreAllocationAuthoringPage],
+    receipt_pages: &'receipt mut [RawStoreReceiptAuthoringPage],
+) -> RawStoreCommitOutcome {
+    let shape = match receipt_path.plan_terminal(RawStoreMutationTerminal::ObjectPutDeduplicated) {
+        Ok(shape) => shape,
+        Err(_) => {
+            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+            drop(authorized);
+            return RawStoreCommitOutcome::Fatal;
+        }
+    };
+    let receipt = {
+        let Some(mounted) = mounted_slot.as_ref() else {
+            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+            drop(authorized);
+            return RawStoreCommitOutcome::Fatal;
+        };
+        match mounted.layout_receipt_cow(shape, receipt_pages) {
+            Ok(receipt) => receipt,
+            Err(RawStoreFormatError::InvalidAllocationCursor) => {
+                allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+                drop(authorized);
+                return RawStoreCommitOutcome::Provider {
+                    status: RawStoreProviderStatus::ResourceExhausted,
+                    ticket,
+                };
+            }
+            Err(_) => {
+                allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+                drop(authorized);
+                return RawStoreCommitOutcome::Fatal;
+            }
+        }
+    };
+
+    let Some(mounted) = mounted_slot.take() else {
+        allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+        drop(authorized);
+        return RawStoreCommitOutcome::Fatal;
+    };
+    allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+    let plan = match mounted.plan_object_put_deduplicated(receipt, authorized, allocation) {
+        Ok(plan) => plan,
+        Err(failure) => {
+            let error = failure.error();
+            let mounted = failure.into_admitted_generation();
+            if mounted_slot.is_some() {
+                drop(mounted);
+                allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+                return RawStoreCommitOutcome::Fatal;
+            }
+            *mounted_slot = Some(mounted);
+            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+            if error == RawStoreFormatError::InvalidAllocationCursor {
+                return RawStoreCommitOutcome::Provider {
+                    status: RawStoreProviderStatus::ResourceExhausted,
+                    ticket,
+                };
+            }
+            return RawStoreCommitOutcome::Fatal;
+        }
+    };
+
+    match commit_generation_plan(
+        geometry,
+        write_buffer,
+        &plan,
+        CommitGenerationMode::Runtime { deadline },
+    ) {
+        Ok(()) => {}
+        Err(RawStoreGenerationError::Provider(status)) => {
+            let mounted = plan.recover_before_device_effect();
+            if mounted_slot.is_some() {
+                drop(mounted);
+                allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+                return RawStoreCommitOutcome::Fatal;
+            }
+            *mounted_slot = Some(mounted);
+            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+            return RawStoreCommitOutcome::Provider { status, ticket };
+        }
+        Err(RawStoreGenerationError::Fatal) => {
+            drop(plan);
+            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+            return RawStoreCommitOutcome::Fatal;
+        }
+    }
+
+    let generation = plan.proposed_anchor().anchor_generation;
+    let mounted = match plan.promote_after_durable() {
+        Ok(mounted) => mounted,
+        Err(_) => {
+            allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+            return RawStoreCommitOutcome::Fatal;
+        }
+    };
+    if mounted_slot.is_some() {
+        drop(mounted);
+        allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+        return RawStoreCommitOutcome::Fatal;
+    }
+    *mounted_slot = Some(mounted);
+    allocation.fill(RawStoreAllocationAuthoringPage::EMPTY);
+    RawStoreCommitOutcome::Durable { generation, ticket }
 }
 
 #[cfg(target_os = "scriptos")]
@@ -1315,7 +1505,18 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
             KernelStatus::InvalidDescriptor,
         )
     });
-    commit_generation_plan(geometry, write_buffer, &plan);
+    commit_generation_plan(
+        geometry,
+        write_buffer,
+        &plan,
+        CommitGenerationMode::Bootstrap,
+    )
+    .unwrap_or_else(|_| {
+        fail_before_ready(
+            RawStoreBootstrapFailureStage::SessionPlan,
+            KernelStatus::InvalidDescriptor,
+        )
+    });
     let mounted = plan.promote_after_durable().unwrap_or_else(|_| {
         fail_before_ready(
             RawStoreBootstrapFailureStage::OwnerPromotion,
@@ -1388,52 +1589,179 @@ fn describe_boot_context() -> shared::kernel_abi::ProcessBootContextObservation 
 }
 
 #[cfg(target_os = "scriptos")]
+#[derive(Clone, Copy)]
+enum CommitGenerationMode {
+    Bootstrap,
+    Runtime { deadline: AbsoluteDeadline },
+}
+
+#[cfg(target_os = "scriptos")]
+enum RawStoreGenerationError {
+    Provider(RawStoreProviderStatus),
+    Fatal,
+}
+
+#[cfg(target_os = "scriptos")]
+enum RawStoreCommitOutcome {
+    Durable {
+        generation: u64,
+        ticket: RawStoreObjectPutCommitTicket,
+    },
+    Provider {
+        status: RawStoreProviderStatus,
+        ticket: RawStoreObjectPutCommitTicket,
+    },
+    Fatal,
+}
+
+#[cfg(target_os = "scriptos")]
 fn commit_generation_plan(
     geometry: RawStoreGeometry,
     write_buffer: RawHandle,
     plan: &impl RawStoreDurableGenerationPlan,
-) {
+    mode: CommitGenerationMode,
+) -> Result<(), RawStoreGenerationError> {
+    let mut write_effect = false;
     for ordinal in 0..plan.write_set_page_count() {
         // SAFETY: this is the sole root thread, the provider only receives a scoped ReadBorrowed
         // view after rendering completes, and the next render cannot occur before terminal reply.
         let output = unsafe { &mut *BLOCK_WRITE_BUFFER.0.get() };
-        let authored = plan
-            .render_write_set_page(ordinal, output)
-            .unwrap_or_else(|_| {
-                fail_before_ready(
+        let authored = match plan.render_write_set_page(ordinal, output) {
+            Ok(authored) => authored,
+            Err(_) => match mode {
+                CommitGenerationMode::Bootstrap => fail_before_ready(
                     RawStoreBootstrapFailureStage::SessionPlan,
                     KernelStatus::InvalidDescriptor,
-                )
-            });
-        write_owner_buffer_page(
-            geometry,
-            write_buffer,
-            authored.offset(),
-            RawStoreBootstrapFailureStage::WriteSetWrite,
-        );
+                ),
+                CommitGenerationMode::Runtime { .. } => return Err(RawStoreGenerationError::Fatal),
+            },
+        };
+        match mode {
+            CommitGenerationMode::Bootstrap => write_owner_buffer_page(
+                geometry,
+                write_buffer,
+                authored.offset(),
+                RawStoreBootstrapFailureStage::WriteSetWrite,
+            ),
+            CommitGenerationMode::Runtime { deadline } => {
+                write_effect = write_runtime_page(
+                    geometry,
+                    write_buffer,
+                    authored.offset(),
+                    deadline,
+                    write_effect,
+                )?;
+            }
+        }
     }
 
     // SAFETY: no write invocation is live; the transaction bytes remain unchanged until the
     // terminal provider reply returns the invocation-scoped ReadBorrowed view.
     unsafe { (&mut *BLOCK_WRITE_BUFFER.0.get()).copy_from_slice(plan.transaction_page()) };
-    write_owner_buffer_page(
-        geometry,
-        write_buffer,
-        plan.transaction_offset(),
-        RawStoreBootstrapFailureStage::TransactionWrite,
-    );
-    flush_block(RawStoreBootstrapFailureStage::DataFlush);
+    match mode {
+        CommitGenerationMode::Bootstrap => write_owner_buffer_page(
+            geometry,
+            write_buffer,
+            plan.transaction_offset(),
+            RawStoreBootstrapFailureStage::TransactionWrite,
+        ),
+        CommitGenerationMode::Runtime { deadline } => {
+            write_effect = write_runtime_page(
+                geometry,
+                write_buffer,
+                plan.transaction_offset(),
+                deadline,
+                write_effect,
+            )?;
+        }
+    }
+    match mode {
+        CommitGenerationMode::Bootstrap => flush_block(RawStoreBootstrapFailureStage::DataFlush),
+        CommitGenerationMode::Runtime { deadline } => flush_runtime_block(deadline)?,
+    }
 
     // SAFETY: the first Flush is terminal and successful. Only now may the sole root thread stage
     // the exact inactive anchor in the owner mapping.
     unsafe { (&mut *BLOCK_WRITE_BUFFER.0.get()).copy_from_slice(plan.inactive_anchor_page()) };
-    write_owner_buffer_page(
-        geometry,
-        write_buffer,
-        plan.inactive_anchor_offset(),
-        RawStoreBootstrapFailureStage::AnchorWrite,
-    );
-    flush_block(RawStoreBootstrapFailureStage::AnchorFlush);
+    match mode {
+        CommitGenerationMode::Bootstrap => write_owner_buffer_page(
+            geometry,
+            write_buffer,
+            plan.inactive_anchor_offset(),
+            RawStoreBootstrapFailureStage::AnchorWrite,
+        ),
+        CommitGenerationMode::Runtime { deadline } => {
+            let _ = write_runtime_page(
+                geometry,
+                write_buffer,
+                plan.inactive_anchor_offset(),
+                deadline,
+                write_effect,
+            )?;
+        }
+    }
+    match mode {
+        CommitGenerationMode::Bootstrap => flush_block(RawStoreBootstrapFailureStage::AnchorFlush),
+        CommitGenerationMode::Runtime { deadline } => flush_runtime_block(deadline)?,
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "scriptos")]
+fn write_runtime_page(
+    geometry: RawStoreGeometry,
+    buffer: RawHandle,
+    absolute_offset: u64,
+    deadline: AbsoluteDeadline,
+    write_effect: bool,
+) -> Result<bool, RawStoreGenerationError> {
+    let (lba, block_count) =
+        page_block_range(geometry, absolute_offset).ok_or(RawStoreGenerationError::Fatal)?;
+    let request = BlockEndpointRequest::write(lba, block_count, 0, buffer)
+        .ok_or(RawStoreGenerationError::Fatal)?;
+    loop {
+        match call_block_once(request, deadline) {
+            Ok(reply) => match reply.status() {
+                BlockServiceProviderStatus::Success => return Ok(true),
+                BlockServiceProviderStatus::QueueExhausted => yield_once(),
+                BlockServiceProviderStatus::Cancelled | BlockServiceProviderStatus::Unavailable
+                    if !write_effect =>
+                {
+                    return Err(RawStoreGenerationError::Provider(match reply.status() {
+                        BlockServiceProviderStatus::Cancelled => RawStoreProviderStatus::Cancelled,
+                        BlockServiceProviderStatus::Unavailable => {
+                            RawStoreProviderStatus::Unavailable
+                        }
+                        _ => unreachable!(),
+                    }));
+                }
+                BlockServiceProviderStatus::Cancelled
+                | BlockServiceProviderStatus::Unavailable
+                | BlockServiceProviderStatus::DeviceError
+                | BlockServiceProviderStatus::CompletionUnknown
+                | BlockServiceProviderStatus::InvalidRequest
+                | BlockServiceProviderStatus::NotAuthorized => {
+                    return Err(RawStoreGenerationError::Fatal)
+                }
+            },
+            Err(_) => return Err(RawStoreGenerationError::Fatal),
+        }
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn flush_runtime_block(deadline: AbsoluteDeadline) -> Result<(), RawStoreGenerationError> {
+    // QueueExhausted is transport backpressure and can retry with the exact same deadline. Any
+    // other non-success means the durability boundary is unknown and is therefore terminal.
+    loop {
+        match call_block_once(BlockEndpointRequest::Flush, deadline) {
+            Ok(reply) if reply.status() == BlockServiceProviderStatus::Success => return Ok(()),
+            Ok(reply) if reply.status() == BlockServiceProviderStatus::QueueExhausted => {
+                yield_once()
+            }
+            Ok(_) | Err(_) => return Err(RawStoreGenerationError::Fatal),
+        }
+    }
 }
 
 #[cfg(target_os = "scriptos")]
@@ -2123,33 +2451,61 @@ fn read_runtime_page(
     absolute_offset: u64,
     deadline: AbsoluteDeadline,
 ) -> Result<(), RawStoreProviderStatus> {
-    let (lba, block_count) =
-        page_block_range(geometry, absolute_offset).unwrap_or_else(|| fail_after_ready());
+    match read_runtime_page_core(geometry, buffer, absolute_offset, deadline) {
+        Ok(()) => Ok(()),
+        Err(RawStorePreIoVerificationError::Provider(status)) => Err(status),
+        Err(RawStorePreIoVerificationError::Integrity) => fail_after_ready(),
+    }
+}
+
+/// Runtime page read used while Commit still owns cross-verifier borrows.  It never enters the
+/// no-unwind exit path: transport/format errors are returned as Integrity so the caller can first
+/// drop every borrowed fact and scrub mutation scratch.  Only provider-visible cancellation and
+/// unavailable outcomes remain ordinary request errors.
+#[cfg(target_os = "scriptos")]
+fn read_runtime_page_core(
+    geometry: RawStoreGeometry,
+    buffer: RawHandle,
+    absolute_offset: u64,
+    deadline: AbsoluteDeadline,
+) -> Result<(), RawStorePreIoVerificationError> {
+    let (lba, block_count) = page_block_range(geometry, absolute_offset)
+        .ok_or(RawStorePreIoVerificationError::Integrity)?;
     let request = BlockEndpointRequest::read(lba, block_count, 0, buffer)
-        .unwrap_or_else(|| fail_after_ready());
+        .ok_or(RawStorePreIoVerificationError::Integrity)?;
     loop {
         match call_block_once(request, deadline) {
             Ok(reply) => match reply.status() {
                 BlockServiceProviderStatus::Success => return Ok(()),
                 BlockServiceProviderStatus::QueueExhausted => yield_once(),
                 BlockServiceProviderStatus::Cancelled => {
-                    return Err(RawStoreProviderStatus::Cancelled);
+                    return Err(RawStorePreIoVerificationError::Provider(
+                        RawStoreProviderStatus::Cancelled,
+                    ));
                 }
                 BlockServiceProviderStatus::DeviceError
                 | BlockServiceProviderStatus::CompletionUnknown
                 | BlockServiceProviderStatus::Unavailable => {
-                    return Err(RawStoreProviderStatus::Unavailable);
+                    return Err(RawStorePreIoVerificationError::Provider(
+                        RawStoreProviderStatus::Unavailable,
+                    ));
                 }
                 BlockServiceProviderStatus::InvalidRequest
-                | BlockServiceProviderStatus::NotAuthorized => fail_after_ready(),
+                | BlockServiceProviderStatus::NotAuthorized => {
+                    return Err(RawStorePreIoVerificationError::Integrity)
+                }
             },
             Err(KernelCallError::Kernel(
                 KernelStatus::Cancelled
                 | KernelStatus::DeadlineExceeded
                 | KernelStatus::ClockEpochMismatch,
-            )) => return Err(RawStoreProviderStatus::Cancelled),
+            )) => {
+                return Err(RawStorePreIoVerificationError::Provider(
+                    RawStoreProviderStatus::Cancelled,
+                ))
+            }
             Err(KernelCallError::Kernel(KernelStatus::WouldBlock)) => yield_once(),
-            Err(_) => fail_after_ready(),
+            Err(_) => return Err(RawStorePreIoVerificationError::Integrity),
         }
     }
 }
@@ -2563,9 +2919,12 @@ fn finish_block_invocation<T>(
     result: Result<T, KernelCallError>,
 ) -> Result<T, KernelCallError> {
     let result = close_invocation_result(invocation, result);
-    match (result, snapshot_close_error) {
-        (Ok(value), None) => Ok(value),
-        (Err(error), _) | (Ok(_), Some(error)) => Err(error),
+    match snapshot_close_error {
+        // The descriptor snapshot is part of the same custody chain.  Report its close failure
+        // after the invocation has been collected and closed, even if the operation already had
+        // a provider or timeout error.
+        Some(_error) => Err(KernelCallError::NonCanonicalSuccess),
+        None => result,
     }
 }
 
@@ -2606,10 +2965,11 @@ fn close_invocation_result<T>(
     let close_result = close
         .and_then(invoke)
         .and_then(KernelCallSuccess::expect_empty);
-    match (result, close_result) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Err(error), _) => Err(error),
-        (Ok(_), Err(error)) => Err(error),
+    match close_result {
+        // Close is part of invocation custody.  A failed close leaves the invocation's lifetime
+        // uncertain, so it must dominate even an earlier provider or timeout error.
+        Err(_error) => Err(KernelCallError::NonCanonicalSuccess),
+        Ok(()) => result,
     }
 }
 
@@ -2618,44 +2978,84 @@ fn take_invocation_result(
     invocation: RawHandle,
     initial_deadline: AbsoluteDeadline,
 ) -> Result<InvocationResultEnvelope, KernelCallError> {
+    // `initial_deadline` belongs to the caller's operation.  After the first timeout, this
+    // routine cancels this same invocation and mints one cleanup/reap grace deadline solely for
+    // waiting it to terminal and releasing it; it never extends the operation or authorizes a
+    // second provider request.
     let mut deadline = initial_deadline;
     let mut cancelled = false;
+    let mut cleanup_status = None;
     loop {
-        let wait = TrapCall::wait_invocation_terminal(invocation, 0, deadline)
-            .map_err(KernelCallError::Kernel)?;
+        let wait = match TrapCall::wait_invocation_terminal(invocation, 0, deadline) {
+            Ok(wait) => wait,
+            Err(_) if cleanup_status.is_some() => {
+                // Once cancellation has started, inability to finish the cleanup wait is a
+                // custody failure, not an ordinary provider cancellation.
+                return Err(KernelCallError::NonCanonicalSuccess);
+            }
+            Err(_) => return Err(KernelCallError::NonCanonicalSuccess),
+        };
         match invoke(wait).and_then(IpcWaitResult::from_invocation_call_success) {
             Ok(_) => break,
             Err(KernelCallError::Kernel(
-                KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
+                status @ (KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch),
             )) => {
                 if !cancelled {
-                    let cancel =
-                        TrapCall::invocation_cancel(invocation).map_err(KernelCallError::Kernel)?;
+                    let cancel = match TrapCall::invocation_cancel(invocation) {
+                        Ok(cancel) => cancel,
+                        Err(_) => return Err(KernelCallError::NonCanonicalSuccess),
+                    };
                     match invoke(cancel).and_then(KernelCallSuccess::expect_empty) {
                         Ok(())
                         | Err(KernelCallError::Kernel(
                             KernelStatus::AlreadyCompleted | KernelStatus::Cancelled,
                         )) => {}
-                        Err(error) => return Err(error),
+                        Err(_) => return Err(KernelCallError::NonCanonicalSuccess),
                     }
                     cancelled = true;
+                    cleanup_status = Some(status);
+                    // The operation deadline is never extended.  This one newly minted grace
+                    // deadline exists only to reap this already-cancelled invocation and let the
+                    // existing TakeResult/close path release its kernel resources.  Its provider
+                    // envelope is never returned as a business result below.
+                    deadline = invocation_cleanup_grace_deadline()
+                        .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
+                } else {
+                    return Err(KernelCallError::NonCanonicalSuccess);
                 }
-                deadline = service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS)?;
             }
-            Err(error) => return Err(error),
+            Err(error) if cleanup_status.is_some() => {
+                // The cancelled invocation must reach terminal before TakeResult.  Any other
+                // outcome leaves its custody unresolved and is fatal to the local service.
+                let _ = error;
+                return Err(KernelCallError::NonCanonicalSuccess);
+            }
+            Err(_) => return Err(KernelCallError::NonCanonicalSuccess),
         }
     }
-    let take = TrapCall::invocation_take_result(
+    let take = match TrapCall::invocation_take_result(
         invocation,
         RESULT_BYTES.0.get() as u64,
         INVOCATION_RESULT_ENVELOPE_MAX_BYTES as u64,
-    )
-    .map_err(KernelCallError::Kernel)?;
-    let delivery = invoke(take).and_then(InvocationTakeResultDelivery::from_call_success)?;
+    ) {
+        Ok(take) => take,
+        Err(_) => return Err(KernelCallError::NonCanonicalSuccess),
+    };
+    let delivery = match invoke(take).and_then(InvocationTakeResultDelivery::from_call_success) {
+        Ok(delivery) => delivery,
+        Err(_) => return Err(KernelCallError::NonCanonicalSuccess),
+    };
     // SAFETY: TakeResult copied this bounded prefix and the sole root thread consumes it before
     // another result delivery.
     let bytes = unsafe { &(&*RESULT_BYTES.0.get())[..delivery.envelope_bytes()] };
-    InvocationResultEnvelope::decode(bytes).map_err(|_| KernelCallError::NonCanonicalSuccess)
+    let envelope = InvocationResultEnvelope::decode(bytes)
+        .map_err(|_| KernelCallError::NonCanonicalSuccess)?;
+    if let Some(status) = cleanup_status {
+        // A cancelled invocation's late provider reply, including QueueExhausted, is cleanup
+        // evidence only.  Never expose it to the caller's business retry loop.
+        return Err(KernelCallError::Kernel(status));
+    }
+    Ok(envelope)
 }
 
 #[cfg(target_os = "scriptos")]
@@ -2698,6 +3098,13 @@ fn service_deadline(relative_ticks: u64) -> Result<AbsoluteDeadline, KernelCallE
     now()?
         .checked_add_ticks(relative_ticks)
         .ok_or(KernelCallError::Kernel(KernelStatus::ResourceExhausted))
+}
+
+#[cfg(target_os = "scriptos")]
+fn invocation_cleanup_grace_deadline() -> Result<AbsoluteDeadline, KernelCallError> {
+    // This is a cleanup/reap window for one invocation after cancellation, never a new provider
+    // operation deadline and never a budget for retrying its request.
+    service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS)
 }
 
 #[cfg(target_os = "scriptos")]
