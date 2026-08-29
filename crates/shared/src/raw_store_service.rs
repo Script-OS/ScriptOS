@@ -1697,6 +1697,78 @@ impl RawStoreServiceReply {
         }
     }
 
+    /// Validate this reply against the exact canonical request that produced it.
+    ///
+    /// This is intentionally authority-free: it only checks the request shape, operation
+    /// binding, scalar-free failure rule, and the operation-specific success relation. Runtime
+    /// code uses the same predicate before committing the reply to the kernel.
+    pub fn is_valid_for(self, request: RawStoreEndpointRequest) -> bool {
+        if !request.is_canonical() || self.operation != request.operation() {
+            return false;
+        }
+        if self.status != RawStoreProviderStatus::Success {
+            return self.inline_words == [0, 0];
+        }
+
+        let [first, second] = self.inline_words;
+        match request {
+            RawStoreEndpointRequest::DescribeSession { .. } => {
+                second == RAW_STORE_SESSION_OBSERVATION_BYTES as u64
+                    && Self::describe_session(first).is_some()
+            }
+            RawStoreEndpointRequest::ReadObjectRange {
+                object_offset,
+                requested_bytes,
+                ..
+            } => {
+                expected_read_bytes(object_offset, requested_bytes, first) == Some(second)
+                    && Self::read_object_range(first, second).is_some()
+            }
+            RawStoreEndpointRequest::ReadRef { .. } => {
+                second == RAW_STORE_REF_OBSERVATION_BYTES as u64 && Self::read_ref(first).is_some()
+            }
+            RawStoreEndpointRequest::DescribeCapacity => {
+                Self::describe_capacity(first, second).is_some()
+            }
+            RawStoreEndpointRequest::BeginObjectPut { total_bytes, .. } => {
+                second == total_bytes
+                    && Self::object_put_progress(self.operation, first, second).is_some()
+            }
+            RawStoreEndpointRequest::WriteObjectChunk {
+                object_offset,
+                chunk_bytes,
+                ..
+            } => {
+                object_offset
+                    .checked_add(chunk_bytes)
+                    .is_some_and(|end| end <= first)
+                    && Self::object_put_progress(self.operation, first, second).is_some()
+            }
+            RawStoreEndpointRequest::CommitObjectPut { .. } => {
+                RawStoreCommitDisposition::from_raw(second)
+                    .and_then(|disposition| Self::object_put_committed(first, disposition))
+                    .is_some()
+            }
+            RawStoreEndpointRequest::AbortObjectPut { .. } if self.inline_words == [0, 0] => true,
+            RawStoreEndpointRequest::AbortObjectPut { .. } => {
+                RawStoreCommitDisposition::from_raw(second)
+                    .and_then(|disposition| Self::object_put_abort_replay(first, disposition))
+                    .is_some()
+            }
+            RawStoreEndpointRequest::CompareExchangeRef {
+                expected_ref_sequence,
+                ..
+            } => {
+                first == second
+                    && second > expected_ref_sequence
+                    && Self::ref_compared_exchange(first, second).is_some()
+            }
+            RawStoreEndpointRequest::ReleaseObject { .. } => {
+                Self::object_released(first, second).is_some()
+            }
+        }
+    }
+
     pub fn decode(
         request: RawStoreEndpointRequest,
         envelope: InvocationResultEnvelope,
@@ -1729,70 +1801,16 @@ impl RawStoreServiceReply {
         }
         let status = RawStoreProviderStatus::from_raw(envelope.provider_status)
             .ok_or(RawStoreServiceProtocolError::NonCanonicalReply)?;
-        if status != RawStoreProviderStatus::Success {
-            return if envelope.inline_words == [0, 0] {
-                Self::failure(operation, status)
-                    .ok_or(RawStoreServiceProtocolError::NonCanonicalReply)
-            } else {
-                Err(RawStoreServiceProtocolError::NonCanonicalReply)
-            };
+        let reply = Self {
+            operation,
+            status,
+            inline_words: envelope.inline_words,
+        };
+        if reply.is_valid_for(request) {
+            Ok(reply)
+        } else {
+            Err(RawStoreServiceProtocolError::NonCanonicalReply)
         }
-        let [first, second] = envelope.inline_words;
-        match request {
-            RawStoreEndpointRequest::DescribeSession { .. }
-                if second == RAW_STORE_SESSION_OBSERVATION_BYTES as u64 =>
-            {
-                Self::describe_session(first)
-            }
-            RawStoreEndpointRequest::ReadObjectRange {
-                object_offset,
-                requested_bytes,
-                ..
-            } if expected_read_bytes(object_offset, requested_bytes, first) == Some(second) => {
-                Self::read_object_range(first, second)
-            }
-            RawStoreEndpointRequest::ReadRef { .. }
-                if second == RAW_STORE_REF_OBSERVATION_BYTES as u64 =>
-            {
-                Self::read_ref(first)
-            }
-            RawStoreEndpointRequest::DescribeCapacity => Self::describe_capacity(first, second),
-            RawStoreEndpointRequest::BeginObjectPut { total_bytes, .. }
-                if second == total_bytes =>
-            {
-                Self::object_put_progress(operation, first, second)
-            }
-            RawStoreEndpointRequest::WriteObjectChunk {
-                object_offset,
-                chunk_bytes,
-                ..
-            } if object_offset
-                .checked_add(chunk_bytes)
-                .is_some_and(|end| end <= first) =>
-            {
-                Self::object_put_progress(operation, first, second)
-            }
-            RawStoreEndpointRequest::CommitObjectPut { .. } => {
-                RawStoreCommitDisposition::from_raw(second)
-                    .and_then(|disposition| Self::object_put_committed(first, disposition))
-            }
-            RawStoreEndpointRequest::AbortObjectPut { .. } if envelope.inline_words == [0, 0] => {
-                Some(Self::object_put_aborted())
-            }
-            RawStoreEndpointRequest::AbortObjectPut { .. } => {
-                RawStoreCommitDisposition::from_raw(second)
-                    .and_then(|disposition| Self::object_put_abort_replay(first, disposition))
-            }
-            RawStoreEndpointRequest::CompareExchangeRef {
-                expected_ref_sequence,
-                ..
-            } if first == second && second > expected_ref_sequence => {
-                Self::ref_compared_exchange(first, second)
-            }
-            RawStoreEndpointRequest::ReleaseObject { .. } => Self::object_released(first, second),
-            _ => None,
-        }
-        .ok_or(RawStoreServiceProtocolError::NonCanonicalReply)
     }
 
     const fn success(operation: OperationId, inline_words: [u64; 2]) -> Self {
@@ -3181,6 +3199,7 @@ mod tests {
         ];
         for (request, expected) in cases {
             assert_eq!(expected.operation(), request.operation());
+            assert!(expected.is_valid_for(request));
             assert_eq!(
                 RawStoreServiceReply::decode(
                     request,
@@ -3189,6 +3208,25 @@ mod tests {
                 Ok(expected)
             );
         }
+
+        let bounded_read = RawStoreEndpointRequest::ReadObjectRange {
+            object_id: [1; 4],
+            object_offset: 3072,
+            requested_bytes: 1024,
+            buffer_offset: 0,
+            buffer: buffer(),
+        };
+        let truncated_read = RawStoreServiceReply::read_object_range(4096, 0).unwrap();
+        assert!(!truncated_read.is_valid_for(bounded_read));
+        assert_eq!(
+            RawStoreServiceReply::decode(
+                bounded_read,
+                result(truncated_read.status(), truncated_read.inline_words()),
+            ),
+            Err(RawStoreServiceProtocolError::NonCanonicalReply)
+        );
+        let complete_read = RawStoreServiceReply::read_object_range(4096, 1024).unwrap();
+        assert!(complete_read.is_valid_for(bounded_read));
 
         let describe = RawStoreEndpointRequest::DescribeSession {
             buffer_offset: 0,

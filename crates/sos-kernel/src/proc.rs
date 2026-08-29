@@ -35,7 +35,7 @@ use sos_kernel::{
         ProductionLifeAuthority as RuntimeLifeAuthority, ProductionRuntimeAuthority,
         PRODUCTION_PROCESS_SLOTS, PRODUCTION_THREAD_SLOTS,
     },
-    wait::ThreadKey,
+    wait::{ThreadKey, WakeBatch},
 };
 
 pub use sos_kernel::production_runtime::{ProductionObjects, ProductionWaitCore};
@@ -957,27 +957,37 @@ pub fn dispatch_current_boot_memory_handoff(
     boot.dispatch_import_window_describe(generation, fact, table, request, now)
 }
 
-/// Read-only lost-success branch for SYSTEM MM `BootRootReady`.
+/// The only production `CurrentExecution::BootRootReady` route.
 ///
-/// A non-committed handoff returns `WrongState`; the trap currently maps that result to the
-/// fail-closed first-commit branch. An exact committed observation has no scheduler effects and
-/// does not re-enter the retired materializer or re-check the consumed grant deadline.
-pub fn observe_current_boot_mm_ready(
+/// The current Live StartFact is obtained first; all authority/table fields are then projected as
+/// disjoint borrows for the single library composite, which owns MM-versus-ordinary classification.
+pub(crate) fn dispatch_current_boot_root_ready(
     process_slot: usize,
     ready_contract_digest: [u8; 32],
-) -> Result<(), KernelStatus> {
+) -> Result<WakeBatch<MAX_THREADS>, KernelStatus> {
     let caller = process_object_ref(process_slot).ok_or(KernelStatus::InvalidHandle)?;
     let runtime = production_runtime_authority_ptr();
     // SAFETY: formal trap execution owns the unique single-hart gate. Every projection is an
-    // immutable, exact disjoint field; this path can neither mutate readiness nor deliver wakes.
+    // exact disjoint aggregate field; the immutable caller fact is established before entering
+    // the composite.
     let lifecycle = unsafe { &*ProductionRuntimeAuthority::lifecycle_ptr(runtime) };
-    let ledger = unsafe { &*ProductionRuntimeAuthority::boot_generation_ptr(runtime) };
-    let fact = active_runtime_caller(lifecycle, ledger, caller)?;
+    let ledger = unsafe { &mut *ProductionRuntimeAuthority::boot_generation_ptr(runtime) };
+    let fact = active_runtime_caller(lifecycle, &*ledger, caller)?;
     let boot = unsafe { &*ProductionRuntimeAuthority::boot_ptr(runtime) };
     let memory_control = unsafe { &*ProductionRuntimeAuthority::memory_control_ptr(runtime) };
+    let waits = unsafe { &mut *ProductionRuntimeAuthority::waits_ptr(runtime) };
     let table = unsafe { &*core::ptr::addr_of!((*production_process_ptr(process_slot)).handles) };
-    boot.observe_committed_mm_ready(ledger, memory_control, fact, table, ready_contract_digest)?;
-    Ok(())
+    sos_kernel::dispatch_production_boot_root_ready(
+        boot,
+        ledger,
+        lifecycle,
+        memory_control,
+        waits,
+        fact,
+        table,
+        caller,
+        ready_contract_digest,
+    )
 }
 
 /// StartCommit 的 Process/Thread 发布到真实生产表（PROCESSES/THREADS statics）

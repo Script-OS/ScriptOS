@@ -1200,6 +1200,51 @@ impl BootGenerationLedger {
         Ok(generation)
     }
 
+    /// Classify one exact started BootRoot in the Active generation for the Ready route.
+    ///
+    /// This is deliberately a read-only provenance check: it does not mint a receipt or expose
+    /// the root index to the caller. A process is eligible for the route only when its resident
+    /// root receipt, generation, started bit and lifecycle epoch all agree. Unknown or stale
+    /// process identities cannot be treated as ordinary roots by default.
+    pub(crate) fn active_runtime_root_is_mm(
+        &self,
+        process: ObjectRef,
+    ) -> Result<bool, KernelStatus> {
+        let generation = self.active_runtime_generation()?;
+        if process.kind != HandleType::Process || process.generation == 0 {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        let blueprint = self.blueprint.ok_or(KernelStatus::StalePermit)?;
+        if blueprint.root_count == 0
+            || blueprint.root_count > MAX_BOOT_ROOTS as u32
+            || blueprint.mm_root_index >= blueprint.root_count
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let root_index = self
+            .roots
+            .iter()
+            .take(blueprint.root_count as usize)
+            .position(|root| root.is_some_and(|root| root.process == process))
+            .ok_or(KernelStatus::OperationDenied)?;
+        let root = self.roots[root_index].ok_or(KernelStatus::StalePermit)?;
+        let root_blueprint = blueprint
+            .root(root_index)
+            .ok_or(KernelStatus::StalePermit)?;
+        let root_bit = 1u16 << root_index;
+        if self.started_mask & root_bit == 0
+            || self.root_termination_facts[root_index].is_some()
+            || self.start_lifecycle_epochs[root_index] != Some(root.prepared_lifecycle_epoch())
+            || root.generation() != generation
+            || root.root_index() as usize != root_index
+            || root.role() != root_blueprint.role
+            || root.process() != process
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(root_index as u32 == blueprint.mm_root_index)
+    }
+
     /// Rebind an ordinary MemoryControl operation to the exact fact committed by the MM Ready
     /// transaction. Generation equality alone is insufficient: the object, complete StartFact,
     /// InitialHandleTable snapshot, registry digest and ControlEpoch must still be the same fact

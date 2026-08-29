@@ -16304,7 +16304,7 @@ impl RawStoreDomainChargeVerifier {
         ref_tree: Option<RawStoreTreeClosure>,
     ) -> Result<Self, RawStoreFormatError> {
         let discovered_hasher = raw_store_domain_claim_set_hasher(relation, domain);
-        let observed_hasher = discovered_hasher.clone();
+        let observed_hasher = raw_store_domain_claim_set_hasher(relation, domain);
         if relation.ref_root().is_empty()
             && (relation.business_ref_count() != 0
                 || relation.object_claim_count() != 0

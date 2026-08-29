@@ -2781,10 +2781,11 @@ pub enum CurrentExecutionRequest {
         status: u32,
         requested_reason: u32,
     },
-    /// 普通 BootRoot 对当前执行身份声明接口已初始化。调用方只能提供
-    /// contract digest；generation/root/process/start sequence 必须由内核从
-    /// current Live `StartFact` 派生。SYSTEM MM 必须由联合 memory handoff gate
-    /// 另行拒绝此请求。
+    /// BootRoot 对当前执行身份声明接口已初始化。调用方只能提供 contract digest；
+    /// generation/root/process/start sequence 与 MM/ordinary 分类必须由内核从
+    /// current Live `StartFact` 和 Active BootGeneration 派生。ordinary root 进入
+    /// 普通 Ready gate；SYSTEM MM 必须进入联合 memory-handoff gate，已提交的 MM
+    /// 只允许经同一路由观察原结果，绝不能 fallback 到普通 gate。
     BootRootReady {
         ready_contract_digest: [u8; 32],
     },

@@ -1837,6 +1837,14 @@ AddressSpace、lifecycle epoch、InitialLayoutSeal digest 与已经登记的 sta
 `commit_boot_memory_handoff_and_mm_ready` 联合所有权移交提交。该限制同样适用于测试以外的
 crate-internal 调用，不能保留第二个 raw receipt producer。
 
+生产`CurrentExecution::BootRootReady`现在只有一条library composite。trap先从当前Process取得Live
+`StartFact`，composite在同一authority借用下重新读取并逐字核对该fact，再由Active BootGeneration中的exact
+root receipt、started bit、未终止事实、role和lifecycle epoch只读分类路由。ordinary root进入上述Ready gate并
+返回唯一`WakeBatch`给trap交付；MM只允许观察已经联合提交的Ready事实，尚未发生首次handoff时明确返回
+`UnsupportedOperation`，不能通过错误码探测、调用方自报role或ordinary fallback绕过MM专用提交。该路由使已经
+到达Live状态的raw-store等普通root具备正式Ready入口，但不替代尚未闭合的BootGeneration producer、resident
+materialization和MM首次Ready composite，也不构成NORMAL启动已经端到端可达的证据。
+
 SYSTEM MM 的 StartCommit 是 PM-first 之后第一个 non-PM root composite。其 ledger preflight
 必须先证明 generation 仍为 Active、coordinator 是 exact Live PM、MM 尚未 Started，且 MM 的
 direct `StartAfter` mask 已完全包含于 typed Ready mask；不满足依赖是无副作用、可稍后重试的

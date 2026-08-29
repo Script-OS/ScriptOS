@@ -776,13 +776,12 @@ fn formal_current_execution(cur_thread: usize, request: CurrentExecutionRequest)
             }
         }
         FormalExecutionResult::BootRootReadyRequested(ready_contract_digest) => {
-            match proc::observe_current_boot_mm_ready(cur_process, ready_contract_digest) {
-                Ok(()) => formal_return(cur_thread, [KernelStatus::Success as u64, 0, 0, 0]),
-                // The read-only outer branch proves the handoff has not committed. The real first
-                // commit still requires the resident/HiveBase/MM-adapter closure and therefore
-                // remains fail-closed; this is not a compatibility or synthetic Ready bridge.
-                Err(KernelStatus::WrongState) => {
-                    formal_failure(cur_thread, KernelStatus::UnsupportedOperation)
+            match proc::dispatch_current_boot_root_ready(cur_process, ready_contract_digest) {
+                Ok(wakes) => {
+                    // SAFETY: the composite released its unique WaitCore borrow before returning
+                    // the batch; this trap still owns the same single-hart runtime gate.
+                    deliver_wait_batch(unsafe { proc::wait_core() }, wakes);
+                    formal_return(cur_thread, [KernelStatus::Success as u64, 0, 0, 0])
                 }
                 Err(status) => formal_failure(cur_thread, status),
             }

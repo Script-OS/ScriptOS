@@ -36,4 +36,6 @@ pub mod production_runtime;
 pub mod reply;
 pub mod vm;
 pub mod wait;
-pub use boot_runtime::{ProductionBootGenerationState, ProductionResidentPageState};
+pub use boot_runtime::{
+    dispatch_production_boot_root_ready, ProductionBootGenerationState, ProductionResidentPageState,
+};

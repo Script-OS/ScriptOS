@@ -69,7 +69,7 @@ use crate::{
     },
     memory_control::MemoryControlAuthority,
     objects::ObjectAuthority,
-    wait::WaitCore,
+    wait::{WaitCore, WakeBatch},
 };
 
 /// Production bootstrap layout policy when no SYSTEM entropy provider exists yet.
@@ -1105,6 +1105,73 @@ pub(crate) fn publish_production_boot_root_ready<
     ledger
         .record_root_ready_from_lifecycle_with_wait(prepared, ready_contract_digest, waits)
         .map_err(ledger_begin_status)
+}
+
+/// The single production BootRoot Ready composite used by the kernel binary.
+///
+/// The caller supplies the sealed current StartFact and its exact HandleTable projection after
+/// active-runtime validation. This library-side composite owns the ledger classification so MM's
+/// lost-success observation and ordinary Ready publication cannot become two competing routes.
+#[doc(hidden)]
+pub fn dispatch_production_boot_root_ready<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    boot: &ProductionBootGenerationState,
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    memory_control: &MemoryControlAuthority,
+    waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
+    fact: StartFact,
+    table: &HandleTable<HANDLES>,
+    process: ObjectRef,
+    ready_contract_digest: [u8; 32],
+) -> Result<WakeBatch<WAIT_THREADS>, KernelStatus> {
+    // Re-read the lifecycle-owned Live fact while holding the same immutable authority borrow
+    // used by the ordinary gate.  The caller's fact is an observation, not an authority input.
+    if lifecycle.start_fact(process)? != fact {
+        return Err(KernelStatus::StalePermit);
+    }
+
+    if ledger.active_runtime_root_is_mm(process)? {
+        boot.observe_committed_mm_ready(ledger, memory_control, fact, table, ready_contract_digest)
+            .map_err(|status| match status {
+                // First MM Ready still requires the resident/HiveBase/MM-adapter closure. Keep that
+                // path fail-closed until its composite is connected; only a committed observation is
+                // allowed through this branch.
+                KernelStatus::WrongState => KernelStatus::UnsupportedOperation,
+                status => status,
+            })?;
+        return Ok(WakeBatch::new());
+    }
+
+    let commit = publish_production_boot_root_ready(
+        ledger,
+        lifecycle,
+        waits,
+        process,
+        ready_contract_digest,
+    )?;
+    let (_, wakes) = commit.into_parts();
+    Ok(wakes)
 }
 
 /// Production-shaped MM-side kernel half of SystemMemory Reserve after MemoryControl is Active.

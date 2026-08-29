@@ -5560,6 +5560,18 @@ mod tests {
         assert_eq!(mm_fact.process, mm_process);
         assert_eq!(ledger.health().unwrap().started_mask, 0b11);
         assert_eq!(ledger.health().unwrap().ready_mask, 0b01);
+        // Ready routing must classify only exact started roots in the Active generation: PM is
+        // ordinary, MM is the handoff root, and an unrelated process is never guessed ordinary.
+        assert_eq!(ledger.active_runtime_root_is_mm(pm_process), Ok(false));
+        assert_eq!(ledger.active_runtime_root_is_mm(mm_process), Ok(true));
+        assert_eq!(
+            ledger.active_runtime_root_is_mm(ObjectRef::new(HandleType::Process, 99, 1).unwrap()),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            BootGenerationLedger::new().active_runtime_root_is_mm(pm_process),
+            Err(KernelStatus::UnsupportedOperation)
+        );
         assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
         assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
         assert_eq!(

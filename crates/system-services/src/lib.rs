@@ -100,7 +100,7 @@ pub enum RawStoreBootstrapFailureStage {
     AnchorWrite = 28,
     AnchorFlush = 29,
     OwnerPromotion = 30,
-    ServiceUnavailable = 31,
+    Ready = 31,
     RuntimeState = 32,
 }
 

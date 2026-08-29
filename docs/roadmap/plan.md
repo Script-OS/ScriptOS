@@ -3941,6 +3941,25 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   mapping仍为`3,4`/`5`。root仍fail-before-Ready，Receive/Reply与运行时fault-injection尚未接入，因此这只是
   internal production-owner闭环，不是已发布服务；后续入口切片必须覆盖Replay/Stale/NotFound/Conflict/success
   以及首笔Write、两次Flush各故障点。
+- **Progress（2026-08-29，raw-store Ready/Receive/Reply production publication）**：晋升后的唯一
+  `RawStoreServiceOwner`现在被`publish_ready_and_serve`线性消费。全部可失败初始化都留在Ready以前；Ready失败先
+  drop并scrub完整owner，成功后下一条控制流只能进入串行
+  `wait -> Receive -> identity/domain -> decode -> dispatch -> Reply`循环，不分配第二份运行时状态、不重新mount、
+  不安装兼容dispatcher。wait/Receive使用短控制面deadline；Receive成功后十条operation、下游block调用、
+  Buffer观察与终查只继承信封中的同一absolute deadline。exact Reply handle与kernel-decoded envelope保留在同一
+  帧，`origin == current_sender`及sealed boot-context domain解析先于request decode和任何业务副作用；known
+  malformed request只允许`InvalidRequest/NotAuthorized`零标量窄拒绝，unknown operation fail-stop。正常结果
+  使用与client decode相同的完整request关系验证器，补上ReadObjectRange等operation-specific success约束；Reply
+  的deadline/cancel/stale/already-completed终态不回滚durable generation或已经完成的Buffer copy。kernel同时把
+  `BootRootReady`收束为唯一生产composite：sealed Live `StartFact`与Active BootGeneration exact root事实只读
+  分类ordinary/MM，ordinary发布Ready并交付`WakeBatch`，MM只观察已提交事实，首次MM Ready仍明确fail closed，
+  不存在错误码探测、role硬编码或ordinary fallback。最终验证为runtime-native 3、shared raw-store-format 182、
+  system-services 22、kernel 476、packaging 33项测试通过；formal host/cross/ELF/debt门通过，raw-store SYSTEM
+  revision=`825092741a3db76a9ba98d80bb8799ee803b85d425bf5da2663eead57c485c43`、plan 640 bytes、
+  image 987136 bytes、bulk/staging mapping=`3,4`/`5`，十二类debt均未增长。剩余边界不是第二条服务入口：正式
+  BootGeneration producer、resident materialization、MM首次Ready及test BootGeneration尚未把该root带到真实
+  QEMU请求/持久故障矩阵；后续结构化覆盖还须包含terminated root、lifecycle epoch漂移与ordinary Ready
+  `WakeBatch`交付反例。因此STORE-1仍不能标记为可使用或VERIFIED。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

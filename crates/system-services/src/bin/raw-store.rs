@@ -26,8 +26,8 @@ use runtime_native::{
     trap::{
         invoke, process_boot_context_from_call_success, BootMonotonicInstant,
         BufferLocalWindowObservation as RuntimeBufferObservation, ControlBufferSnapshot,
-        InvocationStartResult, InvocationTakeResultDelivery, IpcWaitResult, KernelCallError,
-        KernelCallSuccess, TrapCall,
+        EndpointReceiveDelivery, InvocationStartResult, InvocationTakeResultDelivery,
+        IpcWaitResult, KernelCallError, KernelCallSuccess, TrapCall,
     },
     StartupContext,
 };
@@ -42,7 +42,8 @@ use shared::{
     kernel_abi::{
         AbsoluteDeadline, BufferLocalWindowObservation, HandleType, InvocationResultEnvelope,
         KernelStatus, ProcessBootContextObservation, RawHandle, ReceivedCallerIdentity,
-        INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
+        ReceivedInvocationEnvelope, INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
+        RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES,
     },
     memory_service::{
         MmSystemMemoryProtocolError, MmSystemMemoryProviderStatus, MmSystemMemoryReply,
@@ -79,18 +80,18 @@ use shared::{
         RawStoreObjectPutCommitTicket, RawStoreObjectPutStagingArena, RawStoreObjectPutStreamError,
         RawStoreObjectPutStreamObservation, RawStoreObjectPutStreamTable, RawStoreProviderStatus,
         RawStoreRefObservation, RawStoreServiceReply, RawStoreSessionObservation,
-        RAW_STORE_SERVICE_MAX_CHUNK_BYTES,
+        RAW_STORE_SERVICE_MAX_CHUNK_BYTES, RAW_STORE_SERVICE_OPERATIONS,
     },
     system_boot::{
         raw_store_block_endpoint_handle, raw_store_boot_clock_handle, raw_store_failure_digest,
         raw_store_memory_endpoint_handle, raw_store_process_self_handle,
-        C3_RAW_STORE_BOOT_DOMAIN_BINDINGS, C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT,
-        C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT, C3_RAW_STORE_ROOT_INDEX, C3_ROOT_ROLE_IDS,
-        RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, RAW_STORE_BLOCK_READ_PROFILE_KEY,
-        RAW_STORE_BLOCK_WRITE_PROFILE_KEY, RAW_STORE_ENTRY_CONTRACT_ID,
-        RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES,
+        raw_store_service_endpoint_handle, C3_RAW_STORE_BOOT_DOMAIN_BINDINGS,
+        C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT, C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT,
+        C3_RAW_STORE_ROOT_INDEX, C3_ROOT_ROLE_IDS, RAW_STORE_BLOCK_BUFFER_PAGE_COUNT,
+        RAW_STORE_BLOCK_READ_PROFILE_KEY, RAW_STORE_BLOCK_WRITE_PROFILE_KEY,
+        RAW_STORE_ENTRY_CONTRACT_ID, RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES,
         RAW_STORE_MOUNT_MAX_COMMITTED_CAPACITY_BYTES, RAW_STORE_MOUNT_MAX_SEGMENT_COUNT,
-        RAW_STORE_REQUEST_WINDOW_TICKS,
+        RAW_STORE_RECEIVE_WINDOW_TICKS, RAW_STORE_REQUEST_WINDOW_TICKS,
     },
 };
 
@@ -250,7 +251,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         self.mounted = Some(mounted);
     }
 
-    /// The only caller-to-domain projection allowed to a future Receive loop. The request and
+    /// The only caller-to-domain projection allowed to the service Receive loop. The request and
     /// StartupData provide none of the selectors used here.
     fn resolve_domain(&self, caller: ReceivedCallerIdentity) -> Option<RawStoreDomainId> {
         resolve_raw_store_boot_domain(
@@ -402,7 +403,7 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
         }
     }
 
-    fn dispatch_non_durable(
+    fn dispatch(
         &mut self,
         request: RawStoreEndpointRequest,
         domain: RawStoreDomainId,
@@ -1721,6 +1722,127 @@ fn lookup_current_ref_exact(
     }
 }
 
+#[cfg(target_os = "scriptos")]
+impl<'ledger, 'staging, 'transfer, 'mutation>
+    RawStoreServiceOwner<'ledger, 'staging, 'transfer, 'mutation>
+{
+    /// Atomically publish the completed owner and enter its sole serialized request loop. No
+    /// fallible initialization is permitted after the Ready edge.
+    fn publish_ready_and_serve(self) -> ! {
+        let mut owner = Some(self);
+        let ready =
+            match TrapCall::boot_root_ready(shared::system_boot::raw_store_ready_contract_digest())
+            {
+                Ok(ready) => ready,
+                Err(status) => {
+                    drop(owner);
+                    fail_before_ready(RawStoreBootstrapFailureStage::Ready, status)
+                }
+            };
+        match invoke(ready).and_then(KernelCallSuccess::expect_empty) {
+            Ok(()) => match owner.take() {
+                Some(owner) => owner.serve(),
+                None => fail_after_ready(),
+            },
+            Err(error) => {
+                let status = kernel_call_failure_status(error);
+                drop(owner);
+                fail_before_ready(RawStoreBootstrapFailureStage::Ready, status)
+            }
+        }
+    }
+
+    fn serve(mut self) -> ! {
+        let mut expected_sequence = 0;
+        loop {
+            let wait_deadline = service_deadline(RAW_STORE_RECEIVE_WINDOW_TICKS)
+                .unwrap_or_else(|_| fail_after_ready());
+            let wait = TrapCall::wait_endpoint_request(
+                raw_store_service_endpoint_handle(),
+                expected_sequence,
+                wait_deadline,
+            )
+            .unwrap_or_else(|_| fail_after_ready());
+            match invoke(wait).and_then(IpcWaitResult::from_endpoint_call_success) {
+                Ok(observation) => expected_sequence = observation.readiness_sequence(),
+                Err(KernelCallError::Kernel(
+                    KernelStatus::DeadlineExceeded | KernelStatus::ClockEpochMismatch,
+                )) => continue,
+                Err(_) => fail_after_ready(),
+            }
+
+            let receive_deadline = service_deadline(RAW_STORE_RECEIVE_WINDOW_TICKS)
+                .unwrap_or_else(|_| fail_after_ready());
+            let receive = TrapCall::endpoint_receive(
+                raw_store_service_endpoint_handle(),
+                RECEIVE_BYTES.0.get() as u64,
+                RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES as u64,
+                receive_deadline,
+            )
+            .unwrap_or_else(|_| fail_after_ready());
+            let delivery =
+                match invoke(receive).and_then(EndpointReceiveDelivery::from_call_success) {
+                    Ok(delivery) => delivery,
+                    Err(KernelCallError::Kernel(
+                        KernelStatus::WouldBlock
+                        | KernelStatus::DeadlineExceeded
+                        | KernelStatus::ClockEpochMismatch,
+                    )) => continue,
+                    Err(_) => fail_after_ready(),
+                };
+            let reply = delivery.reply().unwrap_or_else(|| fail_after_ready());
+            // SAFETY: Receive copied this bounded envelope into the sole local scratch, which is
+            // consumed before the next Receive can overwrite it.
+            let bytes = unsafe { &(&*RECEIVE_BYTES.0.get())[..delivery.envelope_bytes()] };
+            let envelope =
+                ReceivedInvocationEnvelope::decode(bytes).unwrap_or_else(|_| fail_after_ready());
+            let operation = envelope.operation;
+
+            if envelope.origin != envelope.current_sender {
+                let result =
+                    RawStoreServiceReply::failure(operation, RawStoreProviderStatus::NotAuthorized)
+                        .unwrap_or_else(|| fail_after_ready());
+                commit_raw_store_rejection(reply, operation, result);
+                continue;
+            }
+            let domain = match self.resolve_domain(envelope.origin) {
+                Some(domain) => domain,
+                None => {
+                    let result = RawStoreServiceReply::failure(
+                        operation,
+                        RawStoreProviderStatus::NotAuthorized,
+                    )
+                    .unwrap_or_else(|| fail_after_ready());
+                    commit_raw_store_rejection(reply, operation, result);
+                    continue;
+                }
+            };
+
+            let request = match RawStoreEndpointRequest::decode(envelope) {
+                Ok(request) => request,
+                Err(shared::raw_store_service::RawStoreServiceProtocolError::InvalidShape)
+                    if RAW_STORE_SERVICE_OPERATIONS.contains(&operation) =>
+                {
+                    let result = RawStoreServiceReply::failure(
+                        operation,
+                        RawStoreProviderStatus::InvalidRequest,
+                    )
+                    .unwrap_or_else(|| fail_after_ready());
+                    commit_raw_store_rejection(reply, operation, result);
+                    continue;
+                }
+                Err(_) => fail_after_ready(),
+            };
+            let result = match self.dispatch(request, domain, envelope.deadline) {
+                Ok(result) => result,
+                Err(status) => RawStoreServiceReply::failure(request.operation(), status)
+                    .unwrap_or_else(|| fail_after_ready()),
+            };
+            commit_raw_store_reply(reply, request, result);
+        }
+    }
+}
+
 /// Look up one exact current Object entry without retaining a path.  The object tree's closed
 /// range is authoritative for absence; no caller-provided generation or result enters this fact.
 #[cfg(target_os = "scriptos")]
@@ -2497,6 +2619,10 @@ static RESULT_BYTES: Scratch<INVOCATION_RESULT_ENVELOPE_MAX_BYTES> =
     Scratch(UnsafeCell::new([0; INVOCATION_RESULT_ENVELOPE_MAX_BYTES]));
 
 #[cfg(target_os = "scriptos")]
+static RECEIVE_BYTES: Scratch<RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES> =
+    Scratch(UnsafeCell::new([0; RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES]));
+
+#[cfg(target_os = "scriptos")]
 static CONTROL_BYTES: Scratch<BLOCK_BUFFER_DESCRIPTOR_BYTES> =
     Scratch(UnsafeCell::new([0; BLOCK_BUFFER_DESCRIPTOR_BYTES]));
 
@@ -2825,7 +2951,7 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
     // SAFETY: this exact mutation metadata scratch is private to the sole root thread and is
     // disjoint from block, staging and transfer mappings.
     let mutation_scratch = unsafe { &mut *MUTATION_SCRATCH.0.get() };
-    let _owner = RawStoreServiceOwner::new(
+    let owner = RawStoreServiceOwner::new(
         boot_context,
         geometry,
         read_buffer,
@@ -2837,14 +2963,11 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
     )
     .unwrap_or_else(|_| {
         fail_before_ready(
-            RawStoreBootstrapFailureStage::ServiceUnavailable,
+            RawStoreBootstrapFailureStage::Ready,
             KernelStatus::InvalidDescriptor,
         )
     });
-    fail_before_ready(
-        RawStoreBootstrapFailureStage::ServiceUnavailable,
-        KernelStatus::UnsupportedOperation,
-    )
+    owner.publish_ready_and_serve()
 }
 
 #[cfg(target_os = "scriptos")]
@@ -4386,6 +4509,42 @@ fn invocation_cleanup_grace_deadline() -> Result<AbsoluteDeadline, KernelCallErr
     // This is a cleanup/reap window for one invocation after cancellation, never a new provider
     // operation deadline and never a budget for retrying its request.
     service_deadline(RAW_STORE_REQUEST_WINDOW_TICKS)
+}
+
+#[cfg(target_os = "scriptos")]
+fn commit_raw_store_reply(
+    reply: RawHandle,
+    request: RawStoreEndpointRequest,
+    result: RawStoreServiceReply,
+) {
+    let call = TrapCall::raw_store_reply_commit(reply, request, result)
+        .unwrap_or_else(|_| fail_after_ready());
+    finish_raw_store_reply(call);
+}
+
+#[cfg(target_os = "scriptos")]
+fn commit_raw_store_rejection(
+    reply: RawHandle,
+    operation: shared::kernel_abi::OperationId,
+    result: RawStoreServiceReply,
+) {
+    let call = TrapCall::raw_store_rejection_reply_commit(reply, operation, result)
+        .unwrap_or_else(|_| fail_after_ready());
+    finish_raw_store_reply(call);
+}
+
+#[cfg(target_os = "scriptos")]
+fn finish_raw_store_reply(call: TrapCall) {
+    match invoke(call).and_then(KernelCallSuccess::expect_empty) {
+        Ok(())
+        | Err(KernelCallError::Kernel(
+            KernelStatus::DeadlineExceeded
+            | KernelStatus::Cancelled
+            | KernelStatus::StaleHandle
+            | KernelStatus::AlreadyCompleted,
+        )) => {}
+        Err(_) => fail_after_ready(),
+    }
 }
 
 #[cfg(target_os = "scriptos")]

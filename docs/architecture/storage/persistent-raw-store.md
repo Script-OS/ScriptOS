@@ -445,12 +445,11 @@ claim和live/charged总量，再把已经证明不会失败的结果提交回唯
 segment scratch，也不会留下half-promoted owner。需要注意，`promote_after_durable`本身仍是authority-free
 机制，它不知道Flush是否真实发生，只有root的第二次Flush typed success控制流提供这个时序事实。
 
-当前entry在owner晋升后仍以`ServiceUnavailable`提交typed failure：磁盘generation和内存owner已经一致，
-但这个owner还没有装入长期服务状态，也没有完成Ready publication。此时不得把promoted owner直接当成
-Endpoint或mount Ready。尤其不能只实现四条只读operation、让六条mutation永久返回`Unavailable`，却提交
-已经绑定十条operation的ReadyContract；这会把“Endpoint能收IPC”冒充完整服务。后续切片先闭合reply wire、
-caller→StoreDomain policy、domain charge、按需对象/Ref读取和全部mutation，再由同一个长期owner一次发布
-Ready并进入receive/reply循环；不能另建临时read-only接口、兼容operation set或第二套mount owner。
+当前entry已经把晋升后的唯一owner装入正式长期服务状态。十条operation的caller→StoreDomain policy、
+domain charge、按需Object/Ref读取、全部mutation、request-bound reply和Receipt replay先在同一个owner内闭合，
+随后`publish_ready_and_serve`线性消费该owner：Ready失败先显式drop并清理owner，再报告typed pre-Ready failure；
+Ready成功则立即进入唯一receive/reply循环。实现没有临时read-only接口、兼容operation set、第二套mount owner，
+也不存在只让Endpoint可收IPC却把mutation永久返回`Unavailable`的半就绪状态。
 
 正式切换只能由完整`RawStoreServiceOwner`线性消费自身进入`publish Ready -> serve`：Ready以前完成owner构造、
 全部字段复核和所有可能失败的初始化；`boot_root_ready`成功以后下一条控制流只能进入这个owner的串行
@@ -479,10 +478,12 @@ owner处于空槽都表示运行时边界损坏并退出进程。
 
 当前实现已经固定base/claim domain类型、claim leaf canonical marker、`ReleaseObject` request/reply/transaction/
 receipt编码、C3四项role→domain映射，并使ReadyContract与machine Endpoint policy共同绑定同一十项operation
-顺序。磁盘Receipt也按operation验证闭集status、失败零result和成功result形态，不能把运行时client无法解码的
-伪terminal结果带进mount。mount阶段的business Ref→同域claim完整关系与按claim重建logical charge必须按
-上述双遍、有界lookup契约实现；长期owner中的Object/Ref读取和六条mutation仍是后续边界。这些边界闭合以前
-维持`ServiceUnavailable`是正确状态。
+顺序。磁盘Receipt按operation验证闭集status、失败零result和成功result形态；运行时Reply提交也复用client
+decode的同一个完整request关系验证器，不能把client无法解码的伪terminal结果发布出去。mount阶段的business
+Ref→同域claim完整关系与按claim重建logical charge已经按上述双遍、有界lookup契约进入正式owner；Object/Ref
+读取、ObjectPut、RefCAS与ObjectRelease也都从该owner的总dispatch进入同一个durable writer或只读发布边界。
+这只证明生产ELF中的服务控制流和formal ABI已经闭合，不等于完整系统已经可用：在正式BootGeneration producer、
+MM首次Ready与test BootGeneration到位以前，仍缺真实QEMU启动、caller矩阵和每个持久故障点的端到端证据。
 
 ### 5.1 只读操作
 
@@ -514,8 +515,8 @@ receipt编码、C3四项role→domain映射，并使ReadyContract与machine Endp
 长期generation owner必须保留mount时已经关闭的current Object/Ref tree exact closure，包括root、页/leaf
 计数与canonical首尾key；运行时lookup不得由root pair临时伪造一个缺失range证据的closure，也不得重用base
 tree。closure、entry、header、payload与staged bytes都只是authority-free data fact，调用者身份、Buffer
-custody、I/O Endpoint和最终Reply仍由同一个长期service owner联合持有。这个纯读取机制切片不发布Ready；
-只有十条operation全部装入该owner并通过同一Ready联合门以后，才能开放Endpoint。
+custody、I/O Endpoint和最终Reply仍由同一个长期service owner联合持有。纯读取事实本身不发布Ready；正式实现
+只有在十条operation全部装入该owner以后才通过同一Ready联合门开放Endpoint，不能从任一lookup helper旁路发布。
 
 运行期的下游block调用继承Receive信封中的同一个absolute deadline；为block descriptor建立
 ControlBuffer snapshot时也必须使用这个deadline，不能在provider内部重新读取Clock并得到一个更晚的窗口。
@@ -612,9 +613,10 @@ generation owner，并把sealed boot context、live geometry、两枚exact block
 slice、arena、stream table、mounted store id及上述canonical domain集合装入同一个不可复制
 `RawStoreServiceOwner`。构造会重核raw-store role、Buffer type/非别名、anchor block size与
 committed-capacity上界；任一失败由既有Drop路径清空segment ledger、stream metadata与staging bytes，
-不存在half-installed service state。这个owner暴露的`resolve_domain(ReceivedCallerIdentity)`是未来
-Receive loop唯一caller→domain入口。当前生产entry仍在owner建立后返回`ServiceUnavailable`；receive loop
-尚未闭合前不得发布Ready。
+不存在half-installed service state。这个owner暴露的`resolve_domain(ReceivedCallerIdentity)`是正式
+Receive loop唯一caller→domain入口：kernel-authenticated `origin`必须先与`current_sender`全等，再由sealed
+boot context投影domain，随后才允许解码request、接触tree、绑定Buffer或借用mutation scratch。Ready成功后
+owner只在该串行循环内存活，不能重新mount或被第二个dispatcher替换。
 
 slot只允许`Empty -> Staging -> CommitPrepared -> DurableReplay`。Begin必须先经current Receipt high-water
 分类：Fresh才可把exact typed intent装入Empty或替换已经被更高operation覆盖的DurableReplay；同intent重试只

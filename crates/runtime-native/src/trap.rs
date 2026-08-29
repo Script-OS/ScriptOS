@@ -512,7 +512,7 @@ impl TrapCall {
         request: RawStoreEndpointRequest,
         result: RawStoreServiceReply,
     ) -> Result<Self, KernelStatus> {
-        if !request.is_canonical() || request.operation() != result.operation() {
+        if !result.is_valid_for(request) {
             return Err(KernelStatus::InvalidDescriptor);
         }
         Self::reply_commit(
@@ -522,6 +522,29 @@ impl TrapCall {
             RawHandle::INVALID,
             0,
         )
+    }
+
+    /// Commit the narrow rejection reply for a received raw-store envelope. This path is only
+    /// for identity or request-shape rejection before a canonical request exists; it therefore
+    /// accepts exactly the two scalar-free rejection statuses and binds the result to the
+    /// operation copied from the Receive envelope.
+    pub fn raw_store_rejection_reply_commit(
+        reply: RawHandle,
+        operation: OperationId,
+        result: RawStoreServiceReply,
+    ) -> Result<Self, KernelStatus> {
+        if !shared::raw_store_service::RAW_STORE_SERVICE_OPERATIONS.contains(&operation)
+            || result.operation() != operation
+            || !matches!(
+                result.status(),
+                shared::raw_store_service::RawStoreProviderStatus::InvalidRequest
+                    | shared::raw_store_service::RawStoreProviderStatus::NotAuthorized
+            )
+            || result.inline_words() != [0, 0]
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::reply_commit(reply, result.status() as u32, [0, 0], RawHandle::INVALID, 0)
     }
 
     /// Commit one entropy-source result. Only success may publish a nonzero source epoch and
@@ -2250,6 +2273,67 @@ mod tests {
                 RawStoreEndpointRequest::DescribeCapacity,
                 raw_store_result,
             ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::raw_store_reply_commit(
+                reply,
+                raw_store_request,
+                RawStoreServiceReply::read_object_range(4096, 0).unwrap(),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let rejected_operation = shared::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_CAPACITY;
+        let rejected = RawStoreServiceReply::failure(
+            rejected_operation,
+            shared::raw_store_service::RawStoreProviderStatus::InvalidRequest,
+        )
+        .unwrap();
+        let rejection =
+            TrapCall::raw_store_rejection_reply_commit(reply, rejected_operation, rejected)
+                .unwrap();
+        assert_eq!(
+            decode_request(rejection.call() as u64, rejection.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: reply,
+                control: CapInvokeControl::new(REPLY_OPERATION_COMMIT, InvokeMode::Blocking, 2, 0)
+                    .unwrap(),
+                deadline: AbsoluteDeadline::new(
+                    shared::raw_store_service::RawStoreProviderStatus::InvalidRequest as u64,
+                    0,
+                ),
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        assert_eq!(
+            TrapCall::raw_store_rejection_reply_commit(
+                reply,
+                rejected_operation,
+                RawStoreServiceReply::read_object_range(4096, 1024).unwrap(),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::raw_store_rejection_reply_commit(reply, OperationId(99), rejected),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let not_found = RawStoreServiceReply::failure(
+            rejected_operation,
+            shared::raw_store_service::RawStoreProviderStatus::NotFound,
+        )
+        .unwrap();
+        assert_eq!(
+            TrapCall::raw_store_rejection_reply_commit(reply, rejected_operation, not_found),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mismatch = RawStoreServiceReply::failure(
+            shared::raw_store_service::RAW_STORE_OPERATION_READ_REF,
+            shared::raw_store_service::RawStoreProviderStatus::NotAuthorized,
+        )
+        .unwrap();
+        assert_eq!(
+            TrapCall::raw_store_rejection_reply_commit(reply, rejected_operation, mismatch),
             Err(KernelStatus::InvalidDescriptor)
         );
         let entropy_reply = TrapCall::entropy_source_reply_commit(
