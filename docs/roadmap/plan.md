@@ -1053,12 +1053,29 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   关闭和page不可复用，以同一page/backing operation exact-idempotent重试。该通用切片不调用SYSTEM MM，
   已发布BootRoot rollback也必须复用它；完成前generic D90与Entropy/Credential production reachability继续
   fail closed。权威实现顺序见D130 §“实现切片”。
-- **Implementation checkpoint（2026-08-29）**：resident-local typed detach/scrub/recycle 原语已完成，
-  raw teardown key constructor 不可被其它 crate module 伪造，`RetainedShared` 仅输出 candidate，
-  未获得 production caller。下一切片由 lifecycle 铸造绑定 exact Process/Exit/LifecycleEpoch/
-  AddressSpace/root/ASID/layout closure 的 move-only plan，由 production aggregate 的窄联合 gate
-  在同一次短 mutation serialization 内完成 GVA/ResidentPageId 两路 canonical 扫描和
-  本地 detach。该路径不保留全页长期 scratch；首个 PTE 效果后恢复真值仅在
+- **Implementation checkpoint（2026-08-29，effect-free prepare 已闭合）**：resident-local typed
+  detach/scrub/recycle 原语已完成，raw teardown key constructor 不可被其它 crate module 伪造，
+  `RetainedShared` 只输出 candidate，尚未获得 production caller。lifecycle 现在可以从 exact
+  `Reclaiming` Process/Exit 铸造 zero-reference 子集的 move-only `PreparedAddressSpaceReclaim`：
+  它绑定 LifecycleEpoch、AddressSpace/root/ASID/layout closure、每条 VM leaf、完整 resident backing/
+  content/claims 和 actual counts；GVA 正向扫描要求每条 leaf 存在唯一 exact target attachment，
+  ResidentPageId 反向扫描再证明 target attachment 总数相等，因此形成确定性双射，不另外定义
+  XOR/sum 或其它概率型 unordered-multiset authority。重复 prepare 只重算相同事实，不改变 VM、
+  resident 或 lifecycle 状态；VM/resident 任一方向多页、少页、identity/epoch/charge 漂移，以及
+  sealed record 外动态 leaf 都在首个 PTE effect 前拒绝。当前 token 明确只覆盖所有 unique page
+  均为 zero-reference/`RequiresScrub` 的子集；remaining owner、完整 dynamic `KernelMappingView` 与
+  `MemorySecurityClass` 未绑定以前，generic D130 production 仍保持 fail closed。
+- **Next implementation slice（2026-08-29，短本地 detach）**：production aggregate 的窄联合 gate
+  不接收调用者先前保存的 prepare token，而是在同一个 `&mut` transaction 中完成 prepare、VM
+  recheck 与 commit。VM 侧只新增一个 move-only root-detach prepare/fact：它在 effect 前固定 exact
+  root、全部 resident leaf 与 inactive-ASID 条件，commit 先清除该 root 的全部 resident PTE/leaf
+  ledger，再对 exact resident-hart set 做一次 translation closure；不暴露逐 leaf no-fence 原语。
+  lifecycle 在第一项 PTE effect 前先把 AddressSpace 单向推进到 `DetachPrepared`，closure 后按
+  ResidentPageId 顺序让 resident authority 删除本 AddressSpace 的全部 alias attachment；zero-reference
+  页必须进入绑定同一 teardown key/backing operation 的 `Detached` slot。全部本地 detach 完成后才推进
+  `DetachedAwaitingScrub`，并保存 page-set/closure/disposition digest、actual counts 与 canonical cursor。
+  第一项 effect 后任何结构漂移都是 kernel invariant failure，不能返回可恢复错误；HiveBase I/O 仍不在
+  这个短 gate 内。该路径不保留全页长期 scratch；首个 PTE 效果后恢复真值仅在
   AddressSpace progress fact 与 exact resident `Detached` slot。HiveBase scrub 在短 gate 外按页
   bounded retry，receipt 消费、accumulator 更新与 page generation 推进联合提交。新路径
   完整且通过 host/cross/formal gate 后，production 接线、HandleTable actual `close_all`
