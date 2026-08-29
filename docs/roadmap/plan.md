@@ -4071,9 +4071,8 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   quality、offset 0与一枚Buffer，descriptor固定Borrow(Read|Write)。reply与exact request operation绑定，
   五态/profile/epoch/sequence关系、scalar-free failure、transport/delivery和零result attachment均失败闭合；
   hostile tests覆盖caller generation、Endpoint generation/epoch、reserved bits、未知值与operation错配。
-  该切片没有DRBG、additional-input hash、bulk authority、SystemSecret、root artifact或production Endpoint；
-  下一切片仍是独立的无权威no_std DRBG/health/state core。
-- **Next slice（`entropy-core`，docs-first contract已固定）**：新增唯一authority-free、no-heap、no_std
+  该切片没有DRBG、additional-input hash、bulk authority、SystemSecret、root artifact或production Endpoint。
+- **Progress（2026-08-29，`entropy-core`切片完成）**：新增唯一authority-free、no-heap、no_std
   crate，使用RustCrypto `hmac 0.13 + sha2 0.11 + zeroize 1.9`且关闭default features；实现不可Clone/Copy/
   Debug/serialize的HMAC_DRBG state、exact §1/§6.1域编码、4096-byte conditioned-source screen、epoch/
   sequence/gap/quarantine/last-eight digest ring、production hard-reseed预算与独立deterministic test core。
@@ -4081,7 +4080,15 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   fail-stop，不得降格成provider failure。验收至少包含NIST CAVP SHA-256/no-PR reseed KAT、公开test seed
   可复现与domain drift、constant/低distinct/four-word/ring duplicate、old/repeat/gap/higher epoch、provider
   lost、65,536次/64MiB/6,000,000,000 ticks/clock epoch、所有counter边界和dropped receipt。该crate不得接
-  Endpoint/Buffer/Clock handle、VA/GPA、Ready、quota、custody或scrub；完成仍不创建production root。
+  Endpoint/Buffer/Clock handle、VA/GPA、Ready、quota、custody或scrub；当前仍未创建production root。
+  正式验证入口已同时覆盖host KAT、标准RV64 no_std dependency closure与exact ScriptOS custom target，
+  不能再以单独开发者命令形成未受主门约束的绿色证据。
+- **Next slice（generic D90 secret teardown gate → unreachable `scriptos-entropy` artifact）**：先完成通用typed
+  AddressSpace逐页scrub/recycle receipt，关闭SystemSecret backing generation复用缺口；随后才实现
+  `scriptos-entropy` ELF、SystemSecret stack、DRBG state/source scratch两页SystemSecret data mapping、
+  source bulk custody、五槽InitialHandlePlan与Ready contract。该artifact在十root bundle闭合前保持不可达，
+  不接formal-c3、不发布production Endpoint，
+  deterministic provider继续是不同PackageRevision/AssemblyRevision。
 
 ### IDENTITY-1 本机用户、凭据、认证与单 workspace admission
 

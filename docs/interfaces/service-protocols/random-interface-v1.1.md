@@ -8,9 +8,10 @@
 > `ReceivedInvocationEnvelope v2` 完成硬切换后进入 production artifact；v4/v1 信封不提供
 > `WorkspaceGeneration + Endpoint ObjectRef/Epoch`，不得用 payload 或固定启动槽补齐。
 >
-> 实现状态（2026-08-29）：§10切片1、2已完成。`shared::random_service`现提供authority-free canonical
-> request/reply codec，`runtime-native`只提供typed Invoke/ReplyCommit组装；这不包含DRBG、source health、
-> SystemSecret、Entropy root或production Endpoint publication，因而不能据此宣称Random服务可达。
+> 实现状态（2026-08-29）：§10切片1–3已完成。`shared::random_service`提供authority-free canonical
+> request/reply codec，`runtime-native`只提供typed Invoke/ReplyCommit组装；独立`entropy-core`已经闭合
+> HMAC_DRBG、source health与production/VERIFY状态机。当前仍没有SystemSecret mapping、Entropy root或
+> production Endpoint publication，因而不能据此宣称Random服务可达。
 
 ## 1. 身份与版本
 
@@ -339,8 +340,10 @@ SP 800-90B entropy assessment：
 1. Endpoint/Process generation 由sealed initial handle graph和kernel invocation binding固定；source业务
    reply不重复暴露provider ObjectRef，payload也不能自报provider；M1不做同generation live rebind，
    provider死亡使本代source永久不可用；
-2. 首次或更高nonzero `source_epoch`的第一项只接受`batch_sequence=1`；同一epoch后续只接受exact
-   `last_sequence + 1`；epoch regression、sequence零值及所有算术回绕都拒绝；
+2. 首次或更高nonzero `source_epoch`的第一项只接受`batch_sequence=1`；同一epoch只有exact
+   `last_sequence + 1`可作为正常连续项。大于该值的sequence不是healthy continuation，只允许按下段的
+   forward-gap恢复规则成为provisional baseline；小于或等于`last_sequence`、epoch regression、sequence
+   零值及所有算术回绕都拒绝；
 3. 每批至少出现 32 个不同 byte value；
 4. 按 little-endian 解析的 512 个 `u64` 中，不得出现连续 4 个相同 word；
 5. SHA-256 batch digest 不得等于当前 source epoch 内最近八项 accepted batch digest 中的任何一项；
@@ -434,6 +437,11 @@ AddressSpace reclaim 与 exact scrub receipt，失败时允许 Process 退出等
    **已完成（2026-08-29）**：唯一codec拒绝delegation/caller drift、未知quality/status、脏保留位、
    非canonical Buffer descriptor与request/reply operation错配；runtime没有任意call escape hatch。
 3. 无权威 `no_std` DRBG/health/state core：SP 800-90A KAT、sequence/gap/reseed/overflow/reply-loss tests。
+   **已完成（2026-08-29）**：唯一`entropy-core`关闭default features并只依赖RustCrypto
+   `hmac/sha2/zeroize`；production与deterministic test使用不同Rust类型，不存在运行时mode flag。
+   source screen、provisional pair、普通reseed与候选DRBG替换失败原子，Generate只在全部preflight通过后
+   产生不可回滚effect；NIST CAVP/PDF KAT、全部hard gate、counter exhaustion、quarantine/recovery、
+   provider-lost和dropped receipt已经由host测试覆盖，并在标准RV64与exact ScriptOS target交叉构建。
 4. `scriptos-entropy` artifact、secret mappings、source bulk、InitialHandlePlan、Ready contract与 machine policy；
    artifact 仍保持不可达。
 5. Package/Identity/Credential/assembler 一并形成完整十 root bundle 后，才允许 formal-c3 原子接线和
