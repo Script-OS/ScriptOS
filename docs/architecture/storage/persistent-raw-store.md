@@ -448,6 +448,18 @@ canonical domain separation；raw store不维护第二套可扩展kind registry�
   `[anchor_generation, domain_charged_bytes]`。全局Object record只有在cleaner证明所有base domain都无claim、
   没有current/base/in-flight引用后才可回收；Release本身不伪称物理空间已经同步缩小。
 
+`BeginObjectPut`解码后必须立即生成并保留typed ObjectPut intent，把exact expected ObjectId、total bytes与
+Receipt mutation identity放在同一个值里；active stream不能只保存通用request digest，再在Commit时从第二份
+descriptor或调用者状态恢复语义。`WriteObjectChunk`如何分段不进入durable identity，但provider-private staging
+必须在整个stream期间保持稳定，且不能把尚未形成完整generation的临时payload页当成current store数据。
+
+Commit进入任何Object/Ref COW前，shared core只接受该typed intent与完整immutable staged page slice。空对象仍
+恰好提供一张全零payload页；非空对象页数必须等于`ceil(total/4096)`且不超过64。verifier逐页检查unused tail
+全零、复算payload page digest，并只对exact used bytes按顺序计算whole-object BLAKE3；最终ObjectId必须与intent
+逐字相等。成功fact继续借用同一组页，使后续record author不能把已经验证的identity与另一组bytes拼接；它仍
+不授予offset、block Write或generation publication authority。M1生产root的staging custody与chunk retry表仍是
+后续service-owner切片，本切片不以固定全局BSS或提前写磁盘代替该边界。
+
 Release success authority按固定顺序闭合，不能由一个“引用计数为0”标量代替：Receipt先签发Fresh；current Ref
 root再对`(domain|2^63, object_id)`做exact lookup并保留删除所需的认证path，缺失得到durable NotFound；命中的
 claim必须继续绑定current Object root的exact Object entry与record charge。随后从同一current Ref closure完整

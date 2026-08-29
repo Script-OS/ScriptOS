@@ -1344,7 +1344,7 @@ pub struct RawStoreMutationIntent {
 
 #[cfg(feature = "raw-store-format")]
 impl RawStoreMutationIntent {
-    pub fn object_put(
+    fn object_put(
         store_id: [u8; 32],
         domain: RawStoreDomainId,
         operation_id: u64,
@@ -1473,6 +1473,144 @@ impl RawStoreMutationIntent {
 
     pub const fn request_digest(self) -> [u8; 32] {
         self.request_digest
+    }
+}
+
+/// Canonical semantic input for one immutable ObjectPut.
+///
+/// The expected content identity and exact payload length remain attached to the durable Receipt
+/// identity. A commit verifier must never reconstruct either value from an active-stream table or
+/// a second descriptor copy after admission.
+#[cfg(feature = "raw-store-format")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreObjectPutIntent {
+    mutation: RawStoreMutationIntent,
+    expected_object_id: [u8; 32],
+    total_bytes: u64,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreObjectPutIntent {
+    pub fn new(
+        store_id: [u8; 32],
+        domain: RawStoreDomainId,
+        operation_id: u64,
+        expected_object_id: [u8; 32],
+        total_bytes: u64,
+    ) -> Option<Self> {
+        Some(Self {
+            mutation: RawStoreMutationIntent::object_put(
+                store_id,
+                domain,
+                operation_id,
+                expected_object_id,
+                total_bytes,
+            )?,
+            expected_object_id,
+            total_bytes,
+        })
+    }
+
+    pub const fn mutation_intent(self) -> RawStoreMutationIntent {
+        self.mutation
+    }
+
+    pub const fn domain(self) -> RawStoreDomainId {
+        self.mutation.domain()
+    }
+
+    pub const fn expected_object_id(self) -> [u8; 32] {
+        self.expected_object_id
+    }
+
+    pub const fn total_bytes(self) -> u64 {
+        self.total_bytes
+    }
+
+    pub fn verify_staged_payload<'pages>(
+        self,
+        pages: &'pages [[u8; RAW_STORE_PAGE_BYTES]],
+    ) -> Result<RawStoreVerifiedObjectPutPayload<'pages>, RawStoreFormatError> {
+        RawStoreVerifiedObjectPutPayload::verify(self, pages)
+    }
+}
+
+/// Fully verified, immutable ObjectPut staging fact.
+///
+/// The fact borrows every exact payload page, including the mandatory all-zero page for an empty
+/// object. It carries no allocation or write authority. Keeping the pages behind the same shared
+/// borrow prevents a later object-record author from pairing the verified identity with different
+/// bytes.
+#[cfg(feature = "raw-store-format")]
+#[derive(Debug, PartialEq, Eq)]
+pub struct RawStoreVerifiedObjectPutPayload<'pages> {
+    intent: RawStoreObjectPutIntent,
+    pages: &'pages [[u8; RAW_STORE_PAGE_BYTES]],
+}
+
+#[cfg(feature = "raw-store-format")]
+impl<'pages> RawStoreVerifiedObjectPutPayload<'pages> {
+    fn verify(
+        intent: RawStoreObjectPutIntent,
+        pages: &'pages [[u8; RAW_STORE_PAGE_BYTES]],
+    ) -> Result<Self, RawStoreFormatError> {
+        let payload_page_count = if intent.total_bytes == 0 {
+            1usize
+        } else {
+            usize::try_from(intent.total_bytes.div_ceil(RAW_STORE_PAGE_BYTES as u64))
+                .map_err(|_| RawStoreFormatError::InvalidObjectPayload)?
+        };
+        if pages.len() != payload_page_count || !(1..=64).contains(&pages.len()) {
+            return Err(RawStoreFormatError::InvalidObjectPayload);
+        }
+
+        let mut object_hasher = blake3::Hasher::new();
+        object_hasher.update(RAW_STORE_OBJECT_ID_DIGEST_DOMAIN);
+        let mut remaining = intent.total_bytes;
+        for page in pages {
+            let used_bytes = core::cmp::min(remaining, RAW_STORE_PAGE_BYTES as u64) as usize;
+            if page[used_bytes..].iter().any(|byte| *byte != 0) {
+                return Err(RawStoreFormatError::InvalidObjectPayload);
+            }
+            raw_store_object_payload_page_digest(page)?;
+            object_hasher.update(&page[..used_bytes]);
+            remaining -= used_bytes as u64;
+        }
+        let object_id = *object_hasher.finalize().as_bytes();
+        if remaining != 0
+            || !constant_time_eq::constant_time_eq_32(&object_id, &intent.expected_object_id)
+        {
+            return Err(RawStoreFormatError::InvalidObjectPayload);
+        }
+        Ok(Self { intent, pages })
+    }
+
+    pub const fn intent(&self) -> RawStoreObjectPutIntent {
+        self.intent
+    }
+
+    pub const fn object_id(&self) -> [u8; 32] {
+        self.intent.expected_object_id
+    }
+
+    pub const fn payload_bytes(&self) -> u64 {
+        self.intent.total_bytes
+    }
+
+    pub const fn payload_page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    pub const fn record_page_count(&self) -> usize {
+        self.pages.len() + 1
+    }
+
+    pub fn payload_page(&self, index: usize) -> Option<&[u8; RAW_STORE_PAGE_BYTES]> {
+        self.pages.get(index)
+    }
+
+    pub fn payload_page_digest(&self, index: usize) -> Option<[u8; 32]> {
+        raw_store_object_payload_page_digest(self.pages.get(index)?).ok()
     }
 }
 
@@ -13068,25 +13206,31 @@ mod tests {
         let store_id = [0x21; 32];
         let domain = RawStoreDomainId::new(7).unwrap();
         let object = [0x31; 32];
-        let put = RawStoreMutationIntent::object_put(store_id, domain, 9, object, 8192).unwrap();
+        let put = RawStoreObjectPutIntent::new(store_id, domain, 9, object, 8192)
+            .unwrap()
+            .mutation_intent();
         assert_eq!(put.store_id(), store_id);
         assert_eq!(put.domain(), domain);
         assert_eq!(put.operation(), RawStoreTransactionOperation::ObjectPut);
         assert_eq!(put.operation_id(), 9);
         assert_eq!(
             put,
-            RawStoreMutationIntent::object_put(store_id, domain, 9, object, 8192).unwrap()
+            RawStoreObjectPutIntent::new(store_id, domain, 9, object, 8192)
+                .unwrap()
+                .mutation_intent()
         );
         assert_ne!(
             put.request_digest(),
-            RawStoreMutationIntent::object_put(store_id, domain, 9, object, 8193)
+            RawStoreObjectPutIntent::new(store_id, domain, 9, object, 8193)
                 .unwrap()
+                .mutation_intent()
                 .request_digest()
         );
         assert_ne!(
             put.request_digest(),
-            RawStoreMutationIntent::object_put(store_id, domain, 10, object, 8192)
+            RawStoreObjectPutIntent::new(store_id, domain, 10, object, 8192)
                 .unwrap()
+                .mutation_intent()
                 .request_digest()
         );
 
@@ -13108,6 +13252,64 @@ mod tests {
         .is_none());
         let release = RawStoreMutationIntent::object_release(store_id, domain, 11, object).unwrap();
         assert_ne!(cas.request_digest(), release.request_digest());
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn object_put_payload_binds_exact_pages_tail_and_whole_identity() {
+        let store_id = [0x21; 32];
+        let domain = RawStoreDomainId::new(7).unwrap();
+        let mut pages = [[0u8; RAW_STORE_PAGE_BYTES]; 2];
+        pages[0].fill(0x41);
+        pages[1][0] = 0x42;
+        let object_id = object_id_for_pages(4097, &pages);
+        let intent = RawStoreObjectPutIntent::new(store_id, domain, 9, object_id, 4097).unwrap();
+        assert_eq!(intent.domain(), domain);
+        assert_eq!(intent.expected_object_id(), object_id);
+        assert_eq!(intent.total_bytes(), 4097);
+        let verified = intent.verify_staged_payload(&pages).unwrap();
+        assert_eq!(verified.intent(), intent);
+        assert_eq!(verified.object_id(), object_id);
+        assert_eq!(verified.payload_bytes(), 4097);
+        assert_eq!(verified.payload_page_count(), 2);
+        assert_eq!(verified.record_page_count(), 3);
+        assert_eq!(verified.payload_page(1).unwrap()[0], 0x42);
+        assert_eq!(
+            verified.payload_page_digest(1).unwrap(),
+            raw_store_object_payload_page_digest(&pages[1]).unwrap()
+        );
+
+        let mut dirty_tail = pages;
+        dirty_tail[1][1] = 1;
+        assert!(matches!(
+            intent.verify_staged_payload(&dirty_tail),
+            Err(RawStoreFormatError::InvalidObjectPayload)
+        ));
+        assert!(matches!(
+            intent.verify_staged_payload(&pages[..1]),
+            Err(RawStoreFormatError::InvalidObjectPayload)
+        ));
+        let wrong = RawStoreObjectPutIntent::new(store_id, domain, 9, [0x55; 32], 4097).unwrap();
+        assert!(matches!(
+            wrong.verify_staged_payload(&pages),
+            Err(RawStoreFormatError::InvalidObjectPayload)
+        ));
+
+        let zero_page = [[0u8; RAW_STORE_PAGE_BYTES]; 1];
+        let zero_id = object_id_for_pages(0, &zero_page);
+        let zero = RawStoreObjectPutIntent::new(store_id, domain, 10, zero_id, 0).unwrap();
+        assert_eq!(
+            zero.verify_staged_payload(&zero_page)
+                .unwrap()
+                .record_page_count(),
+            2
+        );
+        let mut dirty_zero = zero_page;
+        dirty_zero[0][0] = 1;
+        assert!(matches!(
+            zero.verify_staged_payload(&dirty_zero),
+            Err(RawStoreFormatError::InvalidObjectPayload)
+        ));
     }
 
     #[test]
@@ -18191,8 +18393,9 @@ mod tests {
         assert_eq!(append_shape.proposed_root_level(), 1);
         assert_eq!(append_shape.provider_status(), 3);
 
-        let object_put =
-            RawStoreMutationIntent::object_put(store_id, append_domain, 2, [0x72; 32], 0).unwrap();
+        let object_put = RawStoreObjectPutIntent::new(store_id, append_domain, 2, [0x72; 32], 0)
+            .unwrap()
+            .mutation_intent();
         let empty_fresh = RawStoreFreshMutation {
             store_id,
             anchor_generation: 12,
@@ -18245,8 +18448,9 @@ mod tests {
         const SEGMENTS: usize = 15;
         let anchor = formatter_anchor();
         let domain = RawStoreDomainId::new(7).unwrap();
-        let intent =
-            RawStoreMutationIntent::object_put(anchor.store_id, domain, 1, [0x91; 32], 17).unwrap();
+        let intent = RawStoreObjectPutIntent::new(anchor.store_id, domain, 1, [0x91; 32], 17)
+            .unwrap()
+            .mutation_intent();
         let empty_path = RawStoreReceiptCowPath {
             fresh: RawStoreFreshMutation {
                 store_id: anchor.store_id,
@@ -18351,8 +18555,9 @@ mod tests {
         anchor.allocation_cursor =
             RAW_STORE_ARENA_OFFSET + RAW_STORE_SEGMENT_BYTES + RAW_STORE_PAGE_BYTES as u64;
         let domain = RawStoreDomainId::new(7).unwrap();
-        let intent =
-            RawStoreMutationIntent::object_put(anchor.store_id, domain, 1, [0x92; 32], 1).unwrap();
+        let intent = RawStoreObjectPutIntent::new(anchor.store_id, domain, 1, [0x92; 32], 1)
+            .unwrap()
+            .mutation_intent();
         let make_shape = || {
             RawStoreReceiptCowPath {
                 fresh: RawStoreFreshMutation {

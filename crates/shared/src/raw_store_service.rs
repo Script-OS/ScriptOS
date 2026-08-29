@@ -15,7 +15,7 @@ use crate::raw_store::{
     RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES, RAW_STORE_PAGE_BYTES, RAW_STORE_SEGMENT_BYTES,
 };
 #[cfg(feature = "raw-store-format")]
-use crate::raw_store::{RawStoreMutationIntent, RawStoreRefCasIntent};
+use crate::raw_store::{RawStoreMutationIntent, RawStoreObjectPutIntent, RawStoreRefCasIntent};
 
 pub const RAW_STORE_SERVICE_INTERFACE_ID: [u64; 2] = [0x534f_5352_4157_5354, 0x0000_0000_0000_0001];
 pub const RAW_STORE_SERVICE_INTERFACE_REVISION: u32 = 1;
@@ -422,6 +422,31 @@ impl RawStoreEndpointRequest {
     /// Commit/Abort/Chunk reuse the intent retained by the active ObjectPut stream and therefore do
     /// not mint a second digest here.
     #[cfg(feature = "raw-store-format")]
+    pub fn durable_object_put_intent(
+        self,
+        store_id: [u8; 32],
+        domain: RawStoreDomainId,
+    ) -> Option<RawStoreObjectPutIntent> {
+        let Self::BeginObjectPut {
+            operation_id,
+            expected_object_id,
+            total_bytes,
+        } = self
+        else {
+            return None;
+        };
+        RawStoreObjectPutIntent::new(
+            store_id,
+            domain,
+            operation_id,
+            words_to_id(expected_object_id),
+            total_bytes,
+        )
+    }
+
+    /// Derive the common Receipt identity. ObjectPut providers must additionally retain the typed
+    /// intent above in their active stream; this projection intentionally cannot reconstruct it.
+    #[cfg(feature = "raw-store-format")]
     pub fn durable_mutation_intent(
         self,
         store_id: [u8; 32],
@@ -429,16 +454,12 @@ impl RawStoreEndpointRequest {
     ) -> Option<RawStoreMutationIntent> {
         match self {
             Self::BeginObjectPut {
-                operation_id,
-                expected_object_id,
-                total_bytes,
-            } => RawStoreMutationIntent::object_put(
-                store_id,
-                domain,
-                operation_id,
-                words_to_id(expected_object_id),
-                total_bytes,
-            ),
+                operation_id: _,
+                expected_object_id: _,
+                total_bytes: _,
+            } => self
+                .durable_object_put_intent(store_id, domain)
+                .map(RawStoreObjectPutIntent::mutation_intent),
             Self::CompareExchangeRef {
                 operation_id,
                 ref_key,
@@ -1382,15 +1403,20 @@ mod tests {
         #[cfg(feature = "raw-store-format")]
         {
             let begin_request = begin.unwrap();
+            let typed = begin_request
+                .durable_object_put_intent(store_id, domain)
+                .unwrap();
+            assert_eq!(typed.domain(), domain);
+            assert_eq!(typed.expected_object_id(), words_to_id([1, 2, 3, 4]));
+            assert_eq!(typed.total_bytes(), 0);
             assert_eq!(
                 begin_request.durable_mutation_intent(store_id, domain),
-                RawStoreMutationIntent::object_put(
-                    store_id,
-                    domain,
-                    7,
-                    words_to_id([1, 2, 3, 4]),
-                    0,
-                )
+                Some(typed.mutation_intent())
+            );
+            assert_eq!(
+                RawStoreEndpointRequest::CommitObjectPut { operation_id: 7 }
+                    .durable_object_put_intent(store_id, domain),
+                None
             );
         }
 

@@ -340,6 +340,15 @@ Replay，较小id或同id漂移均为Stale，更大id才是Fresh。该查找结�
 Fresh结果不是裸枚举标签；它固定携带store id、anchor generation、committed capacity、current Receipt
 root与canonical mutation intent，并只能由上述root-bound verifier构造。COW author必须线性消费同一代
 admitted owner并重新核对全部字段，不能接受调用方重建的“fresh=true”或仅凭operation id开始分配。
+
+ObjectPut不得在生成通用mutation digest后丢弃其语义字段。`RawStoreObjectPutIntent`必须同时保留
+expected ObjectId、total bytes与该mutation identity；Begin请求可生成它，Commit/Abort/Chunk不能重新生成。
+进入Object COW前，commit staging必须以exact `[[u8;4096]]`稳定借用提交给core：zero-byte对象要求一张全零
+payload页，其他对象要求exact `ceil(total/4096)`页、最多64页；最后一页unused tail必须全零。core复算每页
+ObjectPayload digest和`BLAKE3("ScriptOS RawStore Object v1\0" || exact used bytes)`，只有与intent ObjectId
+逐字相等才返回继续借用同一页集合的verified payload fact。page digest标量或whole-object hash标量都不能
+脱离这些bytes单独充当record author输入；该fact本身也不决定placement或产生Write authority。
+
 同一次admission descent必须把root到目标leaf的exact page bytes复制进caller-owned固定scratch，最大深度为
 8页（level 7 root加leaf）。每个child仍由parent separator中的offset/digest选择，并复核level、exclusive
 lower bound与exact upper bound；目标大于root maximum时选择最末child，小于minimum时选择首child。Fresh

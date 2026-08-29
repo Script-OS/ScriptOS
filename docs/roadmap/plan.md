@@ -3589,6 +3589,17 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   （shared 193、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store SYSTEM
   revision为`32573bf262e9ed58cf4a5a71f175f2099f34ab205a9c06cee5ce00da3ea8a17b`、image仍为573440 bytes、
   mapping仍为`3,4`。ObjectPut、read path与生产service loop仍是后续独立切片。
+- **Progress（2026-08-29，typed ObjectPut commit payload）**：ObjectPut不再让公共generic intent constructor
+  成为语义入口；Begin request可生成同时保留expected ObjectId、total bytes与Receipt identity的typed intent，
+  Commit/Abort/Chunk不能重新生成。shared commit verifier只接受typed intent与exact immutable staged page
+  slice：zero-byte对象要求一张全零页，其他对象要求exact ceil页数且最多64页；逐页复核zero tail和payload
+  digest，并按exact used bytes复算whole-object ID。成功fact继续借用同一组bytes，不能把摘要证明与另一组
+  payload拼接，也不携带placement/Write authority。覆盖跨页对象、空对象、脏tail、短页集合与错误whole ID。
+  raw-store单feature shared 168项通过；formal ABI门通过（shared 194、packaging 33、runtime-native 3、
+  system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
+  `6bfeaaff54cda293e515af942265481639b95669829f7c0f7387038f930dad3a`、image仍为573440 bytes、mapping仍为
+  `3,4`。下一切片闭合current Object存在/缺失与domain claim存在/缺失的四态授权，再分别派生Deduplicated或
+  New的Object/Ref COW；staging custody、chunk retry与生产service loop不混入本切片。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
