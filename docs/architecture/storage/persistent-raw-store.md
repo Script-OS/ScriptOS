@@ -452,6 +452,31 @@ Endpoint或mount Ready。尤其不能只实现四条只读operation、让六条m
 caller→StoreDomain policy、domain charge、按需对象/Ref读取和全部mutation，再由同一个长期owner一次发布
 Ready并进入receive/reply循环；不能另建临时read-only接口、兼容operation set或第二套mount owner。
 
+正式切换只能由完整`RawStoreServiceOwner`线性消费自身进入`publish Ready -> serve`：Ready以前完成owner构造、
+全部字段复核和所有可能失败的初始化；`boot_root_ready`成功以后下一条控制流只能进入这个owner的串行
+wait/Receive循环，不能再分配运行时状态、重新mount、替换owner或安装第二套dispatcher。Ready提交失败时仍属于
+pre-Ready，root先显式销毁并清理完整owner，再报告typed Ready failure；Ready已经成功后，任何完整性漂移或
+未知设备效果都只能走正式`ProcessExitDeclare`并保留Open session供重启恢复，不能再报告Ready失败。
+
+每轮服务固定为`wait(Endpoint.RequestAvailable) -> Receive -> identity/domain -> decode -> dispatch -> Reply`。
+wait和Receive可各自使用`RAW_STORE_RECEIVE_WINDOW_TICKS`生成短控制面deadline；一旦Receive成功，全部业务处理、
+下游block调用、Buffer观察与终查都只能继承同一信封中的absolute deadline。root在同一栈帧保留exact Reply
+handle与完整kernel-decoded envelope，先要求`origin == current_sender`并只经owner的resolver取得domain；失败时
+不得读取tree、绑定Buffer、修改stream或触碰mutation scratch。随后才解码request，并把同一个decoded request
+保留到Reply commit，禁止handler分别接收可漂移的operation、caller、deadline或Buffer selector。
+
+非规范请求的失败回复不能伪造一份canonical request。Receive信封中的operation只有属于ReadyContract固定十项
+时，才可与shared构造的scalar-free `InvalidRequest`或`NotAuthorized` failure一起进入专用窄Reply helper；
+该helper拒绝Success、非零result或operation漂移。未知operation若穿过machine Endpoint policy到达provider，
+表示BootServiceSet policy或kernel dispatch闭包已经损坏，root必须fail-stop。正常success以及decoded request后
+产生的普通失败仍使用完整request-bound Reply helper，使operation与result逐字配对。
+
+Reply没有第二个业务deadline。Reply赢得terminal后结果正常发布；deadline、Cancel、`StaleHandle`或
+`AlreadyCompleted`先赢时，root只接受这个终态并继续持有当前promoted owner，不能回滚已经durable的mutation，
+也不能撤销已经完成的caller Buffer copy。丢失mutation reply由同operation的Receipt replay恢复；copy后的唯一
+后继仍是Reply，不能再执行可能普通失败的检查。其他Reply错误、missing Reply handle、非规范Receive success或
+owner处于空槽都表示运行时边界损坏并退出进程。
+
 当前实现已经固定base/claim domain类型、claim leaf canonical marker、`ReleaseObject` request/reply/transaction/
 receipt编码、C3四项role→domain映射，并使ReadyContract与machine Endpoint policy共同绑定同一十项operation
 顺序。磁盘Receipt也按operation验证闭集status、失败零result和成功result形态，不能把运行时client无法解码的
