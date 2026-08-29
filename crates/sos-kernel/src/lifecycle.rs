@@ -723,10 +723,13 @@ struct ExitRecord {
     requires_device: bool,
 }
 
-/// Effect-free D130 reclaim plan minted only from an exact `ProcessSlot::Reclaiming` record.
-/// It is move-only, kernel-local and cannot be reconstructed from raw ids or serialized state.
+/// Effect-free VM-only D130 reclaim seed minted only from an exact `ProcessSlot::Reclaiming`
+/// record. This is not yet the final reclaim token: the resident attachment multiset and retained
+/// owner proof must still be bound before lifecycle can treat the result as a complete D130 plan.
+/// The seed is move-only, kernel-local and cannot be reconstructed from raw ids or serialized
+/// state.
 #[must_use = "prepared address-space reclaim must be consumed in the same lifecycle decision"]
-pub(crate) struct PreparedAddressSpaceReclaim {
+pub(crate) struct PreparedAddressSpaceReclaimVmSeed {
     process: ObjectRef,
     exit: ExitOperationId,
     lifecycle_epoch: LifecycleEpoch,
@@ -738,7 +741,7 @@ pub(crate) struct PreparedAddressSpaceReclaim {
     resident_vm_leaf_count: u32,
 }
 
-impl PreparedAddressSpaceReclaim {
+impl PreparedAddressSpaceReclaimVmSeed {
     pub(crate) const fn process(&self) -> ObjectRef {
         self.process
     }
@@ -773,6 +776,27 @@ impl PreparedAddressSpaceReclaim {
 
     pub(crate) const fn resident_vm_leaf_count(&self) -> u32 {
         self.resident_vm_leaf_count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn synthetic_for_resident_tests(
+        process: ObjectRef,
+        exit: ExitOperationId,
+        lifecycle_epoch: LifecycleEpoch,
+        address_space: AddressSpaceId,
+        root: vm::TableRef,
+    ) -> Self {
+        Self {
+            process,
+            exit,
+            lifecycle_epoch,
+            address_space,
+            asid: 1,
+            root,
+            initial_layout_seal_digest: [0x5a; 32],
+            resident_vm_leaf_digest: [0x33; 32],
+            resident_vm_leaf_count: 1,
+        }
     }
 }
 
@@ -12873,12 +12897,12 @@ impl<
         self.reclaim_address_space_with_resident(space, &mut TestResidentPageLifecycle)
     }
 
-    fn prepare_reclaim_address_space<R: ResidentPageLifecycle>(
+    fn prepare_reclaim_address_space_vm_seed<R: ResidentPageLifecycle>(
         &self,
         process: ObjectRef,
         exit: ExitOperationId,
         resident_lifecycle: &R,
-    ) -> Result<PreparedAddressSpaceReclaim, KernelStatus> {
+    ) -> Result<PreparedAddressSpaceReclaimVmSeed, KernelStatus> {
         if let Some(_completion) = self.completion_of(process) {
             return Err(KernelStatus::AlreadyCompleted);
         }
@@ -12940,7 +12964,7 @@ impl<
         if initial_layout_seal_digest == [0; 32] {
             return Err(KernelStatus::OperationDenied);
         }
-        let mut digest = begin_prepared_address_space_reclaim_digest(
+        let mut digest = begin_prepared_address_space_reclaim_vm_seed_digest(
             process,
             exit,
             lifecycle_epoch,
@@ -12963,7 +12987,7 @@ impl<
         if resident_vm_leaf_digest == [0; 32] {
             return Err(KernelStatus::OperationDenied);
         }
-        Ok(PreparedAddressSpaceReclaim {
+        Ok(PreparedAddressSpaceReclaimVmSeed {
             process,
             exit,
             lifecycle_epoch,
@@ -13697,7 +13721,7 @@ pub(crate) fn initial_layout_seal_digest_for_authority(seal: &InitialLayoutSeal)
     initial_layout_seal_digest(seal)
 }
 
-fn begin_prepared_address_space_reclaim_digest(
+fn begin_prepared_address_space_reclaim_vm_seed_digest(
     process: ObjectRef,
     exit: ExitOperationId,
     lifecycle_epoch: LifecycleEpoch,
@@ -13706,7 +13730,7 @@ fn begin_prepared_address_space_reclaim_digest(
     initial_layout_seal_digest: [u8; 32],
 ) -> blake3::Hasher {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS PreparedAddressSpaceReclaim v1\0");
+    hasher.update(b"ScriptOS PreparedAddressSpaceReclaimVmSeed v1\0");
     hasher.update(&(process.kind as u16).to_le_bytes());
     hasher.update(&process.slot.to_le_bytes());
     hasher.update(&process.generation.to_le_bytes());
@@ -17234,7 +17258,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            auth.prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+            auth.prepare_reclaim_address_space_vm_seed(process, exit, &TestResidentPageLifecycle)
                 .err(),
             Some(KernelStatus::StalePermit)
         );
@@ -17242,8 +17266,12 @@ mod tests {
         auth.begin_reclaim(process, exit).unwrap();
         let wrong_exit = ExitOperationId::new(exit.raw() + 1).unwrap();
         assert_eq!(
-            auth.prepare_reclaim_address_space(process, wrong_exit, &TestResidentPageLifecycle)
-                .err(),
+            auth.prepare_reclaim_address_space_vm_seed(
+                process,
+                wrong_exit,
+                &TestResidentPageLifecycle,
+            )
+            .err(),
             Some(KernelStatus::AlreadyCompleted)
         );
 
@@ -17272,7 +17300,7 @@ mod tests {
             process: other,
         };
         assert_eq!(
-            auth.prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+            auth.prepare_reclaim_address_space_vm_seed(process, exit, &TestResidentPageLifecycle)
                 .err(),
             Some(KernelStatus::StalePermit)
         );
@@ -17312,10 +17340,10 @@ mod tests {
             };
 
         let prepared = auth
-            .prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+            .prepare_reclaim_address_space_vm_seed(process, exit, &TestResidentPageLifecycle)
             .unwrap();
         let prepared_again = auth
-            .prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+            .prepare_reclaim_address_space_vm_seed(process, exit, &TestResidentPageLifecycle)
             .unwrap();
 
         assert_eq!(prepared.process(), process);
@@ -17368,7 +17396,7 @@ mod tests {
         let space_ref =
             ObjectRef::new(HandleType::AddressSpace, space.slot, space.generation).unwrap();
         let prepared = auth
-            .prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+            .prepare_reclaim_address_space_vm_seed(process, exit, &TestResidentPageLifecycle)
             .unwrap();
 
         assert_eq!(prepared.process(), process);
@@ -17420,7 +17448,7 @@ mod tests {
         auth.begin_reclaim(process, exit).unwrap();
 
         assert_eq!(
-            auth.prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+            auth.prepare_reclaim_address_space_vm_seed(process, exit, &TestResidentPageLifecycle)
                 .err(),
             Some(KernelStatus::OperationDenied)
         );
@@ -17449,7 +17477,7 @@ mod tests {
         .unwrap();
         auth.begin_reclaim(process, exit).unwrap();
         let baseline = auth
-            .prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+            .prepare_reclaim_address_space_vm_seed(process, exit, &TestResidentPageLifecycle)
             .unwrap();
         auth.vm
             .map_4k(
@@ -17463,7 +17491,7 @@ mod tests {
             )
             .unwrap();
         let grown = auth
-            .prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+            .prepare_reclaim_address_space_vm_seed(process, exit, &TestResidentPageLifecycle)
             .unwrap();
         assert_eq!(
             grown.resident_vm_leaf_count(),
@@ -17493,7 +17521,7 @@ mod tests {
         .unwrap();
         auth.begin_reclaim(process, exit).unwrap();
         let baseline = auth
-            .prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+            .prepare_reclaim_address_space_vm_seed(process, exit, &TestResidentPageLifecycle)
             .unwrap();
         let previous_page = auth.vm.unmap_4k(root, entry_va).unwrap();
         auth.vm
@@ -17511,7 +17539,7 @@ mod tests {
         let remapped_page = auth.vm.query_resident(root, entry_va).unwrap().unwrap();
         assert_ne!(previous_page, remapped_page);
         let remapped = auth
-            .prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+            .prepare_reclaim_address_space_vm_seed(process, exit, &TestResidentPageLifecycle)
             .unwrap();
         assert_eq!(
             remapped.resident_vm_leaf_count(),
@@ -17552,7 +17580,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            auth.prepare_reclaim_address_space(process, exit, &TestResidentPageLifecycle)
+            auth.prepare_reclaim_address_space_vm_seed(process, exit, &TestResidentPageLifecycle)
                 .err(),
             Some(KernelStatus::OperationDenied)
         );

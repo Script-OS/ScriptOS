@@ -34,7 +34,7 @@ use crate::lifecycle::UserId;
 use crate::lifecycle::{
     AddressSpaceId, BootGenerationId, BootImportWindowPageClosedFact, ExecutionSubject,
     ExitOperationId, LifecycleEpoch, MappingId, MappingRecord, PackageInstanceId,
-    ResidentPageLifecycle, ResidentReleaseSite, WorkspaceId,
+    PreparedAddressSpaceReclaimVmSeed, ResidentPageLifecycle, ResidentReleaseSite, WorkspaceId,
 };
 pub use crate::lifecycle::{
     ChargeOwner, MappingObjectKind, MemoryObjectId, PageShareMode, SecurityScopeId,
@@ -3308,6 +3308,145 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         Ok(*fact)
     }
 
+    /// Effect-free resident half of one target-leaf check. The lifecycle composite must supply
+    /// `site` from its current sealed mapping and VM leaf; this observation is not a reclaim proof
+    /// and cannot by itself authorize detach.
+    pub(crate) fn inspect_reclaim_site(
+        &self,
+        seed: &PreparedAddressSpaceReclaimVmSeed,
+        site: ResidentReclaimSite,
+        visit_remaining: &mut dyn FnMut(
+            ResidentReclaimAttachmentObservation,
+        ) -> Result<(), KernelStatus>,
+    ) -> Result<ResidentReclaimPageObservation, KernelStatus> {
+        let teardown_key = reclaim_teardown_key_from_seed(seed)?;
+        if teardown_key.address_space() != site.address_space {
+            return Err(KernelStatus::StalePermit);
+        }
+        if site.gva & (vm::PAGE_SIZE - 1) != 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let expected_perms = MappingViewPerms {
+            read: site.record.read,
+            write: site.record.write,
+            execute: site.record.execute,
+        };
+        if site.perms
+            != (vm::PagePerms {
+                read: expected_perms.read,
+                write: expected_perms.write,
+                execute: expected_perms.execute,
+            })
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let end = site
+            .record
+            .base
+            .checked_add(site.record.size)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if site.gva < site.record.base || site.gva >= end {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let expected_object_page_index = site
+            .record
+            .binding
+            .object_page_base
+            .checked_add((site.gva - site.record.base) / PAGE_SIZE)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        let expected_attachment = ResidentAttachment {
+            address_space: site.address_space,
+            mapping: site.record.id,
+            mapping_epoch: site.record.generation,
+            gva: site.gva,
+            charge_owner: site.record.charge_owner,
+        };
+        let (_, fact) = self.prepare_address_space_detach(site.page, teardown_key)?;
+        if fact.claims().object != site.record.binding.object
+            || fact.claims().object_page_index != expected_object_page_index
+            || fact.claims().share != site.record.binding.share
+            || fact.claims().security_scope != site.record.binding.security_scope
+            || fact.claims().workspace != site.record.binding.workspace
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let mut detached_matches = 0u32;
+        for attachment in fact.detached_attachments().into_iter().flatten() {
+            if attachment == expected_attachment {
+                detached_matches += 1;
+            }
+        }
+        if detached_matches != 1 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        for attachment in fact.remaining_attachments().into_iter().flatten() {
+            visit_remaining(ResidentReclaimAttachmentObservation {
+                page: fact.page(),
+                address_space: attachment.address_space,
+                mapping: attachment.mapping,
+                mapping_epoch: attachment.mapping_epoch,
+                gva: attachment.gva,
+                charge_owner: attachment.charge_owner,
+            })?;
+        }
+        Ok(ResidentReclaimPageObservation {
+            page: fact.page(),
+            object: fact.claims().object,
+            object_page_index: fact.claims().object_page_index,
+            share: fact.claims().share,
+            security_scope: fact.claims().security_scope,
+            workspace: fact.claims().workspace,
+            source: fact.claims().source,
+            disposition: fact.disposition(),
+            detached_attachment_count: fact.detached_attachment_count() as u32,
+            remaining_attachment_count: fact.remaining_attachment_count() as u32,
+        })
+    }
+
+    /// Visit every attachment owned by the seed's target AddressSpace in canonical
+    /// `(ResidentPageId, attachment)` order. Attachments for one resident page are contiguous, so
+    /// an outer proof can retain only the previous page id instead of a global leaf journal.
+    /// Returning `Err` has no effect on resident authority state.
+    pub(crate) fn for_each_reclaim_target_attachment(
+        &self,
+        seed: &PreparedAddressSpaceReclaimVmSeed,
+        visit: &mut dyn FnMut(ResidentReclaimAttachmentObservation) -> Result<(), KernelStatus>,
+    ) -> Result<(), KernelStatus> {
+        let teardown_key = reclaim_teardown_key_from_seed(seed)?;
+        let address_space = teardown_key.address_space();
+        for (page_slot, slot) in self.pages.iter().enumerate() {
+            let ResidentPageSlot::Live {
+                generation,
+                attachments,
+                ..
+            } = slot
+            else {
+                continue;
+            };
+            if !attachments
+                .iter()
+                .flatten()
+                .any(|attachment| attachment.address_space == address_space)
+            {
+                continue;
+            }
+            let page = vm::ResidentPageId::new(page_slot as u32, *generation)
+                .ok_or(KernelStatus::OperationDenied)?;
+            let (_, fact) = self.prepare_address_space_detach(page, teardown_key)?;
+            for attachment in fact.detached_attachments().into_iter().flatten() {
+                visit(ResidentReclaimAttachmentObservation {
+                    page: fact.page(),
+                    address_space: attachment.address_space,
+                    mapping: attachment.mapping,
+                    mapping_epoch: attachment.mapping_epoch,
+                    gva: attachment.gva,
+                    charge_owner: attachment.charge_owner,
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn prepare_release(
         &self,
         page: vm::ResidentPageId,
@@ -4386,6 +4525,43 @@ impl ResidentInstallRequest {
     }
 }
 
+/// Caller-supplied half of a resident observation. Only the lifecycle composite may treat the
+/// current MappingRecord and VM leaf as authoritative.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResidentReclaimSite {
+    pub(crate) page: vm::ResidentPageId,
+    pub(crate) address_space: AddressSpaceId,
+    pub(crate) record: MappingRecord,
+    pub(crate) gva: u64,
+    pub(crate) perms: vm::PagePerms,
+}
+
+/// Read-only page facts returned by resident authority. This is deliberately not a typed proof or
+/// detachable capability; the outer lifecycle/VM multiset check must still succeed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResidentReclaimPageObservation {
+    pub(crate) page: vm::ResidentPageId,
+    pub(crate) object: MemoryObjectId,
+    pub(crate) object_page_index: u64,
+    pub(crate) share: PageShareMode,
+    pub(crate) security_scope: SecurityScopeId,
+    pub(crate) workspace: WorkspaceId,
+    pub(crate) source: ResidentPageSource,
+    pub(crate) disposition: ResidentDetachDispositionKind,
+    pub(crate) detached_attachment_count: u32,
+    pub(crate) remaining_attachment_count: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResidentReclaimAttachmentObservation {
+    pub(crate) page: vm::ResidentPageId,
+    pub(crate) address_space: AddressSpaceId,
+    pub(crate) mapping: MappingId,
+    pub(crate) mapping_epoch: u32,
+    pub(crate) gva: u64,
+    pub(crate) charge_owner: ChargeOwner,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn bulk_resident_attachments(
     owner_space: AddressSpaceId,
@@ -4474,6 +4650,18 @@ fn bulk_resident_attachments(
         },
         owner_object_page,
     ))
+}
+
+fn reclaim_teardown_key_from_seed(
+    seed: &PreparedAddressSpaceReclaimVmSeed,
+) -> Result<ResidentTeardownKey, KernelStatus> {
+    ResidentTeardownKey::new(
+        seed.process(),
+        seed.exit(),
+        seed.lifecycle_epoch(),
+        seed.address_space(),
+    )
+    .ok_or(KernelStatus::OperationDenied)
 }
 
 impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageLifecycle
@@ -6513,6 +6701,18 @@ mod tests {
         }
     }
 
+    fn reclaim_seed(address_space: AddressSpaceId) -> PreparedAddressSpaceReclaimVmSeed {
+        let mut vm = vm::VmCore::<4>::new();
+        let root = vm.alloc_root().unwrap();
+        PreparedAddressSpaceReclaimVmSeed::synthetic_for_resident_tests(
+            process_ref(),
+            exit_id(),
+            epoch(),
+            address_space,
+            root,
+        )
+    }
+
     fn mapping_record(
         view: KernelMappingView,
         mapping: u64,
@@ -7617,6 +7817,273 @@ mod tests {
             .unwrap();
         pages.commit_release(release);
         assert_eq!(pages.attachment_count(page), 0);
+    }
+
+    #[test]
+    fn d130_reclaim_inspection_reports_exact_page_and_remaining_owner() {
+        let mut pages: ResidentPageAuthority<1, 3> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let mut view = code_view();
+        view.share = PageShareMode::ReadBorrowed;
+        let receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_4100_0000,
+            ResidentPageSource::VerifiedImmutable,
+            83,
+        )
+        .unwrap();
+        let (resolved, handle) = pages
+            .register_backing(receipt, view.object, 0, view.share, view.security_scope)
+            .unwrap();
+        let page = resolved.resident_id();
+        let owner_request = resident_request(
+            handle,
+            view,
+            7,
+            CODE_BASE,
+            0,
+            PageMaterialization::ExistingResident,
+        );
+        let prepared = pages.prepare_fault_install(&owner_request).unwrap();
+        pages.commit_fault_install(prepared);
+        let provider_space = AddressSpaceId::new(1, 1).unwrap();
+        let mut provider_request = owner_request;
+        provider_request.resident = pages.authorize_install(page).unwrap();
+        provider_request.address_space = provider_space;
+        provider_request.mapping = MappingId::new(131).unwrap();
+        provider_request.mapping_epoch = 8;
+        provider_request.fault_page_gva = 0x5000_0000;
+        let prepared = pages.prepare_fault_install(&provider_request).unwrap();
+        pages.commit_fault_install(prepared);
+
+        let owner_record = mapping_record(
+            view,
+            owner_request.mapping.raw(),
+            owner_request.mapping_epoch,
+            owner_request.fault_page_gva,
+            PAGE,
+            owner_request.final_permissions,
+            crate::lifecycle::MappingPopulation::FullyMapped,
+        );
+        let mut remaining = [None; 2];
+        let mut remaining_count = 0usize;
+        let observation = pages
+            .inspect_reclaim_site(
+                &reclaim_seed(space_id()),
+                ResidentReclaimSite {
+                    page,
+                    address_space: space_id(),
+                    record: owner_record,
+                    gva: owner_request.fault_page_gva,
+                    perms: vm::PagePerms {
+                        read: owner_request.final_permissions.read,
+                        write: owner_request.final_permissions.write,
+                        execute: owner_request.final_permissions.execute,
+                    },
+                },
+                &mut |attachment| {
+                    remaining[remaining_count] = Some(attachment);
+                    remaining_count += 1;
+                    Ok(())
+                },
+            )
+            .unwrap();
+
+        assert_eq!(observation.page, page);
+        assert_eq!(observation.object, view.object);
+        assert_eq!(observation.object_page_index, 0);
+        assert_eq!(observation.share, PageShareMode::ReadBorrowed);
+        assert_eq!(observation.security_scope, view.security_scope);
+        assert_eq!(observation.workspace, view.workspace);
+        assert_eq!(observation.source, ResidentPageSource::VerifiedImmutable);
+        assert_eq!(
+            observation.disposition,
+            ResidentDetachDispositionKind::RetainedSharedCandidate
+        );
+        assert_eq!(observation.detached_attachment_count, 1);
+        assert_eq!(observation.remaining_attachment_count, 1);
+        assert_eq!(remaining_count, 1);
+        assert_eq!(
+            remaining[0],
+            Some(ResidentReclaimAttachmentObservation {
+                page,
+                address_space: provider_request.address_space,
+                mapping: provider_request.mapping,
+                mapping_epoch: provider_request.mapping_epoch,
+                gva: provider_request.fault_page_gva,
+                charge_owner: provider_request.charge_owner,
+            })
+        );
+    }
+
+    #[test]
+    fn d130_reclaim_inspection_rejects_mapping_or_charge_drift() {
+        let mut pages: ResidentPageAuthority<1, 2> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let view = stack_view();
+        let record = mapping_record(
+            view,
+            740,
+            9,
+            STACK_BASE,
+            PAGE,
+            view.max_perms,
+            crate::lifecycle::MappingPopulation::DownwardStack {
+                committed_size: PAGE,
+            },
+        );
+        let receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_4200_0000,
+            ResidentPageSource::FreshExclusiveUninitialized,
+            84,
+        )
+        .unwrap();
+        let (resolved, _) = pages
+            .register_backing(
+                receipt,
+                view.object,
+                view.object_page_base,
+                view.share,
+                view.security_scope,
+            )
+            .unwrap();
+        let prepared = pages
+            .prepare_initial_install(resolved, space_id(), record, record.base)
+            .unwrap();
+        pages.commit_fault_install(prepared);
+        let page = resolved.resident_id();
+
+        let mut wrong_epoch = record;
+        wrong_epoch.generation += 1;
+        assert_eq!(
+            pages.inspect_reclaim_site(
+                &reclaim_seed(space_id()),
+                ResidentReclaimSite {
+                    page,
+                    address_space: space_id(),
+                    record: wrong_epoch,
+                    gva: record.base,
+                    perms: vm::PagePerms {
+                        read: record.read,
+                        write: record.write,
+                        execute: record.execute,
+                    },
+                },
+                &mut |_| Ok(()),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let mut wrong_charge = record;
+        wrong_charge.charge_owner.workspace = WorkspaceId::new(99).unwrap();
+        assert_eq!(
+            pages.inspect_reclaim_site(
+                &reclaim_seed(space_id()),
+                ResidentReclaimSite {
+                    page,
+                    address_space: space_id(),
+                    record: wrong_charge,
+                    gva: record.base,
+                    perms: vm::PagePerms {
+                        read: record.read,
+                        write: record.write,
+                        execute: record.execute,
+                    },
+                },
+                &mut |_| Ok(()),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    #[test]
+    fn d130_reclaim_target_attachment_enumeration_preserves_alias_multiplicity() {
+        let mut pages: ResidentPageAuthority<1, 3> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let view = stack_view();
+        let receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_4300_0000,
+            ResidentPageSource::FreshExclusiveUninitialized,
+            85,
+        )
+        .unwrap();
+        let (resolved, _) = pages
+            .register_backing(
+                receipt,
+                view.object,
+                view.object_page_base,
+                view.share,
+                view.security_scope,
+            )
+            .unwrap();
+        let page = resolved.resident_id();
+        let primary = mapping_record(
+            view,
+            750,
+            10,
+            STACK_BASE,
+            PAGE,
+            view.max_perms,
+            crate::lifecycle::MappingPopulation::DownwardStack {
+                committed_size: PAGE,
+            },
+        );
+        let alias = mapping_record(
+            view,
+            751,
+            11,
+            STACK_BASE + 2 * PAGE,
+            PAGE,
+            view.max_perms,
+            crate::lifecycle::MappingPopulation::FullyMapped,
+        );
+        let prepared = pages
+            .prepare_initial_install(resolved, space_id(), primary, primary.base)
+            .unwrap();
+        pages.commit_fault_install(prepared);
+        let prepared = pages
+            .prepare_initial_install(resolved, space_id(), alias, alias.base)
+            .unwrap();
+        pages.commit_fault_install(prepared);
+
+        let mut attachments = [None; 3];
+        let mut count = 0usize;
+        pages
+            .for_each_reclaim_target_attachment(&reclaim_seed(space_id()), &mut |attachment| {
+                attachments[count] = Some(attachment);
+                count += 1;
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!(count, 2);
+        assert_eq!(
+            attachments[0],
+            Some(ResidentReclaimAttachmentObservation {
+                page,
+                address_space: space_id(),
+                mapping: primary.id,
+                mapping_epoch: primary.generation,
+                gva: primary.base,
+                charge_owner: primary.charge_owner,
+            })
+        );
+        assert_eq!(
+            attachments[1],
+            Some(ResidentReclaimAttachmentObservation {
+                page,
+                address_space: space_id(),
+                mapping: alias.id,
+                mapping_epoch: alias.generation,
+                gva: alias.base,
+                charge_owner: alias.charge_owner,
+            })
+        );
     }
 
     #[test]
