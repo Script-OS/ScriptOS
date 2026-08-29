@@ -3600,6 +3600,16 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `6bfeaaff54cda293e515af942265481639b95669829f7c0f7387038f930dad3a`、image仍为573440 bytes、mapping仍为
   `3,4`。下一切片闭合current Object存在/缺失与domain claim存在/缺失的四态授权，再分别派生Deduplicated或
   New的Object/Ref COW；staging custody、chunk retry与生产service loop不混入本切片。
+- **Progress（2026-08-29，ObjectPut existing-claim dedup authority）**：先关闭四态中的唯一无树变化分支：
+  typed verified payload必须同时绑定current generation relation、同domain exact internal claim、同ObjectId的
+  exact Object entry与完整读回验证的object-record closure；store/root、payload/record/header identity、claim
+  sequence、created generation以及committed-capacity/segment边界任一漂移都拒绝。该不可伪造source明确只允许
+  `Deduplicated`且logical charge不变，不能替代“Object存在但claim缺失”的Ref insert。此切片尚不生成Receipt、
+  Allocation、transaction或anchor；下一切片先让该source进入无Object/Ref变化的完整durable generation，再处理
+  其余三态，避免把四态授权、Object COW和生产staging owner混成一个提交。raw-store单feature shared 168项通过；
+  formal ABI门通过（shared 194、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；
+  raw-store SYSTEM revision为`23a01481c4ddb1dbf400755f38eaa6e4c9753c10fa08925b327ccf8c53500adc`、image仍为
+  573440 bytes、mapping仍为`3,4`。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

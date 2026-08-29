@@ -1612,6 +1612,111 @@ impl<'pages> RawStoreVerifiedObjectPutPayload<'pages> {
     pub fn payload_page_digest(&self, index: usize) -> Option<[u8; 32]> {
         raw_store_object_payload_page_digest(self.pages.get(index)?).ok()
     }
+
+    /// Authorize the no-tree-change ObjectPut disposition: the exact object and this domain's
+    /// direct claim already exist in the current generation.
+    pub fn authorize_existing_claim(
+        self,
+        relation: RawStoreRefRelationClosure,
+        claim: RawStoreWalkedRefEntry,
+        object: RawStoreWalkedObjectEntry,
+        record: RawStoreObjectClosure,
+    ) -> Result<RawStoreAuthorizedObjectPutDeduplicated<'pages>, RawStoreFormatError> {
+        let intent = self.intent;
+        let object_id = self.object_id();
+        let record_charge = u64::try_from(self.record_page_count())
+            .ok()
+            .and_then(|pages| pages.checked_mul(RAW_STORE_PAGE_BYTES as u64))
+            .ok_or(RawStoreFormatError::InvalidChargedBytes)?;
+        let record_end = record
+            .header_offset()
+            .checked_add(record_charge)
+            .ok_or(RawStoreFormatError::InvalidEntryValue)?;
+        let record_segment_end = (record.header_offset() / RAW_STORE_SEGMENT_BYTES
+            * RAW_STORE_SEGMENT_BYTES)
+            .checked_add(RAW_STORE_SEGMENT_BYTES)
+            .ok_or(RawStoreFormatError::InvalidEntryValue)?;
+        if relation.store_id() != intent.mutation_intent().store_id()
+            || relation.object_root().is_empty()
+            || relation.ref_root().is_empty()
+            || relation.object_claim_count() == 0
+            || relation.logical_charged_bytes() < record_charge
+            || claim.root() != relation.ref_root()
+            || claim.domain_id() != intent.domain().claim_tree_domain_raw()
+            || claim.ref_key() != object_id
+            || claim.object_id() != object_id
+            || claim.ref_sequence() != 1
+            || object.root() != relation.object_root()
+            || object.object_id() != object_id
+            || object.payload_bytes() != self.payload_bytes()
+            || object.record_pages() as usize != self.record_page_count()
+            || object.header_offset() != record.header_offset()
+            || !constant_time_eq::constant_time_eq_32(
+                &object.header_digest(),
+                &record.header_digest(),
+            )
+            || record.object_id() != object_id
+            || record.payload_bytes() != self.payload_bytes()
+            || record.payload_page_count() as usize != self.payload_page_count()
+            || record.created_anchor_generation() > relation.anchor_generation()
+            || record_end > relation.committed_capacity_bytes()
+            || record_end > record_segment_end
+            || raw_store_logical_object_charge(self.payload_bytes()) != Some(record_charge)
+        {
+            return Err(RawStoreFormatError::InvalidEntryValue);
+        }
+        Ok(RawStoreAuthorizedObjectPutDeduplicated {
+            payload: self,
+            relation,
+            claim,
+            object,
+            record,
+            record_charge,
+        })
+    }
+}
+
+/// Exact ObjectPut `Deduplicated` authority when both the immutable object and the caller
+/// domain's direct claim already exist.
+///
+/// This state changes only Receipt/Allocation/transaction/anchor. It cannot authorize a new claim,
+/// change logical charge or substitute for the separate "object exists, claim absent" path.
+#[cfg(feature = "raw-store-format")]
+#[derive(Debug, PartialEq, Eq)]
+pub struct RawStoreAuthorizedObjectPutDeduplicated<'pages> {
+    payload: RawStoreVerifiedObjectPutPayload<'pages>,
+    relation: RawStoreRefRelationClosure,
+    claim: RawStoreWalkedRefEntry,
+    object: RawStoreWalkedObjectEntry,
+    record: RawStoreObjectClosure,
+    record_charge: u64,
+}
+
+#[cfg(feature = "raw-store-format")]
+impl RawStoreAuthorizedObjectPutDeduplicated<'_> {
+    pub const fn intent(&self) -> RawStoreObjectPutIntent {
+        self.payload.intent
+    }
+
+    pub const fn relation(&self) -> RawStoreRefRelationClosure {
+        self.relation
+    }
+
+    pub const fn claim(&self) -> RawStoreWalkedRefEntry {
+        self.claim
+    }
+
+    pub const fn object(&self) -> RawStoreWalkedObjectEntry {
+        self.object
+    }
+
+    pub const fn record(&self) -> RawStoreObjectClosure {
+        self.record
+    }
+
+    pub const fn record_charge(&self) -> u64 {
+        self.record_charge
+    }
 }
 
 /// Canonical semantic input for one Ref compare-exchange.
@@ -13309,6 +13414,80 @@ mod tests {
         assert!(matches!(
             zero.verify_staged_payload(&dirty_zero),
             Err(RawStoreFormatError::InvalidObjectPayload)
+        ));
+
+        let relation = RawStoreRefRelationClosure {
+            store_id,
+            anchor_generation: 12,
+            committed_capacity_bytes: 16 * 1024 * 1024,
+            object_root: RawStoreRootPair {
+                offset: RAW_STORE_ARENA_OFFSET,
+                digest: [0x61; 32],
+            },
+            ref_root: RawStoreRootPair {
+                offset: RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64,
+                digest: [0x62; 32],
+            },
+            business_ref_count: 0,
+            object_claim_count: 1,
+            logical_charged_bytes: 3 * RAW_STORE_PAGE_BYTES as u64,
+        };
+        let header_offset = RAW_STORE_ARENA_OFFSET + 8 * RAW_STORE_PAGE_BYTES as u64;
+        let header_digest = [0x63; 32];
+        let claim = RawStoreWalkedRefEntry {
+            root: relation.ref_root(),
+            domain_id: domain.claim_tree_domain_raw(),
+            ref_key: object_id,
+            object_id,
+            ref_sequence: 1,
+        };
+        let object = RawStoreWalkedObjectEntry {
+            root: relation.object_root(),
+            object_id,
+            header_offset,
+            payload_bytes: 4097,
+            record_pages: 3,
+            header_digest,
+        };
+        let record = RawStoreObjectClosure {
+            header_offset,
+            header_digest,
+            segment_generation: 1,
+            object_id,
+            payload_bytes: 4097,
+            payload_page_count: 2,
+            created_anchor_generation: 11,
+        };
+        let authorized = intent
+            .verify_staged_payload(&pages)
+            .unwrap()
+            .authorize_existing_claim(relation, claim, object, record)
+            .unwrap();
+        assert_eq!(authorized.intent(), intent);
+        assert_eq!(authorized.relation(), relation);
+        assert_eq!(authorized.claim(), claim);
+        assert_eq!(authorized.object(), object);
+        assert_eq!(authorized.record(), record);
+        assert_eq!(authorized.record_charge(), 3 * RAW_STORE_PAGE_BYTES as u64);
+
+        let mut short_relation = relation;
+        short_relation.committed_capacity_bytes = header_offset + RAW_STORE_PAGE_BYTES as u64;
+        assert!(matches!(
+            intent
+                .verify_staged_payload(&pages)
+                .unwrap()
+                .authorize_existing_claim(short_relation, claim, object, record),
+            Err(RawStoreFormatError::InvalidEntryValue)
+        ));
+
+        let mut wrong_claim = claim;
+        wrong_claim.domain_id = domain.raw();
+        assert!(matches!(
+            intent
+                .verify_staged_payload(&pages)
+                .unwrap()
+                .authorize_existing_claim(relation, wrong_claim, object, record),
+            Err(RawStoreFormatError::InvalidEntryValue)
         ));
     }
 

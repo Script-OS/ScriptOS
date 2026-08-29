@@ -156,8 +156,10 @@ request digest、base/proposed四棵root、write-set digest和anchor intent，�
 替换的Receipt path从current降为exact base、移除旧transaction、登记新页为current。失败
 terminal不得改变Object/Ref roots、业务ref/claim计数或logical charge。RefCAS与ObjectRelease成功已经共用上述
 Ref-mutation plan，但不能互换terminal：RefCAS只接受success sequence，ObjectRelease只接受authority派生的
-new domain charge。ObjectPut成功仍需要独立的Object/Ref/object-record COW，不能复用terminal-failure或
-Ref-mutation plan伪装成功。
+new domain charge。ObjectPut必须先关闭current Object存在/缺失与调用domain claim存在/缺失的四态；只有
+Object与该domain direct claim都已经存在并被同代authenticated roots和完整磁盘record联合证明时，
+`Deduplicated`才是合法的无Object/Ref变化成功。其余成功状态仍需要对应的Object record、Object tree或Ref claim
+COW，不能借terminal-failure plan伪装成功。
 
 BootSession、terminal failure以及后续成功型business plan必须实现同一个authority-free durable-generation
 表面，只暴露上述write-set renderer、transaction offset/page与inactive anchor offset/page。生产raw-store只保留
@@ -459,6 +461,14 @@ Commit进入任何Object/Ref COW前，shared core只接受该typed intent与完�
 逐字相等。成功fact继续借用同一组页，使后续record author不能把已经验证的identity与另一组bytes拼接；它仍
 不授予offset、block Write或generation publication authority。M1生产root的staging custody与chunk retry表仍是
 后续service-owner切片，本切片不以固定全局BSS或提前写磁盘代替该边界。
+
+若current Object与调用domain的direct claim已经同时存在，no-tree-change授权还必须把上述verified staged
+bytes与同一代`RawStoreRefRelationClosure`、current Ref root下的exact internal claim、current Object root下的
+exact Object entry以及完整读回并校验payload的`RawStoreObjectClosure`绑定。四者必须在store、roots、ObjectId、
+payload bytes、record页数、header offset/digest和generation/capacity边界上逐字一致；claim sequence固定为1，
+record不得跨segment或越过committed capacity。该typed fact只证明本domain已经承担这份对象的logical charge，
+因此后续`Deduplicated`一代只能改变Receipt/Allocation/transaction/anchor，Object/Ref roots、计数和logical charge
+必须保持不变。只有Object存在而claim缺失时仍须新增claim并计费，不能复用这个无树变化授权。
 
 Release success authority按固定顺序闭合，不能由一个“引用计数为0”标量代替：Receipt先签发Fresh；current Ref
 root再对`(domain|2^63, object_id)`做exact lookup并保留删除所需的认证path，缺失得到durable NotFound；命中的

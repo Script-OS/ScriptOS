@@ -349,6 +349,13 @@ ObjectPayload digest和`BLAKE3("ScriptOS RawStore Object v1\0" || exact used byt
 逐字相等才返回继续借用同一页集合的verified payload fact。page digest标量或whole-object hash标量都不能
 脱离这些bytes单独充当record author输入；该fact本身也不决定placement或产生Write authority。
 
+ObjectPut的current-state判定不是一个可由调用方报告的`deduplicated`布尔值。Object与调用domain的internal
+claim都存在时，唯一的no-tree-change source必须联合typed intent、verified staged pages、current generation的
+Object/Ref relation closure、exact claim/Object walker facts和完整验证过的object-record closure；store、roots、
+ObjectId、payload长度、record页数、header offset/digest、claim sequence以及record的generation/capacity/segment
+边界全部重合才成立。该source只允许生成`Deduplicated` Receipt，且新代Object/Ref roots、business/claim计数与
+logical charge逐字不变。Object存在而该domain claim缺失仍是Ref insert与新增logical charge，不能走此分支。
+
 同一次admission descent必须把root到目标leaf的exact page bytes复制进caller-owned固定scratch，最大深度为
 8页（level 7 root加leaf）。每个child仍由parent separator中的offset/digest选择，并复核level、exclusive
 lower bound与exact upper bound；目标大于root maximum时选择最末child，小于minimum时选择首child。Fresh
@@ -433,8 +440,9 @@ global logical charge；两种operation都保持Object root/object record数不�
 COW轮转按“路径页被替换、旁支仍共享”登记物理可达性。上一代Receipt/Ref source path页只保留base claim；仍由
 new root引用的旧sibling/subtree页必须保持`current|base`，新写页只标`current`。不得因为root pair变化就把整棵
 旧树统一降为base，否则下一代会把仍可达的共享页当成垃圾。ObjectRelease已经由exact claim删除source进入上述
-统一Ref-mutation author；ObjectPut成功仍须等其Object/Ref/object-record COW author完成后进入同一整代协议，
-禁止临时用Receipt-only author生成成功transaction。
+统一Ref-mutation author。ObjectPut只有“Object与本domain claim都已存在”的typed source可以进入无Object/Ref
+变化的Receipt-only成功代；其他成功状态仍须等其Object/Ref/object-record COW author完成后进入同一整代协议，
+禁止用裸terminal或调用方报告的去重结果生成成功transaction。
 
 ObjectRelease success source必须绑定同一Fresh intent与current relation closure中的四项证据：目标internal claim
 的exact root-to-leaf path、同ObjectId的current Object entry、base domain完整business Ref range中不存在该
