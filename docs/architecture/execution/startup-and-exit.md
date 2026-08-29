@@ -572,6 +572,14 @@ exact read-only leaf 和未漂移 claims。`Frozen` 在这里表示仍由 D90 �
 不是“仍可运行”；允许它是避免多个共享 owner 同时退出死锁的必要条件。
 `Building|InitialLayoutSealed` 仍由 prepublication teardown 管理，不能借 D130 跨越 authority。
 
+这里的 mapping identity 只接受内核实际安装的 `KernelMappingView.epoch`。它与 sealed
+`MappingRecord.generation` 分属不同代际：前者约束当前可 fault/install/revoke 的执行视图，后者只约束
+装配布局记录。initial mapping同样必须先由唯一kernel aggregate注册view并取得非零epoch，再建立
+resident attachment和PTE；不能把layout generation临时冒充mapping epoch。D130在同一个短mutation
+reservation内读取每个remaining owner的exact lifecycle、active view、只读PTE、attachment和
+`MemorySecurityClass`，且不向SYSTEM MM发RPC。缺少view、view为`Reserved`、epoch/class/claims漂移或
+PTE与attachment不成对时一律拒绝`RetainedShared`。
+
 这里的双扫描证明的是 VM leaf multiset 与 resident target attachments 的精确相等，不是两个
 独立遍历各自“没有明显问题”。duplicate leaf、duplicate attachment、foreign attachment、
 alias 计数不平、canonical 顺序漂移、仅有 layout seal 但当前 leaf 真值已变化，都会在第一项

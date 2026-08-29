@@ -13,6 +13,7 @@
 | D130-C | `AddressSpaceReclaimReceipt` 绑定 exact Process generation、ExitOperation、LifecycleEpoch、AddressSpace generation、translation closure、完整 leaf/attachment set digest、逐 resident-page disposition digest与实际计数。每个 unique page 只有两种合法 disposition：最后一个 attachment 已消失则必须 `ScrubbedAndRecycled`；仍有其它合法 `ReadBorrowed` attachment 则为 `RetainedShared`，并绑定原claims与剩余attachment set。Private/SystemSecret 页不得以 `RetainedShared` 完成 | AddressSpace 退出不等于销毁仍被其它地址空间合法借用的页；反过来，最后引用消失也不能只做 detach 后把旧 bytes 留给下一 owner。分型 disposition 消除了“所有页都擦除”与“共享页被误回收”两个相反错误 |
 | D130-D | receipt 不进入 Native ABI、普通 IPC、PM handle table 或可序列化 payload；constructor 只在内核 composite 内可见，并在铸造后立即由 lifecycle 消费。HiveBase 的逐页 `ScrubbedResidentReceipt` 仍是外部 exact-idempotent事实：响应不确定时以同一 `(ResidentPageId, backing operation)` 重试，错误 receipt 不推进 resident generation。kernel crash 不承诺在线恢复，无法证明 closure 时由 HiveBase 保留/quarantine backing | 省去一套 receipt delivery/ack 状态机；丢失 PM 回复只重读 CompletionRecord，不会重做 scrub 或让 PM 持有物理回收 capability |
 | D130-E | boot materializer 的 dense journal只可作为 expected-set 约束和 generation rollback 计数来源，不能继续拥有另一套 AddressSpace reclaim authority。已 StartCommit 的 BootRoot rollback与普通进程退出复用 D130 composite；未发布的 Building/Materializing 资源仍走既有 prepublication rollback。SystemSecret、Credential 或 Entropy 不得建立私有 teardown 状态机 | boot journal知道“期望装了什么”，VM/resident/lifecycle authority才知道“现在真实存在什么”。复用一个机械 composite避免普通退出、root rollback和秘密服务退出形成三套相互漂移的回收协议 |
+| D130-F | `RetainedShared` 必须由同一个 kernel mutation gate 逐 owner 核验 exact lifecycle state、AddressSpace generation、当前 `KernelMappingView`、resident PTE、attachment 与 `MemorySecurityClass`。`ResidentAttachment.mapping_epoch` 只表示内核实际安装的 `KernelMappingView.epoch`，绝不表示 `MappingRecord.generation`；初始 sealed mapping 也必须先注册 kernel view、取得非零 epoch，再建立 attachment/PTE | sealed layout generation 不能证明后来仍在执行的 mapping view；若允许初始映射复用 layout generation、动态映射使用 view epoch，D130 会把同一字段按两种语义解释，stale/revoked view 便可能被误认成合法剩余 owner |
 
 ## 线性化与失败边界
 
@@ -85,6 +86,16 @@ AddressSpace、全部 remaining-owner AddressSpace 和候选共享页相关的 V
    teardown authority，不得借 D130 保留；`TerminalRollback` 按契约应已无 leaf/attachment，
    任何残留都是完整性漂移。
 
+剩余 owner 的证明必须读取 kernel aggregate 中已安装的 exact `KernelMappingView`，不能只读
+`SealedLayout`，也不能在 D90 期间向 SYSTEM MM 发 RPC。对每个 attachment，gate 必须按 exact
+AddressSpace、`MappingId`、`KernelMappingView.epoch` 与 GVA 找到 active view，核对 view 的
+object page、share mode、`MemorySecurityClass`、SecurityScope、Workspace、ChargeOwner 与最大权限，
+再核对 VM 中仍存在指向同一 `ResidentPageId` 的只读 PTE。`Reserved` view、epoch 不同、class
+缺失或漂移、只有 attachment 没有 PTE、只有 PTE 没有 attachment，均不能形成
+`RetainedShared`。目标 AddressSpace 与全部候选 remaining owner 必须在一次全有或全无的 D130
+mutation reservation 中重查；remaining owner 可继续运行，但其 mapping/revoke/install 事务在该短
+gate 内不得并发提交。
+
 两次扫描证明的是 canonical multiset 完全相等，不是“各自看起来都差不多”。duplicate leaf、
 duplicate attachment、foreign attachment、alias 计数不平、canonical 顺序漂移、layout seal
 与当前 leaf 事实不一致，都必须在第一项 PTE effect 之前拒绝。
@@ -112,21 +123,26 @@ lifecycle 消费；对外只留 `CompletionRecord` 中的实际事实。
 
 ## 实现切片
 
-1. 先建立不可由其它 crate module 伪造的 resident detach/scrub/recycle 原语和故障测试；
-   该内部原语在外层 proof 尚未闭合时不得获得 production caller。
-2. 在 lifecycle/VM/resident authority 间建立上述全量 effect-free prepare和短 mutation gate；
-   同一页 alias、动态 mapping、外部 ReadBorrowed owner、exact-hart closure 和 prepare 失败
-   零效果均须覆盖。新路径在完成前不接 production trap，也不为旧入口增加
+1. 先建立不可由其它 crate module 伪造的 resident detach/scrub/recycle 原语、effect-free
+   zero-reference prepare、短本地 detach 与有界 scrub progress；这些原语在共享 owner proof
+   尚未闭合时不得获得 production caller。
+2. 无兼容硬切 `MemorySecurityClass` 的唯一 closed enum 与完整身份链：RootImagePlan、
+   `MappingRecord`、`KernelMappingView`、resident claims/handle integrity、boot memory import 和
+   所有相关 canonical digest 必须同一切片显式携带 class；禁止用缺省 `Ordinary` 过渡。
+3. 把 `FaultDispatchAuthority` 纳入唯一 production aggregate，并统一 initial/dynamic view 的
+   kernel-minted nonzero epoch。随后建立 D130 专用的全有或全无 mutation reservation 和上述
+   remaining-owner proof；同一页 alias、动态 mapping、外部 `ReadBorrowed` owner、exact-hart
+   closure 和 prepare 失败零效果均须覆盖。
+4. 加入 `RetainedShared` disposition 与 canonical remaining-owner digest；覆盖 active/frozen
+   remaining owner、多个 owner 同时退出、stale/revoked/reserved view、class 漂移、PTE/attachment
+   单边残留和 duplicate alias。新路径在完成前不接 production trap，也不为旧入口增加
    compatibility switch。
-3. 加入 AddressSpace 持久 progress fact、`DetachedAwaitingScrub` 与逐页 D90 marker，
-   接 existing HiveBase resident scrub facet；覆盖第 N 页失败、错误 operation、回复丢失重试、
-   accumulator 重复提交和 generation耗尽永久 Retired。
-4. 在一个原子切换中，将 production D90 coordinator 改为只按 exact Process/Exit 驱动
+5. 在一个原子切换中，将 production D90 coordinator 改为只按 exact Process/Exit 驱动
    composite，并同时删除 raw `ReclaimDomain`、caller-writable AddressSpace/HandleTable bool
    及旧 `record_reclaim_receipt` 路由。HandleTable 在该切换中以 actual `close_all` fact取代
    raw receipt；不允许两条 production dispatcher 并存。
-5. 只有 actual root/ASID/AddressSpace slot 已回收后才铸造并消费 receipt，再允许 Process finalize。
-6. 将已发布 BootRoot generation rollback改为调用同一 composite并核对 materializer expected-set；
+6. 只有 actual root/ASID/AddressSpace slot 已回收后才铸造并消费 receipt，再允许 Process finalize。
+7. 将已发布 BootRoot generation rollback改为调用同一 composite并核对 materializer expected-set；
    删除它对 AddressSpace completion 的私有代签路径。
-7. production trap/coordinator只暴露 bounded progress/Completed observation；SYSTEM MM、SystemSecret与
+8. production trap/coordinator只暴露 bounded progress/Completed observation；SYSTEM MM、SystemSecret与
    普通应用退出均跑同一机制。完成 host/cross/formal ABI/debt门后，才解除秘密服务 production root阻塞。

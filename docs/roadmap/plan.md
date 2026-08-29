@@ -1053,7 +1053,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   关闭和page不可复用，以同一page/backing operation exact-idempotent重试。该通用切片不调用SYSTEM MM，
   已发布BootRoot rollback也必须复用它；完成前generic D90与Entropy/Credential production reachability继续
   fail closed。权威实现顺序见D130 §“实现切片”。
-- **Implementation checkpoint（2026-08-30，zero-reference 本地 detach 已闭合）**：resident-local
+- **Implementation checkpoint（2026-08-30，zero-reference detach 与 bounded scrub 已闭合）**：resident-local
   typed detach/scrub/recycle 原语、effect-free全地址空间prepare和短本地detach已经串成同一个
   production-compiled但尚不可达的lifecycle composite。调用方不能提交旧prepare token；同一`&mut`
   transaction先从exact `Reclaiming` Process/Exit重算GVA/ResidentPageId双向闭包，再由VM move-only
@@ -1067,29 +1067,34 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   的seed同样绑定完整translation/detach闭包，不能从游离计数重建。第一项effect后的任何漂移均为
   kernel invariant failure，不返回可恢复error。host全量513项覆盖正常多页、空root、真正active ASID
   零效果拒绝、隐藏leaf以及同一resident page在两个GVA的alias计数；旧raw reclaim入口在新状态拒绝。
-  当前仍只覆盖所有unique page均为zero-reference/`RequiresScrub`的子集，没有HiveBase I/O、root/ASID/
-  AddressSpace generation回收或production coordinator caller；remaining-owner/`RetainedShared` proof、
-  完整dynamic `KernelMappingView`与`MemorySecurityClass`未闭合前，generic D130继续fail closed。
-- **Next implementation slice（2026-08-30，bounded scrub progress）**：只在
-  `DetachedAwaitingScrub` 上增加规范化的下一页观察和receipt提交，不接production dispatcher。下一请求
-  必须由AddressSpace保存的exact Process/Exit/LifecycleEpoch/cursor定位同一resident `Detached` fact，
-  再导出既有`ResidentScrubRequest(ResidentPageId, backing operation)`；请求是数据事实，不是reclaim
-  capability。HiveBase失败或回复不确定保持状态不变并以逐字段相同请求重试。返回
-  `ScrubbedResidentReceipt`后，短联合gate先同时preflight AddressSpace cursor/accumulator与resident
-  `prepare_detached_recycle`，再在一个不可失败本地提交中消费receipt、推进resident generation、递增
-  actual scrub count/cursor并滚动digest；错误page/operation、跳页、重复receipt和旧generation全部零修改。
-  最后一页完成后只重查“无下一Detached页、remaining=0、actual counts与accumulator闭合”，AddressSpace仍以
-  `DetachedAwaitingScrub`持有已经为空但尚未释放的root/ASID；这是一种安全、可恢复且不可执行的本地状态，
-  不是reclaim完成事实。必须覆盖第N页HiveBase失败、响应丢失后的exact retry、错误operation、重复提交、
-  alias按unique page只擦除一次和空root无请求。该切片不得提前释放root/ASID、铸造receipt、删除raw
-  `ReclaimDomain`或接旧coordinator：当前`ExitRecord`/`CompletionRecord`仍只有旧caller-writable布尔路径，
-  若单独完成root释放只能丢失typed fact或制造临时双完成状态。后续先闭合remaining-owner/
-  `RetainedShared`、dynamic `KernelMappingView`与`MemorySecurityClass` proof；随后在同一个production原子切换中
+  bounded scrub现在只从AddressSpace保存的exact Process/Exit/LifecycleEpoch/teardown key/cursor观察下一
+  resident `Detached` fact并导出既有`ResidentScrubRequest`；错误operation、跳页、重复receipt和旧generation
+  均零修改。消费receipt、推进resident generation、更新actual count/cursor与滚动digest属于同一本地
+  不可失败提交；alias按unique page只擦除一次，empty root没有虚构请求。最后一页完成后只证明“无下一页、
+  remaining=0、actual counts/digest闭合”，AddressSpace仍以`DetachedAwaitingScrub`持有空root/ASID。
+  当前没有HiveBase production I/O、root/ASID/AddressSpace generation回收或production coordinator caller；
+  remaining-owner/`RetainedShared` proof、完整dynamic `KernelMappingView`与`MemorySecurityClass`未闭合前，
+  generic D130继续fail closed。
+- **Next implementation slices（2026-08-30，RetainedShared 前置链）**：先无兼容硬切唯一closed
+  `MemorySecurityClass`身份链：`RootImagePlan v3`、`LayoutMappingSet v6`、`SOSMMI5`、
+  `MappingRecord`/`KernelMappingView`/`ResidentPageClaims`、resident handle integrity v2及相关digest都必须
+  显式携带class，删除旧decoder/旧domain，不允许缺省`Ordinary`。然后把`FaultDispatchAuthority`纳入唯一
+  `ProductionRuntimeAuthority`，由内核为initial与dynamic mapping统一分配nonzero
+  `KernelMappingView.epoch`；`ResidentAttachment.mapping_epoch`只保存该epoch，初始映射必须先注册view再
+  attach/map，SYSTEM MM/assembler/stream不能自选。最后增加D130专用全有或全无mutation reservation，
+  在同一个短gate中核验每个remaining owner的exact lifecycle/AddressSpace generation、active view、
+  read-only PTE、attachment、claims与class，形成canonical `RetainedShared` digest；D90不向SYSTEM MM发RPC。
+  这些切片都不接production dispatcher。随后在同一个production原子切换中
   以move-only VM/root release plan释放root和ASID、推进AddressSpace generation、原地铸造并消费opaque
   `AddressSpaceReclaimReceipt`，同时用actual HandleTable `close_all` fact替换旧布尔并删除整个raw
   `ReclaimDomain`/旧dispatcher。generation耗尽进入`Retired`也是合法完成，不建立双dispatcher或
   compatibility switch。
-- **Depends on**：AUTH-1、WAIT-1、IPC-1。
+- **Atomic cutover boundary**：前置切片不得提前释放root/ASID、铸造receipt、删除raw
+  `ReclaimDomain`或接旧coordinator：当前`ExitRecord`/`CompletionRecord`仍只有旧caller-writable布尔路径，
+  若单独完成root释放只能丢失typed fact或制造临时双完成状态。后续先闭合remaining-owner/
+  `RetainedShared`与dynamic view proof，再按上一项完成单次切换。
+- **Depends on**：AUTH-1、WAIT-1、IPC-1；`RetainedShared`切片另依赖MM-2、PAGER-1的
+  `MappingRecord`/`KernelMappingView`权威链。
 - **Architecture**：`docs/architecture/execution/startup-and-exit.md` §2.17、§2.18.3–4，`docs/architecture/kernel/process-thread-and-scheduling.md` §2.21.2，`docs/architecture/kernel/faults-and-interrupts.md` §2.24.4–5，`docs/decisions/D130-address-space-reclaim.md` / D90/D92/D100/D110/D113/D130。
 - **Goal**：实现 Draft/Prepared/Live/ExitPending/Reclaiming/Finalizing/Completed；scoped LaunchAuthority、typed linear StartPermit、InitialLayoutSeal/InitialThreadPlan、InitialHandleTable Move/Delegate staging、Process+AddressSpace+初始 Thread 原子 StartCommit、StartFact digest、lifecycle attachment gate、TerminationFact、reclaim receipt、FinalizePermit、CompletionRecord。
 - **Required invariants**：退出无需 PM 批准；freeze 后不返回用户态；资源 install 与 freeze 线性化；slot finalize 前不复用；正常/fault/kill 共用同一 teardown；reserve 耗尽保持 Frozen 并升级 unhealthy。

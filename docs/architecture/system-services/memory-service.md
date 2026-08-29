@@ -56,6 +56,17 @@ D78 的 `Owner=ExecutionContext` 对单进程匿名区足够，但对全局 seal
 
 MM 可以用 interval tree、排序数组或其他有界索引查 `MappingRecord`，但那只是实现。这里拒绝的是把 Linux VMA 携带的 fork、文件写回、signal、overcommit 等语义整包搬入，不是拒绝高效区间查找。内核保留一个由 MM 安装并带 epoch 的 `KernelMappingView`，只包含 fault dispatch 和机械校验需要的范围、对象类型、最大权限和状态；它是派生执行视图，不是第二份映射策略权威。
 
+`MappingRecord.generation` 与 `KernelMappingView.epoch` 是两个不同事实，不能再复用同一个
+`u32` 含糊解释。前者只说明 record 属于哪一代 sealed layout；后者才是 resident
+attachment、fault reply、动态 revoke/reinstall 与 D130 teardown共同使用的实际 mapping
+版本。`ResidentAttachment.mapping_epoch` 因此统一只保存 exact
+`KernelMappingView.epoch`。初始 sealed mapping也不能把layout generation直接写进attachment：
+同一个kernel aggregate必须先从已接受的`MappingRecord`机械注册initial view并分配非零epoch，
+再以该epoch建立resident attachment和PTE。动态view沿用同一内核分配器；SYSTEM MM、assembler、
+boot stream与普通调用方都不能自选epoch。没有exact view或epoch不相等时，页不能发布，D130也不能
+把该attachment解释为合法剩余owner。这个顺序不把退出依赖交给SYSTEM MM：D90只读取内核已经保存的
+view事实，不发pager RPC。
+
 ### 2.19.2 四层权威不能合并
 
 | 层 | 权威 | 收到什么 | 明确不能做什么 |
