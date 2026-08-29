@@ -494,6 +494,13 @@ DurableReplay；Stale不触碰slot。generation在别的domain提交后会变化
 前置门；slot记录见过的generation floor，之后不得用更旧Fresh倒退。Commit仍须针对届时current owner重新执行
 一次admission，并把那次下降保留为Receipt COW source。
 
+Commit request本身只有domain与operation，因此只能先从live slot取回此前保留的exact typed intent，再用该
+intent对current Receipt root执行admission。stream owner不提供只收可复制`FreshMutation`的弱入口，而只消费
+完整`RawStoreMutationAdmission`：Fresh生成的prepared值同时线性持有verified payload、exact Receipt COW path
+和一次性ticket；Replay必须核对原Receipt并在generation不倒退后清零staging、安装同一DurableReplay；Stale
+清零并删除已经不可能提交的Staging流。CommitPrepared或既有DurableReplay与这些结果不一致时属于service state
+drift，不能用新的admission覆盖。由此Receipt path不会在payload冻结与generation planning之间变成调用约定。
+
 Write先把caller Buffer的exact范围复制进provider-private至多64 KiB snapshot，并在复制前后逐字重查同一个
 local-window observation；只有稳定snapshot才交给stream owner。`offset == accepted_prefix`时追加；
 `offset + length <= accepted_prefix`时只与已经staged的同范围逐字比较，相等返回当前prefix，不相等拒绝；

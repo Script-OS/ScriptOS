@@ -11699,6 +11699,30 @@ pub enum RawStoreMutationAdmission<'path> {
     Stale,
 }
 
+#[cfg(all(feature = "raw-store-format", test))]
+impl RawStoreMutationAdmission<'static> {
+    pub(crate) fn fresh_for_test(
+        intent: RawStoreObjectPutIntent,
+        anchor_generation: u64,
+    ) -> Option<Self> {
+        if anchor_generation == 0 || anchor_generation == u64::MAX {
+            return None;
+        }
+        Some(Self::Fresh(RawStoreReceiptCowPath {
+            fresh: RawStoreFreshMutation {
+                store_id: intent.mutation_intent().store_id(),
+                anchor_generation,
+                committed_capacity_bytes: RAW_STORE_MINIMUM_CAPACITY_BYTES,
+                receipt_root: RawStoreRootPair::EMPTY,
+                intent: intent.mutation_intent(),
+            },
+            pages: &[],
+            target_entry_index: 0,
+            replaces_existing: false,
+        }))
+    }
+}
+
 /// Receipt-gated admission for opening one volatile ObjectPut stream.
 ///
 /// Fresh intentionally carries no Receipt COW path: a stream may span generations, so Commit must

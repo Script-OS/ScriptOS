@@ -3721,6 +3721,16 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   shared 179项通过；formal ABI门通过（shared 205、packaging 33、runtime-native 3、system-services 22、kernel
   475，debt未增长）；raw-store SYSTEM revision为
   `23ad0b753999b3c7713fb60a97f2e920530ba71e1ce260a88ee48bbef2ff208a`、image为581632 bytes、mapping为`3,4`。
+- **Progress（2026-08-29，ObjectPut Commit current Receipt re-admission）**：Commit不从request重建expected
+  ObjectId/length，也不再只接收可复制Fresh fact。stream table先按domain/operation取回live slot保存的exact
+  typed intent，再只消费对current Receipt root完成的`RawStoreMutationAdmission`。Fresh prepared值联合线性持有
+  verified staged pages、exact Receipt COW path与一次性ticket，后续plan不能把payload与另一代Receipt path拼接；
+  Replay核对原terminal、拒绝generation倒退、scrub staging并安装DurableReplay；Stale scrub并删除已经不可能
+  commit的volatile stream。CommitPrepared或durable identity漂移fail closed。弱`prepare_commit(FreshMutation)`
+  入口已直接删除，不保留兼容分支；生产root仍须实际驱动Receipt page reads与四态Object/claim walker。raw-store
+  单feature shared 180项通过；formal ABI门通过（shared 206、packaging 33、runtime-native 3、system-services 22、
+  kernel 475，debt未增长）；raw-store SYSTEM revision为
+  `b044f7bdfbc64c3c22046901aba3518c039b81ef178ff18f74390b176522d647`、image为581632 bytes、mapping为`3,4`。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

@@ -16,8 +16,8 @@ use crate::raw_store::{
 };
 #[cfg(feature = "raw-store-format")]
 use crate::raw_store::{
-    RawStoreFormatError, RawStoreFreshMutation, RawStoreFreshObjectPutStream,
-    RawStoreMutationIntent, RawStoreObjectPutIntent, RawStoreRefCasIntent,
+    RawStoreFormatError, RawStoreFreshObjectPutStream, RawStoreMutationAdmission,
+    RawStoreMutationIntent, RawStoreObjectPutIntent, RawStoreReceiptCowPath, RawStoreRefCasIntent,
     RawStoreTransactionOperation, RawStoreVerifiedObjectPutPayload, RawStoreWalkedReceiptEntry,
 };
 
@@ -931,23 +931,34 @@ impl RawStoreObjectPutCommitTicket {
     }
 }
 
-/// Frozen staged payload plus the exact ticket that may close it after durable promotion.
+/// Frozen staged payload, current Receipt COW path, and exact ticket that may close the stream
+/// after durable promotion.
 #[cfg(feature = "raw-store-format")]
-pub struct RawStorePreparedObjectPutCommit<'pages> {
+pub struct RawStorePreparedObjectPutCommit<'pages, 'path> {
     payload: RawStoreVerifiedObjectPutPayload<'pages>,
+    receipt_path: RawStoreReceiptCowPath<'path>,
     ticket: RawStoreObjectPutCommitTicket,
 }
 
 #[cfg(feature = "raw-store-format")]
-impl<'pages> RawStorePreparedObjectPutCommit<'pages> {
+impl<'pages, 'path> RawStorePreparedObjectPutCommit<'pages, 'path> {
     pub fn into_parts(
         self,
     ) -> (
         RawStoreVerifiedObjectPutPayload<'pages>,
+        RawStoreReceiptCowPath<'path>,
         RawStoreObjectPutCommitTicket,
     ) {
-        (self.payload, self.ticket)
+        (self.payload, self.receipt_path, self.ticket)
     }
+}
+
+/// Current-Receipt classification for one Commit retry.
+#[cfg(feature = "raw-store-format")]
+pub enum RawStoreObjectPutCommitAdmission<'pages, 'path> {
+    Fresh(RawStorePreparedObjectPutCommit<'pages, 'path>),
+    Replay(RawStoreObjectPutStreamObservation),
+    Stale,
 }
 
 /// Bounded one-stream-per-domain metadata table. It never owns a caller Buffer or disk authority.
@@ -1132,61 +1143,137 @@ impl<const SLOTS: usize> RawStoreObjectPutStreamTable<SLOTS> {
         Err(RawStoreObjectPutStreamError::InvalidRange)
     }
 
-    pub fn prepare_commit<'pages>(
-        &mut self,
-        fresh: RawStoreFreshMutation,
-        arena: &'pages RawStoreObjectPutStagingArena<'_, SLOTS>,
-    ) -> Result<RawStorePreparedObjectPutCommit<'pages>, RawStoreObjectPutStreamError> {
-        if fresh.store_id() != self.store_id {
-            return Err(RawStoreObjectPutStreamError::IntentMismatch);
+    /// Return the retained exact intent needed to re-run current Receipt admission. This does not
+    /// freeze the stream or authorize any read, COW plan, or block effect.
+    pub fn intent_for_commit(
+        &self,
+        domain: RawStoreDomainId,
+        operation_id: u64,
+    ) -> Result<RawStoreObjectPutIntent, RawStoreObjectPutStreamError> {
+        let slot = self.slot(domain)?;
+        let state = self.states[slot].ok_or(RawStoreObjectPutStreamError::NotFound)?;
+        if state.intent.mutation_intent().operation_id() != operation_id {
+            return Err(RawStoreObjectPutStreamError::Conflict);
         }
-        let slot = self.slot(fresh.intent().domain())?;
-        let mut state = self.states[slot].ok_or(RawStoreObjectPutStreamError::NotFound)?;
-        if state.intent.mutation_intent() != fresh.intent() {
-            return Err(RawStoreObjectPutStreamError::IntentMismatch);
-        }
-        if !matches!(state.phase, RawStoreObjectPutStreamPhase::Staging) {
+        if matches!(state.phase, RawStoreObjectPutStreamPhase::CommitPrepared) {
             return Err(RawStoreObjectPutStreamError::WrongState);
         }
-        if fresh.anchor_generation() < state.generation_floor {
-            return Err(RawStoreObjectPutStreamError::StateDrift);
+        Ok(state.intent)
+    }
+
+    /// Consume the current Receipt admission for the retained stream. Fresh keeps the exact COW
+    /// path in the prepared value; Replay installs the authenticated terminal and Stale scrubs
+    /// the obsolete volatile stream.
+    pub fn prepare_commit<'pages, 'path>(
+        &mut self,
+        intent: RawStoreObjectPutIntent,
+        admission: RawStoreMutationAdmission<'path>,
+        arena: &'pages mut RawStoreObjectPutStagingArena<'_, SLOTS>,
+    ) -> Result<RawStoreObjectPutCommitAdmission<'pages, 'path>, RawStoreObjectPutStreamError> {
+        if intent.mutation_intent().store_id() != self.store_id {
+            return Err(RawStoreObjectPutStreamError::IntentMismatch);
         }
-        if state.accepted_prefix_bytes != state.intent.total_bytes() {
-            return Err(RawStoreObjectPutStreamError::IncompletePayload);
+        let slot = self.slot(intent.domain())?;
+        let mut state = self.states[slot].ok_or(RawStoreObjectPutStreamError::NotFound)?;
+        if state.intent != intent {
+            return Err(RawStoreObjectPutStreamError::IntentMismatch);
         }
-        let page_count = if state.intent.total_bytes() == 0 {
-            1
-        } else {
-            usize::try_from(
-                state
+        match admission {
+            RawStoreMutationAdmission::Fresh(receipt_path) => {
+                let fresh = receipt_path.fresh_mutation();
+                if fresh.store_id() != self.store_id || fresh.intent() != intent.mutation_intent() {
+                    return Err(RawStoreObjectPutStreamError::IntentMismatch);
+                }
+                if !matches!(state.phase, RawStoreObjectPutStreamPhase::Staging) {
+                    return Err(RawStoreObjectPutStreamError::WrongState);
+                }
+                if fresh.anchor_generation() < state.generation_floor {
+                    return Err(RawStoreObjectPutStreamError::StateDrift);
+                }
+                if state.accepted_prefix_bytes != state.intent.total_bytes() {
+                    return Err(RawStoreObjectPutStreamError::IncompletePayload);
+                }
+                let page_count = if state.intent.total_bytes() == 0 {
+                    1
+                } else {
+                    usize::try_from(
+                        state
+                            .intent
+                            .total_bytes()
+                            .div_ceil(RAW_STORE_PAGE_BYTES as u64),
+                    )
+                    .map_err(|_| RawStoreObjectPutStreamError::InvalidRange)?
+                };
+                let payload = state
                     .intent
-                    .total_bytes()
-                    .div_ceil(RAW_STORE_PAGE_BYTES as u64),
-            )
-            .map_err(|_| RawStoreObjectPutStreamError::InvalidRange)?
-        };
-        let payload = state
-            .intent
-            .verify_staged_payload(arena.slot_pages(slot, page_count)?)
-            .map_err(RawStoreObjectPutStreamError::InvalidPayload)?;
-        let ticket_epoch = self
-            .next_ticket_epoch
-            .checked_add(1)
-            .filter(|epoch| *epoch != u64::MAX)
-            .ok_or(RawStoreObjectPutStreamError::TicketExhausted)?;
-        self.next_ticket_epoch = ticket_epoch;
-        state.phase = RawStoreObjectPutStreamPhase::CommitPrepared;
-        state.ticket_epoch = ticket_epoch;
-        self.states[slot] = Some(state);
-        Ok(RawStorePreparedObjectPutCommit {
-            payload,
-            ticket: RawStoreObjectPutCommitTicket {
-                slot,
-                ticket_epoch,
-                intent: state.intent,
-                base_anchor_generation: fresh.anchor_generation(),
+                    .verify_staged_payload(arena.slot_pages(slot, page_count)?)
+                    .map_err(RawStoreObjectPutStreamError::InvalidPayload)?;
+                let ticket_epoch = self
+                    .next_ticket_epoch
+                    .checked_add(1)
+                    .filter(|epoch| *epoch != u64::MAX)
+                    .ok_or(RawStoreObjectPutStreamError::TicketExhausted)?;
+                self.next_ticket_epoch = ticket_epoch;
+                state.phase = RawStoreObjectPutStreamPhase::CommitPrepared;
+                state.ticket_epoch = ticket_epoch;
+                self.states[slot] = Some(state);
+                Ok(RawStoreObjectPutCommitAdmission::Fresh(
+                    RawStorePreparedObjectPutCommit {
+                        payload,
+                        receipt_path,
+                        ticket: RawStoreObjectPutCommitTicket {
+                            slot,
+                            ticket_epoch,
+                            intent: state.intent,
+                            base_anchor_generation: fresh.anchor_generation(),
+                        },
+                    },
+                ))
+            }
+            RawStoreMutationAdmission::Replay(receipt) => {
+                let disposition = validate_object_put_replay(intent, receipt)?;
+                if receipt.anchor_generation() < state.generation_floor {
+                    return Err(RawStoreObjectPutStreamError::StateDrift);
+                }
+                match state.phase {
+                    RawStoreObjectPutStreamPhase::Staging => {
+                        arena.scrub_slot(slot)?;
+                        state.accepted_prefix_bytes = state.intent.total_bytes();
+                        state.phase = RawStoreObjectPutStreamPhase::DurableReplay;
+                        state.ticket_epoch = 0;
+                        state.generation_floor = receipt.anchor_generation();
+                        state.disposition = disposition;
+                        self.states[slot] = Some(state);
+                        Ok(RawStoreObjectPutCommitAdmission::Replay(
+                            durable_observation(state),
+                        ))
+                    }
+                    RawStoreObjectPutStreamPhase::DurableReplay
+                        if state.generation_floor == receipt.anchor_generation()
+                            && state.disposition == disposition =>
+                    {
+                        Ok(RawStoreObjectPutCommitAdmission::Replay(
+                            durable_observation(state),
+                        ))
+                    }
+                    RawStoreObjectPutStreamPhase::CommitPrepared
+                    | RawStoreObjectPutStreamPhase::DurableReplay => {
+                        Err(RawStoreObjectPutStreamError::StateDrift)
+                    }
+                }
+            }
+            RawStoreMutationAdmission::Stale => match state.phase {
+                RawStoreObjectPutStreamPhase::Staging => {
+                    arena.scrub_slot(slot)?;
+                    self.states[slot] = None;
+                    Ok(RawStoreObjectPutCommitAdmission::Stale)
+                }
+                RawStoreObjectPutStreamPhase::CommitPrepared
+                | RawStoreObjectPutStreamPhase::DurableReplay => {
+                    Err(RawStoreObjectPutStreamError::StateDrift)
+                }
             },
-        })
+        }
     }
 
     /// Return a frozen stream to Staging only when no Block Write was started.
@@ -2194,18 +2281,34 @@ mod tests {
             .write_chunk(domain, 7, 4096, &bytes[4096..], &mut arena)
             .unwrap();
         assert!(matches!(
-            table.prepare_commit(admission.fresh_mutation(), &arena),
+            table.prepare_commit(
+                intent,
+                RawStoreMutationAdmission::fresh_for_test(intent, 10).unwrap(),
+                &mut arena,
+            ),
             Err(RawStoreObjectPutStreamError::StateDrift)
         ));
 
         let ticket = {
-            let prepared = table
-                .prepare_commit(refreshed.fresh_mutation(), &arena)
-                .unwrap();
-            let (payload, ticket) = prepared.into_parts();
+            let prepared = match table
+                .prepare_commit(
+                    intent,
+                    RawStoreMutationAdmission::fresh_for_test(intent, 12).unwrap(),
+                    &mut arena,
+                )
+                .unwrap()
+            {
+                RawStoreObjectPutCommitAdmission::Fresh(prepared) => prepared,
+                RawStoreObjectPutCommitAdmission::Replay(_)
+                | RawStoreObjectPutCommitAdmission::Stale => {
+                    panic!("fresh admission must freeze the stream")
+                }
+            };
+            let (payload, receipt_path, ticket) = prepared.into_parts();
             assert_eq!(payload.intent(), intent);
             assert_eq!(payload.payload_bytes(), 5000);
             assert_eq!(payload.payload_page_count(), 2);
+            assert_eq!(receipt_path.fresh_mutation().anchor_generation(), 12);
             ticket
         };
         assert_eq!(
@@ -2217,10 +2320,21 @@ mod tests {
         );
 
         let ticket = {
-            let prepared = table
-                .prepare_commit(refreshed.fresh_mutation(), &arena)
-                .unwrap();
-            let (_, ticket) = prepared.into_parts();
+            let prepared = match table
+                .prepare_commit(
+                    intent,
+                    RawStoreMutationAdmission::fresh_for_test(intent, 12).unwrap(),
+                    &mut arena,
+                )
+                .unwrap()
+            {
+                RawStoreObjectPutCommitAdmission::Fresh(prepared) => prepared,
+                RawStoreObjectPutCommitAdmission::Replay(_)
+                | RawStoreObjectPutCommitAdmission::Stale => {
+                    panic!("fresh admission must freeze the stream")
+                }
+            };
+            let (_, _, ticket) = prepared.into_parts();
             ticket
         };
         assert_eq!(ticket.expected_anchor_generation(), Some(13));
@@ -2296,7 +2410,11 @@ mod tests {
             .write_chunk(bindings[0].domain, 7, 0, &[1, 2, 3, 4], &mut arena)
             .unwrap();
         assert!(matches!(
-            table.prepare_commit(first_admission.fresh_mutation(), &arena),
+            table.prepare_commit(
+                first,
+                RawStoreMutationAdmission::fresh_for_test(first, 10).unwrap(),
+                &mut arena,
+            ),
             Err(RawStoreObjectPutStreamError::InvalidPayload(
                 RawStoreFormatError::InvalidObjectPayload
             ))
@@ -2313,6 +2431,128 @@ mod tests {
             Ok(RawStoreObjectPutAbortResult::VolatileAborted)
         );
         assert!(arena.pages.iter().flatten().all(|byte| *byte == 0));
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn object_put_commit_readmission_replays_or_scrubs_stale_streams() {
+        const SLOTS: usize = 2;
+        let bindings = stream_bindings();
+        let mut pages =
+            vec![[0xa5; RAW_STORE_PAGE_BYTES]; SLOTS * RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT];
+        let mut arena = RawStoreObjectPutStagingArena::<SLOTS>::new(&mut pages).unwrap();
+        let mut table = RawStoreObjectPutStreamTable::<SLOTS>::new([0x51; 32], &bindings).unwrap();
+        let first_bytes = [1u8, 2, 3, 4];
+        let first = RawStoreObjectPutIntent::new(
+            [0x51; 32],
+            bindings[0].domain,
+            7,
+            object_id(&first_bytes),
+            first_bytes.len() as u64,
+        )
+        .unwrap();
+        let second_bytes = [5u8, 6, 7, 8];
+        let second = RawStoreObjectPutIntent::new(
+            [0x51; 32],
+            bindings[1].domain,
+            8,
+            object_id(&second_bytes),
+            second_bytes.len() as u64,
+        )
+        .unwrap();
+        table
+            .begin_fresh(
+                RawStoreFreshObjectPutStream::for_test(first, 10).unwrap(),
+                &mut arena,
+            )
+            .unwrap();
+        table
+            .write_chunk(bindings[0].domain, 7, 0, &first_bytes, &mut arena)
+            .unwrap();
+        table
+            .begin_fresh(
+                RawStoreFreshObjectPutStream::for_test(second, 10).unwrap(),
+                &mut arena,
+            )
+            .unwrap();
+        table
+            .write_chunk(bindings[1].domain, 8, 0, &second_bytes, &mut arena)
+            .unwrap();
+        assert_eq!(table.intent_for_commit(bindings[0].domain, 7), Ok(first));
+
+        let receipt = RawStoreWalkedReceiptEntry::for_test(
+            first.mutation_intent(),
+            RawStoreProviderStatus::Success as u32,
+            12,
+            RawStoreCommitDisposition::Deduplicated as u64,
+            12,
+        );
+        assert!(matches!(
+            table
+                .prepare_commit(
+                    first,
+                    RawStoreMutationAdmission::Replay(receipt),
+                    &mut arena,
+                )
+                .unwrap(),
+            RawStoreObjectPutCommitAdmission::Replay(RawStoreObjectPutStreamObservation::Durable {
+                anchor_generation: 12,
+                disposition: RawStoreCommitDisposition::Deduplicated,
+                total_object_bytes: 4,
+            })
+        ));
+        assert!(arena
+            .slot_pages(0, RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT)
+            .unwrap()
+            .iter()
+            .flatten()
+            .all(|byte| *byte == 0));
+        assert!(matches!(
+            table
+                .prepare_commit(
+                    first,
+                    RawStoreMutationAdmission::Replay(receipt),
+                    &mut arena,
+                )
+                .unwrap(),
+            RawStoreObjectPutCommitAdmission::Replay(_)
+        ));
+
+        let regressed_receipt = RawStoreWalkedReceiptEntry::for_test(
+            second.mutation_intent(),
+            RawStoreProviderStatus::Success as u32,
+            9,
+            RawStoreCommitDisposition::New as u64,
+            9,
+        );
+        assert!(matches!(
+            table.prepare_commit(
+                second,
+                RawStoreMutationAdmission::Replay(regressed_receipt),
+                &mut arena,
+            ),
+            Err(RawStoreObjectPutStreamError::StateDrift)
+        ));
+        assert_eq!(
+            arena.slot_page(1, 0).unwrap()[..second_bytes.len()],
+            second_bytes
+        );
+        assert!(matches!(
+            table
+                .prepare_commit(second, RawStoreMutationAdmission::Stale, &mut arena)
+                .unwrap(),
+            RawStoreObjectPutCommitAdmission::Stale
+        ));
+        assert_eq!(
+            table.intent_for_commit(bindings[1].domain, 8),
+            Err(RawStoreObjectPutStreamError::NotFound)
+        );
+        assert!(arena
+            .slot_pages(1, RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT)
+            .unwrap()
+            .iter()
+            .flatten()
+            .all(|byte| *byte == 0));
     }
 
     #[cfg(feature = "raw-store-format")]
