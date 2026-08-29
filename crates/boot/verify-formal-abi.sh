@@ -117,15 +117,23 @@ cd "$REPO_ROOT"
 # Homebrew cargo + rustup target sysroot 会产生误导性的 missing core；cargo/rustc
 # 必须来自同一 toolchain。
 env RUSTC="$RUSTC_BIN" "$CARGO_BIN" test \
-    -p shared -p security -p layout-core -p packaging -p runtime-native \
+    -p shared -p security -p layout-core -p entropy-core -p packaging -p runtime-native \
     -p scriptos-system-services -p sos-kernel --lib --release
 env RUSTC="$RUSTC_BIN" "$CARGO_BIN" check -p packaging --bins --release
 
-# `layout-core` 是 boot genesis sealer 与 SYSTEM MM 共用的 no_std 纯机制；
+# `layout-core` 与 `entropy-core` 都是 authority-free、no_std 纯机制；
 # 必须连同当前 SYSTEM MM consumer 独立证明可在正式 RV64 目标构建，不能只因
-# kernel host fixture 的 dev-dependency 编过就声称完成迁移。
+# host fixture 或 host KAT 编过就声称完成迁移。
 env RUSTC="$RUSTC_BIN" "$CARGO_BIN" check \
-    -p hivebase -p layout-core -p sos-services --lib --release --target "$TARGET"
+    -p hivebase -p layout-core -p entropy-core -p sos-services --lib --release --target "$TARGET"
+
+# Entropy 的 HMAC/SHA/zeroize dependency closure 还必须在 exact ScriptOS
+# target + rebuilt core 上成立；none-elf 成功不能替代这条 production target 证据。
+env RUSTC="$FORMAL_RUSTC_BIN" "$FORMAL_CARGO_BIN" check \
+    -Z json-target-spec \
+    -Z build-std=core,compiler_builtins \
+    -Z build-std-features=compiler-builtins-mem \
+    -p entropy-core --release --target "$FORMAL_NATIVE_TARGET"
 
 if rg -n \
     '\b(scenario|run_rotation|read_boot_mode|mode_normal|mode_clean)[[:space:]]*\(' \

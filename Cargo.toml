@@ -13,6 +13,7 @@ members = [
     "crates/virtio-block-core",
     "crates/hivebase",
     "crates/layout-core",
+    "crates/entropy-core",
     "crates/lore-store",
     "crates/mem",
     "crates/net",
