@@ -1108,6 +1108,14 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   LifecycleEpoch与FaultOrigin。当前切片只建立owner core与host证明，尚未把approved entropy receipt、
   BootRootMaterializer、StartCommit auxiliary、prepublication rollback和D90 production composite接入；
   `ResidentAttachment.mapping_epoch`仍要在下一切片从layout generation切换为exact view epoch。
+- **Next atomic cut（2026-08-30，D130-I）**：下一生产提交不得拆成按root或按阶段保留旧语义的旁路。
+  materializer只在页准备期间持有Staged token；整代可失败prepare闭合后、第一项attachment/PTE publication
+  以前提交为Unpublished，并把每个root的move-only lease移交`BootGenerationLedger`。ledger跨越materializer
+  退休，统一供PM、MM、post-MM root StartCommit auxiliary或prepublication rollback消费，不能从digest/
+  receipt重建lease。同一硬切还必须把initial resident attachment改为exact view epoch，删除boot路径上的
+  `record.generation`双语义，并同步接通三条StartCommit、全部失败回滚、D130 exact current-view观察、fault
+  freeze/thread unbind/release。任一子项缺失都不得合并。approved entropy arm、runtime ServicePager dispatch、
+  dynamic view生产入口继续作为后续独立切片；BootWired初始闭环不依赖reply key。
 - **Atomic cutover boundary**：前置切片不得提前释放root/ASID、铸造receipt、删除raw
   `ReclaimDomain`或接旧coordinator：当前`ExitRecord`/`CompletionRecord`仍只有旧caller-writable布尔路径，
   若单独完成root释放只能丢失typed fact或制造临时双完成状态。后续先闭合remaining-owner/

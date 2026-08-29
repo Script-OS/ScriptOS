@@ -595,6 +595,20 @@ boot私有unregister；只能freeze并进入D90。
 exact token/lease、相位与epoch集合，随后不可失败地完成；不能拿走唯一token/lease后再返回普通错误。
 只有publish需要额外的effect-free preflight，因为它还要跨Thread槽与StartCommit publication边界重查。
 
+线性所有者也固定下来。`BootRootMaterializer`只在页准备期间持有每个root的Staged token；整代页/content/
+PTE prepare闭合后，它在任何attachment/PTE publication以前把token提交为Unpublished lease，并将每个
+root的唯一lease原子移交`BootGenerationLedger`。ledger不是第二个view authority：它不能查询、复制或重建
+view，只作为跨越materializer退休的boot orchestration owner，按root index把同一move-only lease交给
+PM、MM或post-MM root的StartCommit，或者在prepublication teardown完成后交回fault owner rollback。
+因此不存在PM/MM路径由materializer持有、later-root路径另造lease的分叉，也不能仅凭digest恢复lease。
+
+这条链的生产切换不可拆成“先改epoch、以后再接publish/D90”。一旦resident attachment开始保存view
+epoch，同一提交就必须闭合：canonical initial view prepare、Unpublished lease移交、PM/MM/post-MM三条
+StartCommit publish、全部prepublication rollback，以及D90对exact current view的freeze/observe/release。
+否则会留下PTE已经可见但view尚未Published、materializer退休后lease失主，或者AddressSpace完成D90而
+fault generation仍不可释放的半接线状态。approved entropy arm、ServicePager运行时dispatch和dynamic
+view入口不属于该切换；BootWired可以在Unarmed下完成这条初始生命周期闭环。
+
 失败顺序反过来：Staged可以直接abort且epoch不回退；Unpublished必须先清除exact PTE和resident
 attachment，再消费同一lease撤下view。没有lease、view已经Published、Thread已经绑定、任一pending
 fault存在或digest/count/epoch漂移，都不能走prepublication rollback。BootWired使用同一view registry但

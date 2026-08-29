@@ -92,6 +92,18 @@ StartCommit前失败按相反顺序清除PTE/attachment，再消费同一lease�
 prepublication rollback权，后续只能经过D90 freeze/release。abort/retry不得复用已经分配过的epoch，
 即使先前view从未对VU可见，也不能让stale internal token获得ABA含义。
 
+Staged token和Unpublished lease不得跟随相同事实产生两套长期journal。materializer只持有Staged token，
+并在整代可失败页准备完成后、第一项attachment/PTE publication以前将其提交成lease；随后lease按root
+index move进`BootGenerationLedger`。ledger只保存boot期间的线性所有权，不保存view副本，也没有从
+root receipt、digest或layout generation重建lease的入口。PM、MM与post-MM root的StartCommit从这里取得
+同一种lease；prepublication rollback也只能在PTE和attachment已经exact撤下以后从这里取回并消费。
+materializer退休不影响尚未启动root的lease，root一旦Published则ledger槽必须为空。
+
+`ResidentAttachment.mapping_epoch`从layout generation硬切到view epoch时，生产切换还必须同时改完所有
+消费者：initial resident install、PM/MM/post-MM StartCommit、失败回滚、D130 remaining-owner观察与最终
+fault-domain release。禁止在提交边界留下“新attachment + 旧reclaim比较”或“已Published但无release”的
+状态。这个硬切不要求同时启用ServicePager dispatch；BootWired view不依赖reply key。
+
 这里锁定的是AddressSpace的首次route和首Thread owner，不是把进程永久限制成单线程。后续Thread创建
 可以走独立的短绑定门，但只允许`Published + ServicePager + Armed`，并且process、LifecycleEpoch、
 FaultOrigin必须逐字段等于首次publish保存在AddressSpace中的owner identity；只有新的Thread identity可以
