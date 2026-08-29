@@ -33,8 +33,8 @@ use crate::device::DmaPinId;
 use crate::lifecycle::UserId;
 use crate::lifecycle::{
     AddressSpaceId, BootGenerationId, BootImportWindowPageClosedFact, ExecutionSubject,
-    LifecycleEpoch, MappingId, MappingRecord, PackageInstanceId, ResidentPageLifecycle,
-    ResidentReleaseSite, WorkspaceId,
+    ExitOperationId, LifecycleEpoch, MappingId, MappingRecord, PackageInstanceId,
+    ResidentPageLifecycle, ResidentReleaseSite, WorkspaceId,
 };
 pub use crate::lifecycle::{
     ChargeOwner, MappingObjectKind, MemoryObjectId, PageShareMode, SecurityScopeId,
@@ -1049,6 +1049,172 @@ struct ResidentBulkCustody {
     mode: PageShareMode,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResidentTeardownKey {
+    process: ObjectRef,
+    exit_operation: ExitOperationId,
+    lifecycle_epoch: LifecycleEpoch,
+    address_space: AddressSpaceId,
+}
+
+impl ResidentTeardownKey {
+    const fn new(
+        process: ObjectRef,
+        exit_operation: ExitOperationId,
+        lifecycle_epoch: LifecycleEpoch,
+        address_space: AddressSpaceId,
+    ) -> Option<Self> {
+        if process.kind as u16 != HandleType::Process as u16
+            || process.generation == 0
+            || address_space.generation == 0
+        {
+            None
+        } else {
+            Some(Self {
+                process,
+                exit_operation,
+                lifecycle_epoch,
+                address_space,
+            })
+        }
+    }
+
+    pub(crate) const fn process(self) -> ObjectRef {
+        self.process
+    }
+
+    pub(crate) const fn exit_operation(self) -> ExitOperationId {
+        self.exit_operation
+    }
+
+    pub(crate) const fn lifecycle_epoch(self) -> LifecycleEpoch {
+        self.lifecycle_epoch
+    }
+
+    pub(crate) const fn address_space(self) -> AddressSpaceId {
+        self.address_space
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResidentDetachDispositionKind {
+    RequiresScrub,
+    RetainedSharedCandidate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResidentDetachFact<const ATTACHMENTS: usize> {
+    teardown_key: ResidentTeardownKey,
+    page: vm::ResidentPageId,
+    resolved: vm::ResolvedResidentPage,
+    backing_operation: u64,
+    hivebase_workspace: WorkspaceResourceIdentity,
+    boot_identity: Option<BootResidentPageIdentity>,
+    content_operation: u64,
+    content_digest: [u8; 32],
+    seal_epoch: u64,
+    claims: ResidentPageClaims,
+    disposition: ResidentDetachDispositionKind,
+    detached_attachment_count: usize,
+    remaining_attachment_count: usize,
+    attachments_before_detach: [Option<ResidentAttachment>; ATTACHMENTS],
+}
+
+impl<const ATTACHMENTS: usize> ResidentDetachFact<ATTACHMENTS> {
+    pub(crate) const fn teardown_key(self) -> ResidentTeardownKey {
+        self.teardown_key
+    }
+
+    pub(crate) const fn page(self) -> vm::ResidentPageId {
+        self.page
+    }
+
+    pub(crate) const fn resolved(self) -> vm::ResolvedResidentPage {
+        self.resolved
+    }
+
+    pub(crate) const fn backing_operation(self) -> u64 {
+        self.backing_operation
+    }
+
+    pub(crate) const fn hivebase_workspace(self) -> WorkspaceResourceIdentity {
+        self.hivebase_workspace
+    }
+
+    pub(crate) const fn boot_identity(self) -> Option<BootResidentPageIdentity> {
+        self.boot_identity
+    }
+
+    pub(crate) const fn content_operation(self) -> u64 {
+        self.content_operation
+    }
+
+    pub(crate) const fn content_digest(self) -> [u8; 32] {
+        self.content_digest
+    }
+
+    pub(crate) const fn seal_epoch(self) -> u64 {
+        self.seal_epoch
+    }
+
+    pub(crate) const fn claims(self) -> ResidentPageClaims {
+        self.claims
+    }
+
+    pub(crate) const fn disposition(self) -> ResidentDetachDispositionKind {
+        self.disposition
+    }
+
+    pub(crate) const fn detached_attachment_count(self) -> usize {
+        self.detached_attachment_count
+    }
+
+    pub(crate) const fn remaining_attachment_count(self) -> usize {
+        self.remaining_attachment_count
+    }
+
+    pub(crate) const fn attachments_before_detach(
+        self,
+    ) -> [Option<ResidentAttachment>; ATTACHMENTS] {
+        self.attachments_before_detach
+    }
+
+    pub(crate) fn detached_attachments(self) -> [Option<ResidentAttachment>; ATTACHMENTS] {
+        Self::filter_attachments(
+            &self.attachments_before_detach,
+            self.teardown_key.address_space(),
+            true,
+        )
+        .1
+    }
+
+    pub(crate) fn remaining_attachments(self) -> [Option<ResidentAttachment>; ATTACHMENTS] {
+        Self::filter_attachments(
+            &self.attachments_before_detach,
+            self.teardown_key.address_space(),
+            false,
+        )
+        .1
+    }
+
+    fn filter_attachments(
+        attachments: &[Option<ResidentAttachment>; ATTACHMENTS],
+        address_space: AddressSpaceId,
+        matched_address_space: bool,
+    ) -> (usize, [Option<ResidentAttachment>; ATTACHMENTS]) {
+        let mut filtered = [None; ATTACHMENTS];
+        let mut count = 0usize;
+        for attachment in attachments.iter().flatten().copied() {
+            if (attachment.address_space == address_space) != matched_address_space {
+                continue;
+            }
+            filtered[count] = Some(attachment);
+            count += 1;
+        }
+        (count, filtered)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ResidentPageSlot<const ATTACHMENTS: usize> {
     Vacant {
@@ -1120,6 +1286,9 @@ enum ResidentPageSlot<const ATTACHMENTS: usize> {
         bulk_custody: Option<ResidentBulkCustody>,
         private_owner: Option<AddressSpaceId>,
         attachments: [Option<ResidentAttachment>; ATTACHMENTS],
+    },
+    Detached {
+        fact: ResidentDetachFact<ATTACHMENTS>,
     },
     /// generation 已耗尽的槽永不复用，避免回绕后旧 identity 重新变为有效。
     Retired,
@@ -1459,7 +1628,20 @@ pub struct PreparedResidentRecycle {
     generation: u32,
     page: vm::ResidentPageId,
     backing_operation: u64,
+    teardown_key: Option<ResidentTeardownKey>,
     next_generation: Option<u32>,
+}
+
+#[must_use = "a prepared resident detach must commit exactly once under the same outer gate"]
+pub(crate) struct PreparedResidentDetach<const ATTACHMENTS: usize> {
+    page_slot: usize,
+    fact: ResidentDetachFact<ATTACHMENTS>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResidentDetachOutcome<const ATTACHMENTS: usize> {
+    RequiresScrub(ResidentDetachFact<ATTACHMENTS>),
+    RetainedSharedCandidate(ResidentDetachFact<ATTACHMENTS>),
 }
 
 #[derive(Clone, Copy)]
@@ -2757,6 +2939,375 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         *install_prepared = false;
     }
 
+    fn canonicalize_attachment_set(
+        attachments: &[Option<ResidentAttachment>; ATTACHMENTS],
+    ) -> Result<(usize, [Option<ResidentAttachment>; ATTACHMENTS]), KernelStatus> {
+        let mut canonical: [Option<ResidentAttachment>; ATTACHMENTS] = [None; ATTACHMENTS];
+        let mut count = 0usize;
+        for attachment in attachments.iter().flatten().copied() {
+            if attachment.gva & (vm::PAGE_SIZE - 1) != 0 {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let mut insert = count;
+            while insert > 0 {
+                let prev = canonical[insert - 1].expect("canonical prefix is dense");
+                let prev_key = (
+                    prev.address_space.slot,
+                    prev.address_space.generation,
+                    prev.gva,
+                    prev.mapping.raw(),
+                    prev.mapping_epoch,
+                );
+                let next_key = (
+                    attachment.address_space.slot,
+                    attachment.address_space.generation,
+                    attachment.gva,
+                    attachment.mapping.raw(),
+                    attachment.mapping_epoch,
+                );
+                if prev.address_space == attachment.address_space && prev.gva == attachment.gva {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                if prev_key <= next_key {
+                    break;
+                }
+                canonical[insert] = Some(prev);
+                insert -= 1;
+            }
+            canonical[insert] = Some(attachment);
+            count += 1;
+        }
+        Ok((count, canonical))
+    }
+
+    pub(crate) fn prepare_address_space_detach(
+        &self,
+        page: vm::ResidentPageId,
+        teardown_key: ResidentTeardownKey,
+    ) -> Result<
+        (
+            PreparedResidentDetach<ATTACHMENTS>,
+            ResidentDetachFact<ATTACHMENTS>,
+        ),
+        KernelStatus,
+    > {
+        let page_slot = page.slot_for_authority() as usize;
+        let Some(ResidentPageSlot::Live {
+            generation,
+            claims,
+            resolved,
+            backing_operation,
+            hivebase_workspace,
+            boot_identity,
+            content_operation,
+            content_digest,
+            seal_epoch,
+            install_prepared,
+            dma_pin_prepared,
+            dma_pin,
+            bulk_custody,
+            private_owner,
+            attachments,
+            ..
+        }) = self.pages.get(page_slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if *generation != page.generation_for_authority() {
+            return Err(KernelStatus::StaleHandle);
+        }
+        if *install_prepared
+            || dma_pin_prepared.is_some()
+            || dma_pin.is_some()
+            || bulk_custody.is_some()
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let (attachment_count_before_detach, attachments_before_detach) =
+            Self::canonicalize_attachment_set(attachments)?;
+        if claims.share == PageShareMode::WriteTransferred && attachment_count_before_detach != 1 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let (detached_attachment_count, _) = ResidentDetachFact::filter_attachments(
+            &attachments_before_detach,
+            teardown_key.address_space(),
+            true,
+        );
+        if detached_attachment_count == 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let (remaining_attachment_count, _) = ResidentDetachFact::filter_attachments(
+            &attachments_before_detach,
+            teardown_key.address_space(),
+            false,
+        );
+        let disposition = if remaining_attachment_count == 0 {
+            ResidentDetachDispositionKind::RequiresScrub
+        } else if claims.share == PageShareMode::ReadBorrowed && private_owner.is_none() {
+            ResidentDetachDispositionKind::RetainedSharedCandidate
+        } else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        let fact = ResidentDetachFact {
+            teardown_key,
+            page,
+            resolved: *resolved,
+            backing_operation: *backing_operation,
+            hivebase_workspace: *hivebase_workspace,
+            boot_identity: *boot_identity,
+            content_operation: *content_operation,
+            content_digest: *content_digest,
+            seal_epoch: *seal_epoch,
+            claims: *claims,
+            disposition,
+            detached_attachment_count,
+            remaining_attachment_count,
+            attachments_before_detach,
+        };
+        let prepared = PreparedResidentDetach { page_slot, fact };
+        Ok((prepared, fact))
+    }
+
+    fn validate_prepared_address_space_detach(
+        &self,
+        prepared: &PreparedResidentDetach<ATTACHMENTS>,
+    ) -> Result<(), KernelStatus> {
+        let Some(ResidentPageSlot::Live {
+            generation,
+            claims,
+            resolved,
+            backing_operation,
+            hivebase_workspace,
+            boot_identity,
+            content_operation,
+            content_digest,
+            seal_epoch,
+            install_prepared,
+            dma_pin_prepared,
+            dma_pin,
+            bulk_custody,
+            private_owner,
+            attachments,
+            ..
+        }) = self.pages.get(prepared.page_slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if prepared.fact.page()
+            != vm::ResidentPageId::new(prepared.page_slot as u32, *generation)
+                .expect("live prepared detach generation stays non-zero")
+            || *resolved != prepared.fact.resolved()
+            || *backing_operation != prepared.fact.backing_operation()
+            || *hivebase_workspace != prepared.fact.hivebase_workspace()
+            || *boot_identity != prepared.fact.boot_identity()
+            || *content_operation != prepared.fact.content_operation()
+            || *content_digest != prepared.fact.content_digest()
+            || *seal_epoch != prepared.fact.seal_epoch()
+            || *claims != prepared.fact.claims()
+            || *install_prepared
+            || dma_pin_prepared.is_some()
+            || dma_pin.is_some()
+            || bulk_custody.is_some()
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let (attachment_count_before_detach, attachments_before_detach) =
+            Self::canonicalize_attachment_set(attachments)?;
+        if claims.share == PageShareMode::WriteTransferred && attachment_count_before_detach != 1 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let (detached_count, _) = ResidentDetachFact::filter_attachments(
+            &attachments_before_detach,
+            prepared.fact.teardown_key().address_space(),
+            true,
+        );
+        if detached_count == 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let (remaining_count, _) = ResidentDetachFact::filter_attachments(
+            &attachments_before_detach,
+            prepared.fact.teardown_key().address_space(),
+            false,
+        );
+        let expected = ResidentDetachFact {
+            teardown_key: prepared.fact.teardown_key(),
+            page: prepared.fact.page(),
+            resolved: *resolved,
+            backing_operation: *backing_operation,
+            hivebase_workspace: *hivebase_workspace,
+            boot_identity: *boot_identity,
+            content_operation: *content_operation,
+            content_digest: *content_digest,
+            seal_epoch: *seal_epoch,
+            claims: *claims,
+            disposition: if remaining_count == 0 {
+                ResidentDetachDispositionKind::RequiresScrub
+            } else if claims.share == PageShareMode::ReadBorrowed && private_owner.is_none() {
+                ResidentDetachDispositionKind::RetainedSharedCandidate
+            } else {
+                return Err(KernelStatus::OperationDenied);
+            },
+            detached_attachment_count: detached_count,
+            remaining_attachment_count: remaining_count,
+            attachments_before_detach,
+        };
+        if attachment_count_before_detach
+            != prepared.fact.detached_attachment_count()
+                + prepared.fact.remaining_attachment_count()
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if expected != prepared.fact {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn commit_address_space_detach(
+        &mut self,
+        prepared: PreparedResidentDetach<ATTACHMENTS>,
+    ) -> ResidentDetachOutcome<ATTACHMENTS> {
+        self.validate_prepared_address_space_detach(&prepared)
+            .expect("address-space detach commit requires an exact prepared token");
+        let slot = self.pages[prepared.page_slot];
+        let ResidentPageSlot::Live {
+            generation,
+            authorization_epoch,
+            claims,
+            resolved,
+            backing_operation,
+            hivebase_workspace,
+            boot_identity,
+            content_operation,
+            content_digest,
+            seal_epoch,
+            install_prepared,
+            dma_pin_prepared,
+            dma_pin,
+            bulk_custody,
+            private_owner,
+            attachments,
+        } = slot
+        else {
+            unreachable!("address-space detach commit requires its exact live page")
+        };
+        assert_eq!(generation, prepared.fact.page().generation_for_authority());
+        assert_eq!(resolved, prepared.fact.resolved());
+        assert_eq!(backing_operation, prepared.fact.backing_operation());
+        assert_eq!(hivebase_workspace, prepared.fact.hivebase_workspace());
+        assert_eq!(boot_identity, prepared.fact.boot_identity());
+        assert_eq!(content_operation, prepared.fact.content_operation());
+        assert_eq!(content_digest, prepared.fact.content_digest());
+        assert_eq!(seal_epoch, prepared.fact.seal_epoch());
+        assert_eq!(claims, prepared.fact.claims());
+        assert!(!install_prepared);
+        assert!(dma_pin_prepared.is_none());
+        assert!(dma_pin.is_none());
+        assert!(bulk_custody.is_none());
+        let (attachment_count_before_detach, attachments_before_detach) =
+            Self::canonicalize_attachment_set(&attachments)
+                .expect("detach preflight fixed a canonical attachment set");
+        assert_eq!(
+            attachments_before_detach,
+            prepared.fact.attachments_before_detach()
+        );
+        if claims.share == PageShareMode::WriteTransferred {
+            assert_eq!(attachment_count_before_detach, 1);
+        }
+        let (prepared_count, canonical_target) = ResidentDetachFact::filter_attachments(
+            &attachments_before_detach,
+            prepared.fact.teardown_key().address_space(),
+            true,
+        );
+        assert_eq!(prepared_count, prepared.fact.detached_attachment_count());
+        assert_eq!(canonical_target, prepared.fact.detached_attachments());
+        let mut next_attachments = attachments;
+        for slot in &mut next_attachments {
+            if slot.is_some_and(|attachment| {
+                attachment.address_space == prepared.fact.teardown_key().address_space()
+            }) {
+                *slot = None;
+            }
+        }
+        let (remaining_count, canonical_remaining) = ResidentDetachFact::filter_attachments(
+            &attachments_before_detach,
+            prepared.fact.teardown_key().address_space(),
+            false,
+        );
+        assert_eq!(remaining_count, prepared.fact.remaining_attachment_count());
+        assert_eq!(canonical_remaining, prepared.fact.remaining_attachments());
+        match prepared.fact.disposition() {
+            ResidentDetachDispositionKind::RequiresScrub => {
+                assert_eq!(remaining_count, 0);
+                self.pages[prepared.page_slot] = ResidentPageSlot::Detached {
+                    fact: prepared.fact,
+                };
+                ResidentDetachOutcome::RequiresScrub(prepared.fact)
+            }
+            ResidentDetachDispositionKind::RetainedSharedCandidate => {
+                assert!(remaining_count > 0);
+                assert_eq!(claims.share, PageShareMode::ReadBorrowed);
+                assert!(private_owner.is_none());
+                self.pages[prepared.page_slot] = ResidentPageSlot::Live {
+                    generation,
+                    authorization_epoch,
+                    claims,
+                    resolved,
+                    backing_operation,
+                    hivebase_workspace: prepared.fact.hivebase_workspace(),
+                    boot_identity: prepared.fact.boot_identity(),
+                    content_operation: prepared.fact.content_operation(),
+                    content_digest: prepared.fact.content_digest(),
+                    seal_epoch: prepared.fact.seal_epoch(),
+                    install_prepared,
+                    dma_pin_prepared,
+                    dma_pin,
+                    bulk_custody,
+                    private_owner,
+                    attachments: next_attachments,
+                };
+                ResidentDetachOutcome::RetainedSharedCandidate(prepared.fact)
+            }
+        }
+    }
+
+    pub(crate) fn detached_scrub_request(
+        &self,
+        teardown_key: ResidentTeardownKey,
+        page: vm::ResidentPageId,
+    ) -> Result<ResidentScrubRequest, KernelStatus> {
+        let page_slot = page.slot_for_authority() as usize;
+        let Some(ResidentPageSlot::Detached { fact }) = self.pages.get(page_slot) else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if fact.page() != page
+            || fact.teardown_key() != teardown_key
+            || fact.disposition() != ResidentDetachDispositionKind::RequiresScrub
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        ResidentScrubRequest::new(page, fact.backing_operation())
+            .ok_or(KernelStatus::OperationDenied)
+    }
+
+    pub(crate) fn detached_fact(
+        &self,
+        teardown_key: ResidentTeardownKey,
+        page: vm::ResidentPageId,
+    ) -> Result<ResidentDetachFact<ATTACHMENTS>, KernelStatus> {
+        let page_slot = page.slot_for_authority() as usize;
+        let Some(ResidentPageSlot::Detached { fact }) = self.pages.get(page_slot) else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if fact.page() != page
+            || fact.teardown_key() != teardown_key
+            || fact.disposition() != ResidentDetachDispositionKind::RequiresScrub
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(*fact)
+    }
+
     pub fn prepare_release(
         &self,
         page: vm::ResidentPageId,
@@ -3597,7 +4148,37 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             generation: *generation,
             page,
             backing_operation: *backing_operation,
+            teardown_key: None,
             next_generation: generation.checked_add(1),
+        })
+    }
+
+    pub(crate) fn prepare_detached_recycle(
+        &self,
+        teardown_key: ResidentTeardownKey,
+        page: vm::ResidentPageId,
+        scrubbed: &ScrubbedResidentReceipt,
+    ) -> Result<PreparedResidentRecycle, KernelStatus> {
+        let page_slot = page.slot_for_authority() as usize;
+        let Some(ResidentPageSlot::Detached { fact }) = self.pages.get(page_slot) else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if fact.page() != page
+            || fact.teardown_key() != teardown_key
+            || fact.disposition() != ResidentDetachDispositionKind::RequiresScrub
+            || fact.remaining_attachment_count() != 0
+            || scrubbed.page != page
+            || scrubbed.backing_operation != fact.backing_operation()
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedResidentRecycle {
+            page_slot,
+            generation: page.generation_for_authority(),
+            page,
+            backing_operation: fact.backing_operation(),
+            teardown_key: Some(teardown_key),
+            next_generation: page.generation_for_authority().checked_add(1),
         })
     }
 
@@ -3608,26 +4189,46 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         prepared: PreparedResidentRecycle,
         scrubbed: ScrubbedResidentReceipt,
     ) {
-        let ResidentPageSlot::Live {
-            generation,
-            backing_operation,
-            dma_pin_prepared,
-            dma_pin,
-            bulk_custody,
-            attachments,
-            ..
-        } = &self.pages[prepared.page_slot]
-        else {
-            unreachable!("recycle preflight fixed a live resident page")
-        };
-        assert_eq!(*generation, prepared.generation);
-        assert_eq!(*backing_operation, prepared.backing_operation);
-        assert_eq!(scrubbed.page, prepared.page);
-        assert_eq!(scrubbed.backing_operation, prepared.backing_operation);
-        assert!(dma_pin_prepared.is_none());
-        assert!(dma_pin.is_none());
-        assert!(bulk_custody.is_none());
-        assert!(attachments.iter().all(Option::is_none));
+        match (prepared.teardown_key, &self.pages[prepared.page_slot]) {
+            (
+                None,
+                ResidentPageSlot::Live {
+                    generation,
+                    backing_operation,
+                    dma_pin_prepared,
+                    dma_pin,
+                    bulk_custody,
+                    attachments,
+                    ..
+                },
+            ) => {
+                assert_eq!(*generation, prepared.generation);
+                assert_eq!(*backing_operation, prepared.backing_operation);
+                assert_eq!(scrubbed.page, prepared.page);
+                assert_eq!(scrubbed.backing_operation, prepared.backing_operation);
+                assert!(dma_pin_prepared.is_none());
+                assert!(dma_pin.is_none());
+                assert!(bulk_custody.is_none());
+                assert!(attachments.iter().all(Option::is_none));
+            }
+            (Some(teardown_key), ResidentPageSlot::Detached { fact }) => {
+                assert_eq!(fact.page(), prepared.page);
+                assert_eq!(fact.page().generation_for_authority(), prepared.generation);
+                assert_eq!(fact.backing_operation(), prepared.backing_operation);
+                assert_eq!(fact.teardown_key(), teardown_key);
+                assert_eq!(
+                    fact.disposition(),
+                    ResidentDetachDispositionKind::RequiresScrub
+                );
+                assert_eq!(fact.remaining_attachment_count(), 0);
+                assert_eq!(scrubbed.page, prepared.page);
+                assert_eq!(scrubbed.backing_operation, prepared.backing_operation);
+            }
+            (None, _) => unreachable!("ordinary recycle preflight fixed a live resident page"),
+            (Some(_), _) => {
+                unreachable!("detached recycle preflight fixed an exact detached resident page")
+            }
+        }
         self.pages[prepared.page_slot] = match prepared.next_generation {
             Some(next_generation) => ResidentPageSlot::Vacant { next_generation },
             None => ResidentPageSlot::Retired,
@@ -3638,6 +4239,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     fn attachment_count(&self, page: vm::ResidentPageId) -> usize {
         match self.pages[page.slot_for_authority() as usize] {
             ResidentPageSlot::Live { attachments, .. } => attachments.iter().flatten().count(),
+            ResidentPageSlot::Detached { .. } => 0,
             _ => 0,
         }
     }
@@ -3646,8 +4248,18 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     fn source(&self, page: vm::ResidentPageId) -> Option<ResidentPageSource> {
         match self.pages[page.slot_for_authority() as usize] {
             ResidentPageSlot::Live { claims, .. } => Some(claims.source),
+            ResidentPageSlot::Detached { fact } => Some(fact.claims().source),
             _ => None,
         }
+    }
+
+    #[cfg(test)]
+    fn is_detached(&self, page: vm::ResidentPageId) -> bool {
+        matches!(
+            self.pages[page.slot_for_authority() as usize],
+            ResidentPageSlot::Detached { fact }
+                if fact.page() == page
+        )
     }
 
     /// recovery snapshot 使用的 HiveBase backing operation identity；不暴露地址。
@@ -3656,6 +4268,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             ResidentPageSlot::Live {
                 backing_operation, ..
             } => Some(backing_operation),
+            ResidentPageSlot::Detached { fact } => Some(fact.backing_operation()),
             _ => None,
         }
     }
@@ -5755,6 +6368,14 @@ mod tests {
         LifecycleEpoch::new(3).unwrap()
     }
 
+    fn exit_id() -> ExitOperationId {
+        ExitOperationId::new(81).unwrap()
+    }
+
+    fn teardown_key(space: AddressSpaceId) -> ResidentTeardownKey {
+        ResidentTeardownKey::new(process_ref(), exit_id(), epoch(), space).unwrap()
+    }
+
     fn bind(authority: &mut FaultAuthority, thread: ThreadKey) {
         authority
             .bind_thread(thread, process_ref(), epoch(), space_id(), origin())
@@ -5892,6 +6513,40 @@ mod tests {
         }
     }
 
+    fn mapping_record(
+        view: KernelMappingView,
+        mapping: u64,
+        generation: u32,
+        base: u64,
+        size: u64,
+        perms: MappingViewPerms,
+        population: crate::lifecycle::MappingPopulation,
+    ) -> MappingRecord {
+        MappingRecord {
+            id: MappingId::new(mapping).unwrap(),
+            generation,
+            binding: crate::lifecycle::MappingObjectBinding {
+                object: view.object,
+                object_page_base: view.object_page_base,
+                kind: view.kind,
+                share: view.share,
+                security_scope: view.security_scope,
+                workspace: view.workspace,
+            },
+            charge_owner: view.charge_owner,
+            read: perms.read,
+            write: perms.write,
+            execute: perms.execute,
+            content_sealed: view.content_sealed,
+            base,
+            size,
+            population,
+            alignment: PAGE,
+            guard_low_size: 0,
+            guard_high_size: 0,
+        }
+    }
+
     fn bulk_record(
         view: KernelMappingView,
         mapping: u64,
@@ -5954,6 +6609,56 @@ mod tests {
             .unwrap();
         pages.commit_fault_install(prepared);
         (pages, resolved, owner_record)
+    }
+
+    fn detached_private_page() -> (
+        ResidentPageAuthority<1, 3>,
+        vm::ResolvedResidentPage,
+        ResidentTeardownKey,
+    ) {
+        let mut pages = ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let view = stack_view();
+        let receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_2000_0000,
+            ResidentPageSource::FreshExclusiveUninitialized,
+            73,
+        )
+        .unwrap();
+        let (resolved, _) = pages
+            .register_backing(
+                receipt,
+                view.object,
+                view.object_page_base,
+                view.share,
+                view.security_scope,
+            )
+            .unwrap();
+        let record = mapping_record(
+            view,
+            710,
+            4,
+            STACK_BASE,
+            PAGE,
+            view.max_perms,
+            crate::lifecycle::MappingPopulation::DownwardStack {
+                committed_size: PAGE,
+            },
+        );
+        let prepared = pages
+            .prepare_initial_install(resolved, space_id(), record, record.base)
+            .unwrap();
+        pages.commit_fault_install(prepared);
+        let key = teardown_key(space_id());
+        let (prepared, _) = pages
+            .prepare_address_space_detach(resolved.resident_id(), key)
+            .unwrap();
+        assert!(matches!(
+            pages.commit_address_space_detach(prepared),
+            ResidentDetachOutcome::RequiresScrub(_)
+        ));
+        (pages, resolved, key)
     }
 
     #[test]
@@ -6664,6 +7369,622 @@ mod tests {
             ),
             Err(KernelStatus::OperationDenied)
         ));
+    }
+
+    #[test]
+    fn d130_detach_prepares_same_address_space_aliases_once() {
+        let mut pages: ResidentPageAuthority<1, 3> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let view = stack_view();
+        let receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_3000_0000,
+            ResidentPageSource::FreshExclusiveUninitialized,
+            81,
+        )
+        .unwrap();
+        let (resolved, _) = pages
+            .register_backing(
+                receipt,
+                view.object,
+                view.object_page_base,
+                view.share,
+                view.security_scope,
+            )
+            .unwrap();
+        let page = resolved.resident_id();
+        let primary = mapping_record(
+            view,
+            720,
+            5,
+            STACK_BASE,
+            PAGE,
+            view.max_perms,
+            crate::lifecycle::MappingPopulation::DownwardStack {
+                committed_size: PAGE,
+            },
+        );
+        let alias = mapping_record(
+            view,
+            721,
+            6,
+            STACK_BASE + 2 * PAGE,
+            PAGE,
+            view.max_perms,
+            crate::lifecycle::MappingPopulation::FullyMapped,
+        );
+        let prepared = pages
+            .prepare_initial_install(resolved, space_id(), primary, primary.base)
+            .unwrap();
+        pages.commit_fault_install(prepared);
+        let prepared = pages
+            .prepare_initial_install(resolved, space_id(), alias, alias.base)
+            .unwrap();
+        pages.commit_fault_install(prepared);
+        let key = teardown_key(space_id());
+        let (prepared, fact) = pages.prepare_address_space_detach(page, key).unwrap();
+        let attachments = fact.detached_attachments();
+        assert_eq!(fact.teardown_key(), key);
+        assert_eq!(fact.teardown_key().process(), process_ref());
+        assert_eq!(fact.teardown_key().exit_operation(), exit_id());
+        assert_eq!(fact.teardown_key().lifecycle_epoch(), epoch());
+        assert_eq!(fact.resolved(), resolved);
+        assert_eq!(fact.backing_operation(), 81);
+        assert_eq!(
+            fact.hivebase_workspace(),
+            WorkspaceResourceIdentity::new(1, 1).unwrap()
+        );
+        assert_eq!(fact.boot_identity(), None);
+        assert_eq!(fact.content_operation(), 0);
+        assert_eq!(fact.content_digest(), [0; 32]);
+        assert_eq!(fact.seal_epoch(), 0);
+        assert_eq!(
+            fact.disposition(),
+            ResidentDetachDispositionKind::RequiresScrub
+        );
+        assert_eq!(fact.detached_attachment_count(), 2);
+        assert_eq!(fact.remaining_attachment_count(), 0);
+        assert_eq!(attachments[0].unwrap().gva, primary.base);
+        assert_eq!(attachments[1].unwrap().gva, alias.base);
+        assert!(attachments[2].is_none());
+        let outcome = pages.commit_address_space_detach(prepared);
+        let ResidentDetachOutcome::RequiresScrub(detached) = outcome else {
+            panic!("same-AS aliases must collapse into one detached disposition");
+        };
+        assert_eq!(detached.page(), page);
+        assert_eq!(detached.claims().share, PageShareMode::Private);
+        assert_eq!(detached.detached_attachment_count(), 2);
+        assert_eq!(detached.remaining_attachment_count(), 0);
+        assert!(pages.is_detached(page));
+        assert_eq!(pages.attachment_count(page), 0);
+        let persisted = pages.detached_fact(key, page).unwrap();
+        assert_eq!(persisted, detached);
+        assert_eq!(persisted.detached_attachments(), attachments);
+    }
+
+    #[test]
+    fn d130_zero_ref_detached_blocks_ambient_operations_until_exact_scrub() {
+        let (mut pages, resolved, key) = detached_private_page();
+        let page = resolved.resident_id();
+        assert!(pages.is_detached(page));
+        assert_eq!(
+            pages.authorize_install(page),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert!(matches!(
+            pages.prepare_dma_pin(
+                DmaPinId {
+                    slot: 0,
+                    generation: 1,
+                },
+                stack_view().object,
+                stack_view().object_page_base,
+                stack_view().workspace,
+                stack_view().security_scope,
+                stack_view().share,
+                &[resolved],
+            ),
+            Err(KernelStatus::StaleHandle)
+        ));
+        let scrubbed = ScrubbedResidentReceipt::from_hivebase(page, 73).unwrap();
+        assert!(matches!(
+            pages.prepare_recycle(page, &scrubbed),
+            Err(KernelStatus::StaleHandle)
+        ));
+        let detached = pages.detached_fact(key, page).unwrap();
+        assert_eq!(detached.page(), page);
+        assert_eq!(
+            detached.hivebase_workspace(),
+            WorkspaceResourceIdentity::new(1, 1).unwrap()
+        );
+        assert_eq!(detached.boot_identity(), None);
+        assert_eq!(detached.content_operation(), 0);
+        assert_eq!(detached.content_digest(), [0; 32]);
+        assert_eq!(detached.seal_epoch(), 0);
+        assert_eq!(detached.detached_attachment_count(), 1);
+        assert_eq!(detached.detached_attachments()[0].unwrap().gva, STACK_BASE);
+        assert_eq!(detached.remaining_attachment_count(), 0);
+        assert_eq!(
+            pages.detached_scrub_request(key, page),
+            Ok(ResidentScrubRequest::new(page, 73).unwrap())
+        );
+    }
+
+    #[test]
+    fn d130_detached_scrub_is_exact_idempotent_and_wrong_inputs_have_zero_effect() {
+        let (mut pages, resolved, key) = detached_private_page();
+        let page = resolved.resident_id();
+        let request = pages.detached_scrub_request(key, page).unwrap();
+        assert_eq!(pages.detached_scrub_request(key, page).unwrap(), request);
+        let wrong_scrub = ScrubbedResidentReceipt::from_hivebase(page, 74).unwrap();
+        assert!(matches!(
+            pages.prepare_detached_recycle(key, page, &wrong_scrub),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert!(pages.is_detached(page));
+        assert_eq!(pages.backing_operation(page), Some(73));
+        let scrubbed = ScrubbedResidentReceipt::from_hivebase(page, 73).unwrap();
+        let recycle = pages
+            .prepare_detached_recycle(key, page, &scrubbed)
+            .unwrap();
+        pages.commit_recycle(recycle, scrubbed);
+        assert!(!pages.is_detached(page));
+        assert_eq!(
+            pages.authorize_install(page),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn d130_read_borrowed_detach_retains_only_other_address_space_attachments() {
+        let mut pages: ResidentPageAuthority<1, 3> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let mut view = code_view();
+        view.share = PageShareMode::ReadBorrowed;
+        let receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_4000_0000,
+            ResidentPageSource::VerifiedImmutable,
+            82,
+        )
+        .unwrap();
+        let (resolved, handle) = pages
+            .register_backing(receipt, view.object, 0, view.share, view.security_scope)
+            .unwrap();
+        let page = resolved.resident_id();
+        let owner_request = resident_request(
+            handle,
+            view,
+            1,
+            CODE_BASE,
+            0,
+            PageMaterialization::ExistingResident,
+        );
+        let prepared = pages.prepare_fault_install(&owner_request).unwrap();
+        pages.commit_fault_install(prepared);
+        let provider_space = AddressSpaceId::new(1, 1).unwrap();
+        let mut provider_request = owner_request;
+        provider_request.resident = pages.authorize_install(page).unwrap();
+        provider_request.address_space = provider_space;
+        provider_request.mapping = MappingId::new(101).unwrap();
+        provider_request.mapping_epoch = 2;
+        provider_request.fault_page_gva = 0x5000_0000;
+        let prepared = pages.prepare_fault_install(&provider_request).unwrap();
+        pages.commit_fault_install(prepared);
+        let provider_attachment = resident_attachment(&provider_request);
+
+        let (prepared, fact) = pages
+            .prepare_address_space_detach(page, teardown_key(space_id()))
+            .unwrap();
+        let owner_attachment = resident_attachment(&owner_request);
+        assert_eq!(fact.claims().share, PageShareMode::ReadBorrowed);
+        assert_eq!(
+            fact.disposition(),
+            ResidentDetachDispositionKind::RetainedSharedCandidate
+        );
+        assert_eq!(fact.detached_attachment_count(), 1);
+        assert_eq!(fact.remaining_attachment_count(), 1);
+        assert_eq!(fact.detached_attachments()[0], Some(owner_attachment));
+        assert_eq!(fact.remaining_attachments()[0], Some(provider_attachment));
+        let outcome = pages.commit_address_space_detach(prepared);
+        let ResidentDetachOutcome::RetainedSharedCandidate(retained) = outcome else {
+            panic!("read-borrowed pages with remaining attachments must stay live");
+        };
+        assert_eq!(retained.claims().share, PageShareMode::ReadBorrowed);
+        assert_eq!(retained.detached_attachment_count(), 1);
+        assert_eq!(retained.remaining_attachment_count(), 1);
+        assert_eq!(retained.detached_attachments()[0], Some(owner_attachment));
+        assert_eq!(
+            retained.remaining_attachments()[0],
+            Some(provider_attachment)
+        );
+        assert!(matches!(
+            pages.prepare_release_at(
+                page,
+                owner_request.address_space,
+                owner_request.fault_page_gva
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+        let release = pages
+            .prepare_release_at(
+                page,
+                provider_attachment.address_space,
+                provider_attachment.gva,
+            )
+            .unwrap();
+        pages.commit_release(release);
+        assert_eq!(pages.attachment_count(page), 0);
+    }
+
+    #[test]
+    fn d130_private_and_write_transferred_remaining_attachments_are_rejected_without_effect() {
+        let (mut private_pages, resolved, owner_record) = installed_private_bulk_page();
+        let page = resolved.resident_id();
+        let owner_attachment = ResidentAttachment {
+            address_space: space_id(),
+            mapping: owner_record.id,
+            mapping_epoch: owner_record.generation,
+            gva: owner_record.base,
+            charge_owner: owner_record.charge_owner,
+        };
+        let foreign_attachment = ResidentAttachment {
+            address_space: AddressSpaceId::new(1, 1).unwrap(),
+            mapping: MappingId::new(730).unwrap(),
+            mapping_epoch: 1,
+            gva: 0x6000_0000,
+            charge_owner: owner_record.charge_owner,
+        };
+        private_pages.pages[page.slot_for_authority() as usize] =
+            match private_pages.pages[page.slot_for_authority() as usize] {
+                ResidentPageSlot::Live {
+                    generation,
+                    authorization_epoch,
+                    claims,
+                    resolved,
+                    backing_operation,
+                    hivebase_workspace,
+                    boot_identity,
+                    content_operation,
+                    content_digest,
+                    seal_epoch,
+                    install_prepared,
+                    dma_pin_prepared,
+                    dma_pin,
+                    bulk_custody,
+                    private_owner,
+                    ..
+                } => ResidentPageSlot::Live {
+                    generation,
+                    authorization_epoch,
+                    claims,
+                    resolved,
+                    backing_operation,
+                    hivebase_workspace,
+                    boot_identity,
+                    content_operation,
+                    content_digest,
+                    seal_epoch,
+                    install_prepared,
+                    dma_pin_prepared,
+                    dma_pin,
+                    bulk_custody,
+                    private_owner,
+                    attachments: [Some(owner_attachment), Some(foreign_attachment), None],
+                },
+                _ => unreachable!("fixture returns a live page"),
+            };
+        assert!(matches!(
+            private_pages.prepare_address_space_detach(page, teardown_key(space_id())),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert_eq!(private_pages.attachment_count(page), 2);
+
+        let mut write_pages: ResidentPageAuthority<1, 2> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let mut view = stack_view();
+        view.share = PageShareMode::WriteTransferred;
+        let receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_5000_0000,
+            ResidentPageSource::OwnedInitialized,
+            83,
+        )
+        .unwrap();
+        let (resolved, handle) = write_pages
+            .register_backing(
+                receipt,
+                view.object,
+                view.object_page_base,
+                view.share,
+                view.security_scope,
+            )
+            .unwrap();
+        let page = resolved.resident_id();
+        let request = resident_request(
+            handle,
+            view,
+            4,
+            STACK_BASE,
+            0,
+            PageMaterialization::ExistingResident,
+        );
+        let prepared = write_pages.prepare_fault_install(&request).unwrap();
+        write_pages.commit_fault_install(prepared);
+        let owner_attachment = resident_attachment(&request);
+        let foreign_attachment = ResidentAttachment {
+            address_space: AddressSpaceId::new(1, 1).unwrap(),
+            mapping: MappingId::new(731).unwrap(),
+            mapping_epoch: 1,
+            gva: 0x7000_0000,
+            charge_owner: request.charge_owner,
+        };
+        write_pages.pages[page.slot_for_authority() as usize] =
+            match write_pages.pages[page.slot_for_authority() as usize] {
+                ResidentPageSlot::Live {
+                    generation,
+                    authorization_epoch,
+                    claims,
+                    resolved,
+                    backing_operation,
+                    hivebase_workspace,
+                    boot_identity,
+                    content_operation,
+                    content_digest,
+                    seal_epoch,
+                    install_prepared,
+                    dma_pin_prepared,
+                    dma_pin,
+                    bulk_custody,
+                    private_owner,
+                    ..
+                } => ResidentPageSlot::Live {
+                    generation,
+                    authorization_epoch,
+                    claims,
+                    resolved,
+                    backing_operation,
+                    hivebase_workspace,
+                    boot_identity,
+                    content_operation,
+                    content_digest,
+                    seal_epoch,
+                    install_prepared,
+                    dma_pin_prepared,
+                    dma_pin,
+                    bulk_custody,
+                    private_owner,
+                    attachments: [Some(owner_attachment), Some(foreign_attachment)],
+                },
+                _ => unreachable!("write-transferred fixture must stay live"),
+            };
+        assert!(matches!(
+            write_pages.prepare_address_space_detach(page, teardown_key(space_id())),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert_eq!(write_pages.attachment_count(page), 2);
+    }
+
+    #[test]
+    fn d130_detach_rejects_install_dma_and_bulk_intermediate_states() {
+        let mut install_pages: ResidentPageAuthority<1, 1> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let view = stack_view();
+        let receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_6000_0000,
+            ResidentPageSource::FreshExclusiveUninitialized,
+            84,
+        )
+        .unwrap();
+        let (resolved, _) = install_pages
+            .register_backing(
+                receipt,
+                view.object,
+                view.object_page_base,
+                view.share,
+                view.security_scope,
+            )
+            .unwrap();
+        let record = mapping_record(
+            view,
+            740,
+            7,
+            STACK_BASE,
+            PAGE,
+            view.max_perms,
+            crate::lifecycle::MappingPopulation::DownwardStack {
+                committed_size: PAGE,
+            },
+        );
+        let prepared = install_pages
+            .prepare_initial_install(resolved, space_id(), record, record.base)
+            .unwrap();
+        assert!(matches!(
+            install_pages
+                .prepare_address_space_detach(resolved.resident_id(), teardown_key(space_id())),
+            Err(KernelStatus::OperationDenied)
+        ));
+        install_pages.abort_fault_install(prepared);
+
+        let (mut dma_pages, dma_resolved, owner_record) = installed_private_bulk_page();
+        let page = dma_resolved.resident_id();
+        let pin = DmaPinId {
+            slot: 0,
+            generation: 1,
+        };
+        let prepared_pin = dma_pages
+            .prepare_dma_pin(
+                pin,
+                owner_record.binding.object,
+                owner_record.binding.object_page_base,
+                owner_record.binding.workspace,
+                owner_record.binding.security_scope,
+                owner_record.binding.share,
+                &[dma_resolved],
+            )
+            .unwrap();
+        assert!(matches!(
+            dma_pages.prepare_address_space_detach(page, teardown_key(space_id())),
+            Err(KernelStatus::OperationDenied)
+        ));
+        dma_pages.abort_dma_pin(prepared_pin);
+        let prepared_pin = dma_pages
+            .prepare_dma_pin(
+                pin,
+                owner_record.binding.object,
+                owner_record.binding.object_page_base,
+                owner_record.binding.workspace,
+                owner_record.binding.security_scope,
+                owner_record.binding.share,
+                &[dma_resolved],
+            )
+            .unwrap();
+        dma_pages.commit_dma_pin(prepared_pin);
+        assert!(matches!(
+            dma_pages.prepare_address_space_detach(page, teardown_key(space_id())),
+            Err(KernelStatus::OperationDenied)
+        ));
+
+        let (mut bulk_pages, bulk_resolved, owner_record) = installed_private_bulk_page();
+        let provider_space = AddressSpaceId::new(1, 1).unwrap();
+        let provider_record = bulk_record(stack_view(), 741, 9, 0x5000_0000, false);
+        let prepared = bulk_pages
+            .prepare_bulk_publication(
+                bulk_resolved.resident_id(),
+                space_id(),
+                owner_record,
+                owner_record.base,
+                provider_space,
+                provider_record,
+                provider_record.base,
+                PageShareMode::ReadBorrowed,
+            )
+            .unwrap();
+        bulk_pages.commit_bulk_publication(prepared);
+        assert!(matches!(
+            bulk_pages.prepare_address_space_detach(
+                bulk_resolved.resident_id(),
+                teardown_key(space_id())
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+    }
+
+    #[test]
+    fn d130_detached_generation_max_retires_the_slot() {
+        let mut pages: ResidentPageAuthority<1, 1> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let key = teardown_key(space_id());
+        let page = vm::ResidentPageId::new(0, u32::MAX).unwrap();
+        let resolved = vm::ResolvedResidentPage::new(page, 0x0000_0002_7000_0000).unwrap();
+        pages.pages[0] = ResidentPageSlot::Detached {
+            fact: ResidentDetachFact {
+                teardown_key: key,
+                page,
+                resolved,
+                backing_operation: 85,
+                hivebase_workspace: WorkspaceResourceIdentity::new(1, 1).unwrap(),
+                boot_identity: None,
+                content_operation: 0,
+                content_digest: [0; 32],
+                seal_epoch: 0,
+                claims: ResidentPageClaims {
+                    object: stack_view().object,
+                    object_page_index: 0,
+                    share: PageShareMode::Private,
+                    security_scope: stack_view().security_scope,
+                    workspace: stack_view().workspace,
+                    source: ResidentPageSource::OwnedInitialized,
+                },
+                disposition: ResidentDetachDispositionKind::RequiresScrub,
+                detached_attachment_count: 1,
+                remaining_attachment_count: 0,
+                attachments_before_detach: [Some(ResidentAttachment {
+                    address_space: space_id(),
+                    mapping: MappingId::new(752).unwrap(),
+                    mapping_epoch: 1,
+                    gva: STACK_BASE,
+                    charge_owner: charge_owner(),
+                })],
+            },
+        };
+        let scrubbed = ScrubbedResidentReceipt::from_hivebase(page, 85).unwrap();
+        let recycle = pages
+            .prepare_detached_recycle(key, page, &scrubbed)
+            .unwrap();
+        pages.commit_recycle(recycle, scrubbed);
+        assert!(matches!(pages.pages[0], ResidentPageSlot::Retired));
+    }
+
+    #[test]
+    fn d130_detach_validation_catches_token_mismatch_before_mutation() {
+        let mut pages: ResidentPageAuthority<1, 3> =
+            ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let view = stack_view();
+        let receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_8000_0000,
+            ResidentPageSource::FreshExclusiveUninitialized,
+            86,
+        )
+        .unwrap();
+        let (resolved, _) = pages
+            .register_backing(
+                receipt,
+                view.object,
+                view.object_page_base,
+                view.share,
+                view.security_scope,
+            )
+            .unwrap();
+        let page = resolved.resident_id();
+        let first = mapping_record(
+            view,
+            750,
+            8,
+            STACK_BASE,
+            PAGE,
+            view.max_perms,
+            crate::lifecycle::MappingPopulation::DownwardStack {
+                committed_size: PAGE,
+            },
+        );
+        let second = mapping_record(
+            view,
+            751,
+            9,
+            STACK_BASE + 3 * PAGE,
+            PAGE,
+            view.max_perms,
+            crate::lifecycle::MappingPopulation::FullyMapped,
+        );
+        let prepared = pages
+            .prepare_initial_install(resolved, space_id(), first, first.base)
+            .unwrap();
+        pages.commit_fault_install(prepared);
+        let prepared = pages
+            .prepare_initial_install(resolved, space_id(), second, second.base)
+            .unwrap();
+        pages.commit_fault_install(prepared);
+        let (mut prepared, _) = pages
+            .prepare_address_space_detach(page, teardown_key(space_id()))
+            .unwrap();
+        prepared.fact = ResidentDetachFact {
+            backing_operation: prepared.fact.backing_operation() + 1,
+            ..prepared.fact
+        };
+        assert_eq!(
+            pages.validate_prepared_address_space_detach(&prepared),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(pages.attachment_count(page), 2);
+        assert!(!pages.is_detached(page));
     }
 
     fn dispatched_code(authority: &mut FaultAuthority, thread: ThreadKey) -> FaultContext {
