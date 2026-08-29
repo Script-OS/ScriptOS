@@ -3731,6 +3731,17 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   单feature shared 180项通过；formal ABI门通过（shared 206、packaging 33、runtime-native 3、system-services 22、
   kernel 475，debt未增长）；raw-store SYSTEM revision为
   `b044f7bdfbc64c3c22046901aba3518c039b81ef178ff18f74390b176522d647`、image为581632 bytes、mapping为`3,4`。
+- **Progress（2026-08-29，raw-store production ObjectPut staging mapping）**：当前四个boot-sealed base domain各取得
+  一枚64页slot，正式root因此只保留exact 256页/1 MiB staging，而不按通用16-domain上限预留4 MiB；每slot页数
+  与总页数都进入ReadyContract。raw-store package强制第三条独立`ZeroedPrivate RW+NX` mapping与两条一页bulk
+  mapping共同出现，缺失、别名或大小漂移均拒绝；staging不属于MM bulk/DMA profile，也不产生新Handle。linker以
+  exact `NOLOAD`段保留这片空间，root用RISC-V PC-relative `lla`取得PIE-relative地址，避免`#[used]`引入GNU
+  retain OSABI，也避免默认可见extern经GOT取得未重定位link address。BootSession第二次Flush与promotion完成后，
+  root才以唯一可变页slice、mounted store id和canonical domain bindings构造arena/table；receive loop闭合前仍返回
+  `ServiceUnavailable`，不冒充Ready。formal ABI门通过（shared 206、packaging 33、runtime-native 3、
+  system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
+  `51788c1ef406fa06f87ba13962950f5f68ccb0795c51df513e1c12c86b97d82d`、plan为640 bytes、image为
+  581632 bytes、bulk mapping为`3,4`、staging mapping为`5`。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

@@ -48,11 +48,11 @@ use crate::raw_store::{
 #[cfg(feature = "boot-handoff")]
 use crate::raw_store_service::{
     raw_store_boot_domain_bindings_are_canonical, RawStoreBootDomainBinding,
-    RAW_STORE_REF_OBSERVATION_BYTES, RAW_STORE_SERVICE_INTERFACE_ID,
-    RAW_STORE_SERVICE_INTERFACE_REVISION, RAW_STORE_SERVICE_MAX_CHUNK_BYTES,
-    RAW_STORE_SERVICE_MAX_OBJECT_BYTES, RAW_STORE_SERVICE_OPERATIONS,
-    RAW_STORE_SERVICE_OPERATION_SET_ID, RAW_STORE_SERVICE_REPLY_SCHEMA_REVISION,
-    RAW_STORE_SESSION_OBSERVATION_BYTES,
+    RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT, RAW_STORE_REF_OBSERVATION_BYTES,
+    RAW_STORE_SERVICE_INTERFACE_ID, RAW_STORE_SERVICE_INTERFACE_REVISION,
+    RAW_STORE_SERVICE_MAX_CHUNK_BYTES, RAW_STORE_SERVICE_MAX_OBJECT_BYTES,
+    RAW_STORE_SERVICE_OPERATIONS, RAW_STORE_SERVICE_OPERATION_SET_ID,
+    RAW_STORE_SERVICE_REPLY_SCHEMA_REVISION, RAW_STORE_SESSION_OBSERVATION_BYTES,
 };
 #[cfg(feature = "boot-handoff")]
 use crate::{
@@ -116,6 +116,27 @@ pub const C3_RAW_STORE_BOOT_DOMAIN_BINDINGS: [RawStoreBootDomainBinding; 4] = [
         domain: RAW_STORE_ASSEMBLER_DOMAIN_ID,
     },
 ];
+
+/// Exact provider-private ObjectPut staging shape for the current raw-store root package.
+/// One slot belongs to each boot-sealed base domain; these pages are not caller Buffers and are
+/// never published through SYSTEM MM.
+#[cfg(feature = "boot-handoff")]
+pub const C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT: usize =
+    C3_RAW_STORE_BOOT_DOMAIN_BINDINGS.len();
+#[cfg(feature = "boot-handoff")]
+pub const C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT: u32 =
+    (C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT * RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT)
+        as u32;
+
+#[cfg(feature = "boot-handoff")]
+const _: () = assert!(
+    C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT > 0
+        && C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT
+            <= crate::raw_store_service::RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS
+        && C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT as usize
+            == C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT
+                * RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT
+);
 
 #[cfg(feature = "boot-handoff")]
 const fn raw_store_domain(raw: u64) -> RawStoreDomainId {
@@ -801,6 +822,8 @@ pub fn raw_store_ready_contract_digest() -> [u8; 32] {
     }
     hasher.update(&RAW_STORE_SERVICE_MAX_OBJECT_BYTES.to_le_bytes());
     hasher.update(&RAW_STORE_SERVICE_MAX_CHUNK_BYTES.to_le_bytes());
+    hasher.update(&(RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT as u64).to_le_bytes());
+    hasher.update(&C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT.to_le_bytes());
     hasher.update(&RAW_STORE_SERVICE_PROVIDER_RIGHTS.to_le_bytes());
     hasher.update(&RAW_STORE_RECEIVE_WINDOW_TICKS.to_le_bytes());
     hasher.update(&BLOCK_SERVICE_INTERFACE_ID[0].to_le_bytes());
@@ -1046,6 +1069,8 @@ mod tests {
                     .map(|binding| (binding.root_role_id, binding.domain.raw())),
                 [(7, 1), (8, 2), (9, 3), (10, 4)]
             );
+            assert_eq!(C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT, 4);
+            assert_eq!(C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT, 256);
         }
         assert_eq!(RAW_STORE_BLOCK_READ_PROFILE_KEY.raw(), 1);
         assert_eq!(RAW_STORE_BLOCK_WRITE_PROFILE_KEY.raw(), 2);

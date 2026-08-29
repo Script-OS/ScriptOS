@@ -315,11 +315,14 @@ typed decode/commit路径；commit helper再次核对原request本身canonical�
 两个不同bulk profile：profile 1把block-read mapping以`WriteTransferred`交给block provider，profile 2把
 block-write mapping以`ReadBorrowed`交给provider；两者都绑定slot 3的exact block client且各为一页。profile
 helper本身不构造Buffer或选择mapping，只有后续root ELF producer证明两个不同的完整`ZeroedPrivate RW+NX`
-mapping后，完整BootServiceSet policy才能接纳它们。正式producer只接受
-`__scriptos_raw_store_read_buffer_start`与`__scriptos_raw_store_write_buffer_start`两个唯一absolute symbol，
-并要求它们分别命中不同的exact一页zero-file-byte load mapping；driver DMA marker、单一合并mapping、普通
-BSS别名和额外文件内容全部不能替代。`raw-store-v1` Native package及其detached provenance已进入formal ABI
-门，package chain已经证明真实双mapping。正式entry现按以下fail-before-Ready顺序执行受权bootstrap：
+mapping后，完整BootServiceSet policy才能接纳它们。ObjectPut staging另占一条provider-private
+`ZeroedPrivate RW+NX` mapping；它不投影到其他地址空间，不属于machine bulk/DMA profile，也不产生第三枚
+Buffer、Endpoint或Device authority。正式producer只接受三个互异的唯一global absolute symbol：
+`__scriptos_raw_store_read_buffer_start`、`__scriptos_raw_store_write_buffer_start`与
+`__scriptos_raw_store_staging_start`；前两者必须分别命中不同的exact一页zero-file-byte load mapping，第三者
+必须命中exact 256页zero-file-byte load mapping。driver DMA marker、映射别名、普通BSS别名和额外文件内容
+全部不能替代。`raw-store-v1` Native package及其detached provenance已进入formal ABI门，package chain已经
+联合证明两条bulk mapping与一条staging mapping。正式entry现按以下fail-before-Ready顺序执行受权bootstrap：
 
 1. 校验EntryContract并读取BootMonotonic；
 2. 以不同的nonzero request id和profile key向SYSTEM MM申请read/write Buffer；Pending、调用deadline与
@@ -329,9 +332,11 @@ BSS别名和额外文件内容全部不能替代。`raw-store-v1` Native package
 4. 通过slot 3的exact block Endpoint发起无descriptor/attachment的`DescribeNamespace`，只接受typed
    success，并用`RawStoreGeometry`执行块大小、checked容量乘法与16 MiB最小容量门。
 
-两枚映射符号保持ELF-local，linker只发布用于offline producer的absolute start/end marker，因而真实调用
-代码不会为Buffer地址引入GOT或runtime relocation；formal ABI门同时检查System V OSABI、PIE、零重定位、
-双mapping与package重建。bootstrap之后，正式entry以live geometry把每个4 KiB绝对offset checked换算为
+两枚Buffer Rust对象保持ELF-local，linker只发布用于offline producer的absolute start/end marker。staging
+则直接由linker保留为exact 1 MiB `NOLOAD`段，不用可能被DCE移除或以`SHF_GNU_RETAIN`改变OSABI的1 MiB
+Rust静态对象；root用RISC-V PC-relative `lla`取得其PIE-relative起址，禁止默认可见extern经GOT装入未重定位
+link address。formal ABI门同时检查System V OSABI、PIE、零重定位、三条映射与package重建。bootstrap之后，
+正式entry以live geometry把每个4 KiB绝对offset checked换算为
 logical LBA与block count，用read Buffer的canonical Borrow descriptor逐页执行block `Read`。每次页面只有在
 Invocation terminal、typed scalar-free Success、TakeResult和Close全部完成、`WriteTransferred` custody回到
 owner后才可观察；timeout/cancel/QueueExhausted只可在归还后重试同一只读页。Anchor A/B先分别复制到独立
@@ -486,6 +491,14 @@ domain，service owner为每个已发布domain固定一枚256 KiB slot，未绑�
 即使domain数值相同也不能进入该owner。domain只能占用自己的slot，所以一个不结束的上传最多阻塞自身，不得
 耗尽其他domain的stream capacity。slot metadata与payload arena分别由一个不可复制owner联合管理；RawHandle、
 caller GVA、workspace id和Buffer attachment均不得存入跨调用状态。
+
+当前C3 generation只发布四个boot-sealed base domain：Package、Identity、Credential与bootstrap assembler；
+因此正式raw-store root只保留四枚slot，每枚64页，共256页/1 MiB。通用上限16不意味着当前root预留4 MiB；
+domain集合或slot数变化必须生成新的machine generation。ReadyContract同时绑定每slot 64页和总计256页，
+package producer要求mapping index 5恰为该256页private staging；mapping index 3/4仍只是经MM取得的两枚一页
+bulk Buffer。root只在BootSession第二次Flush与generation promotion完成后，才从受证明的唯一可变页slice构造
+arena和stream table，并绑定mounted store id及上述canonical domain集合。当前生产entry仍在owner skeleton之后
+返回`ServiceUnavailable`；receive loop尚未闭合前不得发布Ready。
 
 slot只允许`Empty -> Staging -> CommitPrepared -> DurableReplay`。Begin必须先经current Receipt high-water
 分类：Fresh才可把exact typed intent装入Empty或替换已经被更高operation覆盖的DurableReplay；同intent重试只

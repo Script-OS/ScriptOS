@@ -59,12 +59,14 @@ use shared::{
         RAW_STORE_PAGE_BYTES, RAW_STORE_RESERVED_PREFIX_OFFSET, RAW_STORE_SEGMENT_BYTES,
         RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES,
     },
+    raw_store_service::{RawStoreObjectPutStagingArena, RawStoreObjectPutStreamTable},
     system_boot::{
         raw_store_block_endpoint_handle, raw_store_boot_clock_handle, raw_store_failure_digest,
         raw_store_memory_endpoint_handle, raw_store_process_self_handle,
-        RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, RAW_STORE_BLOCK_READ_PROFILE_KEY,
-        RAW_STORE_BLOCK_WRITE_PROFILE_KEY, RAW_STORE_ENTRY_CONTRACT_ID,
-        RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES,
+        C3_RAW_STORE_BOOT_DOMAIN_BINDINGS, C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT,
+        C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT, RAW_STORE_BLOCK_BUFFER_PAGE_COUNT,
+        RAW_STORE_BLOCK_READ_PROFILE_KEY, RAW_STORE_BLOCK_WRITE_PROFILE_KEY,
+        RAW_STORE_ENTRY_CONTRACT_ID, RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES,
         RAW_STORE_MOUNT_MAX_COMMITTED_CAPACITY_BYTES, RAW_STORE_MOUNT_MAX_SEGMENT_COUNT,
         RAW_STORE_REQUEST_WINDOW_TICKS,
     },
@@ -74,6 +76,8 @@ use shared::{
 const PAGE_BYTES: usize = 4096;
 #[cfg(target_os = "scriptos")]
 const BLOCK_BUFFER_BYTES: usize = RAW_STORE_BLOCK_BUFFER_PAGE_COUNT as usize * PAGE_BYTES;
+#[cfg(target_os = "scriptos")]
+const OBJECT_PUT_STAGING_PAGES: usize = C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT as usize;
 
 #[cfg(target_os = "scriptos")]
 #[repr(C, align(4096))]
@@ -380,9 +384,44 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
         )
     });
     commit_generation_plan(geometry, write_buffer, &plan);
-    let _mounted = plan.promote_after_durable().unwrap_or_else(|_| {
+    let mounted = plan.promote_after_durable().unwrap_or_else(|_| {
         fail_before_ready(
             RawStoreBootstrapFailureStage::OwnerPromotion,
+            KernelStatus::InvalidDescriptor,
+        )
+    });
+    // SAFETY: the offline producer proved the marker starts one exact zeroed private mapping of
+    // OBJECT_PUT_STAGING_PAGES pages. This sole root thread creates the only mutable slice once,
+    // after mount promotion, and RawStoreObjectPutStagingArena retains that exclusive borrow.
+    let staging_start: *mut [u8; PAGE_BYTES];
+    // SAFETY: `lla` emits a link-time-resolved PC-relative address, not a GOT slot or runtime
+    // relocation. The producer separately requires this exact global absolute marker.
+    unsafe {
+        core::arch::asm!(
+            "lla {start}, __scriptos_raw_store_staging_start",
+            start = out(reg) staging_start,
+            options(nomem, nostack)
+        );
+    }
+    let staging_pages =
+        unsafe { core::slice::from_raw_parts_mut(staging_start, OBJECT_PUT_STAGING_PAGES) };
+    let _staging =
+        RawStoreObjectPutStagingArena::<C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT>::new(
+            staging_pages,
+        )
+        .unwrap_or_else(|_| {
+            fail_before_ready(
+                RawStoreBootstrapFailureStage::ServiceUnavailable,
+                KernelStatus::InvalidDescriptor,
+            )
+        });
+    let _streams = RawStoreObjectPutStreamTable::<C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT>::new(
+        mounted.physical_closure().store_id(),
+        &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS,
+    )
+    .unwrap_or_else(|_| {
+        fail_before_ready(
+            RawStoreBootstrapFailureStage::ServiceUnavailable,
             KernelStatus::InvalidDescriptor,
         )
     });

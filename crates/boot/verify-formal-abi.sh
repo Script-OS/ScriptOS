@@ -196,8 +196,8 @@ env \
     -p scriptos-system-services --release --target "$FORMAL_NATIVE_TARGET" \
     --bin scriptos-block --bin scriptos-rng
 
-# The raw-store root has two separate owner-local CPU mappings. They are ordinary MM bulk-buffer
-# inputs and must never be merged into BSS or treated as driver DMA.
+# The raw-store root has two separate owner-local CPU bulk mappings and one private staging
+# mapping. None may be merged into BSS or treated as driver DMA.
 env \
     RUSTC="$FORMAL_RUSTC_BIN" \
     RUSTFLAGS="$FORMAL_RAW_STORE_CODEGEN_CONTRACT" \
@@ -303,7 +303,8 @@ do
 done
 for raw_store_marker in \
     __scriptos_raw_store_read_buffer_start \
-    __scriptos_raw_store_write_buffer_start
+    __scriptos_raw_store_write_buffer_start \
+    __scriptos_raw_store_staging_start
 do
     if ! "$NM_BIN" -a "$FORMAL_RAW_STORE_ELF" | rg -q " [aA] $raw_store_marker\$"; then
         echo "formal raw-store SYSTEM root is missing $raw_store_marker" >&2

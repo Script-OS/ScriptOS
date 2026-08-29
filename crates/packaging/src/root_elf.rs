@@ -24,6 +24,7 @@ use crate::{
 const DRIVER_DMA_START_SYMBOL: &[u8] = b"__scriptos_driver_dma_start";
 const RAW_STORE_READ_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_raw_store_read_buffer_start";
 const RAW_STORE_WRITE_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_raw_store_write_buffer_start";
+const RAW_STORE_STAGING_START_SYMBOL: &[u8] = b"__scriptos_raw_store_staging_start";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RootElfBuildPolicy {
@@ -35,6 +36,8 @@ pub struct RootElfBuildPolicy {
     pub driver_dma_page_count: Option<u32>,
     /// Require two distinct dedicated zero-file-byte RW+NX mappings of this many pages each.
     pub raw_store_bulk_buffer_page_count: Option<u32>,
+    /// Require one additional provider-private zero-file-byte RW+NX staging mapping.
+    pub raw_store_object_put_staging_page_count: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +48,8 @@ pub struct RootElfArtifact {
     pub driver_dma_mapping_index: Option<u32>,
     /// Build-time evidence only, ordered as block-read then block-write.
     pub raw_store_bulk_mapping_indices: Option<[u32; 2]>,
+    /// Build-time evidence only. This mapping is provider-private and receives no MM profile.
+    pub raw_store_object_put_staging_mapping_index: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +68,7 @@ pub enum RootElfBuildError {
     InvalidEntry,
     InvalidDriverDmaWindow,
     InvalidRawStoreBulkWindows,
+    InvalidRawStoreStagingWindow,
     SizeOverflow,
     Plan(BootRootEncodeError),
 }
@@ -103,7 +109,11 @@ pub fn build_root_elf_artifact(
     {
         return Err(RootElfBuildError::InvalidPolicy);
     }
-    if policy.driver_dma_page_count.is_some() && policy.raw_store_bulk_buffer_page_count.is_some() {
+    let has_raw_store_bulk = policy.raw_store_bulk_buffer_page_count.is_some();
+    let has_raw_store_staging = policy.raw_store_object_put_staging_page_count.is_some();
+    if (policy.driver_dma_page_count.is_some() && (has_raw_store_bulk || has_raw_store_staging))
+        || has_raw_store_bulk != has_raw_store_staging
+    {
         return Err(RootElfBuildError::InvalidPolicy);
     }
     let required_symbols: &[&[u8]] = if policy.driver_dma_page_count.is_some() {
@@ -112,6 +122,7 @@ pub fn build_root_elf_artifact(
         &[
             RAW_STORE_READ_BUFFER_START_SYMBOL,
             RAW_STORE_WRITE_BUFFER_START_SYMBOL,
+            RAW_STORE_STAGING_START_SYMBOL,
         ]
     } else {
         &[]
@@ -183,6 +194,30 @@ pub fn build_root_elf_artifact(
             ])
         }
     };
+    let raw_store_object_put_staging_mapping_index =
+        match policy.raw_store_object_put_staging_page_count {
+            None => None,
+            Some(page_count) => {
+                let expected_bytes = u64::from(page_count)
+                    .checked_mul(ROOT_PAGE_BYTES)
+                    .filter(|bytes| *bytes != 0)
+                    .ok_or(RootElfBuildError::InvalidPolicy)?;
+                let staging_start = template.required_absolute_symbols[2]
+                    .ok_or(RootElfBuildError::InvalidRawStoreStagingWindow)?;
+                let staging_index =
+                    zeroed_rw_mapping_at(&template.mappings, staging_start, expected_bytes)
+                        .ok_or(RootElfBuildError::InvalidRawStoreStagingWindow)?;
+                let [read_index, write_index] =
+                    raw_store_bulk_mapping_indices.ok_or(RootElfBuildError::InvalidPolicy)?;
+                if staging_index == read_index as usize
+                    || staging_index == write_index as usize
+                    || staging_index == template.entry_mapping_index
+                {
+                    return Err(RootElfBuildError::InvalidRawStoreStagingWindow);
+                }
+                Some(u32::try_from(staging_index).map_err(|_| RootElfBuildError::SizeOverflow)?)
+            }
+        };
 
     let mut mappings: Vec<_> = template
         .mappings
@@ -284,6 +319,7 @@ pub fn build_root_elf_artifact(
         image,
         driver_dma_mapping_index,
         raw_store_bulk_mapping_indices,
+        raw_store_object_put_staging_mapping_index,
     })
 }
 
@@ -347,6 +383,7 @@ mod tests {
             entry_contract: EntryContractId::new([0xC3; 16]).unwrap(),
             driver_dma_page_count: None,
             raw_store_bulk_buffer_page_count: None,
+            raw_store_object_put_staging_page_count: None,
         }
     }
 
@@ -461,9 +498,11 @@ mod tests {
     fn raw_store_bulk_mappings_require_two_distinct_declared_zeroed_loads() {
         let mut raw_store_policy = policy();
         raw_store_policy.raw_store_bulk_buffer_page_count = Some(1);
+        raw_store_policy.raw_store_object_put_staging_page_count = Some(256);
         let elf = raw_store_fixture_elf();
         let artifact = build_root_elf_artifact(&elf, raw_store_policy).unwrap();
         assert_eq!(artifact.raw_store_bulk_mapping_indices, Some([3, 4]));
+        assert_eq!(artifact.raw_store_object_put_staging_mapping_index, Some(5));
         let plan = RootImagePlanView::parse(&artifact.plan).unwrap();
         for index in [3, 4] {
             let mapping = plan.mapping(index).unwrap();
@@ -473,12 +512,25 @@ mod tests {
             assert!(!mapping.permissions.execute());
             assert_eq!(mapping.memory_bytes, ROOT_PAGE_BYTES);
         }
+        let staging = plan.mapping(5).unwrap();
+        assert_eq!(staging.kind, RootImageMappingKind::ZeroedPrivate);
+        assert!(staging.permissions.read());
+        assert!(staging.permissions.write());
+        assert!(!staging.permissions.execute());
+        assert_eq!(staging.memory_bytes, 256 * ROOT_PAGE_BYTES);
+        assert_eq!(plan.header().mapping_count, MAX_ROOT_IMAGE_MAPPINGS as u32);
 
         let mut wrong_size = raw_store_policy;
         wrong_size.raw_store_bulk_buffer_page_count = Some(2);
         assert_eq!(
             build_root_elf_artifact(&elf, wrong_size).unwrap_err(),
             RootElfBuildError::InvalidRawStoreBulkWindows
+        );
+        let mut wrong_staging_size = raw_store_policy;
+        wrong_staging_size.raw_store_object_put_staging_page_count = Some(255);
+        assert_eq!(
+            build_root_elf_artifact(&elf, wrong_staging_size).unwrap_err(),
+            RootElfBuildError::InvalidRawStoreStagingWindow
         );
         assert_eq!(
             build_root_elf_artifact(&fixture_elf(), raw_store_policy).unwrap_err(),
@@ -495,6 +547,18 @@ mod tests {
         conflicting.driver_dma_page_count = Some(1);
         assert_eq!(
             build_root_elf_artifact(&elf, conflicting).unwrap_err(),
+            RootElfBuildError::InvalidPolicy
+        );
+        let mut missing_staging_policy = raw_store_policy;
+        missing_staging_policy.raw_store_object_put_staging_page_count = None;
+        assert_eq!(
+            build_root_elf_artifact(&elf, missing_staging_policy).unwrap_err(),
+            RootElfBuildError::InvalidPolicy
+        );
+        let mut missing_bulk_policy = raw_store_policy;
+        missing_bulk_policy.raw_store_bulk_buffer_page_count = None;
+        assert_eq!(
+            build_root_elf_artifact(&elf, missing_bulk_policy).unwrap_err(),
             RootElfBuildError::InvalidPolicy
         );
     }
@@ -568,7 +632,7 @@ mod tests {
         put_u32(&mut elf, 48, 1);
         put_u16(&mut elf, 52, ELF_HEADER_BYTES as u16);
         put_u16(&mut elf, 54, PROGRAM_HEADER_BYTES as u16);
-        put_u16(&mut elf, 56, 6);
+        put_u16(&mut elf, 56, 7);
         put_u16(&mut elf, 58, 64);
         put_u16(&mut elf, 60, 4);
         put_u16(&mut elf, 62, 3);
@@ -577,13 +641,15 @@ mod tests {
         program_header(&mut elf, 2, PT_LOAD, PF_R | PF_W, 0, 0x2000, 0, 4096);
         program_header(&mut elf, 3, PT_LOAD, PF_R | PF_W, 0, 0x3000, 0, 4096);
         program_header(&mut elf, 4, PT_LOAD, PF_R | PF_W, 0, 0x4000, 0, 4096);
-        program_header(&mut elf, 5, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0);
+        program_header(&mut elf, 5, PT_LOAD, PF_R | PF_W, 0, 0x5000, 0, 256 * 4096);
+        program_header(&mut elf, 6, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0);
         elf[0x1000..0x2000].fill(0x13);
         elf[0x2000..0x3000].fill(0x24);
 
-        section_header(&mut elf, 1, 2, 0x3100, 72, 2, 1, 8, 24);
+        section_header(&mut elf, 1, 2, 0x3100, 96, 2, 1, 8, 24);
         let read_name = b"__scriptos_raw_store_read_buffer_start";
         let write_name = b"__scriptos_raw_store_write_buffer_start";
+        let staging_name = b"__scriptos_raw_store_staging_start";
         let mut symbol_names = Vec::new();
         symbol_names.push(0);
         symbol_names.extend_from_slice(read_name);
@@ -591,11 +657,14 @@ mod tests {
         let write_name_offset = symbol_names.len() as u32;
         symbol_names.extend_from_slice(write_name);
         symbol_names.push(0);
+        let staging_name_offset = symbol_names.len() as u32;
+        symbol_names.extend_from_slice(staging_name);
+        symbol_names.push(0);
         section_header(
             &mut elf,
             2,
             3,
-            0x3148,
+            0x3160,
             symbol_names.len() as u64,
             0,
             0,
@@ -607,7 +676,7 @@ mod tests {
             &mut elf,
             3,
             3,
-            0x31a0,
+            0x31e0,
             section_names.len() as u64,
             0,
             0,
@@ -625,8 +694,12 @@ mod tests {
         elf[0x3134] = 0x11;
         put_u16(&mut elf, 0x3136, 0xfff1);
         put_u64(&mut elf, 0x3138, 0x4000);
-        elf[0x3148..0x3148 + symbol_names.len()].copy_from_slice(&symbol_names);
-        elf[0x31a0..0x31a0 + section_names.len()].copy_from_slice(section_names);
+        put_u32(&mut elf, 0x3148, staging_name_offset);
+        elf[0x314c] = 0x11;
+        put_u16(&mut elf, 0x314e, 0xfff1);
+        put_u64(&mut elf, 0x3150, 0x5000);
+        elf[0x3160..0x3160 + symbol_names.len()].copy_from_slice(&symbol_names);
+        elf[0x31e0..0x31e0 + section_names.len()].copy_from_slice(section_names);
         elf
     }
 

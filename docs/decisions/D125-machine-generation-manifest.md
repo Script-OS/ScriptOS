@@ -276,6 +276,10 @@ exact owner root、完整独占`ZeroedPrivate` mapping、exact Endpoint client/p
 `ReadBorrowed`或`WriteTransferred`方向、page/byte ceiling与grant；它不产生pin、DMA address或Device
 attachment。raw-store root必须具有两条不同mapping/profile，分别服务block Read与Write，不能用一枚RW
 Buffer或DMA profile兼任两个方向。调用wire只携带typed key，不接受GVA、page list、provider或rights自报。
+raw-store还必须具有一条exact provider-private ObjectPut staging mapping；它不跨地址空间投影，所以不生成
+第三条bulk profile或新Handle。当前generation固定四个boot-sealed base domain、每domain 64页，因而
+`RootImagePlan`、ReadyContract与package producer必须共同绑定mapping index 5为exact 256页
+`ZeroedPrivate RW+NX`，不能把通用16-domain上限解释成当前root的物理预留。
 PM/MM root不得携带上述profile，driver root必须恰有一个Device publication。mapping实际形态与Endpoint
 client/provider ancestry现由SoS semantic verifier对canonical RootImagePlan和handle plan交叉核验：要求
 完整RW+NX `ZeroedPrivate` mapping、exact page count、非stack/TLS/startup/env、唯一non-delegated
