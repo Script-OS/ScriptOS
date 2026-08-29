@@ -4001,6 +4001,14 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   BootGeneration producer、resident materialization、MM首次Ready及test BootGeneration尚未把该root带到真实
   QEMU请求/持久故障矩阵；后续结构化覆盖还须包含terminated root、lifecycle epoch漂移与ordinary Ready
   `WakeBatch`交付反例。因此STORE-1仍不能标记为可使用或VERIFIED。
+- **Debt / next isolated STORE refactor（2026-08-29）**：独立对抗复核确认当前RefCAS/ObjectRelease
+  production control flow没有P0发布缺口，但shared三类planning-failure wrapper仍公开裸
+  `into_admitted_generation`，与权威“只能由零设备效果边界消费`recover_before_device_effect`”的命名和API
+  约束不一致；root私有`commit_terminal_failure`还让Receipt terminal与finalizer context作为两份可分歧参数
+  传入。后续小切片须把三项裸方法替换为各自typed、线性消费的`recover_before_device_effect`，删除未使用的
+  owner `take_mounted/restore_mounted`，并令terminal-failure helper只接收一份
+  `RawStoreMutationTerminal`同时作为Receipt语义与outcome context。不得在该切片改writer、接新operation或
+  扩大恢复条件；以现有raw-store-format/system-services/formal门及pre-first-write恢复反例验收。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
