@@ -414,6 +414,18 @@ Object COW layout，并在其内部向common Ref COW author投影只读的exact 
 组合layout可以逐类render上述页，但不是write set；后续generation planner必须再次核对这些页并一次性派生
 Allocation tree、transaction、anchor与Block Write authority。
 
+New durable generation的有序write set固定包含所有新激活的segment header以及
+`Receipt, Object record header/payload, Object COW, Ref COW, Allocation COW`，以physical offset全局排序；
+transaction和inactive anchor仍分别位于第一次Flush之前及两次Flush之间，不计入该write-set digest。Allocation
+leaf对新record页编码`OBJECT_RECORD|CURRENT|MERGED`，对新Object/Ref页编码各自role加`CURRENT`；被Object COW
+替换的old path只保留`BASE`，未替换的old Object页保留`CURRENT|BASE`。这些状态不是caller flags，而是由
+generation page plan从old claims、exact authenticated paths和new authored offsets重算。
+
+proposed anchor的Object root必须等于Object COW closure，Ref root必须等于claim COW closure；transaction中的
+base/proposed四组root、request digest、write-set count/digest、charged bytes与cursor均再次匹配。第二次Flush后
+promotion固定令Object record total加一、existing保持原值、new为一，internal claim加一、business Ref不变，
+logical charged bytes增加whole-record page charge。任何一项不能checked派生时不得发布新anchor。
+
 同一次admission descent必须把root到目标leaf的exact page bytes复制进caller-owned固定scratch，最大深度为
 8页（level 7 root加leaf）。每个child仍由parent separator中的offset/digest选择，并复核level、exclusive
 lower bound与exact upper bound；目标大于root maximum时选择最末child，小于minimum时选择首child。Fresh

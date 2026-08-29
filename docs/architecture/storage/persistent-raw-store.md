@@ -541,6 +541,19 @@ Ref authored页从Object COW的`next_allocation_cursor`继续，而不是从Rece
 authority-free bytes plan；Allocation、transaction、inactive anchor和physical claim/write-set全部闭合前，四段
 中的任意一段都不得单独提交给Block服务。
 
+完整New generation只由`RawStoreObjectPutNewPlan`消费上述组合layout与同一Receipt形成。唯一generation page
+plan按offset合并segment activation headers、Receipt、whole record、Object、Ref和Allocation；record header与
+payload的digest直接从仍被owner持有的verified staging重建，不接受caller提交的page fact。transaction同时绑定
+新的Object/Ref/Receipt/Allocation四root、ordered write-set digest与exact ObjectPut request，inactive anchor仍只在
+第一次Flush覆盖全部write set和transaction之后写入，并经第二次Flush后才允许promotion/Success。
+
+promotion时旧Object authenticated path只保留`base`，旧Object tree中未被替换的sibling/subtree继续
+`current|base`；新Object页为`current`。新record全部页为`current|merged`且不伪装成base，旧record继续
+`current|base|merged`。Object record count与object-merge closure精确加一，其中existing count保持不变、new
+count固定为一；Ref总项与internal claim count加一、business Ref不变，global logical charge只能采用先前由
+record page count派生的值。promotion随后发布new Object/Ref closures并保留exact old current trees作为base；
+任何计数、root、placement、write-set或transaction漂移都在内存ledger更新前失败。
+
 Release success authority按固定顺序闭合，不能由一个“引用计数为0”标量代替：Receipt先签发Fresh；current Ref
 root再对`(domain|2^63, object_id)`做exact lookup并保留删除所需的认证path，缺失得到durable NotFound；命中的
 claim必须继续绑定current Object root的exact Object entry与record charge。随后从同一current Ref closure完整

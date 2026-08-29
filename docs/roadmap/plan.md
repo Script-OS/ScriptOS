@@ -3683,6 +3683,17 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   200、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
   `8c64b7cf09f25c1a7f657364cded898af00516a21c6c0b48b140f9597aa22428`、image仍为573440 bytes、mapping仍为
   `3,4`。
+- **Progress（2026-08-29，complete durable ObjectPut New generation）**：唯一generation page plan已扩展
+  whole record、Object COW及old Object replaced path，New plan以offset顺序合并segment header、Receipt、record、
+  Object、Ref、Allocation并生成transaction/inactive anchor。Allocation claims令old Object path降为base、保留
+  untouched Object页current|base，新record为current|merged、新Object/Ref页为current；write-set digest逐页从
+  owner-held staging与authored metadata重算。promotion原子发布四root，Object record total/new各加一、claim加一、
+  business Ref不变、logical charge按record pages增加，并保存old current trees为base。覆盖Free segment激活下的
+  7页ordered write set、transaction四root、完整promotion，以及满Object leaf split时old path降级和41->42 record
+  closure。raw-store单feature shared 174项通过；formal ABI门通过（shared 200、packaging 33、runtime-native 3、
+  system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
+  `5cb643f73188dd1071410fe1c6784940bce51b23cf1b2e1d6e4a6c0285265231`、image为581632 bytes、mapping为
+  `3,4`。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
