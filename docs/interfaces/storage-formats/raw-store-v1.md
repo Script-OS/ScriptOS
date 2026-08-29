@@ -402,11 +402,25 @@ intent的nonzero StoreDomainId、operation、operation id与request digest，bas
 前和两次Flush之间。任何预检失败都不得产生可写page或推进owner；Allocation scratch清零并把原owner返回。
 
 该plan的`promote_after_durable`只是第二次Flush之后的线性内存状态推进，不是I/O completion receipt。推进后
-上一代current Receipt/Allocation只保留base claim，上一代transaction不再live，新Receipt/Allocation/
-transaction成为current；physical charged pages只增不因不可达旧页回收，live pages则按current+exact base
+上一代Allocation tree和被替换的Receipt source path只保留base claim，仍由new Receipt root引用的旧页保留
+`current|base`；上一代transaction不再live，新Receipt/Allocation/transaction成为current。physical charged
+pages只增不因不可达旧页回收，live pages则按current+exact base
 重新计算。terminal failure不得改变Object/Ref root、session/capacity、business ref/object claim数或logical
-charge。ObjectPut成功、RefCAS成功与ObjectRelease成功必须等各自business-tree COW author完成后进入同一
-整代协议，禁止临时用Receipt-only author生成成功transaction。
+charge。
+
+RefCAS成功使用同一整代author，不另设“先改Ref、再补Receipt”的阶段。入口线性消费exact owner、RefCAS-success
+Receipt layout和由它继续派生的Ref layout；三者的store/base generation、canonical intent、proposed generation、
+Receipt/Ref source roots、source path、逐页offset/segment generation/digest、new roots、tree closure与相邻cursor
+必须全部重放核对。Allocation从Ref `next_allocation_cursor`继续全量生成，transaction同时绑定new Receipt root与
+new Ref root；ordered write set包含新segment header、Receipt、Ref和Allocation页，仍不包含transaction与anchor。
+成功promotion把business Ref sequence固定为proposed anchor generation：insert令business Ref数加一，delete减一，
+replace不变；internal object claim数、Object root/object record数和logical charge均保持不变。empty delete即使不写
+Ref页，也必须提交Receipt、Allocation、transaction与anchor的完整一代，不能把zero-page layout当作无状态成功。
+
+COW轮转按“路径页被替换、旁支仍共享”登记物理可达性。上一代Receipt/Ref source path页只保留base claim；仍由
+new root引用的旧sibling/subtree页必须保持`current|base`，新写页只标`current`。不得因为root pair变化就把整棵
+旧树统一降为base，否则下一代会把仍可达的共享页当成垃圾。ObjectPut成功与ObjectRelease成功仍须等各自
+Object/Ref/object-record COW author完成后进入同一整代协议，禁止临时用Receipt-only author生成成功transaction。
 
 所有完整generation plan共享一个无权威持久化表面：有序write-set逐页renderer、transaction page及inactive
 anchor page。BootSession和Receipt-only failure不得各自维护一套写盘/Flush实现；生产root对该表面执行唯一的

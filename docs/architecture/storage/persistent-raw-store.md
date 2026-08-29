@@ -132,15 +132,28 @@ page digest、new Receipt closure和next cursor；随后从该cursor继续放置
 scratch/capacity/placement在I/O前失败时必须清零本次Allocation metadata scratch并返回原admitted owner，
 不得迫使服务重挂载，也不得留下半消费owner；Receipt layout本身仍不成为reservation。
 
-完整plan将持久化动作分成明确的三类数据形状：按物理offset严格递增的write set（新segment header、Receipt、
-Allocation），独立transaction page，以及独立inactive-anchor page。受信raw-store runtime只能执行
+第二个完整business plan关闭RefCAS成功。它线性消费同一owner、已经核对的success Receipt layout与紧随其后的
+Ref layout，从Ref next cursor继续生成Allocation tree与transaction；成功一代的唯一物理顺序是
+`Receipt -> Ref(可为0页) -> Allocation -> transaction`，跨segment时把新header按实际offset并入ordered write
+set。transaction同时承诺new Receipt/Ref roots，inactive anchor只能在第一次Flush之后发布。planning失败清零
+Allocation scratch并归还owner；第二次Flush前不得promotion、回复Success或让下一mutation观察新generation。
+
+promotion按Ref path的真实增删更新relation：create加一、tombstone减一、replace不改business Ref数，sequence由
+proposed anchor generation唯一派生；Object root、object record数、internal claim数和logical charge都不得漂移。
+物理claim不能按“整棵旧树已替换”粗略轮转：只有Receipt/Ref认证source path页降为base，仍被new root引用的旧
+sibling/subtree页继续是`current|base`，new COW页是`current`。root collapse复用的旧child也属于后者；empty root
+则没有current Ref页。这个区分由owner内的exact source path决定，不接受caller提交retained-page列表。
+
+完整plan将持久化动作分成明确的三类数据形状：按物理offset严格递增的write set（新segment header及本次涉及的
+Receipt/Ref/Object/Allocation等页），独立transaction page，以及独立inactive-anchor page。受信raw-store runtime只能执行
 `Write(write set + transaction) -> Flush -> Write(inactive anchor) -> Flush`；shared plan不持有Block endpoint、
 不执行I/O，也不能证明Flush发生。只有第二次Flush成功边才能消费plan调用`promote_after_durable`，把内存
 physical ledger推进到新代；此前旧owner不能与plan并存。promotion重新绑定transaction的domain/operation id/
-request digest、base/proposed四棵root、write-set digest和anchor intent，并把上一代current Allocation/Receipt
-降为exact base、旧transaction移除、新页登记为current。失败terminal不得改变Object/Ref roots、业务ref/claim
-计数或logical charge。成功型ObjectPut/RefCAS/ObjectRelease还需要operation-specific Object/Ref/object-record
-COW，不能复用本切片伪装成“Receipt-only success”。
+request digest、base/proposed四棵root、write-set digest和anchor intent，并把上一代完整Allocation tree与被
+替换的Receipt path从current降为exact base、移除旧transaction、登记新页为current。失败
+terminal不得改变Object/Ref roots、业务ref/claim计数或logical charge。RefCAS成功已经使用上述Ref专用plan；
+ObjectPut/ObjectRelease成功仍需要各自的Object/Ref/object-record COW，不能复用terminal-failure或RefCAS plan
+伪装成功。
 
 BootSession、terminal failure以及后续成功型business plan必须实现同一个authority-free durable-generation
 表面，只暴露上述write-set renderer、transaction offset/page与inactive anchor offset/page。生产raw-store只保留

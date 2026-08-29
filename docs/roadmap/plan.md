@@ -3556,6 +3556,18 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   ABI门通过（shared 192、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；
   raw-store SYSTEM revision为`ac1978be836ae51519f9e16b7ee9c7b9624de7700346d705121c0dcb758e5c7d`、image仍为
   573440 bytes、mapping仍为`3,4`。
+- **Progress（2026-08-29，complete durable RefCAS generation）**：shared core已把RefCAS success的Receipt与
+  Ref layouts合成一个线性消费admitted owner的完整generation plan；Allocation从Ref next cursor继续派生，
+  ordered write set统一包含新segment header、Receipt、0到17张Ref页与Allocation，transaction同时绑定new
+  Receipt/Ref roots并继续复用唯一production two-Flush writer表面。第二次Flush后的promotion按create/delete/
+  replace更新business Ref数，以proposed anchor generation作为唯一new sequence，保持Object root/object record、
+  internal claim和logical charge不变；last-leaf tombstone的zero-page Ref结果仍提交完整一代。对抗性复核同时修正
+  COW physical claim轮转：只把旧Receipt/Ref source path降为base，new root仍引用的旧sibling/subtree保持
+  `current|base`，root collapse复用的旧child不会被误判为垃圾。覆盖Ref replace完整write-set/transaction/promotion、
+  empty delete、旧Ref path降级以及两层Receipt未改sibling保留。raw-store单feature 166项通过；formal ABI门通过
+  （shared 192、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store SYSTEM
+  revision为`55105724be62eebec51f0a4ed534a67d494f7e5afa87f76d800df27531438183`、image仍为573440 bytes、
+  mapping仍为`3,4`。ObjectRelease success、ObjectPut及read path/生产service loop仍是后续独立切片。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
