@@ -406,6 +406,14 @@ outputs、必要时唯一new root，offset从record末尾继续。新页必须�
 layout仍线性持有record layout与原dual-absence proof；Ref claim COW及generation write-set未关闭前，它不能作为
 已提交Object root或被单独写盘。
 
+New claim不得经通用ObjectPut-existing入口伪装，也不得把claim-absence proof交还caller。唯一组合接口消费完整
+Object COW layout，并在其内部向common Ref COW author投影只读的exact claim path。对应Ref leaf entry固定为
+`domain.claim_tree_domain_raw || ObjectId || ObjectId || sequence=1`，Receipt terminal必须仍为`ObjectPutNew`；
+`ObjectPutDeduplicated`不能复用该组合。Ref页的起点固定为最后一张Object COW页之后，最终canonical前缀为
+`Receipt pages, complete Object record, Object pages, Ref pages`，跨Free segment时仍只允许从data page 1激活。
+组合layout可以逐类render上述页，但不是write set；后续generation planner必须再次核对这些页并一次性派生
+Allocation tree、transaction、anchor与Block Write authority。
+
 同一次admission descent必须把root到目标leaf的exact page bytes复制进caller-owned固定scratch，最大深度为
 8页（level 7 root加leaf）。每个child仍由parent separator中的offset/digest选择，并复核level、exclusive
 lower bound与exact upper bound；目标大于root maximum时选择最末child，小于minimum时选择首child。Fresh

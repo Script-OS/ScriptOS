@@ -529,6 +529,18 @@ digest的低层新页或保留的authenticated sibling。renderer随后交strict
 一页一leaf。`RawStoreObjectPutNewObjectCowLayout`继续拥有record与dual-absence authority；它虽可重放record/
 Object页，但仍不形成write authority，必须再完成同一claim path的Ref COW与完整generation plan。
 
+New的claim insertion不能把第二条absence path重新导出成独立authority。Object layout只能被消费为一个
+`RawStoreObjectPutNewRefCowShape`；其中私有Ref-author projection只借用原claim path的authenticated bytes和
+derived index，不能单独构造、返回或替换Object owner。它复用与RefCAS/ObjectRelease相同的一套Ref COW
+shape/encoder，但terminal固定为`ObjectPutNew`，新entry固定为
+`(domain|2^63, ObjectId) -> (ObjectId, sequence=1)`，business Ref计数不变、claim计数加一。
+
+Ref authored页从Object COW的`next_allocation_cursor`继续，而不是从Receipt重新起算；所以New的唯一前缀顺序为
+`Receipt -> whole Object record -> Object COW -> Ref claim COW`。每次组合时core重新验证record与Object layout
+均属于同一admitted generation和Receipt，再由common Ref algorithm重建root/closure。组合layout仍只是
+authority-free bytes plan；Allocation、transaction、inactive anchor和physical claim/write-set全部闭合前，四段
+中的任意一段都不得单独提交给Block服务。
+
 Release success authority按固定顺序闭合，不能由一个“引用计数为0”标量代替：Receipt先签发Fresh；current Ref
 root再对`(domain|2^63, object_id)`做exact lookup并保留删除所需的认证path，缺失得到durable NotFound；命中的
 claim必须继续绑定current Object root的exact Object entry与record charge。随后从同一current Ref closure完整

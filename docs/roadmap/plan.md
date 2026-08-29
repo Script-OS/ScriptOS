@@ -3673,6 +3673,16 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
   `46b6339494f4072c9bad9896fe4394d429713360c22967743658cd06aedc300d`、image仍为573440 bytes、mapping仍为
   `3,4`。
+- **Progress（2026-08-29，ObjectPut New claim COW composition）**：Object layout现只能整体消费为
+  Object+Ref composite shape；claim absence不会作为独立公共authority重新导出。私有projection复用唯一Ref
+  COW算法，terminal固定`ObjectPutNew`，claim entry固定为domain-internal key、同一ObjectId和sequence 1；Ref
+  authored页从Object next cursor继续，canonical前缀因此关闭为`Receipt -> record -> Object -> Ref`。组合时再次
+  重验同一admitted owner、Receipt、record和Object layout，覆盖空Object/Ref首次插入、逐字段claim绑定以及跨
+  segment连续cursor。该组合仍无Write authority；下一切片统一扩展generation page plan、Allocation/
+  transaction/anchor、physical claims与promotion。raw-store单feature shared 174项通过；formal ABI门通过（shared
+  200、packaging 33、runtime-native 3、system-services 22、kernel 475，debt未增长）；raw-store SYSTEM revision为
+  `8c64b7cf09f25c1a7f657364cded898af00516a21c6c0b48b140f9597aa22428`、image仍为573440 bytes、mapping仍为
+  `3,4`。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；
