@@ -59,10 +59,11 @@ use crate::device::{
     DeviceObjectAccess, DeviceReclaimAccess, DriverDeviceReclaimReceipt,
 };
 use crate::fault::{
-    PagerBinding, PreparedResidentBulkPublication, PreparedResidentBulkReturn,
-    ResidentDetachDispositionKind, ResidentDetachFact, ResidentDetachOutcome,
-    ResidentPageAuthority, ResidentReclaimAttachmentObservation, ResidentReclaimPageObservation,
-    ResidentReclaimSite,
+    reclaim_teardown_key_from_seed, PagerBinding, PreparedResidentBulkPublication,
+    PreparedResidentBulkReturn, ResidentDetachDispositionKind, ResidentDetachFact,
+    ResidentDetachOutcome, ResidentPageAuthority, ResidentReclaimAttachmentObservation,
+    ResidentReclaimPageObservation, ResidentReclaimSite, ResidentScrubRequest,
+    ScrubbedResidentReceipt,
 };
 use crate::ipc_core::{
     IpcAuthority, IpcReclaimReceipt, PreparedCallerInvocation, ReplyCommit, ReplyRequest,
@@ -819,6 +820,7 @@ pub(crate) struct PreparedAddressSpaceReclaim {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AddressSpaceReclaimIdentity {
+    teardown_key: crate::fault::ResidentTeardownKey,
     address_space: AddressSpaceId,
     asid: u16,
     root: vm::TableRef,
@@ -832,6 +834,26 @@ struct AddressSpaceReclaimIdentity {
     leaf_count: u32,
     unique_page_count: u32,
     scrub_page_count: u32,
+}
+
+impl AddressSpaceReclaimIdentity {
+    fn matches_termination(
+        self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        termination: TerminationFact,
+    ) -> bool {
+        self.process == process
+            && self.exit == exit
+            && self.lifecycle_epoch == termination.lifecycle_epoch
+            && termination.process == process
+            && termination.exit == exit
+            && termination.address_space == Some(self.address_space)
+            && self.teardown_key.process() == process
+            && self.teardown_key.exit_operation() == exit
+            && self.teardown_key.lifecycle_epoch() == self.lifecycle_epoch
+            && self.teardown_key.address_space() == self.address_space
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -6894,6 +6916,188 @@ impl<
             }
             _ => Err(KernelStatus::StaleHandle),
         }
+    }
+
+    /// Observe the next exact HiveBase scrub request for a detached address space. This is a
+    /// data observation only; the request carries no authority and the root remains unreclaimed.
+    pub(crate) fn next_resident_scrub_request<const RP: usize, const RA: usize>(
+        &self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        resident: &ResidentPageAuthority<RP, RA>,
+    ) -> Result<Option<ResidentScrubRequest>, KernelStatus> {
+        let process_slot = self.locate_process(process)?;
+        let termination = match self.processes[process_slot] {
+            ProcessSlot::Reclaiming { exit: record, .. } if record.operation == exit => {
+                record.termination
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        let space = termination.address_space.ok_or(KernelStatus::StalePermit)?;
+        let slot = self.locate_address_space(space)?;
+        let AddressSpaceSlot::DetachedAwaitingScrub {
+            reclaim,
+            next_scrub_page_slot,
+            vm_leaf_digest,
+            resident_detach_digest,
+            detached_page_count,
+            detached_attachment_count,
+            scrubbed_page_count,
+            scrubbed_digest,
+            remaining_scrub_page_count,
+            ..
+        } = self.address_spaces[slot]
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if !reclaim.matches_termination(process, exit, termination) {
+            return Err(KernelStatus::StalePermit);
+        }
+        if reclaim.address_space != space
+            || reclaim.unique_page_count != detached_page_count
+            || reclaim.scrub_page_count != detached_page_count
+            || reclaim.leaf_count != detached_attachment_count
+            || scrubbed_page_count.checked_add(remaining_scrub_page_count)
+                != Some(detached_page_count)
+            || vm_leaf_digest == [0; 32]
+            || resident_detach_digest == [0; 32]
+            || scrubbed_digest == [0; 32]
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let request =
+            resident.next_detached_scrub_request(reclaim.teardown_key, next_scrub_page_slot)?;
+        if request.is_some() != (remaining_scrub_page_count != 0)
+            || (request.is_none()
+                && (remaining_scrub_page_count != 0 || scrubbed_page_count != detached_page_count))
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(request)
+    }
+
+    /// Verify and consume one exact scrub receipt. All fallible checks precede both resident
+    /// recycle and lifecycle progress; a rejected move-only receipt is returned to its caller.
+    pub(crate) fn commit_resident_scrub<const RP: usize, const RA: usize>(
+        &mut self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        resident: &mut ResidentPageAuthority<RP, RA>,
+        receipt: ScrubbedResidentReceipt,
+    ) -> Result<(), (KernelStatus, ScrubbedResidentReceipt)> {
+        macro_rules! reject {
+            ($status:expr) => {
+                return Err(($status, receipt))
+            };
+        }
+        let process_slot = match self.locate_process(process) {
+            Ok(slot) => slot,
+            Err(status) => reject!(status),
+        };
+        let termination = match self.processes[process_slot] {
+            ProcessSlot::Reclaiming { exit: record, .. } if record.operation == exit => {
+                record.termination
+            }
+            _ => reject!(KernelStatus::StalePermit),
+        };
+        let space = match termination.address_space {
+            Some(space) => space,
+            None => reject!(KernelStatus::StalePermit),
+        };
+        let slot = match self.locate_address_space(space) {
+            Ok(slot) => slot,
+            Err(status) => reject!(status),
+        };
+        let AddressSpaceSlot::DetachedAwaitingScrub {
+            reclaim,
+            next_scrub_page_slot,
+            vm_leaf_digest,
+            resident_detach_digest,
+            scrubbed_page_count,
+            remaining_scrub_page_count,
+            scrubbed_digest,
+            detached_page_count,
+            detached_attachment_count,
+            ..
+        } = self.address_spaces[slot]
+        else {
+            reject!(KernelStatus::StaleHandle);
+        };
+        if !reclaim.matches_termination(process, exit, termination) {
+            reject!(KernelStatus::StalePermit);
+        }
+        if reclaim.address_space != space
+            || reclaim.unique_page_count != detached_page_count
+            || reclaim.scrub_page_count != detached_page_count
+            || reclaim.leaf_count != detached_attachment_count
+            || scrubbed_page_count.checked_add(remaining_scrub_page_count)
+                != Some(detached_page_count)
+            || vm_leaf_digest == [0; 32]
+            || resident_detach_digest == [0; 32]
+            || scrubbed_digest == [0; 32]
+        {
+            reject!(KernelStatus::OperationDenied);
+        }
+        if remaining_scrub_page_count == 0 {
+            reject!(KernelStatus::AlreadyCompleted);
+        }
+        let key = reclaim.teardown_key;
+        let request = match resident.next_detached_scrub_request(key, next_scrub_page_slot) {
+            Ok(Some(request)) => request,
+            Ok(None) => reject!(KernelStatus::OperationDenied),
+            Err(status) => reject!(status),
+        };
+        if receipt.page() != request.page()
+            || receipt.backing_operation() != request.backing_operation()
+        {
+            reject!(KernelStatus::OperationDenied);
+        }
+        let recycle = match resident.prepare_detached_recycle(key, receipt.page(), &receipt) {
+            Ok(recycle) => recycle,
+            Err(status) => reject!(status),
+        };
+        let receipt_page = receipt.page();
+        let receipt_generation = receipt_page.generation_for_authority();
+        let receipt_slot = receipt_page.slot_for_authority();
+        let receipt_operation = receipt.backing_operation();
+        let next_slot = match receipt_slot.checked_add(1) {
+            Some(value) => value,
+            None => reject!(KernelStatus::ResourceExhausted),
+        };
+        let next_scrubbed = match scrubbed_page_count.checked_add(1) {
+            Some(value) => value,
+            None => reject!(KernelStatus::ResourceExhausted),
+        };
+        let next_remaining = match remaining_scrub_page_count.checked_sub(1) {
+            Some(value) => value,
+            None => reject!(KernelStatus::OperationDenied),
+        };
+        let mut next_hasher = blake3::Hasher::new();
+        next_hasher.update(b"ScriptOS AddressSpaceDetachedScrubProgress v1\\0");
+        next_hasher.update(&scrubbed_digest);
+        next_hasher.update(&receipt_slot.to_le_bytes());
+        next_hasher.update(&receipt_generation.to_le_bytes());
+        next_hasher.update(&receipt_operation.to_le_bytes());
+        let next_digest = *next_hasher.finalize().as_bytes();
+        if next_digest == [0; 32] {
+            reject!(KernelStatus::OperationDenied);
+        }
+        resident.commit_recycle(recycle, receipt);
+        let AddressSpaceSlot::DetachedAwaitingScrub {
+            next_scrub_page_slot,
+            scrubbed_page_count,
+            remaining_scrub_page_count,
+            scrubbed_digest,
+            ..
+        } = &mut self.address_spaces[slot]
+        else {
+            unreachable!("scrub preflight fixed DetachedAwaitingScrub state");
+        };
+        *next_scrub_page_slot = next_slot;
+        *scrubbed_page_count = next_scrubbed;
+        *remaining_scrub_page_count = next_remaining;
+        *scrubbed_digest = next_digest;
+        Ok(())
     }
 
     /// 将 SYSTEM MM 已选择的 provider MappingRecord 投影进唯一 runtime layout
@@ -13288,6 +13492,7 @@ impl<
             return Err(KernelStatus::OperationDenied);
         }
         let reclaim = AddressSpaceReclaimIdentity {
+            teardown_key: reclaim_teardown_key_from_seed(&prepared.seed)?,
             address_space: prepared.seed.address_space(),
             asid: prepared.seed.asid(),
             root: prepared.seed.root(),
@@ -14416,6 +14621,13 @@ fn reclaim_prepare_digest(
 }
 
 fn hash_reclaim_identity(hasher: &mut blake3::Hasher, reclaim: &AddressSpaceReclaimIdentity) {
+    assert_eq!(reclaim.teardown_key.process(), reclaim.process);
+    assert_eq!(reclaim.teardown_key.exit_operation(), reclaim.exit);
+    assert_eq!(
+        reclaim.teardown_key.lifecycle_epoch(),
+        reclaim.lifecycle_epoch
+    );
+    assert_eq!(reclaim.teardown_key.address_space(), reclaim.address_space);
     hasher.update(&reclaim.address_space.slot.to_le_bytes());
     hasher.update(&reclaim.address_space.generation.to_le_bytes());
     hasher.update(&reclaim.asid.to_le_bytes());
@@ -18597,6 +18809,105 @@ mod tests {
         assert_eq!(auth.vm.first_4k_leaf(root), Ok(None));
         assert_eq!(auth.test_translation_closures(), before + 1);
         assert_eq!(
+            auth.next_resident_scrub_request(
+                process,
+                ExitOperationId::new(exit.raw() + 1).unwrap(),
+                &resident,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        let progress = |auth: &Auth| match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::DetachedAwaitingScrub {
+                next_scrub_page_slot,
+                scrubbed_page_count,
+                scrubbed_digest,
+                remaining_scrub_page_count,
+                ..
+            } => (
+                next_scrub_page_slot,
+                scrubbed_page_count,
+                scrubbed_digest,
+                remaining_scrub_page_count,
+            ),
+            _ => unreachable!("D130 scrub progress must retain its detached AddressSpace"),
+        };
+        let mut scrubbed = 0u32;
+        loop {
+            let request = auth
+                .next_resident_scrub_request(process, exit, &resident)
+                .unwrap();
+            let Some(request) = request else { break };
+            assert_eq!(
+                auth.next_resident_scrub_request(process, exit, &resident)
+                    .unwrap(),
+                Some(request)
+            );
+            let wrong = ScrubbedResidentReceipt::from_hivebase(
+                request.page(),
+                request.backing_operation().checked_add(1).unwrap(),
+            )
+            .unwrap();
+            let before_wrong = progress(&auth);
+            let (status, wrong) = auth
+                .commit_resident_scrub(process, exit, &mut resident, wrong)
+                .unwrap_err();
+            assert_eq!(status, KernelStatus::OperationDenied);
+            assert_eq!(progress(&auth), before_wrong);
+            assert_eq!(wrong.page(), request.page());
+            assert_eq!(
+                wrong.backing_operation(),
+                request.backing_operation().checked_add(1).unwrap()
+            );
+            assert_eq!(
+                auth.next_resident_scrub_request(process, exit, &resident)
+                    .unwrap(),
+                Some(request)
+            );
+            let exact =
+                ScrubbedResidentReceipt::from_hivebase(request.page(), request.backing_operation())
+                    .unwrap();
+            auth.commit_resident_scrub(process, exit, &mut resident, exact)
+                .unwrap();
+            if scrubbed == 0 {
+                let after_first = progress(&auth);
+                let replay = ScrubbedResidentReceipt::from_hivebase(
+                    request.page(),
+                    request.backing_operation(),
+                )
+                .unwrap();
+                let (status, replay) = auth
+                    .commit_resident_scrub(process, exit, &mut resident, replay)
+                    .unwrap_err();
+                assert_eq!(status, KernelStatus::OperationDenied);
+                assert_eq!(replay.page(), request.page());
+                assert_eq!(replay.backing_operation(), request.backing_operation());
+                assert_eq!(progress(&auth), after_first);
+            }
+            scrubbed += 1;
+        }
+        assert!(scrubbed > 0);
+        assert_eq!(
+            auth.next_resident_scrub_request(process, exit, &resident)
+                .unwrap(),
+            None
+        );
+        match auth.address_spaces[space.slot as usize] {
+            AddressSpaceSlot::DetachedAwaitingScrub {
+                detached_page_count,
+                scrubbed_page_count,
+                remaining_scrub_page_count,
+                ..
+            } => {
+                assert_eq!(scrubbed_page_count, detached_page_count);
+                assert_eq!(remaining_scrub_page_count, 0);
+            }
+            _ => unreachable!("completed scrub must retain the empty root until atomic cutover"),
+        }
+        assert_eq!(
+            auth.address_space_phase(space),
+            Ok(AddressSpacePhase::DetachedAwaitingScrub)
+        );
+        assert_eq!(
             auth.reclaim_address_space_with_resident(start.address_space, &mut resident),
             Err(KernelStatus::StalePermit)
         );
@@ -18648,7 +18959,7 @@ mod tests {
         auth.detach_reclaim_address_space_zero_reference(process, exit, &mut resident)
             .unwrap();
 
-        match auth.address_spaces[space.slot as usize] {
+        let expected_unique_pages = match auth.address_spaces[space.slot as usize] {
             AddressSpaceSlot::DetachedAwaitingScrub {
                 reclaim,
                 detached_page_count,
@@ -18659,13 +18970,31 @@ mod tests {
                 assert_eq!(reclaim.unique_page_count + 1, reclaim.leaf_count);
                 assert_eq!(detached_page_count, reclaim.unique_page_count);
                 assert_eq!(detached_attachment_count, reclaim.leaf_count);
+                reclaim.unique_page_count
             }
             _ => unreachable!("aliased detach must await scrub"),
-        }
+        };
         assert_eq!(auth.vm.first_4k_leaf(root), Ok(None));
         assert_eq!(
             resident.authorize_install(aliased_page),
             Err(KernelStatus::StaleHandle)
+        );
+        let mut scrubbed_pages = 0u32;
+        while let Some(request) = auth
+            .next_resident_scrub_request(process, exit, &resident)
+            .unwrap()
+        {
+            let receipt =
+                ScrubbedResidentReceipt::from_hivebase(request.page(), request.backing_operation())
+                    .unwrap();
+            auth.commit_resident_scrub(process, exit, &mut resident, receipt)
+                .unwrap();
+            scrubbed_pages += 1;
+        }
+        assert_eq!(scrubbed_pages, expected_unique_pages);
+        assert_eq!(
+            auth.next_resident_scrub_request(process, exit, &resident),
+            Ok(None)
         );
     }
 
@@ -18719,16 +19048,26 @@ mod tests {
                 detached_page_count,
                 detached_attachment_count,
                 resident_detach_digest,
+                next_scrub_page_slot,
+                scrubbed_page_count,
+                remaining_scrub_page_count,
                 ..
             } => {
                 assert_eq!(detached_page_count, 0);
                 assert_eq!(detached_attachment_count, 0);
                 assert_ne!(resident_detach_digest, [0; 32]);
+                assert_eq!(next_scrub_page_slot, 0);
+                assert_eq!(scrubbed_page_count, 0);
+                assert_eq!(remaining_scrub_page_count, 0);
             }
             _ => unreachable!("empty detach must await scrub"),
         }
         assert_eq!(auth.vm.first_4k_leaf(root), Ok(None));
         assert_eq!(auth.test_translation_closures(), before + 1);
+        assert_eq!(
+            auth.next_resident_scrub_request(process, exit, &resident),
+            Ok(None)
+        );
     }
 
     #[test]

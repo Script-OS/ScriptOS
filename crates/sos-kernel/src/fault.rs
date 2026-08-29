@@ -1006,6 +1006,14 @@ impl ScrubbedResidentReceipt {
             })
         }
     }
+
+    pub(crate) const fn page(&self) -> vm::ResidentPageId {
+        self.page
+    }
+
+    pub(crate) const fn backing_operation(&self) -> u64 {
+        self.backing_operation
+    }
 }
 
 impl ResidentBackingReceipt {
@@ -3290,6 +3298,46 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             .ok_or(KernelStatus::OperationDenied)
     }
 
+    /// Locate the first exact-lineage detached page at or above the persisted minimum slot.
+    /// Any still-detached page below that cursor proves that the caller attempted to skip work or
+    /// that persisted progress drifted. Recycled earlier slots need not remain allocated.
+    pub(crate) fn next_detached_scrub_request(
+        &self,
+        teardown_key: ResidentTeardownKey,
+        next_slot: u32,
+    ) -> Result<Option<ResidentScrubRequest>, KernelStatus> {
+        let start = usize::try_from(next_slot).map_err(|_| KernelStatus::ResourceExhausted)?;
+        if start > self.pages.len() {
+            return Err(KernelStatus::StaleHandle);
+        }
+        if self.pages[..start].iter().any(|slot| {
+                matches!(slot, ResidentPageSlot::Detached { fact } if fact.teardown_key() == teardown_key)
+        }) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        for (slot, page_slot) in self.pages.iter().enumerate().skip(start) {
+            let ResidentPageSlot::Detached { fact } = page_slot else {
+                continue;
+            };
+            if fact.teardown_key() != teardown_key {
+                continue;
+            }
+            if fact.disposition() != ResidentDetachDispositionKind::RequiresScrub {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let page_slot = u32::try_from(slot).map_err(|_| KernelStatus::ResourceExhausted)?;
+            let page = vm::ResidentPageId::new(page_slot, fact.page().generation_for_authority())
+                .ok_or(KernelStatus::OperationDenied)?;
+            if fact.page() != page {
+                return Err(KernelStatus::StaleHandle);
+            }
+            return ResidentScrubRequest::new(page, fact.backing_operation())
+                .map(Some)
+                .ok_or(KernelStatus::OperationDenied);
+        }
+        Ok(None)
+    }
+
     pub(crate) fn detached_fact(
         &self,
         teardown_key: ResidentTeardownKey,
@@ -3535,7 +3583,9 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             ResidentPageSlot::Detached { .. } => return Err(KernelStatus::OperationDenied),
             _ => return Err(KernelStatus::StaleHandle),
         }
-        Ok(page_slot.saturating_add(1))
+        page_slot
+            .checked_add(1)
+            .ok_or(KernelStatus::ResourceExhausted)
     }
 
     pub fn prepare_release(
@@ -4750,7 +4800,7 @@ fn bulk_resident_attachments(
     ))
 }
 
-fn reclaim_teardown_key_from_seed(
+pub(crate) fn reclaim_teardown_key_from_seed(
     seed: &PreparedAddressSpaceReclaimVmSeed,
 ) -> Result<ResidentTeardownKey, KernelStatus> {
     ResidentTeardownKey::new(
