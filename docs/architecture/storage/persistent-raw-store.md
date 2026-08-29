@@ -267,6 +267,15 @@ expected sequence。CAS的desired object id允许按§5.3取ZERO表示tombstone�
 `u64::MAX`。这些检查发生在任何业务结果被上层采用
 之前。
 
+provider侧的Buffer范围只能由完整decoded request与kernel-minted `BufferLocalWindowObservation`联合形成
+不可复制的`RawStoreBoundBufferWindow`。该authority-free fact绑定exact provider-local handle、原request、baseline
+observation、checked local address和本次最大transfer bytes；RW输出必须观察到exact `Read|Write`，RO输入必须
+观察到exact `Read`，scalar operation、范围越界、地址溢出或访问模式漂移都不能生成fact。后续重查只能把
+fresh observation与baseline逐字段全等比较；重查消费旧fact，只在全等时返还，不能用fresh GVA/length/access
+刷新既有fact或在失败后继续使用旧GVA。它不持有Buffer、
+Invocation或copy authority；生产root仍须从同一live envelope保留handle与deadline，并且只描述fact给出的
+exact handle。
+
 `DescribeSession`写入exact 256-byte little-endian `RawStoreSessionObservation`：
 
 | offset | bytes | field / invariant |

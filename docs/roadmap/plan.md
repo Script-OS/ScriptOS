@@ -3711,6 +3711,16 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   SYSTEM revision为`da8cfbe97d8be24050f34c6313b43994f209726e7d4346d1091f612fd6c77f54`、image为
   581632 bytes、mapping为`3,4`。caller Buffer双重window重查、Commit current Receipt readmission及生产receive
   loop仍是后续接线，不由pure table冒充Ready。
+- **Progress（2026-08-29，raw-store request-bound Buffer window）**：shared wire core现把完整canonical request与
+  kernel-minted `BufferLocalWindowObservation`联合为私有构造且不可复制的`RawStoreBoundBufferWindow`，逐项绑定exact
+  provider-local Buffer handle、原request、baseline GVA/length/access、checked local address与本次最大transfer
+  bytes。Session/Object/Ref输出只接受exact RW，ObjectPut Chunk输入只接受exact RO；scalar request、范围越界、
+  地址overflow和access不匹配在fact产生前拒绝。后续revalidation消费旧fact，只在fresh observation与baseline
+  逐字段全等时返还，不能用新值刷新或在失败后继续使用旧GVA；该fact仍不持有Invocation、Buffer或copy authority。生产root中的receive identity保留、Chunk
+  私有snapshot copy前后重查、只读结果发布前/回复前终查仍为后续接线，不能据此发布Ready。raw-store单feature
+  shared 179项通过；formal ABI门通过（shared 205、packaging 33、runtime-native 3、system-services 22、kernel
+  475，debt未增长）；raw-store SYSTEM revision为
+  `23ad0b753999b3c7713fb60a97f2e920530ba71e1ce260a88ee48bbef2ff208a`、image为581632 bytes、mapping为`3,4`。
 - **Depends on**：DEV-1、BOOT-1。
 - **Goal**：raw store 承载 immutable object bytes、上层服务的journals/refs与BootSession；workspace文件语义
   由VFS/assembler等上层编码，不进入raw store权威；

@@ -5,9 +5,9 @@
 //! direct `Start` invocations; delegation and caller drift fail before business-state lookup.
 
 use crate::kernel_abi::{
-    HandleType, InvocationResultEnvelope, KernelStatus, OperationId, RawHandle,
-    ReceivedCallerIdentity, ReceivedInvocationEnvelope, ReceivedIssuerKind, ReceivedSubjectKind,
-    BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE,
+    BufferLocalWindowObservation, HandleType, InvocationResultEnvelope, KernelStatus, OperationId,
+    RawHandle, ReceivedCallerIdentity, ReceivedInvocationEnvelope, ReceivedIssuerKind,
+    ReceivedSubjectKind, BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE,
 };
 use crate::raw_store::{
     RawStoreDomainId, RawStoreSessionState, RAW_STORE_ARENA_OFFSET, RAW_STORE_FORMAT_VERSION,
@@ -426,6 +426,83 @@ impl RawStoreEndpointRequest {
         }
     }
 
+    /// Bind this exact request to one kernel-minted provider-local Buffer observation.
+    ///
+    /// The result remains authority-free. The service must retain the live Invocation and Buffer
+    /// attachment, revalidate the observation at every architecture-required boundary, and never
+    /// retain the returned GVA after the Invocation reaches a terminal state.
+    pub fn bind_buffer_window(
+        self,
+        observation: BufferLocalWindowObservation,
+    ) -> Result<RawStoreBoundBufferWindow, RawStoreBufferWindowError> {
+        if !self.is_canonical() {
+            return Err(RawStoreBufferWindowError::InvalidRequest);
+        }
+        let (buffer, buffer_offset, transfer_bytes) = match self {
+            Self::DescribeSession {
+                buffer_offset,
+                buffer,
+            } => (
+                buffer,
+                buffer_offset,
+                RAW_STORE_SESSION_OBSERVATION_BYTES as u64,
+            ),
+            Self::ReadObjectRange {
+                requested_bytes,
+                buffer_offset,
+                buffer,
+                ..
+            } => (buffer, buffer_offset, requested_bytes),
+            Self::ReadRef {
+                buffer_offset,
+                buffer,
+                ..
+            } => (
+                buffer,
+                buffer_offset,
+                RAW_STORE_REF_OBSERVATION_BYTES as u64,
+            ),
+            Self::WriteObjectChunk {
+                chunk_bytes,
+                buffer_offset,
+                buffer,
+                ..
+            } => (buffer, buffer_offset, chunk_bytes),
+            Self::DescribeCapacity
+            | Self::BeginObjectPut { .. }
+            | Self::CommitObjectPut { .. }
+            | Self::AbortObjectPut { .. }
+            | Self::CompareExchangeRef { .. }
+            | Self::ReleaseObject { .. } => {
+                return Err(RawStoreBufferWindowError::InvalidRequest);
+            }
+        };
+        let required_access = self
+            .required_buffer_rights()
+            .ok_or(RawStoreBufferWindowError::InvalidRequest)?;
+        buffer_offset
+            .checked_add(transfer_bytes)
+            .filter(|end| *end <= observation.length())
+            .ok_or(RawStoreBufferWindowError::InvalidRequest)?;
+        let local_address = observation
+            .gva()
+            .checked_add(buffer_offset)
+            .ok_or(RawStoreBufferWindowError::InvalidRequest)?;
+        local_address
+            .checked_add(transfer_bytes)
+            .ok_or(RawStoreBufferWindowError::InvalidRequest)?;
+        if observation.access() != required_access {
+            return Err(RawStoreBufferWindowError::InvalidRequest);
+        }
+        Ok(RawStoreBoundBufferWindow {
+            request: self,
+            buffer,
+            observation,
+            local_address,
+            transfer_bytes,
+        })
+    }
+
     /// Derive the durable mutation identity from the decoded request and provider-selected domain.
     /// Commit/Abort/Chunk reuse the intent retained by the active ObjectPut stream and therefore do
     /// not mint a second digest here.
@@ -527,6 +604,56 @@ impl RawStoreEndpointRequest {
                 words_to_id(desired_object_id),
             ),
             _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RawStoreBufferWindowError {
+    InvalidRequest,
+    ObservationDrift,
+}
+
+/// Authority-free projection of the exact provider-local Buffer range selected by one request.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RawStoreBoundBufferWindow {
+    request: RawStoreEndpointRequest,
+    buffer: RawHandle,
+    observation: BufferLocalWindowObservation,
+    local_address: u64,
+    transfer_bytes: u64,
+}
+
+impl RawStoreBoundBufferWindow {
+    pub const fn request(&self) -> RawStoreEndpointRequest {
+        self.request
+    }
+
+    pub const fn buffer(&self) -> RawHandle {
+        self.buffer
+    }
+
+    pub const fn observation(&self) -> BufferLocalWindowObservation {
+        self.observation
+    }
+
+    pub const fn local_address(&self) -> u64 {
+        self.local_address
+    }
+
+    pub const fn transfer_bytes(&self) -> u64 {
+        self.transfer_bytes
+    }
+
+    /// Reject any mapping/access drift without replacing the original baseline.
+    pub fn revalidate(
+        self,
+        fresh: BufferLocalWindowObservation,
+    ) -> Result<Self, RawStoreBufferWindowError> {
+        if fresh == self.observation {
+            Ok(self)
+        } else {
+            Err(RawStoreBufferWindowError::ObservationDrift)
         }
     }
 }
@@ -2235,6 +2362,64 @@ mod tests {
             .iter()
             .flatten()
             .all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn raw_store_buffer_windows_bind_exact_request_range_and_observation() {
+        let read_only =
+            BufferLocalWindowObservation::new(0x4000_0000, 2 * 4096, BUFFER_RIGHT_READ).unwrap();
+        let chunk = RawStoreEndpointRequest::WriteObjectChunk {
+            operation_id: 7,
+            object_offset: 0,
+            chunk_bytes: 64,
+            buffer_offset: 4090,
+            buffer: buffer(),
+        };
+        let bound = chunk.bind_buffer_window(read_only).unwrap();
+        assert_eq!(bound.request(), chunk);
+        assert_eq!(bound.buffer(), buffer());
+        assert_eq!(bound.local_address(), 0x4000_0ffa);
+        assert_eq!(bound.transfer_bytes(), 64);
+        let bound = bound.revalidate(read_only).unwrap();
+
+        let drift =
+            BufferLocalWindowObservation::new(0x5000_0000, 2 * 4096, BUFFER_RIGHT_READ).unwrap();
+        assert_eq!(
+            bound.revalidate(drift),
+            Err(RawStoreBufferWindowError::ObservationDrift)
+        );
+        let too_short =
+            BufferLocalWindowObservation::new(0x4000_0000, 4096, BUFFER_RIGHT_READ).unwrap();
+        assert_eq!(
+            chunk.bind_buffer_window(too_short),
+            Err(RawStoreBufferWindowError::InvalidRequest)
+        );
+
+        let read_write = BufferLocalWindowObservation::new(
+            0x4000_0000,
+            2 * 4096,
+            BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+        )
+        .unwrap();
+        assert_eq!(
+            chunk.bind_buffer_window(read_write),
+            Err(RawStoreBufferWindowError::InvalidRequest)
+        );
+        let session = RawStoreEndpointRequest::DescribeSession {
+            buffer_offset: 4096,
+            buffer: buffer(),
+        };
+        assert_eq!(
+            session.bind_buffer_window(read_only),
+            Err(RawStoreBufferWindowError::InvalidRequest)
+        );
+        let session_bound = session.bind_buffer_window(read_write).unwrap();
+        assert_eq!(session_bound.local_address(), 0x4000_1000);
+        assert_eq!(session_bound.transfer_bytes(), 256);
+        assert_eq!(
+            RawStoreEndpointRequest::DescribeCapacity.bind_buffer_window(read_write),
+            Err(RawStoreBufferWindowError::InvalidRequest)
+        );
     }
 
     #[test]
