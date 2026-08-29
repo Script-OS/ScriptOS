@@ -29,16 +29,16 @@ use core::mem::MaybeUninit;
 
 use crate::capability::ObjectRef;
 use crate::device::DmaPinId;
-#[cfg(test)]
-use crate::lifecycle::UserId;
 use crate::lifecycle::{
     AddressSpaceId, BootGenerationId, BootImportWindowPageClosedFact, ExecutionSubject,
-    ExitOperationId, LifecycleEpoch, MappingId, MappingRecord, PackageInstanceId,
+    ExitOperationId, InitialPagerMode, LifecycleEpoch, MappingId, MappingRecord, PackageInstanceId,
     PreparedAddressSpaceReclaimVmSeed, ResidentPageLifecycle, ResidentReleaseSite, WorkspaceId,
 };
 pub use crate::lifecycle::{
     ChargeOwner, MappingObjectKind, MemoryObjectId, PageShareMode, SecurityScopeId,
 };
+#[cfg(test)]
+use crate::lifecycle::{RootRoleId, UserId};
 use crate::vm::{self, PAGE_SIZE};
 use crate::wait::ThreadKey;
 use shared::boot_bundle::MAX_BOOT_ROOTS;
@@ -130,6 +130,12 @@ impl FaultCapabilityKey {
     pub(crate) const fn for_test() -> Self {
         Self([0x5a; 32])
     }
+}
+
+#[derive(Clone, Copy)]
+enum FaultReplyKeyState {
+    Unarmed,
+    Armed(FaultCapabilityKey),
 }
 
 impl PagerBinding {
@@ -298,6 +304,8 @@ pub enum FaultRejectReason {
     SpaceFrozen,
     /// pager 死亡后 binding 失效：fail-closed 拒绝新 fault。
     PagerDead,
+    /// ServicePager 尚未由一次性 boot entropy key arm。
+    ReplyKeyUnarmed,
 }
 
 /// fault 派发的决定：派发（thread 进入 FaultBlocked）或内核结构化终局。
@@ -307,6 +315,8 @@ pub enum DispatchDecision {
     Dispatched(FaultContext),
     /// 内核直接 MemoryViolation（既决事实；C3 决定 D90 处置）。
     Violation(MemoryViolationReason),
+    /// BootWired fault：bootstrap invariant 破坏，不产生 reply capability。
+    BootstrapInvariant,
     /// 结构化拒绝（budget/未注册/冻结/pager 死亡）：不无界排队。
     Rejected(FaultRejectReason),
 }
@@ -4934,20 +4944,23 @@ pub enum FaultWaitPhase {
 pub enum AddressSpaceFaultPhase {
     /// 未注册（本 authority 槽空闲或 generation 不匹配）。
     Vacant,
-    Registered,
+    Staged,
+    Unpublished,
+    Published,
     Frozen,
     PagerDead,
 }
 
 #[derive(Clone, Copy)]
 struct AddressSpaceFaultSlot<const VIEWS: usize> {
-    /// 已注册 AS 的 generation（0 = 槽空闲）。
+    /// Vacant 时是 last-forbidden generation floor；Staged+ 时是 exact generation。
     generation: u32,
-    binding: Option<PagerBinding>,
-    /// pager 死亡后置 false：binding 失效但 FaultWait 全部保留。
-    pager_valid: bool,
-    /// D90 freeze 提交后：视图只读、fault 不派发、Install 竞争冻结先赢。
-    frozen: bool,
+    phase: AddressSpaceFaultPhase,
+    pager_mode: Option<InitialPagerMode>,
+    owner: Option<ThreadKey>,
+    owner_identity: Option<(ObjectRef, LifecycleEpoch, FaultOrigin)>,
+    initial_view_digest: [u8; 32],
+    initial_view_count: u32,
     /// 本 AS 当前 pending fault 数（budget 对账；terminal/reclaim 归还）。
     pending: u32,
     /// AS-local 视图 epoch 分配器（严格单调，不回落）。
@@ -4957,13 +4970,20 @@ struct AddressSpaceFaultSlot<const VIEWS: usize> {
 
 impl<const VIEWS: usize> AddressSpaceFaultSlot<VIEWS> {
     const fn vacant() -> Self {
+        Self::vacant_at(0, 1)
+    }
+
+    const fn vacant_at(generation: u32, next_epoch: u32) -> Self {
         Self {
-            generation: 0,
-            binding: None,
-            pager_valid: false,
-            frozen: false,
+            generation,
+            phase: AddressSpaceFaultPhase::Vacant,
+            pager_mode: None,
+            owner: None,
+            owner_identity: None,
+            initial_view_digest: [0; 32],
+            initial_view_count: 0,
             pending: 0,
-            next_epoch: 1,
+            next_epoch,
             views: [None; VIEWS],
         }
     }
@@ -4978,6 +4998,7 @@ struct FaultThreadBinding {
     lifecycle_epoch: LifecycleEpoch,
     address_space: AddressSpaceId,
     origin: FaultOrigin,
+    dispatchable: bool,
 }
 
 /// 一次 pending fault 的内核记录（dispatch 快照；身份与 epoch 全部来自
@@ -5034,17 +5055,78 @@ pub struct FaultDispatchAuthority<
     const ADDRESS_SPACES: usize,
     const VIEWS: usize,
 > {
-    capability_key: FaultCapabilityKey,
+    capability_key: FaultReplyKeyState,
     threads: [FaultWaitSlot; THREADS],
     address_spaces: [AddressSpaceFaultSlot<VIEWS>; ADDRESS_SPACES],
+}
+
+/// 初始 view 集的线性 staged 证明。该 token 故意不实现 Clone/Copy/Serialize；
+/// 它只能被本 authority 消费为 unpublished lease 或 abort。
+pub(crate) struct InitialViewToken<const VIEWS: usize> {
+    slot: u32,
+    generation: u32,
+    pager_mode: InitialPagerMode,
+    digest: [u8; 32],
+    count: u32,
+    epochs: [u32; VIEWS],
+}
+
+/// 初始 view 集的线性 unpublished lease。只有消费该 lease 才能 publish 或 rollback。
+pub(crate) struct UnpublishedViewLease<const VIEWS: usize> {
+    slot: u32,
+    generation: u32,
+    pager_mode: InitialPagerMode,
+    digest: [u8; 32],
+    count: u32,
+    epochs: [u32; VIEWS],
+}
+
+pub(crate) struct PreparedInitialPublish<const VIEWS: usize> {
+    slot: u32,
+    generation: u32,
+    pager_mode: InitialPagerMode,
+    digest: [u8; 32],
+    count: u32,
+    epochs: [u32; VIEWS],
+    thread: ThreadKey,
+    binding: FaultThreadBinding,
+    next_fault_generation: u32,
+}
+
+impl<const VIEWS: usize> InitialViewToken<VIEWS> {
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+    pub(crate) fn count(&self) -> u32 {
+        self.count
+    }
+    pub(crate) fn epoch(&self, index: usize) -> Option<u32> {
+        (index < self.count as usize)
+            .then(|| self.epochs.get(index).copied())
+            .flatten()
+    }
+}
+
+impl<const VIEWS: usize> UnpublishedViewLease<VIEWS> {
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+    pub(crate) fn count(&self) -> u32 {
+        self.count
+    }
+    pub(crate) fn epoch(&self, index: usize) -> Option<u32> {
+        (index < self.count as usize)
+            .then(|| self.epochs.get(index).copied())
+            .flatten()
+    }
 }
 
 impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
     FaultDispatchAuthority<THREADS, ADDRESS_SPACES, VIEWS>
 {
-    pub const fn new(capability_key: FaultCapabilityKey) -> Self {
+    pub const fn unarmed() -> Self {
         Self {
-            capability_key,
+            capability_key: FaultReplyKeyState::Unarmed,
             threads: [FaultWaitSlot::Idle {
                 next_thread_generation: 1,
                 next_fault_generation: 1,
@@ -5053,76 +5135,411 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         }
     }
 
-    /// 安装 PagerBinding + 初始视图集（seal 事实的机制侧注册；C3 的 MM 铸造
-    /// 路径调用）。binding 与视图全部校验通过后一次写槽，失败不留半安装。
-    /// 槽复用（新 generation）要求旧 AS 的 pending fault 已全部结清
-    /// （D90 释放纪律）；binding 安装后无任何替换入口。
-    pub fn install_address_space(
+    /// 一次性 arm：全零 key 和任何 re-arm 都 fail closed。
+    pub fn arm(&mut self, capability_key: FaultCapabilityKey) -> Result<(), KernelStatus> {
+        if capability_key.0.iter().all(|byte| *byte == 0) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        match self.capability_key {
+            FaultReplyKeyState::Unarmed => {
+                self.capability_key = FaultReplyKeyState::Armed(capability_key);
+                Ok(())
+            }
+            FaultReplyKeyState::Armed(_) => Err(KernelStatus::AlreadyCompleted),
+        }
+    }
+
+    fn armed_key(&self) -> Option<FaultCapabilityKey> {
+        match self.capability_key {
+            FaultReplyKeyState::Armed(key) => Some(key),
+            FaultReplyKeyState::Unarmed => None,
+        }
+    }
+
+    #[cfg(test)]
+    fn armed_for_test() -> Self {
+        let mut authority = Self::unarmed();
+        authority.arm(FaultCapabilityKey::for_test()).unwrap();
+        authority
+    }
+
+    #[cfg(test)]
+    fn install_initial_fixture(
         &mut self,
         space: AddressSpaceId,
         binding: PagerBinding,
         views: &[KernelMappingView],
     ) -> Result<(), KernelStatus> {
-        if !binding.is_well_formed() || binding.address_space != space {
+        let token =
+            self.prepare_initial_views(space, InitialPagerMode::ServicePager(binding), views)?;
+        let lease = self.commit_initial_views(token);
+        let owner_generation = match self.threads[3] {
+            FaultWaitSlot::Idle {
+                next_thread_generation,
+                ..
+            } => next_thread_generation,
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        let prepared = self.preflight_publish_initial_views(
+            &lease,
+            ThreadKey::new(3, owner_generation).expect("test owner thread key"),
+            ObjectRef::new(HandleType::Process, 0, 1).expect("test process"),
+            LifecycleEpoch::new(3).expect("test lifecycle epoch"),
+            FaultOrigin {
+                subject: ExecutionSubject::User(UserId::new(10).expect("test user")),
+                workspace: WorkspaceId::new(20).expect("test workspace"),
+                package_instance: PackageInstanceId::new(30).expect("test package"),
+            },
+        )?;
+        self.commit_publish_initial_views(lease, prepared);
+        Ok(())
+    }
+
+    pub(crate) fn prepare_initial_views(
+        &mut self,
+        space: AddressSpaceId,
+        pager_mode: InitialPagerMode,
+        views: &[KernelMappingView],
+    ) -> Result<InitialViewToken<VIEWS>, KernelStatus> {
+        if !initial_pager_mode_is_well_formed(pager_mode, space)
+            || views.is_empty()
+            || views.len() > VIEWS
+        {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        if views.len() > VIEWS {
-            return Err(KernelStatus::ResourceExhausted);
-        }
-        let Some(slot) = self.address_spaces.get_mut(space.slot as usize) else {
-            return Err(KernelStatus::InvalidHandle);
-        };
-        if slot.binding.is_some() {
+        let slot = self
+            .address_spaces
+            .get_mut(space.slot as usize)
+            .ok_or(KernelStatus::InvalidHandle)?;
+        if slot.phase != AddressSpaceFaultPhase::Vacant {
             return if slot.generation == space.generation {
                 Err(KernelStatus::AlreadyCompleted)
             } else if slot.generation > space.generation {
                 Err(KernelStatus::StaleHandle)
             } else {
-                // “当前没有 pending fault”不等于旧 AS 已完成 D90；只能由
-                // release_address_space 把已冻结且解绑的 generation 变成可复用槽。
                 Err(KernelStatus::OperationDenied)
             };
         }
-        let expected_generation = if slot.generation == 0 {
-            1
-        } else {
-            slot.generation
-                .checked_add(1)
-                .ok_or(KernelStatus::ResourceExhausted)?
-        };
-        if space.generation != expected_generation {
-            return if space.generation < expected_generation {
-                Err(KernelStatus::StaleHandle)
-            } else {
-                Err(KernelStatus::InvalidDescriptor)
-            };
+        if space.generation == 0 || space.generation <= slot.generation {
+            return Err(KernelStatus::StaleHandle);
         }
         if slot.pending != 0 {
             return Err(KernelStatus::OperationDenied);
         }
-        // 全部可失败校验先完成（临时数组），再一次写槽；epoch 由内核从
-        // AS-local 单调计数分配（输入必须为 0，调用方不能自选 epoch）。
         let mut installed = [None; VIEWS];
-        let mut next_epoch: u32 = 1;
-        for (index, view) in views.iter().enumerate() {
+        let mut next_epoch = slot.next_epoch;
+        for (index, source) in views.iter().copied().enumerate() {
+            let mut view = validate_new_view(source, &installed)?;
+            if index > 0 && views[index - 1].mapping.raw() >= view.mapping.raw() {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
             if next_epoch == u32::MAX {
                 return Err(KernelStatus::ResourceExhausted);
             }
-            let mut view = validate_new_view(*view, &installed)?;
             view.epoch = next_epoch;
             next_epoch += 1;
             installed[index] = Some(view);
         }
+        let epochs = installed_epochs(&installed);
+        let digest = hash_initial_view_set(space, pager_mode, &installed, views.len(), &epochs);
         *slot = AddressSpaceFaultSlot {
             generation: space.generation,
-            binding: Some(binding),
-            pager_valid: true,
-            frozen: false,
+            phase: AddressSpaceFaultPhase::Staged,
+            pager_mode: Some(pager_mode),
+            owner: None,
+            owner_identity: None,
+            initial_view_digest: digest,
+            initial_view_count: views.len() as u32,
             pending: 0,
             next_epoch,
             views: installed,
         };
-        Ok(())
+        Ok(InitialViewToken {
+            slot: space.slot,
+            generation: space.generation,
+            pager_mode,
+            digest,
+            count: views.len() as u32,
+            epochs,
+        })
+    }
+
+    pub(crate) fn commit_initial_views(
+        &mut self,
+        token: InitialViewToken<VIEWS>,
+    ) -> UnpublishedViewLease<VIEWS> {
+        let slot = self
+            .initial_slot_mut(
+                token.slot,
+                token.generation,
+                token.pager_mode,
+                token.digest,
+                token.count,
+            )
+            .expect("commit initial views requires exact token identity");
+        assert_eq!(slot.phase, AddressSpaceFaultPhase::Staged);
+        assert_eq!(slot.pending, 0);
+        assert!(slot.owner.is_none());
+        assert!(slot.owner_identity.is_none());
+        assert_eq!(installed_epochs(&slot.views), token.epochs);
+        slot.phase = AddressSpaceFaultPhase::Unpublished;
+        UnpublishedViewLease {
+            slot: token.slot,
+            generation: token.generation,
+            pager_mode: token.pager_mode,
+            digest: token.digest,
+            count: token.count,
+            epochs: token.epochs,
+        }
+    }
+
+    pub(crate) fn initial_view(
+        &self,
+        token: &InitialViewToken<VIEWS>,
+        mapping: MappingId,
+    ) -> Result<KernelMappingView, KernelStatus> {
+        let slot = self.initial_slot(
+            token.slot,
+            token.generation,
+            token.pager_mode,
+            token.digest,
+            token.count,
+        )?;
+        if slot.phase != AddressSpaceFaultPhase::Staged {
+            return Err(KernelStatus::StaleHandle);
+        }
+        slot.views
+            .iter()
+            .flatten()
+            .copied()
+            .find(|view| view.mapping == mapping)
+            .ok_or(KernelStatus::InvalidHandle)
+    }
+
+    pub(crate) fn abort_initial_views(&mut self, token: InitialViewToken<VIEWS>) {
+        let slot = self
+            .initial_slot_mut(
+                token.slot,
+                token.generation,
+                token.pager_mode,
+                token.digest,
+                token.count,
+            )
+            .expect("abort initial views requires exact token identity");
+        assert_eq!(slot.phase, AddressSpaceFaultPhase::Staged);
+        assert_eq!(slot.pending, 0);
+        assert!(slot.owner.is_none());
+        assert!(slot.owner_identity.is_none());
+        assert_eq!(installed_epochs(&slot.views), token.epochs);
+        let next_epoch = slot.next_epoch;
+        *slot = AddressSpaceFaultSlot::vacant_at(token.generation.saturating_sub(1), next_epoch);
+    }
+
+    pub(crate) fn rollback_unpublished_views(&mut self, lease: UnpublishedViewLease<VIEWS>) {
+        let slot = self
+            .initial_slot_mut(
+                lease.slot,
+                lease.generation,
+                lease.pager_mode,
+                lease.digest,
+                lease.count,
+            )
+            .expect("rollback unpublished views requires exact lease identity");
+        assert_eq!(slot.phase, AddressSpaceFaultPhase::Unpublished);
+        assert_eq!(slot.pending, 0);
+        assert!(slot.owner.is_none());
+        assert!(slot.owner_identity.is_none());
+        assert_eq!(installed_epochs(&slot.views), lease.epochs);
+        let next_epoch = slot.next_epoch;
+        *slot = AddressSpaceFaultSlot::vacant_at(lease.generation.saturating_sub(1), next_epoch);
+    }
+
+    /// Effect-free publish preflight. The lease remains available for rollback on every error.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn preflight_publish_initial_views(
+        &self,
+        lease: &UnpublishedViewLease<VIEWS>,
+        thread: ThreadKey,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        origin: FaultOrigin,
+    ) -> Result<PreparedInitialPublish<VIEWS>, KernelStatus> {
+        let pager_mode = lease.pager_mode;
+        if matches!(pager_mode, InitialPagerMode::ServicePager(_)) && self.armed_key().is_none() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if thread.generation == 0
+            || process.kind != HandleType::Process
+            || process.generation == 0
+            || lifecycle_epoch.raw() == 0
+            || origin.workspace.raw() == 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if let InitialPagerMode::BootWired { generation, role } = pager_mode {
+            if origin.subject != (ExecutionSubject::BootRoot { generation, role }) {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        let slot = self.initial_slot(
+            lease.slot,
+            lease.generation,
+            pager_mode,
+            lease.digest,
+            lease.count,
+        )?;
+        if slot.phase != AddressSpaceFaultPhase::Unpublished
+            || installed_epochs(&slot.views) != lease.epochs
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        if slot.pending != 0 || slot.owner.is_some() || slot.owner_identity.is_some() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let Some(thread_slot) = self.threads.get(thread.slot as usize) else {
+            return Err(KernelStatus::InvalidHandle);
+        };
+        let next_fault_generation = match *thread_slot {
+            FaultWaitSlot::Idle {
+                next_thread_generation,
+                next_fault_generation,
+            } if thread.generation == next_thread_generation => next_fault_generation,
+            FaultWaitSlot::Idle { .. } => return Err(KernelStatus::StaleHandle),
+            FaultWaitSlot::Retired { .. } => return Err(KernelStatus::ResourceExhausted),
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        Ok(PreparedInitialPublish {
+            slot: lease.slot,
+            generation: lease.generation,
+            pager_mode,
+            digest: lease.digest,
+            count: lease.count,
+            epochs: lease.epochs,
+            thread,
+            binding: FaultThreadBinding {
+                thread,
+                process,
+                lifecycle_epoch,
+                address_space: AddressSpaceId {
+                    slot: lease.slot,
+                    generation: lease.generation,
+                },
+                origin,
+                dispatchable: matches!(pager_mode, InitialPagerMode::ServicePager(_)),
+            },
+            next_fault_generation,
+        })
+    }
+
+    /// Commit the already-preflighted publish. All fallible checks belong to preflight;
+    /// consuming the lease here cannot lose the only rollback authority.
+    pub(crate) fn commit_publish_initial_views(
+        &mut self,
+        lease: UnpublishedViewLease<VIEWS>,
+        prepared: PreparedInitialPublish<VIEWS>,
+    ) {
+        assert_eq!(prepared.slot, lease.slot);
+        assert_eq!(prepared.generation, lease.generation);
+        assert_eq!(prepared.pager_mode, lease.pager_mode);
+        assert_eq!(prepared.digest, lease.digest);
+        assert_eq!(prepared.count, lease.count);
+        assert_eq!(prepared.epochs, lease.epochs);
+        assert_eq!(prepared.thread, prepared.binding.thread);
+        assert_eq!(
+            prepared.binding.address_space,
+            AddressSpaceId {
+                slot: lease.slot,
+                generation: lease.generation,
+            }
+        );
+        assert_eq!(
+            prepared.binding.dispatchable,
+            matches!(lease.pager_mode, InitialPagerMode::ServicePager(_))
+        );
+        let slot = self
+            .initial_slot(
+                lease.slot,
+                lease.generation,
+                lease.pager_mode,
+                lease.digest,
+                lease.count,
+            )
+            .expect("publish commit requires exact lease identity");
+        assert_eq!(slot.phase, AddressSpaceFaultPhase::Unpublished);
+        assert_eq!(installed_epochs(&slot.views), lease.epochs);
+        assert_eq!(slot.pending, 0);
+        assert!(slot.owner.is_none());
+        assert!(slot.owner_identity.is_none());
+        assert!(matches!(
+            self.threads.get(prepared.thread.slot as usize),
+            Some(FaultWaitSlot::Idle {
+                next_thread_generation,
+                next_fault_generation,
+            }) if *next_thread_generation == prepared.thread.generation
+                && *next_fault_generation == prepared.next_fault_generation
+        ));
+        let slot = self
+            .initial_slot_mut(
+                lease.slot,
+                lease.generation,
+                lease.pager_mode,
+                lease.digest,
+                lease.count,
+            )
+            .expect("publish commit follows exact preflight");
+        slot.phase = AddressSpaceFaultPhase::Published;
+        slot.owner = Some(prepared.thread);
+        slot.owner_identity = Some((
+            prepared.binding.process,
+            prepared.binding.lifecycle_epoch,
+            prepared.binding.origin,
+        ));
+        self.threads[prepared.thread.slot as usize] = FaultWaitSlot::Bound {
+            binding: prepared.binding,
+            next_fault_generation: prepared.next_fault_generation,
+        };
+    }
+
+    fn initial_slot(
+        &self,
+        slot_index: u32,
+        generation: u32,
+        pager_mode: InitialPagerMode,
+        digest: [u8; 32],
+        count: u32,
+    ) -> Result<&AddressSpaceFaultSlot<VIEWS>, KernelStatus> {
+        let Some(slot) = self.address_spaces.get(slot_index as usize) else {
+            return Err(KernelStatus::InvalidHandle);
+        };
+        if slot.generation != generation
+            || slot.pager_mode != Some(pager_mode)
+            || slot.initial_view_digest != digest
+            || slot.initial_view_count != count
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        Ok(slot)
+    }
+
+    fn initial_slot_mut(
+        &mut self,
+        slot_index: u32,
+        generation: u32,
+        pager_mode: InitialPagerMode,
+        digest: [u8; 32],
+        count: u32,
+    ) -> Result<&mut AddressSpaceFaultSlot<VIEWS>, KernelStatus> {
+        let Some(slot) = self.address_spaces.get_mut(slot_index as usize) else {
+            return Err(KernelStatus::InvalidHandle);
+        };
+        if slot.generation != generation
+            || slot.pager_mode != Some(pager_mode)
+            || slot.initial_view_digest != digest
+            || slot.initial_view_count != count
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        Ok(slot)
     }
 
     /// 运行期安装一条视图（MM 铸造路径；C3）。epoch 由内核从 AS-local 单调
@@ -5132,8 +5549,12 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         space: AddressSpaceId,
         mut view: KernelMappingView,
     ) -> Result<KernelMappingView, KernelStatus> {
+        let armed = self.armed_key().is_some();
         let slot = locate_registered_mut(&mut self.address_spaces, space)?;
-        if slot.frozen || !slot.pager_valid {
+        if slot.phase != AddressSpaceFaultPhase::Published
+            || !matches!(slot.pager_mode, Some(InitialPagerMode::ServicePager(_)))
+            || !armed
+        {
             return Err(KernelStatus::OperationDenied);
         }
         if slot.next_epoch == u32::MAX {
@@ -5158,8 +5579,12 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         space: AddressSpaceId,
         mapping: MappingId,
     ) -> Result<(), KernelStatus> {
+        let armed = self.armed_key().is_some();
         let slot = locate_registered_mut(&mut self.address_spaces, space)?;
-        if slot.frozen {
+        if slot.phase != AddressSpaceFaultPhase::Published
+            || !matches!(slot.pager_mode, Some(InitialPagerMode::ServicePager(_)))
+            || !armed
+        {
             return Err(KernelStatus::OperationDenied);
         }
         let Some(index) = slot
@@ -5178,7 +5603,16 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
     /// Cancelled 结构化失败（冻结先赢）、FaultWait 保留到 release_thread 回收。
     pub fn freeze_address_space(&mut self, space: AddressSpaceId) -> Result<(), KernelStatus> {
         let slot = locate_registered_mut(&mut self.address_spaces, space)?;
-        slot.frozen = true;
+        if slot.phase == AddressSpaceFaultPhase::Frozen {
+            return Ok(());
+        }
+        if !matches!(
+            slot.phase,
+            AddressSpaceFaultPhase::Published | AddressSpaceFaultPhase::PagerDead
+        ) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        slot.phase = AddressSpaceFaultPhase::Frozen;
         Ok(())
     }
 
@@ -5187,7 +5621,17 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
     /// 内核经 `reclaim_fault` 回收。PAGER-1 不重建 binding（recovery 属 C3）。
     pub fn pager_died(&mut self, space: AddressSpaceId) -> Result<usize, KernelStatus> {
         let slot = locate_registered_mut(&mut self.address_spaces, space)?;
-        slot.pager_valid = false;
+        if slot.phase == AddressSpaceFaultPhase::PagerDead
+            && matches!(slot.pager_mode, Some(InitialPagerMode::ServicePager(_)))
+        {
+            return Ok(slot.pending as usize);
+        }
+        if slot.phase != AddressSpaceFaultPhase::Published
+            || !matches!(slot.pager_mode, Some(InitialPagerMode::ServicePager(_)))
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        slot.phase = AddressSpaceFaultPhase::PagerDead;
         Ok(slot.pending as usize)
     }
 
@@ -5197,7 +5641,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
     /// 地址空间死亡事实。
     pub fn release_address_space(&mut self, space: AddressSpaceId) -> Result<(), KernelStatus> {
         let slot = locate_registered(&self.address_spaces, space)?;
-        if !slot.frozen || slot.pending != 0 {
+        if slot.phase != AddressSpaceFaultPhase::Frozen || slot.pending != 0 {
             return Err(KernelStatus::OperationDenied);
         }
         let thread_still_bound = self.threads.iter().any(|thread| match thread {
@@ -5216,15 +5660,8 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             return Err(KernelStatus::OperationDenied);
         }
         let slot = &mut self.address_spaces[space.slot as usize];
-        *slot = AddressSpaceFaultSlot {
-            generation: space.generation,
-            binding: None,
-            pager_valid: false,
-            frozen: false,
-            pending: 0,
-            next_epoch: 1,
-            views: [None; VIEWS],
-        };
+        let next_epoch = slot.next_epoch;
+        *slot = AddressSpaceFaultSlot::vacant_at(space.generation, next_epoch);
         Ok(())
     }
 
@@ -5234,11 +5671,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         space: AddressSpaceId,
     ) -> Result<AddressSpaceFaultPhase, KernelStatus> {
         let slot = locate_registered(&self.address_spaces, space)?;
-        Ok(match (slot.frozen, slot.pager_valid) {
-            (true, _) => AddressSpaceFaultPhase::Frozen,
-            (false, false) => AddressSpaceFaultPhase::PagerDead,
-            (false, true) => AddressSpaceFaultPhase::Registered,
-        })
+        Ok(slot.phase)
     }
 
     /// 本 AS 当前 pending fault 数（budget 对账观察）。
@@ -5268,9 +5701,22 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        // binding 在 StartCommit 前随 seal 事实安装；未注册 AS 不可绑定。
-        if locate_registered(&self.address_spaces, address_space).is_err() {
+        // 仅能在同一已发布 owner 下绑定后续 thread；首 thread 不能绕过 publish gate。
+        let Some(space_slot) = self.address_spaces.get(address_space.slot as usize) else {
+            return Err(KernelStatus::InvalidHandle);
+        };
+        if space_slot.generation != address_space.generation {
             return Err(KernelStatus::StaleHandle);
+        }
+        if space_slot.phase != AddressSpaceFaultPhase::Published || self.armed_key().is_none() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if !matches!(
+            space_slot.pager_mode,
+            Some(InitialPagerMode::ServicePager(_))
+        ) || space_slot.owner_identity != Some((process, lifecycle_epoch, origin))
+        {
+            return Err(KernelStatus::OperationDenied);
         }
         let Some(slot) = self.threads.get_mut(thread.slot as usize) else {
             return Err(KernelStatus::InvalidHandle);
@@ -5290,6 +5736,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
                         lifecycle_epoch,
                         address_space,
                         origin,
+                        dispatchable: true,
                     },
                     next_fault_generation,
                 };
@@ -5423,6 +5870,9 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
                 if binding.thread != thread {
                     return DispatchDecision::Rejected(FaultRejectReason::ThreadNotBound);
                 }
+                if !binding.dispatchable {
+                    return DispatchDecision::BootstrapInvariant;
+                }
                 Ready::Fresh(*binding, *next_fault_generation)
             }
             Some(FaultWaitSlot::Pending { record, .. }) => {
@@ -5458,16 +5908,30 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         let space_slot = match self.address_spaces.get(binding.address_space.slot as usize) {
             Some(slot)
                 if slot.generation == binding.address_space.generation
-                    && slot.binding.is_some() =>
+                    && matches!(
+                        slot.phase,
+                        AddressSpaceFaultPhase::Published
+                            | AddressSpaceFaultPhase::Frozen
+                            | AddressSpaceFaultPhase::PagerDead
+                    ) =>
             {
                 slot
             }
             _ => return DispatchDecision::Rejected(FaultRejectReason::SpaceNotBound),
         };
-        if space_slot.frozen {
+        if !matches!(
+            space_slot.pager_mode,
+            Some(InitialPagerMode::ServicePager(_))
+        ) {
+            return DispatchDecision::BootstrapInvariant;
+        }
+        if self.armed_key().is_none() {
+            return DispatchDecision::Rejected(FaultRejectReason::ReplyKeyUnarmed);
+        }
+        if space_slot.phase == AddressSpaceFaultPhase::Frozen {
             return DispatchDecision::Rejected(FaultRejectReason::SpaceFrozen);
         }
-        if !space_slot.pager_valid {
+        if space_slot.phase == AddressSpaceFaultPhase::PagerDead {
             return DispatchDecision::Rejected(FaultRejectReason::PagerDead);
         }
         // view 判定先于 budget：Violation 是既决事实，与资源状态无关--
@@ -5477,10 +5941,11 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             Ok(view) => view,
             Err(reason) => return DispatchDecision::Violation(reason),
         };
-        let budget = space_slot
-            .binding
-            .expect("registered slot carries a binding")
-            .budget;
+        let service_binding = match space_slot.pager_mode {
+            Some(InitialPagerMode::ServicePager(binding)) => binding,
+            _ => unreachable!("dispatch requires ServicePager mode"),
+        };
+        let budget = service_binding.budget;
         if budget.per_thread == 0
             || budget.per_address_space == 0
             || space_slot.pending >= budget.per_address_space
@@ -5494,10 +5959,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         };
         let record = FaultRecord {
             binding,
-            pager_epoch: space_slot
-                .binding
-                .expect("registered slot carries a binding")
-                .epoch,
+            pager_epoch: service_binding.epoch,
             mapping: view.mapping,
             mapping_epoch: view.epoch,
             fault_page_gva: fault_page_gva & !(PAGE_SIZE - 1),
@@ -5505,6 +5967,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             kind,
         };
         let pager_epoch = record.pager_epoch;
+        let reply_key = self.armed_key().expect("dispatch requires armed reply key");
         let thread_slot = &mut self.threads[thread.slot as usize];
         *thread_slot = FaultWaitSlot::Pending { generation, record };
         let space_slot = &mut self.address_spaces[binding.address_space.slot as usize];
@@ -5527,12 +5990,9 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             origin: binding.origin,
             charge_owner: view.charge_owner,
             reply: FaultReplyHandle::from_fault(
-                self.capability_key,
+                reply_key,
                 fault,
-                space_slot
-                    .binding
-                    .expect("registered slot carries a binding")
-                    .pager,
+                service_binding.pager,
                 binding.address_space,
             ),
         })
@@ -5548,6 +6008,9 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         result: FaultReplyResult,
         commit: &mut C,
     ) -> Result<FaultReplyOutcome, KernelStatus> {
+        let Some(reply_key) = self.armed_key() else {
+            return Err(KernelStatus::OperationDenied);
+        };
         // one-shot 状态检查（先只读，不消费）。即使 generation 猜中，也必须
         // 先通过 exact pager + MAC 校验，不能用错误类别充当 capability oracle。
         let (generation, record, already_terminal) = match self.threads.get(handle.slot as usize) {
@@ -5563,12 +6026,14 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             }) if *generation == handle.generation => (*generation, *record, true),
             Some(_) => return Err(KernelStatus::StaleHandle),
         };
-        let binding = self.address_spaces[record.binding.address_space.slot as usize]
-            .binding
-            .ok_or(KernelStatus::StaleHandle)?;
+        let binding =
+            match self.address_spaces[record.binding.address_space.slot as usize].pager_mode {
+                Some(InitialPagerMode::ServicePager(binding)) => binding,
+                _ => return Err(KernelStatus::StaleHandle),
+            };
         if caller != binding.pager
             || !fault_reply_authenticator_matches(
-                self.capability_key,
+                reply_key,
                 handle,
                 binding.pager,
                 record.binding.address_space,
@@ -5586,13 +6051,18 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         {
             Some(slot)
                 if slot.generation == record.binding.address_space.generation
-                    && slot.binding.is_some() =>
+                    && matches!(
+                        slot.phase,
+                        AddressSpaceFaultPhase::Published
+                            | AddressSpaceFaultPhase::Frozen
+                            | AddressSpaceFaultPhase::PagerDead
+                    ) =>
             {
                 slot
             }
             _ => return Err(KernelStatus::StaleHandle),
         };
-        if !space_slot.pager_valid {
+        if space_slot.phase == AddressSpaceFaultPhase::PagerDead {
             // pager 死亡后 binding 失效：FaultWait 保留，reply 结构化失败。
             return Err(KernelStatus::ProviderDead);
         }
@@ -5600,7 +6070,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             // MM 的 Cancel 与内核终态合意：冻结与否都消费 one-shot。
             FaultReplyResult::Cancel => (FaultReplyOutcome::Cancelled, None),
             other => {
-                if space_slot.frozen {
+                if space_slot.phase == AddressSpaceFaultPhase::Frozen {
                     // freeze 先赢：Install/Reject/Fail 以 Cancelled 结构化
                     // 失败，FaultWait 保留到 release_thread 回收。
                     return Err(KernelStatus::Cancelled);
@@ -5700,9 +6170,11 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             .get(handle.slot as usize)
             .and_then(|slot| match slot {
                 FaultWaitSlot::Pending { record, .. } | FaultWaitSlot::Terminal { record, .. } => {
-                    self.address_spaces[record.binding.address_space.slot as usize]
-                        .binding
-                        .map(|binding| binding.pager)
+                    match self.address_spaces[record.binding.address_space.slot as usize].pager_mode
+                    {
+                        Some(InitialPagerMode::ServicePager(binding)) => Some(binding.pager),
+                        _ => None,
+                    }
                 }
                 _ => None,
             })
@@ -5811,7 +6283,12 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             "stale fault must not debit a reused AddressSpace generation"
         );
         assert!(
-            slot.binding.is_some(),
+            matches!(
+                slot.phase,
+                AddressSpaceFaultPhase::Published
+                    | AddressSpaceFaultPhase::Frozen
+                    | AddressSpaceFaultPhase::PagerDead
+            ),
             "pending fault cannot outlive its AddressSpace registration"
         );
         slot.pending = slot
@@ -5835,7 +6312,17 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         access: AccessKind,
     ) -> Result<KernelMappingView, MemoryViolationReason> {
         let slot = match self.address_spaces.get(space.slot as usize) {
-            Some(slot) if slot.generation == space.generation && slot.binding.is_some() => slot,
+            Some(slot)
+                if slot.generation == space.generation
+                    && matches!(
+                        slot.phase,
+                        AddressSpaceFaultPhase::Published
+                            | AddressSpaceFaultPhase::Frozen
+                            | AddressSpaceFaultPhase::PagerDead
+                    ) =>
+            {
+                slot
+            }
             _ => return Err(MemoryViolationReason::SpaceUnbound),
         };
         let page = gva & !(PAGE_SIZE - 1);
@@ -6033,10 +6520,105 @@ fn locate_registered<const VIEWS: usize, const ADDRESS_SPACES: usize>(
     let Some(slot) = slots.get(space.slot as usize) else {
         return Err(KernelStatus::InvalidHandle);
     };
-    if slot.generation != space.generation || slot.binding.is_none() {
+    if slot.generation != space.generation || slot.phase == AddressSpaceFaultPhase::Vacant {
         return Err(KernelStatus::StaleHandle);
     }
     Ok(slot)
+}
+
+fn initial_pager_mode_is_well_formed(mode: InitialPagerMode, space: AddressSpaceId) -> bool {
+    match mode {
+        InitialPagerMode::BootWired { generation, role } => {
+            generation.raw() != 0 && role.raw() != 0
+        }
+        InitialPagerMode::ServicePager(binding) => {
+            binding.is_well_formed() && binding.address_space == space
+        }
+    }
+}
+
+fn installed_epochs<const VIEWS: usize>(
+    views: &[Option<KernelMappingView>; VIEWS],
+) -> [u32; VIEWS] {
+    let mut epochs = [0; VIEWS];
+    for (index, view) in views.iter().enumerate() {
+        if let Some(view) = view {
+            epochs[index] = view.epoch;
+        }
+    }
+    epochs
+}
+
+fn hash_initial_view_set<const VIEWS: usize>(
+    space: AddressSpaceId,
+    mode: InitialPagerMode,
+    views: &[Option<KernelMappingView>; VIEWS],
+    count: usize,
+    epochs: &[u32; VIEWS],
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ScriptOS/InitialAddressSpaceViewSet/v1\0");
+    hasher.update(&space.slot.to_le_bytes());
+    hasher.update(&space.generation.to_le_bytes());
+    match mode {
+        InitialPagerMode::BootWired { generation, role } => {
+            hasher.update(&[0]);
+            hasher.update(&generation.raw().to_le_bytes());
+            hasher.update(&role.raw().to_le_bytes());
+        }
+        InitialPagerMode::ServicePager(binding) => {
+            hasher.update(&[1]);
+            hasher.update(&binding.address_space.slot.to_le_bytes());
+            hasher.update(&binding.address_space.generation.to_le_bytes());
+            hasher.update(&(binding.endpoint.kind as u16).to_le_bytes());
+            hasher.update(&binding.endpoint.slot.to_le_bytes());
+            hasher.update(&binding.endpoint.generation.to_le_bytes());
+            hasher.update(&binding.pager.slot.to_le_bytes());
+            hasher.update(&binding.pager.generation.to_le_bytes());
+            hasher.update(&binding.epoch.raw().to_le_bytes());
+            hasher.update(&binding.budget.per_thread.to_le_bytes());
+            hasher.update(&binding.budget.per_address_space.to_le_bytes());
+        }
+    }
+    hasher.update(&(count as u32).to_le_bytes());
+    for index in 0..count {
+        let view = views[index].expect("view count matches populated prefix");
+        hasher.update(&view.mapping.raw().to_le_bytes());
+        hasher.update(&view.base.to_le_bytes());
+        hasher.update(&view.size.to_le_bytes());
+        hasher.update(&view.object.slot.to_le_bytes());
+        hasher.update(&view.object.generation.to_le_bytes());
+        hasher.update(&view.object_page_base.to_le_bytes());
+        hasher.update(&(view.kind as u8).to_le_bytes());
+        hasher.update(&[
+            view.max_perms.read as u8,
+            view.max_perms.write as u8,
+            view.max_perms.execute as u8,
+        ]);
+        hasher.update(&[
+            view.content_sealed as u8,
+            view.share as u8,
+            view.security_class.raw(),
+        ]);
+        hasher.update(&view.security_scope.raw().to_le_bytes());
+        hasher.update(&view.workspace.raw().to_le_bytes());
+        match view.charge_owner.subject {
+            ExecutionSubject::User(user) => {
+                hasher.update(&[0]);
+                hasher.update(&user.raw().to_le_bytes());
+            }
+            ExecutionSubject::BootRoot { generation, role } => {
+                hasher.update(&[1]);
+                hasher.update(&generation.raw().to_le_bytes());
+                hasher.update(&role.raw().to_le_bytes());
+            }
+        }
+        hasher.update(&view.charge_owner.workspace.raw().to_le_bytes());
+        hasher.update(&view.charge_owner.package_instance.raw().to_le_bytes());
+        hasher.update(&[view.state as u8]);
+        hasher.update(&epochs[index].to_le_bytes());
+    }
+    *hasher.finalize().as_bytes()
 }
 
 fn locate_registered_mut<const VIEWS: usize, const ADDRESS_SPACES: usize>(
@@ -6046,7 +6628,7 @@ fn locate_registered_mut<const VIEWS: usize, const ADDRESS_SPACES: usize>(
     let Some(slot) = slots.get_mut(space.slot as usize) else {
         return Err(KernelStatus::InvalidHandle);
     };
-    if slot.generation != space.generation || slot.binding.is_none() {
+    if slot.generation != space.generation || slot.phase == AddressSpaceFaultPhase::Vacant {
         return Err(KernelStatus::StaleHandle);
     }
     Ok(slot)
@@ -6361,11 +6943,475 @@ mod tests {
     }
 
     fn registered() -> FaultAuthority {
-        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+        let mut authority = FaultAuthority::armed_for_test();
         authority
-            .install_address_space(space_id(), binding(), &[code_view(), stack_view()])
+            .install_initial_fixture(space_id(), binding(), &[code_view(), stack_view()])
             .unwrap();
         authority
+    }
+
+    #[test]
+    fn initial_generation_floor_allows_skip_retry_and_advances_epochs() {
+        let mut authority = FaultAuthority::unarmed();
+        let skipped = AddressSpaceId::new(0, 5).unwrap();
+        let first = authority
+            .prepare_initial_views(
+                skipped,
+                InitialPagerMode::BootWired {
+                    generation: BootGenerationId::new(9).unwrap(),
+                    role: RootRoleId::new(10).unwrap(),
+                },
+                &[code_view()],
+            )
+            .unwrap();
+        assert_eq!(first.epoch(0), Some(1));
+        authority.abort_initial_views(first);
+        let retry = authority
+            .prepare_initial_views(
+                skipped,
+                InitialPagerMode::BootWired {
+                    generation: BootGenerationId::new(9).unwrap(),
+                    role: RootRoleId::new(10).unwrap(),
+                },
+                &[code_view()],
+            )
+            .unwrap();
+        assert_eq!(retry.epoch(0), Some(2));
+        assert_eq!(retry.epoch(1), None);
+        let lease = authority.commit_initial_views(retry);
+        authority.rollback_unpublished_views(lease);
+        let retry_again = authority
+            .prepare_initial_views(
+                skipped,
+                InitialPagerMode::BootWired {
+                    generation: BootGenerationId::new(9).unwrap(),
+                    role: RootRoleId::new(10).unwrap(),
+                },
+                &[code_view()],
+            )
+            .unwrap();
+        assert_eq!(retry_again.epoch(0), Some(3));
+        let lease = authority.commit_initial_views(retry_again);
+        let owner_origin = FaultOrigin {
+            subject: ExecutionSubject::BootRoot {
+                generation: BootGenerationId::new(9).unwrap(),
+                role: RootRoleId::new(10).unwrap(),
+            },
+            workspace: WorkspaceId::new(20).unwrap(),
+            package_instance: PackageInstanceId::new(30).unwrap(),
+        };
+        let prepared = authority
+            .preflight_publish_initial_views(
+                &lease,
+                thread_key(),
+                process_ref(),
+                epoch(),
+                owner_origin,
+            )
+            .unwrap();
+        authority.commit_publish_initial_views(lease, prepared);
+        authority.freeze_address_space(skipped).unwrap();
+        authority.release_thread(thread_key()).unwrap();
+        authority.release_address_space(skipped).unwrap();
+        assert!(authority
+            .prepare_initial_views(
+                skipped,
+                InitialPagerMode::BootWired {
+                    generation: BootGenerationId::new(9).unwrap(),
+                    role: RootRoleId::new(10).unwrap(),
+                },
+                &[code_view()],
+            )
+            .is_err());
+        let higher = AddressSpaceId::new(0, 6).unwrap();
+        assert!(authority
+            .prepare_initial_views(
+                higher,
+                InitialPagerMode::BootWired {
+                    generation: BootGenerationId::new(9).unwrap(),
+                    role: RootRoleId::new(10).unwrap(),
+                },
+                &[code_view()],
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn bootwired_unarmed_publish_is_bootstrap_only_and_service_preflight_is_arm_gated() {
+        let mut authority = FaultAuthority::unarmed();
+        assert_eq!(
+            authority.arm(FaultCapabilityKey([0; 32])),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(authority.arm(FaultCapabilityKey::for_test()), Ok(()));
+        assert_eq!(
+            authority.arm(FaultCapabilityKey::for_test()),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+
+        let mut unarmed_service = FaultAuthority::unarmed();
+        let service_space = AddressSpaceId::new(0, 1).unwrap();
+        let token = unarmed_service
+            .prepare_initial_views(
+                service_space,
+                InitialPagerMode::ServicePager(binding()),
+                &[code_view()],
+            )
+            .unwrap();
+        let lease = unarmed_service.commit_initial_views(token);
+        assert!(unarmed_service
+            .preflight_publish_initial_views(&lease, thread_key(), process_ref(), epoch(), origin())
+            .is_err());
+        unarmed_service.rollback_unpublished_views(lease);
+
+        let mut boot = FaultAuthority::unarmed();
+        let space = AddressSpaceId::new(0, 1).unwrap();
+        let mode = InitialPagerMode::BootWired {
+            generation: BootGenerationId::new(9).unwrap(),
+            role: RootRoleId::new(10).unwrap(),
+        };
+        let token = boot
+            .prepare_initial_views(space, mode, &[code_view()])
+            .unwrap();
+        assert_eq!(
+            boot.classify_fault(space, CODE_BASE, AccessKind::Read),
+            Err(MemoryViolationReason::SpaceUnbound)
+        );
+        assert_eq!(
+            boot.bind_thread(thread_key(), process_ref(), epoch(), space, origin()),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            boot.dispatch_fault(
+                thread_key(),
+                CODE_BASE,
+                0,
+                AccessKind::Read,
+                FaultKind::NotPresent,
+                false
+            ),
+            DispatchDecision::Rejected(FaultRejectReason::ThreadNotBound)
+        );
+        let lease = boot.commit_initial_views(token);
+        assert_eq!(
+            boot.classify_fault(space, CODE_BASE, AccessKind::Read),
+            Err(MemoryViolationReason::SpaceUnbound)
+        );
+        assert_eq!(
+            boot.bind_thread(thread_key(), process_ref(), epoch(), space, origin()),
+            Err(KernelStatus::OperationDenied)
+        );
+        let wrong_origin = origin();
+        assert!(boot
+            .preflight_publish_initial_views(
+                &lease,
+                thread_key(),
+                process_ref(),
+                epoch(),
+                wrong_origin,
+            )
+            .is_err());
+        let root_origin = FaultOrigin {
+            subject: ExecutionSubject::BootRoot {
+                generation: BootGenerationId::new(9).unwrap(),
+                role: RootRoleId::new(10).unwrap(),
+            },
+            workspace: WorkspaceId::new(20).unwrap(),
+            package_instance: PackageInstanceId::new(30).unwrap(),
+        };
+        let prepared = boot
+            .preflight_publish_initial_views(
+                &lease,
+                thread_key(),
+                process_ref(),
+                epoch(),
+                root_origin,
+            )
+            .unwrap();
+        boot.commit_publish_initial_views(lease, prepared);
+        assert_eq!(
+            boot.dispatch_fault(
+                thread_key(),
+                CODE_BASE,
+                0,
+                AccessKind::Execute,
+                FaultKind::NotPresent,
+                false
+            ),
+            DispatchDecision::BootstrapInvariant
+        );
+        assert_eq!(boot.address_space_pending(space), Ok(0));
+    }
+
+    #[test]
+    fn initial_view_digest_binds_address_space_and_charge_subject() {
+        let mut views = [Some(code_view()), None, None, None, None, None, None, None];
+        let epochs = installed_epochs(&views);
+        let space = space_id();
+        let first = hash_initial_view_set(
+            space,
+            InitialPagerMode::ServicePager(binding()),
+            &views,
+            1,
+            &epochs,
+        );
+        let different_space = hash_initial_view_set(
+            AddressSpaceId::new(1, 1).unwrap(),
+            InitialPagerMode::ServicePager(binding()),
+            &views,
+            1,
+            &epochs,
+        );
+        assert_ne!(first, different_space);
+        views[0].as_mut().unwrap().charge_owner.subject =
+            ExecutionSubject::User(UserId::new(11).unwrap());
+        let subject = hash_initial_view_set(
+            space,
+            InitialPagerMode::ServicePager(binding()),
+            &views,
+            1,
+            &epochs,
+        );
+        assert_ne!(first, subject);
+    }
+
+    #[test]
+    fn initial_publish_commit_rejects_cross_lease_before_mutation() {
+        extern crate std;
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let mut authority = FaultAuthority::armed_for_test();
+        let space_a = AddressSpaceId::new(0, 1).unwrap();
+        let space_b = AddressSpaceId::new(1, 1).unwrap();
+        let token_a = authority
+            .prepare_initial_views(
+                space_a,
+                InitialPagerMode::ServicePager(binding()),
+                &[code_view()],
+            )
+            .unwrap();
+        let mut binding_b = binding();
+        binding_b.address_space = space_b;
+        let token_b = authority
+            .prepare_initial_views(
+                space_b,
+                InitialPagerMode::ServicePager(binding_b),
+                &[code_view()],
+            )
+            .unwrap();
+        let lease_a = authority.commit_initial_views(token_a);
+        let lease_b = authority.commit_initial_views(token_b);
+        let prepared_a = authority
+            .preflight_publish_initial_views(
+                &lease_a,
+                thread_key(),
+                process_ref(),
+                epoch(),
+                origin(),
+            )
+            .unwrap();
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            authority.commit_publish_initial_views(lease_b, prepared_a);
+        }));
+        assert!(result.is_err());
+        assert_eq!(
+            authority.address_space_fault_phase(space_a),
+            Ok(AddressSpaceFaultPhase::Unpublished)
+        );
+        assert_eq!(
+            authority.address_space_fault_phase(space_b),
+            Ok(AddressSpaceFaultPhase::Unpublished)
+        );
+        authority.rollback_unpublished_views(lease_a);
+    }
+
+    #[test]
+    fn publish_rechecks_unpublished_owner_state_before_mutation() {
+        extern crate std;
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let mut authority = FaultAuthority::armed_for_test();
+        let space = space_id();
+        let token = authority
+            .prepare_initial_views(
+                space,
+                InitialPagerMode::ServicePager(binding()),
+                &[code_view()],
+            )
+            .unwrap();
+        let lease = authority.commit_initial_views(token);
+
+        authority.address_spaces[0].pending = 1;
+        assert!(matches!(
+            authority.preflight_publish_initial_views(
+                &lease,
+                thread_key(),
+                process_ref(),
+                epoch(),
+                origin(),
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert_eq!(
+            authority.address_space_fault_phase(space),
+            Ok(AddressSpaceFaultPhase::Unpublished)
+        );
+        authority.address_spaces[0].pending = 0;
+
+        authority.address_spaces[0].owner = Some(thread_key());
+        assert!(matches!(
+            authority.preflight_publish_initial_views(
+                &lease,
+                thread_key(),
+                process_ref(),
+                epoch(),
+                origin(),
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+        authority.address_spaces[0].owner = None;
+
+        authority.address_spaces[0].owner_identity = Some((process_ref(), epoch(), origin()));
+        assert!(matches!(
+            authority.preflight_publish_initial_views(
+                &lease,
+                thread_key(),
+                process_ref(),
+                epoch(),
+                origin(),
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+        authority.address_spaces[0].owner_identity = None;
+
+        let prepared = authority
+            .preflight_publish_initial_views(&lease, thread_key(), process_ref(), epoch(), origin())
+            .unwrap();
+        authority.address_spaces[0].pending = 1;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            authority.commit_publish_initial_views(lease, prepared);
+        }));
+        assert!(result.is_err());
+        assert_eq!(
+            authority.address_space_fault_phase(space),
+            Ok(AddressSpaceFaultPhase::Unpublished)
+        );
+    }
+
+    #[test]
+    fn linear_initial_consumers_fail_stop_before_mutation() {
+        extern crate std;
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let mut authority = FaultAuthority::unarmed();
+        let space_a = AddressSpaceId::new(0, 1).unwrap();
+        let space_b = AddressSpaceId::new(1, 1).unwrap();
+        let mode_a = InitialPagerMode::BootWired {
+            generation: BootGenerationId::new(9).unwrap(),
+            role: RootRoleId::new(10).unwrap(),
+        };
+        let mode_b = InitialPagerMode::BootWired {
+            generation: BootGenerationId::new(9).unwrap(),
+            role: RootRoleId::new(11).unwrap(),
+        };
+
+        let token_a = authority
+            .prepare_initial_views(space_a, mode_a, &[code_view()])
+            .unwrap();
+        let token_b = authority
+            .prepare_initial_views(space_b, mode_b, &[code_view()])
+            .unwrap();
+        let cross_token = InitialViewToken {
+            slot: token_b.slot,
+            generation: token_a.generation,
+            pager_mode: token_a.pager_mode,
+            digest: token_a.digest,
+            count: token_a.count,
+            epochs: token_a.epochs,
+        };
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            authority.commit_initial_views(cross_token);
+        }));
+        assert!(result.is_err());
+        assert_eq!(
+            authority.address_space_fault_phase(space_a),
+            Ok(AddressSpaceFaultPhase::Staged)
+        );
+        assert_eq!(
+            authority.address_space_fault_phase(space_b),
+            Ok(AddressSpaceFaultPhase::Staged)
+        );
+        authority.abort_initial_views(token_a);
+        authority.abort_initial_views(token_b);
+
+        let token_a = authority
+            .prepare_initial_views(space_a, mode_a, &[code_view()])
+            .unwrap();
+        let token_b = authority
+            .prepare_initial_views(space_b, mode_b, &[code_view()])
+            .unwrap();
+        let lease_a = authority.commit_initial_views(token_a);
+        let lease_b = authority.commit_initial_views(token_b);
+        let cross_lease = UnpublishedViewLease {
+            slot: lease_b.slot,
+            generation: lease_a.generation,
+            pager_mode: lease_a.pager_mode,
+            digest: lease_a.digest,
+            count: lease_a.count,
+            epochs: lease_a.epochs,
+        };
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            authority.rollback_unpublished_views(cross_lease);
+        }));
+        assert!(result.is_err());
+        assert_eq!(
+            authority.address_space_fault_phase(space_a),
+            Ok(AddressSpaceFaultPhase::Unpublished)
+        );
+        assert_eq!(
+            authority.address_space_fault_phase(space_b),
+            Ok(AddressSpaceFaultPhase::Unpublished)
+        );
+        authority.rollback_unpublished_views(lease_a);
+        authority.rollback_unpublished_views(lease_b);
+    }
+
+    #[test]
+    fn subsequent_thread_bind_requires_exact_published_owner_identity() {
+        let mut authority = registered();
+        let foreign_process = ObjectRef::new(HandleType::Process, 1, 1).unwrap();
+        let second = ThreadKey::new(1, 1).unwrap();
+        assert_eq!(
+            authority.bind_thread(second, foreign_process, epoch(), space_id(), origin()),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(authority.fault_state(second), Ok(FaultWaitPhase::Unbound));
+
+        let third = ThreadKey::new(2, 1).unwrap();
+        assert_eq!(
+            authority.bind_thread(
+                third,
+                process_ref(),
+                LifecycleEpoch::new(4).unwrap(),
+                space_id(),
+                origin()
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(authority.fault_state(third), Ok(FaultWaitPhase::Unbound));
+
+        let fourth = ThreadKey::new(0, 1).unwrap();
+        let mut foreign_origin = origin();
+        foreign_origin.workspace = WorkspaceId::new(21).unwrap();
+        assert_eq!(
+            authority.bind_thread(fourth, process_ref(), epoch(), space_id(), foreign_origin),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(authority.fault_state(fourth), Ok(FaultWaitPhase::Unbound));
+        assert_eq!(
+            authority.bind_thread(fourth, process_ref(), epoch(), space_id(), origin()),
+            Ok(())
+        );
     }
 
     #[test]
@@ -6386,35 +7432,35 @@ mod tests {
 
     #[test]
     fn install_rejects_malformed_binding() {
-        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+        let mut authority = FaultAuthority::armed_for_test();
         // 归属 AS 与 seal 事实不一致。
         let mut wrong = binding();
         wrong.address_space = AddressSpaceId::new(1, 1).unwrap();
         assert_eq!(
-            authority.install_address_space(space_id(), wrong, &[code_view()]),
+            authority.install_initial_fixture(space_id(), wrong, &[code_view()]),
             Err(KernelStatus::InvalidDescriptor)
         );
         // epoch 0 = 未发布 ready epoch。
         let mut no_epoch = binding();
         no_epoch.epoch = PagerEpoch(0);
         assert_eq!(
-            authority.install_address_space(space_id(), no_epoch, &[code_view()]),
+            authority.install_initial_fixture(space_id(), no_epoch, &[code_view()]),
             Err(KernelStatus::InvalidDescriptor)
         );
         // endpoint 身份类型错误。
         let mut bad_endpoint = binding();
         bad_endpoint.endpoint = ObjectRef::new(HandleType::Clock, 2, 1).unwrap();
         assert_eq!(
-            authority.install_address_space(space_id(), bad_endpoint, &[code_view()]),
+            authority.install_initial_fixture(space_id(), bad_endpoint, &[code_view()]),
             Err(KernelStatus::InvalidDescriptor)
         );
         // 失败不留半安装：随后合法安装成功。
         authority
-            .install_address_space(space_id(), binding(), &[code_view()])
+            .install_initial_fixture(space_id(), binding(), &[code_view()])
             .unwrap();
         assert_eq!(
             authority.address_space_fault_phase(space_id()),
-            Ok(AddressSpaceFaultPhase::Registered)
+            Ok(AddressSpaceFaultPhase::Published)
         );
     }
 
@@ -6423,12 +7469,12 @@ mod tests {
         let mut authority = registered();
         // 同 generation 重复安装（不可替换入口）。
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[code_view()]),
+            authority.install_initial_fixture(space_id(), binding(), &[code_view()]),
             Err(KernelStatus::AlreadyCompleted)
         );
         // 旧 generation 追认拒绝。
         assert_eq!(
-            authority.install_address_space(
+            authority.install_initial_fixture(
                 AddressSpaceId::new(0, 1).unwrap(),
                 binding(),
                 &[code_view()]
@@ -6440,18 +7486,21 @@ mod tests {
         let mut next_binding = binding();
         next_binding.address_space = next;
         assert_eq!(
-            authority.install_address_space(next, next_binding, &[code_view()]),
+            authority.install_initial_fixture(next, next_binding, &[code_view()]),
             Err(KernelStatus::OperationDenied)
         );
         // exact D90 顺序：freeze -> FaultWait 全解绑（本例没有 thread）-> release，
         // 随后才允许 exact 下一 generation 安装。
         authority.freeze_address_space(space_id()).unwrap();
+        authority
+            .release_thread(ThreadKey::new(3, 1).unwrap())
+            .unwrap();
         authority.release_address_space(space_id()).unwrap();
         assert!(authority
-            .install_address_space(next, next_binding, &[code_view()])
+            .install_initial_fixture(next, next_binding, &[code_view()])
             .is_ok());
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[code_view()]),
+            authority.install_initial_fixture(space_id(), binding(), &[code_view()]),
             Err(KernelStatus::StaleHandle)
         );
     }
@@ -6474,6 +7523,10 @@ mod tests {
             Err(KernelStatus::OperationDenied)
         );
         assert_eq!(authority.release_thread(thread), Ok(None));
+        assert_eq!(
+            authority.release_thread(ThreadKey::new(3, 1).unwrap()),
+            Ok(None)
+        );
         assert_eq!(authority.release_address_space(space_id()), Ok(()));
         assert_eq!(
             authority.address_space_fault_phase(space_id()),
@@ -6496,26 +7549,26 @@ mod tests {
 
     #[test]
     fn install_rejects_malformed_views() {
-        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+        let mut authority = FaultAuthority::armed_for_test();
         // 零长度。
         let mut view = code_view();
         view.size = 0;
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[view]),
+            authority.install_initial_fixture(space_id(), binding(), &[view]),
             Err(KernelStatus::InvalidDescriptor)
         );
         // 非 canonical 基址。
         let mut view = code_view();
         view.base = 0xFFFF_FFFF_FFFF_F000;
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[view]),
+            authority.install_initial_fixture(space_id(), binding(), &[view]),
             Err(KernelStatus::InvalidDescriptor)
         );
         // W+X。
         let mut view = code_view();
         view.max_perms.write = true;
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[view]),
+            authority.install_initial_fixture(space_id(), binding(), &[view]),
             Err(KernelStatus::OperationDenied)
         );
         // seal 是不可写状态，不是只要撤掉 X 就能恢复 W 的标签。
@@ -6523,7 +7576,7 @@ mod tests {
         view.max_perms.execute = false;
         view.max_perms.write = true;
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[view]),
+            authority.install_initial_fixture(space_id(), binding(), &[view]),
             Err(KernelStatus::InvalidDescriptor)
         );
         // 空权限。
@@ -6534,42 +7587,42 @@ mod tests {
             execute: false,
         };
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[view]),
+            authority.install_initial_fixture(space_id(), binding(), &[view]),
             Err(KernelStatus::InvalidDescriptor)
         );
         // Sv39 W=1,R=0 是保留 leaf 编码，不能进入 pager 视图。
         let mut view = stack_view();
         view.max_perms.read = false;
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[view]),
+            authority.install_initial_fixture(space_id(), binding(), &[view]),
             Err(KernelStatus::InvalidDescriptor)
         );
         // X 但未 seal。
         let mut view = code_view();
         view.content_sealed = false;
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[view]),
+            authority.install_initial_fixture(space_id(), binding(), &[view]),
             Err(KernelStatus::OperationDenied)
         );
         // content_sealed 标在匿名对象上。
         let mut view = stack_view();
         view.content_sealed = true;
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[view]),
+            authority.install_initial_fixture(space_id(), binding(), &[view]),
             Err(KernelStatus::InvalidDescriptor)
         );
         // ReadBorrowed 携带写权限。
         let mut view = stack_view();
         view.share = PageShareMode::ReadBorrowed;
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[view]),
+            authority.install_initial_fixture(space_id(), binding(), &[view]),
             Err(KernelStatus::OperationDenied)
         );
         // 匿名对象共享模式。
         let mut view = stack_view();
         view.share = PageShareMode::WriteTransferred;
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[view]),
+            authority.install_initial_fixture(space_id(), binding(), &[view]),
             Err(KernelStatus::InvalidDescriptor)
         );
         // 重复 id 与区间重叠。
@@ -6577,28 +7630,28 @@ mod tests {
         clash.mapping = MappingId::new(100).unwrap();
         clash.base = CODE_BASE;
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[code_view(), clash]),
+            authority.install_initial_fixture(space_id(), binding(), &[code_view(), clash]),
             Err(KernelStatus::OperationDenied)
         );
         let mut overlap = stack_view();
         overlap.mapping = MappingId::new(300).unwrap();
         overlap.base = CODE_BASE + 0x1000;
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[code_view(), overlap]),
+            authority.install_initial_fixture(space_id(), binding(), &[code_view(), overlap]),
             Err(KernelStatus::OperationDenied)
         );
         // 对象 generation 0。
         let mut view = code_view();
         view.object.generation = 0;
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[view]),
+            authority.install_initial_fixture(space_id(), binding(), &[view]),
             Err(KernelStatus::InvalidDescriptor)
         );
         // object page range 也必须 checked，不能在 GVA range 合法时绕回。
         let mut view = code_view();
         view.object_page_base = u64::MAX;
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[view]),
+            authority.install_initial_fixture(space_id(), binding(), &[view]),
             Err(KernelStatus::InvalidDescriptor)
         );
         // charge identity 必须属于同一 workspace；否则 fault reply 可把页费
@@ -6606,7 +7659,7 @@ mod tests {
         let mut view = code_view();
         view.charge_owner.workspace = WorkspaceId::new(21).unwrap();
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[view]),
+            authority.install_initial_fixture(space_id(), binding(), &[view]),
             Err(KernelStatus::InvalidDescriptor)
         );
         // 失败不留半安装。
@@ -6621,9 +7674,9 @@ mod tests {
         let mut valid_stack = stack_view();
         valid_stack.security_class = MemorySecurityClass::SystemSecret;
         valid_stack.state = MappingViewState::Reserved;
-        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+        let mut authority = FaultAuthority::armed_for_test();
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[valid_stack]),
+            authority.install_initial_fixture(space_id(), binding(), &[valid_stack]),
             Ok(())
         );
 
@@ -6632,9 +7685,9 @@ mod tests {
         valid_anonymous.base = 0x0000_4200_0000;
         valid_anonymous.kind = MappingObjectKind::Anonymous;
         valid_anonymous.state = MappingViewState::Active;
-        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+        let mut authority = FaultAuthority::armed_for_test();
         assert_eq!(
-            authority.install_address_space(space_id(), binding(), &[valid_anonymous]),
+            authority.install_initial_fixture(space_id(), binding(), &[valid_anonymous]),
             Ok(())
         );
 
@@ -6650,9 +7703,9 @@ mod tests {
                 4 => view.content_sealed = true,
                 _ => unreachable!(),
             }
-            let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+            let mut authority = FaultAuthority::armed_for_test();
             assert_eq!(
-                authority.install_address_space(space_id(), binding(), &[view]),
+                authority.install_initial_fixture(space_id(), binding(), &[view]),
                 Err(KernelStatus::OperationDenied)
             );
         }
@@ -6677,9 +7730,9 @@ mod tests {
         assert_eq!(view.workspace, record.binding.workspace);
         assert_eq!(view.charge_owner, record.charge_owner);
 
-        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+        let mut authority = FaultAuthority::armed_for_test();
         authority
-            .install_address_space(space_id(), binding(), &[view])
+            .install_initial_fixture(space_id(), binding(), &[view])
             .unwrap();
         let mut expected = view;
         expected.epoch = 1;
@@ -6773,9 +7826,9 @@ mod tests {
         // Reserved 视图同样可命中（stack 增长带由 MM 决定 commit）。
         let mut reserved = stack_view();
         reserved.state = MappingViewState::Reserved;
-        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+        let mut authority = FaultAuthority::armed_for_test();
         authority
-            .install_address_space(space_id(), binding(), &[reserved])
+            .install_initial_fixture(space_id(), binding(), &[reserved])
             .unwrap();
         assert_eq!(
             authority.classify_fault(space_id(), STACK_BASE, AccessKind::Write),
@@ -9544,9 +10597,9 @@ mod tests {
     fn reserved_view_dispatch_allowed() {
         let mut reserved = stack_view();
         reserved.state = MappingViewState::Reserved;
-        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+        let mut authority = FaultAuthority::armed_for_test();
         authority
-            .install_address_space(space_id(), binding(), &[reserved])
+            .install_initial_fixture(space_id(), binding(), &[reserved])
             .unwrap();
         bind(&mut authority, thread_key());
         let decision = authority.dispatch_fault(
@@ -9609,11 +10662,11 @@ mod tests {
 
     #[test]
     fn per_thread_zero_policy_is_fail_closed() {
-        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+        let mut authority = FaultAuthority::armed_for_test();
         let mut closed = binding();
         closed.budget.per_thread = 0;
         authority
-            .install_address_space(space_id(), closed, &[code_view()])
+            .install_initial_fixture(space_id(), closed, &[code_view()])
             .unwrap();
         bind(&mut authority, thread_key());
         assert_eq!(
@@ -9634,11 +10687,11 @@ mod tests {
     /// 进程违规归因成资源耗尽）。
     #[test]
     fn violations_precede_budget_regardless_of_exhaustion() {
-        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+        let mut authority = FaultAuthority::armed_for_test();
         let mut tight = binding();
         tight.budget.per_thread = 0; // budget fail-closed
         authority
-            .install_address_space(space_id(), tight, &[code_view()])
+            .install_initial_fixture(space_id(), tight, &[code_view()])
             .unwrap();
         bind(&mut authority, thread_key());
         // 不在 view 的地址：budget 已耗尽仍必须是 Violation。
@@ -10144,9 +11197,9 @@ mod tests {
             slot: object_slot,
             generation: prepared.object_generation(),
         };
-        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+        let mut authority = FaultAuthority::armed_for_test();
         authority
-            .install_address_space(space_id(), binding(), &[view])
+            .install_initial_fixture(space_id(), binding(), &[view])
             .unwrap();
         bind(&mut authority, thread_key());
         let context = match authority.dispatch_fault(
@@ -10183,11 +11236,11 @@ mod tests {
 
     #[test]
     fn install_page_index_includes_the_mapping_object_offset() {
-        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+        let mut authority = FaultAuthority::armed_for_test();
         let mut view = code_view();
         view.object_page_base = 40;
         authority
-            .install_address_space(space_id(), binding(), &[view])
+            .install_initial_fixture(space_id(), binding(), &[view])
             .unwrap();
         bind(&mut authority, thread_key());
         let context = dispatched_code(&mut authority, thread_key());
@@ -10263,7 +11316,9 @@ mod tests {
     #[test]
     fn freeze_wins_over_reply_and_preserves_fault_wait() {
         let mut authority = registered();
+        let second_thread = ThreadKey::new(1, 1).unwrap();
         bind(&mut authority, thread_key());
+        bind(&mut authority, second_thread);
         let handle = dispatched_code(&mut authority, thread_key()).reply;
         authority.freeze_address_space(space_id()).unwrap();
         // freeze 先赢：Install/Reject/Fail 以 Cancelled 结构化失败。
@@ -10290,8 +11345,7 @@ mod tests {
         assert_eq!(authority.address_space_pending(space_id()), Ok(0));
         // 冻结 AS 不再接受新 fault（production Thread slot 已推进 generation，
         // 重新注册后仍 fail-closed）。
-        let next_thread = ThreadKey::new(thread_key().slot, 2).unwrap();
-        bind(&mut authority, next_thread);
+        let next_thread = second_thread;
         assert_eq!(
             authority.dispatch_fault(
                 next_thread,
@@ -10439,7 +11493,7 @@ mod tests {
         // 从未绑定过的当前 generation 不是“已经释放”，不得用幂等成功
         // 掩盖 D90 传错 Thread identity。
         assert_eq!(
-            authority.release_thread(ThreadKey::new(3, 1).unwrap()),
+            authority.release_thread(ThreadKey::new(2, 1).unwrap()),
             Err(KernelStatus::StaleHandle)
         );
         assert_eq!(
@@ -10452,14 +11506,14 @@ mod tests {
 
     #[test]
     fn bind_requires_registered_space_and_rejects_slot_misuse() {
-        let mut authority = FaultAuthority::new(FaultCapabilityKey::for_test());
+        let mut authority = FaultAuthority::armed_for_test();
         // AS 未注册：不可绑定。
         assert_eq!(
             authority.bind_thread(thread_key(), process_ref(), epoch(), space_id(), origin()),
             Err(KernelStatus::StaleHandle)
         );
         authority
-            .install_address_space(space_id(), binding(), &[code_view()])
+            .install_initial_fixture(space_id(), binding(), &[code_view()])
             .unwrap();
         // 良构性：generation 0 的 thread 键 / 错误 process 类型。
         assert_eq!(

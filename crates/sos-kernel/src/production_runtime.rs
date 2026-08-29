@@ -22,6 +22,7 @@ use shared::{
     },
 };
 
+use crate::lifecycle::MAX_LAYOUT_MAPPINGS;
 use crate::{
     boot_generation_ledger::{BootGenerationLedger, BOOT_GENERATION_POLICY_SETS},
     capability::MAX_HANDLES_PER_PROCESS,
@@ -29,6 +30,7 @@ use crate::{
         DeviceGenerationOwnerSlot, ProductionDeviceGatewayTransport, ProductionDmaControlPage,
     },
     endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena},
+    fault::FaultDispatchAuthority,
     invocation::InvocationArena,
     lifecycle::{
         ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority, StartFact,
@@ -85,6 +87,8 @@ pub type ProductionLifeAuthority<PUB> = StartCommitAuthority<
     PUB,
     { vm::PRODUCTION_VM_POOL_PAGES },
 >;
+pub type ProductionFaultAuthority =
+    FaultDispatchAuthority<PRODUCTION_THREAD_SLOTS, PRODUCTION_PROCESS_SLOTS, MAX_LAYOUT_MAPPINGS>;
 
 /// The sole production runtime owner instantiated by one kernel artifact.
 ///
@@ -96,6 +100,7 @@ where
     PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
 {
     lifecycle: ProductionLifeAuthority<PUB>,
+    fault: ProductionFaultAuthority,
     boot_generation: BootGenerationLedger,
     boot: ProductionBootGenerationState,
     resident: ProductionResidentPageState,
@@ -129,6 +134,7 @@ where
                     .cast::<MaybeUninit<ProductionLifeAuthority<PUB>>>(),
                 publication,
             );
+            core::ptr::addr_of_mut!((*target).fault).write(ProductionFaultAuthority::unarmed());
             BootGenerationLedger::init_into(
                 &mut *core::ptr::addr_of_mut!((*target).boot_generation)
                     .cast::<MaybeUninit<BootGenerationLedger>>(),
@@ -177,6 +183,12 @@ where
     /// Same contract as [`Self::lifecycle_ptr`].
     pub unsafe fn boot_ptr(target: *mut Self) -> *mut ProductionBootGenerationState {
         unsafe { core::ptr::addr_of_mut!((*target).boot) }
+    }
+
+    /// # Safety
+    /// Same contract as [`Self::lifecycle_ptr`].
+    pub unsafe fn fault_ptr(target: *mut Self) -> *mut ProductionFaultAuthority {
+        unsafe { core::ptr::addr_of_mut!((*target).fault) }
     }
 
     /// # Safety
@@ -348,6 +360,7 @@ mod tests {
         let addresses = unsafe {
             [
                 TestOwner::lifecycle_ptr(owner).cast::<u8>() as usize,
+                TestOwner::fault_ptr(owner).cast::<u8>() as usize,
                 TestOwner::boot_generation_ptr(owner).cast::<u8>() as usize,
                 TestOwner::boot_ptr(owner).cast::<u8>() as usize,
                 TestOwner::resident_ptr(owner).cast::<u8>() as usize,

@@ -1098,6 +1098,16 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `AddressSpaceReclaimReceipt`，同时用actual HandleTable `close_all` fact替换旧布尔并删除整个raw
   `ReclaimDomain`/旧dispatcher。generation耗尽进入`Retired`也是合法完成，不建立双dispatcher或
   compatibility switch。
+- **Progress（2026-08-30，D130-G/H fault owner core）**：唯一`ProductionRuntimeAuthority`已经原地持有
+  unarmed `FaultDispatchAuthority`；initial view core已硬切到`Staged -> Unpublished -> Published`，
+  move-only token/lease绑定exact AddressSpace、pager mode、完整view digest/count与nonzero epoch。
+  Vacant generation floor允许跳过未观察代际和prepublication同代重试，但D90 release后拒绝同代复用；
+  publish采用effect-free preflight与mutation前全量重查的不可失败commit。BootWired可以在Unarmed状态
+  绑定exact首Thread，但fault只产生无reply/pending的bootstrap invariant；ServicePager的publish、后续
+  Thread绑定、dynamic view与dispatch均要求Armed，后续Thread还必须继承首次publish固定的process、
+  LifecycleEpoch与FaultOrigin。当前切片只建立owner core与host证明，尚未把approved entropy receipt、
+  BootRootMaterializer、StartCommit auxiliary、prepublication rollback和D90 production composite接入；
+  `ResidentAttachment.mapping_epoch`仍要在下一切片从layout generation切换为exact view epoch。
 - **Atomic cutover boundary**：前置切片不得提前释放root/ASID、铸造receipt、删除raw
   `ReclaimDomain`或接旧coordinator：当前`ExitRecord`/`CompletionRecord`仍只有旧caller-writable布尔路径，
   若单独完成root释放只能丢失typed fact或制造临时双完成状态。后续先闭合remaining-owner/

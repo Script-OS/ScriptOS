@@ -587,13 +587,22 @@ pager mode、view-set digest/count与已分配epoch的move-only staged token；�
 resident attachment/PTE。全部可失败页准备完成后，token提交为Unpublished lease，随后才能发布
 attachment和PTE。StartCommit preflight还要准备exact Thread/fault-origin绑定；`commit_boot_start_with`
 的auxiliary closure在Process/Thread对production scheduler可见以前消费lease，把route与Thread一并
-推进Published。这个commit以后不存在boot私有unregister；只能freeze并进入D90。
+推进Published。preflight保持lease可用于失败回滚；auxiliary commit重新核对lease/prepared/view epoch/
+Thread槽后不再返回可恢复错误，错配在任何publication mutation以前fail-stop。这个commit以后不存在
+boot私有unregister；只能freeze并进入D90。
+
+这里所有线性消费都遵循同一规则：`Staged -> Unpublished`、Staged abort与Unpublished rollback先核对
+exact token/lease、相位与epoch集合，随后不可失败地完成；不能拿走唯一token/lease后再返回普通错误。
+只有publish需要额外的effect-free preflight，因为它还要跨Thread槽与StartCommit publication边界重查。
 
 失败顺序反过来：Staged可以直接abort且epoch不回退；Unpublished必须先清除exact PTE和resident
 attachment，再消费同一lease撤下view。没有lease、view已经Published、Thread已经绑定、任一pending
 fault存在或digest/count/epoch漂移，都不能走prepublication rollback。BootWired使用同一view registry但
 不伪造PagerBinding；其Thread fault只形成bootstrap invariant failure，不能在reply-key未arm时退化成
-无认证pager IPC。
+无认证pager IPC。prepublication abort允许同一AddressSpace generation重试，但新token必须取得更高的
+view epoch；D90 release以后该generation进入禁止复用floor。普通进程后续创建的Thread可以在Published
+ServicePager下绑定同一route，但必须继承首次publish固定的process、LifecycleEpoch与FaultOrigin，不能
+替换AddressSpace owner，也不能给BootWired补出一条可派发旁路。
 
 这里的双扫描证明的是 VM leaf multiset 与 resident target attachments 的精确相等，不是两个
 独立遍历各自“没有明显问题”。duplicate leaf、duplicate attachment、foreign attachment、

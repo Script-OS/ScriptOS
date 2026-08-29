@@ -73,15 +73,29 @@ MappingRecord机械投影、按MappingId严格升序的完整集合；所有rang
 scope/workspace/ChargeOwner检查先完成，随后才为整组分配AS-local nonzero epoch。prepare token与后续
 unpublished lease均为kernel-private、move-only并绑定exact AddressSpace generation、初始pager mode、
 canonical view-set digest/count与每条已分配epoch；不存在从digest、record generation或数组ordinal
-重新构造token的入口。
+重新构造token的入口。Vacant槽保存的是`last-forbidden AddressSpace generation floor`，不是要求调用方
+必须交出`floor + 1`：从未进入fault owner的失败generation可以跳过；Staged或Unpublished回滚把floor
+保持在`current - 1`，因此当前代仍可重试、更高代也不被步数绑定，同时epoch分配器继续向前；D90
+release才把当前generation推进为禁止再次登记的floor。由此既不把两个authority的分配步数错误耦合，
+也不允许同一epoch获得ABA含义。
 
 materializer只能携带token向同一个owner查询exact mapping view，再以该view准备resident attachment；
 全部页/content/PTE reserve闭合后，view集合先提交为Unpublished，attachment与PTE才按同一epoch发布。
 Unpublished不是fault路由：没有Thread可绑定，classify/dispatch拒绝。StartCommit的auxiliary commit在
 Process/Thread进入production publication之前消费lease，把route推进Published并绑定exact Thread事实。
+线性token/lease一旦交给commit或rollback就不能再由调用方恢复，因此`Staged -> Unpublished`、Staged
+abort与Unpublished rollback都必须先在同一owner内核对exact identity/相位/epoch，再执行不可失败的消费；
+内部错配属于kernel invariant failure，不能以普通错误返回并丢失唯一撤销权。`Unpublished -> Published`
+还必须拆成同一独占mutation gate中的effect-free preflight与不可失败commit；commit重新核对exact lease、
+prepared identity、相位、epoch集合和Thread槽，任何错配都必须在第一项publication mutation以前fail-stop。
 StartCommit前失败按相反顺序清除PTE/attachment，再消费同一lease删除view；lease一旦发布就失去
 prepublication rollback权，后续只能经过D90 freeze/release。abort/retry不得复用已经分配过的epoch，
 即使先前view从未对VU可见，也不能让stale internal token获得ABA含义。
+
+这里锁定的是AddressSpace的首次route和首Thread owner，不是把进程永久限制成单线程。后续Thread创建
+可以走独立的短绑定门，但只允许`Published + ServicePager + Armed`，并且process、LifecycleEpoch、
+FaultOrigin必须逐字段等于首次publish保存在AddressSpace中的owner identity；只有新的Thread identity可以
+变化。BootWired不开放这条入口。这样多线程不需要重做initial view事务，也不能借后续bind绕过首发布。
 
 ### 2.19.2 四层权威不能合并
 
