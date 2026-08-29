@@ -297,8 +297,11 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   `BootRootLaunchSpec.workspace_generation`作为重复authority删除，scope只从`context.workspace`派生；
   materializer/context/start equality都比较完整WorkspaceGeneration。`hash_sealed_caller`同步换域并纳入
   generation，`DelegationChain root/delegated v2 -> v3`；直接编码BoundExecutionContext/StartFact的
-  BootRootObjectSet、BootMemoryObjectRegistry、BootCapacityJournal、BootRootMaterialization、
-  BootResidentRootSet、BootMmHandoffCommit、BootMmMemoryControl与BootMemoryImportOperation digest逐一换域。
+  digest在本切片精确推进：`BootRootObjectSet v1->v2`、`BootMemoryObjectRegistry v1->v2`、
+  `BootCapacityJournal v2->v3`、`BootRootMaterialization v2->v3`、`BootResidentRootSet v1->v2`、
+  `BootMmHandoffCommit v1->v2`、`BootMmMemoryControl v2->v3`与`BootMemoryImportOperation v1->v2`。
+  `BootMaterializerRollback v1`不编码ExecutionContext，本切片不改；后续SystemSecret必须在这些已升级
+  domain之上再次换版，不能在同一版本加入class。
   v4/envelope-v1 decoder、target和所有正式Native root
   package identity必须在同一切片删除/重生，不保留双轨。当前`native-abi-v4.1.md`在该实现切片完成前只记录
   仓库现有wire；实现切片必须原子重命名/刷新为v5.1并更新全部引用。
@@ -4031,6 +4034,11 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   并在Ready/import与既有resident逐页全等核对。BootRootPolicy在全部plan/StartupDataHeader/handle/Endpoint
   graph与DMA/non-DMA Endpoint bulk slices解析后、任何blueprint/source projection发布前，以一次
   authority-free联合门验证EntryContract和NORMAL exact-one Random/Source graph及Entropy exact tuple。
+  该切片以ABI v5 domain为输入，再精确推进`BootRootObjectSet v2->v3`、
+  `BootMemoryObjectRegistry v2->v3`、`BootCapacityJournal v3->v4`、
+  `BootRootMaterialization v3->v4`、`BootMaterializerRollback v1->v2`、
+  `BootResidentRootSet v2->v3`、`BootMmHandoffCommit v2->v3`、`BootMmMemoryControl v3->v4`与
+  `BootMemoryImportOperation v2->v3`；不得复用ABI v5刚使用的domain。
   Entropy source scratch只有一条对exact rng provider的machine-approved WriteTransferred例外。
 - **Implementation boundary（2026-08-29）**：先独立完成ABI v5身份链；再做shared RandomInterface codec/
   runtime wrapper；再做无权威no_std DRBG/health core；最后才做Entropy ELF/五槽handle plan/secret mapping/

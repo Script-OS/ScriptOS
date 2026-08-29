@@ -855,7 +855,8 @@ DMA journal的canonical键为`(owner_root_index, DmaWindowProfileKey)`，必须�
 Ready preflight要求journal恰好填满该前缀、其余槽全空，并按root重建完整profile projection复算set digest；
 缺项、子集、重复key、跨root拼接、Device generation漂移或字段漂移都在Active publication以前失败。
 随后generation、registry digest、完整DMA journal digest、完整bulk journal digest、initial table snapshot与
-MM StartFact一起进入`BootMmMemoryControl v2` ledger digest。Prepared对象回滚会擦除两类journal；Active进入
+MM StartFact一起进入ledger digest；当前pre-ABI-v5实现名为`BootMmMemoryControl v2`，ABI v5因StartFact
+加入WorkspaceGeneration升为v3，后续SystemSecret因registry/class child再升为v4。Prepared对象回滚会擦除两类journal；Active进入
 Revoking后保留这些事实给D90精确回收，不允许用一次Close把它们改绑到下一代。
 
 op5的错误顺序也是安全契约：先验证调用者的MemoryControl capability/grant、Active fact、descriptor、target

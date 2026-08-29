@@ -396,12 +396,23 @@ RootImagePlan/MappingObjectBinding/MemoryObject取得class并mint ResidentPageAu
 同一class写入object word 46；page的exact root/mapping locator只经registry唯一binding找到object。MM decoder
 仅为private Candidate派生class，Ready/import composite再与既有resident claim逐页全等核对，绝不mint或
 改写resident authority；查找失败或class不一致即拒绝。exact domain切换固定为：
-`ScriptOS ResidentPageHandle v1 -> v2`、`BootRootObjectSet v1 -> v2`、
-`BootMemoryObjectRegistry v1 -> v2`、`BootCapacityJournal v2 -> v3`、
-`BootRootMaterialization v2 -> v3`、`BootMaterializerRollback v1 -> v2`、
+此切片以ABI v5切片已经完成为前置，不能复用其版本号。ABI v5先把
+`BootRootObjectSet v1 -> v2`、`BootMemoryObjectRegistry v1 -> v2`、
+`BootCapacityJournal v2 -> v3`、`BootRootMaterialization v2 -> v3`、
 `BootResidentRootSet v1 -> v2`、`BootMmHandoffCommit v1 -> v2`、
-`BootMmMemoryControl v2 -> v3`与`BootMemoryImportOperation v1 -> v2`。它们分别直接编码class、
-BoundExecutionContext、StartFact或更新后的child receipt；禁止在旧domain下增加字段。
+`BootMmMemoryControl v2 -> v3`与`BootMemoryImportOperation v1 -> v2`；SystemSecret随后再把
+`ScriptOS ResidentPageHandle v1 -> v2`、`BootRootObjectSet v2 -> v3`、
+`BootMemoryObjectRegistry v2 -> v3`、`BootCapacityJournal v3 -> v4`、
+`BootRootMaterialization v3 -> v4`、`BootMaterializerRollback v1 -> v2`、
+`BootResidentRootSet v2 -> v3`、`BootMmHandoffCommit v2 -> v3`、
+`BootMmMemoryControl v3 -> v4`与`BootMemoryImportOperation v2 -> v3`。前一组直接编码
+BoundExecutionContext/StartFact或其updated child receipt；后一组直接编码class或其updated child receipt。
+rollback domain不编码ExecutionContext，故只在真正加入class-bearing object cleanup时升一次。禁止在任何
+已经使用的domain下增加字段，也禁止为了减少golden重生把两个切片伪装成同一次换版。
+传递换域规则固定为：仍在同一authority receipt/composite语义内解释changed child receipt的domain必须随
+child再升一次；只把child digest当作opaque identity转运、且自身canonical schema与校验语义未变的外层
+envelope保持版本。因而Registry/ResidentSet/MM composites升版，而下述InitialLayoutSeal、PM handoff与
+BootGenerationMaterialized保持不变；不能按“字段里只有32-byte digest”机械决定。
 ResidentPageHandle v2的private integrity tag在share mode后编码class，并在mint/install/resolve/attachment/
 release/scrub处与MappingRecord及MemoryObject全等重查。
 `InitialLayoutSeal v5`只封装新的opaque MappingSetDigest且自身canonical字段不变，故保留版本；若实现把class
