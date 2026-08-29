@@ -623,15 +623,18 @@ materializer把lease移交ledger以后，失败清理也不能为了拿回旧jou
 ledger root identity和lease只读核对`DraftBound|InitialLayoutSealed`、未Started、无published/bound
 Thread、无pending fault，再证明sealed mapping set、VM leaf、resident attachment和unpublished view
 epoch全等。任一检查失败都发生在第一项mutation以前。commit固定先清PTE并完成translation closure，再
-释放exact resident attachment，然后从ledger移出同一lease并调用fault rollback，最后才提交typed
-`StartFailed`、handle abort和其它boot producer closure。它不释放AddressSpace root/ASID，不铸造
-`AddressSpaceReclaimReceipt`；后续正式D90只处理已经没有leaf、attachment和fault view的空AddressSpace
-及Process/Thread/permit finalize。这样可以共享一个detach verifier和mutation gate，但不会把
-`Unpublished`、`Published`与`Reclaiming`三个相位混成一条旁路。
+释放exact resident attachment；零引用页在这一步必须进入现有D130 `DetachedAwaitingScrub`，其reclaim
+identity预先绑定kernel-minted LifecycleEpoch对应的ExitOperation、Process和AddressSpace。随后才从ledger
+移出同一lease并调用fault rollback，最后提交typed `StartFailed`、handle abort和其它boot producer closure；
+该termination必须使用同一个ExitOperation。它不释放AddressSpace root/ASID，不把Process提前推进
+`Reclaiming`，也不铸造`AddressSpaceReclaimReceipt`。正式D90进入Reclaiming后从既有scrub cursor继续，不能
+重扫已经为空的VM来猜丢失的resident page；scrub闭合后才释放root/ASID并完成receipt。这样可以共享一个
+detach verifier、恢复状态和mutation gate，但不会把`Unpublished`、`Published`与Process `Reclaiming`三个
+相位混成一条旁路。
 
 这项短事务不保存新的长期page journal。materializer resident receipt已经证明过expected set；退休以后
-的恢复真值来自lifecycle sealed mapping table、VM leaf ledger、resident authority、fault registry和
-ledger中的唯一lease。whole-generation rollback按canonical root index对同一组事实做联合preflight；只有
+的恢复真值来自lifecycle sealed mapping table、VM leaf ledger、resident authority、fault registry、现有
+D130 detached scrub state和ledger中的唯一lease。whole-generation rollback按canonical root index对同一组事实做联合preflight；只有
 所有目标root的本地detach和lease rollback都完成，ledger lease槽全部为空，才允许消费HiveBase rollback
 ack并清除generation。外部backing scrub可以沿既有resumable cleanup继续，但不能把尚未关闭的本地
 PTE/attachment/view伪装成普通`StartFailed`。
