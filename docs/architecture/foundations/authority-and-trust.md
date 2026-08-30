@@ -70,13 +70,19 @@ WorkspaceAdmissionHandle 后才能为该 UserId 派生 LaunchAuthority。
 ```text
 AssemblyRevision
 ├── Actions              alias -> PackageInstance + Entrypoint
-├── PackageInstances     PackageRevision + loader + realm policy
-├── ContentBindings      consumer + alias -> dependency export
+├── PackageInstances     PackageRevision + resolved bindings + loader + realm policy
+├── ContentBindings      consumer + DependencySlotId -> exact provider revision/export
 ├── ServiceBindings      consumer + InterfaceId -> provider instance
 ├── StateBindings        package instance -> safe state branch
 ├── CapabilityPolicy     initial grants + resource constraints
 └── InteractiveProfile?  ShellAction + terminal/input/lifetime policy
 ```
+
+`ContentBindings`是workspace中exact dependency graph的唯一选择权威；PackageRevision只声明
+canonical requirements，不提前选择provider。PackageInstance identity由同一AssemblyRevision中的
+resolved projection固定，ActionHandle只引用该结果，不复制第二份可独立漂移的binding决定。
+满足同一requirements但选择不同provider时，consumer PackageRevision不变，PackageInstance、
+AssemblyRevision、ActionHandle与任何binding-sensitive LoadPlan必须改变。
 
 用户检视“当前 workspace 可用二进制”时，检视的是 assembler 对当前装配版本提供的只读视图，而不是遍历磁盘：
 

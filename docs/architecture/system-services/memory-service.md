@@ -1634,7 +1634,7 @@ size-class table、64KiB `AllocationPage`、retention 数量、purge delay 和 l
 | Package/derived sealed object | SYSTEM Package Store + persistent raw store | Package Store sealed cache | 持有 mapping ref、计费引用并请求映射，不复制成第二份 cache |
 | FileRevision | VFS/lore provider 的 exact immutable revision | MM 的 file-backed VM clean-page cache | 分配 resident page、让 provider 定向 fill、安装/驱逐 |
 
-Package Store 继续是 D67/D68 的全局 sealed cache 权威。它导出的 `SealedObjectHandle` 固定对象 hash、range、最大权限和 seal generation；MM 只增加/移除某个 MappingRecord 的引用。纯 PIC/无进程私有 relocation 的 RX/RO 页可以共享；GOT、TLS、匿名 BSS、private relocation 和 writeable data 必须是进程私有对象。WASM AOT/JIT cache 与 Native 预重定位页只有在 source object、runtime/loader、target、policy 和 dependency-closure digest 全部固定且 write 已撤销后，才能成为同类 sealed cache。
+Package Store 继续是 D67/D68 的全局 sealed cache 权威。它导出的 `SealedObjectHandle` 固定对象 hash、range、最大权限和 seal generation；MM 只增加/移除某个 MappingRecord 的引用。纯 PIC/无进程私有 relocation 的 RX/RO 页可以共享；GOT、TLS、匿名 BSS、private relocation 和 writeable data 必须是进程私有对象。WASM AOT/JIT cache 与 Native 预重定位页只有在 source object、runtime/loader、target、policy 和 exact dependency-closure digest 全部固定且 write 已撤销后，才能成为同类 sealed cache。`PackageRevision`只固定requirements，不能单独作为AOT、预重定位或NativeLoadPlan的cache key；同一revision在两个合法provider binding下必须得到两个derived cache entry。
 
 任何 cache eviction 都必须先阻止新 mapping/fault ref，再等待已有 MappingRecord、InstallPrepared 和 TLB 可达性全部释放；“对象 bytes 仍在磁盘”不允许绕过引用闭合提前复用 resident frame。多个 workspace/NUMA 域可以为了隔离或局部性保留同一 immutable revision 的多个 clean replica，但它们共享同一个内容/commit 权威，不得各自变成可写分叉。package cache 的物理成本仍按 D75 计入 system pool，workspace 只显示自身 reference/logical size，不能因多 workspace 引用重复宣称拥有同一物理页。
 

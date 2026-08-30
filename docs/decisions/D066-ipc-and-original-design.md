@@ -33,7 +33,7 @@
 | D89 | 跨 workspace gateway 必须重封 handle/CallContext并保留 provenance；跨机器使用认证加密、channel epoch、sequence/nonce、replay window 与 operation idempotency，transport 语义异步。IPC 验收同时测频率、链深、队列/切换/复制/pool/reclaim/安全路径；安全 audit 固定记录后批量 hash-chain，必要记录不可静默丢弃。可推广“服务预决策、内核执行 typed 预授权机械动作”的快路径，但不得搬入业务策略 | 性能优化覆盖完整调用图，并保持跨边界防伪、防重放、可审计与极简内核边界 |
 | D90 | 进程退出是 PM 协调的两阶段资源注销事务：内核介导 `process_exit_declare` 原子停止全部线程并产生可信 TerminationFact；typed handle/mapping attachment 安装与 freeze 共用 ProcessId/lifecycle epoch 线性化门；PM 以 `(ProcessId, ExitOperationId)` 幂等协调 IPC/driver/MM/HiveBase/其他 provider 回收；receipt 齐全后才由内核销毁页表根、调度/IPC 机制对象并发布 CompletionRecord。正常退出、fault 和强制终止复用同一状态机；未确认回收不得复用身份/页/进程槽，失败留在 ReclaimPending 并有界恢复或升级 generation unhealthy | 保留微内核内存三层和资源 provider 单一权威，同时消除“活进程的页先被回收”、回复丢失、退出与新资源发布竞争、裸 PID 伪造、重复 free 和未回收资源被重新分配的事务窗口 |
 | D91 | **优先级由 D92 取代，结构性结论保留**：确认 WASM 一进程一身份、Component/WIT/typed host interface、原始 executable 为权威且 AOT/load cache 为派生物；Native ELF 使用版本锁定 custom target；Linux ELF 等基础语义成熟后仅以用户态 personality/libOS 立项 | 先完成了 Rust target 可用性与 Linux/ScriptOS ELF 边界裁决，但“WASM 默认、Native 实验”不再是当前目标 |
-| D92 | ScriptOS Native ELF 与 WASM 都是一等执行公民；同一 EntryContract 存在合规目标 ISA Native ELF 时，assembler 默认优先 Native，并在 AssemblyRevision 中一次锁定，禁止失败后静默换轨。两种格式共用 ActionHandle、LaunchOperation、StartCommit、Process/Thread 分层状态和 D90。Native ELF 以 `/app` 主对象、`/deps` RuntimeCode、sealed NativeLoadPlan、PIE/PIC、eager edge-bound relocation、版本/ABI/symbol requirements 和最小 ELF note 扩展运行；WASM 采用 Core bring-up + Component/WIT/WASIp2 正式 profile。二进制只声明需求，最终 PackageRevision/CAP 由 assembler/系统决定 | 保留 WASM 可移植与受控 runtime 能力，同时让已经具备完整工具链和正式装载契约的机器原生程序成为系统默认高效路径；避免把原生重新退化为 flat blob、环境库搜索或权限旁路 |
+| D92 | ScriptOS Native ELF 与 WASM 都是一等执行公民；同一 EntryContract 存在合规目标 ISA Native ELF 时，assembler 默认优先 Native，并在 AssemblyRevision 中一次锁定，禁止失败后静默换轨。两种格式共用 ActionHandle、LaunchOperation、StartCommit、Process/Thread 分层状态和 D90。Native ELF 以 `/app` 主对象、`/deps` RuntimeCode、sealed NativeLoadPlan、PIE/PIC、eager edge-bound relocation、版本/ABI/symbol requirements 和最小 ELF note 扩展运行；WASM 采用 Core bring-up + Component/WIT/WASIp2 正式 profile。二进制与 package manifest 只声明 requirements；PackageRevision 固定自身内容、运行语义和这些 requirements，assembler/系统把最终 provider revision、export 与 CAP 锁入 PackageInstance/AssemblyRevision | 保留 WASM 可移植与受控 runtime 能力，同时让已经具备完整工具链和正式装载契约的机器原生程序成为系统默认高效路径；避免把原生重新退化为 flat blob、环境库搜索或权限旁路 |
 | D93 | 内存粒度正式分层：HiveBase 默认以 2MiB workspace extent 做物理分配/回收/hotplug，MM 在其中管理 512 个 4KiB GPA slot；VS 进程页从正式 VM 起一律以 4KiB 为标准，2MiB VS leaf 只在 backing/权限/security/lifecycle 完全一致时作为可拆分优化。跨 workspace sealed 子页使用 4KiB G-stage leaf 或 visibility 完全一致的整 extent | Native ELF 段、WASM linear memory、stack guard、CoW 和文件页不能由 2MiB block 安全/经济地表达；同时保留 workspace extent 与 HPA 管理的简单边界 |
 | D94 | 内存长期逻辑对象只有 MemoryObject 与 MappingRecord；页驻留是内部状态，不暴露全局 PageObject。SecurityScope、ChargeOwner、BackingAuthority 与 LifecycleAttachments 分离；MM 是映射/commitment/fault 权威，Package Store 保持 sealed package cache 权威，MM 保持 anonymous/file-backed VM page 权威，同一 backing page 不得出现两个独立 dirty/提交权威。文件 mapping 初期只读，私有写转 anonymous CoW，共享可写 file mapping 延后 | 避免复制 Linux mm/VMA/page-cache 组合体，关闭共享对象计费洗白、双缓存写回冲突和文件 revision TOCTOU |
 | D95 | 明确 VirtualReserved/PreserveCommitted/Resident/ReloadableResident 四种量；无 swap 初期禁止匿名内存无担保 overcommit。Preserve 在首次可写前必须取得 HiveBase/workspace commitment，合法已 commit fault 不得再返普通 OOM；WASM memory.grow、heap 和 stack frontier 先 commit 后可见。内存属性扩展为 Reclaim/Mobility/Residency，pager-critical 为 Wired、DMA 为 Wired+Pinned | 把“按需分配”与“是否保证保存内容”分开，防止系统在写入发生后才发现无法兑现不可丢失内存 |
@@ -96,14 +96,29 @@ byte 11编码closed `NoBulk/ReturnOnAnyTerminal/RestoreOnProviderReplyElseRevoke
 domain均升v2；sealed disposition必须贯穿InvocationPolicyDecision与custody journal，不能只存在digest中。
 这不是Random私有kernel入口。
 
-### D92 的 PackageRevision/provenance 补充（2026-08-27，用户确认）
+### D92 的 PackageRevision/dependency/provenance hard cut（2026-08-30，用户确认）
 
-`PackageRevision` 是 canonical package content 与运行语义身份，不是完整构建过程身份。它绑定 exact
-payload/object bytes、会改变装载或运行行为的 canonical semantic contract（target/ISA feature、
-Entry/Ready、Kernel/Trap/Startup ABI、loader policy）以及 strictly-increasing
-`DependencySlotId -> exact PackageRevision`；role/index、BootGeneration、layout、deadline、grant 等
-部署事实仍不进入。compiler identity、source revision、Cargo/build-std invocation、完整
-codegen/link flags、linker script 与构建环境进入独立 signed `BuildProvenanceAttestation`，由 Package
-Store/admission policy验证并绑定 exact PackageRevision。相同 bytes 与相同运行语义可以共享一个
-PackageRevision，即使 provenance 不同；策略仍可按 attestation 分别信任或拒绝。只有确实改变运行
-语义的工具链事实才以 canonical semantic contract id 进入 PackageRevision，原始命令行本身不进入。
+本条明确取代 2026-08-27“PackageRevision 绑定 exact dependency revisions”的补充，不保留双重解释。
+`PackageRevision` 是 canonical package content、运行语义与 dependency requirements 的自身身份，不是
+一次 workspace 装配闭包，也不是完整构建过程身份。它绑定 exact payload/object bytes、会改变装载或
+运行行为的 canonical semantic contract（target/ISA feature、Entry/Ready、Kernel/Trap/Startup ABI、
+loader policy），以及按 `DependencySlotId` 严格递增的 canonical requirements：provider identity、
+version constraint、ABI contract、symbol-version set、optional revision pin 与 requirement flags。
+
+resolved `DependencySlotId -> exact provider PackageRevision/export` 不进入 consumer PackageRevision。
+assembler 在当前 workspace policy 下完成选择，并把 exact graph、realm 与 effective CAP 一次锁入
+`PackageInstance + AssemblyRevision`；随后 `ActionHandle`、`NativeLoadPlan`和派生cache key只引用这份
+closed result。requirement变化会产生新的consumer PackageRevision；只改变满足同一requirements的
+provider选择，不改consumer PackageRevision，但必须产生新的PackageInstance、AssemblyRevision和全部
+依赖闭包派生物。Package Store只验证candidate与requirements，不能替assembler选择workspace绑定。
+
+compiler identity、source revision、Cargo/build-std invocation、完整codegen/link flags、linker script
+与构建环境进入独立 signed `BuildProvenanceAttestation`，由Package Store/admission policy验证并绑定
+exact self PackageRevision。相同bytes、semantic contract与requirements可以共享一个PackageRevision，
+即使provenance或最终dependency bindings不同；策略仍可按attestation分别信任或拒绝。只有确实改变
+运行语义的工具链事实才以canonical semantic contract id进入PackageRevision，原始命令行本身不进入。
+
+closed-world SYSTEM roots没有ordinary runtime package requirement。它们的exact root revision集合、
+`StartAfter`与generation-local role由BootServiceSet profile和`root_input_digest`固定，不能作为
+“boot特殊所以exact dependency仍进入PackageRevision”的例外。未来root若允许RuntimeCode依赖，必须与
+新的loader policy/BootGeneration schema原子换域，并把exact graph留在boot deployment closure。

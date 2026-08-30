@@ -5,8 +5,9 @@
 > `crates/packaging/src/system_root_package.rs`。本格式只证明构建来源，不是 package、启动或执行
 > capability。
 
-发布名遵循 [`../versioning.md`](../versioning.md)。attestation `version = 1` 和所有既有
-domain `v1` 表示 major family 1；本次命名为 v1.1 不改变签名或 digest 输入。
+发布名遵循 [`../versioning.md`](../versioning.md)。attestation `version = 1` 和其自身既有
+domain `v1` 表示 major family 1；本次命名为 v1.1 不改变attestation签名或digest输入。
+下节SYSTEM root PackageRevision是被签名的外部opaque identity，其domain已独立升为v2。
 
 ## 1. PackageRevision 与 provenance 分域
 
@@ -14,7 +15,7 @@ closed-world Native SYSTEM root 的 `PackageRevision` 使用 domain-separated BL
 顺序编码；整数均为 little-endian：
 
 ```text
-"ScriptOS SYSTEM Root PackageRevision v1\0"
+"ScriptOS SYSTEM Root PackageRevision v2\0"
 SCRIPTOS_NATIVE_RV64_SEMANTIC_PROFILE_ID[32]
 KernelABIRevision:u32
 TrapAbiClass:u32
@@ -22,19 +23,25 @@ StartupAbiRevision:u32
 RootLoaderPolicyRevision:u32
 EntryContractId[16]
 ReadyContractDigest[32]
-DependencyCount:u32
-repeat DependencyCount times:
-    DependencySlotId:u32
-    ExactRuntimePackageRevision[32]
+DependencyRequirementCount:u32 = 0
 RawElfByteLength:u64
 RawElfExactBytes[RawElfByteLength]
 ```
 
-dependency slot 必须非零、严格递增且不超过 closed-world ceiling。当前 target semantic profile 的
-32-byte id 是 ASCII `SOS.Native.RV64IMAC.lp64.v1` 后跟五个零字节；它固定 RV64IMAC、integer
-LP64 及当前 Native loader/调用约定语义。原始 target JSON、compiler、Cargo、flags、linker 和
-environment 不进入上述公式。改变这些构建事实但不改变 raw ELF/运行语义时，PackageRevision
-必须保持不变。
+当前RootLoaderPolicy v1拒绝`DT_NEEDED`、import与relocation，所以closed-world SYSTEM root的
+canonical dependency requirement set固定为空；零count仍显式编码，避免“字段缺席”形成另一套公式。
+exact StartAfter/root closure属于BootGeneration，不进入PackageRevision。将来若root loader允许动态成员，
+必须提升loader policy并把exact graph纳入BootGeneration/root input，而不是恢复v1的provider-binding特例。
+
+当前 target semantic profile 的32-byte id 是 ASCII `SOS.Native.RV64IMAC.lp64.v1` 后跟五个零字节；
+它固定 RV64IMAC、integer LP64 及当前 Native loader/调用约定语义。原始 target JSON、compiler、
+Cargo、flags、linker 和environment不进入上述公式。改变这些构建事实但不改变raw ELF/运行语义时，
+PackageRevision必须保持不变。普通package的canonical DependencyRequirements schema与corpus由
+PKG-1硬切实现；exact provider revision/export始终只进入PackageInstance/AssemblyRevision。
+
+PackageRevision domain从v1升到v2会重建全部root revision、plan/bundle引用及attestation，但下节
+attestation仍把revision当opaque exact self digest，因此`SOSPROV1`、512-byte wire、signature domain
+与`version = 1`均不提升；producer必须对新的v2 revision重新签名，不能沿用旧attestation。
 
 ## 2. canonical attestation
 

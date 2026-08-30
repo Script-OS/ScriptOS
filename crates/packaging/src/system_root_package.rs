@@ -2,9 +2,9 @@
 //!
 //! Root role, generation, object ordinal, stack sizing and grants are deployment policy and are
 //! intentionally absent from the package identity. The producer binds immutable package content,
-//! executable runtime semantics and exact PackageRevision dependencies, then emits the build inputs
-//! as a separate signed provenance object. Provenance can change admission policy, never package
-//! identity.
+//! executable runtime semantics and the fixed empty dependency-requirement set, then emits the
+//! build inputs as a separate signed provenance object. Provenance can change admission policy,
+//! never package identity.
 
 use ed25519_dalek::{Signer, SigningKey};
 use shared::{
@@ -23,9 +23,8 @@ use crate::root_elf::{
     build_root_elf_artifact, RootElfArtifact, RootElfBuildError, RootElfBuildPolicy,
 };
 
-const SYSTEM_ROOT_PACKAGE_REVISION_DOMAIN: &[u8] = b"ScriptOS SYSTEM Root PackageRevision v1\0";
+const SYSTEM_ROOT_PACKAGE_REVISION_DOMAIN: &[u8] = b"ScriptOS SYSTEM Root PackageRevision v2\0";
 const PROVENANCE_INPUT_DIGEST_DOMAIN: &[u8] = b"ScriptOS Build Provenance Input v1\0";
-pub const MAX_SYSTEM_ROOT_PACKAGE_DEPENDENCIES: usize = 9;
 
 /// Exact inputs which generated one ScriptOS Native ELF.
 ///
@@ -53,17 +52,8 @@ pub struct SystemRootBuildProvenance<'a> {
     pub signing_key: &'a SigningKey,
 }
 
-/// One exact runtime dependency binding from the package manifest.
-///
-/// `slot` is the stable, nonzero DependencySlotId local to this package, not a package-list index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SystemRootPackageDependency {
-    pub slot: u32,
-    pub package_revision_digest: [u8; 32],
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SystemRootPackagePolicy<'a> {
+pub struct SystemRootPackagePolicy {
     pub root_image_bytes_object: u32,
     pub stack_bytes: u64,
     pub entry_contract: EntryContractId,
@@ -74,8 +64,6 @@ pub struct SystemRootPackagePolicy<'a> {
     pub raw_store_bulk_buffer_page_count: Option<u32>,
     /// Deployment-time admission requirement for provider-private ObjectPut staging.
     pub raw_store_object_put_staging_page_count: Option<u32>,
-    /// Exact runtime dependency bindings sorted by strictly increasing DependencySlotId.
-    pub dependencies: &'a [SystemRootPackageDependency],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,7 +81,6 @@ pub struct SystemRootPackageArtifact {
 pub enum SystemRootPackageBuildError {
     EmptyBuildContract,
     InvalidReadyContract,
-    InvalidDependencySet,
     InvalidProvenance(BuildProvenanceError),
     SizeOverflow,
     Root(RootElfBuildError),
@@ -114,14 +101,13 @@ impl From<BuildProvenanceError> for SystemRootPackageBuildError {
 /// Build one SYSTEM root package and its derived signed-bundle objects in a single identity chain.
 pub fn build_system_root_package_artifact(
     elf: &[u8],
-    policy: SystemRootPackagePolicy<'_>,
+    policy: SystemRootPackagePolicy,
     provenance: SystemRootBuildProvenance<'_>,
 ) -> Result<SystemRootPackageArtifact, SystemRootPackageBuildError> {
     let package_revision_digest = system_root_package_revision_digest(
         elf,
         policy.entry_contract,
         policy.ready_contract_digest,
-        policy.dependencies,
     )?;
     let RootElfArtifact {
         plan,
@@ -172,20 +158,9 @@ pub fn system_root_package_revision_digest(
     elf: &[u8],
     entry_contract: EntryContractId,
     ready_contract_digest: [u8; 32],
-    dependencies: &[SystemRootPackageDependency],
 ) -> Result<[u8; 32], SystemRootPackageBuildError> {
     if ready_contract_digest == [0; 32] {
         return Err(SystemRootPackageBuildError::InvalidReadyContract);
-    }
-    if dependencies.len() > MAX_SYSTEM_ROOT_PACKAGE_DEPENDENCIES
-        || dependencies
-            .iter()
-            .any(|dependency| dependency.slot == 0 || dependency.package_revision_digest == [0; 32])
-        || dependencies
-            .windows(2)
-            .any(|pair| pair[0].slot >= pair[1].slot)
-    {
-        return Err(SystemRootPackageBuildError::InvalidDependencySet);
     }
     let mut hasher = blake3::Hasher::new();
     hasher.update(SYSTEM_ROOT_PACKAGE_REVISION_DOMAIN);
@@ -196,13 +171,9 @@ pub fn system_root_package_revision_digest(
     hasher.update(&ROOT_LOADER_POLICY_REVISION.to_le_bytes());
     hasher.update(&entry_contract.bytes());
     hasher.update(&ready_contract_digest);
-    let dependency_count =
-        u32::try_from(dependencies.len()).map_err(|_| SystemRootPackageBuildError::SizeOverflow)?;
-    hasher.update(&dependency_count.to_le_bytes());
-    for dependency in dependencies {
-        hasher.update(&dependency.slot.to_le_bytes());
-        hasher.update(&dependency.package_revision_digest);
-    }
+    // The current closed-world root loader admits no runtime package requirements. Keep the empty
+    // canonical set explicit in the v2 preimage rather than accepting a caller-selected graph.
+    hasher.update(&0u32.to_le_bytes());
     hash_bytes(&mut hasher, elf)?;
     Ok(*hasher.finalize().as_bytes())
 }
@@ -312,7 +283,7 @@ mod tests {
         elf
     }
 
-    fn policy<'a>(dependencies: &'a [SystemRootPackageDependency]) -> SystemRootPackagePolicy<'a> {
+    fn policy() -> SystemRootPackagePolicy {
         SystemRootPackagePolicy {
             root_image_bytes_object: 3,
             stack_bytes: 64 * 1024,
@@ -321,7 +292,6 @@ mod tests {
             driver_dma_page_count: None,
             raw_store_bulk_buffer_page_count: None,
             raw_store_object_put_staging_page_count: None,
-            dependencies,
         }
     }
 
@@ -351,7 +321,7 @@ mod tests {
         let signing = SigningKey::from_bytes(&[0x53; 32]);
         let artifact = build_system_root_package_artifact(
             &fixture_elf(),
-            policy(&[]),
+            policy(),
             provenance(&signing, b"flags exact"),
         )
         .unwrap();
@@ -364,8 +334,8 @@ mod tests {
         assert_eq!(
             artifact.package_revision_digest,
             [
-                100, 37, 127, 140, 92, 111, 81, 66, 68, 66, 160, 150, 146, 137, 133, 194, 116, 69,
-                115, 249, 66, 83, 191, 104, 27, 216, 2, 16, 209, 202, 215, 18,
+                94, 24, 224, 91, 60, 171, 58, 213, 66, 68, 195, 251, 126, 220, 3, 25, 100, 147, 53,
+                22, 59, 14, 11, 149, 17, 180, 65, 82, 235, 21, 154, 253,
             ]
         );
         let view = shared::build_provenance::BuildProvenanceView::parse(
@@ -379,12 +349,12 @@ mod tests {
     }
 
     #[test]
-    fn code_interface_and_dependency_drift_change_identity() {
+    fn code_and_interface_drift_change_identity() {
         let elf = fixture_elf();
         let signing = SigningKey::from_bytes(&[0x53; 32]);
         let baseline = build_system_root_package_artifact(
             &elf,
-            policy(&[]),
+            policy(),
             provenance(&signing, b"flags exact"),
         )
         .unwrap()
@@ -395,7 +365,7 @@ mod tests {
         assert_ne!(
             build_system_root_package_artifact(
                 &changed_code,
-                policy(&[]),
+                policy(),
                 provenance(&signing, b"flags exact"),
             )
             .unwrap()
@@ -403,26 +373,12 @@ mod tests {
             baseline
         );
 
-        let mut changed_interface = policy(&[]);
+        let mut changed_interface = policy();
         changed_interface.ready_contract_digest = [0x53; 32];
         assert_ne!(
             build_system_root_package_artifact(
                 &elf,
                 changed_interface,
-                provenance(&signing, b"flags exact"),
-            )
-            .unwrap()
-            .package_revision_digest,
-            baseline
-        );
-
-        assert_ne!(
-            build_system_root_package_artifact(
-                &elf,
-                policy(&[SystemRootPackageDependency {
-                    slot: 1,
-                    package_revision_digest: [0xD1; 32],
-                }]),
                 provenance(&signing, b"flags exact"),
             )
             .unwrap()
@@ -437,13 +393,13 @@ mod tests {
         let signing = SigningKey::from_bytes(&[0x53; 32]);
         let baseline = build_system_root_package_artifact(
             &elf,
-            policy(&[]),
+            policy(),
             provenance(&signing, b"flags exact"),
         )
         .unwrap();
         let changed = build_system_root_package_artifact(
             &elf,
-            policy(&[]),
+            policy(),
             provenance(&signing, b"different flags"),
         )
         .unwrap();
@@ -465,11 +421,11 @@ mod tests {
         let signing = SigningKey::from_bytes(&[0x53; 32]);
         let baseline = build_system_root_package_artifact(
             &elf,
-            policy(&[]),
+            policy(),
             provenance(&signing, b"flags exact"),
         )
         .unwrap();
-        let mut deployment = policy(&[]);
+        let mut deployment = policy();
         deployment.root_image_bytes_object = 9;
         deployment.stack_bytes = 128 * 1024;
         let changed = build_system_root_package_artifact(
@@ -486,17 +442,17 @@ mod tests {
     }
 
     #[test]
-    fn empty_build_zero_ready_and_invalid_dependencies_fail_closed() {
+    fn empty_build_and_zero_ready_fail_closed() {
         let elf = fixture_elf();
         let signing = SigningKey::from_bytes(&[0x53; 32]);
         let mut empty_build = provenance(&signing, b"flags exact");
         empty_build.native_build.compiler = b"";
         assert_eq!(
-            build_system_root_package_artifact(&elf, policy(&[]), empty_build).unwrap_err(),
+            build_system_root_package_artifact(&elf, policy(), empty_build).unwrap_err(),
             SystemRootPackageBuildError::EmptyBuildContract
         );
 
-        let mut zero_ready = policy(&[]);
+        let mut zero_ready = policy();
         zero_ready.ready_contract_digest = [0; 32];
         assert_eq!(
             build_system_root_package_artifact(
@@ -508,42 +464,10 @@ mod tests {
             SystemRootPackageBuildError::InvalidReadyContract
         );
 
-        assert_eq!(
-            build_system_root_package_artifact(
-                &elf,
-                policy(&[SystemRootPackageDependency {
-                    slot: 1,
-                    package_revision_digest: [0; 32],
-                }]),
-                provenance(&signing, b"flags exact"),
-            )
-            .unwrap_err(),
-            SystemRootPackageBuildError::InvalidDependencySet
-        );
-
-        assert_eq!(
-            build_system_root_package_artifact(
-                &elf,
-                policy(&[
-                    SystemRootPackageDependency {
-                        slot: 2,
-                        package_revision_digest: [2; 32],
-                    },
-                    SystemRootPackageDependency {
-                        slot: 1,
-                        package_revision_digest: [1; 32],
-                    },
-                ]),
-                provenance(&signing, b"flags exact"),
-            )
-            .unwrap_err(),
-            SystemRootPackageBuildError::InvalidDependencySet
-        );
-
         let mut zero_source = provenance(&signing, b"flags exact");
         zero_source.source_content_digest = [0; 32];
         assert_eq!(
-            build_system_root_package_artifact(&elf, policy(&[]), zero_source).unwrap_err(),
+            build_system_root_package_artifact(&elf, policy(), zero_source).unwrap_err(),
             SystemRootPackageBuildError::InvalidProvenance(BuildProvenanceError::ZeroIdentity)
         );
     }

@@ -8,7 +8,7 @@ use ed25519_dalek::pkcs8::DecodePrivateKey;
 use ed25519_dalek::SigningKey;
 use packaging::system_root_package::{
     build_system_root_package_artifact, NativeBuildContract, SystemRootBuildProvenance,
-    SystemRootPackageBuildError, SystemRootPackageDependency, SystemRootPackagePolicy,
+    SystemRootPackageBuildError, SystemRootPackagePolicy,
 };
 use shared::system_boot::{
     block_driver_ready_contract_digest, mm_ready_contract_digest, pm_ready_contract_digest,
@@ -69,7 +69,6 @@ fn run() -> Result<(), String> {
             raw_store_object_put_staging_page_count: arguments
                 .system_root_contract
                 .raw_store_object_put_staging_page_count(),
-            dependencies: &arguments.dependencies,
         },
         SystemRootBuildProvenance {
             source_revision_digest: arguments.source_revision_digest,
@@ -142,7 +141,6 @@ struct Arguments {
     builder_identity: [u8; 32],
     provenance_trust_policy_epoch: u64,
     provenance_signing_key: PathBuf,
-    dependencies: Vec<SystemRootPackageDependency>,
 }
 
 fn parse_arguments(mut arguments: impl Iterator<Item = OsString>) -> Result<Arguments, String> {
@@ -164,7 +162,6 @@ fn parse_arguments(mut arguments: impl Iterator<Item = OsString>) -> Result<Argu
     let mut builder_identity = None;
     let mut provenance_trust_policy_epoch = None;
     let mut provenance_signing_key = None;
-    let mut dependencies = Vec::new();
     while let Some(flag) = arguments.next() {
         let value = arguments
             .next()
@@ -242,7 +239,6 @@ fn parse_arguments(mut arguments: impl Iterator<Item = OsString>) -> Result<Argu
                 PathBuf::from(value),
                 "--provenance-signing-key",
             )?,
-            Some("--dependency-binding") => dependencies.push(parse_dependency_binding(&value)?),
             _ => return Err(format!("unknown argument {}", flag.to_string_lossy())),
         }
     }
@@ -267,7 +263,6 @@ fn parse_arguments(mut arguments: impl Iterator<Item = OsString>) -> Result<Argu
         provenance_trust_policy_epoch: provenance_trust_policy_epoch
             .ok_or("missing --provenance-trust-policy-epoch")?,
         provenance_signing_key: provenance_signing_key.ok_or("missing --provenance-signing-key")?,
-        dependencies,
     })
 }
 
@@ -328,23 +323,6 @@ fn parse_nonempty_text(value: OsString, name: &str) -> Result<String, String> {
         return Err(format!("{name} must be nonempty"));
     }
     Ok(text)
-}
-
-fn parse_dependency_binding(value: &OsStr) -> Result<SystemRootPackageDependency, String> {
-    let text = value.to_str().ok_or("dependency binding is not UTF-8")?;
-    let (slot, digest) = text
-        .split_once(':')
-        .ok_or("dependency binding must be <nonzero-slot>:<revision-digest>")?;
-    let slot = slot
-        .parse::<u32>()
-        .map_err(|_| "dependency slot must be an unsigned integer")?;
-    if slot == 0 {
-        return Err("dependency slot must be nonzero".into());
-    }
-    Ok(SystemRootPackageDependency {
-        slot,
-        package_revision_digest: parse_digest(OsStr::new(digest), "dependency revision digest")?,
-    })
 }
 
 fn hex_nibble(byte: u8, name: &str) -> Result<u8, String> {
@@ -506,7 +484,6 @@ mod tests {
         assert_eq!(arguments.compiler_contract, "rustc exact");
         assert_eq!(arguments.provenance_trust_policy_epoch, 7);
         assert_eq!(arguments.provenance, PathBuf::from("root.provenance"));
-        assert!(arguments.dependencies.is_empty());
         assert_eq!(
             arguments.system_root_contract.entry_contract(),
             PM_ENTRY_CONTRACT_ID
@@ -530,25 +507,6 @@ mod tests {
             assert!(parse_digest(OsStr::new(digest), "digest").is_err());
         }
 
-        let mut with_dependencies = valid_arguments();
-        with_dependencies.extend([
-            OsString::from("--dependency-binding"),
-            OsString::from("1:2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-            OsString::from("--dependency-binding"),
-            OsString::from("2:3123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-        ]);
-        assert_eq!(
-            parse_arguments(with_dependencies.into_iter())
-                .unwrap()
-                .dependencies
-                .len(),
-            2
-        );
-        assert!(parse_dependency_binding(OsStr::new(
-            "0:2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-        ))
-        .is_err());
-
         assert!(SystemRootContract::parse(OsStr::new("unknown-v1")).is_err());
     }
 
@@ -557,6 +515,19 @@ mod tests {
         for legacy in ["pm-v1", "mm-v4", "block-v1", "rng-v1", "raw-store-v1"] {
             assert!(SystemRootContract::parse(OsStr::new(legacy)).is_err());
         }
+    }
+
+    #[test]
+    fn rejects_the_removed_exact_dependency_binding_input() {
+        let mut legacy = valid_arguments();
+        legacy.extend([
+            OsString::from("--dependency-binding"),
+            OsString::from("1:2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+        ]);
+        assert_eq!(
+            parse_arguments(legacy.into_iter()).unwrap_err(),
+            "unknown argument --dependency-binding"
+        );
     }
 
     #[test]

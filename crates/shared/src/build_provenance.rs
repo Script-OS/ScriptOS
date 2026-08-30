@@ -1,9 +1,10 @@
 //! Canonical detached build-provenance attestation.
 //!
 //! A [`PackageRevision`](crate::boot_root::RootImagePlanHeader::package_revision_digest) is the
-//! immutable content/runtime-semantic identity. This record is deliberately separate: it binds one
-//! exact build history to that identity without changing it. Parsing is authority-free; the
-//! `boot-auth` feature adds strict Ed25519 verification against a caller-owned trust roster.
+//! immutable content/runtime-semantic/requirement identity. This record is deliberately separate:
+//! it binds one exact build history to that identity without changing it. Parsing is
+//! authority-free; the `boot-auth` feature adds strict Ed25519 verification against a caller-owned
+//! trust roster.
 
 pub const BUILD_PROVENANCE_MAGIC: [u8; 8] = *b"SOSPROV1";
 pub const BUILD_PROVENANCE_VERSION: u16 = 1;

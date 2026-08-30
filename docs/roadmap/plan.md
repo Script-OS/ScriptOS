@@ -2055,21 +2055,23 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
   Message/scenario runtime。pre-Ready失败走ReadyFailed，post-Ready失败只声明ProcessExit，等未来
   generation router执行PM-loss。
 
-  `packaging` 新增closed-world SYSTEM root PackageRevision候选producer：domain-separated BLAKE3同时
-  绑定raw ELF、Entry/Ready contract、Kernel/Trap/Startup/loader revisions、strictly-increasing
-  `DependencySlotId -> exact runtime PackageRevision`。role/index/generation/object ordinal/stack/grants仍属于
+  `packaging` 新增closed-world SYSTEM root PackageRevision候选producer：2026-08-30的D92-B hard cut后，
+  domain-separated BLAKE3 v2同时绑定raw ELF、Entry/Ready contract、Kernel/Trap/Startup/loader revisions
+  与显式零canonical requirement count；当前root loader拒绝runtime import/relocation，不再接受exact
+  dependency binding输入。role/index/generation/object ordinal/stack/grants仍属于
   deployment policy，不污染package identity。formal gate现从同一份实际构建参数生成PM ELF与
   revision/root plan/image，并检查ET_DYN、entry 0、RVC、无relocation/INTERP/W+X及legacy symbols/strings。
   该切片只形成第一个真实root artifact；十个root未全部完成前，PM仍不进入
   `MachineGenerationManifest`/signed bundle/raw image，production legacy trap/router也不接线。下一实现
   对象为SYSTEM MM的私有registry import adapter。
-- **Progress（2026-08-27，PackageRevision/provenance分层闭合）**：closed-world producer 已删除
+- **Progress（2026-08-27，2026-08-30按D92-B修正PackageRevision/dependency分界）**：closed-world producer 已删除
   `NativeBuildContractDigest`对PackageRevision的污染；revision现只绑定raw ELF、canonical Native RV64
-  semantic profile、Kernel/Trap/Startup/loader/Entry/Ready contract与exact dependency bindings。
+  semantic profile、Kernel/Trap/Startup/loader/Entry/Ready contract与canonical dependency requirements；
+  当前SYSTEM root requirement set固定为空，exact provider binding归PackageInstance/AssemblyRevision。
   `BuildProvenanceAttestation v1.1`另以512-byte canonical detached对象绑定exact revision、source/compiler/
   target spec/Cargo/codegen/linker/environment/builder、trust-policy epoch与policy-selected Ed25519 key；shared
   parser/strict verifier、CLI三输出no-clobber rollback和formal PM/MM producer均已接线。identity corpus证明
-  同bytes/同semantic contract/不同provenance保持同revision但attestation不同；旧公式/decoder不存在。
+  同bytes/同semantic contract/同requirements/不同provenance保持同revision但attestation不同；旧公式/decoder不存在。
   Package Store完整多attestation admission/revocation与供应链reconciliation仍按PKG-1边界实现。
 - **Progress（2026-08-27，manifest-backed BootServiceSet policy mechanism）**：新增无权威
   `BootServiceSetPolicyProfile`，在构造时固定canonical root order/role/direct dependency、唯一PM/MM、
@@ -4187,8 +4189,8 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 
 - **Status**：`ACTIVE`
 - **Depends on**：STORE-1、AUTH-1、BOOT-1。
-- **Goal**：workspace 包管理器先把下载内容写入自身 staging（支持进度/代理/取消），再向 SYSTEM Package Store 提交 promote 请求；服务从content+runtime semantic contract+exact dependencies重算immutable PackageRevision，独立验证signed BuildProvenanceAttestation并按admission policy形成ready receipt，维护global refs/GC与sealed code cache；用户不可登录/挂载/遍历全局池。
-- **Required gates**：T1–T6；staging 部分下载/取消、hash/signature mismatch、重复 promote 幂等、同bytes/同semantic contract/不同provenance identity一致、semantic contract漂移identity变化、attestation缺失/错revision/错trust epoch、A@1.1/A@1.2 并存、unknown mandatory ELF/WASM feature、cache eviction ref closure、crash index rebuild、orphan quarantine、跨 workspace信息隐藏。
+- **Goal**：workspace 包管理器先把下载内容写入自身 staging（支持进度/代理/取消），再向 SYSTEM Package Store 提交 promote 请求；服务从content+runtime semantic contract+canonical dependency requirements重算immutable PackageRevision，独立验证signed BuildProvenanceAttestation并按admission policy形成ready receipt，维护global refs/GC与sealed code cache；resolved provider binding由PackageInstance/AssemblyRevision固定，用户不可登录/挂载/遍历全局池。
+- **Required gates**：T1–T6；staging 部分下载/取消、hash/signature mismatch、重复 promote 幂等、同bytes/同semantic contract/同requirements/不同provenance identity一致、semantic contract或requirements漂移identity变化、attestation缺失/错revision/错trust epoch、A@1.1/A@1.2 并存、同一PackageRevision在两个合法exact closure下产生不同PackageInstance/AssemblyRevision/NativeLoadPlan、unknown mandatory ELF/WASM feature、cache eviction ref closure、crash index rebuild、orphan quarantine、跨 workspace信息隐藏。
 - **Deletes**：FAT `/disk/bin`、固定 cache/QEMU loader 作为 executable source。
 
 ### ASM-1 AssemblyRevision、NamespaceRevision 与 ActionHandle
@@ -4196,7 +4198,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 - **Status**：`TODO`
 - **Depends on**：PKG-1、LIFE-1、IPC-1；normal 用户 launch integration 另依赖 IDENTITY-1。
 - **Goal**：实现 Actions、PackageInstances、ContentBindings、ServiceBindings、StateBindings、CapabilityPolicy、AssemblyHead journal/CAS 和增量 reconciliation。
-- **Required gates**：T1–T6；多版本 direct binding、old ActionHandle pin、provider death/rebind、HeadCommitted 前后 crash、single writer、inspect 脱敏、assembler recovery/death journal replay。
+- **Required gates**：T1–T6；多版本 direct binding、同一PackageRevision在两个合法exact closure下产生不同PackageInstance/AssemblyRevision/ActionHandle、old ActionHandle pin、provider death/rebind、HeadCommitted 前后 crash、single writer、inspect 脱敏、assembler recovery/death journal replay。
 - **Deletes**：平面四字节注册名、运行期同名 lookup、PM `/bin`/provider 策略、路径选镜像。
 
 ### NATIVE-1 ScriptOS Native ELF、NativeLoadPlan 与 Rust custom target
@@ -4204,7 +4206,7 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 - **Status**：`TODO`
 - **Depends on**：ABI-5、MM-2、PKG-1、ASM-1、LIFE-1。
 - **Goal**：提供 Rust custom target、linker policy、CRT/`_start`、panic/allocator、StartupData/EnvBlock parser、最小 libOS 和 package builder；输出真实 `ET_DYN` PIE/PIC、`NT_SOS_ABI/IMPORTS`、content/runtime-semantic PackageRevision inputs与detached signed BuildProvenanceAttestation，先跑通 single-member LoadPlan，再以真实 `/deps` 多 ELF corpus 完成 edge-bound eager relocation、GOT/PLT、TLS/RELRO；StartCommit 前 exact ABI/InitialThreadPlan 核对。
-- **Required gates**：T1–T5；hello/coreutils 由 SDK 从零构建、malformed ELF corpus、segment/relocation overflow、ASLR 多次启动、W^X/text relocation、unknown note、dependency/version/symbol mismatch、两个版本并存、至少一个超出纯 `R_RISCV_RELATIVE` 的真实依赖调用、old kernel revision拒绝、无 runtime path/SONAME 搜索。
+- **Required gates**：T1–T5；hello/coreutils 由 SDK 从零构建、malformed ELF corpus、segment/relocation overflow、ASLR 多次启动、W^X/text relocation、unknown note、dependency/version/symbol mismatch、两个版本并存、同一PackageRevision在两个合法exact closure下得到不同NativeLoadPlan/closure digest/cache entry、至少一个超出纯 `R_RISCV_RELATIVE` 的真实依赖调用、old kernel revision拒绝、无 runtime path/SONAME 搜索。
 - **Deletes**：`--oformat=binary` flat app、固定 VA image、PM copy image、QEMU loader app source。
 
 ### WASM-1 Core bring-up 与 Component/WIT 正式路径

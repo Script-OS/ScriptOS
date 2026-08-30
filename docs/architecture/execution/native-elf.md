@@ -79,12 +79,14 @@ KernelABIRevision / TrapAbiClass
 Startup ABI revision
 Link/load policy revision
 EntryContractId / service ReadyContract digest
-Exact DependencySlotId -> runtime PackageRevision bindings
+Canonical DependencyRequirements
 ```
 
 compiler/toolchain identity、source revision、原始custom target spec、Cargo/build-std、完整codegen/link
 flags、linker script与构建环境只进入signed provenance。loader不能相信ELF自报toolchain字符串；普通
-包由Package Store从manifest和exact objects重算revision并验证attestation。bootstrap SYSTEM root在
+包由Package Store从manifest、exact self objects和canonical requirements重算revision并验证attestation。
+满足requirements的exact provider revision/export选择不进入consumer PackageRevision，而由assembler
+唯一锁入PackageInstance/AssemblyRevision。bootstrap SYSTEM root在
 Package Store可用前由[`immutable-package-store.md` §2.12.5](../storage/immutable-package-store.md)的
 offline producer完成同一revision重算并输出detached signed provenance。
 
@@ -155,9 +157,12 @@ ELF 可以而且必须声明需求，最终结果仍由系统装配。这里要�
 | PackageVersion | `render@1.4.2` | provider 的发布版本 |
 | VersionConstraint | `>=1.3.0,<2.0.0` | consumer 可接受的包版本集合 |
 | AbiContractId | `script.render.native/3` | 调用约定、数据布局和导出契约 |
-| PackageRevision | content + runtime semantic contract hash | assembler 最终选中的不可变运行身份 |
+| RevisionPin / provider PackageRevision | exact revision digest | pin是consumer requirement；最终exact provider binding由assembler写入AssemblyRevision |
 
-前三者写入 ELF/manifest 的 requirement；第四项通常由 assembler 选择，但 ELF 也可以用 `RevisionPin` 要求精确构建。pin 仍然只是约束：系统要么绑定该 revision，要么报告依赖不可满足，ELF 自己不能完成选择。
+前三者写入ELF/manifest requirement；第四项默认由assembler选择，consumer也可以用`RevisionPin`
+要求精确构建。pin仍然只是约束：系统要么把该revision锁入AssemblyRevision，要么报告依赖不可满足，
+ELF自己不能完成选择。consumer自身PackageRevision另由self content、runtime semantic contract与整组
+canonical requirements共同决定，不包含这次装配最终选择的provider。
 
 标准 `DT_NEEDED` 保留为 ELF 链接槽位和局部 SONAME，标准 symbol version table 保留逐符号 ABI 需求；ScriptOS 的 `NT_SOS_IMPORTS` 为每个槽位补充完整约束：
 
@@ -191,7 +196,7 @@ and RevisionPin matches when present
 
 ELF 的 Native RuntimeCode requirement 与 Package Manifest 中同一 dependency slot 必须一致；Package Manifest 可以额外声明资源、服务和可选内容依赖，但不能对同一 native slot 给出另一套约束并让系统静默求交集。理想实现由同一构建依赖描述同时生成 manifest 和 ELF note，Package Store 在 promote 时交叉校验，不一致直接拒绝。
 
-Rust 没有稳定的跨编译器 Rust ABI。跨包 RuntimeCode 若暴露稳定 C ABI 或明确版本化的 ScriptOS Native ABI，可以使用版本范围、AbiContractId 和 symbol version；若直接暴露 Rust 类型、trait、泛型布局或 Rust calling convention，则必须把相应 canonical Rust ABI semantic profile与provider PackageRevision精确锁入运行身份，并在provenance中记录actual toolchain；无法形成稳定semantic profile时必须静态链接进主ELF。
+Rust 没有稳定的跨编译器 Rust ABI。跨包 RuntimeCode 若暴露稳定 C ABI 或明确版本化的 ScriptOS Native ABI，可以使用版本范围、AbiContractId 和 symbol version；若直接暴露 Rust 类型、trait、泛型布局或 Rust calling convention，则必须把相应canonical Rust ABI semantic profile与必要的revision pin写入consumer requirements，assembler再把满足它的exact provider PackageRevision锁入PackageInstance/AssemblyRevision，并在provenance中记录actual toolchain；无法形成稳定semantic profile时必须静态链接进主ELF。
 
 ### 2.18.8 ScriptOS ELF 扩展规则
 
@@ -224,7 +229,7 @@ Package Store 对扩展采用 fail-closed：未知 note schema major、未知 ma
 
 ### 2.18.9 派生产物不是新的二进制权威
 
-Package Store 中的原始 ELF/WASM 对象和 manifest 是持久权威。WASM validator IR、component adapter、预解码、JIT/AOT native image，以及 Native ELF metadata、NativeLoadPlan、预重定位 segment template 都是可驱逐派生物，必须记录原始对象 hash、生成器/runtime/loader revision、target、feature/ABI、AssemblyRevision 或 dependency-closure hash 和 compile/load policy revision。
+Package Store 中的原始 ELF/WASM 对象和 manifest 是持久权威。WASM validator IR、component adapter、预解码、JIT/AOT native image，以及 Native ELF metadata、NativeLoadPlan、预重定位 segment template 都是可驱逐派生物。只依赖self object的metadata可以按PackageRevision与validator/schema revision缓存；任何受provider选择影响的AOT、预重定位或NativeLoadPlan都必须绑定exact member object set、slot bindings、ABI/symbol resolution、runtime/loader、target/features、policy组成的dependency-closure digest，并记录SourceAssemblyRevision。裸PackageRevision不能命中binding-sensitive cache；同一PackageRevision在两个合法exact binding下必须形成不同cache entry。
 
 派生代码只有在生成者受信、校验完成、write 权撤销并 seal 后才能 RX 映射。cache miss、驱逐或校验失败只能重新生成，或者回到该 executable profile 明确允许的解释执行；不能把派生 native bytes 反向提升为新的 PackageRevision 身份。JIT 若存在必须遵守 write -> seal -> execute，禁止长期 RWX；AOT/JIT/load-plan 生成组件也不能因能生成机器码而获得包选择、CAP 扩权或任意进程映射权。
 

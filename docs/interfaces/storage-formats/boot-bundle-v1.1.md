@@ -295,9 +295,11 @@ stack 与双 guard 作为独立 placement group 加入 plan。loader policy v1 �
 `HASH/STRTAB/SYMTAB/STRSZ/SYMENT/GNU_HASH/FLAGS_1(PIE)/NULL` 的只读 metadata-only
 `PT_DYNAMIC`；后者不会被任何 boot consumer 解析。`DT_NEEDED`、relocation/init/fini/search
 等运行期 dynamic tag、`PT_INTERP/PT_TLS`、其它 GNU/OS-specific/unknown program header 一律
-失败关闭。未来需要 TLS、动态成员或新的
+失败关闭。因此当前SYSTEM root的canonical `DependencyRequirementCount`固定为零；StartAfter表只表达
+BootGeneration服务启动DAG，不能伪装成package dependency。未来需要 TLS、动态成员或新的
 loader-critical header 时必须提升 loader policy/relevant ABI revision并定义对应 mapping、owner 与
-验证规则，不能在 v1 中把未知 header 当作可忽略预留。离线 ELF 容器、符号表和 note 语义不进入
+验证规则，同时把exact member graph纳入BootGeneration/root input，不能在 v1 中把未知 header 当作
+可忽略预留，也不能把provider binding塞回PackageRevision。离线 ELF 容器、符号表和 note 语义不进入
 slot；若 note bytes 同时落在已接受的 `PT_LOAD`，它们只作为 sealed page content 被复制，boot 路径
 仍不解析。最终签名与启动权威只来自 canonical plan/image objects及其 object/package digest。
 

@@ -50,11 +50,12 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
   --linker-script <linker.ld> --source-revision-digest <64-hex>
   --source-content-digest <64-hex> --build-environment-digest <64-hex>
   --builder-identity <64-hex> --provenance-trust-policy-epoch <nonzero-u64>
-  --provenance-signing-key <Ed25519-PKCS8.der>
-  [--dependency-binding <slot:64-hex>]...`。root contract来自shared
+  --provenance-signing-key <Ed25519-PKCS8.der>`。root contract来自shared
   canonical vocabulary，不接受外部Entry/Ready digest；producer从raw ELF、canonical Native runtime
-  semantic profile与严格递增的exact dependency slot bindings派生PackageRevision；实际构建契约只进入
-  detached、signed provenance。当前selector为`pm-v1.1`、`mm-v4.1`与`block-v1.1`；旧`mm-v2.1/mm-v3.1`不会被parser接受。
+  semantic profile与固定为空的canonical dependency requirements派生SYSTEM Root PackageRevision v2；
+  当前loader policy拒绝runtime import/relocation，旧`--dependency-binding`不再接受，也没有兼容alias。
+  StartAfter/exact root closure由BootGeneration固定，不属于package identity；实际构建契约只进入detached、
+  signed provenance。当前selector为`pm-v1.1`、`mm-v4.1`与`block-v1.1`；旧`mm-v2.1/mm-v3.1`不会被parser接受。
   `block-v1.1`额外要求由`crates/runtime-native/driver-linker.ld`声明的唯一8KiB、无file bytes、RW+NX
   `PT_LOAD`，且全局绝对符号`__scriptos_driver_dma_start`必须恰好等于该mapping起点；producer据此导出
   `driver_dma_mapping_index`，拒绝缺失、尺寸漂移或第二个同形mapping。这个符号只服务离线构建，不进入

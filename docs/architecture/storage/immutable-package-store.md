@@ -7,7 +7,7 @@
 
 ### 2.12.1 包不是封闭的应用类型
 
-`PackageId` 表示逻辑包身份，`PackageRevision` 表示经内容 hash 固定的不可变版本；`PackageInstanceId` 由 PackageRevision、DependencyBindings 和 realm policy 确定。它不是机器全局 principal，只有和 exact `ExecutionSubject + WorkspaceId` 放在一起才有身份含义。普通 assembler 在自己的 workspace/subject 域中分配，BootServiceSet 则由 boot transaction 在 exact `(BootGenerationId, RootRoleId, SYSTEM WorkspaceId)` 域中按 canonical root 顺序本地铸造。两个域出现相同数值不表示同一个包实例，也不能只拿一个裸 `PackageInstanceId` 做授权、配额或审计关联。
+`PackageId` 表示逻辑包身份，`PackageRevision` 表示由内容、运行语义和dependency requirements hash固定的不可变自身版本；`PackageInstanceId` 由PackageRevision、resolved DependencyBindings和realm policy确定。它不是机器全局 principal，只有和 exact `ExecutionSubject + WorkspaceId` 放在一起才有身份含义。普通 assembler 在自己的 workspace/subject 域中分配，BootServiceSet 则由 boot transaction 在 exact `(BootGenerationId, RootRoleId, SYSTEM WorkspaceId)` 域中按 canonical root 顺序本地铸造。两个域出现相同数值不表示同一个包实例，也不能只拿一个裸 `PackageInstanceId` 做授权、配额或审计关联。
 
 Boot root 的 closed-world dependency/realm 事实由它的 `root_input_digest` 固定：其中已经包含 exact package revision、StartAfter、image/context/initial-handle plan。运行期 ID 只是在这些事实全部通过后分配的本地名字，不从磁盘整数产生，也不截断 digest。普通 workspace 仍使用 committed AssemblyRevision 中的 PackageRevision、DependencyBindings 与 realm policy；boot 的局部铸造不能变成绕过 assembler 的通用包注册入口。
 
@@ -43,7 +43,11 @@ ceiling 属于 AssemblyRevision 的 provider resource/capability policy。Assemb
 4. Package Store 返回 ready reference；assembler 与 workspace 持有者按策略生成新的 AssemblyRevision。
 5. 新装配版本原子激活；成功后 staging 可回收。已有进程和 rollback references 继续固定旧对象。
 
-依赖的选择在装配版本生成时完成，运行期只映射已锁定结果；禁止在首次打开 `/deps` 文件或首次调用接口时静默重新做版本求解。optional dependency 的变化也必须生成新 AssemblyRevision。同一 workspace 内多个版本可以并存，各 consumer 的 exact binding 决定使用哪个版本。
+依赖的选择在装配版本生成时完成，运行期只映射已锁定结果；禁止在首次打开 `/deps` 文件或首次调用接口时静默重新做版本求解。PackageRevision中的requirements只定义可接受集合，不是已选择结果。optional requirement本身变化会产生新PackageRevision；同一requirements下的provider选择变化只产生新PackageInstance与AssemblyRevision。同一workspace内多个版本可以并存，各consumer的exact binding决定使用哪个版本。
+
+因此PackageRevision本身不对某个候选provider revision持有强引用，也不能据此阻止其GC；exact依赖的
+强引用与回收pin由live AssemblyRevision、PackageInstance、rollback/runtime references共同拥有。
+Package Store只能按这些已提交引用维护refs/GC，不能把“满足过某项requirement”解释为永久依赖边。
 
 ### 2.12.3 Package Store 的信任边界
 
@@ -82,14 +86,21 @@ EntryContractId + ReadyContractDigest
 TargetSemanticProfileId + required ISA features
 KernelABIRevision + TrapAbiClass + StartupAbiRevision
 RootLoaderPolicyRevision
-strictly increasing DependencySlotId -> exact runtime PackageRevision digest bindings
+canonical DependencyRequirements
 ```
+
+ordinary requirement按`DependencySlotId`严格递增，至少固定provider identity、version constraint、
+ABI contract、symbol-version set、optional revision pin和requirement flags；exact provider
+PackageRevision/export graph不进入这个preimage。当前SYSTEM root loader policy拒绝runtime import/
+relocation，因此其canonical requirement set固定为空。closed-world producer使用
+`ScriptOS SYSTEM Root PackageRevision v2\0`并显式编码零requirement count；旧v1公式、
+`--dependency-binding`输入和exact-binding特例全部删除。
 
 `TargetSemanticProfileId` 只规范化会改变调用约定、数据布局、指令要求或 loader行为的目标语义；
 不得把 compiler identity、原始 target spec、Cargo 命令行或完整 flags 塞进该字段。原始 ELF 是包
 内容权威；规范化的 load-ready image 是可从它重建并单独 seal 的派生对象，不得使两个原始包静默
-合并身份。同 bytes 但 semantic contract不同必须得到不同revision；同bytes且semantic contract相同
-必须得到同一revision，不因构建路径不同而破坏内容去重。
+合并身份。同bytes但semantic contract或canonical requirements不同必须得到不同revision；三者
+均相同才必须得到同一revision，不因构建路径不同而破坏内容去重。
 
 完整构建过程另形成可多对一绑定 PackageRevision 的 signed `BuildProvenanceAttestation`。其 canonical
 payload 至少覆盖 exact PackageRevision、source revision/content digest、compiler/toolchain identity、
@@ -103,7 +114,9 @@ bytes或充当执行capability。只有某项构建事实确实改变运行语�
 root role/index、BootGeneration、root image object ordinal、stack size、deadline、placement 与 initial grants
 属于部署或机器策略，不进入 PackageRevision；它们由 RootImagePlan、ExecutionContext、
 D125 profile 和 `root_input_digest` 固定。这个分界使同一个 exact 包可被不同允许的部署
-复用，又保证代码、接口、依赖槽绑定或 Native运行语义契约任一漂移都得到新 revision。纯
+复用，又保证代码、接口、dependency requirement或Native运行语义契约任一漂移都得到新revision。
+满足同一requirements的exact provider选择漂移则必须得到新的PackageInstance/AssemblyRevision，不能
+伪装成PackageRevision变化或沿用旧ActionHandle/NativeLoadPlan。纯
 静态链接的PM v1与MM v3都没有运行时PackageRevision dependency；Rust crate dependency已经
 成为各自 exact ELF 内容，不伪造成 `/deps` 边。PM 的 package contract固定 entry/Ready vocabulary；
 MM的package contract还通过shared boot-memory stream revision、supported import profile与
