@@ -833,6 +833,22 @@ receipt按值复制并采用direct-output/in-place，再测量是否仍需ordina
 无普通错误”的前提下拆成原位不可失败commit叶。禁止提高32KiB stack、把两个materializer aggregate搬进
 Ready scratch或用classifier零frame掩盖真实调用深度。
 
+**Progress（2026-09-01，S1g-B1 Ready ledger借用）**：Ready热路径中
+`active_runtime_root_is_mm`、`ready_receipt_from_lifecycle`、`preflight_root_ready_from_lifecycle_with_wait`、
+`preflight_mm_handoff_ready`、`root_is_pm_or_mm`与`preflight_root`现在都直接借用ledger内唯一blueprint/
+resident receipt；只在既有返回ABI确实需要时复制一个最终root plan/receipt，没有新增scratch、token、authority
+或状态。RV64 release中Ready receipt由7,424降到1,008 bytes，root preflight由6,480降到48 bytes，ordinary
+Ready ledger preflight由6,480降到4,400 bytes，MM handoff preflight为3,152 bytes；所有identity、digest、
+termination、dependency与replay检查保持不变。
+
+重新按实际直接call target核算后，ordinary最宽preflight链为12,368 + 4,128 + 4,400 + 1,008 + 48 =
+21,952 bytes，commit链为12,368 + 4,432 + 128 = 16,928 bytes；PM链约15,856 bytes，committed-MM replay
+约15,392 bytes，三者均已低于24KiB ceiling，因此正式裁决为**不创建**ordinary/PM Ready scratch。
+MM first仍为81,968 bytes，原因仍是39,248-byte materializer commit嵌套39,728-byte retire，不得把本次
+借用优化误写成MM Ready闭合。host kernel为811/811；formal host/cross/ELF/debt门通过，全脚本仍只在缺失
+外部`SCRIPTOS_C3_BOOT_SIGNING_KEY=PKCS8.der`处停止。下一步继续完成ordinary/PM direct-output/in-place与
+committed-MM窄replay composite；它们用于消除剩余by-value事务边界和重复observation，不是创建scratch的理由。
+
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
 `Empty -> Writing -> Armed` scratch；汇编在第一次D90 mutation以前切到既有kernel idle stack，Rust
