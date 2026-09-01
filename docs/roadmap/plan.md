@@ -1069,6 +1069,31 @@ canonical root-view identity、started/termination 与 unpublished lease presenc
 构造或完整同构事实，不能把绕过 materialization/adoption 的状态计入 B3e 证据。MM initialization diagnostic
 的完整字段重算作为独立 ledger-hardening 债务，不扩大 ordinary terminal 最小闭环。
 
+**Progress（2026-09-01，B3e remaining-audit host evidence）**：四条 2026-09-01 audit
+现已有 host fail-closed 证据，但 B3e 仍不是 formal-executable，也不是 ordinary-failure-recoverable。
+dispatcher / scratch / in-place tail / artifact gate 必须继续独立绿色；本切片只闭合 host 语义证明洞。
+
+1. AlreadyClosing WaitSource destroy：prepared token 现保留首次观察的 exact `WaitSourceId`。
+revalidate 观察该 retained ID 为 `StaleHandle`，不再用 Endpoint 槽上的 live 字段代替。missing destroy、
+slot 复用 N+1 后的 replacement 证明、畸形 ID / Endpoint gap 均在首 mutation 前拒绝；FIFO/Pending
+Invocation 仍不回收。`NoEndpoints | Fresh | AlreadyClosing` 三态保持。
+2. Freeze/publication exact set：`PreparedWaitFreezeBatch` 继续绑定 canonical `spec_index -> WaitSourceId`；
+final revalidation 现另有 source ABA 与 wait-free ThreadKey 等量置换/遗漏拒绝。`ObserveTerminalSnapshot`
+commit 按事件种类物理不写回 source。lifecycle publication 仍是 `Frozen + wait=None` 的唯一写入者；
+formal terminal token 只 assert。formal 表的 `Waiting` 是 WaitCore 等待，没有 legacy IPC wait。
+3. Prepared tail：wait-event commit 在首 mutation 前断言全部 before，随后只写 after / Terminal / detach /
+保存的 WakeBatch，不再调用 `publish_readiness` / `destroy_source` / `preflight_take_result`。formal
+future-wake 只 `observe_terminal_snapshot` + exact consume。B3e event preflight 借用同一
+`PreparedWaitFreezeBatch`；generic raw-ThreadKey 接口仍允许同 slot 不同 generation 不被排除。
+4. Ordinary termination ledger fixture：view identity/lease 走生产 adoption commit，receipt 用
+materializer constructor，其余 published topology 为完整同构事实。hand-empty phase/mask/termination
+不得作为 B3e 准入证据。PM-StartFailed 混合 wait-source 仍 fail closed。MM initialization diagnostic
+完整字段重算仍是独立债务。
+
+未闭合：formal runtime 可执行性、ordinary failure 恢复、PM whole-generation teardown，以及
+`commit_permit_readiness` 仍走 Result-returning publish（PM/root Start 路径，不是 ordinary D90 尾段）。
+host `cargo test -p sos-kernel --lib` 现为 823/823。
+
 MM pre-Ready 的 Endpoint `WaitOne` 不允许以“请求期限足够短，进入kernel时大概率已过期”作为
 实现假设。若调用时尚未到期且队列为空，MM必须真正进入WaitCore Waiting；当PM也在等待下一root时，
 scheduler将当前AS切到kernel-owned idle domain，按`next_deadline`编程machine timer并在到期后通过
