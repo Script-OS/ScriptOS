@@ -691,6 +691,16 @@ MM Reply与后两项还缺真实call-depth/8KiB reserve证明。因此下一步�
 Reply/Wait/Ready，并为MM Receive提供可回滚、非terminal的operation-local in-place scratch；不能复用下述
 fail-stop terminal scratch，也不能提高stack ceiling掩盖aggregate复制。
 
+**Progress（2026-09-01，S1b active MM Receive scratch）**：active MM Receive现已改为独立的
+non-authority same-trap scratch，formal path不再复制第二份`PreparedBoundedReceive`，而是对原始token做
+原位重验证，并把prepared receive、future wake与compact outcome直接写入kernel-private scratch后再提交；
+所有可恢复出口都在reply前清空scratch。host `cargo test -p sos-kernel --lib` 已达795/795。exact RV64 release
+`.stack_sizes` 当前测得 `formal_runtime_dispatch_rust` 1,296 bytes、`formal_mm_receive_path` 416 bytes、
+`preflight_formal_active_mm_receive_into` 1,232 bytes、`prepare_bounded_receive_into` 7,776 bytes、
+`preflight_publish_readiness_batch_into` 1,296 bytes；保守直达preflight路径合计12,016 bytes，已回到32KiB
+thread stack与24KiB token ceiling/8KiB reserve可接受区间。该收口仅覆盖MM Receive这一路；ordinary
+capability、MM Reply、Wait、Ready与B3d签名raw image仍各自保持未完成状态。
+
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
 `Empty -> Writing -> Armed` scratch；汇编在第一次D90 mutation以前切到既有kernel idle stack，Rust
