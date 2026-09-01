@@ -4502,6 +4502,31 @@ impl BootGenerationLedger {
         ready_contract_digest: [u8; 32],
         waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
     ) -> Result<PreparedBootRootReadyWait<THREADS>, BootGenerationLedgerError> {
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            self.preflight_root_ready_from_lifecycle_with_wait_into(
+                caller,
+                ready_contract_digest,
+                waits,
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
+    /// Direct-output ordinary Ready preflight. The caller owns the final token storage; no
+    /// complete Ready aggregate is materialized on the preflight stack.
+    pub(crate) unsafe fn preflight_root_ready_from_lifecycle_with_wait_into<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        caller: PreparedBootRootReady,
+        ready_contract_digest: [u8; 32],
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+        output: *mut PreparedBootRootReadyWait<THREADS>,
+    ) -> Result<(), BootGenerationLedgerError> {
         let receipt = self.ready_receipt_from_lifecycle(caller, ready_contract_digest)?;
         let generation = self
             .generation
@@ -4548,15 +4573,17 @@ impl BootGenerationLedger {
         } else if self.ready_contract_digests[index] != receipt.ready_contract_digest {
             return Err(BootGenerationLedgerError::InvalidReadyReceipt);
         }
-        let waits = waits
-            .preflight_publish_readiness_batch::<MAX_BOOT_ROOTS>(&events[..event_count])
-            .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?;
-        Ok(PreparedBootRootReadyWait {
-            receipt,
-            transition_sequence: self.transition_sequence,
-            readiness,
-            waits,
-        })
+        unsafe {
+            waits.preflight_publish_readiness_batch_into::<MAX_BOOT_ROOTS>(
+                &events[..event_count],
+                core::ptr::addr_of_mut!((*output).waits),
+            )
+        }
+        .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?;
+        core::ptr::addr_of_mut!((*output).receipt).write(receipt);
+        core::ptr::addr_of_mut!((*output).transition_sequence).write(self.transition_sequence);
+        core::ptr::addr_of_mut!((*output).readiness).write(readiness);
+        Ok(())
     }
 
     /// Infallible half of the ordinary Ready gate.  The preview has already bound the ledger
@@ -4570,12 +4597,25 @@ impl BootGenerationLedger {
         prepared: PreparedBootRootReadyWait<THREADS>,
         waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
     ) -> BootGenerationWaitCommit<BootGenerationHealth, THREADS> {
-        let PreparedBootRootReadyWait {
-            receipt,
-            transition_sequence,
-            readiness,
-            waits: prepared_waits,
-        } = prepared;
+        let mut prepared = prepared;
+        let health = self.commit_root_ready_with_wait_in_place(&mut prepared, waits);
+        BootGenerationWaitCommit::new(health, *prepared.wakes())
+    }
+
+    /// In-place ordinary Ready commit for an outer transaction scratch. The exact preview remains
+    /// available through `prepared` after the ledger/WaitCore mutation.
+    pub(crate) fn commit_root_ready_with_wait_in_place<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        prepared: &mut PreparedBootRootReadyWait<THREADS>,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> BootGenerationHealth {
+        let receipt = prepared.receipt;
+        let transition_sequence = prepared.transition_sequence;
+        let readiness = prepared.readiness;
         assert_eq!(self.transition_sequence, transition_sequence);
         let index = receipt.root_index as usize;
         let bit = 1u16 << receipt.root_index;
@@ -4586,22 +4626,17 @@ impl BootGenerationLedger {
                 self.ready_contract_digests[index],
                 receipt.ready_contract_digest
             );
-            return BootGenerationWaitCommit::new(
-                self.health()
-                    .expect("replayed Ready retains generation health"),
-                WakeBatch::new(),
-            );
+            return self
+                .health()
+                .expect("replayed Ready retains generation health");
         }
         assert_eq!(self.phase, BootGenerationPhase::Active);
         self.ready_mask |= bit;
         self.ready_contract_digests[index] = receipt.ready_contract_digest;
-        let wakes = waits.commit_publish_readiness_batch(prepared_waits);
+        waits.commit_publish_readiness_batch_in_place(&mut prepared.waits);
         assert_eq!(readiness.transition_sequence, transition_sequence);
         self.bump_transition();
-        BootGenerationWaitCommit::new(
-            self.health().expect("active Ready commit retains health"),
-            wakes,
-        )
+        self.health().expect("active Ready commit retains health")
     }
 
     #[cfg(test)]

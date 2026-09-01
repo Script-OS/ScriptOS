@@ -7345,24 +7345,37 @@ where
         ready_contract_digest: [u8; 32],
     ) -> Result<WakeBatch<PRODUCTION_THREAD_SLOTS>, KernelStatus> {
         let start = unsafe { Self::validate_formal_pm_initial_table(target, execution, table) }?;
-        let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
         let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
-        let resident = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
-        let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-        dispatch_production_boot_root_ready(
-            boot,
-            ledger,
-            lifecycle,
-            resident,
-            memory_control,
-            waits,
-            start,
-            table,
-            start.process,
-            ready_contract_digest,
-        )
+        if ledger.active_runtime_root_is_mm(start.process)? {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let caller = lifecycle.preflight_boot_root_ready(start.process)?;
+        let mut prepared = MaybeUninit::uninit();
+        unsafe {
+            ledger
+                .preflight_root_ready_from_lifecycle_with_wait_into(
+                    caller,
+                    ready_contract_digest,
+                    waits,
+                    prepared.as_mut_ptr(),
+                )
+                .map_err(|error| match error {
+                    BootGenerationLedgerError::WaitAuthorityRejected(status) => status,
+                    BootGenerationLedgerError::WrongPhase => KernelStatus::WrongState,
+                    BootGenerationLedgerError::WrongGeneration
+                    | BootGenerationLedgerError::InvalidReadyReceipt
+                    | BootGenerationLedgerError::StaleSourceLease => KernelStatus::StalePermit,
+                    _ => KernelStatus::OperationDenied,
+                })?;
+            let prepared = &mut *prepared.as_mut_ptr();
+            if !prepared.wakes().as_slice().is_empty() {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let _ = ledger.commit_root_ready_with_wait_in_place(prepared, waits);
+            Ok(*prepared.wakes())
+        }
     }
 
     /// Ordinary active-root Ready preflight.  Lifecycle derives the caller identity, while the
@@ -7374,6 +7387,25 @@ where
         execution: &FormalFirstVuExecution,
         ready_contract_digest: [u8; 32],
     ) -> Result<PreparedBootRootReadyWait<PRODUCTION_THREAD_SLOTS>, KernelStatus> {
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            Self::preflight_formal_ordinary_boot_root_ready_into(
+                target,
+                execution,
+                ready_contract_digest,
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_ordinary_boot_root_ready_into(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        ready_contract_digest: [u8; 32],
+        output: *mut PreparedBootRootReadyWait<PRODUCTION_THREAD_SLOTS>,
+    ) -> Result<(), KernelStatus> {
         let (current, is_mm) = unsafe { Self::validate_formal_current_active_root_trap(target) }?;
         if is_mm
             || current.process() != execution.process()
@@ -7388,16 +7420,22 @@ where
         let caller = lifecycle.preflight_boot_root_ready(current.process())?;
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
-        ledger
-            .preflight_root_ready_from_lifecycle_with_wait(caller, ready_contract_digest, waits)
-            .map_err(|error| match error {
-                BootGenerationLedgerError::WaitAuthorityRejected(status) => status,
-                BootGenerationLedgerError::WrongPhase => KernelStatus::WrongState,
-                BootGenerationLedgerError::WrongGeneration
-                | BootGenerationLedgerError::InvalidReadyReceipt
-                | BootGenerationLedgerError::StaleSourceLease => KernelStatus::StalePermit,
-                _ => KernelStatus::OperationDenied,
-            })
+        unsafe {
+            ledger.preflight_root_ready_from_lifecycle_with_wait_into(
+                caller,
+                ready_contract_digest,
+                waits,
+                output,
+            )
+        }
+        .map_err(|error| match error {
+            BootGenerationLedgerError::WaitAuthorityRejected(status) => status,
+            BootGenerationLedgerError::WrongPhase => KernelStatus::WrongState,
+            BootGenerationLedgerError::WrongGeneration
+            | BootGenerationLedgerError::InvalidReadyReceipt
+            | BootGenerationLedgerError::StaleSourceLease => KernelStatus::StalePermit,
+            _ => KernelStatus::OperationDenied,
+        })
     }
 
     /// Commit half of ordinary Ready.  The caller must have completed publication's whole-batch
@@ -7409,7 +7447,19 @@ where
     ) -> BootGenerationWaitCommit<BootGenerationHealth, PRODUCTION_THREAD_SLOTS> {
         let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-        ledger.commit_root_ready_with_wait(prepared, waits)
+        let mut prepared = prepared;
+        let health = ledger.commit_root_ready_with_wait_in_place(&mut prepared, waits);
+        BootGenerationWaitCommit::new(health, *prepared.wakes())
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_ordinary_boot_root_ready_in_place(
+        target: *mut Self,
+        prepared: *mut PreparedBootRootReadyWait<PRODUCTION_THREAD_SLOTS>,
+    ) -> BootGenerationHealth {
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        unsafe { ledger.commit_root_ready_with_wait_in_place(&mut *prepared, waits) }
     }
 
     /// Formal MM `BootRootReady` production call graph.  The formal dispatcher has already

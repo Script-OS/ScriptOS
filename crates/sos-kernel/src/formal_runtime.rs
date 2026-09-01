@@ -8172,38 +8172,47 @@ unsafe fn formal_handle_ordinary_boot_root_ready(
     continuation: PreparedFormalTrapContinuation,
     ready_contract_digest: [u8; 32],
 ) -> ! {
-    let prepared = unsafe {
-        FormalRuntime::preflight_formal_ordinary_boot_root_ready(
+    let mut prepared = MaybeUninit::uninit();
+    if let Err(status) = unsafe {
+        FormalRuntime::preflight_formal_ordinary_boot_root_ready_into(
             runtime,
             execution,
             ready_contract_digest,
+            prepared.as_mut_ptr(),
         )
-    }
-    .unwrap_or_else(|status| {
+    } {
         return_formal_reply(
             runtime,
             execution,
             trapped_frame,
             continuation,
             formal_trap_failure(status),
+        );
+    }
+    let mut future = MaybeUninit::uninit();
+    if let Err(status) = unsafe {
+        (&*publication).preflight_formal_future_wake_batch_into(
+            (&*prepared.as_ptr()).wait_preview(),
+            future.as_mut_ptr(),
         )
-    });
-    let future = unsafe { &*publication }
-        .preflight_formal_future_wake_batch(prepared.wait_preview())
-        .unwrap_or_else(|status| {
-            return_formal_reply(
-                runtime,
-                execution,
-                trapped_frame,
-                continuation,
-                formal_trap_failure(status),
-            )
-        });
-    let (_health, wakes) =
-        unsafe { FormalRuntime::commit_formal_ordinary_boot_root_ready(runtime, prepared) }
-            .into_parts();
-    if wakes != *future.wakes() {
+    } {
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        );
+    }
+    let future = unsafe { future.assume_init_mut() };
+    if unsafe { (&*prepared.as_ptr()).wakes() } != future.wakes() {
         formal_runtime_stop();
+    }
+    unsafe {
+        FormalRuntime::commit_formal_ordinary_boot_root_ready_in_place(
+            runtime,
+            prepared.as_mut_ptr(),
+        );
     }
     let current_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
     commit_formal_trap_reply(
@@ -8212,7 +8221,7 @@ unsafe fn formal_handle_ordinary_boot_root_ready(
         formal_trap_failure(KernelStatus::Success),
     );
     let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
-    unsafe { &mut *publication }.commit_formal_future_wake_batch(waits, future);
+    unsafe { (&mut *publication).commit_formal_future_wake_batch_in_place(waits, future) };
     unsafe { formal_restore_leaf() }
 }
 
@@ -9299,22 +9308,30 @@ mod tests {
             .unwrap();
         let ordinary = &source[ordinary_start..pm_start];
         let ordinary_preflight = ordinary
-            .find("preflight_formal_ordinary_boot_root_ready")
+            .find("preflight_formal_ordinary_boot_root_ready_into")
             .unwrap();
-        let future_preflight = ordinary.find("preflight_formal_future_wake_batch").unwrap();
+        let future_preflight = ordinary
+            .find("preflight_formal_future_wake_batch_into")
+            .unwrap();
+        let wake_check = ordinary
+            .find("if unsafe { (&*prepared.as_ptr()).wakes() } != future.wakes()")
+            .unwrap();
         let ready_commit = ordinary
-            .find("commit_formal_ordinary_boot_root_ready")
+            .find("commit_formal_ordinary_boot_root_ready_in_place")
             .unwrap();
-        let wake_check = ordinary.find("if wakes != *future.wakes()").unwrap();
         let reply = ordinary.find("commit_formal_trap_reply(").unwrap();
-        let future_commit = ordinary.find("commit_formal_future_wake_batch").unwrap();
+        let future_commit = ordinary
+            .find("commit_formal_future_wake_batch_in_place")
+            .unwrap();
         let restore = ordinary.find("formal_restore_leaf()").unwrap();
         assert!(ordinary_preflight < future_preflight);
-        assert!(future_preflight < ready_commit);
-        assert!(ready_commit < wake_check);
-        assert!(wake_check < reply);
+        assert!(future_preflight < wake_check);
+        assert!(wake_check < ready_commit);
+        assert!(ready_commit < reply);
         assert!(reply < future_commit);
         assert!(future_commit < restore);
+        assert!(!ordinary.contains("preflight_formal_ordinary_boot_root_ready("));
+        assert!(!ordinary.contains("commit_formal_ordinary_boot_root_ready(runtime"));
 
         let pm = &source[pm_start..mm_first_start];
         let handles = pm.find("exact_current_handles").unwrap();
