@@ -65,9 +65,17 @@ impl From<BootPrivateHandoffOwnerError> for RawBootError {
     }
 }
 
-pub(crate) fn start_formal_generation(manifest: MachineGenerationManifest<'static>) -> ! {
+pub(crate) fn start_formal_generation(manifest: MachineGenerationManifest<'static, '_>) -> ! {
     match publish_formal_generation(manifest) {
-        Ok(()) => crate::boot_private_handoff::enter_formal_kernel(),
+        Ok(()) => {
+            // Stable observation point for the raw-slot harness. This is deliberately emitted
+            // after owner installation and before the formal-kernel transition; it is not an
+            // authority, receipt, or digest input.
+            crate::console::putstr(
+                "[hivebase] formal raw-slot authenticated source + private owner installed; entering formal kernel\n",
+            );
+            crate::boot_private_handoff::enter_formal_kernel()
+        }
         Err(error) => {
             crate::console::putstr("[hivebase] formal raw-slot boot FAILED at ");
             crate::console::putstr(error.stage());
@@ -78,7 +86,7 @@ pub(crate) fn start_formal_generation(manifest: MachineGenerationManifest<'stati
 }
 
 fn publish_formal_generation(
-    manifest: MachineGenerationManifest<'static>,
+    manifest: MachineGenerationManifest<'static, '_>,
 ) -> Result<(), RawBootError> {
     let started = crate::csr::read_time() as u64;
     let source = acquire_authenticated_source(manifest, started)?;
@@ -117,7 +125,7 @@ fn publish_formal_generation(
 }
 
 fn acquire_authenticated_source(
-    manifest: MachineGenerationManifest<'static>,
+    manifest: MachineGenerationManifest<'static, '_>,
     started: u64,
 ) -> Result<BootSourceLeaseAuthority, RawBootError> {
     check_deadline(started)?;

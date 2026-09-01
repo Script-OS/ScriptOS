@@ -20,7 +20,7 @@ use shared::boot_private_handoff::{
 };
 use shared::kernel_abi::KernelStatus;
 
-use crate::lifecycle::BootGenerationId;
+use crate::{boot_generation_ledger::BootGenerationRollbackReceipt, lifecycle::BootGenerationId};
 
 /// Construct the one canonical `SourcePresented -> BindGeneration` request.
 ///
@@ -239,6 +239,39 @@ pub(crate) fn freeze_inventory_generation(
     let response_view = BootPrivateHandoffPage::parse_digest_verified(&response)
         .map_err(|_| KernelStatus::InvalidDescriptor)?;
     BootInventoryFrozenReceipt::from_private_response(bound, request_view, response_view)
+        .ok_or(KernelStatus::StalePermit)
+}
+
+/// The only pre-Frozen `Bound -> Failed` client. Every request fact is derived from the exact
+/// Bound and retired-materializer receipts; callers cannot supply a generation, lease epoch,
+/// operation/root-set digest or transport address.
+pub(crate) fn rollback_inventory_generation(
+    bound: BootInventoryBoundReceipt,
+    rollback: BootGenerationRollbackReceipt,
+    exchange: &mut impl BootPrivateBindExchange,
+) -> Result<BootInventoryFailedReceipt, KernelStatus> {
+    let facts = bound.facts();
+    if rollback.generation().raw() != facts.boot_generation()
+        || rollback.bundle_digest() != facts.bundle_digest()
+        || rollback.source_lease_epoch() != facts.source_lease_epoch()
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    let request = encode_terminal_request(
+        bound,
+        HandoffOperation::CommitRolledBack,
+        rollback.rollback_digest(),
+        [0; 32],
+    )
+    .ok_or(KernelStatus::InvalidDescriptor)?;
+    let response = exchange
+        .exchange(&request)
+        .ok_or(KernelStatus::ProviderDead)?;
+    let request_view = BootPrivateHandoffPage::parse_digest_verified(&request)
+        .map_err(|_| KernelStatus::InvalidDescriptor)?;
+    let response_view = BootPrivateHandoffPage::parse_digest_verified(&response)
+        .map_err(|_| KernelStatus::InvalidDescriptor)?;
+    BootInventoryFailedReceipt::from_private_response(bound, request_view, response_view)
         .ok_or(KernelStatus::StalePermit)
 }
 
@@ -798,6 +831,127 @@ mod tests {
         response.correlation_digest = request_page.message_digest();
         response.inventory_transition_sequence += 1;
         (request_bytes, encode_success(response))
+    }
+
+    struct CapturingExchange {
+        response: Option<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]>,
+        request: Option<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]>,
+        calls: usize,
+    }
+
+    impl BootPrivateBindExchange for CapturingExchange {
+        fn exchange(
+            &mut self,
+            request: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        ) -> Option<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]> {
+            self.calls += 1;
+            self.request = Some(*request);
+            self.response
+        }
+    }
+
+    fn rollback_receipt(bound: BootInventoryBoundReceipt) -> BootGenerationRollbackReceipt {
+        let facts = bound.facts();
+        BootGenerationRollbackReceipt::from_test(
+            BootGenerationId::new(facts.boot_generation()).unwrap(),
+            facts.bundle_digest(),
+            facts.source_lease_epoch(),
+            [0x42; 32],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn rollback_client_emits_only_the_canonical_bound_request() {
+        let bound = bound_receipt();
+        let rollback = rollback_receipt(bound);
+        let (_, response) = terminal_exchange(bound, HandoffOperation::CommitRolledBack);
+        let mut exchange = CapturingExchange {
+            response: Some(response),
+            request: None,
+            calls: 0,
+        };
+        let failed = rollback_inventory_generation(bound, rollback, &mut exchange).unwrap();
+        assert_eq!(failed.bound(), bound);
+        assert_eq!(
+            failed.source_rollback().rollback_digest(),
+            rollback.rollback_digest()
+        );
+        assert_eq!(exchange.calls, 1);
+        let request = BootPrivateHandoffPage::parse_digest_verified(
+            &exchange.request.expect("rollback request must be captured"),
+        )
+        .unwrap()
+        .page();
+        assert_eq!(request.operation(), HandoffOperation::CommitRolledBack);
+        assert_eq!(request.operation_digest(), rollback.rollback_digest());
+        assert_eq!(request.root_set_digest(), [0; 32]);
+        assert_eq!(request.boot_generation(), rollback.generation().raw());
+        assert_eq!(request.source_lease_epoch(), rollback.source_lease_epoch());
+        assert_eq!(request.bundle_digest(), rollback.bundle_digest());
+    }
+
+    #[test]
+    fn rollback_client_rejects_identity_or_response_drift() {
+        let bound = bound_receipt();
+        let exact = rollback_receipt(bound);
+        for wrong in [
+            BootGenerationRollbackReceipt::from_test(
+                BootGenerationId::new(exact.generation().raw() + 1).unwrap(),
+                exact.bundle_digest(),
+                exact.source_lease_epoch(),
+                exact.rollback_digest(),
+            )
+            .unwrap(),
+            BootGenerationRollbackReceipt::from_test(
+                exact.generation(),
+                [0x99; 32],
+                exact.source_lease_epoch(),
+                exact.rollback_digest(),
+            )
+            .unwrap(),
+            BootGenerationRollbackReceipt::from_test(
+                exact.generation(),
+                exact.bundle_digest(),
+                exact.source_lease_epoch() + 1,
+                exact.rollback_digest(),
+            )
+            .unwrap(),
+        ] {
+            let mut exchange = CapturingExchange {
+                response: None,
+                request: None,
+                calls: 0,
+            };
+            assert_eq!(
+                rollback_inventory_generation(bound, wrong, &mut exchange),
+                Err(KernelStatus::StalePermit)
+            );
+            assert_eq!(exchange.calls, 0);
+        }
+
+        let (_, response) = terminal_exchange(bound, HandoffOperation::CommitRolledBack);
+        for mutate in [0usize, 1] {
+            let mut parts = BootPrivateHandoffPage::parse_digest_verified(&response)
+                .unwrap()
+                .page()
+                .parts();
+            if mutate == 0 {
+                parts.operation_digest[0] ^= 1;
+            } else {
+                parts.correlation_digest[0] ^= 1;
+            }
+            let mut exchange = CapturingExchange {
+                response: Some(encode_success(parts)),
+                request: None,
+                calls: 0,
+            };
+            assert_eq!(
+                rollback_inventory_generation(bound, exact, &mut exchange),
+                Err(KernelStatus::StalePermit)
+            );
+            assert_eq!(exchange.calls, 1);
+        }
     }
 
     #[test]

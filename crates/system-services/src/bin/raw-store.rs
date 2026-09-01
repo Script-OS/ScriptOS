@@ -86,10 +86,10 @@ use shared::{
         raw_store_block_endpoint_handle, raw_store_boot_clock_handle, raw_store_failure_digest,
         raw_store_memory_endpoint_handle, raw_store_process_self_handle,
         raw_store_service_endpoint_handle, C3_RAW_STORE_BOOT_DOMAIN_BINDINGS,
-        C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT, C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT,
-        C3_RAW_STORE_ROOT_INDEX, C3_ROOT_ROLE_IDS, RAW_STORE_BLOCK_BUFFER_PAGE_COUNT,
-        RAW_STORE_BLOCK_READ_PROFILE_KEY, RAW_STORE_BLOCK_WRITE_PROFILE_KEY,
-        RAW_STORE_ENTRY_CONTRACT_ID, RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES,
+        C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT, C3_RAW_STORE_ROOT_INDEX, C3_ROOT_ROLE_IDS,
+        RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, RAW_STORE_BLOCK_READ_PROFILE_KEY,
+        RAW_STORE_BLOCK_WRITE_PROFILE_KEY, RAW_STORE_ENTRY_CONTRACT_ID,
+        RAW_STORE_MOUNT_MAX_ALLOCATION_AUTHORING_PAGES,
         RAW_STORE_MOUNT_MAX_COMMITTED_CAPACITY_BYTES, RAW_STORE_MOUNT_MAX_SEGMENT_COUNT,
         RAW_STORE_RECEIVE_WINDOW_TICKS, RAW_STORE_REQUEST_WINDOW_TICKS,
     },
@@ -99,8 +99,6 @@ use shared::{
 const PAGE_BYTES: usize = 4096;
 #[cfg(target_os = "scriptos")]
 const BLOCK_BUFFER_BYTES: usize = RAW_STORE_BLOCK_BUFFER_PAGE_COUNT as usize * PAGE_BYTES;
-#[cfg(target_os = "scriptos")]
-const OBJECT_PUT_STAGING_PAGES: usize = C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT as usize;
 #[cfg(target_os = "scriptos")]
 const TRANSFER_SCRATCH_BYTES: usize = RAW_STORE_SERVICE_MAX_CHUNK_BYTES as usize;
 
@@ -1074,9 +1072,12 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                 fail_after_ready()
             }
         };
-        let prepared_result = self
-            .streams
-            .prepare_commit(intent, admission, &mut self.staging);
+        let prepared_result = self.streams.prepare_commit(
+            intent,
+            admission,
+            mounted.anchor().anchor_generation,
+            &mut self.staging,
+        );
         let prepared = match prepared_result {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -1425,9 +1426,17 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             .checked_mul(PAGE_BYTES)
             .unwrap_or_else(|| fail_after_ready());
         let path_scratch = transfer_path_scratch(&mut transfer_scratch[..path_bytes]);
-        let mut verifier = mounted
-            .begin_mutation_admission(intent.mutation_intent(), path_scratch)
-            .unwrap_or_else(|_| fail_after_ready());
+        let mut verifier =
+            match mounted.begin_mutation_admission(intent.mutation_intent(), path_scratch) {
+                Ok(verifier) => verifier,
+                Err(RawStoreFormatError::InvalidGeneration) => {
+                    return Err(RawStoreProviderStatus::InvalidRequest)
+                }
+                Err(RawStoreFormatError::GenerationExhausted) => {
+                    return Err(RawStoreProviderStatus::ResourceExhausted)
+                }
+                Err(_) => fail_after_ready(),
+            };
         loop {
             let Some(page) = verifier
                 .next_request()
@@ -1442,9 +1451,15 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
             }
             // SAFETY: the verifier copies the exact authenticated path page into owner-private
             // transfer scratch before the block read mapping can be reused.
-            verifier
-                .consume(unsafe { &*BLOCK_READ_BUFFER.0.get() })
-                .unwrap_or_else(|_| fail_after_ready());
+            match verifier.consume(unsafe { &*BLOCK_READ_BUFFER.0.get() }) {
+                Ok(()) => {}
+                Err(RawStoreFormatError::GenerationExhausted) => {
+                    drop(verifier);
+                    transfer_scratch[..path_bytes].fill(0);
+                    return Err(RawStoreProviderStatus::ResourceExhausted);
+                }
+                Err(_) => fail_after_ready(),
+            }
         }
         let admission = verifier
             .finish_object_put_begin(intent)
@@ -1456,7 +1471,12 @@ impl<'ledger, 'staging, 'transfer, 'mutation>
                 .map_err(stream_provider_status)?,
             RawStoreObjectPutBeginAdmission::Replay(receipt) => self
                 .streams
-                .install_replay(intent, receipt, &mut self.staging)
+                .install_replay(
+                    intent,
+                    receipt,
+                    mounted.anchor().anchor_generation,
+                    &mut self.staging,
+                )
                 .map_err(stream_provider_status)?,
             RawStoreObjectPutBeginAdmission::Stale => {
                 return Err(RawStoreProviderStatus::StaleOperation);
@@ -1480,7 +1500,7 @@ fn walk_mutation_admission<'path>(
 ) -> Result<RawStoreMutationAdmission<'path>, RawStorePreIoVerificationError> {
     let mut verifier = mounted
         .begin_mutation_admission(intent, path)
-        .map_err(|_| RawStorePreIoVerificationError::Integrity)?;
+        .map_err(raw_store_mutation_admission_begin_error)?;
     loop {
         let Some(page) = verifier
             .next_request()
@@ -1493,11 +1513,40 @@ fn walk_mutation_admission<'path>(
         // the verifier consumes the page before another block invocation can overwrite it.
         verifier
             .consume(unsafe { &*BLOCK_READ_BUFFER.0.get() })
-            .map_err(|_| RawStorePreIoVerificationError::Integrity)?;
+            .map_err(raw_store_mutation_admission_progress_error)?;
     }
     verifier
         .finish()
         .map_err(|_| RawStorePreIoVerificationError::Integrity)
+}
+
+#[cfg(target_os = "scriptos")]
+fn raw_store_mutation_admission_begin_error(
+    error: RawStoreFormatError,
+) -> RawStorePreIoVerificationError {
+    match error {
+        RawStoreFormatError::InvalidGeneration => {
+            RawStorePreIoVerificationError::Provider(RawStoreProviderStatus::InvalidRequest)
+        }
+        RawStoreFormatError::GenerationExhausted => {
+            RawStorePreIoVerificationError::Provider(RawStoreProviderStatus::ResourceExhausted)
+        }
+        _ => RawStorePreIoVerificationError::Integrity,
+    }
+}
+
+#[cfg(target_os = "scriptos")]
+fn raw_store_mutation_admission_progress_error(
+    error: RawStoreFormatError,
+) -> RawStorePreIoVerificationError {
+    match error {
+        RawStoreFormatError::GenerationExhausted => {
+            RawStorePreIoVerificationError::Provider(RawStoreProviderStatus::ResourceExhausted)
+        }
+        // InvalidGeneration after a root-authenticated page is observed is durable Receipt drift,
+        // not a caller-window error. The mounted root must fail closed.
+        _ => RawStorePreIoVerificationError::Integrity,
+    }
 }
 
 #[cfg(target_os = "scriptos")]
@@ -2912,21 +2961,9 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
             KernelStatus::InvalidDescriptor,
         )
     });
-    // SAFETY: the offline producer proved the marker starts one exact zeroed private mapping of
-    // OBJECT_PUT_STAGING_PAGES pages. This sole root thread creates the only mutable slice once,
-    // after mount promotion, and RawStoreObjectPutStagingArena retains that exclusive borrow.
-    let staging_start: *mut [u8; PAGE_BYTES];
-    // SAFETY: `lla` emits a link-time-resolved PC-relative address, not a GOT slot or runtime
-    // relocation. The producer separately requires this exact global absolute marker.
-    unsafe {
-        core::arch::asm!(
-            "lla {start}, __scriptos_raw_store_staging_start",
-            start = out(reg) staging_start,
-            options(nomem, nostack)
-        );
-    }
-    let staging_pages =
-        unsafe { core::slice::from_raw_parts_mut(staging_start, OBJECT_PUT_STAGING_PAGES) };
+    // C3 deliberately authorizes no raw-store client domain, so no ObjectPut stream or staging
+    // mapping exists in this generation. C4 supplies both together in its own root package.
+    let mut staging_pages: [[u8; PAGE_BYTES]; 0] = [];
     // SAFETY: this distinct ordinary-BSS scratch is private to the same sole root thread. The
     // service owner keeps the only mutable reference and scrubs it before releasing the owner.
     let transfer_scratch = unsafe { &mut *TRANSFER_SCRATCH.0.get() };
@@ -2939,7 +2976,7 @@ fn raw_store_main(context: StartupContext<'static>) -> ! {
         read_buffer,
         write_buffer,
         mounted,
-        staging_pages,
+        &mut staging_pages,
         transfer_scratch,
         mutation_scratch,
     )
@@ -3622,6 +3659,19 @@ fn verify_receipt_relation(
             | RawStoreTransactionOperation::RefCompareExchange
             | RawStoreTransactionOperation::ObjectRelease
     );
+    if !base_root.is_empty() && base_root != current_root {
+        // Receipt COW may share descendants across distinct roots. Walking the older root first
+        // lets the physical ledger derive shared-page provenance without caller-supplied scope or
+        // another persistent index.
+        verify_one_tree(
+            geometry,
+            read_buffer,
+            RawStoreTreeKind::Receipt,
+            base_root,
+            selected.anchor().committed_capacity_bytes,
+            physical,
+        )?;
+    }
     let receipt = if current_root.is_empty() {
         None
     } else {
@@ -3631,16 +3681,6 @@ fn verify_receipt_relation(
         physical.observe_transaction_receipt(
             selected,
             receipt.ok_or(RawStoreFormatError::IncompletePhysicalPageClaims)?,
-        )?;
-    }
-    if !base_root.is_empty() && base_root != current_root {
-        verify_one_tree(
-            geometry,
-            read_buffer,
-            RawStoreTreeKind::Receipt,
-            base_root,
-            selected.anchor().committed_capacity_bytes,
-            physical,
         )?;
     }
     Ok(())

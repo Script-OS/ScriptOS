@@ -49,6 +49,191 @@ pub enum DeviceAuthorityError {
     GenerationRetired,
 }
 
+const QEMU_PLIC_COMPATIBLE_HASH: u64 = 0x68a8_d79b_1ce8_f06a;
+const QEMU_PLIC_MMIO_BASE: u64 = 0x0c00_0000;
+const QEMU_PLIC_MMIO_BYTES: u64 = 0x0060_0000;
+const QEMU_PLIC_DECISION_HART_S_EXT_CAUSE: u32 = 9;
+const QEMU_PLIC_PENDING_BASE_OFFSET: u64 = 0x0000_1000;
+const QEMU_PLIC_ENABLE_BASE_OFFSET: u64 = 0x0000_2000;
+const QEMU_PLIC_ENABLE_CONTEXT_STRIDE: u64 = 0x0000_0080;
+const QEMU_PLIC_CONTEXT_BASE_OFFSET: u64 = 0x0020_0000;
+const QEMU_PLIC_CONTEXT_STRIDE: u64 = 0x0000_1000;
+const QEMU_PLIC_CONTEXT_CLAIM_OFFSET: u64 = 0x4;
+const QEMU_PLIC_REGISTER_BYTES: u64 = 4;
+const VIRTIO_MMIO_INTERRUPT_STATUS_OFFSET: u64 = 0x60;
+const VIRTIO_MMIO_INTERRUPT_STATUS_BYTES: u64 = 4;
+const SIE_SEIE: usize = 1 << 9;
+const HVIP_VSEIP: usize = 1 << 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct VerifiedPlicBinding {
+    controller_compatible_hash: u64,
+    controller_mmio_base: u64,
+    controller_mmio_bytes: u64,
+    device_register_base: u64,
+    device_register_bytes: u64,
+    decision_hart: u32,
+    s_context_index: u32,
+    source_id: u32,
+    resource_digest: [u8; 32],
+}
+
+impl VerifiedPlicBinding {
+    fn new(
+        controller_compatible_hash: u64,
+        controller_mmio_base: u64,
+        controller_mmio_bytes: u64,
+        device_register_base: u64,
+        device_register_bytes: u64,
+        decision_hart: u32,
+        s_context_index: u32,
+        source_id: u32,
+        resource_digest: [u8; 32],
+    ) -> Option<Self> {
+        if controller_compatible_hash == 0
+            || controller_mmio_base == 0
+            || controller_mmio_bytes == 0
+            || device_register_base == 0
+            || device_register_bytes == 0
+            || source_id == 0
+            || digest_is_zero(&resource_digest)
+        {
+            return None;
+        }
+        let binding = Self {
+            controller_compatible_hash,
+            controller_mmio_base,
+            controller_mmio_bytes,
+            device_register_base,
+            device_register_bytes,
+            decision_hart,
+            s_context_index,
+            source_id,
+            resource_digest,
+        };
+        binding.validate().ok()
+    }
+
+    fn validate(self) -> Result<Self, DeviceAuthorityError> {
+        if self.controller_compatible_hash != QEMU_PLIC_COMPATIBLE_HASH
+            || self.controller_mmio_base != QEMU_PLIC_MMIO_BASE
+            || self.controller_mmio_bytes != QEMU_PLIC_MMIO_BYTES
+        {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        let device_register_end = self
+            .device_register_base
+            .checked_add(self.device_register_bytes)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        let interrupt_status_offset_end = VIRTIO_MMIO_INTERRUPT_STATUS_OFFSET
+            .checked_add(VIRTIO_MMIO_INTERRUPT_STATUS_BYTES)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        if self.device_register_bytes < interrupt_status_offset_end
+            || device_register_end <= self.device_register_base
+        {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        let controller_end = self
+            .controller_mmio_base
+            .checked_add(self.controller_mmio_bytes)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        let priority_offset = u64::from(self.source_id)
+            .checked_mul(QEMU_PLIC_REGISTER_BYTES)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        let pending_word_offset = QEMU_PLIC_PENDING_BASE_OFFSET
+            .checked_add(u64::from(self.source_id / 32) * QEMU_PLIC_REGISTER_BYTES)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        let enable_word_offset = QEMU_PLIC_ENABLE_BASE_OFFSET
+            .checked_add(
+                u64::from(self.s_context_index)
+                    .checked_mul(QEMU_PLIC_ENABLE_CONTEXT_STRIDE)
+                    .ok_or(DeviceAuthorityError::InvalidSpec)?,
+            )
+            .and_then(|offset| offset.checked_add(u64::from(self.source_id / 32) * 4))
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        let context_offset = QEMU_PLIC_CONTEXT_BASE_OFFSET
+            .checked_add(
+                u64::from(self.s_context_index)
+                    .checked_mul(QEMU_PLIC_CONTEXT_STRIDE)
+                    .ok_or(DeviceAuthorityError::InvalidSpec)?,
+            )
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        let claim_offset = context_offset
+            .checked_add(QEMU_PLIC_CONTEXT_CLAIM_OFFSET)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        for (offset, width) in [
+            (priority_offset, QEMU_PLIC_REGISTER_BYTES),
+            (pending_word_offset, QEMU_PLIC_REGISTER_BYTES),
+            (enable_word_offset, QEMU_PLIC_REGISTER_BYTES),
+            (context_offset, QEMU_PLIC_REGISTER_BYTES),
+            (claim_offset, QEMU_PLIC_REGISTER_BYTES),
+        ] {
+            let absolute = self
+                .controller_mmio_base
+                .checked_add(offset)
+                .ok_or(DeviceAuthorityError::InvalidSpec)?;
+            let absolute_end = absolute
+                .checked_add(width)
+                .ok_or(DeviceAuthorityError::InvalidSpec)?;
+            if absolute >= controller_end || absolute_end > controller_end {
+                return Err(DeviceAuthorityError::InvalidSpec);
+            }
+        }
+        Ok(self)
+    }
+
+    const fn source_mask(self) -> u32 {
+        1u32 << (self.source_id % 32)
+    }
+
+    fn priority_offset(self) -> Result<u64, DeviceAuthorityError> {
+        u64::from(self.source_id)
+            .checked_mul(QEMU_PLIC_REGISTER_BYTES)
+            .ok_or(DeviceAuthorityError::InvalidSpec)
+    }
+
+    fn pending_word_offset(self) -> Result<u64, DeviceAuthorityError> {
+        QEMU_PLIC_PENDING_BASE_OFFSET
+            .checked_add(u64::from(self.source_id / 32) * QEMU_PLIC_REGISTER_BYTES)
+            .ok_or(DeviceAuthorityError::InvalidSpec)
+    }
+
+    fn enable_word_offset(self) -> Result<u64, DeviceAuthorityError> {
+        QEMU_PLIC_ENABLE_BASE_OFFSET
+            .checked_add(
+                u64::from(self.s_context_index)
+                    .checked_mul(QEMU_PLIC_ENABLE_CONTEXT_STRIDE)
+                    .ok_or(DeviceAuthorityError::InvalidSpec)?,
+            )
+            .and_then(|offset| {
+                offset.checked_add(u64::from(self.source_id / 32) * QEMU_PLIC_REGISTER_BYTES)
+            })
+            .ok_or(DeviceAuthorityError::InvalidSpec)
+    }
+
+    fn threshold_offset(self) -> Result<u64, DeviceAuthorityError> {
+        QEMU_PLIC_CONTEXT_BASE_OFFSET
+            .checked_add(
+                u64::from(self.s_context_index)
+                    .checked_mul(QEMU_PLIC_CONTEXT_STRIDE)
+                    .ok_or(DeviceAuthorityError::InvalidSpec)?,
+            )
+            .ok_or(DeviceAuthorityError::InvalidSpec)
+    }
+
+    fn claim_offset(self) -> Result<u64, DeviceAuthorityError> {
+        self.threshold_offset()?
+            .checked_add(QEMU_PLIC_CONTEXT_CLAIM_OFFSET)
+            .ok_or(DeviceAuthorityError::InvalidSpec)
+    }
+
+    fn device_interrupt_status_offset(self) -> Result<u64, DeviceAuthorityError> {
+        self.device_register_base
+            .checked_add(VIRTIO_MMIO_INTERRUPT_STATUS_OFFSET)
+            .ok_or(DeviceAuthorityError::InvalidSpec)
+    }
+}
+
 /// Preflight proof for the first legal resource operation of one frozen inventory generation.
 /// It is HiveBase-private and can only be committed by the decision hart while no formal device
 /// lease is active.
@@ -110,7 +295,7 @@ pub struct PlatformDeviceSpec {
     pub isolation: DmaIsolation,
     pub resource_revision: u64,
     pub interface_revision: u32,
-    pub interrupt_source: Option<u32>,
+    interrupt: Option<VerifiedPlicBinding>,
     /// Exact DTB byte resource retained alongside the page-granular mapping window.
     pub register_base: u64,
     pub register_bytes: u64,
@@ -142,6 +327,16 @@ impl PlatformDeviceSpec {
         if !register_contained {
             return Err(DeviceAuthorityError::InvalidSpec);
         }
+        if self.interrupt.is_some_and(|binding| {
+            binding.resource_digest != self.resource_digest
+                || binding.device_register_base != self.register_base
+                || binding.device_register_bytes != self.register_bytes
+        }) {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        if let Some(binding) = self.interrupt {
+            binding.validate()?;
+        }
         let mut i = 0;
         while i < self.windows.len() {
             if let Some(window) = self.windows[i] {
@@ -156,6 +351,10 @@ impl PlatformDeviceSpec {
             i += 1;
         }
         Ok(self)
+    }
+
+    fn interrupt_binding(self) -> Option<VerifiedPlicBinding> {
+        self.interrupt
     }
 
     fn grants(self) -> [DeviceWindowGrant; DEVICE_WINDOW_LIMIT] {
@@ -255,12 +454,43 @@ struct PendingInterruptClaim {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct InterruptLeaseState {
+    binding: VerifiedPlicBinding,
     route: DeviceInterruptRouteId,
     route_epoch: u64,
     last_claim_sequence: u64,
     pending: Option<PendingInterruptClaim>,
     last_completed: Option<DeviceInterruptClaimGrant>,
     quarantined: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PreparedInterruptRouteActivation {
+    lease: DeviceLeaseId,
+    operation: DeviceGatewayOperationId,
+    binding: VerifiedPlicBinding,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct InterruptRouteCandidate {
+    slot: usize,
+    lease: DeviceLeaseId,
+    physical_device: PhysicalDeviceId,
+    lease_epoch: u64,
+    workspace: WorkspaceResourceIdentity,
+    binding: VerifiedPlicBinding,
+    route: DeviceInterruptRouteId,
+    route_epoch: u64,
+    next_claim_sequence: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PreparedInterruptClaim<const LEASES: usize> {
+    candidates: [Option<InterruptRouteCandidate>; LEASES],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ClaimedInterruptRoute {
+    candidate: InterruptRouteCandidate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -557,17 +787,309 @@ pub struct DeviceRevokeTicket {
     pub operation: DeviceGatewayOperationId,
 }
 
-/// Trusted machine backend for the terminal half of one already claimed-and-masked interrupt.
-/// Preflight must reject an unknown/still-asserted device reason; commit completes the exact
-/// controller claim and cannot fail after the authority mutation gate has been entered.
-pub(crate) trait DeviceInterruptCompletionBackend {
+/// Trusted machine backend for interrupt-route activation and one claimed-and-masked interrupt.
+/// Preflight must not mutate controller/device state. Each commit method is the exact hardware
+/// linearization and cannot fail after the authority mutation gate has been entered.
+pub(crate) trait DeviceInterruptBackend {
+    fn preflight_route_activation(
+        &self,
+        binding: VerifiedPlicBinding,
+    ) -> Result<(), DeviceAuthorityError>;
+
+    fn commit_route_activation(&mut self, binding: VerifiedPlicBinding);
+
+    fn claim_and_mask<const LEASES: usize>(
+        &mut self,
+        prepared: PreparedInterruptClaim<LEASES>,
+    ) -> Option<ClaimedInterruptRoute>;
+
     fn preflight_complete(
         &self,
-        interrupt_source: u32,
+        binding: VerifiedPlicBinding,
         claim: DeviceInterruptClaimGrant,
     ) -> Result<(), DeviceAuthorityError>;
 
-    fn commit_complete(&mut self, interrupt_source: u32, claim: DeviceInterruptClaimGrant);
+    fn commit_complete_controller(
+        &mut self,
+        binding: VerifiedPlicBinding,
+        claim: DeviceInterruptClaimGrant,
+    );
+
+    fn finish_complete(&mut self, binding: VerifiedPlicBinding, claim: DeviceInterruptClaimGrant);
+}
+
+trait QemuInterruptAccess {
+    fn read_u32(&self, address: u64) -> u32;
+    fn write_u32(&mut self, address: u64, value: u32);
+    fn read_sie(&self) -> usize;
+    fn write_sie(&mut self, value: usize);
+    fn read_hvip(&self) -> usize;
+    fn write_hvip(&mut self, value: usize);
+    fn current_hart(&self) -> usize;
+}
+
+struct QemuInterruptBackend<A> {
+    access: A,
+}
+
+impl<A> QemuInterruptBackend<A> {
+    const fn new(access: A) -> Self {
+        Self { access }
+    }
+}
+
+impl<A: QemuInterruptAccess> QemuInterruptBackend<A> {
+    fn read_controller(&self, binding: VerifiedPlicBinding, offset: u64) -> u32 {
+        self.access.read_u32(
+            binding
+                .controller_mmio_base
+                .checked_add(offset)
+                .expect("validated binding"),
+        )
+    }
+
+    fn write_controller(&mut self, binding: VerifiedPlicBinding, offset: u64, value: u32) {
+        self.access.write_u32(
+            binding
+                .controller_mmio_base
+                .checked_add(offset)
+                .expect("validated binding"),
+            value,
+        );
+    }
+
+    fn read_device_interrupt_status(&self, binding: VerifiedPlicBinding) -> u32 {
+        self.access.read_u32(
+            binding
+                .device_interrupt_status_offset()
+                .expect("validated binding"),
+        )
+    }
+
+    fn exact_decision_hart(
+        &self,
+        binding: VerifiedPlicBinding,
+    ) -> Result<(), DeviceAuthorityError> {
+        if self.access.current_hart() != binding.decision_hart as usize {
+            Err(DeviceAuthorityError::WrongState)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl<const LEASES: usize> PreparedInterruptClaim<LEASES> {
+    fn canonical_binding(&self) -> InterruptRouteCandidate {
+        self.candidates
+            .iter()
+            .flatten()
+            .copied()
+            .next()
+            .expect("claim preflight retained at least one live interrupt route")
+    }
+}
+
+impl<A: QemuInterruptAccess> DeviceInterruptBackend for QemuInterruptBackend<A> {
+    fn preflight_route_activation(
+        &self,
+        binding: VerifiedPlicBinding,
+    ) -> Result<(), DeviceAuthorityError> {
+        self.exact_decision_hart(binding)?;
+        let mask = binding.source_mask();
+        let pending = self.read_controller(
+            binding,
+            binding.pending_word_offset().expect("validated binding"),
+        );
+        let enabled = self.read_controller(
+            binding,
+            binding.enable_word_offset().expect("validated binding"),
+        );
+        let _ = self.read_controller(
+            binding,
+            binding.priority_offset().expect("validated binding"),
+        );
+        let _ = self.read_controller(
+            binding,
+            binding.threshold_offset().expect("validated binding"),
+        );
+        if pending & mask != 0
+            || enabled & mask != 0
+            || self.read_device_interrupt_status(binding) != 0
+        {
+            return Err(DeviceAuthorityError::WrongState);
+        }
+        Ok(())
+    }
+
+    fn commit_route_activation(&mut self, binding: VerifiedPlicBinding) {
+        self.exact_decision_hart(binding).unwrap_or_else(|_| {
+            panic!("interrupt route activation requires the exact decision hart")
+        });
+        self.write_controller(
+            binding,
+            binding.priority_offset().expect("validated binding"),
+            1,
+        );
+        self.write_controller(
+            binding,
+            binding.threshold_offset().expect("validated binding"),
+            0,
+        );
+        let enable_offset = binding.enable_word_offset().expect("validated binding");
+        let enabled = self.read_controller(binding, enable_offset);
+        self.write_controller(binding, enable_offset, enabled | binding.source_mask());
+    }
+
+    fn claim_and_mask<const LEASES: usize>(
+        &mut self,
+        prepared: PreparedInterruptClaim<LEASES>,
+    ) -> Option<ClaimedInterruptRoute> {
+        let canonical = prepared.canonical_binding();
+        self.exact_decision_hart(canonical.binding)
+            .unwrap_or_else(|_| {
+                panic!("external interrupt claim requires the exact decision hart")
+            });
+        for candidate in prepared.candidates.into_iter().flatten() {
+            assert_eq!(
+                candidate.binding.controller_mmio_base, canonical.binding.controller_mmio_base,
+                "all prepared live routes must share one controller for this exact formal machine"
+            );
+            assert_eq!(
+                candidate.binding.s_context_index, canonical.binding.s_context_index,
+                "all prepared live routes must share one S-context for this exact formal machine"
+            );
+            assert_eq!(
+                candidate.binding.decision_hart,
+                canonical.binding.decision_hart,
+                "all prepared live routes must share one decision hart for this exact formal machine"
+            );
+        }
+        let source = self.read_controller(
+            canonical.binding,
+            canonical.binding.claim_offset().expect("validated binding"),
+        );
+        if source == 0 {
+            return None;
+        }
+        let mut selected = None;
+        for candidate in prepared.candidates.into_iter().flatten() {
+            if candidate.binding.source_id == source {
+                assert!(
+                    selected.replace(candidate).is_none(),
+                    "claimed physical source must resolve to one unique live route"
+                );
+            }
+        }
+        let candidate =
+            selected.expect("claimed physical source must belong to the prepared live set");
+        let enable_offset = candidate
+            .binding
+            .enable_word_offset()
+            .expect("validated binding");
+        let enabled = self.read_controller(candidate.binding, enable_offset);
+        self.write_controller(
+            candidate.binding,
+            enable_offset,
+            enabled & !candidate.binding.source_mask(),
+        );
+        self.access.write_sie(self.access.read_sie() & !SIE_SEIE);
+        Some(ClaimedInterruptRoute { candidate })
+    }
+
+    fn preflight_complete(
+        &self,
+        binding: VerifiedPlicBinding,
+        _claim: DeviceInterruptClaimGrant,
+    ) -> Result<(), DeviceAuthorityError> {
+        self.exact_decision_hart(binding)?;
+        if self.read_controller(
+            binding,
+            binding.enable_word_offset().expect("validated binding"),
+        ) & binding.source_mask()
+            != 0
+            || self.access.read_sie() & SIE_SEIE != 0
+            || self.read_device_interrupt_status(binding) != 0
+        {
+            return Err(DeviceAuthorityError::WrongState);
+        }
+        Ok(())
+    }
+
+    fn commit_complete_controller(
+        &mut self,
+        binding: VerifiedPlicBinding,
+        _claim: DeviceInterruptClaimGrant,
+    ) {
+        self.exact_decision_hart(binding)
+            .unwrap_or_else(|_| panic!("interrupt completion requires the exact decision hart"));
+        self.write_controller(
+            binding,
+            binding.claim_offset().expect("validated binding"),
+            binding.source_id,
+        );
+    }
+
+    fn finish_complete(&mut self, binding: VerifiedPlicBinding, _claim: DeviceInterruptClaimGrant) {
+        let enable_offset = binding.enable_word_offset().expect("validated binding");
+        let enabled = self.read_controller(binding, enable_offset);
+        self.write_controller(binding, enable_offset, enabled | binding.source_mask());
+        self.access.write_sie(self.access.read_sie() | SIE_SEIE);
+        self.access
+            .write_hvip(self.access.read_hvip() & !HVIP_VSEIP);
+    }
+}
+
+impl<A: QemuInterruptAccess> DeviceHardwareStopBackend for QemuInterruptBackend<A> {
+    type Prepared = ();
+
+    fn preflight_stop(
+        &mut self,
+        _spec: PlatformDeviceSpec,
+        _lease: DeviceLeaseId,
+        _lease_epoch: u64,
+        _route: Option<(DeviceInterruptRouteId, u64)>,
+        _pending: Option<DeviceInterruptClaimGrant>,
+    ) -> Result<Self::Prepared, DeviceAuthorityError> {
+        Err(DeviceAuthorityError::WrongState)
+    }
+
+    fn commit_stop(&mut self, _prepared: Self::Prepared) {
+        unreachable!("formal production fn24 remains closed in B3c-4b2")
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+struct VolatileQemuInterruptAccess;
+
+#[cfg(target_arch = "riscv64")]
+impl QemuInterruptAccess for VolatileQemuInterruptAccess {
+    fn read_u32(&self, address: u64) -> u32 {
+        unsafe { core::ptr::read_volatile(address as usize as *const u32) }
+    }
+
+    fn write_u32(&mut self, address: u64, value: u32) {
+        unsafe { core::ptr::write_volatile(address as usize as *mut u32, value) }
+    }
+
+    fn read_sie(&self) -> usize {
+        crate::csr::read_sie()
+    }
+
+    fn write_sie(&mut self, value: usize) {
+        crate::csr::write_sie(value);
+    }
+
+    fn read_hvip(&self) -> usize {
+        crate::csr::read_hvip()
+    }
+
+    fn write_hvip(&mut self, value: usize) {
+        crate::csr::write_hvip(value);
+    }
+
+    fn current_hart(&self) -> usize {
+        crate::context::this_hart()
+    }
 }
 
 /// Trusted platform half of terminal Device teardown. `preflight_stop` may reserve controller or
@@ -2457,7 +2979,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
     ) -> Result<PrepareLeaseOutcome, DeviceAuthorityError> {
         let device_slot = self.locate_device(device)?;
         let record = self.device_record(device_slot)?;
-        let has_interrupt = record.spec.interrupt_source.is_some();
+        let interrupt_binding = record.spec.interrupt_binding();
         if interface_revision == 0 || interface_revision != record.spec.interface_revision {
             return Err(DeviceAuthorityError::InvalidSpec);
         }
@@ -2512,10 +3034,11 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         let lease_epoch = self.take_lease_epoch()?;
         let lease = DeviceLeaseId::new(lease_slot as u32, generation)
             .ok_or(DeviceAuthorityError::GenerationRetired)?;
-        let interrupt = if has_interrupt {
+        let interrupt = if let Some(verified_binding) = interrupt_binding {
             let route = DeviceInterruptRouteId::new(lease_slot as u32, generation)
                 .ok_or(DeviceAuthorityError::GenerationRetired)?;
             Some(InterruptLeaseState {
+                binding: verified_binding,
                 route,
                 route_epoch: self.take_interrupt_route_epoch()?,
                 last_claim_sequence: 0,
@@ -2560,8 +3083,116 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
                 generation,
                 operation,
                 binding,
-            } if operation == prepared.operation => {
+            } if operation == prepared.operation && binding.interrupt.is_none() => {
                 let grant = self.grant(prepared.lease, binding)?;
+                self.leases[slot] = LeaseSlot::Live {
+                    generation,
+                    acquire_operation: operation,
+                    binding,
+                };
+                Ok(grant)
+            }
+            LeaseSlot::Prepared {
+                operation, binding, ..
+            } if operation == prepared.operation && binding.interrupt.is_some() => {
+                Err(DeviceAuthorityError::WrongState)
+            }
+            LeaseSlot::Live {
+                acquire_operation,
+                binding,
+                ..
+            } if acquire_operation == prepared.operation => self.grant(prepared.lease, binding),
+            _ => Err(DeviceAuthorityError::WrongState),
+        }
+    }
+
+    fn interrupt_binding_is_unique_in_live_set(
+        &self,
+        lease: DeviceLeaseId,
+        binding: VerifiedPlicBinding,
+    ) -> Result<(), DeviceAuthorityError> {
+        for (slot, lease_slot) in self.leases.iter().copied().enumerate() {
+            let LeaseSlot::Live {
+                generation,
+                binding: live,
+                ..
+            } = lease_slot
+            else {
+                continue;
+            };
+            let live_lease = DeviceLeaseId::new(slot as u32, generation)
+                .ok_or(DeviceAuthorityError::GenerationRetired)?;
+            if live_lease == lease {
+                continue;
+            }
+            let Some(interrupt) = live.interrupt else {
+                continue;
+            };
+            if interrupt.binding.controller_mmio_base == binding.controller_mmio_base
+                && interrupt.binding.s_context_index == binding.s_context_index
+                && interrupt.binding.source_id == binding.source_id
+            {
+                return Err(DeviceAuthorityError::InvalidSpec);
+            }
+        }
+        Ok(())
+    }
+
+    fn preflight_interrupt_route_activation<B: DeviceInterruptBackend>(
+        &self,
+        prepared: PreparedDeviceLease,
+        backend: &B,
+    ) -> Result<PreparedInterruptRouteActivation, DeviceAuthorityError> {
+        let slot = self.locate_lease(prepared.lease)?;
+        let binding = match self.leases[slot] {
+            LeaseSlot::Prepared {
+                operation, binding, ..
+            } if operation == prepared.operation => binding,
+            LeaseSlot::Live {
+                acquire_operation,
+                binding,
+                ..
+            } if acquire_operation == prepared.operation => {
+                return Ok(PreparedInterruptRouteActivation {
+                    lease: prepared.lease,
+                    operation: prepared.operation,
+                    binding: binding
+                        .interrupt
+                        .map(|state| state.binding)
+                        .ok_or(DeviceAuthorityError::WrongState)?,
+                });
+            }
+            _ => return Err(DeviceAuthorityError::WrongState),
+        };
+        let state = binding.interrupt.ok_or(DeviceAuthorityError::WrongState)?;
+        self.interrupt_binding_is_unique_in_live_set(prepared.lease, state.binding)?;
+        backend.preflight_route_activation(state.binding)?;
+        Ok(PreparedInterruptRouteActivation {
+            lease: prepared.lease,
+            operation: prepared.operation,
+            binding: state.binding,
+        })
+    }
+
+    fn commit_interrupt_route_activation<B: DeviceInterruptBackend>(
+        &mut self,
+        prepared: PreparedInterruptRouteActivation,
+        backend: &mut B,
+    ) -> Result<PhysicalDeviceLeaseGrant, DeviceAuthorityError> {
+        let slot = self.locate_lease(prepared.lease)?;
+        match self.leases[slot] {
+            LeaseSlot::Prepared {
+                generation,
+                operation,
+                binding,
+            } if operation == prepared.operation => {
+                let interrupt = binding.interrupt.ok_or(DeviceAuthorityError::WrongState)?;
+                if interrupt.binding != prepared.binding {
+                    return Err(DeviceAuthorityError::WrongState);
+                }
+                self.interrupt_binding_is_unique_in_live_set(prepared.lease, interrupt.binding)?;
+                let grant = self.grant(prepared.lease, binding)?;
+                backend.commit_route_activation(interrupt.binding);
                 self.leases[slot] = LeaseSlot::Live {
                     generation,
                     acquire_operation: operation,
@@ -2573,7 +3204,13 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
                 acquire_operation,
                 binding,
                 ..
-            } if acquire_operation == prepared.operation => self.grant(prepared.lease, binding),
+            } if acquire_operation == prepared.operation => {
+                let interrupt = binding.interrupt.ok_or(DeviceAuthorityError::WrongState)?;
+                if interrupt.binding != prepared.binding {
+                    return Err(DeviceAuthorityError::WrongState);
+                }
+                self.grant(prepared.lease, binding)
+            }
             _ => Err(DeviceAuthorityError::WrongState),
         }
     }
@@ -2587,14 +3224,14 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             LeaseSlot::Prepared {
                 operation, binding, ..
             } if operation == prepared.operation => binding,
-            // activation rollback：VS 已提交 lease、但尚未发布任何 G-stage/IOMMU
-            // attachment 时，允许用同一 acquire operation 精确取消；下方双use计数
-            // 证明MMIO aperture与DMA binding均为零。
+            // Only the zero-hardware-side-effect path may compensate after commit. Once an
+            // interrupt route exists, abort would drop authority while the physical source may
+            // remain enabled; that case must go through typed revoke + stop/release.
             LeaseSlot::Live {
                 acquire_operation,
                 binding,
                 ..
-            } if acquire_operation == prepared.operation => binding,
+            } if acquire_operation == prepared.operation && binding.interrupt.is_none() => binding,
             _ => return Err(DeviceAuthorityError::WrongState),
         };
         if binding.active_dma_bindings != 0
@@ -2654,75 +3291,183 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         }
     }
 
-    /// Record one interrupt that the HS backend has already claimed and masked. The raw platform
-    /// source never crosses the gateway; it is resolved to exactly one live lease here.
-    pub(crate) fn record_external_interrupt(
-        &mut self,
-        interrupt_source: u32,
-    ) -> Result<DeviceInterruptClaimGrant, DeviceAuthorityError> {
-        let mut candidate = None;
+    fn preflight_physical_interrupt_claim(
+        &self,
+    ) -> Result<Option<PreparedInterruptClaim<LEASES>>, DeviceAuthorityError> {
+        let mut candidates: [Option<InterruptRouteCandidate>; LEASES] = [None; LEASES];
+        let mut any_live = false;
         for (slot, lease) in self.leases.iter().copied().enumerate() {
-            let LeaseSlot::Live { binding, .. } = lease else {
-                continue;
-            };
-            if self.spec(binding.physical_device)?.interrupt_source == Some(interrupt_source) {
-                if candidate.replace(slot).is_some() {
-                    return Err(DeviceAuthorityError::InvalidSpec);
-                }
-            }
-        }
-        let slot = candidate.ok_or(DeviceAuthorityError::InvalidDevice)?;
-        let (generation, binding) = match self.leases[slot] {
-            LeaseSlot::Live {
+            let LeaseSlot::Live {
                 generation,
                 binding,
                 ..
-            } => (generation, binding),
-            _ => unreachable!("candidate scan retained one live interrupt lease"),
-        };
-        let mut state = binding.interrupt.ok_or(DeviceAuthorityError::InvalidSpec)?;
-        if state.quarantined {
-            return Err(DeviceAuthorityError::GenerationRetired);
-        }
-        if let Some(pending) = state.pending {
-            return Ok(pending.grant);
-        }
-        let Some(claim_sequence) = state
-            .last_claim_sequence
-            .checked_add(1)
-            .filter(|sequence| *sequence != u64::MAX)
-        else {
-            // The caller has already claimed and masked the source. Retain that fail-closed
-            // physical state for the later reset/revoke composite instead of losing the claim.
-            state.last_claim_sequence = u64::MAX;
-            state.quarantined = true;
-            match &mut self.leases[slot] {
-                LeaseSlot::Live { binding: live, .. } => live.interrupt = Some(state),
-                _ => unreachable!("same-gate exhaustion keeps lease live"),
+            } = lease
+            else {
+                continue;
+            };
+            let Some(interrupt) = binding.interrupt else {
+                continue;
+            };
+            if interrupt.quarantined {
+                return Err(DeviceAuthorityError::GenerationRetired);
             }
-            return Err(DeviceAuthorityError::GenerationRetired);
+            if interrupt.pending.is_some() {
+                return Ok(None);
+            }
+            let next_claim_sequence = interrupt
+                .last_claim_sequence
+                .checked_add(1)
+                .filter(|sequence| *sequence != u64::MAX)
+                .ok_or(DeviceAuthorityError::GenerationRetired)?;
+            for existing in candidates.iter().flatten() {
+                if existing.binding.controller_mmio_base == interrupt.binding.controller_mmio_base
+                    && existing.binding.s_context_index == interrupt.binding.s_context_index
+                    && existing.binding.source_id == interrupt.binding.source_id
+                {
+                    return Err(DeviceAuthorityError::InvalidSpec);
+                }
+            }
+            any_live = true;
+            candidates[slot] = Some(InterruptRouteCandidate {
+                slot,
+                lease: DeviceLeaseId::new(slot as u32, generation)
+                    .ok_or(DeviceAuthorityError::GenerationRetired)?,
+                physical_device: binding.physical_device,
+                lease_epoch: binding.lease_epoch,
+                workspace: binding.workspace,
+                binding: interrupt.binding,
+                route: interrupt.route,
+                route_epoch: interrupt.route_epoch,
+                next_claim_sequence,
+            });
+        }
+        if !any_live {
+            return Ok(None);
+        }
+        Ok(Some(PreparedInterruptClaim { candidates }))
+    }
+
+    fn record_claimed_interrupt(
+        &mut self,
+        claimed: ClaimedInterruptRoute,
+    ) -> DeviceInterruptClaimGrant {
+        let LeaseSlot::Live { binding, .. } = &mut self.leases[claimed.candidate.slot] else {
+            panic!("claimed physical interrupt must resolve to one live lease");
         };
-        let lease = DeviceLeaseId::new(slot as u32, generation)
-            .ok_or(DeviceAuthorityError::GenerationRetired)?;
+        let state = binding
+            .interrupt
+            .as_mut()
+            .expect("claimed physical interrupt must resolve to one live route");
+        assert!(
+            state.pending.is_none(),
+            "physical claim path forbids a second pending route"
+        );
+        assert_eq!(
+            state.binding.source_id, claimed.candidate.binding.source_id,
+            "claimed physical interrupt must match its frozen live source"
+        );
+        assert_eq!(
+            state.route, claimed.candidate.route,
+            "claim preflight fixed the live route identity"
+        );
+        assert_eq!(
+            state.route_epoch, claimed.candidate.route_epoch,
+            "claim preflight fixed the live route epoch"
+        );
+        assert_eq!(
+            binding.physical_device, claimed.candidate.physical_device,
+            "claim preflight fixed the live physical device"
+        );
+        assert_eq!(
+            binding.lease_epoch, claimed.candidate.lease_epoch,
+            "claim preflight fixed the live lease epoch"
+        );
+        assert_eq!(
+            binding.workspace, claimed.candidate.workspace,
+            "claim preflight fixed the live workspace provenance"
+        );
         let grant = DeviceInterruptClaimGrant::new(
             state.route,
             binding.physical_device,
-            lease,
+            claimed.candidate.lease,
             binding.lease_epoch,
             state.route_epoch,
-            claim_sequence,
+            claimed.candidate.next_claim_sequence,
         )
-        .ok_or(DeviceAuthorityError::InvalidSpec)?;
-        state.last_claim_sequence = claim_sequence;
+        .expect("claim preflight fixed the exact route tuple");
+        state.last_claim_sequence = grant.claim_sequence();
         state.pending = Some(PendingInterruptClaim {
             grant,
             phase: InterruptClaimPhase::Claimed,
         });
-        match &mut self.leases[slot] {
-            LeaseSlot::Live { binding: live, .. } => live.interrupt = Some(state),
-            _ => unreachable!("same-gate interrupt record keeps lease live"),
+        grant
+    }
+
+    pub(crate) fn claim_external_interrupt<B: DeviceInterruptBackend>(
+        &mut self,
+        backend: &mut B,
+    ) -> Result<Option<DeviceInterruptClaimGrant>, DeviceAuthorityError> {
+        let Some(prepared) = self.preflight_physical_interrupt_claim()? else {
+            return Ok(None);
+        };
+        let Some(claimed) = backend.claim_and_mask(prepared) else {
+            return Ok(None);
+        };
+        Ok(Some(self.record_claimed_interrupt(claimed)))
+    }
+
+    pub(crate) fn ingress_external_interrupt<B: DeviceInterruptBackend>(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        backend: &mut B,
+    ) -> Result<(), DeviceAuthorityError> {
+        let Some(prepared) = self.preflight_physical_interrupt_claim()? else {
+            let has_live_route = self.leases.iter().copied().any(|slot| {
+                matches!(
+                    slot,
+                    LeaseSlot::Live { binding, .. } if binding.workspace == workspace && binding.interrupt.is_some()
+                )
+            });
+            let has_pending = self.leases.iter().copied().any(|slot| {
+                matches!(
+                    slot,
+                    LeaseSlot::Live { binding, .. }
+                        if binding.workspace == workspace
+                            && binding.interrupt.is_some_and(|state| state.pending.is_some())
+                )
+            });
+            return if has_pending || has_live_route {
+                Err(DeviceAuthorityError::WrongState)
+            } else {
+                Err(DeviceAuthorityError::InvalidDevice)
+            };
+        };
+        let Some(claimed) = backend.claim_and_mask(prepared) else {
+            return Err(DeviceAuthorityError::WrongState);
+        };
+        assert_eq!(
+            claimed.candidate.workspace, workspace,
+            "external interrupt ingress must match the exact boot-workspace provenance"
+        );
+        let _ = self.record_claimed_interrupt(claimed);
+        Ok(())
+    }
+
+    fn commit_lease_with_interrupt_backend<B: DeviceInterruptBackend>(
+        &mut self,
+        prepared: PreparedDeviceLease,
+        backend: &mut B,
+    ) -> Result<PhysicalDeviceLeaseGrant, DeviceAuthorityError> {
+        let slot = self.locate_lease(prepared.lease)?;
+        match self.leases[slot] {
+            LeaseSlot::Prepared { binding, .. } | LeaseSlot::Live { binding, .. }
+                if binding.interrupt.is_some() =>
+            {
+                let activation = self.preflight_interrupt_route_activation(prepared, backend)?;
+                self.commit_interrupt_route_activation(activation, backend)
+            }
+            _ => self.commit_lease(prepared),
         }
-        Ok(grant)
     }
 
     /// Return the one recoverable delivered claim before selecting another claimed route. A lost
@@ -2771,7 +3516,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         Ok(Some(pending.grant))
     }
 
-    pub(crate) fn complete_interrupt_claim<B: DeviceInterruptCompletionBackend>(
+    pub(crate) fn complete_interrupt_claim<B: DeviceInterruptBackend>(
         &mut self,
         workspace: WorkspaceResourceIdentity,
         backend: &mut B,
@@ -2803,12 +3548,8 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
         ) {
             return Err(DeviceAuthorityError::WrongState);
         }
-        let interrupt_source = self
-            .spec(binding.physical_device)?
-            .interrupt_source
-            .ok_or(DeviceAuthorityError::InvalidSpec)?;
-        backend.preflight_complete(interrupt_source, claim)?;
-        backend.commit_complete(interrupt_source, claim);
+        backend.preflight_complete(state.binding, claim)?;
+        backend.commit_complete_controller(state.binding, claim);
         let LeaseSlot::Live { binding: live, .. } = &mut self.leases[slot] else {
             unreachable!("same-gate interrupt completion keeps lease live")
         };
@@ -2818,6 +3559,7 @@ impl<const DEVICES: usize, const LEASES: usize> PhysicalDeviceAuthority<DEVICES,
             .expect("completion preflight retained the route");
         state.pending = None;
         state.last_completed = Some(claim);
+        backend.finish_complete(state.binding, claim);
         Ok(())
     }
 
@@ -3659,16 +4401,24 @@ fn describe_virtio_transport(
         4 => DeviceClass::Entropy,
         _ => return Ok(None),
     };
+    let resource_digest =
+        platform_resource_digest_from_inventory(inventory, node, resource, interrupt)?;
     Ok(Some(PlatformDeviceSpec {
         platform_node: node.raw(),
-        resource_digest: platform_resource_digest_from_inventory(
-            inventory, node, resource, interrupt,
-        )?,
+        resource_digest,
         class,
         isolation: DmaIsolation::NoIommuBounce,
         resource_revision: 1,
         interface_revision: 1,
-        interrupt_source: interrupt.map(|property| property.cells[0]),
+        interrupt: verified_plic_binding_from_inventory(
+            inventory,
+            node,
+            register_base,
+            resource.bytes,
+            resource_digest,
+            interrupt,
+            crate::mp::init_hart_id(),
+        )?,
         register_base,
         register_bytes: resource.bytes,
         windows: [Some(window), None, None, None],
@@ -3681,16 +4431,24 @@ fn describe_uart(
 ) -> Result<PlatformDeviceSpec, DeviceAuthorityError> {
     let (window, resource) = single_mapping_window(inventory, node)?;
     let interrupt = exact_interrupt_property(inventory, node)?;
+    let resource_digest =
+        platform_resource_digest_from_inventory(inventory, node, resource, interrupt)?;
     Ok(PlatformDeviceSpec {
         platform_node: node.raw(),
-        resource_digest: platform_resource_digest_from_inventory(
-            inventory, node, resource, interrupt,
-        )?,
+        resource_digest,
         class: DeviceClass::Uart,
         isolation: DmaIsolation::NoIommuBounce,
         resource_revision: 1,
         interface_revision: 1,
-        interrupt_source: interrupt.map(|property| property.cells[0]),
+        interrupt: verified_plic_binding_from_inventory(
+            inventory,
+            node,
+            resource.base,
+            resource.bytes,
+            resource_digest,
+            interrupt,
+            crate::mp::init_hart_id(),
+        )?,
         register_base: resource.base,
         register_bytes: resource.bytes,
         windows: [Some(window), None, None, None],
@@ -3732,17 +4490,142 @@ fn exact_interrupt_property(
     inventory: &PlatformInventory,
     node: NodeId,
 ) -> Result<Option<InterruptProperty>, DeviceAuthorityError> {
-    let mut properties = inventory
-        .interrupts()
-        .iter()
-        .filter(|interrupt| interrupt.node == node);
+    let interrupt = exact_one_interrupt_property_for_node(inventory.interrupts(), node)?;
+    if interrupt.is_some_and(|property| property.extended || property.cell_count != 1) {
+        return Err(DeviceAuthorityError::InvalidSpec);
+    }
+    Ok(interrupt)
+}
+
+fn exact_one_interrupt_property_for_node(
+    interrupts: &[InterruptProperty],
+    node: NodeId,
+) -> Result<Option<InterruptProperty>, DeviceAuthorityError> {
+    let mut properties = interrupts.iter().filter(|interrupt| interrupt.node == node);
     let Some(interrupt) = properties.next() else {
         return Ok(None);
     };
-    if properties.next().is_some() || interrupt.extended || interrupt.cell_count != 1 {
+    if properties.next().is_some() {
         return Err(DeviceAuthorityError::InvalidSpec);
     }
     Ok(Some(*interrupt))
+}
+
+fn verified_plic_binding_from_inventory(
+    inventory: &PlatformInventory,
+    node: NodeId,
+    register_base: u64,
+    register_bytes: u64,
+    resource_digest: [u8; 32],
+    interrupt: Option<InterruptProperty>,
+    decision_hart: usize,
+) -> Result<Option<VerifiedPlicBinding>, DeviceAuthorityError> {
+    let Some(interrupt) = interrupt else {
+        return Ok(None);
+    };
+    if interrupt.extended || interrupt.cell_count != 1 || interrupt.cells[0] == 0 {
+        return Err(DeviceAuthorityError::InvalidSpec);
+    }
+    if !inventory
+        .nodes()
+        .iter()
+        .any(|candidate| candidate.id == node && candidate.enabled)
+    {
+        return Err(DeviceAuthorityError::InvalidSpec);
+    }
+    let controller = inventory
+        .nodes()
+        .iter()
+        .find(|candidate| {
+            candidate.enabled
+                && candidate.phandle == interrupt.parent_phandle
+                && candidate.kind == ResourceKind::InterruptController
+        })
+        .ok_or(DeviceAuthorityError::InvalidSpec)?;
+    let mut controller_ranges = inventory.ranges().iter().filter(|range| {
+        range.enabled && range.node == controller.id && range.kind == RangeKind::Mmio
+    });
+    let controller_range = controller_ranges
+        .next()
+        .ok_or(DeviceAuthorityError::InvalidSpec)?;
+    if controller_ranges.next().is_some() {
+        return Err(DeviceAuthorityError::InvalidSpec);
+    }
+    let controller_interrupts =
+        exact_one_interrupt_property_for_node(inventory.interrupts(), controller.id)?
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+    if !controller_interrupts.extended || controller_interrupts.cell_count == 0 {
+        return Err(DeviceAuthorityError::InvalidSpec);
+    }
+    let decision_hart =
+        u32::try_from(decision_hart).map_err(|_| DeviceAuthorityError::InvalidSpec)?;
+    let mut cursor = 0usize;
+    let mut ordinal = 0u32;
+    let mut selected = None;
+    while cursor < controller_interrupts.cell_count as usize {
+        let cpu_intc_phandle = controller_interrupts.cells[cursor];
+        let cpu_intc = inventory
+            .nodes()
+            .iter()
+            .find(|candidate| {
+                candidate.enabled
+                    && candidate.phandle == cpu_intc_phandle
+                    && candidate.kind == ResourceKind::InterruptController
+                    && candidate.parent.is_present()
+            })
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        if cpu_intc.interrupt_cells != 1 {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        if inventory.ranges().iter().any(|range| {
+            range.enabled && range.node == cpu_intc.id && range.kind == RangeKind::Mmio
+        }) {
+            return Err(DeviceAuthorityError::InvalidSpec);
+        }
+        let hart = inventory
+            .harts()
+            .iter()
+            .find(|hart| hart.node == cpu_intc.parent)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        let specifier = controller_interrupts
+            .cells
+            .get(cursor + 1)
+            .copied()
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        if hart.hart_id == u64::from(decision_hart) {
+            if !hart.enabled {
+                return Err(DeviceAuthorityError::InvalidSpec);
+            }
+            if specifier == QEMU_PLIC_DECISION_HART_S_EXT_CAUSE
+                && selected.replace(ordinal).is_some()
+            {
+                return Err(DeviceAuthorityError::InvalidSpec);
+            }
+        }
+        cursor = cursor
+            .checked_add(1 + cpu_intc.interrupt_cells as usize)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+        ordinal = ordinal
+            .checked_add(1)
+            .ok_or(DeviceAuthorityError::InvalidSpec)?;
+    }
+    if cursor != controller_interrupts.cell_count as usize {
+        return Err(DeviceAuthorityError::InvalidSpec);
+    }
+    let s_context_index = selected.ok_or(DeviceAuthorityError::InvalidSpec)?;
+    VerifiedPlicBinding::new(
+        controller.compatible_hash,
+        controller_range.base,
+        controller_range.bytes,
+        register_base,
+        register_bytes,
+        decision_hart,
+        s_context_index,
+        interrupt.cells[0],
+        resource_digest,
+    )
+    .ok_or(DeviceAuthorityError::InvalidSpec)
+    .map(Some)
 }
 
 /// Collect and validate inventory facts for one D121 platform resource. Parser-local NodeId,
@@ -4091,6 +4974,75 @@ fn gateway_dispatch_base<const DEVICES: usize, const LEASES: usize>(
     }
 }
 
+fn gateway_dispatch_commit_lease<
+    const DEVICES: usize,
+    const LEASES: usize,
+    B: DeviceInterruptBackend,
+>(
+    args: [u64; 6],
+    authority: &mut PhysicalDeviceAuthority<DEVICES, LEASES>,
+    backend: &mut B,
+) -> [u64; 8] {
+    if args[2..] != [0; 4] {
+        return failure(DeviceAuthorityError::InvalidSpec);
+    }
+    let lease = match DeviceLeaseId::from_packed(args[0]) {
+        Some(lease) => lease,
+        None => return failure(DeviceAuthorityError::InvalidLease),
+    };
+    let operation = match DeviceGatewayOperationId::new(args[1]) {
+        Some(operation) => operation,
+        None => return failure(DeviceAuthorityError::StaleOperation),
+    };
+    match authority
+        .commit_lease_with_interrupt_backend(PreparedDeviceLease { lease, operation }, backend)
+    {
+        Ok(grant) => grant_words(grant),
+        Err(error) => failure(error),
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) fn gateway_dispatch_formal_interrupt(
+    function: DeviceGatewayFunction,
+    args: [u64; 6],
+    workspace: WorkspaceResourceIdentity,
+) -> [u64; 8] {
+    let frozen = match crate::platform::frozen_receipt() {
+        Some(receipt) => receipt,
+        None => return failure(DeviceAuthorityError::WrongState),
+    };
+    let authority = match authority_mut() {
+        Ok(authority) => authority,
+        Err(error) => return failure(error),
+    };
+    if !authority.admits_frozen_inventory(frozen) {
+        return failure(DeviceAuthorityError::WrongState);
+    }
+    let mut backend = QemuInterruptBackend::new(VolatileQemuInterruptAccess);
+    match function {
+        DeviceGatewayFunction::ReadInterruptClaim
+        | DeviceGatewayFunction::CompleteInterruptClaim => {
+            gateway_dispatch_interrupt(function, args, workspace, authority, &mut backend)
+        }
+        DeviceGatewayFunction::StopAndReleaseDevice => failure(DeviceAuthorityError::WrongState),
+        _ => failure(DeviceAuthorityError::InvalidSpec),
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) fn ingress_formal_external_interrupt(
+    workspace: WorkspaceResourceIdentity,
+) -> Result<(), DeviceAuthorityError> {
+    let frozen = crate::platform::frozen_receipt().ok_or(DeviceAuthorityError::WrongState)?;
+    let authority = authority_mut()?;
+    if !authority.admits_frozen_inventory(frozen) {
+        return Err(DeviceAuthorityError::WrongState);
+    }
+    let mut backend = QemuInterruptBackend::new(VolatileQemuInterruptAccess);
+    authority.ingress_external_interrupt(workspace, &mut backend)
+}
+
 /// Formal raw-kernel Device gateway. The caller identity is supplied only by the stopped
 /// record-embedded trap frame after the boot composite has verified workspace/root/hart
 /// provenance. The register payload never contains a workspace selector or host address.
@@ -4105,6 +5057,41 @@ pub(crate) fn gateway_dispatch_formal<B: GStageMmioBackend, const APERTURES: usi
         Some(function) => function,
         None => return failure(DeviceAuthorityError::InvalidSpec),
     };
+    if function == DeviceGatewayFunction::CommitLease {
+        let frozen = match crate::platform::frozen_receipt() {
+            Some(receipt) => receipt,
+            None => return failure(DeviceAuthorityError::WrongState),
+        };
+        let authority = match authority_mut() {
+            Ok(authority) => authority,
+            Err(error) => return failure(error),
+        };
+        if !authority.admits_frozen_inventory(frozen) {
+            return failure(DeviceAuthorityError::WrongState);
+        }
+        #[cfg(target_arch = "riscv64")]
+        {
+            let mut interrupt_backend = QemuInterruptBackend::new(VolatileQemuInterruptAccess);
+            return gateway_dispatch_commit_lease(args, authority, &mut interrupt_backend);
+        }
+        #[cfg(not(target_arch = "riscv64"))]
+        {
+            return gateway_dispatch_base(function, args, workspace, authority);
+        }
+    }
+    if matches!(
+        function,
+        DeviceGatewayFunction::ReadInterruptClaim | DeviceGatewayFunction::CompleteInterruptClaim
+    ) {
+        #[cfg(target_arch = "riscv64")]
+        {
+            return gateway_dispatch_formal_interrupt(function, args, workspace);
+        }
+        #[cfg(not(target_arch = "riscv64"))]
+        {
+            return failure(DeviceAuthorityError::WrongState);
+        }
+    }
     if !matches!(
         function,
         DeviceGatewayFunction::PrepareMmio
@@ -4765,13 +5752,12 @@ pub(crate) fn gateway_dispatch_dma<
     }
 }
 
-/// Host-testable private interrupt seam for functions 22/23. Production formal dispatch keeps
-/// both functions unreachable until the external-interrupt backend and BootGeneration owner move
-/// into the same atomic cutover.
+/// Host-testable typed seam for functions 22/23. Production reaches it only through the installed
+/// formal owner, exact trap provenance, and the volatile QEMU interrupt backend.
 pub(crate) fn gateway_dispatch_interrupt<
     const DEVICES: usize,
     const LEASES: usize,
-    B: DeviceInterruptCompletionBackend + DeviceHardwareStopBackend,
+    B: DeviceInterruptBackend + DeviceHardwareStopBackend,
 >(
     function: DeviceGatewayFunction,
     args: [u64; 6],
@@ -4877,6 +5863,312 @@ pub(crate) fn gateway_dispatch_interrupt<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::parse_dtb;
+    extern crate std;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::string::{String, ToString};
+    use std::vec;
+    use std::vec::Vec;
+    use std::vec::Vec;
+
+    struct DtbBuilder {
+        structure: Vec<u8>,
+        strings: Vec<u8>,
+        names: Vec<(String, u32)>,
+        reservations: Vec<(u64, u64)>,
+    }
+
+    impl DtbBuilder {
+        fn new() -> Self {
+            Self {
+                structure: Vec::new(),
+                strings: Vec::new(),
+                names: Vec::new(),
+                reservations: Vec::new(),
+            }
+        }
+
+        fn reserve(&mut self, base: u64, bytes: u64) {
+            self.reservations.push((base, bytes));
+        }
+
+        fn begin(&mut self, name: &str) {
+            push_u32(&mut self.structure, 1);
+            self.structure.extend_from_slice(name.as_bytes());
+            self.structure.push(0);
+            pad4(&mut self.structure);
+        }
+
+        fn end(&mut self) {
+            push_u32(&mut self.structure, 2);
+        }
+
+        fn prop(&mut self, name: &str, value: &[u8]) {
+            let name_offset = self.name_offset(name);
+            push_u32(&mut self.structure, 3);
+            push_u32(&mut self.structure, value.len() as u32);
+            push_u32(&mut self.structure, name_offset);
+            self.structure.extend_from_slice(value);
+            pad4(&mut self.structure);
+        }
+
+        fn prop_cells(&mut self, name: &str, cells: &[u32]) {
+            let mut bytes = Vec::with_capacity(cells.len() * 4);
+            for cell in cells {
+                push_u32(&mut bytes, *cell);
+            }
+            self.prop(name, &bytes);
+        }
+
+        fn prop_str(&mut self, name: &str, value: &str) {
+            let mut bytes = value.as_bytes().to_vec();
+            bytes.push(0);
+            self.prop(name, &bytes);
+        }
+
+        fn prop_compat(&mut self, values: &[&str]) {
+            let mut bytes = Vec::new();
+            for value in values {
+                bytes.extend_from_slice(value.as_bytes());
+                bytes.push(0);
+            }
+            self.prop("compatible", &bytes);
+        }
+
+        fn name_offset(&mut self, name: &str) -> u32 {
+            if let Some((_, offset)) = self.names.iter().find(|(known, _)| known == name) {
+                return *offset;
+            }
+            let offset = self.strings.len() as u32;
+            self.strings.extend_from_slice(name.as_bytes());
+            self.strings.push(0);
+            self.names.push((name.to_string(), offset));
+            offset
+        }
+
+        fn finish(mut self) -> Vec<u8> {
+            push_u32(&mut self.structure, 9);
+            let header_bytes = 40usize;
+            let reservation_start = header_bytes;
+            let reservation_bytes = (self.reservations.len() + 1) * 16;
+            let structure_start = reservation_start + reservation_bytes;
+            let strings_start = structure_start + self.structure.len();
+            let total = strings_start + self.strings.len();
+            let mut blob = vec![0u8; header_bytes];
+            set_u32(&mut blob, 0, 0xd00d_feed);
+            set_u32(&mut blob, 4, total as u32);
+            set_u32(&mut blob, 8, structure_start as u32);
+            set_u32(&mut blob, 12, strings_start as u32);
+            set_u32(&mut blob, 16, reservation_start as u32);
+            set_u32(&mut blob, 20, 17);
+            set_u32(&mut blob, 24, 16);
+            set_u32(&mut blob, 28, 0);
+            set_u32(&mut blob, 32, self.strings.len() as u32);
+            set_u32(&mut blob, 36, self.structure.len() as u32);
+            for (base, bytes) in self.reservations {
+                push_u64(&mut blob, base);
+                push_u64(&mut blob, bytes);
+            }
+            push_u64(&mut blob, 0);
+            push_u64(&mut blob, 0);
+            blob.extend_from_slice(&self.structure);
+            blob.extend_from_slice(&self.strings);
+            blob
+        }
+    }
+
+    fn push_u32(bytes: &mut Vec<u8>, value: u32) {
+        bytes.extend_from_slice(&value.to_be_bytes());
+    }
+
+    fn push_u64(bytes: &mut Vec<u8>, value: u64) {
+        bytes.extend_from_slice(&value.to_be_bytes());
+    }
+
+    fn set_u32(bytes: &mut [u8], offset: usize, value: u32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+    }
+
+    fn pad4(bytes: &mut Vec<u8>) {
+        while bytes.len() % 4 != 0 {
+            bytes.push(0);
+        }
+    }
+
+    fn begin_root(builder: &mut DtbBuilder) {
+        builder.begin("");
+        builder.prop_cells("#address-cells", &[2]);
+        builder.prop_cells("#size-cells", &[2]);
+    }
+
+    fn add_memory(builder: &mut DtbBuilder) {
+        builder.begin("memory@80000000");
+        builder.prop_str("device_type", "memory");
+        builder.prop_cells("reg", &[0, 0x8000_0000, 0, 0x1000_0000]);
+        builder.end();
+    }
+
+    fn add_cpus(builder: &mut DtbBuilder, harts: &[(u32, u32)]) {
+        builder.begin("cpus");
+        builder.prop_cells("#address-cells", &[1]);
+        builder.prop_cells("#size-cells", &[0]);
+        for (hart, phandle) in harts {
+            builder.begin(&std::format!("cpu@{hart}"));
+            builder.prop_str("device_type", "cpu");
+            builder.prop_cells("reg", &[*hart]);
+            builder.begin("interrupt-controller");
+            builder.prop("interrupt-controller", &[]);
+            builder.prop_cells("#interrupt-cells", &[1]);
+            builder.prop_cells("phandle", &[*phandle]);
+            builder.prop_compat(&["riscv,cpu-intc"]);
+            builder.end();
+            builder.end();
+        }
+        builder.end();
+    }
+
+    fn add_cpus_with_intc_status(builder: &mut DtbBuilder, harts: &[(u32, u32, Option<&str>)]) {
+        builder.begin("cpus");
+        builder.prop_cells("#address-cells", &[1]);
+        builder.prop_cells("#size-cells", &[0]);
+        for (hart, phandle, intc_status) in harts {
+            builder.begin(&std::format!("cpu@{hart}"));
+            builder.prop_str("device_type", "cpu");
+            builder.prop_cells("reg", &[*hart]);
+            builder.begin("interrupt-controller");
+            builder.prop("interrupt-controller", &[]);
+            builder.prop_cells("#interrupt-cells", &[1]);
+            builder.prop_cells("phandle", &[*phandle]);
+            builder.prop_compat(&["riscv,cpu-intc"]);
+            if let Some(status) = intc_status {
+                builder.prop_str("status", status);
+            }
+            builder.end();
+            builder.end();
+        }
+        builder.end();
+    }
+
+    fn qemu_like_interrupt_inventory(
+        plic_hash: u64,
+        plic_base: u64,
+        plic_bytes: u64,
+        plic_contexts: &[u32],
+        block_source: u32,
+        rng_source: u32,
+    ) -> PlatformInventory {
+        let mut builder = DtbBuilder::new();
+        builder.reserve(0x8000_1000, 0x1000);
+        begin_root(&mut builder);
+        add_memory(&mut builder);
+        add_cpus(&mut builder, &[(0, 10), (1, 11)]);
+        builder.begin("soc");
+        builder.prop_cells("#address-cells", &[2]);
+        builder.prop_cells("#size-cells", &[2]);
+        builder.prop("ranges", &[]);
+
+        builder.begin("plic@c000000");
+        if plic_hash == QEMU_PLIC_COMPATIBLE_HASH {
+            builder.prop_compat(&["sifive,plic-1.0.0", "riscv,plic0"]);
+        } else {
+            builder.prop_compat(&["vendor,wrong-plic"]);
+        }
+        builder.prop("interrupt-controller", &[]);
+        builder.prop_cells("#interrupt-cells", &[1]);
+        builder.prop_cells("phandle", &[9]);
+        builder.prop_cells(
+            "reg",
+            &[
+                (plic_base >> 32) as u32,
+                plic_base as u32,
+                (plic_bytes >> 32) as u32,
+                plic_bytes as u32,
+            ],
+        );
+        builder.prop_cells("interrupts-extended", plic_contexts);
+        builder.end();
+
+        builder.begin("virtio_mmio@10001000");
+        builder.prop_compat(&["virtio,mmio"]);
+        builder.prop_cells("interrupt-parent", &[9]);
+        builder.prop_cells("interrupts", &[block_source]);
+        builder.prop_cells("reg", &[0, 0x1000_1000, 0, 0x1000]);
+        builder.end();
+
+        builder.begin("virtio_mmio@10002000");
+        builder.prop_compat(&["virtio,mmio"]);
+        builder.prop_cells("interrupt-parent", &[9]);
+        builder.prop_cells("interrupts", &[rng_source]);
+        builder.prop_cells("reg", &[0, 0x1000_2000, 0, 0x1000]);
+        builder.end();
+
+        builder.end();
+        builder.end();
+        parse_dtb(&builder.finish()).unwrap()
+    }
+
+    fn qemu_like_interrupt_inventory_with_intc_status(
+        plic_contexts: &[u32],
+        intc_statuses: &[(u32, u32, Option<&str>)],
+    ) -> PlatformInventory {
+        let mut builder = DtbBuilder::new();
+        builder.reserve(0x8000_1000, 0x1000);
+        begin_root(&mut builder);
+        add_memory(&mut builder);
+        add_cpus_with_intc_status(&mut builder, intc_statuses);
+        builder.begin("soc");
+        builder.prop_cells("#address-cells", &[2]);
+        builder.prop_cells("#size-cells", &[2]);
+        builder.prop("ranges", &[]);
+
+        builder.begin("plic@c000000");
+        builder.prop_compat(&["sifive,plic-1.0.0", "riscv,plic0"]);
+        builder.prop("interrupt-controller", &[]);
+        builder.prop_cells("#interrupt-cells", &[1]);
+        builder.prop_cells("phandle", &[9]);
+        builder.prop_cells(
+            "reg",
+            &[
+                0,
+                QEMU_PLIC_MMIO_BASE as u32,
+                0,
+                QEMU_PLIC_MMIO_BYTES as u32,
+            ],
+        );
+        builder.prop_cells("interrupts-extended", plic_contexts);
+        builder.end();
+
+        builder.begin("virtio_mmio@10001000");
+        builder.prop_compat(&["virtio,mmio"]);
+        builder.prop_cells("interrupt-parent", &[9]);
+        builder.prop_cells("interrupts", &[1]);
+        builder.prop_cells("reg", &[0, 0x1000_1000, 0, 0x1000]);
+        builder.end();
+
+        builder.end();
+        builder.end();
+        parse_dtb(&builder.finish()).unwrap()
+    }
+
+    fn test_plic_binding(
+        digest: [u8; 32],
+        register_base: u64,
+        register_bytes: u64,
+        source_id: u32,
+    ) -> VerifiedPlicBinding {
+        VerifiedPlicBinding::new(
+            QEMU_PLIC_COMPATIBLE_HASH,
+            QEMU_PLIC_MMIO_BASE,
+            QEMU_PLIC_MMIO_BYTES,
+            register_base,
+            register_bytes,
+            0,
+            1,
+            source_id,
+            digest,
+        )
+        .unwrap()
+    }
 
     fn block_spec(digest: [u8; 32], register_base: u64) -> PlatformDeviceSpec {
         PlatformDeviceSpec {
@@ -4886,7 +6178,7 @@ mod tests {
             isolation: DmaIsolation::NoIommuBounce,
             resource_revision: 1,
             interface_revision: 1,
-            interrupt_source: Some(5),
+            interrupt: Some(test_plic_binding(digest, register_base, 0x200, 5)),
             register_base,
             register_bytes: 0x200,
             windows: [
@@ -4896,6 +6188,12 @@ mod tests {
                 None,
             ],
         }
+    }
+
+    fn block_spec_without_interrupt(digest: [u8; 32], register_base: u64) -> PlatformDeviceSpec {
+        let mut spec = block_spec(digest, register_base);
+        spec.interrupt = None;
+        spec
     }
 
     fn workspace() -> WorkspaceResourceIdentity {
@@ -5009,28 +6307,171 @@ mod tests {
 
     #[derive(Default)]
     struct TestInterruptBackend {
-        completed: Option<(u32, DeviceInterruptClaimGrant)>,
+        controller_words: Vec<(u64, u32)>,
+        device_words: Vec<(u64, u32)>,
+        claim_reads: Vec<u32>,
+        completed: Option<(VerifiedPlicBinding, DeviceInterruptClaimGrant)>,
+        activations: u32,
         completions: u32,
         stops: u32,
         reject: bool,
     }
 
-    impl DeviceInterruptCompletionBackend for TestInterruptBackend {
-        fn preflight_complete(
+    impl TestInterruptBackend {
+        fn read_word(words: &[(u64, u32)], address: u64) -> u32 {
+            words
+                .iter()
+                .find(|(candidate, _)| *candidate == address)
+                .map(|(_, value)| *value)
+                .unwrap_or(0)
+        }
+
+        fn write_word(words: &mut Vec<(u64, u32)>, address: u64, value: u32) {
+            if let Some((_, found)) = words
+                .iter_mut()
+                .find(|(candidate, _)| *candidate == address)
+            {
+                *found = value;
+            } else {
+                words.push((address, value));
+            }
+        }
+
+        fn controller_word(&self, address: u64) -> u32 {
+            Self::read_word(&self.controller_words, address)
+        }
+
+        fn device_word(&self, address: u64) -> u32 {
+            Self::read_word(&self.device_words, address)
+        }
+
+        fn set_controller_word(&mut self, address: u64, value: u32) {
+            Self::write_word(&mut self.controller_words, address, value);
+        }
+
+        fn set_device_word(&mut self, address: u64, value: u32) {
+            Self::write_word(&mut self.device_words, address, value);
+        }
+
+        fn queue_claim_source(&mut self, source: u32) {
+            self.claim_reads.push(source);
+        }
+
+        fn source_enabled(&self, binding: VerifiedPlicBinding) -> bool {
+            let address = binding.controller_mmio_base + binding.enable_word_offset().unwrap();
+            self.controller_word(address) & binding.source_mask() != 0
+        }
+    }
+
+    impl DeviceInterruptBackend for TestInterruptBackend {
+        fn preflight_route_activation(
             &self,
-            _interrupt_source: u32,
-            _claim: DeviceInterruptClaimGrant,
+            binding: VerifiedPlicBinding,
         ) -> Result<(), DeviceAuthorityError> {
-            if self.reject {
+            let enable = self.controller_word(
+                binding.controller_mmio_base + binding.enable_word_offset().unwrap(),
+            );
+            let pending = self.controller_word(
+                binding.controller_mmio_base + binding.pending_word_offset().unwrap(),
+            );
+            let _priority = self
+                .controller_word(binding.controller_mmio_base + binding.priority_offset().unwrap());
+            let _threshold = self.controller_word(
+                binding.controller_mmio_base + binding.threshold_offset().unwrap(),
+            );
+            let status = self.device_word(binding.device_interrupt_status_offset().unwrap());
+            if self.reject
+                || enable & binding.source_mask() != 0
+                || pending & binding.source_mask() != 0
+                || status != 0
+            {
                 Err(DeviceAuthorityError::WrongState)
             } else {
                 Ok(())
             }
         }
 
-        fn commit_complete(&mut self, source: u32, claim: DeviceInterruptClaimGrant) {
-            self.completed = Some((source, claim));
+        fn commit_route_activation(&mut self, binding: VerifiedPlicBinding) {
+            let priority_address =
+                binding.controller_mmio_base + binding.priority_offset().unwrap();
+            let threshold_address =
+                binding.controller_mmio_base + binding.threshold_offset().unwrap();
+            let enable_address =
+                binding.controller_mmio_base + binding.enable_word_offset().unwrap();
+            let enable = self.controller_word(enable_address);
+            self.set_controller_word(priority_address, 1);
+            self.set_controller_word(threshold_address, 0);
+            self.set_controller_word(enable_address, enable | binding.source_mask());
+            self.activations += 1;
+        }
+
+        fn claim_and_mask<const LEASES: usize>(
+            &mut self,
+            prepared: PreparedInterruptClaim<LEASES>,
+        ) -> Option<ClaimedInterruptRoute> {
+            let source = if self.claim_reads.is_empty() {
+                0
+            } else {
+                self.claim_reads.remove(0)
+            };
+            if source == 0 {
+                return None;
+            }
+            let mut selected = None;
+            for candidate in prepared.candidates.into_iter().flatten() {
+                if candidate.binding.source_id == source {
+                    assert!(
+                        selected.replace(candidate).is_none(),
+                        "PLIC claim source must resolve to one unique live route"
+                    );
+                }
+            }
+            let candidate = selected.expect("PLIC claim source must match one live route");
+            let claim_address =
+                candidate.binding.controller_mmio_base + candidate.binding.claim_offset().unwrap();
+            let enable_address = candidate.binding.controller_mmio_base
+                + candidate.binding.enable_word_offset().unwrap();
+            let enable = self.controller_word(enable_address);
+            self.set_controller_word(claim_address, source);
+            self.set_controller_word(enable_address, enable & !candidate.binding.source_mask());
+            Some(ClaimedInterruptRoute { candidate })
+        }
+
+        fn preflight_complete(
+            &self,
+            binding: VerifiedPlicBinding,
+            _claim: DeviceInterruptClaimGrant,
+        ) -> Result<(), DeviceAuthorityError> {
+            if self.reject
+                || self.source_enabled(binding)
+                || self.device_word(binding.device_interrupt_status_offset().unwrap()) != 0
+            {
+                Err(DeviceAuthorityError::WrongState)
+            } else {
+                Ok(())
+            }
+        }
+
+        fn commit_complete_controller(
+            &mut self,
+            binding: VerifiedPlicBinding,
+            claim: DeviceInterruptClaimGrant,
+        ) {
+            let claim_address = binding.controller_mmio_base + binding.claim_offset().unwrap();
+            self.set_controller_word(claim_address, binding.source_id);
+            self.completed = Some((binding, claim));
             self.completions += 1;
+        }
+
+        fn finish_complete(
+            &mut self,
+            binding: VerifiedPlicBinding,
+            _claim: DeviceInterruptClaimGrant,
+        ) {
+            let enable_address =
+                binding.controller_mmio_base + binding.enable_word_offset().unwrap();
+            let enable = self.controller_word(enable_address);
+            self.set_controller_word(enable_address, enable | binding.source_mask());
         }
     }
 
@@ -5050,7 +6491,8 @@ mod tests {
             route: Option<(DeviceInterruptRouteId, u64)>,
             pending: Option<DeviceInterruptClaimGrant>,
         ) -> Result<Self::Prepared, DeviceAuthorityError> {
-            if self.reject || spec.interrupt_source != Some(5) {
+            let _ = spec;
+            if self.reject {
                 Err(DeviceAuthorityError::WrongState)
             } else {
                 Ok((lease, lease_epoch, route, pending))
@@ -5060,6 +6502,86 @@ mod tests {
         fn commit_stop(&mut self, prepared: Self::Prepared) {
             assert_ne!(prepared.1, 0);
             self.stops += 1;
+        }
+    }
+
+    #[derive(Default)]
+    struct MockQemuInterruptAccess {
+        controller_words: Vec<(u64, u32)>,
+        device_words: Vec<(u64, u32)>,
+        sie: usize,
+        hvip: usize,
+        current_hart: usize,
+    }
+
+    impl MockQemuInterruptAccess {
+        fn read_word(words: &[(u64, u32)], address: u64) -> u32 {
+            words
+                .iter()
+                .find(|(candidate, _)| *candidate == address)
+                .map(|(_, value)| *value)
+                .unwrap_or(0)
+        }
+
+        fn write_word(words: &mut Vec<(u64, u32)>, address: u64, value: u32) {
+            if let Some((_, found)) = words
+                .iter_mut()
+                .find(|(candidate, _)| *candidate == address)
+            {
+                *found = value;
+            } else {
+                words.push((address, value));
+            }
+        }
+
+        fn controller_word(&self, address: u64) -> u32 {
+            Self::read_word(&self.controller_words, address)
+        }
+
+        fn set_controller_word(&mut self, address: u64, value: u32) {
+            Self::write_word(&mut self.controller_words, address, value);
+        }
+
+        fn set_device_word(&mut self, address: u64, value: u32) {
+            Self::write_word(&mut self.device_words, address, value);
+        }
+    }
+
+    impl QemuInterruptAccess for MockQemuInterruptAccess {
+        fn read_u32(&self, address: u64) -> u32 {
+            if self
+                .controller_words
+                .iter()
+                .any(|(candidate, _)| *candidate == address)
+            {
+                Self::read_word(&self.controller_words, address)
+            } else {
+                Self::read_word(&self.device_words, address)
+            }
+        }
+
+        fn write_u32(&mut self, address: u64, value: u32) {
+            Self::write_word(&mut self.controller_words, address, value);
+        }
+
+        fn read_sie(&self) -> usize {
+            self.sie
+        }
+
+        fn write_sie(&mut self, value: usize) {
+            self.sie = value;
+        }
+
+        fn read_hvip(&self) -> usize {
+            self.hvip
+        }
+
+        fn write_hvip(&mut self, value: usize) {
+            self.hvip = value;
+        }
+
+        fn current_hart(&self) -> usize {
+            self.current_hart
         }
     }
 
@@ -5106,12 +6628,14 @@ mod tests {
         isolation: DmaIsolation,
     ) -> (
         PhysicalDeviceAuthority<1, 1>,
+        TestInterruptBackend,
         DeviceLeaseId,
         PhysicalDeviceId,
     ) {
         let mut spec = block_spec([0xD8; 32], 0x1000);
         spec.isolation = isolation;
         let mut devices = PhysicalDeviceAuthority::<1, 1>::new();
+        let mut interrupt_backend = TestInterruptBackend::default();
         let device = devices.register(spec).unwrap();
         let floor = devices.candidate_generation_operation_floor().unwrap();
         let prepared_floor = devices.preflight_generation_operation_floor(floor).unwrap();
@@ -5123,20 +6647,1053 @@ mod tests {
             PrepareLeaseOutcome::Prepared(prepared) => prepared,
             PrepareLeaseOutcome::AlreadyCommitted(_) => unreachable!(),
         };
-        devices.commit_lease(prepared).unwrap();
-        (devices, prepared.lease, device)
+        let prepared_activation = devices
+            .preflight_interrupt_route_activation(prepared, &interrupt_backend)
+            .unwrap();
+        devices
+            .commit_interrupt_route_activation(prepared_activation, &mut interrupt_backend)
+            .unwrap();
+        (devices, interrupt_backend, prepared.lease, device)
+    }
+
+    fn live_test_devices() -> (
+        PhysicalDeviceAuthority<2, 2>,
+        TestInterruptBackend,
+        [(DeviceLeaseId, PhysicalDeviceId, VerifiedPlicBinding); 2],
+    ) {
+        let mut devices = PhysicalDeviceAuthority::<2, 2>::new();
+        let mut backend = TestInterruptBackend::default();
+        let specs = [
+            block_spec([0xE1; 32], 0x1000),
+            PlatformDeviceSpec {
+                platform_node: 2,
+                resource_digest: [0xE2; 32],
+                class: DeviceClass::Block,
+                isolation: DmaIsolation::NoIommuBounce,
+                resource_revision: 2,
+                interface_revision: 1,
+                interrupt: Some(test_plic_binding([0xE2; 32], 0x2000, 0x200, 6)),
+                register_base: 0x2000,
+                register_bytes: 0x200,
+                windows: [
+                    DeviceResourceWindow::new(0, 0x2000, 1, true),
+                    None,
+                    None,
+                    None,
+                ],
+            },
+        ];
+        let floor = 1;
+        for (index, spec) in specs.into_iter().enumerate() {
+            let physical = devices.register(spec).unwrap();
+            if index == 0 {
+                let prepared_floor = devices.preflight_generation_operation_floor(floor).unwrap();
+                devices.commit_generation_operation_floor(prepared_floor);
+            }
+            let operation = operation((index + 1) as u64);
+            let prepared = match devices
+                .prepare_lease(physical, workspace(), 1, operation)
+                .unwrap()
+            {
+                PrepareLeaseOutcome::Prepared(prepared) => prepared,
+                PrepareLeaseOutcome::AlreadyCommitted(_) => unreachable!(),
+            };
+            let prepared_activation = devices
+                .preflight_interrupt_route_activation(prepared, &backend)
+                .unwrap();
+            devices
+                .commit_interrupt_route_activation(prepared_activation, &mut backend)
+                .unwrap();
+        }
+        let leases = [0usize, 1usize].map(|slot| {
+            let LeaseSlot::Live {
+                generation,
+                binding,
+                ..
+            } = devices.leases[slot]
+            else {
+                unreachable!()
+            };
+            (
+                DeviceLeaseId::new(slot as u32, generation).unwrap(),
+                binding.physical_device,
+                binding.interrupt.unwrap().binding,
+            )
+        });
+        (devices, backend, leases)
+    }
+
+    fn prepared_claim<const LEASES: usize>(
+        candidates: [Option<InterruptRouteCandidate>; LEASES],
+    ) -> PreparedInterruptClaim<LEASES> {
+        PreparedInterruptClaim { candidates }
+    }
+
+    fn test_interrupt_candidate(binding: VerifiedPlicBinding) -> InterruptRouteCandidate {
+        InterruptRouteCandidate {
+            slot: 0,
+            lease: DeviceLeaseId::new(0, 1).unwrap(),
+            physical_device: PhysicalDeviceId::new(1).unwrap(),
+            lease_epoch: 1,
+            workspace: workspace(),
+            binding,
+            route: DeviceInterruptRouteId::new(1).unwrap(),
+            route_epoch: 1,
+            next_claim_sequence: 1,
+        }
+    }
+
+    fn virtio_node_by_base(inventory: &PlatformInventory, base: u64) -> NodeId {
+        inventory
+            .ranges()
+            .iter()
+            .find(|range| {
+                range.enabled
+                    && range.kind == RangeKind::Mmio
+                    && range.base == base
+                    && range.bytes == 0x1000
+            })
+            .map(|range| range.node)
+            .unwrap()
+    }
+
+    #[test]
+    fn qemu_like_inventory_exports_exact_verified_plic_bindings() {
+        let inventory = qemu_like_interrupt_inventory(
+            QEMU_PLIC_COMPATIBLE_HASH,
+            QEMU_PLIC_MMIO_BASE,
+            QEMU_PLIC_MMIO_BYTES,
+            &[10, 11, 10, 9, 11, 11, 11, 9],
+            1,
+            2,
+        );
+        for (base, digest_byte, source, expected_context) in
+            [(0x1000_1000, 0xA1, 1, 1), (0x1000_2000, 0xA2, 2, 1)]
+        {
+            let node = virtio_node_by_base(&inventory, base);
+            let interrupt = exact_interrupt_property(&inventory, node).unwrap();
+            let resource = single_mapping_window(&inventory, node).unwrap().1;
+            let digest = [digest_byte; 32];
+            let binding = verified_plic_binding_from_inventory(
+                &inventory,
+                node,
+                resource.base,
+                resource.bytes,
+                digest,
+                interrupt,
+                0,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                binding.controller_compatible_hash,
+                QEMU_PLIC_COMPATIBLE_HASH
+            );
+            assert_eq!(binding.controller_mmio_base, QEMU_PLIC_MMIO_BASE);
+            assert_eq!(binding.controller_mmio_bytes, QEMU_PLIC_MMIO_BYTES);
+            assert_eq!(binding.device_register_base, base);
+            assert_eq!(binding.device_register_bytes, 0x1000);
+            assert_eq!(binding.decision_hart, 0);
+            assert_eq!(binding.s_context_index, expected_context);
+            assert_eq!(binding.source_id, source);
+            assert_eq!(binding.resource_digest, digest);
+        }
+    }
+
+    #[test]
+    fn qemu_like_inventory_rejects_invalid_plic_identity_and_context_shape() {
+        let bad_hash = qemu_like_interrupt_inventory(
+            0x1234,
+            QEMU_PLIC_MMIO_BASE,
+            QEMU_PLIC_MMIO_BYTES,
+            &[10, 11, 10, 9, 11, 11, 11, 9],
+            1,
+            2,
+        );
+        let node = virtio_node_by_base(&bad_hash, 0x1000_1000);
+        let interrupt = exact_interrupt_property(&bad_hash, node).unwrap();
+        let resource = single_mapping_window(&bad_hash, node).unwrap().1;
+        assert_eq!(
+            verified_plic_binding_from_inventory(
+                &bad_hash,
+                node,
+                resource.base,
+                resource.bytes,
+                [0xB1; 32],
+                interrupt,
+                0,
+            ),
+            Err(DeviceAuthorityError::InvalidSpec)
+        );
+
+        for (base, bytes, contexts) in [
+            (
+                0x0c10_0000,
+                QEMU_PLIC_MMIO_BYTES,
+                vec![10, 11, 10, 9, 11, 11, 11, 9],
+            ),
+            (
+                QEMU_PLIC_MMIO_BASE,
+                0x0010_0000,
+                vec![10, 11, 10, 9, 11, 11, 11, 9],
+            ),
+            (
+                QEMU_PLIC_MMIO_BASE,
+                QEMU_PLIC_MMIO_BYTES,
+                vec![10, 11, 11, 11],
+            ),
+            (
+                QEMU_PLIC_MMIO_BASE,
+                QEMU_PLIC_MMIO_BYTES,
+                vec![10, 11, 10, 9, 10, 9],
+            ),
+            (
+                QEMU_PLIC_MMIO_BASE,
+                QEMU_PLIC_MMIO_BYTES,
+                vec![10, 11, 10, 5, 11, 11, 11, 9],
+            ),
+        ] {
+            let inventory = qemu_like_interrupt_inventory(
+                QEMU_PLIC_COMPATIBLE_HASH,
+                base,
+                bytes,
+                &contexts,
+                1,
+                2,
+            );
+            let node = virtio_node_by_base(&inventory, 0x1000_1000);
+            let interrupt = exact_interrupt_property(&inventory, node).unwrap();
+            let resource = single_mapping_window(&inventory, node).unwrap().1;
+            assert_eq!(
+                verified_plic_binding_from_inventory(
+                    &inventory,
+                    node,
+                    resource.base,
+                    resource.bytes,
+                    [0xB2; 32],
+                    interrupt,
+                    0,
+                ),
+                Err(DeviceAuthorityError::InvalidSpec)
+            );
+        }
+    }
+
+    #[test]
+    fn verified_binding_rejects_priority_or_interrupt_status_out_of_range() {
+        assert!(VerifiedPlicBinding::new(
+            QEMU_PLIC_COMPATIBLE_HASH,
+            QEMU_PLIC_MMIO_BASE,
+            QEMU_PLIC_MMIO_BYTES,
+            0x1000,
+            VIRTIO_MMIO_INTERRUPT_STATUS_OFFSET + VIRTIO_MMIO_INTERRUPT_STATUS_BYTES - 1,
+            0,
+            1,
+            5,
+            [0xC1; 32],
+        )
+        .is_none());
+        assert!(VerifiedPlicBinding::new(
+            QEMU_PLIC_COMPATIBLE_HASH,
+            QEMU_PLIC_MMIO_BASE,
+            QEMU_PLIC_MMIO_BYTES,
+            0x1000,
+            0x200,
+            0,
+            1,
+            (QEMU_PLIC_MMIO_BYTES / 4) as u32,
+            [0xC2; 32],
+        )
+        .is_none());
+        assert!(VerifiedPlicBinding::new(
+            QEMU_PLIC_COMPATIBLE_HASH,
+            QEMU_PLIC_MMIO_BASE,
+            QEMU_PLIC_CONTEXT_BASE_OFFSET + QEMU_PLIC_CONTEXT_STRIDE + 2,
+            0x1000,
+            0x200,
+            0,
+            0,
+            1,
+            [0xC6; 32],
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn verified_binding_requires_enabled_cpu_local_interrupt_controller() {
+        let inventory = qemu_like_interrupt_inventory_with_intc_status(
+            &[10, 11, 10, 9],
+            &[(0, 10, Some("disabled")), (1, 11, None)],
+        );
+        let node = virtio_node_by_base(&inventory, 0x1000_1000);
+        let interrupt = exact_interrupt_property(&inventory, node).unwrap();
+        let resource = single_mapping_window(&inventory, node).unwrap().1;
+        assert_eq!(
+            verified_plic_binding_from_inventory(
+                &inventory,
+                node,
+                resource.base,
+                resource.bytes,
+                [0xC3; 32],
+                interrupt,
+                0,
+            ),
+            Err(DeviceAuthorityError::InvalidSpec)
+        );
+    }
+
+    #[test]
+    fn exact_one_interrupt_property_rejects_duplicate_controller_entries() {
+        let inventory = qemu_like_interrupt_inventory(
+            QEMU_PLIC_COMPATIBLE_HASH,
+            QEMU_PLIC_MMIO_BASE,
+            QEMU_PLIC_MMIO_BYTES,
+            &[10, 11, 10, 9, 11, 11, 11, 9],
+            1,
+            2,
+        );
+        let controller = inventory
+            .nodes()
+            .iter()
+            .find(|node| {
+                node.enabled && node.kind == ResourceKind::InterruptController && node.phandle == 9
+            })
+            .unwrap();
+        let duplicate = InterruptProperty {
+            node: controller.id,
+            parent_phandle: 10,
+            extended: true,
+            cell_count: 2,
+            cells: [
+                10, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0,
+            ],
+        };
+        let original = inventory
+            .interrupts()
+            .iter()
+            .find(|property| property.node == controller.id)
+            .copied()
+            .unwrap();
+        assert_eq!(
+            exact_one_interrupt_property_for_node(&[original, duplicate], controller.id),
+            Err(DeviceAuthorityError::InvalidSpec)
+        );
+    }
+
+    #[test]
+    fn platform_device_spec_validate_rejects_binding_register_drift() {
+        let mut spec = block_spec([0xC4; 32], 0x1000);
+        spec.interrupt = Some(test_plic_binding([0xC4; 32], 0x2000, 0x200, 5));
+        assert_eq!(spec.validate(), Err(DeviceAuthorityError::InvalidSpec));
+        let mut spec = block_spec([0xC5; 32], 0x1000);
+        spec.interrupt = Some(test_plic_binding([0xC5; 32], 0x1000, 0x1000, 5));
+        spec.register_bytes = 0x200;
+        assert_eq!(spec.validate(), Err(DeviceAuthorityError::InvalidSpec));
+    }
+
+    #[test]
+    fn route_binding_freezes_physical_interrupt_identity_before_spec_drift() {
+        let (mut devices, mut interrupt_backend, lease, physical) =
+            live_test_device(DmaIsolation::NoIommuBounce);
+        let slot = devices.locate_device(physical).unwrap();
+        devices.device_record_mut(slot).unwrap().spec.interrupt =
+            Some(test_plic_binding([0xD8; 32], 0x1000, 0x200, 9));
+
+        interrupt_backend.queue_claim_source(5);
+        let claim = devices
+            .claim_external_interrupt(&mut interrupt_backend)
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.lease(), lease);
+        assert_eq!(
+            devices.claim_external_interrupt(&mut interrupt_backend),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn interrupt_route_activation_preflight_is_zero_effect_and_commit_is_exactly_once() {
+        let mut devices = PhysicalDeviceAuthority::<1, 1>::new();
+        let mut backend = TestInterruptBackend::default();
+        let physical = devices.register(block_spec([0xE3; 32], 0x1000)).unwrap();
+        let floor = devices.candidate_generation_operation_floor().unwrap();
+        let prepared_floor = devices.preflight_generation_operation_floor(floor).unwrap();
+        devices.commit_generation_operation_floor(prepared_floor);
+        let prepared = match devices
+            .prepare_lease(physical, workspace(), 1, operation(floor))
+            .unwrap()
+        {
+            PrepareLeaseOutcome::Prepared(prepared) => prepared,
+            PrepareLeaseOutcome::AlreadyCommitted(_) => unreachable!(),
+        };
+        let binding = test_plic_binding([0xE3; 32], 0x1000, 0x200, 5);
+        backend.set_device_word(binding.device_interrupt_status_offset().unwrap(), 1);
+        assert_eq!(
+            devices.preflight_interrupt_route_activation(prepared, &backend),
+            Err(DeviceAuthorityError::WrongState)
+        );
+        assert_eq!(backend.activations, 0);
+        assert!(!backend.source_enabled(binding));
+        assert!(matches!(devices.leases[0], LeaseSlot::Prepared { .. }));
+        assert_eq!(
+            devices.commit_lease(prepared),
+            Err(DeviceAuthorityError::WrongState)
+        );
+
+        backend.set_device_word(binding.device_interrupt_status_offset().unwrap(), 0);
+        let activation = devices
+            .preflight_interrupt_route_activation(prepared, &backend)
+            .unwrap();
+        let grant = devices
+            .commit_interrupt_route_activation(activation, &mut backend)
+            .unwrap();
+        assert_eq!(grant.physical_device(), physical);
+        assert_eq!(backend.activations, 1);
+        assert!(backend.source_enabled(binding));
+        assert_eq!(
+            backend
+                .controller_word(binding.controller_mmio_base + binding.priority_offset().unwrap()),
+            1
+        );
+        assert_eq!(
+            backend.controller_word(
+                binding.controller_mmio_base + binding.threshold_offset().unwrap()
+            ),
+            0
+        );
+        assert_eq!(
+            devices
+                .commit_interrupt_route_activation(activation, &mut backend)
+                .unwrap(),
+            grant
+        );
+        assert_eq!(backend.activations, 1);
+    }
+
+    #[test]
+    fn qemu_backend_activation_uses_exact_addresses_and_rmw() {
+        let binding = test_plic_binding([0xF1; 32], 0x1000, 0x1000, 5);
+        let enable_address = binding.controller_mmio_base + binding.enable_word_offset().unwrap();
+        let priority_address = binding.controller_mmio_base + binding.priority_offset().unwrap();
+        let threshold_address = binding.controller_mmio_base + binding.threshold_offset().unwrap();
+        let unrelated_mask = 1u32 << 29;
+        let mut access = MockQemuInterruptAccess {
+            sie: SIE_SEIE,
+            current_hart: binding.decision_hart as usize,
+            ..Default::default()
+        };
+        access.set_controller_word(enable_address, unrelated_mask);
+        access.set_device_word(binding.device_interrupt_status_offset().unwrap(), 0);
+        let mut backend = QemuInterruptBackend::new(access);
+
+        backend.preflight_route_activation(binding).unwrap();
+        backend.commit_route_activation(binding);
+
+        assert_eq!(backend.access.controller_word(priority_address), 1);
+        assert_eq!(backend.access.controller_word(threshold_address), 0);
+        assert_eq!(
+            backend.access.controller_word(enable_address),
+            unrelated_mask | binding.source_mask()
+        );
+    }
+
+    #[test]
+    fn qemu_backend_claim0_and_unknown_source_follow_contract() {
+        let binding = test_plic_binding([0xF2; 32], 0x1000, 0x1000, 5);
+        let candidate = test_interrupt_candidate(binding);
+        let claim_address = binding.controller_mmio_base + binding.claim_offset().unwrap();
+        let enable_address = binding.controller_mmio_base + binding.enable_word_offset().unwrap();
+        let mut access = MockQemuInterruptAccess {
+            sie: SIE_SEIE,
+            current_hart: binding.decision_hart as usize,
+            ..Default::default()
+        };
+        access.set_controller_word(enable_address, binding.source_mask());
+        let mut backend = QemuInterruptBackend::new(access);
+
+        assert_eq!(
+            backend.claim_and_mask(prepared_claim([Some(candidate)])),
+            None
+        );
+        assert_eq!(
+            backend.access.controller_word(enable_address),
+            binding.source_mask()
+        );
+        assert_eq!(backend.access.read_sie(), SIE_SEIE);
+
+        backend.access.set_controller_word(claim_address, 99);
+        assert!(catch_unwind(AssertUnwindSafe(|| {
+            let _ = backend.claim_and_mask(prepared_claim([Some(candidate)]));
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn qemu_backend_claim_and_complete_rmw_seie_and_vseip() {
+        let binding = test_plic_binding([0xF3; 32], 0x1000, 0x1000, 5);
+        let candidate = test_interrupt_candidate(binding);
+        let claim_address = binding.controller_mmio_base + binding.claim_offset().unwrap();
+        let enable_address = binding.controller_mmio_base + binding.enable_word_offset().unwrap();
+        let unrelated_mask = 1u32 << 17;
+        let mut access = MockQemuInterruptAccess {
+            sie: SIE_SEIE,
+            hvip: HVIP_VSEIP | (1 << 6),
+            current_hart: binding.decision_hart as usize,
+            ..Default::default()
+        };
+        access.set_controller_word(claim_address, binding.source_id);
+        access.set_controller_word(enable_address, unrelated_mask | binding.source_mask());
+        access.set_device_word(binding.device_interrupt_status_offset().unwrap(), 0);
+        let mut backend = QemuInterruptBackend::new(access);
+
+        let claimed = backend
+            .claim_and_mask(prepared_claim([Some(candidate)]))
+            .unwrap();
+        assert_eq!(claimed.candidate.binding, binding);
+        assert_eq!(
+            backend.access.controller_word(enable_address),
+            unrelated_mask
+        );
+        assert_eq!(backend.access.read_sie() & SIE_SEIE, 0);
+
+        let claim = DeviceInterruptClaimGrant::new(
+            candidate.route,
+            candidate.physical_device,
+            candidate.lease,
+            candidate.lease_epoch,
+            candidate.route_epoch,
+            candidate.next_claim_sequence,
+        )
+        .unwrap();
+        backend.preflight_complete(binding, claim).unwrap();
+        backend.commit_complete_controller(binding, claim);
+        backend.finish_complete(binding, claim);
+
+        assert_eq!(
+            backend.access.controller_word(claim_address),
+            binding.source_id
+        );
+        assert_eq!(
+            backend.access.controller_word(enable_address),
+            unrelated_mask | binding.source_mask()
+        );
+        assert_ne!(backend.access.read_sie() & SIE_SEIE, 0);
+        assert_eq!(backend.access.read_hvip() & HVIP_VSEIP, 0);
+        assert_ne!(backend.access.read_hvip() & (1 << 6), 0);
+    }
+
+    #[test]
+    fn formal_ingress_claim0_pending_and_no_live_fail_closed() {
+        let (mut devices, mut backend, lease, _) = live_test_device(DmaIsolation::NoIommuBounce);
+        backend.queue_claim_source(0);
+        assert_eq!(
+            devices.ingress_external_interrupt(workspace(), &mut backend),
+            Err(DeviceAuthorityError::WrongState)
+        );
+
+        backend.queue_claim_source(5);
+        let _ = devices
+            .claim_external_interrupt(&mut backend)
+            .unwrap()
+            .unwrap();
+        assert_eq!(backend.claim_reads.len(), 0);
+        assert_eq!(
+            devices.ingress_external_interrupt(workspace(), &mut backend),
+            Err(DeviceAuthorityError::WrongState)
+        );
+        assert_eq!(backend.claim_reads.len(), 0);
+
+        let mut no_live = PhysicalDeviceAuthority::<1, 1>::new();
+        let physical = no_live.register(block_spec([0xF4; 32], 0x1000)).unwrap();
+        let floor = no_live.candidate_generation_operation_floor().unwrap();
+        let prepared_floor = no_live.preflight_generation_operation_floor(floor).unwrap();
+        no_live.commit_generation_operation_floor(prepared_floor);
+        let prepared = match no_live
+            .prepare_lease(physical, workspace(), 1, operation(floor))
+            .unwrap()
+        {
+            PrepareLeaseOutcome::Prepared(prepared) => prepared,
+            PrepareLeaseOutcome::AlreadyCommitted(_) => unreachable!(),
+        };
+        assert_eq!(prepared.lease, lease);
+        assert_eq!(
+            no_live.ingress_external_interrupt(workspace(), &mut TestInterruptBackend::default()),
+            Err(DeviceAuthorityError::InvalidDevice)
+        );
+    }
+
+    #[test]
+    fn interrupt_completion_records_local_terminal_state_before_tail() {
+        struct SequenceBackend {
+            controller_words: Vec<(u64, u32)>,
+            device_words: Vec<(u64, u32)>,
+            events: Vec<&'static str>,
+            sie: usize,
+            hvip: usize,
+        }
+
+        impl SequenceBackend {
+            fn controller_word(&self, address: u64) -> u32 {
+                self.controller_words
+                    .iter()
+                    .find(|(candidate, _)| *candidate == address)
+                    .map(|(_, value)| *value)
+                    .unwrap_or(0)
+            }
+
+            fn set_controller_word(&mut self, address: u64, value: u32) {
+                if let Some((_, found)) = self
+                    .controller_words
+                    .iter_mut()
+                    .find(|(candidate, _)| *candidate == address)
+                {
+                    *found = value;
+                } else {
+                    self.controller_words.push((address, value));
+                }
+            }
+
+            fn device_word(&self, address: u64) -> u32 {
+                self.device_words
+                    .iter()
+                    .find(|(candidate, _)| *candidate == address)
+                    .map(|(_, value)| *value)
+                    .unwrap_or(0)
+            }
+        }
+
+        impl DeviceInterruptBackend for SequenceBackend {
+            fn preflight_route_activation(
+                &self,
+                binding: VerifiedPlicBinding,
+            ) -> Result<(), DeviceAuthorityError> {
+                if self.controller_word(
+                    binding.controller_mmio_base + binding.enable_word_offset().unwrap(),
+                ) & binding.source_mask()
+                    != 0
+                {
+                    Err(DeviceAuthorityError::WrongState)
+                } else {
+                    Ok(())
+                }
+            }
+
+            fn commit_route_activation(&mut self, binding: VerifiedPlicBinding) {
+                let enable_address =
+                    binding.controller_mmio_base + binding.enable_word_offset().unwrap();
+                self.set_controller_word(
+                    enable_address,
+                    self.controller_word(enable_address) | binding.source_mask(),
+                );
+            }
+
+            fn claim_and_mask<const CLAIMS: usize>(
+                &mut self,
+                prepared: PreparedInterruptClaim<CLAIMS>,
+            ) -> Option<ClaimedInterruptRoute> {
+                let candidate = prepared.canonical_binding();
+                let claim_address = candidate.binding.controller_mmio_base
+                    + candidate.binding.claim_offset().unwrap();
+                let source = self.controller_word(claim_address);
+                if source == 0 {
+                    return None;
+                }
+                assert_eq!(source, candidate.binding.source_id);
+                let enable_address = candidate.binding.controller_mmio_base
+                    + candidate.binding.enable_word_offset().unwrap();
+                self.set_controller_word(
+                    enable_address,
+                    self.controller_word(enable_address) & !candidate.binding.source_mask(),
+                );
+                self.sie &= !SIE_SEIE;
+                Some(ClaimedInterruptRoute { candidate })
+            }
+
+            fn preflight_complete(
+                &self,
+                binding: VerifiedPlicBinding,
+                _claim: DeviceInterruptClaimGrant,
+            ) -> Result<(), DeviceAuthorityError> {
+                let enable_address =
+                    binding.controller_mmio_base + binding.enable_word_offset().unwrap();
+                if self.controller_word(enable_address) & binding.source_mask() != 0
+                    || self.sie & SIE_SEIE != 0
+                    || self.device_word(binding.device_interrupt_status_offset().unwrap()) != 0
+                {
+                    Err(DeviceAuthorityError::WrongState)
+                } else {
+                    Ok(())
+                }
+            }
+
+            fn commit_complete_controller(
+                &mut self,
+                binding: VerifiedPlicBinding,
+                _claim: DeviceInterruptClaimGrant,
+            ) {
+                self.events.push("controller_complete");
+                let claim_address = binding.controller_mmio_base + binding.claim_offset().unwrap();
+                self.set_controller_word(claim_address, binding.source_id);
+            }
+
+            fn finish_complete(
+                &mut self,
+                binding: VerifiedPlicBinding,
+                _claim: DeviceInterruptClaimGrant,
+            ) {
+                self.events.push("tail");
+                let enable_address =
+                    binding.controller_mmio_base + binding.enable_word_offset().unwrap();
+                self.set_controller_word(
+                    enable_address,
+                    self.controller_word(enable_address) | binding.source_mask(),
+                );
+                self.sie |= SIE_SEIE;
+                self.hvip &= !HVIP_VSEIP;
+            }
+        }
+
+        impl DeviceHardwareStopBackend for SequenceBackend {
+            type Prepared = ();
+
+            fn preflight_stop(
+                &mut self,
+                _spec: PlatformDeviceSpec,
+                _lease: DeviceLeaseId,
+                _lease_epoch: u64,
+                _route: Option<(DeviceInterruptRouteId, u64)>,
+                _pending: Option<DeviceInterruptClaimGrant>,
+            ) -> Result<Self::Prepared, DeviceAuthorityError> {
+                Err(DeviceAuthorityError::WrongState)
+            }
+
+            fn commit_stop(&mut self, _prepared: Self::Prepared) {
+                unreachable!()
+            }
+        }
+
+        let (mut devices, mut activation_backend, lease, _) =
+            live_test_device(DmaIsolation::NoIommuBounce);
+        let slot = devices.locate_lease(lease).unwrap();
+        let binding = match devices.leases[slot] {
+            LeaseSlot::Live { binding, .. } => binding.interrupt.unwrap().binding,
+            _ => unreachable!(),
+        };
+        let claim_address = binding.controller_mmio_base + binding.claim_offset().unwrap();
+        let enable_address = binding.controller_mmio_base + binding.enable_word_offset().unwrap();
+        activation_backend.queue_claim_source(binding.source_id);
+        let claimed = devices
+            .claim_external_interrupt(&mut activation_backend)
+            .unwrap()
+            .unwrap();
+        let delivered = devices.read_interrupt_claim(workspace()).unwrap().unwrap();
+        assert_eq!(claimed, delivered);
+
+        let mut backend = SequenceBackend {
+            controller_words: vec![
+                (claim_address, binding.source_id),
+                (
+                    enable_address,
+                    activation_backend.controller_word(enable_address),
+                ),
+            ],
+            device_words: vec![(binding.device_interrupt_status_offset().unwrap(), 0)],
+            events: Vec::new(),
+            sie: 0,
+            hvip: HVIP_VSEIP,
+        };
+        devices
+            .complete_interrupt_claim(workspace(), &mut backend, delivered)
+            .unwrap();
+        assert_eq!(backend.events, vec!["controller_complete", "tail"]);
+        let LeaseSlot::Live { binding: live, .. } = devices.leases[slot] else {
+            unreachable!()
+        };
+        let state = live.interrupt.unwrap();
+        assert_eq!(state.pending, None);
+        assert_eq!(state.last_completed, Some(delivered));
+        assert_ne!(
+            backend.controller_word(enable_address) & binding.source_mask(),
+            0
+        );
+        assert_ne!(backend.sie & SIE_SEIE, 0);
+        assert_eq!(backend.hvip & HVIP_VSEIP, 0);
+
+        devices
+            .complete_interrupt_claim(workspace(), &mut backend, delivered)
+            .unwrap();
+        assert_eq!(backend.events, vec!["controller_complete", "tail"]);
+    }
+
+    #[test]
+    fn duplicate_route_activation_preflight_is_zero_effect() {
+        let mut devices = PhysicalDeviceAuthority::<2, 2>::new();
+        let mut backend = TestInterruptBackend::default();
+        let physical0 = devices.register(block_spec([0xE4; 32], 0x1000)).unwrap();
+        let physical1 = devices.register(block_spec([0xE5; 32], 0x2000)).unwrap();
+        let floor = devices.candidate_generation_operation_floor().unwrap();
+        let prepared_floor = devices.preflight_generation_operation_floor(floor).unwrap();
+        devices.commit_generation_operation_floor(prepared_floor);
+
+        let prepared0 = match devices
+            .prepare_lease(physical0, workspace(), 1, operation(1))
+            .unwrap()
+        {
+            PrepareLeaseOutcome::Prepared(prepared) => prepared,
+            PrepareLeaseOutcome::AlreadyCommitted(_) => unreachable!(),
+        };
+        let activation0 = devices
+            .preflight_interrupt_route_activation(prepared0, &backend)
+            .unwrap();
+        devices
+            .commit_interrupt_route_activation(activation0, &mut backend)
+            .unwrap();
+
+        let prepared1 = match devices
+            .prepare_lease(physical1, workspace(), 1, operation(2))
+            .unwrap()
+        {
+            PrepareLeaseOutcome::Prepared(prepared) => prepared,
+            PrepareLeaseOutcome::AlreadyCommitted(_) => unreachable!(),
+        };
+        let binding1 = test_plic_binding([0xE5; 32], 0x2000, 0x200, 5);
+        let enable1 = binding1.controller_mmio_base + binding1.enable_word_offset().unwrap();
+        let priority1 = binding1.controller_mmio_base + binding1.priority_offset().unwrap();
+        let threshold1 = binding1.controller_mmio_base + binding1.threshold_offset().unwrap();
+        assert_eq!(
+            devices.preflight_interrupt_route_activation(prepared1, &backend),
+            Err(DeviceAuthorityError::InvalidSpec)
+        );
+        assert_eq!(backend.activations, 1);
+        assert_eq!(backend.controller_word(enable1), 0);
+        assert_eq!(backend.controller_word(priority1), 0);
+        assert_eq!(backend.controller_word(threshold1), 0);
+        assert!(matches!(devices.leases[1], LeaseSlot::Prepared { .. }));
+    }
+
+    #[test]
+    fn stale_activation_token_recheck_rejects_late_duplicate_live_route_without_mmio() {
+        let mut devices = PhysicalDeviceAuthority::<2, 2>::new();
+        let mut backend = TestInterruptBackend::default();
+        let physical0 = devices.register(block_spec([0xE6; 32], 0x1000)).unwrap();
+        let physical1 = devices.register(block_spec([0xE7; 32], 0x2000)).unwrap();
+        let floor = devices.candidate_generation_operation_floor().unwrap();
+        let prepared_floor = devices.preflight_generation_operation_floor(floor).unwrap();
+        devices.commit_generation_operation_floor(prepared_floor);
+
+        let prepared1 = match devices
+            .prepare_lease(physical1, workspace(), 1, operation(2))
+            .unwrap()
+        {
+            PrepareLeaseOutcome::Prepared(prepared) => prepared,
+            PrepareLeaseOutcome::AlreadyCommitted(_) => unreachable!(),
+        };
+        let activation1 = devices
+            .preflight_interrupt_route_activation(prepared1, &backend)
+            .unwrap();
+
+        let prepared0 = match devices
+            .prepare_lease(physical0, workspace(), 1, operation(1))
+            .unwrap()
+        {
+            PrepareLeaseOutcome::Prepared(prepared) => prepared,
+            PrepareLeaseOutcome::AlreadyCommitted(_) => unreachable!(),
+        };
+        let slot0 = devices.locate_lease(prepared0.lease).unwrap();
+        let LeaseSlot::Prepared { binding, .. } = &mut devices.leases[slot0] else {
+            unreachable!()
+        };
+        let mut interrupt = binding.interrupt.unwrap();
+        interrupt.binding = VerifiedPlicBinding::new(
+            interrupt.binding.controller_compatible_hash,
+            interrupt.binding.controller_mmio_base,
+            interrupt.binding.controller_mmio_bytes,
+            interrupt.binding.device_register_base,
+            interrupt.binding.device_register_bytes,
+            interrupt.binding.decision_hart,
+            interrupt.binding.s_context_index,
+            6,
+            interrupt.binding.resource_digest,
+        )
+        .unwrap();
+        binding.interrupt = Some(interrupt);
+        let activation0 = devices
+            .preflight_interrupt_route_activation(prepared0, &backend)
+            .unwrap();
+        devices
+            .commit_interrupt_route_activation(activation0, &mut backend)
+            .unwrap();
+
+        let binding1 = test_plic_binding([0xE7; 32], 0x2000, 0x200, 5);
+        let enable1 = binding1.controller_mmio_base + binding1.enable_word_offset().unwrap();
+        let priority1 = binding1.controller_mmio_base + binding1.priority_offset().unwrap();
+        let threshold1 = binding1.controller_mmio_base + binding1.threshold_offset().unwrap();
+        assert_eq!(
+            devices.commit_interrupt_route_activation(activation1, &mut backend),
+            Err(DeviceAuthorityError::InvalidSpec)
+        );
+        assert_eq!(backend.activations, 1);
+        assert_eq!(backend.controller_word(enable1), 0);
+        assert_eq!(backend.controller_word(priority1), 0);
+        assert_eq!(backend.controller_word(threshold1), 0);
+        assert!(matches!(devices.leases[1], LeaseSlot::Prepared { .. }));
+    }
+
+    #[test]
+    fn physical_claim_contract_covers_claim0_unknown_and_duplicate_sources() {
+        let (mut devices, mut backend, [(lease0, _, binding0), (lease1, _, binding1)]) =
+            live_test_devices();
+        let enable_address = binding0.controller_mmio_base + binding0.enable_word_offset().unwrap();
+        let enabled_before = backend.controller_word(enable_address);
+
+        backend.queue_claim_source(0);
+        assert_eq!(devices.claim_external_interrupt(&mut backend), Ok(None));
+        assert_eq!(backend.controller_word(enable_address), enabled_before);
+        assert!(devices.read_interrupt_claim(workspace()).unwrap().is_none());
+
+        backend.queue_claim_source(99);
+        assert!(catch_unwind(AssertUnwindSafe(|| {
+            let _ = devices.claim_external_interrupt(&mut backend);
+        }))
+        .is_err());
+
+        let slot1 = devices.locate_lease(lease1).unwrap();
+        let LeaseSlot::Live { binding, .. } = &mut devices.leases[slot1] else {
+            unreachable!()
+        };
+        let mut interrupt = binding.interrupt.unwrap();
+        interrupt.binding = VerifiedPlicBinding::new(
+            binding1.controller_compatible_hash,
+            binding1.controller_mmio_base,
+            binding1.controller_mmio_bytes,
+            binding1.device_register_base,
+            binding1.device_register_bytes,
+            binding1.decision_hart,
+            binding1.s_context_index,
+            binding0.source_id,
+            binding1.resource_digest,
+        )
+        .unwrap();
+        binding.interrupt = Some(interrupt);
+        let _ = lease0;
+        let queued_before = backend.claim_reads.len();
+        backend.queue_claim_source(binding0.source_id);
+        assert_eq!(
+            devices.claim_external_interrupt(&mut backend),
+            Err(DeviceAuthorityError::InvalidSpec)
+        );
+        assert_eq!(backend.claim_reads.len(), queued_before + 1);
+    }
+
+    #[test]
+    fn physical_claim_and_completion_preserve_rmw_and_global_single_pending() {
+        let (
+            mut devices,
+            mut backend,
+            [(lease0, physical0, binding0), (lease1, physical1, binding1)],
+        ) = live_test_devices();
+        let unrelated_mask = 1u32 << 29;
+        let enable0 = binding0.controller_mmio_base + binding0.enable_word_offset().unwrap();
+        let enable1 = binding1.controller_mmio_base + binding1.enable_word_offset().unwrap();
+        backend.set_controller_word(
+            enable0,
+            unrelated_mask | binding0.source_mask() | binding1.source_mask(),
+        );
+        backend.set_controller_word(enable1, backend.controller_word(enable1));
+
+        backend.queue_claim_source(binding0.source_id);
+        let claim0 = devices
+            .claim_external_interrupt(&mut backend)
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim0.lease(), lease0);
+        assert_eq!(claim0.physical_device(), physical0);
+        assert_eq!(
+            backend.controller_word(enable0),
+            unrelated_mask | binding1.source_mask()
+        );
+        assert_eq!(devices.claim_external_interrupt(&mut backend), Ok(None));
+
+        let delivered0 = devices.read_interrupt_claim(workspace()).unwrap().unwrap();
+        assert_eq!(delivered0, claim0);
+        backend.set_device_word(binding0.device_interrupt_status_offset().unwrap(), 1);
+        assert_eq!(
+            devices.complete_interrupt_claim(workspace(), &mut backend, delivered0),
+            Err(DeviceAuthorityError::WrongState)
+        );
+        assert_eq!(backend.completions, 0);
+        assert_eq!(
+            backend.controller_word(enable0),
+            unrelated_mask | binding1.source_mask()
+        );
+        assert_eq!(
+            devices.read_interrupt_claim(workspace()).unwrap(),
+            Some(delivered0)
+        );
+
+        backend.set_device_word(binding0.device_interrupt_status_offset().unwrap(), 0);
+        devices
+            .complete_interrupt_claim(workspace(), &mut backend, delivered0)
+            .unwrap();
+        assert_eq!(backend.completions, 1);
+        assert_eq!(
+            backend.controller_word(enable0),
+            unrelated_mask | binding0.source_mask() | binding1.source_mask()
+        );
+        devices
+            .complete_interrupt_claim(workspace(), &mut backend, delivered0)
+            .unwrap();
+        assert_eq!(backend.completions, 1);
+
+        backend.queue_claim_source(binding1.source_id);
+        let claim1 = devices
+            .claim_external_interrupt(&mut backend)
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim1.lease(), lease1);
+        assert_eq!(claim1.physical_device(), physical1);
+        assert_eq!(claim1.claim_sequence(), 1);
+    }
+
+    #[test]
+    fn physical_claim_preflight_rejects_sequence_exhaustion_without_mmio() {
+        let (mut devices, mut backend, lease, _) = live_test_device(DmaIsolation::NoIommuBounce);
+        let slot = devices.locate_lease(lease).unwrap();
+        let LeaseSlot::Live { binding, .. } = &mut devices.leases[slot] else {
+            unreachable!()
+        };
+        let interrupt = binding.interrupt.as_mut().unwrap();
+        interrupt.last_claim_sequence = u64::MAX - 1;
+        backend.queue_claim_source(interrupt.binding.source_id);
+        let enable_address = interrupt.binding.controller_mmio_base
+            + interrupt.binding.enable_word_offset().unwrap();
+        let claim_address =
+            interrupt.binding.controller_mmio_base + interrupt.binding.claim_offset().unwrap();
+        let enable_before = backend.controller_word(enable_address);
+        let claim_before = backend.controller_word(claim_address);
+        assert_eq!(
+            devices.claim_external_interrupt(&mut backend),
+            Err(DeviceAuthorityError::GenerationRetired)
+        );
+        assert_eq!(backend.controller_word(enable_address), enable_before);
+        assert_eq!(backend.controller_word(claim_address), claim_before);
     }
 
     #[test]
     fn interrupt_gateway_recovers_lost_responses_and_completes_exactly_once() {
-        let (mut devices, lease, physical) = live_test_device(DmaIsolation::NoIommuBounce);
-        let mut backend = TestInterruptBackend::default();
+        let (mut devices, mut backend, lease, physical) =
+            live_test_device(DmaIsolation::NoIommuBounce);
 
-        let claimed = devices.record_external_interrupt(5).unwrap();
+        backend.queue_claim_source(5);
+        let claimed = devices
+            .claim_external_interrupt(&mut backend)
+            .unwrap()
+            .unwrap();
         assert_eq!(claimed.physical_device(), physical);
         assert_eq!(claimed.lease(), lease);
         assert_eq!(claimed.claim_sequence(), 1);
-        assert_eq!(devices.record_external_interrupt(5), Ok(claimed));
+        assert_eq!(devices.claim_external_interrupt(&mut backend), Ok(None));
 
         let first = gateway_dispatch_interrupt(
             DeviceGatewayFunction::ReadInterruptClaim,
@@ -5168,7 +7725,10 @@ mod tests {
             ),
             [0; 8]
         );
-        assert_eq!(backend.completed, Some((5, claimed)));
+        assert_eq!(
+            backend.completed,
+            Some((test_plic_binding([0xD8; 32], 0x1000, 0x200, 5), claimed))
+        );
         assert_eq!(backend.completions, 1);
         assert_eq!(
             gateway_dispatch_interrupt(
@@ -5182,15 +7742,23 @@ mod tests {
         );
         assert_eq!(backend.completions, 1);
 
-        let next = devices.record_external_interrupt(5).unwrap();
+        backend.queue_claim_source(5);
+        let next = devices
+            .claim_external_interrupt(&mut backend)
+            .unwrap()
+            .unwrap();
         assert_eq!(next.claim_sequence(), 2);
     }
 
     #[test]
     fn interrupt_gateway_rejects_dirty_wire_and_stop_consumes_pending_claim_once() {
-        let (mut devices, lease, physical) = live_test_device(DmaIsolation::NoIommuBounce);
-        let mut backend = TestInterruptBackend::default();
-        let claim = devices.record_external_interrupt(5).unwrap();
+        let (mut devices, mut backend, lease, physical) =
+            live_test_device(DmaIsolation::NoIommuBounce);
+        backend.queue_claim_source(5);
+        let claim = devices
+            .claim_external_interrupt(&mut backend)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             gateway_dispatch_interrupt(
                 DeviceGatewayFunction::ReadInterruptClaim,
@@ -5325,7 +7893,8 @@ mod tests {
 
     #[test]
     fn no_iommu_dma_binding_requires_driver_private_bounce() {
-        let (mut devices, lease, _) = live_test_device(DmaIsolation::NoIommuBounce);
+        let (mut devices, _interrupt_backend, lease, _) =
+            live_test_device(DmaIsolation::NoIommuBounce);
         let (mut backings, _backing_backend, backing) =
             live_test_backing(PinnedDmaKind::TransferredBuffer);
         let mut bindings = DmaDeviceBindingAuthority::<1>::new();
@@ -5351,7 +7920,8 @@ mod tests {
 
     #[test]
     fn private_dma_dispatcher_closes_backing_and_binding_with_exact_tombstones() {
-        let (mut devices, lease, _) = live_test_device(DmaIsolation::NoIommuBounce);
+        let (mut devices, _interrupt_backend, lease, _) =
+            live_test_device(DmaIsolation::NoIommuBounce);
         let mut backings = DmaBackingPinAuthority::<2, 1>::new();
         let mut pin_backend = TestDmaBackingBackend;
         let mut bindings = DmaDeviceBindingAuthority::<1>::new();
@@ -5533,7 +8103,8 @@ mod tests {
 
     #[test]
     fn mmio_aperture_blocks_stop_until_terminal_release_and_lease_release_retries() {
-        let (mut devices, lease, physical) = live_test_device(DmaIsolation::NoIommuBounce);
+        let (mut devices, _interrupt_backend, lease, physical) =
+            live_test_device(DmaIsolation::NoIommuBounce);
         let mut apertures = MmioApertureAuthority::<1>::new(
             KernelDeviceApertureProfile::new(0x2000_0000, 0x2001_0000).unwrap(),
         );
@@ -5610,7 +8181,8 @@ mod tests {
 
     #[test]
     fn formal_mmio_register_dispatch_is_canonical_and_exactly_retryable() {
-        let (mut devices, lease, _) = live_test_device(DmaIsolation::NoIommuBounce);
+        let (mut devices, _interrupt_backend, lease, _) =
+            live_test_device(DmaIsolation::NoIommuBounce);
         let mut apertures = MmioApertureAuthority::<1>::new(
             KernelDeviceApertureProfile::new(0x2000_0000, 0x2001_0000).unwrap(),
         );
@@ -5678,7 +8250,8 @@ mod tests {
 
     #[test]
     fn formal_mmio_retry_distinguishes_exact_terminal_abort_from_generic_stale() {
-        let (mut devices, lease, _) = live_test_device(DmaIsolation::NoIommuBounce);
+        let (mut devices, _interrupt_backend, lease, _) =
+            live_test_device(DmaIsolation::NoIommuBounce);
         let mut apertures = MmioApertureAuthority::<1>::new(
             KernelDeviceApertureProfile::new(0x2000_0000, 0x2001_0000).unwrap(),
         );
@@ -5728,7 +8301,8 @@ mod tests {
 
     #[test]
     fn dma_binding_is_exact_idempotent_and_blocks_backing_unpin_until_release() {
-        let (mut devices, lease, physical) = live_test_device(DmaIsolation::NoIommuBounce);
+        let (mut devices, _interrupt_backend, lease, physical) =
+            live_test_device(DmaIsolation::NoIommuBounce);
         let (mut backings, mut backing_backend, backing) =
             live_test_backing(PinnedDmaKind::DriverPrivateBounce);
         let mut bindings = DmaDeviceBindingAuthority::<1>::new();
@@ -5943,9 +8517,37 @@ mod tests {
     }
 
     #[test]
+    fn activated_interrupt_live_abort_is_rejected_without_state_change() {
+        let (mut devices, mut backend, lease, physical) =
+            live_test_device(DmaIsolation::NoIommuBounce);
+        let binding = test_plic_binding([0xD8; 32], 0x1000, 0x200, 5);
+        let enable_address = binding.controller_mmio_base + binding.enable_word_offset().unwrap();
+        let enable_before = backend.controller_word(enable_address);
+        assert_ne!(enable_before & binding.source_mask(), 0);
+
+        assert_eq!(
+            devices.abort_lease(PreparedDeviceLease {
+                lease,
+                operation: operation(1),
+            }),
+            Err(DeviceAuthorityError::WrongState)
+        );
+        assert_eq!(backend.controller_word(enable_address), enable_before);
+        let slot = devices.locate_lease(lease).unwrap();
+        assert!(matches!(devices.leases[slot], LeaseSlot::Live { .. }));
+        let device_slot = devices.locate_device(physical).unwrap();
+        assert!(matches!(
+            devices.device_record(device_slot).unwrap().owner,
+            PhysicalOwner::DriverLeased(active) if active == lease
+        ));
+    }
+
+    #[test]
     fn generation_operation_floor_is_inclusive_monotonic_and_committed_once() {
         let mut authority = PhysicalDeviceAuthority::<1, 1>::new();
-        let device = authority.register(block_spec([7; 32], 0x1000)).unwrap();
+        let device = authority
+            .register(block_spec_without_interrupt([7; 32], 0x1000))
+            .unwrap();
         let slot = authority.locate_device(device).unwrap();
         authority.device_record_mut(slot).unwrap().last_operation = 41;
 

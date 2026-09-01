@@ -52,6 +52,7 @@ use shared::{
 };
 use sos_kernel::lifecycle::{
     dispatch_formal_cap_invoke, dispatch_formal_current_execution, FormalExecutionResult,
+    TerminationActor, TerminationCause, FORMAL_EXIT_OPERATION,
 };
 use sos_kernel::wait::{prepare_wait_control, WaitCommit, WaitResult, WaitStart};
 
@@ -394,8 +395,8 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     0
                 }
                 other => {
-                    // F1b（D43）：未知 syscall = VU 致命 fault（不再整机停机）。
-                    // 结构化诊断行（pid + a7 + sepc）+ exit_process 同款死亡转换。
+                    // Legacy VU: unknown syscall is the frozen F1b fatal path. ScriptOsNative
+                    // takes the generation-aware route below before this legacy conversion.
                     putstr("[sos-kernel] fatal: pid ");
                     putdec(cur);
                     putstr(" (");
@@ -404,6 +405,10 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     puthex(other as usize);
                     putstr(", sepc=");
                     puthex(sepc);
+                    if proc::process_abi(cur) == proc::ProcessAbi::ScriptOsNative {
+                        putstr(" — ScriptOsNative fatal, provenance classification\n");
+                        return native_fatal_system_root_dispatch(cur_thread, cur, other as u64);
+                    }
                     putstr(" — death transition (F1b)\n");
                     death_convert(cur, shared::DeathCause::Fault);
                     return death_switch(cur_thread);
@@ -411,11 +416,9 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             }
         }
         other => {
-            // F1b（D43）：from-U 致命 fault（非法指令 scause=2、用户态
-            // load/store page fault 13/15）= 单进程死亡转换（与 exit syscall
-            // 同款 exit_process），其余进程/guest 继续（与 B1 guest 级隔离
-            // 分层一致）。内核态 trap（sepc ≥ 0x80000000）保持 PANIC 停机
-            // ——那是内核语义错误，不是进程死亡。
+            // Legacy VU: from-U illegal-instruction/load-store faults retain the F1b
+            // single-process death conversion. ScriptOsNative takes the D90 route below;
+            // kernel faults remain a PANIC.
             let cur_thread = proc::current_thread();
             let cur = proc::thread_process(cur_thread);
             if other == 2 || other == 13 || other == 15 {
@@ -429,6 +432,10 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                 puthex(sepc);
                 putstr(", stval=");
                 puthex(stval);
+                if proc::process_abi(cur) == proc::ProcessAbi::ScriptOsNative {
+                    putstr(" — ScriptOsNative fatal, provenance classification\n");
+                    return native_fatal_system_root_dispatch(cur_thread, cur, other as u64);
+                }
                 putstr(" — VU fatal trap, death transition (F1b)\n");
                 death_convert(cur, shared::DeathCause::Fault);
                 return death_switch(cur_thread);
@@ -725,12 +732,36 @@ fn formal_wait_control(
 }
 
 /// `current_execution`：Yield 完整接线（同 trap 返回语义；无其它 Ready
-/// Thread 时立即返回）。ThreadExit/ProcessExitDeclare 经
-/// `lifecycle::dispatch_formal_current_execution` 走 D90 生产路径：接受后
-/// 不返回用户态——freeze 已停止全部 Thread（authority + 生产真值表），
-/// scheduler 切下一 Ready Thread；ready-empty 进入 kernel-owned idle（WFI）。
+/// Thread 时立即返回）。ScriptOsNative 的 ThreadExit/ProcessExitDeclare 在
+/// generic lifecycle dispatcher 之前进入 generation-aware D90 composite；接受后不返回用户态
+/// ——freeze 已停止全部 Thread（authority + 生产真值表），scheduler 切下一 Ready Thread；
+/// ready-empty 进入 kernel-owned idle（WFI）。
 fn formal_current_execution(cur_thread: usize, request: CurrentExecutionRequest) -> usize {
     let cur_process = proc::current_process();
+    // Only an exact kernel-proven BootRoot enters the generation-aware composite. Verified
+    // ordinary Native processes retain the generic formal lifecycle path; provenance drift is a
+    // structured rejection before that path can mutate anything.
+    match request {
+        CurrentExecutionRequest::ThreadExit { status }
+        | CurrentExecutionRequest::ProcessExitDeclare { status, .. }
+            if proc::process_abi(cur_process) == proc::ProcessAbi::ScriptOsNative =>
+        {
+            match proc::classify_current_system_root(cur_process) {
+                Ok(true) => {
+                    return formal_system_root_exit(
+                        cur_thread,
+                        cur_process,
+                        TerminationCause::ExitDeclared,
+                        TerminationActor::ProcessSelf,
+                        status as u64,
+                    )
+                }
+                Ok(false) => {}
+                Err(status) => return formal_failure(cur_thread, status),
+            }
+        }
+        _ => {}
+    }
     let process_ref = proc::process_object_ref(cur_process)
         .expect("live production process generation must be non-zero");
     match dispatch_formal_current_execution(
@@ -787,16 +818,161 @@ fn formal_current_execution(cur_thread: usize, request: CurrentExecutionRequest)
             }
         }
         FormalExecutionResult::BootRootReadyFailedRequested {
-            status: _,
-            mm_stage: _,
-            failure_digest: _,
+            status,
+            mm_stage: None,
+            failure_digest,
         } => {
-            // Ordinary ReadyFailed is already a generation-aware D90 transaction; PM and MM
-            // require still wider cleanup closures. Until the production BootGeneration router
-            // owns those statics, decoding the ABI request must remain side-effect-free.
-            formal_failure(cur_thread, KernelStatus::UnsupportedOperation)
+            let is_root = match proc::classify_current_system_root(cur_process) {
+                Ok(is_root) => is_root,
+                Err(status) => return formal_failure(cur_thread, status),
+            };
+            if !is_root {
+                return formal_failure(cur_thread, KernelStatus::OperationDenied);
+            }
+            match proc::terminate_current_system_root_ready_failed(
+                cur_process,
+                FORMAL_EXIT_OPERATION,
+                status,
+                failure_digest,
+            ) {
+                Ok(commit) => {
+                    let (_, wakes) = commit;
+                    deliver_wait_batch(unsafe { proc::wait_core() }, wakes);
+                    match proc::next_ready_thread(cur_thread) {
+                        Some(next) => {
+                            proc::switch_to_thread(next);
+                            1
+                        }
+                        None => enter_kernel_idle(),
+                    }
+                }
+                Err(status) => formal_failure(cur_thread, status),
+            }
+        }
+        FormalExecutionResult::BootRootReadyFailedRequested {
+            status,
+            mm_stage: Some(stage),
+            failure_digest,
+        } => {
+            let is_root = match proc::classify_current_system_root(cur_process) {
+                Ok(is_root) => is_root,
+                Err(status) => return formal_failure(cur_thread, status),
+            };
+            if !is_root {
+                return formal_failure(cur_thread, KernelStatus::OperationDenied);
+            }
+            // SYSTEM MM pre-Ready reports are non-terminal diagnostics owned by the Armed
+            // handoff/materializer composite. The wrapper derives the unique handoff and clock
+            // epoch; this path never mutates lifecycle/generation readiness or wakes waiters.
+            match proc::record_current_mm_initialization_failure(
+                cur_process,
+                stage,
+                status,
+                failure_digest,
+            ) {
+                Ok(()) => formal_return(cur_thread, [KernelStatus::Success as u64, 0, 0, 0]),
+                Err(status) => formal_failure(cur_thread, status),
+            }
         }
         FormalExecutionResult::Failed(status) => formal_failure(cur_thread, status),
+    }
+}
+
+fn formal_system_root_exit(
+    cur_thread: usize,
+    cur_process: usize,
+    cause: TerminationCause,
+    actor: TerminationActor,
+    status: u64,
+) -> usize {
+    let result = proc::terminate_current_system_root(
+        cur_process,
+        FORMAL_EXIT_OPERATION,
+        cause,
+        actor,
+        status,
+    );
+    match result {
+        Ok((_, wakes)) => {
+            deliver_wait_batch(unsafe { proc::wait_core() }, wakes);
+            switch_after_system_root_exit(cur_thread)
+        }
+        Err(status) => formal_failure(cur_thread, status),
+    }
+}
+
+fn native_fatal_system_root_dispatch(cur_thread: usize, cur_process: usize, status: u64) -> usize {
+    match proc::classify_current_system_root(cur_process) {
+        Ok(true) => native_fatal_system_root_exit(
+            cur_thread,
+            cur_process,
+            TerminationCause::Fault,
+            TerminationActor::Kernel,
+            status,
+        ),
+        Ok(false) => native_non_root_fatal(cur_process, status),
+        Err(status) => native_fatal_classification_failure(cur_process, status),
+    }
+}
+
+fn native_non_root_fatal(cur_process: usize, status: u64) -> usize {
+    putstr("[sos-kernel] PANIC: ScriptOsNative non-BootRoot fatal, pid ");
+    putdec(cur_process);
+    putstr(", status=");
+    puthex(status as usize);
+    putstr(" — production D90 route unavailable; halting\n");
+    crate::mmu::diag_dump();
+    halt();
+}
+
+fn native_fatal_classification_failure(cur_process: usize, status: KernelStatus) -> usize {
+    putstr("[sos-kernel] PANIC: ScriptOsNative fatal provenance rejected, pid ");
+    putdec(cur_process);
+    putstr(", status=");
+    puthex(status as usize);
+    putstr(" — halting\n");
+    crate::mmu::diag_dump();
+    halt();
+}
+
+/// Fatal Native exceptions cannot be turned into a recoverable ABI error: doing so would resume
+/// the faulting instruction. A rejected generation transaction therefore stops the kernel after
+/// leaving a visible diagnostic, while a successful one switches away from the frozen root.
+fn native_fatal_system_root_exit(
+    cur_thread: usize,
+    cur_process: usize,
+    cause: TerminationCause,
+    actor: TerminationActor,
+    status: u64,
+) -> usize {
+    match proc::terminate_current_system_root(
+        cur_process,
+        FORMAL_EXIT_OPERATION,
+        cause,
+        actor,
+        status,
+    ) {
+        Ok((_, wakes)) => {
+            deliver_wait_batch(unsafe { proc::wait_core() }, wakes);
+            switch_after_system_root_exit(cur_thread)
+        }
+        Err(status) => {
+            putstr("[sos-kernel] PANIC: Native fatal D90 rejected, status=");
+            puthex(status as usize);
+            putstr(" — halting\n");
+            crate::mmu::diag_dump();
+            halt();
+        }
+    }
+}
+
+fn switch_after_system_root_exit(cur_thread: usize) -> usize {
+    match proc::next_ready_thread(cur_thread) {
+        Some(next) => {
+            proc::switch_to_thread(next);
+            1
+        }
+        None => enter_kernel_idle(),
     }
 }
 

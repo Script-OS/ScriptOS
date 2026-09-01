@@ -24,26 +24,35 @@ use crate::{
         BootGenerationBlueprint, BootGenerationMaterializationSource, BootGenerationRequirements,
         BootInitialHandleGrantApproval, BootRootBlueprint, BootRootMaterializationSource,
     },
+    boot_materializer::{
+        BootMaterializerError, BootMaterializerRollbackReceipt, BootPublishedRollbackOutcome,
+        BootResidentGateway, BootRootMaterializer,
+    },
     boot_memory_handoff::{
         BootMemoryHandoffArmedFact, BootMemoryHandoffCommitFact, PreparedBootMemoryHandoffCommit,
     },
     boot_private_handoff::{
         BootInventoryBoundReceipt, BootInventoryFailedReceipt, BootInventoryFrozenReceipt,
     },
-    capability::{HandleTableSnapshotId, ObjectRef, TransferRequest},
+    capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef, TransferRequest},
+    fault::{FaultDispatchAuthority, ResidentPageAuthority, UnpublishedViewLease},
     invocation::{InvocationPolicyAuthorization, InvocationRequest},
     invocation_policy::InvocationPolicyRegistry,
     ipc_core::{InterfacePolicyAccess, InvocationCallKind},
     lifecycle::{
-        AddressSpaceId, BootGenerationId, BoundExecutionContext, ExecutionSubject, LifecycleEpoch,
-        PermitIssuer, PreparedBootRootReady, RootRoleId, StartFact, TerminationFact,
+        AddressSpaceClosureFact, AddressSpaceClosureKind, AddressSpaceClosureOutcome,
+        AddressSpaceId, BootGenerationId, BootRootLaunchDraft, BoundExecutionContext,
+        CompletionRecord, ExecutionSubject, ExitOperationId, InitialPagerMode, LifecycleEpoch,
+        PermitIssuer, PreparedBootRootReady, ProcessHandleTableAccess, ProcessPublicationAccess,
+        RootRoleId, StartCommitAuthority, StartFact, TerminationCause, TerminationFact,
+        MAX_LAYOUT_MAPPINGS,
     },
     memory_control::{ActiveMemoryControlFact, PreparedMemoryControlActivation},
-    wait::{WaitCore, WaitSourceId, WakeBatch},
+    wait::{PreparedReadinessBatch, WaitCore, WaitEvent, WaitSourceId, WakeBatch},
 };
 use shared::kernel_abi::KERNEL_ABI_REVISION;
 
-const ROOT_INPUT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootInput v5\0";
+const ROOT_INPUT_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootInput v6\0";
 const RESIDENT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootResidentRootSet v3\0";
 const PM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootPmHandoff v1\0";
 const MM_HANDOFF_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootMmHandoffCommit v3\0";
@@ -63,6 +72,12 @@ pub enum BootGenerationPhase {
     Empty,
     BlueprintDerived,
     InventoryBound,
+    /// All initial view leases have moved from the materializer into this ledger. The leases are
+    /// retained here for prepublication rollback; capacity and root receipts are still absent.
+    RootViewsUnpublished,
+    /// All initial view leases have been consumed by unpublished rollback. The materializer is
+    /// finishing its bounded capacity/scrub tail before the generation can return to inventory.
+    RootViewsRollbackPending,
     CapacityReserved,
     /// Every per-root receipt is present, but no joint resident receipt exists yet.
     RootReceiptsComplete,
@@ -73,6 +88,24 @@ pub enum BootGenerationPhase {
     PmHandoffSealed,
     Active,
     Unhealthy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RootViewLeaseAdoptionIdentity {
+    pub(crate) address_space: AddressSpaceId,
+    pub(crate) pager_mode: InitialPagerMode,
+    pub(crate) digest: [u8; 32],
+    pub(crate) count: u32,
+}
+
+/// Effect-free admission for the one-way materializer -> ledger lease handoff. This plan carries
+/// identities only; the move-only leases remain in the caller until the infallible commit.
+#[must_use = "a root-view adoption plan must be committed immediately"]
+pub(crate) struct PreparedRootViewLeaseAdoption {
+    generation: BootGenerationId,
+    root_count: usize,
+    transition_sequence: u64,
+    identities: [Option<RootViewLeaseAdoptionIdentity>; MAX_BOOT_ROOTS],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -671,7 +704,7 @@ impl<T, const THREADS: usize> BootGenerationWaitCommit<T, THREADS> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BootRootStartPlan {
     generation: BootGenerationId,
     transition_sequence: u64,
@@ -690,16 +723,62 @@ pub(crate) struct BootRootStartPlan {
     permit_wait_source: Option<WaitSourceId>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RetainedUnpublishedRootIdentity {
+    generation: BootGenerationId,
+    root_index: u32,
+    role: RootRoleId,
+    process: ObjectRef,
+    address_space: AddressSpaceId,
+    lifecycle_epoch: LifecycleEpoch,
+    exit: ExitOperationId,
+    initial_layout_seal_digest: [u8; 32],
+    context: BoundExecutionContext,
+    adopted_view: RootViewLeaseAdoptionIdentity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BootPermitReadinessPublish {
     source: WaitSourceId,
     readiness: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RootViewLeaseAccess {
+    ActiveOnly,
+    TerminalCleanup,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BootPermitReadinessPlan {
     transition_sequence: u64,
     publishes: [Option<BootPermitReadinessPublish>; MAX_BOOT_ROOTS],
+}
+
+/// Ordinary Ready's joint ledger/wait preview.  The wait preview is shadow-state evidence, not
+/// a terminal-result token; only its exact move-only value may cross the single mutation gate.
+#[must_use = "ordinary Ready must consume its complete ledger/wait preview"]
+pub(crate) struct PreparedBootRootReadyWait<const THREADS: usize> {
+    receipt: BootRootReadyReceipt,
+    transition_sequence: u64,
+    readiness: BootPermitReadinessPlan,
+    waits: PreparedReadinessBatch<THREADS, MAX_BOOT_ROOTS>,
+}
+
+impl<const THREADS: usize> PreparedBootRootReadyWait<THREADS> {
+    pub(crate) fn wakes(&self) -> &WakeBatch<THREADS> {
+        self.waits.wakes()
+    }
+
+    pub(crate) fn readiness_entries(
+        &self,
+    ) -> impl Iterator<Item = crate::wait::ReadinessPreviewWake> + '_ {
+        self.waits.entries()
+    }
+
+    pub(crate) fn wait_preview(&self) -> &PreparedReadinessBatch<THREADS, MAX_BOOT_ROOTS> {
+        &self.waits
+    }
 }
 
 impl BootPermitReadinessPlan {
@@ -708,6 +787,43 @@ impl BootPermitReadinessPlan {
             transition_sequence,
             publishes: [None; MAX_BOOT_ROOTS],
         }
+    }
+
+    fn publish_wait_events(self) -> ([WaitEvent; MAX_BOOT_ROOTS], usize) {
+        let mut events = [WaitEvent::DestroySource {
+            source: WaitSourceId {
+                slot: u32::MAX,
+                generation: 0,
+            },
+        }; MAX_BOOT_ROOTS];
+        let mut count = 0;
+        for publish in self.publishes.into_iter().flatten() {
+            events[count] = WaitEvent::PublishReadiness {
+                source: publish.source,
+                readiness: publish.readiness,
+                terminal: publish.readiness == START_PERMIT_READY_TERMINAL,
+            };
+            count += 1;
+        }
+        (events, count)
+    }
+
+    fn terminal_observation_events(self) -> ([WaitEvent; MAX_BOOT_ROOTS], usize) {
+        let mut events = [WaitEvent::DestroySource {
+            source: WaitSourceId {
+                slot: u32::MAX,
+                generation: 0,
+            },
+        }; MAX_BOOT_ROOTS];
+        let mut count = 0;
+        for publish in self.publishes.into_iter().flatten() {
+            events[count] = WaitEvent::ObserveTerminalSnapshot {
+                source: publish.source,
+                readiness: publish.readiness,
+            };
+            count += 1;
+        }
+        (events, count)
     }
 }
 
@@ -718,6 +834,34 @@ pub(crate) struct PreparedBootPmStart {
     handoff: BootPmHandoffReceipt,
     root_start: BootRootStartPlan,
     failure_readiness: BootPermitReadinessPlan,
+}
+
+/// Effect-free admission for PM StartCommit.  It deliberately does not create any WaitSource;
+/// the materializer consumes this token only after every lifecycle/endpoint/facet failure path has
+/// been prepared.  The late-arm step then turns it into [`PreparedBootPmStart`] in one final
+/// wait-core/ledger mutation.
+#[must_use = "PM start admission must be consumed by the late wait-facet arm"]
+pub(crate) struct PreparedBootPmStartAdmission {
+    generation: BootGenerationId,
+    transition_sequence: u64,
+    arm_transition_sequence: u64,
+    root_transition_sequence: u64,
+    handoff: BootPmHandoffReceipt,
+    root_start: BootRootStartPlan,
+}
+
+/// Bounded handoff for the one recovery step after PM StartCommit failed.  It proves that PM is
+/// already terminal while every non-PM root still owns its unpublished lease and boot wait facet.
+/// The normalizer consumes this token only after typed initial-handle cleanup has been preflighted;
+/// it does not perform D130 detach/fault/StartFailed work.
+#[must_use = "PM start-failure normalization must consume its exact ledger witness"]
+pub(crate) struct PreparedPmStartFailedNormalization {
+    generation: BootGenerationId,
+    transition_sequence: u64,
+    pm_root_index: u32,
+    root_count: u32,
+    roots: [Option<BootRootStartPlan>; MAX_BOOT_ROOTS],
+    wait_sources: [Option<WaitSourceId>; MAX_BOOT_ROOTS],
 }
 
 /// A non-PM admission plan fixes both legal outcomes before lifecycle publication: success
@@ -765,16 +909,81 @@ enum BootRootTerminationKind {
     ReadyFailed(BootRootReadyFailureReceipt),
 }
 
-/// Generation-aware D90 admission for one already-started non-PM root. Terminal readiness is
-/// present only when this termination is the Active generation's first failure; later roots keep
-/// the original unhealthy cause while still appending their exact per-root facts. Ready failure
-/// carries the typed gate receipt and is therefore not interchangeable with ordinary root loss.
+enum BootRootTerminationDisposition {
+    FreshFirstCause {
+        terminal_readiness: BootPermitReadinessPlan,
+    },
+    FreshUnhealthy {
+        terminal_readiness: BootPermitReadinessPlan,
+    },
+    Replay {
+        termination: TerminationFact,
+        terminal_readiness: BootPermitReadinessPlan,
+    },
+}
+
+/// Generation-aware D90 admission for one already-started non-PM root. The Active generation's
+/// first failure publishes terminal readiness; later fresh deaths and exact replays observe the
+/// retained terminal snapshot without repairing it. Later roots keep the original unhealthy cause
+/// while still appending their exact per-root facts. Ready failure carries the typed gate receipt
+/// and is therefore not interchangeable with ordinary root loss.
 #[must_use = "a prepared boot root termination must commit with the exact D90 termination fact"]
 pub(crate) struct PreparedBootRootTermination {
     transition_sequence: u64,
     root: BootRootStartPlan,
     kind: BootRootTerminationKind,
-    terminal_readiness: Option<BootPermitReadinessPlan>,
+    disposition: BootRootTerminationDisposition,
+}
+
+#[must_use = "a prepared root termination wait batch must be committed"]
+pub(crate) struct PreparedBootRootTerminationWithWait<const THREADS: usize> {
+    state: PreparedBootRootTermination,
+    waits: PreparedReadinessBatch<THREADS, MAX_BOOT_ROOTS>,
+}
+
+impl PreparedBootRootTermination {
+    pub(crate) fn assert_unconsumed(&self, ledger: &BootGenerationLedger) {
+        assert_ne!(self.transition_sequence, 0);
+        assert_eq!(self.transition_sequence, ledger.transition_sequence);
+    }
+
+    pub(crate) const fn root(&self) -> BootRootStartPlan {
+        self.root
+    }
+
+    pub(crate) const fn transition_sequence(&self) -> u64 {
+        self.transition_sequence
+    }
+
+    pub(crate) const fn replay_termination(&self) -> Option<TerminationFact> {
+        match &self.disposition {
+            BootRootTerminationDisposition::FreshFirstCause { .. }
+            | BootRootTerminationDisposition::FreshUnhealthy { .. } => None,
+            BootRootTerminationDisposition::Replay { termination, .. } => Some(*termination),
+        }
+    }
+
+    pub(crate) fn readiness_events(&self) -> ([WaitEvent; MAX_BOOT_ROOTS], usize) {
+        match &self.disposition {
+            BootRootTerminationDisposition::FreshFirstCause { terminal_readiness } => {
+                terminal_readiness.publish_wait_events()
+            }
+            BootRootTerminationDisposition::FreshUnhealthy { terminal_readiness }
+            | BootRootTerminationDisposition::Replay {
+                terminal_readiness, ..
+            } => terminal_readiness.terminal_observation_events(),
+        }
+    }
+}
+
+impl<const THREADS: usize> PreparedBootRootTerminationWithWait<THREADS> {
+    pub(crate) const fn root(&self) -> BootRootStartPlan {
+        self.state.root()
+    }
+
+    pub(crate) const fn replay_termination(&self) -> Option<TerminationFact> {
+        self.state.replay_termination()
+    }
 }
 
 /// Armed handoff、MM private import 与 generation Ready 的短生命 joint plan。
@@ -788,6 +997,18 @@ pub(crate) struct PreparedBootMmReady {
     memory_control_fact: ActiveMemoryControlFact,
     memory_control_digest: [u8; 32],
     readiness: BootPermitReadinessPlan,
+}
+
+#[must_use = "published root-closure preflight must be consumed by the same runtime gate"]
+pub(crate) enum PreparedPublishedRootClosure {
+    OrdinaryProcess,
+    BootRoot {
+        root_index: usize,
+        termination: TerminationFact,
+        lifecycle_epoch: LifecycleEpoch,
+        address_space: AddressSpaceId,
+        initial_layout_seal_digest: [u8; 32],
+    },
 }
 
 impl BootRootStartPlan {
@@ -842,11 +1063,72 @@ impl BootRootStartPlan {
     pub(crate) const fn initial_handle_table(self) -> HandleTableSnapshotId {
         self.expected_initial_handle_table
     }
+
+    pub(crate) const fn permit_wait_source(self) -> Option<WaitSourceId> {
+        self.permit_wait_source
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn boot_root_start_plan_for_test(
+    generation: BootGenerationId,
+    transition_sequence: u64,
+    root_index: u32,
+    process: ObjectRef,
+    thread: ObjectRef,
+    permit: ObjectRef,
+    role: RootRoleId,
+    address_space: AddressSpaceId,
+    launch_authority: ObjectRef,
+    launch_operation: crate::lifecycle::LaunchOperationId,
+    context: BoundExecutionContext,
+    lifecycle_epoch: LifecycleEpoch,
+    initial_layout_seal_digest: [u8; 32],
+    initial_handle_table: HandleTableSnapshotId,
+    permit_wait_source: Option<WaitSourceId>,
+) -> BootRootStartPlan {
+    BootRootStartPlan {
+        generation,
+        transition_sequence,
+        root_index,
+        expected_process: process,
+        expected_thread: thread,
+        expected_permit: permit,
+        expected_role: role,
+        expected_address_space: address_space,
+        expected_launch_authority: launch_authority,
+        expected_launch_operation: launch_operation,
+        expected_context: context,
+        expected_lifecycle_epoch: lifecycle_epoch,
+        expected_initial_layout_seal_digest: initial_layout_seal_digest,
+        expected_initial_handle_table: initial_handle_table,
+        permit_wait_source,
+    }
 }
 
 impl PreparedBootPmStart {
     pub(crate) const fn root_start(&self) -> BootRootStartPlan {
         self.root_start
+    }
+}
+
+impl PreparedBootPmStartAdmission {
+    pub(crate) const fn root_start(&self) -> BootRootStartPlan {
+        self.root_start
+    }
+}
+
+impl PreparedPmStartFailedNormalization {
+    pub(crate) const fn pm_root(&self) -> BootRootStartPlan {
+        self.roots[self.pm_root_index as usize].expect("PM normalization token contains PM root")
+    }
+
+    pub(crate) const fn root(&self, root_index: usize) -> Option<BootRootStartPlan> {
+        if root_index >= MAX_BOOT_ROOTS {
+            None
+        } else {
+            self.roots[root_index]
+        }
     }
 }
 
@@ -869,12 +1151,6 @@ impl PreparedBootPmTermination {
 
     pub(crate) const fn unstarted_roots(&self) -> &[Option<BootRootStartPlan>; MAX_BOOT_ROOTS] {
         &self.unstarted_roots
-    }
-}
-
-impl PreparedBootRootTermination {
-    pub(crate) const fn root(&self) -> BootRootStartPlan {
-        self.root
     }
 }
 
@@ -971,6 +1247,10 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
         self.ledger.boot_clock_epoch()
     }
 
+    pub(crate) const fn phase(&self) -> BootGenerationPhase {
+        self.ledger.phase()
+    }
+
     #[cfg(test)]
     pub fn record_capacity_reserved(
         &mut self,
@@ -985,6 +1265,43 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
         receipt: BootRootMaterializationReceipt,
     ) -> Result<(), BootGenerationLedgerError> {
         self.ledger.record_root_materialized(receipt)
+    }
+
+    /// Adopt the complete canonical staged-view prefix before any resident attachment or PTE is
+    /// published. Ledger and fault checks are effect-free; only after both pass are all tokens
+    /// consumed and the resulting leases moved into the ledger in one infallible transition.
+    pub(crate) fn preflight_root_view_lease_adoption(
+        &self,
+        identities: [Option<RootViewLeaseAdoptionIdentity>; MAX_BOOT_ROOTS],
+    ) -> Result<PreparedRootViewLeaseAdoption, BootGenerationLedgerError> {
+        self.ledger
+            .preflight_root_view_lease_adoption(self.generation, identities)
+    }
+
+    pub(crate) fn commit_root_view_lease_adoption(
+        &mut self,
+        prepared: PreparedRootViewLeaseAdoption,
+        leases: [Option<UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>>; MAX_BOOT_ROOTS],
+    ) {
+        self.ledger
+            .commit_root_view_lease_adoption(prepared, leases);
+    }
+
+    /// Narrow pre-Frozen projection used only by the materializer rollback preflight while this
+    /// transaction still owns the ledger borrow.
+    pub(crate) fn preflight_materializer_root_view_lease(
+        &self,
+        root_index: usize,
+        generation: BootGenerationId,
+        role: RootRoleId,
+        address_space: AddressSpaceId,
+    ) -> Result<&UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>, BootGenerationLedgerError> {
+        self.ledger.preflight_materializer_root_view_lease(
+            root_index,
+            generation,
+            role,
+            address_space,
+        )
     }
 
     /// Atomically publish one already-verified materializer journal into the generation ledger.
@@ -1002,15 +1319,193 @@ impl<'source> BootGenerationMaterialization<'source, '_> {
                 Err(BootGenerationLedgerError::InvalidRootReceipt)
             };
         }
-        let source = self
-            .source
-            .as_ref()
-            .ok_or(BootGenerationLedgerError::WrongSourceLease)?;
+        let source = match self.source.as_ref() {
+            Some(source) => source,
+            None => return Err(BootGenerationLedgerError::WrongSourceLease),
+        };
         let receipt =
-            self.ledger
-                .commit_verified_resident_set(self.generation, source, capacity, roots)?;
+            match self
+                .ledger
+                .commit_verified_resident_set(self.generation, source, capacity, roots)
+            {
+                Ok(receipt) => receipt,
+                Err(error) => return Err(error),
+            };
         self.source = None;
         Ok(receipt)
+    }
+
+    pub(crate) fn rollback_published_pages<
+        G: BootResidentGateway,
+        O: ObjectAccess,
+        const OBJECTS: usize,
+        const PAGES: usize,
+        const IMPORT_PAGES: usize,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+    >(
+        &mut self,
+        materializer: &mut BootRootMaterializer<OBJECTS, PAGES, IMPORT_PAGES>,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+        gateway: &mut G,
+        objects: &mut O,
+        waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    ) -> Result<BootPublishedRollbackOutcome, BootMaterializerError> {
+        materializer.rollback_published_pages(
+            Some(self.ledger),
+            lifecycle,
+            fault,
+            gateway,
+            objects,
+            waits,
+            resident,
+        )
+    }
+
+    /// Bounded variant for the production coordinator. The transaction remains live across
+    /// provider failures, so its protected source borrow and the exact ledger generation cannot
+    /// be detached from the resumable materializer journal.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn rollback_published_pages_step<
+        G: BootResidentGateway,
+        O: ObjectAccess,
+        const OBJECTS: usize,
+        const PAGES: usize,
+        const IMPORT_PAGES: usize,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+    >(
+        &mut self,
+        materializer: &mut BootRootMaterializer<OBJECTS, PAGES, IMPORT_PAGES>,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+        gateway: &mut G,
+        objects: &mut O,
+        waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    ) -> Result<BootPublishedRollbackOutcome, BootMaterializerError> {
+        materializer.rollback_published_pages_step(
+            Some(self.ledger),
+            lifecycle,
+            fault,
+            gateway,
+            objects,
+            waits,
+            resident,
+            1,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn root_address_space_closure_fact(
+        &self,
+        root_index: usize,
+    ) -> Result<Option<AddressSpaceClosureFact>, BootGenerationLedgerError> {
+        self.ledger.root_address_space_closure_fact(root_index)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn root_completion_record(
+        &self,
+        root_index: usize,
+    ) -> Result<Option<CompletionRecord>, BootGenerationLedgerError> {
+        self.ledger.root_completion_record(root_index)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn root_completion_acknowledged(
+        &self,
+        root_index: usize,
+    ) -> Result<bool, BootGenerationLedgerError> {
+        self.ledger.root_completion_acknowledged(root_index)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_root_views_rollback_completion(
+        &mut self,
+        root_index: usize,
+        draft: &BootRootLaunchDraft,
+        initial_layout_seal_digest: [u8; 32],
+        completion: CompletionRecord,
+    ) -> Result<(), BootGenerationLedgerError> {
+        self.ledger.record_root_views_rollback_completion(
+            root_index,
+            draft,
+            initial_layout_seal_digest,
+            completion,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn acknowledge_unpublished_root_completion(
+        &mut self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<(), BootGenerationLedgerError> {
+        self.ledger
+            .acknowledge_unpublished_root_completion(process, exit)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_unpublished_root_attempt_facts_for_test(
+        &mut self,
+        root_index: usize,
+        termination: TerminationFact,
+        closure: AddressSpaceClosureFact,
+    ) -> Result<(), BootGenerationLedgerError> {
+        self.ledger
+            .force_unpublished_root_attempt_facts_for_test(root_index, termination, closure)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_unpublished_root_attempt_facts_for_test(
+        &mut self,
+        root_index: usize,
+    ) -> Result<(), BootGenerationLedgerError> {
+        self.ledger
+            .clear_unpublished_root_attempt_facts_for_test(root_index)
     }
 
     /// Close the complete resident root set. On success the source borrow is consumed; dropping
@@ -1050,6 +1545,10 @@ pub struct BootGenerationLedger {
     inventory_bound: Option<BootInventoryBoundReceipt>,
     capacity: Option<BootCapacityReservationReceipt>,
     roots: [Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS],
+    /// The sole owner of unpublished BootWired initial-view rollback/publish leases after the
+    /// materializer retires. A lease is move-only and never reconstructed from a receipt/digest.
+    root_view_leases: [Option<UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>>; MAX_BOOT_ROOTS],
+    root_view_identities: [Option<RootViewLeaseAdoptionIdentity>; MAX_BOOT_ROOTS],
     resident_receipt: Option<BootResidentMaterializationReceipt>,
     inventory_frozen: Option<BootInventoryFrozenReceipt>,
     device_operations_issued: bool,
@@ -1071,6 +1570,10 @@ pub struct BootGenerationLedger {
     start_permit_wait_sources: [Option<WaitSourceId>; MAX_BOOT_ROOTS],
     unhealthy: Option<(u32, BootGenerationUnhealthyReason)>,
     root_termination_facts: [Option<TerminationFact>; MAX_BOOT_ROOTS],
+    root_address_space_closure_facts: [Option<AddressSpaceClosureFact>; MAX_BOOT_ROOTS],
+    retained_unpublished_root_identities: [Option<RetainedUnpublishedRootIdentity>; MAX_BOOT_ROOTS],
+    root_completion_records: [Option<CompletionRecord>; MAX_BOOT_ROOTS],
+    root_completion_acknowledged: [bool; MAX_BOOT_ROOTS],
     ready_failure_facts: [Option<BootRootReadyFailureReceipt>; MAX_BOOT_ROOTS],
     last_rollback_receipt: Option<BootGenerationRollbackReceipt>,
 }
@@ -1090,6 +1593,8 @@ impl BootGenerationLedger {
             inventory_bound: None,
             capacity: None,
             roots: [None; MAX_BOOT_ROOTS],
+            root_view_leases: [const { None }; MAX_BOOT_ROOTS],
+            root_view_identities: [None; MAX_BOOT_ROOTS],
             resident_receipt: None,
             inventory_frozen: None,
             device_operations_issued: false,
@@ -1109,6 +1614,10 @@ impl BootGenerationLedger {
             start_permit_wait_sources: [None; MAX_BOOT_ROOTS],
             unhealthy: None,
             root_termination_facts: [None; MAX_BOOT_ROOTS],
+            root_address_space_closure_facts: [None; MAX_BOOT_ROOTS],
+            retained_unpublished_root_identities: [None; MAX_BOOT_ROOTS],
+            root_completion_records: [None; MAX_BOOT_ROOTS],
+            root_completion_acknowledged: [false; MAX_BOOT_ROOTS],
             ready_failure_facts: [None; MAX_BOOT_ROOTS],
             last_rollback_receipt: None,
         }
@@ -1136,6 +1645,9 @@ impl BootGenerationLedger {
             core::ptr::addr_of_mut!((*this).inventory_bound).write(None);
             core::ptr::addr_of_mut!((*this).capacity).write(None);
             core::ptr::addr_of_mut!((*this).roots).write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).root_view_leases)
+                .write([const { None }; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).root_view_identities).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).resident_receipt).write(None);
             core::ptr::addr_of_mut!((*this).inventory_frozen).write(None);
             core::ptr::addr_of_mut!((*this).device_operations_issued).write(false);
@@ -1157,6 +1669,13 @@ impl BootGenerationLedger {
                 .write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).unhealthy).write(None);
             core::ptr::addr_of_mut!((*this).root_termination_facts).write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).root_address_space_closure_facts)
+                .write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).retained_unpublished_root_identities)
+                .write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).root_completion_records).write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).root_completion_acknowledged)
+                .write([false; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).ready_failure_facts).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).last_rollback_receipt).write(None);
         }
@@ -1272,7 +1791,8 @@ impl BootGenerationLedger {
         &self,
         start: StartFact,
     ) -> Result<(BootRootBlueprint, BootRootMaterializationReceipt), KernelStatus> {
-        self.active_started_root_runtime_facts_inner(start, true)
+        let generation = self.active_runtime_generation()?;
+        self.started_root_runtime_facts_inner(start, generation, true)
     }
 
     /// Resolve any current started root, including an already-Ready Endpoint provider. This is
@@ -1282,23 +1802,89 @@ impl BootGenerationLedger {
         &self,
         start: StartFact,
     ) -> Result<(BootRootBlueprint, BootRootMaterializationReceipt), KernelStatus> {
-        self.active_started_root_runtime_facts_inner(start, false)
+        let generation = self.active_runtime_generation()?;
+        self.started_root_runtime_facts_inner(start, generation, false)
     }
 
-    fn active_started_root_runtime_facts_inner(
+    /// Resolve an exact started BootRoot for a terminal-only route. Unlike the ordinary runtime
+    /// views this admits an already-Unhealthy generation, while retaining the same full identity
+    /// and absent-termination checks in the shared helper below.
+    pub(crate) fn terminal_started_root_runtime_facts(
         &self,
         start: StartFact,
+    ) -> Result<(BootRootBlueprint, BootRootMaterializationReceipt), KernelStatus> {
+        if !matches!(
+            self.phase,
+            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
+        ) {
+            return Err(KernelStatus::WrongState);
+        }
+        let generation = self.generation.ok_or(KernelStatus::WrongState)?;
+        if self.policy_generation != Some(generation) {
+            return Err(KernelStatus::StalePermit);
+        }
+        // Terminal provenance may admit an already-Unhealthy generation, but it must never
+        // trust the phase/first-cause summary without rechecking the complete published topology.
+        // Keep the ledger error private to this helper's implementation and fail closed at the
+        // kernel-status boundary if any published root/source/termination projection is torn.
+        self.validate_published_health_consistency()
+            .map_err(|_| KernelStatus::StalePermit)?;
+        let _ = self.blueprint.ok_or(KernelStatus::StalePermit)?;
+        self.started_root_runtime_facts_inner(start, generation, false)
+    }
+
+    pub(crate) fn validate_terminal_started_root_runtime_facts(
+        &self,
+        start: &StartFact,
+    ) -> Result<(), KernelStatus> {
+        if !matches!(
+            self.phase,
+            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
+        ) {
+            return Err(KernelStatus::WrongState);
+        }
+        let generation = self.generation.ok_or(KernelStatus::WrongState)?;
+        if self.policy_generation != Some(generation) {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.validate_published_health_consistency()
+            .map_err(|_| KernelStatus::StalePermit)?;
+        self.validate_started_root_runtime_facts_inner(start, generation, false)
+            .map(|_| ())
+    }
+
+    fn started_root_runtime_facts_inner(
+        &self,
+        start: StartFact,
+        generation: BootGenerationId,
         require_pre_ready: bool,
     ) -> Result<(BootRootBlueprint, BootRootMaterializationReceipt), KernelStatus> {
-        let generation = self.active_runtime_generation()?;
+        let root_index =
+            self.validate_started_root_runtime_facts_inner(&start, generation, require_pre_ready)?;
         let blueprint = self.blueprint.ok_or(KernelStatus::StalePermit)?;
+        let root_blueprint = blueprint
+            .root(root_index)
+            .ok_or(KernelStatus::StalePermit)?;
+        let root = self.roots[root_index].ok_or(KernelStatus::StalePermit)?;
+        Ok((root_blueprint, root))
+    }
+
+    fn validate_started_root_runtime_facts_inner(
+        &self,
+        start: &StartFact,
+        generation: BootGenerationId,
+        require_pre_ready: bool,
+    ) -> Result<usize, KernelStatus> {
+        let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
         let root_index = self
             .roots
             .iter()
             .take(blueprint.root_count as usize)
             .position(|root| root.is_some_and(|root| root.process == start.process))
             .ok_or(KernelStatus::OperationDenied)?;
-        let root = self.roots[root_index].ok_or(KernelStatus::StalePermit)?;
+        let root = self.roots[root_index]
+            .as_ref()
+            .ok_or(KernelStatus::StalePermit)?;
         let root_blueprint = blueprint
             .root(root_index)
             .ok_or(KernelStatus::StalePermit)?;
@@ -1324,7 +1910,7 @@ impl BootGenerationLedger {
         {
             return Err(KernelStatus::StalePermit);
         }
-        Ok((root_blueprint, root))
+        Ok(root_index)
     }
 
     pub fn begin<'source>(
@@ -1482,9 +2068,218 @@ impl BootGenerationLedger {
         Ok(())
     }
 
+    fn preflight_root_view_lease_adoption(
+        &self,
+        generation: BootGenerationId,
+        identities: [Option<RootViewLeaseAdoptionIdentity>; MAX_BOOT_ROOTS],
+    ) -> Result<PreparedRootViewLeaseAdoption, BootGenerationLedgerError> {
+        if self.phase != BootGenerationPhase::InventoryBound
+            || self.generation != Some(generation)
+            || self.source_lease.is_none()
+            || self.blueprint.is_none()
+            || self.root_view_leases.iter().any(Option::is_some)
+        {
+            return Err(BootGenerationLedgerError::WrongPhase);
+        }
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let root_count = blueprint.root_count as usize;
+        if root_count == 0 || root_count > MAX_BOOT_ROOTS {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        for (index, identity) in identities.iter().enumerate() {
+            let Some(identity) = identity else {
+                if index < root_count {
+                    return Err(BootGenerationLedgerError::InvalidRootReceipt);
+                }
+                continue;
+            };
+            if index >= root_count
+                || identity.address_space.generation == 0
+                || identity.digest == [0; 32]
+                || identity.count == 0
+                || identity.count as usize > MAX_LAYOUT_MAPPINGS
+                || identity.pager_mode
+                    != (InitialPagerMode::BootWired {
+                        generation,
+                        role: blueprint
+                            .root(index)
+                            .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?
+                            .role,
+                    })
+                || identities[..index]
+                    .iter()
+                    .flatten()
+                    .any(|previous| previous.address_space == identity.address_space)
+            {
+                return Err(BootGenerationLedgerError::InvalidRootReceipt);
+            }
+        }
+        Ok(PreparedRootViewLeaseAdoption {
+            generation,
+            root_count,
+            transition_sequence: self.transition_sequence,
+            identities,
+        })
+    }
+
+    /// Infallibly commit the already-preflighted materializer -> ledger lease adoption. Every
+    /// identity is rechecked before the first ledger mutation; a mismatch is kernel fail-stop.
+    fn commit_root_view_lease_adoption(
+        &mut self,
+        prepared: PreparedRootViewLeaseAdoption,
+        mut leases: [Option<UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>>; MAX_BOOT_ROOTS],
+    ) {
+        assert_eq!(self.phase, BootGenerationPhase::InventoryBound);
+        assert_eq!(self.generation, Some(prepared.generation));
+        assert_eq!(self.transition_sequence, prepared.transition_sequence);
+        assert!(self.root_view_leases.iter().all(Option::is_none));
+        assert!(leases[prepared.root_count..].iter().all(Option::is_none));
+        for (index, identity) in prepared.identities.iter().enumerate() {
+            let Some(identity) = identity else {
+                assert!(index >= prepared.root_count);
+                continue;
+            };
+            let lease = leases[index]
+                .as_ref()
+                .expect("root-view adoption must provide every exact lease");
+            assert_eq!(lease.address_space(), identity.address_space);
+            assert_eq!(lease.pager_mode(), identity.pager_mode);
+            assert_eq!(lease.digest(), identity.digest);
+            assert_eq!(lease.count(), identity.count);
+        }
+        for (index, lease) in leases.iter_mut().enumerate().take(prepared.root_count) {
+            self.root_view_identities[index] = Some(
+                prepared.identities[index]
+                    .expect("root-view adoption preflight fixed every canonical identity"),
+            );
+            self.root_view_leases[index] = Some(
+                lease
+                    .take()
+                    .expect("root-view adoption preflight fixed every lease"),
+            );
+        }
+        self.phase = BootGenerationPhase::RootViewsUnpublished;
+        self.bump_transition();
+    }
+
+    pub(crate) fn preflight_materializer_root_view_lease(
+        &self,
+        root_index: usize,
+        generation: BootGenerationId,
+        role: RootRoleId,
+        address_space: AddressSpaceId,
+    ) -> Result<&UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>, BootGenerationLedgerError> {
+        if self.phase != BootGenerationPhase::RootViewsUnpublished
+            || self.generation != Some(generation)
+            || self.capacity.is_some()
+            || self.roots.iter().any(Option::is_some)
+            || self.resident_receipt.is_some()
+        {
+            return Err(BootGenerationLedgerError::WrongPhase);
+        }
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        if root_index >= blueprint.root_count as usize {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        let expected_role = blueprint
+            .root(root_index)
+            .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?
+            .role;
+        if expected_role != role || address_space.generation == 0 {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        let lease = self.root_view_leases[root_index]
+            .as_ref()
+            .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+        if lease.address_space() != address_space
+            || lease.pager_mode() != (InitialPagerMode::BootWired { generation, role })
+            || lease.count() == 0
+            || lease.count() as usize > MAX_LAYOUT_MAPPINGS
+            || (0..lease.count() as usize).any(|index| lease.epoch(index) == Some(0))
+        {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        Ok(lease)
+    }
+
+    pub(crate) fn take_materializer_root_view_lease(
+        &mut self,
+        root_index: usize,
+        generation: BootGenerationId,
+        role: RootRoleId,
+        address_space: AddressSpaceId,
+    ) -> UnpublishedViewLease<MAX_LAYOUT_MAPPINGS> {
+        self.preflight_materializer_root_view_lease(root_index, generation, role, address_space)
+            .expect("materializer root-view lease must be preflighted before consumption");
+        self.root_view_leases[root_index]
+            .take()
+            .expect("preflighted materializer root-view lease must remain uniquely owned")
+    }
+
+    /// Complete the bounded rollback tail only after lifecycle capacity has been released.
+    /// During the tail the ledger remains closed in `RootViewsRollbackPending`.
+    pub(crate) fn mark_root_views_rollback_pending(&mut self) {
+        assert_eq!(self.phase, BootGenerationPhase::RootViewsUnpublished);
+        assert!(self.capacity.is_none());
+        assert!(self.roots.iter().all(Option::is_none));
+        assert!(self.resident_receipt.is_none());
+        assert!(self.root_view_leases.iter().all(Option::is_none));
+        assert_eq!(self.started_mask, 0);
+        assert_eq!(self.ready_mask, 0);
+        self.phase = BootGenerationPhase::RootViewsRollbackPending;
+        self.bump_transition();
+    }
+
+    pub(crate) fn complete_root_views_rollback_to_inventory_bound(&mut self) {
+        assert_eq!(self.phase, BootGenerationPhase::RootViewsRollbackPending);
+        assert!(self.capacity.is_none());
+        assert!(self.roots.iter().all(Option::is_none));
+        assert!(self.resident_receipt.is_none());
+        assert!(self.root_view_leases.iter().all(Option::is_none));
+        let root_count = self
+            .blueprint
+            .expect("rollback phase has blueprint")
+            .root_count as usize;
+        assert!(self.root_view_identities[..root_count]
+            .iter()
+            .all(Option::is_some));
+        assert!(self.root_view_identities[root_count..]
+            .iter()
+            .all(Option::is_none));
+        assert_eq!(self.started_mask, 0);
+        assert_eq!(self.ready_mask, 0);
+        let completion_tail_closed = self.canonical_root_completion_tail_closed(root_count);
+        let completion_tail_absent = self.root_termination_facts[..root_count]
+            .iter()
+            .all(Option::is_none)
+            && self.root_address_space_closure_facts[..root_count]
+                .iter()
+                .all(Option::is_none)
+            && (0..root_count).all(|root_index| {
+                self.retained_unpublished_root_completion_is_canonical(root_index)
+            });
+        assert!(completion_tail_closed || completion_tail_absent);
+        assert!(self.retained_unpublished_root_identities[root_count..]
+            .iter()
+            .all(Option::is_none));
+        assert!(self.root_completion_records[root_count..]
+            .iter()
+            .all(Option::is_none));
+        assert!(self.root_completion_acknowledged[root_count..]
+            .iter()
+            .all(|acknowledged| !acknowledged));
+        self.clear_current_unpublished_root_attempt_state(root_count);
+        self.phase = BootGenerationPhase::InventoryBound;
+        self.bump_transition();
+    }
+
     /// Whole-generation production path. Validation observes no mutable authority state and the
     /// ledger is not changed until capacity, every canonical root and the protected source are
-    /// proven to be one exact set.
+    /// proven to be one exact set. Initial view leases are already owned by this ledger.
     fn commit_verified_resident_set(
         &mut self,
         generation: BootGenerationId,
@@ -1492,7 +2287,7 @@ impl BootGenerationLedger {
         capacity: BootCapacityReservationReceipt,
         roots: [Option<BootRootMaterializationReceipt>; MAX_BOOT_ROOTS],
     ) -> Result<BootResidentMaterializationReceipt, BootGenerationLedgerError> {
-        self.require_phase(BootGenerationPhase::InventoryBound)?;
+        self.require_phase(BootGenerationPhase::RootViewsUnpublished)?;
         if generation != self.generation.expect("phase has generation")
             || source.blueprint() != self.blueprint.expect("phase has blueprint")
             || Some(source.source_lease()) != self.source_lease
@@ -1504,6 +2299,12 @@ impl BootGenerationLedger {
             .iter()
             .skip(blueprint.root_count as usize)
             .any(Option::is_some)
+            || self.root_view_leases[..blueprint.root_count as usize]
+                .iter()
+                .any(Option::is_none)
+            || self.root_view_leases[blueprint.root_count as usize..]
+                .iter()
+                .any(Option::is_some)
         {
             return Err(BootGenerationLedgerError::InvalidRootReceipt);
         }
@@ -1516,6 +2317,9 @@ impl BootGenerationLedger {
             .enumerate()
         {
             let receipt = receipt.ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+            let lease = self.root_view_leases[index]
+                .as_ref()
+                .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
             let root = blueprint
                 .root(index)
                 .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
@@ -1531,6 +2335,15 @@ impl BootGenerationLedger {
                         || existing.launch_authority == receipt.launch_authority
                         || existing.start_permit == receipt.start_permit
                 })
+            {
+                return Err(BootGenerationLedgerError::InvalidRootReceipt);
+            }
+            if lease.address_space() != receipt.address_space
+                || lease.pager_mode()
+                    != (crate::lifecycle::InitialPagerMode::BootWired {
+                        generation,
+                        role: receipt.role,
+                    })
             {
                 return Err(BootGenerationLedgerError::InvalidRootReceipt);
             }
@@ -1575,6 +2388,7 @@ impl BootGenerationLedger {
                 BootGenerationPhase::SourceReleasePending
                     | BootGenerationPhase::RootsMaterialized
                     | BootGenerationPhase::PmHandoffSealed
+                    | BootGenerationPhase::Active
             ) {
                 Ok(receipt)
             } else {
@@ -1633,6 +2447,11 @@ impl BootGenerationLedger {
         &mut self,
         receipt: BootInventoryFrozenReceipt,
     ) -> Result<(), BootGenerationLedgerError> {
+        if self.phase == BootGenerationPhase::SourceReleasePending
+            && self.root_termination_facts.iter().any(Option::is_some)
+        {
+            return Err(BootGenerationLedgerError::WrongSourceLease);
+        }
         if matches!(
             self.phase,
             BootGenerationPhase::RootsMaterialized
@@ -1705,12 +2524,218 @@ impl BootGenerationLedger {
         Ok(operations)
     }
 
-    /// Allocate and bind every non-PM StartPermit wait facet before PM can become schedulable.
-    ///
-    /// Sources are first created into a private local array. Until the final ledger assignment no
-    /// object resolver can discover them, so capacity failure can destroy the whole prefix without
-    /// waking a Thread or exposing a partial PM dependency view. Roots with no direct StartAfter
-    /// edge begin CommitEligible; all other sources begin with readiness zero.
+    /// Allocate and bind every non-PM StartPermit wait facet only after all PM start outcomes have
+    /// been prepared. Sources are first created into a private local array; until the final ledger
+    /// assignment no object resolver can discover them. Capacity/readiness failure destroys that
+    /// local prefix and leaves the ledger and transition sequence untouched.
+    pub(crate) fn arm_pm_start_wait_facets<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        admission: PreparedBootPmStartAdmission,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<PreparedBootPmStart, BootGenerationLedgerError> {
+        if self.phase != BootGenerationPhase::RootsMaterialized
+            || self.generation != Some(admission.generation)
+            || self.transition_sequence != admission.transition_sequence
+            || self.start_permit_wait_sources.iter().any(Option::is_some)
+            || self.started_mask != 0
+            || self.ready_mask != 0
+        {
+            return Err(BootGenerationLedgerError::InvalidPmHandoff);
+        }
+        let blueprint = self.blueprint.expect("phase has blueprint");
+        let current_root = self.preflight_root(admission.generation, blueprint.pm_root_index)?;
+        if current_root != admission.root_start {
+            return Err(BootGenerationLedgerError::InvalidPmHandoff);
+        }
+        let terminal_transition = admission.arm_transition_sequence;
+        let mut created = [None; MAX_BOOT_ROOTS];
+        let mut failure_readiness = BootPermitReadinessPlan::empty(terminal_transition);
+        for root_index in 0..blueprint.root_count as usize {
+            if root_index == blueprint.pm_root_index as usize {
+                continue;
+            }
+            let source = match waits.create_source() {
+                Ok(source) => source,
+                Err(status) => {
+                    destroy_unpublished_sources(waits, &mut created);
+                    return Err(BootGenerationLedgerError::WaitAuthorityRejected(status));
+                }
+            };
+            created[root_index] = Some(source);
+            let root = blueprint
+                .root(root_index)
+                .expect("authenticated root_count bounds every root");
+            if root.dependency_mask == 0 {
+                match waits.publish_readiness(source, START_PERMIT_READY_COMMIT_ELIGIBLE) {
+                    Ok(wakes) => assert!(
+                        wakes.as_slice().is_empty(),
+                        "an undiscoverable boot source cannot have a waiter"
+                    ),
+                    Err(status) => {
+                        destroy_unpublished_sources(waits, &mut created);
+                        return Err(BootGenerationLedgerError::WaitAuthorityRejected(status));
+                    }
+                }
+            }
+            if let Err(status) = waits.preflight_publish_readiness(source) {
+                destroy_unpublished_sources(waits, &mut created);
+                return Err(BootGenerationLedgerError::WaitAuthorityRejected(status));
+            }
+            failure_readiness.publishes[root_index] = Some(BootPermitReadinessPublish {
+                source,
+                readiness: START_PERMIT_READY_TERMINAL,
+            });
+        }
+        self.start_permit_wait_sources = created;
+        self.bump_transition();
+        let mut root_start = admission.root_start;
+        assert_eq!(self.transition_sequence, admission.arm_transition_sequence);
+        root_start.transition_sequence = admission.root_transition_sequence;
+        Ok(PreparedBootPmStart {
+            handoff: admission.handoff,
+            root_start,
+            failure_readiness,
+        })
+    }
+
+    /// Effect-free admission for the typed cleanup bridge after PM StartCommit failure. PM is
+    /// already terminal in this state; every non-PM root must still retain its unpublished lease,
+    /// terminal StartPermit wait source and no StartFailed fact. The source destruction itself is
+    /// committed only after the materializer has preflighted typed initial-handle returns.
+    pub(crate) fn preflight_pm_start_failed_normalization<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        generation: BootGenerationId,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<PreparedPmStartFailedNormalization, BootGenerationLedgerError> {
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        if self.phase != BootGenerationPhase::Unhealthy
+            || self.generation != Some(generation)
+            || self.started_mask != 0
+            || self.ready_mask != 0
+            || self.unhealthy
+                != Some((
+                    blueprint.pm_root_index,
+                    BootGenerationUnhealthyReason::RootStartFailed,
+                ))
+        {
+            return Err(BootGenerationLedgerError::WrongPhase);
+        }
+        self.transition_sequence
+            .checked_add(1)
+            .ok_or(BootGenerationLedgerError::GenerationIdExhausted)?;
+        let root_count = blueprint.root_count as usize;
+        let pm_root_index = blueprint.pm_root_index as usize;
+        let pm_root = self.preflight_root(generation, blueprint.pm_root_index)?;
+        let pm_termination = self.root_termination_facts[pm_root_index]
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        if pm_termination.process != pm_root.expected_process
+            || pm_termination.lifecycle_epoch != pm_root.expected_lifecycle_epoch
+            || pm_termination.address_space != Some(pm_root.expected_address_space)
+            || pm_termination.context != Some(pm_root.expected_context)
+            || pm_termination.cause != TerminationCause::StartFailed
+            || self.root_view_leases[pm_root_index].is_some()
+            || self.start_permit_wait_sources[pm_root_index].is_some()
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+
+        let mut roots = [None; MAX_BOOT_ROOTS];
+        let mut wait_sources = [None; MAX_BOOT_ROOTS];
+        for root_index in 0..MAX_BOOT_ROOTS {
+            if root_index >= root_count {
+                if self.roots[root_index].is_some()
+                    || self.root_view_leases[root_index].is_some()
+                    || self.start_permit_wait_sources[root_index].is_some()
+                    || self.root_termination_facts[root_index].is_some()
+                {
+                    return Err(BootGenerationLedgerError::InvalidRootReceipt);
+                }
+                continue;
+            }
+            let root = self.preflight_root(generation, root_index as u32)?;
+            if root_index == pm_root_index {
+                roots[root_index] = Some(root);
+                continue;
+            }
+            if self.root_view_leases[root_index].is_none()
+                || self.root_termination_facts[root_index].is_some()
+            {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+            let source = self.start_permit_wait_sources[root_index].ok_or(
+                BootGenerationLedgerError::WaitAuthorityRejected(KernelStatus::OperationDenied),
+            )?;
+            waits
+                .preflight_destroy_terminal_source(source, START_PERMIT_READY_TERMINAL)
+                .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?;
+            if root.permit_wait_source != Some(source) {
+                return Err(BootGenerationLedgerError::InvalidRootReceipt);
+            }
+            roots[root_index] = Some(root);
+            wait_sources[root_index] = Some(source);
+        }
+        Ok(PreparedPmStartFailedNormalization {
+            generation,
+            transition_sequence: self.transition_sequence,
+            pm_root_index: blueprint.pm_root_index,
+            root_count: blueprint.root_count,
+            roots,
+            wait_sources,
+        })
+    }
+
+    /// Commit the wait-source half of PM StartFailed normalization. Every source is terminal and
+    /// registration-free by preflight, so destroy and ledger-array clear are the only infallible
+    /// mutation sequence. No PM source or publication permit is touched here.
+    pub(crate) fn commit_pm_start_failed_wait_source_cleanup<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        plan: PreparedPmStartFailedNormalization,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) {
+        assert_eq!(self.phase, BootGenerationPhase::Unhealthy);
+        assert_eq!(self.generation, Some(plan.generation));
+        assert_eq!(self.transition_sequence, plan.transition_sequence);
+        assert_eq!(self.started_mask, 0);
+        assert_eq!(self.ready_mask, 0);
+        let blueprint = self.blueprint.expect("normalization retains its blueprint");
+        assert_eq!(blueprint.root_count, plan.root_count);
+        assert_eq!(blueprint.pm_root_index, plan.pm_root_index);
+        for root_index in 0..MAX_BOOT_ROOTS {
+            match plan.wait_sources[root_index] {
+                Some(source) => {
+                    let wakes = waits
+                        .destroy_source(source)
+                        .expect("terminal boot wait source must remain live until cleanup");
+                    assert!(
+                        wakes.as_slice().is_empty(),
+                        "boot StartPermit source cleanup cannot wake a user waiter"
+                    );
+                    assert_eq!(self.start_permit_wait_sources[root_index], Some(source));
+                }
+                None => assert!(self.start_permit_wait_sources[root_index].is_none()),
+            }
+        }
+        self.start_permit_wait_sources = [None; MAX_BOOT_ROOTS];
+        self.bump_transition();
+    }
+
+    /// Test-only fixture for exercising non-PM wait facets in isolation. Production
+    /// PM startup must use [`Self::arm_pm_start_wait_facets`] after its complete admission.
+    #[cfg(test)]
     pub(crate) fn arm_start_permit_wait_facets<
         const THREADS: usize,
         const SOURCES: usize,
@@ -1853,6 +2878,28 @@ impl BootGenerationLedger {
         Ok(plan)
     }
 
+    fn preflight_terminal_unstarted_permits_state(
+        &self,
+    ) -> Result<BootPermitReadinessPlan, BootGenerationLedgerError> {
+        let blueprint = self.blueprint.expect("published phase has blueprint");
+        let mut plan = BootPermitReadinessPlan::empty(self.transition_sequence);
+        for root_index in 0..blueprint.root_count as usize {
+            if root_index == blueprint.pm_root_index as usize
+                || self.started_mask & (1u16 << root_index) != 0
+            {
+                continue;
+            }
+            let source = self.start_permit_wait_sources[root_index].ok_or(
+                BootGenerationLedgerError::WaitAuthorityRejected(KernelStatus::OperationDenied),
+            )?;
+            plan.publishes[root_index] = Some(BootPermitReadinessPublish {
+                source,
+                readiness: START_PERMIT_READY_TERMINAL,
+            });
+        }
+        Ok(plan)
+    }
+
     fn preflight_newly_eligible_permits<
         const THREADS: usize,
         const SOURCES: usize,
@@ -1950,28 +2997,26 @@ impl BootGenerationLedger {
         Ok(())
     }
 
-    /// PM-first composite 的唯一 production preflight。PM table identity 来自 materializer
-    /// 保存的 exact BootStaged snapshot；permit mask 与逐 root StartPermit identity 则由 ledger
-    /// 自己的 resident receipts 重算。调用方不能提供 handoff digest，也不能先推进 phase 再
-    /// 尝试取得 root-start plan。
-    pub(crate) fn preflight_pm_start<
-        const THREADS: usize,
-        const SOURCES: usize,
-        const REGISTRATIONS: usize,
-    >(
+    /// PM-first composite 的 effect-free admission。PM table identity 来自 materializer 保存的
+    /// exact BootStaged snapshot；permit mask 与逐 root StartPermit identity 则由 ledger 自己的
+    /// resident receipts 重算。该阶段绝不创建 WaitSource；调用方必须在所有 lifecycle,
+    /// Endpoint 与 facet failure preflight 完成后再消费 admission。
+    pub(crate) fn preflight_pm_start_admission(
         &self,
         generation: BootGenerationId,
         pm_process: ObjectRef,
         pm_initial_table: HandleTableSnapshotId,
         pinned_permit_mask: u16,
-        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
-    ) -> Result<PreparedBootPmStart, BootGenerationLedgerError> {
+    ) -> Result<PreparedBootPmStartAdmission, BootGenerationLedgerError> {
         self.require_phase(BootGenerationPhase::RootsMaterialized)?;
         if self.resident_receipt.is_none()
             || self
                 .inventory_frozen
                 .is_none_or(|frozen| Some(frozen.bound()) != self.inventory_bound)
-            || !self.wait_facets_are_complete()
+            || self.start_permit_wait_sources.iter().any(Option::is_some)
+            || self.started_mask != 0
+            || self.ready_mask != 0
+            || self.pm_handoff.is_some()
             || pm_initial_table.bytes() == [0; 32]
         {
             return Err(BootGenerationLedgerError::ResidentReceiptMissing);
@@ -2012,19 +3057,25 @@ impl BootGenerationLedger {
             handoff_digest,
         };
         let mut root_start = self.preflight_root(generation, blueprint.pm_root_index)?;
-        root_start.transition_sequence = self
+        let arm_transition_sequence = self
             .transition_sequence
             .checked_add(1)
             .ok_or(BootGenerationLedgerError::GenerationIdExhausted)?;
-        let failure_readiness = self.preflight_terminal_unstarted_permits(waits)?;
-        Ok(PreparedBootPmStart {
+        let root_transition_sequence = arm_transition_sequence
+            .checked_add(1)
+            .ok_or(BootGenerationLedgerError::GenerationIdExhausted)?;
+        root_start.transition_sequence = self.transition_sequence;
+        Ok(PreparedBootPmStartAdmission {
+            generation,
+            transition_sequence: self.transition_sequence,
+            arm_transition_sequence,
+            root_transition_sequence,
             handoff,
             root_start,
-            failure_readiness,
         })
     }
 
-    /// [`Self::preflight_pm_start`] 后的不可失败 half。The intermediate
+    /// [`Self::preflight_pm_start_admission`] and late-arm 后的不可失败 half. The intermediate
     /// `PmHandoffSealed` mutation is not externally observable because the caller retains the same
     /// ledger mutation gate through `commit_root_started` and Process publication.
     pub(crate) fn commit_pm_started(&mut self, plan: PreparedBootPmStart, fact: StartFact) {
@@ -2033,6 +3084,17 @@ impl BootGenerationLedger {
             plan.handoff.generation,
             self.generation.expect("active generation")
         );
+        assert_eq!(
+            plan.failure_readiness.transition_sequence,
+            self.transition_sequence
+        );
+        assert_eq!(
+            plan.root_start.transition_sequence,
+            self.transition_sequence
+                .checked_add(1)
+                .expect("PM start admission reserved handoff transition")
+        );
+        assert!(self.wait_facets_are_complete());
         self.pm_handoff = Some(plan.handoff);
         self.phase = BootGenerationPhase::PmHandoffSealed;
         self.bump_transition();
@@ -2078,6 +3140,13 @@ impl BootGenerationLedger {
             plan.failure_readiness.transition_sequence,
             self.transition_sequence
         );
+        assert_eq!(
+            plan.root_start.transition_sequence,
+            self.transition_sequence
+                .checked_add(1)
+                .expect("PM start admission reserved handoff transition")
+        );
+        assert!(self.wait_facets_are_complete());
         self.root_termination_facts[pm_root_index as usize] = Some(termination);
         self.unhealthy = Some((
             pm_root_index,
@@ -2204,6 +3273,39 @@ impl BootGenerationLedger {
         )
     }
 
+    /// Runtime provenance lookup for one PM-local BootServiceSet permit.  Unlike StartCommit this
+    /// does not test dependency readiness or mutate readiness; callers use it only to prove the
+    /// exact canonical root selected by an already resolved PM HandleTable entry.
+    pub(crate) fn active_root_plan_for_permit(
+        &self,
+        coordinator: ObjectRef,
+        permit: ObjectRef,
+    ) -> Result<BootRootStartPlan, KernelStatus> {
+        if self.phase != BootGenerationPhase::Active
+            || permit.kind != HandleType::StartPermit
+            || permit.generation == 0
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        let generation = self.generation.ok_or(KernelStatus::WrongState)?;
+        let blueprint = self.blueprint.ok_or(KernelStatus::WrongState)?;
+        let pm = self.roots[blueprint.pm_root_index as usize].ok_or(KernelStatus::StalePermit)?;
+        if coordinator != pm.process {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let root_index = self
+            .roots
+            .iter()
+            .take(blueprint.root_count as usize)
+            .position(|root| root.is_some_and(|root| root.start_permit == permit))
+            .ok_or(KernelStatus::InvalidHandle)?;
+        if root_index == blueprint.pm_root_index as usize {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.preflight_root(generation, root_index as u32)
+            .map_err(|_| KernelStatus::StalePermit)
+    }
+
     /// Prepare `Close(StartPermit)` for one still-unstarted BootServiceSet root. The caller does
     /// not supply generation, role or root index; all identity comes from the resident receipt.
     /// Close deliberately ignores StartAfter eligibility because it abandons, rather than starts,
@@ -2279,14 +3381,12 @@ impl BootGenerationLedger {
         failure_digest: [u8; 32],
         waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
     ) -> Result<PreparedBootPmTermination, BootGenerationLedgerError> {
-        let ready = self.ready_receipt_from_lifecycle(caller, failure_digest)?;
-        let receipt = BootRootReadyFailureReceipt {
-            generation: ready.generation,
-            root_index: ready.root_index,
-            process: ready.process,
-            start_commit_sequence: ready.start_commit_sequence,
-            failure_digest,
-        };
+        let pm_index = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?
+            .pm_root_index;
+        let receipt =
+            self.ready_failure_receipt_from_lifecycle(caller, failure_digest, Some(pm_index))?;
         self.preflight_pm_termination_with_wait(
             receipt.process,
             BootPmTerminationKind::ReadyFailed(receipt),
@@ -2331,10 +3431,18 @@ impl BootGenerationLedger {
         }
         let mm_index = blueprint.mm_root_index as usize;
         let mm_bit = 1u16 << mm_index;
+        // PM can fault after committing MM but before the scheduler leaves PM.  MM is already a
+        // published child in that state: it is deliberately excluded from the unstarted sweep and
+        // retains its Armed handoff/Prepared MemoryControl graph for the later generation teardown.
+        // No other StartedNotReady child is admitted by this narrow C3 edge.
         if self.started_mask & mm_bit != 0 && self.ready_mask & mm_bit == 0 {
-            // Armed handoff, Prepared MemoryControl, import window and materializer still form one
-            // live ownership graph. The generic PM child sweep cannot close it atomically.
-            return Err(BootGenerationLedgerError::InvalidFailureFact);
+            let allowed_started = (1u16 << pm_index) | mm_bit;
+            if self.started_mask != allowed_started
+                || self.ready_mask != (1u16 << pm_index)
+                || self.root_termination_facts[mm_index].is_some()
+            {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
         }
         let pm_root = self.preflight_root(generation, blueprint.pm_root_index)?;
         let mut unstarted_roots = [None; MAX_BOOT_ROOTS];
@@ -2370,12 +3478,32 @@ impl BootGenerationLedger {
         &self,
         process: ObjectRef,
         waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
-    ) -> Result<PreparedBootRootTermination, BootGenerationLedgerError> {
+    ) -> Result<PreparedBootRootTerminationWithWait<THREADS>, BootGenerationLedgerError> {
         self.preflight_root_termination_with_wait(
             process,
             BootRootTerminationKind::Lost,
             false,
             waits,
+        )
+    }
+
+    pub(crate) fn preflight_root_loss_state(
+        &self,
+        process: ObjectRef,
+    ) -> Result<PreparedBootRootTermination, BootGenerationLedgerError> {
+        self.preflight_root_termination_state(process, BootRootTerminationKind::Lost, false)
+    }
+
+    pub(crate) unsafe fn preflight_root_loss_state_into(
+        &self,
+        process: ObjectRef,
+        output: *mut PreparedBootRootTermination,
+    ) -> Result<(), BootGenerationLedgerError> {
+        self.preflight_root_termination_state_into(
+            process,
+            BootRootTerminationKind::Lost,
+            false,
+            output,
         )
     }
 
@@ -2389,7 +3517,7 @@ impl BootGenerationLedger {
         &self,
         process: ObjectRef,
         waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
-    ) -> Result<PreparedBootRootTermination, BootGenerationLedgerError> {
+    ) -> Result<PreparedBootRootTerminationWithWait<THREADS>, BootGenerationLedgerError> {
         if self.mm_memory_control_fact.is_none() || digest_is_zero(&self.mm_memory_control_digest) {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
         }
@@ -2399,6 +3527,16 @@ impl BootGenerationLedger {
             true,
             waits,
         )
+    }
+
+    pub(crate) fn preflight_mm_loss_state(
+        &self,
+        process: ObjectRef,
+    ) -> Result<PreparedBootRootTermination, BootGenerationLedgerError> {
+        if self.mm_memory_control_fact.is_none() || digest_is_zero(&self.mm_memory_control_digest) {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        self.preflight_root_termination_state(process, BootRootTerminationKind::Lost, true)
     }
 
     /// Prepare the ordinary post-MM service ReadyFailed transaction from the exact current Live
@@ -2413,21 +3551,155 @@ impl BootGenerationLedger {
         caller: PreparedBootRootReady,
         failure_digest: [u8; 32],
         waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
-    ) -> Result<PreparedBootRootTermination, BootGenerationLedgerError> {
-        let ready = self.ready_receipt_from_lifecycle(caller, failure_digest)?;
-        let receipt = BootRootReadyFailureReceipt {
-            generation: ready.generation,
-            root_index: ready.root_index,
-            process: ready.process,
-            start_commit_sequence: ready.start_commit_sequence,
-            failure_digest,
-        };
+    ) -> Result<PreparedBootRootTerminationWithWait<THREADS>, BootGenerationLedgerError> {
+        let receipt = self.ready_failure_receipt_from_lifecycle(caller, failure_digest, None)?;
         self.preflight_root_termination_with_wait(
             receipt.process,
             BootRootTerminationKind::ReadyFailed(receipt),
             false,
             waits,
         )
+    }
+
+    pub(crate) fn preflight_root_ready_failure_state(
+        &self,
+        caller: PreparedBootRootReady,
+        failure_digest: [u8; 32],
+    ) -> Result<PreparedBootRootTermination, BootGenerationLedgerError> {
+        let mut output = core::mem::MaybeUninit::uninit();
+        unsafe {
+            self.preflight_root_ready_failure_state_into(
+                caller,
+                failure_digest,
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
+    /// Direct-output ordinary ReadyFailed admission.  The receipt is a small identity witness;
+    /// the termination plan itself is written only into the caller's final slot.
+    pub(crate) unsafe fn preflight_root_ready_failure_state_into(
+        &self,
+        caller: PreparedBootRootReady,
+        failure_digest: [u8; 32],
+        output: *mut PreparedBootRootTermination,
+    ) -> Result<(), BootGenerationLedgerError> {
+        let receipt = self.ready_failure_receipt_from_lifecycle(caller, failure_digest, None)?;
+        self.preflight_root_termination_state_into(
+            receipt.process,
+            BootRootTerminationKind::ReadyFailed(receipt),
+            false,
+            output,
+        )
+    }
+
+    /// Admit a replay of an already-recorded ordinary ReadyFailed root without requiring the
+    /// original Live StartFact token.  The receipt and retained D90 fact are both checked by the
+    /// state-only admission; this grants no fresh failure authority.
+    pub(crate) fn preflight_root_ready_failure_replay(
+        &self,
+        process: ObjectRef,
+        failure_digest: [u8; 32],
+    ) -> Result<PreparedBootRootTermination, BootGenerationLedgerError> {
+        let mut output = core::mem::MaybeUninit::uninit();
+        unsafe {
+            self.preflight_root_ready_failure_replay_into(
+                process,
+                failure_digest,
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
+    /// Direct-output replay admission for an already-published ordinary ReadyFailed fact.
+    pub(crate) unsafe fn preflight_root_ready_failure_replay_into(
+        &self,
+        process: ObjectRef,
+        failure_digest: [u8; 32],
+        output: *mut PreparedBootRootTermination,
+    ) -> Result<(), BootGenerationLedgerError> {
+        self.observe_root_ready_failure(process, failure_digest)?;
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let root_index = self
+            .roots
+            .iter()
+            .take(blueprint.root_count as usize)
+            .position(|root| root.is_some_and(|root| root.process == process))
+            .ok_or(BootGenerationLedgerError::UnknownRootProcess)?;
+        let receipt = self.ready_failure_facts[root_index]
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        self.preflight_root_termination_state_into(
+            process,
+            BootRootTerminationKind::ReadyFailed(receipt),
+            false,
+            output,
+        )
+    }
+
+    /// Derive the identity for a ReadyFailed receipt without interpreting the caller's failure
+    /// digest as a ReadyContract. `Some(root_index)` is the dedicated PM path; `None` is the
+    /// ordinary path and rejects both PM and SYSTEM MM, whose failure closures are wider.
+    fn ready_failure_receipt_from_lifecycle(
+        &self,
+        caller: PreparedBootRootReady,
+        failure_digest: [u8; 32],
+        expected_root_index: Option<u32>,
+    ) -> Result<BootRootReadyFailureReceipt, BootGenerationLedgerError> {
+        if digest_is_zero(&failure_digest) {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let fact = caller.into_start_fact();
+        let (generation, role) = match fact.context.subject {
+            ExecutionSubject::BootRoot { generation, role } => (generation, role),
+            ExecutionSubject::User(_) => return Err(BootGenerationLedgerError::InvalidFailureFact),
+        };
+        if fact.issuer != (PermitIssuer::BootServiceSet { generation }) {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        if !matches!(
+            self.phase,
+            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
+        ) {
+            return Err(BootGenerationLedgerError::WrongPhase);
+        }
+        let blueprint = self.blueprint.expect("published phase has blueprint");
+        let root_index = self
+            .roots
+            .iter()
+            .take(blueprint.root_count as usize)
+            .position(|root| root.is_some_and(|root| root.process == fact.process))
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)? as u32;
+        let ordinary_root =
+            root_index != blueprint.pm_root_index && root_index != blueprint.mm_root_index;
+        if expected_root_index.is_some_and(|expected| expected != root_index)
+            || expected_root_index.is_none() && !ordinary_root
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let bit = 1u16 << root_index;
+        if self.started_mask & bit == 0 || self.ready_mask & bit != 0 {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let plan = self
+            .preflight_root(generation, root_index)
+            .map_err(|_| BootGenerationLedgerError::InvalidFailureFact)?;
+        if plan.expected_role != role
+            || !matches_start_fact(plan, fact)
+            || self.start_sequences[root_index as usize] != fact.start_commit_sequence
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        Ok(BootRootReadyFailureReceipt {
+            generation,
+            root_index,
+            process: fact.process,
+            start_commit_sequence: fact.start_commit_sequence,
+            failure_digest,
+        })
     }
 
     fn preflight_root_termination_with_wait<
@@ -2440,12 +3712,59 @@ impl BootGenerationLedger {
         kind: BootRootTerminationKind,
         require_mm: bool,
         waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<PreparedBootRootTerminationWithWait<THREADS>, BootGenerationLedgerError> {
+        let state = self.preflight_root_termination_state(process, kind, require_mm)?;
+        let (events, event_count) = state.readiness_events();
+        let prepared_waits = waits
+            .preflight_wait_event_batch::<MAX_BOOT_ROOTS>(&events[..event_count])
+            .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?;
+        Ok(PreparedBootRootTerminationWithWait {
+            state,
+            waits: prepared_waits,
+        })
+    }
+
+    /// Effect-free ordinary root termination admission. This state token deliberately does not
+    /// borrow or mutate WaitCore; callers bind its canonical readiness events to the shared wait
+    /// event engine in a thin wrapper before committing either side.
+    fn preflight_root_termination_state(
+        &self,
+        process: ObjectRef,
+        kind: BootRootTerminationKind,
+        require_mm: bool,
     ) -> Result<PreparedBootRootTermination, BootGenerationLedgerError> {
+        let mut output = core::mem::MaybeUninit::uninit();
+        unsafe {
+            self.preflight_root_termination_state_into(
+                process,
+                kind,
+                require_mm,
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
+    /// Direct-output ordinary termination admission.  The short ledger token is initialized in
+    /// its final slot; callers entering the formal scratch never receive a by-value plan.
+    unsafe fn preflight_root_termination_state_into(
+        &self,
+        process: ObjectRef,
+        kind: BootRootTerminationKind,
+        require_mm: bool,
+        output: *mut PreparedBootRootTermination,
+    ) -> Result<(), BootGenerationLedgerError> {
+        self.validate_published_health_consistency()?;
         if !matches!(
             self.phase,
             BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
         ) {
             return Err(BootGenerationLedgerError::WrongPhase);
+        }
+        if (self.phase == BootGenerationPhase::Active && self.unhealthy.is_some())
+            || (self.phase == BootGenerationPhase::Unhealthy && self.unhealthy.is_none())
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
         }
         let blueprint = self.blueprint.expect("published phase has blueprint");
         let root_index = self
@@ -2463,31 +3782,84 @@ impl BootGenerationLedger {
         if is_mm != require_mm || (is_mm && self.ready_mask & (1u16 << root_index) == 0) {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
         }
+        if self.phase == BootGenerationPhase::Active
+            && self.root_termination_facts[root_index].is_some()
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
         if let BootRootTerminationKind::ReadyFailed(receipt) = kind {
             if receipt.root_index as usize != root_index
                 || self.ready_mask & (1u16 << root_index) != 0
-                || self.ready_failure_facts[root_index].is_some()
+                || receipt.generation != self.generation.expect("published generation")
+                || receipt.process != process
+                || receipt.start_commit_sequence != self.start_sequences[root_index]
+                || digest_is_zero(&receipt.failure_digest)
             {
                 return Err(BootGenerationLedgerError::InvalidFailureFact);
             }
         }
-        if self.root_termination_facts[root_index].is_some() {
-            return Err(BootGenerationLedgerError::InvalidFailureFact);
-        }
-        let terminal_readiness = if self.phase == BootGenerationPhase::Active {
-            Some(self.preflight_terminal_unstarted_permits(waits)?)
-        } else {
-            None
+        let root = self.preflight_root(
+            self.generation.expect("published phase has generation"),
+            root_index as u32,
+        )?;
+        let disposition = match self.root_termination_facts[root_index] {
+            None => {
+                if self.ready_failure_facts[root_index].is_some() {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+                let terminal_readiness = self.preflight_terminal_unstarted_permits_state()?;
+                if self.phase == BootGenerationPhase::Active {
+                    BootRootTerminationDisposition::FreshFirstCause { terminal_readiness }
+                } else {
+                    BootRootTerminationDisposition::FreshUnhealthy { terminal_readiness }
+                }
+            }
+            Some(recorded) => match kind {
+                BootRootTerminationKind::Lost => {
+                    if self.ready_failure_facts[root_index].is_some()
+                        || matches!(
+                            recorded.cause,
+                            crate::lifecycle::TerminationCause::StartFailed
+                                | crate::lifecycle::TerminationCause::InitializationFailed
+                        )
+                        || recorded.process != root.expected_process
+                        || recorded.lifecycle_epoch != root.expected_lifecycle_epoch
+                        || recorded.address_space != Some(root.expected_address_space)
+                        || recorded.context != Some(root.expected_context)
+                    {
+                        return Err(BootGenerationLedgerError::InvalidFailureFact);
+                    }
+                    BootRootTerminationDisposition::Replay {
+                        termination: recorded,
+                        terminal_readiness: self.preflight_terminal_unstarted_permits_state()?,
+                    }
+                }
+                BootRootTerminationKind::ReadyFailed(receipt) => {
+                    if recorded.cause != crate::lifecycle::TerminationCause::InitializationFailed
+                        || self.ready_failure_facts[root_index] != Some(receipt)
+                        || receipt.generation != root.generation
+                        || receipt.root_index != root.root_index
+                        || receipt.process != root.expected_process
+                        || receipt.start_commit_sequence != self.start_sequences[root_index]
+                        || recorded.process != root.expected_process
+                        || recorded.lifecycle_epoch != root.expected_lifecycle_epoch
+                        || recorded.address_space != Some(root.expected_address_space)
+                        || recorded.context != Some(root.expected_context)
+                    {
+                        return Err(BootGenerationLedgerError::InvalidFailureFact);
+                    }
+                    BootRootTerminationDisposition::Replay {
+                        termination: recorded,
+                        terminal_readiness: self.preflight_terminal_unstarted_permits_state()?,
+                    }
+                }
+            },
         };
-        Ok(PreparedBootRootTermination {
-            transition_sequence: self.transition_sequence,
-            root: self.preflight_root(
-                self.generation.expect("published phase has generation"),
-                root_index as u32,
-            )?,
-            kind,
-            terminal_readiness,
-        })
+        core::ptr::addr_of_mut!((*output).transition_sequence).write(self.transition_sequence);
+        core::ptr::addr_of_mut!((*output).root).write(root);
+        core::ptr::addr_of_mut!((*output).kind).write(kind);
+        core::ptr::addr_of_mut!((*output).disposition).write(disposition);
+        Ok(())
     }
 
     /// Infallible half of the PM/root StartCommit + generation-ledger joint linearization gate.
@@ -2790,7 +4162,11 @@ impl BootGenerationLedger {
             };
             self.unhealthy = Some((root.root_index, reason));
             self.phase = BootGenerationPhase::Unhealthy;
-            commit_permit_readiness(waits, readiness)
+            let (events, event_count) = readiness.publish_wait_events();
+            let prepared = waits
+                .preflight_wait_event_batch::<MAX_BOOT_ROOTS>(&events[..event_count])
+                .expect("PM-loss readiness events were preflighted");
+            waits.commit_wait_event_batch(prepared)
         } else {
             assert!(plan.terminal_readiness.is_none());
             WakeBatch::new()
@@ -2803,73 +4179,148 @@ impl BootGenerationLedger {
         )
     }
 
-    /// Commit the exact non-PM BootRoot D90 after lifecycle freeze has published its trusted
-    /// TerminationFact in the same outer gate. The first death poisons Active; subsequent deaths
-    /// append only their per-root audit fact and preserve the original failure cause.
-    pub(crate) fn commit_root_termination_with_wait<
-        const THREADS: usize,
-        const SOURCES: usize,
-        const REGISTRATIONS: usize,
-    >(
+    pub(crate) fn revalidate_root_termination_commit(
+        &self,
+        plan: &PreparedBootRootTermination,
+        termination: TerminationFact,
+    ) -> Result<(), BootGenerationLedgerError> {
+        self.revalidate_root_termination_commit_ref(plan, &termination)
+    }
+
+    /// Borrowed final gate used by the direct-output D90 path.  The lifecycle token remains the
+    /// sole owner of its attachment-bearing fact; this validator observes it without copying.
+    pub(crate) fn revalidate_root_termination_commit_ref(
+        &self,
+        plan: &PreparedBootRootTermination,
+        termination: &TerminationFact,
+    ) -> Result<(), BootGenerationLedgerError> {
+        self.validate_published_health_consistency()?;
+        if !matches!(
+            self.phase,
+            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
+        ) || plan.transition_sequence != self.transition_sequence
+        {
+            return Err(BootGenerationLedgerError::WrongPhase);
+        }
+        let root = plan.root;
+        let terminal_readiness = match (&plan.disposition, self.phase) {
+            (
+                BootRootTerminationDisposition::FreshFirstCause { terminal_readiness },
+                BootGenerationPhase::Active,
+            )
+            | (
+                BootRootTerminationDisposition::FreshUnhealthy { terminal_readiness },
+                BootGenerationPhase::Unhealthy,
+            )
+            | (
+                BootRootTerminationDisposition::Replay {
+                    terminal_readiness, ..
+                },
+                BootGenerationPhase::Unhealthy,
+            ) => terminal_readiness,
+            _ => return Err(BootGenerationLedgerError::WrongPhase),
+        };
+        if *terminal_readiness != self.preflight_terminal_unstarted_permits_state()? {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        if let BootRootTerminationDisposition::Replay {
+            termination: recorded,
+            ..
+        } = &plan.disposition
+        {
+            if self.root_termination_facts[root.root_index as usize] != Some(*recorded)
+                || termination != recorded
+            {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+            return Ok(());
+        }
+        if root.generation
+            != self
+                .generation
+                .ok_or(BootGenerationLedgerError::WrongPhase)?
+            || root.root_index >= MAX_BOOT_ROOTS as u32
+            || root.root_index
+                == self
+                    .blueprint
+                    .ok_or(BootGenerationLedgerError::WrongPhase)?
+                    .pm_root_index
+            || self.started_mask & (1u16 << root.root_index) == 0
+            || termination.process != root.expected_process
+            || termination.lifecycle_epoch != root.expected_lifecycle_epoch
+            || termination.address_space != Some(root.expected_address_space)
+            || termination.context != Some(root.expected_context)
+            || self.root_termination_facts[root.root_index as usize].is_some()
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        match plan.kind {
+            BootRootTerminationKind::Lost => {
+                if matches!(
+                    termination.cause,
+                    crate::lifecycle::TerminationCause::StartFailed
+                        | crate::lifecycle::TerminationCause::InitializationFailed
+                ) {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+            }
+            BootRootTerminationKind::ReadyFailed(receipt) => {
+                if termination.cause != crate::lifecycle::TerminationCause::InitializationFailed
+                    || receipt.generation != root.generation
+                    || receipt.root_index != root.root_index
+                    || receipt.process != root.expected_process
+                    || receipt.start_commit_sequence
+                        != self.start_sequences[root.root_index as usize]
+                    || self.ready_failure_facts[root.root_index as usize].is_some()
+                {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+            }
+        }
+        if terminal_readiness.transition_sequence != self.transition_sequence {
+            return Err(BootGenerationLedgerError::WrongPhase);
+        }
+        self.transition_sequence
+            .checked_add(1)
+            .ok_or(BootGenerationLedgerError::GenerationIdExhausted)?;
+        Ok(())
+    }
+
+    /// Commit the exact non-PM BootRoot state after lifecycle freeze has published its trusted
+    /// TerminationFact. This method never touches WaitCore and cannot fail after its first write.
+    pub(crate) fn commit_root_termination_state(
         &mut self,
         plan: PreparedBootRootTermination,
         termination: TerminationFact,
-        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
-    ) -> BootGenerationWaitCommit<BootGenerationHealth, THREADS> {
-        assert!(matches!(
-            self.phase,
-            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
-        ));
-        assert_eq!(plan.transition_sequence, self.transition_sequence);
-        let root = plan.root;
-        assert_eq!(
-            root.generation,
-            self.generation.expect("published generation")
-        );
-        assert_ne!(
-            root.root_index,
-            self.blueprint.expect("published blueprint").pm_root_index
-        );
-        assert_ne!(self.started_mask & (1u16 << root.root_index), 0);
-        assert_eq!(termination.process, root.expected_process);
-        assert_eq!(termination.lifecycle_epoch, root.expected_lifecycle_epoch);
-        assert_eq!(termination.address_space, Some(root.expected_address_space));
-        assert_eq!(termination.context, Some(root.expected_context));
-        match plan.kind {
-            BootRootTerminationKind::Lost => {
-                assert_ne!(
-                    termination.cause,
-                    crate::lifecycle::TerminationCause::StartFailed
-                );
-                assert_ne!(
-                    termination.cause,
-                    crate::lifecycle::TerminationCause::InitializationFailed
-                );
-            }
-            BootRootTerminationKind::ReadyFailed(receipt) => {
-                assert_eq!(
-                    termination.cause,
-                    crate::lifecycle::TerminationCause::InitializationFailed
-                );
-                assert_eq!(receipt.generation, root.generation);
-                assert_eq!(receipt.root_index, root.root_index);
-                assert_eq!(receipt.process, root.expected_process);
-                assert_eq!(
-                    receipt.start_commit_sequence,
-                    self.start_sequences[root.root_index as usize]
-                );
-                assert!(self.ready_failure_facts[root.root_index as usize].is_none());
-                self.ready_failure_facts[root.root_index as usize] = Some(receipt);
-            }
-        }
-        assert!(self.root_termination_facts[root.root_index as usize].is_none());
-        self.root_termination_facts[root.root_index as usize] = Some(termination);
+    ) -> BootGenerationHealth {
+        self.revalidate_root_termination_commit(&plan, termination)
+            .expect("root termination state token must be committed under its exact gate");
+        self.commit_prevalidated_root_termination_state(plan, termination)
+    }
 
-        let wakes = if self.phase == BootGenerationPhase::Active {
-            let readiness = plan
-                .terminal_readiness
-                .expect("Active root-loss preflight includes terminal readiness");
-            assert_eq!(readiness.transition_sequence, self.transition_sequence);
+    /// Infallible state tail shared by the state-only and WaitCore wrappers. The caller must
+    /// complete [`Self::revalidate_root_termination_commit`] immediately before the outer
+    /// composite's first mutation; this method performs assertions and mechanical writes only.
+    pub(crate) fn commit_prevalidated_root_termination_state(
+        &mut self,
+        plan: PreparedBootRootTermination,
+        termination: TerminationFact,
+    ) -> BootGenerationHealth {
+        if matches!(
+            &plan.disposition,
+            BootRootTerminationDisposition::Replay { .. }
+        ) {
+            return self
+                .health()
+                .expect("root termination replay keeps a published generation health");
+        }
+        let root = plan.root;
+        let index = root.root_index as usize;
+        if let BootRootTerminationKind::ReadyFailed(receipt) = plan.kind {
+            self.ready_failure_facts[index] = Some(receipt);
+        }
+        self.root_termination_facts[index] = Some(termination);
+        if self.phase == BootGenerationPhase::Active {
             let reason = match plan.kind {
                 BootRootTerminationKind::Lost => BootGenerationUnhealthyReason::RootLost,
                 BootRootTerminationKind::ReadyFailed(_) => {
@@ -2878,17 +4329,75 @@ impl BootGenerationLedger {
             };
             self.unhealthy = Some((root.root_index, reason));
             self.phase = BootGenerationPhase::Unhealthy;
-            commit_permit_readiness(waits, readiness)
-        } else {
-            assert!(plan.terminal_readiness.is_none());
-            WakeBatch::new()
-        };
+        }
         self.bump_transition();
-        BootGenerationWaitCommit::new(
-            self.health()
-                .expect("root loss keeps a published unhealthy generation"),
-            wakes,
-        )
+        self.health()
+            .expect("root termination keeps a published generation health")
+    }
+
+    /// In-place ordinary-root terminal commit. The prepared ledger plan and termination fact
+    /// remain in their scratch slots; this narrow tail performs only the already-gated writes and
+    /// does not return health or construct a wait-commit aggregate.
+    pub(crate) fn commit_prevalidated_root_termination_state_in_place(
+        &mut self,
+        plan: &mut PreparedBootRootTermination,
+        termination: Option<&TerminationFact>,
+    ) {
+        assert_ne!(plan.transition_sequence, 0);
+        assert_eq!(plan.transition_sequence, self.transition_sequence);
+        if matches!(
+            &plan.disposition,
+            BootRootTerminationDisposition::Replay { .. }
+        ) {
+            assert!(termination.is_none());
+            plan.transition_sequence = 0;
+            return;
+        }
+        let termination =
+            termination.expect("fresh root termination requires exact lifecycle fact");
+        let root = plan.root;
+        let index = root.root_index as usize;
+        if let BootRootTerminationKind::ReadyFailed(receipt) = &plan.kind {
+            self.ready_failure_facts[index] = Some(*receipt);
+        }
+        self.root_termination_facts[index] = Some(*termination);
+        if self.phase == BootGenerationPhase::Active {
+            let reason = match &plan.kind {
+                BootRootTerminationKind::Lost => BootGenerationUnhealthyReason::RootLost,
+                BootRootTerminationKind::ReadyFailed(_) => {
+                    BootGenerationUnhealthyReason::RootReadyFailed
+                }
+            };
+            self.unhealthy = Some((root.root_index, reason));
+            self.phase = BootGenerationPhase::Unhealthy;
+        }
+        self.bump_transition();
+        assert_eq!(self.phase, BootGenerationPhase::Unhealthy);
+        plan.transition_sequence = 0;
+    }
+
+    /// Commit the exact non-PM BootRoot D90 and its canonical readiness events. The old public
+    /// shape remains a thin compatibility wrapper over the state-only commit and shared event
+    /// engine.
+    pub(crate) fn commit_root_termination_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        plan: PreparedBootRootTerminationWithWait<THREADS>,
+        termination: TerminationFact,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> BootGenerationWaitCommit<BootGenerationHealth, THREADS> {
+        let PreparedBootRootTerminationWithWait {
+            state,
+            waits: prepared_waits,
+        } = plan;
+        self.revalidate_root_termination_commit(&state, termination)
+            .expect("root termination wait commit must use an exact state token");
+        let wakes = waits.commit_wait_event_batch(prepared_waits);
+        let health = self.commit_prevalidated_root_termination_state(state, termination);
+        BootGenerationWaitCommit::new(health, wakes)
     }
 
     /// Ordinary BootRoot Ready gate. The receipt identity is derived only from the exact
@@ -2916,8 +4425,127 @@ impl BootGenerationLedger {
         waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
     ) -> Result<BootGenerationWaitCommit<BootGenerationHealth, THREADS>, BootGenerationLedgerError>
     {
+        let prepared = self.preflight_root_ready_from_lifecycle_with_wait(
+            caller,
+            ready_contract_digest,
+            waits,
+        )?;
+        Ok(self.commit_root_ready_with_wait(prepared, waits))
+    }
+
+    /// Complete ordinary Ready admission before either the ledger or WaitCore is changed.  The
+    /// readiness sources are simulated in canonical root-index order, including the exact future
+    /// result for every currently Waiting registration.
+    pub(crate) fn preflight_root_ready_from_lifecycle_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        caller: PreparedBootRootReady,
+        ready_contract_digest: [u8; 32],
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<PreparedBootRootReadyWait<THREADS>, BootGenerationLedgerError> {
         let receipt = self.ready_receipt_from_lifecycle(caller, ready_contract_digest)?;
-        self.commit_root_ready_receipt_with_wait(receipt, waits)
+        let generation = self
+            .generation
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        if receipt.generation != generation {
+            return Err(BootGenerationLedgerError::WrongGeneration);
+        }
+        let index = receipt.root_index as usize;
+        let root = self
+            .roots
+            .get(index)
+            .copied()
+            .flatten()
+            .ok_or(BootGenerationLedgerError::InvalidReadyReceipt)?;
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        if index >= blueprint.root_count as usize
+            || receipt.root_index == blueprint.mm_root_index
+            || self.started_mask & (1u16 << receipt.root_index) == 0
+            || root.process != receipt.process
+            || self.start_sequences[index] != receipt.start_commit_sequence
+        {
+            return Err(BootGenerationLedgerError::InvalidReadyReceipt);
+        }
+        let bit = 1u16 << receipt.root_index;
+        let mut readiness = BootPermitReadinessPlan::empty(self.transition_sequence);
+        let mut events = [(
+            WaitSourceId {
+                slot: u32::MAX,
+                generation: 0,
+            },
+            0u32,
+            false,
+        ); MAX_BOOT_ROOTS];
+        let mut event_count = 0;
+        if self.ready_mask & bit == 0 {
+            self.require_phase(BootGenerationPhase::Active)?;
+            readiness = self.preflight_newly_eligible_permits(receipt.root_index, waits)?;
+            for publish in readiness.publishes.into_iter().flatten() {
+                events[event_count] = (publish.source, publish.readiness, false);
+                event_count += 1;
+            }
+        } else if self.ready_contract_digests[index] != receipt.ready_contract_digest {
+            return Err(BootGenerationLedgerError::InvalidReadyReceipt);
+        }
+        let waits = waits
+            .preflight_publish_readiness_batch::<MAX_BOOT_ROOTS>(&events[..event_count])
+            .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?;
+        Ok(PreparedBootRootReadyWait {
+            receipt,
+            transition_sequence: self.transition_sequence,
+            readiness,
+            waits,
+        })
+    }
+
+    /// Infallible half of the ordinary Ready gate.  The preview has already bound the ledger
+    /// transition, source sequences and all future wake results; any mismatch is fail-stop.
+    pub(crate) fn commit_root_ready_with_wait<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        prepared: PreparedBootRootReadyWait<THREADS>,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> BootGenerationWaitCommit<BootGenerationHealth, THREADS> {
+        let PreparedBootRootReadyWait {
+            receipt,
+            transition_sequence,
+            readiness,
+            waits: prepared_waits,
+        } = prepared;
+        assert_eq!(self.transition_sequence, transition_sequence);
+        let index = receipt.root_index as usize;
+        let bit = 1u16 << receipt.root_index;
+        assert_eq!(self.generation, Some(receipt.generation));
+        assert!(index < MAX_BOOT_ROOTS);
+        if self.ready_mask & bit != 0 {
+            assert_eq!(
+                self.ready_contract_digests[index],
+                receipt.ready_contract_digest
+            );
+            return BootGenerationWaitCommit::new(
+                self.health()
+                    .expect("replayed Ready retains generation health"),
+                WakeBatch::new(),
+            );
+        }
+        assert_eq!(self.phase, BootGenerationPhase::Active);
+        self.ready_mask |= bit;
+        self.ready_contract_digests[index] = receipt.ready_contract_digest;
+        let wakes = waits.commit_publish_readiness_batch(prepared_waits);
+        assert_eq!(readiness.transition_sequence, transition_sequence);
+        self.bump_transition();
+        BootGenerationWaitCommit::new(
+            self.health().expect("active Ready commit retains health"),
+            wakes,
+        )
     }
 
     #[cfg(test)]
@@ -2945,6 +4573,15 @@ impl BootGenerationLedger {
             .copied()
             .flatten()
             .ok_or(BootGenerationLedgerError::InvalidReadyReceipt)?;
+        let expected_ready_contract_digest = self
+            .blueprint
+            .expect("phase has blueprint")
+            .root(index)
+            .ok_or(BootGenerationLedgerError::InvalidReadyReceipt)?
+            .ready_contract_digest;
+        if receipt.ready_contract_digest != expected_ready_contract_digest {
+            return Err(BootGenerationLedgerError::InvalidReadyReceipt);
+        }
         let bit = 1u16 << receipt.root_index;
         if receipt.root_index == self.blueprint.expect("phase has blueprint").mm_root_index
             || self.started_mask & bit == 0
@@ -2968,6 +4605,15 @@ impl BootGenerationLedger {
     {
         let index = receipt.root_index as usize;
         let bit = 1u16 << receipt.root_index;
+        let expected_ready_contract_digest = self
+            .blueprint
+            .expect("phase has blueprint")
+            .root(index)
+            .ok_or(BootGenerationLedgerError::InvalidReadyReceipt)?
+            .ready_contract_digest;
+        if receipt.ready_contract_digest != expected_ready_contract_digest {
+            return Err(BootGenerationLedgerError::InvalidReadyReceipt);
+        }
         if self.ready_mask & bit != 0 {
             return if self.ready_contract_digests[index] == receipt.ready_contract_digest {
                 Ok(BootGenerationWaitCommit::new(
@@ -2980,9 +4626,13 @@ impl BootGenerationLedger {
         }
         self.require_phase(BootGenerationPhase::Active)?;
         let readiness = self.preflight_newly_eligible_permits(receipt.root_index, waits)?;
+        let (events, event_count) = readiness.publish_wait_events();
+        let prepared = waits
+            .preflight_wait_event_batch::<MAX_BOOT_ROOTS>(&events[..event_count])
+            .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?;
         self.ready_mask |= bit;
         self.ready_contract_digests[index] = receipt.ready_contract_digest;
-        let wakes = commit_permit_readiness(waits, readiness);
+        let wakes = waits.commit_wait_event_batch(prepared);
         self.bump_transition();
         Ok(BootGenerationWaitCommit::new(
             self.health().expect("active generation has health"),
@@ -3018,6 +4668,12 @@ impl BootGenerationLedger {
             .position(|root| root.is_some_and(|root| root.process == fact.process))
             .ok_or(BootGenerationLedgerError::InvalidReadyReceipt)? as u32;
         if root_index == blueprint.mm_root_index {
+            return Err(BootGenerationLedgerError::InvalidReadyReceipt);
+        }
+        let root_blueprint = blueprint
+            .root(root_index as usize)
+            .ok_or(BootGenerationLedgerError::InvalidReadyReceipt)?;
+        if root_blueprint.ready_contract_digest != ready_contract_digest {
             return Err(BootGenerationLedgerError::InvalidReadyReceipt);
         }
         let plan = self.preflight_root(generation, root_index)?;
@@ -3210,6 +4866,7 @@ impl BootGenerationLedger {
             || digest_is_zero(&fact.transfer_digest())
             || digest_is_zero(&fact.import_operation_digest())
             || digest_is_zero(&fact.ready_contract_digest())
+            || fact.ready_contract_digest() != root_blueprint.ready_contract_digest
             || memory_control_fact.object().kind != HandleType::MemoryControl
             || memory_control_fact.generation() != fact.generation()
             || memory_control_fact.root_index() != root_index
@@ -3288,20 +4945,8 @@ impl BootGenerationLedger {
         memory_control_fact: ActiveMemoryControlFact,
     ) -> Result<BootGenerationHealth, BootGenerationLedgerError> {
         self.require_phase(BootGenerationPhase::Active)?;
-        let root_index = self
-            .blueprint
-            .expect("active phase has blueprint")
-            .mm_root_index;
-        let bit = 1u16 << root_index;
-        if self.mm_handoff_fact != Some(fact)
-            || self.mm_handoff_digest != boot_mm_handoff_digest(root_index, fact)
-            || self.mm_memory_control_fact != Some(memory_control_fact)
-            || self.mm_memory_control_digest != boot_mm_memory_control_digest(memory_control_fact)
-            || self.ready_mask & bit == 0
-            || self.ready_contract_digests[root_index as usize] != fact.ready_contract_digest()
-        {
-            return Err(BootGenerationLedgerError::InvalidReadyReceipt);
-        }
+        self.validate_mm_handoff_ready_facts(fact, memory_control_fact)
+            .map_err(|_| BootGenerationLedgerError::InvalidReadyReceipt)?;
         Ok(self.health().expect("committed MM handoff is Active"))
     }
 
@@ -3334,6 +4979,15 @@ impl BootGenerationLedger {
             .copied()
             .flatten()
             .ok_or(BootGenerationLedgerError::InvalidReadyReceipt)?;
+        let expected_ready_contract_digest = self
+            .blueprint
+            .expect("phase has blueprint")
+            .root(index)
+            .ok_or(BootGenerationLedgerError::InvalidReadyReceipt)?
+            .ready_contract_digest;
+        if receipt.ready_contract_digest != expected_ready_contract_digest {
+            return Err(BootGenerationLedgerError::InvalidReadyReceipt);
+        }
         if receipt.root_index == self.blueprint.expect("phase has blueprint").mm_root_index {
             return Err(BootGenerationLedgerError::InvalidReadyReceipt);
         }
@@ -3407,13 +5061,17 @@ impl BootGenerationLedger {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
         }
         let readiness = self.preflight_terminal_unstarted_permits(waits)?;
+        let (events, event_count) = readiness.publish_wait_events();
+        let prepared = waits
+            .preflight_wait_event_batch::<MAX_BOOT_ROOTS>(&events[..event_count])
+            .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?;
         self.ready_failure_facts[index] = Some(receipt);
         self.unhealthy = Some((
             receipt.root_index,
             BootGenerationUnhealthyReason::RootReadyFailed,
         ));
         self.phase = BootGenerationPhase::Unhealthy;
-        let wakes = commit_permit_readiness(waits, readiness);
+        let wakes = waits.commit_wait_event_batch(prepared);
         self.bump_transition();
         Ok(BootGenerationWaitCommit::new(
             self.health().expect("unhealthy generation has health"),
@@ -3498,7 +5156,11 @@ impl BootGenerationLedger {
         let wakes = if let Some(readiness) = readiness {
             self.unhealthy = Some((index as u32, reason));
             self.phase = BootGenerationPhase::Unhealthy;
-            commit_permit_readiness(waits, readiness)
+            let (events, event_count) = readiness.publish_wait_events();
+            let prepared = waits
+                .preflight_wait_event_batch::<MAX_BOOT_ROOTS>(&events[..event_count])
+                .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?;
+            waits.commit_wait_event_batch(prepared)
         } else {
             WakeBatch::new()
         };
@@ -3625,19 +5287,27 @@ impl BootGenerationLedger {
         Ok(())
     }
 
+    /// Effect-free bridge from the exact retired materializer journal into the ledger's terminal
+    /// rollback identity.  InventoryBound is the only phase with no remaining local root/capacity
+    /// ownership and no started SYSTEM root; every other phase must finish its typed cleanup (or
+    /// published D90) before it can reach this gate.
+    pub(crate) fn bind_retired_materializer_rollback(
+        &self,
+        receipt: BootMaterializerRollbackReceipt,
+    ) -> Result<BootGenerationRollbackReceipt, BootGenerationLedgerError> {
+        self.require_phase(BootGenerationPhase::InventoryBound)?;
+        let rollback = receipt
+            .into_generation_rollback()
+            .ok_or(BootGenerationLedgerError::InvalidRollbackReceipt)?;
+        self.validate_rollback_receipt(rollback)?;
+        Ok(rollback)
+    }
+
     fn validate_rollback_receipt(
         &self,
         receipt: BootGenerationRollbackReceipt,
     ) -> Result<(), BootGenerationLedgerError> {
-        if !matches!(
-            self.phase,
-            BootGenerationPhase::InventoryBound
-                | BootGenerationPhase::CapacityReserved
-                | BootGenerationPhase::RootReceiptsComplete
-                | BootGenerationPhase::SourceReleasePending
-        ) {
-            return Err(BootGenerationLedgerError::WrongPhase);
-        }
+        self.require_phase(BootGenerationPhase::InventoryBound)?;
         let blueprint = self.blueprint.expect("phase has blueprint");
         let expected_source_epoch = self
             .source_lease
@@ -3666,6 +5336,562 @@ impl BootGenerationLedger {
         }
     }
 
+    /// Validate the complete published health projection before admitting another ordinary root
+    /// termination.  This is deliberately effect-free: it binds every retained termination and
+    /// ReadyFailed receipt to its materialized root, then proves the first unhealthy cause from
+    /// the exact root fact instead of trusting the summary tuple alone.
+    fn validate_published_health_consistency(&self) -> Result<(), BootGenerationLedgerError> {
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let generation = self
+            .generation
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        if !matches!(
+            self.phase,
+            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
+        ) {
+            return Err(BootGenerationLedgerError::WrongPhase);
+        }
+        if blueprint.root_count == 0 || blueprint.root_count as usize > MAX_BOOT_ROOTS {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let source_lease = self
+            .source_lease
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        if source_lease.bundle_digest() != blueprint.bundle_digest
+            || source_lease.boot_attempt() != blueprint.boot_attempt
+            || source_lease.physical_slot_generation() != blueprint.physical_slot_generation
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let root_count = blueprint.root_count as usize;
+        if blueprint.pm_root_index >= blueprint.root_count
+            || blueprint.mm_root_index >= blueprint.root_count
+            || blueprint.pm_root_index == blueprint.mm_root_index
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let canonical_mask = all_roots_mask(blueprint.root_count);
+        if self.started_mask & !canonical_mask != 0
+            || self.ready_mask & !canonical_mask != 0
+            || self.ready_mask & !self.started_mask != 0
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+
+        if self.phase == BootGenerationPhase::Active {
+            if self.unhealthy.is_some()
+                || self.root_termination_facts.iter().any(Option::is_some)
+                || self.ready_failure_facts.iter().any(Option::is_some)
+            {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+        }
+        let first_cause = match self.phase {
+            BootGenerationPhase::Active => None,
+            BootGenerationPhase::Unhealthy => {
+                let Some((first_index, first_reason)) = self.unhealthy else {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                };
+                if first_index as usize >= root_count {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+                Some((first_index as usize, first_reason))
+            }
+            _ => unreachable!("published phase was checked above"),
+        };
+        let pm_start_failed_special = self.phase == BootGenerationPhase::Unhealthy
+            && self.unhealthy
+                == Some((
+                    blueprint.pm_root_index,
+                    BootGenerationUnhealthyReason::RootStartFailed,
+                ))
+            && self.started_mask == 0
+            && self.ready_mask == 0
+            && self.pm_handoff.is_none();
+        if pm_start_failed_special {
+            let mut any_non_pm_wait_source = false;
+            let mut missing_non_pm_wait_source = false;
+            for index in 0..root_count {
+                if index == blueprint.pm_root_index as usize {
+                    continue;
+                }
+                if self.start_permit_wait_sources[index].is_some() {
+                    any_non_pm_wait_source = true;
+                } else {
+                    missing_non_pm_wait_source = true;
+                }
+            }
+            if any_non_pm_wait_source && missing_non_pm_wait_source {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+        }
+
+        for index in 0..MAX_BOOT_ROOTS {
+            let root = self.roots[index];
+            let termination = self.root_termination_facts[index];
+            let receipt = self.ready_failure_facts[index];
+            if index >= root_count {
+                if root.is_some()
+                    || self.root_view_leases[index].is_some()
+                    || self.root_view_identities[index].is_some()
+                    || termination.is_some()
+                    || receipt.is_some()
+                    || self.started_mask & (1u16 << index) != 0
+                    || self.ready_mask & (1u16 << index) != 0
+                    || self.start_sequences[index] != 0
+                    || self.start_lifecycle_epochs[index].is_some()
+                    || !digest_is_zero(&self.ready_contract_digests[index])
+                    || self.start_permit_wait_sources[index].is_some()
+                    || self.root_address_space_closure_facts[index].is_some()
+                    || self.retained_unpublished_root_identities[index].is_some()
+                    || self.root_completion_records[index].is_some()
+                    || self.root_completion_acknowledged[index]
+                {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+                continue;
+            }
+            let Some(root) = root else {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            };
+            let root_blueprint = blueprint
+                .root(index)
+                .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+            if root.generation != generation
+                || root.root_index as usize != index
+                || root.role != root_blueprint.role
+                || root.root_input_digest != boot_root_input_digest(root_blueprint)
+                || root.bundle_digest != blueprint.bundle_digest
+                || root.source_lease_epoch == 0
+                || root.source_lease_epoch != source_lease.source_lease_epoch()
+                || root_blueprint.dependency_mask & !canonical_mask != 0
+            {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+            let started = self.started_mask & (1u16 << index) != 0;
+            let identity = self.root_view_identities[index]
+                .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+            let expected_pager = InitialPagerMode::BootWired {
+                generation,
+                role: root_blueprint.role,
+            };
+            if identity.address_space != root.address_space
+                || identity.pager_mode != expected_pager
+                || identity.digest == [0; 32]
+                || identity.count == 0
+                || identity.count as usize > MAX_LAYOUT_MAPPINGS
+            {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+            let has_termination = termination.is_some();
+            if started || has_termination {
+                if self.root_view_leases[index].is_some() {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+            } else {
+                let lease = self.root_view_leases[index]
+                    .as_ref()
+                    .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+                if lease.address_space() != identity.address_space
+                    || lease.pager_mode() != identity.pager_mode
+                    || lease.digest() != identity.digest
+                    || lease.count() != identity.count
+                {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+            }
+            if index == blueprint.pm_root_index as usize {
+                if self.start_permit_wait_sources[index].is_some() {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+            } else if !pm_start_failed_special && self.start_permit_wait_sources[index].is_none() {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+            if started {
+                if self.start_sequences[index] == 0
+                    || self.start_lifecycle_epochs[index] != Some(root.prepared_lifecycle_epoch)
+                {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+            } else if self.start_sequences[index] != 0
+                || self.start_lifecycle_epochs[index].is_some()
+            {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+            if self.ready_mask & (1u16 << index) != 0 {
+                if digest_is_zero(&root_blueprint.ready_contract_digest)
+                    || self.ready_contract_digests[index] != root_blueprint.ready_contract_digest
+                {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+            } else if !digest_is_zero(&self.ready_contract_digests[index]) {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+            if index != blueprint.pm_root_index as usize
+                && started
+                && root_blueprint.dependency_mask & !self.ready_mask != 0
+            {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+            if let Some(termination) = termination {
+                let expected_epoch = if started {
+                    self.start_lifecycle_epochs[index]
+                        .ok_or(BootGenerationLedgerError::InvalidFailureFact)?
+                } else {
+                    root.prepared_lifecycle_epoch
+                };
+                if (termination.cause == TerminationCause::StartFailed && started)
+                    || (termination.cause != TerminationCause::StartFailed && !started)
+                {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+                if termination.process != root.process
+                    || termination.lifecycle_epoch != expected_epoch
+                    || termination.address_space != Some(root.address_space)
+                    || termination.context != Some(root.expected_context)
+                {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+                if termination.cause == TerminationCause::InitializationFailed && receipt.is_none()
+                {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+            } else if receipt.is_some() {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+            if let Some(receipt) = receipt {
+                if termination.is_none()
+                    || receipt.generation != generation
+                    || receipt.root_index as usize != index
+                    || receipt.process != root.process
+                    || receipt.start_commit_sequence != self.start_sequences[index]
+                    || digest_is_zero(&receipt.failure_digest)
+                    || self.started_mask & (1u16 << index) == 0
+                    || self.ready_mask & (1u16 << index) != 0
+                    || termination
+                        .is_none_or(|fact| fact.cause != TerminationCause::InitializationFailed)
+                {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+            }
+        }
+
+        self.validate_published_pm_consistency(blueprint, generation)?;
+        self.validate_retained_mm_consistency(blueprint, generation)?;
+
+        let Some((first_index, first_reason)) = first_cause else {
+            return Ok(());
+        };
+        let first_root = self.root_termination_facts[first_index]
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        match first_reason {
+            BootGenerationUnhealthyReason::RootStartFailed => {
+                if first_root.cause != TerminationCause::StartFailed {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+            }
+            BootGenerationUnhealthyReason::RootReadyFailed => {
+                let receipt = self.ready_failure_facts[first_index]
+                    .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+                if first_root.cause != TerminationCause::InitializationFailed
+                    || receipt.root_index as usize != first_index
+                    || receipt.process != first_root.process
+                    || receipt.generation != generation
+                    || receipt.start_commit_sequence != self.start_sequences[first_index]
+                {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+            }
+            BootGenerationUnhealthyReason::RootLost => {
+                if first_index == blueprint.pm_root_index as usize
+                    || matches!(
+                        first_root.cause,
+                        TerminationCause::StartFailed | TerminationCause::InitializationFailed
+                    )
+                {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+            }
+            BootGenerationUnhealthyReason::PmLost => {
+                if first_index != blueprint.pm_root_index as usize
+                    || matches!(
+                        first_root.cause,
+                        TerminationCause::StartFailed | TerminationCause::InitializationFailed
+                    )
+                {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_published_pm_consistency(
+        &self,
+        blueprint: BootGenerationBlueprint,
+        generation: BootGenerationId,
+    ) -> Result<(), BootGenerationLedgerError> {
+        let pm_index = blueprint.pm_root_index as usize;
+        let pm_bit = 1u16 << blueprint.pm_root_index;
+        let pm_root = self.roots[pm_index].ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        let pm_termination = self.root_termination_facts[pm_index];
+        let pm_start_failed = self.phase == BootGenerationPhase::Unhealthy
+            && self.unhealthy
+                == Some((
+                    blueprint.pm_root_index,
+                    BootGenerationUnhealthyReason::RootStartFailed,
+                ))
+            && self.started_mask == 0
+            && self.ready_mask == 0
+            && self.pm_handoff.is_none()
+            && self.ready_failure_facts[pm_index].is_none()
+            && pm_termination.is_some_and(|termination| {
+                termination.process == pm_root.process
+                    && termination.lifecycle_epoch == pm_root.prepared_lifecycle_epoch
+                    && termination.address_space == Some(pm_root.address_space)
+                    && termination.context == Some(pm_root.expected_context)
+                    && termination.cause == TerminationCause::StartFailed
+            });
+        if pm_start_failed {
+            if self.root_termination_facts[pm_index].is_none()
+                || self.root_termination_facts[pm_index + 1..]
+                    .iter()
+                    .any(Option::is_some)
+                || self.root_termination_facts[..pm_index]
+                    .iter()
+                    .any(Option::is_some)
+            {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+            return Ok(());
+        }
+
+        if self.started_mask & pm_bit == 0 {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let handoff = self
+            .pm_handoff
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        let expected_permit_mask = all_roots_mask(blueprint.root_count) & !pm_bit;
+        if handoff.generation != generation
+            || handoff.bundle_digest != blueprint.bundle_digest
+            || handoff.pm_process != pm_root.process
+            || handoff.pm_initial_table != pm_root.initial_handle_table
+            || handoff.pinned_permit_mask != expected_permit_mask
+            || handoff.handoff_digest
+                != boot_pm_handoff_digest(
+                    generation,
+                    blueprint.bundle_digest,
+                    pm_root.process,
+                    pm_root.initial_handle_table,
+                    expected_permit_mask,
+                    &self.roots,
+                    blueprint.root_count,
+                    blueprint.pm_root_index,
+                )
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        Ok(())
+    }
+
+    fn validate_retained_mm_consistency(
+        &self,
+        blueprint: BootGenerationBlueprint,
+        generation: BootGenerationId,
+    ) -> Result<(), BootGenerationLedgerError> {
+        let mm_index = blueprint.mm_root_index as usize;
+        let mm_bit = 1u16 << blueprint.mm_root_index;
+        let started = self.started_mask & mm_bit != 0;
+        let ready = self.ready_mask & mm_bit != 0;
+        let termination = self.root_termination_facts[mm_index];
+        if self.ready_failure_facts[mm_index].is_some() {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        if !started || !ready {
+            if self.mm_handoff_fact.is_some()
+                || !digest_is_zero(&self.mm_handoff_digest)
+                || self.mm_memory_control_fact.is_some()
+                || !digest_is_zero(&self.mm_memory_control_digest)
+            {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+            if !started && self.mm_initialization_diagnostic.is_some() {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+            if started && termination.is_some() {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+            if !started
+                && termination.is_some_and(|fact| fact.cause != TerminationCause::StartFailed)
+            {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+            return Ok(());
+        }
+
+        let fact = self
+            .mm_handoff_fact
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        let memory_control = self
+            .mm_memory_control_fact
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        self.validate_mm_handoff_ready_facts(fact, memory_control)?;
+        if termination.is_some_and(|fact| {
+            matches!(
+                fact.cause,
+                TerminationCause::StartFailed | TerminationCause::InitializationFailed
+            )
+        }) {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        if fact.generation() != generation {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        Ok(())
+    }
+
+    fn validate_mm_handoff_ready_facts(
+        &self,
+        fact: BootMemoryHandoffCommitFact,
+        memory_control: ActiveMemoryControlFact,
+    ) -> Result<(), BootGenerationLedgerError> {
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let generation = self
+            .generation
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let root_index = blueprint.mm_root_index;
+        let index = root_index as usize;
+        let root = self.roots[index].ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        let root_blueprint = blueprint
+            .root(index)
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        let bit = 1u16 << root_index;
+        let start = fact.start();
+        if self.mm_handoff_fact != Some(fact)
+            || self.mm_handoff_digest != boot_mm_handoff_digest(root_index, fact)
+            || self.mm_memory_control_fact != Some(memory_control)
+            || self.mm_memory_control_digest != boot_mm_memory_control_digest(memory_control)
+            || self.ready_mask & bit == 0
+            || fact.generation() != generation
+            || fact.mm_role() != root_blueprint.role
+            || fact.mm_process() != root.process
+            || fact.prepared_lifecycle_epoch() != root.prepared_lifecycle_epoch
+            || fact.initial_handle_table() != root.initial_handle_table
+            || start.process != root.process
+            || start.thread != root.thread
+            || start.launch != root.launch_operation
+            || self.start_lifecycle_epochs[index] != Some(start.lifecycle_epoch)
+            || start.address_space != root.address_space
+            || start.context != root.expected_context
+            || start.initial_layout_seal_digest != root.final_layout_digest
+            || start.abi_revision != KERNEL_ABI_REVISION
+            || start.issuer != (PermitIssuer::BootServiceSet { generation })
+            || start.start_commit_sequence == 0
+            || self.start_sequences[index] != start.start_commit_sequence
+            || fact.ready_contract_digest() != root_blueprint.ready_contract_digest
+            || digest_is_zero(&fact.registry_snapshot_digest())
+            || digest_is_zero(&fact.transfer_digest())
+            || digest_is_zero(&fact.import_operation_digest())
+            || digest_is_zero(&fact.ready_contract_digest())
+            || memory_control.object().kind != HandleType::MemoryControl
+            || memory_control.generation() != generation
+            || memory_control.root_index() != root_index
+            || memory_control.mm_role() != fact.mm_role()
+            || memory_control.start() != start
+            || memory_control.initial_handle_table() != fact.initial_handle_table()
+            || memory_control.registry_digest() != fact.registry_snapshot_digest()
+            || memory_control.control_epoch() == 0
+            || self.ready_contract_digests[index] != root_blueprint.ready_contract_digest
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        Ok(())
+    }
+
+    /// Gate-1's only accepted PM StartCommit failure.  This is deliberately a read-only
+    /// classification over the ledger's canonical PM root index, not a generic unhealthy
+    /// predicate: a child failure or a published PM must never enter the unpublished normalizer.
+    pub(crate) fn is_exact_pm_start_failed(&self) -> bool {
+        let Some(blueprint) = self.blueprint else {
+            return false;
+        };
+        self.phase == BootGenerationPhase::Unhealthy
+            && self.started_mask == 0
+            && self.ready_mask == 0
+            && matches!(
+                self.unhealthy,
+                Some((root_index, BootGenerationUnhealthyReason::RootStartFailed))
+                    if root_index == blueprint.pm_root_index
+            )
+    }
+
+    /// Rebind the one terminal SYSTEM MM StartCommit failure to the still-live PM.  This is a
+    /// read-only one-shot reply proof, not a permission to dispatch further calls while the
+    /// generation is Unhealthy.
+    pub(crate) fn exact_mm_start_failed_reply_facts(
+        &self,
+        pm_start: StartFact,
+    ) -> Result<
+        (
+            BootRootMaterializationReceipt,
+            BootRootMaterializationReceipt,
+            TerminationFact,
+        ),
+        KernelStatus,
+    > {
+        let blueprint = self.blueprint.ok_or(KernelStatus::WrongState)?;
+        let generation = self.generation.ok_or(KernelStatus::WrongState)?;
+        let pm_index = blueprint.pm_root_index as usize;
+        let mm_index = blueprint.mm_root_index as usize;
+        let pm_bit = 1u16 << pm_index;
+        if self.phase != BootGenerationPhase::Unhealthy
+            || self.started_mask != pm_bit
+            || self.ready_mask != pm_bit
+            || self.unhealthy
+                != Some((
+                    blueprint.mm_root_index,
+                    BootGenerationUnhealthyReason::RootStartFailed,
+                ))
+            || self.pending_source_release().is_some()
+            || self.root_termination_facts[pm_index].is_some()
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        let pm = self.roots[pm_index].ok_or(KernelStatus::StalePermit)?;
+        let mm = self.roots[mm_index].ok_or(KernelStatus::StalePermit)?;
+        let pm_plan = self
+            .preflight_root(generation, blueprint.pm_root_index)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        if !matches_start_fact(pm_plan, pm_start)
+            || self.start_sequences[pm_index] != pm_start.start_commit_sequence
+            || self.start_lifecycle_epochs[pm_index] != Some(pm_start.lifecycle_epoch)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let termination = self.root_termination_facts[mm_index].ok_or(KernelStatus::StalePermit)?;
+        let expected_exit =
+            crate::lifecycle::ExitOperationId::new(mm.prepared_lifecycle_epoch().raw())
+                .ok_or(KernelStatus::StalePermit)?;
+        if termination.process != mm.process()
+            || termination.exit != expected_exit
+            || termination.cause != crate::lifecycle::TerminationCause::StartFailed
+            || termination.actor != crate::lifecycle::TerminationActor::Kernel
+            || termination.lifecycle_epoch != mm.prepared_lifecycle_epoch()
+            || termination.address_space != Some(mm.address_space())
+            || termination.context != Some(mm.expected_context())
+            || termination.attachment_count != 0
+            || termination.attachments.iter().any(Option::is_some)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok((pm, mm, termination))
+    }
+
     /// Internal idempotence observation for a resident BootRoot D90. This is audit state, not a
     /// capability: callers must still compare the exact ExitOperation/cause/actor/status with the
     /// lifecycle fact before treating a retry as success.
@@ -3685,6 +5911,266 @@ impl BootGenerationLedger {
         Ok(self.root_termination_facts[root_index])
     }
 
+    /// Observe only the resident-root termination bit.  Formal terminal admission uses this
+    /// narrow shape selector so it does not copy the attachment-bearing `TerminationFact` merely
+    /// to choose the fresh versus replay direct-output producer.
+    pub(crate) fn root_has_termination_fact(
+        &self,
+        process: ObjectRef,
+    ) -> Result<bool, BootGenerationLedgerError> {
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let root_index = self
+            .roots
+            .iter()
+            .take(blueprint.root_count as usize)
+            .position(|root| root.is_some_and(|root| root.process == process))
+            .ok_or(BootGenerationLedgerError::UnknownRootProcess)?;
+        Ok(self.root_termination_facts[root_index].is_some())
+    }
+
+    /// Resolve whether an exact resident root is the generation PM or SYSTEM MM root.
+    ///
+    /// This is intentionally a provenance-only pair of booleans rather than a caller-visible role
+    /// authority.  Teardown callers use it to prevent an ordinary-root transaction from claiming
+    /// either special root; the PM/MM materializer composites remain the only owners of those
+    /// wider closures.  Unlike `active_runtime_generation`, this admits `Unhealthy` so an exact
+    /// later-root failure or retry cannot be hidden by the first D90 failure.
+    pub(crate) fn root_is_pm_or_mm(
+        &self,
+        process: ObjectRef,
+    ) -> Result<(bool, bool), KernelStatus> {
+        if !matches!(
+            self.phase,
+            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
+        ) {
+            return Err(KernelStatus::WrongState);
+        }
+        if process.kind != HandleType::Process || process.generation == 0 {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        let generation = self.generation.ok_or(KernelStatus::WrongState)?;
+        let blueprint = self.blueprint.ok_or(KernelStatus::StalePermit)?;
+        if blueprint.root_count == 0
+            || blueprint.root_count > MAX_BOOT_ROOTS as u32
+            || blueprint.pm_root_index >= blueprint.root_count
+            || blueprint.mm_root_index >= blueprint.root_count
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let root_index = self
+            .roots
+            .iter()
+            .take(blueprint.root_count as usize)
+            .position(|root| root.is_some_and(|root| root.process == process))
+            .ok_or(KernelStatus::OperationDenied)?;
+        let root = self.roots[root_index].ok_or(KernelStatus::StalePermit)?;
+        if root.generation() != generation
+            || root.root_index() as usize != root_index
+            || root.process() != process
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok((
+            root_index as u32 == blueprint.pm_root_index,
+            root_index as u32 == blueprint.mm_root_index,
+        ))
+    }
+
+    /// Observe exact membership in the resident root set without requiring an Active phase.
+    /// Membership is kept separate from role classification so a root whose lifecycle fact has
+    /// drifted cannot be downgraded to an ordinary process merely because its termination fact is
+    /// absent.
+    pub(crate) fn root_membership(&self, process: ObjectRef) -> Result<bool, KernelStatus> {
+        if process.kind != HandleType::Process || process.generation == 0 {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        let Some(blueprint) = self.blueprint else {
+            return Ok(false);
+        };
+        if blueprint.root_count == 0 || blueprint.root_count > MAX_BOOT_ROOTS as u32 {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(self
+            .roots
+            .iter()
+            .take(blueprint.root_count as usize)
+            .any(|root| root.is_some_and(|root| root.process == process)))
+    }
+
+    /// Validate the exact BootRoot subject carried by a lifecycle fact against the resident root
+    /// receipt.  This is provenance only: it mints no role and deliberately admits Unhealthy for
+    /// post-first-cause teardown/retry.
+    pub(crate) fn validate_root_subject(
+        &self,
+        process: ObjectRef,
+        subject: ExecutionSubject,
+    ) -> Result<(), KernelStatus> {
+        let ExecutionSubject::BootRoot { generation, role } = subject else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        if !matches!(
+            self.phase,
+            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
+        ) {
+            return Err(KernelStatus::WrongState);
+        }
+        if process.kind != HandleType::Process || process.generation == 0 {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        let ledger_generation = self.generation.ok_or(KernelStatus::WrongState)?;
+        if generation != ledger_generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        let blueprint = self.blueprint.ok_or(KernelStatus::StalePermit)?;
+        let root_index = self
+            .roots
+            .iter()
+            .take(blueprint.root_count as usize)
+            .position(|root| root.is_some_and(|root| root.process == process))
+            .ok_or(KernelStatus::OperationDenied)?;
+        let root = self.roots[root_index].ok_or(KernelStatus::StalePermit)?;
+        let root_blueprint = blueprint
+            .root(root_index)
+            .ok_or(KernelStatus::StalePermit)?;
+        if root.generation() != ledger_generation
+            || root.root_index() as usize != root_index
+            || root.process() != process
+            || root.role() != root_blueprint.role
+            || role != root_blueprint.role
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    /// Validate a live BootRoot StartFact, including the exact role, issuer, root receipt and
+    /// started bit.  A BootRoot-shaped fact that drifts in any of these fields is rejected rather
+    /// than being reclassified as an ordinary process.
+    pub(crate) fn validate_root_start(&self, start: StartFact) -> Result<(), KernelStatus> {
+        let process = start.process;
+        if process.kind != HandleType::Process || process.generation == 0 {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        let (generation, role) = match start.context.subject {
+            ExecutionSubject::BootRoot { generation, role } => (generation, role),
+            ExecutionSubject::User(_) => return Err(KernelStatus::OperationDenied),
+        };
+        let issuer_generation = match start.issuer {
+            PermitIssuer::BootServiceSet { generation } => generation,
+            PermitIssuer::Assembler { .. } => return Err(KernelStatus::OperationDenied),
+        };
+        let ledger_generation = self.generation.ok_or(KernelStatus::WrongState)?;
+        if generation != ledger_generation || issuer_generation != ledger_generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        if start.context.process != process {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.validate_root_subject(process, start.context.subject)?;
+        let blueprint = self.blueprint.ok_or(KernelStatus::StalePermit)?;
+        let root_index = self
+            .roots
+            .iter()
+            .take(blueprint.root_count as usize)
+            .position(|root| root.is_some_and(|root| root.process == process))
+            .ok_or(KernelStatus::OperationDenied)?;
+        let root = self.roots[root_index].ok_or(KernelStatus::StalePermit)?;
+        let root_blueprint = blueprint
+            .root(root_index)
+            .ok_or(KernelStatus::StalePermit)?;
+        let root_bit = 1u16 << root_index;
+        if self.started_mask & root_bit == 0
+            || root.role() != role
+            || root.thread() != start.thread
+            || root.address_space() != start.address_space
+            || root.expected_context() != start.context
+            || root.prepared_lifecycle_epoch() != start.lifecycle_epoch
+            || root.generation() != ledger_generation
+            || root.root_index() as usize != root_index
+            || root_blueprint.role != role
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn root_address_space_closure_fact(
+        &self,
+        root_index: usize,
+    ) -> Result<Option<AddressSpaceClosureFact>, BootGenerationLedgerError> {
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        if root_index >= blueprint.root_count as usize {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        Ok(self.root_address_space_closure_facts[root_index])
+    }
+
+    #[cfg(test)]
+    pub(crate) fn root_completion_record(
+        &self,
+        root_index: usize,
+    ) -> Result<Option<CompletionRecord>, BootGenerationLedgerError> {
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        if root_index >= blueprint.root_count as usize {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        Ok(self.root_completion_records[root_index])
+    }
+
+    #[cfg(test)]
+    pub(crate) fn root_completion_acknowledged(
+        &self,
+        root_index: usize,
+    ) -> Result<bool, BootGenerationLedgerError> {
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        if root_index >= blueprint.root_count as usize {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        Ok(self.root_completion_acknowledged[root_index])
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_unpublished_root_attempt_facts_for_test(
+        &mut self,
+        root_index: usize,
+        termination: TerminationFact,
+        closure: AddressSpaceClosureFact,
+    ) -> Result<(), BootGenerationLedgerError> {
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        if root_index >= blueprint.root_count as usize {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        self.root_termination_facts[root_index] = Some(termination);
+        self.root_address_space_closure_facts[root_index] = Some(closure);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_unpublished_root_attempt_facts_for_test(
+        &mut self,
+        root_index: usize,
+    ) -> Result<(), BootGenerationLedgerError> {
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        if root_index >= blueprint.root_count as usize {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        self.root_termination_facts[root_index] = None;
+        self.root_address_space_closure_facts[root_index] = None;
+        Ok(())
+    }
+
     /// Canonical resident root identity retained for failure-recovery retry after the
     /// materializer has consumed its move-only launch draft. This is immutable provenance, not
     /// launch authority and not a substitute for the lifecycle CompletionRecord.
@@ -3699,6 +6185,702 @@ impl BootGenerationLedger {
             return Err(BootGenerationLedgerError::InvalidRootReceipt);
         }
         self.roots[root_index].ok_or(BootGenerationLedgerError::InvalidRootReceipt)
+    }
+
+    pub(crate) fn known_root_mask(&self) -> Result<u16, BootGenerationLedgerError> {
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let root_count = blueprint.root_count as usize;
+        if root_count == 0
+            || root_count > MAX_BOOT_ROOTS
+            || self.roots[..root_count].iter().any(Option::is_none)
+            || self.roots[root_count..].iter().any(Option::is_some)
+        {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        Ok(all_roots_mask(blueprint.root_count))
+    }
+
+    pub(crate) fn preflight_published_root_closure(
+        &self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        lifecycle_epoch: LifecycleEpoch,
+        address_space: AddressSpaceId,
+        initial_layout_seal_digest: [u8; 32],
+        termination: TerminationFact,
+    ) -> Result<PreparedPublishedRootClosure, BootGenerationLedgerError> {
+        let Some(root_index) = self.published_root_index_for_termination(process, termination)?
+        else {
+            return Ok(PreparedPublishedRootClosure::OrdinaryProcess);
+        };
+        self.validate_published_boot_root_closure(
+            root_index,
+            process,
+            exit,
+            lifecycle_epoch,
+            address_space,
+            initial_layout_seal_digest,
+            termination,
+        )?;
+        if self.root_address_space_closure_facts[root_index].is_some() {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        Ok(PreparedPublishedRootClosure::BootRoot {
+            root_index,
+            termination,
+            lifecycle_epoch,
+            address_space,
+            initial_layout_seal_digest,
+        })
+    }
+
+    pub(crate) fn ensure_published_root_address_space_closure(
+        &mut self,
+        completion: CompletionRecord,
+    ) -> Result<(), BootGenerationLedgerError> {
+        if completion.process != completion.termination.process
+            || completion.exit != completion.termination.exit
+            || completion.address_space_closure.kind() != AddressSpaceClosureKind::PublishedD90
+            || completion.address_space_closure.process() != completion.process
+            || completion.address_space_closure.exit() != completion.exit
+            || completion.address_space_closure.lifecycle_epoch()
+                != completion.termination.lifecycle_epoch
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let address_space = completion
+            .termination
+            .address_space
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        if completion.address_space_closure.address_space() != address_space {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let Some(root_index) =
+            self.published_root_index_for_termination(completion.process, completion.termination)?
+        else {
+            return Ok(());
+        };
+        self.validate_published_boot_root_closure(
+            root_index,
+            completion.process,
+            completion.exit,
+            completion.termination.lifecycle_epoch,
+            address_space,
+            completion
+                .address_space_closure
+                .initial_layout_seal_digest(),
+            completion.termination,
+        )?;
+        match self.root_address_space_closure_facts[root_index] {
+            Some(existing) if existing == completion.address_space_closure => Ok(()),
+            Some(_) => Err(BootGenerationLedgerError::InvalidFailureFact),
+            None => {
+                self.commit_published_root_address_space_closure(
+                    PreparedPublishedRootClosure::BootRoot {
+                        root_index,
+                        termination: completion.termination,
+                        lifecycle_epoch: completion.termination.lifecycle_epoch,
+                        address_space,
+                        initial_layout_seal_digest: completion
+                            .address_space_closure
+                            .initial_layout_seal_digest(),
+                    },
+                    completion.address_space_closure,
+                );
+                Ok(())
+            }
+        }
+    }
+
+    /// Borrow the one unpublished initial-view lease for an exact, not-yet-started BootRoot.
+    /// This is an observation only; the lease remains owned by the ledger until the enclosing
+    /// start/rollback composite reaches its infallible half.
+    pub(crate) fn preflight_root_view_lease(
+        &self,
+        plan: BootRootStartPlan,
+    ) -> Result<&UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>, BootGenerationLedgerError> {
+        self.preflight_root_view_lease_with_phase(plan, RootViewLeaseAccess::ActiveOnly)
+    }
+
+    pub(crate) fn preflight_terminal_root_view_lease(
+        &self,
+        plan: BootRootStartPlan,
+    ) -> Result<&UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>, BootGenerationLedgerError> {
+        self.preflight_root_view_lease_with_phase(plan, RootViewLeaseAccess::TerminalCleanup)
+    }
+
+    fn preflight_root_view_lease_with_phase(
+        &self,
+        plan: BootRootStartPlan,
+        access: RootViewLeaseAccess,
+    ) -> Result<&UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>, BootGenerationLedgerError> {
+        let generation = self
+            .generation
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let phase_ok = matches!(
+            self.phase,
+            BootGenerationPhase::SourceReleasePending
+                | BootGenerationPhase::RootsMaterialized
+                | BootGenerationPhase::PmHandoffSealed
+                | BootGenerationPhase::Active
+        ) || (access == RootViewLeaseAccess::TerminalCleanup
+            && self.phase == BootGenerationPhase::Unhealthy);
+        if plan.generation != generation || !phase_ok {
+            return Err(BootGenerationLedgerError::WrongPhase);
+        }
+        let root_index = plan.root_index as usize;
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        if root_index >= blueprint.root_count as usize
+            || self.started_mask & (1u16 << root_index) != 0
+        {
+            return Err(BootGenerationLedgerError::RootAlreadyStarted);
+        }
+        if self.root_termination_facts[root_index].is_some() {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        let root = self.roots[root_index].ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+        if root.generation != plan.generation
+            || root.root_index != plan.root_index
+            || root.process != plan.expected_process
+            || root.thread != plan.expected_thread
+            || root.start_permit != plan.expected_permit
+            || root.role != plan.expected_role
+            || root.address_space != plan.expected_address_space
+            || root.launch_authority != plan.expected_launch_authority
+            || root.launch_operation != plan.expected_launch_operation
+            || root.expected_context != plan.expected_context
+            || root.prepared_lifecycle_epoch != plan.expected_lifecycle_epoch
+            || root.final_layout_digest != plan.expected_initial_layout_seal_digest
+            || root.initial_handle_table != plan.expected_initial_handle_table
+        {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        let lease = self.root_view_leases[root_index]
+            .as_ref()
+            .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+        if lease.address_space() != plan.expected_address_space
+            || lease.pager_mode()
+                != (InitialPagerMode::BootWired {
+                    generation: plan.generation,
+                    role: plan.expected_role,
+                })
+        {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        Ok(lease)
+    }
+
+    /// Verify an exact root identity and report whether its linear unpublished-view lease is
+    /// still resident.  Terminal PM cleanup uses this observation to distinguish a pending
+    /// prepared root from an already-consumed StartFailed root without swallowing mismatches.
+    pub(crate) fn root_view_lease_present(
+        &self,
+        plan: BootRootStartPlan,
+    ) -> Result<bool, BootGenerationLedgerError> {
+        let generation = self
+            .generation
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        if plan.generation != generation {
+            return Err(BootGenerationLedgerError::WrongGeneration);
+        }
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let root_index = plan.root_index as usize;
+        if root_index >= blueprint.root_count as usize {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        let root = self.roots[root_index].ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+        if root.generation != plan.generation
+            || root.root_index != plan.root_index
+            || root.process != plan.expected_process
+            || root.thread != plan.expected_thread
+            || root.start_permit != plan.expected_permit
+            || root.role != plan.expected_role
+            || root.address_space != plan.expected_address_space
+            || root.launch_authority != plan.expected_launch_authority
+            || root.launch_operation != plan.expected_launch_operation
+            || root.expected_context != plan.expected_context
+            || root.prepared_lifecycle_epoch != plan.expected_lifecycle_epoch
+            || root.final_layout_digest != plan.expected_initial_layout_seal_digest
+            || root.initial_handle_table != plan.expected_initial_handle_table
+        {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        Ok(self.root_view_leases[root_index].is_some())
+    }
+
+    /// Consume the exact unpublished lease after the caller's complete effect-free preflight.
+    /// Any mismatch is a kernel invariant failure; returning a recoverable error here would
+    /// risk losing the only rollback authority.
+    pub(crate) fn take_root_view_lease(
+        &mut self,
+        plan: BootRootStartPlan,
+    ) -> UnpublishedViewLease<MAX_LAYOUT_MAPPINGS> {
+        self.preflight_root_view_lease(plan)
+            .expect("root view lease must be preflighted before consumption");
+        self.root_view_leases[plan.root_index as usize]
+            .take()
+            .expect("preflighted root view lease must remain uniquely owned")
+    }
+
+    pub(crate) fn take_terminal_root_view_lease(
+        &mut self,
+        plan: BootRootStartPlan,
+    ) -> UnpublishedViewLease<MAX_LAYOUT_MAPPINGS> {
+        self.preflight_terminal_root_view_lease(plan)
+            .expect("terminal cleanup lease must be preflighted before consumption");
+        self.root_view_leases[plan.root_index as usize]
+            .take()
+            .expect("preflighted terminal cleanup lease must remain uniquely owned")
+    }
+
+    /// Rehydrate the exact root-start identity for a ledger-owned unpublished rollback.  This
+    /// narrow surface is intentionally available before any root is started; it does not expose
+    /// a generic phase getter or permit a caller to mint a replacement lease.
+    pub(crate) fn root_start_plan_for_unpublished_rollback(
+        &self,
+        root_index: usize,
+    ) -> Result<BootRootStartPlan, BootGenerationLedgerError> {
+        if !matches!(
+            self.phase,
+            BootGenerationPhase::SourceReleasePending
+                | BootGenerationPhase::RootsMaterialized
+                | BootGenerationPhase::Unhealthy
+        ) {
+            return Err(BootGenerationLedgerError::WrongPhase);
+        }
+        let generation = self
+            .generation
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        if root_index >= blueprint.root_count as usize {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        self.preflight_root(generation, root_index as u32)
+    }
+
+    pub(crate) fn root_start_failed_without_lease(
+        &self,
+        plan: BootRootStartPlan,
+    ) -> Result<Option<TerminationFact>, BootGenerationLedgerError> {
+        if self.phase != BootGenerationPhase::Unhealthy {
+            return Ok(None);
+        }
+        let root_index = plan.root_index as usize;
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        if root_index >= blueprint.root_count as usize {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        let Some(termination) = self.root_termination_facts[root_index] else {
+            return Ok(None);
+        };
+        if termination.process == plan.expected_process
+            && termination.lifecycle_epoch == plan.expected_lifecycle_epoch
+            && termination.exit
+                == ExitOperationId::new(plan.expected_lifecycle_epoch.raw())
+                    .expect("root lifecycle epoch is nonzero")
+            && termination.address_space == Some(plan.expected_address_space)
+            && termination.context == Some(plan.expected_context)
+            && termination.cause == crate::lifecycle::TerminationCause::StartFailed
+            && self.root_view_leases[root_index].is_none()
+        {
+            Ok(Some(termination))
+        } else {
+            Err(BootGenerationLedgerError::InvalidFailureFact)
+        }
+    }
+
+    /// Record one exact StartFailed fact produced by the unpublished-root teardown composite.
+    /// This is deliberately a fail-stop commit: the lifecycle fact has already been checked
+    /// against the same root plan, so accepting a different fact would leave the generation
+    /// without an auditable terminal owner.
+    pub(crate) fn record_unpublished_root_start_failed(
+        &mut self,
+        plan: BootRootStartPlan,
+        termination: TerminationFact,
+    ) {
+        assert!(matches!(
+            self.phase,
+            BootGenerationPhase::SourceReleasePending
+                | BootGenerationPhase::RootsMaterialized
+                | BootGenerationPhase::Unhealthy
+        ));
+        assert_eq!(self.started_mask & (1u16 << plan.root_index), 0);
+        assert_eq!(termination.process, plan.expected_process);
+        assert_eq!(termination.lifecycle_epoch, plan.expected_lifecycle_epoch);
+        assert_eq!(termination.address_space, Some(plan.expected_address_space));
+        assert_eq!(termination.context, Some(plan.expected_context));
+        assert_eq!(
+            termination.cause,
+            crate::lifecycle::TerminationCause::StartFailed
+        );
+        let slot = &mut self.root_termination_facts[plan.root_index as usize];
+        match slot {
+            Some(existing) => assert_eq!(*existing, termination),
+            None => {
+                *slot = Some(termination);
+                if self.phase == BootGenerationPhase::RootsMaterialized {
+                    self.unhealthy = Some((
+                        plan.root_index,
+                        BootGenerationUnhealthyReason::RootStartFailed,
+                    ));
+                    self.phase = BootGenerationPhase::Unhealthy;
+                }
+                self.bump_transition();
+            }
+        }
+    }
+
+    pub(crate) fn record_root_views_rollback_completion(
+        &mut self,
+        root_index: usize,
+        draft: &BootRootLaunchDraft,
+        initial_layout_seal_digest: [u8; 32],
+        completion: CompletionRecord,
+    ) -> Result<(), BootGenerationLedgerError> {
+        if self.phase != BootGenerationPhase::RootViewsRollbackPending {
+            return Err(BootGenerationLedgerError::WrongPhase);
+        }
+        if self.capacity.is_some()
+            || self.roots.iter().any(Option::is_some)
+            || self.resident_receipt.is_some()
+        {
+            return Err(BootGenerationLedgerError::WrongPhase);
+        }
+        let generation = self
+            .generation
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let root = blueprint
+            .root(root_index)
+            .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+        let adopted_view = self.root_view_identities[root_index]
+            .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+        let identity = RetainedUnpublishedRootIdentity {
+            generation,
+            root_index: root_index as u32,
+            role: root.role,
+            process: draft.process(),
+            address_space: draft.address_space(),
+            lifecycle_epoch: draft.lifecycle_epoch(),
+            exit: ExitOperationId::new(draft.lifecycle_epoch().raw())
+                .ok_or(BootGenerationLedgerError::InvalidFailureFact)?,
+            initial_layout_seal_digest,
+            context: draft.context(),
+            adopted_view,
+        };
+        if draft.boot_generation() != generation
+            || draft.role() != root.role
+            || adopted_view.address_space != draft.address_space()
+            || adopted_view.pager_mode
+                != (InitialPagerMode::BootWired {
+                    generation,
+                    role: root.role,
+                })
+        {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        self.record_unpublished_root_completion_inner(identity, completion)
+    }
+
+    pub(crate) fn record_unpublished_root_completion(
+        &mut self,
+        plan: BootRootStartPlan,
+        completion: CompletionRecord,
+    ) -> Result<(), BootGenerationLedgerError> {
+        if !matches!(
+            self.phase,
+            BootGenerationPhase::SourceReleasePending
+                | BootGenerationPhase::RootsMaterialized
+                | BootGenerationPhase::Unhealthy
+        ) {
+            return Err(BootGenerationLedgerError::WrongPhase);
+        }
+        let generation = self
+            .generation
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let expected = self.preflight_root(generation, plan.root_index())?;
+        if expected.generation != plan.generation
+            || expected.root_index != plan.root_index
+            || expected.expected_process != plan.expected_process
+            || expected.expected_thread != plan.expected_thread
+            || expected.expected_permit != plan.expected_permit
+            || expected.expected_role != plan.expected_role
+            || expected.expected_address_space != plan.expected_address_space
+            || expected.expected_launch_authority != plan.expected_launch_authority
+            || expected.expected_launch_operation != plan.expected_launch_operation
+            || expected.expected_context != plan.expected_context
+            || expected.expected_lifecycle_epoch != plan.expected_lifecycle_epoch
+            || expected.expected_initial_layout_seal_digest
+                != plan.expected_initial_layout_seal_digest
+            || expected.expected_initial_handle_table != plan.expected_initial_handle_table
+        {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        let adopted_view = self.root_view_identities[plan.root_index() as usize]
+            .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+        if adopted_view.address_space != plan.address_space()
+            || adopted_view.pager_mode
+                != (InitialPagerMode::BootWired {
+                    generation: plan.generation(),
+                    role: plan.role(),
+                })
+        {
+            return Err(BootGenerationLedgerError::InvalidRootReceipt);
+        }
+        self.record_unpublished_root_completion_inner(
+            RetainedUnpublishedRootIdentity {
+                generation: plan.generation(),
+                root_index: plan.root_index(),
+                role: plan.role(),
+                process: plan.process(),
+                address_space: plan.address_space(),
+                lifecycle_epoch: plan.lifecycle_epoch(),
+                exit: ExitOperationId::new(plan.lifecycle_epoch().raw())
+                    .ok_or(BootGenerationLedgerError::InvalidFailureFact)?,
+                initial_layout_seal_digest: plan.initial_layout_seal_digest(),
+                context: plan.context(),
+                adopted_view,
+            },
+            completion,
+        )
+    }
+
+    pub(crate) fn acknowledge_unpublished_root_completion(
+        &mut self,
+        process: ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<(), BootGenerationLedgerError> {
+        if !matches!(
+            self.phase,
+            BootGenerationPhase::RootViewsRollbackPending
+                | BootGenerationPhase::SourceReleasePending
+                | BootGenerationPhase::RootsMaterialized
+                | BootGenerationPhase::Unhealthy
+        ) {
+            return Err(BootGenerationLedgerError::WrongPhase);
+        }
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let root_count = blueprint.root_count as usize;
+        let root_index = self.retained_unpublished_root_identities[..root_count]
+            .iter()
+            .position(|identity| identity.is_some_and(|identity| identity.process == process))
+            .ok_or(BootGenerationLedgerError::UnknownRootProcess)?;
+        let completion = self.root_completion_records[root_index]
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        if completion.exit != exit || completion.process != process {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        if self.root_completion_acknowledged[root_index] {
+            return Ok(());
+        }
+        self.root_completion_acknowledged[root_index] = true;
+        Ok(())
+    }
+
+    pub(crate) fn commit_published_root_address_space_closure(
+        &mut self,
+        prepared: PreparedPublishedRootClosure,
+        fact: AddressSpaceClosureFact,
+    ) {
+        let PreparedPublishedRootClosure::BootRoot {
+            root_index,
+            termination,
+            lifecycle_epoch,
+            address_space,
+            initial_layout_seal_digest,
+        } = prepared
+        else {
+            return;
+        };
+        assert!(matches!(
+            self.phase,
+            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
+        ));
+        let blueprint = self
+            .blueprint
+            .expect("published root closure requires an active blueprint");
+        assert!(root_index < blueprint.root_count as usize);
+        let root =
+            self.roots[root_index].expect("published root closure preflight fixed the exact root");
+        assert_eq!(fact.kind(), AddressSpaceClosureKind::PublishedD90);
+        assert_ne!(fact.closure_digest(), [0; 32]);
+        assert_eq!(fact.process(), root.process);
+        assert_eq!(fact.exit(), termination.exit);
+        assert_eq!(fact.lifecycle_epoch(), lifecycle_epoch);
+        assert_eq!(fact.address_space(), address_space);
+        assert_eq!(
+            fact.initial_layout_seal_digest(),
+            initial_layout_seal_digest
+        );
+        assert_eq!(termination.process, root.process);
+        assert_eq!(termination.lifecycle_epoch, lifecycle_epoch);
+        assert_eq!(termination.address_space, Some(address_space));
+        assert_eq!(termination.context, Some(root.expected_context));
+        assert_eq!(self.root_termination_facts[root_index], Some(termination));
+        let slot = &mut self.root_address_space_closure_facts[root_index];
+        match slot {
+            Some(existing) => assert_eq!(*existing, fact),
+            None => *slot = Some(fact),
+        }
+    }
+
+    fn published_root_index_for_termination(
+        &self,
+        process: ObjectRef,
+        termination: TerminationFact,
+    ) -> Result<Option<usize>, BootGenerationLedgerError> {
+        let Some(context) = termination.context else {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        };
+        let subject = context.subject;
+        let Some(blueprint) = self.blueprint else {
+            return match subject {
+                ExecutionSubject::User(_) => Ok(None),
+                ExecutionSubject::BootRoot { .. } => {
+                    Err(BootGenerationLedgerError::InvalidRootReceipt)
+                }
+            };
+        };
+        match subject {
+            ExecutionSubject::User(_) => Ok(self
+                .roots
+                .iter()
+                .take(blueprint.root_count as usize)
+                .position(|root| root.is_some_and(|root| root.process == process))),
+            ExecutionSubject::BootRoot { .. } => self
+                .roots
+                .iter()
+                .take(blueprint.root_count as usize)
+                .position(|root| root.is_some_and(|root| root.process == process))
+                .map(Some)
+                .ok_or(BootGenerationLedgerError::UnknownRootProcess),
+        }
+    }
+
+    fn validate_published_boot_root_closure(
+        &self,
+        root_index: usize,
+        process: ObjectRef,
+        exit: ExitOperationId,
+        lifecycle_epoch: LifecycleEpoch,
+        address_space: AddressSpaceId,
+        initial_layout_seal_digest: [u8; 32],
+        termination: TerminationFact,
+    ) -> Result<(), BootGenerationLedgerError> {
+        if !matches!(
+            self.phase,
+            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
+        ) {
+            return Err(BootGenerationLedgerError::WrongPhase);
+        }
+        let root = self.roots[root_index].ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+        if root.process != process
+            || lifecycle_epoch != root.prepared_lifecycle_epoch
+            || address_space != root.address_space
+            || initial_layout_seal_digest != root.final_layout_digest
+            || termination
+                != self.root_termination_facts[root_index]
+                    .ok_or(BootGenerationLedgerError::InvalidFailureFact)?
+            || termination.process != process
+            || termination.exit != exit
+            || termination.lifecycle_epoch != lifecycle_epoch
+            || termination.address_space != Some(address_space)
+            || termination.context != Some(root.expected_context)
+            || termination.cause == crate::lifecycle::TerminationCause::StartFailed
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        Ok(())
+    }
+
+    /// Complete the ledger-owned unpublished rollback only after every exact root lease has been
+    /// consumed by its fault authority.  The ledger never reconstructs or drops a lease here.
+    pub(crate) fn commit_materializer_unpublished_rollback(&mut self) {
+        assert!(matches!(
+            self.phase,
+            BootGenerationPhase::SourceReleasePending
+                | BootGenerationPhase::RootsMaterialized
+                | BootGenerationPhase::Unhealthy
+        ));
+        let blueprint = self.blueprint.expect("rollback phase has blueprint");
+        assert!(self.root_view_leases[..blueprint.root_count as usize]
+            .iter()
+            .all(Option::is_none));
+        assert!(self.root_view_leases[blueprint.root_count as usize..]
+            .iter()
+            .all(Option::is_none));
+        assert_eq!(self.started_mask, 0);
+        assert_eq!(self.ready_mask, 0);
+        assert!(self.canonical_root_completion_tail_closed(blueprint.root_count as usize));
+        if self.phase == BootGenerationPhase::SourceReleasePending {
+            self.capacity = None;
+            self.roots = [None; MAX_BOOT_ROOTS];
+            self.resident_receipt = None;
+            self.clear_current_unpublished_root_attempt_state(blueprint.root_count as usize);
+            self.phase = BootGenerationPhase::InventoryBound;
+        } else {
+            assert_eq!(self.phase, BootGenerationPhase::Unhealthy);
+        }
+        self.bump_transition();
+    }
+
+    pub(crate) fn unpublished_root_leases_ready_for_rollback(&self) -> bool {
+        if !matches!(
+            self.phase,
+            BootGenerationPhase::SourceReleasePending
+                | BootGenerationPhase::RootsMaterialized
+                | BootGenerationPhase::Unhealthy
+        ) || self.started_mask != 0
+        {
+            return false;
+        }
+        let Some(blueprint) = self.blueprint else {
+            return false;
+        };
+        if self.start_permit_wait_sources[..blueprint.root_count as usize]
+            .iter()
+            .any(Option::is_some)
+            || self.start_permit_wait_sources[blueprint.root_count as usize..]
+                .iter()
+                .any(Option::is_some)
+        {
+            return false;
+        }
+        if matches!(
+            self.phase,
+            BootGenerationPhase::SourceReleasePending | BootGenerationPhase::RootsMaterialized
+        ) {
+            self.root_view_leases[..blueprint.root_count as usize]
+                .iter()
+                .all(Option::is_some)
+                && self.root_view_leases[blueprint.root_count as usize..]
+                    .iter()
+                    .all(Option::is_none)
+        } else {
+            self.root_view_leases[..blueprint.root_count as usize]
+                .iter()
+                .enumerate()
+                .all(|(index, lease)| {
+                    lease.is_some() || self.root_termination_facts[index].is_some()
+                })
+                && self.root_view_leases[blueprint.root_count as usize..]
+                    .iter()
+                    .all(Option::is_none)
+        }
     }
 
     fn preflight_root(
@@ -3799,7 +6981,256 @@ impl BootGenerationLedger {
             .expect("one boot attempt cannot execute 2^64 generation transitions");
     }
 
+    fn record_unpublished_root_completion_inner(
+        &mut self,
+        identity: RetainedUnpublishedRootIdentity,
+        completion: CompletionRecord,
+    ) -> Result<(), BootGenerationLedgerError> {
+        enum RetainedCompletionSlotAction {
+            ExactReplay,
+            New,
+            Replace,
+        }
+
+        let blueprint = self
+            .blueprint
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let root_count = blueprint.root_count as usize;
+        let root = blueprint
+            .root(identity.root_index as usize)
+            .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+        let root_index = identity.root_index as usize;
+        let termination_matches_existing_or_fresh = match self.root_termination_facts[root_index] {
+            Some(existing) if existing != completion.termination => false,
+            Some(_) if completion.termination.status == 0 => true,
+            Some(_) => {
+                identity.root_index == blueprint.pm_root_index
+                    && self.phase == BootGenerationPhase::Unhealthy
+                    && self.unhealthy
+                        == Some((
+                            blueprint.pm_root_index,
+                            BootGenerationUnhealthyReason::RootStartFailed,
+                        ))
+            }
+            None => completion.termination.status == 0,
+        };
+        let details = completion
+            .address_space_closure
+            .unpublished_rollback_details()
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        let outcome_matches = match completion.address_space_closure.outcome() {
+            AddressSpaceClosureOutcome::Reclaimed { next_generation } => {
+                next_generation
+                    == identity
+                        .address_space
+                        .generation
+                        .checked_add(1)
+                        .ok_or(BootGenerationLedgerError::InvalidFailureFact)?
+            }
+            AddressSpaceClosureOutcome::Retired => identity.address_space.generation == u32::MAX,
+        };
+        if self.generation != Some(identity.generation)
+            || root.role != identity.role
+            || completion.process != identity.process
+            || completion.exit != identity.exit
+            || completion.termination.process != identity.process
+            || completion.termination.exit != identity.exit
+            || completion.termination.cause != TerminationCause::StartFailed
+            || completion.termination.actor != crate::lifecycle::TerminationActor::Kernel
+            || !termination_matches_existing_or_fresh
+            || completion.termination.lifecycle_epoch != identity.lifecycle_epoch
+            || completion.termination.address_space != Some(identity.address_space)
+            || completion.termination.context != Some(identity.context)
+            || completion.termination.attachment_count != 0
+            || completion
+                .termination
+                .attachments
+                .iter()
+                .any(Option::is_some)
+            || completion.finalized.process != identity.process
+            || completion.finalized.exit != identity.exit
+            || completion.finalized.threads_released != 1
+            || completion.finalized.handles_closed != 0
+            || completion.handle_table_closure.process() != identity.process
+            || completion.handle_table_closure.exit() != identity.exit
+            || completion.handle_table_closure.pre_close_snapshot()
+                != completion.handle_table_closure.post_close_snapshot()
+            || completion.handle_table_closure.closed_handle_count()
+                != u32::try_from(completion.finalized.handles_closed)
+                    .map_err(|_| BootGenerationLedgerError::InvalidFailureFact)?
+            || completion.handle_table_closure.closed_handle_count() != 0
+            || completion.address_space_closure.kind()
+                != AddressSpaceClosureKind::UnpublishedRollback
+            || completion.address_space_closure.process() != identity.process
+            || completion.address_space_closure.exit() != identity.exit
+            || completion.address_space_closure.lifecycle_epoch() != identity.lifecycle_epoch
+            || completion.address_space_closure.address_space() != identity.address_space
+            || completion.address_space_closure.previous_generation()
+                != identity.address_space.generation
+            || !outcome_matches
+            || completion
+                .address_space_closure
+                .initial_layout_seal_digest()
+                != identity.initial_layout_seal_digest
+            || details.boot_generation() != identity.generation
+            || details.root_index() != identity.root_index
+            || details.role() != identity.role
+            || details.lease_digest() != identity.adopted_view.digest
+            || details.lease_count() != identity.adopted_view.count
+            || details.fault_closure_digest() == [0; 32]
+            || details.rollback_digest() == [0; 32]
+            || details.released_borrow_count() != 0
+            || completion.ipc_closure.is_some()
+            || completion.device_closure.is_some()
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        for index in 0..root_count {
+            if index == identity.root_index as usize {
+                continue;
+            }
+            if self.retained_unpublished_root_identities[index].is_some_and(|existing| {
+                existing.process == identity.process
+                    || existing.address_space == identity.address_space
+            }) || self.root_completion_records[index].is_some_and(|existing| {
+                existing.process == completion.process
+                    || existing.address_space_closure.address_space()
+                        == completion.address_space_closure.address_space()
+            }) {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            }
+        }
+        let retained_slot_action = match (
+            self.retained_unpublished_root_identities[root_index],
+            self.root_completion_records[root_index],
+        ) {
+            (Some(existing_identity), Some(existing_completion))
+                if existing_identity == identity && existing_completion == completion =>
+            {
+                RetainedCompletionSlotAction::ExactReplay
+            }
+            (Some(_), Some(_)) => {
+                if !self.root_completion_acknowledged[root_index] {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+                RetainedCompletionSlotAction::Replace
+            }
+            (None, None) => RetainedCompletionSlotAction::New,
+            _ => return Err(BootGenerationLedgerError::InvalidFailureFact),
+        };
+        if self.root_termination_facts[root_index]
+            .is_some_and(|existing| existing != completion.termination)
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        if self.root_address_space_closure_facts[root_index]
+            .is_some_and(|existing| existing != completion.address_space_closure)
+        {
+            return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        self.root_termination_facts[root_index].get_or_insert(completion.termination);
+        self.root_address_space_closure_facts[root_index]
+            .get_or_insert(completion.address_space_closure);
+        match retained_slot_action {
+            RetainedCompletionSlotAction::ExactReplay => {}
+            RetainedCompletionSlotAction::New => {
+                self.retained_unpublished_root_identities[root_index] = Some(identity);
+                self.root_completion_records[root_index] = Some(completion);
+            }
+            RetainedCompletionSlotAction::Replace => {
+                self.root_completion_acknowledged[root_index] = false;
+                self.retained_unpublished_root_identities[root_index] = Some(identity);
+                self.root_completion_records[root_index] = Some(completion);
+            }
+        }
+        debug_assert_eq!(
+            self.retained_unpublished_root_identities[root_index],
+            Some(identity)
+        );
+        debug_assert_eq!(self.root_completion_records[root_index], Some(completion));
+        Ok(())
+    }
+
+    fn canonical_root_completion_tail_closed(&self, root_count: usize) -> bool {
+        self.root_view_identities[..root_count]
+            .iter()
+            .all(Option::is_some)
+            && self.root_view_identities[root_count..]
+                .iter()
+                .all(Option::is_none)
+            && self.retained_unpublished_root_identities[..root_count]
+                .iter()
+                .all(Option::is_some)
+            && self.retained_unpublished_root_identities[root_count..]
+                .iter()
+                .all(Option::is_none)
+            && self.root_termination_facts[..root_count]
+                .iter()
+                .all(Option::is_some)
+            && self.root_termination_facts[root_count..]
+                .iter()
+                .all(Option::is_none)
+            && self.root_address_space_closure_facts[..root_count]
+                .iter()
+                .all(Option::is_some)
+            && self.root_address_space_closure_facts[root_count..]
+                .iter()
+                .all(Option::is_none)
+            && self.root_completion_records[..root_count]
+                .iter()
+                .all(Option::is_some)
+            && self.root_completion_records[root_count..]
+                .iter()
+                .all(Option::is_none)
+            && self.root_completion_acknowledged[..root_count]
+                .iter()
+                .all(|acknowledged| *acknowledged)
+            && self.root_completion_acknowledged[root_count..]
+                .iter()
+                .all(|acknowledged| !*acknowledged)
+    }
+
+    fn clear_current_unpublished_root_attempt_state(&mut self, root_count: usize) {
+        self.root_view_identities[..root_count].fill(None);
+        self.root_termination_facts[..root_count].fill(None);
+        self.root_address_space_closure_facts[..root_count].fill(None);
+        self.root_view_identities[root_count..].fill(None);
+        self.root_termination_facts[root_count..].fill(None);
+        self.root_address_space_closure_facts[root_count..].fill(None);
+    }
+
+    fn retained_unpublished_root_completion_is_canonical(&self, root_index: usize) -> bool {
+        match (
+            self.retained_unpublished_root_identities[root_index],
+            self.root_completion_records[root_index],
+            self.root_completion_acknowledged[root_index],
+        ) {
+            (None, None, false) => true,
+            (Some(identity), Some(completion), true) => {
+                completion.process == identity.process
+                    && completion.exit == identity.exit
+                    && completion.address_space_closure.address_space() == identity.address_space
+                    && completion.address_space_closure.lifecycle_epoch()
+                        == identity.lifecycle_epoch
+                    && completion
+                        .address_space_closure
+                        .initial_layout_seal_digest()
+                        == identity.initial_layout_seal_digest
+                    && completion.termination.process == identity.process
+                    && completion.termination.exit == identity.exit
+                    && completion.termination.lifecycle_epoch == identity.lifecycle_epoch
+                    && completion.termination.address_space == Some(identity.address_space)
+                    && completion.termination.context == Some(identity.context)
+            }
+            _ => false,
+        }
+    }
+
     fn clear_prepublication(&mut self) {
+        assert!(
+            self.root_view_leases.iter().all(Option::is_none),
+            "prepublication clear requires every unpublished view lease to be consumed"
+        );
         let generation = self
             .generation
             .expect("prepublication generation must own one policy registry");
@@ -3821,6 +7252,7 @@ impl BootGenerationLedger {
         self.inventory_bound = None;
         self.capacity = None;
         self.roots = [None; MAX_BOOT_ROOTS];
+        self.root_view_identities = [None; MAX_BOOT_ROOTS];
         self.resident_receipt = None;
         self.inventory_frozen = None;
         self.device_operations_issued = false;
@@ -3838,6 +7270,10 @@ impl BootGenerationLedger {
         self.start_permit_wait_sources = [None; MAX_BOOT_ROOTS];
         self.unhealthy = None;
         self.root_termination_facts = [None; MAX_BOOT_ROOTS];
+        self.root_address_space_closure_facts = [None; MAX_BOOT_ROOTS];
+        self.retained_unpublished_root_identities = [None; MAX_BOOT_ROOTS];
+        self.root_completion_records = [None; MAX_BOOT_ROOTS];
+        self.root_completion_acknowledged = [false; MAX_BOOT_ROOTS];
         self.ready_failure_facts = [None; MAX_BOOT_ROOTS];
     }
 
@@ -3944,9 +7380,15 @@ fn commit_permit_readiness<
 ) -> WakeBatch<THREADS> {
     let mut wakes = WakeBatch::new();
     for publish in plan.publishes.into_iter().flatten() {
-        let batch = waits
-            .publish_readiness(publish.source, publish.readiness)
-            .expect("readiness preflight and commit share one exclusive wait gate");
+        let batch = if publish.readiness == START_PERMIT_READY_TERMINAL {
+            waits
+                .publish_terminal_readiness(publish.source, publish.readiness)
+                .expect("terminal readiness preflight and commit share one exclusive wait gate")
+        } else {
+            waits
+                .publish_readiness(publish.source, publish.readiness)
+                .expect("readiness preflight and commit share one exclusive wait gate")
+        };
         wakes.extend(batch);
     }
     wakes
@@ -3969,8 +7411,12 @@ pub(crate) fn boot_root_input_digest(root: BootRootBlueprint) -> [u8; 32] {
     hasher.update(&root.initial_handle_plan_digest);
     hasher.update(&root.root_image_bytes_digest);
     hasher.update(&root.package_revision_digest);
+    hasher.update(&root.ready_contract_digest);
     hasher.update(&root.entry_contract.bytes());
     hasher.update(&root.launch_timeout_ticks.to_le_bytes());
+    hasher.update(&root.layout_window_start.to_le_bytes());
+    hasher.update(&root.layout_window_end.to_le_bytes());
+    hasher.update(&root.max_stack_random_padding.to_le_bytes());
     hasher.update(&root.driver_dma_window_count().to_le_bytes());
     hasher.update(&root.driver_dma_window_policy_digest());
     hasher.update(&root.bulk_buffer_window_count().to_le_bytes());
@@ -4207,12 +7653,581 @@ const fn digest_is_zero(digest: &[u8; 32]) -> bool {
 #[cfg(test)]
 mod runtime_gate_tests {
     use super::*;
+    use crate::vm;
     use crate::{
+        boot_generation::boot_generation_blueprint_for_test,
+        boot_machine_facets::BootMachineFacetAuthority,
+        boot_memory_handoff::BootMemoryHandoffAuthority,
+        boot_start,
+        capability::{HandleTable, ObjectAccess},
+        device::DeviceAuthority,
         endpoint::EndpointPublication,
+        fault::{
+            FaultDispatchAuthority, KernelMappingView, MappingViewState, ResidentBackingReceipt,
+            ResidentCapabilityKey, ResidentPageAuthority, ResidentPageSource,
+        },
         invocation::{InvocationBudgetSet, InvocationPolicyDecision},
         invocation_policy::{InvocationPolicyRule, InvocationPolicySetKey},
+        lifecycle::{
+            self, initial_layout_seal_digest_for_authority, testutil, AssemblyRevision,
+            BootRootLaunchDraft, BootRootLaunchSpec, BootStartPublicationEffects,
+            BoundExecutionContext, ExecutionSubject, ExitOperationId, InitialGrantDigest,
+            InitialPagerMode, LifecycleEpoch, MappingObjectKind, NoopPublication,
+            PackageInstanceId, PermitIssuer, RootRoleId, StartCommitAuthority, StartFact,
+            TerminationActor, TerminationCause, TerminationFact, WorkspaceGeneration, WorkspaceId,
+            MAX_LAYOUT_MAPPINGS,
+        },
+        memory_control::MemoryControlAuthority,
+        wait::{ThreadKey, WaitCommit, WaitCore, WaitSourceId, WaitSpec, WaitStart},
     };
-    use shared::kernel_abi::{OperationId, MAX_DESCRIPTOR_WORDS, MAX_INLINE_WORDS};
+    use security::{Deadline, GrantBounds, RevocationStamp, Rights};
+    use shared::{
+        device_gateway::WorkspaceResourceIdentity,
+        kernel_abi::{
+            AbsoluteDeadline, ExecutionClass, HandleType, OperationId, KERNEL_ABI_REVISION,
+            MAX_DESCRIPTOR_WORDS, MAX_INLINE_WORDS,
+        },
+        startup_abi::EntryContractId,
+    };
+
+    type BootAuth = StartCommitAuthority<4, 4, 4, 4, 4, 4, NoopPublication<4, 4>, 68>;
+    type BootFault = FaultDispatchAuthority<4, 4, MAX_LAYOUT_MAPPINGS>;
+    type BootResident = ResidentPageAuthority<64, 64>;
+
+    struct BootObjects;
+
+    impl BootObjects {
+        const fn new() -> Self {
+            Self
+        }
+    }
+
+    impl ObjectAccess for BootObjects {
+        fn current_revocation(
+            &self,
+            _object: crate::capability::ObjectRef,
+        ) -> Result<RevocationStamp, KernelStatus> {
+            Ok(RevocationStamp::new(17, 1))
+        }
+
+        fn buffer_len(&self, _object: crate::capability::ObjectRef) -> Result<usize, KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+
+        fn read_buffer_exact(
+            &self,
+            _object: crate::capability::ObjectRef,
+            _output: &mut [u8],
+        ) -> Result<(), KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+
+        fn retain(&mut self, _object: crate::capability::ObjectRef) -> Result<(), KernelStatus> {
+            Ok(())
+        }
+
+        fn release(&mut self, _object: crate::capability::ObjectRef) {}
+    }
+
+    fn boot_assembly() -> AssemblyRevision {
+        AssemblyRevision::new(61).unwrap()
+    }
+
+    fn boot_fault_origin(fact: crate::lifecycle::StartFact) -> crate::fault::FaultOrigin {
+        crate::fault::FaultOrigin {
+            subject: fact.context.subject,
+            workspace: fact.context.workspace.workspace,
+            package_instance: fact.context.package_instance,
+        }
+    }
+
+    fn boot_root_blueprint(
+        root_index: u32,
+        role: RootRoleId,
+        dependency_mask: u16,
+        layout: lifecycle::SealedLayout,
+        initial_handle_count: u32,
+    ) -> crate::boot_generation::BootRootBlueprint {
+        let mapping_count = layout.mappings.iter().flatten().count() as u32;
+        crate::boot_generation::BootRootBlueprint {
+            root_index,
+            role,
+            dependency_mask,
+            root_image_plan_digest: [0x20 + root_index as u8; 32],
+            execution_context_digest: [0x30 + root_index as u8; 32],
+            initial_handle_plan_digest: [0x40 + root_index as u8; 32],
+            root_image_bytes_digest: [0x50 + root_index as u8; 32],
+            package_revision_digest: [0x60 + root_index as u8; 32],
+            ready_contract_digest: [0x70 + root_index as u8; 32],
+            entry_contract: EntryContractId::new([0x80 + root_index as u8; 16]).unwrap(),
+            launch_timeout_ticks: 256 + u64::from(root_index),
+            layout_window_start: layout.seal.layout_window_start,
+            layout_window_end: layout.seal.layout_window_end,
+            max_stack_random_padding: 0,
+            mapping_count,
+            startup_abi_revision: layout.seal.startup_abi_revision,
+            startup_mapping_index: 3,
+            startup_data_offset: layout.seal.startup_data_offset,
+            startup_data_bytes: layout.seal.startup_data_bytes,
+            initial_handle_count,
+            immutable_image_pages: 2,
+            private_image_pages: 2,
+            zeroed_private_pages: 1,
+            driver_dma_window_count: 0,
+            driver_dma_window_policy_digest: [0; 32],
+            bulk_buffer_window_count: 0,
+            bulk_buffer_window_policy_digest: [0; 32],
+        }
+    }
+
+    fn fixture_unpublished_view_lease(
+        fault: &mut BootFault,
+        address_space: AddressSpaceId,
+        generation: BootGenerationId,
+        role: RootRoleId,
+    ) -> crate::fault::UnpublishedViewLease<MAX_LAYOUT_MAPPINGS> {
+        let launch =
+            crate::lifecycle::LaunchOperationId::new(901 + u64::from(role.raw() - 1)).unwrap();
+        let layout = testutil::fixture_boot_layout(launch, boot_assembly());
+        let view = KernelMappingView::from_initial_record(
+            layout.mappings[0].expect("fixture has an initial mapping"),
+            MappingViewState::Active,
+        );
+        let token = fault
+            .prepare_initial_views(
+                address_space,
+                InitialPagerMode::BootWired { generation, role },
+                &[view],
+            )
+            .unwrap();
+        fault.commit_initial_views(token)
+    }
+
+    fn root_termination_fixture(
+        phase: BootGenerationPhase,
+    ) -> (
+        BootGenerationLedger,
+        ObjectRef,
+        WaitSourceId,
+        WaitCore<4, 4, 4>,
+        TerminationFact,
+    ) {
+        let generation = BootGenerationId::new(91).unwrap();
+        let mut roots = [None; MAX_BOOT_ROOTS];
+        let mut receipts = [None; MAX_BOOT_ROOTS];
+        let mut ordinary_process = ObjectRef::new(HandleType::Process, 11, 1).unwrap();
+        for index in 0..3u32 {
+            let role = RootRoleId::new(u64::from(index + 1)).unwrap();
+            let launch = crate::lifecycle::LaunchOperationId::new(901 + u64::from(index)).unwrap();
+            let mut layout = testutil::fixture_boot_layout(launch, boot_assembly());
+            layout.seal.pager = InitialPagerMode::BootWired { generation, role };
+            let blueprint = boot_root_blueprint(index, role, 0, layout, 0);
+            let process =
+                ObjectRef::new(HandleType::Process, 10 + index, 1).expect("valid process");
+            let thread = ObjectRef::new(HandleType::Thread, 10 + index, 1).unwrap();
+            let authority = ObjectRef::new(HandleType::LaunchAuthority, 10 + index, 1).unwrap();
+            let permit = ObjectRef::new(HandleType::StartPermit, 10 + index, 1).unwrap();
+            let context = BoundExecutionContext {
+                subject: ExecutionSubject::BootRoot { generation, role },
+                workspace: WorkspaceGeneration {
+                    workspace: WorkspaceId::new(20).unwrap(),
+                    generation: 1,
+                },
+                package_instance: PackageInstanceId::new(u64::from(index + 1)).unwrap(),
+                process,
+            };
+            roots[index as usize] = Some(blueprint);
+            receipts[index as usize] = Some(
+                BootRootMaterializationReceipt::from_materializer(
+                    generation,
+                    [0xA5; 32],
+                    1,
+                    index,
+                    role,
+                    boot_root_input_digest(blueprint),
+                    process,
+                    thread,
+                    AddressSpaceId::new(10 + index, 1).unwrap(),
+                    authority,
+                    launch,
+                    permit,
+                    context,
+                    LifecycleEpoch::new(40 + u64::from(index)).unwrap(),
+                    [0xB0 + index as u8; 32],
+                    HandleTable::<4>::new().snapshot_id(),
+                    1,
+                    1,
+                    [0xC0 + index as u8; 32],
+                )
+                .unwrap(),
+            );
+            if index == 1 {
+                ordinary_process = process;
+            }
+        }
+        let blueprint = boot_generation_blueprint_for_test(
+            [0xA5; 32],
+            3,
+            0,
+            2,
+            crate::boot_generation::BootGenerationRequirements {
+                root_processes: 3,
+                root_threads: 3,
+                root_address_spaces: 3,
+                root_start_permits: 3,
+                root_launch_authorities: 3,
+                ..crate::boot_generation::BootGenerationRequirements::default()
+            },
+            roots,
+        );
+        let mut ledger = BootGenerationLedger::new();
+        ledger.generation = Some(generation);
+        ledger.blueprint = Some(blueprint);
+        ledger.phase = phase;
+        if phase == BootGenerationPhase::Unhealthy {
+            ledger.unhealthy = Some((2, BootGenerationUnhealthyReason::RootStartFailed));
+        }
+        ledger.roots = receipts;
+        ledger.source_lease = Some(
+            shared::boot_bundle::BootBundleSourceLeaseReceipt::new(1, 1, 1, 1, [0xA5; 32]).unwrap(),
+        );
+        let mut fault = BootFault::armed_for_test();
+        let mut view_leases = [None, None, None];
+        for index in 0..3usize {
+            let root = ledger.roots[index].unwrap();
+            let address_space = AddressSpaceId::new(index as u32, 1).unwrap();
+            let lease =
+                fixture_unpublished_view_lease(&mut fault, address_space, generation, root.role());
+            let mut receipt = root;
+            receipt.address_space = address_space;
+            ledger.roots[index] = Some(receipt);
+            ledger.root_view_identities[index] = Some(RootViewLeaseAdoptionIdentity {
+                address_space,
+                pager_mode: lease.pager_mode(),
+                digest: lease.digest(),
+                count: lease.count(),
+            });
+            view_leases[index] = Some(lease);
+        }
+        ledger.started_mask = (1 << 0) | (1 << 1);
+        ledger.start_sequences[0] = 40;
+        ledger.start_sequences[1] = 41;
+        ledger.start_lifecycle_epochs[0] =
+            Some(ledger.roots[0].unwrap().prepared_lifecycle_epoch());
+        ledger.start_lifecycle_epochs[1] = Some(LifecycleEpoch::new(41).unwrap());
+        let pm = ledger.roots[0].unwrap();
+        let pinned_permit_mask =
+            all_roots_mask(blueprint.root_count) & !(1 << blueprint.pm_root_index);
+        ledger.pm_handoff = Some(BootPmHandoffReceipt {
+            generation,
+            bundle_digest: blueprint.bundle_digest,
+            pm_process: pm.process(),
+            pm_initial_table: pm.initial_handle_table,
+            pinned_permit_mask,
+            handoff_digest: boot_pm_handoff_digest(
+                generation,
+                blueprint.bundle_digest,
+                pm.process(),
+                pm.initial_handle_table,
+                pinned_permit_mask,
+                &ledger.roots,
+                blueprint.root_count,
+                blueprint.pm_root_index,
+            ),
+        });
+        fault.rollback_unpublished_views(view_leases[0].take().unwrap());
+        fault.rollback_unpublished_views(view_leases[1].take().unwrap());
+        if phase == BootGenerationPhase::Active {
+            ledger.root_view_leases[2] = view_leases[2].take();
+        } else {
+            fault.rollback_unpublished_views(view_leases[2].take().unwrap());
+        }
+        let mut waits = WaitCore::new();
+        let source = waits.create_source().unwrap();
+        ledger.start_permit_wait_sources[1] = Some(waits.create_source().unwrap());
+        ledger.start_permit_wait_sources[2] = Some(source);
+        let termination = TerminationFact {
+            process: ordinary_process,
+            exit: ExitOperationId::new(700).unwrap(),
+            cause: TerminationCause::Fault,
+            actor: TerminationActor::Kernel,
+            status: 9,
+            lifecycle_epoch: LifecycleEpoch::new(41).unwrap(),
+            address_space: Some(ledger.roots[1].unwrap().address_space()),
+            context: Some(ledger.roots[1].unwrap().expected_context()),
+            attachment_count: 0,
+            attachments: [None; crate::capability::MAX_HANDLES_PER_PROCESS],
+        };
+        if phase == BootGenerationPhase::Unhealthy {
+            let root = ledger.roots[2].unwrap();
+            ledger.root_termination_facts[2] = Some(TerminationFact {
+                process: root.process(),
+                exit: ExitOperationId::new(701).unwrap(),
+                cause: TerminationCause::StartFailed,
+                actor: TerminationActor::Kernel,
+                status: 8,
+                lifecycle_epoch: root.prepared_lifecycle_epoch(),
+                address_space: Some(root.address_space()),
+                context: Some(root.expected_context()),
+                attachment_count: 0,
+                attachments: [None; crate::capability::MAX_HANDLES_PER_PROCESS],
+            });
+            assert!(waits
+                .publish_terminal_readiness(source, START_PERMIT_READY_TERMINAL)
+                .unwrap()
+                .as_slice()
+                .is_empty());
+        }
+        (ledger, ordinary_process, source, waits, termination)
+    }
+
+    fn fixture_started_root_fact(ledger: &BootGenerationLedger, root_index: usize) -> StartFact {
+        let receipt = ledger.root_materialization_receipt(root_index).unwrap();
+        StartFact {
+            process: receipt.process(),
+            thread: receipt.thread(),
+            launch: receipt.launch_operation(),
+            lifecycle_epoch: receipt.prepared_lifecycle_epoch(),
+            initial_grant_digest: InitialGrantDigest::from_bytes([0xD1; 32]),
+            initial_layout_seal_digest: receipt.final_layout_digest(),
+            address_space: receipt.address_space(),
+            issuer: PermitIssuer::BootServiceSet {
+                generation: receipt.generation(),
+            },
+            context: receipt.expected_context(),
+            abi_revision: KERNEL_ABI_REVISION,
+            start_commit_sequence: 40 + root_index as u64,
+        }
+    }
+
+    fn boot_receipt(
+        generation: BootGenerationId,
+        blueprint: crate::boot_generation::BootRootBlueprint,
+        draft: &BootRootLaunchDraft,
+        layout: lifecycle::SealedLayout,
+        initial_handle_table: crate::capability::HandleTableSnapshotId,
+    ) -> BootRootMaterializationReceipt {
+        BootRootMaterializationReceipt::from_materializer(
+            generation,
+            [0xA5; 32],
+            1,
+            blueprint.root_index,
+            blueprint.role,
+            boot_root_input_digest(blueprint),
+            draft.process(),
+            draft.thread(),
+            draft.address_space(),
+            draft.authority(),
+            draft.launch(),
+            draft.permit(),
+            draft.context(),
+            draft.lifecycle_epoch(),
+            initial_layout_seal_digest_for_authority(&layout.seal),
+            initial_handle_table,
+            blueprint.resident_pages(),
+            blueprint.resident_pages(),
+            [0x90 + blueprint.root_index as u8; 32],
+        )
+        .unwrap()
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn build_boot_unpublished_root(
+        auth: &mut BootAuth,
+        fault: &mut BootFault,
+        resident: &mut BootResident,
+        generation: BootGenerationId,
+        role: RootRoleId,
+        launch: crate::lifecycle::LaunchOperationId,
+        initial_handle_count: u32,
+    ) -> (
+        lifecycle::SealedLayout,
+        BootRootLaunchDraft,
+        crate::fault::UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>,
+    ) {
+        let mut layout = testutil::fixture_boot_layout(launch, boot_assembly());
+        layout.seal.pager = InitialPagerMode::BootWired { generation, role };
+        let space_object = auth.address_space_begin().unwrap();
+        let space =
+            crate::lifecycle::AddressSpaceId::new(space_object.slot, space_object.generation)
+                .unwrap();
+        let capacity = auth
+            .reserve_boot_root_launch_capacity(space_object, generation, role, initial_handle_count)
+            .unwrap();
+
+        let mut views = [KernelMappingView::from_initial_record(
+            layout.mappings[0].unwrap(),
+            MappingViewState::Active,
+        ); MAX_LAYOUT_MAPPINGS];
+        let mut view_count = 0usize;
+        for record in layout.mappings.iter().flatten().copied() {
+            views[view_count] =
+                KernelMappingView::from_initial_record(record, MappingViewState::Active);
+            view_count += 1;
+        }
+        let token = fault
+            .prepare_initial_views(space, layout.seal.pager, &views[..view_count])
+            .unwrap();
+
+        for record in layout.mappings.iter().flatten().copied() {
+            let view = fault.initial_view(&token, record.id).unwrap();
+            let page_count = usize::try_from(record.size / vm::PAGE_SIZE).unwrap();
+            let mut resolved_pages = [None; 4];
+            let mut installs = [const { None }; 4];
+            for step in 0..page_count {
+                let gva = record.base + step as u64 * vm::PAGE_SIZE;
+                let object_page_index = record.binding.object_page_base + step as u64;
+                let source = match record.binding.kind {
+                    MappingObjectKind::SealedPackage | MappingObjectKind::FileRevision => {
+                        ResidentPageSource::VerifiedImmutable
+                    }
+                    MappingObjectKind::Anonymous | MappingObjectKind::Stack => {
+                        ResidentPageSource::OwnedInitialized
+                    }
+                };
+                let backing = ResidentBackingReceipt::from_hivebase(
+                    record.binding.workspace,
+                    WorkspaceResourceIdentity::new(1, 1).unwrap(),
+                    0x0000_0004_0000_0000
+                        + launch.raw() * 0x10_0000
+                        + record.id.raw() * 0x10_000
+                        + step as u64 * vm::PAGE_SIZE,
+                    source,
+                    6_000 + launch.raw() * 100 + record.id.raw() + step as u64,
+                )
+                .unwrap();
+                let resolved = resident
+                    .register_backing(
+                        backing,
+                        record.binding.object,
+                        object_page_index,
+                        record.binding.share,
+                        record.binding.security_class,
+                        record.binding.security_scope,
+                    )
+                    .unwrap()
+                    .0;
+                resolved_pages[step] = Some(resolved);
+                installs[step] = Some(
+                    resident
+                        .prepare_initial_install(resolved, space, record, view, gva)
+                        .unwrap(),
+                );
+            }
+            auth.address_space_map_with_for_test(space_object, record, |step, _| {
+                Ok(resolved_pages[step as usize].unwrap())
+            })
+            .unwrap();
+            for install in installs.into_iter().flatten() {
+                resident.commit_fault_install(install);
+            }
+        }
+        auth.address_space_seal(space_object, layout.seal).unwrap();
+        let plan = auth
+            .prepare_boot_root_launch_draft(
+                &capacity,
+                BootRootLaunchSpec {
+                    context: BoundExecutionContext {
+                        subject: ExecutionSubject::BootRoot { generation, role },
+                        workspace: WorkspaceGeneration {
+                            workspace: WorkspaceId::new(20).unwrap(),
+                            generation: 1,
+                        },
+                        package_instance: PackageInstanceId::new(u64::from(role.raw())).unwrap(),
+                        process: capacity.process(),
+                    },
+                    launch,
+                    assembly: boot_assembly(),
+                    abi_revision: KERNEL_ABI_REVISION,
+                    execution_class: ExecutionClass::NativeRv64Integer,
+                    deadline: AbsoluteDeadline::new(150, 3),
+                    entry: crate::lifecycle::MappingId::new(testutil::FIXTURE_ENTRY).unwrap(),
+                    entry_offset: testutil::FIXTURE_ENTRY_OFFSET,
+                    stack: crate::lifecycle::MappingId::new(testutil::FIXTURE_STACK).unwrap(),
+                    initial_sp_offset: testutil::FIXTURE_SP_OFFSET,
+                    tls: Some(crate::lifecycle::MappingId::new(testutil::FIXTURE_TLS).unwrap()),
+                    tls_offset: 0,
+                    initial_handle_count,
+                },
+            )
+            .unwrap();
+        let draft = auth.commit_boot_root_launch_draft(capacity, plan);
+        let lease = fault.commit_initial_views(token);
+        (layout, draft, lease)
+    }
+
+    fn start_boot_root(
+        auth: &mut BootAuth,
+        fault: &mut BootFault,
+        draft: &BootRootLaunchDraft,
+        lease: crate::fault::UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>,
+    ) -> crate::lifecycle::StartFact {
+        let plan = auth
+            .preflight_boot_start_commit(
+                draft,
+                None,
+                auth.handles(draft.process()).unwrap().snapshot_id(),
+                &BootObjects::new(),
+                Deadline::new(50, 3),
+            )
+            .unwrap();
+        let fact = auth.commit_boot_start_with(
+            plan,
+            BootStartPublicationEffects {
+                provides_ipc: false,
+                requires_device_reclaim: false,
+            },
+            |_, _| {},
+        );
+        let publish = fault
+            .preflight_publish_initial_views(
+                &lease,
+                ThreadKey::new(fact.thread.slot, fact.thread.generation).unwrap(),
+                fact.process,
+                fact.lifecycle_epoch,
+                boot_fault_origin(fact),
+            )
+            .unwrap();
+        fault.commit_publish_initial_views(lease, publish);
+        fact
+    }
+
+    fn commit_boot_start_failed_from_ledger(
+        ledger: &mut BootGenerationLedger,
+        auth: &mut BootAuth,
+        fault: &mut BootFault,
+        resident: &mut BootResident,
+        waits: &mut WaitCore<4, 4, 4>,
+        generation: BootGenerationId,
+        coordinator: crate::capability::ObjectRef,
+        root_index: u32,
+    ) -> (
+        crate::lifecycle::TerminationFact,
+        BootGenerationWaitCommit<BootGenerationHealth, 4>,
+    ) {
+        let plan = ledger
+            .preflight_root_start_with_wait(generation, coordinator, root_index, waits)
+            .unwrap();
+        let root = plan.root_start();
+        let table = auth
+            .prepare_boot_root_handle_abort_from_ledger(root)
+            .unwrap();
+        let failure = auth
+            .prepare_boot_start_failure_from_ledger(root, Some(coordinator))
+            .unwrap();
+        let lease = ledger.preflight_root_view_lease(root).unwrap();
+        let detach = auth
+            .preflight_boot_unpublished_detach(root, lease, fault, resident)
+            .unwrap();
+        auth.commit_boot_unpublished_detach(detach, resident);
+        let lease = ledger.take_root_view_lease(root);
+        fault.rollback_unpublished_views(lease);
+        auth.commit_boot_root_handle_abort(table, &mut BootObjects::new());
+        let termination =
+            auth.commit_boot_start_failure(failure, KernelStatus::ProcessExiting as u64);
+        let commit = ledger.commit_root_start_failed(plan, termination, waits);
+        (termination, commit)
+    }
 
     #[test]
     fn ordinary_runtime_generation_exists_only_while_active() {
@@ -4235,6 +8250,1013 @@ mod runtime_gate_tests {
         assert_eq!(
             ledger.active_runtime_generation(),
             Err(KernelStatus::UnsupportedOperation)
+        );
+    }
+
+    #[test]
+    fn terminal_started_root_helper_accepts_active_ordinary_root() {
+        let (mut ledger, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        ledger.policy_generation = ledger.generation;
+        let start = fixture_started_root_fact(&ledger, 1);
+        let (blueprint, receipt) = ledger.terminal_started_root_runtime_facts(start).unwrap();
+        assert_eq!(blueprint.root_index, 1);
+        assert_eq!(receipt.process(), start.process);
+        assert_eq!(receipt.thread(), start.thread);
+        assert_eq!(receipt.address_space(), start.address_space);
+    }
+
+    #[test]
+    fn terminal_started_root_helper_accepts_unhealthy_unterminated_ordinary_root() {
+        let (mut ledger, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        ledger.policy_generation = ledger.generation;
+        let start = fixture_started_root_fact(&ledger, 1);
+        assert_eq!(
+            ledger.terminal_started_root_runtime_facts(start).unwrap().1,
+            ledger.roots[1].unwrap()
+        );
+        assert_eq!(
+            ledger.active_started_root_runtime_facts(start),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+    }
+
+    #[test]
+    fn terminal_started_root_helper_rejects_terminated_target() {
+        let (mut ledger, _process, _source, _waits, termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        ledger.policy_generation = ledger.generation;
+        ledger.root_termination_facts[1] = Some(termination);
+        let start = fixture_started_root_fact(&ledger, 1);
+        assert_eq!(
+            ledger.terminal_started_root_runtime_facts(start),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn terminal_started_root_helper_rejects_published_root_topology_tampering() {
+        let (mut ledger, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        ledger.policy_generation = ledger.generation;
+        ledger.root_view_identities[1]
+            .as_mut()
+            .expect("fixture publishes every root identity")
+            .digest = [0; 32];
+        let start = fixture_started_root_fact(&ledger, 1);
+        assert_eq!(
+            ledger.terminal_started_root_runtime_facts(start),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn terminal_started_root_helper_retains_pm_mm_provenance_for_production_exclusion() {
+        let (mut ledger, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        ledger.policy_generation = ledger.generation;
+        let pm_start = fixture_started_root_fact(&ledger, 0);
+        assert!(ledger.terminal_started_root_runtime_facts(pm_start).is_ok());
+        assert_eq!(ledger.root_is_pm_or_mm(pm_start.process), Ok((true, false)));
+        let mm_start = fixture_started_root_fact(&ledger, 2);
+        assert_eq!(ledger.root_is_pm_or_mm(mm_start.process), Ok((false, true)));
+    }
+
+    #[test]
+    fn root_termination_disposition_emits_publish_then_observe_without_repair() {
+        let (active, process, source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        let fresh = active.preflight_root_loss_state(process).unwrap();
+        let (events, event_count) = fresh.readiness_events();
+        assert_eq!(event_count, 1);
+        assert_eq!(
+            events[0],
+            WaitEvent::PublishReadiness {
+                source,
+                readiness: START_PERMIT_READY_TERMINAL,
+                terminal: true,
+            }
+        );
+
+        let (mut unhealthy, process, source, mut waits, termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        let fresh = unhealthy.preflight_root_loss_state(process).unwrap();
+        let (events, event_count) = fresh.readiness_events();
+        assert_eq!(event_count, 1);
+        assert_eq!(
+            events[0],
+            WaitEvent::ObserveTerminalSnapshot {
+                source,
+                readiness: START_PERMIT_READY_TERMINAL,
+            }
+        );
+        let before_source = waits.source_snapshot(source).unwrap();
+        let prepared = unhealthy
+            .preflight_root_loss_with_wait(process, &waits)
+            .unwrap();
+        let _ = unhealthy.commit_root_termination_with_wait(prepared, termination, &mut waits);
+        assert_eq!(waits.source_snapshot(source), Ok(before_source));
+
+        let replay = unhealthy.preflight_root_loss_state(process).unwrap();
+        assert_eq!(replay.replay_termination(), Some(termination));
+        let (events, event_count) = replay.readiness_events();
+        assert_eq!(event_count, 1);
+        assert_eq!(
+            events[0],
+            WaitEvent::ObserveTerminalSnapshot {
+                source,
+                readiness: START_PERMIT_READY_TERMINAL,
+            }
+        );
+    }
+
+    #[test]
+    fn terminal_readiness_events_keep_canonical_root_index_order_and_empty_is_zero() {
+        let first = WaitSourceId {
+            slot: 3,
+            generation: 5,
+        };
+        let second = WaitSourceId {
+            slot: 1,
+            generation: 7,
+        };
+        let plan = BootPermitReadinessPlan {
+            transition_sequence: 9,
+            publishes: [
+                None,
+                Some(BootPermitReadinessPublish {
+                    source: first,
+                    readiness: START_PERMIT_READY_TERMINAL,
+                }),
+                None,
+                Some(BootPermitReadinessPublish {
+                    source: second,
+                    readiness: START_PERMIT_READY_TERMINAL,
+                }),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ],
+        };
+        let (publish, publish_count) = plan.publish_wait_events();
+        assert_eq!(publish_count, 2);
+        assert!(matches!(
+            publish[0],
+            WaitEvent::PublishReadiness { source, .. } if source == first
+        ));
+        assert!(matches!(
+            publish[1],
+            WaitEvent::PublishReadiness { source, .. } if source == second
+        ));
+        let (observe, observe_count) = plan.terminal_observation_events();
+        assert_eq!(observe_count, 2);
+        assert!(matches!(
+            observe[0],
+            WaitEvent::ObserveTerminalSnapshot { source, .. } if source == first
+        ));
+        assert!(matches!(
+            observe[1],
+            WaitEvent::ObserveTerminalSnapshot { source, .. } if source == second
+        ));
+
+        let empty = BootPermitReadinessPlan::empty(10);
+        assert_eq!(empty.publish_wait_events().1, 0);
+        assert_eq!(empty.terminal_observation_events().1, 0);
+    }
+
+    #[test]
+    fn unhealthy_root_termination_observe_rejects_wait_drift_without_ledger_mutation() {
+        for terminal_level in [None, Some(START_PERMIT_READY_COMMIT_ELIGIBLE)] {
+            let (mut ledger, process, _source, mut waits, _termination) =
+                root_termination_fixture(BootGenerationPhase::Unhealthy);
+            let drifted = waits.create_source().unwrap();
+            if let Some(readiness) = terminal_level {
+                assert!(waits
+                    .publish_terminal_readiness(drifted, readiness)
+                    .unwrap()
+                    .as_slice()
+                    .is_empty());
+            }
+            ledger.start_permit_wait_sources[2] = Some(drifted);
+            let before = (
+                ledger.transition_sequence,
+                ledger.unhealthy,
+                ledger.root_termination_facts,
+                waits.source_snapshot(drifted),
+            );
+            assert!(matches!(
+                ledger.preflight_root_loss_with_wait(process, &waits),
+                Err(BootGenerationLedgerError::WaitAuthorityRejected(
+                    KernelStatus::StalePermit
+                ))
+            ));
+            assert_eq!(
+                (
+                    ledger.transition_sequence,
+                    ledger.unhealthy,
+                    ledger.root_termination_facts,
+                    waits.source_snapshot(drifted),
+                ),
+                before
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn root_termination_wait_token_does_not_repreflight_after_wait_core_drift() {
+        let (mut ledger, process, source, mut waits, termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        let observer = ThreadKey::new(3, 1).unwrap();
+        waits.bind_thread(observer).unwrap();
+        let WaitStart::Prepared(wait) = waits
+            .prepare_wait(
+                observer,
+                &[WaitSpec {
+                    source,
+                    interests: START_PERMIT_READY_TERMINAL,
+                    observed_sequence: 0,
+                    user_key: 0xD90,
+                }],
+                Deadline::new(90, 3),
+                Deadline::new(80, 3),
+            )
+            .unwrap()
+        else {
+            panic!("the terminal permit must be pending");
+        };
+        assert_eq!(
+            waits.commit_wait(wait, Deadline::new(81, 3)),
+            Ok(WaitCommit::Waiting)
+        );
+        let plan = ledger
+            .preflight_root_loss_with_wait(process, &waits)
+            .unwrap();
+        waits
+            .publish_readiness(source, START_PERMIT_READY_COMMIT_ELIGIBLE)
+            .unwrap();
+        let _ = ledger.commit_root_termination_with_wait(plan, termination, &mut waits);
+    }
+
+    #[test]
+    fn root_termination_state_commit_leaves_wait_core_unchanged() {
+        let (mut ledger, process, source, waits, termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        let before = waits.source_snapshot(source);
+        let first_cause = ledger.unhealthy;
+        let plan = ledger.preflight_root_loss_state(process).unwrap();
+        ledger
+            .revalidate_root_termination_commit(&plan, termination)
+            .unwrap();
+        ledger.commit_prevalidated_root_termination_state(plan, termination);
+        assert_eq!(waits.source_snapshot(source), before);
+        assert_eq!(ledger.unhealthy, first_cause);
+    }
+
+    #[test]
+    fn root_termination_phase_health_inconsistency_rejects_without_mutation() {
+        let (mut active_fact, process, _source, _waits, termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        active_fact.root_termination_facts[1] = Some(termination);
+        let before = (
+            active_fact.transition_sequence,
+            active_fact.unhealthy,
+            active_fact.root_termination_facts,
+        );
+        assert!(active_fact.preflight_root_loss_state(process).is_err());
+        assert_eq!(
+            (
+                active_fact.transition_sequence,
+                active_fact.unhealthy,
+                active_fact.root_termination_facts,
+            ),
+            before
+        );
+
+        let (mut active_unhealthy, process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        active_unhealthy.unhealthy = Some((1, BootGenerationUnhealthyReason::RootLost));
+        let before = (
+            active_unhealthy.transition_sequence,
+            active_unhealthy.unhealthy,
+            active_unhealthy.root_termination_facts,
+        );
+        assert!(active_unhealthy.preflight_root_loss_state(process).is_err());
+        assert_eq!(
+            (
+                active_unhealthy.transition_sequence,
+                active_unhealthy.unhealthy,
+                active_unhealthy.root_termination_facts,
+            ),
+            before
+        );
+
+        let (mut unhealthy_missing_cause, process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        unhealthy_missing_cause.unhealthy = None;
+        let before = (
+            unhealthy_missing_cause.transition_sequence,
+            unhealthy_missing_cause.unhealthy,
+            unhealthy_missing_cause.root_termination_facts,
+        );
+        assert!(unhealthy_missing_cause
+            .preflight_root_loss_state(process)
+            .is_err());
+        assert_eq!(
+            (
+                unhealthy_missing_cause.transition_sequence,
+                unhealthy_missing_cause.unhealthy,
+                unhealthy_missing_cause.root_termination_facts,
+            ),
+            before
+        );
+
+        let (mut active_cross_root, process, _source, _waits, termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        let root = active_cross_root.roots[2].unwrap();
+        active_cross_root.root_termination_facts[2] = Some(TerminationFact {
+            process: root.process(),
+            exit: ExitOperationId::new(702).unwrap(),
+            cause: TerminationCause::StartFailed,
+            actor: TerminationActor::Kernel,
+            status: termination.status,
+            lifecycle_epoch: root.prepared_lifecycle_epoch(),
+            address_space: Some(root.address_space()),
+            context: Some(root.expected_context()),
+            attachment_count: 0,
+            attachments: [None; crate::capability::MAX_HANDLES_PER_PROCESS],
+        });
+        active_cross_root.ready_failure_facts[2] = Some(BootRootReadyFailureReceipt {
+            generation: active_cross_root.generation.unwrap(),
+            root_index: 2,
+            process: root.process(),
+            start_commit_sequence: active_cross_root.start_sequences[2],
+            failure_digest: [0xD5; 32],
+        });
+        let before = (
+            active_cross_root.transition_sequence,
+            active_cross_root.unhealthy,
+            active_cross_root.root_termination_facts,
+            active_cross_root.ready_failure_facts,
+        );
+        assert!(active_cross_root
+            .preflight_root_loss_state(process)
+            .is_err());
+        assert_eq!(
+            (
+                active_cross_root.transition_sequence,
+                active_cross_root.unhealthy,
+                active_cross_root.root_termination_facts,
+                active_cross_root.ready_failure_facts,
+            ),
+            before
+        );
+
+        let (mut cause_mismatch, process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        cause_mismatch.unhealthy = Some((1, BootGenerationUnhealthyReason::RootStartFailed));
+        let before = (
+            cause_mismatch.transition_sequence,
+            cause_mismatch.unhealthy,
+            cause_mismatch.root_termination_facts,
+        );
+        assert!(cause_mismatch.preflight_root_loss_state(process).is_err());
+        assert_eq!(
+            (
+                cause_mismatch.transition_sequence,
+                cause_mismatch.unhealthy,
+                cause_mismatch.root_termination_facts,
+            ),
+            before
+        );
+
+        let (mut reason_mismatch, process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        reason_mismatch.unhealthy = Some((2, BootGenerationUnhealthyReason::RootLost));
+        let before = (
+            reason_mismatch.transition_sequence,
+            reason_mismatch.unhealthy,
+            reason_mismatch.root_termination_facts,
+        );
+        assert!(reason_mismatch.preflight_root_loss_state(process).is_err());
+        assert_eq!(
+            (
+                reason_mismatch.transition_sequence,
+                reason_mismatch.unhealthy,
+                reason_mismatch.root_termination_facts,
+            ),
+            before
+        );
+
+        let (mut orphan_receipt, process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        orphan_receipt.ready_failure_facts[1] = Some(BootRootReadyFailureReceipt {
+            generation: orphan_receipt.generation.unwrap(),
+            root_index: 1,
+            process,
+            start_commit_sequence: orphan_receipt.start_sequences[1],
+            failure_digest: [0xD4; 32],
+        });
+        let before = (
+            orphan_receipt.transition_sequence,
+            orphan_receipt.unhealthy,
+            orphan_receipt.root_termination_facts,
+            orphan_receipt.ready_failure_facts,
+        );
+        assert!(orphan_receipt.preflight_root_loss_state(process).is_err());
+        assert_eq!(
+            (
+                orphan_receipt.transition_sequence,
+                orphan_receipt.unhealthy,
+                orphan_receipt.root_termination_facts,
+                orphan_receipt.ready_failure_facts,
+            ),
+            before
+        );
+    }
+
+    #[test]
+    fn published_health_validator_accepts_canonical_root_termination_matrix() {
+        let (ledger, _process, _source, _waits, _) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        assert!(ledger.validate_published_health_consistency().is_ok());
+
+        let (ledger, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        assert!(ledger.validate_published_health_consistency().is_ok());
+
+        let (mut pm_start_failed, _process, _source, _waits, mut termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        let pm = pm_start_failed.roots[0].unwrap();
+        pm_start_failed.phase = BootGenerationPhase::Unhealthy;
+        pm_start_failed.started_mask = 0;
+        pm_start_failed.ready_mask = 0;
+        pm_start_failed.start_sequences[0] = 0;
+        pm_start_failed.start_lifecycle_epochs[0] = None;
+        pm_start_failed.start_sequences[1] = 0;
+        pm_start_failed.start_lifecycle_epochs[1] = None;
+        pm_start_failed.pm_handoff = None;
+        pm_start_failed.unhealthy = Some((0, BootGenerationUnhealthyReason::RootStartFailed));
+        termination.process = pm.process();
+        termination.lifecycle_epoch = pm.prepared_lifecycle_epoch();
+        termination.address_space = Some(pm.address_space());
+        termination.context = Some(pm.expected_context());
+        termination.cause = TerminationCause::StartFailed;
+        pm_start_failed.root_termination_facts[0] = Some(termination);
+        let mut fault = BootFault::armed_for_test();
+        pm_start_failed.root_view_leases[1] = Some(fixture_unpublished_view_lease(
+            &mut fault,
+            pm_start_failed.roots[1].unwrap().address_space(),
+            pm_start_failed.generation.unwrap(),
+            pm_start_failed.roots[1].unwrap().role(),
+        ));
+        assert!(pm_start_failed
+            .validate_published_health_consistency()
+            .is_ok());
+
+        let (mut ordinary_start_failed, _process, _source, _waits, mut termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        let ordinary = ordinary_start_failed.roots[1].unwrap();
+        ordinary_start_failed.phase = BootGenerationPhase::Unhealthy;
+        ordinary_start_failed.unhealthy = Some((1, BootGenerationUnhealthyReason::RootStartFailed));
+        ordinary_start_failed.started_mask &= !(1 << 1);
+        ordinary_start_failed.start_sequences[1] = 0;
+        ordinary_start_failed.start_lifecycle_epochs[1] = None;
+        termination.process = ordinary.process();
+        termination.lifecycle_epoch = ordinary.prepared_lifecycle_epoch();
+        termination.address_space = Some(ordinary.address_space());
+        termination.context = Some(ordinary.expected_context());
+        termination.cause = TerminationCause::StartFailed;
+        ordinary_start_failed.root_termination_facts[1] = Some(termination);
+        assert!(ordinary_start_failed
+            .validate_published_health_consistency()
+            .is_ok());
+
+        let (mut ready_failed, process, _source, _waits, mut termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        let digest = [0xD6; 32];
+        termination.cause = TerminationCause::InitializationFailed;
+        ready_failed.root_termination_facts[1] = Some(termination);
+        ready_failed.ready_failure_facts[1] = Some(BootRootReadyFailureReceipt {
+            generation: ready_failed.generation.unwrap(),
+            root_index: 1,
+            process,
+            start_commit_sequence: ready_failed.start_sequences[1],
+            failure_digest: digest,
+        });
+        ready_failed.unhealthy = Some((1, BootGenerationUnhealthyReason::RootReadyFailed));
+        assert!(ready_failed.validate_published_health_consistency().is_ok());
+
+        let (mut root_lost, _process, _source, _waits, termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        root_lost.unhealthy = Some((1, BootGenerationUnhealthyReason::RootLost));
+        root_lost.root_termination_facts[1] = Some(termination);
+        assert!(root_lost.validate_published_health_consistency().is_ok());
+
+        let (mut pm_lost, _process, _source, _waits, mut termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        let pm = pm_lost.roots[0].unwrap();
+        pm_lost.phase = BootGenerationPhase::Unhealthy;
+        pm_lost.unhealthy = Some((0, BootGenerationUnhealthyReason::PmLost));
+        termination.process = pm.process();
+        termination.lifecycle_epoch = pm_lost.start_lifecycle_epochs[0].unwrap();
+        termination.address_space = Some(pm.address_space());
+        termination.context = Some(pm.expected_context());
+        pm_lost.root_termination_facts[0] = Some(termination);
+        assert!(pm_lost.validate_published_health_consistency().is_ok());
+    }
+
+    #[test]
+    fn published_health_validator_rejects_progress_and_handoff_tampering_without_mutation() {
+        for case in 0u8..9 {
+            let (mut ledger, process, _source, _waits, _termination) =
+                root_termination_fixture(BootGenerationPhase::Active);
+            match case {
+                0 => ledger.started_mask |= 1 << 3,
+                1 => ledger.ready_mask |= 1 << 2,
+                2 => ledger.start_sequences[1] = 0,
+                3 => ledger.start_lifecycle_epochs[1] = Some(LifecycleEpoch::new(99).unwrap()),
+                4 => {
+                    ledger.ready_mask |= 1 << 0;
+                    ledger.ready_contract_digests[0] = [0xA6; 32];
+                }
+                5 => ledger.ready_mask |= 1 << 3,
+                6 => {
+                    let blueprint = ledger.blueprint.unwrap();
+                    let mut root = blueprint.root(1).unwrap();
+                    root.dependency_mask = 1 << 2;
+                    let mut roots = [None; MAX_BOOT_ROOTS];
+                    for index in 0..blueprint.root_count as usize {
+                        roots[index] = blueprint.root(index);
+                    }
+                    roots[1] = Some(root);
+                    ledger.blueprint = Some(boot_generation_blueprint_for_test(
+                        blueprint.bundle_digest,
+                        blueprint.root_count,
+                        blueprint.pm_root_index,
+                        blueprint.mm_root_index,
+                        blueprint.requirements,
+                        roots,
+                    ));
+                    let mut receipt = ledger.roots[1].unwrap();
+                    receipt.root_input_digest = boot_root_input_digest(root);
+                    ledger.roots[1] = Some(receipt);
+                }
+                7 => {
+                    let mut handoff = ledger.pm_handoff.unwrap();
+                    handoff.pm_process = process;
+                    ledger.pm_handoff = Some(handoff);
+                }
+                8 => {
+                    let mut handoff = ledger.pm_handoff.unwrap();
+                    handoff.handoff_digest[0] ^= 1;
+                    ledger.pm_handoff = Some(handoff);
+                }
+                _ => unreachable!(),
+            }
+            let before = (
+                ledger.transition_sequence,
+                ledger.started_mask,
+                ledger.ready_mask,
+                ledger.start_sequences,
+                ledger.start_lifecycle_epochs,
+                ledger.ready_contract_digests,
+                ledger.pm_handoff,
+            );
+            assert!(ledger.validate_published_health_consistency().is_err());
+            assert_eq!(
+                (
+                    ledger.transition_sequence,
+                    ledger.started_mask,
+                    ledger.ready_mask,
+                    ledger.start_sequences,
+                    ledger.start_lifecycle_epochs,
+                    ledger.ready_contract_digests,
+                    ledger.pm_handoff,
+                ),
+                before
+            );
+        }
+    }
+
+    #[test]
+    fn published_health_validator_rejects_inconsistent_mm_publication_without_mutation() {
+        let (mut not_ready, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        not_ready.mm_handoff_digest = [0xE1; 32];
+        let before = (
+            not_ready.transition_sequence,
+            not_ready.started_mask,
+            not_ready.ready_mask,
+            not_ready.mm_handoff_fact,
+            not_ready.mm_handoff_digest,
+            not_ready.mm_memory_control_fact,
+            not_ready.mm_memory_control_digest,
+        );
+        assert!(not_ready.validate_published_health_consistency().is_err());
+        assert_eq!(
+            (
+                not_ready.transition_sequence,
+                not_ready.started_mask,
+                not_ready.ready_mask,
+                not_ready.mm_handoff_fact,
+                not_ready.mm_handoff_digest,
+                not_ready.mm_memory_control_fact,
+                not_ready.mm_memory_control_digest,
+            ),
+            before
+        );
+
+        let (mut ready_without_facts, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        let mm = ready_without_facts.roots[2].unwrap();
+        ready_without_facts.started_mask |= 1 << 2;
+        ready_without_facts.ready_mask |= 1 << 2;
+        ready_without_facts.start_sequences[2] = 42;
+        ready_without_facts.start_lifecycle_epochs[2] = Some(mm.prepared_lifecycle_epoch());
+        ready_without_facts.ready_contract_digests[2] = ready_without_facts
+            .blueprint
+            .unwrap()
+            .root(2)
+            .unwrap()
+            .ready_contract_digest;
+        let before = (
+            ready_without_facts.transition_sequence,
+            ready_without_facts.started_mask,
+            ready_without_facts.ready_mask,
+            ready_without_facts.start_sequences,
+            ready_without_facts.start_lifecycle_epochs,
+            ready_without_facts.ready_contract_digests,
+            ready_without_facts.mm_handoff_fact,
+            ready_without_facts.mm_memory_control_fact,
+        );
+        assert!(ready_without_facts
+            .validate_published_health_consistency()
+            .is_err());
+        assert_eq!(
+            (
+                ready_without_facts.transition_sequence,
+                ready_without_facts.started_mask,
+                ready_without_facts.ready_mask,
+                ready_without_facts.start_sequences,
+                ready_without_facts.start_lifecycle_epochs,
+                ready_without_facts.ready_contract_digests,
+                ready_without_facts.mm_handoff_fact,
+                ready_without_facts.mm_memory_control_fact,
+            ),
+            before
+        );
+
+        let (mut mm_ready_failed, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        let mm = mm_ready_failed.roots[2].unwrap();
+        mm_ready_failed.started_mask |= 1 << 2;
+        mm_ready_failed.start_sequences[2] = 43;
+        mm_ready_failed.start_lifecycle_epochs[2] = Some(mm.prepared_lifecycle_epoch());
+        mm_ready_failed.ready_failure_facts[2] = Some(BootRootReadyFailureReceipt {
+            generation: mm_ready_failed.generation.unwrap(),
+            root_index: 2,
+            process: mm.process(),
+            start_commit_sequence: 43,
+            failure_digest: [0xE2; 32],
+        });
+        let before = (
+            mm_ready_failed.transition_sequence,
+            mm_ready_failed.started_mask,
+            mm_ready_failed.ready_mask,
+            mm_ready_failed.ready_failure_facts,
+        );
+        assert!(mm_ready_failed
+            .validate_published_health_consistency()
+            .is_err());
+        assert_eq!(
+            (
+                mm_ready_failed.transition_sequence,
+                mm_ready_failed.started_mask,
+                mm_ready_failed.ready_mask,
+                mm_ready_failed.ready_failure_facts,
+            ),
+            before
+        );
+    }
+
+    #[test]
+    fn published_health_validator_rejects_provenance_and_lease_tampering_without_mutation() {
+        for case in 0u8..7 {
+            let (mut ledger, _process, _source, _waits, _termination) =
+                root_termination_fixture(BootGenerationPhase::Active);
+            match case {
+                0 => ledger.source_lease = None,
+                1 => {
+                    ledger.source_lease = Some(
+                        shared::boot_bundle::BootBundleSourceLeaseReceipt::new(
+                            1, 1, 2, 1, [0xA5; 32],
+                        )
+                        .unwrap(),
+                    );
+                }
+                2 => {
+                    let mut root = ledger.roots[1].unwrap();
+                    root.source_lease_epoch = 2;
+                    ledger.roots[1] = Some(root);
+                }
+                3 => ledger.root_view_identities[1] = None,
+                4 => {
+                    let mut identity = ledger.root_view_identities[2].unwrap();
+                    identity.digest[0] ^= 1;
+                    ledger.root_view_identities[2] = Some(identity);
+                }
+                5 => ledger.root_view_leases[2] = None,
+                6 => ledger.start_permit_wait_sources[1] = None,
+                _ => unreachable!(),
+            }
+            let before_lease_presence: [bool; MAX_BOOT_ROOTS] =
+                core::array::from_fn(|index| ledger.root_view_leases[index].is_some());
+            let before = (
+                ledger.transition_sequence,
+                ledger.source_lease,
+                ledger.roots,
+                ledger.root_view_identities,
+                before_lease_presence,
+                ledger.start_permit_wait_sources,
+            );
+            assert!(
+                ledger.validate_published_health_consistency().is_err(),
+                "provenance tamper case {case} unexpectedly accepted"
+            );
+            let after_lease_presence: [bool; MAX_BOOT_ROOTS] =
+                core::array::from_fn(|index| ledger.root_view_leases[index].is_some());
+            assert_eq!(
+                (
+                    ledger.transition_sequence,
+                    ledger.source_lease,
+                    ledger.roots,
+                    ledger.root_view_identities,
+                    after_lease_presence,
+                    ledger.start_permit_wait_sources,
+                ),
+                before
+            );
+        }
+
+        let (mut mixed, _process, _source, _waits, mut termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        let pm = mixed.roots[0].unwrap();
+        mixed.phase = BootGenerationPhase::Unhealthy;
+        mixed.started_mask = 0;
+        mixed.ready_mask = 0;
+        mixed.start_sequences[0] = 0;
+        mixed.start_lifecycle_epochs[0] = None;
+        mixed.start_sequences[1] = 0;
+        mixed.start_lifecycle_epochs[1] = None;
+        mixed.pm_handoff = None;
+        mixed.unhealthy = Some((0, BootGenerationUnhealthyReason::RootStartFailed));
+        termination.process = pm.process();
+        termination.lifecycle_epoch = pm.prepared_lifecycle_epoch();
+        termination.address_space = Some(pm.address_space());
+        termination.context = Some(pm.expected_context());
+        termination.cause = TerminationCause::StartFailed;
+        mixed.root_termination_facts[0] = Some(termination);
+        let mut fault = BootFault::armed_for_test();
+        mixed.root_view_leases[1] = Some(fixture_unpublished_view_lease(
+            &mut fault,
+            mixed.roots[1].unwrap().address_space(),
+            mixed.generation.unwrap(),
+            mixed.roots[1].unwrap().role(),
+        ));
+        mixed.start_permit_wait_sources[2] = None;
+        let before = (
+            mixed.transition_sequence,
+            mixed.unhealthy,
+            mixed.start_permit_wait_sources,
+            mixed.root_termination_facts,
+        );
+        assert!(mixed.validate_published_health_consistency().is_err());
+        assert_eq!(
+            (
+                mixed.transition_sequence,
+                mixed.unhealthy,
+                mixed.start_permit_wait_sources,
+                mixed.root_termination_facts,
+            ),
+            before
+        );
+    }
+
+    #[test]
+    fn root_termination_started_state_cause_mismatch_rejects_without_mutation() {
+        let (mut started_root, process, _source, _waits, mut termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        let started = started_root.roots[1].unwrap();
+        termination.process = started.process();
+        termination.lifecycle_epoch = started_root.start_lifecycle_epochs[1].unwrap();
+        termination.address_space = Some(started.address_space());
+        termination.context = Some(started.expected_context());
+        termination.cause = TerminationCause::StartFailed;
+        started_root.root_termination_facts[1] = Some(termination);
+        let before = (
+            started_root.transition_sequence,
+            started_root.unhealthy,
+            started_root.root_termination_facts,
+            started_root.ready_failure_facts,
+        );
+        assert!(started_root.preflight_root_loss_state(process).is_err());
+        assert_eq!(
+            (
+                started_root.transition_sequence,
+                started_root.unhealthy,
+                started_root.root_termination_facts,
+                started_root.ready_failure_facts,
+            ),
+            before
+        );
+
+        let (mut unstarted_loss, process, _source, _waits, mut termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        let unstarted = unstarted_loss.roots[2].unwrap();
+        termination.process = unstarted.process();
+        termination.lifecycle_epoch = unstarted.prepared_lifecycle_epoch();
+        termination.address_space = Some(unstarted.address_space());
+        termination.context = Some(unstarted.expected_context());
+        termination.cause = TerminationCause::Fault;
+        unstarted_loss.root_termination_facts[2] = Some(termination);
+        let before = (
+            unstarted_loss.transition_sequence,
+            unstarted_loss.unhealthy,
+            unstarted_loss.root_termination_facts,
+            unstarted_loss.ready_failure_facts,
+        );
+        assert!(unstarted_loss.preflight_root_loss_state(process).is_err());
+        assert_eq!(
+            (
+                unstarted_loss.transition_sequence,
+                unstarted_loss.unhealthy,
+                unstarted_loss.root_termination_facts,
+                unstarted_loss.ready_failure_facts,
+            ),
+            before
+        );
+
+        let (mut unstarted_initialization, process, _source, _waits, mut termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        let unstarted = unstarted_initialization.roots[2].unwrap();
+        termination.process = unstarted.process();
+        termination.lifecycle_epoch = unstarted.prepared_lifecycle_epoch();
+        termination.address_space = Some(unstarted.address_space());
+        termination.context = Some(unstarted.expected_context());
+        termination.cause = TerminationCause::InitializationFailed;
+        unstarted_initialization.root_termination_facts[2] = Some(termination);
+        let before = (
+            unstarted_initialization.transition_sequence,
+            unstarted_initialization.unhealthy,
+            unstarted_initialization.root_termination_facts,
+            unstarted_initialization.ready_failure_facts,
+        );
+        assert!(unstarted_initialization
+            .preflight_root_loss_state(process)
+            .is_err());
+        assert_eq!(
+            (
+                unstarted_initialization.transition_sequence,
+                unstarted_initialization.unhealthy,
+                unstarted_initialization.root_termination_facts,
+                unstarted_initialization.ready_failure_facts,
+            ),
+            before
+        );
+    }
+
+    #[test]
+    fn root_loss_exact_replay_preserves_first_cause_and_transition() {
+        let (mut ledger, process, _source, _waits, termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        ledger.unhealthy = Some((2, BootGenerationUnhealthyReason::RootStartFailed));
+        let first_cause = ledger.unhealthy;
+        let first_transition = ledger.transition_sequence;
+        let plan = ledger.preflight_root_loss_state(process).unwrap();
+        ledger.commit_root_termination_state(plan, termination);
+        let committed_transition = ledger.transition_sequence;
+        let replay = ledger.preflight_root_loss_state(process).unwrap();
+        assert_eq!(replay.replay_termination(), Some(termination));
+        ledger
+            .revalidate_root_termination_commit(&replay, termination)
+            .unwrap();
+        ledger.commit_prevalidated_root_termination_state(replay, termination);
+        assert_eq!(ledger.transition_sequence, committed_transition);
+        assert_eq!(ledger.unhealthy, first_cause);
+        assert_eq!(ledger.root_termination_facts[1], Some(termination));
+        assert!(committed_transition > first_transition);
+    }
+
+    #[test]
+    fn ready_failed_exact_replay_preserves_failure_fact_and_transition() {
+        let (mut ledger, process, _source, _waits, mut termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        let digest = [0xD1; 32];
+        let receipt = BootRootReadyFailureReceipt {
+            generation: ledger.generation.unwrap(),
+            root_index: 1,
+            process,
+            start_commit_sequence: ledger.start_sequences[1],
+            failure_digest: digest,
+        };
+        termination.cause = TerminationCause::InitializationFailed;
+        ledger.ready_failure_facts[1] = Some(receipt);
+        ledger.root_termination_facts[1] = Some(termination);
+        ledger.unhealthy = Some((1, BootGenerationUnhealthyReason::RootReadyFailed));
+        let before = (
+            ledger.transition_sequence,
+            ledger.unhealthy,
+            ledger.ready_failure_facts,
+            ledger.root_termination_facts,
+        );
+        let plan = ledger
+            .preflight_root_ready_failure_replay(process, digest)
+            .unwrap();
+        assert_eq!(plan.replay_termination(), Some(termination));
+        ledger.commit_root_termination_state(plan, termination);
+        assert_eq!(
+            (
+                ledger.transition_sequence,
+                ledger.unhealthy,
+                ledger.ready_failure_facts,
+                ledger.root_termination_facts,
+            ),
+            before
+        );
+    }
+
+    #[test]
+    fn root_termination_replay_rejects_wrong_digest_kind_and_identity_without_mutation() {
+        let (mut ledger, process, _source, _waits, mut termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        let digest = [0xD2; 32];
+        let receipt = BootRootReadyFailureReceipt {
+            generation: ledger.generation.unwrap(),
+            root_index: 1,
+            process,
+            start_commit_sequence: ledger.start_sequences[1],
+            failure_digest: digest,
+        };
+        termination.cause = TerminationCause::InitializationFailed;
+        ledger.ready_failure_facts[1] = Some(receipt);
+        ledger.root_termination_facts[1] = Some(termination);
+        ledger.unhealthy = Some((1, BootGenerationUnhealthyReason::RootReadyFailed));
+        let before = (
+            ledger.transition_sequence,
+            ledger.unhealthy,
+            ledger.ready_failure_facts,
+            ledger.root_termination_facts,
+        );
+        assert!(ledger
+            .preflight_root_ready_failure_replay(process, [0xD3; 32])
+            .is_err());
+        assert!(ledger
+            .preflight_root_ready_failure_replay(
+                ObjectRef::new(HandleType::Process, 99, 1).unwrap(),
+                digest,
+            )
+            .is_err());
+        let (mut lost, lost_process, _source, _waits, lost_termination) =
+            root_termination_fixture(BootGenerationPhase::Unhealthy);
+        lost.root_termination_facts[1] = Some(lost_termination);
+        lost.unhealthy = Some((1, BootGenerationUnhealthyReason::RootLost));
+        let lost_before = (
+            lost.transition_sequence,
+            lost.unhealthy,
+            lost.ready_failure_facts,
+            lost.root_termination_facts,
+        );
+        assert!(lost
+            .preflight_root_ready_failure_replay(lost_process, digest)
+            .is_err());
+        assert_eq!(
+            (
+                lost.transition_sequence,
+                lost.unhealthy,
+                lost.ready_failure_facts,
+                lost.root_termination_facts,
+            ),
+            lost_before
+        );
+        assert_eq!(
+            (
+                ledger.transition_sequence,
+                ledger.unhealthy,
+                ledger.ready_failure_facts,
+                ledger.root_termination_facts,
+            ),
+            before
         );
     }
 
@@ -4262,6 +9284,7 @@ mod runtime_gate_tests {
             per_origin_outstanding_limit: 1,
             per_origin_budget_limit: InvocationBudgetSet::new(1, 0, 0, 0),
             maximum_delegation_depth: 0,
+            bulk_terminal_disposition: crate::invocation::BulkTerminalDisposition::NoBulk,
         };
         let rule = InvocationPolicyRule::new(
             OperationId(8),
@@ -4333,5 +9356,353 @@ mod runtime_gate_tests {
             ),
             Err(KernelStatus::UnsupportedOperation)
         );
+    }
+
+    #[test]
+    fn pm_termination_after_mm_start_failed_still_sees_exact_pm_and_cleans_pending_child() {
+        let generation = BootGenerationId::new(91).unwrap();
+        let pm_role = RootRoleId::new(1).unwrap();
+        let mm_role = RootRoleId::new(2).unwrap();
+        let child_role = RootRoleId::new(3).unwrap();
+
+        let mut lifecycle = BootAuth::new(NoopPublication::new());
+        let mut fault = BootFault::armed_for_test();
+        let mut resident = BootResident::new(ResidentCapabilityKey::for_test());
+        let (pm_layout, pm_draft, pm_lease) = build_boot_unpublished_root(
+            &mut lifecycle,
+            &mut fault,
+            &mut resident,
+            generation,
+            pm_role,
+            crate::lifecycle::LaunchOperationId::new(501).unwrap(),
+            2,
+        );
+        let (mm_layout, mm_draft, mm_lease) = build_boot_unpublished_root(
+            &mut lifecycle,
+            &mut fault,
+            &mut resident,
+            generation,
+            mm_role,
+            crate::lifecycle::LaunchOperationId::new(502).unwrap(),
+            0,
+        );
+        let (child_layout, child_draft, child_lease) = build_boot_unpublished_root(
+            &mut lifecycle,
+            &mut fault,
+            &mut resident,
+            generation,
+            child_role,
+            crate::lifecycle::LaunchOperationId::new(503).unwrap(),
+            0,
+        );
+
+        let permit_bounds = GrantBounds::new(Rights::NONE, Deadline::new(90, 3), 0, 0);
+        let mm_handle = lifecycle
+            .prepare_boot_root_start_permit_handle(&pm_draft, &mm_draft, 0, permit_bounds)
+            .unwrap();
+        let child_handle = lifecycle
+            .prepare_boot_root_start_permit_handle(&pm_draft, &child_draft, 1, permit_bounds)
+            .unwrap();
+        let mut staged = [Some(mm_handle), Some(child_handle)];
+        let pm_initial_table = lifecycle.handles(pm_draft.process()).unwrap().snapshot_id();
+        let staging = lifecycle
+            .prepare_boot_root_handle_staging(&pm_draft, &staged)
+            .unwrap();
+        lifecycle.commit_boot_root_handle_staging(&pm_draft, staging, &mut staged);
+
+        let pm_start = start_boot_root(&mut lifecycle, &mut fault, &pm_draft, pm_lease);
+
+        let pm_blueprint = boot_root_blueprint(0, pm_role, 0, pm_layout, 2);
+        let mm_blueprint = boot_root_blueprint(1, mm_role, 0, mm_layout, 0);
+        let child_blueprint = boot_root_blueprint(2, child_role, 0, child_layout, 0);
+        let mut roots = [None; MAX_BOOT_ROOTS];
+        roots[0] = Some(pm_blueprint);
+        roots[1] = Some(mm_blueprint);
+        roots[2] = Some(child_blueprint);
+        let blueprint = boot_generation_blueprint_for_test(
+            [0xA5; 32],
+            3,
+            0,
+            1,
+            crate::boot_generation::BootGenerationRequirements {
+                root_processes: 3,
+                root_threads: 3,
+                root_address_spaces: 3,
+                root_start_permits: 3,
+                root_launch_authorities: 3,
+                mapping_records: 15,
+                memory_objects: 15,
+                initial_handle_slots: 2,
+                ..crate::boot_generation::BootGenerationRequirements::default()
+            },
+            roots,
+        );
+
+        let mut ledger = BootGenerationLedger::new();
+        ledger.generation = Some(generation);
+        ledger.blueprint = Some(blueprint);
+        ledger.phase = BootGenerationPhase::RootsMaterialized;
+        ledger.roots[0] = Some(boot_receipt(
+            generation,
+            pm_blueprint,
+            &pm_draft,
+            pm_layout,
+            pm_initial_table,
+        ));
+        ledger.roots[1] = Some(boot_receipt(
+            generation,
+            mm_blueprint,
+            &mm_draft,
+            mm_layout,
+            lifecycle.handles(mm_draft.process()).unwrap().snapshot_id(),
+        ));
+        ledger.roots[2] = Some(boot_receipt(
+            generation,
+            child_blueprint,
+            &child_draft,
+            child_layout,
+            lifecycle
+                .handles(child_draft.process())
+                .unwrap()
+                .snapshot_id(),
+        ));
+        ledger.root_view_leases[1] = Some(mm_lease);
+        ledger.root_view_leases[2] = Some(child_lease);
+        let mut waits: WaitCore<4, 4, 4> = WaitCore::new();
+        ledger.arm_start_permit_wait_facets(&mut waits).unwrap();
+        let mm_wait_source = ledger
+            .resolve_start_permit_wait_source(
+                mm_draft.permit(),
+                START_PERMIT_READY_COMMIT_ELIGIBLE | START_PERMIT_READY_TERMINAL,
+            )
+            .unwrap();
+        let child_wait_source = ledger
+            .resolve_start_permit_wait_source(
+                child_draft.permit(),
+                START_PERMIT_READY_COMMIT_ELIGIBLE | START_PERMIT_READY_TERMINAL,
+            )
+            .unwrap();
+        assert_eq!(
+            waits.source_snapshot(mm_wait_source),
+            Ok((1, START_PERMIT_READY_COMMIT_ELIGIBLE))
+        );
+        assert_eq!(
+            waits.source_snapshot(child_wait_source),
+            Ok((1, START_PERMIT_READY_COMMIT_ELIGIBLE))
+        );
+
+        ledger.phase = BootGenerationPhase::Active;
+        ledger.started_mask = 1;
+        ledger.ready_mask = 1;
+        ledger.start_sequences[0] = pm_start.start_commit_sequence;
+        ledger.start_lifecycle_epochs[0] = Some(pm_start.lifecycle_epoch);
+        assert!(matches!(
+            lifecycle.process_lifecycle(pm_start.process),
+            Ok(crate::lifecycle::ProcessLifecycle::Live)
+        ));
+        assert!(matches!(
+            lifecycle.process_lifecycle(child_draft.process()),
+            Ok(crate::lifecycle::ProcessLifecycle::Prepared)
+        ));
+        assert!(matches!(
+            lifecycle.process_lifecycle(mm_draft.process()),
+            Ok(crate::lifecycle::ProcessLifecycle::Prepared)
+        ));
+
+        let observer = ThreadKey::new(3, 1).unwrap();
+        waits.bind_thread(observer).unwrap();
+        let WaitStart::Prepared(child_wait) = waits
+            .prepare_wait(
+                observer,
+                &[WaitSpec {
+                    source: child_wait_source,
+                    interests: START_PERMIT_READY_TERMINAL,
+                    observed_sequence: 1,
+                    user_key: 0xD90,
+                }],
+                Deadline::new(90, 3),
+                Deadline::new(80, 3),
+            )
+            .unwrap()
+        else {
+            panic!(
+                "terminal observer must block until the first MM StartFailed commit terminalizes the child StartPermit"
+            );
+        };
+        assert_eq!(
+            waits.commit_wait(child_wait, Deadline::new(81, 3)),
+            Ok(WaitCommit::Waiting)
+        );
+        let (mm_termination, mm_failure) = commit_boot_start_failed_from_ledger(
+            &mut ledger,
+            &mut lifecycle,
+            &mut fault,
+            &mut resident,
+            &mut waits,
+            generation,
+            pm_start.process,
+            1,
+        );
+        assert_eq!(mm_failure.wakes().as_slice(), &[child_wait]);
+        let mm_observed = waits.take_result(child_wait).unwrap();
+        assert_eq!(mm_observed.status, KernelStatus::Success);
+        assert_eq!(mm_observed.readiness, START_PERMIT_READY_TERMINAL);
+        let mm_plan = ledger.root_start_plan_for_unpublished_rollback(1).unwrap();
+        assert_eq!(mm_plan.permit_wait_source(), Some(mm_wait_source));
+        assert_eq!(
+            waits.source_snapshot(mm_wait_source),
+            Ok((u64::MAX, START_PERMIT_READY_TERMINAL))
+        );
+        assert_eq!(
+            waits.source_snapshot(child_wait_source),
+            Ok((u64::MAX, START_PERMIT_READY_TERMINAL))
+        );
+        let child_plan = ledger.root_start_plan_for_unpublished_rollback(2).unwrap();
+        assert_eq!(child_plan.permit_wait_source(), Some(child_wait_source));
+        assert_eq!(ledger.root_view_lease_present(child_plan), Ok(true));
+        assert_eq!(ledger.root_view_lease_present(mm_plan), Ok(false));
+        assert_eq!(ledger.started_mask, 1);
+        assert_eq!(ledger.ready_mask, 1);
+        assert_eq!(ledger.root_termination_facts[0], None);
+        assert_eq!(
+            ledger.exact_mm_start_failed_reply_facts(pm_start),
+            Ok((
+                ledger.roots[0].unwrap(),
+                ledger.roots[1].unwrap(),
+                mm_termination
+            ))
+        );
+        assert_eq!(
+            ledger.health().unwrap().unhealthy,
+            Some((1, BootGenerationUnhealthyReason::RootStartFailed))
+        );
+        assert_eq!(
+            ledger.root_termination_fact(mm_draft.process()),
+            Ok(Some(mm_termination))
+        );
+        assert!(matches!(
+            lifecycle.prepare_boot_root_terminal_cleanup_from_ledger(mm_plan, pm_start.process),
+            Ok(crate::lifecycle::PreparedBootRootTerminalCleanup::AlreadyTerminal)
+        ));
+        assert!(matches!(
+            lifecycle.process_lifecycle(mm_draft.process()),
+            Ok(crate::lifecycle::ProcessLifecycle::ExitPending)
+        ));
+        assert!(matches!(
+            lifecycle.process_lifecycle(child_draft.process()),
+            Ok(crate::lifecycle::ProcessLifecycle::Prepared)
+        ));
+        assert_eq!(
+            lifecycle.address_space_phase(
+                ObjectRef::new(
+                    HandleType::AddressSpace,
+                    mm_draft.address_space().slot,
+                    mm_draft.address_space().generation,
+                )
+                .unwrap(),
+            ),
+            Ok(crate::lifecycle::AddressSpacePhase::DetachedAwaitingScrub)
+        );
+        waits
+            .bind_thread(ThreadKey::new(pm_start.thread.slot, pm_start.thread.generation).unwrap())
+            .unwrap();
+        let mut arena = crate::endpoint::EndpointArena::<4, 1>::new();
+        let mut endpoints = crate::endpoint::EndpointAuthority::new(&mut arena, &mut waits);
+        let mut publication_permits = crate::endpoint::PublicationPermitArena::<4>::new();
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = MemoryControlAuthority::new();
+        let mut machine_facets = BootMachineFacetAuthority::new();
+        let mut devices = DeviceAuthority::<4, 4>::new();
+
+        let result = boot_start::terminate_boot_pm(
+            &mut ledger,
+            &mut lifecycle,
+            &mut endpoints,
+            &mut publication_permits,
+            &mut handoff,
+            &mut memory_control,
+            &mut machine_facets,
+            &mut devices,
+            &mut fault,
+            &mut resident,
+            pm_start.process,
+            crate::lifecycle::ExitOperationId::new(777).unwrap(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            17,
+        );
+        let result = result.expect(
+            "post-MM StartFailed PM termination must keep PM's exact published ownership and clean the remaining pending child",
+        );
+        let termination = *result.value();
+        assert!(result.wakes().as_slice().is_empty());
+        assert_eq!(termination.process, pm_start.process);
+        assert_eq!(
+            termination.exit,
+            crate::lifecycle::ExitOperationId::new(777).unwrap()
+        );
+        assert_eq!(termination.cause, TerminationCause::ExitDeclared);
+        assert_eq!(termination.actor, TerminationActor::ProcessSelf);
+        assert_eq!(termination.status, 17);
+        assert_eq!(termination.lifecycle_epoch, pm_start.lifecycle_epoch);
+        assert_eq!(termination.address_space, Some(pm_start.address_space));
+        assert_eq!(termination.context, Some(pm_start.context));
+        assert_eq!(
+            ledger.root_termination_fact(pm_start.process),
+            Ok(Some(termination))
+        );
+        assert_eq!(
+            ledger.root_termination_fact(mm_draft.process()),
+            Ok(Some(mm_termination))
+        );
+        assert_eq!(
+            lifecycle.termination_fact(mm_draft.process()),
+            Ok(mm_termination)
+        );
+        let child_termination = lifecycle.termination_fact(child_draft.process()).unwrap();
+        assert_eq!(child_termination.cause, TerminationCause::StartFailed);
+        assert_eq!(
+            ledger.root_termination_fact(child_draft.process()),
+            Ok(Some(child_termination))
+        );
+        assert!(matches!(
+            lifecycle.prepare_boot_root_terminal_cleanup_from_ledger(child_plan, pm_start.process),
+            Ok(crate::lifecycle::PreparedBootRootTerminalCleanup::AlreadyTerminal)
+        ));
+        assert_eq!(ledger.root_view_lease_present(child_plan), Ok(false));
+        assert_eq!(
+            endpoints.wait_core_mut().source_snapshot(child_wait_source),
+            Ok((u64::MAX, START_PERMIT_READY_TERMINAL))
+        );
+        assert_eq!(
+            endpoints.wait_core_mut().source_snapshot(mm_wait_source),
+            Ok((u64::MAX, START_PERMIT_READY_TERMINAL))
+        );
+        assert!(lifecycle
+            .handles(child_draft.process())
+            .unwrap()
+            .is_quiescent());
+        assert_eq!(
+            lifecycle.handles(child_draft.process()).unwrap().pending(),
+            0
+        );
+        assert_eq!(
+            lifecycle.handles(child_draft.process()).unwrap().occupied(),
+            0
+        );
+        assert!(matches!(
+            lifecycle.process_lifecycle(pm_start.process),
+            Ok(crate::lifecycle::ProcessLifecycle::ExitPending)
+        ));
+        assert!(matches!(
+            lifecycle.process_lifecycle(child_draft.process()),
+            Ok(crate::lifecycle::ProcessLifecycle::ExitPending)
+        ));
+        assert_eq!(
+            ledger.health().unwrap().unhealthy,
+            Some((1, BootGenerationUnhealthyReason::RootStartFailed))
+        );
+        assert_eq!(ledger.health().unwrap().started_mask, 1);
+        assert_eq!(ledger.health().unwrap().ready_mask, 1);
     }
 }

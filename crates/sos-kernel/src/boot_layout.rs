@@ -9,6 +9,7 @@
 
 use layout_core::{LayoutError, LayoutGenerator, RegionKind, VirtualLayoutRegistry, PAGE_SIZE};
 use shared::boot_bundle::BootObjectKind;
+use shared::boot_policy::SV39_USER_HALF_END;
 use shared::boot_root::{
     BootRootPlanError, RootImageMapping, RootImageMappingKind, MAX_ROOT_IMAGE_MAPPINGS,
     NO_MAPPING_INDEX, ROOT_PAGE_BYTES,
@@ -69,6 +70,7 @@ pub(crate) struct BootLayoutPolicy {
 impl BootLayoutPolicy {
     pub(crate) const fn new(start: u64, end: u64, max_stack_random_padding: u64) -> Option<Self> {
         if start >= end
+            || end > SV39_USER_HALF_END
             || start & (PAGE_SIZE - 1) != 0
             || end & (PAGE_SIZE - 1) != 0
             || max_stack_random_padding < 16
@@ -1010,6 +1012,11 @@ mod tests {
     fn source_counts_and_alignment_capacity_are_rechecked_before_any_plan_exists() {
         assert!(BootLayoutPolicy::new(0x4000_0000, 0x8000_0000, 0).is_none());
         assert!(BootLayoutPolicy::new(0x4000_0000, 0x8000_0000, 17).is_none());
+        assert!(
+            BootLayoutPolicy::new(SV39_USER_HALF_END, SV39_USER_HALF_END + PAGE_SIZE, 0x100)
+                .is_none()
+        );
+        assert!(BootLayoutPolicy::new(1 << 39, (1 << 39) + PAGE_SIZE, 0x100).is_none());
         let image_plan_bytes = image_plan_bytes();
         let handle_plan_bytes = handle_plan_bytes();
         let mut wrong = valid_blueprint();
@@ -1069,8 +1076,12 @@ mod tests {
             initial_handle_plan_digest: [0x13; 32],
             root_image_bytes_digest: object_digest(BootObjectKind::RootImageBytes, &IMAGE_BYTES),
             package_revision_digest: PACKAGE_DIGEST,
+            ready_contract_digest: [0x15; 32],
             entry_contract: EntryContractId::new([0xC3; 16]).unwrap(),
             launch_timeout_ticks: 100,
+            layout_window_start: 0x0000_4000_0000,
+            layout_window_end: 0x0000_8000_0000,
+            max_stack_random_padding: 0x100,
             mapping_count: 4,
             startup_abi_revision: ROOT_STARTUP_ABI_REVISION,
             startup_mapping_index: 2,

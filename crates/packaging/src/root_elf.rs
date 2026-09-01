@@ -19,13 +19,12 @@ use crate::{
         encode_no_environment_startup_data, encode_root_image_plan, BootRootEncodeError,
         RootImageMappingSpec, RootImagePlanSpec,
     },
-    elf_page_template::{build_rv64_pic_page_template, ElfPageTemplateError},
+    elf_page_template::{build_rv64_pic_page_template, ElfPageTemplateError, ElfRelocationPolicy},
 };
 
 const DRIVER_DMA_START_SYMBOL: &[u8] = b"__scriptos_driver_dma_start";
 const RAW_STORE_READ_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_raw_store_read_buffer_start";
 const RAW_STORE_WRITE_BUFFER_START_SYMBOL: &[u8] = b"__scriptos_raw_store_write_buffer_start";
-const RAW_STORE_STAGING_START_SYMBOL: &[u8] = b"__scriptos_raw_store_staging_start";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RootElfBuildPolicy {
@@ -37,8 +36,6 @@ pub struct RootElfBuildPolicy {
     pub driver_dma_page_count: Option<u32>,
     /// Require two distinct dedicated zero-file-byte RW+NX mappings of this many pages each.
     pub raw_store_bulk_buffer_page_count: Option<u32>,
-    /// Require one additional provider-private zero-file-byte RW+NX staging mapping.
-    pub raw_store_object_put_staging_page_count: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,8 +46,16 @@ pub struct RootElfArtifact {
     pub driver_dma_mapping_index: Option<u32>,
     /// Build-time evidence only, ordered as block-read then block-write.
     pub raw_store_bulk_mapping_indices: Option<[u32; 2]>,
-    /// Build-time evidence only. This mapping is provider-private and receives no MM profile.
-    pub raw_store_object_put_staging_mapping_index: Option<u32>,
+    /// Entropy mode only: state, source scratch and ordinary control mapping indices.
+    pub entropy_mapping_indices: Option<[u32; 3]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntropyRootElfBuildPolicy {
+    pub root_image_bytes_object: u32,
+    pub stack_bytes: u64,
+    pub package_revision_digest: [u8; 32],
+    pub entry_contract: EntryContractId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +67,9 @@ pub enum RootElfBuildError {
     UnsupportedElfFlags,
     RuntimeRelocation,
     DynamicImport,
+    InvalidRelocation,
+    InvalidDynamicMetadata,
+    InvalidGotMetadata,
     UnsupportedProgramHeader,
     InvalidPolicy,
     InvalidSegment,
@@ -69,7 +77,7 @@ pub enum RootElfBuildError {
     InvalidEntry,
     InvalidDriverDmaWindow,
     InvalidRawStoreBulkWindows,
-    InvalidRawStoreStagingWindow,
+    InvalidEntropyWindow,
     SizeOverflow,
     Plan(BootRootEncodeError),
 }
@@ -84,6 +92,9 @@ impl From<ElfPageTemplateError> for RootElfBuildError {
             ElfPageTemplateError::UnsupportedElfFlags => Self::UnsupportedElfFlags,
             ElfPageTemplateError::RuntimeRelocation => Self::RuntimeRelocation,
             ElfPageTemplateError::DynamicImport => Self::DynamicImport,
+            ElfPageTemplateError::InvalidRelocation => Self::InvalidRelocation,
+            ElfPageTemplateError::InvalidDynamicMetadata => Self::InvalidDynamicMetadata,
+            ElfPageTemplateError::InvalidGotMetadata => Self::InvalidGotMetadata,
             ElfPageTemplateError::UnsupportedProgramHeader => Self::UnsupportedProgramHeader,
             ElfPageTemplateError::InvalidSegment => Self::InvalidSegment,
             ElfPageTemplateError::SegmentOverlap => Self::SegmentOverlap,
@@ -104,6 +115,46 @@ pub fn build_root_elf_artifact(
     elf: &[u8],
     policy: RootElfBuildPolicy,
 ) -> Result<RootElfArtifact, RootElfBuildError> {
+    build_root_elf_artifact_with_mode(elf, policy, RootElfMode::Default)
+}
+
+/// Convert the Entropy root ELF. Unlike the generic producer, all writable PT_LOADs must be the
+/// three named, exact one-page windows exported by the ELF itself; no synthetic mapping is added.
+pub fn build_entropy_root_elf_artifact(
+    elf: &[u8],
+    policy: EntropyRootElfBuildPolicy,
+) -> Result<RootElfArtifact, RootElfBuildError> {
+    if policy.stack_bytes < ROOT_PAGE_BYTES
+        || policy.stack_bytes % ROOT_PAGE_BYTES != 0
+        || policy.package_revision_digest == [0; 32]
+    {
+        return Err(RootElfBuildError::InvalidPolicy);
+    }
+    build_root_elf_artifact_with_mode(
+        elf,
+        RootElfBuildPolicy {
+            root_image_bytes_object: policy.root_image_bytes_object,
+            stack_bytes: policy.stack_bytes,
+            package_revision_digest: policy.package_revision_digest,
+            entry_contract: policy.entry_contract,
+            driver_dma_page_count: None,
+            raw_store_bulk_buffer_page_count: None,
+        },
+        RootElfMode::Entropy,
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RootElfMode {
+    Default,
+    Entropy,
+}
+
+fn build_root_elf_artifact_with_mode(
+    elf: &[u8],
+    policy: RootElfBuildPolicy,
+    mode: RootElfMode,
+) -> Result<RootElfArtifact, RootElfBuildError> {
     if policy.stack_bytes < ROOT_PAGE_BYTES
         || policy.stack_bytes % ROOT_PAGE_BYTES != 0
         || policy.package_revision_digest == [0; 32]
@@ -111,30 +162,83 @@ pub fn build_root_elf_artifact(
         return Err(RootElfBuildError::InvalidPolicy);
     }
     let has_raw_store_bulk = policy.raw_store_bulk_buffer_page_count.is_some();
-    let has_raw_store_staging = policy.raw_store_object_put_staging_page_count.is_some();
-    if (policy.driver_dma_page_count.is_some() && (has_raw_store_bulk || has_raw_store_staging))
-        || has_raw_store_bulk != has_raw_store_staging
+    if matches!(mode, RootElfMode::Entropy)
+        && (policy.driver_dma_page_count.is_some() || has_raw_store_bulk)
     {
         return Err(RootElfBuildError::InvalidPolicy);
     }
-    let required_symbols: &[&[u8]] = if policy.driver_dma_page_count.is_some() {
+    if matches!(mode, RootElfMode::Default)
+        && policy.driver_dma_page_count.is_some()
+        && has_raw_store_bulk
+    {
+        return Err(RootElfBuildError::InvalidPolicy);
+    }
+    let required_symbols: &[&[u8]] = if matches!(mode, RootElfMode::Entropy) {
+        &[
+            b"__scriptos_entropy_state_start",
+            b"__scriptos_entropy_source_scratch_start",
+            b"__scriptos_entropy_control_start",
+        ]
+    } else if policy.driver_dma_page_count.is_some() {
         &[DRIVER_DMA_START_SYMBOL]
     } else if policy.raw_store_bulk_buffer_page_count.is_some() {
         &[
             RAW_STORE_READ_BUFFER_START_SYMBOL,
             RAW_STORE_WRITE_BUFFER_START_SYMBOL,
-            RAW_STORE_STAGING_START_SYMBOL,
         ]
     } else {
         &[]
     };
-    let template = build_rv64_pic_page_template(elf, required_symbols)?;
+    let template =
+        build_rv64_pic_page_template(elf, required_symbols, ElfRelocationPolicy::NoRelocations)?;
     if !template.has_non_executable_stack_declaration {
         return Err(RootElfBuildError::UnsupportedProgramHeader);
+    }
+    if has_raw_store_bulk && template.mappings.len() != 5 {
+        return Err(RootElfBuildError::InvalidRawStoreBulkWindows);
     }
     if template.mappings.len().checked_add(2) > Some(MAX_ROOT_IMAGE_MAPPINGS) {
         return Err(RootElfBuildError::InvalidPolicy);
     }
+    let entropy_mapping_indices = if matches!(mode, RootElfMode::Entropy) {
+        let mut found = [0u32; 3];
+        for (symbol_index, declared_start) in template.required_absolute_symbols.iter().enumerate()
+        {
+            let declared_start = declared_start.ok_or(RootElfBuildError::InvalidEntropyWindow)?;
+            let mut exact = None;
+            for (index, mapping) in template.mappings.iter().enumerate() {
+                let shape = mapping.relative_offset == declared_start
+                    && mapping.source_offset == 0
+                    && mapping.source_bytes == 0
+                    && mapping.read
+                    && mapping.write
+                    && !mapping.execute
+                    && mapping.memory_bytes == ROOT_PAGE_BYTES
+                    && mapping.alignment >= ROOT_PAGE_BYTES;
+                if shape && exact.replace(index).is_some() {
+                    return Err(RootElfBuildError::InvalidEntropyWindow);
+                }
+            }
+            let index = exact.ok_or(RootElfBuildError::InvalidEntropyWindow)?;
+            if index == template.entry_mapping_index
+                || found[..symbol_index].contains(&(index as u32))
+            {
+                return Err(RootElfBuildError::InvalidEntropyWindow);
+            }
+            found[symbol_index] = index as u32;
+        }
+        if template
+            .mappings
+            .iter()
+            .enumerate()
+            .any(|(index, mapping)| mapping.write && !found.contains(&(index as u32)))
+        {
+            return Err(RootElfBuildError::InvalidEntropyWindow);
+        }
+        Some(found)
+    } else {
+        None
+    };
     let driver_dma_mapping_index = match policy.driver_dma_page_count {
         None => None,
         Some(page_count) => {
@@ -175,63 +279,80 @@ pub fn build_root_elf_artifact(
                 .checked_mul(ROOT_PAGE_BYTES)
                 .filter(|bytes| *bytes != 0)
                 .ok_or(RootElfBuildError::InvalidPolicy)?;
-            let read_start = template.required_absolute_symbols[0]
-                .ok_or(RootElfBuildError::InvalidRawStoreBulkWindows)?;
-            let write_start = template.required_absolute_symbols[1]
-                .ok_or(RootElfBuildError::InvalidRawStoreBulkWindows)?;
+            let error = RootElfBuildError::InvalidRawStoreBulkWindows;
+            let read_start = template.required_absolute_symbols[0].ok_or(error.clone())?;
+            let write_start = template.required_absolute_symbols[1].ok_or(error.clone())?;
             let read_index = zeroed_rw_mapping_at(&template.mappings, read_start, expected_bytes)
-                .ok_or(RootElfBuildError::InvalidRawStoreBulkWindows)?;
+                .ok_or(error.clone())?;
             let write_index = zeroed_rw_mapping_at(&template.mappings, write_start, expected_bytes)
-                .ok_or(RootElfBuildError::InvalidRawStoreBulkWindows)?;
+                .ok_or(error)?;
             if read_index == write_index
                 || read_index == template.entry_mapping_index
                 || write_index == template.entry_mapping_index
+                || template
+                    .mappings
+                    .iter()
+                    .enumerate()
+                    .any(|(index, mapping)| {
+                        mapping.write
+                            && mapping.source_bytes == 0
+                            && index != read_index
+                            && index != write_index
+                    })
+                || template
+                    .mappings
+                    .iter()
+                    .filter(|mapping| mapping.execute)
+                    .count()
+                    != 1
+                || template
+                    .mappings
+                    .iter()
+                    .filter(|mapping| mapping.read && !mapping.write && !mapping.execute)
+                    .count()
+                    != 1
+                || template
+                    .mappings
+                    .iter()
+                    .filter(|mapping| mapping.write)
+                    .count()
+                    != 3
             {
                 return Err(RootElfBuildError::InvalidRawStoreBulkWindows);
             }
-            Some([
+            let indices = [
                 u32::try_from(read_index).map_err(|_| RootElfBuildError::SizeOverflow)?,
                 u32::try_from(write_index).map_err(|_| RootElfBuildError::SizeOverflow)?,
-            ])
+            ];
+            Some(indices)
         }
     };
-    let raw_store_object_put_staging_mapping_index =
-        match policy.raw_store_object_put_staging_page_count {
-            None => None,
-            Some(page_count) => {
-                let expected_bytes = u64::from(page_count)
-                    .checked_mul(ROOT_PAGE_BYTES)
-                    .filter(|bytes| *bytes != 0)
-                    .ok_or(RootElfBuildError::InvalidPolicy)?;
-                let staging_start = template.required_absolute_symbols[2]
-                    .ok_or(RootElfBuildError::InvalidRawStoreStagingWindow)?;
-                let staging_index =
-                    zeroed_rw_mapping_at(&template.mappings, staging_start, expected_bytes)
-                        .ok_or(RootElfBuildError::InvalidRawStoreStagingWindow)?;
-                let [read_index, write_index] =
-                    raw_store_bulk_mapping_indices.ok_or(RootElfBuildError::InvalidPolicy)?;
-                if staging_index == read_index as usize
-                    || staging_index == write_index as usize
-                    || staging_index == template.entry_mapping_index
-                {
-                    return Err(RootElfBuildError::InvalidRawStoreStagingWindow);
-                }
-                Some(u32::try_from(staging_index).map_err(|_| RootElfBuildError::SizeOverflow)?)
-            }
-        };
 
     let mut mappings: Vec<_> = template
         .mappings
         .iter()
-        .map(|mapping| RootImageMappingSpec {
-            kind: if mapping.source_bytes == 0 {
+        .enumerate()
+        .map(|(index, mapping)| RootImageMappingSpec {
+            kind: if matches!(mode, RootElfMode::Entropy) {
+                if mapping.source_bytes == 0 {
+                    RootImageMappingKind::ZeroedPrivate
+                } else {
+                    RootImageMappingKind::SealedImage
+                }
+            } else if mapping.source_bytes == 0 {
                 RootImageMappingKind::ZeroedPrivate
             } else if mapping.write {
                 RootImageMappingKind::PrivateImage
             } else {
                 RootImageMappingKind::SealedImage
             },
-            security_class: MemorySecurityClass::Ordinary,
+            security_class: if entropy_mapping_indices
+                .is_some_and(|indices| indices[0] == index as u32 || indices[1] == index as u32)
+            {
+                MemorySecurityClass::SystemSecret
+            } else {
+                MemorySecurityClass::Ordinary
+            },
             read: mapping.read,
             write: mapping.write,
             execute: mapping.execute,
@@ -245,6 +366,8 @@ pub fn build_root_elf_artifact(
             guard_high_bytes: 0,
         })
         .collect();
+    let entropy_mapping_indices =
+        entropy_mapping_indices.map(|indices| [indices[0], indices[1], indices[2]]);
     let startup_mapping_index = mappings.len();
     let startup_data = encode_no_environment_startup_data(policy.entry_contract)?;
     let startup_source_offset =
@@ -267,7 +390,11 @@ pub fn build_root_elf_artifact(
     let stack_mapping_index = mappings.len();
     mappings.push(RootImageMappingSpec {
         kind: RootImageMappingKind::Stack,
-        security_class: MemorySecurityClass::Ordinary,
+        security_class: if matches!(mode, RootElfMode::Entropy) {
+            MemorySecurityClass::SystemSecret
+        } else {
+            MemorySecurityClass::Ordinary
+        },
         read: true,
         write: true,
         execute: false,
@@ -323,7 +450,7 @@ pub fn build_root_elf_artifact(
         image,
         driver_dma_mapping_index,
         raw_store_bulk_mapping_indices,
-        raw_store_object_put_staging_mapping_index,
+        entropy_mapping_indices,
     })
 }
 
@@ -345,7 +472,7 @@ fn zeroed_rw_mapping_at(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::elf_page_template::{PF_R, PF_W, PF_X};
 
@@ -355,7 +482,7 @@ mod tests {
     const ELF_HEADER_BYTES: usize = 64;
     const PROGRAM_HEADER_BYTES: usize = 56;
 
-    fn fixture_elf() -> Vec<u8> {
+    pub(crate) fn fixture_elf() -> Vec<u8> {
         let mut elf = vec![0u8; 0x3000];
         elf[0..4].copy_from_slice(b"\x7fELF");
         elf[4] = 2;
@@ -387,7 +514,6 @@ mod tests {
             entry_contract: EntryContractId::new([0xC3; 16]).unwrap(),
             driver_dma_page_count: None,
             raw_store_bulk_buffer_page_count: None,
-            raw_store_object_put_staging_page_count: None,
         }
     }
 
@@ -502,11 +628,9 @@ mod tests {
     fn raw_store_bulk_mappings_require_two_distinct_declared_zeroed_loads() {
         let mut raw_store_policy = policy();
         raw_store_policy.raw_store_bulk_buffer_page_count = Some(1);
-        raw_store_policy.raw_store_object_put_staging_page_count = Some(256);
         let elf = raw_store_fixture_elf();
         let artifact = build_root_elf_artifact(&elf, raw_store_policy).unwrap();
         assert_eq!(artifact.raw_store_bulk_mapping_indices, Some([3, 4]));
-        assert_eq!(artifact.raw_store_object_put_staging_mapping_index, Some(5));
         let plan = RootImagePlanView::parse(&artifact.plan).unwrap();
         for index in [3, 4] {
             let mapping = plan.mapping(index).unwrap();
@@ -516,25 +640,13 @@ mod tests {
             assert!(!mapping.permissions.execute());
             assert_eq!(mapping.memory_bytes, ROOT_PAGE_BYTES);
         }
-        let staging = plan.mapping(5).unwrap();
-        assert_eq!(staging.kind, RootImageMappingKind::ZeroedPrivate);
-        assert!(staging.permissions.read());
-        assert!(staging.permissions.write());
-        assert!(!staging.permissions.execute());
-        assert_eq!(staging.memory_bytes, 256 * ROOT_PAGE_BYTES);
-        assert_eq!(plan.header().mapping_count, MAX_ROOT_IMAGE_MAPPINGS as u32);
+        assert_eq!(plan.header().mapping_count, 7);
 
         let mut wrong_size = raw_store_policy;
         wrong_size.raw_store_bulk_buffer_page_count = Some(2);
         assert_eq!(
             build_root_elf_artifact(&elf, wrong_size).unwrap_err(),
             RootElfBuildError::InvalidRawStoreBulkWindows
-        );
-        let mut wrong_staging_size = raw_store_policy;
-        wrong_staging_size.raw_store_object_put_staging_page_count = Some(255);
-        assert_eq!(
-            build_root_elf_artifact(&elf, wrong_staging_size).unwrap_err(),
-            RootElfBuildError::InvalidRawStoreStagingWindow
         );
         assert_eq!(
             build_root_elf_artifact(&fixture_elf(), raw_store_policy).unwrap_err(),
@@ -553,21 +665,232 @@ mod tests {
             build_root_elf_artifact(&elf, conflicting).unwrap_err(),
             RootElfBuildError::InvalidPolicy
         );
-        let mut missing_staging_policy = raw_store_policy;
-        missing_staging_policy.raw_store_object_put_staging_page_count = None;
-        assert_eq!(
-            build_root_elf_artifact(&elf, missing_staging_policy).unwrap_err(),
-            RootElfBuildError::InvalidPolicy
+        let mut legacy_staging = elf.clone();
+        put_u16(&mut legacy_staging, 56, 7);
+        program_header(
+            &mut legacy_staging,
+            5,
+            PT_LOAD,
+            PF_R | PF_W,
+            0,
+            0x5000,
+            0,
+            256 * 4096,
         );
-        let mut missing_bulk_policy = raw_store_policy;
-        missing_bulk_policy.raw_store_bulk_buffer_page_count = None;
+        program_header(
+            &mut legacy_staging,
+            6,
+            PT_GNU_STACK,
+            PF_R | PF_W,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
-            build_root_elf_artifact(&elf, missing_bulk_policy).unwrap_err(),
-            RootElfBuildError::InvalidPolicy
+            build_root_elf_artifact(&legacy_staging, raw_store_policy).unwrap_err(),
+            RootElfBuildError::InvalidRawStoreBulkWindows
+        );
+
+        let mut hidden_staging = elf.clone();
+        program_header(
+            &mut hidden_staging,
+            2,
+            PT_LOAD,
+            PF_R | PF_W,
+            0,
+            0x2000,
+            0,
+            256 * 4096,
+        );
+        program_header(
+            &mut hidden_staging,
+            3,
+            PT_LOAD,
+            PF_R | PF_W,
+            0,
+            0x102000,
+            0,
+            4096,
+        );
+        program_header(
+            &mut hidden_staging,
+            4,
+            PT_LOAD,
+            PF_R | PF_W,
+            0,
+            0x103000,
+            0,
+            4096,
+        );
+        put_u64(&mut hidden_staging, 0x3120, 0x102000);
+        put_u64(&mut hidden_staging, 0x3138, 0x103000);
+        assert_eq!(
+            build_root_elf_artifact(&hidden_staging, raw_store_policy).unwrap_err(),
+            RootElfBuildError::InvalidRawStoreBulkWindows
         );
     }
 
-    fn driver_fixture_elf() -> Vec<u8> {
+    pub(crate) fn entropy_fixture_elf() -> Vec<u8> {
+        let mut elf = vec![0u8; 0x3300];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2;
+        elf[5] = 1;
+        elf[6] = 1;
+        put_u16(&mut elf, 16, 3);
+        put_u16(&mut elf, 18, 243);
+        put_u32(&mut elf, 20, 1);
+        put_u64(&mut elf, 24, 0);
+        put_u64(&mut elf, 32, ELF_HEADER_BYTES as u64);
+        put_u64(&mut elf, 40, 0x3000);
+        put_u32(&mut elf, 48, 1);
+        put_u16(&mut elf, 52, ELF_HEADER_BYTES as u16);
+        put_u16(&mut elf, 54, PROGRAM_HEADER_BYTES as u16);
+        put_u16(&mut elf, 56, 6);
+        put_u16(&mut elf, 58, 64);
+        put_u16(&mut elf, 60, 4);
+        put_u16(&mut elf, 62, 3);
+        program_header(&mut elf, 0, PT_LOAD, PF_R | PF_X, 0x1000, 0, 4096, 4096);
+        program_header(&mut elf, 1, PT_LOAD, PF_R, 0x2000, 0x1000, 4096, 4096);
+        program_header(&mut elf, 2, PT_LOAD, PF_R | PF_W, 0, 0x2000, 0, 4096);
+        program_header(&mut elf, 3, PT_LOAD, PF_R | PF_W, 0, 0x3000, 0, 4096);
+        program_header(&mut elf, 4, PT_LOAD, PF_R | PF_W, 0, 0x4000, 0, 4096);
+        program_header(&mut elf, 5, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0);
+        elf[0x1000..0x2000].fill(0x13);
+        elf[0x2000..0x3000].fill(0x24);
+
+        let state = b"__scriptos_entropy_state_start";
+        let source = b"__scriptos_entropy_source_scratch_start";
+        let control = b"__scriptos_entropy_control_start";
+        let mut names = vec![0u8];
+        let state_offset = names.len() as u32;
+        names.extend_from_slice(state);
+        names.push(0);
+        let source_offset = names.len() as u32;
+        names.extend_from_slice(source);
+        names.push(0);
+        let control_offset = names.len() as u32;
+        names.extend_from_slice(control);
+        names.push(0);
+        section_header(&mut elf, 1, 2, 0x3100, 96, 2, 1, 8, 24);
+        section_header(&mut elf, 2, 3, 0x3160, names.len() as u64, 0, 0, 1, 0);
+        let section_names = b"\0.symtab\0.strtab\0.shstrtab\0";
+        section_header(
+            &mut elf,
+            3,
+            3,
+            0x3200,
+            section_names.len() as u64,
+            0,
+            0,
+            1,
+            0,
+        );
+        for (offset, name, value) in [
+            (0x3118, state_offset, 0x2000),
+            (0x3130, source_offset, 0x3000),
+            (0x3148, control_offset, 0x4000),
+        ] {
+            put_u32(&mut elf, offset, name);
+            elf[offset + 4] = 0x11;
+            put_u16(&mut elf, offset + 6, 0xfff1);
+            put_u64(&mut elf, offset + 8, value);
+        }
+        elf[0x3160..0x3160 + names.len()].copy_from_slice(&names);
+        elf[0x3200..0x3200 + section_names.len()].copy_from_slice(section_names);
+        elf
+    }
+
+    pub(crate) fn entropy_policy() -> EntropyRootElfBuildPolicy {
+        EntropyRootElfBuildPolicy {
+            root_image_bytes_object: 3,
+            stack_bytes: 64 * 1024,
+            package_revision_digest: [0x5a; 32],
+            entry_contract: EntryContractId::new([0xC3; 16]).unwrap(),
+        }
+    }
+
+    #[test]
+    fn entropy_elf_requires_exact_secret_and_control_windows() {
+        let artifact =
+            build_entropy_root_elf_artifact(&entropy_fixture_elf(), entropy_policy()).unwrap();
+        let indices = artifact.entropy_mapping_indices.unwrap();
+        assert_eq!(indices, [2, 3, 4]);
+        let plan = RootImagePlanView::parse(&artifact.plan).unwrap();
+        assert_eq!(
+            plan.mapping(2).unwrap().security_class,
+            MemorySecurityClass::SystemSecret
+        );
+        assert_eq!(
+            plan.mapping(3).unwrap().security_class,
+            MemorySecurityClass::SystemSecret
+        );
+        assert_eq!(
+            plan.mapping(4).unwrap().security_class,
+            MemorySecurityClass::Ordinary
+        );
+        assert_eq!(
+            plan.mapping(plan.header().stack_mapping_index as usize)
+                .unwrap()
+                .security_class,
+            MemorySecurityClass::SystemSecret
+        );
+    }
+
+    #[test]
+    fn entropy_elf_rejects_missing_alias_bad_shape_and_extra_writable_loads() {
+        let mut missing = entropy_fixture_elf();
+        missing[0x3160 + 1] = b'X';
+        assert_eq!(
+            build_entropy_root_elf_artifact(&missing, entropy_policy()).unwrap_err(),
+            RootElfBuildError::InvalidEntropyWindow
+        );
+
+        let mut alias = entropy_fixture_elf();
+        put_u64(&mut alias, 0x3150, 0x2000);
+        assert_eq!(
+            build_entropy_root_elf_artifact(&alias, entropy_policy()).unwrap_err(),
+            RootElfBuildError::InvalidEntropyWindow
+        );
+
+        let mut wrong_permissions = entropy_fixture_elf();
+        put_u32(&mut wrong_permissions, 64 + 4 * 56 + 4, PF_R);
+        assert_eq!(
+            build_entropy_root_elf_artifact(&wrong_permissions, entropy_policy()).unwrap_err(),
+            RootElfBuildError::InvalidSegment
+        );
+
+        let mut wx = entropy_fixture_elf();
+        put_u32(&mut wx, 64 + 4 * 56 + 4, PF_R | PF_W | PF_X);
+        assert_eq!(
+            build_entropy_root_elf_artifact(&wx, entropy_policy()).unwrap_err(),
+            RootElfBuildError::InvalidSegment
+        );
+
+        let mut wrong_size = entropy_fixture_elf();
+        put_u64(&mut wrong_size, 64 + 4 * 56 + 40, 8192);
+        assert_eq!(
+            build_entropy_root_elf_artifact(&wrong_size, entropy_policy()).unwrap_err(),
+            RootElfBuildError::InvalidEntropyWindow
+        );
+
+        let mut nonzero = entropy_fixture_elf();
+        put_u64(&mut nonzero, 64 + 4 * 56 + 8, 0x1000);
+        put_u64(&mut nonzero, 64 + 4 * 56 + 32, 1);
+        assert_eq!(
+            build_entropy_root_elf_artifact(&nonzero, entropy_policy()).unwrap_err(),
+            RootElfBuildError::InvalidEntropyWindow
+        );
+
+        let mut extra = entropy_fixture_elf();
+        put_u32(&mut extra, 64 + 56 + 4, PF_R | PF_W);
+        assert_eq!(
+            build_entropy_root_elf_artifact(&extra, entropy_policy()).unwrap_err(),
+            RootElfBuildError::InvalidEntropyWindow
+        );
+    }
+
+    pub(crate) fn driver_fixture_elf() -> Vec<u8> {
         let mut elf = vec![0u8; 0x3200];
         elf[0..4].copy_from_slice(b"\x7fELF");
         elf[4] = 2;
@@ -621,7 +944,7 @@ mod tests {
         elf
     }
 
-    fn raw_store_fixture_elf() -> Vec<u8> {
+    pub(crate) fn raw_store_fixture_elf() -> Vec<u8> {
         let mut elf = vec![0u8; 0x4300];
         elf[0..4].copy_from_slice(b"\x7fELF");
         elf[4] = 2;
@@ -636,33 +959,29 @@ mod tests {
         put_u32(&mut elf, 48, 1);
         put_u16(&mut elf, 52, ELF_HEADER_BYTES as u16);
         put_u16(&mut elf, 54, PROGRAM_HEADER_BYTES as u16);
-        put_u16(&mut elf, 56, 7);
+        put_u16(&mut elf, 56, 6);
         put_u16(&mut elf, 58, 64);
         put_u16(&mut elf, 60, 4);
         put_u16(&mut elf, 62, 3);
         program_header(&mut elf, 0, PT_LOAD, PF_R | PF_X, 0x1000, 0, 4096, 4096);
         program_header(&mut elf, 1, PT_LOAD, PF_R, 0x2000, 0x1000, 4096, 4096);
-        program_header(&mut elf, 2, PT_LOAD, PF_R | PF_W, 0, 0x2000, 0, 4096);
+        program_header(&mut elf, 2, PT_LOAD, PF_R | PF_W, 0x4000, 0x2000, 16, 4096);
         program_header(&mut elf, 3, PT_LOAD, PF_R | PF_W, 0, 0x3000, 0, 4096);
         program_header(&mut elf, 4, PT_LOAD, PF_R | PF_W, 0, 0x4000, 0, 4096);
-        program_header(&mut elf, 5, PT_LOAD, PF_R | PF_W, 0, 0x5000, 0, 256 * 4096);
-        program_header(&mut elf, 6, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0);
+        program_header(&mut elf, 5, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0);
         elf[0x1000..0x2000].fill(0x13);
         elf[0x2000..0x3000].fill(0x24);
+        elf[0x4000..0x4010].fill(0x35);
 
-        section_header(&mut elf, 1, 2, 0x3100, 96, 2, 1, 8, 24);
+        section_header(&mut elf, 1, 2, 0x3100, 72, 2, 1, 8, 24);
         let read_name = b"__scriptos_raw_store_read_buffer_start";
         let write_name = b"__scriptos_raw_store_write_buffer_start";
-        let staging_name = b"__scriptos_raw_store_staging_start";
         let mut symbol_names = Vec::new();
         symbol_names.push(0);
         symbol_names.extend_from_slice(read_name);
         symbol_names.push(0);
         let write_name_offset = symbol_names.len() as u32;
         symbol_names.extend_from_slice(write_name);
-        symbol_names.push(0);
-        let staging_name_offset = symbol_names.len() as u32;
-        symbol_names.extend_from_slice(staging_name);
         symbol_names.push(0);
         section_header(
             &mut elf,
@@ -698,10 +1017,6 @@ mod tests {
         elf[0x3134] = 0x11;
         put_u16(&mut elf, 0x3136, 0xfff1);
         put_u64(&mut elf, 0x3138, 0x4000);
-        put_u32(&mut elf, 0x3148, staging_name_offset);
-        elf[0x314c] = 0x11;
-        put_u16(&mut elf, 0x314e, 0xfff1);
-        put_u64(&mut elf, 0x3150, 0x5000);
         elf[0x3160..0x3160 + symbol_names.len()].copy_from_slice(&symbol_names);
         elf[0x31e0..0x31e0 + section_names.len()].copy_from_slice(section_names);
         elf

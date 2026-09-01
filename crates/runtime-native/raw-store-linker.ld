@@ -1,8 +1,7 @@
 /* ScriptOS Native RV64 persistent raw-store image.
  *
- * The dedicated zero-file-byte RW+NX PT_LOADs are owner-local memory: two exact one-page block
- * buffers plus one exact 1MiB ObjectPut staging arena. The offline producer resolves all three
- * absolute markers and proves their distinct shapes. None is a DMA window or device authority.
+ * The dedicated zero-file-byte RW+NX PT_LOADs are two exact one-page owner-local block buffers.
+ * C3 authorizes no raw-store client domain and therefore carries no ObjectPut staging arena.
  */
 OUTPUT_ARCH(riscv)
 ENTRY(_start)
@@ -16,7 +15,6 @@ PHDRS
     data PT_LOAD FLAGS(6);
     raw_read PT_LOAD FLAGS(6);
     raw_write PT_LOAD FLAGS(6);
-    raw_staging PT_LOAD FLAGS(6);
     dynamic PT_DYNAMIC FLAGS(4);
     stack PT_GNU_STACK FLAGS(6);
 }
@@ -76,16 +74,6 @@ SECTIONS
 
     ASSERT(SIZEOF(.scriptos.raw_store.write) == 4K,
            "ScriptOS C3 raw store requires one exact 4KiB block-write buffer")
-
-    . = ALIGN(4K);
-    .scriptos.raw_store.staging (NOLOAD) : ALIGN(4K) {
-        __scriptos_raw_store_staging_start = ABSOLUTE(.);
-        . += 1M;
-        __scriptos_raw_store_staging_end = ABSOLUTE(.);
-    } :raw_staging
-
-    ASSERT(SIZEOF(.scriptos.raw_store.staging) == 1M,
-           "ScriptOS C3 raw store requires one exact 1MiB ObjectPut staging arena")
 
     . = ALIGN(4K);
     __scriptos_native_image_end = .;

@@ -6,9 +6,15 @@
 //! [`ProductionWaitCore`]。因此 StartCommit 不会制造第二张表，scheduler 也不能从调用者
 //! payload 补造 current identity。
 //!
-//! 本模块只建立正式 production storage/publication gate。`formal-c3` 在 raw BootGeneration
-//! producer 尚未接线前，初始化完成后仍然 fail closed；初始化本身不发布 Process、不启动 PM，
-//! 也不开放 trap/interrupt route。
+//! 本模块建立已接线的 raw BootGeneration、PM StartCommit、First VU 与最小 production
+//! dispatcher。当前 dispatcher 支持 PM 的 canonical `Clock::Now`、PM 持有的 exact
+//! BootServiceSet StartPermit `WaitOne`/`StartCommit`/typed `Close`、MM 的同步 bootstrap
+//! `ImportWindowDescribe`/`Clock::Now`/control-buffer snapshot，以及 PM→MM 的一次受控切换；
+//! 同时提交/重放 `BootRootReady`，并允许受限的 PM `ProcessExitDeclare`/`BootRootReadyFailed`
+//! terminal edge，以及 active formal roots 的 `Yield`。普通 IPC、generic scheduler 与
+//! `ThreadExit` 仍未开放。同步
+//! Native fault 只在 PM 仍为 current 的闭世界内进入 generation-aware D90；未来可恢复
+//! page fault 必须先由 pager 分类，不能沿用这里的最小策略。
 
 use core::{
     cell::UnsafeCell,
@@ -16,23 +22,79 @@ use core::{
     sync::atomic::{AtomicU8, Ordering},
 };
 
-use shared::kernel_abi::{ExecutionClass, HandleType, KernelStatus};
+use shared::kernel_abi::{ExecutionClass, HandleType, KernelStatus, TrapResultWords};
 
 use crate::{
     capability::{HandleTable, ObjectRef, MAX_HANDLES_PER_PROCESS},
+    ipc_core::PreparedBoundedReceive,
     lifecycle::{
-        CurrentExecutionProjection, CurrentHartExecutionProjection, InitialThreadPublication,
-        ProcessHandleTableAccess, ProcessPublication, ProcessPublicationAccess,
+        CurrentExecutionProjection, CurrentHartExecutionProjection, CurrentUserRangePermit,
+        InitialThreadPublication, PreparedProcessThreadFreeze, ProcessHandleTableAccess,
+        ProcessPublication, ProcessPublicationAccess, PublicationThreadFreezeState, StartFact,
     },
     production_runtime::{
         ProductionRuntimeAuthority, ProductionWaitCore, PRODUCTION_PROCESS_SLOTS,
         PRODUCTION_THREAD_SLOTS,
     },
-    wait::ThreadKey,
+    wait::{
+        PreparedReadinessBatch, PreparedWaitResult, ReadinessPreviewWake, ThreadKey, WaitId,
+        WakeBatch,
+    },
 };
 
+#[cfg(target_arch = "riscv64")]
+use crate::{
+    boot_generation::BootRootPolicy, formal_bootstrap::RelocatedBootstrapReceipt,
+    lifecycle::FormalFirstVuExecution,
+};
+#[cfg(target_arch = "riscv64")]
+use shared::kernel_abi::{
+    pack_wait_observation, ENDPOINT_OPERATION_RECEIVE, INVOCATION_RESULT_ENVELOPE_REVISION,
+    RECEIVED_INVOCATION_ENVELOPE_REVISION, REPLY_OPERATION_COMMIT,
+    START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_TERMINAL,
+};
+
+#[cfg(target_arch = "riscv64")]
+extern "C" {
+    fn formal_trap_entry() -> !;
+    fn formal_dispatch_entry() -> !;
+    fn formal_terminal_entry() -> !;
+    fn formal_restore_leaf() -> !;
+    fn formal_kernel_idle_entry() -> !;
+    fn formal_resumable_idle_entry() -> !;
+    static __formal_text_start: u8;
+    static __formal_text_bytes: u8;
+}
+
 const INVALID_SLOT: usize = usize::MAX;
-const KERNEL_STACK_BYTES: usize = 16 * 1024;
+pub const FORMAL_RUNTIME_KERNEL_STACK_BYTES: usize = 32 * 1024;
+pub const FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES: usize = 24 * 1024;
+pub const FORMAL_NON_IPC_STACK_RESERVE_BYTES: usize = 8 * 1024;
+const KERNEL_STACK_BYTES: usize = FORMAL_RUNTIME_KERNEL_STACK_BYTES;
+const FORMAL_IPC_LIVE_SET_LIMIT_BYTES: usize = FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES;
+const FORMAL_IPC_LIVE_SET_BYTES: usize =
+    core::mem::size_of::<PreparedBoundedReceive<4, 5, PRODUCTION_THREAD_SLOTS>>()
+        + core::mem::size_of::<PreparedFormalFutureWakeBatch>()
+        + core::mem::size_of::<CurrentUserRangePermit<'static>>();
+const FORMAL_TERMINAL_PUBLICATION_LIVE_SET_BYTES: usize =
+    core::mem::size_of::<PreparedFormalTerminalPublication>();
+#[cfg(any(test, feature = "formal-c3"))]
+pub const FORMAL_TERMINAL_PHASE_A_LIVE_TOKEN_BYTES: usize =
+    crate::boot_start::ORDINARY_D90_TERMINAL_TOKEN_SET_BYTES;
+#[cfg(any(test, feature = "formal-c3"))]
+pub const FORMAL_TERMINAL_PHASE_B_LIVE_TOKEN_BYTES: usize =
+    crate::boot_start::ORDINARY_D90_COMMIT_PHASE_BYTES;
+
+const _: () = {
+    assert!(PRODUCTION_THREAD_SLOTS == 32);
+    assert!(FORMAL_IPC_LIVE_SET_BYTES <= FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES);
+    assert!(FORMAL_TERMINAL_PHASE_A_LIVE_TOKEN_BYTES <= FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES);
+    assert!(FORMAL_TERMINAL_PHASE_B_LIVE_TOKEN_BYTES <= FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES);
+    assert!(
+        FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES + FORMAL_NON_IPC_STACK_RESERVE_BYTES
+            <= FORMAL_RUNTIME_KERNEL_STACK_BYTES
+    );
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -64,6 +126,8 @@ enum ThreadState {
 pub struct NativeTrapFrame {
     pub regs: [usize; 32],
     pub sepc: usize,
+    pub scause: usize,
+    pub stval: usize,
 }
 
 impl NativeTrapFrame {
@@ -71,6 +135,8 @@ impl NativeTrapFrame {
         Self {
             regs: [0; 32],
             sepc: 0,
+            scause: 0,
+            stval: 0,
         }
     }
 }
@@ -78,8 +144,20 @@ impl NativeTrapFrame {
 const _: () = {
     assert!(core::mem::offset_of!(NativeTrapFrame, regs) == 0);
     assert!(core::mem::offset_of!(NativeTrapFrame, sepc) == 0x100);
-    assert!(core::mem::size_of::<NativeTrapFrame>() == 0x108);
+    assert!(core::mem::offset_of!(NativeTrapFrame, scause) == 0x108);
+    assert!(core::mem::offset_of!(NativeTrapFrame, stval) == 0x110);
+    assert!(core::mem::size_of::<NativeTrapFrame>() == 0x118);
+    assert!(core::mem::align_of::<NativeTrapFrame>() == 8);
 };
+
+pub const fn formal_trap_register_offset(register: usize) -> usize {
+    assert!(register < 32);
+    core::mem::offset_of!(NativeTrapFrame, regs) + register * core::mem::size_of::<usize>()
+}
+
+pub const FORMAL_TRAP_SEPC_OFFSET: usize = core::mem::offset_of!(NativeTrapFrame, sepc);
+pub const FORMAL_TRAP_SCAUSE_OFFSET: usize = core::mem::offset_of!(NativeTrapFrame, scause);
+pub const FORMAL_TRAP_STVAL_OFFSET: usize = core::mem::offset_of!(NativeTrapFrame, stval);
 
 struct Process {
     state: ProcessState,
@@ -106,6 +184,9 @@ impl Process {
 #[derive(Clone, Copy)]
 struct Thread {
     state: ThreadState,
+    /// The sole kernel-owned wait identity for a blocked formal Thread.  A Waiting publication
+    /// always carries the exact WaitCore identity; every runnable/terminal state clears it.
+    wait: Option<WaitId>,
     generation: u32,
     process: usize,
     execution_class: ExecutionClass,
@@ -116,6 +197,7 @@ impl Thread {
     const fn vacant() -> Self {
         Self {
             state: ThreadState::Vacant,
+            wait: None,
             generation: 0,
             process: INVALID_SLOT,
             execution_class: ExecutionClass::None,
@@ -126,7 +208,7 @@ impl Thread {
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
-struct KernelStack([u8; KERNEL_STACK_BYTES]);
+struct KernelStack([u8; FORMAL_RUNTIME_KERNEL_STACK_BYTES]);
 
 #[derive(Clone, Copy)]
 struct LaunchReservation {
@@ -134,6 +216,412 @@ struct LaunchReservation {
     process_generation: u32,
     thread_slot: usize,
     thread_generation: u32,
+}
+
+/// One exact Running publication captured before a terminal D90 mutates lifecycle and freezes the
+/// Thread. It is not an exit authority; it only permits the post-D90 scheduler/VM edge to clear
+/// the same current tuple after the exact Frozen publication is visible.
+struct PreparedFormalTerminalDeschedule {
+    process: ObjectRef,
+    thread: ObjectRef,
+    address_space_satp: usize,
+    frame: usize,
+    kernel_stack_top: usize,
+    virtual_hart: u8,
+    kernel_idle_satp: usize,
+}
+
+/// Move-only publication proof for the resumable MM wait edge.  Unlike the terminal token it
+/// leaves the Process live: the exact Thread becomes Waiting with its WaitCore identity while the
+/// scheduler current tuple is cleared for the idle address space.
+struct PreparedFormalResumableDeschedule {
+    process: ObjectRef,
+    thread: ObjectRef,
+    address_space_satp: usize,
+    frame: usize,
+    kernel_stack_top: usize,
+    virtual_hart: u8,
+    kernel_idle_satp: usize,
+}
+
+/// Fixed publication proof for the canonical idle-resume target.  The target is selected from the
+/// fully preflighted WakeBatch; its exact WaitId remains owned by the Waiting Thread and batch.
+#[derive(Clone, Copy)]
+struct PreparedFormalResumableResume {
+    target: PreparedFormalReadyTarget,
+    virtual_hart: u8,
+}
+
+/// Move-only publication half of the first PM -> SYSTEM MM scheduler edge.
+/// All slot/frame/stack identities are fixed before WaitCore may enter Registering.
+struct PreparedFormalWaitSwitch {
+    target_start: StartFact,
+    from_process: ObjectRef,
+    from_thread: ObjectRef,
+    from_satp: usize,
+    from_frame: usize,
+    from_stack_top: usize,
+    target_process: ObjectRef,
+    target_thread: ObjectRef,
+    target_satp: usize,
+    target_frame: usize,
+    target_stack_top: usize,
+    virtual_hart: u8,
+}
+
+/// Move-only publication proof for the one MM-Ready handoff.  Unlike the PM -> MM wait token,
+/// the source is still current and the target is already Waiting on the exact permit source.
+/// It cannot be reused for idle resume or another scheduler edge.
+struct PreparedFormalMmReadySwitch {
+    mm_process: ObjectRef,
+    mm_thread: ObjectRef,
+    mm_satp: usize,
+    mm_frame: usize,
+    mm_stack_top: usize,
+    pm_process: ObjectRef,
+    pm_thread: ObjectRef,
+    pm_satp: usize,
+    pm_frame: usize,
+    pm_stack_top: usize,
+    pm_wait: WaitId,
+    virtual_hart: u8,
+}
+
+/// Short-lived proof for one exact Native Ready publication. The scheduler derives every
+/// field from the publication tables; callers cannot supply a frame, stack, or address space.
+#[derive(Clone, Copy)]
+struct PreparedFormalReadyTarget {
+    process: ObjectRef,
+    thread: ObjectRef,
+    address_space_satp: usize,
+    frame: usize,
+    kernel_stack_top: usize,
+    virtual_hart: u8,
+}
+
+impl PreparedFormalReadyTarget {
+    pub(crate) const fn process(&self) -> ObjectRef {
+        self.process
+    }
+
+    pub(crate) const fn thread(&self) -> ObjectRef {
+        self.thread
+    }
+
+    pub(crate) const fn address_space_satp(&self) -> usize {
+        self.address_space_satp
+    }
+
+    pub(crate) const fn frame(&self) -> usize {
+        self.frame
+    }
+
+    pub(crate) const fn kernel_stack_top(&self) -> usize {
+        self.kernel_stack_top
+    }
+
+    pub(crate) const fn virtual_hart(&self) -> u8 {
+        self.virtual_hart
+    }
+}
+
+/// Move-only proof for the generic Running -> Ready -> Running scheduler edge. Source and
+/// target satp remain visible in the token for the later B2 VM/hardware composite.
+struct PreparedFormalYield {
+    source_process: ObjectRef,
+    source_thread: ObjectRef,
+    source_satp: usize,
+    source_frame: usize,
+    source_stack_top: usize,
+    target: PreparedFormalReadyTarget,
+}
+
+impl PreparedFormalYield {
+    pub(crate) const fn source_process(&self) -> ObjectRef {
+        self.source_process
+    }
+
+    pub(crate) const fn source_thread(&self) -> ObjectRef {
+        self.source_thread
+    }
+
+    pub(crate) const fn source_satp(&self) -> usize {
+        self.source_satp
+    }
+
+    pub(crate) const fn source_frame(&self) -> usize {
+        self.source_frame
+    }
+
+    pub(crate) const fn source_stack_top(&self) -> usize {
+        self.source_stack_top
+    }
+
+    pub(crate) const fn target(&self) -> &PreparedFormalReadyTarget {
+        &self.target
+    }
+}
+
+struct PreparedFormalWake {
+    wait: PreparedWaitResult,
+    predicted: crate::wait::WaitResult,
+    process: ObjectRef,
+    thread: ObjectRef,
+    address_space_satp: usize,
+    frame: usize,
+    kernel_stack_top: usize,
+}
+
+pub(crate) struct PreparedFormalFutureWake {
+    preview: ReadinessPreviewWake,
+    process: ObjectRef,
+    thread: ObjectRef,
+    address_space_satp: usize,
+    frame: usize,
+    kernel_stack_top: usize,
+}
+
+pub(crate) struct PreparedFormalFutureWakeBatch {
+    entries: [MaybeUninit<PreparedFormalFutureWake>; PRODUCTION_THREAD_SLOTS],
+    count: usize,
+    wakes: WakeBatch<PRODUCTION_THREAD_SLOTS>,
+}
+
+impl PreparedFormalFutureWakeBatch {
+    pub(crate) const fn wakes(&self) -> &WakeBatch<PRODUCTION_THREAD_SLOTS> {
+        &self.wakes
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PreparedFormalTerminalThread {
+    key: ThreadKey,
+    process: usize,
+    execution_class: ExecutionClass,
+    state: ThreadState,
+    wait: Option<WaitId>,
+}
+
+enum PreparedFormalTerminalSuccessor {
+    Ready(PreparedFormalReadyTarget),
+    FutureWake {
+        target: PreparedFormalReadyTarget,
+        wait: WaitId,
+    },
+    ResumableIdle {
+        kernel_idle_satp: usize,
+    },
+}
+
+/// Short-lived publication proof for one ordinary SYSTEM-root terminal edge.  It fixes the D90
+/// ThreadKey set, the current-relative successor decision and the complete future-wake preview;
+/// no scheduler identity is rediscovered after the outer transaction begins mutating state.
+#[must_use = "a formal terminal publication preview must be consumed under the same mutation gate"]
+pub(crate) struct PreparedFormalTerminalPublication {
+    process: ObjectRef,
+    current_thread: ObjectRef,
+    current_context: usize,
+    current_address_space_satp: usize,
+    current_kernel_stack_top: usize,
+    virtual_hart: u8,
+    anchor: usize,
+    exiting: [Option<PreparedFormalTerminalThread>; PRODUCTION_THREAD_SLOTS],
+    exiting_count: usize,
+    threads_frozen: bool,
+    // The batch is initialized directly in its final publication slot.  The bool is the
+    // linear-consumption marker; the payload is intentionally left un-dropped after consume.
+    future_wakes: MaybeUninit<PreparedFormalFutureWakeBatch>,
+    future_wakes_present: bool,
+    successor: PreparedFormalTerminalSuccessor,
+}
+
+/// Last-gate address-space proof for an ordinary terminal edge. It is intentionally separate
+/// from the publication token so the expensive VM switch reservation is created only after all
+/// D90, wake, current-execution, handle and trap checks have passed.
+pub(crate) struct PreparedFormalOrdinaryTerminalAddressSpace {
+    address_space: crate::lifecycle::PreparedAddressSpaceSwitch,
+    exact_hardware_target_satp: usize,
+}
+
+/// The only cross-stack hand-off for an ordinary terminal edge.  The payload is a short-lived
+/// linear transaction, not a journal or recovery record; its atomic state is the sole admission
+/// gate for the assembly continuation.
+#[repr(C, align(16))]
+pub(crate) struct FormalTerminalScratch {
+    state: AtomicU8,
+    _state_padding: [u8; 15],
+    d90: MaybeUninit<crate::production_runtime::ProductionPreparedBootRootD90>,
+    publication: MaybeUninit<PreparedFormalTerminalPublication>,
+    address_space: MaybeUninit<PreparedFormalOrdinaryTerminalAddressSpace>,
+}
+
+const TERMINAL_SCRATCH_EMPTY: u8 = 0;
+const TERMINAL_SCRATCH_WRITING: u8 = 1;
+const TERMINAL_SCRATCH_ARMED: u8 = 2;
+const TERMINAL_SCRATCH_CONSUMING: u8 = 3;
+
+impl FormalTerminalScratch {
+    unsafe fn init_in_place(target: *mut Self) {
+        unsafe {
+            core::ptr::addr_of_mut!((*target).state).write(AtomicU8::new(TERMINAL_SCRATCH_EMPTY));
+            core::ptr::addr_of_mut!((*target)._state_padding).write([0; 15]);
+        }
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    unsafe fn claim_writing(target: *mut Self) {
+        if unsafe { &*core::ptr::addr_of!((*target).state) }
+            .compare_exchange(
+                TERMINAL_SCRATCH_EMPTY,
+                TERMINAL_SCRATCH_WRITING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            formal_runtime_stop();
+        }
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    unsafe fn arm(target: *mut Self) {
+        if unsafe { &*core::ptr::addr_of!((*target).state) }
+            .compare_exchange(
+                TERMINAL_SCRATCH_WRITING,
+                TERMINAL_SCRATCH_ARMED,
+                Ordering::Release,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            formal_runtime_stop();
+        }
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    unsafe fn claim_consuming(target: *mut Self) {
+        if unsafe { &*core::ptr::addr_of!((*target).state) }
+            .compare_exchange(
+                TERMINAL_SCRATCH_ARMED,
+                TERMINAL_SCRATCH_CONSUMING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            formal_runtime_stop();
+        }
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    unsafe fn empty(target: *mut Self) {
+        if unsafe { &*core::ptr::addr_of!((*target).state) }
+            .compare_exchange(
+                TERMINAL_SCRATCH_CONSUMING,
+                TERMINAL_SCRATCH_EMPTY,
+                Ordering::Release,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            formal_runtime_stop();
+        }
+    }
+}
+
+const _: () = {
+    assert!(core::mem::align_of::<FormalTerminalScratch>() == 16);
+    assert!(core::mem::offset_of!(FormalTerminalScratch, state) == 0);
+    assert!(!core::mem::needs_drop::<FormalTerminalScratch>());
+};
+
+impl PreparedFormalOrdinaryTerminalAddressSpace {
+    pub(crate) unsafe fn address_space_slot(
+        output: *mut Self,
+    ) -> *mut crate::lifecycle::PreparedAddressSpaceSwitch {
+        core::ptr::addr_of_mut!((*output).address_space)
+    }
+
+    pub(crate) unsafe fn write_exact_hardware_target_satp(output: *mut Self, satp: usize) {
+        assert!(satp != 0);
+        core::ptr::addr_of_mut!((*output).exact_hardware_target_satp).write(satp);
+    }
+
+    pub(crate) const fn new(
+        address_space: crate::lifecycle::PreparedAddressSpaceSwitch,
+        exact_hardware_target_satp: usize,
+    ) -> Self {
+        assert!(exact_hardware_target_satp != 0);
+        Self {
+            address_space,
+            exact_hardware_target_satp,
+        }
+    }
+
+    pub(crate) const fn exact_hardware_target_satp(&self) -> usize {
+        self.exact_hardware_target_satp
+    }
+
+    pub(crate) const fn resumes_idle(&self) -> bool {
+        self.address_space.target_satp().is_none()
+    }
+
+    pub(crate) fn into_address_space(self) -> crate::lifecycle::PreparedAddressSpaceSwitch {
+        self.address_space
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    unsafe fn commit_in_place(
+        &mut self,
+        runtime: *mut FormalRuntime,
+        switch_hardware: impl FnOnce(Option<usize>),
+    ) {
+        unsafe {
+            ProductionRuntimeAuthority::commit_formal_address_space_switch_in_place(
+                runtime,
+                &mut self.address_space,
+                switch_hardware,
+            )
+        }
+    }
+}
+
+impl PreparedFormalTerminalPublication {
+    pub(crate) const fn successor_target(&self) -> Option<(ObjectRef, ObjectRef, usize)> {
+        match self.successor {
+            PreparedFormalTerminalSuccessor::Ready(target)
+            | PreparedFormalTerminalSuccessor::FutureWake { target, .. } => {
+                Some((target.process, target.thread, target.address_space_satp))
+            }
+            PreparedFormalTerminalSuccessor::ResumableIdle { .. } => None,
+        }
+    }
+
+    pub(crate) const fn resumable_idle_satp(&self) -> Option<usize> {
+        match self.successor {
+            PreparedFormalTerminalSuccessor::ResumableIdle { kernel_idle_satp } => {
+                Some(kernel_idle_satp)
+            }
+            _ => None,
+        }
+    }
+}
+
+struct PreparedFormalWakeBatch {
+    entries: [MaybeUninit<PreparedFormalWake>; PRODUCTION_THREAD_SLOTS],
+    count: usize,
+}
+
+impl PreparedFormalMmReadySwitch {
+    const fn pm_wait(&self) -> WaitId {
+        self.pm_wait
+    }
+}
+
+impl PreparedFormalWaitSwitch {
+    const fn target_start(&self) -> StartFact {
+        self.target_start
+    }
 }
 
 /// Formal artifact 的唯一 scheduler/publication 真值。它与 runtime aggregate 共处一块
@@ -151,15 +639,1431 @@ struct FormalPublicationState {
     /// Immutable bootstrap ABI v1.1 route identity. It has no authority without a matching exact
     /// Running scheduler publication.
     virtual_hart: u8,
+    /// Immutable D126 bootstrap/kernel-idle translation root. Only the verified relocated
+    /// bootstrap receipt may initialize it, before First VU publishes a current execution.
+    kernel_idle_satp: usize,
 }
 
 impl FormalPublicationState {
+    fn preflight_formal_ready_target(
+        &self,
+        process: ObjectRef,
+        thread: ObjectRef,
+    ) -> Result<PreparedFormalReadyTarget, KernelStatus> {
+        if process.kind != HandleType::Process || thread.kind != HandleType::Thread {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        let process_slot = process.slot as usize;
+        let thread_slot = thread.slot as usize;
+        if process_slot >= PRODUCTION_PROCESS_SLOTS || thread_slot >= PRODUCTION_THREAD_SLOTS {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        if self.virtual_hart == 0 || self.virtual_hart >= 64 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let process_record = &self.processes[process_slot];
+        let thread_record = &self.threads[thread_slot];
+        if process_record.state != ProcessState::Live
+            || process_record.generation != process.generation
+            || process_record.live_threads == 0
+            || process_record.address_space_satp == 0
+            || process_record.initial_thread != thread_slot
+            || thread_record.state != ThreadState::Ready
+            || thread_record.wait.is_some()
+            || thread_record.generation != thread.generation
+            || thread_record.process != process_slot
+            || thread_record.execution_class != ExecutionClass::NativeRv64Integer
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let frame = core::ptr::addr_of!(thread_record.frame) as usize;
+        let stack = unsafe {
+            core::ptr::addr_of!(self.kernel_stacks)
+                .cast::<KernelStack>()
+                .add(thread_slot) as usize
+        };
+        let kernel_stack_top = stack
+            .checked_add(KERNEL_STACK_BYTES)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        if frame == 0 || frame & 7 != 0 || kernel_stack_top & 15 != 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedFormalReadyTarget {
+            process,
+            thread,
+            address_space_satp: process_record.address_space_satp,
+            frame,
+            kernel_stack_top,
+            virtual_hart: self.virtual_hart,
+        })
+    }
+
+    /// Bounded, stateless Ready scan. A current thread starts strictly after its slot and wraps;
+    /// an idle publication starts at slot zero. A Ready record that fails validation is rejected,
+    /// rather than silently skipped as a different candidate.
+    fn preflight_formal_next_ready_target(
+        &self,
+    ) -> Result<PreparedFormalReadyTarget, KernelStatus> {
+        let current = self.current_thread;
+        if current < PRODUCTION_THREAD_SLOTS {
+            if self.current_context == 0
+                || self.current_address_space_satp == 0
+                || self.current_kernel_stack_top == 0
+            {
+                return Err(KernelStatus::WrongState);
+            }
+        } else if self.current_context != 0
+            || self.current_address_space_satp != 0
+            || self.current_kernel_stack_top != 0
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        let start = if current < PRODUCTION_THREAD_SLOTS {
+            (current + 1) % PRODUCTION_THREAD_SLOTS
+        } else {
+            0
+        };
+        let count = if current < PRODUCTION_THREAD_SLOTS {
+            PRODUCTION_THREAD_SLOTS - 1
+        } else {
+            PRODUCTION_THREAD_SLOTS
+        };
+        for offset in 0..count {
+            let slot = (start + offset) % PRODUCTION_THREAD_SLOTS;
+            let thread = &self.threads[slot];
+            if thread.state != ThreadState::Ready {
+                continue;
+            }
+            let process_slot = thread.process;
+            if process_slot >= PRODUCTION_PROCESS_SLOTS {
+                return Err(KernelStatus::StalePermit);
+            }
+            let process = &self.processes[process_slot];
+            let process_ref =
+                ObjectRef::new(HandleType::Process, process_slot as u32, process.generation)
+                    .ok_or(KernelStatus::StalePermit)?;
+            let thread_ref = ObjectRef::new(HandleType::Thread, slot as u32, thread.generation)
+                .ok_or(KernelStatus::StalePermit)?;
+            return self.preflight_formal_ready_target(process_ref, thread_ref);
+        }
+        Err(KernelStatus::WouldBlock)
+    }
+
+    /// Canonical idle resume selection.  WakeBatch entries are still Waiting in publication
+    /// until the commit tail, so they are treated as a bounded virtual Ready set here.  The
+    /// lowest slot wins, exactly matching the idle Ready scan; no waiter identity is rediscovered
+    /// from the ledger or from the timer trap payload.
+    fn preflight_formal_next_ready_target_after_wake(
+        &self,
+        wakes: &PreparedFormalWakeBatch,
+    ) -> Result<PreparedFormalReadyTarget, KernelStatus> {
+        if self.current_thread < PRODUCTION_THREAD_SLOTS
+            || self.current_context != 0
+            || self.current_address_space_satp != 0
+            || self.current_kernel_stack_top != 0
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        for slot in 0..PRODUCTION_THREAD_SLOTS {
+            let waking = (0..wakes.count).find_map(|index| {
+                // SAFETY: every entry below count is initialized by wake preflight.
+                let entry = unsafe { wakes.entries[index].assume_init_ref() };
+                (entry.thread.slot as usize == slot).then_some(entry)
+            });
+            let thread = &self.threads[slot];
+            if let Some(entry) = waking {
+                if thread.state != ThreadState::Waiting || thread.wait != Some(entry.wait.wait()) {
+                    return Err(KernelStatus::StalePermit);
+                }
+                return Ok(PreparedFormalReadyTarget {
+                    process: entry.process,
+                    thread: entry.thread,
+                    address_space_satp: entry.address_space_satp,
+                    frame: entry.frame,
+                    kernel_stack_top: entry.kernel_stack_top,
+                    virtual_hart: self.virtual_hart,
+                });
+            }
+            if thread.state != ThreadState::Ready {
+                continue;
+            }
+            let process_slot = thread.process;
+            if process_slot >= PRODUCTION_PROCESS_SLOTS {
+                return Err(KernelStatus::StalePermit);
+            }
+            let process = &self.processes[process_slot];
+            let process_ref =
+                ObjectRef::new(HandleType::Process, process_slot as u32, process.generation)
+                    .ok_or(KernelStatus::StalePermit)?;
+            let thread_ref = ObjectRef::new(HandleType::Thread, slot as u32, thread.generation)
+                .ok_or(KernelStatus::StalePermit)?;
+            return self.preflight_formal_ready_target(process_ref, thread_ref);
+        }
+        Err(KernelStatus::WouldBlock)
+    }
+
+    /// Preview-aware sibling used by external-interrupt idle delivery. Future WaitCore wakes are
+    /// still Waiting in the live publication, so the canonical lowest slot is selected from the
+    /// immutable preview plus the existing Ready set before either authority mutates.
+    fn preflight_formal_next_ready_target_after_future_wake(
+        &self,
+        wakes: &PreparedFormalFutureWakeBatch,
+    ) -> Result<PreparedFormalReadyTarget, KernelStatus> {
+        if self.current_thread < PRODUCTION_THREAD_SLOTS
+            || self.current_context != 0
+            || self.current_address_space_satp != 0
+            || self.current_kernel_stack_top != 0
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        for slot in 0..PRODUCTION_THREAD_SLOTS {
+            let waking = (0..wakes.count).find_map(|index| {
+                // SAFETY: every entry below count is initialized by future-wake preflight.
+                let entry = unsafe { wakes.entries[index].assume_init_ref() };
+                (entry.thread.slot as usize == slot).then_some(entry)
+            });
+            let thread = &self.threads[slot];
+            if let Some(entry) = waking {
+                if thread.state != ThreadState::Waiting || thread.wait != Some(entry.preview.wait())
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                return Ok(PreparedFormalReadyTarget {
+                    process: entry.process,
+                    thread: entry.thread,
+                    address_space_satp: entry.address_space_satp,
+                    frame: entry.frame,
+                    kernel_stack_top: entry.kernel_stack_top,
+                    virtual_hart: self.virtual_hart,
+                });
+            }
+            if thread.state != ThreadState::Ready {
+                continue;
+            }
+            let process_slot = thread.process;
+            if process_slot >= PRODUCTION_PROCESS_SLOTS {
+                return Err(KernelStatus::StalePermit);
+            }
+            let process = &self.processes[process_slot];
+            let process_ref =
+                ObjectRef::new(HandleType::Process, process_slot as u32, process.generation)
+                    .ok_or(KernelStatus::StalePermit)?;
+            let thread_ref = ObjectRef::new(HandleType::Thread, slot as u32, thread.generation)
+                .ok_or(KernelStatus::StalePermit)?;
+            return self.preflight_formal_ready_target(process_ref, thread_ref);
+        }
+        Err(KernelStatus::WouldBlock)
+    }
+
+    /// Prepare the generic Yield edge, including the exact current Running tuple and the next
+    /// target. If no other Ready thread exists, the current thread is the only legal self target.
+    fn preflight_formal_yield(&self) -> Result<PreparedFormalYield, KernelStatus> {
+        if self.virtual_hart == 0 || self.virtual_hart >= 64 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let current_slot = self.current_thread;
+        if current_slot >= PRODUCTION_THREAD_SLOTS {
+            return Err(KernelStatus::WrongState);
+        }
+        let current_thread_record = &self.threads[current_slot];
+        let current_process_slot = current_thread_record.process;
+        if current_process_slot >= PRODUCTION_PROCESS_SLOTS {
+            return Err(KernelStatus::WrongState);
+        }
+        let current_process_record = &self.processes[current_process_slot];
+        let current_process = ObjectRef::new(
+            HandleType::Process,
+            current_process_slot as u32,
+            current_process_record.generation,
+        )
+        .ok_or(KernelStatus::WrongState)?;
+        let current_thread = ObjectRef::new(
+            HandleType::Thread,
+            current_slot as u32,
+            current_thread_record.generation,
+        )
+        .ok_or(KernelStatus::WrongState)?;
+        let current_projection = CurrentExecutionProjection::from_scheduler_publication(
+            current_process,
+            current_thread,
+            self.current_address_space_satp,
+        )
+        .ok_or(KernelStatus::WrongState)?;
+        let current_frame = core::ptr::addr_of!(self.threads[current_slot].frame) as usize;
+        let current = crate::lifecycle::FormalFirstVuExecution::new(
+            current_projection.process(),
+            current_projection.thread(),
+            current_projection.address_space_satp(),
+            current_frame,
+            self.current_kernel_stack_top,
+        );
+        self.exact_current_handles(&current)?;
+        let source_thread = current.thread();
+        let source_process = current.process();
+        let target = match self.preflight_formal_next_ready_target() {
+            Ok(target) => target,
+            Err(KernelStatus::WouldBlock) => PreparedFormalReadyTarget {
+                process: source_process,
+                thread: source_thread,
+                address_space_satp: current.address_space_satp(),
+                frame: current.frame(),
+                kernel_stack_top: current.kernel_stack_top(),
+                virtual_hart: self.virtual_hart,
+            },
+            Err(status) => return Err(status),
+        };
+        Ok(PreparedFormalYield {
+            source_process,
+            source_thread,
+            source_satp: current.address_space_satp(),
+            source_frame: current.frame(),
+            source_stack_top: current.kernel_stack_top(),
+            target,
+        })
+    }
+
+    fn assert_formal_yield_commit_ready(&self, prepared: &PreparedFormalYield) {
+        let source_slot = prepared.source_thread.slot as usize;
+        let target_slot = prepared.target.thread.slot as usize;
+        assert_eq!(self.current_thread, source_slot);
+        assert_eq!(self.current_context, prepared.source_frame);
+        assert_eq!(self.current_address_space_satp, prepared.source_satp);
+        assert_eq!(self.current_kernel_stack_top, prepared.source_stack_top);
+        assert_eq!(self.virtual_hart, prepared.target.virtual_hart);
+        assert_eq!(self.threads[source_slot].state, ThreadState::Running);
+        assert_eq!(
+            self.threads[source_slot].generation,
+            prepared.source_thread.generation
+        );
+        assert_eq!(
+            self.threads[source_slot].process,
+            prepared.source_process.slot as usize
+        );
+        if target_slot != source_slot {
+            assert_eq!(self.threads[target_slot].state, ThreadState::Ready);
+            assert_eq!(self.threads[target_slot].wait, None);
+        }
+        assert_eq!(
+            self.threads[target_slot].generation,
+            prepared.target.thread.generation
+        );
+        assert_eq!(
+            self.threads[target_slot].process,
+            prepared.target.process.slot as usize
+        );
+        assert_eq!(
+            self.processes[prepared.target.process.slot as usize].state,
+            ProcessState::Live
+        );
+        assert_eq!(
+            self.processes[prepared.target.process.slot as usize].generation,
+            prepared.target.process.generation
+        );
+        assert_eq!(
+            self.processes[prepared.target.process.slot as usize].address_space_satp,
+            prepared.target.address_space_satp
+        );
+        assert_eq!(
+            self.processes[prepared.target.process.slot as usize].initial_thread,
+            target_slot
+        );
+        assert_eq!(
+            core::ptr::addr_of!(self.threads[target_slot].frame) as usize,
+            prepared.target.frame
+        );
+        assert_eq!(
+            (core::ptr::addr_of!(self.kernel_stacks[target_slot]) as usize)
+                .checked_add(KERNEL_STACK_BYTES)
+                .expect("formal kernel stack is fixed-size"),
+            prepared.target.kernel_stack_top
+        );
+    }
+
+    /// First publication half. Every source/target assertion is deliberately before the first
+    /// mutation; the lifecycle/VM composite may therefore consume its own prepared token next.
+    fn commit_formal_yield_source_ready(&mut self, prepared: &PreparedFormalYield) {
+        let source_slot = prepared.source_thread.slot as usize;
+        self.threads[source_slot].state = ThreadState::Ready;
+    }
+
+    /// Final publication half. At this point the source is Ready and the target VM/hardware
+    /// switch has already linearized; these checks are fail-stop assertions only.
+    fn commit_formal_yield_target_running(
+        &mut self,
+        prepared: PreparedFormalYield,
+    ) -> crate::lifecycle::FormalFirstVuExecution {
+        let source_slot = prepared.source_thread.slot as usize;
+        let target_slot = prepared.target.thread.slot as usize;
+        assert_eq!(self.threads[source_slot].state, ThreadState::Ready);
+        assert_eq!(self.current_thread, source_slot);
+        assert_eq!(self.current_context, prepared.source_frame);
+        assert_eq!(self.current_address_space_satp, prepared.source_satp);
+        assert_eq!(self.current_kernel_stack_top, prepared.source_stack_top);
+        if target_slot != source_slot {
+            assert_eq!(self.threads[target_slot].state, ThreadState::Ready);
+            assert_eq!(self.threads[target_slot].wait, None);
+        }
+
+        self.threads[target_slot].state = ThreadState::Running;
+        self.current_thread = target_slot;
+        self.current_context = prepared.target.frame;
+        self.current_address_space_satp = prepared.target.address_space_satp;
+        self.current_kernel_stack_top = prepared.target.kernel_stack_top;
+        crate::lifecycle::FormalFirstVuExecution::new(
+            prepared.target.process,
+            prepared.target.thread,
+            prepared.target.address_space_satp,
+            prepared.target.frame,
+            prepared.target.kernel_stack_top,
+        )
+    }
+
+    fn commit_formal_yield(
+        &mut self,
+        prepared: PreparedFormalYield,
+    ) -> crate::lifecycle::FormalFirstVuExecution {
+        self.commit_formal_yield_source_ready(&prepared);
+        self.commit_formal_yield_target_running(prepared)
+    }
+
+    fn preflight_formal_wake_batch(
+        &self,
+        waits: &ProductionWaitCore,
+        wakes: &WakeBatch<PRODUCTION_THREAD_SLOTS>,
+    ) -> Result<PreparedFormalWakeBatch, KernelStatus> {
+        let mut prepared = PreparedFormalWakeBatch {
+            entries: [const { MaybeUninit::uninit() }; PRODUCTION_THREAD_SLOTS],
+            count: 0,
+        };
+        for &wait in wakes.as_slice() {
+            if wakes.as_slice()[..prepared.count]
+                .iter()
+                .any(|previous| *previous == wait || previous.thread == wait.thread)
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            prepared.count += 1;
+        }
+        prepared.count = 0;
+        for &wait in wakes.as_slice() {
+            let wait_prepared = waits.preflight_take_result(wait)?;
+            if wait_prepared.owner() != wait.thread {
+                return Err(KernelStatus::StalePermit);
+            }
+            let thread_slot = wait.thread.slot as usize;
+            if thread_slot >= PRODUCTION_THREAD_SLOTS {
+                return Err(KernelStatus::InvalidHandle);
+            }
+            let thread = &self.threads[thread_slot];
+            let process_slot = thread.process;
+            if thread.state != ThreadState::Waiting
+                || thread.wait != Some(wait)
+                || process_slot >= PRODUCTION_PROCESS_SLOTS
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let process = &self.processes[process_slot];
+            let process_ref =
+                ObjectRef::new(HandleType::Process, process_slot as u32, process.generation)
+                    .ok_or(KernelStatus::StalePermit)?;
+            let thread_ref =
+                ObjectRef::new(HandleType::Thread, thread_slot as u32, thread.generation)
+                    .ok_or(KernelStatus::StalePermit)?;
+            if process.state != ProcessState::Live
+                || process.generation == 0
+                || process.initial_thread != thread_slot
+                || process.live_threads == 0
+                || thread.generation != wait.thread.generation
+                || thread.process != process_slot
+                || thread.execution_class != ExecutionClass::NativeRv64Integer
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let frame = core::ptr::addr_of!(thread.frame) as usize;
+            let stack = unsafe {
+                core::ptr::addr_of!(self.kernel_stacks)
+                    .cast::<KernelStack>()
+                    .add(thread_slot) as usize
+            };
+            let kernel_stack_top = stack
+                .checked_add(KERNEL_STACK_BYTES)
+                .ok_or(KernelStatus::ResourceExhausted)?;
+            if process.address_space_satp == 0
+                || frame == 0
+                || frame & 7 != 0
+                || kernel_stack_top & 15 != 0
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let predicted = wait_prepared.result();
+            prepared.entries[prepared.count].write(PreparedFormalWake {
+                wait: wait_prepared,
+                predicted,
+                process: process_ref,
+                thread: thread_ref,
+                address_space_satp: process.address_space_satp,
+                frame,
+                kernel_stack_top,
+            });
+            prepared.count += 1;
+        }
+        Ok(prepared)
+    }
+
+    /// Publication half of ordinary Ready preflight.  It consumes only the WaitCore shadow
+    /// preview, so the live WaitCore may still be unchanged.  Actual PreparedWaitResult tokens
+    /// are intentionally created only after the ledger/wait mutation gate commits.
+    pub(crate) fn preflight_formal_future_wake_batch<const EVENTS: usize>(
+        &self,
+        preview: &PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, EVENTS>,
+    ) -> Result<PreparedFormalFutureWakeBatch, KernelStatus> {
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            self.preflight_formal_future_wake_batch_into(preview, output.as_mut_ptr())?;
+            Ok(output.assume_init())
+        }
+    }
+
+    /// Direct-output future-wake producer. The final publication scratch owns the payload; no
+    /// aggregate batch is returned through the formal terminal path.
+    pub(crate) unsafe fn preflight_formal_future_wake_batch_into<const EVENTS: usize>(
+        &self,
+        preview: &PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, EVENTS>,
+        output: *mut PreparedFormalFutureWakeBatch,
+    ) -> Result<(), KernelStatus> {
+        if preview.entries().count() != preview.wakes().as_slice().len() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        core::ptr::addr_of_mut!((*output).entries)
+            .write([const { MaybeUninit::uninit() }; PRODUCTION_THREAD_SLOTS]);
+        core::ptr::addr_of_mut!((*output).count).write(0);
+        core::ptr::addr_of_mut!((*output).wakes).write(WakeBatch::new());
+        (*core::ptr::addr_of_mut!((*output).wakes)).copy_from_exact(preview.wakes());
+        let count = &mut *core::ptr::addr_of_mut!((*output).count);
+        let entries = &mut *core::ptr::addr_of_mut!((*output).entries);
+        for wake in preview.entries() {
+            if preview.wakes().as_slice()[..*count]
+                .iter()
+                .any(|previous| *previous == wake.wait())
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            let wait = wake.wait();
+            if wake.owner() != wait.thread {
+                return Err(KernelStatus::StalePermit);
+            }
+            let thread_slot = wait.thread.slot as usize;
+            if thread_slot >= PRODUCTION_THREAD_SLOTS {
+                return Err(KernelStatus::InvalidHandle);
+            }
+            let thread = &self.threads[thread_slot];
+            let process_slot = thread.process;
+            if thread.state != ThreadState::Waiting
+                || thread.wait != Some(wait)
+                || process_slot >= PRODUCTION_PROCESS_SLOTS
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let process = &self.processes[process_slot];
+            let process_ref =
+                ObjectRef::new(HandleType::Process, process_slot as u32, process.generation)
+                    .ok_or(KernelStatus::StalePermit)?;
+            let thread_ref =
+                ObjectRef::new(HandleType::Thread, thread_slot as u32, thread.generation)
+                    .ok_or(KernelStatus::StalePermit)?;
+            if process.state != ProcessState::Live
+                || process.generation == 0
+                || process.initial_thread != thread_slot
+                || process.live_threads == 0
+                || thread.generation != wait.thread.generation
+                || thread.process != process_slot
+                || thread.execution_class != ExecutionClass::NativeRv64Integer
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let frame = core::ptr::addr_of!(thread.frame) as usize;
+            let stack = unsafe {
+                core::ptr::addr_of!(self.kernel_stacks)
+                    .cast::<KernelStack>()
+                    .add(thread_slot) as usize
+            };
+            let kernel_stack_top = stack
+                .checked_add(KERNEL_STACK_BYTES)
+                .ok_or(KernelStatus::ResourceExhausted)?;
+            if process.address_space_satp == 0
+                || frame == 0
+                || frame & 7 != 0
+                || kernel_stack_top & 15 != 0
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+            entries[*count].write(PreparedFormalFutureWake {
+                preview: wake,
+                process: process_ref,
+                thread: thread_ref,
+                address_space_satp: process.address_space_satp,
+                frame,
+                kernel_stack_top,
+            });
+            *count += 1;
+        }
+        if *count != preview.wakes().as_slice().len() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Ok(())
+    }
+
+    fn validate_formal_terminal_current(
+        &self,
+        current: &crate::lifecycle::FormalFirstVuExecution,
+    ) -> Result<(), KernelStatus> {
+        let process_slot = current.process().slot as usize;
+        let thread_slot = current.thread().slot as usize;
+        if current.process().kind != HandleType::Process
+            || current.thread().kind != HandleType::Thread
+            || process_slot >= PRODUCTION_PROCESS_SLOTS
+            || thread_slot >= PRODUCTION_THREAD_SLOTS
+            || self.current_thread != thread_slot
+            || self.current_context != current.frame()
+            || self.current_address_space_satp != current.address_space_satp()
+            || self.current_kernel_stack_top != current.kernel_stack_top()
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        let process = &self.processes[process_slot];
+        let thread = &self.threads[thread_slot];
+        let stack = unsafe {
+            core::ptr::addr_of!(self.kernel_stacks)
+                .cast::<KernelStack>()
+                .add(thread_slot) as usize
+        };
+        if process.state != ProcessState::Live
+            || process.generation != current.process().generation
+            || process.live_threads == 0
+            || process.address_space_satp != current.address_space_satp()
+            || thread.state != ThreadState::Running
+            || thread.wait.is_some()
+            || thread.generation != current.thread().generation
+            || thread.process != process_slot
+            || thread.execution_class != ExecutionClass::NativeRv64Integer
+            || core::ptr::addr_of!(thread.frame) as usize != current.frame()
+            || stack.checked_add(KERNEL_STACK_BYTES) != Some(current.kernel_stack_top())
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    fn preflight_formal_terminal_ready_target(
+        &self,
+        slot: usize,
+    ) -> Result<PreparedFormalReadyTarget, KernelStatus> {
+        if slot >= PRODUCTION_THREAD_SLOTS {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        let thread = &self.threads[slot];
+        let process_slot = thread.process;
+        if process_slot >= PRODUCTION_PROCESS_SLOTS {
+            return Err(KernelStatus::StalePermit);
+        }
+        let process = &self.processes[process_slot];
+        if thread.state != ThreadState::Ready
+            || thread.wait.is_some()
+            || thread.generation == 0
+            || thread.execution_class != ExecutionClass::NativeRv64Integer
+            || process.state != ProcessState::Live
+            || process.generation == 0
+            || process.live_threads == 0
+            || process.address_space_satp == 0
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let process_ref =
+            ObjectRef::new(HandleType::Process, process_slot as u32, process.generation)
+                .ok_or(KernelStatus::StalePermit)?;
+        let thread_ref = ObjectRef::new(HandleType::Thread, slot as u32, thread.generation)
+            .ok_or(KernelStatus::StalePermit)?;
+        let frame = core::ptr::addr_of!(thread.frame) as usize;
+        let stack = unsafe {
+            core::ptr::addr_of!(self.kernel_stacks)
+                .cast::<KernelStack>()
+                .add(slot) as usize
+        };
+        let kernel_stack_top = stack
+            .checked_add(KERNEL_STACK_BYTES)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        if frame == 0 || frame & 7 != 0 || kernel_stack_top & 15 != 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedFormalReadyTarget {
+            process: process_ref,
+            thread: thread_ref,
+            address_space_satp: process.address_space_satp,
+            frame,
+            kernel_stack_top,
+            virtual_hart: self.virtual_hart,
+        })
+    }
+
+    fn validate_formal_terminal_scheduler_shape(
+        &self,
+        current_slot: usize,
+    ) -> Result<(), KernelStatus> {
+        for (slot, thread) in self.threads.iter().enumerate() {
+            if !matches!(
+                thread.state,
+                ThreadState::Ready | ThreadState::Running | ThreadState::Waiting
+            ) {
+                continue;
+            }
+            if thread.process >= PRODUCTION_PROCESS_SLOTS
+                || thread.generation == 0
+                || thread.execution_class != ExecutionClass::NativeRv64Integer
+                || (thread.state == ThreadState::Waiting) != thread.wait.is_some()
+                || (thread.state == ThreadState::Running && slot != current_slot)
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let process = &self.processes[thread.process];
+            if process.state != ProcessState::Live
+                || process.generation == 0
+                || process.live_threads == 0
+                || process.address_space_satp == 0
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_formal_terminal_exiting_set(
+        &self,
+        process: ObjectRef,
+        current_thread: ObjectRef,
+        exiting: &[Option<PreparedFormalTerminalThread>; PRODUCTION_THREAD_SLOTS],
+        exiting_count: usize,
+    ) -> Result<(), KernelStatus> {
+        if exiting_count == 0 || exiting_count > PRODUCTION_THREAD_SLOTS {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let process_slot = process.slot as usize;
+        if process.kind != HandleType::Process || process_slot >= PRODUCTION_PROCESS_SLOTS {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        let process_record = &self.processes[process_slot];
+        if process_record.state != ProcessState::Live
+            || process_record.generation != process.generation
+            || process_record.live_threads as usize != exiting_count
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mut contains_current = false;
+        for index in 0..exiting_count {
+            let entry = exiting[index].ok_or(KernelStatus::InvalidDescriptor)?;
+            let slot = entry.key.slot as usize;
+            if slot >= PRODUCTION_THREAD_SLOTS
+                || exiting[..index]
+                    .iter()
+                    .flatten()
+                    .any(|previous| previous.key.slot == entry.key.slot)
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            let thread = &self.threads[slot];
+            if thread.generation != entry.key.generation
+                || thread.process != process_slot
+                || thread.execution_class != ExecutionClass::NativeRv64Integer
+                || thread.state != entry.state
+                || thread.wait != entry.wait
+                || !matches!(
+                    thread.state,
+                    ThreadState::Ready | ThreadState::Running | ThreadState::Waiting
+                )
+                || (thread.state == ThreadState::Waiting) != thread.wait.is_some()
+                || (thread.state == ThreadState::Running
+                    && (entry.key.slot != current_thread.slot
+                        || entry.key.generation != current_thread.generation))
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            contains_current |= entry.key.slot == current_thread.slot
+                && entry.key.generation == current_thread.generation;
+        }
+        if !contains_current {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mut found = 0usize;
+        for (slot, thread) in self.threads.iter().enumerate() {
+            if thread.process != process_slot
+                || !matches!(
+                    thread.state,
+                    ThreadState::Ready | ThreadState::Running | ThreadState::Waiting
+                )
+            {
+                continue;
+            }
+            let present = exiting[..exiting_count].iter().flatten().any(|entry| {
+                entry.key.slot as usize == slot && entry.key.generation == thread.generation
+            });
+            if !present {
+                return Err(KernelStatus::StalePermit);
+            }
+            found += 1;
+        }
+        if found != exiting_count {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    fn validate_formal_terminal_future_wakes(
+        &self,
+        process: ObjectRef,
+        future: &PreparedFormalFutureWakeBatch,
+    ) -> Result<(), KernelStatus> {
+        if future.count > PRODUCTION_THREAD_SLOTS || future.wakes.as_slice().len() != future.count {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        for index in 0..future.count {
+            // SAFETY: preflight_formal_future_wake_batch initializes every entry below count.
+            let entry = unsafe { future.entries[index].assume_init_ref() };
+            let slot = entry.thread.slot as usize;
+            if slot >= PRODUCTION_THREAD_SLOTS
+                || entry.process.kind != HandleType::Process
+                || entry.thread.kind != HandleType::Thread
+                || entry.preview.owner() != entry.preview.wait().thread
+                || entry.preview.wait().thread.slot != entry.thread.slot
+                || entry.preview.wait().thread.generation != entry.thread.generation
+                || !future.wakes.as_slice().contains(&entry.preview.wait())
+                || (0..index).any(|previous| {
+                    // SAFETY: every previous entry is initialized by the same preflight.
+                    unsafe { future.entries[previous].assume_init_ref() }
+                        .thread
+                        .slot
+                        == entry.thread.slot
+                })
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            if entry.process == process {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let process_slot = entry.process.slot as usize;
+            if process_slot >= PRODUCTION_PROCESS_SLOTS {
+                return Err(KernelStatus::InvalidHandle);
+            }
+            let thread = &self.threads[slot];
+            let process_record = &self.processes[process_slot];
+            let stack = unsafe {
+                core::ptr::addr_of!(self.kernel_stacks)
+                    .cast::<KernelStack>()
+                    .add(slot) as usize
+            };
+            if thread.state != ThreadState::Waiting
+                || thread.wait != Some(entry.preview.wait())
+                || thread.generation != entry.thread.generation
+                || thread.process != process_slot
+                || thread.execution_class != ExecutionClass::NativeRv64Integer
+                || process_record.state != ProcessState::Live
+                || process_record.generation != entry.process.generation
+                || process_record.live_threads == 0
+                || process_record.address_space_satp != entry.address_space_satp
+                || core::ptr::addr_of!(thread.frame) as usize != entry.frame
+                || stack.checked_add(KERNEL_STACK_BYTES) != Some(entry.kernel_stack_top)
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        Ok(())
+    }
+
+    fn preflight_formal_terminal_successor(
+        &self,
+        process: ObjectRef,
+        anchor: usize,
+        future: &PreparedFormalFutureWakeBatch,
+    ) -> Result<PreparedFormalTerminalSuccessor, KernelStatus> {
+        self.validate_formal_terminal_scheduler_shape(anchor)?;
+        self.validate_formal_terminal_future_wakes(process, future)?;
+        for offset in 1..PRODUCTION_THREAD_SLOTS {
+            let slot = (anchor + offset) % PRODUCTION_THREAD_SLOTS;
+            let mut waking = None;
+            for index in 0..future.count {
+                // SAFETY: preflight_formal_future_wake_batch initializes every entry below count.
+                let entry = unsafe { future.entries[index].assume_init_ref() };
+                if entry.thread.slot as usize == slot {
+                    if waking.is_some() {
+                        return Err(KernelStatus::InvalidDescriptor);
+                    }
+                    waking = Some(entry);
+                }
+            }
+            let thread = &self.threads[slot];
+            if thread.process == process.slot as usize {
+                if waking.is_some() {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                continue;
+            }
+            if let Some(entry) = waking {
+                return Ok(PreparedFormalTerminalSuccessor::FutureWake {
+                    target: PreparedFormalReadyTarget {
+                        process: entry.process,
+                        thread: entry.thread,
+                        address_space_satp: entry.address_space_satp,
+                        frame: entry.frame,
+                        kernel_stack_top: entry.kernel_stack_top,
+                        virtual_hart: self.virtual_hart,
+                    },
+                    wait: entry.preview.wait(),
+                });
+            }
+            if thread.state == ThreadState::Ready {
+                return Ok(PreparedFormalTerminalSuccessor::Ready(
+                    self.preflight_formal_terminal_ready_target(slot)?,
+                ));
+            }
+        }
+        if self.kernel_idle_satp == 0
+            || self.kernel_idle_satp == self.current_address_space_satp
+            || self.virtual_hart == 0
+            || self.virtual_hart >= 64
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedFormalTerminalSuccessor::ResumableIdle {
+            kernel_idle_satp: self.kernel_idle_satp,
+        })
+    }
+
+    fn same_formal_terminal_successor(
+        left: &PreparedFormalTerminalSuccessor,
+        right: &PreparedFormalTerminalSuccessor,
+    ) -> bool {
+        fn same_target(
+            left: &PreparedFormalReadyTarget,
+            right: &PreparedFormalReadyTarget,
+        ) -> bool {
+            left.process == right.process
+                && left.thread == right.thread
+                && left.address_space_satp == right.address_space_satp
+                && left.frame == right.frame
+                && left.kernel_stack_top == right.kernel_stack_top
+                && left.virtual_hart == right.virtual_hart
+        }
+        match (left, right) {
+            (
+                PreparedFormalTerminalSuccessor::Ready(left),
+                PreparedFormalTerminalSuccessor::Ready(right),
+            ) => same_target(left, right),
+            (
+                PreparedFormalTerminalSuccessor::FutureWake {
+                    target: left,
+                    wait: left_wait,
+                },
+                PreparedFormalTerminalSuccessor::FutureWake {
+                    target: right,
+                    wait: right_wait,
+                },
+            ) => left_wait == right_wait && same_target(left, right),
+            (
+                PreparedFormalTerminalSuccessor::ResumableIdle {
+                    kernel_idle_satp: left,
+                },
+                PreparedFormalTerminalSuccessor::ResumableIdle {
+                    kernel_idle_satp: right,
+                },
+            ) => left == right,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn preflight_formal_terminal_publication(
+        &self,
+        current: &crate::lifecycle::FormalFirstVuExecution,
+        exact_threads: &[ThreadKey],
+        future_wakes: PreparedFormalFutureWakeBatch,
+    ) -> Result<PreparedFormalTerminalPublication, KernelStatus> {
+        self.validate_formal_terminal_current(current)?;
+        if self.virtual_hart == 0
+            || self.virtual_hart >= 64
+            || exact_threads.is_empty()
+            || exact_threads.len() > PRODUCTION_THREAD_SLOTS
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mut exiting = [None; PRODUCTION_THREAD_SLOTS];
+        for (index, key) in exact_threads.iter().copied().enumerate() {
+            let slot = key.slot as usize;
+            if slot >= PRODUCTION_THREAD_SLOTS
+                || key.generation == 0
+                || exact_threads[..index]
+                    .iter()
+                    .any(|previous| previous.slot == key.slot)
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            let thread = &self.threads[slot];
+            exiting[index] = Some(PreparedFormalTerminalThread {
+                key,
+                process: thread.process,
+                execution_class: thread.execution_class,
+                state: thread.state,
+                wait: thread.wait,
+            });
+        }
+        self.validate_formal_terminal_exiting_set(
+            current.process(),
+            current.thread(),
+            &exiting,
+            exact_threads.len(),
+        )?;
+        let successor = self.preflight_formal_terminal_successor(
+            current.process(),
+            current.thread().slot as usize,
+            &future_wakes,
+        )?;
+        Ok(PreparedFormalTerminalPublication {
+            process: current.process(),
+            current_thread: current.thread(),
+            current_context: current.frame(),
+            current_address_space_satp: current.address_space_satp(),
+            current_kernel_stack_top: current.kernel_stack_top(),
+            virtual_hart: self.virtual_hart,
+            anchor: current.thread().slot as usize,
+            exiting,
+            exiting_count: exact_threads.len(),
+            threads_frozen: false,
+            future_wakes: MaybeUninit::new(future_wakes),
+            future_wakes_present: true,
+            successor,
+        })
+    }
+
+    /// Direct-output terminal publication producer.  The future-wake payload and the exiting
+    /// slots are initialized in the final publication slot before any complete publication
+    /// reference is formed; this is the only producer used by the post-switch scratch route.
+    pub(crate) unsafe fn preflight_formal_terminal_publication_into<const EVENTS: usize>(
+        &self,
+        current: &crate::lifecycle::FormalFirstVuExecution,
+        exact_threads: &[ThreadKey],
+        wait_preview: &PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, EVENTS>,
+        output: *mut PreparedFormalTerminalPublication,
+    ) -> Result<(), KernelStatus> {
+        self.validate_formal_terminal_current(current)?;
+        if self.virtual_hart == 0
+            || self.virtual_hart >= 64
+            || exact_threads.is_empty()
+            || exact_threads.len() > PRODUCTION_THREAD_SLOTS
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        core::ptr::addr_of_mut!((*output).exiting).write([None; PRODUCTION_THREAD_SLOTS]);
+        for (index, key) in exact_threads.iter().copied().enumerate() {
+            let slot = key.slot as usize;
+            if slot >= PRODUCTION_THREAD_SLOTS
+                || key.generation == 0
+                || exact_threads[..index]
+                    .iter()
+                    .any(|previous| previous.slot == key.slot)
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            let thread = &self.threads[slot];
+            core::ptr::addr_of_mut!((*output).exiting[index]).write(Some(
+                PreparedFormalTerminalThread {
+                    key,
+                    process: thread.process,
+                    execution_class: thread.execution_class,
+                    state: thread.state,
+                    wait: thread.wait,
+                },
+            ));
+        }
+        let exiting = &*core::ptr::addr_of!((*output).exiting);
+        self.validate_formal_terminal_exiting_set(
+            current.process(),
+            current.thread(),
+            exiting,
+            exact_threads.len(),
+        )?;
+
+        let future_slot = core::ptr::addr_of_mut!((*output).future_wakes).cast();
+        self.preflight_formal_future_wake_batch_into(wait_preview, future_slot)?;
+        let future = &*future_slot;
+        let successor = self.preflight_formal_terminal_successor(
+            current.process(),
+            current.thread().slot as usize,
+            future,
+        )?;
+
+        core::ptr::addr_of_mut!((*output).process).write(current.process());
+        core::ptr::addr_of_mut!((*output).current_thread).write(current.thread());
+        core::ptr::addr_of_mut!((*output).current_context).write(current.frame());
+        core::ptr::addr_of_mut!((*output).current_address_space_satp)
+            .write(current.address_space_satp());
+        core::ptr::addr_of_mut!((*output).current_kernel_stack_top)
+            .write(current.kernel_stack_top());
+        core::ptr::addr_of_mut!((*output).virtual_hart).write(self.virtual_hart);
+        core::ptr::addr_of_mut!((*output).anchor).write(current.thread().slot as usize);
+        core::ptr::addr_of_mut!((*output).exiting_count).write(exact_threads.len());
+        core::ptr::addr_of_mut!((*output).threads_frozen).write(false);
+        core::ptr::addr_of_mut!((*output).future_wakes_present).write(true);
+        core::ptr::addr_of_mut!((*output).successor).write(successor);
+        Ok(())
+    }
+
+    /// Last effect-free gate for the outer D90/ledger/WaitCore composite.  It may rescan while
+    /// state is still immutable, but the commit tail below mutates only the exact saved slots.
+    pub(crate) fn preflight_formal_terminal_publication_commit(
+        &self,
+        prepared: &PreparedFormalTerminalPublication,
+    ) -> Result<(), KernelStatus> {
+        let current = crate::lifecycle::FormalFirstVuExecution::new(
+            prepared.process,
+            prepared.current_thread,
+            prepared.current_address_space_satp,
+            prepared.current_context,
+            prepared.current_kernel_stack_top,
+        );
+        self.validate_formal_terminal_current(&current)?;
+        if self.virtual_hart != prepared.virtual_hart
+            || prepared.anchor != prepared.current_thread.slot as usize
+            || prepared.threads_frozen
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.validate_formal_terminal_exiting_set(
+            prepared.process,
+            prepared.current_thread,
+            &prepared.exiting,
+            prepared.exiting_count,
+        )?;
+        if !prepared.future_wakes_present {
+            return Err(KernelStatus::WrongState);
+        }
+        // SAFETY: the publication producer initializes this payload before setting the marker.
+        let future = unsafe { prepared.future_wakes.assume_init_ref() };
+        let successor =
+            self.preflight_formal_terminal_successor(prepared.process, prepared.anchor, future)?;
+        if !Self::same_formal_terminal_successor(&successor, &prepared.successor) {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    /// Assert-only observation of the Frozen publication committed by lifecycle D90. The formal
+    /// scheduler token never repairs the Thread table or owns the freeze transition.
+    pub(crate) fn commit_formal_terminal_threads_frozen(
+        &mut self,
+        prepared: &mut PreparedFormalTerminalPublication,
+    ) {
+        assert!(!prepared.threads_frozen);
+        for entry in prepared.exiting[..prepared.exiting_count].iter().flatten() {
+            let thread = &mut self.threads[entry.key.slot as usize];
+            assert_eq!(thread.generation, entry.key.generation);
+            assert_eq!(thread.process, entry.process);
+            assert_eq!(thread.execution_class, entry.execution_class);
+            assert_eq!(thread.state, ThreadState::Frozen);
+            assert_eq!(thread.wait, None);
+        }
+        prepared.threads_frozen = true;
+    }
+
+    pub(crate) fn commit_formal_terminal_future_wakes(
+        &mut self,
+        waits: &mut ProductionWaitCore,
+        prepared: &mut PreparedFormalTerminalPublication,
+    ) {
+        assert!(prepared.threads_frozen);
+        assert!(prepared.future_wakes_present);
+        // SAFETY: the publication producer initialized the payload and the marker is still set.
+        let future = unsafe { prepared.future_wakes.assume_init_read() };
+        prepared.future_wakes_present = false;
+        self.commit_formal_future_wake_batch(waits, future);
+    }
+
+    /// In-place future-wake commit for the post-switch continuation. Every wake is validated from
+    /// the staged preview before the first result is consumed; the publication's `Option` is then
+    /// cleared without moving the large future batch or constructing a second batch aggregate.
+    pub(crate) fn commit_formal_terminal_future_wakes_in_place(
+        &mut self,
+        waits: &mut ProductionWaitCore,
+        prepared: &mut PreparedFormalTerminalPublication,
+    ) {
+        assert!(prepared.threads_frozen);
+        assert!(prepared.future_wakes_present);
+        // SAFETY: the publication producer initialized the payload and the marker is still set.
+        let future = unsafe { prepared.future_wakes.assume_init_mut() };
+        assert!(future.count <= PRODUCTION_THREAD_SLOTS);
+        assert_eq!(future.wakes.as_slice().len(), future.count);
+        for index in 0..future.count {
+            // SAFETY: every entry below count was initialized by the read-only preflight.
+            let entry = unsafe { future.entries[index].assume_init_ref() };
+            let slot = entry.thread.slot as usize;
+            assert!(slot < PRODUCTION_THREAD_SLOTS);
+            assert!(entry.process.kind == HandleType::Process);
+            assert!(entry.thread.kind == HandleType::Thread);
+            assert_eq!(entry.preview.owner(), entry.preview.wait().thread);
+            assert_eq!(
+                entry.preview.wait().thread,
+                ThreadKey {
+                    slot: entry.thread.slot,
+                    generation: entry.thread.generation,
+                }
+            );
+            assert!(future.wakes.as_slice().contains(&entry.preview.wait()));
+            assert_eq!(self.threads[slot].state, ThreadState::Waiting);
+            assert_eq!(self.threads[slot].wait, Some(entry.preview.wait()));
+            assert_eq!(self.threads[slot].generation, entry.thread.generation);
+            assert_eq!(self.threads[slot].process, entry.process.slot as usize);
+            assert_eq!(
+                self.processes[entry.process.slot as usize].state,
+                ProcessState::Live
+            );
+            assert_eq!(
+                self.processes[entry.process.slot as usize].generation,
+                entry.process.generation
+            );
+            assert_eq!(
+                self.processes[entry.process.slot as usize].address_space_satp,
+                entry.address_space_satp
+            );
+            assert_eq!(
+                core::ptr::addr_of!(self.threads[slot].frame) as usize,
+                entry.frame
+            );
+            let stack = unsafe {
+                core::ptr::addr_of!(self.kernel_stacks)
+                    .cast::<KernelStack>()
+                    .add(slot) as usize
+            };
+            assert_eq!(
+                stack.checked_add(KERNEL_STACK_BYTES),
+                Some(entry.kernel_stack_top)
+            );
+            let wait = waits.observe_terminal_snapshot(entry.preview);
+            waits.assert_prepared_wait_result(&wait);
+        }
+        for entry in &mut future.entries[..future.count] {
+            // SAFETY: the first pass proved the exact terminal snapshot and the entry is now
+            // consumed once, directly into the final Ready projection.
+            let entry = unsafe { entry.assume_init_read() };
+            let wait = waits.observe_terminal_snapshot(entry.preview);
+            let result = waits.commit_take_result(wait);
+            assert_eq!(result, entry.preview.result());
+            let slot = entry.thread.slot as usize;
+            let frame = &mut self.threads[slot].frame;
+            frame.regs[10] = result.status as u64 as usize;
+            frame.regs[11] = result.user_key as usize;
+            frame.regs[12] = result.readiness_sequence as usize;
+            frame.regs[13] =
+                shared::kernel_abi::pack_wait_observation(result.spec_index, result.readiness)
+                    as usize;
+            self.threads[slot].state = ThreadState::Ready;
+            self.threads[slot].wait = None;
+        }
+        prepared.future_wakes_present = false;
+    }
+
+    pub(crate) fn commit_formal_terminal_successor(
+        &mut self,
+        mut prepared: PreparedFormalTerminalPublication,
+    ) -> Option<crate::lifecycle::FormalFirstVuExecution> {
+        self.commit_formal_terminal_successor_in_place(&mut prepared)
+    }
+
+    /// In-place successor publication used by the post-stack-switch continuation.  The
+    /// publication token remains in its scratch slot and is linearly consumed by the
+    /// `threads_frozen`/`future_wakes` assertions plus the scratch state transition.
+    pub(crate) fn commit_formal_terminal_successor_in_place(
+        &mut self,
+        prepared: &mut PreparedFormalTerminalPublication,
+    ) -> Option<crate::lifecycle::FormalFirstVuExecution> {
+        assert!(prepared.threads_frozen);
+        assert!(!prepared.future_wakes_present);
+        assert_eq!(self.current_thread, prepared.anchor);
+        assert_eq!(self.current_context, prepared.current_context);
+        assert_eq!(
+            self.current_address_space_satp,
+            prepared.current_address_space_satp
+        );
+        assert_eq!(
+            self.current_kernel_stack_top,
+            prepared.current_kernel_stack_top
+        );
+        assert_eq!(self.virtual_hart, prepared.virtual_hart);
+        assert_eq!(self.threads[prepared.anchor].state, ThreadState::Frozen);
+        match &prepared.successor {
+            PreparedFormalTerminalSuccessor::Ready(target)
+            | PreparedFormalTerminalSuccessor::FutureWake { target, .. } => {
+                let slot = target.thread.slot as usize;
+                assert_eq!(self.threads[slot].state, ThreadState::Ready);
+                assert_eq!(self.threads[slot].wait, None);
+                assert_eq!(self.threads[slot].generation, target.thread.generation);
+                assert_eq!(self.threads[slot].process, target.process.slot as usize);
+                assert_ne!(target.process, prepared.process);
+                assert_eq!(target.virtual_hart, prepared.virtual_hart);
+                assert_eq!(
+                    self.processes[target.process.slot as usize].state,
+                    ProcessState::Live
+                );
+                assert_eq!(
+                    self.processes[target.process.slot as usize].generation,
+                    target.process.generation
+                );
+                assert_eq!(
+                    self.processes[target.process.slot as usize].address_space_satp,
+                    target.address_space_satp
+                );
+                assert_eq!(
+                    core::ptr::addr_of!(self.threads[slot].frame) as usize,
+                    target.frame
+                );
+                let stack = unsafe {
+                    core::ptr::addr_of!(self.kernel_stacks)
+                        .cast::<KernelStack>()
+                        .add(slot) as usize
+                };
+                assert_eq!(
+                    stack.checked_add(KERNEL_STACK_BYTES),
+                    Some(target.kernel_stack_top)
+                );
+                self.threads[slot].state = ThreadState::Running;
+                self.current_thread = slot;
+                self.current_context = target.frame;
+                self.current_address_space_satp = target.address_space_satp;
+                self.current_kernel_stack_top = target.kernel_stack_top;
+                Some(crate::lifecycle::FormalFirstVuExecution::new(
+                    target.process,
+                    target.thread,
+                    target.address_space_satp,
+                    target.frame,
+                    target.kernel_stack_top,
+                ))
+            }
+            PreparedFormalTerminalSuccessor::ResumableIdle { kernel_idle_satp } => {
+                assert_eq!(self.kernel_idle_satp, *kernel_idle_satp);
+                self.current_thread = INVALID_SLOT;
+                self.current_context = 0;
+                self.current_address_space_satp = 0;
+                self.current_kernel_stack_top = 0;
+                None
+            }
+        }
+    }
+
+    pub(crate) fn commit_formal_future_wake_batch(
+        &mut self,
+        waits: &mut ProductionWaitCore,
+        prepared: PreparedFormalFutureWakeBatch,
+    ) {
+        let mut actual = PreparedFormalWakeBatch {
+            entries: [const { MaybeUninit::uninit() }; PRODUCTION_THREAD_SLOTS],
+            count: prepared.count,
+        };
+        for index in 0..prepared.count {
+            let entry = unsafe { prepared.entries[index].assume_init_read() };
+            let wait = waits.observe_terminal_snapshot(entry.preview);
+            actual.entries[index].write(PreparedFormalWake {
+                predicted: entry.preview.result(),
+                wait,
+                process: entry.process,
+                thread: entry.thread,
+                address_space_satp: entry.address_space_satp,
+                frame: entry.frame,
+                kernel_stack_top: entry.kernel_stack_top,
+            });
+        }
+        self.commit_formal_wake_batch(waits, actual);
+    }
+
+    fn commit_formal_wake_batch(
+        &mut self,
+        waits: &mut ProductionWaitCore,
+        prepared: PreparedFormalWakeBatch,
+    ) {
+        // All publication invariants are checked before the first WaitCore mutation. The second
+        // loop is a fixed, infallible tail under the same mutation gate.
+        for index in 0..prepared.count {
+            // SAFETY: every entry below count was initialized by preflight_formal_wake_batch.
+            let entry = unsafe { prepared.entries[index].assume_init_ref() };
+            let slot = entry.thread.slot as usize;
+            assert!(entry.thread.generation != 0);
+            let owner = ThreadKey {
+                slot: entry.thread.slot,
+                generation: entry.thread.generation,
+            };
+            assert_eq!(entry.wait.owner(), owner);
+            waits.assert_prepared_wait_result(&entry.wait);
+            assert_eq!(self.threads[slot].state, ThreadState::Waiting);
+            assert_eq!(self.threads[slot].wait, Some(entry.wait.wait()));
+            assert_eq!(self.threads[slot].generation, entry.thread.generation);
+            assert_eq!(self.threads[slot].process, entry.process.slot as usize);
+            assert_eq!(
+                self.processes[entry.process.slot as usize].state,
+                ProcessState::Live
+            );
+            assert_eq!(
+                self.processes[entry.process.slot as usize].generation,
+                entry.process.generation
+            );
+            assert_eq!(
+                self.processes[entry.process.slot as usize].address_space_satp,
+                entry.address_space_satp
+            );
+            assert_eq!(
+                core::ptr::addr_of!(self.threads[slot].frame) as usize,
+                entry.frame
+            );
+            let stack = unsafe {
+                core::ptr::addr_of!(self.kernel_stacks)
+                    .cast::<KernelStack>()
+                    .add(slot) as usize
+            };
+            assert_eq!(
+                stack.checked_add(KERNEL_STACK_BYTES),
+                Some(entry.kernel_stack_top)
+            );
+        }
+        for index in 0..prepared.count {
+            // SAFETY: every entry below count was initialized by preflight_formal_wake_batch.
+            let entry = unsafe { prepared.entries[index].assume_init_read() };
+            let result = waits.commit_take_result(entry.wait);
+            assert_eq!(result, entry.predicted);
+            let slot = entry.thread.slot as usize;
+            let frame = &mut self.threads[slot].frame;
+            frame.regs[10] = result.status as u64 as usize;
+            frame.regs[11] = result.user_key as usize;
+            frame.regs[12] = result.readiness_sequence as usize;
+            frame.regs[13] =
+                shared::kernel_abi::pack_wait_observation(result.spec_index, result.readiness)
+                    as usize;
+            self.threads[slot].state = ThreadState::Ready;
+            self.threads[slot].wait = None;
+        }
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    fn kernel_idle_satp(&self) -> usize {
+        self.kernel_idle_satp
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    fn resumable_idle_publication(&self) -> bool {
+        self.current_thread == INVALID_SLOT
+            && self.current_context == 0
+            && self.current_address_space_satp == 0
+            && self.current_kernel_stack_top == 0
+            && self.kernel_idle_satp != 0
+    }
     /// 大型表与 kernel stacks 必须直接写最终位置，禁止在 boot stack 上构造整个返回值。
     ///
     /// # Safety
     /// `target` 必须是一个对齐、未初始化且不会移动的唯一 storage；初始化返回前不得投影。
-    unsafe fn init_in_place(target: *mut Self, virtual_hart: u8) {
+    unsafe fn init_in_place(target: *mut Self, virtual_hart: u8, kernel_idle_satp: usize) {
         assert!(virtual_hart != 0 && virtual_hart < 64);
+        assert_ne!(kernel_idle_satp, 0);
         unsafe {
             let processes = core::ptr::addr_of_mut!((*target).processes).cast::<Process>();
             for slot in 0..PRODUCTION_PROCESS_SLOTS {
@@ -188,7 +2092,641 @@ impl FormalPublicationState {
             core::ptr::addr_of_mut!((*target).current_address_space_satp).write(0);
             core::ptr::addr_of_mut!((*target).current_kernel_stack_top).write(0);
             core::ptr::addr_of_mut!((*target).virtual_hart).write(virtual_hart);
+            core::ptr::addr_of_mut!((*target).kernel_idle_satp).write(kernel_idle_satp);
         }
+    }
+
+    fn preflight_formal_terminal_deschedule(
+        &self,
+        execution: &crate::lifecycle::FormalFirstVuExecution,
+    ) -> Result<PreparedFormalTerminalDeschedule, KernelStatus> {
+        self.exact_current_handles(execution)?;
+        if self.virtual_hart == 0
+            || self.virtual_hart >= 64
+            || self.kernel_idle_satp == 0
+            || self.kernel_idle_satp == execution.address_space_satp()
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedFormalTerminalDeschedule {
+            process: execution.process(),
+            thread: execution.thread(),
+            address_space_satp: execution.address_space_satp(),
+            frame: execution.frame(),
+            kernel_stack_top: execution.kernel_stack_top(),
+            virtual_hart: self.virtual_hart,
+            kernel_idle_satp: self.kernel_idle_satp,
+        })
+    }
+
+    /// Read-only publication half of a resumable Active-root WaitOne edge.  No wait registration
+    /// or lifecycle effect is allowed until this exact Running tuple has been captured.
+    fn preflight_formal_resumable_deschedule(
+        &self,
+        execution: &crate::lifecycle::FormalFirstVuExecution,
+    ) -> Result<PreparedFormalResumableDeschedule, KernelStatus> {
+        self.exact_current_handles(execution)?;
+        let slot = execution.thread().slot as usize;
+        if self.threads[slot].wait.is_some()
+            || self.virtual_hart == 0
+            || self.virtual_hart >= 64
+            || self.kernel_idle_satp == 0
+            || self.kernel_idle_satp == execution.address_space_satp()
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedFormalResumableDeschedule {
+            process: execution.process(),
+            thread: execution.thread(),
+            address_space_satp: execution.address_space_satp(),
+            frame: execution.frame(),
+            kernel_stack_top: execution.kernel_stack_top(),
+            virtual_hart: self.virtual_hart,
+            kernel_idle_satp: self.kernel_idle_satp,
+        })
+    }
+
+    /// Validate the idle scheduler state and bind the canonical post-expiry target.  The idle
+    /// origin is intentionally not stored in publication; its only proof is the existing
+    /// Waiting(Some(WaitId)) Thread record together with the terminal WakeBatch passed by the
+    /// caller.
+    fn preflight_formal_resumable_resume_target(
+        &self,
+        target: PreparedFormalReadyTarget,
+        wakes: &PreparedFormalWakeBatch,
+    ) -> Result<PreparedFormalResumableResume, KernelStatus> {
+        if self.current_thread < PRODUCTION_THREAD_SLOTS
+            || self.current_context != 0
+            || self.current_address_space_satp != 0
+            || self.current_kernel_stack_top != 0
+            || self.virtual_hart == 0
+            || self.virtual_hart >= 64
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        let target_slot = target.thread.slot as usize;
+        let process_slot = target.process.slot as usize;
+        if process_slot >= PRODUCTION_PROCESS_SLOTS || target_slot >= PRODUCTION_THREAD_SLOTS {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        let thread = &self.threads[target_slot];
+        let process = &self.processes[process_slot];
+        let target_wake = (0..wakes.count).find_map(|index| {
+            // SAFETY: every entry below count is initialized by wake preflight.
+            let entry = unsafe { wakes.entries[index].assume_init_ref() };
+            (entry.thread == target.thread).then_some(entry)
+        });
+        let target_wake_wait = target_wake.map(|entry| entry.wait.wait());
+        if target.process.kind != HandleType::Process
+            || target.thread.kind != HandleType::Thread
+            || target.virtual_hart != self.virtual_hart
+            || (target_wake.is_none()
+                && (thread.state != ThreadState::Ready || thread.wait.is_some()))
+            || (target_wake_wait.is_some()
+                && (thread.state != ThreadState::Waiting || thread.wait != target_wake_wait))
+            || thread.generation != target.thread.generation
+            || thread.process != process_slot
+            || process.state != ProcessState::Live
+            || process.initial_thread != target_slot
+            || process.generation != target.process.generation
+            || process.address_space_satp != target.address_space_satp
+            || thread.execution_class != ExecutionClass::NativeRv64Integer
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(PreparedFormalResumableResume {
+            target,
+            virtual_hart: self.virtual_hart,
+        })
+    }
+
+    fn preflight_formal_resumable_resume_target_after_future_wake(
+        &self,
+        target: PreparedFormalReadyTarget,
+        wakes: &PreparedFormalFutureWakeBatch,
+    ) -> Result<PreparedFormalResumableResume, KernelStatus> {
+        if self.current_thread < PRODUCTION_THREAD_SLOTS
+            || self.current_context != 0
+            || self.current_address_space_satp != 0
+            || self.current_kernel_stack_top != 0
+            || self.virtual_hart == 0
+            || self.virtual_hart >= 64
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        let target_slot = target.thread.slot as usize;
+        let process_slot = target.process.slot as usize;
+        if process_slot >= PRODUCTION_PROCESS_SLOTS || target_slot >= PRODUCTION_THREAD_SLOTS {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        let thread = &self.threads[target_slot];
+        let process = &self.processes[process_slot];
+        let target_wake = (0..wakes.count).find_map(|index| {
+            // SAFETY: every entry below count is initialized by future-wake preflight.
+            let entry = unsafe { wakes.entries[index].assume_init_ref() };
+            (entry.thread == target.thread).then_some(entry)
+        });
+        let target_wake_wait = target_wake.map(|entry| entry.preview.wait());
+        if target.process.kind != HandleType::Process
+            || target.thread.kind != HandleType::Thread
+            || target.virtual_hart != self.virtual_hart
+            || (target_wake.is_none()
+                && (thread.state != ThreadState::Ready || thread.wait.is_some()))
+            || (target_wake_wait.is_some()
+                && (thread.state != ThreadState::Waiting || thread.wait != target_wake_wait))
+            || thread.generation != target.thread.generation
+            || thread.process != process_slot
+            || process.state != ProcessState::Live
+            || process.initial_thread != target_slot
+            || process.generation != target.process.generation
+            || process.address_space_satp != target.address_space_satp
+            || thread.execution_class != ExecutionClass::NativeRv64Integer
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(PreparedFormalResumableResume {
+            target,
+            virtual_hart: self.virtual_hart,
+        })
+    }
+
+    /// Read-only scheduler/publication preflight for the exact Running PM and Ready MM pair.
+    /// This must run before `WaitCore::prepare_wait` publishes Registering state.
+    fn preflight_formal_wait_switch(
+        &self,
+        current: &crate::lifecycle::FormalFirstVuExecution,
+        target: StartFact,
+        target_satp: usize,
+    ) -> Result<PreparedFormalWaitSwitch, KernelStatus> {
+        self.exact_current_handles(current)?;
+        if target.process.kind != HandleType::Process
+            || target.thread.kind != HandleType::Thread
+            || target.process == current.process()
+            || target.thread == current.thread()
+            || target_satp == 0
+            || target_satp == current.address_space_satp()
+            || self.virtual_hart == 0
+            || self.virtual_hart >= 64
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let process_slot = target.process.slot as usize;
+        let thread_slot = target.thread.slot as usize;
+        if process_slot >= PRODUCTION_PROCESS_SLOTS || thread_slot >= PRODUCTION_THREAD_SLOTS {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        let process = &self.processes[process_slot];
+        let thread = &self.threads[thread_slot];
+        if process.state != ProcessState::Live
+            || process.generation != target.process.generation
+            || process.address_space_satp != target_satp
+            || process.initial_thread != thread_slot
+            || thread.state != ThreadState::Ready
+            || thread.generation != target.thread.generation
+            || thread.process != process_slot
+            || thread.execution_class != ExecutionClass::NativeRv64Integer
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let target_frame = core::ptr::addr_of!(thread.frame) as usize;
+        let target_stack = core::ptr::addr_of!(self.kernel_stacks)
+            .cast::<KernelStack>()
+            .wrapping_add(thread_slot) as usize;
+        let target_stack_top = target_stack
+            .checked_add(KERNEL_STACK_BYTES)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        if target_frame == 0 || target_frame & 7 != 0 || target_stack_top & 15 != 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedFormalWaitSwitch {
+            target_start: target,
+            from_process: current.process(),
+            from_thread: current.thread(),
+            from_satp: current.address_space_satp(),
+            from_frame: current.frame(),
+            from_stack_top: current.kernel_stack_top(),
+            target_process: target.process,
+            target_thread: target.thread,
+            target_satp,
+            target_frame,
+            target_stack_top,
+            virtual_hart: self.virtual_hart,
+        })
+    }
+
+    /// Read-only scheduler preflight for an active wait.  The lifecycle half supplies the
+    /// target StartFact, while the publication half supplies the independently selected Ready
+    /// target; binding both here prevents a waited object from smuggling in a scheduler target.
+    fn preflight_formal_active_wait_switch(
+        &self,
+        current: &crate::lifecycle::FormalFirstVuExecution,
+        target: &PreparedFormalReadyTarget,
+        target_start: StartFact,
+        target_satp: usize,
+    ) -> Result<PreparedFormalWaitSwitch, KernelStatus> {
+        if target.process() != target_start.process
+            || target.thread() != target_start.thread
+            || target.address_space_satp() != target_satp
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.preflight_formal_wait_switch(current, target_start, target_satp)
+    }
+
+    /// Read-only scheduler/publication admission for MM first Ready.  The only permitted target
+    /// is the PM reconstructed by the ledger/lifecycle preflight; this method obtains its exact
+    /// kernel-owned `WaitId` without scanning the Thread table for a plausible waiter.
+    fn preflight_formal_mm_ready_switch(
+        &self,
+        current: &crate::lifecycle::FormalFirstVuExecution,
+        pm_start: StartFact,
+        pm_satp: usize,
+    ) -> Result<PreparedFormalMmReadySwitch, KernelStatus> {
+        self.exact_current_handles(current)?;
+        if pm_start.process.kind != HandleType::Process
+            || pm_start.thread.kind != HandleType::Thread
+            || pm_start.process == current.process()
+            || pm_start.thread == current.thread()
+            || pm_satp == 0
+            || pm_satp == current.address_space_satp()
+            || self.virtual_hart == 0
+            || self.virtual_hart >= 64
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let pm_process_slot = pm_start.process.slot as usize;
+        let pm_thread_slot = pm_start.thread.slot as usize;
+        if pm_process_slot >= PRODUCTION_PROCESS_SLOTS || pm_thread_slot >= PRODUCTION_THREAD_SLOTS
+        {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        let pm_process = &self.processes[pm_process_slot];
+        let pm_thread = &self.threads[pm_thread_slot];
+        let pm_wait = pm_thread.wait.ok_or(KernelStatus::StalePermit)?;
+        if pm_process.state != ProcessState::Live
+            || pm_process.generation != pm_start.process.generation
+            || pm_process.address_space_satp != pm_satp
+            || pm_process.initial_thread != pm_thread_slot
+            || pm_thread.state != ThreadState::Waiting
+            || pm_thread.generation != pm_start.thread.generation
+            || pm_thread.process != pm_process_slot
+            || pm_thread.execution_class != ExecutionClass::NativeRv64Integer
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let pm_frame = core::ptr::addr_of!(pm_thread.frame) as usize;
+        let pm_stack = core::ptr::addr_of!(self.kernel_stacks)
+            .cast::<KernelStack>()
+            .wrapping_add(pm_thread_slot) as usize;
+        let pm_stack_top = pm_stack
+            .checked_add(KERNEL_STACK_BYTES)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        if pm_frame == 0 || pm_frame & 7 != 0 || pm_stack_top & 15 != 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedFormalMmReadySwitch {
+            mm_process: current.process(),
+            mm_thread: current.thread(),
+            mm_satp: current.address_space_satp(),
+            mm_frame: current.frame(),
+            mm_stack_top: current.kernel_stack_top(),
+            pm_process: pm_start.process,
+            pm_thread: pm_start.thread,
+            pm_satp,
+            pm_frame,
+            pm_stack_top,
+            pm_wait,
+            virtual_hart: self.virtual_hart,
+        })
+    }
+
+    /// First non-fallible publication step after WaitCore committed `Waiting`.  The old current
+    /// tuple remains pinned until hardware and VM truth switch, so no scheduler observer may run
+    /// between this write and [`Self::commit_formal_wait_switch`].
+    fn commit_formal_waiting(&mut self, prepared: &PreparedFormalWaitSwitch, wait: WaitId) {
+        let slot = prepared.from_thread.slot as usize;
+        assert_eq!(self.current_thread, slot);
+        assert_eq!(self.current_context, prepared.from_frame);
+        assert_eq!(self.current_address_space_satp, prepared.from_satp);
+        assert_eq!(self.current_kernel_stack_top, prepared.from_stack_top);
+        assert_eq!(self.threads[slot].state, ThreadState::Running);
+        self.threads[slot].state = ThreadState::Waiting;
+        self.threads[slot].wait = Some(wait);
+    }
+
+    /// First publication step after WaitCore has committed Waiting.  Keep the exact Running
+    /// current tuple until the prepared MM -> idle VM/hardware edge has completed.
+    fn commit_formal_resumable_wait_publish(
+        &mut self,
+        prepared: &PreparedFormalResumableDeschedule,
+        wait: WaitId,
+    ) {
+        let slot = prepared.thread.slot as usize;
+        assert_eq!(self.current_thread, slot);
+        assert_eq!(self.current_context, prepared.frame);
+        assert_eq!(self.current_address_space_satp, prepared.address_space_satp);
+        assert_eq!(self.current_kernel_stack_top, prepared.kernel_stack_top);
+        assert_eq!(self.virtual_hart, prepared.virtual_hart);
+        assert_eq!(self.threads[slot].state, ThreadState::Running);
+        assert_eq!(self.threads[slot].wait, None);
+        assert_eq!(self.threads[slot].generation, prepared.thread.generation);
+        assert_eq!(self.threads[slot].process, prepared.process.slot as usize);
+        assert_eq!(
+            self.processes[prepared.process.slot as usize].state,
+            ProcessState::Live
+        );
+        assert_eq!(
+            self.processes[prepared.process.slot as usize].generation,
+            prepared.process.generation
+        );
+        assert_eq!(
+            self.processes[prepared.process.slot as usize].address_space_satp,
+            prepared.address_space_satp
+        );
+        self.threads[slot].state = ThreadState::Waiting;
+        self.threads[slot].wait = Some(wait);
+    }
+
+    /// Final fixed publication step after the MM -> idle VM/hardware edge.  The proof token
+    /// supplies every identity; this step only clears the four scheduler-current fields.
+    fn commit_formal_resumable_wait_clear(
+        &mut self,
+        prepared: PreparedFormalResumableDeschedule,
+        wait: WaitId,
+    ) {
+        let slot = prepared.thread.slot as usize;
+        assert_eq!(self.current_thread, slot);
+        assert_eq!(self.current_context, prepared.frame);
+        assert_eq!(self.current_address_space_satp, prepared.address_space_satp);
+        assert_eq!(self.current_kernel_stack_top, prepared.kernel_stack_top);
+        assert_eq!(self.virtual_hart, prepared.virtual_hart);
+        assert_eq!(self.threads[slot].state, ThreadState::Waiting);
+        assert_eq!(self.threads[slot].wait, Some(wait));
+        assert_eq!(self.threads[slot].generation, prepared.thread.generation);
+        assert_eq!(self.threads[slot].process, prepared.process.slot as usize);
+        assert_eq!(
+            self.processes[prepared.process.slot as usize].state,
+            ProcessState::Live
+        );
+        assert_eq!(
+            self.processes[prepared.process.slot as usize].generation,
+            prepared.process.generation
+        );
+        assert_eq!(
+            self.processes[prepared.process.slot as usize].address_space_satp,
+            prepared.address_space_satp
+        );
+        self.current_thread = INVALID_SLOT;
+        self.current_context = 0;
+        self.current_address_space_satp = 0;
+        self.current_kernel_stack_top = 0;
+    }
+
+    /// Final idle-resume publication. The wake batch has already moved every expired waiter to
+    /// Ready; this tail selects the preflighted canonical target and leaves any other woken
+    /// thread Ready.
+    fn commit_formal_resumable_target_running(
+        &mut self,
+        prepared: PreparedFormalResumableResume,
+    ) -> crate::lifecycle::FormalFirstVuExecution {
+        let target_slot = prepared.target.thread.slot as usize;
+        assert_eq!(self.current_thread, INVALID_SLOT);
+        assert_eq!(self.current_context, 0);
+        assert_eq!(self.current_address_space_satp, 0);
+        assert_eq!(self.current_kernel_stack_top, 0);
+        assert_eq!(prepared.virtual_hart, self.virtual_hart);
+        assert_eq!(self.threads[target_slot].state, ThreadState::Ready);
+        assert_eq!(self.threads[target_slot].wait, None);
+        assert_eq!(
+            self.threads[target_slot].generation,
+            prepared.target.thread.generation
+        );
+        assert_eq!(
+            self.threads[target_slot].process,
+            prepared.target.process.slot as usize
+        );
+        assert_eq!(
+            self.processes[prepared.target.process.slot as usize].state,
+            ProcessState::Live
+        );
+        assert_eq!(
+            self.processes[prepared.target.process.slot as usize].generation,
+            prepared.target.process.generation
+        );
+        assert_eq!(
+            self.processes[prepared.target.process.slot as usize].address_space_satp,
+            prepared.target.address_space_satp
+        );
+        assert_eq!(
+            core::ptr::addr_of!(self.threads[target_slot].frame) as usize,
+            prepared.target.frame
+        );
+        self.threads[target_slot].state = ThreadState::Running;
+        self.current_thread = target_slot;
+        self.current_context = prepared.target.frame;
+        self.current_address_space_satp = prepared.target.address_space_satp;
+        self.current_kernel_stack_top = prepared.target.kernel_stack_top;
+        crate::lifecycle::FormalFirstVuExecution::new(
+            prepared.target.process,
+            prepared.target.thread,
+            prepared.target.address_space_satp,
+            prepared.target.frame,
+            prepared.target.kernel_stack_top,
+        )
+    }
+
+    /// Final fixed-size publication after hardware/VM truth names MM.  Until this method returns,
+    /// the artifact's unique trap mutation gate excludes all scheduler observers.
+    fn commit_formal_wait_switch(
+        &mut self,
+        prepared: PreparedFormalWaitSwitch,
+    ) -> crate::lifecycle::FormalFirstVuExecution {
+        let from_slot = prepared.from_thread.slot as usize;
+        let target_slot = prepared.target_thread.slot as usize;
+        assert_eq!(self.threads[from_slot].state, ThreadState::Waiting);
+        assert_eq!(
+            self.threads[from_slot].generation,
+            prepared.from_thread.generation
+        );
+        assert_eq!(
+            self.processes[prepared.from_process.slot as usize].generation,
+            prepared.from_process.generation
+        );
+        assert_eq!(self.threads[target_slot].state, ThreadState::Ready);
+        assert_eq!(self.threads[target_slot].wait, None);
+        assert_eq!(
+            self.threads[target_slot].generation,
+            prepared.target_thread.generation
+        );
+        assert_eq!(
+            self.threads[target_slot].process,
+            prepared.target_process.slot as usize
+        );
+        assert_eq!(self.virtual_hart, prepared.virtual_hart);
+        self.threads[target_slot].state = ThreadState::Running;
+        self.threads[target_slot].wait = None;
+        self.current_thread = target_slot;
+        self.current_context = prepared.target_frame;
+        self.current_address_space_satp = prepared.target_satp;
+        self.current_kernel_stack_top = prepared.target_stack_top;
+        crate::lifecycle::FormalFirstVuExecution::new(
+            prepared.target_process,
+            prepared.target_thread,
+            prepared.target_satp,
+            prepared.target_frame,
+            prepared.target_stack_top,
+        )
+    }
+
+    /// Infallible publication tail for the first MM Ready handoff.  The Ready edge is deliberately
+    /// split so the one current MM becomes non-running before PM's exact saved wait is released;
+    /// no ready queue or implicit waiter selection is introduced.
+    fn commit_formal_mm_ready_mm_ready(&mut self, prepared: &PreparedFormalMmReadySwitch) {
+        let slot = prepared.mm_thread.slot as usize;
+        assert_eq!(self.current_thread, slot);
+        assert_eq!(self.current_context, prepared.mm_frame);
+        assert_eq!(self.current_address_space_satp, prepared.mm_satp);
+        assert_eq!(self.current_kernel_stack_top, prepared.mm_stack_top);
+        assert_eq!(self.threads[slot].state, ThreadState::Running);
+        assert_eq!(self.threads[slot].wait, None);
+        assert_eq!(self.threads[slot].generation, prepared.mm_thread.generation);
+        assert_eq!(
+            self.threads[slot].process,
+            prepared.mm_process.slot as usize
+        );
+        self.threads[slot].state = ThreadState::Ready;
+    }
+
+    fn commit_formal_mm_ready_pm_ready(&mut self, prepared: &PreparedFormalMmReadySwitch) {
+        let slot = prepared.pm_thread.slot as usize;
+        assert_eq!(self.threads[slot].state, ThreadState::Waiting);
+        assert_eq!(self.threads[slot].wait, Some(prepared.pm_wait));
+        assert_eq!(self.threads[slot].generation, prepared.pm_thread.generation);
+        assert_eq!(
+            self.threads[slot].process,
+            prepared.pm_process.slot as usize
+        );
+        self.threads[slot].state = ThreadState::Ready;
+        self.threads[slot].wait = None;
+    }
+
+    fn commit_formal_mm_ready_pm_running(
+        &mut self,
+        prepared: PreparedFormalMmReadySwitch,
+    ) -> crate::lifecycle::FormalFirstVuExecution {
+        let mm_slot = prepared.mm_thread.slot as usize;
+        let pm_slot = prepared.pm_thread.slot as usize;
+        assert_eq!(self.threads[mm_slot].state, ThreadState::Ready);
+        assert_eq!(self.threads[pm_slot].state, ThreadState::Ready);
+        assert_eq!(self.threads[pm_slot].wait, None);
+        assert_eq!(self.virtual_hart, prepared.virtual_hart);
+        self.threads[pm_slot].state = ThreadState::Running;
+        self.current_thread = pm_slot;
+        self.current_context = prepared.pm_frame;
+        self.current_address_space_satp = prepared.pm_satp;
+        self.current_kernel_stack_top = prepared.pm_stack_top;
+        crate::lifecycle::FormalFirstVuExecution::new(
+            prepared.pm_process,
+            prepared.pm_thread,
+            prepared.pm_satp,
+            prepared.pm_frame,
+            prepared.pm_stack_top,
+        )
+    }
+
+    /// Infallible half of the post-D90 scheduler transition. D90 and both preflight tokens have
+    /// already proved the exact Frozen publication and VM ownership. The terminal tail therefore
+    /// performs only the fixed current-publication clear; it cannot rediscover or validate state.
+    fn commit_frozen_current_clear(&mut self, prepared: PreparedFormalTerminalDeschedule) {
+        let _ = prepared;
+        self.current_thread = INVALID_SLOT;
+        self.current_context = 0;
+        self.current_address_space_satp = 0;
+        self.current_kernel_stack_top = 0;
+    }
+
+    /// Project the exact current Process HandleTable without asking lifecycle publication to
+    /// manufacture a second table reference. The production composite may read lifecycle facts
+    /// while this shared reference is live, but it must not call `handles[_mut]` again.
+    fn exact_current_handles(
+        &self,
+        execution: &crate::lifecycle::FormalFirstVuExecution,
+    ) -> Result<&HandleTable<MAX_HANDLES_PER_PROCESS>, KernelStatus> {
+        let thread_slot = execution.thread().slot as usize;
+        let process_slot = execution.process().slot as usize;
+        if thread_slot >= PRODUCTION_THREAD_SLOTS
+            || process_slot >= PRODUCTION_PROCESS_SLOTS
+            || self.current_thread != thread_slot
+            || self.current_address_space_satp != execution.address_space_satp()
+            || self.current_context != execution.frame()
+            || self.current_kernel_stack_top != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        let thread = &self.threads[thread_slot];
+        let process = &self.processes[process_slot];
+        let frame = core::ptr::addr_of!(thread.frame) as usize;
+        let stack = core::ptr::addr_of!(self.kernel_stacks)
+            .cast::<KernelStack>()
+            .wrapping_add(thread_slot) as usize;
+        if thread.state != ThreadState::Running
+            || thread.wait.is_some()
+            || thread.generation != execution.thread().generation
+            || thread.process != process_slot
+            || thread.execution_class != ExecutionClass::NativeRv64Integer
+            || process.state != ProcessState::Live
+            || process.generation != execution.process().generation
+            || process.initial_thread != thread_slot
+            || process.address_space_satp != execution.address_space_satp()
+            || frame != execution.frame()
+            || stack.checked_add(KERNEL_STACK_BYTES) != Some(execution.kernel_stack_top())
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(&process.handles)
+    }
+
+    fn exact_current_handles_mut(
+        &mut self,
+        execution: &crate::lifecycle::FormalFirstVuExecution,
+    ) -> Result<&mut HandleTable<MAX_HANDLES_PER_PROCESS>, KernelStatus> {
+        let process_slot = execution.process().slot as usize;
+        let thread_slot = execution.thread().slot as usize;
+        if thread_slot >= PRODUCTION_THREAD_SLOTS || process_slot >= PRODUCTION_PROCESS_SLOTS {
+            return Err(KernelStatus::WrongState);
+        }
+        let current_thread = self.current_thread;
+        let current_context = self.current_context;
+        let current_satp = self.current_address_space_satp;
+        let current_stack_top = self.current_kernel_stack_top;
+        if current_thread != thread_slot
+            || current_context != execution.frame()
+            || current_satp != execution.address_space_satp()
+            || current_stack_top != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        let thread = &self.threads[thread_slot];
+        let stack = core::ptr::addr_of!(self.kernel_stacks)
+            .cast::<KernelStack>()
+            .wrapping_add(thread_slot) as usize;
+        let process = &mut self.processes[process_slot];
+        let frame = core::ptr::addr_of!(thread.frame) as usize;
+        if thread.state != ThreadState::Running
+            || thread.wait.is_some()
+            || thread.generation != execution.thread().generation
+            || thread.process != process_slot
+            || thread.execution_class != ExecutionClass::NativeRv64Integer
+            || process.state != ProcessState::Live
+            || process.generation != execution.process().generation
+            || process.initial_thread != thread_slot
+            || process.address_space_satp != execution.address_space_satp()
+            || frame != execution.frame()
+            || stack.checked_add(KERNEL_STACK_BYTES) != Some(execution.kernel_stack_top())
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(&mut process.handles)
     }
 }
 
@@ -446,6 +2984,7 @@ impl ProcessPublicationAccess for FormalProcessPublication {
             }
             let thread = &*self.thread_ptr(thread_slot);
             if thread.state != ThreadState::Running
+                || thread.wait.is_some()
                 || thread.execution_class != ExecutionClass::NativeRv64Integer
                 || thread.process >= PRODUCTION_PROCESS_SLOTS
             {
@@ -483,12 +3022,148 @@ impl ProcessPublicationAccess for FormalProcessPublication {
         }
     }
 
+    fn current_formal_execution(
+        &self,
+    ) -> Result<crate::lifecycle::FormalFirstVuExecution, KernelStatus> {
+        let current = self.current_execution().ok_or(KernelStatus::WrongState)?;
+        unsafe {
+            let thread = &*self.thread_ptr(current.thread().slot as usize);
+            if thread.state != ThreadState::Running {
+                return Err(KernelStatus::WrongState);
+            }
+            let frame = core::ptr::addr_of!(thread.frame) as usize;
+            let stack = core::ptr::addr_of!((*self.state).kernel_stacks)
+                .cast::<KernelStack>()
+                .add(current.thread().slot as usize) as usize;
+            let stack_top = stack
+                .checked_add(KERNEL_STACK_BYTES)
+                .ok_or(KernelStatus::OperationDenied)?;
+            if (*self.state).current_context != frame
+                || (*self.state).current_kernel_stack_top != stack_top
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            Ok(crate::lifecycle::FormalFirstVuExecution::new(
+                current.process(),
+                current.thread(),
+                current.address_space_satp(),
+                frame,
+                stack_top,
+            ))
+        }
+    }
+
+    fn validate_formal_current_execution(
+        &self,
+        expected: &crate::lifecycle::FormalFirstVuExecution,
+    ) -> Result<(), KernelStatus> {
+        let current = self.current_execution().ok_or(KernelStatus::WrongState)?;
+        unsafe {
+            let thread = &*self.thread_ptr(current.thread().slot as usize);
+            if thread.state != ThreadState::Running {
+                return Err(KernelStatus::WrongState);
+            }
+            let frame = core::ptr::addr_of!(thread.frame) as usize;
+            let stack = core::ptr::addr_of!((*self.state).kernel_stacks)
+                .cast::<KernelStack>()
+                .add(current.thread().slot as usize) as usize;
+            let stack_top = stack
+                .checked_add(KERNEL_STACK_BYTES)
+                .ok_or(KernelStatus::OperationDenied)?;
+            if current.process() != expected.process()
+                || current.thread() != expected.thread()
+                || current.address_space_satp() != expected.address_space_satp()
+                || (*self.state).current_context != expected.frame()
+                || (*self.state).current_context != frame
+                || (*self.state).current_address_space_satp != expected.address_space_satp()
+                || (*self.state).current_kernel_stack_top != expected.kernel_stack_top()
+                || (*self.state).current_kernel_stack_top != stack_top
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        Ok(())
+    }
+
     fn current_hart_execution(&self) -> Option<CurrentHartExecutionProjection> {
         // The formal runtime gate keeps the scheduler tuple and immutable vHart identity in one
         // snapshot. SMP must retain that atomicity rather than split these reads across locks.
         let execution = self.current_execution()?;
         let virtual_hart = unsafe { (*self.state).virtual_hart };
         CurrentHartExecutionProjection::from_scheduler_publication(execution, virtual_hart)
+    }
+
+    fn preflight_formal_running(
+        &self,
+        process: ObjectRef,
+        thread: ObjectRef,
+        address_space_satp: usize,
+    ) -> Result<crate::lifecycle::FormalRunningPublication, KernelStatus> {
+        if !Self::valid_pair(process, thread)
+            || self.current_execution().is_some()
+            || self.current_hart_execution().is_some()
+        {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        unsafe {
+            let process_record = &*self.process_ptr(process.slot as usize);
+            let thread_record = &*self.thread_ptr(thread.slot as usize);
+            if process_record.state != ProcessState::Live
+                || process_record.generation != process.generation
+                || process_record.address_space_satp != address_space_satp
+                || process_record.initial_thread != thread.slot as usize
+                || thread_record.state != ThreadState::Ready
+                || thread_record.wait.is_some()
+                || thread_record.generation != thread.generation
+                || thread_record.process != process.slot as usize
+                || thread_record.execution_class != ExecutionClass::NativeRv64Integer
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let frame = core::ptr::addr_of!(thread_record.frame) as usize;
+            let stack = core::ptr::addr_of!((*self.state).kernel_stacks)
+                .cast::<KernelStack>()
+                .add(thread.slot as usize) as usize;
+            let stack_top = stack
+                .checked_add(KERNEL_STACK_BYTES)
+                .ok_or(KernelStatus::ResourceExhausted)?;
+            if frame == 0 || frame & 7 != 0 || stack_top & 15 != 0 {
+                return Err(KernelStatus::OperationDenied);
+            }
+            Ok(crate::lifecycle::FormalRunningPublication::new(
+                process,
+                thread,
+                address_space_satp,
+                frame,
+                stack_top,
+            ))
+        }
+    }
+
+    fn commit_formal_running(&mut self, publication: crate::lifecycle::FormalRunningPublication) {
+        let (process, thread, address_space_satp, frame, stack_top) = publication.into_parts();
+        unsafe {
+            let process_record = &*self.process_ptr(process.slot as usize);
+            let thread_record = &mut *self.thread_ptr(thread.slot as usize);
+            assert_eq!(process_record.state, ProcessState::Live);
+            assert_eq!(process_record.generation, process.generation);
+            assert_eq!(process_record.address_space_satp, address_space_satp);
+            assert_eq!(process_record.initial_thread, thread.slot as usize);
+            assert_eq!(thread_record.state, ThreadState::Ready);
+            assert_eq!(thread_record.wait, None);
+            assert_eq!(thread_record.generation, thread.generation);
+            assert_eq!(thread_record.process, process.slot as usize);
+            assert_eq!(
+                thread_record.execution_class,
+                ExecutionClass::NativeRv64Integer
+            );
+            thread_record.state = ThreadState::Running;
+            thread_record.wait = None;
+            (*self.state).current_thread = thread.slot as usize;
+            (*self.state).current_context = frame;
+            (*self.state).current_address_space_satp = address_space_satp;
+            (*self.state).current_kernel_stack_top = stack_top;
+        }
     }
 
     fn release_launch_slots(&mut self, process: ObjectRef, thread: ObjectRef) {
@@ -583,33 +3258,271 @@ impl ProcessPublicationAccess for FormalProcessPublication {
         }
     }
 
-    fn freeze_process_threads(&mut self, process: ObjectRef) {
-        if process.kind != HandleType::Process || process.slot as usize >= PRODUCTION_PROCESS_SLOTS
+    fn preflight_freeze_process_threads_exact<const COUNT: usize>(
+        &self,
+        process: ObjectRef,
+        threads: &[ThreadKey],
+    ) -> Result<PreparedProcessThreadFreeze<COUNT>, KernelStatus> {
+        if process.kind != HandleType::Process
+            || process.generation == 0
+            || process.slot as usize >= PRODUCTION_PROCESS_SLOTS
+            || threads.is_empty()
         {
-            return;
+            return Err(KernelStatus::InvalidHandle);
         }
         unsafe {
             let process_record = &*self.process_ptr(process.slot as usize);
             if process_record.generation != process.generation
-                || !matches!(
-                    process_record.state,
-                    ProcessState::Live | ProcessState::Reserved
-                )
+                || process_record.state != ProcessState::Live
             {
-                return;
+                return Err(KernelStatus::StalePermit);
             }
-            let threads = core::ptr::addr_of_mut!((*self.state).threads).cast::<Thread>();
-            for slot in 0..PRODUCTION_THREAD_SLOTS {
-                let thread = &mut *threads.add(slot);
-                if thread.process == process.slot as usize
-                    && matches!(
-                        thread.state,
-                        ThreadState::Ready | ThreadState::Running | ThreadState::Waiting
-                    )
+            let mut prepared = PreparedProcessThreadFreeze::empty(process, false);
+            for key in threads.iter().copied() {
+                if key.generation == 0 || key.slot as usize >= PRODUCTION_THREAD_SLOTS {
+                    return Err(KernelStatus::InvalidHandle);
+                }
+                let thread = &*self.thread_ptr(key.slot as usize);
+                if thread.generation != key.generation
+                    || thread.process != process.slot as usize
+                    || thread.execution_class != ExecutionClass::NativeRv64Integer
                 {
-                    thread.state = ThreadState::Frozen;
+                    return Err(KernelStatus::StalePermit);
+                }
+                let state = match thread.state {
+                    ThreadState::Ready if thread.wait.is_none() => {
+                        PublicationThreadFreezeState::Ready
+                    }
+                    ThreadState::Running if thread.wait.is_none() => {
+                        PublicationThreadFreezeState::Running
+                    }
+                    ThreadState::Waiting if thread.wait.is_some() => {
+                        PublicationThreadFreezeState::Waiting
+                    }
+                    _ => return Err(KernelStatus::WrongState),
+                };
+                prepared.push(key, state, thread.wait)?;
+            }
+            for slot in 0..PRODUCTION_THREAD_SLOTS {
+                let thread = &*self.thread_ptr(slot);
+                if thread.process != process.slot as usize {
+                    continue;
+                }
+                if matches!(thread.state, ThreadState::Reserved | ThreadState::Frozen) {
+                    return Err(KernelStatus::StalePermit);
+                }
+                if !matches!(
+                    thread.state,
+                    ThreadState::Ready | ThreadState::Running | ThreadState::Waiting
+                ) {
+                    continue;
+                }
+                if thread.execution_class != ExecutionClass::NativeRv64Integer {
+                    return Err(KernelStatus::StalePermit);
+                }
+                let key = ThreadKey::new(slot as u32, thread.generation)
+                    .ok_or(KernelStatus::StalePermit)?;
+                if !threads.contains(&key) {
+                    return Err(KernelStatus::StalePermit);
                 }
             }
+            Ok(prepared)
+        }
+    }
+
+    fn observe_frozen_process_threads_exact<const COUNT: usize>(
+        &self,
+        process: ObjectRef,
+        threads: &[ThreadKey],
+    ) -> Result<PreparedProcessThreadFreeze<COUNT>, KernelStatus> {
+        if process.kind != HandleType::Process
+            || process.generation == 0
+            || process.slot as usize >= PRODUCTION_PROCESS_SLOTS
+            || threads.is_empty()
+        {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        unsafe {
+            let process_record = &*self.process_ptr(process.slot as usize);
+            if process_record.generation != process.generation
+                || process_record.state != ProcessState::Live
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let mut prepared = PreparedProcessThreadFreeze::empty(process, true);
+            for key in threads.iter().copied() {
+                if key.generation == 0 || key.slot as usize >= PRODUCTION_THREAD_SLOTS {
+                    return Err(KernelStatus::InvalidHandle);
+                }
+                let thread = &*self.thread_ptr(key.slot as usize);
+                if thread.generation != key.generation
+                    || thread.process != process.slot as usize
+                    || thread.execution_class != ExecutionClass::NativeRv64Integer
+                    || thread.state != ThreadState::Frozen
+                    || thread.wait.is_some()
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                prepared.push(key, PublicationThreadFreezeState::Frozen, None)?;
+            }
+            for slot in 0..PRODUCTION_THREAD_SLOTS {
+                let thread = &*self.thread_ptr(slot);
+                if thread.process != process.slot as usize {
+                    continue;
+                }
+                if matches!(
+                    thread.state,
+                    ThreadState::Reserved
+                        | ThreadState::Ready
+                        | ThreadState::Running
+                        | ThreadState::Waiting
+                ) {
+                    return Err(KernelStatus::StalePermit);
+                }
+                if thread.state == ThreadState::Frozen {
+                    let key = ThreadKey::new(slot as u32, thread.generation)
+                        .ok_or(KernelStatus::StalePermit)?;
+                    if !threads.contains(&key) {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                }
+            }
+            Ok(prepared)
+        }
+    }
+
+    fn revalidate_process_threads_exact<const COUNT: usize>(
+        &self,
+        prepared: &PreparedProcessThreadFreeze<COUNT>,
+    ) -> Result<(), KernelStatus> {
+        let process = prepared.process();
+        if process.slot as usize >= PRODUCTION_PROCESS_SLOTS {
+            return Err(KernelStatus::StalePermit);
+        }
+        unsafe {
+            let process_record = &*self.process_ptr(process.slot as usize);
+            if process_record.generation != process.generation
+                || process_record.state != ProcessState::Live
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            for saved in prepared.entries() {
+                let thread = &*self.thread_ptr(saved.thread().slot as usize);
+                let state = match thread.state {
+                    ThreadState::Ready => PublicationThreadFreezeState::Ready,
+                    ThreadState::Running => PublicationThreadFreezeState::Running,
+                    ThreadState::Waiting => PublicationThreadFreezeState::Waiting,
+                    ThreadState::Frozen => PublicationThreadFreezeState::Frozen,
+                    _ => return Err(KernelStatus::StalePermit),
+                };
+                if thread.generation != saved.thread().generation
+                    || thread.process != process.slot as usize
+                    || thread.execution_class != ExecutionClass::NativeRv64Integer
+                    || state != saved.state()
+                    || thread.wait != saved.wait()
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+            }
+            for slot in 0..PRODUCTION_THREAD_SLOTS {
+                let thread = &*self.thread_ptr(slot);
+                if thread.process != process.slot as usize {
+                    continue;
+                }
+                let active = matches!(
+                    thread.state,
+                    ThreadState::Ready
+                        | ThreadState::Running
+                        | ThreadState::Waiting
+                        | ThreadState::Frozen
+                );
+                if !active {
+                    if thread.state == ThreadState::Reserved {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    continue;
+                }
+                if thread.execution_class != ExecutionClass::NativeRv64Integer {
+                    return Err(KernelStatus::StalePermit);
+                }
+                let key = ThreadKey::new(slot as u32, thread.generation)
+                    .ok_or(KernelStatus::StalePermit)?;
+                if !prepared.contains_thread(key)
+                    || (prepared.is_replay() && thread.state != ThreadState::Frozen)
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn commit_freeze_process_threads_exact<const COUNT: usize>(
+        &mut self,
+        prepared: PreparedProcessThreadFreeze<COUNT>,
+    ) {
+        assert!(!prepared.is_replay());
+        let process_slot = prepared.process().slot as usize;
+        unsafe {
+            for saved in prepared.entries() {
+                let thread = &mut *self.thread_ptr(saved.thread().slot as usize);
+                assert_eq!(thread.generation, saved.thread().generation);
+                assert_eq!(thread.process, process_slot);
+                assert_eq!(thread.execution_class, ExecutionClass::NativeRv64Integer);
+                assert_eq!(thread.wait, saved.wait());
+                assert_eq!(
+                    thread.state,
+                    match saved.state() {
+                        PublicationThreadFreezeState::Ready => ThreadState::Ready,
+                        PublicationThreadFreezeState::Running => ThreadState::Running,
+                        PublicationThreadFreezeState::Waiting => ThreadState::Waiting,
+                        PublicationThreadFreezeState::Frozen => ThreadState::Frozen,
+                    }
+                );
+            }
+            for saved in prepared.entries() {
+                let thread = &mut *self.thread_ptr(saved.thread().slot as usize);
+                thread.state = ThreadState::Frozen;
+                thread.wait = None;
+            }
+        }
+    }
+
+    fn commit_freeze_process_threads_exact_in_place<const COUNT: usize>(
+        &mut self,
+        prepared: &mut PreparedProcessThreadFreeze<COUNT>,
+    ) {
+        assert!(!prepared.is_replay());
+        let count = prepared.dense_count();
+        assert!((0..count).all(|index| prepared.entry(index).is_some()));
+        let process_slot = prepared.process().slot as usize;
+        unsafe {
+            for index in 0..count {
+                let saved = prepared.entry(index).expect("prepared publication entry");
+                let thread = &*self.thread_ptr(saved.thread().slot as usize);
+                assert_eq!(thread.generation, saved.thread().generation);
+                assert_eq!(thread.process, process_slot);
+                assert_eq!(thread.execution_class, ExecutionClass::NativeRv64Integer);
+                assert_eq!(thread.wait, saved.wait());
+                assert_eq!(
+                    thread.state,
+                    match saved.state() {
+                        PublicationThreadFreezeState::Ready => ThreadState::Ready,
+                        PublicationThreadFreezeState::Running => ThreadState::Running,
+                        PublicationThreadFreezeState::Waiting => ThreadState::Waiting,
+                        PublicationThreadFreezeState::Frozen => ThreadState::Frozen,
+                    }
+                );
+            }
+            for index in 0..count {
+                let saved = prepared.entry(index).expect("prepared publication entry");
+                let thread = &mut *self.thread_ptr(saved.thread().slot as usize);
+                thread.state = ThreadState::Frozen;
+                thread.wait = None;
+            }
+        }
+        for index in 0..count {
+            let _ = prepared.take_entry(index);
         }
     }
 
@@ -663,20 +3576,30 @@ type FormalRuntime = ProductionRuntimeAuthority<FormalProcessPublication>;
 struct FormalRuntimeStorage {
     publication: FormalPublicationState,
     runtime: FormalRuntime,
+    terminal_scratch: FormalTerminalScratch,
+    kernel_idle_stack: KernelStack,
 }
 
 impl FormalRuntimeStorage {
     /// # Safety
     /// `target` 必须是唯一、对齐、未初始化且永久不移动的 kernel-private storage。
-    unsafe fn init_in_place(target: *mut Self, virtual_hart: u8) {
+    unsafe fn init_in_place(target: *mut Self, virtual_hart: u8, kernel_idle_satp: usize) {
         unsafe {
             let publication = core::ptr::addr_of_mut!((*target).publication);
-            FormalPublicationState::init_in_place(publication, virtual_hart);
+            FormalPublicationState::init_in_place(publication, virtual_hart, kernel_idle_satp);
 
             let runtime = core::ptr::addr_of_mut!((*target).runtime);
             let waits = FormalRuntime::waits_ptr(runtime);
             let token = FormalProcessPublication::new(publication, waits);
             FormalRuntime::init_in_place(runtime, token);
+
+            FormalTerminalScratch::init_in_place(core::ptr::addr_of_mut!(
+                (*target).terminal_scratch
+            ));
+
+            core::ptr::addr_of_mut!((*target).kernel_idle_stack)
+                .cast::<u8>()
+                .write_bytes(0, KERNEL_STACK_BYTES);
         }
     }
 }
@@ -687,8 +3610,72 @@ struct FormalRuntimeStorageCell(UnsafeCell<MaybeUninit<FormalRuntimeStorage>>);
 // SMP 必须把同一 cell 提升为显式 runtime lock，不能复制 publication 或 owner。
 unsafe impl Sync for FormalRuntimeStorageCell {}
 
+#[no_mangle]
 static FORMAL_RUNTIME_STORAGE: FormalRuntimeStorageCell =
     FormalRuntimeStorageCell(UnsafeCell::new(MaybeUninit::uninit()));
+
+/// Offsets consumed by the formal-only trap assembly. They are derived from the one publication
+/// storage rather than duplicating mutable current globals.
+pub const FORMAL_CURRENT_THREAD_OFFSET: usize =
+    core::mem::offset_of!(FormalRuntimeStorage, publication)
+        + core::mem::offset_of!(FormalPublicationState, current_thread);
+pub const FORMAL_CURRENT_CONTEXT_OFFSET: usize =
+    core::mem::offset_of!(FormalRuntimeStorage, publication)
+        + core::mem::offset_of!(FormalPublicationState, current_context);
+pub const FORMAL_CURRENT_STACK_TOP_OFFSET: usize =
+    core::mem::offset_of!(FormalRuntimeStorage, publication)
+        + core::mem::offset_of!(FormalPublicationState, current_kernel_stack_top);
+/// Exact top of the kernel-owned M1 single-vHart idle stack. Assembly consumes the derived
+/// storage offset so the successful D90 tail cannot remain on the Frozen PM Thread's stack.
+pub const FORMAL_KERNEL_IDLE_STACK_TOP_OFFSET: usize =
+    core::mem::offset_of!(FormalRuntimeStorage, kernel_idle_stack) + KERNEL_STACK_BYTES;
+pub const FORMAL_TERMINAL_SCRATCH_OFFSET: usize =
+    core::mem::offset_of!(FormalRuntimeStorage, terminal_scratch);
+pub const FORMAL_TERMINAL_SCRATCH_STATE_OFFSET: usize =
+    FORMAL_TERMINAL_SCRATCH_OFFSET + core::mem::offset_of!(FormalTerminalScratch, state);
+pub const FORMAL_TERMINAL_SCRATCH_BYTES: usize = core::mem::size_of::<FormalTerminalScratch>();
+pub const FORMAL_TERMINAL_SCRATCH_ALIGN: usize = core::mem::align_of::<FormalTerminalScratch>();
+pub const FORMAL_TERMINAL_SCRATCH_ARMED_STATE: u8 = TERMINAL_SCRATCH_ARMED;
+
+const _: () = {
+    assert!(FORMAL_TERMINAL_SCRATCH_ALIGN == 16);
+    assert!(FORMAL_TERMINAL_SCRATCH_BYTES % FORMAL_TERMINAL_SCRATCH_ALIGN == 0);
+    assert!(FORMAL_TERMINAL_SCRATCH_BYTES <= FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES);
+};
+
+#[cfg(target_arch = "riscv64")]
+#[inline(always)]
+fn formal_kernel_idle_stack_top() -> usize {
+    FORMAL_RUNTIME_STORAGE.0.get() as usize + FORMAL_KERNEL_IDLE_STACK_TOP_OFFSET
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(always)]
+fn formal_terminal_scratch_ptr() -> *mut FormalTerminalScratch {
+    FORMAL_RUNTIME_STORAGE
+        .0
+        .get()
+        .cast::<FormalRuntimeStorage>()
+        .wrapping_add(0)
+        .cast::<u8>()
+        .wrapping_add(FORMAL_TERMINAL_SCRATCH_OFFSET)
+        .cast::<FormalTerminalScratch>()
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(always)]
+fn assert_formal_terminal_scratch_empty() {
+    let scratch = formal_terminal_scratch_ptr();
+    if unsafe { &*core::ptr::addr_of!((*scratch).state) }.load(Ordering::Acquire)
+        != TERMINAL_SCRATCH_EMPTY
+    {
+        formal_runtime_stop();
+    }
+}
+const _: () = {
+    assert!(core::mem::align_of::<KernelStack>() == 16);
+    assert!(FORMAL_KERNEL_IDLE_STACK_TOP_OFFSET % 16 == 0);
+};
 
 const INIT_EMPTY: u8 = 0;
 const INIT_WRITING: u8 = 1;
@@ -706,16 +3693,18 @@ fn single_vhart_domain(decision_vhart: u64) -> Result<(u8, u64), KernelStatus> {
     Ok((hart, domain))
 }
 
-/// 在 formal bootstrap root 已经激活、任何 trap/Process publication 之前，原地发布唯一 runtime。
-///
-/// `decision_vhart` 只能来自已通过 D126 全部 machine/plan/entry 复核的
-/// `KernelBootstrapExecutionRecord`。bootstrap ABI v1.1 的 workspace CPU route 恰为这一个
-/// virtual hart；它在 runtime 可见前一次安装为 VM 的不可变 hart domain。
-/// BootGeneration/VU/IPC 只能绑定或使用该 ceiling，不能扩大它。未来多 hart
-/// 必须由新 bootstrap ABI revision 的 canonical route descriptor 取代该单位规则。
-/// 重入、非法 hart 或多 hart 竞争一律 fail closed，不提供 reset 或兼容 selector。
-pub fn initialize_runtime_owner(decision_vhart: u64) -> Result<(), KernelStatus> {
+/// Initialize the one formal runtime storage while retaining the mutation gate. `INIT_READY` is
+/// deliberately not published here: Gate 1 is ready only after raw materialization, Frozen and
+/// PM StartCommit have all passed their execution-closed assertions.
+fn initialize_runtime_storage(
+    decision_vhart: u64,
+    kernel_idle_satp: usize,
+    supervisor_branch: crate::formal_bootstrap::BootstrapSupervisorBranchSeal,
+) -> Result<*mut FormalRuntimeStorage, KernelStatus> {
     let (virtual_hart, schedulable_harts) = single_vhart_domain(decision_vhart)?;
+    if kernel_idle_satp == 0 {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
     FORMAL_RUNTIME_INIT
         .compare_exchange(
             INIT_EMPTY,
@@ -724,17 +3713,4027 @@ pub fn initialize_runtime_owner(decision_vhart: u64) -> Result<(), KernelStatus>
             Ordering::Acquire,
         )
         .map_err(|_| KernelStatus::WrongState)?;
-    unsafe {
+    let storage = unsafe {
         let storage = FORMAL_RUNTIME_STORAGE
             .0
             .get()
             .cast::<FormalRuntimeStorage>();
-        FormalRuntimeStorage::init_in_place(storage, virtual_hart);
+        FormalRuntimeStorage::init_in_place(storage, virtual_hart, kernel_idle_satp);
         (*FormalRuntime::lifecycle_ptr(core::ptr::addr_of_mut!((*storage).runtime)))
             .adopt_schedulable_harts(schedulable_harts)?;
+        (*FormalRuntime::lifecycle_ptr(core::ptr::addr_of_mut!((*storage).runtime)))
+            .adopt_bootstrap_supervisor_branch(supervisor_branch)?;
+        storage
+    };
+    Ok(storage)
+}
+
+/// Materialize the exact C3 generation, freeze its source inventory, StartCommit PM, then publish
+/// the first formal VU execution and enter it through the formal restore/trap path.
+///
+/// The fixed source aperture is opened only inside the production aggregate for the lifetime of
+/// its live materialization transaction. The entry caller therefore cannot retain a source slice
+/// after Freeze and cannot choose a source address or length.
+#[cfg(target_arch = "riscv64")]
+pub fn boot_to_formal_first_vu<P>(
+    bootstrap: RelocatedBootstrapReceipt,
+    presented_snapshot: &[u8; shared::boot_private_handoff::BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+    policy: &P,
+) -> !
+where
+    P: BootRootPolicy,
+{
+    let decision_vhart = bootstrap.decision_vhart();
+    let bootstrap_vsatp = bootstrap.vsatp();
+    let supervisor_branch = bootstrap.into_supervisor_branch_seal();
+    let storage = initialize_runtime_storage(
+        u64::from(decision_vhart),
+        bootstrap_vsatp as usize,
+        supervisor_branch,
+    )
+    .unwrap_or_else(|_| formal_runtime_stop());
+    let runtime = unsafe { core::ptr::addr_of_mut!((*storage).runtime) };
+    let start = unsafe { FormalRuntime::boot_to_pm_active(runtime, presented_snapshot, policy) }
+        .unwrap_or_else(|_| formal_runtime_stop());
+    let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+    let publication = unsafe { &*core::ptr::addr_of!((*storage).publication) };
+    if publication.virtual_hart != decision_vhart
+        || publication.current_thread != INVALID_SLOT
+        || publication.current_context != 0
+        || publication.current_address_space_satp != 0
+        || publication.current_kernel_stack_top != 0
+        || !lifecycle.execution_closed()
+        || lifecycle.start_fact(start.process) != Ok(start)
+        || read_satp() != bootstrap_vsatp
+        || read_sstatus() != 0
+        || read_stvec() != 0
+        || read_sscratch() != 0
+        || read_sie() != 0
+    {
+        formal_runtime_stop();
     }
-    FORMAL_RUNTIME_INIT.store(INIT_READY, Ordering::Release);
+    let text_start = (&raw const __formal_text_start) as *const u8 as u64;
+    let text_bytes = (&raw const __formal_text_bytes) as *const u8 as u64;
+    let trap_entry = formal_trap_entry as *const () as usize as u64;
+    let restore_entry = formal_restore_leaf as *const () as usize as u64;
+    let terminal_entry = formal_dispatch_entry as *const () as usize as u64;
+    let storage_start = FORMAL_RUNTIME_STORAGE.0.get() as usize as u64;
+    let storage_bytes = core::mem::size_of::<FormalRuntimeStorage>() as u64;
+    let execution = unsafe {
+        FormalRuntime::enter_formal_first_vu(
+            runtime,
+            start,
+            decision_vhart,
+            trap_entry,
+            restore_entry,
+            terminal_entry,
+            text_start,
+            text_bytes,
+            storage_start,
+            storage_bytes,
+            &FORMAL_RUNTIME_INIT as *const _ as usize as u64,
+            core::mem::size_of::<AtomicU8>() as u64,
+            KERNEL_STACK_BYTES as u64,
+            || FORMAL_RUNTIME_INIT.store(INIT_READY, Ordering::Release),
+            |satp| {
+                write_stvec(trap_entry);
+                write_satp(satp as u64);
+                core::arch::asm!("sfence.vma", options(nostack));
+            },
+        )
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    if execution.process() != start.process
+        || execution.thread() != start.thread
+        || execution.address_space_satp() == 0
+        || execution.frame() == 0
+    {
+        formal_runtime_stop();
+    }
+    unsafe { formal_restore_leaf() }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn formal_runtime_stop() -> ! {
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+fn read_satp() -> u64 {
+    let value;
+    unsafe {
+        core::arch::asm!("csrr {value}, satp", value = out(reg) value, options(nomem, nostack));
+    }
+    value
+}
+
+#[cfg(target_arch = "riscv64")]
+fn read_stvec() -> u64 {
+    let value;
+    unsafe {
+        core::arch::asm!("csrr {value}, stvec", value = out(reg) value, options(nomem, nostack));
+    }
+    value
+}
+
+#[cfg(target_arch = "riscv64")]
+fn read_sscratch() -> u64 {
+    let value;
+    unsafe {
+        core::arch::asm!("csrr {value}, sscratch", value = out(reg) value, options(nomem, nostack));
+    }
+    value
+}
+
+#[cfg(target_arch = "riscv64")]
+fn read_sie() -> u64 {
+    let value;
+    unsafe {
+        core::arch::asm!("csrr {value}, sie", value = out(reg) value, options(nomem, nostack));
+    }
+    value
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(always)]
+unsafe fn write_sie(value: u64) {
+    unsafe { core::arch::asm!("csrw sie, {value}", value = in(reg) value, options(nostack)) };
+}
+
+const FORMAL_VS_STIE: u64 = 1u64 << 5;
+const FORMAL_VS_SEIE: u64 = 1u64 << 9;
+
+const fn formal_active_sie_mask_from_pending(has_pending_device_interrupt: bool) -> u64 {
+    if has_pending_device_interrupt {
+        0
+    } else {
+        FORMAL_VS_SEIE
+    }
+}
+
+const fn formal_resumable_idle_sie_mask_from_pending(has_pending_device_interrupt: bool) -> u64 {
+    FORMAL_VS_STIE | formal_active_sie_mask_from_pending(has_pending_device_interrupt)
+}
+
+#[cfg(target_arch = "riscv64")]
+unsafe fn formal_active_sie_mask(runtime: *mut FormalRuntime) -> u64 {
+    formal_active_sie_mask_from_pending(unsafe {
+        FormalRuntime::formal_has_pending_device_interrupt(runtime)
+    })
+}
+
+#[cfg(target_arch = "riscv64")]
+unsafe fn formal_resumable_idle_sie_mask(runtime: *mut FormalRuntime) -> u64 {
+    formal_resumable_idle_sie_mask_from_pending(unsafe {
+        FormalRuntime::formal_has_pending_device_interrupt(runtime)
+    })
+}
+
+/// Assembly restore consumes the sole Device-authority pending fact. The returned mask is a
+/// machine projection only; it is not cached in scheduler or Device state.
+#[cfg(target_arch = "riscv64")]
+#[no_mangle]
+pub extern "C" fn formal_active_sie_mask_rust() -> usize {
+    if FORMAL_RUNTIME_INIT.load(Ordering::Acquire) != INIT_READY {
+        formal_runtime_stop();
+    }
+    let storage = FORMAL_RUNTIME_STORAGE
+        .0
+        .get()
+        .cast::<FormalRuntimeStorage>();
+    let runtime = unsafe { core::ptr::addr_of_mut!((*storage).runtime) };
+    unsafe { formal_active_sie_mask(runtime) as usize }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(always)]
+unsafe fn write_stvec(value: u64) {
+    unsafe { core::arch::asm!("csrw stvec, {value}", value = in(reg) value, options(nostack)) };
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(always)]
+unsafe fn write_satp(value: u64) {
+    unsafe { core::arch::asm!("csrw satp, {value}", value = in(reg) value, options(nostack)) };
+}
+
+fn formal_trap_failure(status: KernelStatus) -> TrapResultWords {
+    TrapResultWords {
+        words: [status as u64, 0, 0, 0],
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn formal_checked_sbi_time(expiry: u64) {
+    // SBI TIME (EID 0x54494d45/FID 0) has no extension arguments beyond a0.  Keep a1
+    // canonical zero and require a successful zero-valued SBI return; any platform deviation is
+    // an invariant failure, never a recoverable wait result.
+    let error: u64;
+    let value: u64;
+    unsafe {
+        core::arch::asm!(
+            "ecall",
+            inlateout("a0") expiry => error,
+            inlateout("a1") 0u64 => value,
+            in("a6") 0u64,
+            in("a7") 0x5449_4d45u64,
+            options(nostack)
+        );
+    }
+    if error != 0 || value != 0 {
+        formal_runtime_stop();
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+unsafe fn formal_resume_wait(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    wakes: WakeBatch<PRODUCTION_THREAD_SLOTS>,
+) -> ! {
+    let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+    // Expiry has already terminalized the exact WaitCore entries.  Before any scheduler
+    // publication mutation, validate the complete batch, choose the canonical lowest-slot
+    // Ready target (including newly woken entries), and prove its lifecycle/ledger/AS identity.
+    unsafe {
+        let wake_prepared = (&*publication)
+            .preflight_formal_wake_batch(&*waits, &wakes)
+            .unwrap_or_else(|_| formal_runtime_stop());
+        if wake_prepared.count == 0 {
+            formal_runtime_stop();
+        }
+        let target = (&*publication)
+            .preflight_formal_next_ready_target_after_wake(&wake_prepared)
+            .unwrap_or_else(|_| formal_runtime_stop());
+        let prepared = (&*publication)
+            .preflight_formal_resumable_resume_target(target, &wake_prepared)
+            .unwrap_or_else(|_| formal_runtime_stop());
+        let address_space = FormalRuntime::preflight_formal_resumable_wait_resume(
+            runtime,
+            prepared.target.process,
+            prepared.target.thread,
+            prepared.target.address_space_satp,
+            prepared.target.virtual_hart,
+        )
+        .unwrap_or_else(|_| formal_runtime_stop());
+        (&mut *publication).commit_formal_wake_batch(waits, wake_prepared);
+        FormalRuntime::commit_formal_address_space_switch(runtime, address_space, |target_satp| {
+            let target_satp = target_satp.unwrap_or_else(|| formal_runtime_stop());
+            write_satp(target_satp as u64);
+            core::arch::asm!("sfence.vma", options(nostack));
+        });
+        let execution = (&mut *publication).commit_formal_resumable_target_running(prepared);
+        if read_satp() != execution.address_space_satp() as u64
+            || read_stvec() != formal_trap_entry as *const () as usize as u64
+            || read_sie() != 0
+            || read_sstatus() & 0x2 != 0
+        {
+            formal_runtime_stop();
+        }
+        core::arch::asm!("csrw sscratch, zero", options(nostack));
+        formal_restore_leaf()
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+unsafe fn preflight_formal_external_interrupt(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+) -> (
+    crate::device::PreparedDeviceInterruptPublication<PRODUCTION_THREAD_SLOTS>,
+    PreparedFormalFutureWakeBatch,
+) {
+    let prepared = unsafe { FormalRuntime::preflight_formal_device_interrupt_publication(runtime) }
+        .unwrap_or_else(|_| formal_runtime_stop())
+        .unwrap_or_else(|| formal_runtime_stop());
+    let future = unsafe { &*publication }
+        .preflight_formal_future_wake_batch(prepared.wait_preview())
+        .unwrap_or_else(|_| formal_runtime_stop());
+    if future.wakes().as_slice() != prepared.wait_preview().wakes().as_slice() {
+        formal_runtime_stop();
+    }
+    (prepared, future)
+}
+
+/// Commit Device pending, WaitCore readiness, scheduler wakes, then the private owner journal.
+/// Every fallible scheduler/VM decision must be complete before entering this tail.
+#[cfg(target_arch = "riscv64")]
+unsafe fn commit_formal_external_interrupt(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    prepared: crate::device::PreparedDeviceInterruptPublication<PRODUCTION_THREAD_SLOTS>,
+    future: PreparedFormalFutureWakeBatch,
+) -> crate::device::DeviceInterruptDelivery<PRODUCTION_THREAD_SLOTS> {
+    let claim = prepared.claim();
+    let predicted_wakes = *future.wakes();
+    let delivery =
+        unsafe { FormalRuntime::commit_formal_device_interrupt_readiness(runtime, prepared) };
+    assert_eq!(delivery.wakes.as_slice(), predicted_wakes.as_slice());
+    let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+    unsafe { &mut *publication }.commit_formal_future_wake_batch(waits, future);
+    unsafe { FormalRuntime::commit_formal_device_interrupt_delivery(runtime, claim) };
+    delivery
+}
+
+#[cfg(target_arch = "riscv64")]
+unsafe fn formal_handle_active_external_interrupt(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    current_route: FormalCurrentRoute,
+) -> ! {
+    let (prepared, future) = unsafe { preflight_formal_external_interrupt(runtime, publication) };
+    let _delivery =
+        unsafe { commit_formal_external_interrupt(runtime, publication, prepared, future) };
+    let after = match current_route {
+        FormalCurrentRoute::OrdinaryTerminalOnly => {
+            unsafe {
+                ProductionRuntimeAuthority::validate_formal_current_terminal_root_trap(runtime)
+            }
+            .unwrap_or_else(|_| formal_runtime_stop())
+            .0
+        }
+        FormalCurrentRoute::MmStartFailedPm => {
+            unsafe { ProductionRuntimeAuthority::validate_formal_mm_start_failed_pm_trap(runtime) }
+                .unwrap_or_else(|_| formal_runtime_stop())
+                .0
+        }
+        _ => unsafe { FormalRuntime::validate_formal_current_execution(runtime, &execution) }
+            .unwrap_or_else(|_| formal_runtime_stop()),
+    };
+    if after.process() != execution.process()
+        || after.thread() != execution.thread()
+        || after.address_space_satp() != execution.address_space_satp()
+        || after.frame() != execution.frame()
+        || after.kernel_stack_top() != execution.kernel_stack_top()
+        || unsafe { &*publication }
+            .exact_current_handles(&after)
+            .is_err()
+        || !formal_trap_hardware_matches(&after, trapped_frame)
+    {
+        formal_runtime_stop();
+    }
+    unsafe { formal_restore_leaf() }
+}
+
+#[cfg(target_arch = "riscv64")]
+unsafe fn formal_handle_idle_external_interrupt(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+) -> ! {
+    let (prepared, future) = unsafe { preflight_formal_external_interrupt(runtime, publication) };
+    let target =
+        unsafe { &*publication }.preflight_formal_next_ready_target_after_future_wake(&future);
+    match target {
+        Ok(target) => {
+            let resume = unsafe { &*publication }
+                .preflight_formal_resumable_resume_target_after_future_wake(target, &future)
+                .unwrap_or_else(|_| formal_runtime_stop());
+            let address_space = unsafe {
+                FormalRuntime::preflight_formal_resumable_wait_resume(
+                    runtime,
+                    resume.target.process,
+                    resume.target.thread,
+                    resume.target.address_space_satp,
+                    resume.target.virtual_hart,
+                )
+            }
+            .unwrap_or_else(|_| formal_runtime_stop());
+            let _delivery =
+                unsafe { commit_formal_external_interrupt(runtime, publication, prepared, future) };
+            unsafe {
+                FormalRuntime::commit_formal_address_space_switch(
+                    runtime,
+                    address_space,
+                    |target_satp| {
+                        let target_satp = target_satp.unwrap_or_else(|| formal_runtime_stop());
+                        write_satp(target_satp as u64);
+                        core::arch::asm!("sfence.vma", options(nostack));
+                    },
+                );
+            }
+            let execution =
+                unsafe { &mut *publication }.commit_formal_resumable_target_running(resume);
+            if read_satp() != execution.address_space_satp() as u64
+                || read_stvec() != formal_trap_entry as *const () as usize as u64
+                || read_sie() != 0
+                || read_sstatus() & 0x2 != 0
+            {
+                formal_runtime_stop();
+            }
+            unsafe { core::arch::asm!("csrw sscratch, zero", options(nostack)) };
+            unsafe { formal_restore_leaf() }
+        }
+        Err(KernelStatus::WouldBlock) => {
+            let deadline = unsafe { &*FormalRuntime::waits_ptr(runtime) }
+                .next_deadline()
+                .unwrap_or_else(|_| formal_runtime_stop());
+            preflight_formal_idle_external_reentry(
+                future.wakes().as_slice().is_empty(),
+                deadline.is_some(),
+            )
+            .unwrap_or_else(|_| formal_runtime_stop());
+            let _delivery =
+                unsafe { commit_formal_external_interrupt(runtime, publication, prepared, future) };
+            unsafe { formal_resumable_idle_entry() }
+        }
+        Err(_) => formal_runtime_stop(),
+    }
+}
+
+/// A pending level may return to WFI only when the future-wake preview is empty and a finite
+/// timer can make progress while SEIE remains masked. This is a read-only preflight gate.
+fn preflight_formal_idle_external_reentry(
+    future_wakes_empty: bool,
+    has_finite_deadline: bool,
+) -> Result<(), KernelStatus> {
+    if !future_wakes_empty || !has_finite_deadline {
+        return Err(KernelStatus::WrongState);
+    }
     Ok(())
+}
+
+/// Rust half of an interrupt taken from resumable idle. The assembly gate has admitted only the
+/// timer/external causes; Rust validates the exact dynamic SIE projection before clearing it and
+/// before either authority can mutate.
+#[cfg(target_arch = "riscv64")]
+#[no_mangle]
+pub extern "C" fn formal_resumable_idle_trap_rust() -> ! {
+    assert_formal_terminal_scratch_empty();
+    let storage = FORMAL_RUNTIME_STORAGE
+        .0
+        .get()
+        .cast::<FormalRuntimeStorage>();
+    let runtime = unsafe { core::ptr::addr_of_mut!((*storage).runtime) };
+    let publication = unsafe { core::ptr::addr_of_mut!((*storage).publication) };
+    let idle_stack_top = formal_kernel_idle_stack_top();
+    let publication_ref = unsafe { &*publication };
+    let trapped_status = read_sstatus();
+    let cause = read_scause();
+    let interrupt_bit = 1u64 << 63;
+    let expected_sie = unsafe { formal_resumable_idle_sie_mask(runtime) };
+    if !publication_ref.resumable_idle_publication() {
+        formal_runtime_stop();
+    }
+    if trapped_status & 0x122 != 0x120
+        || read_sie() != expected_sie
+        || (cause != (interrupt_bit | 5) && cause != (interrupt_bit | 9))
+    {
+        formal_runtime_stop();
+    }
+    unsafe { write_sie(0) };
+    if read_sscratch() != idle_stack_top as u64
+        || read_stval() != 0
+        || read_satp() != publication_ref.kernel_idle_satp() as u64
+    {
+        formal_runtime_stop();
+    }
+    if cause == (interrupt_bit | 9) {
+        unsafe { formal_handle_idle_external_interrupt(runtime, publication) }
+    }
+    let now = unsafe { FormalRuntime::formal_boot_now(runtime) }
+        .unwrap_or_else(|_| formal_runtime_stop());
+    formal_checked_sbi_time(u64::MAX);
+    let wakes = unsafe { &mut *FormalRuntime::waits_ptr(runtime) }.expire_due(now);
+    if wakes.as_slice().is_empty() {
+        // A spurious/early timer interrupt has no scheduler effect.  Re-enter the normal arm
+        // path so it reprograms the exact next deadline and returns to WFI.
+        unsafe { formal_resumable_idle_entry() }
+    }
+    unsafe { formal_resume_wait(runtime, publication, wakes) }
+}
+
+/// Arm the next exact WaitCore deadline while already on the derived idle stack.  Both an
+/// already-expired deadline and a terminal wake use the same resume tail, so WFI is never entered
+/// after a wake has been observed.
+#[cfg(target_arch = "riscv64")]
+#[no_mangle]
+pub extern "C" fn formal_resumable_idle_arm_rust() -> usize {
+    assert_formal_terminal_scratch_empty();
+    let storage = FORMAL_RUNTIME_STORAGE
+        .0
+        .get()
+        .cast::<FormalRuntimeStorage>();
+    let runtime = unsafe { core::ptr::addr_of_mut!((*storage).runtime) };
+    let publication = unsafe { core::ptr::addr_of_mut!((*storage).publication) };
+    let publication_ref = unsafe { &*publication };
+    let idle_stack_top = formal_kernel_idle_stack_top();
+    let idle_stack_bottom = idle_stack_top
+        .checked_sub(KERNEL_STACK_BYTES)
+        .unwrap_or_else(|| formal_runtime_stop());
+    let current_sp = read_sp();
+    if !publication_ref.resumable_idle_publication() {
+        formal_runtime_stop();
+    }
+    if current_sp < idle_stack_bottom
+        || current_sp >= idle_stack_top
+        || current_sp & 15 != 0
+        || read_sscratch() != 0
+        || read_satp() != publication_ref.kernel_idle_satp() as u64
+        || read_sie() != 0
+        || read_sstatus() & 0x2 != 0
+    {
+        formal_runtime_stop();
+    }
+    let now = unsafe { FormalRuntime::formal_boot_now(runtime) }
+        .unwrap_or_else(|_| formal_runtime_stop());
+    let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+    let wakes = waits.expire_due(now);
+    if !wakes.as_slice().is_empty() {
+        formal_checked_sbi_time(u64::MAX);
+        unsafe { formal_resume_wait(runtime, publication, wakes) }
+    }
+    let deadline = waits
+        .next_deadline()
+        .unwrap_or_else(|_| formal_runtime_stop());
+    let Some(deadline) = deadline else {
+        let mask = unsafe { formal_resumable_idle_sie_mask(runtime) };
+        if mask == FORMAL_VS_STIE {
+            formal_runtime_stop();
+        }
+        formal_checked_sbi_time(u64::MAX);
+        return mask as usize;
+    };
+    formal_checked_sbi_time(deadline.ticks);
+    let after = unsafe { FormalRuntime::formal_boot_now(runtime) }
+        .unwrap_or_else(|_| formal_runtime_stop());
+    let wakes = waits.expire_due(after);
+    if !wakes.as_slice().is_empty() {
+        formal_checked_sbi_time(u64::MAX);
+        unsafe { formal_resume_wait(runtime, publication, wakes) }
+    }
+    unsafe { formal_resumable_idle_sie_mask(runtime) as usize }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PreparedFormalTrapContinuation {
+    trapped_sepc: usize,
+    continuation: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FormalTrapCause {
+    UserEcall,
+    SupervisorExternal,
+    SynchronousFatal { code: u64 },
+    InvariantBreach,
+}
+
+#[cfg(target_arch = "riscv64")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FormalCurrentRoute {
+    MmArmed,
+    MmActive,
+    Pm,
+    MmStartFailedPm,
+    Ordinary,
+    OrdinaryTerminalOnly,
+}
+
+fn classify_formal_trap_cause(frame: &NativeTrapFrame) -> FormalTrapCause {
+    let interrupt_bit = 1usize << (usize::BITS - 1);
+    if frame.scause & interrupt_bit != 0 {
+        return if frame.scause == (interrupt_bit | 9) && frame.stval == 0 {
+            FormalTrapCause::SupervisorExternal
+        } else {
+            FormalTrapCause::InvariantBreach
+        };
+    }
+    match frame.scause as u64 {
+        8 if frame.stval == 0 => FormalTrapCause::UserEcall,
+        8 => FormalTrapCause::InvariantBreach,
+        code => FormalTrapCause::SynchronousFatal { code },
+    }
+}
+
+/// Validate the ordinary Native ABI continuation before any authority operation can mutate state.
+fn preflight_formal_trap_continuation(
+    frame: &NativeTrapFrame,
+) -> Result<PreparedFormalTrapContinuation, KernelStatus> {
+    let sepc = frame.sepc as u64;
+    if sepc == 0 || sepc & 1 != 0 || !crate::vm::is_canonical_va(sepc) || (sepc >> 38) & 1 != 0 {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let continuation = sepc.checked_add(4).ok_or(KernelStatus::OperationDenied)?;
+    if !crate::vm::is_canonical_va(continuation) || (continuation >> 38) & 1 != 0 {
+        return Err(KernelStatus::OperationDenied);
+    }
+    Ok(PreparedFormalTrapContinuation {
+        trapped_sepc: frame.sepc,
+        continuation: continuation as usize,
+    })
+}
+
+/// Commit one preflighted Native ABI return into the exact current Thread frame. Only a0..a3 and
+/// the prepared continuation are changed; every other saved register remains byte-for-byte exact.
+fn commit_formal_trap_reply(
+    frame: &mut NativeTrapFrame,
+    prepared: PreparedFormalTrapContinuation,
+    result: TrapResultWords,
+) {
+    assert_eq!(frame.sepc, prepared.trapped_sepc);
+    frame.regs[10] = result.words[0] as usize;
+    frame.regs[11] = result.words[1] as usize;
+    frame.regs[12] = result.words[2] as usize;
+    frame.regs[13] = result.words[3] as usize;
+    frame.sepc = prepared.continuation;
+}
+
+/// A blocked syscall has no result yet.  Its saved frame advances exactly once so a later wake
+/// can install a0..a3 without replaying the ecall.
+fn commit_formal_trap_block(frame: &mut NativeTrapFrame, prepared: PreparedFormalTrapContinuation) {
+    assert_eq!(frame.sepc, prepared.trapped_sepc);
+    frame.sepc = prepared.continuation;
+}
+
+#[cfg(target_arch = "riscv64")]
+fn formal_trap_hardware_matches(
+    execution: &crate::lifecycle::FormalFirstVuExecution,
+    frame: &NativeTrapFrame,
+) -> bool {
+    if FORMAL_RUNTIME_INIT.load(Ordering::Acquire) != INIT_READY
+        || read_satp() != execution.address_space_satp() as u64
+        || read_stvec() != formal_trap_entry as *const () as usize as u64
+        || read_sscratch() != 0
+        || read_sie() != 0
+        || read_stval() != frame.stval as u64
+        || read_scause() != frame.scause as u64
+        || read_sstatus() != 0
+        || read_sepc() == 0
+        || read_sepc() != frame.sepc as u64
+    {
+        return false;
+    }
+    let Some(stack_bottom) = execution.kernel_stack_top().checked_sub(KERNEL_STACK_BYTES) else {
+        return false;
+    };
+    let sp = read_sp();
+    sp >= stack_bottom && sp < execution.kernel_stack_top() && sp & 15 == 0
+}
+
+#[cfg(target_arch = "riscv64")]
+fn return_formal_reply(
+    runtime: *mut FormalRuntime,
+    execution: &crate::lifecycle::FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    result: TrapResultWords,
+) -> ! {
+    let after = unsafe { FormalRuntime::validate_formal_current_execution(runtime, execution) }
+        .unwrap_or_else(|_| formal_runtime_stop());
+    if after.process() != execution.process()
+        || after.thread() != execution.thread()
+        || after.address_space_satp() != execution.address_space_satp()
+        || after.frame() != execution.frame()
+        || after.kernel_stack_top() != execution.kernel_stack_top()
+        || !formal_trap_hardware_matches(&after, trapped_frame)
+    {
+        formal_runtime_stop();
+    }
+    let frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+    commit_formal_trap_reply(frame, continuation, result);
+    unsafe { formal_restore_leaf() }
+}
+
+#[cfg(target_arch = "riscv64")]
+fn write_formal_invocation_take_result_precommit(
+    permit: &CurrentUserRangePermit<'_>,
+    encoded: &[u8],
+) -> Result<(), KernelStatus> {
+    if encoded.len() < core::mem::size_of::<u32>() {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    crate::uaccess::copy_to_current_user_part(permit, 0, &[0; 4])?;
+    crate::uaccess::copy_to_current_user_part(permit, 4, &encoded[4..])
+}
+
+#[cfg(target_arch = "riscv64")]
+fn write_formal_received_invocation_precommit(
+    permit: &CurrentUserRangePermit<'_>,
+    encoded: &[u8],
+) -> Result<(), KernelStatus> {
+    if encoded.len() < core::mem::size_of::<u32>() {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    crate::uaccess::copy_to_current_user_part(permit, 0, &[0; 4])?;
+    crate::uaccess::copy_to_current_user_part(permit, 4, &encoded[4..])
+}
+
+/// Commit the one structured reply for the MM StartCommit trap itself. The following trap is
+/// admitted only by the exact Unhealthy/MM-StartFailed PM sibling and its ProcessExitDeclare
+/// terminal route; it cannot use this reply helper for any other operation.
+#[cfg(target_arch = "riscv64")]
+fn return_formal_mm_start_failure_reply(
+    execution: &crate::lifecycle::FormalFirstVuExecution,
+    after: crate::lifecycle::FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    result: TrapResultWords,
+) -> ! {
+    if after.process() != execution.process()
+        || after.thread() != execution.thread()
+        || after.address_space_satp() != execution.address_space_satp()
+        || after.frame() != execution.frame()
+        || after.kernel_stack_top() != execution.kernel_stack_top()
+        || !formal_trap_hardware_matches(&after, trapped_frame)
+    {
+        formal_runtime_stop();
+    }
+    let frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+    commit_formal_trap_reply(frame, continuation, result);
+    unsafe { formal_restore_leaf() }
+}
+
+/// The sole successful terminal tail. Both the PM exit declaration and a stamped PM fault use
+/// the same already-prepared publication/AddressSpace tokens. D90 is complete before this
+/// function is entered; the tail has no fallible observation, reply, or lifecycle lookup.
+#[cfg(target_arch = "riscv64")]
+unsafe fn commit_formal_terminal_deschedule(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    publication_token: PreparedFormalTerminalDeschedule,
+    address_space: crate::lifecycle::PreparedAddressSpaceSwitch,
+) -> ! {
+    let kernel_idle_satp = publication_token.kernel_idle_satp;
+    unsafe {
+        FormalRuntime::commit_formal_address_space_switch(runtime, address_space, |_| {
+            write_satp(kernel_idle_satp as u64);
+            core::arch::asm!("sfence.vma", options(nostack));
+        });
+        (&mut *publication).commit_frozen_current_clear(publication_token);
+        formal_kernel_idle_entry()
+    }
+}
+
+/// Ordinary SYSTEM-root terminal tail. D90 and formal publication are already committed before
+/// entry. It consumes the exact wake batch, switches hardware/VM once, and only then publishes
+/// the successor's final Running/current tuple; an empty successor enters resumable idle.
+#[cfg(target_arch = "riscv64")]
+#[no_mangle]
+#[inline(never)]
+unsafe fn commit_formal_ordinary_terminal_in_place(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    scratch: *mut FormalTerminalScratch,
+) -> ! {
+    let scratch_ref = unsafe { &mut *scratch };
+    let publication_ref = unsafe { &mut *publication };
+    let d90 = core::ptr::addr_of_mut!(scratch_ref.d90)
+        .cast::<crate::production_runtime::ProductionPreparedBootRootD90>();
+    let publication_token = core::ptr::addr_of_mut!(scratch_ref.publication)
+        .cast::<PreparedFormalTerminalPublication>();
+    let address_space = core::ptr::addr_of_mut!(scratch_ref.address_space)
+        .cast::<PreparedFormalOrdinaryTerminalAddressSpace>();
+    let target_satp = unsafe { (&*address_space).exact_hardware_target_satp() };
+    let resumes_idle = unsafe { (&*address_space).resumes_idle() };
+
+    // D90 is the first irreversible operation after the continuation stack switch.
+    unsafe {
+        ProductionRuntimeAuthority::commit_prevalidated_formal_ordinary_boot_root_d90_in_place(
+            runtime, d90,
+        );
+    }
+    unsafe { publication_ref.commit_formal_terminal_threads_frozen(&mut *publication_token) };
+    let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+    unsafe {
+        publication_ref
+            .commit_formal_terminal_future_wakes_in_place(waits, &mut *publication_token);
+    }
+
+    // The AS token is the only value moved out of scratch; it is a small lifecycle proof, not an
+    // aggregate terminal result. Hardware SATP/fence precedes the VM residency publication.
+    unsafe {
+        (&mut *address_space).commit_in_place(runtime, |prepared| {
+            if resumes_idle {
+                assert!(prepared.is_none());
+            } else {
+                assert_eq!(prepared, Some(target_satp));
+            }
+            write_satp(target_satp as u64);
+            core::arch::asm!("sfence.vma", options(nostack));
+        });
+    }
+    if read_satp() != target_satp as u64
+        || read_stvec() != formal_trap_entry as *const () as usize as u64
+        || read_sscratch() != 0
+        || read_sie() != 0
+        || read_sstatus() != 0
+    {
+        formal_runtime_stop();
+    }
+    let next = unsafe {
+        publication_ref.commit_formal_terminal_successor_in_place(&mut *publication_token)
+    };
+    if resumes_idle {
+        assert!(next.is_none());
+        if !publication_ref.resumable_idle_publication() {
+            formal_runtime_stop();
+        }
+        unsafe { FormalTerminalScratch::empty(scratch) };
+        unsafe { formal_resumable_idle_entry() }
+    }
+    let _next = next.unwrap_or_else(|| formal_runtime_stop());
+    unsafe { FormalTerminalScratch::empty(scratch) };
+    unsafe { formal_restore_leaf() }
+}
+
+/// Shared ordinary terminal outer gate. The D90 preview is consumed first, then the formal wake
+/// and publication previews are fixed; only after the final current/handle/trap checks is the AS
+/// switch token created. From that point onward every operation is an infallible mechanical tail.
+#[cfg(target_arch = "riscv64")]
+#[no_mangle]
+#[inline(never)]
+unsafe fn finish_formal_ordinary_terminal_after_d90(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    fatal_code: Option<u64>,
+) -> ! {
+    let scratch = formal_terminal_scratch_ptr();
+    let scratch_ref = unsafe { &mut *scratch };
+    let d90_ref = unsafe { (&*core::ptr::addr_of!(scratch_ref.d90)).assume_init_ref() };
+    let expected_wakes = d90_ref.wait_preview();
+    let publication_slot = unsafe { core::ptr::addr_of_mut!(scratch_ref.publication).cast() };
+    unsafe {
+        (&*publication).preflight_formal_terminal_publication_into(
+            execution,
+            d90_ref.threads(),
+            d90_ref.wait_event_batch(),
+            publication_slot,
+        )
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    let publication_token = unsafe { (&*publication_slot).future_wakes.assume_init_ref() };
+    if publication_token.wakes() != expected_wakes {
+        formal_runtime_stop();
+    }
+    unsafe {
+        ProductionRuntimeAuthority::revalidate_formal_ordinary_boot_root_d90(runtime, d90_ref)
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    let publication_ref =
+        unsafe { (&*core::ptr::addr_of!(scratch_ref.publication)).assume_init_ref() };
+    unsafe { &*publication }
+        .preflight_formal_terminal_publication_commit(publication_ref)
+        .unwrap_or_else(|_| formal_runtime_stop());
+    unsafe {
+        ProductionRuntimeAuthority::validate_formal_current_terminal_root_trap_against(
+            runtime, &execution,
+        )
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    if unsafe { &*publication }
+        .exact_current_handles(&execution)
+        .is_err()
+    {
+        formal_runtime_stop();
+    }
+    let address_space = core::ptr::addr_of_mut!(scratch_ref.address_space).cast();
+    unsafe {
+        ProductionRuntimeAuthority::prepare_formal_ordinary_terminal_address_space_into(
+            runtime,
+            &execution,
+            publication_ref,
+            address_space,
+        )
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    unsafe {
+        ProductionRuntimeAuthority::validate_formal_current_terminal_root_trap_against(
+            runtime, &execution,
+        )
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    if !formal_trap_hardware_matches(&execution, &trapped_frame) {
+        formal_runtime_stop();
+    }
+    if let Some(expected_code) = fatal_code {
+        if classify_formal_trap_cause(trapped_frame)
+            != (FormalTrapCause::SynchronousFatal {
+                code: expected_code,
+            })
+        {
+            formal_runtime_stop();
+        }
+    }
+    unsafe { FormalTerminalScratch::arm(scratch) };
+    unsafe { formal_terminal_entry() }
+}
+
+/// Stable no-return continuation reached only after `formal_terminal_entry` has switched to the
+/// kernel idle stack.  It validates the singleton scratch pointer and consumes every staged
+/// proof in-place; no terminal aggregate is copied back onto this stack.
+#[cfg(target_arch = "riscv64")]
+#[no_mangle]
+#[inline(never)]
+pub(crate) extern "C" fn formal_terminal_continue_rust(scratch: *mut FormalTerminalScratch) -> ! {
+    let expected = formal_terminal_scratch_ptr();
+    if scratch != expected {
+        formal_runtime_stop();
+    }
+    unsafe { FormalTerminalScratch::claim_consuming(scratch) };
+    let storage = FORMAL_RUNTIME_STORAGE
+        .0
+        .get()
+        .cast::<FormalRuntimeStorage>();
+    let runtime = unsafe { core::ptr::addr_of_mut!((*storage).runtime) };
+    let publication = unsafe { core::ptr::addr_of_mut!((*storage).publication) };
+    unsafe { commit_formal_ordinary_terminal_in_place(runtime, publication, scratch) }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_pm_terminal_fatal(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    code: u64,
+) -> ! {
+    unsafe { FormalRuntime::validate_formal_first_ready_pm_fatal(runtime, execution) }
+        .unwrap_or_else(|_| formal_runtime_stop());
+    let prepared = unsafe { &*publication }
+        .preflight_formal_terminal_deschedule(execution)
+        .unwrap_or_else(|_| formal_runtime_stop());
+    let address_space = unsafe {
+        FormalRuntime::prepare_formal_pm_terminal_address_space_switch(runtime, execution)
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    let (_, wakes) =
+        unsafe { FormalRuntime::terminate_formal_first_ready_pm_fault(runtime, execution, code) }
+            .unwrap_or_else(|_| formal_runtime_stop());
+    drop(wakes);
+    unsafe { commit_formal_terminal_deschedule(runtime, publication, prepared, address_space) }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[no_mangle]
+#[inline(never)]
+unsafe fn formal_handle_ordinary_terminal_fatal(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    code: u64,
+) -> ! {
+    let scratch = formal_terminal_scratch_ptr();
+    unsafe { FormalTerminalScratch::claim_writing(scratch) };
+    let output = core::ptr::addr_of_mut!((*scratch).d90).cast();
+    unsafe {
+        ProductionRuntimeAuthority::prepare_formal_ordinary_synchronous_fatal_into(
+            runtime, execution, code, output,
+        )
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    unsafe {
+        finish_formal_ordinary_terminal_after_d90(
+            runtime,
+            publication,
+            execution,
+            trapped_frame,
+            Some(code),
+        )
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_terminal_fatal(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    current_route: FormalCurrentRoute,
+    code: u64,
+) -> ! {
+    match current_route {
+        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm => unsafe {
+            formal_handle_pm_terminal_fatal(runtime, publication, execution, code)
+        },
+        FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly => unsafe {
+            formal_handle_ordinary_terminal_fatal(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                code,
+            )
+        },
+        _ => formal_runtime_stop(),
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_pm_process_exit(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    status: u32,
+) -> ! {
+    let prepared = unsafe { &*publication }
+        .preflight_formal_terminal_deschedule(execution)
+        .unwrap_or_else(|_| formal_runtime_stop());
+    let address_space = unsafe {
+        FormalRuntime::prepare_formal_pm_terminal_address_space_switch(runtime, execution)
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    let (_, wakes) = unsafe {
+        FormalRuntime::terminate_current_system_root(
+            runtime,
+            execution.process(),
+            crate::lifecycle::FORMAL_EXIT_OPERATION,
+            crate::lifecycle::TerminationCause::ExitDeclared,
+            crate::lifecycle::TerminationActor::ProcessSelf,
+            u64::from(status),
+        )
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    drop(wakes);
+    unsafe { commit_formal_terminal_deschedule(runtime, publication, prepared, address_space) }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[no_mangle]
+#[inline(never)]
+unsafe fn formal_handle_ordinary_process_exit(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    status: u32,
+) -> ! {
+    let scratch = formal_terminal_scratch_ptr();
+    unsafe { FormalTerminalScratch::claim_writing(scratch) };
+    let output = core::ptr::addr_of_mut!((*scratch).d90).cast();
+    unsafe {
+        ProductionRuntimeAuthority::prepare_formal_ordinary_process_exit_declare_into(
+            runtime,
+            execution,
+            u64::from(status),
+            output,
+        )
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    unsafe {
+        finish_formal_ordinary_terminal_after_d90(
+            runtime,
+            publication,
+            execution,
+            trapped_frame,
+            None,
+        )
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_process_exit(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    current_route: FormalCurrentRoute,
+    status: u32,
+) -> ! {
+    match current_route {
+        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm => unsafe {
+            formal_handle_pm_process_exit(runtime, publication, execution, status)
+        },
+        FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly => unsafe {
+            formal_handle_ordinary_process_exit(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                status,
+            )
+        },
+        _ => formal_runtime_stop(),
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_yield(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+) -> ! {
+    let publication_plan = match unsafe { &*publication }.preflight_formal_yield() {
+        Ok(plan) => plan,
+        Err(status) => return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        ),
+    };
+    let target = publication_plan.target();
+    let active_plan = match unsafe {
+        FormalRuntime::preflight_formal_active_yield(
+            runtime,
+            execution,
+            target.process(),
+            target.thread(),
+            target.address_space_satp(),
+        )
+    } {
+        Ok(plan) => plan,
+        Err(status) => return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        ),
+    };
+    unsafe {
+        commit_formal_active_yield(
+            runtime,
+            publication,
+            execution,
+            continuation,
+            publication_plan,
+            active_plan,
+        )
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_pm_ready_failed(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    status: u32,
+    failure_digest: [u8; 32],
+) -> ! {
+    unsafe { FormalRuntime::validate_formal_pm_ready_failed(runtime, execution) }.unwrap_or_else(
+        |status| {
+            return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                formal_trap_failure(status),
+            )
+        },
+    );
+    let prepared = unsafe { &*publication }
+        .preflight_formal_terminal_deschedule(execution)
+        .unwrap_or_else(|_| formal_runtime_stop());
+    let address_space = unsafe {
+        FormalRuntime::prepare_formal_pm_terminal_address_space_switch(runtime, execution)
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    let (_, wakes) = unsafe {
+        FormalRuntime::terminate_current_system_root_ready_failed(
+            runtime,
+            execution.process(),
+            crate::lifecycle::FORMAL_EXIT_OPERATION,
+            status,
+            failure_digest,
+        )
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    drop(wakes);
+    unsafe { commit_formal_terminal_deschedule(runtime, publication, prepared, address_space) }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[no_mangle]
+#[inline(never)]
+unsafe fn formal_handle_ordinary_ready_failed(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    status: u32,
+    failure_digest: [u8; 32],
+) -> ! {
+    if failure_digest == [0; 32] {
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(KernelStatus::InvalidDescriptor),
+        );
+    }
+    let scratch = formal_terminal_scratch_ptr();
+    unsafe { FormalTerminalScratch::claim_writing(scratch) };
+    let output = core::ptr::addr_of_mut!((*scratch).d90).cast();
+    unsafe {
+        ProductionRuntimeAuthority::prepare_formal_ordinary_ready_failed_into(
+            runtime,
+            execution,
+            status,
+            failure_digest,
+            output,
+        )
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    unsafe {
+        finish_formal_ordinary_terminal_after_d90(
+            runtime,
+            publication,
+            execution,
+            trapped_frame,
+            None,
+        )
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_ready_failed(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    current_route: FormalCurrentRoute,
+    status: u32,
+    failure_digest: [u8; 32],
+) -> ! {
+    match current_route {
+        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm => unsafe {
+            formal_handle_pm_ready_failed(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                continuation,
+                status,
+                failure_digest,
+            )
+        },
+        FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly => unsafe {
+            formal_handle_ordinary_ready_failed(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                continuation,
+                status,
+                failure_digest,
+            )
+        },
+        _ => formal_runtime_stop(),
+    }
+}
+
+/// Formal production dispatch
+
+/// Resumable counterpart of the terminal tail.  It leaves the live MM Process and its exact
+/// Waiting Thread in publication while current hardware names the idle root; wake/resume later
+/// restores the saved frame without replaying the WaitOne ecall.
+#[cfg(target_arch = "riscv64")]
+unsafe fn commit_formal_resumable_wait_deschedule(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    publication_token: PreparedFormalResumableDeschedule,
+    address_space: crate::lifecycle::PreparedAddressSpaceSwitch,
+    wait: crate::wait::WaitId,
+) -> ! {
+    let kernel_idle_satp = publication_token.kernel_idle_satp;
+    unsafe {
+        (&mut *publication).commit_formal_resumable_wait_publish(&publication_token, wait);
+        FormalRuntime::commit_formal_address_space_switch(runtime, address_space, |_| {
+            write_satp(kernel_idle_satp as u64);
+            core::arch::asm!("sfence.vma", options(nostack));
+        });
+        (&mut *publication).commit_formal_resumable_wait_clear(publication_token, wait);
+        formal_resumable_idle_entry()
+    }
+}
+
+/// Active formal Yield tail. All authority checks and both scheduler selections are prepared
+/// before this function starts; after the source reply is written the remaining sequence is
+/// fail-stop only and returns through the restore leaf.
+#[cfg(target_arch = "riscv64")]
+unsafe fn commit_formal_active_yield(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    continuation: PreparedFormalTrapContinuation,
+    publication_token: PreparedFormalYield,
+    active_token: crate::production_runtime::PreparedFormalActiveYield,
+) -> ! {
+    let same_address_space = active_token.source_satp() == active_token.target_satp();
+    unsafe { &*publication }.assert_formal_yield_commit_ready(&publication_token);
+    let source_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+    commit_formal_trap_reply(
+        source_frame,
+        continuation,
+        formal_trap_failure(KernelStatus::Success),
+    );
+
+    unsafe { &mut *publication }.commit_formal_yield_source_ready(&publication_token);
+    if same_address_space {
+        unsafe {
+            FormalRuntime::commit_formal_active_yield_address_space(runtime, active_token, |_| {});
+        }
+    } else {
+        unsafe {
+            FormalRuntime::commit_formal_active_yield_address_space(
+                runtime,
+                active_token,
+                |target_satp| {
+                    let target_satp = target_satp.unwrap_or_else(|| formal_runtime_stop());
+                    write_satp(target_satp as u64);
+                    core::arch::asm!("sfence.vma", options(nostack));
+                },
+            );
+        }
+    }
+    let next = unsafe { &mut *publication }.commit_formal_yield_target_running(publication_token);
+    if read_satp() != next.address_space_satp() as u64
+        || read_stvec() != formal_trap_entry as *const () as usize as u64
+        || read_sscratch() != 0
+        || read_sie() != 0
+        || read_sstatus() != 0
+        || unsafe { &*publication }
+            .exact_current_handles(&next)
+            .is_err()
+    {
+        formal_runtime_stop();
+    }
+    unsafe { formal_restore_leaf() }
+}
+
+/// Active WaitOne tail shared by PM permit and MM endpoint admission.  All authority, source,
+/// target and VM observations are prepared before WaitCore can publish Registering; after the
+/// first frame write this is a fail-stop-only sequence.
+#[cfg(target_arch = "riscv64")]
+unsafe fn commit_formal_active_wait(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    continuation: PreparedFormalTrapContinuation,
+    publication_token: PreparedFormalWaitSwitch,
+    address_space: crate::lifecycle::PreparedAddressSpaceSwitch,
+    wait: crate::wait::WaitId,
+) -> ! {
+    let source_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+    commit_formal_trap_block(source_frame, continuation);
+    unsafe { &mut *publication }.commit_formal_waiting(&publication_token, wait);
+    unsafe {
+        FormalRuntime::commit_formal_address_space_switch(runtime, address_space, |target_satp| {
+            let target_satp = target_satp.unwrap_or_else(|| formal_runtime_stop());
+            write_satp(target_satp as u64);
+            core::arch::asm!("sfence.vma", options(nostack));
+        });
+    }
+    let next = unsafe { &mut *publication }.commit_formal_wait_switch(publication_token);
+    if read_satp() != next.address_space_satp() as u64
+        || read_stvec() != formal_trap_entry as *const () as usize as u64
+        || read_sscratch() != 0
+        || read_sie() != 0
+        || read_sstatus() != 0
+        || unsafe { &*publication }
+            .exact_current_handles(&next)
+            .is_err()
+    {
+        formal_runtime_stop();
+    }
+    unsafe { formal_restore_leaf() }
+}
+
+/// Formal production dispatch for the current M1 slice. Every invocation re-derives the exact
+/// active-root execution and HandleTable, validates hardware state before and after the
+/// synchronous authority operation, commits one canonical reply, then returns only through
+/// `formal_restore_leaf`.
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_mm_capability(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    current_route: FormalCurrentRoute,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let mm_armed = matches!(current_route, FormalCurrentRoute::MmArmed);
+    if !mm_armed
+        && request.target == shared::system_boot::mm_system_memory_endpoint_handle()
+        && request.control.operation() == ENDPOINT_OPERATION_RECEIVE
+    {
+        return unsafe {
+            formal_handle_mm_capability_receive(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                continuation,
+                current_route,
+                request,
+            )
+        };
+    }
+    if !mm_armed
+        && request.control.operation() == REPLY_OPERATION_COMMIT
+        && request
+            .target
+            .decode()
+            .is_some_and(|parts| parts.kind == HandleType::Reply)
+    {
+        return unsafe {
+            formal_handle_mm_capability_reply(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                continuation,
+                current_route,
+                request,
+            )
+        };
+    }
+    unsafe {
+        formal_handle_mm_capability_basic(
+            runtime,
+            publication,
+            execution,
+            trapped_frame,
+            continuation,
+            current_route,
+            request,
+        )
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_mm_capability_basic(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    current_route: FormalCurrentRoute,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let pm_current = matches!(
+        current_route,
+        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm
+    );
+    let mm_current = matches!(
+        current_route,
+        FormalCurrentRoute::MmArmed | FormalCurrentRoute::MmActive
+    );
+    let mm_armed = matches!(current_route, FormalCurrentRoute::MmArmed);
+    let ordinary_current = matches!(
+        current_route,
+        FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly
+    );
+    let decoded: Result<_, KernelStatus> =
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request));
+    let result = match decoded {
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if mm_current
+                && request.target == shared::system_boot::mm_boot_memory_handoff_handle()
+                && request.control.operation()
+                    == shared::kernel_abi::BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE =>
+        {
+            let publication = unsafe { &*publication };
+            let table = publication
+                .exact_current_handles(execution)
+                .unwrap_or_else(|_| formal_runtime_stop());
+            unsafe {
+                FormalRuntime::dispatch_formal_mm_import_window_describe(
+                    runtime, execution, table, request,
+                )
+            }
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if mm_current
+                && request.target == shared::system_boot::mm_boot_clock_handle()
+                && request.control.operation() == shared::kernel_abi::CLOCK_OPERATION_NOW =>
+        {
+            let publication = unsafe { &*publication };
+            let table = publication
+                .exact_current_handles(execution)
+                .unwrap_or_else(|_| formal_runtime_stop());
+            unsafe {
+                FormalRuntime::dispatch_formal_mm_clock_now(runtime, execution, table, request)
+            }
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if mm_current
+                && request.target == shared::system_boot::mm_process_self_handle()
+                && request.control.operation()
+                    == shared::kernel_abi::PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER =>
+        {
+            let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+            match ProductionRuntimeAuthority::prepare_formal_snapshot_control_buffer_source(
+                lifecycle,
+                execution,
+                shared::system_boot::mm_process_self_handle(),
+                request,
+            ) {
+                Err(status) => formal_trap_failure(status),
+                Ok(source) => {
+                    let publication = unsafe { &mut *publication };
+                    let table = publication
+                        .exact_current_handles_mut(execution)
+                        .unwrap_or_else(|_| formal_runtime_stop());
+                    unsafe {
+                        FormalRuntime::dispatch_formal_snapshot_control_buffer(
+                            runtime, execution, table, request, source,
+                        )
+                    }
+                }
+            }
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if mm_current
+                && !mm_armed
+                && request.target == shared::system_boot::mm_memory_control_handle()
+                && request
+                    .target
+                    .decode()
+                    .is_some_and(|parts| parts.kind == HandleType::MemoryControl)
+                && matches!(
+                    request.control.operation(),
+                    shared::kernel_abi::MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT
+                        | shared::kernel_abi::MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT
+                ) =>
+        {
+            let now = match unsafe { FormalRuntime::formal_boot_now(runtime) } {
+                Ok(now) => now,
+                Err(status) => return_formal_reply(
+                    runtime,
+                    execution,
+                    trapped_frame,
+                    continuation,
+                    formal_trap_failure(status),
+                ),
+            };
+            let publication = unsafe { &*publication };
+            let table = publication
+                .exact_current_handles(execution)
+                .unwrap_or_else(|_| formal_runtime_stop());
+            let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+            match lifecycle.start_fact(execution.process()) {
+                Ok(fact)
+                    if fact.process == execution.process()
+                        && fact.context.process == execution.process()
+                        && fact.thread == execution.thread() =>
+                unsafe {
+                    ProductionRuntimeAuthority::dispatch_layout_memory_control(
+                        runtime, fact, table, request, now,
+                    )
+                },
+                Ok(_) => formal_trap_failure(KernelStatus::StalePermit),
+                Err(status) => formal_trap_failure(status),
+            }
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if mm_current
+                && !mm_armed
+                && request.target == shared::system_boot::mm_memory_control_handle()
+                && request
+                    .target
+                    .decode()
+                    .is_some_and(|parts| parts.kind == HandleType::MemoryControl)
+                && request.control.operation()
+                    == shared::kernel_abi::MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW =>
+        {
+            let now = match unsafe { FormalRuntime::formal_boot_now(runtime) } {
+                Ok(now) => now,
+                Err(status) => return_formal_reply(
+                    runtime,
+                    execution,
+                    trapped_frame,
+                    continuation,
+                    formal_trap_failure(status),
+                ),
+            };
+            let publication = unsafe { &*publication };
+            publication
+                .exact_current_handles(execution)
+                .unwrap_or_else(|_| formal_runtime_stop());
+            let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+            match lifecycle.start_fact(execution.process()) {
+                Ok(fact)
+                    if fact.process == execution.process()
+                        && fact.context.process == execution.process()
+                        && fact.thread == execution.thread() =>
+                unsafe {
+                    ProductionRuntimeAuthority::dispatch_dma_memory_control(
+                        runtime, fact, request, now,
+                    )
+                },
+                Ok(_) => formal_trap_failure(KernelStatus::StalePermit),
+                Err(status) => formal_trap_failure(status),
+            }
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if mm_current
+                && !mm_armed
+                && request.target == shared::system_boot::mm_memory_control_handle()
+                && request
+                    .target
+                    .decode()
+                    .is_some_and(|parts| parts.kind == HandleType::MemoryControl)
+                && request.control.operation()
+                    == shared::kernel_abi::MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW =>
+        {
+            let now = match unsafe { FormalRuntime::formal_boot_now(runtime) } {
+                Ok(now) => now,
+                Err(status) => return_formal_reply(
+                    runtime,
+                    execution,
+                    trapped_frame,
+                    continuation,
+                    formal_trap_failure(status),
+                ),
+            };
+            let publication = unsafe { &*publication };
+            publication
+                .exact_current_handles(execution)
+                .unwrap_or_else(|_| formal_runtime_stop());
+            let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+            match lifecycle.start_fact(execution.process()) {
+                Ok(fact)
+                    if fact.process == execution.process()
+                        && fact.context.process == execution.process()
+                        && fact.thread == execution.thread() =>
+                unsafe {
+                    ProductionRuntimeAuthority::dispatch_bulk_memory_control(
+                        runtime, fact, request, now,
+                    )
+                },
+                Ok(_) => formal_trap_failure(KernelStatus::StalePermit),
+                Err(status) => formal_trap_failure(status),
+            }
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if mm_current
+                && request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE
+                && request
+                    .target
+                    .decode()
+                    .is_some_and(|parts| parts.kind == HandleType::Buffer) =>
+        {
+            let publication = unsafe { &mut *publication };
+            let table = publication
+                .exact_current_handles_mut(execution)
+                .unwrap_or_else(|_| formal_runtime_stop());
+            unsafe {
+                FormalRuntime::dispatch_formal_buffer_close(runtime, execution, table, request)
+            }
+            .unwrap_or_else(formal_trap_failure)
+        }
+        _ => formal_trap_failure(KernelStatus::UnsupportedOperation),
+    };
+    return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_mm_receive_path(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    current_route: FormalCurrentRoute,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let pm_current = matches!(
+        current_route,
+        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm
+    );
+    let mm_current = matches!(
+        current_route,
+        FormalCurrentRoute::MmArmed | FormalCurrentRoute::MmActive
+    );
+    let mm_armed = matches!(current_route, FormalCurrentRoute::MmArmed);
+    let ordinary_current = matches!(
+        current_route,
+        FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly
+    );
+    let decoded: Result<_, KernelStatus> =
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request));
+    let result = match decoded {
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if mm_current
+                && !mm_armed
+                && request.target == shared::system_boot::mm_system_memory_endpoint_handle()
+                && request.control.operation() == ENDPOINT_OPERATION_RECEIVE =>
+        {
+            let prepared = match unsafe {
+                FormalRuntime::preflight_formal_active_mm_receive(runtime, execution, request)
+            } {
+                Ok(prepared) => prepared,
+                Err(status) => return_formal_reply(
+                    runtime,
+                    execution,
+                    trapped_frame,
+                    continuation,
+                    formal_trap_failure(status),
+                ),
+            };
+            let future = match unsafe { &*publication }
+                .preflight_formal_future_wake_batch(prepared.wait_preview())
+            {
+                Ok(future) => future,
+                Err(status) => {
+                    unsafe { FormalRuntime::abort_formal_active_mm_receive(runtime, prepared) };
+                    return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    );
+                }
+            };
+            let delivered = matches!(
+                prepared.outcome(),
+                crate::ipc_core::PreparedBoundedReceiveOutcome::Delivered { .. }
+            );
+            let permit = if delivered {
+                let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+                match lifecycle.prepare_current_user_range(
+                    prepared.local_va(),
+                    prepared.encoded_len(),
+                    crate::lifecycle::CurrentUserAccess::Write,
+                ) {
+                    Ok(permit) => Some(permit),
+                    Err(status) => {
+                        unsafe { FormalRuntime::abort_formal_active_mm_receive(runtime, prepared) };
+                        return_formal_reply(
+                            runtime,
+                            execution,
+                            trapped_frame,
+                            continuation,
+                            formal_trap_failure(status),
+                        );
+                    }
+                }
+            } else {
+                None
+            };
+            if let Some(permit) = permit.as_ref() {
+                if let Err(status) = prepared.validate_write_permit(execution, permit) {
+                    unsafe { FormalRuntime::abort_formal_active_mm_receive(runtime, prepared) };
+                    return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    );
+                }
+                if let Err(status) = write_formal_received_invocation_precommit(
+                    permit,
+                    prepared
+                        .encoded_envelope()
+                        .unwrap_or_else(|| formal_runtime_stop()),
+                ) {
+                    unsafe { FormalRuntime::abort_formal_active_mm_receive(runtime, prepared) };
+                    return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    );
+                }
+            }
+            let publication = unsafe { &mut *publication };
+            let table = match publication.exact_current_handles_mut(execution) {
+                Ok(table) => table,
+                Err(status) => {
+                    unsafe { FormalRuntime::abort_formal_active_mm_receive(runtime, prepared) };
+                    return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    );
+                }
+            };
+            if let Err(status) = unsafe {
+                FormalRuntime::revalidate_formal_active_mm_receive(
+                    runtime, execution, table, &prepared,
+                )
+            } {
+                unsafe { FormalRuntime::abort_formal_active_mm_receive(runtime, prepared) };
+                return_formal_reply(
+                    runtime,
+                    execution,
+                    trapped_frame,
+                    continuation,
+                    formal_trap_failure(status),
+                );
+            }
+            let committed = unsafe {
+                FormalRuntime::commit_formal_active_mm_receive(runtime, execution, table, prepared)
+            };
+            match committed {
+                crate::ipc_core::ReceiveResult::Delivered {
+                    reply,
+                    envelope_bytes,
+                    wakes,
+                    ..
+                } => {
+                    if wakes != *future.wakes() {
+                        formal_runtime_stop();
+                    }
+                    let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+                    publication.commit_formal_future_wake_batch(waits, future);
+                    crate::uaccess::copy_to_current_user_part(
+                        permit.as_ref().unwrap_or_else(|| formal_runtime_stop()),
+                        0,
+                        &RECEIVED_INVOCATION_ENVELOPE_REVISION.to_le_bytes(),
+                    )
+                    .unwrap_or_else(|_| formal_runtime_stop());
+                    return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        TrapResultWords {
+                            words: [
+                                KernelStatus::Success as u64,
+                                reply.raw(),
+                                envelope_bytes as u64,
+                                0,
+                            ],
+                        },
+                    )
+                }
+                crate::ipc_core::ReceiveResult::WouldBlock { wakes } => {
+                    if wakes != *future.wakes() {
+                        formal_runtime_stop();
+                    }
+                    let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+                    publication.commit_formal_future_wake_batch(waits, future);
+                    return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(KernelStatus::WouldBlock),
+                    )
+                }
+                crate::ipc_core::ReceiveResult::Failed { .. } => formal_runtime_stop(),
+            }
+        }
+        _ => formal_trap_failure(KernelStatus::UnsupportedOperation),
+    };
+    return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_mm_capability_receive(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    current_route: FormalCurrentRoute,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    unsafe {
+        formal_mm_receive_path(
+            runtime,
+            publication,
+            execution,
+            trapped_frame,
+            continuation,
+            current_route,
+            request,
+        )
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_mm_capability_reply(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    current_route: FormalCurrentRoute,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let pm_current = matches!(
+        current_route,
+        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm
+    );
+    let mm_current = matches!(
+        current_route,
+        FormalCurrentRoute::MmArmed | FormalCurrentRoute::MmActive
+    );
+    let mm_armed = matches!(current_route, FormalCurrentRoute::MmArmed);
+    let ordinary_current = matches!(
+        current_route,
+        FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly
+    );
+    let decoded: Result<_, KernelStatus> =
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request));
+    let result = match decoded {
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if mm_current
+                && !mm_armed
+                && request.control.operation() == REPLY_OPERATION_COMMIT
+                && request
+                    .target
+                    .decode()
+                    .is_some_and(|parts| parts.kind == HandleType::Reply) =>
+        {
+            let prepared = match unsafe {
+                FormalRuntime::preflight_formal_active_mm_reply(runtime, execution, request)
+            } {
+                Ok(prepared) => prepared,
+                Err(status) => return_formal_reply(
+                    runtime,
+                    execution,
+                    trapped_frame,
+                    continuation,
+                    formal_trap_failure(status),
+                ),
+            };
+            let future = match prepared.terminal_wait_preview() {
+                Some(preview) => match unsafe { &*publication }
+                    .preflight_formal_future_wake_batch(preview)
+                {
+                    Ok(future) => Some(future),
+                    Err(status) => {
+                        unsafe { FormalRuntime::abort_formal_active_mm_reply(runtime, prepared) };
+                        return_formal_reply(
+                            runtime,
+                            execution,
+                            trapped_frame,
+                            continuation,
+                            formal_trap_failure(status),
+                        );
+                    }
+                },
+                None => None,
+            };
+            {
+                if let Err(status) = unsafe {
+                    FormalRuntime::revalidate_formal_active_mm_reply(runtime, execution, &prepared)
+                } {
+                    unsafe { FormalRuntime::abort_formal_active_mm_reply(runtime, prepared) };
+                    return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    );
+                }
+            }
+            let commit = unsafe { FormalRuntime::commit_formal_active_mm_reply(runtime, prepared) };
+            let publication = unsafe { &mut *publication };
+            match future {
+                Some(future) => {
+                    if commit.wakes != *future.wakes() {
+                        formal_runtime_stop();
+                    }
+                    let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+                    publication.commit_formal_future_wake_batch(waits, future);
+                }
+                None => {
+                    if !commit.wakes.as_slice().is_empty() {
+                        formal_runtime_stop();
+                    }
+                }
+            }
+            return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                TrapResultWords {
+                    words: [commit.invocation_status as u64, 0, 0, 0],
+                },
+            )
+        }
+        _ => formal_trap_failure(KernelStatus::UnsupportedOperation),
+    };
+    return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_ordinary_capability(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    current_route: FormalCurrentRoute,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let pm_current = matches!(
+        current_route,
+        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm
+    );
+    let mm_current = matches!(
+        current_route,
+        FormalCurrentRoute::MmArmed | FormalCurrentRoute::MmActive
+    );
+    let mm_armed = matches!(current_route, FormalCurrentRoute::MmArmed);
+    let ordinary_current = matches!(
+        current_route,
+        FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly
+    );
+    let decoded: Result<_, KernelStatus> =
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request));
+    let result = match decoded {
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if ordinary_current
+                && request.control.operation()
+                    == shared::kernel_abi::PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER
+                && request
+                    .target
+                    .decode()
+                    .is_some_and(|parts| parts.kind == HandleType::Process) =>
+        {
+            let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+            let expected_target = match unsafe {
+                FormalRuntime::rebind_formal_current_driver_root(runtime, execution)
+            } {
+                Ok((_, _, expected_target, _)) => expected_target,
+                Err(status) => {
+                    return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    );
+                }
+            };
+            match ProductionRuntimeAuthority::prepare_formal_snapshot_control_buffer_source(
+                lifecycle,
+                execution,
+                expected_target,
+                request,
+            ) {
+                Err(status) => formal_trap_failure(status),
+                Ok(source) => {
+                    let publication = unsafe { &mut *publication };
+                    let table = publication
+                        .exact_current_handles_mut(execution)
+                        .unwrap_or_else(|_| formal_runtime_stop());
+                    unsafe {
+                        FormalRuntime::dispatch_formal_snapshot_control_buffer(
+                            runtime, execution, table, request, source,
+                        )
+                    }
+                }
+            }
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if ordinary_current
+                && matches!(
+                    request.control.operation(),
+                    shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
+                        | shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+                        | shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+                ) =>
+        {
+            let prepared = match unsafe {
+                FormalRuntime::preflight_formal_ordinary_mm_invoke_start(
+                    runtime, execution, request,
+                )
+            } {
+                Ok(prepared) => prepared,
+                Err(status) => return_formal_reply(
+                    runtime,
+                    execution,
+                    trapped_frame,
+                    continuation,
+                    formal_trap_failure(status),
+                ),
+            };
+            let future = match unsafe { &*publication }
+                .preflight_formal_future_wake_batch(prepared.wait_preview())
+            {
+                Ok(future) => future,
+                Err(status) => {
+                    unsafe {
+                        FormalRuntime::abort_formal_ordinary_mm_invoke_start(runtime, prepared)
+                    };
+                    return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    )
+                }
+            };
+            let started =
+                unsafe { FormalRuntime::commit_formal_ordinary_mm_invoke_start(runtime, prepared) };
+            if started.wakes != *future.wakes() {
+                formal_runtime_stop();
+            }
+            let current_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+            commit_formal_trap_reply(
+                current_frame,
+                continuation,
+                TrapResultWords {
+                    words: [KernelStatus::Success as u64, started.invocation.raw(), 0, 0],
+                },
+            );
+            let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+            unsafe { &mut *publication }.commit_formal_future_wake_batch(waits, future);
+            let after =
+                unsafe { FormalRuntime::validate_formal_current_execution(runtime, execution) }
+                    .unwrap_or_else(|_| formal_runtime_stop());
+            if after.process() != execution.process()
+                || after.thread() != execution.thread()
+                || after.address_space_satp() != execution.address_space_satp()
+                || after.frame() != execution.frame()
+                || after.kernel_stack_top() != execution.kernel_stack_top()
+                || !formal_trap_hardware_matches(&after, trapped_frame)
+                || unsafe { &*publication }
+                    .exact_current_handles(&after)
+                    .is_err()
+            {
+                formal_runtime_stop();
+            }
+            unsafe { formal_restore_leaf() }
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if ordinary_current
+                && request.control.operation()
+                    == shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT
+                && request
+                    .target
+                    .decode()
+                    .is_some_and(|parts| parts.kind == HandleType::Invocation) =>
+        {
+            let prepared = match unsafe {
+                FormalRuntime::preflight_formal_ordinary_invocation_take_result(
+                    runtime, execution, request,
+                )
+            } {
+                Ok(prepared) => prepared,
+                Err(status) => return_formal_reply(
+                    runtime,
+                    execution,
+                    trapped_frame,
+                    continuation,
+                    formal_trap_failure(status),
+                ),
+            };
+            let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+            let permit = match lifecycle.prepare_current_user_range(
+                prepared.local_va(),
+                prepared.encoded_len(),
+                crate::lifecycle::CurrentUserAccess::Write,
+            ) {
+                Ok(permit) => permit,
+                Err(status) => {
+                    unsafe {
+                        FormalRuntime::abort_formal_ordinary_invocation_take_result(
+                            runtime, prepared,
+                        )
+                    };
+                    return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    )
+                }
+            };
+            if let Err(status) = prepared.validate_write_permit(execution, &permit) {
+                unsafe {
+                    FormalRuntime::abort_formal_ordinary_invocation_take_result(runtime, prepared)
+                };
+                return_formal_reply(
+                    runtime,
+                    execution,
+                    trapped_frame,
+                    continuation,
+                    formal_trap_failure(status),
+                );
+            }
+            if let Err(status) =
+                write_formal_invocation_take_result_precommit(&permit, prepared.encoded())
+            {
+                unsafe {
+                    FormalRuntime::abort_formal_ordinary_invocation_take_result(runtime, prepared)
+                };
+                return_formal_reply(
+                    runtime,
+                    execution,
+                    trapped_frame,
+                    continuation,
+                    formal_trap_failure(status),
+                );
+            }
+            let publication = unsafe { &mut *publication };
+            let table = match publication.exact_current_handles_mut(execution) {
+                Ok(table) => table,
+                Err(status) => {
+                    unsafe {
+                        FormalRuntime::abort_formal_ordinary_invocation_take_result(
+                            runtime, prepared,
+                        )
+                    };
+                    return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    )
+                }
+            };
+            if let Err(status) = unsafe {
+                FormalRuntime::revalidate_formal_ordinary_invocation_take_result(
+                    runtime, execution, table, &prepared,
+                )
+            } {
+                unsafe {
+                    FormalRuntime::abort_formal_ordinary_invocation_take_result(runtime, prepared)
+                };
+                return_formal_reply(
+                    runtime,
+                    execution,
+                    trapped_frame,
+                    continuation,
+                    formal_trap_failure(status),
+                );
+            }
+            let (_encoded, encoded_len) = unsafe {
+                FormalRuntime::commit_formal_ordinary_invocation_take_result(
+                    runtime, execution, table, prepared,
+                )
+            };
+            crate::uaccess::copy_to_current_user_part(
+                &permit,
+                0,
+                &INVOCATION_RESULT_ENVELOPE_REVISION.to_le_bytes(),
+            )
+            .unwrap_or_else(|_| formal_runtime_stop());
+            return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                TrapResultWords {
+                    words: [KernelStatus::Success as u64, encoded_len as u64, 0, 0],
+                },
+            )
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if ordinary_current
+                && request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE
+                && request
+                    .target
+                    .decode()
+                    .is_some_and(|parts| parts.kind == HandleType::Invocation) =>
+        {
+            let prepared = match unsafe {
+                FormalRuntime::preflight_formal_ordinary_invocation_close(
+                    runtime, execution, request,
+                )
+            } {
+                Ok(prepared) => prepared,
+                Err(status) => return_formal_reply(
+                    runtime,
+                    execution,
+                    trapped_frame,
+                    continuation,
+                    formal_trap_failure(status),
+                ),
+            };
+            let publication = unsafe { &mut *publication };
+            let table = match publication.exact_current_handles_mut(execution) {
+                Ok(table) => table,
+                Err(status) => {
+                    unsafe {
+                        FormalRuntime::abort_formal_ordinary_invocation_close(runtime, prepared)
+                    };
+                    return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    )
+                }
+            };
+            if let Err(status) = unsafe {
+                FormalRuntime::revalidate_formal_ordinary_invocation_close(
+                    runtime, execution, table, &prepared,
+                )
+            } {
+                unsafe { FormalRuntime::abort_formal_ordinary_invocation_close(runtime, prepared) };
+                return_formal_reply(
+                    runtime,
+                    execution,
+                    trapped_frame,
+                    continuation,
+                    formal_trap_failure(status),
+                );
+            }
+            unsafe {
+                FormalRuntime::commit_formal_ordinary_invocation_close(
+                    runtime, execution, table, prepared,
+                )
+            };
+            return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                TrapResultWords {
+                    words: [KernelStatus::Success as u64, 0, 0, 0],
+                },
+            )
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if ordinary_current
+                && request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE
+                && request
+                    .target
+                    .decode()
+                    .is_some_and(|parts| parts.kind == HandleType::Buffer) =>
+        {
+            match unsafe { FormalRuntime::rebind_formal_current_driver_root(runtime, execution) } {
+                Ok(_) => {
+                    let publication = unsafe { &mut *publication };
+                    let table = publication
+                        .exact_current_handles_mut(execution)
+                        .unwrap_or_else(|_| formal_runtime_stop());
+                    unsafe {
+                        FormalRuntime::dispatch_formal_buffer_close(
+                            runtime, execution, table, request,
+                        )
+                    }
+                    .unwrap_or_else(formal_trap_failure)
+                }
+                Err(status) => formal_trap_failure(status),
+            }
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if ordinary_current
+                && request.control.operation() == shared::kernel_abi::CLOCK_OPERATION_NOW =>
+        {
+            let publication = unsafe { &*publication };
+            let table = publication
+                .exact_current_handles(execution)
+                .unwrap_or_else(|_| formal_runtime_stop());
+            unsafe {
+                FormalRuntime::dispatch_formal_ordinary_clock_now(
+                    runtime, execution, table, request,
+                )
+            }
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if ordinary_current
+                && request.control.operation()
+                    == shared::kernel_abi::PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT =>
+        {
+            let publication = unsafe { &*publication };
+            let table = publication
+                .exact_current_handles(execution)
+                .unwrap_or_else(|_| formal_runtime_stop());
+            unsafe {
+                FormalRuntime::dispatch_formal_ordinary_describe_boot_context(
+                    runtime, execution, table, request,
+                )
+            }
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if ordinary_current
+                && request
+                    .target
+                    .decode()
+                    .is_some_and(|parts| parts.kind == HandleType::Device) =>
+        {
+            let publication = unsafe { &*publication };
+            let table = publication
+                .exact_current_handles(execution)
+                .unwrap_or_else(|_| formal_runtime_stop());
+            unsafe {
+                FormalRuntime::dispatch_formal_driver_device_request(
+                    runtime, execution, table, request,
+                )
+            }
+        }
+        _ => formal_trap_failure(KernelStatus::UnsupportedOperation),
+    };
+    return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_pm_capability(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    current_route: FormalCurrentRoute,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let pm_current = matches!(
+        current_route,
+        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm
+    );
+    let mm_current = matches!(
+        current_route,
+        FormalCurrentRoute::MmArmed | FormalCurrentRoute::MmActive
+    );
+    let mm_armed = matches!(current_route, FormalCurrentRoute::MmArmed);
+    let ordinary_current = matches!(
+        current_route,
+        FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly
+    );
+    let decoded: Result<_, KernelStatus> =
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request));
+    let result = match decoded {
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if pm_current
+                && request.target == shared::system_boot::pm_boot_clock_handle()
+                && request.control.operation() == shared::kernel_abi::CLOCK_OPERATION_NOW =>
+        {
+            let publication = unsafe { &*publication };
+            let table = publication
+                .exact_current_handles(execution)
+                .unwrap_or_else(|_| formal_runtime_stop());
+            unsafe { FormalRuntime::dispatch_formal_clock_now(runtime, execution, table, request) }
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if pm_current
+                && request.control.operation()
+                    == shared::kernel_abi::START_PERMIT_OPERATION_COMMIT
+                && request
+                    .target
+                    .decode()
+                    .is_some_and(|parts| parts.kind == HandleType::StartPermit) =>
+        {
+            match unsafe {
+                FormalRuntime::dispatch_formal_start_commit(runtime, execution, request)
+            } {
+                Ok(result) => result,
+                Err(status) => {
+                    if let Ok((after, termination)) =
+                        unsafe { FormalRuntime::validate_formal_mm_start_failed_pm_trap(runtime) }
+                    {
+                        let reply_status =
+                            crate::production_runtime::formal_mm_start_failure_status(termination)
+                                .unwrap_or_else(|_| formal_runtime_stop());
+                        return_formal_mm_start_failure_reply(
+                            execution,
+                            after,
+                            trapped_frame,
+                            continuation,
+                            formal_trap_failure(reply_status),
+                        );
+                    }
+                    formal_trap_failure(status)
+                }
+            }
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if pm_current
+                && request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE
+                && request
+                    .target
+                    .decode()
+                    .is_some_and(|parts| parts.kind == HandleType::StartPermit) =>
+        {
+            unsafe { FormalRuntime::dispatch_formal_permit_close(runtime, execution, request) }
+                .unwrap_or_else(formal_trap_failure)
+        }
+        _ => formal_trap_failure(KernelStatus::UnsupportedOperation),
+    };
+    return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_wait(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    current_route: FormalCurrentRoute,
+    request: shared::kernel_abi::WaitControlRequest,
+) -> ! {
+    let pm_current = matches!(
+        current_route,
+        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm
+    );
+    let mm_current = matches!(
+        current_route,
+        FormalCurrentRoute::MmArmed | FormalCurrentRoute::MmActive
+    );
+    let mm_armed = matches!(current_route, FormalCurrentRoute::MmArmed);
+    let ordinary_current = matches!(
+        current_route,
+        FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly
+    );
+    let decoded: Result<_, KernelStatus> = Ok(
+        shared::kernel_abi::DecodedKernelRequest::WaitControl(request),
+    );
+    let result = match decoded {
+        Ok(shared::kernel_abi::DecodedKernelRequest::WaitControl(request)) => {
+            let active_sleep = matches!(
+                request.arguments,
+                shared::kernel_abi::WaitArguments::Many {
+                    spec_count: 0,
+                    spec_buffer,
+                } if request.control.operation() == shared::kernel_abi::WaitOperation::WaitMany
+                    && request.control.spec_count() == 0
+                    && spec_buffer == shared::kernel_abi::RawHandle::INVALID
+            );
+            if active_sleep {
+                let target = match unsafe { &*publication }.preflight_formal_next_ready_target() {
+                    Ok(target) => Some(target),
+                    Err(KernelStatus::WouldBlock) => None,
+                    Err(status) => return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    ),
+                };
+                let scheduler_target = target.as_ref().map(|target| {
+                    (
+                        target.process(),
+                        target.thread(),
+                        target.address_space_satp(),
+                    )
+                });
+                let resumable_plan = if target.is_none() {
+                    Some(
+                        match unsafe { &*publication }
+                            .preflight_formal_resumable_deschedule(execution)
+                        {
+                            Ok(plan) => plan,
+                            Err(status) => return_formal_reply(
+                                runtime,
+                                execution,
+                                trapped_frame,
+                                continuation,
+                                formal_trap_failure(status),
+                            ),
+                        },
+                    )
+                } else {
+                    None
+                };
+                let prepared = match unsafe {
+                    FormalRuntime::preflight_formal_active_sleep(
+                        runtime,
+                        execution,
+                        request,
+                        scheduler_target,
+                    )
+                } {
+                    Ok(prepared) => prepared,
+                    Err(status) => return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    ),
+                };
+                let prepared_target_start = prepared.target_start();
+                let publication_plan = match (&target, prepared_target_start) {
+                    (Some(target), Some(target_start)) => Some(
+                        match unsafe { &*publication }.preflight_formal_active_wait_switch(
+                            execution,
+                            target,
+                            target_start,
+                            target.address_space_satp(),
+                        ) {
+                            Ok(plan) => plan,
+                            Err(status) => return_formal_reply(
+                                runtime,
+                                execution,
+                                trapped_frame,
+                                continuation,
+                                formal_trap_failure(status),
+                            ),
+                        },
+                    ),
+                    (None, _) => None,
+                    (Some(_), None) => return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(KernelStatus::StalePermit),
+                    ),
+                };
+                let commit =
+                    match unsafe { FormalRuntime::commit_formal_block_wait(runtime, prepared) } {
+                        Err(status) => return_formal_reply(
+                            runtime,
+                            execution,
+                            trapped_frame,
+                            continuation,
+                            formal_trap_failure(status),
+                        ),
+                        Ok(commit) => commit,
+                    };
+                match (publication_plan, commit) {
+                    (None, crate::production_runtime::FormalBootWaitCommit::Immediate(result)) => {
+                        return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+                    }
+                    (
+                        None,
+                        crate::production_runtime::FormalBootWaitCommit::Waiting {
+                            wait,
+                            address_space: Some(address_space),
+                            target_start: None,
+                        },
+                    ) => {
+                        let publication_plan =
+                            resumable_plan.unwrap_or_else(|| formal_runtime_stop());
+                        let current_frame =
+                            unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+                        commit_formal_trap_block(current_frame, continuation);
+                        unsafe {
+                            commit_formal_resumable_wait_deschedule(
+                                runtime,
+                                publication,
+                                publication_plan,
+                                address_space,
+                                wait,
+                            )
+                        }
+                    }
+                    (None, crate::production_runtime::FormalBootWaitCommit::Waiting { .. }) => {
+                        formal_runtime_stop()
+                    }
+                    (Some(publication_plan), commit) => match commit {
+                        crate::production_runtime::FormalBootWaitCommit::Immediate(result) => {
+                            return_formal_reply(
+                                runtime,
+                                execution,
+                                trapped_frame,
+                                continuation,
+                                result,
+                            )
+                        }
+                        crate::production_runtime::FormalBootWaitCommit::Waiting {
+                            wait,
+                            address_space,
+                            target_start: committed_target,
+                        } => {
+                            let address_space =
+                                address_space.unwrap_or_else(|| formal_runtime_stop());
+                            assert_eq!(committed_target, prepared_target_start);
+                            unsafe {
+                                commit_formal_active_wait(
+                                    runtime,
+                                    publication,
+                                    execution,
+                                    continuation,
+                                    publication_plan,
+                                    address_space,
+                                    wait,
+                                )
+                            }
+                        }
+                    },
+                }
+            }
+            let mm_wait = matches!(
+                request.arguments,
+                shared::kernel_abi::WaitArguments::One { target, .. }
+                    if Some(target)
+                        == shared::system_boot::pm_child_start_permit(
+                            shared::system_boot::C3_MM_ROOT_INDEX,
+                        )
+            );
+            if pm_current && mm_wait {
+                let result = unsafe {
+                    FormalRuntime::dispatch_formal_mm_permit_wait(runtime, execution, request)
+                }
+                .unwrap_or_else(formal_trap_failure);
+                return_formal_reply(runtime, execution, trapped_frame, continuation, result);
+            }
+            if ordinary_current {
+                let ordinary_wait_kind = match request.arguments {
+                    shared::kernel_abi::WaitArguments::One { target, .. } => {
+                        match target.decode() {
+                            Some(parts) => parts.kind,
+                            None => return_formal_reply(
+                                runtime,
+                                execution,
+                                trapped_frame,
+                                continuation,
+                                formal_trap_failure(KernelStatus::InvalidHandle),
+                            ),
+                        }
+                    }
+                    _ => return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(KernelStatus::InvalidDescriptor),
+                    ),
+                };
+                if !matches!(
+                    ordinary_wait_kind,
+                    HandleType::Invocation | HandleType::Device
+                ) {
+                    return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(KernelStatus::UnsupportedOperation),
+                    );
+                }
+                if ordinary_wait_kind == HandleType::Device {
+                    let now = match unsafe { FormalRuntime::formal_boot_now(runtime) } {
+                        Ok(now) => now,
+                        Err(status) => return_formal_reply(
+                            runtime,
+                            execution,
+                            trapped_frame,
+                            continuation,
+                            formal_trap_failure(status),
+                        ),
+                    };
+                    if let Err(status) =
+                        crate::production_runtime::validate_formal_ordinary_device_wait_deadline(
+                            now, request,
+                        )
+                    {
+                        return_formal_reply(
+                            runtime,
+                            execution,
+                            trapped_frame,
+                            continuation,
+                            formal_trap_failure(status),
+                        );
+                    }
+                }
+                let target = match unsafe { &*publication }.preflight_formal_next_ready_target() {
+                    Ok(target) => Some(target),
+                    Err(KernelStatus::WouldBlock) => None,
+                    Err(status) => return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    ),
+                };
+                let scheduler_target = target.as_ref().map(|target| {
+                    (
+                        target.process(),
+                        target.thread(),
+                        target.address_space_satp(),
+                    )
+                });
+                let resumable_plan = if target.is_none() {
+                    Some(
+                        match unsafe { &*publication }
+                            .preflight_formal_resumable_deschedule(execution)
+                        {
+                            Ok(plan) => plan,
+                            Err(status) => return_formal_reply(
+                                runtime,
+                                execution,
+                                trapped_frame,
+                                continuation,
+                                formal_trap_failure(status),
+                            ),
+                        },
+                    )
+                } else {
+                    None
+                };
+                let prepare_publication =
+                    |prepared_target_start| match (&target, prepared_target_start) {
+                        (Some(target), Some(target_start)) => unsafe { &*publication }
+                            .preflight_formal_active_wait_switch(
+                                execution,
+                                target,
+                                target_start,
+                                target.address_space_satp(),
+                            )
+                            .map(Some),
+                        (None, _) => Ok(None),
+                        (Some(_), None) => Err(KernelStatus::StalePermit),
+                    };
+                let (prepared_target_start, publication_plan, commit) = match ordinary_wait_kind {
+                    HandleType::Invocation => {
+                        let prepared = match unsafe {
+                            FormalRuntime::preflight_formal_ordinary_invocation_wait(
+                                runtime,
+                                execution,
+                                request,
+                                scheduler_target,
+                            )
+                        } {
+                            Ok(prepared) => prepared,
+                            Err(status) => return_formal_reply(
+                                runtime,
+                                execution,
+                                trapped_frame,
+                                continuation,
+                                formal_trap_failure(status),
+                            ),
+                        };
+                        let prepared_target_start = prepared.target_start();
+                        let publication_plan = match prepare_publication(prepared_target_start) {
+                            Ok(plan) => plan,
+                            Err(status) => return_formal_reply(
+                                runtime,
+                                execution,
+                                trapped_frame,
+                                continuation,
+                                formal_trap_failure(status),
+                            ),
+                        };
+                        let commit = match unsafe {
+                            FormalRuntime::commit_formal_ordinary_invocation_wait(runtime, prepared)
+                        } {
+                            Ok(commit) => commit,
+                            Err(status) => return_formal_reply(
+                                runtime,
+                                execution,
+                                trapped_frame,
+                                continuation,
+                                formal_trap_failure(status),
+                            ),
+                        };
+                        (prepared_target_start, publication_plan, commit)
+                    }
+                    HandleType::Device => {
+                        let prepared = match unsafe {
+                            FormalRuntime::preflight_formal_ordinary_device_wait(
+                                runtime,
+                                execution,
+                                request,
+                                scheduler_target,
+                            )
+                        } {
+                            Ok(prepared) => prepared,
+                            Err(status) => return_formal_reply(
+                                runtime,
+                                execution,
+                                trapped_frame,
+                                continuation,
+                                formal_trap_failure(status),
+                            ),
+                        };
+                        let prepared_target_start = prepared.target_start();
+                        let publication_plan = match prepare_publication(prepared_target_start) {
+                            Ok(plan) => plan,
+                            Err(status) => return_formal_reply(
+                                runtime,
+                                execution,
+                                trapped_frame,
+                                continuation,
+                                formal_trap_failure(status),
+                            ),
+                        };
+                        let commit = match unsafe {
+                            FormalRuntime::commit_formal_ordinary_device_wait(runtime, prepared)
+                        } {
+                            Ok(commit) => commit,
+                            Err(status) => return_formal_reply(
+                                runtime,
+                                execution,
+                                trapped_frame,
+                                continuation,
+                                formal_trap_failure(status),
+                            ),
+                        };
+                        (prepared_target_start, publication_plan, commit)
+                    }
+                    _ => formal_runtime_stop(),
+                };
+                match (publication_plan, commit) {
+                    (
+                        None,
+                        crate::production_runtime::FormalOrdinaryWaitCommit::Immediate(result),
+                    ) => {
+                        return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+                    }
+                    (
+                        None,
+                        crate::production_runtime::FormalOrdinaryWaitCommit::Waiting {
+                            wait,
+                            address_space: Some(address_space),
+                            target_start: None,
+                        },
+                    ) => {
+                        let publication_plan =
+                            resumable_plan.unwrap_or_else(|| formal_runtime_stop());
+                        let current_frame =
+                            unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+                        commit_formal_trap_block(current_frame, continuation);
+                        unsafe {
+                            commit_formal_resumable_wait_deschedule(
+                                runtime,
+                                publication,
+                                publication_plan,
+                                address_space,
+                                wait,
+                            )
+                        }
+                    }
+                    (None, crate::production_runtime::FormalOrdinaryWaitCommit::Waiting { .. }) => {
+                        formal_runtime_stop()
+                    }
+                    (Some(publication_plan), commit) => match commit {
+                        crate::production_runtime::FormalOrdinaryWaitCommit::Immediate(result) => {
+                            return_formal_reply(
+                                runtime,
+                                execution,
+                                trapped_frame,
+                                continuation,
+                                result,
+                            )
+                        }
+                        crate::production_runtime::FormalOrdinaryWaitCommit::Waiting {
+                            wait,
+                            address_space,
+                            target_start: Some(committed_target),
+                        } => {
+                            if Some(committed_target) != prepared_target_start {
+                                formal_runtime_stop();
+                            }
+                            unsafe {
+                                commit_formal_active_wait(
+                                    runtime,
+                                    publication,
+                                    execution,
+                                    continuation,
+                                    publication_plan,
+                                    address_space.unwrap_or_else(|| formal_runtime_stop()),
+                                    wait,
+                                )
+                            }
+                        }
+                        crate::production_runtime::FormalOrdinaryWaitCommit::Waiting {
+                            target_start: None,
+                            ..
+                        } => formal_runtime_stop(),
+                    },
+                }
+            }
+            if mm_current && mm_armed {
+                let publication_plan = match unsafe { &*publication }
+                    .preflight_formal_resumable_deschedule(execution)
+                {
+                    Ok(plan) => plan,
+                    Err(status) => return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    ),
+                };
+                let prepared = match unsafe {
+                    FormalRuntime::preflight_formal_mm_wait(runtime, execution, request)
+                } {
+                    Ok(prepared) => prepared,
+                    Err(status) => return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    ),
+                };
+                match unsafe { FormalRuntime::commit_formal_mm_wait(runtime, prepared) } {
+                    Err(status) => return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    ),
+                    Ok(crate::production_runtime::FormalMmWaitCommit::Immediate(result)) => {
+                        return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+                    }
+                    Ok(crate::production_runtime::FormalMmWaitCommit::Waiting {
+                        wait,
+                        address_space,
+                        deadline: _,
+                        target_start: _,
+                    }) => {
+                        let mm_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+                        commit_formal_trap_block(mm_frame, continuation);
+                        unsafe {
+                            commit_formal_resumable_wait_deschedule(
+                                runtime,
+                                publication,
+                                publication_plan,
+                                address_space.unwrap_or_else(|| formal_runtime_stop()),
+                                wait,
+                            )
+                        }
+                    }
+                }
+            }
+            if mm_current && !mm_armed {
+                let target = match unsafe { &*publication }.preflight_formal_next_ready_target() {
+                    Ok(target) => Some(target),
+                    Err(KernelStatus::WouldBlock) => None,
+                    Err(status) => return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    ),
+                };
+                let scheduler_target = target.as_ref().map(|target| {
+                    (
+                        target.process(),
+                        target.thread(),
+                        target.address_space_satp(),
+                    )
+                });
+                // Prepare the current->kernel-idle publication/AS edge before WaitCore can
+                // enter Registering when no other Ready target exists.
+                let resumable_plan = if target.is_none() {
+                    Some(
+                        match unsafe { &*publication }
+                            .preflight_formal_resumable_deschedule(execution)
+                        {
+                            Ok(plan) => plan,
+                            Err(status) => return_formal_reply(
+                                runtime,
+                                execution,
+                                trapped_frame,
+                                continuation,
+                                formal_trap_failure(status),
+                            ),
+                        },
+                    )
+                } else {
+                    None
+                };
+                let prepared = match unsafe {
+                    FormalRuntime::preflight_formal_active_mm_wait(
+                        runtime,
+                        execution,
+                        request,
+                        scheduler_target,
+                    )
+                } {
+                    Ok(prepared) => prepared,
+                    Err(status) => return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    ),
+                };
+                let prepared_target_start = prepared.target_start();
+                let publication_plan = match (&target, prepared_target_start) {
+                    (Some(target), Some(target_start)) => Some(
+                        match unsafe { &*publication }.preflight_formal_active_wait_switch(
+                            execution,
+                            target,
+                            target_start,
+                            target.address_space_satp(),
+                        ) {
+                            Ok(plan) => plan,
+                            Err(status) => return_formal_reply(
+                                runtime,
+                                execution,
+                                trapped_frame,
+                                continuation,
+                                formal_trap_failure(status),
+                            ),
+                        },
+                    ),
+                    (None, _) => None,
+                    (Some(_), None) => return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(KernelStatus::StalePermit),
+                    ),
+                };
+                let commit = match unsafe {
+                    FormalRuntime::commit_formal_mm_wait(runtime, prepared)
+                } {
+                    Err(status) => return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    ),
+                    Ok(crate::production_runtime::FormalMmWaitCommit::Immediate(result)) => {
+                        return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+                    }
+                    Ok(commit) => commit,
+                };
+                match (publication_plan, commit) {
+                    (None, crate::production_runtime::FormalMmWaitCommit::Immediate(result)) => {
+                        return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+                    }
+                    (
+                        None,
+                        crate::production_runtime::FormalMmWaitCommit::Waiting {
+                            wait,
+                            address_space: Some(address_space),
+                            deadline: _,
+                            target_start: None,
+                        },
+                    ) => {
+                        let publication_plan =
+                            resumable_plan.unwrap_or_else(|| formal_runtime_stop());
+                        let mm_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+                        commit_formal_trap_block(mm_frame, continuation);
+                        unsafe {
+                            commit_formal_resumable_wait_deschedule(
+                                runtime,
+                                publication,
+                                publication_plan,
+                                address_space,
+                                wait,
+                            )
+                        }
+                    }
+                    (None, crate::production_runtime::FormalMmWaitCommit::Waiting { .. }) => {
+                        formal_runtime_stop()
+                    }
+                    (Some(publication_plan), commit) => match commit {
+                        crate::production_runtime::FormalMmWaitCommit::Immediate(result) => {
+                            return_formal_reply(
+                                runtime,
+                                execution,
+                                trapped_frame,
+                                continuation,
+                                result,
+                            )
+                        }
+                        crate::production_runtime::FormalMmWaitCommit::Waiting {
+                            wait,
+                            address_space,
+                            deadline: _,
+                            target_start: Some(committed_target),
+                        } => {
+                            if Some(committed_target) != prepared_target_start {
+                                formal_runtime_stop();
+                            }
+                            unsafe {
+                                commit_formal_active_wait(
+                                    runtime,
+                                    publication,
+                                    execution,
+                                    continuation,
+                                    publication_plan,
+                                    address_space.unwrap_or_else(|| formal_runtime_stop()),
+                                    wait,
+                                )
+                            }
+                        }
+                        crate::production_runtime::FormalMmWaitCommit::Waiting {
+                            target_start: None,
+                            ..
+                        } => formal_runtime_stop(),
+                    },
+                }
+            }
+            if !pm_current {
+                formal_trap_failure(KernelStatus::UnsupportedOperation)
+            } else {
+                let post_mm = !mm_wait
+                    && unsafe { FormalRuntime::formal_current_pm_is_post_mm(runtime) }
+                        .unwrap_or_else(|_| formal_runtime_stop());
+                if post_mm {
+                    let target = match unsafe { &*publication }.preflight_formal_next_ready_target()
+                    {
+                        Ok(target) => Some(target),
+                        Err(KernelStatus::WouldBlock) => None,
+                        Err(status) => return_formal_reply(
+                            runtime,
+                            execution,
+                            trapped_frame,
+                            continuation,
+                            formal_trap_failure(status),
+                        ),
+                    };
+                    let scheduler_target = target.as_ref().map(|target| {
+                        (
+                            target.process(),
+                            target.thread(),
+                            target.address_space_satp(),
+                        )
+                    });
+                    // Active PM may also have no Ready target.  Reserve the same resumable
+                    // current->idle publication edge before WaitCore enters Registering.
+                    let resumable_plan = if target.is_none() {
+                        Some(
+                            match unsafe { &*publication }
+                                .preflight_formal_resumable_deschedule(execution)
+                            {
+                                Ok(plan) => plan,
+                                Err(status) => return_formal_reply(
+                                    runtime,
+                                    execution,
+                                    trapped_frame,
+                                    continuation,
+                                    formal_trap_failure(status),
+                                ),
+                            },
+                        )
+                    } else {
+                        None
+                    };
+                    let prepared = match unsafe {
+                        FormalRuntime::preflight_formal_active_pm_wait(
+                            runtime,
+                            execution,
+                            request,
+                            scheduler_target,
+                        )
+                    } {
+                        Ok(prepared) => prepared,
+                        Err(status) => return_formal_reply(
+                            runtime,
+                            execution,
+                            trapped_frame,
+                            continuation,
+                            formal_trap_failure(status),
+                        ),
+                    };
+                    let prepared_target_start = prepared.target_start();
+                    let publication_plan = match (&target, prepared_target_start) {
+                        (Some(target), Some(target_start)) => Some(
+                            match unsafe { &*publication }.preflight_formal_active_wait_switch(
+                                execution,
+                                target,
+                                target_start,
+                                target.address_space_satp(),
+                            ) {
+                                Ok(plan) => plan,
+                                Err(status) => return_formal_reply(
+                                    runtime,
+                                    execution,
+                                    trapped_frame,
+                                    continuation,
+                                    formal_trap_failure(status),
+                                ),
+                            },
+                        ),
+                        (None, _) => None,
+                        (Some(_), None) => return_formal_reply(
+                            runtime,
+                            execution,
+                            trapped_frame,
+                            continuation,
+                            formal_trap_failure(KernelStatus::StalePermit),
+                        ),
+                    };
+                    let commit =
+                        match unsafe { FormalRuntime::commit_formal_block_wait(runtime, prepared) }
+                        {
+                            Err(status) => return_formal_reply(
+                                runtime,
+                                execution,
+                                trapped_frame,
+                                continuation,
+                                formal_trap_failure(status),
+                            ),
+                            Ok(commit) => commit,
+                        };
+                    match (publication_plan, commit) {
+                        (
+                            None,
+                            crate::production_runtime::FormalBootWaitCommit::Immediate(result),
+                        ) => return_formal_reply(
+                            runtime,
+                            execution,
+                            trapped_frame,
+                            continuation,
+                            result,
+                        ),
+                        (
+                            None,
+                            crate::production_runtime::FormalBootWaitCommit::Waiting {
+                                wait,
+                                address_space: Some(address_space),
+                                target_start: None,
+                            },
+                        ) => {
+                            let publication_plan =
+                                resumable_plan.unwrap_or_else(|| formal_runtime_stop());
+                            let pm_frame =
+                                unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+                            commit_formal_trap_block(pm_frame, continuation);
+                            unsafe {
+                                commit_formal_resumable_wait_deschedule(
+                                    runtime,
+                                    publication,
+                                    publication_plan,
+                                    address_space,
+                                    wait,
+                                )
+                            }
+                        }
+                        (None, crate::production_runtime::FormalBootWaitCommit::Waiting { .. }) => {
+                            formal_runtime_stop()
+                        }
+                        (Some(publication_plan), commit) => match commit {
+                            crate::production_runtime::FormalBootWaitCommit::Immediate(result) => {
+                                return_formal_reply(
+                                    runtime,
+                                    execution,
+                                    trapped_frame,
+                                    continuation,
+                                    result,
+                                )
+                            }
+                            crate::production_runtime::FormalBootWaitCommit::Waiting {
+                                wait,
+                                address_space,
+                                target_start: committed_target,
+                            } => {
+                                let address_space =
+                                    address_space.unwrap_or_else(|| formal_runtime_stop());
+                                assert_eq!(committed_target, prepared_target_start);
+                                unsafe {
+                                    commit_formal_active_wait(
+                                        runtime,
+                                        publication,
+                                        execution,
+                                        continuation,
+                                        publication_plan,
+                                        address_space,
+                                        wait,
+                                    )
+                                }
+                            }
+                        },
+                    }
+                }
+                let prepared = unsafe {
+                    FormalRuntime::preflight_formal_block_wait_switch(runtime, execution, request)
+                };
+                let prepared = match prepared {
+                    Ok(prepared) => prepared,
+                    Err(status) => return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    ),
+                };
+                let prepared_target_start = prepared
+                    .target_start()
+                    .unwrap_or_else(|| formal_runtime_stop());
+                let publication_plan = unsafe { &*publication }.preflight_formal_wait_switch(
+                    execution,
+                    prepared_target_start,
+                    prepared.target_satp(),
+                );
+                let publication_plan = match publication_plan {
+                    Ok(plan) => plan,
+                    Err(status) => return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    ),
+                };
+                match unsafe { FormalRuntime::commit_formal_block_wait(runtime, prepared) } {
+                    Ok(crate::production_runtime::FormalBootWaitCommit::Immediate(result)) => {
+                        result
+                    }
+                    Err(status) => formal_trap_failure(status),
+                    Ok(crate::production_runtime::FormalBootWaitCommit::Waiting {
+                        wait,
+                        address_space: Some(address_space),
+                        target_start: Some(target_start),
+                    }) => {
+                        assert_eq!(target_start, publication_plan.target_start());
+                        let pm_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+                        commit_formal_trap_block(pm_frame, continuation);
+                        let publication = unsafe { &mut *publication };
+                        publication.commit_formal_waiting(&publication_plan, wait);
+                        unsafe {
+                            FormalRuntime::commit_formal_address_space_switch(
+                                runtime,
+                                address_space,
+                                |target_satp| {
+                                    let target_satp =
+                                        target_satp.unwrap_or_else(|| formal_runtime_stop());
+                                    write_satp(target_satp as u64);
+                                    core::arch::asm!("sfence.vma", options(nostack));
+                                },
+                            )
+                        };
+                        let next = publication.commit_formal_wait_switch(publication_plan);
+                        if read_satp() != next.address_space_satp() as u64
+                            || read_stvec() != formal_trap_entry as *const () as usize as u64
+                            || read_sscratch() != 0
+                            || read_sie() != 0
+                            || read_sstatus() != 0
+                            || publication.exact_current_handles(&next).is_err()
+                        {
+                            formal_runtime_stop();
+                        }
+                        unsafe { formal_restore_leaf() }
+                    }
+                    Ok(crate::production_runtime::FormalBootWaitCommit::Waiting { .. }) => {
+                        formal_runtime_stop()
+                    }
+                }
+            }
+        }
+        _ => formal_trap_failure(KernelStatus::UnsupportedOperation),
+    };
+    return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_boot_root_ready(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    current_route: FormalCurrentRoute,
+    ready_contract_digest: [u8; 32],
+) -> ! {
+    let pm_current = matches!(
+        current_route,
+        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm
+    );
+    let mm_current = matches!(
+        current_route,
+        FormalCurrentRoute::MmArmed | FormalCurrentRoute::MmActive
+    );
+    let mm_armed = matches!(current_route, FormalCurrentRoute::MmArmed);
+    let ordinary_current = matches!(
+        current_route,
+        FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly
+    );
+    let decoded: Result<_, KernelStatus> =
+        Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+            shared::kernel_abi::CurrentExecutionRequest::BootRootReady {
+                ready_contract_digest,
+            },
+        ));
+    let result = match decoded {
+        Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+            shared::kernel_abi::CurrentExecutionRequest::BootRootReady {
+                ready_contract_digest,
+            },
+        )) if ordinary_current => {
+            let prepared = unsafe {
+                FormalRuntime::preflight_formal_ordinary_boot_root_ready(
+                    runtime,
+                    execution,
+                    ready_contract_digest,
+                )
+            }
+            .unwrap_or_else(|status| {
+                return_formal_reply(
+                    runtime,
+                    execution,
+                    trapped_frame,
+                    continuation,
+                    formal_trap_failure(status),
+                )
+            });
+            let future = unsafe { &*publication }
+                .preflight_formal_future_wake_batch(prepared.wait_preview())
+                .unwrap_or_else(|status| {
+                    return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    )
+                });
+            let (_health, wakes) =
+                unsafe { FormalRuntime::commit_formal_ordinary_boot_root_ready(runtime, prepared) }
+                    .into_parts();
+            if wakes != *future.wakes() {
+                formal_runtime_stop();
+            }
+            let current_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+            commit_formal_trap_reply(
+                current_frame,
+                continuation,
+                formal_trap_failure(KernelStatus::Success),
+            );
+            let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+            unsafe { &mut *publication }.commit_formal_future_wake_batch(waits, future);
+            unsafe { formal_restore_leaf() }
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+            shared::kernel_abi::CurrentExecutionRequest::BootRootReady {
+                ready_contract_digest,
+            },
+        )) if mm_current => {
+            let table = unsafe { &*publication }
+                .exact_current_handles(execution)
+                .unwrap_or_else(|_| formal_runtime_stop());
+            if !mm_armed {
+                match unsafe {
+                    FormalRuntime::observe_formal_committed_mm_boot_root_ready(
+                        runtime,
+                        execution,
+                        table,
+                        ready_contract_digest,
+                    )
+                } {
+                    Ok(wakes) if wakes.as_slice().is_empty() => {
+                        formal_trap_failure(KernelStatus::Success)
+                    }
+                    Ok(_) => formal_runtime_stop(),
+                    Err(status) => formal_trap_failure(status),
+                }
+            } else {
+                let target =
+                    unsafe { FormalRuntime::preflight_formal_mm_ready_target(runtime, execution) }
+                        .unwrap_or_else(|_| formal_runtime_stop());
+                let publication_plan = unsafe { &*publication }
+                    .preflight_formal_mm_ready_switch(
+                        execution,
+                        target.pm_start,
+                        target.target_satp(),
+                    )
+                    .unwrap_or_else(|_| formal_runtime_stop());
+                let wake = unsafe {
+                    FormalRuntime::preflight_formal_mm_ready_wait(
+                        runtime,
+                        target.pm_start,
+                        publication_plan.pm_wait(),
+                    )
+                }
+                .unwrap_or_else(|_| formal_runtime_stop());
+                if wake.pm_wait() != publication_plan.pm_wait()
+                    || wake.pm_start() != target.pm_start
+                {
+                    formal_runtime_stop();
+                }
+                let wakes = unsafe {
+                    FormalRuntime::dispatch_formal_mm_boot_root_ready(
+                        runtime,
+                        execution,
+                        wake,
+                        ready_contract_digest,
+                    )
+                }
+                .unwrap_or_else(|_| formal_runtime_stop());
+                if wakes.as_slice() != [publication_plan.pm_wait()] {
+                    formal_runtime_stop();
+                }
+                drop(wakes);
+                let wait_result = unsafe {
+                    FormalRuntime::take_formal_mm_ready_wait_result(
+                        runtime,
+                        publication_plan.pm_wait(),
+                    )
+                }
+                .unwrap_or_else(|_| formal_runtime_stop());
+                if wait_result.status != KernelStatus::Success
+                    || wait_result.spec_index != 0
+                    || wait_result.readiness & START_PERMIT_READY_COMMIT_ELIGIBLE == 0
+                    || wait_result.readiness & START_PERMIT_READY_TERMINAL != 0
+                {
+                    formal_runtime_stop();
+                }
+                // MM is the syscall author: it receives its one Success reply before the
+                // current AS changes.  PM receives the saved wait result without advancing its
+                // old WaitOne `sepc` a second time.
+                let mm_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+                commit_formal_trap_reply(
+                    mm_frame,
+                    continuation,
+                    formal_trap_failure(KernelStatus::Success),
+                );
+                let publication_mut = unsafe { &mut *publication };
+                publication_mut.commit_formal_mm_ready_mm_ready(&publication_plan);
+                let pm_frame = unsafe { &mut *(publication_plan.pm_frame as *mut NativeTrapFrame) };
+                pm_frame.regs[10] = wait_result.status as usize;
+                pm_frame.regs[11] = wait_result.user_key as usize;
+                pm_frame.regs[12] = wait_result.readiness_sequence as usize;
+                pm_frame.regs[13] =
+                    pack_wait_observation(wait_result.spec_index, wait_result.readiness) as usize;
+                publication_mut.commit_formal_mm_ready_pm_ready(&publication_plan);
+                unsafe {
+                    FormalRuntime::commit_formal_address_space_switch(
+                        runtime,
+                        target.address_space,
+                        |target_satp| {
+                            let target_satp = target_satp.unwrap_or_else(|| formal_runtime_stop());
+                            write_satp(target_satp as u64);
+                            core::arch::asm!("sfence.vma", options(nostack));
+                        },
+                    )
+                };
+                let next = publication_mut.commit_formal_mm_ready_pm_running(publication_plan);
+                if read_satp() != next.address_space_satp() as u64
+                    || read_stvec() != formal_trap_entry as *const () as usize as u64
+                    || read_sscratch() != 0
+                    || read_sie() != 0
+                    || read_sstatus() != 0
+                    || publication_mut.exact_current_handles(&next).is_err()
+                {
+                    formal_runtime_stop();
+                }
+                unsafe { formal_restore_leaf() }
+            }
+        }
+        Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+            shared::kernel_abi::CurrentExecutionRequest::BootRootReady {
+                ready_contract_digest,
+            },
+        )) if pm_current => {
+            let publication = unsafe { &*publication };
+            let table = publication
+                .exact_current_handles(execution)
+                .unwrap_or_else(|_| formal_runtime_stop());
+            match unsafe {
+                FormalRuntime::dispatch_formal_pm_boot_root_ready(
+                    runtime,
+                    execution,
+                    table,
+                    ready_contract_digest,
+                )
+            } {
+                Ok(wakes) => {
+                    if !wakes.as_slice().is_empty() {
+                        formal_runtime_stop();
+                    }
+                    drop(wakes);
+                    formal_trap_failure(KernelStatus::Success)
+                }
+                Err(status) => formal_trap_failure(status),
+            }
+        }
+        _ => formal_trap_failure(KernelStatus::UnsupportedOperation),
+    };
+    return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+}
+
+#[cfg(target_arch = "riscv64")]
+#[no_mangle]
+#[inline(never)]
+pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
+    assert_formal_terminal_scratch_empty();
+    let storage = FORMAL_RUNTIME_STORAGE
+        .0
+        .get()
+        .cast::<FormalRuntimeStorage>();
+    let runtime = unsafe { core::ptr::addr_of_mut!((*storage).runtime) };
+    let (current_route, execution) = unsafe {
+        match FormalRuntime::validate_formal_current_mm_trap(runtime) {
+            Ok(execution) => (FormalCurrentRoute::MmArmed, execution),
+            Err(_) => match FormalRuntime::validate_formal_current_committed_mm_trap(runtime) {
+                Ok(execution) => (FormalCurrentRoute::MmActive, execution),
+                Err(_) => match FormalRuntime::validate_formal_current_pm_trap(runtime) {
+                    Ok(execution) => (FormalCurrentRoute::Pm, execution),
+                    Err(_) => match FormalRuntime::validate_formal_mm_start_failed_pm_trap(runtime)
+                    {
+                        Ok((execution, _)) => (FormalCurrentRoute::MmStartFailedPm, execution),
+                        Err(_) => {
+                            match FormalRuntime::validate_formal_current_active_root_trap(runtime) {
+                                Ok((execution, true)) => (FormalCurrentRoute::MmActive, execution),
+                                Ok((execution, false)) => (FormalCurrentRoute::Ordinary, execution),
+                                Err(_) => match ProductionRuntimeAuthority::
+                                    validate_formal_current_terminal_root_trap(runtime)
+                                {
+                                    Ok((execution, _)) => {
+                                        (FormalCurrentRoute::OrdinaryTerminalOnly, execution)
+                                    }
+                                    Err(_) => formal_runtime_stop(),
+                                },
+                            }
+                        }
+                    },
+                },
+            },
+        }
+    };
+    let pm_current = matches!(
+        current_route,
+        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm
+    );
+    let mm_current = matches!(
+        current_route,
+        FormalCurrentRoute::MmArmed | FormalCurrentRoute::MmActive
+    );
+    let mm_armed = matches!(current_route, FormalCurrentRoute::MmArmed);
+    let mm_start_failed_pm = matches!(current_route, FormalCurrentRoute::MmStartFailedPm);
+    let ordinary_current = matches!(
+        current_route,
+        FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly
+    );
+    let ordinary_terminal_only = matches!(current_route, FormalCurrentRoute::OrdinaryTerminalOnly);
+    let publication = unsafe { core::ptr::addr_of_mut!((*storage).publication) };
+    let frame = unsafe { *(execution.frame() as *const NativeTrapFrame) };
+    if !formal_trap_hardware_matches(&execution, &frame) {
+        formal_runtime_stop();
+    }
+    match classify_formal_trap_cause(&frame) {
+        FormalTrapCause::InvariantBreach => formal_runtime_stop(),
+        FormalTrapCause::SupervisorExternal => unsafe {
+            formal_handle_active_external_interrupt(
+                runtime,
+                publication,
+                execution,
+                &frame,
+                current_route,
+            )
+        },
+        FormalTrapCause::SynchronousFatal { code } if pm_current || ordinary_current => unsafe {
+            formal_handle_terminal_fatal(
+                runtime,
+                publication,
+                &execution,
+                &frame,
+                current_route,
+                code,
+            )
+        },
+        FormalTrapCause::SynchronousFatal { .. } => formal_runtime_stop(),
+        FormalTrapCause::UserEcall => {}
+    }
+
+    let continuation =
+        preflight_formal_trap_continuation(&frame).unwrap_or_else(|_| formal_runtime_stop());
+    let words = shared::kernel_abi::TrapRequestWords {
+        words: [
+            frame.regs[10] as u64,
+            frame.regs[11] as u64,
+            frame.regs[12] as u64,
+            frame.regs[13] as u64,
+            frame.regs[14] as u64,
+            frame.regs[15] as u64,
+            frame.regs[16] as u64,
+        ],
+    };
+    let decoded = shared::kernel_abi::decode_request(frame.regs[17] as u64, words);
+    // An Unhealthy generation admits exactly one PM operation after MM StartCommit failure.
+    // Reject all capability, wait, and other current-execution requests before any reply path.
+    if mm_start_failed_pm
+        && !matches!(
+            decoded,
+            Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+                shared::kernel_abi::CurrentExecutionRequest::ProcessExitDeclare { .. }
+            ))
+        )
+    {
+        formal_runtime_stop();
+    }
+    if ordinary_terminal_only
+        && !matches!(
+            decoded,
+            Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+                shared::kernel_abi::CurrentExecutionRequest::ProcessExitDeclare { .. }
+            )) | Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+                shared::kernel_abi::CurrentExecutionRequest::BootRootReadyFailed {
+                    mm_stage: None,
+                    ..
+                }
+            ))
+        )
+    {
+        formal_runtime_stop();
+    }
+    match decoded {
+        Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+            shared::kernel_abi::CurrentExecutionRequest::ProcessExitDeclare {
+                status,
+                requested_reason: _,
+            },
+        )) if pm_current || ordinary_current => unsafe {
+            formal_handle_process_exit(
+                runtime,
+                publication,
+                &execution,
+                &frame,
+                current_route,
+                status,
+            )
+        },
+        Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+            shared::kernel_abi::CurrentExecutionRequest::BootRootReadyFailed {
+                status,
+                mm_stage: None,
+                failure_digest,
+            },
+        )) if pm_current => unsafe {
+            formal_handle_ready_failed(
+                runtime,
+                publication,
+                &execution,
+                &frame,
+                continuation,
+                current_route,
+                status,
+                failure_digest,
+            )
+        },
+        Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+            shared::kernel_abi::CurrentExecutionRequest::BootRootReadyFailed {
+                status,
+                mm_stage: None,
+                failure_digest,
+            },
+        )) if ordinary_current => unsafe {
+            formal_handle_ready_failed(
+                runtime,
+                publication,
+                &execution,
+                &frame,
+                continuation,
+                current_route,
+                status,
+                failure_digest,
+            )
+        },
+        Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+            shared::kernel_abi::CurrentExecutionRequest::BootRootReadyFailed {
+                mm_stage: Some(_),
+                ..
+            },
+        )) if pm_current || ordinary_current => return_formal_reply(
+            runtime,
+            &execution,
+            &frame,
+            continuation,
+            formal_trap_failure(KernelStatus::OperationDenied),
+        ),
+        Err(status) => return_formal_reply(
+            runtime,
+            &execution,
+            &frame,
+            continuation,
+            formal_trap_failure(status),
+        ),
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request)) => unsafe {
+            match current_route {
+                FormalCurrentRoute::MmArmed | FormalCurrentRoute::MmActive => {
+                    formal_handle_mm_capability(
+                        runtime,
+                        publication,
+                        &execution,
+                        &frame,
+                        continuation,
+                        current_route,
+                        request,
+                    )
+                }
+                FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly => {
+                    formal_handle_ordinary_capability(
+                        runtime,
+                        publication,
+                        &execution,
+                        &frame,
+                        continuation,
+                        current_route,
+                        request,
+                    )
+                }
+                FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm => {
+                    formal_handle_pm_capability(
+                        runtime,
+                        publication,
+                        &execution,
+                        &frame,
+                        continuation,
+                        current_route,
+                        request,
+                    )
+                }
+                _ => formal_runtime_stop(),
+            }
+        },
+        Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+            shared::kernel_abi::CurrentExecutionRequest::Yield,
+        )) if pm_current || mm_current || ordinary_current => unsafe {
+            formal_handle_yield(runtime, publication, &execution, &frame, continuation)
+        },
+        Ok(shared::kernel_abi::DecodedKernelRequest::WaitControl(request)) => unsafe {
+            formal_handle_wait(
+                runtime,
+                publication,
+                &execution,
+                &frame,
+                continuation,
+                current_route,
+                request,
+            )
+        },
+        Ok(shared::kernel_abi::DecodedKernelRequest::CurrentExecution(
+            shared::kernel_abi::CurrentExecutionRequest::BootRootReady {
+                ready_contract_digest,
+            },
+        )) => unsafe {
+            formal_handle_boot_root_ready(
+                runtime,
+                publication,
+                &execution,
+                &frame,
+                continuation,
+                current_route,
+                ready_contract_digest,
+            )
+        },
+        Ok(_) => return_formal_reply(
+            runtime,
+            &execution,
+            &frame,
+            continuation,
+            formal_trap_failure(KernelStatus::UnsupportedOperation),
+        ),
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+fn read_scause() -> u64 {
+    let value;
+    unsafe {
+        core::arch::asm!("csrr {value}, scause", value = out(reg) value, options(nomem, nostack));
+    }
+    value
+}
+
+#[cfg(target_arch = "riscv64")]
+fn read_stval() -> u64 {
+    let value;
+    unsafe {
+        core::arch::asm!("csrr {value}, stval", value = out(reg) value, options(nomem, nostack));
+    }
+    value
+}
+
+#[cfg(target_arch = "riscv64")]
+fn read_sstatus() -> u64 {
+    let value;
+    unsafe {
+        core::arch::asm!("csrr {value}, sstatus", value = out(reg) value, options(nomem, nostack));
+    }
+    value
+}
+
+#[cfg(target_arch = "riscv64")]
+fn read_sepc() -> u64 {
+    let value;
+    unsafe {
+        core::arch::asm!("csrr {value}, sepc", value = out(reg) value, options(nomem, nostack));
+    }
+    value
+}
+
+#[cfg(target_arch = "riscv64")]
+fn read_sp() -> usize {
+    let value;
+    unsafe {
+        core::arch::asm!("mv {value}, sp", value = out(reg) value, options(nomem, nostack));
+    }
+    value
 }
 
 #[cfg(test)]
@@ -742,6 +7741,8 @@ mod tests {
     extern crate std;
 
     use std::boxed::Box;
+
+    use crate::lifecycle::FormalFirstVuExecution;
 
     use super::*;
 
@@ -758,6 +7759,7 @@ mod tests {
                 FormalPublicationState::init_in_place(
                     core::ptr::addr_of_mut!((*target).state).cast::<FormalPublicationState>(),
                     1,
+                    0x8000_0000_0000_0042,
                 );
                 core::ptr::addr_of_mut!((*target).waits).write(ProductionWaitCore::new());
                 fixture.assume_init()
@@ -771,6 +7773,633 @@ mod tests {
 
     fn object(kind: HandleType, slot: u32, generation: u32) -> ObjectRef {
         ObjectRef::new(kind, slot, generation).unwrap()
+    }
+
+    #[test]
+    fn formal_ordinary_mm_start_combined_stack_budget_is_bounded() {
+        let combined = core::mem::size_of::<
+            crate::production_runtime::PreparedFormalOrdinaryMmInvokeStart,
+        >() + core::mem::size_of::<PreparedFormalFutureWakeBatch>()
+            + core::mem::size_of::<shared::kernel_abi::CapInvokeRequest>()
+            + core::mem::size_of::<crate::ipc_core::InvokeStartRequest>();
+        assert!(
+            combined <= 12 * 1024,
+            "formal Start prepared transaction uses {combined} bytes; 12 KiB gate exceeded"
+        );
+    }
+
+    #[test]
+    fn formal_kernel_stack_and_ipc_live_set_profile_is_bounded() {
+        assert_eq!(KERNEL_STACK_BYTES, 32 * 1024);
+        assert_eq!(core::mem::size_of::<KernelStack>(), KERNEL_STACK_BYTES);
+        assert_eq!(PRODUCTION_THREAD_SLOTS, 32);
+        assert!(FORMAL_IPC_LIVE_SET_BYTES <= FORMAL_IPC_LIVE_SET_LIMIT_BYTES);
+        assert_eq!(
+            FORMAL_TERMINAL_PUBLICATION_LIVE_SET_BYTES,
+            core::mem::size_of::<PreparedFormalTerminalPublication>()
+        );
+        assert!(FORMAL_TERMINAL_PUBLICATION_LIVE_SET_BYTES <= FORMAL_NON_IPC_STACK_RESERVE_BYTES);
+        assert_eq!(
+            FORMAL_IPC_LIVE_SET_LIMIT_BYTES + FORMAL_NON_IPC_STACK_RESERVE_BYTES,
+            KERNEL_STACK_BYTES
+        );
+    }
+
+    #[test]
+    fn formal_reply_writes_only_result_registers_and_one_ecall_continuation() {
+        let mut frame = NativeTrapFrame {
+            regs: core::array::from_fn(|index| 0x1000 + index),
+            sepc: 0x4002,
+            scause: 8,
+            stval: 0,
+        };
+        let before = frame;
+        let continuation = preflight_formal_trap_continuation(&frame).unwrap();
+        commit_formal_trap_reply(
+            &mut frame,
+            continuation,
+            TrapResultWords {
+                words: [0, 11, 12, 13],
+            },
+        );
+        assert_eq!(frame.sepc, 0x4006);
+        assert_eq!(&frame.regs[10..14], &[0, 11, 12, 13]);
+        for index in 0..32 {
+            if !(10..14).contains(&index) {
+                assert_eq!(frame.regs[index], before.regs[index]);
+            }
+        }
+    }
+
+    #[test]
+    fn formal_reply_rejects_invalid_pc_without_mutating_frame() {
+        for sepc in [0, 0x4001, 0xffff_ffff_ffff_fffc] {
+            let frame = NativeTrapFrame {
+                regs: core::array::from_fn(|index| 0x2000 + index),
+                sepc,
+                scause: 8,
+                stval: 0,
+            };
+            let before = frame;
+            assert_eq!(
+                preflight_formal_trap_continuation(&frame),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert_eq!(frame.regs, before.regs);
+            assert_eq!(frame.sepc, before.sepc);
+        }
+    }
+
+    #[test]
+    fn formal_block_advances_only_sepc_and_cannot_replay_the_same_continuation() {
+        let mut frame = NativeTrapFrame {
+            regs: core::array::from_fn(|index| 0x3000 + index),
+            sepc: 0x6000,
+            scause: 8,
+            stval: 0,
+        };
+        let registers = frame.regs;
+        let continuation = preflight_formal_trap_continuation(&frame).unwrap();
+        commit_formal_trap_block(&mut frame, continuation);
+        assert_eq!(frame.regs, registers);
+        assert_eq!(frame.sepc, 0x6004);
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            commit_formal_trap_block(&mut frame, continuation)
+        }))
+        .is_err());
+    }
+
+    #[test]
+    #[should_panic]
+    fn formal_reply_commit_rejects_sepc_drift_after_preflight() {
+        let mut frame = NativeTrapFrame {
+            regs: [0; 32],
+            sepc: 0x4000,
+            scause: 8,
+            stval: 0,
+        };
+        let continuation = preflight_formal_trap_continuation(&frame).unwrap();
+        frame.sepc = 0x5000;
+        commit_formal_trap_reply(
+            &mut frame,
+            continuation,
+            TrapResultWords {
+                words: [KernelStatus::Success as u64, 0, 0, 0],
+            },
+        );
+    }
+
+    #[test]
+    fn formal_trap_cause_uses_only_hardware_frame_facts() {
+        let mut frame = NativeTrapFrame::vacant();
+        frame.scause = 8;
+        assert_eq!(
+            classify_formal_trap_cause(&frame),
+            FormalTrapCause::UserEcall
+        );
+
+        for code in [0, 2, 12, 13, 15, 63] {
+            frame.scause = code;
+            frame.stval = 0xfeed;
+            assert_eq!(
+                classify_formal_trap_cause(&frame),
+                FormalTrapCause::SynchronousFatal { code: code as u64 }
+            );
+        }
+
+        frame.scause = 8;
+        assert_eq!(
+            classify_formal_trap_cause(&frame),
+            FormalTrapCause::InvariantBreach
+        );
+        frame.scause = 1usize << (usize::BITS - 1);
+        frame.stval = 0;
+        assert_eq!(
+            classify_formal_trap_cause(&frame),
+            FormalTrapCause::InvariantBreach
+        );
+        frame.scause = (1usize << (usize::BITS - 1)) | 9;
+        assert_eq!(
+            classify_formal_trap_cause(&frame),
+            FormalTrapCause::SupervisorExternal
+        );
+        frame.stval = 1;
+        assert_eq!(
+            classify_formal_trap_cause(&frame),
+            FormalTrapCause::InvariantBreach
+        );
+        frame.stval = 0;
+        frame.scause = (1usize << (usize::BITS - 1)) | 5;
+        assert_eq!(
+            classify_formal_trap_cause(&frame),
+            FormalTrapCause::InvariantBreach
+        );
+    }
+
+    #[test]
+    fn formal_external_interrupt_tail_is_preflighted_and_never_commits_a_syscall() {
+        let source = include_str!("formal_runtime.rs");
+        let commit_start = source
+            .find("unsafe fn commit_formal_external_interrupt(")
+            .unwrap();
+        let commit_end = commit_start
+            + source[commit_start..]
+                .find("\n}\n\n#[cfg(target_arch = \"riscv64\")]\nunsafe fn formal_handle_active_external_interrupt")
+                .unwrap();
+        let commit = &source[commit_start..commit_end];
+        assert!(!commit.contains("Result<"));
+        assert!(!commit.contains('?'));
+        assert!(
+            commit
+                .find("commit_formal_device_interrupt_readiness")
+                .unwrap()
+                < commit.find("commit_formal_future_wake_batch").unwrap()
+        );
+        assert!(
+            commit.find("commit_formal_future_wake_batch").unwrap()
+                < commit
+                    .find("commit_formal_device_interrupt_delivery")
+                    .unwrap()
+        );
+
+        let active_start = source
+            .find("unsafe fn formal_handle_active_external_interrupt(")
+            .unwrap();
+        let active_end = active_start
+            + source[active_start..]
+                .find("\n}\n\n#[cfg(target_arch = \"riscv64\")]\nunsafe fn formal_handle_idle_external_interrupt")
+                .unwrap();
+        let active = &source[active_start..active_end];
+        assert!(active.contains("preflight_formal_external_interrupt"));
+        assert!(active.contains("commit_formal_external_interrupt"));
+        assert!(active.contains("validate_formal_current_execution"));
+        assert!(active.contains("FormalCurrentRoute::OrdinaryTerminalOnly"));
+        assert!(active.contains("FormalCurrentRoute::MmStartFailedPm"));
+        assert!(active.contains("validate_formal_current_terminal_root_trap"));
+        assert!(active.contains("validate_formal_mm_start_failed_pm_trap"));
+        assert!(active.contains("formal_restore_leaf"));
+        assert!(!active.contains("preflight_formal_trap_continuation"));
+        assert!(!active.contains("commit_formal_trap_reply"));
+        assert!(!active.contains("commit_formal_trap_block"));
+
+        let idle_start = source
+            .find("unsafe fn formal_handle_idle_external_interrupt(")
+            .unwrap();
+        let idle_end = idle_start
+            + source[idle_start..]
+                .find("\n}\n\n/// A pending level")
+                .unwrap();
+        let idle = &source[idle_start..idle_end];
+        let target_preflight = idle
+            .find("preflight_formal_next_ready_target_after_future_wake")
+            .unwrap();
+        let resume_preflight = idle
+            .find("preflight_formal_resumable_resume_target_after_future_wake")
+            .unwrap();
+        let address_space_preflight = idle.find("preflight_formal_resumable_wait_resume").unwrap();
+        let first_commit = idle.find("commit_formal_external_interrupt").unwrap();
+        assert!(target_preflight < resume_preflight);
+        assert!(resume_preflight < address_space_preflight);
+        assert!(address_space_preflight < first_commit);
+    }
+
+    #[test]
+    fn native_trap_frame_offsets_are_one_rust_owned_contract() {
+        for register in 0..32 {
+            assert_eq!(formal_trap_register_offset(register), register * 8);
+        }
+        assert_eq!(FORMAL_TRAP_SEPC_OFFSET, 0x100);
+        assert_eq!(FORMAL_TRAP_SCAUSE_OFFSET, 0x108);
+        assert_eq!(FORMAL_TRAP_STVAL_OFFSET, 0x110);
+        assert_eq!(core::mem::size_of::<NativeTrapFrame>(), 0x118);
+        assert_eq!(core::mem::align_of::<NativeTrapFrame>(), 8);
+    }
+
+    #[test]
+    fn formal_trap_source_spills_only_supervisor_stack_before_identity_gates() {
+        let source = include_str!("formal_trap.S");
+        let spill_t0 = source.find("sd      t0, 0(sp)").unwrap();
+        let spill_sp = source.find("sd      t0, 8(sp)").unwrap();
+        let spp_gate = source.find("andi    t0, t0, 0x100").unwrap();
+        let stack_gate = source.find("bne     sp, t0, .Lformal_trap_fail").unwrap();
+        let context_gate = stack_gate
+            + source[stack_gate..]
+                .find("bnez    t0, .Lformal_trap_fail")
+                .unwrap();
+        let first_frame_store = source.find("sd      t1, {x6_offset}(t0)").unwrap();
+        assert!(spill_t0 < spill_sp);
+        assert!(spill_sp < spp_gate);
+        assert!(spp_gate < stack_gate);
+        assert!(stack_gate < context_gate);
+        assert!(context_gate < first_frame_store);
+
+        assert_eq!(source.matches("csrrw   sp, sscratch, sp").count(), 2);
+        assert!(source.contains("addi    sp, sp, -1"));
+        assert!(source.contains("beqz    sp, .Lformal_uaccess_fault"));
+        assert!(source.contains("ori     sp, sp, 1"));
+        assert!(source.contains(".Lformal_uaccess_fault:"));
+        assert!(source.contains("beqz    sp, .Lformal_resumable_idle_trap"));
+        assert!(source.contains("formal_resumable_idle_trap_rust"));
+        let marker_branch = source.find("beqz    sp, .Lformal_uaccess_fault").unwrap();
+        let marker_restore = source.find("ori     sp, sp, 1").unwrap();
+        let marker_exchange = source[marker_restore..]
+            .find("csrrw   sp, sscratch, sp")
+            .map(|offset| marker_restore + offset)
+            .unwrap();
+        let checker_jump = source[marker_exchange..]
+            .find("j       __scriptos_uaccess_fault_check")
+            .map(|offset| marker_exchange + offset)
+            .unwrap();
+        let first_store = source.find("sd      t0, 0(sp)").unwrap();
+        assert!(marker_branch < first_store);
+        assert!(marker_restore < marker_exchange);
+        assert!(marker_exchange < checker_jump);
+        assert!(marker_exchange < first_store);
+        assert!(source.contains("sd      t1, {x6_offset}(t0)"));
+        assert!(source.contains("sd      t2, {x7_offset}(t0)"));
+        assert!(source.contains("sd      t1, {stval_offset}(t0)"));
+        assert!(source.contains("ld      t1, {x6_offset}(t0)"));
+        assert!(source.contains("ld      t2, {x7_offset}(t0)"));
+        assert!(source.contains("ld      t0, {x5_offset}(t0)"));
+        assert!(!source.contains("csrw    stval"));
+        assert!(!source.contains("csrw    scause"));
+        let idle = source.find("formal_kernel_idle_entry:").unwrap();
+        let idle_source = &source[idle..];
+        assert!(idle_source.contains("csrw    sscratch, zero"));
+        assert!(idle_source.contains("csrci   sstatus, 0x2"));
+        assert!(
+            idle_source.contains("lla     sp, FORMAL_RUNTIME_STORAGE + {idle_stack_top_offset}")
+        );
+        assert!(idle_source.contains("wfi"));
+        assert!(!idle_source.contains("sret"));
+        let resumable_idle = source.find("formal_resumable_idle_entry:").unwrap();
+        let resumable_source = &source[resumable_idle..];
+        assert!(resumable_source.contains("formal_resumable_idle_arm_rust"));
+        assert!(resumable_source.contains("csrw    sie, a0"));
+        assert!(!resumable_source.contains("li      t0, 0x20"));
+        assert!(!resumable_source.contains("csrs    sie, t0"));
+        assert!(resumable_source.contains("csrsi   sstatus, 0x2"));
+        assert!(resumable_source.contains("wfi"));
+        assert!(!resumable_source.contains("formal_kernel_idle_entry"));
+
+        let normal = source.find(".Lformal_trap_normal:").unwrap();
+        let dispatch = source[normal..]
+            .find("call    formal_dispatch_entry")
+            .map(|offset| normal + offset)
+            .unwrap();
+        let clear = source[normal..dispatch]
+            .find("csrw    sie, zero")
+            .map(|offset| normal + offset)
+            .unwrap();
+        assert!(clear < dispatch);
+        let restore = source.find("formal_restore_leaf:").unwrap();
+        let restore_end = source.find("formal_restore_leaf_end:").unwrap();
+        let restore_source = &source[restore..restore_end];
+        assert!(restore_source.contains("call    formal_active_sie_mask_rust"));
+        assert!(restore_source.contains("csrw    sie, a0"));
+    }
+
+    #[test]
+    fn formal_terminal_tail_has_only_prepared_switch_then_publication_clear() {
+        let source = include_str!("formal_runtime.rs");
+        let start = source
+            .find("unsafe fn commit_formal_terminal_deschedule(")
+            .unwrap();
+        let end = start
+            + source[start..]
+                .find("\n}\n\n/// Ordinary SYSTEM-root terminal tail")
+                .unwrap();
+        let tail = &source[start..end];
+        assert!(!tail.contains("Result<"));
+        assert!(!tail.contains("formal_restore_leaf"));
+        assert!(!tail.contains("validate_formal"));
+        assert!(!tail.contains("assert!"));
+        assert!(!tail.contains("["));
+        assert!(
+            tail.find("commit_formal_address_space_switch").unwrap()
+                < tail.find("commit_frozen_current_clear").unwrap()
+        );
+        assert!(tail.ends_with("formal_kernel_idle_entry()\n    }"));
+        let clear_start = source.find("fn commit_frozen_current_clear(").unwrap();
+        let clear_end = clear_start
+            + source[clear_start..]
+                .find("\n    }\n\n    /// Project the exact current")
+                .unwrap();
+        let clear = &source[clear_start..clear_end];
+        assert!(!clear.contains("Result<"));
+        assert!(!clear.contains("assert!"));
+        assert!(!clear.contains("["));
+        assert!(!clear.contains("self.processes"));
+        assert!(!clear.contains("self.threads"));
+        assert!(!clear.contains("exact_current"));
+    }
+
+    #[test]
+    fn formal_ordinary_terminal_tail_has_no_late_authority_or_ipc_work() {
+        let source = include_str!("formal_runtime.rs");
+        let start = source
+            .find("unsafe fn commit_formal_ordinary_terminal_in_place(")
+            .unwrap();
+        let end = start
+            + source[start..]
+                .find("\n}\n\n/// Shared ordinary terminal outer gate")
+                .unwrap();
+        let tail = &source[start..end];
+        assert!(!tail.contains("Result<"));
+        assert!(!tail.contains('?'));
+        assert!(!tail.contains("lookup"));
+        assert!(!tail.contains("exact_current_handles"));
+        assert!(!tail.contains("preflight"));
+        assert!(!tail.contains("reclaim"));
+        assert!(!tail.contains("formal_kernel_idle_entry"));
+        assert!(
+            tail.find("commit_formal_terminal_threads_frozen").unwrap()
+                < tail
+                    .find("commit_formal_terminal_future_wakes_in_place")
+                    .unwrap()
+        );
+        assert!(
+            tail.find("commit_formal_terminal_future_wakes_in_place")
+                .unwrap()
+                < tail
+                    .find("(&mut *address_space).commit_in_place(runtime, |prepared|")
+                    .unwrap()
+        );
+        assert!(
+            tail.find("(&mut *address_space).commit_in_place(runtime, |prepared|")
+                .unwrap()
+                < tail
+                    .find("commit_formal_terminal_successor_in_place")
+                    .unwrap()
+        );
+    }
+
+    #[test]
+    fn formal_terminal_only_route_is_allowlisted_before_ordinary_dispatch() {
+        let source = include_str!("formal_runtime.rs");
+        let route = source
+            .find("let ordinary_terminal_only = matches!(")
+            .unwrap();
+        let dispatcher = source
+            .find("pub extern \"C\" fn formal_runtime_dispatch_rust()")
+            .expect("formal dispatcher must exist");
+        let decoded = source[dispatcher..]
+            .find("let decoded = shared::kernel_abi::decode_request")
+            .map(|offset| dispatcher + offset)
+            .filter(|offset| *offset > route)
+            .unwrap();
+        let allowlist = &source[decoded..];
+        let guard = allowlist
+            .find("if ordinary_terminal_only")
+            .map(|offset| decoded + offset)
+            .unwrap();
+        let guard_end = source[dispatcher..]
+            .find("    match decoded {")
+            .map(|offset| dispatcher + offset)
+            .unwrap();
+        let guard_source = &source[guard..guard_end];
+        assert!(guard_source.contains("ProcessExitDeclare"));
+        assert!(guard_source.contains("BootRootReadyFailed"));
+        assert!(guard_source.contains("mm_stage: None"));
+        assert!(guard < guard_end);
+    }
+
+    #[test]
+    fn formal_pm_terminal_preflight_rejects_wait_registration_before_runtime_mutation() {
+        let mut publication_fixture = PublicationFixture::new();
+        let mut runtime = Box::<MaybeUninit<FormalRuntime>>::new_uninit();
+        let publication = publication_fixture.token();
+        unsafe {
+            FormalRuntime::init_in_place(runtime.as_mut_ptr().cast::<FormalRuntime>(), publication)
+        };
+        let runtime = runtime.as_mut_ptr().cast::<FormalRuntime>();
+
+        let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+        let waiter = crate::wait::ThreadKey::new(0, 1).unwrap();
+        waits.bind_thread(waiter).unwrap();
+        let source = waits.create_source().unwrap();
+        let wait = match waits
+            .prepare_wait(
+                waiter,
+                &[crate::wait::WaitSpec {
+                    source,
+                    interests: 1,
+                    observed_sequence: 0,
+                    user_key: 0,
+                }],
+                security::Deadline::new(10, 1),
+                security::Deadline::new(1, 1),
+            )
+            .unwrap()
+        {
+            crate::wait::WaitStart::Prepared(wait) => wait,
+            crate::wait::WaitStart::Immediate(_) => panic!("test wait unexpectedly ready"),
+        };
+        assert_eq!(
+            waits.commit_wait(wait, security::Deadline::new(1, 1)),
+            Ok(crate::wait::WaitCommit::Waiting)
+        );
+        assert_eq!(waits.registration_count(), 1);
+
+        let phase_before = unsafe { (&*FormalRuntime::boot_generation_ptr(runtime)).phase() };
+        let lifecycle_before = unsafe {
+            (&*FormalRuntime::lifecycle_ptr(runtime))
+                .current_formal_execution()
+                .err()
+        };
+        let publication_before = unsafe {
+            (
+                (*publication_fixture.state.as_ptr()).current_thread,
+                (*publication_fixture.state.as_ptr()).current_context,
+            )
+        };
+        let execution = FormalFirstVuExecution::new(
+            object(HandleType::Process, 0, 1),
+            object(HandleType::Thread, 0, 1),
+            0x8000_0000_0000_0123,
+            0x4000,
+            0x8000,
+        );
+        assert!(matches!(
+            unsafe {
+                FormalRuntime::prepare_formal_pm_terminal_address_space_switch(runtime, &execution)
+            },
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert_eq!(waits.registration_count(), 1);
+        assert_eq!(
+            unsafe { (&*FormalRuntime::boot_generation_ptr(runtime)).phase() },
+            phase_before
+        );
+        assert_eq!(
+            unsafe {
+                (&*FormalRuntime::lifecycle_ptr(runtime))
+                    .current_formal_execution()
+                    .err()
+            },
+            lifecycle_before
+        );
+        assert_eq!(
+            unsafe {
+                (
+                    (*publication_fixture.state.as_ptr()).current_thread,
+                    (*publication_fixture.state.as_ptr()).current_context,
+                )
+            },
+            publication_before
+        );
+    }
+
+    #[test]
+    fn formal_pm_terminal_preflight_rejects_current_tuple_drift_before_vm_preflight() {
+        let mut publication_fixture = PublicationFixture::new();
+        let mut runtime = Box::<MaybeUninit<FormalRuntime>>::new_uninit();
+        let publication = publication_fixture.token();
+        unsafe {
+            FormalRuntime::init_in_place(runtime.as_mut_ptr().cast::<FormalRuntime>(), publication)
+        };
+        let runtime = runtime.as_mut_ptr().cast::<FormalRuntime>();
+        let waits_before = unsafe { (&*FormalRuntime::waits_ptr(runtime)).registration_count() };
+        let phase_before = unsafe { (&*FormalRuntime::boot_generation_ptr(runtime)).phase() };
+        let lifecycle_before = unsafe {
+            (&*FormalRuntime::lifecycle_ptr(runtime))
+                .current_formal_execution()
+                .err()
+        };
+        let publication_before = unsafe {
+            (
+                (*publication_fixture.state.as_ptr()).current_thread,
+                (*publication_fixture.state.as_ptr()).current_context,
+            )
+        };
+        let execution = FormalFirstVuExecution::new(
+            object(HandleType::Process, 0, 1),
+            object(HandleType::Thread, 0, 1),
+            0x8000_0000_0000_0123,
+            0x4000,
+            0x8000,
+        );
+        assert!(matches!(
+            unsafe {
+                FormalRuntime::prepare_formal_pm_terminal_address_space_switch(runtime, &execution)
+            },
+            Err(KernelStatus::WrongState)
+        ));
+        assert_eq!(
+            unsafe { (&*FormalRuntime::waits_ptr(runtime)).registration_count() },
+            waits_before
+        );
+        assert_eq!(
+            unsafe { (&*FormalRuntime::boot_generation_ptr(runtime)).phase() },
+            phase_before
+        );
+        assert_eq!(
+            unsafe {
+                (&*FormalRuntime::lifecycle_ptr(runtime))
+                    .current_formal_execution()
+                    .err()
+            },
+            lifecycle_before
+        );
+        assert_eq!(
+            unsafe {
+                (
+                    (*publication_fixture.state.as_ptr()).current_thread,
+                    (*publication_fixture.state.as_ptr()).current_context,
+                )
+            },
+            publication_before
+        );
+    }
+
+    #[test]
+    fn formal_uaccess_checker_is_artifact_neutral_and_closes_spi() {
+        let full_source = include_str!("uaccess.S");
+        let checker = full_source.find("__scriptos_uaccess_fault_check:").unwrap();
+        let source = &full_source[checker..];
+        let spp_gate = source.find("csrr    t0, sstatus").unwrap();
+        let cause_gate = source.find("csrr    t0, scause").unwrap();
+        assert!(spp_gate < cause_gate);
+        assert!(source.contains("andi    t0, t0, 0x100         # sstatus.SPP"));
+        assert!(source.contains("lla     t1, __scriptos_uaccess_load_byte"));
+        assert!(source.contains("lla     t1, __scriptos_uaccess_store_byte"));
+        assert!(source.contains("lla     t0, __scriptos_uaccess_fault_resume"));
+        assert!(full_source.contains(
+            "csrc    sstatus, t0       # keep the kernel-domain SPIE/SIE gate closed after sret"
+        ));
+        assert!(full_source.contains("sd      t0, 0(sp)"));
+        assert!(full_source.contains("csrw    sepc, t0"));
+        assert!(full_source.contains("csrw    scause, t0"));
+        assert!(full_source.contains("csrw    stval, t0"));
+        assert!(source.contains("j       uaccess_fatal_hook"));
+        assert!(!source.contains("_stack_top"));
+        assert!(!source.contains("kernel_panic"));
+        let wrapper = include_str!("uaccess.rs");
+        assert!(wrapper.contains("outer_trap_is_ecall"));
+        assert!(!wrapper.contains("save_outer_trap_csrs"));
+        assert!(!wrapper.contains("restore_outer_trap_csrs"));
+    }
+
+    #[test]
+    fn formal_mm_snapshot_prepares_user_permit_before_mutable_table_projection() {
+        let source = include_str!("production_runtime.rs");
+        let prepare = source
+            .find("prepare_formal_snapshot_control_buffer_source")
+            .unwrap();
+        let dispatch = source
+            .find("dispatch_formal_snapshot_control_buffer")
+            .unwrap();
+        assert!(prepare < dispatch);
+        let end = dispatch
+            + source[dispatch..]
+                .find(
+                    "\n    #[cfg(target_arch = \"riscv64\")]\n    pub(crate) unsafe fn dispatch_formal_buffer_close",
+                )
+                .unwrap();
+        let body = &source[dispatch..end];
+        assert!(!body.contains("validate_formal_current_mm_trap"));
+        assert!(!body.contains("current_execution"));
+        assert!(body.contains("mut source: FormalControlSnapshotSource"));
     }
 
     #[test]
@@ -818,6 +8447,2264 @@ mod tests {
             abi_revision: shared::kernel_abi::KERNEL_ABI_REVISION,
             start_commit_sequence: 1,
         }
+    }
+
+    fn publish_ready_thread(
+        publication: &mut FormalProcessPublication,
+        process: ObjectRef,
+        thread: ObjectRef,
+        satp: usize,
+    ) {
+        publication.reserve_launch_slots(process, thread).unwrap();
+        publication.preflight_commit(process, thread).unwrap();
+        publication.commit_process_live(ProcessPublication {
+            fact: start_fact(process, thread),
+            address_space_satp: satp,
+        });
+        publication.commit_thread_ready(InitialThreadPublication {
+            process,
+            thread,
+            execution_class: ExecutionClass::NativeRv64Integer,
+            entry_va: 0x4000,
+            initial_sp: 0x9000,
+            tls_tp: Some(0xa000),
+            startup_data_va: 0xb000,
+            startup_data_bytes: 128,
+            startup_abi_revision: 1,
+        });
+    }
+
+    fn publish_ready_sibling_thread(
+        publication: &mut FormalProcessPublication,
+        process: ObjectRef,
+        thread: ObjectRef,
+    ) {
+        let process_slot = process.slot as usize;
+        let thread_slot = thread.slot as usize;
+        let key = ThreadKey::new(thread.slot, thread.generation).unwrap();
+        unsafe {
+            let process_record = &mut *publication.process_ptr(process_slot);
+            assert_eq!(process_record.state, ProcessState::Live);
+            assert_eq!(process_record.generation, process.generation);
+            let thread_record = &mut *publication.thread_ptr(thread_slot);
+            assert_eq!(thread_record.state, ThreadState::Vacant);
+            (&*publication.waits).preflight_bind_thread(key).unwrap();
+            (&mut *publication.waits).commit_bind_thread(key);
+            *thread_record = Thread::vacant();
+            thread_record.state = ThreadState::Ready;
+            thread_record.generation = thread.generation;
+            thread_record.process = process_slot;
+            thread_record.execution_class = ExecutionClass::NativeRv64Integer;
+            thread_record.frame.sepc = 0x4000;
+            process_record.live_threads += 1;
+        }
+    }
+
+    fn preflight_empty_formal_future(
+        publication: &FormalProcessPublication,
+        waits: &ProductionWaitCore,
+    ) -> PreparedFormalFutureWakeBatch {
+        let preview = waits.preflight_publish_readiness_batch::<1>(&[]).unwrap();
+        unsafe { &*publication.state }
+            .preflight_formal_future_wake_batch(&preview)
+            .unwrap()
+    }
+
+    fn commit_lifecycle_freeze(
+        publication: &mut FormalProcessPublication,
+        waits: &mut ProductionWaitCore,
+        process: ObjectRef,
+        threads: &[ThreadKey],
+    ) {
+        let publication_freeze = publication
+            .preflight_freeze_process_threads_exact::<PRODUCTION_THREAD_SLOTS>(process, threads)
+            .unwrap();
+        let wait_freeze = waits
+            .preflight_freeze_threads_exact::<PRODUCTION_THREAD_SLOTS>(threads)
+            .unwrap();
+        publication
+            .revalidate_process_threads_exact(&publication_freeze)
+            .unwrap();
+        waits
+            .revalidate_prepared_freeze_batch(&wait_freeze)
+            .unwrap();
+        waits.commit_prepared_freeze_batch(wait_freeze);
+        publication.commit_freeze_process_threads_exact(publication_freeze);
+    }
+
+    fn make_running(
+        publication: &mut FormalProcessPublication,
+        process: ObjectRef,
+        thread: ObjectRef,
+        satp: usize,
+    ) {
+        let running = publication
+            .preflight_formal_running(process, thread, satp)
+            .unwrap();
+        let (process, thread, satp, frame, stack_top) = running.into_parts();
+        publication.commit_formal_running(crate::lifecycle::FormalRunningPublication::new(
+            process, thread, satp, frame, stack_top,
+        ));
+    }
+
+    #[test]
+    fn formal_ready_scan_is_current_relative_and_idle_starts_at_lowest_slot() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let p1 = object(HandleType::Process, 1, 1);
+        let t1 = object(HandleType::Thread, 5, 1);
+        let p2 = object(HandleType::Process, 2, 1);
+        let t2 = object(HandleType::Thread, 1, 1);
+        let p3 = object(HandleType::Process, 3, 1);
+        let t3 = object(HandleType::Thread, 9, 1);
+        publish_ready_thread(&mut publication, p1, t1, 0x1001);
+        publish_ready_thread(&mut publication, p2, t2, 0x1002);
+        publish_ready_thread(&mut publication, p3, t3, 0x1003);
+        make_running(&mut publication, p1, t1, 0x1001);
+        let state = unsafe { &*publication.state };
+        let target = state.preflight_formal_next_ready_target().unwrap();
+        assert_eq!(target.thread, t3);
+        let prepared = state.preflight_formal_yield().unwrap();
+        unsafe { &mut *publication.state }.commit_formal_yield(prepared);
+        let wrapped = unsafe { &*publication.state }
+            .preflight_formal_next_ready_target()
+            .unwrap();
+        assert_eq!(wrapped.thread, t2);
+
+        let mut idle_fixture = PublicationFixture::new();
+        let mut idle = idle_fixture.token();
+        let low_process = object(HandleType::Process, 0, 1);
+        let low_thread = object(HandleType::Thread, 7, 1);
+        let high_process = object(HandleType::Process, 1, 1);
+        let high_thread = object(HandleType::Thread, 3, 1);
+        publish_ready_thread(&mut idle, low_process, low_thread, 0x2001);
+        publish_ready_thread(&mut idle, high_process, high_thread, 0x2002);
+        let target = unsafe { &*idle.state }
+            .preflight_formal_next_ready_target()
+            .unwrap();
+        assert_eq!(target.thread, high_thread); // slot 3 precedes slot 7 in idle order.
+    }
+
+    #[test]
+    fn formal_terminal_publication_freezes_exact_threads_and_excludes_siblings() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let exiting_process = object(HandleType::Process, 0, 1);
+        let current_thread = object(HandleType::Thread, 0, 1);
+        let sibling_thread = object(HandleType::Thread, 1, 1);
+        let target_process = object(HandleType::Process, 1, 1);
+        let target_thread = object(HandleType::Thread, 2, 1);
+        publish_ready_thread(&mut publication, exiting_process, current_thread, 0x3101);
+        publish_ready_sibling_thread(&mut publication, exiting_process, sibling_thread);
+        publish_ready_thread(&mut publication, target_process, target_thread, 0x3102);
+        make_running(&mut publication, exiting_process, current_thread, 0x3101);
+        let sibling_key = ThreadKey::new(sibling_thread.slot, sibling_thread.generation).unwrap();
+        let sibling_source = fixture.waits.create_source().unwrap();
+        let sibling_wait = match fixture
+            .waits
+            .prepare_wait(
+                sibling_key,
+                &[crate::wait::WaitSpec {
+                    source: sibling_source,
+                    interests: 1,
+                    observed_sequence: 0,
+                    user_key: 0x31,
+                }],
+                security::Deadline::new(100, 1),
+                security::Deadline::new(1, 1),
+            )
+            .unwrap()
+        {
+            crate::wait::WaitStart::Prepared(wait) => wait,
+            crate::wait::WaitStart::Immediate(_) => panic!("unexpected immediate wait"),
+        };
+        assert_eq!(
+            fixture
+                .waits
+                .commit_wait(sibling_wait, security::Deadline::new(2, 1))
+                .unwrap(),
+            crate::wait::WaitCommit::Waiting
+        );
+        unsafe {
+            (*publication.thread_ptr(sibling_thread.slot as usize)).state = ThreadState::Waiting;
+            (*publication.thread_ptr(sibling_thread.slot as usize)).wait = Some(sibling_wait);
+        }
+        let current = publication.current_formal_execution().unwrap();
+        let future = preflight_empty_formal_future(&publication, &fixture.waits);
+        let mut prepared = unsafe { &*publication.state }
+            .preflight_formal_terminal_publication(
+                &current,
+                &[
+                    ThreadKey::new(current_thread.slot, current_thread.generation).unwrap(),
+                    ThreadKey::new(sibling_thread.slot, sibling_thread.generation).unwrap(),
+                ],
+                future,
+            )
+            .unwrap();
+        assert_eq!(
+            prepared
+                .successor_target()
+                .map(|(process, thread, _)| (process, thread)),
+            Some((target_process, target_thread))
+        );
+        assert!(prepared.successor_target().is_some());
+        unsafe { &*publication.state }
+            .preflight_formal_terminal_publication_commit(&prepared)
+            .unwrap();
+        commit_lifecycle_freeze(
+            &mut publication,
+            &mut fixture.waits,
+            exiting_process,
+            &[
+                ThreadKey::new(current_thread.slot, current_thread.generation).unwrap(),
+                sibling_key,
+            ],
+        );
+        assert_eq!(
+            fixture
+                .waits
+                .preflight_take_result(sibling_wait)
+                .unwrap()
+                .result()
+                .status,
+            KernelStatus::ProcessExiting
+        );
+        unsafe { &mut *publication.state }.commit_formal_terminal_threads_frozen(&mut prepared);
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(current_thread.slot as usize)).state },
+            ThreadState::Frozen
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(sibling_thread.slot as usize)).state },
+            ThreadState::Frozen
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(sibling_thread.slot as usize)).wait },
+            None
+        );
+        unsafe { &mut *publication.state }
+            .commit_formal_terminal_future_wakes(&mut fixture.waits, &mut prepared);
+        let next = unsafe { &mut *publication.state }
+            .commit_formal_terminal_successor(prepared)
+            .unwrap();
+        assert_eq!(next.process(), target_process);
+        assert_eq!(next.thread(), target_thread);
+        assert_eq!(
+            publication.current_formal_execution().unwrap().thread(),
+            target_thread
+        );
+    }
+
+    #[test]
+    fn formal_terminal_freeze_requires_lifecycle_publication_commit() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let process = object(HandleType::Process, 0, 1);
+        let thread = object(HandleType::Thread, 0, 1);
+        publish_ready_thread(&mut publication, process, thread, 0x3111);
+        make_running(&mut publication, process, thread, 0x3111);
+        let current = publication.current_formal_execution().unwrap();
+        let future = preflight_empty_formal_future(&publication, &fixture.waits);
+        let mut prepared = unsafe { &*publication.state }
+            .preflight_formal_terminal_publication(
+                &current,
+                &[ThreadKey::new(thread.slot, thread.generation).unwrap()],
+                future,
+            )
+            .unwrap();
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            (&mut *publication.state).commit_formal_terminal_threads_frozen(&mut prepared);
+        }));
+        assert!(result.is_err());
+        assert!(!prepared.threads_frozen);
+        unsafe {
+            assert_eq!(
+                (*publication.thread_ptr(thread.slot as usize)).state,
+                ThreadState::Running
+            );
+            assert_eq!((*publication.thread_ptr(thread.slot as usize)).wait, None);
+        }
+    }
+
+    #[test]
+    fn formal_terminal_freeze_rejects_identity_or_state_drift_without_repair() {
+        for tamper_state in [false, true] {
+            let mut fixture = PublicationFixture::new();
+            let mut publication = fixture.token();
+            let process = object(HandleType::Process, 0, 1);
+            let thread = object(HandleType::Thread, 0, 1);
+            publish_ready_thread(&mut publication, process, thread, 0x3121);
+            make_running(&mut publication, process, thread, 0x3121);
+            let current = publication.current_formal_execution().unwrap();
+            let future = preflight_empty_formal_future(&publication, &fixture.waits);
+            let mut prepared = unsafe { &*publication.state }
+                .preflight_formal_terminal_publication(
+                    &current,
+                    &[ThreadKey::new(thread.slot, thread.generation).unwrap()],
+                    future,
+                )
+                .unwrap();
+            unsafe { &*publication.state }
+                .preflight_formal_terminal_publication_commit(&prepared)
+                .unwrap();
+            commit_lifecycle_freeze(
+                &mut publication,
+                &mut fixture.waits,
+                process,
+                &[ThreadKey::new(thread.slot, thread.generation).unwrap()],
+            );
+            unsafe {
+                let thread_record = &mut *publication.thread_ptr(thread.slot as usize);
+                if tamper_state {
+                    thread_record.state = ThreadState::Ready;
+                } else {
+                    thread_record.process = 1;
+                }
+            }
+
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                (&mut *publication.state).commit_formal_terminal_threads_frozen(&mut prepared);
+            }));
+            assert!(result.is_err());
+            assert!(!prepared.threads_frozen);
+            unsafe {
+                let thread_record = &*publication.thread_ptr(thread.slot as usize);
+                assert_eq!(
+                    thread_record.state,
+                    if tamper_state {
+                        ThreadState::Ready
+                    } else {
+                        ThreadState::Frozen
+                    }
+                );
+                assert_eq!(thread_record.process, if tamper_state { 0 } else { 1 });
+            }
+        }
+    }
+
+    #[test]
+    fn formal_terminal_current_may_be_a_noninitial_thread() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let process = object(HandleType::Process, 0, 1);
+        let initial_thread = object(HandleType::Thread, 0, 1);
+        let current_thread = object(HandleType::Thread, 5, 1);
+        let target_process = object(HandleType::Process, 1, 1);
+        let target_thread = object(HandleType::Thread, 7, 1);
+        publish_ready_thread(&mut publication, process, initial_thread, 0x3151);
+        publish_ready_sibling_thread(&mut publication, process, current_thread);
+        publish_ready_thread(&mut publication, target_process, target_thread, 0x3152);
+        unsafe {
+            let state = &mut *publication.state;
+            let thread = &mut *publication.thread_ptr(current_thread.slot as usize);
+            thread.state = ThreadState::Running;
+            state.current_thread = current_thread.slot as usize;
+            state.current_context = core::ptr::addr_of!(thread.frame) as usize;
+            state.current_address_space_satp = 0x3151;
+            state.current_kernel_stack_top = core::ptr::addr_of!(state.kernel_stacks)
+                .cast::<KernelStack>()
+                .add(current_thread.slot as usize)
+                as usize
+                + KERNEL_STACK_BYTES;
+        }
+        let current = publication.current_formal_execution().unwrap();
+        let future = preflight_empty_formal_future(&publication, &fixture.waits);
+        let prepared = unsafe { &*publication.state }
+            .preflight_formal_terminal_publication(
+                &current,
+                &[
+                    ThreadKey::new(initial_thread.slot, initial_thread.generation).unwrap(),
+                    ThreadKey::new(current_thread.slot, current_thread.generation).unwrap(),
+                ],
+                future,
+            )
+            .unwrap();
+        assert_eq!(
+            prepared.successor_target().map(|(_, thread, _)| thread),
+            Some(target_thread)
+        );
+    }
+
+    #[test]
+    fn formal_terminal_exact_set_rejects_omission_duplicate_and_stale_without_mutation() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let process = object(HandleType::Process, 0, 1);
+        let current_thread = object(HandleType::Thread, 0, 1);
+        let sibling_thread = object(HandleType::Thread, 1, 1);
+        publish_ready_thread(&mut publication, process, current_thread, 0x3201);
+        publish_ready_sibling_thread(&mut publication, process, sibling_thread);
+        make_running(&mut publication, process, current_thread, 0x3201);
+        let current = publication.current_formal_execution().unwrap();
+        let current_key = ThreadKey::new(current_thread.slot, current_thread.generation).unwrap();
+        let sibling_key = ThreadKey::new(sibling_thread.slot, sibling_thread.generation).unwrap();
+
+        let future = preflight_empty_formal_future(&publication, &fixture.waits);
+        assert!(matches!(
+            unsafe { &*publication.state }.preflight_formal_terminal_publication(
+                &current,
+                &[current_key],
+                future
+            ),
+            Err(KernelStatus::StalePermit)
+        ));
+        let future = preflight_empty_formal_future(&publication, &fixture.waits);
+        assert!(matches!(
+            unsafe { &*publication.state }.preflight_formal_terminal_publication(
+                &current,
+                &[current_key, current_key],
+                future,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        ));
+        let future = preflight_empty_formal_future(&publication, &fixture.waits);
+        assert!(matches!(
+            unsafe { &*publication.state }.preflight_formal_terminal_publication(
+                &current,
+                &[
+                    current_key,
+                    ThreadKey::new(sibling_key.slot, sibling_key.generation + 1).unwrap(),
+                ],
+                future,
+            ),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert_eq!(
+            publication.current_formal_execution().unwrap().thread(),
+            current_thread
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(current_thread.slot as usize)).state },
+            ThreadState::Running
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(sibling_thread.slot as usize)).state },
+            ThreadState::Ready
+        );
+    }
+
+    #[test]
+    fn formal_terminal_rejects_future_wake_for_exiting_process() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let process = object(HandleType::Process, 0, 1);
+        let current_thread = object(HandleType::Thread, 0, 1);
+        let waiter_process = object(HandleType::Process, 1, 1);
+        let waiter_thread = object(HandleType::Thread, 1, 1);
+        publish_ready_thread(&mut publication, process, current_thread, 0x3251);
+        publish_ready_thread(&mut publication, waiter_process, waiter_thread, 0x3252);
+        make_running(&mut publication, process, current_thread, 0x3251);
+        let waiter = ThreadKey::new(waiter_thread.slot, waiter_thread.generation).unwrap();
+        let source = fixture.waits.create_source().unwrap();
+        let wait = match fixture
+            .waits
+            .prepare_wait(
+                waiter,
+                &[crate::wait::WaitSpec {
+                    source,
+                    interests: 1,
+                    observed_sequence: 0,
+                    user_key: 0x32,
+                }],
+                security::Deadline::new(100, 1),
+                security::Deadline::new(1, 1),
+            )
+            .unwrap()
+        {
+            crate::wait::WaitStart::Prepared(wait) => wait,
+            crate::wait::WaitStart::Immediate(_) => panic!("unexpected immediate wait"),
+        };
+        assert_eq!(
+            fixture
+                .waits
+                .commit_wait(wait, security::Deadline::new(2, 1))
+                .unwrap(),
+            crate::wait::WaitCommit::Waiting
+        );
+        unsafe {
+            (*publication.thread_ptr(waiter_thread.slot as usize)).state = ThreadState::Waiting;
+            (*publication.thread_ptr(waiter_thread.slot as usize)).wait = Some(wait);
+        }
+        let preview = fixture
+            .waits
+            .preflight_publish_readiness_batch::<1>(&[(source, 1, false)])
+            .unwrap();
+        let mut future = unsafe { &*publication.state }
+            .preflight_formal_future_wake_batch(&preview)
+            .unwrap();
+        unsafe {
+            future.entries[0].assume_init_mut().process = process;
+        }
+        let current = publication.current_formal_execution().unwrap();
+        assert!(matches!(
+            unsafe { &*publication.state }.preflight_formal_terminal_publication(
+                &current,
+                &[ThreadKey::new(current_thread.slot, current_thread.generation).unwrap()],
+                future,
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert_eq!(
+            publication.current_formal_execution().unwrap().thread(),
+            current_thread
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(waiter_thread.slot as usize)).state },
+            ThreadState::Waiting
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(waiter_thread.slot as usize)).wait },
+            Some(wait)
+        );
+    }
+
+    #[test]
+    fn formal_terminal_successor_is_current_relative_and_wraps() {
+        for (with_after_anchor, expected_slot) in [(true, 7), (false, 1)] {
+            let mut fixture = PublicationFixture::new();
+            let mut publication = fixture.token();
+            let exiting_process = object(HandleType::Process, 0, 1);
+            let current_thread = object(HandleType::Thread, 5, 1);
+            let wrapped_process = object(HandleType::Process, 1, 1);
+            let wrapped_thread = object(HandleType::Thread, 1, 1);
+            publish_ready_thread(&mut publication, exiting_process, current_thread, 0x3301);
+            publish_ready_thread(&mut publication, wrapped_process, wrapped_thread, 0x3302);
+            if with_after_anchor {
+                publish_ready_thread(
+                    &mut publication,
+                    object(HandleType::Process, 2, 1),
+                    object(HandleType::Thread, 7, 1),
+                    0x3303,
+                );
+            }
+            make_running(&mut publication, exiting_process, current_thread, 0x3301);
+            let current = publication.current_formal_execution().unwrap();
+            let future = preflight_empty_formal_future(&publication, &fixture.waits);
+            let prepared = unsafe { &*publication.state }
+                .preflight_formal_terminal_publication(
+                    &current,
+                    &[ThreadKey::new(current_thread.slot, current_thread.generation).unwrap()],
+                    future,
+                )
+                .unwrap();
+            assert_eq!(prepared.successor_target().unwrap().1.slot, expected_slot);
+        }
+    }
+
+    #[test]
+    fn formal_terminal_future_wake_precedes_existing_ready_candidate() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let exiting_process = object(HandleType::Process, 0, 1);
+        let current_thread = object(HandleType::Thread, 0, 1);
+        let waiter_process = object(HandleType::Process, 1, 1);
+        let waiter_thread = object(HandleType::Thread, 2, 1);
+        let ready_process = object(HandleType::Process, 2, 1);
+        let ready_thread = object(HandleType::Thread, 3, 1);
+        publish_ready_thread(&mut publication, exiting_process, current_thread, 0x3401);
+        publish_ready_thread(&mut publication, waiter_process, waiter_thread, 0x3402);
+        publish_ready_thread(&mut publication, ready_process, ready_thread, 0x3403);
+        make_running(&mut publication, exiting_process, current_thread, 0x3401);
+        let waiter = ThreadKey::new(waiter_thread.slot, waiter_thread.generation).unwrap();
+        let source = fixture.waits.create_source().unwrap();
+        let wait = match fixture
+            .waits
+            .prepare_wait(
+                waiter,
+                &[crate::wait::WaitSpec {
+                    source,
+                    interests: 1,
+                    observed_sequence: 0,
+                    user_key: 0x34,
+                }],
+                security::Deadline::new(100, 1),
+                security::Deadline::new(1, 1),
+            )
+            .unwrap()
+        {
+            crate::wait::WaitStart::Prepared(wait) => wait,
+            crate::wait::WaitStart::Immediate(_) => panic!("unexpected immediate wait"),
+        };
+        assert_eq!(
+            fixture
+                .waits
+                .commit_wait(wait, security::Deadline::new(2, 1))
+                .unwrap(),
+            crate::wait::WaitCommit::Waiting
+        );
+        unsafe {
+            (*publication.thread_ptr(waiter_thread.slot as usize)).state = ThreadState::Waiting;
+            (*publication.thread_ptr(waiter_thread.slot as usize)).wait = Some(wait);
+        }
+        let preview = fixture
+            .waits
+            .preflight_publish_readiness_batch::<1>(&[(source, 7, false)])
+            .unwrap();
+        let future = unsafe { &*publication.state }
+            .preflight_formal_future_wake_batch(&preview)
+            .unwrap();
+        let current = publication.current_formal_execution().unwrap();
+        let mut prepared = unsafe { &*publication.state }
+            .preflight_formal_terminal_publication(
+                &current,
+                &[ThreadKey::new(current_thread.slot, current_thread.generation).unwrap()],
+                future,
+            )
+            .unwrap();
+        assert_eq!(
+            prepared.successor_target().map(|(_, thread, _)| thread),
+            Some(waiter_thread)
+        );
+        fixture.waits.commit_publish_readiness_batch(preview);
+        unsafe { &*publication.state }
+            .preflight_formal_terminal_publication_commit(&prepared)
+            .unwrap();
+        commit_lifecycle_freeze(
+            &mut publication,
+            &mut fixture.waits,
+            exiting_process,
+            &[ThreadKey::new(current_thread.slot, current_thread.generation).unwrap()],
+        );
+        unsafe { &mut *publication.state }.commit_formal_terminal_threads_frozen(&mut prepared);
+        unsafe { &mut *publication.state }
+            .commit_formal_terminal_future_wakes(&mut fixture.waits, &mut prepared);
+        let next = unsafe { &mut *publication.state }
+            .commit_formal_terminal_successor(prepared)
+            .unwrap();
+        assert_eq!(next.thread(), waiter_thread);
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(ready_thread.slot as usize)).state },
+            ThreadState::Ready
+        );
+    }
+
+    #[test]
+    fn formal_terminal_no_candidate_selects_resumable_idle() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let process = object(HandleType::Process, 0, 1);
+        let thread = object(HandleType::Thread, 0, 1);
+        publish_ready_thread(&mut publication, process, thread, 0x3501);
+        make_running(&mut publication, process, thread, 0x3501);
+        let current = publication.current_formal_execution().unwrap();
+        let future = preflight_empty_formal_future(&publication, &fixture.waits);
+        let mut prepared = unsafe { &*publication.state }
+            .preflight_formal_terminal_publication(
+                &current,
+                &[ThreadKey::new(thread.slot, thread.generation).unwrap()],
+                future,
+            )
+            .unwrap();
+        assert!(prepared.successor_target().is_none());
+        assert_eq!(prepared.successor_target(), None);
+        assert_eq!(
+            prepared.resumable_idle_satp(),
+            Some(unsafe { (*publication.state).kernel_idle_satp })
+        );
+        unsafe { &*publication.state }
+            .preflight_formal_terminal_publication_commit(&prepared)
+            .unwrap();
+        commit_lifecycle_freeze(
+            &mut publication,
+            &mut fixture.waits,
+            process,
+            &[ThreadKey::new(thread.slot, thread.generation).unwrap()],
+        );
+        unsafe { &mut *publication.state }.commit_formal_terminal_threads_frozen(&mut prepared);
+        unsafe { &mut *publication.state }
+            .commit_formal_terminal_future_wakes(&mut fixture.waits, &mut prepared);
+        assert!(unsafe { &mut *publication.state }
+            .commit_formal_terminal_successor(prepared)
+            .is_none());
+        assert!(publication.current_execution().is_none());
+    }
+
+    #[test]
+    fn formal_terminal_precommit_rejects_slot_drift_before_any_mutation() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let process = object(HandleType::Process, 0, 1);
+        let thread = object(HandleType::Thread, 0, 1);
+        let target_process = object(HandleType::Process, 1, 1);
+        let target_thread = object(HandleType::Thread, 1, 1);
+        publish_ready_thread(&mut publication, process, thread, 0x3601);
+        publish_ready_thread(&mut publication, target_process, target_thread, 0x3602);
+        make_running(&mut publication, process, thread, 0x3601);
+        let current = publication.current_formal_execution().unwrap();
+        let future = preflight_empty_formal_future(&publication, &fixture.waits);
+        let prepared = unsafe { &*publication.state }
+            .preflight_formal_terminal_publication(
+                &current,
+                &[ThreadKey::new(thread.slot, thread.generation).unwrap()],
+                future,
+            )
+            .unwrap();
+        unsafe {
+            (*publication.thread_ptr(target_thread.slot as usize)).state = ThreadState::Frozen;
+        }
+        assert!(matches!(
+            unsafe { &*publication.state }.preflight_formal_terminal_publication_commit(&prepared),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert_eq!(
+            publication.current_formal_execution().unwrap().thread(),
+            thread
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(thread.slot as usize)).state },
+            ThreadState::Running
+        );
+    }
+
+    #[test]
+    fn formal_yield_selects_other_ready_or_self_and_rejects_drift_before_commit() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let current_process = object(HandleType::Process, 0, 1);
+        let current_thread = object(HandleType::Thread, 5, 1);
+        let target_process = object(HandleType::Process, 1, 1);
+        let target_thread = object(HandleType::Thread, 2, 1);
+        publish_ready_thread(&mut publication, current_process, current_thread, 0x3001);
+        publish_ready_thread(&mut publication, target_process, target_thread, 0x3002);
+        make_running(&mut publication, current_process, current_thread, 0x3001);
+        let prepared = unsafe { &*publication.state }
+            .preflight_formal_yield()
+            .unwrap();
+        assert_eq!(prepared.source_satp, 0x3001);
+        assert_eq!(prepared.target.address_space_satp, 0x3002);
+        let target_frame_before = unsafe { (*publication.thread_ptr(2)).frame };
+        unsafe { &mut *publication.state }.commit_formal_yield_source_ready(&prepared);
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(5)).state },
+            ThreadState::Ready
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(2)).state },
+            ThreadState::Ready
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(2)).frame.regs },
+            target_frame_before.regs
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(2)).frame.sepc },
+            target_frame_before.sepc
+        );
+        let next = unsafe { &mut *publication.state }.commit_formal_yield_target_running(prepared);
+        assert_eq!(next.thread(), target_thread);
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(5)).state },
+            ThreadState::Ready
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(2)).state },
+            ThreadState::Running
+        );
+
+        let mut self_fixture = PublicationFixture::new();
+        let mut self_publication = self_fixture.token();
+        let process = object(HandleType::Process, 0, 1);
+        let thread = object(HandleType::Thread, 0, 1);
+        publish_ready_thread(&mut self_publication, process, thread, 0x3011);
+        make_running(&mut self_publication, process, thread, 0x3011);
+        let prepared = unsafe { &*self_publication.state }
+            .preflight_formal_yield()
+            .unwrap();
+        assert_eq!(prepared.target.thread, thread);
+        unsafe { &mut *self_publication.state }.commit_formal_yield_source_ready(&prepared);
+        assert_eq!(
+            unsafe { (*self_publication.thread_ptr(0)).state },
+            ThreadState::Ready
+        );
+        unsafe { &mut *self_publication.state }.commit_formal_yield_target_running(prepared);
+        assert_eq!(
+            self_publication.current_execution().unwrap().thread(),
+            thread
+        );
+
+        let mut drift_fixture = PublicationFixture::new();
+        let mut drift = drift_fixture.token();
+        let source_process = object(HandleType::Process, 0, 1);
+        let source_thread = object(HandleType::Thread, 0, 1);
+        let other_process = object(HandleType::Process, 1, 1);
+        let other_thread = object(HandleType::Thread, 1, 1);
+        publish_ready_thread(&mut drift, source_process, source_thread, 0x3021);
+        publish_ready_thread(&mut drift, other_process, other_thread, 0x3022);
+        make_running(&mut drift, source_process, source_thread, 0x3021);
+        unsafe {
+            (*drift.state).processes[1].address_space_satp = 0;
+        }
+        let before = drift.current_formal_execution().unwrap();
+        assert!(matches!(
+            unsafe { &*drift.state }.preflight_formal_yield(),
+            Err(KernelStatus::StalePermit)
+        ));
+        let after = drift.current_formal_execution().unwrap();
+        assert_eq!(after.process(), before.process());
+        assert_eq!(after.thread(), before.thread());
+        assert_eq!(after.address_space_satp(), before.address_space_satp());
+        assert_eq!(after.frame(), before.frame());
+        assert_eq!(after.kernel_stack_top(), before.kernel_stack_top());
+
+        unsafe {
+            (*drift.state).processes[1].address_space_satp = 0x3022;
+            (*drift.state).processes[1].state = ProcessState::Reserved;
+        }
+        assert!(matches!(
+            unsafe { &*drift.state }.preflight_formal_yield(),
+            Err(KernelStatus::StalePermit)
+        ));
+        unsafe {
+            (*drift.state).processes[1].state = ProcessState::Live;
+            (*drift.state).threads[1].state = ThreadState::Frozen;
+        }
+        assert!(matches!(
+            unsafe { &*drift.state }.preflight_formal_ready_target(other_process, other_thread),
+            Err(KernelStatus::StalePermit)
+        ));
+        unsafe {
+            (*drift.state).threads[1].state = ThreadState::Ready;
+            (*drift.state).current_context += 8;
+        }
+        assert!(matches!(
+            unsafe { &*drift.state }.preflight_formal_yield(),
+            Err(KernelStatus::WrongState)
+        ));
+    }
+
+    #[test]
+    fn formal_active_wait_binds_lifecycle_target_to_independent_ready_scan() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let source_process = object(HandleType::Process, 0, 1);
+        let source_thread = object(HandleType::Thread, 0, 1);
+        let target_process = object(HandleType::Process, 1, 1);
+        let target_thread = object(HandleType::Thread, 1, 1);
+        publish_ready_thread(&mut publication, source_process, source_thread, 0x4011);
+        publish_ready_thread(&mut publication, target_process, target_thread, 0x4012);
+        make_running(&mut publication, source_process, source_thread, 0x4011);
+        let target = unsafe { &*publication.state }
+            .preflight_formal_next_ready_target()
+            .unwrap();
+        assert_eq!(target.thread(), target_thread);
+        let current_projection = publication.current_execution().unwrap();
+        let (current_frame, current_stack) = unsafe {
+            (
+                (*publication.state).current_context,
+                (*publication.state).current_kernel_stack_top,
+            )
+        };
+        let current = FormalFirstVuExecution::new(
+            current_projection.process(),
+            current_projection.thread(),
+            current_projection.address_space_satp(),
+            current_frame,
+            current_stack,
+        );
+        let target_start = start_fact(target_process, target_thread);
+        let prepared = unsafe { &*publication.state }
+            .preflight_formal_active_wait_switch(
+                &current,
+                &target,
+                target_start,
+                target.address_space_satp(),
+            )
+            .unwrap();
+        let key = ThreadKey::new(source_thread.slot, source_thread.generation).unwrap();
+        let source = fixture.waits.create_source().unwrap();
+        let wait = match fixture
+            .waits
+            .prepare_wait(
+                key,
+                &[crate::wait::WaitSpec {
+                    source,
+                    interests: 1,
+                    observed_sequence: 0,
+                    user_key: 7,
+                }],
+                security::Deadline::new(100, 1),
+                security::Deadline::new(1, 1),
+            )
+            .unwrap()
+        {
+            crate::wait::WaitStart::Prepared(wait) => wait,
+            crate::wait::WaitStart::Immediate(_) => panic!("unexpected immediate wait"),
+        };
+        fixture
+            .waits
+            .commit_wait(wait, security::Deadline::new(2, 1))
+            .unwrap();
+        unsafe { &mut *publication.state }.commit_formal_waiting(&prepared, wait);
+        let next = unsafe { &mut *publication.state }.commit_formal_wait_switch(prepared);
+        assert_eq!(next.thread(), target_thread);
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(0)).state },
+            ThreadState::Waiting
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(1)).state },
+            ThreadState::Running
+        );
+
+        let mut drift_fixture = PublicationFixture::new();
+        let mut drift = drift_fixture.token();
+        publish_ready_thread(&mut drift, source_process, source_thread, 0x4021);
+        publish_ready_thread(&mut drift, target_process, target_thread, 0x4022);
+        make_running(&mut drift, source_process, source_thread, 0x4021);
+        let target = unsafe { &*drift.state }
+            .preflight_formal_next_ready_target()
+            .unwrap();
+        unsafe { (*drift.state).processes[1].address_space_satp = 0 }; // race after B1 scan
+        let before_projection = drift.current_execution().unwrap();
+        let (before_frame, before_stack) = unsafe {
+            (
+                (*drift.state).current_context,
+                (*drift.state).current_kernel_stack_top,
+            )
+        };
+        let before = FormalFirstVuExecution::new(
+            before_projection.process(),
+            before_projection.thread(),
+            before_projection.address_space_satp(),
+            before_frame,
+            before_stack,
+        );
+        assert!(matches!(
+            unsafe { &*drift.state }.preflight_formal_active_wait_switch(
+                &before,
+                &target,
+                start_fact(target_process, target_thread),
+                0x4022,
+            ),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert_eq!(drift.current_execution().unwrap(), before_projection);
+        assert_eq!(
+            unsafe { (*drift.state).threads[0].state },
+            ThreadState::Running
+        );
+        assert_eq!(
+            unsafe { (*drift.state).threads[1].state },
+            ThreadState::Ready
+        );
+    }
+
+    #[test]
+    fn formal_external_future_wake_selects_idle_target_before_waitcore_mutation() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let high_process = object(HandleType::Process, 0, 1);
+        let high_thread = object(HandleType::Thread, 5, 1);
+        let low_process = object(HandleType::Process, 1, 1);
+        let low_thread = object(HandleType::Thread, 1, 1);
+        publish_ready_thread(&mut publication, high_process, high_thread, 0x4a01);
+        publish_ready_thread(&mut publication, low_process, low_thread, 0x4a02);
+        let source = fixture.waits.create_source().unwrap();
+        let mut waits = [None, None];
+        for (index, thread) in [high_thread, low_thread].into_iter().enumerate() {
+            let owner = ThreadKey::new(thread.slot, thread.generation).unwrap();
+            let wait = match fixture
+                .waits
+                .prepare_wait(
+                    owner,
+                    &[crate::wait::WaitSpec {
+                        source,
+                        interests: 1,
+                        observed_sequence: 0,
+                        user_key: 9 + index as u64,
+                    }],
+                    security::Deadline::new(100, 1),
+                    security::Deadline::new(1, 1),
+                )
+                .unwrap()
+            {
+                crate::wait::WaitStart::Prepared(wait) => wait,
+                crate::wait::WaitStart::Immediate(_) => panic!("unexpected immediate wait"),
+            };
+            assert_eq!(
+                fixture
+                    .waits
+                    .commit_wait(wait, security::Deadline::new(2, 1)),
+                Ok(crate::wait::WaitCommit::Waiting)
+            );
+            waits[index] = Some(wait);
+        }
+        let high_wait = waits[0].unwrap();
+        let low_wait = waits[1].unwrap();
+        unsafe {
+            (*publication.thread_ptr(high_thread.slot as usize)).state = ThreadState::Waiting;
+            (*publication.thread_ptr(high_thread.slot as usize)).wait = Some(high_wait);
+            (*publication.thread_ptr(low_thread.slot as usize)).state = ThreadState::Waiting;
+            (*publication.thread_ptr(low_thread.slot as usize)).wait = Some(low_wait);
+        }
+
+        let readiness = fixture
+            .waits
+            .preflight_publish_readiness_batch::<1>(&[(source, 1, false)])
+            .unwrap();
+        let future = unsafe { &*publication.state }
+            .preflight_formal_future_wake_batch(&readiness)
+            .unwrap();
+        let target = unsafe { &*publication.state }
+            .preflight_formal_next_ready_target_after_future_wake(&future)
+            .unwrap();
+        assert_eq!(target.thread(), low_thread);
+        let resume = unsafe { &*publication.state }
+            .preflight_formal_resumable_resume_target_after_future_wake(target, &future)
+            .unwrap();
+        assert_eq!(fixture.waits.source_snapshot(source), Ok((0, 0)));
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(high_thread.slot as usize)).state },
+            ThreadState::Waiting
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(low_thread.slot as usize)).state },
+            ThreadState::Waiting
+        );
+        assert!(publication.current_execution().is_none());
+
+        let wakes = fixture.waits.commit_publish_readiness_batch(readiness);
+        assert_eq!(wakes.as_slice(), &[high_wait, low_wait]);
+        unsafe { &mut *publication.state }
+            .commit_formal_future_wake_batch(&mut fixture.waits, future);
+        let running =
+            unsafe { &mut *publication.state }.commit_formal_resumable_target_running(resume);
+        assert_eq!(running.thread(), low_thread);
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(low_thread.slot as usize)).state },
+            ThreadState::Running
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(high_thread.slot as usize)).state },
+            ThreadState::Ready
+        );
+    }
+
+    #[test]
+    fn formal_external_empty_wake_preserves_active_frame_and_current_running() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let process = object(HandleType::Process, 0, 1);
+        let thread = object(HandleType::Thread, 3, 1);
+        publish_ready_thread(&mut publication, process, thread, 0x4b01);
+        make_running(&mut publication, process, thread, 0x4b01);
+        let before_current = publication.current_execution().unwrap();
+        let frame = NativeTrapFrame {
+            regs: core::array::from_fn(|index| 0x9000 + index),
+            sepc: 0x7000,
+            scause: (1usize << (usize::BITS - 1)) | 9,
+            stval: 0,
+        };
+        let before_frame = frame;
+        let readiness = fixture
+            .waits
+            .preflight_publish_readiness_batch::<1>(&[])
+            .unwrap();
+        let future = unsafe { &*publication.state }
+            .preflight_formal_future_wake_batch(&readiness)
+            .unwrap();
+        let wakes = fixture.waits.commit_publish_readiness_batch(readiness);
+        assert!(wakes.as_slice().is_empty());
+        unsafe { &mut *publication.state }
+            .commit_formal_future_wake_batch(&mut fixture.waits, future);
+
+        assert_eq!(frame.regs, before_frame.regs);
+        assert_eq!(frame.sepc, 0x7000);
+        assert_eq!(frame.scause, before_frame.scause);
+        assert_eq!(frame.stval, before_frame.stval);
+        assert_eq!(&frame.regs[10..14], &before_frame.regs[10..14]);
+        assert_eq!(publication.current_execution(), Some(before_current));
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(thread.slot as usize)).state },
+            ThreadState::Running
+        );
+    }
+
+    #[test]
+    fn formal_device_pending_masks_are_exact_and_idle_requires_timer_progress() {
+        assert_eq!(formal_active_sie_mask_from_pending(false), FORMAL_VS_SEIE);
+        assert_eq!(formal_active_sie_mask_from_pending(true), 0);
+        assert_eq!(
+            formal_resumable_idle_sie_mask_from_pending(false),
+            FORMAL_VS_STIE | FORMAL_VS_SEIE
+        );
+        assert_eq!(
+            formal_resumable_idle_sie_mask_from_pending(true),
+            FORMAL_VS_STIE
+        );
+        assert_eq!(preflight_formal_idle_external_reentry(true, true), Ok(()));
+        assert_eq!(
+            preflight_formal_idle_external_reentry(false, true),
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(
+            preflight_formal_idle_external_reentry(true, false),
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(
+            preflight_formal_idle_external_reentry(false, false),
+            Err(KernelStatus::WrongState)
+        );
+    }
+
+    #[test]
+    fn formal_wake_batch_is_whole_batch_atomic_and_exact() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let p1 = object(HandleType::Process, 0, 1);
+        let t1 = object(HandleType::Thread, 0, 1);
+        let p2 = object(HandleType::Process, 1, 1);
+        let t2 = object(HandleType::Thread, 1, 1);
+        publish_ready_thread(&mut publication, p1, t1, 0x4001);
+        publish_ready_thread(&mut publication, p2, t2, 0x4002);
+        let key1 = ThreadKey::new(t1.slot, t1.generation).unwrap();
+        let key2 = ThreadKey::new(t2.slot, t2.generation).unwrap();
+        let source1 = fixture.waits.create_source().unwrap();
+        let source2 = fixture.waits.create_source().unwrap();
+        let wait1 = match fixture.waits.prepare_wait(
+            key1,
+            &[crate::wait::WaitSpec {
+                source: source1,
+                interests: 1,
+                observed_sequence: 0,
+                user_key: 0x11,
+            }],
+            security::Deadline::new(100, 1),
+            security::Deadline::new(1, 1),
+        ) {
+            Ok(crate::wait::WaitStart::Prepared(wait)) => wait,
+            other => panic!("unexpected wait result: {other:?}"),
+        };
+        let wait2 = match fixture.waits.prepare_wait(
+            key2,
+            &[crate::wait::WaitSpec {
+                source: source2,
+                interests: 1,
+                observed_sequence: 0,
+                user_key: 0x22,
+            }],
+            security::Deadline::new(100, 1),
+            security::Deadline::new(1, 1),
+        ) {
+            Ok(crate::wait::WaitStart::Prepared(wait)) => wait,
+            other => panic!("unexpected wait result: {other:?}"),
+        };
+        assert_eq!(
+            fixture
+                .waits
+                .commit_wait(wait1, security::Deadline::new(2, 1)),
+            Ok(crate::wait::WaitCommit::Waiting)
+        );
+        assert_eq!(
+            fixture
+                .waits
+                .commit_wait(wait2, security::Deadline::new(2, 1)),
+            Ok(crate::wait::WaitCommit::Waiting)
+        );
+        unsafe {
+            (*publication.thread_ptr(0)).state = ThreadState::Waiting;
+            (*publication.thread_ptr(0)).wait = Some(wait1);
+            (*publication.thread_ptr(1)).state = ThreadState::Waiting;
+            (*publication.thread_ptr(1)).wait = Some(wait2);
+        }
+        let mut wakes = fixture.waits.publish_readiness(source1, 7).unwrap();
+        wakes.extend(fixture.waits.publish_readiness(source2, 9).unwrap());
+        let prepared = unsafe { &*publication.state }
+            .preflight_formal_wake_batch(&fixture.waits, &wakes)
+            .unwrap();
+        unsafe { &mut *publication.state }.commit_formal_wake_batch(&mut fixture.waits, prepared);
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(0)).state },
+            ThreadState::Ready
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(1)).state },
+            ThreadState::Ready
+        );
+        assert_eq!(unsafe { (*publication.thread_ptr(0)).frame.regs[10] }, 0);
+        assert_eq!(unsafe { (*publication.thread_ptr(0)).frame.regs[11] }, 0x11);
+        assert_eq!(unsafe { (*publication.thread_ptr(0)).frame.regs[12] }, 1);
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(0)).frame.regs[13] },
+            shared::kernel_abi::pack_wait_observation(0, 7) as usize
+        );
+        assert_eq!(unsafe { (*publication.thread_ptr(1)).frame.regs[11] }, 0x22);
+        assert_eq!(unsafe { (*publication.thread_ptr(1)).frame.regs[12] }, 1);
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(1)).frame.regs[13] },
+            shared::kernel_abi::pack_wait_observation(0, 9) as usize
+        );
+        assert!(matches!(
+            fixture.waits.preflight_take_result(wait1),
+            Err(KernelStatus::StaleHandle)
+        ));
+
+        let mut duplicate = WakeBatch::new();
+        duplicate.push_for_test(wait1);
+        duplicate.push_for_test(wait1);
+        assert!(matches!(
+            unsafe { &*publication.state }.preflight_formal_wake_batch(&fixture.waits, &duplicate),
+            Err(KernelStatus::InvalidDescriptor)
+        ));
+    }
+
+    #[test]
+    fn formal_resumable_idle_selects_lowest_woken_target_not_idle_origin() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let origin_process = object(HandleType::Process, 0, 1);
+        let origin_thread = object(HandleType::Thread, 0, 1);
+        let early_process = object(HandleType::Process, 1, 1);
+        let early_thread = object(HandleType::Thread, 1, 1);
+        let late_process = object(HandleType::Process, 2, 1);
+        let late_thread = object(HandleType::Thread, 2, 1);
+        publish_ready_thread(&mut publication, origin_process, origin_thread, 0x4100);
+        publish_ready_thread(&mut publication, early_process, early_thread, 0x4200);
+        publish_ready_thread(&mut publication, late_process, late_thread, 0x4300);
+        make_running(&mut publication, origin_process, origin_thread, 0x4100);
+
+        let early_key = ThreadKey::new(early_thread.slot, early_thread.generation).unwrap();
+        let late_key = ThreadKey::new(late_thread.slot, late_thread.generation).unwrap();
+        let early_source = fixture.waits.create_source().unwrap();
+        let late_source = fixture.waits.create_source().unwrap();
+        let early_wait = match fixture.waits.prepare_wait(
+            early_key,
+            &[crate::wait::WaitSpec {
+                source: early_source,
+                interests: 1,
+                observed_sequence: 0,
+                user_key: 1,
+            }],
+            security::Deadline::new(2, 1),
+            security::Deadline::new(1, 1),
+        ) {
+            Ok(crate::wait::WaitStart::Prepared(wait)) => wait,
+            other => panic!("unexpected early wait result: {other:?}"),
+        };
+        let late_wait = match fixture.waits.prepare_wait(
+            late_key,
+            &[crate::wait::WaitSpec {
+                source: late_source,
+                interests: 1,
+                observed_sequence: 0,
+                user_key: 2,
+            }],
+            security::Deadline::new(3, 1),
+            security::Deadline::new(1, 1),
+        ) {
+            Ok(crate::wait::WaitStart::Prepared(wait)) => wait,
+            other => panic!("unexpected late wait result: {other:?}"),
+        };
+        assert_eq!(
+            fixture
+                .waits
+                .commit_wait(early_wait, security::Deadline::new(0, 1)),
+            Ok(crate::wait::WaitCommit::Waiting)
+        );
+        assert_eq!(
+            fixture
+                .waits
+                .commit_wait(late_wait, security::Deadline::new(0, 1)),
+            Ok(crate::wait::WaitCommit::Waiting)
+        );
+        unsafe {
+            (*publication.thread_ptr(1)).state = ThreadState::Waiting;
+            (*publication.thread_ptr(1)).wait = Some(early_wait);
+            (*publication.thread_ptr(2)).state = ThreadState::Waiting;
+            (*publication.thread_ptr(2)).wait = Some(late_wait);
+        }
+
+        let current = publication.current_execution().unwrap();
+        let current_execution = unsafe {
+            FormalFirstVuExecution::new(
+                current.process(),
+                current.thread(),
+                current.address_space_satp(),
+                (*publication.state).current_context,
+                (*publication.state).current_kernel_stack_top,
+            )
+        };
+        let origin = unsafe { &*publication.state }
+            .preflight_formal_resumable_deschedule(&current_execution)
+            .unwrap();
+        let origin_wait = WaitId {
+            thread: ThreadKey::new(origin_thread.slot, origin_thread.generation).unwrap(),
+            generation: 99,
+        };
+        unsafe { &mut *publication.state }
+            .commit_formal_resumable_wait_publish(&origin, origin_wait);
+        unsafe { &mut *publication.state }.commit_formal_resumable_wait_clear(origin, origin_wait);
+
+        let wakes = fixture.waits.expire_due(security::Deadline::new(2, 1));
+        assert_eq!(wakes.as_slice(), &[early_wait]);
+        let prepared = unsafe { &*publication.state }
+            .preflight_formal_wake_batch(&fixture.waits, &wakes)
+            .unwrap();
+        let target = unsafe { &*publication.state }
+            .preflight_formal_next_ready_target_after_wake(&prepared)
+            .unwrap();
+        assert_eq!(target.thread(), early_thread);
+        let resume = unsafe { &*publication.state }
+            .preflight_formal_resumable_resume_target(target, &prepared)
+            .unwrap();
+        unsafe { &mut *publication.state }.commit_formal_wake_batch(&mut fixture.waits, prepared);
+        let resumed =
+            unsafe { &mut *publication.state }.commit_formal_resumable_target_running(resume);
+        assert_eq!(resumed.thread(), early_thread);
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(0)).state },
+            ThreadState::Waiting
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(2)).state },
+            ThreadState::Waiting
+        );
+    }
+
+    #[test]
+    fn formal_resumable_idle_publishes_same_deadline_batch_before_canonical_resume() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let origin_process = object(HandleType::Process, 0, 1);
+        let origin_thread = object(HandleType::Thread, 0, 1);
+        let first_process = object(HandleType::Process, 1, 1);
+        let first_thread = object(HandleType::Thread, 1, 1);
+        let second_process = object(HandleType::Process, 2, 1);
+        let second_thread = object(HandleType::Thread, 2, 1);
+        publish_ready_thread(&mut publication, origin_process, origin_thread, 0x5100);
+        publish_ready_thread(&mut publication, first_process, first_thread, 0x5200);
+        publish_ready_thread(&mut publication, second_process, second_thread, 0x5300);
+        make_running(&mut publication, origin_process, origin_thread, 0x5100);
+
+        let origin_key = ThreadKey::new(origin_thread.slot, origin_thread.generation).unwrap();
+        let first_key = ThreadKey::new(first_thread.slot, first_thread.generation).unwrap();
+        let second_key = ThreadKey::new(second_thread.slot, second_thread.generation).unwrap();
+        let origin_source = fixture.waits.create_source().unwrap();
+        let first_source = fixture.waits.create_source().unwrap();
+        let second_source = fixture.waits.create_source().unwrap();
+        let make_wait = |waits: &mut ProductionWaitCore, owner, source, ticks| {
+            let prepared = match waits.prepare_wait(
+                owner,
+                &[crate::wait::WaitSpec {
+                    source,
+                    interests: 1,
+                    observed_sequence: 0,
+                    user_key: owner.slot as u64,
+                }],
+                security::Deadline::new(ticks, 1),
+                security::Deadline::new(1, 1),
+            ) {
+                Ok(crate::wait::WaitStart::Prepared(wait)) => wait,
+                other => panic!("unexpected wait result: {other:?}"),
+            };
+            assert_eq!(
+                waits.commit_wait(prepared, security::Deadline::new(0, 1)),
+                Ok(crate::wait::WaitCommit::Waiting)
+            );
+            prepared
+        };
+        let origin_wait = make_wait(&mut fixture.waits, origin_key, origin_source, 4);
+        let first_wait = make_wait(&mut fixture.waits, first_key, first_source, 2);
+        let second_wait = make_wait(&mut fixture.waits, second_key, second_source, 2);
+        unsafe {
+            (*publication.thread_ptr(1)).state = ThreadState::Waiting;
+            (*publication.thread_ptr(1)).wait = Some(first_wait);
+            (*publication.thread_ptr(2)).state = ThreadState::Waiting;
+            (*publication.thread_ptr(2)).wait = Some(second_wait);
+        }
+        let current = publication.current_formal_execution().unwrap();
+        let deschedule = unsafe { &*publication.state }
+            .preflight_formal_resumable_deschedule(&current)
+            .unwrap();
+        unsafe { &mut *publication.state }
+            .commit_formal_resumable_wait_publish(&deschedule, origin_wait);
+        unsafe { &mut *publication.state }
+            .commit_formal_resumable_wait_clear(deschedule, origin_wait);
+
+        let wakes = fixture.waits.expire_due(security::Deadline::new(2, 1));
+        assert_eq!(wakes.as_slice(), &[first_wait, second_wait]);
+        let prepared = unsafe { &*publication.state }
+            .preflight_formal_wake_batch(&fixture.waits, &wakes)
+            .unwrap();
+        let target = unsafe { &*publication.state }
+            .preflight_formal_next_ready_target_after_wake(&prepared)
+            .unwrap();
+        assert_eq!(target.thread(), first_thread);
+        let resume = unsafe { &*publication.state }
+            .preflight_formal_resumable_resume_target(target, &prepared)
+            .unwrap();
+        unsafe { &mut *publication.state }.commit_formal_wake_batch(&mut fixture.waits, prepared);
+        let resumed =
+            unsafe { &mut *publication.state }.commit_formal_resumable_target_running(resume);
+        assert_eq!(resumed.thread(), first_thread);
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(0)).state },
+            ThreadState::Waiting
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(1)).state },
+            ThreadState::Running
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(2)).state },
+            ThreadState::Ready
+        );
+    }
+
+    #[test]
+    fn formal_future_ready_preview_commits_waiter_without_changing_current() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let current_process = object(HandleType::Process, 0, 1);
+        let current_thread = object(HandleType::Thread, 0, 1);
+        let waiter_process = object(HandleType::Process, 1, 1);
+        let waiter_thread = object(HandleType::Thread, 1, 1);
+        publish_ready_thread(&mut publication, current_process, current_thread, 0x4201);
+        publish_ready_thread(&mut publication, waiter_process, waiter_thread, 0x4202);
+        make_running(&mut publication, current_process, current_thread, 0x4201);
+        let current_before = publication.current_execution().unwrap();
+        let key = ThreadKey::new(waiter_thread.slot, waiter_thread.generation).unwrap();
+        let source = fixture.waits.create_source().unwrap();
+        let wait = match fixture
+            .waits
+            .prepare_wait(
+                key,
+                &[crate::wait::WaitSpec {
+                    source,
+                    interests: 1,
+                    observed_sequence: 0,
+                    user_key: 0x42,
+                }],
+                security::Deadline::new(100, 1),
+                security::Deadline::new(1, 1),
+            )
+            .unwrap()
+        {
+            crate::wait::WaitStart::Prepared(wait) => wait,
+            crate::wait::WaitStart::Immediate(_) => panic!("unexpected immediate wait"),
+        };
+        assert_eq!(
+            fixture
+                .waits
+                .commit_wait(wait, security::Deadline::new(2, 1))
+                .unwrap(),
+            crate::wait::WaitCommit::Waiting
+        );
+        unsafe {
+            (*publication.thread_ptr(waiter_thread.slot as usize)).state = ThreadState::Waiting;
+            (*publication.thread_ptr(waiter_thread.slot as usize)).wait = Some(wait);
+        }
+        let preview = fixture
+            .waits
+            .preflight_publish_readiness_batch::<2>(&[(source, 7, false)])
+            .unwrap();
+        let future = unsafe { &*publication.state }
+            .preflight_formal_future_wake_batch(&preview)
+            .unwrap();
+        let predicted = *future.wakes();
+        let wakes = fixture.waits.commit_publish_readiness_batch(preview);
+        assert_eq!(wakes, predicted);
+        unsafe { &mut *publication.state }
+            .commit_formal_future_wake_batch(&mut fixture.waits, future);
+        assert_eq!(publication.current_execution().unwrap(), current_before);
+        let waiter = unsafe { &*publication.thread_ptr(waiter_thread.slot as usize) };
+        assert_eq!(waiter.state, ThreadState::Ready);
+        assert_eq!(waiter.wait, None);
+        assert_eq!(waiter.frame.regs[10], KernelStatus::Success as usize);
+        assert_eq!(waiter.frame.regs[11], 0x42);
+        assert_eq!(waiter.frame.regs[12], 1);
+        assert_eq!(
+            waiter.frame.regs[13],
+            shared::kernel_abi::pack_wait_observation(0, 7) as usize
+        );
+    }
+
+    #[test]
+    fn formal_future_ready_preview_rejects_registering_without_publication_mutation() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let current_process = object(HandleType::Process, 0, 1);
+        let current_thread = object(HandleType::Thread, 0, 1);
+        let waiter_process = object(HandleType::Process, 1, 1);
+        let waiter_thread = object(HandleType::Thread, 1, 1);
+        publish_ready_thread(&mut publication, current_process, current_thread, 0x4301);
+        publish_ready_thread(&mut publication, waiter_process, waiter_thread, 0x4302);
+        make_running(&mut publication, current_process, current_thread, 0x4301);
+        let current_before = publication.current_execution().unwrap();
+        let waiter_before = unsafe { (*publication.thread_ptr(waiter_thread.slot as usize)).state };
+        let waiter_frame_before = unsafe {
+            (*publication.thread_ptr(waiter_thread.slot as usize))
+                .frame
+                .regs
+        };
+        let key = ThreadKey::new(waiter_thread.slot, waiter_thread.generation).unwrap();
+        let source = fixture.waits.create_source().unwrap();
+        let wait = match fixture
+            .waits
+            .prepare_wait(
+                key,
+                &[crate::wait::WaitSpec {
+                    source,
+                    interests: 1,
+                    observed_sequence: 0,
+                    user_key: 0x43,
+                }],
+                security::Deadline::new(100, 1),
+                security::Deadline::new(1, 1),
+            )
+            .unwrap()
+        {
+            crate::wait::WaitStart::Prepared(wait) => wait,
+            crate::wait::WaitStart::Immediate(_) => panic!("unexpected immediate wait"),
+        };
+        assert_eq!(fixture.waits.registration_count(), 1);
+        assert!(matches!(
+            fixture
+                .waits
+                .preflight_publish_readiness_batch::<2>(&[(source, 7, false)]),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert_eq!(fixture.waits.registration_count(), 1);
+        assert_eq!(publication.current_execution().unwrap(), current_before);
+        let waiter = unsafe { &*publication.thread_ptr(waiter_thread.slot as usize) };
+        assert_eq!(waiter.state, waiter_before);
+        assert_eq!(waiter.wait, None);
+        assert_eq!(waiter.frame.regs, waiter_frame_before);
+        assert!(matches!(
+            fixture
+                .waits
+                .commit_wait(wait, security::Deadline::new(2, 1)),
+            Ok(crate::wait::WaitCommit::Waiting)
+        ));
+    }
+
+    #[test]
+    fn formal_active_yield_route_uses_only_the_formal_scheduler_composite() {
+        let source = include_str!("formal_runtime.rs");
+        let yield_arm = source
+            .find("unsafe fn formal_handle_yield(")
+            .expect("formal dispatcher has an active Yield arm");
+        let route_end = source
+            .find("\n#[cfg(target_arch = \"riscv64\")]\nfn read_scause")
+            .unwrap();
+        let route = &source[yield_arm..route_end];
+        assert!(route.contains("preflight_formal_active_yield"));
+        assert!(route.contains("commit_formal_active_yield"));
+        assert!(source.contains("ordinary_current"));
+        assert!(source.contains("FormalCurrentRoute::Ordinary"));
+        assert!(source.contains("FormalCurrentRoute::MmActive"));
+        let legacy_next = ["proc::next_", "ready_thread"].concat();
+        let legacy_switch = ["proc::switch_", "to_thread"].concat();
+        assert!(!route.contains(&legacy_next));
+        assert!(!route.contains(&legacy_switch));
+        assert!(!route.contains("crate::trap"));
+    }
+
+    #[test]
+    fn formal_active_sleep_route_uses_generic_wait_and_resumable_idle_paths() {
+        let source = include_str!("formal_runtime.rs");
+        let sleep_arm = source
+            .find("unsafe fn formal_handle_wait(")
+            .expect("formal dispatcher must detect exact zero-spec sleep");
+        let mm_wait = source[sleep_arm..]
+            .find("let mm_wait = matches!(")
+            .map(|offset| sleep_arm + offset)
+            .expect("sleep route must precede MM permit wait");
+        let route = &source[sleep_arm..mm_wait];
+        assert!(route.contains("preflight_formal_next_ready_target"));
+        assert!(route.contains("preflight_formal_resumable_deschedule"));
+        assert!(route.contains("preflight_formal_active_sleep"));
+        assert!(route.contains("commit_formal_block_wait"));
+        assert!(route.contains("commit_formal_active_wait"));
+        assert!(route.contains("commit_formal_resumable_wait_deschedule"));
+        assert!(!route.contains("preflight_formal_active_pm_wait"));
+        assert!(!route.contains("preflight_formal_active_mm_wait"));
+        assert!(!route.contains("dispatch_formal_mm_permit_wait"));
+    }
+
+    #[test]
+    fn formal_active_sleep_route_precedes_ordinary_and_mm_specific_wait_gates() {
+        let source = include_str!("formal_runtime.rs");
+        let wait_arm = source
+            .find("unsafe fn formal_handle_wait(")
+            .expect("formal dispatcher must decode WaitControl");
+        let wait_end = source[wait_arm..]
+            .find("DecodedKernelRequest::CurrentExecution(\n            shared::kernel_abi::CurrentExecutionRequest::BootRootReady")
+            .map(|offset| wait_arm + offset)
+            .expect("WaitControl arm must end before ordinary BootRootReady");
+        let route = &source[wait_arm..wait_end];
+        let sleep = route
+            .find("let active_sleep = matches!(")
+            .expect("zero-spec sleep branch must exist");
+        let ordinary = route
+            .find("if ordinary_current")
+            .expect("ordinary wait gate must remain explicit");
+        let mm_wait = route
+            .find("let mm_wait = matches!(")
+            .expect("MM-specific wait gate must remain explicit");
+        assert!(sleep < mm_wait && sleep < ordinary);
+        let sleep_route = &route[sleep..mm_wait];
+        assert!(sleep_route.contains("preflight_formal_active_sleep"));
+        assert!(!sleep_route.contains("ordinary_current"));
+    }
+
+    #[test]
+    fn formal_ordinary_wait_route_splits_invocation_and_device_before_scheduler_mutation() {
+        let source = include_str!("formal_runtime.rs");
+        let wait_arm = source
+            .find("unsafe fn formal_handle_wait(")
+            .expect("formal dispatcher must decode WaitControl");
+        let wait_end = source[wait_arm..]
+            .find("DecodedKernelRequest::CurrentExecution(\n            shared::kernel_abi::CurrentExecutionRequest::BootRootReady")
+            .map(|offset| wait_arm + offset)
+            .expect("WaitControl arm must end before ordinary BootRootReady");
+        let route = &source[wait_arm..wait_end];
+        let ordinary = route
+            .find("if ordinary_current")
+            .expect("ordinary wait path must be explicit");
+        let mm_active = route
+            .find("if mm_current && mm_armed")
+            .expect("MM wait path must remain explicit");
+        assert!(ordinary < mm_active);
+        let ordinary_route = &route[ordinary..mm_active];
+        let kind_decode = ordinary_route
+            .find("let ordinary_wait_kind")
+            .expect("ordinary wait must decode its target kind explicitly");
+        let kind_guard = ordinary_route
+            .find("if !matches!(\n                    ordinary_wait_kind,\n                    HandleType::Invocation | HandleType::Device\n                )")
+            .expect("ordinary wait must reject every other target kind");
+        let scheduler = ordinary_route
+            .find("preflight_formal_next_ready_target")
+            .expect("ordinary wait must preflight scheduler publication");
+        assert!(kind_decode < kind_guard && kind_guard < scheduler);
+        let device_deadline = ordinary_route
+            .find("validate_formal_ordinary_device_wait_deadline")
+            .expect("expired Device waits must terminate before scheduler preflight");
+        assert!(kind_guard < device_deadline && device_deadline < scheduler);
+        let invocation_arm = ordinary_route
+            .find("HandleType::Invocation =>")
+            .expect("Invocation wait must have an explicit arm");
+        let device_arm = ordinary_route
+            .find("HandleType::Device =>")
+            .expect("Device wait must have an explicit arm");
+        assert!(invocation_arm < device_arm);
+        assert!(ordinary_route.contains("preflight_formal_next_ready_target"));
+        assert!(ordinary_route.contains("preflight_formal_resumable_deschedule"));
+        assert!(ordinary_route.contains("preflight_formal_ordinary_invocation_wait"));
+        assert!(ordinary_route.contains("commit_formal_ordinary_invocation_wait"));
+        assert!(ordinary_route.contains("preflight_formal_ordinary_device_wait"));
+        assert!(ordinary_route.contains("commit_formal_ordinary_device_wait"));
+        assert!(ordinary_route.contains("preflight_formal_active_wait_switch"));
+        assert!(ordinary_route.contains("commit_formal_active_wait"));
+        assert!(ordinary_route.contains("commit_formal_resumable_wait_deschedule"));
+        assert!(ordinary_route.contains("KernelStatus::UnsupportedOperation"));
+        assert!(!ordinary_route.contains("preflight_formal_active_pm_wait"));
+        assert!(!ordinary_route.contains("preflight_formal_block_wait_switch"));
+        assert!(!ordinary_route.contains("dispatch_formal_mm_permit_wait"));
+    }
+
+    #[test]
+    fn formal_ordinary_device_wait_revalidates_all_authority_before_waitcore_mutation() {
+        let source = include_str!("production_runtime.rs");
+        assert!(source.contains("pub(crate) struct PreparedFormalOrdinaryDeviceWait"));
+        let preflight = source
+            .find("pub(crate) unsafe fn preflight_formal_ordinary_device_wait(")
+            .expect("Device wait must have one production preflight composite");
+        let commit = source
+            .find("pub(crate) unsafe fn commit_formal_ordinary_device_wait(")
+            .expect("Device wait must have one production commit composite");
+        let admission = &source[preflight..commit];
+        let now = admission
+            .find("formal_boot_now")
+            .expect("Device wait must obtain the trusted current time");
+        let deadline = admission
+            .find("validate_formal_ordinary_device_wait_deadline(now, request)")
+            .expect("Device wait must resolve epoch and expiry immediately");
+        let lifecycle = admission
+            .find("let lifecycle")
+            .expect("lifecycle admission follows the deadline gate");
+        let root_rebind = admission
+            .find("rebind_formal_current_driver_root")
+            .expect("root admission follows the deadline gate");
+        let scheduler = admission
+            .find("match scheduler_target")
+            .expect("scheduler admission follows the deadline gate");
+        assert!(now < deadline && deadline < root_rebind);
+        assert!(root_rebind < lifecycle && lifecycle < scheduler);
+        let end = source[commit..]
+            .find("pub(crate) unsafe fn dispatch_formal_ordinary_clock_now(")
+            .map(|offset| commit + offset)
+            .expect("Device wait commit must end before the ordinary clock route");
+        let route = &source[commit..end];
+        let execution = route
+            .find("current_formal_execution")
+            .expect("execution tuple must be revalidated");
+        let generation = route
+            .find("active_runtime_generation")
+            .expect("active generation must be revalidated");
+        let root = route
+            .find("active_started_root_runtime_facts")
+            .expect("root receipt and StartFact must be revalidated");
+        let request = route
+            .find("validate_formal_ordinary_device_wait_request")
+            .expect("canonical request and handle must be revalidated");
+        let table = route
+            .find("table.snapshot_id() != current_table_snapshot")
+            .expect("the exact HandleTable snapshot must be revalidated");
+        let authority = route
+            .find("resolve_formal_ordinary_device_wait_authority")
+            .expect("Device binding, class, grant and source must be re-resolved");
+        let wait_source = route
+            .find("waits.source_snapshot(wait_source)")
+            .expect("the saved WaitSource must remain live");
+        let mutation = route
+            .find("commit_formal_ordinary_device_wait_with_objects")
+            .expect("the existing WaitCore composite must be the only mutation tail");
+        assert!(execution < generation);
+        assert!(generation < root);
+        assert!(root < request);
+        assert!(request < table);
+        assert!(table < authority);
+        assert!(authority < wait_source);
+        assert!(wait_source < mutation);
+        assert!(!route[..mutation].contains("prepare_wait_control("));
+        assert!(!route[..mutation].contains("commit_wait("));
+    }
+
+    #[test]
+    fn formal_ordinary_invocation_take_result_route_commits_before_final_revision() {
+        let source = include_str!("formal_runtime.rs");
+        let capability = source
+            .find("unsafe fn formal_handle_ordinary_capability(")
+            .expect("ordinary capability handler must exist");
+        let take_arm = source[capability..]
+            .find("== shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT")
+            .map(|offset| capability + offset)
+            .expect("formal dispatcher must route ordinary TakeResult");
+        let close_arm = source[take_arm..]
+            .find("== shared::kernel_abi::META_OPERATION_CLOSE")
+            .map(|offset| take_arm + offset)
+            .expect("TakeResult route must precede typed Invocation close");
+        let route = &source[take_arm..close_arm];
+        assert!(route.contains("preflight_formal_ordinary_invocation_take_result"));
+        assert!(route.contains("prepare_current_user_range("));
+        assert!(route.contains("prepared.validate_write_permit"));
+        assert!(route.contains("write_formal_invocation_take_result_precommit"));
+        assert!(route.contains("exact_current_handles_mut(execution)"));
+        assert!(route.contains("revalidate_formal_ordinary_invocation_take_result"));
+        assert!(route.contains("commit_formal_ordinary_invocation_take_result"));
+        assert!(route.contains("INVOCATION_RESULT_ENVELOPE_REVISION"));
+        let commit = route
+            .find("commit_formal_ordinary_invocation_take_result")
+            .expect("TakeResult route must commit before publishing final revision");
+        let final_revision = route
+            .find("INVOCATION_RESULT_ENVELOPE_REVISION")
+            .expect("TakeResult route must publish the final revision word");
+        assert!(commit < final_revision);
+        assert!(!route.contains("dispatch_cap_invoke("));
+    }
+
+    #[test]
+    fn formal_ordinary_mm_start_route_accepts_only_exact_op1_op4_or_op5() {
+        let source = include_str!("formal_runtime.rs");
+        let start_arm = source
+            .find(
+                "matches!(\n                    request.control.operation(),\n                    shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT\n                        | shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW\n                        | shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW",
+            )
+            .expect("ordinary Start route must explicitly guard exact op1|op4|op5");
+        let take_arm = source[start_arm..]
+            .find("== shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT")
+            .map(|offset| start_arm + offset)
+            .expect("ordinary Start route must end before TakeResult");
+        let route = &source[start_arm..take_arm];
+        assert!(route.contains("preflight_formal_ordinary_mm_invoke_start"));
+        assert!(route.contains("commit_formal_ordinary_mm_invoke_start"));
+        assert!(!route.contains("MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT"));
+        assert!(route.contains("MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW"));
+    }
+
+    #[test]
+    fn formal_ordinary_invocation_close_route_stays_typed_and_skips_generic_close() {
+        let source = include_str!("formal_runtime.rs");
+        let capability = source
+            .find("unsafe fn formal_handle_ordinary_capability(")
+            .expect("ordinary capability handler must exist");
+        let close_arm = source[capability..]
+            .find(
+                "request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE\n                && request\n                    .target\n                    .decode()\n                    .is_some_and(|parts| parts.kind == HandleType::Invocation)",
+            )
+            .map(|offset| capability + offset)
+            .expect("formal dispatcher must special-case ordinary Invocation close");
+        let next_arm = source[close_arm..]
+            .find("== shared::kernel_abi::CLOCK_OPERATION_NOW")
+            .map(|offset| close_arm + offset)
+            .expect("typed close route must end before ordinary clock path");
+        let route = &source[close_arm..next_arm];
+        assert!(route.contains("preflight_formal_ordinary_invocation_close"));
+        assert!(route.contains("exact_current_handles_mut(execution)"));
+        assert!(route.contains("revalidate_formal_ordinary_invocation_close"));
+        assert!(route.contains("commit_formal_ordinary_invocation_close"));
+        assert!(!route.contains("dispatch_cap_invoke("));
+        assert!(!route.contains("HandleTable::close"));
+    }
+
+    #[test]
+    fn formal_active_mm_receive_route_preflights_future_wakes_and_copyout_before_commit() {
+        let source = include_str!("formal_runtime.rs");
+        let receive_start = source
+            .find("unsafe fn formal_mm_receive_path(")
+            .expect("MM receive path must exist");
+        let receive_arm = source[receive_start..]
+            .find(
+                "request.target == shared::system_boot::mm_system_memory_endpoint_handle()\n                && request.control.operation() == ENDPOINT_OPERATION_RECEIVE",
+            )
+            .map(|offset| receive_start + offset)
+            .expect("formal dispatcher must route active-MM Receive");
+        let reply_arm = source[receive_arm..]
+            .find("unsafe fn formal_handle_mm_capability_receive(")
+            .map(|offset| receive_arm + offset)
+            .expect("Receive route must end before Reply route");
+        let route = &source[receive_arm..reply_arm];
+        let position = |needle| {
+            route
+                .find(needle)
+                .expect("Receive step must remain explicit")
+        };
+        let preflight = position("preflight_formal_active_mm_receive");
+        let wake_preflight = position("preflight_formal_future_wake_batch");
+        let permit = position("prepare_current_user_range(");
+        let permit_validation = position("prepared.validate_write_permit");
+        let unpublished_copy = position("write_formal_received_invocation_precommit");
+        let table = position("exact_current_handles_mut(execution)");
+        let revalidate = position("revalidate_formal_active_mm_receive");
+        let commit = position("commit_formal_active_mm_receive");
+        let delivered = position("ReceiveResult::Delivered");
+        let wake_commit = position("commit_formal_future_wake_batch");
+        let final_revision = position("RECEIVED_INVOCATION_ENVELOPE_REVISION");
+        let trap_reply = route[wake_commit..]
+            .find("return_formal_reply(")
+            .map(|offset| wake_commit + offset)
+            .expect("Delivered Receive must return only after wake commit");
+        assert!(preflight < wake_preflight);
+        assert!(wake_preflight < permit);
+        assert!(permit < permit_validation);
+        assert!(permit_validation < unpublished_copy);
+        assert!(unpublished_copy < table);
+        assert!(table < revalidate);
+        assert!(revalidate < commit);
+        assert!(commit < delivered);
+        assert!(delivered < wake_commit);
+        assert!(wake_commit < final_revision);
+        assert!(final_revision < trap_reply);
+        let would_block = position("ReceiveResult::WouldBlock");
+        let would_block_route = &route[would_block..];
+        assert!(!would_block_route.contains("prepare_current_user_range("));
+        assert!(would_block_route.contains("commit_formal_future_wake_batch"));
+        assert!(would_block_route.contains("KernelStatus::WouldBlock"));
+        assert!(!route.contains("dispatch_cap_invoke("));
+        let generic_receive = source[reply_arm..]
+            .find("ENDPOINT_OPERATION_RECEIVE")
+            .map(|offset| reply_arm + offset);
+        assert!(generic_receive.is_none_or(|generic| receive_arm < generic));
+    }
+
+    #[test]
+    fn formal_active_mm_reply_route_revalidates_once_and_returns_terminal_transport_status() {
+        let source = include_str!("formal_runtime.rs");
+        let reply_arm = source
+            .find("unsafe fn formal_handle_mm_capability_reply(")
+            .expect("formal dispatcher must route active-MM Reply");
+        let next_arm = source[reply_arm..]
+            .find("unsafe fn formal_handle_ordinary_capability(")
+            .map(|offset| reply_arm + offset)
+            .expect("Reply route must end before ordinary driver snapshot route");
+        let route = &source[reply_arm..next_arm];
+        let position = |needle| route.find(needle).expect("Reply step must remain explicit");
+        let preflight = position("preflight_formal_active_mm_reply");
+        let wake_preflight = position("preflight_formal_future_wake_batch");
+        let revalidate = position("revalidate_formal_active_mm_reply");
+        let commit = position("commit_formal_active_mm_reply");
+        let wake_commit = position("commit_formal_future_wake_batch");
+        let trap_reply = route[wake_commit..]
+            .find("return_formal_reply(")
+            .map(|offset| wake_commit + offset)
+            .expect("Reply must return only after wake commit");
+        assert!(preflight < wake_preflight);
+        assert!(wake_preflight < revalidate);
+        assert!(revalidate < commit);
+        assert!(commit < wake_commit);
+        assert!(wake_commit < trap_reply);
+        assert!(route.contains("commit.invocation_status as u64"));
+        assert!(!route.contains("exact_current_handles_mut(execution)"));
+        assert!(!route.contains("dispatch_cap_invoke("));
+        assert!(reply_arm < next_arm);
+    }
+
+    #[test]
+    fn formal_active_mm_layout_and_dma_routes_are_exact_and_precede_op6_close_and_fallback() {
+        let source = include_str!("formal_runtime.rs");
+        let mm_start = source
+            .find("unsafe fn formal_handle_mm_capability_basic(")
+            .expect("MM capability handler must exist");
+        let snapshot_arm = source[mm_start..]
+            .find("PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER")
+            .map(|offset| mm_start + offset)
+            .expect("formal dispatcher must route MM SnapshotControlBuffer");
+        let layout = source[snapshot_arm..]
+            .find("MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT")
+            .map(|offset| snapshot_arm + offset)
+            .expect("formal dispatcher must route active-MM MemoryControl op1/op3");
+        let pinned = source[layout..]
+            .find("MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW")
+            .map(|offset| layout + offset)
+            .expect("formal dispatcher must route active-MM MemoryControl op5");
+        let bulk = source[pinned..]
+            .find("MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW")
+            .map(|offset| pinned + offset)
+            .expect("formal dispatcher must keep active-MM MemoryControl op6");
+        let close_arm = source[bulk..]
+            .find("META_OPERATION_CLOSE")
+            .map(|offset| bulk + offset)
+            .expect("MemoryControl routes must precede typed MM Buffer close");
+        let fallback = source[bulk..]
+            .find("Ok(_) => formal_trap_failure(KernelStatus::UnsupportedOperation)")
+            .map(|offset| bulk + offset)
+            .expect("generic fallback must remain explicit");
+
+        let layout_start = source[..layout]
+            .rfind("Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))")
+            .expect("layout route must remain in an explicit CapInvoke arm");
+        let layout_route = &source[layout_start..pinned];
+        assert!(layout_route.contains("mm_current"));
+        assert!(layout_route.contains("!mm_armed"));
+        assert!(layout_route.contains("shared::system_boot::mm_memory_control_handle()"));
+        assert!(layout_route.contains("parts.kind == HandleType::MemoryControl"));
+        assert!(layout_route.contains("MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT"));
+        assert!(layout_route.contains("MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT"));
+        assert!(layout_route.contains("FormalRuntime::formal_boot_now(runtime)"));
+        assert!(layout_route.contains(".exact_current_handles(execution)"));
+        assert!(layout_route.contains("lifecycle.start_fact(execution.process())"));
+        assert!(layout_route.contains("fact.context.process == execution.process()"));
+        assert!(layout_route.contains("fact.thread == execution.thread()"));
+        assert!(
+            layout_route.contains("ProductionRuntimeAuthority::dispatch_layout_memory_control(")
+        );
+        assert!(!layout_route.contains("MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT"));
+        assert!(
+            !layout_route.contains("MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE")
+        );
+        assert!(!layout_route.contains("crate::proc::dispatch_current_memory_control("));
+        assert!(!layout_route.contains("dispatch_cap_invoke("));
+
+        let pinned_start = source[..pinned]
+            .rfind("Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))")
+            .expect("op5 route must remain in an explicit CapInvoke arm");
+        let pinned_route = &source[pinned_start..bulk];
+        assert!(pinned_route.contains("mm_current"));
+        assert!(pinned_route.contains("!mm_armed"));
+        assert!(pinned_route.contains("shared::system_boot::mm_memory_control_handle()"));
+        assert!(pinned_route.contains("parts.kind == HandleType::MemoryControl"));
+        assert!(pinned_route.contains("FormalRuntime::formal_boot_now(runtime)"));
+        assert!(pinned_route.contains(".exact_current_handles(execution)"));
+        assert!(pinned_route.contains("lifecycle.start_fact(execution.process())"));
+        assert!(pinned_route.contains("fact.context.process == execution.process()"));
+        assert!(pinned_route.contains("fact.thread == execution.thread()"));
+        assert!(pinned_route.contains("ProductionRuntimeAuthority::dispatch_dma_memory_control("));
+        assert!(!pinned_route.contains("crate::proc::dispatch_current_memory_control("));
+        assert!(!pinned_route.contains("dispatch_cap_invoke("));
+
+        assert!(snapshot_arm < layout);
+        assert!(layout < pinned);
+        assert!(pinned < bulk);
+        assert!(bulk < close_arm);
+        assert!(bulk < fallback);
+    }
+
+    #[test]
+    fn formal_active_mm_bulk_publish_route_is_exact_and_precedes_generic_fallback() {
+        let source = include_str!("formal_runtime.rs");
+        let mm_start = source
+            .find("unsafe fn formal_handle_mm_capability_basic(")
+            .expect("MM capability handler must exist");
+        let pinned_arm = source[mm_start..]
+            .find("PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER")
+            .map(|offset| mm_start + offset)
+            .expect("formal dispatcher must route MM SnapshotControlBuffer");
+        let publish_arm = source[pinned_arm..]
+            .find("MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW")
+            .map(|offset| pinned_arm + offset)
+            .expect("formal dispatcher must route active-MM MemoryControl op6");
+        let route_start = source[..publish_arm]
+            .rfind("Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))")
+            .expect("active-MM MemoryControl op6 must remain in an explicit CapInvoke arm");
+        let close_arm = source[publish_arm..]
+            .find("META_OPERATION_CLOSE")
+            .map(|offset| publish_arm + offset)
+            .expect("op6 route must precede typed MM Buffer close");
+        let fallback = source[publish_arm..]
+            .find("Ok(_) => formal_trap_failure(KernelStatus::UnsupportedOperation)")
+            .map(|offset| publish_arm + offset)
+            .expect("generic fallback must remain explicit");
+        let route = &source[route_start..close_arm];
+        assert!(route.contains("mm_current"));
+        assert!(route.contains("!mm_armed"));
+        assert!(route.contains("shared::system_boot::mm_memory_control_handle()"));
+        assert!(route.contains("parts.kind == HandleType::MemoryControl"));
+        assert!(route.contains("FormalRuntime::formal_boot_now(runtime)"));
+        assert!(route.contains("lifecycle.start_fact(execution.process())"));
+        assert!(route.contains("fact.context.process == execution.process()"));
+        assert!(route.contains("fact.thread == execution.thread()"));
+        assert!(route.contains("ProductionRuntimeAuthority::dispatch_bulk_memory_control("));
+        assert!(route.contains(".exact_current_handles(execution)"));
+        assert!(!route.contains("fact.address_space_satp"));
+        assert!(!route.contains("fact.kernel_stack_top"));
+        assert!(!route.contains("crate::proc::dispatch_current_memory_control("));
+        assert!(!route.contains("MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW"));
+        assert!(!route.contains("MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT"));
+        assert!(!route.contains("MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT"));
+        assert!(!route.contains("dispatch_cap_invoke("));
+        assert!(route_start < publish_arm);
+        assert!(publish_arm < close_arm);
+        assert!(publish_arm < fallback);
+    }
+
+    #[test]
+    fn formal_ordinary_driver_snapshot_close_and_device_routes_are_explicit_and_exact() {
+        let source = include_str!("formal_runtime.rs");
+        let ordinary_snapshot = source
+            .rfind("request.control.operation()\n                    == shared::kernel_abi::PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER")
+            .expect("formal dispatcher must route ordinary driver snapshot");
+        let ordinary_start = source[ordinary_snapshot..]
+            .find("MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT")
+            .map(|offset| ordinary_snapshot + offset)
+            .expect("ordinary driver snapshot must precede ordinary Start");
+        let snapshot_route = &source[ordinary_snapshot..ordinary_start];
+        let snapshot_rebind = snapshot_route
+            .find("rebind_formal_current_driver_root")
+            .expect("ordinary driver snapshot must rebind exact current root");
+        let snapshot_prepare = snapshot_route
+            .find("prepare_formal_snapshot_control_buffer_source")
+            .expect("ordinary driver snapshot must prepare one generic control-buffer source");
+        let snapshot_table = snapshot_route
+            .rfind("exact_current_handles_mut(execution)")
+            .expect("ordinary driver snapshot must project exact current handles");
+        let snapshot_dispatch = snapshot_route
+            .find("dispatch_formal_snapshot_control_buffer(")
+            .expect("ordinary driver snapshot must dispatch the generic control-buffer route");
+        assert!(snapshot_rebind < snapshot_prepare);
+        assert!(snapshot_prepare < snapshot_table);
+        assert!(snapshot_table < snapshot_dispatch);
+        assert!(!snapshot_route.contains("dispatch_cap_invoke("));
+        assert!(!snapshot_route.contains("crate::proc::"));
+
+        let invocation_close = source
+            .find("preflight_formal_ordinary_invocation_close")
+            .expect("formal dispatcher must route ordinary Invocation close");
+        let buffer_close = source[invocation_close..]
+            .find("parts.kind == HandleType::Buffer")
+            .map(|offset| invocation_close + offset)
+            .expect("formal dispatcher must route ordinary typed Buffer close");
+        let ordinary_clock = source[buffer_close..]
+            .find("request.control.operation() == shared::kernel_abi::CLOCK_OPERATION_NOW")
+            .map(|offset| buffer_close + offset)
+            .expect("typed Buffer close must precede ordinary clock route");
+        let close_route_start = source[..buffer_close]
+            .rfind("Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))")
+            .expect("typed Buffer close must remain an explicit CapInvoke arm");
+        let close_route = &source[close_route_start..ordinary_clock];
+        let close_rebind = close_route
+            .find("rebind_formal_current_driver_root")
+            .expect("typed Buffer close must rebind exact current root");
+        let close_dispatch = close_route
+            .find("dispatch_formal_buffer_close")
+            .expect("typed Buffer close must reuse the generic close helper");
+        assert!(close_rebind < close_dispatch);
+        assert!(!close_route.contains("crate::proc::"));
+
+        let device_route_start = source[ordinary_clock..]
+            .find("parts.kind == HandleType::Device")
+            .map(|offset| ordinary_clock + offset)
+            .expect("formal dispatcher must route ordinary Device requests explicitly");
+        let pm_clock = source[device_route_start..]
+            .find("request.target == shared::system_boot::pm_boot_clock_handle()")
+            .map(|offset| device_route_start + offset)
+            .expect("ordinary Device route must remain before PM clock");
+        let device_arm_start = source[..device_route_start]
+            .rfind("Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))")
+            .expect("ordinary Device route must remain an explicit CapInvoke arm");
+        let device_route = &source[device_arm_start..pm_clock];
+        assert!(device_route.contains("dispatch_formal_driver_device_request("));
+        assert!(!device_route.contains("dispatch_cap_invoke("));
+        assert!(!device_route.contains("crate::proc::"));
+    }
+
+    #[test]
+    fn memory_manager_bulk_publish_flow_closes_only_temporary_control_buffers() {
+        let source = include_str!("../../system-services/src/bin/memory-manager.rs");
+        let invoke = source
+            .find("fn invoke_bulk_buffer_window(")
+            .expect("memory-manager must snapshot op6 control words");
+        let bulk_call = source[invoke..]
+            .find("TrapCall::memory_control_publish_bulk_buffer_window")
+            .map(|offset| invoke + offset)
+            .expect("memory-manager must invoke MemoryControl op6");
+        let result = source[bulk_call..]
+            .find("let result = invoke(call)")
+            .map(|offset| bulk_call + offset)
+            .expect("memory-manager must invoke the op6 trap before cleanup");
+        let close_request = source[result..]
+            .find("close_control_buffer(snapshot)")
+            .map(|offset| result + offset)
+            .expect("request snapshot buffer must be closed after op6");
+        let reply = source
+            .find("fn commit_system_memory_reply(")
+            .expect("memory-manager must materialize reply attachments");
+        let descriptor_binding = source[reply..]
+            .find("let descriptor = response.result_attachment().map(|source| {")
+            .map(|offset| reply + offset)
+            .expect("reply path must derive one optional descriptor from the result attachment");
+        let bulk_source = source[descriptor_binding..]
+            .find("response.result_attachment()")
+            .map(|offset| descriptor_binding + offset)
+            .expect("reply path must keep the op6 bulk source handle live");
+        let snapshot_descriptor = source[bulk_source..]
+            .find("snapshot_exact_delegate_descriptor(source)")
+            .map(|offset| bulk_source + offset)
+            .expect("reply path must snapshot the exact delegate descriptor from the bulk source");
+        let descriptor_handle = source[snapshot_descriptor..]
+            .find("let descriptor_handle = descriptor")
+            .map(|offset| snapshot_descriptor + offset)
+            .expect("reply path must derive one descriptor handle from the descriptor snapshot");
+        let reply_commit = source[snapshot_descriptor..]
+            .find("TrapCall::reply_commit(")
+            .map(|offset| snapshot_descriptor + offset)
+            .expect("reply path must issue ReplyCommit after descriptor snapshot");
+        let close_descriptor = source[reply_commit..]
+            .find("if let Some(snapshot) = descriptor {")
+            .map(|offset| reply_commit + offset)
+            .expect("reply path must close only the optional descriptor snapshot");
+        let close_snapshot = source[close_descriptor..]
+            .find("close_control_buffer(snapshot)")
+            .map(|offset| close_descriptor + offset)
+            .expect("reply descriptor snapshot buffer must be closed after ReplyCommit");
+        let reply_route = &source[reply..];
+        assert!(invoke < bulk_call);
+        assert!(bulk_call < result);
+        assert!(result < close_request);
+        assert!(descriptor_binding <= bulk_source);
+        assert!(bulk_source < snapshot_descriptor);
+        assert!(snapshot_descriptor < descriptor_handle);
+        assert!(snapshot_descriptor < reply_commit);
+        assert!(reply_commit < close_descriptor);
+        assert!(close_descriptor <= close_snapshot);
+        assert!(!reply_route.contains("close_control_buffer(source)"));
+        assert!(!reply_route.contains("close_control_buffer(response.result_attachment()"));
+    }
+
+    #[test]
+    fn formal_wake_batch_rejects_second_drift_without_consuming_first() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let p1 = object(HandleType::Process, 0, 1);
+        let t1 = object(HandleType::Thread, 0, 1);
+        let p2 = object(HandleType::Process, 1, 1);
+        let t2 = object(HandleType::Thread, 1, 1);
+        publish_ready_thread(&mut publication, p1, t1, 0x4101);
+        publish_ready_thread(&mut publication, p2, t2, 0x4102);
+        let mut wakes = WakeBatch::new();
+        for (key, slot, user_key) in [
+            (ThreadKey::new(0, 1).unwrap(), 0usize, 1u64),
+            (ThreadKey::new(1, 1).unwrap(), 1usize, 2u64),
+        ] {
+            let source = fixture.waits.create_source().unwrap();
+            let wait = match fixture.waits.prepare_wait(
+                key,
+                &[crate::wait::WaitSpec {
+                    source,
+                    interests: 1,
+                    observed_sequence: 0,
+                    user_key,
+                }],
+                security::Deadline::new(100, 1),
+                security::Deadline::new(1, 1),
+            ) {
+                Ok(crate::wait::WaitStart::Prepared(wait)) => wait,
+                other => panic!("unexpected wait result: {other:?}"),
+            };
+            fixture
+                .waits
+                .commit_wait(wait, security::Deadline::new(2, 1))
+                .unwrap();
+            unsafe {
+                (*publication.thread_ptr(slot)).state = ThreadState::Waiting;
+                (*publication.thread_ptr(slot)).wait = Some(wait);
+            }
+            wakes.push_for_test(wait);
+            fixture.waits.publish_readiness(source, 1).unwrap();
+        }
+        unsafe {
+            (*publication.state).processes[1].address_space_satp = 0;
+        }
+        assert!(matches!(
+            unsafe { &*publication.state }.preflight_formal_wake_batch(&fixture.waits, &wakes),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert_eq!(
+            fixture
+                .waits
+                .preflight_take_result(wakes.as_slice()[0])
+                .is_ok(),
+            true
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(0)).state },
+            ThreadState::Waiting
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(1)).state },
+            ThreadState::Waiting
+        );
+    }
+
+    #[test]
+    fn formal_wake_batch_rejects_registering_wait_without_mutation() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let process = object(HandleType::Process, 0, 1);
+        let thread = object(HandleType::Thread, 0, 1);
+        publish_ready_thread(&mut publication, process, thread, 0x4201);
+        let key = ThreadKey::new(thread.slot, thread.generation).unwrap();
+        let source = fixture.waits.create_source().unwrap();
+        let wait = match fixture.waits.prepare_wait(
+            key,
+            &[crate::wait::WaitSpec {
+                source,
+                interests: 1,
+                observed_sequence: 0,
+                user_key: 3,
+            }],
+            security::Deadline::new(100, 1),
+            security::Deadline::new(1, 1),
+        ) {
+            Ok(crate::wait::WaitStart::Prepared(wait)) => wait,
+            other => panic!("unexpected wait result: {other:?}"),
+        };
+        unsafe {
+            (*publication.thread_ptr(0)).state = ThreadState::Waiting;
+            (*publication.thread_ptr(0)).wait = Some(wait);
+        }
+        let mut wakes = WakeBatch::new();
+        wakes.push_for_test(wait);
+        assert!(matches!(
+            unsafe { &*publication.state }.preflight_formal_wake_batch(&fixture.waits, &wakes),
+            Err(KernelStatus::WouldBlock)
+        ));
+        assert_eq!(fixture.waits.registration_count(), 1);
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(0)).state },
+            ThreadState::Waiting
+        );
     }
 
     #[test]
@@ -873,7 +10760,13 @@ mod tests {
             CurrentHartExecutionProjection::from_scheduler_publication(current, 1)
         );
 
-        publication.freeze_process_threads(process);
+        let freeze = publication
+            .preflight_freeze_process_threads_exact::<1>(
+                process,
+                &[ThreadKey::new(thread.slot, thread.generation).unwrap()],
+            )
+            .unwrap();
+        publication.commit_freeze_process_threads_exact(freeze);
         assert_eq!(publication.current_execution(), None);
         assert_eq!(publication.current_hart_execution(), None);
         unsafe {
@@ -905,17 +10798,415 @@ mod tests {
     }
 
     #[test]
+    fn formal_running_preflight_uses_nonzero_thread_stack_and_exact_frame() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let process = object(HandleType::Process, 0, 1);
+        let thread = object(HandleType::Thread, 3, 1);
+        let satp = 0x8000_0000_0000_0123;
+        publication.reserve_launch_slots(process, thread).unwrap();
+        publication.preflight_commit(process, thread).unwrap();
+        publication.commit_process_live(ProcessPublication {
+            fact: start_fact(process, thread),
+            address_space_satp: satp,
+        });
+        publication.commit_thread_ready(InitialThreadPublication {
+            process,
+            thread,
+            execution_class: ExecutionClass::NativeRv64Integer,
+            entry_va: 0x4000,
+            initial_sp: 0x9000,
+            tls_tp: Some(0xa000),
+            startup_data_va: 0xb000,
+            startup_data_bytes: 128,
+            startup_abi_revision: 1,
+        });
+
+        let prepared = publication
+            .preflight_formal_running(process, thread, satp)
+            .unwrap();
+        let (prepared_process, prepared_thread, prepared_satp, frame, stack_top) =
+            prepared.into_parts();
+        let expected_stack = unsafe {
+            core::ptr::addr_of!((*publication.state).kernel_stacks)
+                .cast::<KernelStack>()
+                .add(3) as usize
+                + KERNEL_STACK_BYTES
+        };
+        assert_eq!(
+            (prepared_process, prepared_thread, prepared_satp),
+            (process, thread, satp)
+        );
+        assert_eq!(frame, unsafe {
+            core::ptr::addr_of!((*publication.thread_ptr(3)).frame) as usize
+        });
+        assert_eq!(stack_top, expected_stack);
+
+        publication.commit_formal_running(crate::lifecycle::FormalRunningPublication::new(
+            prepared_process,
+            prepared_thread,
+            prepared_satp,
+            frame,
+            stack_top,
+        ));
+        assert_eq!(publication.current_execution().unwrap().thread(), thread);
+        assert_eq!(
+            publication.current_formal_execution().unwrap().frame(),
+            frame
+        );
+        assert_eq!(
+            publication
+                .current_formal_execution()
+                .unwrap()
+                .kernel_stack_top(),
+            stack_top
+        );
+
+        let execution = publication.current_formal_execution().unwrap();
+        let prepared_exit = unsafe { &*publication.state }
+            .preflight_formal_terminal_deschedule(&execution)
+            .unwrap();
+        let freeze = publication
+            .preflight_freeze_process_threads_exact::<1>(
+                process,
+                &[ThreadKey::new(thread.slot, thread.generation).unwrap()],
+            )
+            .unwrap();
+        publication.commit_freeze_process_threads_exact(freeze);
+        unsafe { (&mut *publication.state).commit_frozen_current_clear(prepared_exit) };
+        assert_eq!(publication.current_execution(), None);
+        unsafe {
+            assert_eq!((*publication.state).current_thread, INVALID_SLOT);
+            assert_eq!((*publication.state).current_context, 0);
+            assert_eq!((*publication.state).current_address_space_satp, 0);
+            assert_eq!((*publication.state).current_kernel_stack_top, 0);
+        }
+    }
+
+    #[test]
+    fn formal_exact_publication_freeze_covers_all_threads_and_revalidates_drift() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let process = object(HandleType::Process, 0, 1);
+        let first = object(HandleType::Thread, 0, 1);
+        publish_ready_thread(&mut publication, process, first, 0x4a01);
+        let first_key = ThreadKey::new(0, 1).unwrap();
+        let second_key = ThreadKey::new(1, 1).unwrap();
+        fixture.waits.bind_thread(second_key).unwrap();
+        let source = fixture.waits.create_source().unwrap();
+        let wait = match fixture.waits.prepare_wait(
+            second_key,
+            &[crate::wait::WaitSpec {
+                source,
+                interests: 1,
+                observed_sequence: 0,
+                user_key: 0x4a02,
+            }],
+            security::Deadline::new(100, 1),
+            security::Deadline::new(1, 1),
+        ) {
+            Ok(crate::wait::WaitStart::Prepared(wait)) => wait,
+            other => panic!("unexpected wait result: {other:?}"),
+        };
+        fixture
+            .waits
+            .commit_wait(wait, security::Deadline::new(2, 1))
+            .unwrap();
+        unsafe {
+            let second = &mut *publication.thread_ptr(1);
+            second.state = ThreadState::Waiting;
+            second.wait = Some(wait);
+            second.generation = 1;
+            second.process = 0;
+            second.execution_class = ExecutionClass::NativeRv64Integer;
+            (*publication.process_ptr(0)).live_threads = 2;
+        }
+
+        assert!(matches!(
+            publication.preflight_freeze_process_threads_exact::<2>(process, &[first_key]),
+            Err(KernelStatus::StalePermit)
+        ));
+        let prepared = publication
+            .preflight_freeze_process_threads_exact::<2>(process, &[first_key, second_key])
+            .unwrap();
+        let wait_freeze = fixture
+            .waits
+            .preflight_freeze_threads_exact::<2>(&[first_key, second_key])
+            .unwrap();
+        unsafe {
+            (*publication.thread_ptr(1)).generation = 2;
+        }
+        assert_eq!(
+            publication.revalidate_process_threads_exact(&prepared),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(0)).state },
+            ThreadState::Ready
+        );
+        unsafe {
+            (*publication.thread_ptr(1)).generation = 1;
+        }
+        assert_eq!(
+            publication.revalidate_process_threads_exact(&prepared),
+            Ok(())
+        );
+        assert_eq!(
+            fixture.waits.revalidate_prepared_freeze_batch(&wait_freeze),
+            Ok(())
+        );
+        fixture.waits.commit_prepared_freeze_batch(wait_freeze);
+        publication.commit_freeze_process_threads_exact(prepared);
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(0)).state },
+            ThreadState::Frozen
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(1)).state },
+            ThreadState::Frozen
+        );
+        assert_eq!(unsafe { (*publication.thread_ptr(1)).wait }, None);
+        assert_eq!(
+            fixture
+                .waits
+                .preflight_take_result(wait)
+                .unwrap()
+                .result()
+                .status,
+            KernelStatus::ProcessExiting
+        );
+
+        let replay = publication
+            .observe_frozen_process_threads_exact::<2>(process, &[first_key, second_key])
+            .unwrap();
+        unsafe {
+            (*publication.thread_ptr(1)).state = ThreadState::Ready;
+        }
+        assert_eq!(
+            publication.revalidate_process_threads_exact(&replay),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn formal_pm_wait_switch_is_preflighted_before_infallible_publication() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let pm_process = object(HandleType::Process, 0, 1);
+        let pm_thread = object(HandleType::Thread, 0, 1);
+        let mm_process = object(HandleType::Process, 1, 1);
+        let mm_thread = object(HandleType::Thread, 1, 1);
+        let pm_satp = 0x8000_0000_0000_0123;
+        let mm_satp = 0x8000_0000_0000_0456;
+
+        for (process, thread, satp) in [
+            (pm_process, pm_thread, pm_satp),
+            (mm_process, mm_thread, mm_satp),
+        ] {
+            publication.reserve_launch_slots(process, thread).unwrap();
+            publication.preflight_commit(process, thread).unwrap();
+            publication.commit_process_live(ProcessPublication {
+                fact: start_fact(process, thread),
+                address_space_satp: satp,
+            });
+            publication.commit_thread_ready(InitialThreadPublication {
+                process,
+                thread,
+                execution_class: ExecutionClass::NativeRv64Integer,
+                entry_va: 0x4000,
+                initial_sp: 0x9000,
+                tls_tp: Some(0xa000),
+                startup_data_va: 0xb000,
+                startup_data_bytes: 128,
+                startup_abi_revision: 1,
+            });
+        }
+
+        let running = publication
+            .preflight_formal_running(pm_process, pm_thread, pm_satp)
+            .unwrap();
+        let (process, thread, satp, frame, stack_top) = running.into_parts();
+        publication.commit_formal_running(crate::lifecycle::FormalRunningPublication::new(
+            process, thread, satp, frame, stack_top,
+        ));
+        let current = publication.current_formal_execution().unwrap();
+        let mm_start = start_fact(mm_process, mm_thread);
+
+        assert!(matches!(
+            unsafe { &*publication.state }.preflight_formal_wait_switch(
+                &current,
+                mm_start,
+                mm_satp + 1,
+            ),
+            Err(KernelStatus::StalePermit)
+        ));
+        let unchanged = publication.current_formal_execution().unwrap();
+        assert_eq!(unchanged.process(), current.process());
+        assert_eq!(unchanged.thread(), current.thread());
+        assert_eq!(unchanged.address_space_satp(), current.address_space_satp());
+        assert_eq!(unchanged.frame(), current.frame());
+        assert_eq!(unchanged.kernel_stack_top(), current.kernel_stack_top());
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(1)).state },
+            ThreadState::Ready
+        );
+
+        let prepared = unsafe { &*publication.state }
+            .preflight_formal_wait_switch(&current, mm_start, mm_satp)
+            .unwrap();
+        let wait = WaitId {
+            thread: ThreadKey::new(pm_thread.slot, pm_thread.generation).unwrap(),
+            generation: 1,
+        };
+        unsafe { &mut *publication.state }.commit_formal_waiting(&prepared, wait);
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(0)).state },
+            ThreadState::Waiting
+        );
+        assert_eq!(unsafe { (*publication.thread_ptr(0)).wait }, Some(wait));
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(1)).state },
+            ThreadState::Ready
+        );
+        let next = unsafe { &mut *publication.state }.commit_formal_wait_switch(prepared);
+        assert_eq!(next.process(), mm_process);
+        assert_eq!(next.thread(), mm_thread);
+        assert_eq!(next.address_space_satp(), mm_satp);
+        let published = publication.current_formal_execution().unwrap();
+        assert_eq!(published.process(), next.process());
+        assert_eq!(published.thread(), next.thread());
+        assert_eq!(published.address_space_satp(), next.address_space_satp());
+        assert_eq!(published.frame(), next.frame());
+        assert_eq!(published.kernel_stack_top(), next.kernel_stack_top());
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(0)).state },
+            ThreadState::Waiting
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(1)).state },
+            ThreadState::Running
+        );
+
+        // The resumable edge preserves the exact MM WaitId while PM remains Waiting, then
+        // consumes that identity through the explicit Waiting -> Ready -> Running publication
+        // sequence.  This is publication-only evidence; WaitCore owns the actual result.
+        let mm_execution = publication.current_formal_execution().unwrap();
+        let resumable = unsafe { &*publication.state }
+            .preflight_formal_resumable_deschedule(&mm_execution)
+            .unwrap();
+        let mm_wait = WaitId {
+            thread: ThreadKey::new(mm_thread.slot, mm_thread.generation).unwrap(),
+            generation: 7,
+        };
+        unsafe { &mut *publication.state }
+            .commit_formal_resumable_wait_publish(&resumable, mm_wait);
+        assert_eq!(unsafe { (*publication.thread_ptr(1)).wait }, Some(mm_wait));
+        unsafe {
+            let state = &*publication.state;
+            assert_eq!(state.current_thread, mm_thread.slot as usize);
+            assert_ne!(state.current_context, 0);
+            assert_eq!(state.current_address_space_satp, mm_satp);
+            assert_ne!(state.current_kernel_stack_top, 0);
+        }
+        unsafe { &mut *publication.state }.commit_formal_resumable_wait_clear(resumable, mm_wait);
+        assert_eq!(publication.current_execution(), None);
+    }
+
+    #[test]
+    fn formal_mm_ready_switch_wakes_only_the_receipt_selected_waiting_pm() {
+        let mut fixture = PublicationFixture::new();
+        let mut publication = fixture.token();
+        let pm_process = object(HandleType::Process, 0, 1);
+        let pm_thread = object(HandleType::Thread, 0, 1);
+        let mm_process = object(HandleType::Process, 1, 1);
+        let mm_thread = object(HandleType::Thread, 1, 1);
+        let pm_satp = 0x8000_0000_0000_0123;
+        let mm_satp = 0x8000_0000_0000_0456;
+        for (process, thread, satp) in [
+            (pm_process, pm_thread, pm_satp),
+            (mm_process, mm_thread, mm_satp),
+        ] {
+            publication.reserve_launch_slots(process, thread).unwrap();
+            publication.preflight_commit(process, thread).unwrap();
+            publication.commit_process_live(ProcessPublication {
+                fact: start_fact(process, thread),
+                address_space_satp: satp,
+            });
+            publication.commit_thread_ready(InitialThreadPublication {
+                process,
+                thread,
+                execution_class: ExecutionClass::NativeRv64Integer,
+                entry_va: 0x4000,
+                initial_sp: 0x9000,
+                tls_tp: Some(0xa000),
+                startup_data_va: 0xb000,
+                startup_data_bytes: 128,
+                startup_abi_revision: 1,
+            });
+        }
+        let wait = WaitId {
+            thread: ThreadKey::new(pm_thread.slot, pm_thread.generation).unwrap(),
+            generation: 1,
+        };
+        unsafe {
+            (*publication.thread_ptr(0)).state = ThreadState::Waiting;
+            (*publication.thread_ptr(0)).wait = Some(wait);
+        }
+        let running = publication
+            .preflight_formal_running(mm_process, mm_thread, mm_satp)
+            .unwrap();
+        let (process, thread, satp, frame, stack_top) = running.into_parts();
+        publication.commit_formal_running(crate::lifecycle::FormalRunningPublication::new(
+            process, thread, satp, frame, stack_top,
+        ));
+        let current = publication.current_formal_execution().unwrap();
+        let prepared = unsafe { &*publication.state }
+            .preflight_formal_mm_ready_switch(&current, start_fact(pm_process, pm_thread), pm_satp)
+            .unwrap();
+        assert_eq!(prepared.pm_wait(), wait);
+        unsafe { &mut *publication.state }.commit_formal_mm_ready_mm_ready(&prepared);
+        unsafe { &mut *publication.state }.commit_formal_mm_ready_pm_ready(&prepared);
+        let next = unsafe { &mut *publication.state }.commit_formal_mm_ready_pm_running(prepared);
+        assert_eq!(next.process(), pm_process);
+        assert_eq!(next.thread(), pm_thread);
+        assert_eq!(next.address_space_satp(), pm_satp);
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(1)).state },
+            ThreadState::Ready
+        );
+        assert_eq!(
+            unsafe { (*publication.thread_ptr(0)).state },
+            ThreadState::Running
+        );
+        assert_eq!(unsafe { (*publication.thread_ptr(0)).wait }, None);
+    }
+
+    #[test]
     fn complete_formal_storage_is_initialized_without_boot_stack_aggregate() {
         let mut storage = Box::<FormalRuntimeStorage>::new_uninit();
-        unsafe { FormalRuntimeStorage::init_in_place(storage.as_mut_ptr(), 1) };
+        unsafe {
+            FormalRuntimeStorage::init_in_place(storage.as_mut_ptr(), 1, 0x8000_0000_0000_0042)
+        };
         let base = storage.as_ptr() as usize;
         let end = base + core::mem::size_of::<FormalRuntimeStorage>();
         unsafe {
             let publication = core::ptr::addr_of!((*storage.as_ptr()).publication) as usize;
             let runtime = core::ptr::addr_of!((*storage.as_ptr()).runtime) as usize;
+            let idle_stack = core::ptr::addr_of!((*storage.as_ptr()).kernel_idle_stack) as usize;
             assert!((base..end).contains(&publication));
             assert!((base..end).contains(&runtime));
+            assert!((base..end).contains(&idle_stack));
             assert_ne!(publication, runtime);
+            assert_eq!(idle_stack & 15, 0);
+            assert_eq!(
+                FORMAL_KERNEL_IDLE_STACK_TOP_OFFSET,
+                idle_stack + KERNEL_STACK_BYTES - base
+            );
+            assert!((*storage.as_ptr())
+                .kernel_idle_stack
+                .0
+                .iter()
+                .all(|byte| *byte == 0));
         }
         drop(unsafe { storage.assume_init() });
     }

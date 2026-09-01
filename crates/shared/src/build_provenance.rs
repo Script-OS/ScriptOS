@@ -15,6 +15,9 @@ pub const BUILD_PROVENANCE_SIGNATURE_BYTES: usize = 64;
 pub const BUILD_PROVENANCE_SIGNATURE_ALGORITHM_ED25519: u16 = 1;
 pub const MAX_TRUSTED_PROVENANCE_KEYS: usize = 8;
 #[cfg(feature = "boot-auth")]
+const BUILD_PROVENANCE_ATTESTATION_DIGEST_DOMAIN: &[u8] =
+    b"ScriptOS Build Provenance Attestation Digest v1\0";
+#[cfg(feature = "boot-auth")]
 const PROVENANCE_SIGNING_KEY_ID_DOMAIN: &[u8] = b"ScriptOS Build Provenance KeyId v1\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +53,68 @@ pub struct BuildProvenancePayload {
     pub linker_script_digest: [u8; 32],
     pub build_environment_digest: [u8; 32],
     pub builder_identity: [u8; 32],
+}
+
+#[cfg(feature = "boot-auth")]
+#[derive(Debug, PartialEq, Eq)]
+pub struct VerifiedBuildProvenanceFact {
+    attestation_digest: [u8; 32],
+    payload: BuildProvenancePayload,
+    signing_key_id: [u8; 32],
+    expected_package_revision_digest: [u8; 32],
+    expected_trust_policy_epoch: u64,
+}
+
+#[cfg(feature = "boot-auth")]
+impl VerifiedBuildProvenanceFact {
+    fn new(
+        attestation_digest: [u8; 32],
+        payload: BuildProvenancePayload,
+        signing_key_id: [u8; 32],
+        expected_package_revision_digest: [u8; 32],
+        expected_trust_policy_epoch: u64,
+    ) -> Result<Self, BuildProvenanceError> {
+        if digest_is_zero(&attestation_digest)
+            || digest_is_zero(&signing_key_id)
+            || digest_is_zero(&expected_package_revision_digest)
+            || expected_trust_policy_epoch == 0
+        {
+            return Err(BuildProvenanceError::ZeroIdentity);
+        }
+        if payload.package_revision_digest != expected_package_revision_digest {
+            return Err(BuildProvenanceError::PackageRevisionMismatch);
+        }
+        if payload.trust_policy_epoch != expected_trust_policy_epoch {
+            return Err(BuildProvenanceError::TrustPolicyEpochMismatch);
+        }
+        Ok(Self {
+            attestation_digest,
+            payload,
+            signing_key_id,
+            expected_package_revision_digest,
+            expected_trust_policy_epoch,
+        })
+    }
+
+    pub const fn attestation_digest(&self) -> [u8; 32] {
+        self.attestation_digest
+    }
+
+    pub const fn payload(&self) -> BuildProvenancePayload {
+        self.payload
+    }
+
+    pub const fn signing_key_id(&self) -> [u8; 32] {
+        self.signing_key_id
+    }
+
+    pub const fn expected_package_revision_digest(&self) -> [u8; 32] {
+        self.expected_package_revision_digest
+    }
+
+    pub const fn expected_trust_policy_epoch(&self) -> u64 {
+        self.expected_trust_policy_epoch
+    }
 }
 
 impl BuildProvenancePayload {
@@ -254,7 +319,7 @@ pub fn verify_build_provenance_attestation(
     expected_package_revision: [u8; 32],
     expected_trust_policy_epoch: u64,
     trusted_keys: &[TrustedProvenanceKey],
-) -> Result<BuildProvenancePayload, BuildProvenanceError> {
+) -> Result<VerifiedBuildProvenanceFact, BuildProvenanceError> {
     use ed25519_dalek::{Signature, VerifyingKey};
 
     if expected_trust_policy_epoch == 0
@@ -293,7 +358,22 @@ pub fn verify_build_provenance_attestation(
             &Signature::from_bytes(&view.signature()),
         )
         .map_err(|_| BuildProvenanceError::SignatureMismatch)?;
-    Ok(payload)
+    let attestation_digest = build_provenance_attestation_digest(bytes);
+    VerifiedBuildProvenanceFact::new(
+        attestation_digest,
+        payload,
+        trusted.key_id,
+        expected_package_revision,
+        expected_trust_policy_epoch,
+    )
+}
+
+#[cfg(feature = "boot-auth")]
+fn build_provenance_attestation_digest(bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BUILD_PROVENANCE_ATTESTATION_DIGEST_DOMAIN);
+    hasher.update(bytes);
+    *hasher.finalize().as_bytes()
 }
 
 fn read_u16(bytes: &[u8], offset: usize) -> u16 {
@@ -373,10 +453,18 @@ mod tests {
     #[test]
     fn detached_signature_binds_revision_policy_and_every_build_digest() {
         let (bytes, trusted) = signed();
+        let fact = verify_build_provenance_attestation(&bytes, [1; 32], 7, &[trusted]).unwrap();
+        assert_eq!(fact.payload(), payload());
+        assert_eq!(fact.signing_key_id(), trusted.key_id());
+        assert_eq!(fact.expected_package_revision_digest(), [1; 32]);
+        assert_eq!(fact.expected_trust_policy_epoch(), 7);
         assert_eq!(
-            verify_build_provenance_attestation(&bytes, [1; 32], 7, &[trusted]),
-            Ok(payload())
+            fact.attestation_digest(),
+            verify_build_provenance_attestation(&bytes, [1; 32], 7, &[trusted])
+                .unwrap()
+                .attestation_digest()
         );
+        assert_ne!(fact.attestation_digest(), [0; 32]);
         assert_eq!(
             verify_build_provenance_attestation(&bytes, [2; 32], 7, &[trusted]),
             Err(BuildProvenanceError::PackageRevisionMismatch)
@@ -390,6 +478,18 @@ mod tests {
         assert_eq!(
             verify_build_provenance_attestation(&changed, [1; 32], 7, &[trusted]),
             Err(BuildProvenanceError::SignatureMismatch)
+        );
+        let mut changed_signature = bytes;
+        changed_signature[BUILD_PROVENANCE_SIGNATURE_OFFSET] ^= 1;
+        assert_eq!(
+            verify_build_provenance_attestation(&changed_signature, [1; 32], 7, &[trusted]),
+            Err(BuildProvenanceError::SignatureMismatch)
+        );
+        let mut reserved = bytes;
+        reserved[448] = 1;
+        assert_eq!(
+            verify_build_provenance_attestation(&reserved, [1; 32], 7, &[trusted]),
+            Err(BuildProvenanceError::NonZeroReserved)
         );
     }
 

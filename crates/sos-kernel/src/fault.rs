@@ -27,6 +27,7 @@
 
 use core::mem::MaybeUninit;
 
+use crate::buffer::{BulkBufferBinding, BulkTerminalAction};
 use crate::capability::ObjectRef;
 use crate::device::DmaPinId;
 use crate::lifecycle::{
@@ -43,7 +44,7 @@ use crate::vm::{self, PAGE_SIZE};
 use crate::wait::ThreadKey;
 use shared::boot_bundle::MAX_BOOT_ROOTS;
 use shared::device_gateway::WorkspaceResourceIdentity;
-use shared::kernel_abi::{HandleType, KernelStatus};
+use shared::kernel_abi::{HandleType, KernelStatus, VirtualLayoutReservationId};
 use shared::memory_security::MemorySecurityClass;
 
 /// C2 resource profile：单个 DMA pin 可固定的 resident page 数。该值是
@@ -56,6 +57,9 @@ pub const MAX_RESIDENT_DMA_PIN_PAGES: usize = 16;
 /// PTE attachments at `PRODUCTION_VM_LEAF_ATTACHMENTS`.
 pub const PRODUCTION_RESIDENT_PAGES: usize = vm::PRODUCTION_VM_LEAF_ATTACHMENTS;
 pub const PRODUCTION_RESIDENT_ATTACHMENTS_PER_PAGE: usize = MAX_BOOT_ROOTS;
+
+const D130_RESIDENT_RESERVATION_DOMAIN: &[u8] = b"ScriptOS D130 ResidentReservation v1\0";
+const D130_RESIDENT_DETACH_DOMAIN: &[u8] = b"ScriptOS D130 ResidentDetach v1\0";
 
 /// MM endpoint 发布的 ready epoch。0 = 未就绪（binding 不合法）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +181,13 @@ pub enum MappingViewState {
     Reserved = 1,
 }
 
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DynamicViewMutationOperation {
+    Install,
+    Revoke,
+}
+
 /// page authority 认证的 resident 来源相位。它不是 MM 自报字段；成功安装会
 /// 消费 exact authorization epoch，fresh 页经内核清零后才能重新签发
 /// OwnedInitialized。page generation 只在 scrub 后复用 slot 时推进。
@@ -268,6 +279,31 @@ impl KernelMappingView {
             charge_owner: record.charge_owner,
             state,
         }
+    }
+
+    /// Mechanical correspondence check against the sealed lifecycle record.  The AS-local epoch
+    /// is deliberately checked as a non-zero authority fact, while callers retain the phase/state
+    /// decision appropriate to their operation.
+    pub(crate) fn matches_record(self, record: MappingRecord) -> bool {
+        self.epoch != 0
+            && self.mapping == record.id
+            && self.base == record.base
+            && self.size == record.size
+            && self.object == record.binding.object
+            && self.object_page_base == record.binding.object_page_base
+            && self.kind == record.binding.kind
+            && self.max_perms
+                == (MappingViewPerms {
+                    read: record.read,
+                    write: record.write,
+                    execute: record.execute,
+                })
+            && self.content_sealed == record.content_sealed
+            && self.share == record.binding.share
+            && self.security_scope == record.binding.security_scope
+            && self.security_class == record.binding.security_class
+            && self.workspace == record.binding.workspace
+            && self.charge_owner == record.charge_owner
     }
 }
 
@@ -498,6 +534,66 @@ fn resident_page_integrity_tag(
     integrity_tag
 }
 
+fn hash_resident_teardown_key(hasher: &mut blake3::Hasher, key: ResidentTeardownKey) {
+    hasher.update(&(key.process().kind as u16).to_le_bytes());
+    hasher.update(&key.process().slot.to_le_bytes());
+    hasher.update(&key.process().generation.to_le_bytes());
+    hasher.update(&key.exit_operation().raw().to_le_bytes());
+    hasher.update(&key.lifecycle_epoch().raw().to_le_bytes());
+    hasher.update(&key.address_space().slot.to_le_bytes());
+    hasher.update(&key.address_space().generation.to_le_bytes());
+}
+
+fn hash_resident_detach_fact<const ATTACHMENTS: usize>(
+    hasher: &mut blake3::Hasher,
+    fact: ResidentDetachFact<ATTACHMENTS>,
+) {
+    hasher.update(&fact.page().slot_for_authority().to_le_bytes());
+    hasher.update(&fact.page().generation_for_authority().to_le_bytes());
+    hasher.update(&fact.resolved().gpa_for_authority().to_le_bytes());
+    hasher.update(&fact.backing_operation().to_le_bytes());
+    hasher.update(&fact.content_operation().to_le_bytes());
+    hasher.update(&fact.content_digest());
+    hasher.update(&fact.seal_epoch().to_le_bytes());
+    let claims = fact.claims();
+    hasher.update(&claims.object.slot.to_le_bytes());
+    hasher.update(&claims.object.generation.to_le_bytes());
+    hasher.update(&claims.object_page_index.to_le_bytes());
+    hasher.update(&[
+        claims.share as u8,
+        claims.security_class.raw(),
+        claims.source as u8,
+    ]);
+    hasher.update(&claims.security_scope.raw().to_le_bytes());
+    hasher.update(&claims.workspace.raw().to_le_bytes());
+    hasher.update(&(fact.disposition() as u8).to_le_bytes());
+    hasher.update(&(fact.detached_attachment_count() as u64).to_le_bytes());
+    hasher.update(&(fact.remaining_attachment_count() as u64).to_le_bytes());
+    for attachment in fact.attachments_before_detach().into_iter().flatten() {
+        hasher.update(&attachment.address_space.slot.to_le_bytes());
+        hasher.update(&attachment.address_space.generation.to_le_bytes());
+        hasher.update(&attachment.mapping.raw().to_le_bytes());
+        hasher.update(&attachment.mapping_epoch.to_le_bytes());
+        hasher.update(&attachment.gva.to_le_bytes());
+        hash_charge_owner_for_d130(hasher, attachment.charge_owner);
+    }
+}
+
+fn hash_charge_owner_for_d130(hasher: &mut blake3::Hasher, owner: ChargeOwner) {
+    match owner.subject {
+        ExecutionSubject::User(user) => {
+            hasher.update(&[0]);
+            hasher.update(&user.raw().to_le_bytes());
+        }
+        ExecutionSubject::BootRoot { generation, role } => {
+            hasher.update(&[1]);
+            hasher.update(&generation.raw().to_le_bytes());
+            hasher.update(&role.raw().to_le_bytes());
+        }
+    }
+    hasher.update(&owner.workspace.raw().to_le_bytes());
+}
+
 /// 短生命周期、不可伪造的 resident page capability。它只带 opaque
 /// page slot/generation、单调 authorization epoch 与 integrity tag；不是 `gpa`/`hpa`，也不
 /// 回显 claims 或可供用户选择的 VA。prepare 只在内核 authority 内解析 workspace
@@ -610,7 +706,7 @@ pub(crate) struct BootTransportPageIdentity {
 }
 
 impl BootTransportPageIdentity {
-    pub(crate) const fn new(
+    pub(crate) fn new(
         generation: BootGenerationId,
         source_lease_epoch: u64,
         address_space: AddressSpaceId,
@@ -751,7 +847,7 @@ impl BootTransportContentReceipt {
 }
 
 impl BootResidentPageIdentity {
-    pub(crate) const fn new(
+    pub(crate) fn new(
         generation: BootGenerationId,
         source_lease_epoch: u64,
         root_index: u32,
@@ -878,6 +974,10 @@ impl BootResidentBackingReceipt {
 
     pub(crate) const fn page(&self) -> vm::ResidentPageId {
         self.page
+    }
+
+    pub(crate) const fn workspace(&self) -> WorkspaceId {
+        self.workspace
     }
 
     pub(crate) const fn operation(&self) -> u64 {
@@ -1076,6 +1176,95 @@ struct ResidentBulkCustody {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResidentBulkRevokedFact {
+    buffer: ObjectRef,
+    invocation: ObjectRef,
+    operation_sequence: u64,
+    reservation: VirtualLayoutReservationId,
+    canonical_page_index: u32,
+    resident_set_digest: [u8; 32],
+    page: vm::ResidentPageId,
+    resolved: vm::ResolvedResidentPage,
+    backing_operation: u64,
+    hivebase_workspace: WorkspaceResourceIdentity,
+    claims: ResidentPageClaims,
+    owner_attachment: ResidentAttachment,
+    provider_attachment: ResidentAttachment,
+    mode: PageShareMode,
+}
+
+impl ResidentBulkRevokedFact {
+    pub(crate) fn buffer(self) -> ObjectRef {
+        self.buffer
+    }
+
+    pub(crate) fn invocation(self) -> ObjectRef {
+        self.invocation
+    }
+
+    pub(crate) fn operation_sequence(self) -> u64 {
+        self.operation_sequence
+    }
+
+    pub(crate) fn reservation(self) -> VirtualLayoutReservationId {
+        self.reservation
+    }
+
+    pub(crate) fn canonical_page_index(self) -> u32 {
+        self.canonical_page_index
+    }
+
+    pub(crate) fn resident_set_digest(self) -> [u8; 32] {
+        self.resident_set_digest
+    }
+
+    pub(crate) const fn page(self) -> vm::ResidentPageId {
+        self.page
+    }
+
+    pub(crate) const fn resolved(self) -> vm::ResolvedResidentPage {
+        self.resolved
+    }
+
+    pub(crate) const fn backing_operation(self) -> u64 {
+        self.backing_operation
+    }
+
+    pub(crate) const fn hivebase_workspace(self) -> WorkspaceResourceIdentity {
+        self.hivebase_workspace
+    }
+
+    pub(crate) const fn claims(self) -> ResidentPageClaims {
+        self.claims
+    }
+
+    pub(crate) const fn owner_attachment(self) -> ResidentAttachment {
+        self.owner_attachment
+    }
+
+    pub(crate) const fn provider_attachment(self) -> ResidentAttachment {
+        self.provider_attachment
+    }
+
+    pub(crate) const fn mode(self) -> PageShareMode {
+        self.mode
+    }
+}
+
+/// One ordinary resident page has a single local mutation lane.  D130 shares this lane with
+/// fault/install and bulk publication so a prepared operation cannot cross the reclaim proof.
+/// DMA has its own typed prepared/live states, but every transition checks this lane as well.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResidentLocalMutation {
+    Idle,
+    InstallPrepared,
+    D130 {
+        teardown_key: ResidentTeardownKey,
+        reservation_digest: [u8; 32],
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ResidentTeardownKey {
     process: ObjectRef,
     exit_operation: ExitOperationId,
@@ -1084,7 +1273,7 @@ pub(crate) struct ResidentTeardownKey {
 }
 
 impl ResidentTeardownKey {
-    const fn new(
+    pub(crate) fn new(
         process: ObjectRef,
         exit_operation: ExitOperationId,
         lifecycle_epoch: LifecycleEpoch,
@@ -1289,6 +1478,14 @@ enum ResidentPageSlot<const ATTACHMENTS: usize> {
         install_prepared: bool,
         attachment: Option<BootTransportAttachment>,
     },
+    /// Transport PTE closure has completed.  The backing remains attached only to this journal
+    /// until its exact scrub receipt is consumed; it is not eligible for ordinary reuse.
+    TransportDetached {
+        generation: u32,
+        identity: BootTransportPageIdentity,
+        backing_operation: u64,
+        attachment: BootTransportAttachment,
+    },
     Live {
         generation: u32,
         authorization_epoch: u32,
@@ -1300,7 +1497,7 @@ enum ResidentPageSlot<const ATTACHMENTS: usize> {
         content_operation: u64,
         content_digest: [u8; 32],
         seal_epoch: u64,
-        install_prepared: bool,
+        mutation: ResidentLocalMutation,
         /// DMA pin 与普通 PTE attachment 正交。prepared 阶段先保留 exact page；
         /// commit 后 `dma_pin` 阻止 recycle/migration，直到 HiveBase unpin receipt
         /// 已由上层 composite 消费。
@@ -1312,6 +1509,9 @@ enum ResidentPageSlot<const ATTACHMENTS: usize> {
         bulk_custody: Option<ResidentBulkCustody>,
         private_owner: Option<AddressSpaceId>,
         attachments: [Option<ResidentAttachment>; ATTACHMENTS],
+    },
+    BulkRevoked {
+        fact: ResidentBulkRevokedFact,
     },
     Detached {
         fact: ResidentDetachFact<ATTACHMENTS>,
@@ -1446,6 +1646,7 @@ impl BootTransportPageFact {
 
 /// Ready/typed teardown 的 resident half：effect-free 预检同时固定 exact
 /// attachment 与 scrub receipt；VM PTE clear+fence 后才可一次消费并 recycle backing。
+#[derive(Clone, Copy)]
 #[must_use = "a prepared boot transport retirement must follow exact PTE closure"]
 pub(crate) struct PreparedBootTransportRetire {
     page_slot: usize,
@@ -1454,6 +1655,12 @@ pub(crate) struct PreparedBootTransportRetire {
     backing_operation: u64,
     attachment: BootTransportAttachment,
     next_generation: Option<u32>,
+}
+
+impl PreparedBootTransportRetire {
+    pub(crate) const fn page(&self) -> vm::ResidentPageId {
+        self.page
+    }
 }
 
 impl PreparedResidentSlot {
@@ -1611,10 +1818,10 @@ impl PreparedResidentBulkPublication {
     }
 }
 
-/// provider PTE closure 后，把 resident attachment 精确恢复给 owner 的线性计划。
-/// prepare 不改变 attachment；commit 必须先于 owner PTE 重新发布。
-#[must_use = "prepared bulk resident return must commit or abort before owner PTE restoration"]
-pub(crate) struct PreparedResidentBulkReturn {
+/// provider PTE closure 后，按 terminal action 线性推进 resident attachment。
+/// prepare 不改变 attachment；commit 必须先于 owner-side terminal PTE 发布。
+#[must_use = "prepared bulk resident terminal must commit or abort before owner terminal PTE publication"]
+pub(crate) struct PreparedResidentBulkTerminal {
     page_slot: usize,
     generation: u32,
     authorization_epoch: u32,
@@ -1625,11 +1832,83 @@ pub(crate) struct PreparedResidentBulkReturn {
     owner_attachment: ResidentAttachment,
     provider_attachment: ResidentAttachment,
     mode: PageShareMode,
+    terminal: ResidentBulkTerminalDescriptor,
 }
 
-impl PreparedResidentBulkReturn {
+impl PreparedResidentBulkTerminal {
     pub(crate) const fn resolved(&self) -> vm::ResolvedResidentPage {
         self.resolved
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResidentBulkTerminalDescriptor {
+    buffer: ObjectRef,
+    invocation: ObjectRef,
+    operation_sequence: u64,
+    reservation: VirtualLayoutReservationId,
+    canonical_page_index: u32,
+    resident_set_digest: [u8; 32],
+    action: BulkTerminalAction,
+}
+
+impl ResidentBulkTerminalDescriptor {
+    pub(crate) fn new(
+        buffer: ObjectRef,
+        invocation: ObjectRef,
+        operation_sequence: u64,
+        reservation: VirtualLayoutReservationId,
+        canonical_page_index: u32,
+        resident_set_digest: [u8; 32],
+        action: BulkTerminalAction,
+    ) -> Option<Self> {
+        if buffer.kind != HandleType::Buffer
+            || buffer.generation == 0
+            || invocation.kind != HandleType::Invocation
+            || invocation.generation == 0
+            || operation_sequence == 0
+            || resident_set_digest == [0; 32]
+        {
+            None
+        } else {
+            Some(Self {
+                buffer,
+                invocation,
+                operation_sequence,
+                reservation,
+                canonical_page_index,
+                resident_set_digest,
+                action,
+            })
+        }
+    }
+
+    pub(crate) fn buffer(self) -> ObjectRef {
+        self.buffer
+    }
+
+    pub(crate) fn invocation(self) -> ObjectRef {
+        self.invocation
+    }
+
+    pub(crate) fn operation_sequence(self) -> u64 {
+        self.operation_sequence
+    }
+
+    pub(crate) fn reservation(self) -> VirtualLayoutReservationId {
+        self.reservation
+    }
+
+    pub(crate) fn canonical_page_index(self) -> u32 {
+        self.canonical_page_index
+    }
+
+    pub(crate) fn resident_set_digest(self) -> [u8; 32] {
+        self.resident_set_digest
+    }
+
+    pub(crate) fn action(self) -> BulkTerminalAction {
+        self.action
     }
 }
 
@@ -1654,14 +1933,62 @@ pub struct PreparedResidentRecycle {
     generation: u32,
     page: vm::ResidentPageId,
     backing_operation: u64,
-    teardown_key: Option<ResidentTeardownKey>,
+    origin: PreparedResidentRecycleOrigin,
     next_generation: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreparedResidentRecycleOrigin {
+    Live,
+    Detached(ResidentTeardownKey),
+    BulkRevoked(ResidentBulkTerminalDescriptor),
 }
 
 #[must_use = "a prepared resident detach must commit exactly once under the same outer gate"]
 pub(crate) struct PreparedResidentDetach<const ATTACHMENTS: usize> {
     page_slot: usize,
     fact: ResidentDetachFact<ATTACHMENTS>,
+}
+
+/// Effect-free identity of every live page currently attached to one D130 target.  It is audit
+/// data, not mutation authority; only `PreparedResidentD130Reservation` owns the page markers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResidentD130ReservationIdentity {
+    page_count: u32,
+    attachment_count: u32,
+    page_set_digest: [u8; 32],
+}
+
+impl ResidentD130ReservationIdentity {
+    pub(crate) const fn page_count(self) -> u32 {
+        self.page_count
+    }
+
+    pub(crate) const fn attachment_count(self) -> u32 {
+        self.attachment_count
+    }
+
+    pub(crate) const fn page_set_digest(self) -> [u8; 32] {
+        self.page_set_digest
+    }
+}
+
+/// Move-only ownership of the exact D130 page markers.  The token stores no page journal: resident
+/// authority finds the bounded set by exact teardown key and reservation digest.
+#[must_use = "a D130 resident reservation must detach or abort in the same mutation gate"]
+pub(crate) struct PreparedResidentD130Reservation {
+    teardown_key: ResidentTeardownKey,
+    reservation_digest: [u8; 32],
+    identity: ResidentD130ReservationIdentity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResidentD130DetachSummary {
+    pub(crate) detached_page_count: u32,
+    pub(crate) retained_page_count: u32,
+    pub(crate) detached_attachment_count: u32,
+    pub(crate) remaining_attachment_count: u32,
+    pub(crate) detach_digest: [u8; 32],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1768,6 +2095,9 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 identity: existing, ..
             }
             | ResidentPageSlot::TransportLive {
+                identity: existing, ..
+            }
+            | ResidentPageSlot::TransportDetached {
                 identity: existing, ..
             } => *existing == identity,
             _ => false,
@@ -2123,20 +2453,33 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         closed: &BootImportWindowPageClosedFact,
         scrubbed: &ScrubbedResidentReceipt,
     ) -> Result<(), KernelStatus> {
-        let Some(ResidentPageSlot::TransportLive {
-            generation,
-            backing_operation,
-            install_prepared,
-            attachment,
-            ..
-        }) = self.pages.get(prepared.page_slot)
-        else {
+        let Some(slot) = self.pages.get(prepared.page_slot) else {
             return Err(KernelStatus::StaleHandle);
         };
-        if *generation != prepared.generation
-            || *backing_operation != prepared.backing_operation
-            || *install_prepared
-            || *attachment != Some(prepared.attachment)
+        let (generation, backing_operation, attachment) = match slot {
+            ResidentPageSlot::TransportLive {
+                generation,
+                backing_operation,
+                install_prepared,
+                attachment,
+                ..
+            } => {
+                if *install_prepared || *attachment != Some(prepared.attachment) {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                (*generation, *backing_operation, *attachment)
+            }
+            ResidentPageSlot::TransportDetached {
+                generation,
+                backing_operation,
+                attachment,
+                ..
+            } => (*generation, *backing_operation, Some(*attachment)),
+            _ => return Err(KernelStatus::StaleHandle),
+        };
+        if generation != prepared.generation
+            || backing_operation != prepared.backing_operation
+            || attachment != Some(prepared.attachment)
             || closed.page() != prepared.page
             || closed.address_space() != prepared.attachment.address_space
             || closed.gva() != prepared.attachment.gva
@@ -2169,11 +2512,49 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         assert!(self
             .preflight_boot_transport_recycle(&prepared, &closed, &scrubbed)
             .is_ok());
+        let slot = self.pages.get(prepared.page_slot).copied();
+        let (generation, backing_operation, attachment) = match slot {
+            Some(ResidentPageSlot::TransportLive {
+                generation,
+                backing_operation,
+                install_prepared,
+                attachment,
+                ..
+            }) => {
+                assert!(!install_prepared);
+                (
+                    generation,
+                    backing_operation,
+                    attachment.expect("live transport attachment"),
+                )
+            }
+            Some(ResidentPageSlot::TransportDetached {
+                generation,
+                backing_operation,
+                attachment,
+                ..
+            }) => (generation, backing_operation, attachment),
+            _ => unreachable!("transport retire preflight fixed transport page"),
+        };
+        assert_eq!(generation, prepared.generation);
+        assert_eq!(backing_operation, prepared.backing_operation);
+        assert_eq!(attachment, prepared.attachment);
+        self.pages[prepared.page_slot] = match prepared.next_generation {
+            Some(next_generation) => ResidentPageSlot::Vacant { next_generation },
+            None => ResidentPageSlot::Retired,
+        };
+    }
+
+    /// Commit the PTE-closure half of transport retirement. Scrub remains a separate linear
+    /// step, so a provider failure cannot make the page look live again.
+    pub(crate) fn commit_boot_transport_detach(&mut self, prepared: PreparedBootTransportRetire) {
+        assert!(self.pages.get(prepared.page_slot).is_some());
         let ResidentPageSlot::TransportLive {
             generation,
+            identity,
             backing_operation,
-            install_prepared,
             attachment,
+            install_prepared,
             ..
         } = self.pages[prepared.page_slot]
         else {
@@ -2183,9 +2564,11 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         assert_eq!(backing_operation, prepared.backing_operation);
         assert!(!install_prepared);
         assert_eq!(attachment, Some(prepared.attachment));
-        self.pages[prepared.page_slot] = match prepared.next_generation {
-            Some(next_generation) => ResidentPageSlot::Vacant { next_generation },
-            None => ResidentPageSlot::Retired,
+        self.pages[prepared.page_slot] = ResidentPageSlot::TransportDetached {
+            generation,
+            identity,
+            backing_operation,
+            attachment: prepared.attachment,
         };
     }
 
@@ -2461,7 +2844,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             content_operation: prepared.content_operation,
             content_digest: prepared.content_digest,
             seal_epoch: prepared.seal_epoch,
-            install_prepared: false,
+            mutation: ResidentLocalMutation::Idle,
             dma_pin_prepared: None,
             dma_pin: None,
             bulk_custody: None,
@@ -2627,7 +3010,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             content_operation: 0,
             content_digest: [0; 32],
             seal_epoch: 0,
-            install_prepared: false,
+            mutation: ResidentLocalMutation::Idle,
             dma_pin_prepared: None,
             dma_pin: None,
             bulk_custody: None,
@@ -2649,18 +3032,20 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             generation,
             authorization_epoch,
             claims,
-            install_prepared,
+            mutation,
             bulk_custody,
             ..
         }) = self.pages.get(slot)
         else {
             return Err(KernelStatus::StaleHandle);
         };
-        if *generation != page.generation_for_authority()
-            || *authorization_epoch == u32::MAX
-            || *install_prepared
-            || bulk_custody.is_some()
-        {
+        if *generation != page.generation_for_authority() || *authorization_epoch == u32::MAX {
+            return Err(KernelStatus::StaleHandle);
+        }
+        if matches!(*mutation, ResidentLocalMutation::D130 { .. }) {
+            return Err(KernelStatus::WouldBlock);
+        }
+        if *mutation != ResidentLocalMutation::Idle || bulk_custody.is_some() {
             return Err(KernelStatus::StaleHandle);
         }
         ResidentPageHandle::from_authority(
@@ -2676,6 +3061,25 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             ),
         )
         .ok_or(KernelStatus::ResourceExhausted)
+    }
+
+    pub(crate) fn has_attachment(
+        &self,
+        address_space: AddressSpaceId,
+        mapping: MappingId,
+        mapping_epoch: u32,
+    ) -> bool {
+        self.pages.iter().any(|slot| {
+            matches!(
+                slot,
+                ResidentPageSlot::Live { attachments, .. }
+                    if attachments.iter().flatten().any(|attachment| {
+                        attachment.address_space == address_space
+                            && attachment.mapping == mapping
+                            && attachment.mapping_epoch == mapping_epoch
+                    })
+            )
+        })
     }
 
     /// install preflight 在 page authority 内原子占用当前 authorization epoch。
@@ -2697,7 +3101,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             generation,
             authorization_epoch,
             claims,
-            install_prepared,
+            mutation,
             attachments,
             ..
         } = &mut self.pages[prepared.page_slot]
@@ -2707,9 +3111,9 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         assert_eq!(*generation, prepared.generation);
         assert_eq!(*authorization_epoch, prepared.authorization_epoch);
         assert_eq!(*claims, prepared.claims);
-        assert!(!*install_prepared);
+        assert_eq!(*mutation, ResidentLocalMutation::Idle);
         assert!(attachments[prepared.attachment_index].is_none());
-        *install_prepared = true;
+        *mutation = ResidentLocalMutation::InstallPrepared;
         Ok(prepared)
     }
 
@@ -2728,7 +3132,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             authorization_epoch,
             claims,
             resolved,
-            install_prepared,
+            mutation,
             bulk_custody,
             private_owner,
             attachments,
@@ -2760,7 +3164,10 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         {
             return Err(KernelStatus::OperationDenied);
         }
-        if *install_prepared || bulk_custody.is_some() {
+        if matches!(*mutation, ResidentLocalMutation::D130 { .. }) {
+            return Err(KernelStatus::WouldBlock);
+        }
+        if *mutation != ResidentLocalMutation::Idle || bulk_custody.is_some() {
             return Err(KernelStatus::AlreadyCompleted);
         }
         if request.charge_owner.workspace != request.expected_workspace {
@@ -2829,9 +3236,10 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         resolved: vm::ResolvedResidentPage,
         address_space: AddressSpaceId,
         record: MappingRecord,
+        view: KernelMappingView,
         gva: u64,
     ) -> Result<PreparedResidentInstall, KernelStatus> {
-        let request = self.initial_install_request(resolved, address_space, record, gva)?;
+        let request = self.initial_install_request(resolved, address_space, record, view, gva)?;
         self.prepare_resident_install(request)
     }
 
@@ -2840,16 +3248,20 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         resolved: vm::ResolvedResidentPage,
         address_space: AddressSpaceId,
         record: MappingRecord,
+        view: KernelMappingView,
         gva: u64,
     ) -> Result<ResidentInstallRequest, KernelStatus> {
+        if !view.matches_record(record) || view.state != MappingViewState::Active {
+            return Err(KernelStatus::StaleHandle);
+        }
         if gva & (vm::PAGE_SIZE - 1) != 0 {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        let end = record
+        let end = view
             .base
-            .checked_add(record.size)
+            .checked_add(view.size)
             .ok_or(KernelStatus::InvalidDescriptor)?;
-        if gva < record.base || gva >= end {
+        if gva < view.base || gva >= end {
             return Err(KernelStatus::OperationDenied);
         }
         let page = resolved.resident_id();
@@ -2865,7 +3277,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             }
             _ => return Err(KernelStatus::StaleHandle),
         };
-        let materialization = match (record.binding.kind, source) {
+        let materialization = match (view.kind, source) {
             (
                 MappingObjectKind::Anonymous | MappingObjectKind::Stack,
                 ResidentPageSource::FreshExclusiveUninitialized,
@@ -2880,32 +3292,27 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             ) => PageMaterialization::ExistingResident,
             _ => return Err(KernelStatus::OperationDenied),
         };
-        let object_page_index = record
-            .binding
+        let object_page_index = view
             .object_page_base
-            .checked_add((gva - record.base) / vm::PAGE_SIZE)
+            .checked_add((gva - view.base) / vm::PAGE_SIZE)
             .ok_or(KernelStatus::InvalidDescriptor)?;
         let resident = self.authorize_install(page)?;
         Ok(ResidentInstallRequest {
             address_space,
-            mapping: record.id,
-            mapping_epoch: record.generation,
+            mapping: view.mapping,
+            mapping_epoch: view.epoch,
             fault_page_gva: gva,
             object_page_index,
-            final_permissions: MappingViewPerms {
-                read: record.read,
-                write: record.write,
-                execute: record.execute,
-            },
+            final_permissions: view.max_perms,
             materialization,
             resident,
-            expected_object: record.binding.object,
-            expected_object_kind: record.binding.kind,
-            expected_share: record.binding.share,
-            expected_security_class: record.binding.security_class,
-            expected_security_scope: record.binding.security_scope,
-            expected_workspace: record.binding.workspace,
-            charge_owner: record.charge_owner,
+            expected_object: view.object,
+            expected_object_kind: view.kind,
+            expected_share: view.share,
+            expected_security_class: view.security_class,
+            expected_security_scope: view.security_scope,
+            expected_workspace: view.workspace,
+            charge_owner: view.charge_owner,
         })
     }
 
@@ -2920,7 +3327,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             generation,
             authorization_epoch,
             claims,
-            install_prepared,
+            mutation,
             private_owner,
             attachments,
             ..
@@ -2931,7 +3338,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         assert_eq!(*generation, prepared.generation);
         assert_eq!(*authorization_epoch, prepared.authorization_epoch);
         assert_eq!(*claims, prepared.claims);
-        assert!(*install_prepared);
+        assert_eq!(*mutation, ResidentLocalMutation::InstallPrepared);
         assert!(attachments[prepared.attachment_index].is_none());
         if prepared.requires_zero {
             assert_eq!(
@@ -2949,7 +3356,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             *private_owner = Some(prepared.attachment.address_space);
         }
         attachments[prepared.attachment_index] = Some(prepared.attachment);
-        *install_prepared = false;
+        *mutation = ResidentLocalMutation::Idle;
         *authorization_epoch = authorization_epoch
             .checked_add(1)
             .expect("preflight rejected terminal authorization epoch");
@@ -2963,7 +3370,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             generation,
             authorization_epoch,
             claims,
-            install_prepared,
+            mutation,
             attachments,
             ..
         } = &mut self.pages[prepared.page_slot]
@@ -2973,9 +3380,9 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         assert_eq!(*generation, prepared.generation);
         assert_eq!(*authorization_epoch, prepared.authorization_epoch);
         assert_eq!(*claims, prepared.claims);
-        assert!(*install_prepared);
+        assert_eq!(*mutation, ResidentLocalMutation::InstallPrepared);
         assert!(attachments[prepared.attachment_index].is_none());
-        *install_prepared = false;
+        *mutation = ResidentLocalMutation::Idle;
     }
 
     fn canonicalize_attachment_set(
@@ -3019,10 +3426,255 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         Ok((count, canonical))
     }
 
+    fn d130_reservation_identity_with_mutation(
+        &self,
+        teardown_key: ResidentTeardownKey,
+        expected_mutation: ResidentLocalMutation,
+    ) -> Result<ResidentD130ReservationIdentity, KernelStatus> {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(D130_RESIDENT_RESERVATION_DOMAIN);
+        hash_resident_teardown_key(&mut hasher, teardown_key);
+        let mut page_count = 0u32;
+        let mut attachment_count = 0u32;
+        for (page_slot, slot) in self.pages.iter().enumerate() {
+            let ResidentPageSlot::Live {
+                generation,
+                mutation,
+                attachments,
+                ..
+            } = slot
+            else {
+                continue;
+            };
+            if !attachments
+                .iter()
+                .flatten()
+                .any(|attachment| attachment.address_space == teardown_key.address_space())
+            {
+                continue;
+            }
+            if *mutation != expected_mutation {
+                return Err(KernelStatus::WouldBlock);
+            }
+            let page = vm::ResidentPageId::new(page_slot as u32, *generation)
+                .ok_or(KernelStatus::OperationDenied)?;
+            let (_, fact) = self.prepare_address_space_detach_with_mutation(
+                page,
+                teardown_key,
+                expected_mutation,
+            )?;
+            page_count = page_count
+                .checked_add(1)
+                .ok_or(KernelStatus::ResourceExhausted)?;
+            attachment_count = attachment_count
+                .checked_add(
+                    u32::try_from(fact.detached_attachment_count())
+                        .map_err(|_| KernelStatus::ResourceExhausted)?,
+                )
+                .ok_or(KernelStatus::ResourceExhausted)?;
+            hash_resident_detach_fact(&mut hasher, fact);
+        }
+        let page_set_digest = *hasher.finalize().as_bytes();
+        if page_set_digest == [0; 32] {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(ResidentD130ReservationIdentity {
+            page_count,
+            attachment_count,
+            page_set_digest,
+        })
+    }
+
+    /// Effect-free page-set half of D130 discovery.  All page-local prepared/live exclusions are
+    /// checked before lifecycle writes the first AS reservation marker.
+    pub(crate) fn preflight_d130_reservation(
+        &self,
+        teardown_key: ResidentTeardownKey,
+    ) -> Result<ResidentD130ReservationIdentity, KernelStatus> {
+        self.d130_reservation_identity_with_mutation(teardown_key, ResidentLocalMutation::Idle)
+    }
+
+    /// Infallibly install every exact page marker after the outer gate has preflighted all owner
+    /// and page slots.  The returned token is the only authority that can detach or abort them.
+    pub(crate) fn commit_d130_reservation(
+        &mut self,
+        teardown_key: ResidentTeardownKey,
+        identity: ResidentD130ReservationIdentity,
+        reservation_digest: [u8; 32],
+    ) -> PreparedResidentD130Reservation {
+        assert_ne!(reservation_digest, [0; 32]);
+        assert_eq!(
+            self.d130_reservation_identity_with_mutation(
+                teardown_key,
+                ResidentLocalMutation::Idle,
+            ),
+            Ok(identity)
+        );
+        let marker = ResidentLocalMutation::D130 {
+            teardown_key,
+            reservation_digest,
+        };
+        let mut marked = 0u32;
+        for slot in &mut self.pages {
+            let ResidentPageSlot::Live {
+                mutation,
+                attachments,
+                ..
+            } = slot
+            else {
+                continue;
+            };
+            if attachments
+                .iter()
+                .flatten()
+                .any(|attachment| attachment.address_space == teardown_key.address_space())
+            {
+                assert_eq!(*mutation, ResidentLocalMutation::Idle);
+                *mutation = marker;
+                marked += 1;
+            }
+        }
+        assert_eq!(marked, identity.page_count);
+        PreparedResidentD130Reservation {
+            teardown_key,
+            reservation_digest,
+            identity,
+        }
+    }
+
+    pub(crate) fn validate_d130_reservation(
+        &self,
+        prepared: &PreparedResidentD130Reservation,
+    ) -> Result<(), KernelStatus> {
+        let marker = ResidentLocalMutation::D130 {
+            teardown_key: prepared.teardown_key,
+            reservation_digest: prepared.reservation_digest,
+        };
+        if self.d130_reservation_identity_with_mutation(prepared.teardown_key, marker)?
+            != prepared.identity
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn abort_d130_reservation(&mut self, prepared: PreparedResidentD130Reservation) {
+        let marker = ResidentLocalMutation::D130 {
+            teardown_key: prepared.teardown_key,
+            reservation_digest: prepared.reservation_digest,
+        };
+        let mut released = 0u32;
+        for slot in &mut self.pages {
+            if let ResidentPageSlot::Live { mutation, .. } = slot {
+                if *mutation == marker {
+                    *mutation = ResidentLocalMutation::Idle;
+                    released += 1;
+                }
+            }
+        }
+        assert_eq!(released, prepared.identity.page_count);
+    }
+
+    /// Consume the complete marked set in resident slot order.  Retained pages return to the idle
+    /// live lane with only target aliases removed; zero-reference pages enter the existing
+    /// Detached scrub journal.  No cursor depends on retained pages becoming Detached.
+    pub(crate) fn commit_d130_target_detach_set(
+        &mut self,
+        prepared: PreparedResidentD130Reservation,
+    ) -> ResidentD130DetachSummary {
+        self.validate_d130_reservation(&prepared)
+            .expect("D130 detach requires the exact reserved page set");
+        let marker = ResidentLocalMutation::D130 {
+            teardown_key: prepared.teardown_key,
+            reservation_digest: prepared.reservation_digest,
+        };
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(D130_RESIDENT_DETACH_DOMAIN);
+        hasher.update(&prepared.reservation_digest);
+        hash_resident_teardown_key(&mut hasher, prepared.teardown_key);
+        let mut summary = ResidentD130DetachSummary {
+            detached_page_count: 0,
+            retained_page_count: 0,
+            detached_attachment_count: 0,
+            remaining_attachment_count: 0,
+            detach_digest: [0; 32],
+        };
+        for page_slot in 0..self.pages.len() {
+            let generation = match self.pages[page_slot] {
+                ResidentPageSlot::Live {
+                    generation,
+                    mutation,
+                    ..
+                } if mutation == marker => generation,
+                _ => continue,
+            };
+            let page = vm::ResidentPageId::new(page_slot as u32, generation)
+                .expect("reserved D130 page generation remains non-zero");
+            let (page_plan, fact) = self
+                .prepare_address_space_detach_with_mutation(page, prepared.teardown_key, marker)
+                .expect("D130 reservation fixed the exact resident detach fact");
+            hash_resident_detach_fact(&mut hasher, fact);
+            summary.detached_attachment_count = summary
+                .detached_attachment_count
+                .checked_add(
+                    u32::try_from(fact.detached_attachment_count())
+                        .expect("resident attachment capacity fits u32"),
+                )
+                .expect("D130 detached attachment count stays bounded");
+            summary.remaining_attachment_count = summary
+                .remaining_attachment_count
+                .checked_add(
+                    u32::try_from(fact.remaining_attachment_count())
+                        .expect("resident attachment capacity fits u32"),
+                )
+                .expect("D130 remaining attachment count stays bounded");
+            match self.commit_address_space_detach_with_mutation(page_plan, marker) {
+                ResidentDetachOutcome::RequiresScrub(committed) => {
+                    assert_eq!(committed, fact);
+                    summary.detached_page_count += 1;
+                }
+                ResidentDetachOutcome::RetainedSharedCandidate(committed) => {
+                    assert_eq!(committed, fact);
+                    summary.retained_page_count += 1;
+                }
+            }
+        }
+        assert_eq!(
+            summary.detached_page_count + summary.retained_page_count,
+            prepared.identity.page_count
+        );
+        assert_eq!(
+            summary.detached_attachment_count,
+            prepared.identity.attachment_count
+        );
+        summary.detach_digest = *hasher.finalize().as_bytes();
+        assert_ne!(summary.detach_digest, [0; 32]);
+        summary
+    }
+
     pub(crate) fn prepare_address_space_detach(
         &self,
         page: vm::ResidentPageId,
         teardown_key: ResidentTeardownKey,
+    ) -> Result<
+        (
+            PreparedResidentDetach<ATTACHMENTS>,
+            ResidentDetachFact<ATTACHMENTS>,
+        ),
+        KernelStatus,
+    > {
+        self.prepare_address_space_detach_with_mutation(
+            page,
+            teardown_key,
+            ResidentLocalMutation::Idle,
+        )
+    }
+
+    fn prepare_address_space_detach_with_mutation(
+        &self,
+        page: vm::ResidentPageId,
+        teardown_key: ResidentTeardownKey,
+        expected_mutation: ResidentLocalMutation,
     ) -> Result<
         (
             PreparedResidentDetach<ATTACHMENTS>,
@@ -3041,7 +3693,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             content_operation,
             content_digest,
             seal_epoch,
-            install_prepared,
+            mutation,
             dma_pin_prepared,
             dma_pin,
             bulk_custody,
@@ -3055,7 +3707,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         if *generation != page.generation_for_authority() {
             return Err(KernelStatus::StaleHandle);
         }
-        if *install_prepared
+        if *mutation != expected_mutation
             || dma_pin_prepared.is_some()
             || dma_pin.is_some()
             || bulk_custody.is_some()
@@ -3114,6 +3766,17 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         &self,
         prepared: &PreparedResidentDetach<ATTACHMENTS>,
     ) -> Result<(), KernelStatus> {
+        self.validate_prepared_address_space_detach_with_mutation(
+            prepared,
+            ResidentLocalMutation::Idle,
+        )
+    }
+
+    fn validate_prepared_address_space_detach_with_mutation(
+        &self,
+        prepared: &PreparedResidentDetach<ATTACHMENTS>,
+        expected_mutation: ResidentLocalMutation,
+    ) -> Result<(), KernelStatus> {
         let Some(ResidentPageSlot::Live {
             generation,
             claims,
@@ -3124,7 +3787,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             content_operation,
             content_digest,
             seal_epoch,
-            install_prepared,
+            mutation,
             dma_pin_prepared,
             dma_pin,
             bulk_custody,
@@ -3146,7 +3809,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             || *content_digest != prepared.fact.content_digest()
             || *seal_epoch != prepared.fact.seal_epoch()
             || *claims != prepared.fact.claims()
-            || *install_prepared
+            || *mutation != expected_mutation
             || dma_pin_prepared.is_some()
             || dma_pin.is_some()
             || bulk_custody.is_some()
@@ -3211,8 +3874,25 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     pub(crate) fn commit_address_space_detach(
         &mut self,
         prepared: PreparedResidentDetach<ATTACHMENTS>,
+    ) -> Result<ResidentDetachFact<ATTACHMENTS>, KernelStatus> {
+        if prepared.fact.disposition() != ResidentDetachDispositionKind::RequiresScrub {
+            return Err(KernelStatus::OperationDenied);
+        }
+        match self.commit_address_space_detach_with_mutation(prepared, ResidentLocalMutation::Idle)
+        {
+            ResidentDetachOutcome::RequiresScrub(fact) => Ok(fact),
+            ResidentDetachOutcome::RetainedSharedCandidate(_) => {
+                unreachable!("generic resident detach is scrub-only")
+            }
+        }
+    }
+
+    fn commit_address_space_detach_with_mutation(
+        &mut self,
+        prepared: PreparedResidentDetach<ATTACHMENTS>,
+        expected_mutation: ResidentLocalMutation,
     ) -> ResidentDetachOutcome<ATTACHMENTS> {
-        self.validate_prepared_address_space_detach(&prepared)
+        self.validate_prepared_address_space_detach_with_mutation(&prepared, expected_mutation)
             .expect("address-space detach commit requires an exact prepared token");
         let slot = self.pages[prepared.page_slot];
         let ResidentPageSlot::Live {
@@ -3226,7 +3906,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             content_operation,
             content_digest,
             seal_epoch,
-            install_prepared,
+            mutation,
             dma_pin_prepared,
             dma_pin,
             bulk_custody,
@@ -3245,7 +3925,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         assert_eq!(content_digest, prepared.fact.content_digest());
         assert_eq!(seal_epoch, prepared.fact.seal_epoch());
         assert_eq!(claims, prepared.fact.claims());
-        assert!(!install_prepared);
+        assert_eq!(mutation, expected_mutation);
         assert!(dma_pin_prepared.is_none());
         assert!(dma_pin.is_none());
         assert!(bulk_custody.is_none());
@@ -3305,7 +3985,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                     content_operation: prepared.fact.content_operation(),
                     content_digest: prepared.fact.content_digest(),
                     seal_epoch: prepared.fact.seal_epoch(),
-                    install_prepared,
+                    mutation: ResidentLocalMutation::Idle,
                     dma_pin_prepared,
                     dma_pin,
                     bulk_custody,
@@ -3405,69 +4085,111 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             ResidentReclaimAttachmentObservation,
         ) -> Result<(), KernelStatus>,
     ) -> Result<ResidentReclaimPageObservation, KernelStatus> {
-        let teardown_key = reclaim_teardown_key_from_seed(seed)?;
-        if teardown_key.address_space() != site.address_space {
+        self.inspect_reclaim_site_with_mutation(
+            seed,
+            site,
+            ResidentLocalMutation::Idle,
+            visit_remaining,
+        )
+    }
+
+    pub(crate) fn inspect_reserved_d130_reclaim_site(
+        &self,
+        seed: &PreparedAddressSpaceReclaimVmSeed,
+        reservation: &PreparedResidentD130Reservation,
+        site: ResidentReclaimSite,
+        visit_remaining: &mut dyn FnMut(
+            ResidentReclaimAttachmentObservation,
+        ) -> Result<(), KernelStatus>,
+    ) -> Result<ResidentReclaimPageObservation, KernelStatus> {
+        if reservation.teardown_key != reclaim_teardown_key_from_seed(seed)?
+            || reservation.reservation_digest == [0; 32]
+        {
             return Err(KernelStatus::StalePermit);
         }
+        self.inspect_reclaim_site_with_mutation(
+            seed,
+            site,
+            ResidentLocalMutation::D130 {
+                teardown_key: reservation.teardown_key,
+                reservation_digest: reservation.reservation_digest,
+            },
+            visit_remaining,
+        )
+    }
+
+    fn inspect_reclaim_site_with_mutation(
+        &self,
+        seed: &PreparedAddressSpaceReclaimVmSeed,
+        site: ResidentReclaimSite,
+        expected_mutation: ResidentLocalMutation,
+        visit_remaining: &mut dyn FnMut(
+            ResidentReclaimAttachmentObservation,
+        ) -> Result<(), KernelStatus>,
+    ) -> Result<ResidentReclaimPageObservation, KernelStatus> {
+        let teardown_key = reclaim_teardown_key_from_seed(seed)?;
         if site.gva & (vm::PAGE_SIZE - 1) != 0 {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        let expected_perms = MappingViewPerms {
-            read: site.record.read,
-            write: site.record.write,
-            execute: site.record.execute,
-        };
-        if site.perms
-            != (vm::PagePerms {
-                read: expected_perms.read,
-                write: expected_perms.write,
-                execute: expected_perms.execute,
-            })
+        if site.view.epoch == 0
+            || !matches!(
+                site.view.state,
+                MappingViewState::Active | MappingViewState::Reserved
+            )
+            || (site.perms.read && !site.view.max_perms.read)
+            || (site.perms.write && !site.view.max_perms.write)
+            || (site.perms.execute && (!site.view.max_perms.execute || !site.view.content_sealed))
         {
             return Err(KernelStatus::OperationDenied);
         }
         let end = site
-            .record
+            .view
             .base
-            .checked_add(site.record.size)
+            .checked_add(site.view.size)
             .ok_or(KernelStatus::InvalidDescriptor)?;
-        if site.gva < site.record.base || site.gva >= end {
+        if site.gva < site.view.base || site.gva >= end {
             return Err(KernelStatus::OperationDenied);
         }
         let expected_object_page_index = site
-            .record
-            .binding
+            .view
             .object_page_base
-            .checked_add((site.gva - site.record.base) / PAGE_SIZE)
+            .checked_add((site.gva - site.view.base) / PAGE_SIZE)
             .ok_or(KernelStatus::InvalidDescriptor)?;
         let expected_attachment = ResidentAttachment {
             address_space: site.address_space,
-            mapping: site.record.id,
-            mapping_epoch: site.record.generation,
+            mapping: site.view.mapping,
+            mapping_epoch: site.view.epoch,
             gva: site.gva,
-            charge_owner: site.record.charge_owner,
+            charge_owner: site.view.charge_owner,
         };
-        let (_, fact) = self.prepare_address_space_detach(site.page, teardown_key)?;
-        if fact.claims().object != site.record.binding.object
+        let (_, fact) = self.prepare_address_space_detach_with_mutation(
+            site.page,
+            teardown_key,
+            expected_mutation,
+        )?;
+        if fact.claims().object != site.view.object
             || fact.claims().object_page_index != expected_object_page_index
-            || fact.claims().share != site.record.binding.share
-            || fact.claims().security_class != site.record.binding.security_class
-            || fact.claims().security_scope != site.record.binding.security_scope
-            || fact.claims().workspace != site.record.binding.workspace
-            || required_resident_source(
-                PageMaterialization::ExistingResident,
-                site.record.binding.kind,
-            ) != Some(fact.claims().source)
+            || fact.claims().share != site.view.share
+            || fact.claims().security_class != site.view.security_class
+            || fact.claims().security_scope != site.view.security_scope
+            || fact.claims().workspace != site.view.workspace
+            || required_resident_source(PageMaterialization::ExistingResident, site.view.kind)
+                != Some(fact.claims().source)
         {
             return Err(KernelStatus::OperationDenied);
         }
-        let mut detached_matches = 0u32;
-        for attachment in fact.detached_attachments().into_iter().flatten() {
+        if fact.disposition() == ResidentDetachDispositionKind::RetainedSharedCandidate
+            && (!site.perms.read || site.perms.write)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let mut exact_matches = 0u32;
+        for attachment in fact.attachments_before_detach().into_iter().flatten() {
             if attachment == expected_attachment {
-                detached_matches += 1;
+                exact_matches += 1;
             }
         }
-        if detached_matches != 1 {
+        if exact_matches != 1 {
             return Err(KernelStatus::OperationDenied);
         }
         for attachment in fact.remaining_attachments().into_iter().flatten() {
@@ -3500,6 +4222,148 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             detached_attachment_count: fact.detached_attachment_count() as u32,
             remaining_attachment_count: fact.remaining_attachment_count() as u32,
         })
+    }
+
+    fn reclaim_attachment_at_with_mutation(
+        &self,
+        seed: &PreparedAddressSpaceReclaimVmSeed,
+        page: vm::ResidentPageId,
+        address_space: AddressSpaceId,
+        gva: u64,
+        expected_mutation: ResidentLocalMutation,
+    ) -> Result<ResidentReclaimAttachmentObservation, KernelStatus> {
+        let teardown_key = reclaim_teardown_key_from_seed(seed)?;
+        let (_, fact) =
+            self.prepare_address_space_detach_with_mutation(page, teardown_key, expected_mutation)?;
+        let mut matches = fact
+            .attachments_before_detach()
+            .into_iter()
+            .flatten()
+            .filter(|attachment| {
+                attachment.address_space == address_space && attachment.gva == gva
+            });
+        let Some(attachment) = matches.next() else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        if matches.next().is_some() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(ResidentReclaimAttachmentObservation {
+            page,
+            address_space,
+            mapping: attachment.mapping,
+            mapping_epoch: attachment.mapping_epoch,
+            gva,
+            charge_owner: attachment.charge_owner,
+        })
+    }
+
+    pub(crate) fn reclaim_attachment_at(
+        &self,
+        seed: &PreparedAddressSpaceReclaimVmSeed,
+        page: vm::ResidentPageId,
+        address_space: AddressSpaceId,
+        gva: u64,
+    ) -> Result<ResidentReclaimAttachmentObservation, KernelStatus> {
+        self.reclaim_attachment_at_with_mutation(
+            seed,
+            page,
+            address_space,
+            gva,
+            ResidentLocalMutation::Idle,
+        )
+    }
+
+    pub(crate) fn reserved_d130_reclaim_attachment_at(
+        &self,
+        seed: &PreparedAddressSpaceReclaimVmSeed,
+        reservation: &PreparedResidentD130Reservation,
+        page: vm::ResidentPageId,
+        address_space: AddressSpaceId,
+        gva: u64,
+    ) -> Result<ResidentReclaimAttachmentObservation, KernelStatus> {
+        self.reclaim_attachment_at_with_mutation(
+            seed,
+            page,
+            address_space,
+            gva,
+            ResidentLocalMutation::D130 {
+                teardown_key: reservation.teardown_key,
+                reservation_digest: reservation.reservation_digest,
+            },
+        )
+    }
+
+    fn for_each_d130_candidate_attachment_with_mutation(
+        &self,
+        seed: &PreparedAddressSpaceReclaimVmSeed,
+        expected_mutation: ResidentLocalMutation,
+        visit: &mut dyn FnMut(ResidentReclaimAttachmentObservation) -> Result<(), KernelStatus>,
+    ) -> Result<(), KernelStatus> {
+        let teardown_key = reclaim_teardown_key_from_seed(seed)?;
+        for (page_slot, slot) in self.pages.iter().enumerate() {
+            let ResidentPageSlot::Live {
+                generation,
+                attachments,
+                ..
+            } = slot
+            else {
+                continue;
+            };
+            if !attachments
+                .iter()
+                .flatten()
+                .any(|attachment| attachment.address_space == teardown_key.address_space())
+            {
+                continue;
+            }
+            let page = vm::ResidentPageId::new(page_slot as u32, *generation)
+                .ok_or(KernelStatus::OperationDenied)?;
+            let (_, fact) = self.prepare_address_space_detach_with_mutation(
+                page,
+                teardown_key,
+                expected_mutation,
+            )?;
+            for attachment in fact.attachments_before_detach().into_iter().flatten() {
+                visit(ResidentReclaimAttachmentObservation {
+                    page,
+                    address_space: attachment.address_space,
+                    mapping: attachment.mapping,
+                    mapping_epoch: attachment.mapping_epoch,
+                    gva: attachment.gva,
+                    charge_owner: attachment.charge_owner,
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn for_each_d130_candidate_attachment(
+        &self,
+        seed: &PreparedAddressSpaceReclaimVmSeed,
+        visit: &mut dyn FnMut(ResidentReclaimAttachmentObservation) -> Result<(), KernelStatus>,
+    ) -> Result<(), KernelStatus> {
+        self.for_each_d130_candidate_attachment_with_mutation(
+            seed,
+            ResidentLocalMutation::Idle,
+            visit,
+        )
+    }
+
+    pub(crate) fn for_each_reserved_d130_candidate_attachment(
+        &self,
+        seed: &PreparedAddressSpaceReclaimVmSeed,
+        reservation: &PreparedResidentD130Reservation,
+        visit: &mut dyn FnMut(ResidentReclaimAttachmentObservation) -> Result<(), KernelStatus>,
+    ) -> Result<(), KernelStatus> {
+        self.for_each_d130_candidate_attachment_with_mutation(
+            seed,
+            ResidentLocalMutation::D130 {
+                teardown_key: reservation.teardown_key,
+                reservation_digest: reservation.reservation_digest,
+            },
+            visit,
+        )
     }
 
     /// Visit every attachment owned by the seed's target AddressSpace in canonical
@@ -3636,7 +4500,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         let page_slot = page.slot_for_authority() as usize;
         let Some(ResidentPageSlot::Live {
             generation,
-            install_prepared,
+            mutation,
             bulk_custody,
             attachments,
             ..
@@ -3647,7 +4511,10 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         if *generation != page.generation_for_authority() {
             return Err(KernelStatus::StaleHandle);
         }
-        if *install_prepared || bulk_custody.is_some() {
+        if matches!(*mutation, ResidentLocalMutation::D130 { .. }) {
+            return Err(KernelStatus::WouldBlock);
+        }
+        if *mutation != ResidentLocalMutation::Idle || bulk_custody.is_some() {
             return Err(KernelStatus::OperationDenied);
         }
         let Some(attachment_index) = attachments
@@ -3678,7 +4545,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         let page_slot = page.slot_for_authority() as usize;
         let Some(ResidentPageSlot::Live {
             generation,
-            install_prepared,
+            mutation,
             bulk_custody,
             attachments,
             ..
@@ -3689,7 +4556,10 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         if *generation != page.generation_for_authority() {
             return Err(KernelStatus::StaleHandle);
         }
-        if *install_prepared || bulk_custody.is_some() {
+        if matches!(*mutation, ResidentLocalMutation::D130 { .. }) {
+            return Err(KernelStatus::WouldBlock);
+        }
+        if *mutation != ResidentLocalMutation::Idle || bulk_custody.is_some() {
             return Err(KernelStatus::OperationDenied);
         }
         let mut matches = attachments.iter().enumerate().filter(|(_, item)| {
@@ -3732,26 +4602,42 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     /// owner/provider MappingRecord；本authority仍按自己的live claims和exact owner
     /// attachment逐项重查。任何别名、DMA pin或并发install都在PTE mutation前拒绝。
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn prepare_bulk_publication(
+    pub(crate) fn prepare_bulk_publication_with_views(
         &mut self,
         page: vm::ResidentPageId,
         owner_space: AddressSpaceId,
         owner_record: MappingRecord,
+        owner_view: KernelMappingView,
         owner_gva: u64,
         provider_space: AddressSpaceId,
         provider_record: MappingRecord,
+        provider_view: KernelMappingView,
         provider_gva: u64,
         mode: PageShareMode,
+        binding: BulkBufferBinding,
     ) -> Result<PreparedResidentBulkPublication, KernelStatus> {
-        if owner_record.binding.security_class == MemorySecurityClass::SystemSecret {
+        if owner_record.binding.security_class == MemorySecurityClass::SystemSecret
+            && !exact_transferred_system_secret_bulk_binding(
+                binding,
+                owner_space,
+                owner_record,
+                owner_gva,
+                provider_space,
+                provider_record,
+                provider_gva,
+                mode,
+            )
+        {
             return Err(KernelStatus::OperationDenied);
         }
         let (owner_attachment, provider_attachment, object_page_index) = bulk_resident_attachments(
             owner_space,
             owner_record,
+            owner_view,
             owner_gva,
             provider_space,
             provider_record,
+            provider_view,
             provider_gva,
             mode,
         )?;
@@ -3761,7 +4647,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             authorization_epoch,
             claims,
             resolved,
-            install_prepared,
+            mutation,
             dma_pin_prepared,
             dma_pin,
             bulk_custody,
@@ -3775,8 +4661,11 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         if generation != page.generation_for_authority() {
             return Err(KernelStatus::StaleHandle);
         }
-        if authorization_epoch == u32::MAX
-            || install_prepared
+        if matches!(mutation, ResidentLocalMutation::D130 { .. }) {
+            return Err(KernelStatus::WouldBlock);
+        }
+        if mutation != ResidentLocalMutation::Idle
+            || authorization_epoch == u32::MAX
             || dma_pin_prepared.is_some()
             || dma_pin.is_some()
             || bulk_custody.is_some()
@@ -3815,7 +4704,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             generation: current_generation,
             authorization_epoch: current_authorization_epoch,
             claims: current_claims,
-            install_prepared: current_install_prepared,
+            mutation: current_mutation,
             bulk_custody: current_bulk_custody,
             attachments: current_attachments,
             ..
@@ -3826,10 +4715,10 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         assert_eq!(*current_generation, generation);
         assert_eq!(*current_authorization_epoch, authorization_epoch);
         assert_eq!(*current_claims, claims);
-        assert!(!*current_install_prepared);
+        assert_eq!(*current_mutation, ResidentLocalMutation::Idle);
         assert!(current_bulk_custody.is_none());
         assert_eq!(*current_attachments, attachments);
-        *current_install_prepared = true;
+        *current_mutation = ResidentLocalMutation::InstallPrepared;
         Ok(PreparedResidentBulkPublication {
             page_slot,
             generation,
@@ -3849,7 +4738,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             generation,
             authorization_epoch,
             claims,
-            install_prepared,
+            mutation,
             bulk_custody,
             attachments,
             ..
@@ -3860,7 +4749,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         assert_eq!(*generation, prepared.generation);
         assert_eq!(*authorization_epoch, prepared.authorization_epoch);
         assert_eq!(*claims, prepared.claims);
-        assert!(*install_prepared);
+        assert_eq!(*mutation, ResidentLocalMutation::InstallPrepared);
         assert!(bulk_custody.is_none());
         assert_eq!(
             attachments[prepared.owner_attachment_index],
@@ -3869,11 +4758,9 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         if prepared.mode == PageShareMode::ReadBorrowed {
             assert!(attachments[prepared.provider_attachment_index].is_none());
         }
-        *install_prepared = false;
+        *mutation = ResidentLocalMutation::Idle;
     }
 
-    /// owner PTE已经按mode完成restriction/unmap后调用，provider PTE尚未发布。
-    /// attachment先于PTE V位发布，避免硬件观察到没有resident owner的leaf。
     pub(crate) fn commit_bulk_publication(
         &mut self,
         prepared: PreparedResidentBulkPublication,
@@ -3882,7 +4769,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             generation,
             authorization_epoch,
             claims,
-            install_prepared,
+            mutation,
             dma_pin_prepared,
             dma_pin,
             bulk_custody,
@@ -3895,7 +4782,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         assert_eq!(*generation, prepared.generation);
         assert_eq!(*authorization_epoch, prepared.authorization_epoch);
         assert_eq!(*claims, prepared.claims);
-        assert!(*install_prepared);
+        assert_eq!(*mutation, ResidentLocalMutation::InstallPrepared);
         assert!(dma_pin_prepared.is_none() && dma_pin.is_none());
         assert!(bulk_custody.is_none());
         assert_eq!(
@@ -3922,7 +4809,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             provider: prepared.provider_attachment,
             mode: prepared.mode,
         });
-        *install_prepared = false;
+        *mutation = ResidentLocalMutation::Idle;
         *authorization_epoch = authorization_epoch
             .checked_add(1)
             .expect("bulk preflight rejected terminal authorization epoch");
@@ -3930,26 +4817,48 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn prepare_bulk_return(
+    pub(crate) fn prepare_bulk_terminal_with_views(
         &mut self,
         page: vm::ResidentPageId,
         owner_space: AddressSpaceId,
         owner_record: MappingRecord,
+        owner_view: KernelMappingView,
         owner_gva: u64,
         provider_space: AddressSpaceId,
         provider_record: MappingRecord,
+        provider_view: KernelMappingView,
         provider_gva: u64,
         mode: PageShareMode,
-    ) -> Result<PreparedResidentBulkReturn, KernelStatus> {
-        if owner_record.binding.security_class == MemorySecurityClass::SystemSecret {
+        terminal: ResidentBulkTerminalDescriptor,
+        binding: BulkBufferBinding,
+    ) -> Result<PreparedResidentBulkTerminal, KernelStatus> {
+        if owner_record.binding.security_class == MemorySecurityClass::SystemSecret
+            && !exact_transferred_system_secret_bulk_binding(
+                binding,
+                owner_space,
+                owner_record,
+                owner_gva,
+                provider_space,
+                provider_record,
+                provider_gva,
+                mode,
+            )
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if terminal.action() == BulkTerminalAction::RevokeOwner
+            && mode != PageShareMode::WriteTransferred
+        {
             return Err(KernelStatus::OperationDenied);
         }
         let (owner_attachment, provider_attachment, object_page_index) = bulk_resident_attachments(
             owner_space,
             owner_record,
+            owner_view,
             owner_gva,
             provider_space,
             provider_record,
+            provider_view,
             provider_gva,
             mode,
         )?;
@@ -3959,7 +4868,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             authorization_epoch,
             claims,
             resolved,
-            install_prepared,
+            mutation,
             dma_pin_prepared,
             dma_pin,
             bulk_custody,
@@ -3977,8 +4886,11 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             provider: provider_attachment,
             mode,
         };
-        if authorization_epoch == u32::MAX
-            || install_prepared
+        if matches!(mutation, ResidentLocalMutation::D130 { .. }) {
+            return Err(KernelStatus::WouldBlock);
+        }
+        if mutation != ResidentLocalMutation::Idle
+            || authorization_epoch == u32::MAX
             || dma_pin_prepared.is_some()
             || dma_pin.is_some()
             || bulk_custody != Some(expected_custody)
@@ -4013,19 +4925,19 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             return Err(KernelStatus::OperationDenied);
         }
         let ResidentPageSlot::Live {
-            install_prepared: current_install_prepared,
+            mutation: current_mutation,
             bulk_custody: current_bulk_custody,
             attachments: current_attachments,
             ..
         } = &mut self.pages[page_slot]
         else {
-            unreachable!("bulk return preflight fixed a live resident page")
+            unreachable!("bulk terminal preflight fixed a live resident page")
         };
-        assert!(!*current_install_prepared);
+        assert_eq!(*current_mutation, ResidentLocalMutation::Idle);
         assert_eq!(*current_bulk_custody, Some(expected_custody));
         assert_eq!(*current_attachments, attachments);
-        *current_install_prepared = true;
-        Ok(PreparedResidentBulkReturn {
+        *current_mutation = ResidentLocalMutation::InstallPrepared;
+        Ok(PreparedResidentBulkTerminal {
             page_slot,
             generation,
             authorization_epoch,
@@ -4036,26 +4948,27 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             owner_attachment,
             provider_attachment,
             mode,
+            terminal,
         })
     }
 
-    pub(crate) fn abort_bulk_return(&mut self, prepared: PreparedResidentBulkReturn) {
+    pub(crate) fn abort_bulk_terminal(&mut self, prepared: PreparedResidentBulkTerminal) {
         let ResidentPageSlot::Live {
             generation,
             authorization_epoch,
             claims,
-            install_prepared,
+            mutation,
             bulk_custody,
             attachments,
             ..
         } = &mut self.pages[prepared.page_slot]
         else {
-            unreachable!("bulk return abort requires its exact live page")
+            unreachable!("bulk terminal abort requires its exact live page")
         };
         assert_eq!(*generation, prepared.generation);
         assert_eq!(*authorization_epoch, prepared.authorization_epoch);
         assert_eq!(*claims, prepared.claims);
-        assert!(*install_prepared);
+        assert_eq!(*mutation, ResidentLocalMutation::InstallPrepared);
         assert_eq!(
             *bulk_custody,
             Some(ResidentBulkCustody {
@@ -4068,65 +4981,118 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             attachments[prepared.provider_attachment_index],
             Some(prepared.provider_attachment)
         );
-        *install_prepared = false;
+        *mutation = ResidentLocalMutation::Idle;
     }
 
-    /// provider PTE已撤销并shootdown后调用；WriteTransferred随后才能重新发布
-    /// owner PTE，ReadBorrowed则随后恢复owner原权限。
-    pub(crate) fn commit_bulk_return(
+    pub(crate) fn commit_bulk_terminal(
         &mut self,
-        prepared: PreparedResidentBulkReturn,
+        prepared: PreparedResidentBulkTerminal,
     ) -> vm::ResolvedResidentPage {
-        let ResidentPageSlot::Live {
+        let (
             generation,
-            authorization_epoch,
+            _authorization_epoch,
             claims,
-            install_prepared,
-            bulk_custody,
-            attachments,
-            ..
-        } = &mut self.pages[prepared.page_slot]
-        else {
-            unreachable!("bulk return commit requires its exact live page")
+            resolved,
+            backing_operation,
+            hivebase_workspace,
+        ) = match self.pages[prepared.page_slot] {
+            ResidentPageSlot::Live {
+                generation,
+                authorization_epoch,
+                claims,
+                resolved,
+                backing_operation,
+                hivebase_workspace,
+                mutation,
+                bulk_custody,
+                attachments,
+                ..
+            } => {
+                assert_eq!(generation, prepared.generation);
+                assert_eq!(authorization_epoch, prepared.authorization_epoch);
+                assert_eq!(claims, prepared.claims);
+                assert_eq!(mutation, ResidentLocalMutation::InstallPrepared);
+                assert_eq!(
+                    bulk_custody,
+                    Some(ResidentBulkCustody {
+                        owner: prepared.owner_attachment,
+                        provider: prepared.provider_attachment,
+                        mode: prepared.mode,
+                    })
+                );
+                assert_eq!(
+                    attachments[prepared.provider_attachment_index],
+                    Some(prepared.provider_attachment)
+                );
+                (
+                    generation,
+                    authorization_epoch,
+                    claims,
+                    resolved,
+                    backing_operation,
+                    hivebase_workspace,
+                )
+            }
+            _ => unreachable!("bulk terminal commit requires its exact live page"),
         };
-        assert_eq!(*generation, prepared.generation);
-        assert_eq!(*authorization_epoch, prepared.authorization_epoch);
-        assert_eq!(*claims, prepared.claims);
-        assert!(*install_prepared);
-        assert_eq!(
-            *bulk_custody,
-            Some(ResidentBulkCustody {
-                owner: prepared.owner_attachment,
-                provider: prepared.provider_attachment,
-                mode: prepared.mode,
-            })
-        );
-        assert_eq!(
-            attachments[prepared.provider_attachment_index],
-            Some(prepared.provider_attachment)
-        );
-        match prepared.mode {
-            PageShareMode::ReadBorrowed => {
-                assert_eq!(
-                    attachments[prepared.owner_attachment_index],
-                    Some(prepared.owner_attachment)
-                );
-                attachments[prepared.provider_attachment_index] = None;
+        match prepared.terminal.action() {
+            BulkTerminalAction::RestoreOwner => {
+                let ResidentPageSlot::Live {
+                    authorization_epoch,
+                    mutation,
+                    bulk_custody,
+                    attachments,
+                    ..
+                } = &mut self.pages[prepared.page_slot]
+                else {
+                    unreachable!("bulk restore commit requires its exact live page");
+                };
+                match prepared.mode {
+                    PageShareMode::ReadBorrowed => {
+                        assert_eq!(
+                            attachments[prepared.owner_attachment_index],
+                            Some(prepared.owner_attachment)
+                        );
+                        attachments[prepared.provider_attachment_index] = None;
+                    }
+                    PageShareMode::WriteTransferred => {
+                        assert_eq!(
+                            prepared.provider_attachment_index,
+                            prepared.owner_attachment_index
+                        );
+                        attachments[prepared.owner_attachment_index] =
+                            Some(prepared.owner_attachment);
+                    }
+                    PageShareMode::Private => unreachable!("bulk prepare rejects Private mode"),
+                }
+                *bulk_custody = None;
+                *mutation = ResidentLocalMutation::Idle;
+                *authorization_epoch = authorization_epoch
+                    .checked_add(1)
+                    .expect("bulk terminal preflight rejected authorization epoch");
             }
-            PageShareMode::WriteTransferred => {
-                assert_eq!(
-                    prepared.provider_attachment_index,
-                    prepared.owner_attachment_index
-                );
-                attachments[prepared.owner_attachment_index] = Some(prepared.owner_attachment);
+            BulkTerminalAction::RevokeOwner => {
+                let fact = ResidentBulkRevokedFact {
+                    buffer: prepared.terminal.buffer(),
+                    invocation: prepared.terminal.invocation(),
+                    operation_sequence: prepared.terminal.operation_sequence(),
+                    reservation: prepared.terminal.reservation(),
+                    canonical_page_index: prepared.terminal.canonical_page_index(),
+                    resident_set_digest: prepared.terminal.resident_set_digest(),
+                    page: vm::ResidentPageId::new(prepared.page_slot as u32, generation)
+                        .expect("bulk revoked page generation is non-zero"),
+                    resolved,
+                    backing_operation,
+                    hivebase_workspace,
+                    claims,
+                    owner_attachment: prepared.owner_attachment,
+                    provider_attachment: prepared.provider_attachment,
+                    mode: prepared.mode,
+                };
+                debug_assert!(fact.resident_set_digest() != [0; 32]);
+                self.pages[prepared.page_slot] = ResidentPageSlot::BulkRevoked { fact };
             }
-            PageShareMode::Private => unreachable!("bulk prepare rejects Private mode"),
         }
-        *bulk_custody = None;
-        *install_prepared = false;
-        *authorization_epoch = authorization_epoch
-            .checked_add(1)
-            .expect("bulk return preflight rejected terminal authorization epoch");
         prepared.resolved
     }
 
@@ -4171,7 +5137,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 resolved: found,
                 backing_operation,
                 hivebase_workspace,
-                install_prepared,
+                mutation,
                 dma_pin_prepared,
                 dma_pin,
                 bulk_custody,
@@ -4183,6 +5149,9 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             let expected_object_page = first_object_page
                 .checked_add(index as u64)
                 .ok_or(KernelStatus::InvalidDescriptor)?;
+            if matches!(*mutation, ResidentLocalMutation::D130 { .. }) {
+                return Err(KernelStatus::WouldBlock);
+            }
             if *generation != page_id.generation_for_authority()
                 || *found != resolved
                 || claims.object != object
@@ -4194,7 +5163,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 || expected_security_class == MemorySecurityClass::SystemSecret
                 || claims.source != ResidentPageSource::OwnedInitialized
                 || *backing_operation == 0
-                || *install_prepared
+                || *mutation != ResidentLocalMutation::Idle
                 || dma_pin_prepared.is_some()
                 || dma_pin.is_some()
                 || bulk_custody.is_some()
@@ -4272,7 +5241,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 resolved: found,
                 backing_operation,
                 hivebase_workspace,
-                install_prepared,
+                mutation,
                 dma_pin_prepared,
                 dma_pin,
                 bulk_custody,
@@ -4295,7 +5264,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 || expected_security_class == MemorySecurityClass::SystemSecret
                 || claims.source != ResidentPageSource::OwnedInitialized
                 || *backing_operation == 0
-                || *install_prepared
+                || *mutation != ResidentLocalMutation::Idle
                 || *dma_pin_prepared != Some(pin)
                 || dma_pin.is_some()
                 || bulk_custody.is_some()
@@ -4387,7 +5356,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 resolved,
                 backing_operation,
                 hivebase_workspace,
-                install_prepared,
+                mutation,
                 dma_pin_prepared,
                 dma_pin,
                 bulk_custody,
@@ -4397,7 +5366,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 return Err(KernelStatus::StaleHandle);
             };
             if *generation != page_id.generation_for_authority()
-                || *install_prepared
+                || *mutation != ResidentLocalMutation::Idle
                 || dma_pin_prepared.is_some()
                 || *dma_pin != Some(pin)
                 || bulk_custody.is_some()
@@ -4453,7 +5422,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         let Some(ResidentPageSlot::Live {
             generation,
             backing_operation,
-            install_prepared,
+            mutation,
             dma_pin_prepared,
             dma_pin,
             bulk_custody,
@@ -4469,7 +5438,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         if scrubbed.page != page || scrubbed.backing_operation != *backing_operation {
             return Err(KernelStatus::OperationDenied);
         }
-        if *install_prepared
+        if *mutation != ResidentLocalMutation::Idle
             || dma_pin_prepared.is_some()
             || dma_pin.is_some()
             || bulk_custody.is_some()
@@ -4482,7 +5451,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             generation: *generation,
             page,
             backing_operation: *backing_operation,
-            teardown_key: None,
+            origin: PreparedResidentRecycleOrigin::Live,
             next_generation: generation.checked_add(1),
         })
     }
@@ -4511,7 +5480,64 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             generation: page.generation_for_authority(),
             page,
             backing_operation: fact.backing_operation(),
-            teardown_key: Some(teardown_key),
+            origin: PreparedResidentRecycleOrigin::Detached(teardown_key),
+            next_generation: page.generation_for_authority().checked_add(1),
+        })
+    }
+
+    pub(crate) fn bulk_revoked_scrub_request(
+        &self,
+        terminal: ResidentBulkTerminalDescriptor,
+        page: vm::ResidentPageId,
+    ) -> Result<ResidentScrubRequest, KernelStatus> {
+        let page_slot = page.slot_for_authority() as usize;
+        let Some(ResidentPageSlot::BulkRevoked { fact }) = self.pages.get(page_slot) else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if fact.page() != page
+            || fact.buffer() != terminal.buffer()
+            || fact.invocation() != terminal.invocation()
+            || fact.operation_sequence() != terminal.operation_sequence()
+            || fact.reservation() != terminal.reservation()
+            || fact.canonical_page_index() != terminal.canonical_page_index()
+            || fact.resident_set_digest() != terminal.resident_set_digest()
+            || fact.mode() != PageShareMode::WriteTransferred
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        ResidentScrubRequest::new(page, fact.backing_operation())
+            .ok_or(KernelStatus::OperationDenied)
+    }
+
+    pub(crate) fn prepare_bulk_revoked_recycle(
+        &self,
+        terminal: ResidentBulkTerminalDescriptor,
+        page: vm::ResidentPageId,
+        scrubbed: &ScrubbedResidentReceipt,
+    ) -> Result<PreparedResidentRecycle, KernelStatus> {
+        let page_slot = page.slot_for_authority() as usize;
+        let Some(ResidentPageSlot::BulkRevoked { fact }) = self.pages.get(page_slot) else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if fact.page() != page
+            || fact.buffer() != terminal.buffer()
+            || fact.invocation() != terminal.invocation()
+            || fact.operation_sequence() != terminal.operation_sequence()
+            || fact.reservation() != terminal.reservation()
+            || fact.canonical_page_index() != terminal.canonical_page_index()
+            || fact.resident_set_digest() != terminal.resident_set_digest()
+            || fact.mode() != PageShareMode::WriteTransferred
+            || scrubbed.page != page
+            || scrubbed.backing_operation != fact.backing_operation()
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedResidentRecycle {
+            page_slot,
+            generation: page.generation_for_authority(),
+            page,
+            backing_operation: fact.backing_operation(),
+            origin: PreparedResidentRecycleOrigin::BulkRevoked(terminal),
             next_generation: page.generation_for_authority().checked_add(1),
         })
     }
@@ -4523,9 +5549,9 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         prepared: PreparedResidentRecycle,
         scrubbed: ScrubbedResidentReceipt,
     ) {
-        match (prepared.teardown_key, &self.pages[prepared.page_slot]) {
+        match (prepared.origin, &self.pages[prepared.page_slot]) {
             (
-                None,
+                PreparedResidentRecycleOrigin::Live,
                 ResidentPageSlot::Live {
                     generation,
                     backing_operation,
@@ -4545,7 +5571,10 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 assert!(bulk_custody.is_none());
                 assert!(attachments.iter().all(Option::is_none));
             }
-            (Some(teardown_key), ResidentPageSlot::Detached { fact }) => {
+            (
+                PreparedResidentRecycleOrigin::Detached(teardown_key),
+                ResidentPageSlot::Detached { fact },
+            ) => {
                 assert_eq!(fact.page(), prepared.page);
                 assert_eq!(fact.page().generation_for_authority(), prepared.generation);
                 assert_eq!(fact.backing_operation(), prepared.backing_operation);
@@ -4558,10 +5587,32 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
                 assert_eq!(scrubbed.page, prepared.page);
                 assert_eq!(scrubbed.backing_operation, prepared.backing_operation);
             }
-            (None, _) => unreachable!("ordinary recycle preflight fixed a live resident page"),
-            (Some(_), _) => {
+            (
+                PreparedResidentRecycleOrigin::BulkRevoked(terminal),
+                ResidentPageSlot::BulkRevoked { fact },
+            ) => {
+                assert_eq!(fact.page(), prepared.page);
+                assert_eq!(fact.page().generation_for_authority(), prepared.generation);
+                assert_eq!(fact.backing_operation(), prepared.backing_operation);
+                assert_eq!(fact.buffer(), terminal.buffer());
+                assert_eq!(fact.invocation(), terminal.invocation());
+                assert_eq!(fact.operation_sequence(), terminal.operation_sequence());
+                assert_eq!(fact.reservation(), terminal.reservation());
+                assert_eq!(fact.canonical_page_index(), terminal.canonical_page_index());
+                assert_eq!(fact.resident_set_digest(), terminal.resident_set_digest());
+                assert_eq!(fact.mode(), PageShareMode::WriteTransferred);
+                assert_eq!(scrubbed.page, prepared.page);
+                assert_eq!(scrubbed.backing_operation, prepared.backing_operation);
+            }
+            (PreparedResidentRecycleOrigin::Live, _) => {
+                unreachable!("ordinary recycle preflight fixed a live resident page")
+            }
+            (PreparedResidentRecycleOrigin::Detached(_), _) => {
                 unreachable!("detached recycle preflight fixed an exact detached resident page")
             }
+            (PreparedResidentRecycleOrigin::BulkRevoked(_), _) => unreachable!(
+                "bulk revoked recycle preflight fixed an exact bulk revoked resident page"
+            ),
         }
         self.pages[prepared.page_slot] = match prepared.next_generation {
             Some(next_generation) => ResidentPageSlot::Vacant { next_generation },
@@ -4582,6 +5633,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     fn source(&self, page: vm::ResidentPageId) -> Option<ResidentPageSource> {
         match self.pages[page.slot_for_authority() as usize] {
             ResidentPageSlot::Live { claims, .. } => Some(claims.source),
+            ResidentPageSlot::BulkRevoked { fact } => Some(fact.claims().source),
             ResidentPageSlot::Detached { fact } => Some(fact.claims().source),
             _ => None,
         }
@@ -4596,12 +5648,24 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn bulk_revoked_fact(
+        &self,
+        page: vm::ResidentPageId,
+    ) -> Option<ResidentBulkRevokedFact> {
+        match self.pages[page.slot_for_authority() as usize] {
+            ResidentPageSlot::BulkRevoked { fact } if fact.page() == page => Some(fact),
+            _ => None,
+        }
+    }
+
     /// recovery snapshot 使用的 HiveBase backing operation identity；不暴露地址。
     pub fn backing_operation(&self, page: vm::ResidentPageId) -> Option<u64> {
         match self.pages[page.slot_for_authority() as usize] {
             ResidentPageSlot::Live {
                 backing_operation, ..
             } => Some(backing_operation),
+            ResidentPageSlot::BulkRevoked { fact } => Some(fact.backing_operation()),
             ResidentPageSlot::Detached { fact } => Some(fact.backing_operation()),
             _ => None,
         }
@@ -4723,13 +5787,14 @@ impl ResidentInstallRequest {
     }
 }
 
-/// Caller-supplied half of a resident observation. Only the lifecycle composite may treat the
-/// current MappingRecord and VM leaf as authoritative.
+/// Caller-supplied half of one D130 resident observation.  The current kernel view and VM leaf
+/// come from disjoint authorities inside the lifecycle composite; sealed MappingRecord state is
+/// deliberately absent because dynamic mappings have no such record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ResidentReclaimSite {
     pub(crate) page: vm::ResidentPageId,
     pub(crate) address_space: AddressSpaceId,
-    pub(crate) record: MappingRecord,
+    pub(crate) view: KernelMappingView,
     pub(crate) gva: u64,
     pub(crate) perms: vm::PagePerms,
 }
@@ -4772,12 +5837,21 @@ pub(crate) struct ResidentReclaimAttachmentObservation {
 fn bulk_resident_attachments(
     owner_space: AddressSpaceId,
     owner_record: MappingRecord,
+    owner_view: KernelMappingView,
     owner_gva: u64,
     provider_space: AddressSpaceId,
     provider_record: MappingRecord,
+    provider_view: KernelMappingView,
     provider_gva: u64,
     mode: PageShareMode,
 ) -> Result<(ResidentAttachment, ResidentAttachment, u64), KernelStatus> {
+    if !owner_view.matches_record(owner_record)
+        || owner_view.state != MappingViewState::Active
+        || !provider_view.matches_record(provider_record)
+        || provider_view.state != MappingViewState::Active
+    {
+        return Err(KernelStatus::OperationDenied);
+    }
     if mode == PageShareMode::Private
         || owner_space == provider_space
         || owner_record.id == provider_record.id
@@ -4844,19 +5918,67 @@ fn bulk_resident_attachments(
         ResidentAttachment {
             address_space: owner_space,
             mapping: owner_record.id,
-            mapping_epoch: owner_record.generation,
+            mapping_epoch: owner_view.epoch,
             gva: owner_gva,
             charge_owner: owner_record.charge_owner,
         },
         ResidentAttachment {
             address_space: provider_space,
             mapping: provider_record.id,
-            mapping_epoch: provider_record.generation,
+            mapping_epoch: provider_view.epoch,
             gva: provider_gva,
             charge_owner: provider_record.charge_owner,
         },
         owner_object_page,
     ))
+}
+
+fn exact_transferred_system_secret_bulk_binding(
+    binding: BulkBufferBinding,
+    owner_space: AddressSpaceId,
+    owner_record: MappingRecord,
+    owner_gva: u64,
+    provider_space: AddressSpaceId,
+    provider_record: MappingRecord,
+    provider_gva: u64,
+    mode: PageShareMode,
+) -> bool {
+    owner_record.binding.security_class == MemorySecurityClass::SystemSecret
+        && binding.mode() == PageShareMode::WriteTransferred
+        && mode == PageShareMode::WriteTransferred
+        && binding.length() == vm::PAGE_SIZE
+        && binding.owner_space() == owner_space
+        && binding.owner_mapping() == owner_record
+        && binding.provider_space() == provider_space
+        && binding.provider_mapping() == provider_record
+        && binding.owner_mapping().binding.kind == MappingObjectKind::Anonymous
+        && binding.owner_mapping().binding.share == PageShareMode::Private
+        && binding.owner_mapping().population == crate::lifecycle::MappingPopulation::FullyMapped
+        && binding.owner_mapping().size == vm::PAGE_SIZE
+        && binding.owner_mapping().read
+        && binding.owner_mapping().write
+        && !binding.owner_mapping().execute
+        && !binding.owner_mapping().content_sealed
+        && binding.owner_mapping().guard_low_size == 0
+        && binding.owner_mapping().guard_high_size == 0
+        && binding.provider_mapping().binding.kind == MappingObjectKind::Anonymous
+        && binding.provider_mapping().binding.share == PageShareMode::Private
+        && binding.provider_mapping().population
+            == crate::lifecycle::MappingPopulation::CustodyLatent
+        && binding.provider_mapping().size == vm::PAGE_SIZE
+        && binding.provider_mapping().read
+        && binding.provider_mapping().write
+        && !binding.provider_mapping().execute
+        && !binding.provider_mapping().content_sealed
+        && binding.provider_mapping().guard_low_size == 0
+        && binding.provider_mapping().guard_high_size == 0
+        && owner_gva
+            == binding
+                .owner_mapping()
+                .base
+                .checked_add(binding.window_offset())
+                .unwrap_or(0)
+        && provider_gva == binding.provider_mapping().base
 }
 
 pub(crate) fn reclaim_teardown_key_from_seed(
@@ -4951,6 +6073,164 @@ pub enum AddressSpaceFaultPhase {
     PagerDead,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct D130FaultViewObservation {
+    pub(crate) phase: AddressSpaceFaultPhase,
+    pub(crate) view: KernelMappingView,
+}
+
+/// Short-lived fault-domain half of one D130 all-owner reservation.  This is an internal
+/// mutation marker, not a persistent phase, journal record, handle, or capability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FaultD130ReservationMarker {
+    teardown_key: ResidentTeardownKey,
+    reservation_digest: [u8; 32],
+    process: ObjectRef,
+    lifecycle_epoch: LifecycleEpoch,
+    phase: AddressSpaceFaultPhase,
+}
+
+/// Move-only ownership of every fault-AS marker installed by one D130 reservation.  The bounded
+/// authority table is the source of truth; this token deliberately stores no per-owner journal.
+#[must_use = "a D130 fault reservation must commit or abort in the same outer mutation gate"]
+pub(crate) struct PreparedFaultD130Reservation {
+    teardown_key: ResidentTeardownKey,
+    reservation_digest: [u8; 32],
+    owner_count: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FaultDomainThreadReleaseKind {
+    Bound {
+        next_fault_generation: u32,
+    },
+    Pending {
+        fault_generation: u32,
+    },
+    Terminal {
+        fault_generation: u32,
+        outcome: FaultReplyOutcome,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PreparedFaultThreadRelease {
+    thread: ThreadKey,
+    kind: FaultDomainThreadReleaseKind,
+}
+
+/// Short-lived, move-only proof that one frozen fault domain can release every exact Thread and
+/// then its AddressSpace slot without another fallible lookup.  Lifecycle supplies its canonical
+/// Thread set; fault authority proves the reverse set and fixes each Bound/Pending/Terminal action.
+/// This token is neither a long-lived authority nor a reclaim receipt.
+#[must_use = "a prepared fault-domain release must commit inside the same runtime mutation gate"]
+pub(crate) struct PreparedFaultDomainRelease<const THREADS: usize> {
+    process: ObjectRef,
+    lifecycle_epoch: LifecycleEpoch,
+    address_space: AddressSpaceId,
+    origin: FaultOrigin,
+    historic_owner: ThreadKey,
+    actions: [Option<PreparedFaultThreadRelease>; THREADS],
+    thread_count: u32,
+    pending_count: u32,
+    thread_set_digest: [u8; 32],
+    initial_view_count: u32,
+    initial_view_digest: [u8; 32],
+    current_view_count: u32,
+    current_view_digest: [u8; 32],
+    next_epoch: u32,
+    release_digest: [u8; 32],
+}
+
+impl<const THREADS: usize> PreparedFaultDomainRelease<THREADS> {
+    pub(crate) const fn historic_owner(&self) -> ThreadKey {
+        self.historic_owner
+    }
+
+    pub(crate) const fn pending_count(&self) -> u32 {
+        self.pending_count
+    }
+
+    pub(crate) const fn thread_set_digest(&self) -> [u8; 32] {
+        self.thread_set_digest
+    }
+
+    pub(crate) const fn current_view_count(&self) -> u32 {
+        self.current_view_count
+    }
+
+    pub(crate) const fn current_view_digest(&self) -> [u8; 32] {
+        self.current_view_digest
+    }
+
+    pub(crate) const fn release_digest(&self) -> [u8; 32] {
+        self.release_digest
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UnpublishedFaultRollbackFact<const VIEWS: usize> {
+    address_space: AddressSpaceId,
+    pager_mode: InitialPagerMode,
+    lease_digest: [u8; 32],
+    lease_count: u32,
+    next_epoch: u32,
+    closure_digest: [u8; 32],
+    epochs: [u32; VIEWS],
+}
+
+impl<const VIEWS: usize> UnpublishedFaultRollbackFact<VIEWS> {
+    pub(crate) const fn address_space(self) -> AddressSpaceId {
+        self.address_space
+    }
+
+    pub(crate) const fn pager_mode(self) -> InitialPagerMode {
+        self.pager_mode
+    }
+
+    pub(crate) fn lease_digest(self) -> [u8; 32] {
+        self.lease_digest
+    }
+
+    pub(crate) const fn lease_count(self) -> u32 {
+        self.lease_count
+    }
+
+    pub(crate) const fn next_epoch(self) -> u32 {
+        self.next_epoch
+    }
+
+    pub(crate) fn closure_digest(self) -> [u8; 32] {
+        self.closure_digest
+    }
+
+    pub(crate) fn epoch(self, index: usize) -> Option<u32> {
+        (index < self.lease_count as usize)
+            .then(|| self.epochs.get(index).copied())
+            .flatten()
+    }
+}
+
+pub(crate) struct PreparedUnpublishedFaultRollback<const VIEWS: usize> {
+    fact: UnpublishedFaultRollbackFact<VIEWS>,
+}
+
+#[derive(Clone, Copy)]
+struct FaultDomainSnapshot<const THREADS: usize> {
+    phase: AddressSpaceFaultPhase,
+    historic_owner: ThreadKey,
+    actions: [Option<PreparedFaultThreadRelease>; THREADS],
+    thread_count: u32,
+    pending_count: u32,
+    thread_set_digest: [u8; 32],
+    initial_view_count: u32,
+    initial_view_digest: [u8; 32],
+    current_view_count: u32,
+    current_view_digest: [u8; 32],
+    next_epoch: u32,
+    release_digest: [u8; 32],
+}
+
 #[derive(Clone, Copy)]
 struct AddressSpaceFaultSlot<const VIEWS: usize> {
     /// Vacant 时是 last-forbidden generation floor；Staged+ 时是 exact generation。
@@ -4965,6 +6245,7 @@ struct AddressSpaceFaultSlot<const VIEWS: usize> {
     pending: u32,
     /// AS-local 视图 epoch 分配器（严格单调，不回落）。
     next_epoch: u32,
+    d130_reservation: Option<FaultD130ReservationMarker>,
     views: [Option<KernelMappingView>; VIEWS],
 }
 
@@ -4984,6 +6265,7 @@ impl<const VIEWS: usize> AddressSpaceFaultSlot<VIEWS> {
             initial_view_count: 0,
             pending: 0,
             next_epoch,
+            d130_reservation: None,
             views: [None; VIEWS],
         }
     }
@@ -5071,6 +6353,142 @@ pub(crate) struct InitialViewToken<const VIEWS: usize> {
     epochs: [u32; VIEWS],
 }
 
+/// Runtime view installation is a linear prepare/commit operation.  The prepared value captures
+/// the exact occupied set and allocator state observed by preflight; it is not a caller-owned
+/// epoch or a recoverable publication receipt.
+#[must_use = "a prepared dynamic view install must be committed or dropped before retry"]
+pub(crate) struct PreparedDynamicViewInstall {
+    identity: DynamicViewMutationIdentity,
+    index: usize,
+    view: KernelMappingView,
+}
+
+/// Runtime view revocation is exact to the observed mapping view and allocator state.  A pending
+/// fault reference blocks preparation, so commit itself cannot encounter a recoverable conflict.
+#[must_use = "a prepared dynamic view revoke must be committed or dropped before retry"]
+pub(crate) struct PreparedDynamicViewRevoke {
+    identity: DynamicViewMutationIdentity,
+    index: usize,
+    view: KernelMappingView,
+}
+
+impl PreparedDynamicViewInstall {
+    pub(crate) const fn identity(&self) -> DynamicViewMutationIdentity {
+        self.identity
+    }
+
+    pub(crate) const fn view(&self) -> KernelMappingView {
+        self.view
+    }
+}
+
+impl PreparedDynamicViewRevoke {
+    pub(crate) const fn identity(&self) -> DynamicViewMutationIdentity {
+        self.identity
+    }
+
+    pub(crate) const fn view(&self) -> KernelMappingView {
+        self.view
+    }
+}
+
+/// Opaque fault-authenticated identity consumed by lifecycle's short mutation reservation.
+/// Only fault preflight can mint it; lifecycle may validate and hold it but cannot reconstruct it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DynamicViewMutationIdentity {
+    address_space: AddressSpaceId,
+    process: ObjectRef,
+    mapping: MappingId,
+    operation: DynamicViewMutationOperation,
+    view_digest: [u8; 32],
+    view_epoch: u32,
+    set_count: u32,
+    set_digest: [u8; 32],
+    next_epoch: u32,
+    mutation_digest: [u8; 32],
+}
+
+impl DynamicViewMutationIdentity {
+    fn new(
+        address_space: AddressSpaceId,
+        process: ObjectRef,
+        operation: DynamicViewMutationOperation,
+        view: KernelMappingView,
+        set_count: u32,
+        set_digest: [u8; 32],
+        next_epoch: u32,
+    ) -> Self {
+        let view_digest = hash_dynamic_view(view);
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"ScriptOS/DynamicViewMutation/v1\0");
+        hasher.update(&address_space.slot.to_le_bytes());
+        hasher.update(&address_space.generation.to_le_bytes());
+        hasher.update(&(process.kind as u16).to_le_bytes());
+        hasher.update(&process.slot.to_le_bytes());
+        hasher.update(&process.generation.to_le_bytes());
+        hasher.update(&view.mapping.raw().to_le_bytes());
+        hasher.update(&[operation as u8]);
+        hasher.update(&view_digest);
+        hasher.update(&view.epoch.to_le_bytes());
+        hasher.update(&set_count.to_le_bytes());
+        hasher.update(&set_digest);
+        hasher.update(&next_epoch.to_le_bytes());
+        let mutation_digest = *hasher.finalize().as_bytes();
+        Self {
+            address_space,
+            process,
+            mapping: view.mapping,
+            operation,
+            view_digest,
+            view_epoch: view.epoch,
+            set_count,
+            set_digest,
+            next_epoch,
+            mutation_digest,
+        }
+    }
+
+    pub(crate) const fn address_space(&self) -> AddressSpaceId {
+        self.address_space
+    }
+
+    pub(crate) const fn process(&self) -> ObjectRef {
+        self.process
+    }
+
+    pub(crate) const fn mapping(&self) -> MappingId {
+        self.mapping
+    }
+
+    pub(crate) const fn operation(&self) -> DynamicViewMutationOperation {
+        self.operation
+    }
+
+    pub(crate) const fn view_digest(&self) -> [u8; 32] {
+        self.view_digest
+    }
+
+    pub(crate) const fn view_epoch(&self) -> u32 {
+        self.view_epoch
+    }
+
+    pub(crate) const fn set_digest(&self) -> [u8; 32] {
+        self.set_digest
+    }
+
+    pub(crate) const fn set_count(&self) -> u32 {
+        self.set_count
+    }
+
+    pub(crate) const fn next_epoch(&self) -> u32 {
+        self.next_epoch
+    }
+
+    pub(crate) const fn mutation_digest(&self) -> [u8; 32] {
+        self.mutation_digest
+    }
+}
+
 /// 初始 view 集的线性 unpublished lease。只有消费该 lease 才能 publish 或 rollback。
 pub(crate) struct UnpublishedViewLease<const VIEWS: usize> {
     slot: u32,
@@ -5091,9 +6509,21 @@ pub(crate) struct PreparedInitialPublish<const VIEWS: usize> {
     thread: ThreadKey,
     binding: FaultThreadBinding,
     next_fault_generation: u32,
+    thread_generation_floor: u32,
 }
 
 impl<const VIEWS: usize> InitialViewToken<VIEWS> {
+    pub(crate) const fn address_space(&self) -> AddressSpaceId {
+        AddressSpaceId {
+            slot: self.slot,
+            generation: self.generation,
+        }
+    }
+
+    pub(crate) const fn pager_mode(&self) -> InitialPagerMode {
+        self.pager_mode
+    }
+
     pub(crate) fn digest(&self) -> [u8; 32] {
         self.digest
     }
@@ -5108,6 +6538,17 @@ impl<const VIEWS: usize> InitialViewToken<VIEWS> {
 }
 
 impl<const VIEWS: usize> UnpublishedViewLease<VIEWS> {
+    pub(crate) const fn address_space(&self) -> AddressSpaceId {
+        AddressSpaceId {
+            slot: self.slot,
+            generation: self.generation,
+        }
+    }
+
+    pub(crate) const fn pager_mode(&self) -> InitialPagerMode {
+        self.pager_mode
+    }
+
     pub(crate) fn digest(&self) -> [u8; 32] {
         self.digest
     }
@@ -5124,6 +6565,45 @@ impl<const VIEWS: usize> UnpublishedViewLease<VIEWS> {
 impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
     FaultDispatchAuthority<THREADS, ADDRESS_SPACES, VIEWS>
 {
+    pub(crate) fn preflight_commit_initial_views(
+        &self,
+        token: &InitialViewToken<VIEWS>,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.initial_slot(
+            token.slot,
+            token.generation,
+            token.pager_mode,
+            token.digest,
+            token.count,
+        )?;
+        if slot.phase != AddressSpaceFaultPhase::Staged
+            || slot.pending != 0
+            || slot.owner.is_some()
+            || slot.owner_identity.is_some()
+            || installed_epochs(&slot.views) != token.epochs
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(())
+    }
+
+    /// Test-only fault-slot perturbation used to prove that a rejected multi-root adoption has
+    /// not consumed any staged token.  It is deliberately a transient observation blocker, not
+    /// a production failure mode or a second authority state.
+    #[cfg(test)]
+    pub(crate) fn test_set_initial_view_preflight_pending(
+        &mut self,
+        space: AddressSpaceId,
+        pending: u32,
+    ) -> Result<(), KernelStatus> {
+        let slot = locate_registered_mut(&mut self.address_spaces, space)?;
+        if slot.phase != AddressSpaceFaultPhase::Staged {
+            return Err(KernelStatus::WrongState);
+        }
+        slot.pending = pending;
+        Ok(())
+    }
+
     pub const fn unarmed() -> Self {
         Self {
             capability_key: FaultReplyKeyState::Unarmed,
@@ -5157,14 +6637,14 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
     }
 
     #[cfg(test)]
-    fn armed_for_test() -> Self {
+    pub(crate) fn armed_for_test() -> Self {
         let mut authority = Self::unarmed();
         authority.arm(FaultCapabilityKey::for_test()).unwrap();
         authority
     }
 
     #[cfg(test)]
-    fn install_initial_fixture(
+    pub(crate) fn install_initial_fixture(
         &mut self,
         space: AddressSpaceId,
         binding: PagerBinding,
@@ -5252,6 +6732,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             initial_view_count: views.len() as u32,
             pending: 0,
             next_epoch,
+            d130_reservation: None,
             views: installed,
         };
         Ok(InitialViewToken {
@@ -5316,6 +6797,438 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             .ok_or(KernelStatus::InvalidHandle)
     }
 
+    /// Read the exact view retained for an unpublished root. This is deliberately narrower than
+    /// the staged-token accessor: teardown may observe the authority's canonical epoch set, but
+    /// it cannot turn that observation into a new token or lease.
+    pub(crate) fn unpublished_view_observation(
+        &self,
+        lease: &UnpublishedViewLease<VIEWS>,
+        mapping: MappingId,
+    ) -> Result<KernelMappingView, KernelStatus> {
+        let slot = self.initial_slot(
+            lease.slot,
+            lease.generation,
+            lease.pager_mode,
+            lease.digest,
+            lease.count,
+        )?;
+        if slot.phase != AddressSpaceFaultPhase::Unpublished
+            || slot.pending != 0
+            || slot.owner.is_some()
+            || slot.owner_identity.is_some()
+            || installed_epochs(&slot.views) != lease.epochs
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        slot.views
+            .iter()
+            .flatten()
+            .copied()
+            .find(|view| view.mapping == mapping)
+            .ok_or(KernelStatus::InvalidHandle)
+    }
+
+    /// Read-only projection for runtime bulk operations.  Only a Published view can cross this
+    /// boundary; unpublished and non-published views have separate surfaces. Dynamic fault
+    /// dispatch eligibility is checked by the caller's phase-specific route.
+    pub(crate) fn published_view_observation(
+        &self,
+        space: AddressSpaceId,
+        mapping: MappingId,
+    ) -> Result<KernelMappingView, KernelStatus> {
+        let slot = locate_registered(&self.address_spaces, space)?;
+        if slot.phase != AddressSpaceFaultPhase::Published {
+            return Err(KernelStatus::OperationDenied);
+        }
+        slot.views
+            .iter()
+            .flatten()
+            .copied()
+            .find(|view| view.mapping == mapping)
+            .ok_or(KernelStatus::InvalidHandle)
+    }
+
+    /// Read-only projection for D90 reclaim. Only the Frozen phase is observable through this
+    /// surface; PagerDead must first be atomically frozen by the D90 composite.
+    pub(crate) fn frozen_view_observation(
+        &self,
+        space: AddressSpaceId,
+        mapping: MappingId,
+    ) -> Result<KernelMappingView, KernelStatus> {
+        let slot = locate_registered(&self.address_spaces, space)?;
+        if !matches!(slot.phase, AddressSpaceFaultPhase::Frozen) {
+            return Err(KernelStatus::OperationDenied);
+        }
+        slot.views
+            .iter()
+            .flatten()
+            .copied()
+            .find(|view| view.mapping == mapping)
+            .ok_or(KernelStatus::InvalidHandle)
+    }
+
+    fn d130_view_observation_for_phases(
+        &self,
+        space: AddressSpaceId,
+        owner: Option<(ObjectRef, LifecycleEpoch)>,
+        reservation_owner: Option<(ObjectRef, LifecycleEpoch, &PreparedFaultD130Reservation)>,
+        allowed: &[AddressSpaceFaultPhase],
+        mapping: MappingId,
+        mapping_epoch: u32,
+        gva: u64,
+    ) -> Result<D130FaultViewObservation, KernelStatus> {
+        let slot = locate_registered(&self.address_spaces, space)?;
+        if !allowed.contains(&slot.phase) || mapping_epoch == 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        match reservation_owner {
+            None if slot.d130_reservation.is_some() => return Err(KernelStatus::WouldBlock),
+            None => {}
+            Some((process, lifecycle_epoch, reservation)) => {
+                if slot.d130_reservation
+                    != Some(FaultD130ReservationMarker {
+                        teardown_key: reservation.teardown_key,
+                        reservation_digest: reservation.reservation_digest,
+                        process,
+                        lifecycle_epoch,
+                        phase: slot.phase,
+                    })
+                {
+                    return Err(KernelStatus::StaleHandle);
+                }
+            }
+        }
+        match owner {
+            Some((process, lifecycle_epoch)) => {
+                if slot
+                    .owner_identity
+                    .is_none_or(|(found_process, found_epoch, _)| {
+                        found_process != process || found_epoch != lifecycle_epoch
+                    })
+                {
+                    return Err(KernelStatus::StaleHandle);
+                }
+            }
+            None => {
+                if slot.owner.is_some() || slot.owner_identity.is_some() || slot.pending != 0 {
+                    return Err(KernelStatus::OperationDenied);
+                }
+            }
+        }
+        let view = slot
+            .views
+            .iter()
+            .flatten()
+            .copied()
+            .find(|view| view.mapping == mapping && view.epoch == mapping_epoch)
+            .ok_or(KernelStatus::InvalidHandle)?;
+        let end = view
+            .base
+            .checked_add(view.size)
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+        if gva < view.base || gva >= end || gva & (PAGE_SIZE - 1) != 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(D130FaultViewObservation {
+            phase: slot.phase,
+            view,
+        })
+    }
+
+    pub(crate) fn d130_unpublished_view_observation(
+        &self,
+        space: AddressSpaceId,
+        mapping: MappingId,
+        mapping_epoch: u32,
+        gva: u64,
+    ) -> Result<D130FaultViewObservation, KernelStatus> {
+        self.d130_view_observation_for_phases(
+            space,
+            None,
+            None,
+            &[AddressSpaceFaultPhase::Unpublished],
+            mapping,
+            mapping_epoch,
+            gva,
+        )
+    }
+
+    pub(crate) fn d130_live_view_observation(
+        &self,
+        space: AddressSpaceId,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        mapping: MappingId,
+        mapping_epoch: u32,
+        gva: u64,
+    ) -> Result<D130FaultViewObservation, KernelStatus> {
+        self.d130_view_observation_for_phases(
+            space,
+            Some((process, lifecycle_epoch)),
+            None,
+            &[
+                AddressSpaceFaultPhase::Published,
+                AddressSpaceFaultPhase::PagerDead,
+            ],
+            mapping,
+            mapping_epoch,
+            gva,
+        )
+    }
+
+    pub(crate) fn d130_frozen_view_observation(
+        &self,
+        space: AddressSpaceId,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        mapping: MappingId,
+        mapping_epoch: u32,
+        gva: u64,
+    ) -> Result<D130FaultViewObservation, KernelStatus> {
+        self.d130_view_observation_for_phases(
+            space,
+            Some((process, lifecycle_epoch)),
+            None,
+            &[AddressSpaceFaultPhase::Frozen],
+            mapping,
+            mapping_epoch,
+            gva,
+        )
+    }
+
+    pub(crate) fn d130_frozen_owner_observation(
+        &self,
+        space: AddressSpaceId,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+    ) -> Result<AddressSpaceFaultPhase, KernelStatus> {
+        let slot = locate_registered(&self.address_spaces, space)?;
+        if slot.d130_reservation.is_some() {
+            return Err(KernelStatus::WouldBlock);
+        }
+        if slot.phase != AddressSpaceFaultPhase::Frozen
+            || slot
+                .owner_identity
+                .is_none_or(|(found_process, found_epoch, _)| {
+                    found_process != process || found_epoch != lifecycle_epoch
+                })
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(slot.phase)
+    }
+
+    pub(crate) fn d130_unpublished_view_observation_reserved(
+        &self,
+        reservation: &PreparedFaultD130Reservation,
+        space: AddressSpaceId,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        mapping: MappingId,
+        mapping_epoch: u32,
+        gva: u64,
+    ) -> Result<D130FaultViewObservation, KernelStatus> {
+        self.d130_view_observation_for_phases(
+            space,
+            None,
+            Some((process, lifecycle_epoch, reservation)),
+            &[AddressSpaceFaultPhase::Unpublished],
+            mapping,
+            mapping_epoch,
+            gva,
+        )
+    }
+
+    pub(crate) fn d130_live_view_observation_reserved(
+        &self,
+        reservation: &PreparedFaultD130Reservation,
+        space: AddressSpaceId,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        mapping: MappingId,
+        mapping_epoch: u32,
+        gva: u64,
+    ) -> Result<D130FaultViewObservation, KernelStatus> {
+        self.d130_view_observation_for_phases(
+            space,
+            Some((process, lifecycle_epoch)),
+            Some((process, lifecycle_epoch, reservation)),
+            &[
+                AddressSpaceFaultPhase::Published,
+                AddressSpaceFaultPhase::PagerDead,
+            ],
+            mapping,
+            mapping_epoch,
+            gva,
+        )
+    }
+
+    pub(crate) fn d130_frozen_view_observation_reserved(
+        &self,
+        reservation: &PreparedFaultD130Reservation,
+        space: AddressSpaceId,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        mapping: MappingId,
+        mapping_epoch: u32,
+        gva: u64,
+    ) -> Result<D130FaultViewObservation, KernelStatus> {
+        self.d130_view_observation_for_phases(
+            space,
+            Some((process, lifecycle_epoch)),
+            Some((process, lifecycle_epoch, reservation)),
+            &[AddressSpaceFaultPhase::Frozen],
+            mapping,
+            mapping_epoch,
+            gva,
+        )
+    }
+
+    pub(crate) fn d130_frozen_owner_observation_reserved(
+        &self,
+        reservation: &PreparedFaultD130Reservation,
+        space: AddressSpaceId,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+    ) -> Result<AddressSpaceFaultPhase, KernelStatus> {
+        let slot = locate_registered(&self.address_spaces, space)?;
+        if slot.phase != AddressSpaceFaultPhase::Frozen
+            || slot.d130_reservation
+                != Some(FaultD130ReservationMarker {
+                    teardown_key: reservation.teardown_key,
+                    reservation_digest: reservation.reservation_digest,
+                    process,
+                    lifecycle_epoch,
+                    phase: AddressSpaceFaultPhase::Frozen,
+                })
+            || slot
+                .owner_identity
+                .is_none_or(|(found_process, found_epoch, _)| {
+                    found_process != process || found_epoch != lifecycle_epoch
+                })
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        Ok(slot.phase)
+    }
+
+    /// Infallibly install one owner marker after the lifecycle composite has preflighted the
+    /// complete owner set.  Publication/freeze/view mutations all consult this marker.
+    pub(crate) fn commit_d130_owner_reservation(
+        &mut self,
+        space: AddressSpaceId,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        phase: AddressSpaceFaultPhase,
+        teardown_key: ResidentTeardownKey,
+        reservation_digest: [u8; 32],
+    ) {
+        assert_ne!(reservation_digest, [0; 32]);
+        let slot = locate_registered_mut(&mut self.address_spaces, space)
+            .expect("D130 fault reservation follows exact owner discovery");
+        assert_eq!(slot.phase, phase);
+        assert!(slot.d130_reservation.is_none());
+        match phase {
+            AddressSpaceFaultPhase::Unpublished => {
+                assert!(slot.owner.is_none());
+                assert!(slot.owner_identity.is_none());
+                assert_eq!(slot.pending, 0);
+            }
+            AddressSpaceFaultPhase::Published
+            | AddressSpaceFaultPhase::PagerDead
+            | AddressSpaceFaultPhase::Frozen => {
+                assert!(slot
+                    .owner_identity
+                    .is_some_and(|(found_process, found_epoch, _)| {
+                        found_process == process && found_epoch == lifecycle_epoch
+                    }));
+            }
+            AddressSpaceFaultPhase::Vacant | AddressSpaceFaultPhase::Staged => {
+                unreachable!("D130 owner discovery excludes non-observable fault phases")
+            }
+        }
+        slot.d130_reservation = Some(FaultD130ReservationMarker {
+            teardown_key,
+            reservation_digest,
+            process,
+            lifecycle_epoch,
+            phase,
+        });
+    }
+
+    pub(crate) fn finish_d130_reservation(
+        &self,
+        teardown_key: ResidentTeardownKey,
+        reservation_digest: [u8; 32],
+        owner_count: u32,
+    ) -> PreparedFaultD130Reservation {
+        assert_ne!(reservation_digest, [0; 32]);
+        let found = self
+            .address_spaces
+            .iter()
+            .filter(|slot| {
+                slot.d130_reservation.is_some_and(|marker| {
+                    marker.teardown_key == teardown_key
+                        && marker.reservation_digest == reservation_digest
+                })
+            })
+            .count();
+        assert_eq!(found, owner_count as usize);
+        PreparedFaultD130Reservation {
+            teardown_key,
+            reservation_digest,
+            owner_count,
+        }
+    }
+
+    pub(crate) fn validate_d130_fault_reservation(
+        &self,
+        prepared: &PreparedFaultD130Reservation,
+    ) -> Result<(), KernelStatus> {
+        let mut found = 0u32;
+        for slot in &self.address_spaces {
+            let Some(marker) = slot.d130_reservation else {
+                continue;
+            };
+            if marker.teardown_key != prepared.teardown_key
+                || marker.reservation_digest != prepared.reservation_digest
+            {
+                continue;
+            }
+            if marker.phase != slot.phase {
+                return Err(KernelStatus::StaleHandle);
+            }
+            found = found
+                .checked_add(1)
+                .ok_or(KernelStatus::ResourceExhausted)?;
+        }
+        if found != prepared.owner_count {
+            return Err(KernelStatus::StaleHandle);
+        }
+        Ok(())
+    }
+
+    /// Exact marker cleanup.  It deliberately does not rescan owner phases or views: those facts
+    /// are protected by the markers, while any marker identity/count corruption is fail-stop.
+    pub(crate) fn release_d130_fault_reservation(
+        &mut self,
+        prepared: PreparedFaultD130Reservation,
+    ) {
+        let mut released = 0u32;
+        for slot in &mut self.address_spaces {
+            if slot.d130_reservation.is_some_and(|marker| {
+                marker.teardown_key == prepared.teardown_key
+                    && marker.reservation_digest == prepared.reservation_digest
+            }) {
+                slot.d130_reservation = None;
+                released = released
+                    .checked_add(1)
+                    .expect("fault AS capacity bounds D130 reservation count");
+            }
+        }
+        assert_eq!(released, prepared.owner_count);
+    }
+
     pub(crate) fn abort_initial_views(&mut self, token: InitialViewToken<VIEWS>) {
         let slot = self
             .initial_slot_mut(
@@ -5327,6 +7240,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             )
             .expect("abort initial views requires exact token identity");
         assert_eq!(slot.phase, AddressSpaceFaultPhase::Staged);
+        assert!(slot.d130_reservation.is_none());
         assert_eq!(slot.pending, 0);
         assert!(slot.owner.is_none());
         assert!(slot.owner_identity.is_none());
@@ -5346,12 +7260,99 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             )
             .expect("rollback unpublished views requires exact lease identity");
         assert_eq!(slot.phase, AddressSpaceFaultPhase::Unpublished);
+        assert!(slot.d130_reservation.is_none());
         assert_eq!(slot.pending, 0);
         assert!(slot.owner.is_none());
         assert!(slot.owner_identity.is_none());
         assert_eq!(installed_epochs(&slot.views), lease.epochs);
         let next_epoch = slot.next_epoch;
         *slot = AddressSpaceFaultSlot::vacant_at(lease.generation.saturating_sub(1), next_epoch);
+    }
+
+    pub(crate) fn prepare_unpublished_fault_rollback(
+        &self,
+        lease: &UnpublishedViewLease<VIEWS>,
+    ) -> Result<PreparedUnpublishedFaultRollback<VIEWS>, KernelStatus> {
+        let slot = self.initial_slot(
+            lease.slot,
+            lease.generation,
+            lease.pager_mode,
+            lease.digest,
+            lease.count,
+        )?;
+        if slot.phase != AddressSpaceFaultPhase::Unpublished
+            || slot.d130_reservation.is_some()
+            || slot.pending != 0
+            || slot.owner.is_some()
+            || slot.owner_identity.is_some()
+            || installed_epochs(&slot.views) != lease.epochs
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        let (current_view_count, current_view_digest) =
+            current_view_set_identity(lease.address_space(), slot);
+        if current_view_count != lease.count || current_view_digest != lease.digest {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let closure_digest = unpublished_fault_rollback_closure_digest(
+            lease.address_space(),
+            lease.pager_mode,
+            lease.digest,
+            lease.count,
+            slot.next_epoch,
+        );
+        if closure_digest == [0; 32] {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedUnpublishedFaultRollback {
+            fact: UnpublishedFaultRollbackFact {
+                address_space: lease.address_space(),
+                pager_mode: lease.pager_mode,
+                lease_digest: lease.digest,
+                lease_count: lease.count,
+                next_epoch: slot.next_epoch,
+                closure_digest,
+                epochs: lease.epochs,
+            },
+        })
+    }
+
+    pub(crate) fn validate_prepared_unpublished_fault_rollback(
+        &self,
+        prepared: &PreparedUnpublishedFaultRollback<VIEWS>,
+    ) -> Result<(), KernelStatus> {
+        let lease = UnpublishedViewLease {
+            slot: prepared.fact.address_space.slot,
+            generation: prepared.fact.address_space.generation,
+            pager_mode: prepared.fact.pager_mode,
+            digest: prepared.fact.lease_digest,
+            count: prepared.fact.lease_count,
+            epochs: prepared.fact.epochs,
+        };
+        let validated = self.prepare_unpublished_fault_rollback(&lease)?;
+        if validated.fact != prepared.fact {
+            return Err(KernelStatus::StaleHandle);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn commit_unpublished_fault_rollback(
+        &mut self,
+        lease: UnpublishedViewLease<VIEWS>,
+        prepared: PreparedUnpublishedFaultRollback<VIEWS>,
+    ) -> Result<UnpublishedFaultRollbackFact<VIEWS>, KernelStatus> {
+        if lease.address_space() != prepared.fact.address_space()
+            || lease.pager_mode() != prepared.fact.pager_mode()
+            || lease.digest() != prepared.fact.lease_digest()
+            || lease.count() != prepared.fact.lease_count()
+            || (0..lease.count() as usize)
+                .any(|index| lease.epoch(index) != prepared.fact.epoch(index))
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        self.validate_prepared_unpublished_fault_rollback(&prepared)?;
+        self.rollback_unpublished_views(lease);
+        Ok(prepared.fact)
     }
 
     /// Effect-free publish preflight. The lease remains available for rollback on every error.
@@ -5393,17 +7394,22 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         {
             return Err(KernelStatus::StaleHandle);
         }
+        if slot.d130_reservation.is_some() {
+            return Err(KernelStatus::WouldBlock);
+        }
         if slot.pending != 0 || slot.owner.is_some() || slot.owner_identity.is_some() {
             return Err(KernelStatus::OperationDenied);
         }
         let Some(thread_slot) = self.threads.get(thread.slot as usize) else {
             return Err(KernelStatus::InvalidHandle);
         };
-        let next_fault_generation = match *thread_slot {
+        let (next_fault_generation, thread_generation_floor) = match *thread_slot {
             FaultWaitSlot::Idle {
                 next_thread_generation,
                 next_fault_generation,
-            } if thread.generation == next_thread_generation => next_fault_generation,
+            } if thread.generation >= next_thread_generation => {
+                (next_fault_generation, next_thread_generation)
+            }
             FaultWaitSlot::Idle { .. } => return Err(KernelStatus::StaleHandle),
             FaultWaitSlot::Retired { .. } => return Err(KernelStatus::ResourceExhausted),
             _ => return Err(KernelStatus::OperationDenied),
@@ -5428,6 +7434,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
                 dispatchable: matches!(pager_mode, InitialPagerMode::ServicePager(_)),
             },
             next_fault_generation,
+            thread_generation_floor,
         })
     }
 
@@ -5466,6 +7473,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             )
             .expect("publish commit requires exact lease identity");
         assert_eq!(slot.phase, AddressSpaceFaultPhase::Unpublished);
+        assert!(slot.d130_reservation.is_none());
         assert_eq!(installed_epochs(&slot.views), lease.epochs);
         assert_eq!(slot.pending, 0);
         assert!(slot.owner.is_none());
@@ -5475,7 +7483,8 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
             Some(FaultWaitSlot::Idle {
                 next_thread_generation,
                 next_fault_generation,
-            }) if *next_thread_generation == prepared.thread.generation
+            }) if *next_thread_generation == prepared.thread_generation_floor
+                && prepared.thread.generation >= *next_thread_generation
                 && *next_fault_generation == prepared.next_fault_generation
         ));
         let slot = self
@@ -5542,60 +7551,727 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
         Ok(slot)
     }
 
-    /// 运行期安装一条视图（MM 铸造路径；C3）。epoch 由内核从 AS-local 单调
-    /// 计数分配并随返回值交回 MM；冻结后拒绝。
-    pub fn install_view(
-        &mut self,
+    /// Effect-free runtime installation preflight.  MM supplies only the sealed record and the
+    /// desired state; the kernel performs the mechanical projection and assigns the next AS-local
+    /// epoch during the infallible commit.
+    pub(crate) fn preflight_dynamic_view_install(
+        &self,
         space: AddressSpaceId,
-        mut view: KernelMappingView,
-    ) -> Result<KernelMappingView, KernelStatus> {
-        let armed = self.armed_key().is_some();
-        let slot = locate_registered_mut(&mut self.address_spaces, space)?;
+        process: ObjectRef,
+        record: MappingRecord,
+        state: MappingViewState,
+    ) -> Result<PreparedDynamicViewInstall, KernelStatus> {
+        if self.armed_key().is_none() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let slot = locate_registered(&self.address_spaces, space)?;
+        if slot.d130_reservation.is_some() {
+            return Err(KernelStatus::WouldBlock);
+        }
         if slot.phase != AddressSpaceFaultPhase::Published
             || !matches!(slot.pager_mode, Some(InitialPagerMode::ServicePager(_)))
-            || !armed
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if slot
+            .owner_identity
+            .is_none_or(|(owner, _, _)| owner != process)
         {
             return Err(KernelStatus::OperationDenied);
         }
         if slot.next_epoch == u32::MAX {
-            // epoch 空间耗尽：不回绕、不重复使用旧 epoch。
             return Err(KernelStatus::ResourceExhausted);
         }
-        let valid = validate_new_view(view, &slot.views)?;
+        let mut view = KernelMappingView::from_initial_record(record, state);
+        view = validate_new_view(view, &slot.views)?;
         let Some(index) = slot.views.iter().position(|item| item.is_none()) else {
             return Err(KernelStatus::ResourceExhausted);
         };
-        view = valid;
+        let (current_count, current_digest) = current_view_set_identity(space, slot);
         view.epoch = slot.next_epoch;
-        slot.next_epoch += 1;
-        slot.views[index] = Some(view);
-        Ok(view)
+        Ok(PreparedDynamicViewInstall {
+            identity: DynamicViewMutationIdentity::new(
+                space,
+                process,
+                DynamicViewMutationOperation::Install,
+                view,
+                current_count,
+                current_digest,
+                slot.next_epoch,
+            ),
+            index,
+            view,
+        })
     }
 
-    /// 撤销一条视图（MM 铸造路径；C3）。撤销只移除派发源；pending fault 的
-    /// Install reply 此后结构化失败（后到者失败、既有结果不被覆盖）。
-    pub fn revoke_view(
-        &mut self,
-        space: AddressSpaceId,
-        mapping: MappingId,
+    /// Recheck a prepared install without consuming it.  Lifecycle uses this narrow observer
+    /// immediately before reserving the AS slot, so a competing prepared view is rejected before
+    /// it can acquire a reservation.
+    pub(crate) fn validate_prepared_dynamic_view_install(
+        &self,
+        prepared: &PreparedDynamicViewInstall,
     ) -> Result<(), KernelStatus> {
-        let armed = self.armed_key().is_some();
-        let slot = locate_registered_mut(&mut self.address_spaces, space)?;
+        let space = prepared.identity.address_space();
+        let slot = locate_registered(&self.address_spaces, space)?;
+        if slot.d130_reservation.is_some() {
+            return Err(KernelStatus::WouldBlock);
+        }
         if slot.phase != AddressSpaceFaultPhase::Published
             || !matches!(slot.pager_mode, Some(InitialPagerMode::ServicePager(_)))
-            || !armed
+            || self.armed_key().is_none()
+            || slot
+                .owner_identity
+                .is_none_or(|(owner, _, _)| owner != prepared.identity.process())
+            || slot.next_epoch != prepared.identity.next_epoch()
+            || prepared.identity.operation() != DynamicViewMutationOperation::Install
+            || prepared.view.epoch != prepared.identity.view_epoch()
+            || prepared.view.mapping != prepared.identity.mapping()
+            || hash_dynamic_view(prepared.view) != prepared.identity.view_digest()
+            || slot
+                .views
+                .get(prepared.index)
+                .is_none_or(|view| view.is_some())
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        let (count, digest) = current_view_set_identity(space, slot);
+        if count != prepared.identity.set_count() || digest != prepared.identity.set_digest() {
+            return Err(KernelStatus::StaleHandle);
+        }
+        Ok(())
+    }
+
+    /// Infallible runtime installation commit.  Every identity and allocator check is repeated
+    /// before the first write; a mismatch is a kernel invariant failure, never a recoverable path.
+    pub(crate) fn commit_dynamic_view_install(
+        &mut self,
+        prepared: PreparedDynamicViewInstall,
+    ) -> KernelMappingView {
+        assert!(self
+            .validate_prepared_dynamic_view_install(&prepared)
+            .is_ok());
+        let space = prepared.identity.address_space();
+        let slot = locate_registered(&self.address_spaces, space)
+            .expect("dynamic install commit follows exact preflight");
+        assert_eq!(slot.phase, AddressSpaceFaultPhase::Published);
+        assert!(matches!(
+            slot.pager_mode,
+            Some(InitialPagerMode::ServicePager(_))
+        ));
+        assert!(self.armed_key().is_some());
+        assert_eq!(slot.next_epoch, prepared.identity.next_epoch());
+        assert_eq!(prepared.view.epoch, prepared.identity.view_epoch());
+        assert_eq!(prepared.identity.mapping(), prepared.view.mapping);
+        assert_eq!(
+            hash_dynamic_view(prepared.view),
+            prepared.identity.view_digest()
+        );
+        assert_eq!(
+            prepared.identity.operation(),
+            DynamicViewMutationOperation::Install
+        );
+        assert!(slot.views[prepared.index].is_none());
+        let (current_count, current_digest) = current_view_set_identity(space, slot);
+        assert_eq!(current_count, prepared.identity.set_count());
+        assert_eq!(current_digest, prepared.identity.set_digest());
+        let slot = self
+            .address_spaces
+            .get_mut(prepared.identity.address_space().slot as usize)
+            .expect("prepared dynamic install slot remains allocated");
+        slot.views[prepared.index] = Some(prepared.view);
+        slot.next_epoch += 1;
+        prepared.view
+    }
+
+    /// Effect-free runtime revocation preflight.  The caller must provide the exact sealed record
+    /// and currently published view; any pending fault that references this mapping/epoch blocks
+    /// the operation before the view source is changed.
+    pub(crate) fn preflight_dynamic_view_revoke(
+        &self,
+        space: AddressSpaceId,
+        process: ObjectRef,
+        record: MappingRecord,
+        view: KernelMappingView,
+    ) -> Result<PreparedDynamicViewRevoke, KernelStatus> {
+        if self.armed_key().is_none() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let slot = locate_registered(&self.address_spaces, space)?;
+        if slot.d130_reservation.is_some() {
+            return Err(KernelStatus::WouldBlock);
+        }
+        if slot.phase != AddressSpaceFaultPhase::Published
+            || !matches!(slot.pager_mode, Some(InitialPagerMode::ServicePager(_)))
         {
             return Err(KernelStatus::OperationDenied);
         }
-        let Some(index) = slot
-            .views
-            .iter()
-            .position(|item| item.is_some_and(|view| view.mapping == mapping))
-        else {
+        if slot
+            .owner_identity
+            .is_none_or(|(owner, _, _)| owner != process)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if !view.matches_record(record) {
+            return Err(KernelStatus::StaleHandle);
+        }
+        let Some(index) = slot.views.iter().position(|item| *item == Some(view)) else {
             return Err(KernelStatus::InvalidHandle);
         };
-        slot.views[index] = None;
+        if self.threads.iter().any(|thread| {
+            matches!(
+                thread,
+                FaultWaitSlot::Pending { record, .. }
+                    if record.binding.address_space == space
+                        && record.mapping == view.mapping
+                        && record.mapping_epoch == view.epoch
+            )
+        }) {
+            return Err(KernelStatus::WouldBlock);
+        }
+        let (current_count, current_digest) = current_view_set_identity(space, slot);
+        Ok(PreparedDynamicViewRevoke {
+            identity: DynamicViewMutationIdentity::new(
+                space,
+                process,
+                DynamicViewMutationOperation::Revoke,
+                view,
+                current_count,
+                current_digest,
+                slot.next_epoch,
+            ),
+            index,
+            view,
+        })
+    }
+
+    /// Recheck a prepared revoke without consuming it.  This keeps the fault authority as the
+    /// sole source of truth while allowing lifecycle to reject stale prepared values before AS
+    /// reservation.
+    pub(crate) fn validate_prepared_dynamic_view_revoke(
+        &self,
+        prepared: &PreparedDynamicViewRevoke,
+    ) -> Result<(), KernelStatus> {
+        let space = prepared.identity.address_space();
+        let slot = locate_registered(&self.address_spaces, space)?;
+        if slot.d130_reservation.is_some() {
+            return Err(KernelStatus::WouldBlock);
+        }
+        if slot.phase != AddressSpaceFaultPhase::Published
+            || !matches!(slot.pager_mode, Some(InitialPagerMode::ServicePager(_)))
+            || self.armed_key().is_none()
+            || slot
+                .owner_identity
+                .is_none_or(|(owner, _, _)| owner != prepared.identity.process())
+            || slot.next_epoch != prepared.identity.next_epoch()
+            || prepared.identity.operation() != DynamicViewMutationOperation::Revoke
+            || prepared.view.mapping != prepared.identity.mapping()
+            || prepared.view.epoch != prepared.identity.view_epoch()
+            || hash_dynamic_view(prepared.view) != prepared.identity.view_digest()
+            || slot.views.get(prepared.index) != Some(&Some(prepared.view))
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        if self.threads.iter().any(|thread| {
+            matches!(
+                thread,
+                FaultWaitSlot::Pending { record, .. }
+                    if record.binding.address_space == space
+                        && record.mapping == prepared.view.mapping
+                        && record.mapping_epoch == prepared.view.epoch
+            )
+        }) {
+            return Err(KernelStatus::WouldBlock);
+        }
+        let (count, digest) = current_view_set_identity(space, slot);
+        if count != prepared.identity.set_count() || digest != prepared.identity.set_digest() {
+            return Err(KernelStatus::StaleHandle);
+        }
         Ok(())
+    }
+
+    /// Infallible runtime revocation commit.  The exact view set and absence of pending references
+    /// are rechecked before removing the source from fault classification.
+    pub(crate) fn commit_dynamic_view_revoke(&mut self, prepared: PreparedDynamicViewRevoke) {
+        assert!(self
+            .validate_prepared_dynamic_view_revoke(&prepared)
+            .is_ok());
+        let space = prepared.identity.address_space();
+        let slot = locate_registered(&self.address_spaces, space)
+            .expect("dynamic revoke commit follows exact preflight");
+        assert_eq!(slot.phase, AddressSpaceFaultPhase::Published);
+        assert!(matches!(
+            slot.pager_mode,
+            Some(InitialPagerMode::ServicePager(_))
+        ));
+        assert!(self.armed_key().is_some());
+        assert_eq!(slot.next_epoch, prepared.identity.next_epoch());
+        assert_eq!(prepared.identity.mapping(), prepared.view.mapping);
+        assert_eq!(
+            hash_dynamic_view(prepared.view),
+            prepared.identity.view_digest()
+        );
+        assert_eq!(
+            prepared.identity.operation(),
+            DynamicViewMutationOperation::Revoke
+        );
+        assert_eq!(slot.views[prepared.index], Some(prepared.view));
+        assert!(!self.threads.iter().any(|thread| {
+            matches!(
+                thread,
+                FaultWaitSlot::Pending { record, .. }
+                    if record.binding.address_space == space
+                        && record.mapping == prepared.view.mapping
+                        && record.mapping_epoch == prepared.view.epoch
+            )
+        }));
+        let (current_count, current_digest) = current_view_set_identity(space, slot);
+        assert_eq!(current_count, prepared.identity.set_count());
+        assert_eq!(current_digest, prepared.identity.set_digest());
+        let slot = self
+            .address_spaces
+            .get_mut(prepared.identity.address_space().slot as usize)
+            .expect("prepared dynamic revoke slot remains allocated");
+        slot.views[prepared.index] = None;
+    }
+
+    fn fault_domain_snapshot(
+        &self,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        address_space: AddressSpaceId,
+        origin: FaultOrigin,
+        expected_threads: &[ThreadKey],
+    ) -> Result<FaultDomainSnapshot<THREADS>, KernelStatus> {
+        if expected_threads.is_empty() || expected_threads.len() > THREADS {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        for (index, thread) in expected_threads.iter().copied().enumerate() {
+            if thread.generation == 0 || thread.slot as usize >= THREADS {
+                return Err(KernelStatus::InvalidHandle);
+            }
+            if index != 0 && expected_threads[index - 1].slot >= thread.slot {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+        }
+
+        let space = locate_registered(&self.address_spaces, address_space)?;
+        if space.d130_reservation.is_some() {
+            return Err(KernelStatus::WouldBlock);
+        }
+        if space
+            .owner_identity
+            .is_none_or(|identity| identity != (process, lifecycle_epoch, origin))
+        {
+            return Err(KernelStatus::StaleHandle);
+        }
+        let historic_owner = space.owner.ok_or(KernelStatus::StaleHandle)?;
+
+        let mut actions = [None; THREADS];
+        let mut pending_count = 0u32;
+        for (index, thread) in expected_threads.iter().copied().enumerate() {
+            let (binding, kind) = match self.threads.get(thread.slot as usize) {
+                Some(FaultWaitSlot::Bound {
+                    binding,
+                    next_fault_generation,
+                }) if binding.thread == thread => (
+                    *binding,
+                    FaultDomainThreadReleaseKind::Bound {
+                        next_fault_generation: *next_fault_generation,
+                    },
+                ),
+                Some(FaultWaitSlot::Pending { generation, record })
+                    if record.binding.thread == thread =>
+                {
+                    pending_count = pending_count
+                        .checked_add(1)
+                        .ok_or(KernelStatus::ResourceExhausted)?;
+                    (
+                        record.binding,
+                        FaultDomainThreadReleaseKind::Pending {
+                            fault_generation: *generation,
+                        },
+                    )
+                }
+                Some(FaultWaitSlot::Terminal {
+                    generation,
+                    record,
+                    outcome,
+                }) if record.binding.thread == thread => (
+                    record.binding,
+                    FaultDomainThreadReleaseKind::Terminal {
+                        fault_generation: *generation,
+                        outcome: *outcome,
+                    },
+                ),
+                _ => return Err(KernelStatus::StaleHandle),
+            };
+            if binding.process != process
+                || binding.lifecycle_epoch != lifecycle_epoch
+                || binding.address_space != address_space
+                || binding.origin != origin
+            {
+                return Err(KernelStatus::StaleHandle);
+            }
+            actions[index] = Some(PreparedFaultThreadRelease { thread, kind });
+        }
+
+        for slot in &self.threads {
+            let binding = match slot {
+                FaultWaitSlot::Bound { binding, .. } => Some(*binding),
+                FaultWaitSlot::Pending { record, .. } | FaultWaitSlot::Terminal { record, .. } => {
+                    Some(record.binding)
+                }
+                FaultWaitSlot::Idle { .. } | FaultWaitSlot::Retired { .. } => None,
+            };
+            let Some(binding) = binding else { continue };
+            if binding.process != process && binding.address_space != address_space {
+                continue;
+            }
+            if binding.process != process
+                || binding.lifecycle_epoch != lifecycle_epoch
+                || binding.address_space != address_space
+                || binding.origin != origin
+                || !expected_threads.contains(&binding.thread)
+            {
+                return Err(KernelStatus::StaleHandle);
+            }
+        }
+        if pending_count != space.pending {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let thread_count =
+            u32::try_from(expected_threads.len()).map_err(|_| KernelStatus::ResourceExhausted)?;
+        let thread_set_digest = fault_domain_thread_set_digest(
+            process,
+            lifecycle_epoch,
+            address_space,
+            origin,
+            expected_threads,
+        );
+        let (current_view_count, current_view_digest) =
+            current_view_set_identity(address_space, space);
+        let release_digest = fault_domain_release_digest(
+            process,
+            lifecycle_epoch,
+            address_space,
+            origin,
+            historic_owner,
+            &actions,
+            thread_count,
+            pending_count,
+            thread_set_digest,
+            space.initial_view_count,
+            space.initial_view_digest,
+            current_view_count,
+            current_view_digest,
+            space.next_epoch,
+        );
+        Ok(FaultDomainSnapshot {
+            phase: space.phase,
+            historic_owner,
+            actions,
+            thread_count,
+            pending_count,
+            thread_set_digest,
+            initial_view_count: space.initial_view_count,
+            initial_view_digest: space.initial_view_digest,
+            current_view_count,
+            current_view_digest,
+            next_epoch: space.next_epoch,
+            release_digest,
+        })
+    }
+
+    /// Effect-free fault half of a fresh D90 exit freeze. Lifecycle supplies its canonical
+    /// Thread set; this method proves that fault owns exactly the same set and that no D130 owner
+    /// marker can race the phase transition.
+    pub(crate) fn preflight_d90_exit_freeze(
+        &self,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        address_space: AddressSpaceId,
+        origin: FaultOrigin,
+        expected_threads: &[ThreadKey],
+    ) -> Result<(AddressSpaceFaultPhase, u32, [u8; 32]), KernelStatus> {
+        let snapshot = self.fault_domain_snapshot(
+            process,
+            lifecycle_epoch,
+            address_space,
+            origin,
+            expected_threads,
+        )?;
+        match snapshot.phase {
+            AddressSpaceFaultPhase::Published | AddressSpaceFaultPhase::PagerDead => Ok((
+                snapshot.phase,
+                snapshot.pending_count,
+                snapshot.thread_set_digest,
+            )),
+            // A fresh lifecycle Live process cannot legitimately observe an already-frozen fault
+            // owner. The future production outer gate must treat this as an invariant failure,
+            // not as an idempotent exit retry.
+            AddressSpaceFaultPhase::Frozen => {
+                panic!("fresh lifecycle Live owner observed an already-frozen fault domain")
+            }
+            AddressSpaceFaultPhase::Vacant
+            | AddressSpaceFaultPhase::Staged
+            | AddressSpaceFaultPhase::Unpublished => Err(KernelStatus::OperationDenied),
+        }
+    }
+
+    /// Exact idempotent observation used only after lifecycle has already published the same
+    /// TerminationFact. It prevents a repeated exit request from hiding a lifecycle/fault split.
+    pub(crate) fn preflight_d90_exit_frozen(
+        &self,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        address_space: AddressSpaceId,
+        origin: FaultOrigin,
+        expected_threads: &[ThreadKey],
+    ) -> Result<(u32, [u8; 32]), KernelStatus> {
+        let snapshot = self.fault_domain_snapshot(
+            process,
+            lifecycle_epoch,
+            address_space,
+            origin,
+            expected_threads,
+        )?;
+        if snapshot.phase != AddressSpaceFaultPhase::Frozen {
+            return Err(KernelStatus::WrongState);
+        }
+        Ok((snapshot.pending_count, snapshot.thread_set_digest))
+    }
+
+    /// Assertion-only fault freeze commit. The outer D90 token owns the lifecycle and WaitCore
+    /// halves and guarantees no mutation can interleave after preflight.
+    pub(crate) fn commit_d90_exit_freeze(
+        &mut self,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        address_space: AddressSpaceId,
+        origin: FaultOrigin,
+        expected_threads: &[ThreadKey],
+        expected_phase: AddressSpaceFaultPhase,
+        expected_pending_count: u32,
+        expected_thread_set_digest: [u8; 32],
+    ) {
+        let snapshot = self
+            .fault_domain_snapshot(
+                process,
+                lifecycle_epoch,
+                address_space,
+                origin,
+                expected_threads,
+            )
+            .expect("D90 exit-freeze commit follows exact fault-domain preflight");
+        assert!(matches!(
+            expected_phase,
+            AddressSpaceFaultPhase::Published | AddressSpaceFaultPhase::PagerDead
+        ));
+        assert_eq!(snapshot.phase, expected_phase);
+        assert_eq!(snapshot.pending_count, expected_pending_count);
+        assert_eq!(snapshot.thread_set_digest, expected_thread_set_digest);
+        let slot = locate_registered_mut(&mut self.address_spaces, address_space)
+            .expect("D90 exit-freeze preflight fixed the exact AddressSpace generation");
+        assert!(slot.d130_reservation.is_none());
+        slot.phase = AddressSpaceFaultPhase::Frozen;
+    }
+
+    /// Prepare the complete fault-domain release after lifecycle has reached the corresponding
+    /// frozen/reclaiming state. No Thread or AddressSpace mutation occurs on rejection.
+    pub(crate) fn prepare_fault_domain_release(
+        &self,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        address_space: AddressSpaceId,
+        origin: FaultOrigin,
+        expected_threads: &[ThreadKey],
+    ) -> Result<PreparedFaultDomainRelease<THREADS>, KernelStatus> {
+        let snapshot = self.fault_domain_snapshot(
+            process,
+            lifecycle_epoch,
+            address_space,
+            origin,
+            expected_threads,
+        )?;
+        if snapshot.phase != AddressSpaceFaultPhase::Frozen {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedFaultDomainRelease {
+            process,
+            lifecycle_epoch,
+            address_space,
+            origin,
+            historic_owner: snapshot.historic_owner,
+            actions: snapshot.actions,
+            thread_count: snapshot.thread_count,
+            pending_count: snapshot.pending_count,
+            thread_set_digest: snapshot.thread_set_digest,
+            initial_view_count: snapshot.initial_view_count,
+            initial_view_digest: snapshot.initial_view_digest,
+            current_view_count: snapshot.current_view_count,
+            current_view_digest: snapshot.current_view_digest,
+            next_epoch: snapshot.next_epoch,
+            release_digest: snapshot.release_digest,
+        })
+    }
+
+    pub(crate) fn validate_prepared_fault_domain_release(
+        &self,
+        prepared: &PreparedFaultDomainRelease<THREADS>,
+    ) -> Result<(), KernelStatus> {
+        let mut threads = [None; THREADS];
+        let count = prepared.thread_count as usize;
+        if count == 0 || count > THREADS {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        for (index, action) in prepared.actions[..count].iter().enumerate() {
+            let Some(action) = action else {
+                return Err(KernelStatus::StalePermit);
+            };
+            threads[index] = Some(action.thread);
+        }
+        if prepared.actions[count..].iter().any(Option::is_some) {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mut canonical = [ThreadKey {
+            slot: 0,
+            generation: 1,
+        }; THREADS];
+        for (index, thread) in threads[..count].iter().flatten().copied().enumerate() {
+            canonical[index] = thread;
+        }
+        let snapshot = self.fault_domain_snapshot(
+            prepared.process,
+            prepared.lifecycle_epoch,
+            prepared.address_space,
+            prepared.origin,
+            &canonical[..count],
+        )?;
+        if snapshot.phase != AddressSpaceFaultPhase::Frozen
+            || snapshot.historic_owner != prepared.historic_owner
+            || snapshot.actions != prepared.actions
+            || snapshot.thread_count != prepared.thread_count
+            || snapshot.pending_count != prepared.pending_count
+            || snapshot.thread_set_digest != prepared.thread_set_digest
+            || snapshot.initial_view_count != prepared.initial_view_count
+            || snapshot.initial_view_digest != prepared.initial_view_digest
+            || snapshot.current_view_count != prepared.current_view_count
+            || snapshot.current_view_digest != prepared.current_view_digest
+            || snapshot.next_epoch != prepared.next_epoch
+            || snapshot.release_digest != prepared.release_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    /// Consume the exact release plan. All mutation is assertion-only: Pending decrements the AS
+    /// counter once, Terminal never decrements it, and the fault AddressSpace generation advances
+    /// only after every Thread slot is unbound.
+    pub(crate) fn commit_fault_domain_release(
+        &mut self,
+        prepared: PreparedFaultDomainRelease<THREADS>,
+    ) {
+        assert!(self
+            .validate_prepared_fault_domain_release(&prepared)
+            .is_ok());
+        for action in prepared.actions.into_iter().flatten() {
+            let thread_slot = action.thread.slot as usize;
+            match (self.threads[thread_slot], action.kind) {
+                (
+                    FaultWaitSlot::Bound {
+                        binding,
+                        next_fault_generation: actual,
+                    },
+                    FaultDomainThreadReleaseKind::Bound {
+                        next_fault_generation: expected,
+                    },
+                ) => {
+                    assert_eq!(binding.thread, action.thread);
+                    assert_eq!(binding.process, prepared.process);
+                    assert_eq!(binding.lifecycle_epoch, prepared.lifecycle_epoch);
+                    assert_eq!(binding.address_space, prepared.address_space);
+                    assert_eq!(binding.origin, prepared.origin);
+                    assert_eq!(actual, expected);
+                    self.threads[thread_slot] =
+                        released_fault_slot(action.thread.generation, expected);
+                }
+                (
+                    FaultWaitSlot::Pending { generation, record },
+                    FaultDomainThreadReleaseKind::Pending { fault_generation },
+                ) => {
+                    assert_eq!(generation, fault_generation);
+                    assert_eq!(record.binding.thread, action.thread);
+                    assert_eq!(record.binding.process, prepared.process);
+                    assert_eq!(record.binding.lifecycle_epoch, prepared.lifecycle_epoch);
+                    assert_eq!(record.binding.address_space, prepared.address_space);
+                    assert_eq!(record.binding.origin, prepared.origin);
+                    let space = &mut self.address_spaces[prepared.address_space.slot as usize];
+                    assert_eq!(space.generation, prepared.address_space.generation);
+                    assert_eq!(space.phase, AddressSpaceFaultPhase::Frozen);
+                    assert!(space.pending > 0);
+                    space.pending -= 1;
+                    self.threads[thread_slot] =
+                        released_fault_slot_after_fault(action.thread.generation, fault_generation);
+                }
+                (
+                    FaultWaitSlot::Terminal {
+                        generation,
+                        record,
+                        outcome,
+                    },
+                    FaultDomainThreadReleaseKind::Terminal {
+                        fault_generation,
+                        outcome: expected,
+                    },
+                ) => {
+                    assert_eq!(generation, fault_generation);
+                    assert_eq!(outcome, expected);
+                    assert_eq!(record.binding.thread, action.thread);
+                    assert_eq!(record.binding.process, prepared.process);
+                    assert_eq!(record.binding.lifecycle_epoch, prepared.lifecycle_epoch);
+                    assert_eq!(record.binding.address_space, prepared.address_space);
+                    assert_eq!(record.binding.origin, prepared.origin);
+                    self.threads[thread_slot] =
+                        released_fault_slot_after_fault(action.thread.generation, fault_generation);
+                }
+                _ => unreachable!("validated D90 release action drifted inside mutation gate"),
+            }
+        }
+        let slot = locate_registered(&self.address_spaces, prepared.address_space)
+            .expect("fault-domain Thread release preserves the AddressSpace until final commit");
+        assert_eq!(slot.phase, AddressSpaceFaultPhase::Frozen);
+        assert_eq!(slot.pending, 0);
+        assert!(slot.d130_reservation.is_none());
+        assert_eq!(slot.owner, Some(prepared.historic_owner));
+        assert_eq!(
+            slot.owner_identity,
+            Some((prepared.process, prepared.lifecycle_epoch, prepared.origin))
+        );
+        assert_eq!(slot.initial_view_count, prepared.initial_view_count);
+        assert_eq!(slot.initial_view_digest, prepared.initial_view_digest);
+        assert_eq!(slot.next_epoch, prepared.next_epoch);
+        let (current_view_count, current_view_digest) =
+            current_view_set_identity(prepared.address_space, slot);
+        assert_eq!(current_view_count, prepared.current_view_count);
+        assert_eq!(current_view_digest, prepared.current_view_digest);
+        assert!(!self.threads.iter().any(|thread| match thread {
+            FaultWaitSlot::Bound { binding, .. }
+            | FaultWaitSlot::Pending {
+                record: FaultRecord { binding, .. },
+                ..
+            }
+            | FaultWaitSlot::Terminal {
+                record: FaultRecord { binding, .. },
+                ..
+            } => binding.address_space == prepared.address_space,
+            FaultWaitSlot::Idle { .. } | FaultWaitSlot::Retired { .. } => false,
+        }));
+        self.address_spaces[prepared.address_space.slot as usize] =
+            AddressSpaceFaultSlot::vacant_at(
+                prepared.address_space.generation,
+                prepared.next_epoch,
+            );
     }
 
     /// D90 freeze 提交（C3 在 freeze gate 内调用；幂等）。冻结后：新 fault
@@ -5603,6 +8279,9 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
     /// Cancelled 结构化失败（冻结先赢）、FaultWait 保留到 release_thread 回收。
     pub fn freeze_address_space(&mut self, space: AddressSpaceId) -> Result<(), KernelStatus> {
         let slot = locate_registered_mut(&mut self.address_spaces, space)?;
+        if slot.d130_reservation.is_some() {
+            return Err(KernelStatus::WouldBlock);
+        }
         if slot.phase == AddressSpaceFaultPhase::Frozen {
             return Ok(());
         }
@@ -5621,6 +8300,9 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
     /// 内核经 `reclaim_fault` 回收。PAGER-1 不重建 binding（recovery 属 C3）。
     pub fn pager_died(&mut self, space: AddressSpaceId) -> Result<usize, KernelStatus> {
         let slot = locate_registered_mut(&mut self.address_spaces, space)?;
+        if slot.d130_reservation.is_some() {
+            return Err(KernelStatus::WouldBlock);
+        }
         if slot.phase == AddressSpaceFaultPhase::PagerDead
             && matches!(slot.pager_mode, Some(InitialPagerMode::ServicePager(_)))
         {
@@ -5641,6 +8323,9 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
     /// 地址空间死亡事实。
     pub fn release_address_space(&mut self, space: AddressSpaceId) -> Result<(), KernelStatus> {
         let slot = locate_registered(&self.address_spaces, space)?;
+        if slot.d130_reservation.is_some() {
+            return Err(KernelStatus::WouldBlock);
+        }
         if slot.phase != AddressSpaceFaultPhase::Frozen || slot.pending != 0 {
             return Err(KernelStatus::OperationDenied);
         }
@@ -5682,8 +8367,8 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
 
     /// 注册 thread → fault 上下文绑定（内核铸造路径；C3 在 StartCommit 发布
     /// gate 内、以 lifecycle 权威的 kernel-stamped 事实构造 identity 与
-    /// origin，不接受调用方自报）。要求 AS 已注册且 generation 匹配；同一
-    /// thread 重复注册幂等拒绝，槽占用/代际耗尽结构化拒绝。
+    /// origin，不接受调用方自报）。要求 AS 已注册且 thread generation 不低于
+    /// 槽的单调下界；同一 thread 重复注册幂等拒绝，槽占用/代际耗尽结构化拒绝。
     #[allow(clippy::too_many_arguments)]
     pub fn bind_thread(
         &mut self,
@@ -5726,7 +8411,7 @@ impl<const THREADS: usize, const ADDRESS_SPACES: usize, const VIEWS: usize>
                 next_thread_generation,
                 next_fault_generation,
             } => {
-                if thread.generation != next_thread_generation {
+                if thread.generation < next_thread_generation {
                     return Err(KernelStatus::StaleHandle);
                 }
                 *slot = FaultWaitSlot::Bound {
@@ -6549,6 +9234,247 @@ fn installed_epochs<const VIEWS: usize>(
     epochs
 }
 
+fn current_view_set_identity<const VIEWS: usize>(
+    space: AddressSpaceId,
+    slot: &AddressSpaceFaultSlot<VIEWS>,
+) -> (u32, [u8; 32]) {
+    let count = slot.views.iter().filter(|view| view.is_some()).count() as u32;
+    let mode = slot.pager_mode.expect("published slot has pager mode");
+    let mut hasher = initial_view_set_hasher(space, mode, count);
+    for view in slot.views.iter().flatten().copied() {
+        hash_initial_view_entry(&mut hasher, view);
+        hasher.update(&view.epoch.to_le_bytes());
+    }
+    (count, *hasher.finalize().as_bytes())
+}
+
+fn fault_domain_thread_set_digest(
+    process: ObjectRef,
+    lifecycle_epoch: LifecycleEpoch,
+    address_space: AddressSpaceId,
+    origin: FaultOrigin,
+    threads: &[ThreadKey],
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ScriptOS/D90FaultDomainThreadSet/v1\0");
+    hasher.update(&(process.kind as u16).to_le_bytes());
+    hasher.update(&process.slot.to_le_bytes());
+    hasher.update(&process.generation.to_le_bytes());
+    hasher.update(&lifecycle_epoch.raw().to_le_bytes());
+    hasher.update(&address_space.slot.to_le_bytes());
+    hasher.update(&address_space.generation.to_le_bytes());
+    match origin.subject {
+        ExecutionSubject::User(user) => {
+            hasher.update(&[0]);
+            hasher.update(&user.raw().to_le_bytes());
+        }
+        ExecutionSubject::BootRoot { generation, role } => {
+            hasher.update(&[1]);
+            hasher.update(&generation.raw().to_le_bytes());
+            hasher.update(&role.raw().to_le_bytes());
+        }
+    }
+    hasher.update(&origin.workspace.raw().to_le_bytes());
+    hasher.update(&origin.package_instance.raw().to_le_bytes());
+    hasher.update(&(threads.len() as u32).to_le_bytes());
+    for thread in threads {
+        hasher.update(&thread.slot.to_le_bytes());
+        hasher.update(&thread.generation.to_le_bytes());
+    }
+    *hasher.finalize().as_bytes()
+}
+
+fn hash_fault_reply_outcome(hasher: &mut blake3::Hasher, outcome: FaultReplyOutcome) {
+    match outcome {
+        FaultReplyOutcome::Installed => {
+            hasher.update(&[0]);
+        }
+        FaultReplyOutcome::Rejected(MemoryViolationReason::AddressNotInView) => {
+            hasher.update(&[1, 0]);
+        }
+        FaultReplyOutcome::Rejected(MemoryViolationReason::SpaceUnbound) => {
+            hasher.update(&[1, 1]);
+        }
+        FaultReplyOutcome::Rejected(MemoryViolationReason::MaxPermissionsExceeded {
+            access,
+            allowed,
+        }) => {
+            hasher.update(&[1, 2, access as u8]);
+            hasher.update(&[
+                allowed.read as u8,
+                allowed.write as u8,
+                allowed.execute as u8,
+            ]);
+        }
+        FaultReplyOutcome::Rejected(MemoryViolationReason::SupervisorFault) => {
+            hasher.update(&[1, 3]);
+        }
+        FaultReplyOutcome::Failed(FaultFailReason::BackingUnavailable) => {
+            hasher.update(&[2, 0]);
+        }
+        FaultReplyOutcome::Failed(FaultFailReason::IntegrityViolation) => {
+            hasher.update(&[2, 1]);
+        }
+        FaultReplyOutcome::Cancelled => {
+            hasher.update(&[3]);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fault_domain_release_digest<const THREADS: usize>(
+    process: ObjectRef,
+    lifecycle_epoch: LifecycleEpoch,
+    address_space: AddressSpaceId,
+    origin: FaultOrigin,
+    historic_owner: ThreadKey,
+    actions: &[Option<PreparedFaultThreadRelease>; THREADS],
+    thread_count: u32,
+    pending_count: u32,
+    thread_set_digest: [u8; 32],
+    initial_view_count: u32,
+    initial_view_digest: [u8; 32],
+    current_view_count: u32,
+    current_view_digest: [u8; 32],
+    next_epoch: u32,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ScriptOS/D90FaultDomainRelease/v1\0");
+    hasher.update(&(process.kind as u16).to_le_bytes());
+    hasher.update(&process.slot.to_le_bytes());
+    hasher.update(&process.generation.to_le_bytes());
+    hasher.update(&lifecycle_epoch.raw().to_le_bytes());
+    hasher.update(&address_space.slot.to_le_bytes());
+    hasher.update(&address_space.generation.to_le_bytes());
+    match origin.subject {
+        ExecutionSubject::User(user) => {
+            hasher.update(&[0]);
+            hasher.update(&user.raw().to_le_bytes());
+        }
+        ExecutionSubject::BootRoot { generation, role } => {
+            hasher.update(&[1]);
+            hasher.update(&generation.raw().to_le_bytes());
+            hasher.update(&role.raw().to_le_bytes());
+        }
+    }
+    hasher.update(&origin.workspace.raw().to_le_bytes());
+    hasher.update(&origin.package_instance.raw().to_le_bytes());
+    hasher.update(&historic_owner.slot.to_le_bytes());
+    hasher.update(&historic_owner.generation.to_le_bytes());
+    hasher.update(&thread_count.to_le_bytes());
+    hasher.update(&pending_count.to_le_bytes());
+    hasher.update(&thread_set_digest);
+    hasher.update(&initial_view_count.to_le_bytes());
+    hasher.update(&initial_view_digest);
+    hasher.update(&current_view_count.to_le_bytes());
+    hasher.update(&current_view_digest);
+    hasher.update(&next_epoch.to_le_bytes());
+    for action in actions[..thread_count as usize].iter().flatten() {
+        hasher.update(&action.thread.slot.to_le_bytes());
+        hasher.update(&action.thread.generation.to_le_bytes());
+        match action.kind {
+            FaultDomainThreadReleaseKind::Bound {
+                next_fault_generation,
+            } => {
+                hasher.update(&[0]);
+                hasher.update(&next_fault_generation.to_le_bytes());
+            }
+            FaultDomainThreadReleaseKind::Pending { fault_generation } => {
+                hasher.update(&[1]);
+                hasher.update(&fault_generation.to_le_bytes());
+            }
+            FaultDomainThreadReleaseKind::Terminal {
+                fault_generation,
+                outcome,
+            } => {
+                hasher.update(&[2]);
+                hasher.update(&fault_generation.to_le_bytes());
+                hash_fault_reply_outcome(&mut hasher, outcome);
+            }
+        }
+    }
+    *hasher.finalize().as_bytes()
+}
+
+fn unpublished_fault_rollback_closure_digest(
+    address_space: AddressSpaceId,
+    pager_mode: InitialPagerMode,
+    lease_digest: [u8; 32],
+    lease_count: u32,
+    next_epoch: u32,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ScriptOS/D90UnpublishedFaultRollback/v1\0");
+    hasher.update(&address_space.slot.to_le_bytes());
+    hasher.update(&address_space.generation.to_le_bytes());
+    match pager_mode {
+        InitialPagerMode::BootWired { generation, role } => {
+            hasher.update(&[0]);
+            hasher.update(&generation.raw().to_le_bytes());
+            hasher.update(&role.raw().to_le_bytes());
+        }
+        InitialPagerMode::ServicePager(binding) => {
+            hasher.update(&[1]);
+            hasher.update(&binding.address_space.slot.to_le_bytes());
+            hasher.update(&binding.address_space.generation.to_le_bytes());
+            hasher.update(&(binding.endpoint.kind as u16).to_le_bytes());
+            hasher.update(&binding.endpoint.slot.to_le_bytes());
+            hasher.update(&binding.endpoint.generation.to_le_bytes());
+            hasher.update(&(binding.pager.kind as u16).to_le_bytes());
+            hasher.update(&binding.pager.slot.to_le_bytes());
+            hasher.update(&binding.pager.generation.to_le_bytes());
+            hasher.update(&binding.epoch.raw().to_le_bytes());
+            hasher.update(&binding.budget.per_thread.to_le_bytes());
+            hasher.update(&binding.budget.per_address_space.to_le_bytes());
+        }
+    }
+    hasher.update(&lease_digest);
+    hasher.update(&lease_count.to_le_bytes());
+    hasher.update(&0u32.to_le_bytes());
+    hasher.update(&next_epoch.to_le_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+fn hash_dynamic_view(view: KernelMappingView) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ScriptOS/DynamicView/v1\0");
+    hasher.update(&view.mapping.raw().to_le_bytes());
+    hasher.update(&view.epoch.to_le_bytes());
+    hasher.update(&view.base.to_le_bytes());
+    hasher.update(&view.size.to_le_bytes());
+    hasher.update(&view.object.slot.to_le_bytes());
+    hasher.update(&view.object.generation.to_le_bytes());
+    hasher.update(&view.object_page_base.to_le_bytes());
+    hasher.update(&(view.kind as u8).to_le_bytes());
+    hasher.update(&[
+        view.max_perms.read as u8,
+        view.max_perms.write as u8,
+        view.max_perms.execute as u8,
+    ]);
+    hasher.update(&[
+        view.content_sealed as u8,
+        view.share as u8,
+        view.security_class.raw(),
+    ]);
+    hasher.update(&view.security_scope.raw().to_le_bytes());
+    hasher.update(&view.workspace.raw().to_le_bytes());
+    match view.charge_owner.subject {
+        ExecutionSubject::User(user) => {
+            hasher.update(&[0]);
+            hasher.update(&user.raw().to_le_bytes());
+        }
+        ExecutionSubject::BootRoot { generation, role } => {
+            hasher.update(&[1]);
+            hasher.update(&generation.raw().to_le_bytes());
+            hasher.update(&role.raw().to_le_bytes());
+        }
+    }
+    hasher.update(&view.charge_owner.workspace.raw().to_le_bytes());
+    hasher.update(&view.charge_owner.package_instance.raw().to_le_bytes());
+    hasher.update(&[view.state as u8]);
+    *hasher.finalize().as_bytes()
+}
+
 fn hash_initial_view_set<const VIEWS: usize>(
     space: AddressSpaceId,
     mode: InitialPagerMode,
@@ -6556,6 +9482,20 @@ fn hash_initial_view_set<const VIEWS: usize>(
     count: usize,
     epochs: &[u32; VIEWS],
 ) -> [u8; 32] {
+    let mut hasher = initial_view_set_hasher(space, mode, count as u32);
+    for index in 0..count {
+        let view = views[index].expect("view count matches populated prefix");
+        hash_initial_view_entry(&mut hasher, view);
+        hasher.update(&epochs[index].to_le_bytes());
+    }
+    *hasher.finalize().as_bytes()
+}
+
+fn initial_view_set_hasher(
+    space: AddressSpaceId,
+    mode: InitialPagerMode,
+    count: u32,
+) -> blake3::Hasher {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"ScriptOS/InitialAddressSpaceViewSet/v1\0");
     hasher.update(&space.slot.to_le_bytes());
@@ -6580,45 +9520,44 @@ fn hash_initial_view_set<const VIEWS: usize>(
             hasher.update(&binding.budget.per_address_space.to_le_bytes());
         }
     }
-    hasher.update(&(count as u32).to_le_bytes());
-    for index in 0..count {
-        let view = views[index].expect("view count matches populated prefix");
-        hasher.update(&view.mapping.raw().to_le_bytes());
-        hasher.update(&view.base.to_le_bytes());
-        hasher.update(&view.size.to_le_bytes());
-        hasher.update(&view.object.slot.to_le_bytes());
-        hasher.update(&view.object.generation.to_le_bytes());
-        hasher.update(&view.object_page_base.to_le_bytes());
-        hasher.update(&(view.kind as u8).to_le_bytes());
-        hasher.update(&[
-            view.max_perms.read as u8,
-            view.max_perms.write as u8,
-            view.max_perms.execute as u8,
-        ]);
-        hasher.update(&[
-            view.content_sealed as u8,
-            view.share as u8,
-            view.security_class.raw(),
-        ]);
-        hasher.update(&view.security_scope.raw().to_le_bytes());
-        hasher.update(&view.workspace.raw().to_le_bytes());
-        match view.charge_owner.subject {
-            ExecutionSubject::User(user) => {
-                hasher.update(&[0]);
-                hasher.update(&user.raw().to_le_bytes());
-            }
-            ExecutionSubject::BootRoot { generation, role } => {
-                hasher.update(&[1]);
-                hasher.update(&generation.raw().to_le_bytes());
-                hasher.update(&role.raw().to_le_bytes());
-            }
+    hasher.update(&count.to_le_bytes());
+    hasher
+}
+
+fn hash_initial_view_entry(hasher: &mut blake3::Hasher, view: KernelMappingView) {
+    hasher.update(&view.mapping.raw().to_le_bytes());
+    hasher.update(&view.base.to_le_bytes());
+    hasher.update(&view.size.to_le_bytes());
+    hasher.update(&view.object.slot.to_le_bytes());
+    hasher.update(&view.object.generation.to_le_bytes());
+    hasher.update(&view.object_page_base.to_le_bytes());
+    hasher.update(&(view.kind as u8).to_le_bytes());
+    hasher.update(&[
+        view.max_perms.read as u8,
+        view.max_perms.write as u8,
+        view.max_perms.execute as u8,
+    ]);
+    hasher.update(&[
+        view.content_sealed as u8,
+        view.share as u8,
+        view.security_class.raw(),
+    ]);
+    hasher.update(&view.security_scope.raw().to_le_bytes());
+    hasher.update(&view.workspace.raw().to_le_bytes());
+    match view.charge_owner.subject {
+        ExecutionSubject::User(user) => {
+            hasher.update(&[0]);
+            hasher.update(&user.raw().to_le_bytes());
         }
-        hasher.update(&view.charge_owner.workspace.raw().to_le_bytes());
-        hasher.update(&view.charge_owner.package_instance.raw().to_le_bytes());
-        hasher.update(&[view.state as u8]);
-        hasher.update(&epochs[index].to_le_bytes());
+        ExecutionSubject::BootRoot { generation, role } => {
+            hasher.update(&[1]);
+            hasher.update(&generation.raw().to_le_bytes());
+            hasher.update(&role.raw().to_le_bytes());
+        }
     }
-    *hasher.finalize().as_bytes()
+    hasher.update(&view.charge_owner.workspace.raw().to_le_bytes());
+    hasher.update(&view.charge_owner.package_instance.raw().to_le_bytes());
+    hasher.update(&[view.state as u8]);
 }
 
 fn locate_registered_mut<const VIEWS: usize, const ADDRESS_SPACES: usize>(
@@ -6805,7 +9744,10 @@ fn released_fault_slot_after_fault(thread_generation: u32, fault_generation: u32
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
 
     const PAGE: u64 = 4096;
 
@@ -6942,12 +9884,78 @@ mod tests {
         }
     }
 
+    fn secret_bulk_view() -> KernelMappingView {
+        let mut view = stack_view();
+        view.mapping = MappingId::new(210).unwrap();
+        view.object = MemoryObjectId {
+            slot: 18,
+            generation: 1,
+        };
+        view.kind = MappingObjectKind::Anonymous;
+        view.base = 0x0000_7000_0000;
+        view.size = PAGE;
+        view.security_class = MemorySecurityClass::SystemSecret;
+        view
+    }
+
     fn registered() -> FaultAuthority {
         let mut authority = FaultAuthority::armed_for_test();
         authority
             .install_initial_fixture(space_id(), binding(), &[code_view(), stack_view()])
             .unwrap();
         authority
+    }
+
+    fn record_from_view(view: KernelMappingView) -> MappingRecord {
+        MappingRecord {
+            id: view.mapping,
+            generation: 1,
+            binding: crate::lifecycle::MappingObjectBinding {
+                object: view.object,
+                object_page_base: view.object_page_base,
+                kind: view.kind,
+                share: view.share,
+                security_scope: view.security_scope,
+                workspace: view.workspace,
+                security_class: view.security_class,
+            },
+            charge_owner: view.charge_owner,
+            read: view.max_perms.read,
+            write: view.max_perms.write,
+            execute: view.max_perms.execute,
+            content_sealed: view.content_sealed,
+            base: view.base,
+            size: view.size,
+            population: crate::lifecycle::MappingPopulation::FullyMapped,
+            alignment: 0,
+            guard_low_size: 0,
+            guard_high_size: 0,
+        }
+    }
+
+    fn dynamic_install(
+        authority: &mut FaultAuthority,
+        view: KernelMappingView,
+    ) -> Result<KernelMappingView, KernelStatus> {
+        let record = record_from_view(view);
+        let prepared = authority.preflight_dynamic_view_install(
+            space_id(),
+            process_ref(),
+            record,
+            view.state,
+        )?;
+        Ok(authority.commit_dynamic_view_install(prepared))
+    }
+
+    fn dynamic_revoke(
+        authority: &mut FaultAuthority,
+        view: KernelMappingView,
+    ) -> Result<(), KernelStatus> {
+        let record = record_from_view(view);
+        let prepared =
+            authority.preflight_dynamic_view_revoke(space_id(), process_ref(), record, view)?;
+        authority.commit_dynamic_view_revoke(prepared);
+        Ok(())
     }
 
     #[test]
@@ -7034,6 +10042,58 @@ mod tests {
                 &[code_view()],
             )
             .is_ok());
+    }
+
+    #[test]
+    fn initial_publish_accepts_a_skipped_thread_generation() {
+        let mut authority = registered();
+        let service_thread = ThreadKey::new(0, 1).unwrap();
+        authority
+            .bind_thread(service_thread, process_ref(), epoch(), space_id(), origin())
+            .unwrap();
+        authority.release_thread(service_thread).unwrap();
+
+        let space = AddressSpaceId::new(1, 1).unwrap();
+        let mode = InitialPagerMode::BootWired {
+            generation: BootGenerationId::new(9).unwrap(),
+            role: RootRoleId::new(10).unwrap(),
+        };
+        let token = authority
+            .prepare_initial_views(space, mode, &[code_view()])
+            .unwrap();
+        let lease = authority.commit_initial_views(token);
+        let boot_origin = FaultOrigin {
+            subject: ExecutionSubject::BootRoot {
+                generation: BootGenerationId::new(9).unwrap(),
+                role: RootRoleId::new(10).unwrap(),
+            },
+            workspace: WorkspaceId::new(20).unwrap(),
+            package_instance: PackageInstanceId::new(30).unwrap(),
+        };
+        assert!(matches!(
+            authority.preflight_publish_initial_views(
+                &lease,
+                ThreadKey::new(0, 1).unwrap(),
+                process_ref(),
+                epoch(),
+                boot_origin,
+            ),
+            Err(KernelStatus::StaleHandle)
+        ));
+        let prepared = authority
+            .preflight_publish_initial_views(
+                &lease,
+                ThreadKey::new(0, 3).unwrap(),
+                process_ref(),
+                epoch(),
+                boot_origin,
+            )
+            .unwrap();
+        authority.commit_publish_initial_views(lease, prepared);
+        assert_eq!(
+            authority.fault_state(ThreadKey::new(0, 3).unwrap()),
+            Ok(FaultWaitPhase::Bound)
+        );
     }
 
     #[test]
@@ -7421,13 +10481,53 @@ mod tests {
         let mut extra = stack_view();
         extra.mapping = MappingId::new(300).unwrap();
         extra.base = 0x0000_4200_0000;
-        let installed = authority.install_view(space_id(), extra).unwrap();
+        let installed = dynamic_install(&mut authority, extra).unwrap();
         assert_eq!(installed.epoch, 3);
         let mut another = extra;
         another.mapping = MappingId::new(301).unwrap();
         another.base = 0x0000_4300_0000;
-        let installed = authority.install_view(space_id(), another).unwrap();
+        let installed = dynamic_install(&mut authority, another).unwrap();
         assert_eq!(installed.epoch, 4);
+    }
+
+    #[test]
+    fn dynamic_install_identity_binds_the_complete_view_and_rejects_cross_prepare() {
+        let mut authority = registered();
+        let mut first = stack_view();
+        first.mapping = MappingId::new(300).unwrap();
+        first.base = 0x0000_4200_0000;
+        let mut second = first;
+        second.base = 0x0000_4300_0000;
+
+        let first_record = record_from_view(first);
+        let second_record = record_from_view(second);
+        let prepared_first = authority
+            .preflight_dynamic_view_install(space_id(), process_ref(), first_record, first.state)
+            .unwrap();
+        let prepared_second = authority
+            .preflight_dynamic_view_install(space_id(), process_ref(), second_record, second.state)
+            .unwrap();
+        assert_ne!(prepared_first.identity(), prepared_second.identity());
+        assert_ne!(
+            prepared_first.identity().view_digest(),
+            prepared_second.identity().view_digest()
+        );
+
+        let installed = authority.commit_dynamic_view_install(prepared_first);
+        assert_eq!(installed.base, first.base);
+        let cross_commit = catch_unwind(AssertUnwindSafe(|| {
+            authority.commit_dynamic_view_install(prepared_second);
+        }));
+        assert!(cross_commit.is_err());
+        assert!(matches!(
+            authority.preflight_dynamic_view_revoke(
+                space_id(),
+                process_ref(),
+                first_record,
+                installed,
+            ),
+            Ok(_)
+        ));
     }
 
     #[test]
@@ -7535,6 +10635,276 @@ mod tests {
     }
 
     #[test]
+    fn d90_typed_freeze_accepts_published_and_pager_dead_without_consuming_pending() {
+        for pager_dead in [false, true] {
+            let mut authority = registered();
+            let pending = thread_key();
+            let owner = ThreadKey::new(3, 1).unwrap();
+            bind(&mut authority, pending);
+            let _context = dispatched_code(&mut authority, pending);
+            let expected = [pending, owner];
+            let expected_phase = if pager_dead {
+                assert_eq!(authority.pager_died(space_id()), Ok(1));
+                AddressSpaceFaultPhase::PagerDead
+            } else {
+                AddressSpaceFaultPhase::Published
+            };
+
+            let (phase, pending_count, digest) = authority
+                .preflight_d90_exit_freeze(process_ref(), epoch(), space_id(), origin(), &expected)
+                .unwrap();
+            assert_eq!(phase, expected_phase);
+            assert_eq!(pending_count, 1);
+            authority.commit_d90_exit_freeze(
+                process_ref(),
+                epoch(),
+                space_id(),
+                origin(),
+                &expected,
+                phase,
+                pending_count,
+                digest,
+            );
+            assert_eq!(authority.address_space_pending(space_id()), Ok(1));
+            assert_eq!(authority.fault_state(pending), Ok(FaultWaitPhase::Pending));
+            assert_eq!(
+                authority.preflight_d90_exit_frozen(
+                    process_ref(),
+                    epoch(),
+                    space_id(),
+                    origin(),
+                    &expected,
+                ),
+                Ok((1, digest))
+            );
+        }
+    }
+
+    #[test]
+    fn d90_typed_freeze_rejects_d130_and_non_bijective_thread_sets_without_effects() {
+        let mut authority = registered();
+        let thread = thread_key();
+        let owner = ThreadKey::new(3, 1).unwrap();
+        bind(&mut authority, thread);
+        let exact = [thread, owner];
+
+        assert_eq!(
+            authority.preflight_d90_exit_freeze(
+                process_ref(),
+                epoch(),
+                space_id(),
+                origin(),
+                &[thread],
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            authority.preflight_d90_exit_freeze(
+                process_ref(),
+                epoch(),
+                space_id(),
+                origin(),
+                &[thread, ThreadKey::new(1, 1).unwrap(), owner],
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
+
+        let original = authority.threads[thread.slot as usize];
+        let FaultWaitSlot::Bound {
+            mut binding,
+            next_fault_generation,
+        } = original
+        else {
+            unreachable!()
+        };
+        binding.lifecycle_epoch = LifecycleEpoch::new(epoch().raw() + 1).unwrap();
+        authority.threads[thread.slot as usize] = FaultWaitSlot::Bound {
+            binding,
+            next_fault_generation,
+        };
+        assert_eq!(
+            authority.preflight_d90_exit_freeze(
+                process_ref(),
+                epoch(),
+                space_id(),
+                origin(),
+                &exact,
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
+        authority.threads[thread.slot as usize] = original;
+
+        let reservation_digest = [0x91; 32];
+        authority.commit_d130_owner_reservation(
+            space_id(),
+            process_ref(),
+            epoch(),
+            AddressSpaceFaultPhase::Published,
+            teardown_key(space_id()),
+            reservation_digest,
+        );
+        assert_eq!(
+            authority.preflight_d90_exit_freeze(
+                process_ref(),
+                epoch(),
+                space_id(),
+                origin(),
+                &exact,
+            ),
+            Err(KernelStatus::WouldBlock)
+        );
+        assert_eq!(
+            authority.address_space_fault_phase(space_id()),
+            Ok(AddressSpaceFaultPhase::Published)
+        );
+        let reservation =
+            authority.finish_d130_reservation(teardown_key(space_id()), reservation_digest, 1);
+        authority.release_d130_fault_reservation(reservation);
+        assert!(authority
+            .preflight_d90_exit_freeze(process_ref(), epoch(), space_id(), origin(), &exact,)
+            .is_ok());
+    }
+
+    #[test]
+    fn d90_typed_release_fixes_mixed_thread_actions_and_rejects_drift_or_aba() {
+        let mut authority = registered();
+        let pending = ThreadKey::new(0, 1).unwrap();
+        let terminal = ThreadKey::new(1, 1).unwrap();
+        let bound = ThreadKey::new(2, 1).unwrap();
+        let owner = ThreadKey::new(3, 1).unwrap();
+        bind(&mut authority, pending);
+        bind(&mut authority, terminal);
+        bind(&mut authority, bound);
+        let _pending_context = dispatched_code(&mut authority, pending);
+        let terminal_context = dispatched_code(&mut authority, terminal);
+        assert_eq!(
+            authority.reply_fault(terminal_context.reply, FaultReplyResult::Cancel),
+            Ok(FaultReplyOutcome::Cancelled)
+        );
+        authority.freeze_address_space(space_id()).unwrap();
+        let expected = [pending, terminal, bound, owner];
+
+        let stale = authority
+            .prepare_fault_domain_release(process_ref(), epoch(), space_id(), origin(), &expected)
+            .unwrap();
+        let prepared = authority
+            .prepare_fault_domain_release(process_ref(), epoch(), space_id(), origin(), &expected)
+            .unwrap();
+        assert_ne!(prepared.release_digest(), [0; 32]);
+        assert_eq!(prepared.pending_count, 1);
+        assert!(matches!(
+            prepared.actions[0].unwrap().kind,
+            FaultDomainThreadReleaseKind::Pending {
+                fault_generation: 1
+            }
+        ));
+        assert!(matches!(
+            prepared.actions[1].unwrap().kind,
+            FaultDomainThreadReleaseKind::Terminal {
+                fault_generation: 1,
+                outcome: FaultReplyOutcome::Cancelled
+            }
+        ));
+        authority.commit_fault_domain_release(prepared);
+        for thread in expected {
+            assert_eq!(authority.fault_state(thread), Ok(FaultWaitPhase::Unbound));
+        }
+        assert_eq!(
+            authority.address_space_fault_phase(space_id()),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            authority.validate_prepared_fault_domain_release(&stale),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn d90_release_digest_binds_bound_counter_and_complete_view_identity() {
+        let mut authority = registered();
+        let owner = ThreadKey::new(3, 1).unwrap();
+        authority.freeze_address_space(space_id()).unwrap();
+        let prepared = authority
+            .prepare_fault_domain_release(process_ref(), epoch(), space_id(), origin(), &[owner])
+            .unwrap();
+
+        let original_owner = authority.threads[owner.slot as usize];
+        let FaultWaitSlot::Bound {
+            binding,
+            next_fault_generation,
+        } = original_owner
+        else {
+            unreachable!()
+        };
+        authority.threads[owner.slot as usize] = FaultWaitSlot::Bound {
+            binding,
+            next_fault_generation: next_fault_generation + 1,
+        };
+        assert_eq!(
+            authority.validate_prepared_fault_domain_release(&prepared),
+            Err(KernelStatus::StalePermit)
+        );
+        authority.threads[owner.slot as usize] = original_owner;
+
+        let slot = &mut authority.address_spaces[space_id().slot as usize];
+        let original_next_epoch = slot.next_epoch;
+        slot.next_epoch += 1;
+        assert_eq!(
+            authority.validate_prepared_fault_domain_release(&prepared),
+            Err(KernelStatus::StalePermit)
+        );
+        authority.address_spaces[space_id().slot as usize].next_epoch = original_next_epoch;
+
+        let original_view = authority.address_spaces[space_id().slot as usize].views[0];
+        authority.address_spaces[space_id().slot as usize].views[0] = None;
+        assert_eq!(
+            authority.validate_prepared_fault_domain_release(&prepared),
+            Err(KernelStatus::StalePermit)
+        );
+        authority.address_spaces[space_id().slot as usize].views[0] = original_view;
+        assert_eq!(
+            authority.validate_prepared_fault_domain_release(&prepared),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn d90_release_accepts_a_released_historic_owner_and_retires_exhausted_fault_counter() {
+        let mut authority = registered();
+        let historic_owner = ThreadKey::new(3, 1).unwrap();
+        let sibling = thread_key();
+        bind(&mut authority, sibling);
+        assert_eq!(authority.release_thread(historic_owner), Ok(None));
+        let FaultWaitSlot::Bound {
+            binding,
+            next_fault_generation: _,
+        } = authority.threads[sibling.slot as usize]
+        else {
+            unreachable!()
+        };
+        authority.threads[sibling.slot as usize] = FaultWaitSlot::Bound {
+            binding,
+            next_fault_generation: u32::MAX,
+        };
+        authority.freeze_address_space(space_id()).unwrap();
+        let prepared = authority
+            .prepare_fault_domain_release(process_ref(), epoch(), space_id(), origin(), &[sibling])
+            .unwrap();
+        assert_eq!(prepared.historic_owner, historic_owner);
+        authority.commit_fault_domain_release(prepared);
+        assert!(matches!(
+            authority.threads[sibling.slot as usize],
+            FaultWaitSlot::Retired {
+                last_thread_generation: 1
+            }
+        ));
+        assert_eq!(
+            authority.address_space_fault_phase(space_id()),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
     fn pager_death_blocks_new_mapping_views() {
         let mut authority = registered();
         authority.pager_died(space_id()).unwrap();
@@ -7542,7 +10912,7 @@ mod tests {
         extra.mapping = MappingId::new(300).unwrap();
         extra.base = 0x0000_4200_0000;
         assert_eq!(
-            authority.install_view(space_id(), extra),
+            dynamic_install(&mut authority, extra),
             Err(KernelStatus::OperationDenied)
         );
     }
@@ -7745,29 +11115,33 @@ mod tests {
     #[test]
     fn revoke_removes_exact_view_and_denies_unknown() {
         let mut authority = registered();
-        authority
-            .revoke_view(space_id(), MappingId::new(100).unwrap())
-            .unwrap();
+        dynamic_revoke(&mut authority, code_view_with_epoch(1)).unwrap();
         assert_eq!(
             authority.classify_fault(space_id(), CODE_BASE, AccessKind::Execute),
             Err(MemoryViolationReason::AddressNotInView)
         );
         assert_eq!(
-            authority.revoke_view(space_id(), MappingId::new(100).unwrap()),
+            dynamic_revoke(&mut authority, code_view_with_epoch(1)),
             Err(KernelStatus::InvalidHandle)
         );
         assert_eq!(
-            authority.revoke_view(space_id(), MappingId::new(999).unwrap()),
+            dynamic_revoke(&mut authority, {
+                let mut unknown = code_view_with_epoch(1);
+                unknown.mapping = MappingId::new(999).unwrap();
+                unknown
+            }),
             Err(KernelStatus::InvalidHandle)
         );
         // 未注册 AS。
-        assert_eq!(
-            authority.revoke_view(
+        assert!(matches!(
+            authority.preflight_dynamic_view_revoke(
                 AddressSpaceId::new(1, 1).unwrap(),
-                MappingId::new(100).unwrap()
+                process_ref(),
+                record_from_view(code_view_with_epoch(1)),
+                code_view_with_epoch(1),
             ),
             Err(KernelStatus::StaleHandle)
-        );
+        ));
     }
 
     #[test]
@@ -7783,11 +11157,11 @@ mod tests {
         extra.mapping = MappingId::new(300).unwrap();
         extra.base = 0x0000_4200_0000;
         assert_eq!(
-            authority.install_view(space_id(), extra),
+            dynamic_install(&mut authority, extra),
             Err(KernelStatus::OperationDenied)
         );
         assert_eq!(
-            authority.revoke_view(space_id(), MappingId::new(100).unwrap()),
+            dynamic_revoke(&mut authority, code_view_with_epoch(1)),
             Err(KernelStatus::OperationDenied)
         );
     }
@@ -7812,6 +11186,18 @@ mod tests {
     fn code_view_with_epoch(epoch: u32) -> KernelMappingView {
         let mut view = code_view();
         view.epoch = epoch;
+        view
+    }
+
+    fn test_initial_install_view(
+        record: MappingRecord,
+        state: MappingViewState,
+    ) -> KernelMappingView {
+        let mut view = KernelMappingView::from_initial_record(record, state);
+        view.epoch = record
+            .generation
+            .checked_add(100)
+            .expect("test mapping epoch must remain non-zero");
         view
     }
 
@@ -8119,6 +11505,58 @@ mod tests {
         }
     }
 
+    fn bulk_terminal_descriptor(
+        page_index: u32,
+        action: BulkTerminalAction,
+    ) -> ResidentBulkTerminalDescriptor {
+        ResidentBulkTerminalDescriptor::new(
+            ObjectRef::new(HandleType::Buffer, 10, 1).unwrap(),
+            ObjectRef::new(HandleType::Invocation, 11, 1).unwrap(),
+            1,
+            VirtualLayoutReservationId::new(0, 1).unwrap(),
+            page_index,
+            [0x5a; 32],
+            action,
+        )
+        .unwrap()
+    }
+
+    fn bulk_binding(
+        owner_space: AddressSpaceId,
+        owner_record: MappingRecord,
+        provider_space: AddressSpaceId,
+        provider_record: MappingRecord,
+        mode: PageShareMode,
+    ) -> BulkBufferBinding {
+        BulkBufferBinding::from_mm_authority(
+            BootGenerationId::new(7).unwrap(),
+            19,
+            shared::kernel_abi::BulkBufferProfileKey::new(17).unwrap(),
+            security::Deadline::new(100, 7),
+            ObjectRef::new(HandleType::Process, 21, 1).unwrap(),
+            owner_space,
+            owner_record,
+            0,
+            owner_record.size,
+            ObjectRef::new(HandleType::Endpoint, 12, 1).unwrap(),
+            5,
+            crate::endpoint::EndpointPublication {
+                package_instance_id: [30, 0],
+                workspace_id: [owner_record.binding.workspace.raw(), 0],
+                interface_id: [0x4242, 0],
+                interface_revision: 1,
+                operation_set_id: 2,
+                invocation_policy_id: 3,
+            },
+            ObjectRef::new(HandleType::Process, 22, 1).unwrap(),
+            provider_space,
+            VirtualLayoutReservationId::new(0, 1).unwrap(),
+            provider_record,
+            mode,
+        )
+        .unwrap()
+    }
+
     fn installed_private_bulk_page() -> (
         ResidentPageAuthority<1, 3>,
         vm::ResolvedResidentPage,
@@ -8126,7 +11564,8 @@ mod tests {
     ) {
         let mut pages = ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
         let view = stack_view();
-        let owner_record = bulk_record(view, 700, 4, STACK_BASE, true);
+        let mut owner_record = bulk_record(view, 700, 4, STACK_BASE, true);
+        owner_record.population = crate::lifecycle::MappingPopulation::FullyMapped;
         let receipt = ResidentBackingReceipt::from_hivebase(
             view.workspace,
             WorkspaceResourceIdentity::new(1, 1).unwrap(),
@@ -8146,7 +11585,60 @@ mod tests {
             )
             .unwrap();
         let prepared = pages
-            .prepare_initial_install(resolved, space_id(), owner_record, owner_record.base)
+            .prepare_initial_install(
+                resolved,
+                space_id(),
+                owner_record,
+                test_initial_install_view(owner_record, MappingViewState::Active),
+                owner_record.base,
+            )
+            .unwrap();
+        pages.commit_fault_install(prepared);
+        (pages, resolved, owner_record)
+    }
+
+    fn installed_secret_bulk_page() -> (
+        ResidentPageAuthority<1, 3>,
+        vm::ResolvedResidentPage,
+        MappingRecord,
+    ) {
+        let mut pages = ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
+        let view = secret_bulk_view();
+        let owner_record = mapping_record(
+            view,
+            710,
+            4,
+            view.base,
+            PAGE,
+            view.max_perms,
+            crate::lifecycle::MappingPopulation::FullyMapped,
+        );
+        let receipt = ResidentBackingReceipt::from_hivebase(
+            view.workspace,
+            WorkspaceResourceIdentity::new(1, 1).unwrap(),
+            0x0000_0002_1001_0000,
+            ResidentPageSource::FreshExclusiveUninitialized,
+            72,
+        )
+        .unwrap();
+        let (resolved, _) = pages
+            .register_backing(
+                receipt,
+                view.object,
+                view.object_page_base,
+                view.share,
+                view.security_class,
+                view.security_scope,
+            )
+            .unwrap();
+        let prepared = pages
+            .prepare_initial_install(
+                resolved,
+                space_id(),
+                owner_record,
+                test_initial_install_view(owner_record, MappingViewState::Active),
+                owner_record.base,
+            )
             .unwrap();
         pages.commit_fault_install(prepared);
         (pages, resolved, owner_record)
@@ -8189,17 +11681,20 @@ mod tests {
             },
         );
         let prepared = pages
-            .prepare_initial_install(resolved, space_id(), record, record.base)
+            .prepare_initial_install(
+                resolved,
+                space_id(),
+                record,
+                test_initial_install_view(record, MappingViewState::Active),
+                record.base,
+            )
             .unwrap();
         pages.commit_fault_install(prepared);
         let key = teardown_key(space_id());
         let (prepared, _) = pages
             .prepare_address_space_detach(resolved.resident_id(), key)
             .unwrap();
-        assert!(matches!(
-            pages.commit_address_space_detach(prepared),
-            ResidentDetachOutcome::RequiresScrub(_)
-        ));
+        assert!(matches!(pages.commit_address_space_detach(prepared), Ok(_)));
         (pages, resolved, key)
     }
 
@@ -8518,7 +12013,13 @@ mod tests {
         };
         let attachment = resident_attachment(&request);
         let prepared = pages
-            .prepare_initial_install(resolved, space_id(), record, STACK_BASE)
+            .prepare_initial_install(
+                resolved,
+                space_id(),
+                record,
+                test_initial_install_view(record, MappingViewState::Active),
+                STACK_BASE,
+            )
             .unwrap();
         assert!(prepared.requires_zero());
         assert_eq!(prepared.resolved().resident_id(), page);
@@ -8534,11 +12035,23 @@ mod tests {
         let mut cross_object = record;
         cross_object.binding.object.slot += 1;
         assert!(matches!(
-            pages.prepare_initial_install(resolved, space_id(), cross_object, STACK_BASE),
+            pages.prepare_initial_install(
+                resolved,
+                space_id(),
+                cross_object,
+                test_initial_install_view(cross_object, MappingViewState::Active),
+                STACK_BASE,
+            ),
             Err(KernelStatus::OperationDenied)
         ));
         let prepared = pages
-            .prepare_initial_install(resolved, space_id(), record, STACK_BASE)
+            .prepare_initial_install(
+                resolved,
+                space_id(),
+                record,
+                test_initial_install_view(record, MappingViewState::Active),
+                STACK_BASE,
+            )
             .unwrap();
         assert_eq!(pages.commit_fault_install(prepared).resident_id(), page);
         assert_eq!(
@@ -8683,15 +12196,24 @@ mod tests {
                 mode == PageShareMode::WriteTransferred,
             );
             let prepared = pages
-                .prepare_bulk_publication(
+                .prepare_bulk_publication_with_views(
                     page,
                     space_id(),
                     owner_record,
+                    test_initial_install_view(owner_record, MappingViewState::Active),
                     owner_record.base,
                     provider_space,
                     provider_record,
+                    test_initial_install_view(provider_record, MappingViewState::Active),
                     provider_record.base,
                     mode,
+                    bulk_binding(
+                        space_id(),
+                        owner_record,
+                        provider_space,
+                        provider_record,
+                        mode,
+                    ),
                 )
                 .unwrap();
             assert_eq!(prepared.resolved(), resolved);
@@ -8704,15 +12226,24 @@ mod tests {
             assert!(pages.authorize_install(page).is_ok());
 
             let prepared = pages
-                .prepare_bulk_publication(
+                .prepare_bulk_publication_with_views(
                     page,
                     space_id(),
                     owner_record,
+                    test_initial_install_view(owner_record, MappingViewState::Active),
                     owner_record.base,
                     provider_space,
                     provider_record,
+                    test_initial_install_view(provider_record, MappingViewState::Active),
                     provider_record.base,
                     mode,
+                    bulk_binding(
+                        space_id(),
+                        owner_record,
+                        provider_space,
+                        provider_record,
+                        mode,
+                    ),
                 )
                 .unwrap();
             assert_eq!(pages.commit_bulk_publication(prepared), resolved);
@@ -8749,33 +12280,53 @@ mod tests {
                 Err(KernelStatus::OperationDenied)
             ));
 
-            let returning = pages
-                .prepare_bulk_return(
+            let terminal = pages
+                .prepare_bulk_terminal_with_views(
                     page,
                     space_id(),
                     owner_record,
+                    test_initial_install_view(owner_record, MappingViewState::Active),
                     owner_record.base,
                     provider_space,
                     provider_record,
+                    test_initial_install_view(provider_record, MappingViewState::Active),
                     provider_record.base,
                     mode,
+                    bulk_terminal_descriptor(0, BulkTerminalAction::RestoreOwner),
+                    bulk_binding(
+                        space_id(),
+                        owner_record,
+                        provider_space,
+                        provider_record,
+                        mode,
+                    ),
                 )
                 .unwrap();
-            assert_eq!(returning.resolved(), resolved);
-            pages.abort_bulk_return(returning);
-            let returning = pages
-                .prepare_bulk_return(
+            assert_eq!(terminal.resolved(), resolved);
+            pages.abort_bulk_terminal(terminal);
+            let terminal = pages
+                .prepare_bulk_terminal_with_views(
                     page,
                     space_id(),
                     owner_record,
+                    test_initial_install_view(owner_record, MappingViewState::Active),
                     owner_record.base,
                     provider_space,
                     provider_record,
+                    test_initial_install_view(provider_record, MappingViewState::Active),
                     provider_record.base,
                     mode,
+                    bulk_terminal_descriptor(0, BulkTerminalAction::RestoreOwner),
+                    bulk_binding(
+                        space_id(),
+                        owner_record,
+                        provider_space,
+                        provider_record,
+                        mode,
+                    ),
                 )
                 .unwrap();
-            assert_eq!(pages.commit_bulk_return(returning), resolved);
+            assert_eq!(pages.commit_bulk_terminal(terminal), resolved);
             assert_eq!(pages.attachment_count(page), 1);
             assert!(pages.authorize_install(page).is_ok());
             assert!(pages
@@ -8790,41 +12341,257 @@ mod tests {
         let page = resolved.resident_id();
         let provider_space = AddressSpaceId::new(1, 1).unwrap();
         let mut provider_record = bulk_record(stack_view(), 701, 9, 0x5000_0000, false);
+        let binding = bulk_binding(
+            space_id(),
+            owner_record,
+            provider_space,
+            provider_record,
+            PageShareMode::ReadBorrowed,
+        );
         provider_record.binding.object_page_base = 1;
         assert!(matches!(
-            pages.prepare_bulk_publication(
+            pages.prepare_bulk_publication_with_views(
                 page,
                 space_id(),
                 owner_record,
+                test_initial_install_view(owner_record, MappingViewState::Active),
                 owner_record.base,
                 provider_space,
                 provider_record,
+                test_initial_install_view(provider_record, MappingViewState::Active),
                 provider_record.base,
                 PageShareMode::ReadBorrowed,
+                binding,
             ),
             Err(KernelStatus::OperationDenied)
         ));
 
         let alias = bulk_record(stack_view(), 702, 5, STACK_BASE + 2 * PAGE, true);
         let alias_install = pages
-            .prepare_initial_install(resolved, space_id(), alias, alias.base)
+            .prepare_initial_install(
+                resolved,
+                space_id(),
+                alias,
+                test_initial_install_view(alias, MappingViewState::Active),
+                alias.base,
+            )
             .unwrap();
         pages.commit_fault_install(alias_install);
         assert_eq!(pages.attachment_count(page), 2);
         let provider_record = bulk_record(stack_view(), 701, 9, 0x5000_0000, false);
         assert!(matches!(
-            pages.prepare_bulk_publication(
+            pages.prepare_bulk_publication_with_views(
                 page,
                 space_id(),
                 owner_record,
+                test_initial_install_view(owner_record, MappingViewState::Active),
                 owner_record.base,
                 provider_space,
                 provider_record,
+                test_initial_install_view(provider_record, MappingViewState::Active),
                 provider_record.base,
                 PageShareMode::ReadBorrowed,
+                bulk_binding(
+                    space_id(),
+                    owner_record,
+                    provider_space,
+                    provider_record,
+                    PageShareMode::ReadBorrowed,
+                ),
             ),
             Err(KernelStatus::OperationDenied)
         ));
+    }
+
+    #[test]
+    fn secret_bulk_publication_and_terminal_require_exact_single_page_transferred_binding() {
+        let (mut pages, resolved, owner_record) = installed_secret_bulk_page();
+        let page = resolved.resident_id();
+        let provider_space = AddressSpaceId::new(1, 1).unwrap();
+        let provider_record = bulk_record(secret_bulk_view(), 711, 9, 0x5000_0000, true);
+        let binding = bulk_binding(
+            space_id(),
+            owner_record,
+            provider_space,
+            provider_record,
+            PageShareMode::WriteTransferred,
+        );
+        let prepared = pages
+            .prepare_bulk_publication_with_views(
+                page,
+                space_id(),
+                owner_record,
+                test_initial_install_view(owner_record, MappingViewState::Active),
+                owner_record.base,
+                provider_space,
+                provider_record,
+                test_initial_install_view(provider_record, MappingViewState::Active),
+                provider_record.base,
+                PageShareMode::WriteTransferred,
+                binding,
+            )
+            .unwrap();
+        assert_eq!(pages.commit_bulk_publication(prepared), resolved);
+        let terminal = pages
+            .prepare_bulk_terminal_with_views(
+                page,
+                space_id(),
+                owner_record,
+                test_initial_install_view(owner_record, MappingViewState::Active),
+                owner_record.base,
+                provider_space,
+                provider_record,
+                test_initial_install_view(provider_record, MappingViewState::Active),
+                provider_record.base,
+                PageShareMode::WriteTransferred,
+                bulk_terminal_descriptor(0, BulkTerminalAction::RestoreOwner),
+                binding,
+            )
+            .unwrap();
+        assert_eq!(pages.commit_bulk_terminal(terminal), resolved);
+
+        let read_borrowed_provider = bulk_record(secret_bulk_view(), 712, 10, 0x5001_0000, false);
+        let read_borrowed_binding = bulk_binding(
+            space_id(),
+            owner_record,
+            provider_space,
+            read_borrowed_provider,
+            PageShareMode::ReadBorrowed,
+        );
+        assert!(matches!(
+            pages.prepare_bulk_publication_with_views(
+                page,
+                space_id(),
+                owner_record,
+                test_initial_install_view(owner_record, MappingViewState::Active),
+                owner_record.base,
+                provider_space,
+                read_borrowed_provider,
+                test_initial_install_view(read_borrowed_provider, MappingViewState::Active,),
+                0x5001_0000,
+                PageShareMode::ReadBorrowed,
+                read_borrowed_binding,
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+
+        let mut multi_owner = owner_record;
+        multi_owner.size = 2 * PAGE;
+        let mut multi_provider = provider_record;
+        multi_provider.id = MappingId::new(713).unwrap();
+        multi_provider.base = 0x5002_0000;
+        multi_provider.size = 2 * PAGE;
+        let multi_binding = BulkBufferBinding::from_mm_authority(
+            BootGenerationId::new(7).unwrap(),
+            20,
+            shared::kernel_abi::BulkBufferProfileKey::new(18).unwrap(),
+            security::Deadline::new(100, 7),
+            ObjectRef::new(HandleType::Process, 21, 1).unwrap(),
+            space_id(),
+            multi_owner,
+            0,
+            multi_owner.size,
+            ObjectRef::new(HandleType::Endpoint, 12, 1).unwrap(),
+            5,
+            crate::endpoint::EndpointPublication {
+                package_instance_id: [30, 0],
+                workspace_id: [owner_record.binding.workspace.raw(), 0],
+                interface_id: [0x4242, 0],
+                interface_revision: 1,
+                operation_set_id: 2,
+                invocation_policy_id: 3,
+            },
+            ObjectRef::new(HandleType::Process, 22, 1).unwrap(),
+            provider_space,
+            VirtualLayoutReservationId::new(0, 2).unwrap(),
+            multi_provider,
+            PageShareMode::WriteTransferred,
+        )
+        .unwrap();
+        assert!(matches!(
+            pages.prepare_bulk_publication_with_views(
+                page,
+                space_id(),
+                multi_owner,
+                test_initial_install_view(multi_owner, MappingViewState::Active),
+                multi_owner.base,
+                provider_space,
+                multi_provider,
+                test_initial_install_view(multi_provider, MappingViewState::Active),
+                multi_provider.base,
+                PageShareMode::WriteTransferred,
+                multi_binding,
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+
+        let prepared = pages
+            .prepare_bulk_publication_with_views(
+                page,
+                space_id(),
+                owner_record,
+                test_initial_install_view(owner_record, MappingViewState::Active),
+                owner_record.base,
+                provider_space,
+                provider_record,
+                test_initial_install_view(provider_record, MappingViewState::Active),
+                provider_record.base,
+                PageShareMode::WriteTransferred,
+                binding,
+            )
+            .unwrap();
+        pages.commit_bulk_publication(prepared);
+        assert!(matches!(
+            pages.prepare_bulk_terminal_with_views(
+                page,
+                space_id(),
+                owner_record,
+                test_initial_install_view(owner_record, MappingViewState::Active),
+                owner_record.base,
+                provider_space,
+                read_borrowed_provider,
+                test_initial_install_view(read_borrowed_provider, MappingViewState::Active),
+                read_borrowed_provider.base,
+                PageShareMode::ReadBorrowed,
+                bulk_terminal_descriptor(0, BulkTerminalAction::RestoreOwner),
+                read_borrowed_binding,
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert!(matches!(
+            pages.prepare_bulk_terminal_with_views(
+                page,
+                space_id(),
+                multi_owner,
+                test_initial_install_view(multi_owner, MappingViewState::Active),
+                multi_owner.base,
+                provider_space,
+                multi_provider,
+                test_initial_install_view(multi_provider, MappingViewState::Active),
+                multi_provider.base,
+                PageShareMode::WriteTransferred,
+                bulk_terminal_descriptor(0, BulkTerminalAction::RestoreOwner),
+                multi_binding,
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+        let terminal = pages
+            .prepare_bulk_terminal_with_views(
+                page,
+                space_id(),
+                owner_record,
+                test_initial_install_view(owner_record, MappingViewState::Active),
+                owner_record.base,
+                provider_space,
+                provider_record,
+                test_initial_install_view(provider_record, MappingViewState::Active),
+                provider_record.base,
+                PageShareMode::WriteTransferred,
+                bulk_terminal_descriptor(0, BulkTerminalAction::RestoreOwner),
+                binding,
+            )
+            .unwrap();
+        assert_eq!(pages.commit_bulk_terminal(terminal), resolved);
     }
 
     #[test]
@@ -9011,11 +12778,23 @@ mod tests {
             crate::lifecycle::MappingPopulation::FullyMapped,
         );
         let prepared = pages
-            .prepare_initial_install(resolved, space_id(), primary, primary.base)
+            .prepare_initial_install(
+                resolved,
+                space_id(),
+                primary,
+                test_initial_install_view(primary, MappingViewState::Active),
+                primary.base,
+            )
             .unwrap();
         pages.commit_fault_install(prepared);
         let prepared = pages
-            .prepare_initial_install(resolved, space_id(), alias, alias.base)
+            .prepare_initial_install(
+                resolved,
+                space_id(),
+                alias,
+                test_initial_install_view(alias, MappingViewState::Active),
+                alias.base,
+            )
             .unwrap();
         pages.commit_fault_install(prepared);
         let key = teardown_key(space_id());
@@ -9044,10 +12823,7 @@ mod tests {
         assert_eq!(attachments[0].unwrap().gva, primary.base);
         assert_eq!(attachments[1].unwrap().gva, alias.base);
         assert!(attachments[2].is_none());
-        let outcome = pages.commit_address_space_detach(prepared);
-        let ResidentDetachOutcome::RequiresScrub(detached) = outcome else {
-            panic!("same-AS aliases must collapse into one detached disposition");
-        };
+        let detached = pages.commit_address_space_detach(prepared).unwrap();
         assert_eq!(detached.page(), page);
         assert_eq!(detached.claims().share, PageShareMode::Private);
         assert_eq!(detached.detached_attachment_count(), 2);
@@ -9134,7 +12910,7 @@ mod tests {
     }
 
     #[test]
-    fn d130_read_borrowed_detach_retains_only_other_address_space_attachments() {
+    fn generic_detach_rejects_retained_shared_without_effect() {
         let mut pages: ResidentPageAuthority<1, 3> =
             ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
         let mut view = code_view();
@@ -9209,26 +12985,19 @@ mod tests {
         assert_eq!(fact.remaining_attachment_count(), 1);
         assert_eq!(fact.detached_attachments()[0], Some(owner_attachment));
         assert_eq!(fact.remaining_attachments()[0], Some(provider_attachment));
-        let outcome = pages.commit_address_space_detach(prepared);
-        let ResidentDetachOutcome::RetainedSharedCandidate(retained) = outcome else {
-            panic!("read-borrowed pages with remaining attachments must stay live");
-        };
-        assert_eq!(retained.claims().share, PageShareMode::ReadBorrowed);
-        assert_eq!(retained.detached_attachment_count(), 1);
-        assert_eq!(retained.remaining_attachment_count(), 1);
-        assert_eq!(retained.detached_attachments()[0], Some(owner_attachment));
         assert_eq!(
-            retained.remaining_attachments()[0],
-            Some(provider_attachment)
+            pages.commit_address_space_detach(prepared),
+            Err(KernelStatus::OperationDenied)
         );
-        assert!(matches!(
-            pages.prepare_release_at(
+        assert_eq!(pages.attachment_count(page), 2);
+        let owner_release = pages
+            .prepare_release_at(
                 page,
                 owner_request.address_space,
-                owner_request.fault_page_gva
-            ),
-            Err(KernelStatus::OperationDenied)
-        ));
+                owner_request.fault_page_gva,
+            )
+            .unwrap();
+        pages.commit_release(owner_release);
         let release = pages
             .prepare_release_at(
                 page,
@@ -9285,15 +13054,17 @@ mod tests {
         let prepared = pages.prepare_fault_install(&provider_request).unwrap();
         pages.commit_fault_install(prepared);
 
-        let owner_record = mapping_record(
+        let _owner_record = mapping_record(
             view,
             owner_request.mapping.raw(),
             owner_request.mapping_epoch,
             owner_request.fault_page_gva,
-            PAGE,
+            CODE_SIZE,
             owner_request.final_permissions,
             crate::lifecycle::MappingPopulation::FullyMapped,
         );
+        let mut owner_view = view;
+        owner_view.epoch = owner_request.mapping_epoch;
         let mut remaining = [None; 2];
         let mut remaining_count = 0usize;
         let observation = pages
@@ -9302,7 +13073,7 @@ mod tests {
                 ResidentReclaimSite {
                     page,
                     address_space: space_id(),
-                    record: owner_record,
+                    view: owner_view,
                     gva: owner_request.fault_page_gva,
                     perms: vm::PagePerms {
                         read: owner_request.final_permissions.read,
@@ -9391,20 +13162,34 @@ mod tests {
             )
             .unwrap();
         let prepared = pages
-            .prepare_initial_install(resolved, space_id(), record, record.base)
+            .prepare_initial_install(
+                resolved,
+                space_id(),
+                record,
+                {
+                    let mut view =
+                        KernelMappingView::from_initial_record(record, MappingViewState::Active);
+                    view.epoch = 1;
+                    view
+                },
+                record.base,
+            )
             .unwrap();
         pages.commit_fault_install(prepared);
         let page = resolved.resident_id();
 
-        let mut wrong_epoch = record;
-        wrong_epoch.generation += 1;
+        let mut wrong_mapping = record;
+        wrong_mapping.binding.object_page_base += 1;
+        let mut wrong_mapping_view =
+            KernelMappingView::from_initial_record(wrong_mapping, MappingViewState::Active);
+        wrong_mapping_view.epoch = 1;
         assert_eq!(
             pages.inspect_reclaim_site(
                 &reclaim_seed(space_id()),
                 ResidentReclaimSite {
                     page,
                     address_space: space_id(),
-                    record: wrong_epoch,
+                    view: wrong_mapping_view,
                     gva: record.base,
                     perms: vm::PagePerms {
                         read: record.read,
@@ -9419,13 +13204,16 @@ mod tests {
 
         let mut wrong_charge = record;
         wrong_charge.charge_owner.workspace = WorkspaceId::new(99).unwrap();
+        let mut wrong_charge_view =
+            KernelMappingView::from_initial_record(wrong_charge, MappingViewState::Active);
+        wrong_charge_view.epoch = 1;
         assert_eq!(
             pages.inspect_reclaim_site(
                 &reclaim_seed(space_id()),
                 ResidentReclaimSite {
                     page,
                     address_space: space_id(),
-                    record: wrong_charge,
+                    view: wrong_charge_view,
                     gva: record.base,
                     perms: vm::PagePerms {
                         read: record.read,
@@ -9434,6 +13222,34 @@ mod tests {
                     },
                 },
                 &mut |_| Ok(()),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    #[test]
+    fn resident_attachment_operations_reject_reserved_views() {
+        let mut owner_view = stack_view();
+        owner_view.state = MappingViewState::Reserved;
+        owner_view.epoch = 104;
+        let mut provider_view = stack_view();
+        provider_view.mapping = MappingId::new(701).unwrap();
+        provider_view.state = MappingViewState::Reserved;
+        provider_view.epoch = 109;
+        let owner_record = bulk_record(owner_view, 700, 4, STACK_BASE, true);
+        let provider_record = bulk_record(provider_view, 701, 9, 0x5000_0000, false);
+
+        assert_eq!(
+            bulk_resident_attachments(
+                space_id(),
+                owner_record,
+                owner_view,
+                STACK_BASE,
+                AddressSpaceId::new(1, 1).unwrap(),
+                provider_record,
+                provider_view,
+                0x5000_0000,
+                PageShareMode::ReadBorrowed,
             ),
             Err(KernelStatus::OperationDenied)
         );
@@ -9474,7 +13290,13 @@ mod tests {
             )
             .unwrap();
         let prepared = stack_pages
-            .prepare_initial_install(stack_resolved, space_id(), stack_record, stack_record.base)
+            .prepare_initial_install(
+                stack_resolved,
+                space_id(),
+                stack_record,
+                test_initial_install_view(stack_record, MappingViewState::Active),
+                stack_record.base,
+            )
             .unwrap();
         stack_pages.commit_fault_install(prepared);
         let stack_page = stack_resolved.resident_id();
@@ -9490,7 +13312,14 @@ mod tests {
                 ResidentReclaimSite {
                     page: stack_page,
                     address_space: space_id(),
-                    record: stack_record,
+                    view: {
+                        let mut view = KernelMappingView::from_initial_record(
+                            stack_record,
+                            MappingViewState::Active,
+                        );
+                        view.epoch = 1;
+                        view
+                    },
                     gva: stack_record.base,
                     perms: vm::PagePerms {
                         read: stack_record.read,
@@ -9534,7 +13363,13 @@ mod tests {
             )
             .unwrap();
         let prepared = code_pages
-            .prepare_initial_install(code_resolved, space_id(), code_record, code_record.base)
+            .prepare_initial_install(
+                code_resolved,
+                space_id(),
+                code_record,
+                test_initial_install_view(code_record, MappingViewState::Active),
+                code_record.base,
+            )
             .unwrap();
         code_pages.commit_fault_install(prepared);
         let code_page = code_resolved.resident_id();
@@ -9550,7 +13385,14 @@ mod tests {
                 ResidentReclaimSite {
                     page: code_page,
                     address_space: space_id(),
-                    record: code_record,
+                    view: {
+                        let mut view = KernelMappingView::from_initial_record(
+                            code_record,
+                            MappingViewState::Active,
+                        );
+                        view.epoch = 1;
+                        view
+                    },
                     gva: code_record.base,
                     perms: vm::PagePerms {
                         read: code_record.read,
@@ -9609,11 +13451,23 @@ mod tests {
             crate::lifecycle::MappingPopulation::FullyMapped,
         );
         let prepared = pages
-            .prepare_initial_install(resolved, space_id(), primary, primary.base)
+            .prepare_initial_install(
+                resolved,
+                space_id(),
+                primary,
+                test_initial_install_view(primary, MappingViewState::Active),
+                primary.base,
+            )
             .unwrap();
         pages.commit_fault_install(prepared);
         let prepared = pages
-            .prepare_initial_install(resolved, space_id(), alias, alias.base)
+            .prepare_initial_install(
+                resolved,
+                space_id(),
+                alias,
+                test_initial_install_view(alias, MappingViewState::Active),
+                alias.base,
+            )
             .unwrap();
         pages.commit_fault_install(prepared);
 
@@ -9634,7 +13488,10 @@ mod tests {
                 page,
                 address_space: space_id(),
                 mapping: primary.id,
-                mapping_epoch: primary.generation,
+                mapping_epoch: primary
+                    .generation
+                    .checked_add(100)
+                    .expect("test mapping epoch must remain non-zero"),
                 gva: primary.base,
                 charge_owner: primary.charge_owner,
             })
@@ -9645,7 +13502,10 @@ mod tests {
                 page,
                 address_space: space_id(),
                 mapping: alias.id,
-                mapping_epoch: alias.generation,
+                mapping_epoch: alias
+                    .generation
+                    .checked_add(100)
+                    .expect("test mapping epoch must remain non-zero"),
                 gva: alias.base,
                 charge_owner: alias.charge_owner,
             })
@@ -9697,11 +13557,23 @@ mod tests {
             crate::lifecycle::MappingPopulation::FullyMapped,
         );
         let prepared = pages
-            .prepare_initial_install(resolved, space_id(), primary, primary.base)
+            .prepare_initial_install(
+                resolved,
+                space_id(),
+                primary,
+                test_initial_install_view(primary, MappingViewState::Active),
+                primary.base,
+            )
             .unwrap();
         pages.commit_fault_install(prepared);
         let prepared = pages
-            .prepare_initial_install(resolved, space_id(), alias, alias.base)
+            .prepare_initial_install(
+                resolved,
+                space_id(),
+                alias,
+                test_initial_install_view(alias, MappingViewState::Active),
+                alias.base,
+            )
             .unwrap();
         pages.commit_fault_install(prepared);
 
@@ -9794,7 +13666,13 @@ mod tests {
             },
         );
         let prepared = pages
-            .prepare_initial_install(first_resolved, space_id(), first_record, first_record.base)
+            .prepare_initial_install(
+                first_resolved,
+                space_id(),
+                first_record,
+                test_initial_install_view(first_record, MappingViewState::Active),
+                first_record.base,
+            )
             .unwrap();
         pages.commit_fault_install(prepared);
         let prepared = pages
@@ -9802,6 +13680,7 @@ mod tests {
                 second_resolved,
                 space_id(),
                 second_record,
+                test_initial_install_view(second_record, MappingViewState::Active),
                 second_record.base,
             )
             .unwrap();
@@ -9816,11 +13695,7 @@ mod tests {
             .prepare_reclaim_target_detach(&seed, first_page)
             .unwrap();
         assert_eq!(fact.page(), first_page);
-        let ResidentDetachOutcome::RequiresScrub(detached) =
-            pages.commit_address_space_detach(prepared)
-        else {
-            panic!("zero-reference page must detach into scrub state");
-        };
+        let detached = pages.commit_address_space_detach(prepared).unwrap();
         assert_eq!(detached.page(), first_page);
         assert_eq!(
             pages
@@ -9910,6 +13785,7 @@ mod tests {
                 target_resolved,
                 space_id(),
                 target_record,
+                test_initial_install_view(target_record, MappingViewState::Active),
                 target_record.base,
             )
             .unwrap();
@@ -9920,6 +13796,7 @@ mod tests {
                 foreign_resolved,
                 foreign_space,
                 foreign_record,
+                test_initial_install_view(foreign_record, MappingViewState::Active),
                 foreign_record.base,
             )
             .unwrap();
@@ -10012,6 +13889,7 @@ mod tests {
                 target_resolved,
                 space_id(),
                 target_record,
+                test_initial_install_view(target_record, MappingViewState::Active),
                 target_record.base,
             )
             .unwrap();
@@ -10022,6 +13900,7 @@ mod tests {
                 foreign_resolved,
                 foreign_space,
                 foreign_record,
+                test_initial_install_view(foreign_record, MappingViewState::Active),
                 foreign_record.base,
             )
             .unwrap();
@@ -10050,7 +13929,10 @@ mod tests {
         let owner_attachment = ResidentAttachment {
             address_space: space_id(),
             mapping: owner_record.id,
-            mapping_epoch: owner_record.generation,
+            mapping_epoch: owner_record
+                .generation
+                .checked_add(100)
+                .expect("test mapping epoch must remain non-zero"),
             gva: owner_record.base,
             charge_owner: owner_record.charge_owner,
         };
@@ -10074,7 +13956,7 @@ mod tests {
                     content_operation,
                     content_digest,
                     seal_epoch,
-                    install_prepared,
+                    mutation,
                     dma_pin_prepared,
                     dma_pin,
                     bulk_custody,
@@ -10091,7 +13973,7 @@ mod tests {
                     content_operation,
                     content_digest,
                     seal_epoch,
-                    install_prepared,
+                    mutation,
                     dma_pin_prepared,
                     dma_pin,
                     bulk_custody,
@@ -10160,7 +14042,7 @@ mod tests {
                     content_operation,
                     content_digest,
                     seal_epoch,
-                    install_prepared,
+                    mutation,
                     dma_pin_prepared,
                     dma_pin,
                     bulk_custody,
@@ -10177,7 +14059,7 @@ mod tests {
                     content_operation,
                     content_digest,
                     seal_epoch,
-                    install_prepared,
+                    mutation,
                     dma_pin_prepared,
                     dma_pin,
                     bulk_custody,
@@ -10228,7 +14110,13 @@ mod tests {
             },
         );
         let prepared = install_pages
-            .prepare_initial_install(resolved, space_id(), record, record.base)
+            .prepare_initial_install(
+                resolved,
+                space_id(),
+                record,
+                test_initial_install_view(record, MappingViewState::Active),
+                record.base,
+            )
             .unwrap();
         assert!(matches!(
             install_pages
@@ -10282,15 +14170,24 @@ mod tests {
         let provider_space = AddressSpaceId::new(1, 1).unwrap();
         let provider_record = bulk_record(stack_view(), 741, 9, 0x5000_0000, false);
         let prepared = bulk_pages
-            .prepare_bulk_publication(
+            .prepare_bulk_publication_with_views(
                 bulk_resolved.resident_id(),
                 space_id(),
                 owner_record,
+                test_initial_install_view(owner_record, MappingViewState::Active),
                 owner_record.base,
                 provider_space,
                 provider_record,
+                test_initial_install_view(provider_record, MappingViewState::Active),
                 provider_record.base,
                 PageShareMode::ReadBorrowed,
+                bulk_binding(
+                    space_id(),
+                    owner_record,
+                    provider_space,
+                    provider_record,
+                    PageShareMode::ReadBorrowed,
+                ),
             )
             .unwrap();
         bulk_pages.commit_bulk_publication(prepared);
@@ -10301,6 +14198,92 @@ mod tests {
             ),
             Err(KernelStatus::OperationDenied)
         ));
+    }
+
+    #[test]
+    fn d130_resident_marker_conflicts_with_install_dma_and_bulk_in_both_orders() {
+        let (mut pages, resolved, owner_record) = installed_private_bulk_page();
+        let page = resolved.resident_id();
+        let key = teardown_key(space_id());
+        let alias = bulk_record(stack_view(), 742, 10, STACK_BASE + 2 * PAGE, true);
+
+        let install = pages
+            .prepare_initial_install(
+                resolved,
+                space_id(),
+                alias,
+                test_initial_install_view(alias, MappingViewState::Active),
+                alias.base,
+            )
+            .unwrap();
+        assert_eq!(
+            pages.preflight_d130_reservation(key),
+            Err(KernelStatus::WouldBlock)
+        );
+        pages.abort_fault_install(install);
+
+        let identity = pages.preflight_d130_reservation(key).unwrap();
+        let reservation = pages.commit_d130_reservation(key, identity, [0x5a; 32]);
+        assert_eq!(pages.authorize_install(page), Err(KernelStatus::WouldBlock));
+        assert_eq!(
+            pages
+                .prepare_initial_install(
+                    resolved,
+                    space_id(),
+                    alias,
+                    test_initial_install_view(alias, MappingViewState::Active),
+                    alias.base,
+                )
+                .err(),
+            Some(KernelStatus::WouldBlock)
+        );
+        let pin = DmaPinId {
+            slot: 0,
+            generation: 1,
+        };
+        assert_eq!(
+            pages
+                .prepare_dma_pin(
+                    pin,
+                    owner_record.binding.object,
+                    owner_record.binding.object_page_base,
+                    owner_record.binding.workspace,
+                    owner_record.binding.security_scope,
+                    owner_record.binding.security_class,
+                    owner_record.binding.share,
+                    &[resolved],
+                )
+                .err(),
+            Some(KernelStatus::WouldBlock)
+        );
+        let provider_space = AddressSpaceId::new(1, 1).unwrap();
+        let provider_record = bulk_record(stack_view(), 743, 11, 0x5000_0000, false);
+        assert_eq!(
+            pages
+                .prepare_bulk_publication_with_views(
+                    page,
+                    space_id(),
+                    owner_record,
+                    test_initial_install_view(owner_record, MappingViewState::Active),
+                    owner_record.base,
+                    provider_space,
+                    provider_record,
+                    test_initial_install_view(provider_record, MappingViewState::Active),
+                    provider_record.base,
+                    PageShareMode::ReadBorrowed,
+                    bulk_binding(
+                        space_id(),
+                        owner_record,
+                        provider_space,
+                        provider_record,
+                        PageShareMode::ReadBorrowed,
+                    ),
+                )
+                .err(),
+            Some(KernelStatus::WouldBlock)
+        );
+        pages.abort_d130_reservation(reservation);
+        assert!(pages.authorize_install(page).is_ok());
     }
 
     #[test]
@@ -10395,11 +14378,23 @@ mod tests {
             crate::lifecycle::MappingPopulation::FullyMapped,
         );
         let prepared = pages
-            .prepare_initial_install(resolved, space_id(), first, first.base)
+            .prepare_initial_install(
+                resolved,
+                space_id(),
+                first,
+                test_initial_install_view(first, MappingViewState::Active),
+                first.base,
+            )
             .unwrap();
         pages.commit_fault_install(prepared);
         let prepared = pages
-            .prepare_initial_install(resolved, space_id(), second, second.base)
+            .prepare_initial_install(
+                resolved,
+                space_id(),
+                second,
+                test_initial_install_view(second, MappingViewState::Active),
+                second.base,
+            )
             .unwrap();
         pages.commit_fault_install(prepared);
         let (mut prepared, _) = pages
@@ -11287,30 +15282,27 @@ mod tests {
         let mut authority = registered();
         bind(&mut authority, thread_key());
         let handle = dispatched_code(&mut authority, thread_key()).reply;
-        // revoke 竞争：Install 后到者失败，记录不被覆盖。
-        authority
-            .revoke_view(space_id(), MappingId::new(100).unwrap())
-            .unwrap();
+        // A pending fault pins the exact view until its one-shot reply is consumed.
+        assert_eq!(
+            dynamic_revoke(&mut authority, code_view_with_epoch(1)),
+            Err(KernelStatus::WouldBlock)
+        );
         assert_eq!(
             authority.reply_fault(handle, install_code(1)),
-            Err(KernelStatus::OperationDenied)
+            Ok(FaultReplyOutcome::Installed)
         );
-        // 撤销+重装同一 mapping/range（epoch 前进）：旧 mapping epoch 的
-        // reply 一律 stale。
-        authority.install_view(space_id(), code_view()).unwrap();
-        assert_eq!(
-            authority.reply_fault(handle, install_code(1)),
-            Err(KernelStatus::StaleHandle)
-        );
-        // 记录始终保留，可由内核回收。
         assert_eq!(
             authority.fault_state(thread_key()),
-            Ok(FaultWaitPhase::Pending)
+            Ok(FaultWaitPhase::Terminal(FaultReplyOutcome::Installed))
         );
         assert_eq!(
-            authority.reclaim_fault(handle),
-            Ok(FaultReplyOutcome::Cancelled)
+            authority.release_thread(thread_key()),
+            Ok(Some(FaultReplyOutcome::Installed))
         );
+        // Revoke + reinstall of the same record advances the AS-local epoch.
+        dynamic_revoke(&mut authority, code_view_with_epoch(1)).unwrap();
+        let installed = dynamic_install(&mut authority, code_view()).unwrap();
+        assert_eq!(installed.epoch, 3);
     }
 
     #[test]
@@ -11481,12 +15473,13 @@ mod tests {
             Err(KernelStatus::StaleHandle)
         );
         // D90 后旧 Thread generation 不能重绑；production Thread slot 推进
-        // generation 后才可绑定，fault generation 继续前进而不重放。
+        // generation 后，fault 槽接受不低于下界的实际新代际，fault generation
+        // 继续前进而不重放。
         assert_eq!(
             authority.bind_thread(thread_key(), process_ref(), epoch(), space_id(), origin()),
             Err(KernelStatus::StaleHandle)
         );
-        let next_thread = ThreadKey::new(thread_key().slot, 2).unwrap();
+        let next_thread = ThreadKey::new(thread_key().slot, 3).unwrap();
         bind(&mut authority, next_thread);
         let context = dispatched_code(&mut authority, next_thread);
         assert_eq!(context.fault.generation, 2);

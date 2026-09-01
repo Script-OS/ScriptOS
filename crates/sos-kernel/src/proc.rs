@@ -16,7 +16,10 @@ use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 
 use security::{Deadline, Rights};
-use shared::kernel_abi::{CapInvokeRequest, ExecutionClass, HandleType, InvokeMode, KernelStatus};
+use shared::kernel_abi::{
+    CapInvokeRequest, ExecutionClass, HandleType, InvokeMode, KernelStatus,
+    MmInitializationFailureStage,
+};
 use sos_kernel::buffer::{snapshot_control_buffer, ControlBufferSnapshotSource};
 use sos_kernel::capability::ObjectRef;
 use sos_kernel::endpoint::EndpointAuthority;
@@ -26,7 +29,8 @@ use sos_kernel::ipc_core::{
 use sos_kernel::lifecycle::{
     CurrentExecutionProjection, CurrentHartExecutionProjection, CurrentUserAccess,
     CurrentUserRangePermit, ExecutionSubject, InitialThreadPublication, PermitIssuer,
-    ProcessHandleTableAccess, ProcessPublication, ProcessPublicationAccess, StartFact,
+    PreparedProcessThreadFreeze, ProcessHandleTableAccess, ProcessPublication,
+    ProcessPublicationAccess, PublicationThreadFreezeState, StartFact,
 };
 use sos_kernel::{
     boot_generation_ledger::BootGenerationLedger,
@@ -636,7 +640,7 @@ impl ControlBufferSnapshotSource for ProductionControlSnapshotSource<'_> {
         {
             return Err(KernelStatus::OperationDenied);
         }
-        crate::uaccess::copy_from_current_user(permit, output)
+        sos_kernel::uaccess::copy_from_current_user(permit, output)
     }
 }
 
@@ -697,8 +701,8 @@ impl ReceiveEnvelopeSink for ProductionReceiveEnvelopeSink<'_> {
 
         // revision=0 is the invalid publication marker. A body fault therefore cannot leave a
         // decoder-acceptable envelope while the queue head and reserved handles remain pending.
-        crate::uaccess::copy_to_current_user_part(&permit, 0, &[0; 4])?;
-        crate::uaccess::copy_to_current_user_part(&permit, 4, &encoded[4..])?;
+        sos_kernel::uaccess::copy_to_current_user_part(&permit, 0, &[0; 4])?;
+        sos_kernel::uaccess::copy_to_current_user_part(&permit, 4, &encoded[4..])?;
         self.permit = Some(permit);
         Ok(())
     }
@@ -708,7 +712,7 @@ impl ReceiveEnvelopeSink for ProductionReceiveEnvelopeSink<'_> {
             .permit
             .take()
             .expect("Receive publish requires one prepared current-user range");
-        crate::uaccess::copy_to_current_user_part(&permit, 0, &revision).expect(
+        sos_kernel::uaccess::copy_to_current_user_part(&permit, 0, &revision).expect(
             "resident current-user Receive marker cannot fault after kernel delivery commit",
         );
     }
@@ -730,7 +734,7 @@ pub fn snapshot_current_control_buffer(
     // SAFETY: formal trap execution is the unique single-hart runtime gate. These projections are
     // exact disjoint fields; the immutable lifecycle borrow remains live through uaccess, while
     // only the independent ObjectAuthority and caller table are mutated.
-    let lifecycle = unsafe { &*ProductionRuntimeAuthority::lifecycle_ptr(runtime) };
+    let lifecycle = unsafe { &mut *ProductionRuntimeAuthority::lifecycle_ptr(runtime) };
     let ledger = unsafe { &*ProductionRuntimeAuthority::boot_generation_ptr(runtime) };
     let _fact = active_runtime_caller(lifecycle, ledger, caller)?;
     let table =
@@ -753,7 +757,7 @@ pub fn describe_current_boot_context(
     let runtime = production_runtime_authority_ptr();
     // SAFETY: formal trap execution is the unique single-hart runtime gate; both projections are
     // immutable and the caller table cannot mutate during this synchronous observation.
-    let lifecycle = unsafe { &*ProductionRuntimeAuthority::lifecycle_ptr(runtime) };
+    let lifecycle = unsafe { &mut *ProductionRuntimeAuthority::lifecycle_ptr(runtime) };
     let ledger = unsafe { &*ProductionRuntimeAuthority::boot_generation_ptr(runtime) };
     let _fact = active_runtime_caller(lifecycle, ledger, caller)?;
     let table = unsafe { &*core::ptr::addr_of!((*production_process_ptr(process_slot)).handles) };
@@ -957,6 +961,105 @@ pub fn dispatch_current_boot_memory_handoff(
     boot.dispatch_import_window_describe(generation, fact, table, request, now)
 }
 
+/// Production BootRoot D90 caller. The Process object is derived from the current production
+/// slot; the composite rejects ordinary ScriptOsNative callers and performs the generation-aware
+/// ledger/lifecycle transaction before any generic exit dispatcher can mutate state.
+pub(crate) fn classify_current_system_root(process_slot: usize) -> Result<bool, KernelStatus> {
+    if process_abi(process_slot) != ProcessAbi::ScriptOsNative {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let process = process_object_ref(process_slot).ok_or(KernelStatus::InvalidHandle)?;
+    let runtime = production_runtime_authority_ptr();
+    // SAFETY: the current trap owns the single-hart runtime gate; classification is read-only.
+    unsafe { ProductionRuntimeAuthority::classify_current_system_root(runtime, process) }
+}
+
+pub(crate) fn terminate_current_system_root(
+    process_slot: usize,
+    exit: sos_kernel::lifecycle::ExitOperationId,
+    cause: sos_kernel::lifecycle::TerminationCause,
+    actor: sos_kernel::lifecycle::TerminationActor,
+    status: u64,
+) -> Result<
+    (
+        sos_kernel::lifecycle::TerminationFact,
+        WakeBatch<MAX_THREADS>,
+    ),
+    KernelStatus,
+> {
+    if process_abi(process_slot) != ProcessAbi::ScriptOsNative {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let process = process_object_ref(process_slot).ok_or(KernelStatus::InvalidHandle)?;
+    let runtime = production_runtime_authority_ptr();
+    // SAFETY: the current trap owns the single-hart runtime gate and passes the exact current
+    // Process object; the composite performs all further identity checks before mutation.
+    unsafe {
+        ProductionRuntimeAuthority::terminate_current_system_root(
+            runtime, process, exit, cause, actor, status,
+        )
+    }
+}
+
+/// Production BootRoot ReadyFailed caller. The composite derives PM versus ordinary routing;
+/// SYSTEM MM's nonterminal diagnostic form uses the separate wrapper below.
+pub(crate) fn terminate_current_system_root_ready_failed(
+    process_slot: usize,
+    exit: sos_kernel::lifecycle::ExitOperationId,
+    status: u32,
+    failure_digest: [u8; 32],
+) -> Result<
+    (
+        sos_kernel::lifecycle::TerminationFact,
+        WakeBatch<MAX_THREADS>,
+    ),
+    KernelStatus,
+> {
+    if process_abi(process_slot) != ProcessAbi::ScriptOsNative {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let process = process_object_ref(process_slot).ok_or(KernelStatus::InvalidHandle)?;
+    let runtime = production_runtime_authority_ptr();
+    // SAFETY: same gate and exact current Process derivation as the D90 caller above.
+    unsafe {
+        ProductionRuntimeAuthority::terminate_current_system_root_ready_failed(
+            runtime,
+            process,
+            exit,
+            status,
+            failure_digest,
+        )
+    }
+}
+
+pub(crate) fn record_current_mm_initialization_failure(
+    process_slot: usize,
+    stage: MmInitializationFailureStage,
+    status: u32,
+    failure_digest: [u8; 32],
+) -> Result<(), KernelStatus> {
+    if process_abi(process_slot) != ProcessAbi::ScriptOsNative {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let process = process_object_ref(process_slot).ok_or(KernelStatus::InvalidHandle)?;
+    let runtime = production_runtime_authority_ptr();
+    // SAFETY: the current trap owns the single-hart runtime gate; the wrapper derives MM's
+    // handoff object and clock epoch from kernel-owned lifecycle/ledger state.
+    let boot = unsafe { &mut *ProductionRuntimeAuthority::boot_ptr(runtime) };
+    let lifecycle = unsafe { &*ProductionRuntimeAuthority::lifecycle_ptr(runtime) };
+    let ledger = unsafe { &mut *ProductionRuntimeAuthority::boot_generation_ptr(runtime) };
+    let status = KernelStatus::from_raw(status as u64).ok_or(KernelStatus::InvalidDescriptor)?;
+    boot.record_production_mm_initialization_failure(
+        ledger,
+        lifecycle,
+        process,
+        stage,
+        status,
+        failure_digest,
+    )
+    .map(|_| ())
+}
+
 /// The only production `CurrentExecution::BootRootReady` route.
 ///
 /// The current Live StartFact is obtained first; all authority/table fields are then projected as
@@ -970,17 +1073,19 @@ pub(crate) fn dispatch_current_boot_root_ready(
     // SAFETY: formal trap execution owns the unique single-hart gate. Every projection is an
     // exact disjoint aggregate field; the immutable caller fact is established before entering
     // the composite.
-    let lifecycle = unsafe { &*ProductionRuntimeAuthority::lifecycle_ptr(runtime) };
+    let lifecycle = unsafe { &mut *ProductionRuntimeAuthority::lifecycle_ptr(runtime) };
     let ledger = unsafe { &mut *ProductionRuntimeAuthority::boot_generation_ptr(runtime) };
     let fact = active_runtime_caller(lifecycle, &*ledger, caller)?;
-    let boot = unsafe { &*ProductionRuntimeAuthority::boot_ptr(runtime) };
-    let memory_control = unsafe { &*ProductionRuntimeAuthority::memory_control_ptr(runtime) };
+    let boot = unsafe { &mut *ProductionRuntimeAuthority::boot_ptr(runtime) };
+    let resident = unsafe { &mut *ProductionRuntimeAuthority::resident_ptr(runtime) };
+    let memory_control = unsafe { &mut *ProductionRuntimeAuthority::memory_control_ptr(runtime) };
     let waits = unsafe { &mut *ProductionRuntimeAuthority::waits_ptr(runtime) };
     let table = unsafe { &*core::ptr::addr_of!((*production_process_ptr(process_slot)).handles) };
     sos_kernel::dispatch_production_boot_root_ready(
         boot,
         ledger,
         lifecycle,
+        resident,
         memory_control,
         waits,
         fact,
@@ -1433,26 +1538,373 @@ impl ProcessPublicationAccess for ProductionProcessPublication {
         }
     }
 
-    fn freeze_process_threads(&mut self, process: ObjectRef) {
+    fn preflight_freeze_process_threads_exact<const COUNT: usize>(
+        &self,
+        process: ObjectRef,
+        threads: &[ThreadKey],
+    ) -> Result<PreparedProcessThreadFreeze<COUNT>, KernelStatus> {
         let process_slot = process.slot as usize;
-        if process_slot >= MAX_PROCS {
-            return;
+        if process.kind != HandleType::Process
+            || process.generation == 0
+            || process_slot >= MAX_PROCS
+            || threads.is_empty()
+        {
+            return Err(KernelStatus::InvalidHandle);
         }
-        // SAFETY：单 hart trap 临界区；D90 freeze 与 authority 同一 gate。
         unsafe {
-            let threads = &mut *THREADS.0.get();
-            for t in threads.iter_mut() {
-                if t.process != process_slot {
+            let process_record = &*production_process_ptr(process_slot);
+            if process_record.generation != process.generation
+                || process_record.state != ProcessState::Live
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let publication_threads = &*THREADS.0.get();
+            let mut prepared = PreparedProcessThreadFreeze::empty(process, false);
+            for key in threads.iter().copied() {
+                let Some(thread) = publication_threads.get(key.slot as usize) else {
+                    return Err(KernelStatus::InvalidHandle);
+                };
+                if key.generation == 0
+                    || thread.generation != key.generation
+                    || thread.process != process_slot
+                    || thread.execution_class != ExecutionClass::NativeRv64Integer
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                let state = match thread.state {
+                    ThreadState::Ready => PublicationThreadFreezeState::Ready,
+                    ThreadState::Running => PublicationThreadFreezeState::Running,
+                    ThreadState::WaitingWaitCore => PublicationThreadFreezeState::Waiting,
+                    _ => return Err(KernelStatus::WrongState),
+                };
+                prepared.push(key, state, None)?;
+            }
+            for (slot, thread) in publication_threads.iter().enumerate() {
+                if thread.process != process_slot {
                     continue;
                 }
-                match t.state {
-                    // 已退出/已冻结的槽不动；StartFailed 的 Reserved Thread
-                    // 从未发布到 scheduler，保持占用到 finalize 即可。
-                    ThreadState::Ready | ThreadState::Running | ThreadState::WaitingWaitCore => {
-                        t.state = ThreadState::FrozenForProcessExit;
-                    }
-                    _ => {}
+                if matches!(
+                    thread.state,
+                    ThreadState::Reserved
+                        | ThreadState::FrozenForProcessExit
+                        | ThreadState::WaitingLegacyIpc
+                ) {
+                    return Err(KernelStatus::StalePermit);
                 }
+                if !matches!(
+                    thread.state,
+                    ThreadState::Ready | ThreadState::Running | ThreadState::WaitingWaitCore
+                ) {
+                    continue;
+                }
+                if thread.execution_class != ExecutionClass::NativeRv64Integer {
+                    return Err(KernelStatus::StalePermit);
+                }
+                let key = ThreadKey::new(slot as u32, thread.generation)
+                    .ok_or(KernelStatus::StalePermit)?;
+                if !threads.contains(&key) {
+                    return Err(KernelStatus::StalePermit);
+                }
+            }
+            Ok(prepared)
+        }
+    }
+
+    unsafe fn preflight_freeze_process_threads_exact_into<const COUNT: usize>(
+        &self,
+        process: ObjectRef,
+        threads: &[ThreadKey],
+        output: *mut PreparedProcessThreadFreeze<COUNT>,
+    ) -> Result<(), KernelStatus> {
+        let process_slot = process.slot as usize;
+        if process.kind != HandleType::Process
+            || process.generation == 0
+            || process_slot >= MAX_PROCS
+            || threads.is_empty()
+        {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        let process_record = &*production_process_ptr(process_slot);
+        if process_record.generation != process.generation
+            || process_record.state != ProcessState::Live
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        core::ptr::write(output, PreparedProcessThreadFreeze::empty(process, false));
+        let prepared = &mut *output;
+        let publication_threads = &*THREADS.0.get();
+        for key in threads.iter().copied() {
+            let Some(thread) = publication_threads.get(key.slot as usize) else {
+                return Err(KernelStatus::InvalidHandle);
+            };
+            if key.generation == 0
+                || thread.generation != key.generation
+                || thread.process != process_slot
+                || thread.execution_class != ExecutionClass::NativeRv64Integer
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let state = match thread.state {
+                ThreadState::Ready => PublicationThreadFreezeState::Ready,
+                ThreadState::Running => PublicationThreadFreezeState::Running,
+                ThreadState::WaitingWaitCore => PublicationThreadFreezeState::Waiting,
+                _ => return Err(KernelStatus::WrongState),
+            };
+            prepared.push(key, state, None)?;
+        }
+        for (slot, thread) in publication_threads.iter().enumerate() {
+            if thread.process != process_slot {
+                continue;
+            }
+            if matches!(
+                thread.state,
+                ThreadState::Reserved
+                    | ThreadState::FrozenForProcessExit
+                    | ThreadState::WaitingLegacyIpc
+            ) {
+                return Err(KernelStatus::StalePermit);
+            }
+            if !matches!(
+                thread.state,
+                ThreadState::Ready | ThreadState::Running | ThreadState::WaitingWaitCore
+            ) {
+                continue;
+            }
+            if thread.execution_class != ExecutionClass::NativeRv64Integer {
+                return Err(KernelStatus::StalePermit);
+            }
+            let key =
+                ThreadKey::new(slot as u32, thread.generation).ok_or(KernelStatus::StalePermit)?;
+            if !threads.contains(&key) {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        Ok(())
+    }
+
+    fn observe_frozen_process_threads_exact<const COUNT: usize>(
+        &self,
+        process: ObjectRef,
+        threads: &[ThreadKey],
+    ) -> Result<PreparedProcessThreadFreeze<COUNT>, KernelStatus> {
+        let process_slot = process.slot as usize;
+        if process.kind != HandleType::Process
+            || process.generation == 0
+            || process_slot >= MAX_PROCS
+            || threads.is_empty()
+        {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        unsafe {
+            let process_record = &*production_process_ptr(process_slot);
+            if process_record.generation != process.generation
+                || process_record.state != ProcessState::Live
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let publication_threads = &*THREADS.0.get();
+            let mut prepared = PreparedProcessThreadFreeze::empty(process, true);
+            for key in threads.iter().copied() {
+                let Some(thread) = publication_threads.get(key.slot as usize) else {
+                    return Err(KernelStatus::InvalidHandle);
+                };
+                if key.generation == 0
+                    || thread.generation != key.generation
+                    || thread.process != process_slot
+                    || thread.execution_class != ExecutionClass::NativeRv64Integer
+                    || thread.state != ThreadState::FrozenForProcessExit
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                prepared.push(key, PublicationThreadFreezeState::Frozen, None)?;
+            }
+            for (slot, thread) in publication_threads.iter().enumerate() {
+                if thread.process != process_slot {
+                    continue;
+                }
+                if matches!(
+                    thread.state,
+                    ThreadState::Reserved
+                        | ThreadState::Ready
+                        | ThreadState::Running
+                        | ThreadState::WaitingLegacyIpc
+                        | ThreadState::WaitingWaitCore
+                ) {
+                    return Err(KernelStatus::StalePermit);
+                }
+                if thread.state == ThreadState::FrozenForProcessExit {
+                    let key = ThreadKey::new(slot as u32, thread.generation)
+                        .ok_or(KernelStatus::StalePermit)?;
+                    if !threads.contains(&key) {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                }
+            }
+            Ok(prepared)
+        }
+    }
+
+    unsafe fn observe_frozen_process_threads_exact_into<const COUNT: usize>(
+        &self,
+        process: ObjectRef,
+        threads: &[ThreadKey],
+        output: *mut PreparedProcessThreadFreeze<COUNT>,
+    ) -> Result<(), KernelStatus> {
+        let process_slot = process.slot as usize;
+        if process.kind != HandleType::Process
+            || process.generation == 0
+            || process_slot >= MAX_PROCS
+            || threads.is_empty()
+        {
+            return Err(KernelStatus::InvalidHandle);
+        }
+        let process_record = &*production_process_ptr(process_slot);
+        if process_record.generation != process.generation
+            || process_record.state != ProcessState::Live
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        core::ptr::write(output, PreparedProcessThreadFreeze::empty(process, true));
+        let prepared = &mut *output;
+        let publication_threads = &*THREADS.0.get();
+        for key in threads.iter().copied() {
+            let Some(thread) = publication_threads.get(key.slot as usize) else {
+                return Err(KernelStatus::InvalidHandle);
+            };
+            if key.generation == 0
+                || thread.generation != key.generation
+                || thread.process != process_slot
+                || thread.execution_class != ExecutionClass::NativeRv64Integer
+                || thread.state != ThreadState::FrozenForProcessExit
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            prepared.push(key, PublicationThreadFreezeState::Frozen, None)?;
+        }
+        for (slot, thread) in publication_threads.iter().enumerate() {
+            if thread.process != process_slot {
+                continue;
+            }
+            if matches!(
+                thread.state,
+                ThreadState::Reserved
+                    | ThreadState::Ready
+                    | ThreadState::Running
+                    | ThreadState::WaitingLegacyIpc
+                    | ThreadState::WaitingWaitCore
+            ) {
+                return Err(KernelStatus::StalePermit);
+            }
+            if thread.state == ThreadState::FrozenForProcessExit {
+                let key = ThreadKey::new(slot as u32, thread.generation)
+                    .ok_or(KernelStatus::StalePermit)?;
+                if !threads.contains(&key) {
+                    return Err(KernelStatus::StalePermit);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn revalidate_process_threads_exact<const COUNT: usize>(
+        &self,
+        prepared: &PreparedProcessThreadFreeze<COUNT>,
+    ) -> Result<(), KernelStatus> {
+        let process = prepared.process();
+        let process_slot = process.slot as usize;
+        if process_slot >= MAX_PROCS {
+            return Err(KernelStatus::StalePermit);
+        }
+        unsafe {
+            let process_record = &*production_process_ptr(process_slot);
+            if process_record.generation != process.generation
+                || process_record.state != ProcessState::Live
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let publication_threads = &*THREADS.0.get();
+            for saved in prepared.entries() {
+                let Some(thread) = publication_threads.get(saved.thread().slot as usize) else {
+                    return Err(KernelStatus::StalePermit);
+                };
+                let state = match thread.state {
+                    ThreadState::Ready => PublicationThreadFreezeState::Ready,
+                    ThreadState::Running => PublicationThreadFreezeState::Running,
+                    ThreadState::WaitingWaitCore => PublicationThreadFreezeState::Waiting,
+                    ThreadState::FrozenForProcessExit => PublicationThreadFreezeState::Frozen,
+                    _ => return Err(KernelStatus::StalePermit),
+                };
+                if thread.generation != saved.thread().generation
+                    || thread.process != process_slot
+                    || thread.execution_class != ExecutionClass::NativeRv64Integer
+                    || state != saved.state()
+                    || saved.wait().is_some()
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+            }
+            for (slot, thread) in publication_threads.iter().enumerate() {
+                if thread.process != process_slot {
+                    continue;
+                }
+                let active = matches!(
+                    thread.state,
+                    ThreadState::Ready
+                        | ThreadState::Running
+                        | ThreadState::WaitingWaitCore
+                        | ThreadState::FrozenForProcessExit
+                );
+                if !active {
+                    if matches!(
+                        thread.state,
+                        ThreadState::Reserved | ThreadState::WaitingLegacyIpc
+                    ) {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    continue;
+                }
+                if thread.execution_class != ExecutionClass::NativeRv64Integer {
+                    return Err(KernelStatus::StalePermit);
+                }
+                let key = ThreadKey::new(slot as u32, thread.generation)
+                    .ok_or(KernelStatus::StalePermit)?;
+                if !prepared.contains_thread(key)
+                    || (prepared.is_replay() && thread.state != ThreadState::FrozenForProcessExit)
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn commit_freeze_process_threads_exact<const COUNT: usize>(
+        &mut self,
+        prepared: PreparedProcessThreadFreeze<COUNT>,
+    ) {
+        assert!(!prepared.is_replay());
+        let process_slot = prepared.process().slot as usize;
+        unsafe {
+            let publication_threads = &mut *THREADS.0.get();
+            for saved in prepared.entries() {
+                let thread = &mut publication_threads[saved.thread().slot as usize];
+                assert_eq!(thread.generation, saved.thread().generation);
+                assert_eq!(thread.process, process_slot);
+                assert_eq!(thread.execution_class, ExecutionClass::NativeRv64Integer);
+                assert_eq!(saved.wait(), None);
+                assert_eq!(
+                    thread.state,
+                    match saved.state() {
+                        PublicationThreadFreezeState::Ready => ThreadState::Ready,
+                        PublicationThreadFreezeState::Running => ThreadState::Running,
+                        PublicationThreadFreezeState::Waiting => ThreadState::WaitingWaitCore,
+                        PublicationThreadFreezeState::Frozen => ThreadState::FrozenForProcessExit,
+                    }
+                );
+            }
+            for saved in prepared.entries() {
+                let thread = &mut publication_threads[saved.thread().slot as usize];
+                thread.state = ThreadState::FrozenForProcessExit;
             }
         }
     }

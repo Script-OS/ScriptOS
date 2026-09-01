@@ -388,6 +388,7 @@ name = "scriptos-system-services"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "entropy-core",
  "layout-core",
  "runtime-native",
  "shared",

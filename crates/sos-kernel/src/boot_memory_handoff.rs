@@ -680,6 +680,32 @@ impl BootMemoryHandoffAuthority {
         ))
     }
 
+    pub(crate) fn preflight_unpublished_return(
+        &self,
+        object: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        let object_generation = match self.slot {
+            HandoffSlot::Minted {
+                object_generation, ..
+            }
+            | HandoffSlot::Prepared {
+                object_generation, ..
+            } => object_generation,
+            HandoffSlot::Armed { .. }
+            | HandoffSlot::Committed { .. }
+            | HandoffSlot::Vacant { .. }
+            | HandoffSlot::Retired => return Err(KernelStatus::WrongState),
+        };
+        if !matches_object(object, object_generation) {
+            return Err(if object.kind == HandleType::BootMemoryHandoff {
+                KernelStatus::StaleHandle
+            } else {
+                KernelStatus::WrongHandleType
+            });
+        }
+        Ok(())
+    }
+
     fn release_exact(&mut self, object: ObjectRef) {
         let object_generation = match self.slot {
             HandoffSlot::Minted {
@@ -818,7 +844,10 @@ pub(crate) struct BootObjectRouter<'a, O> {
     handoff: &'a mut BootMemoryHandoffAuthority,
     memory_control: Option<&'a mut MemoryControlAuthority>,
     machine_facets: &'a mut BootMachineFacetAuthority,
-    devices: &'a mut dyn ObjectAccess,
+    /// Boot construction has an explicit Device facet.  The published runtime router has none:
+    /// Device then falls back to the enclosing production object authority rather than touching a
+    /// generation owner whose DMA/MMIO lifecycle is already closed.
+    devices: Option<&'a mut dyn ObjectAccess>,
 }
 
 impl<'a, O> BootObjectRouter<'a, O> {
@@ -833,7 +862,7 @@ impl<'a, O> BootObjectRouter<'a, O> {
             handoff,
             memory_control: None,
             machine_facets,
-            devices,
+            devices: Some(devices),
         }
     }
 
@@ -842,7 +871,7 @@ impl<'a, O> BootObjectRouter<'a, O> {
         handoff: &'a mut BootMemoryHandoffAuthority,
         memory_control: &'a mut MemoryControlAuthority,
         machine_facets: &'a mut BootMachineFacetAuthority,
-        devices: &'a mut dyn ObjectAccess,
+        devices: Option<&'a mut dyn ObjectAccess>,
     ) -> Self {
         Self {
             objects,
@@ -850,6 +879,51 @@ impl<'a, O> BootObjectRouter<'a, O> {
             memory_control: Some(memory_control),
             machine_facets,
             devices,
+        }
+    }
+
+    /// Published final release has no generation-local Device facet.  This constructor keeps
+    /// that absence explicit; Device is handled by `objects` through the fallback below.
+    pub(crate) fn new_runtime_with_memory_control(
+        objects: &'a mut O,
+        handoff: &'a mut BootMemoryHandoffAuthority,
+        memory_control: &'a mut MemoryControlAuthority,
+        machine_facets: &'a mut BootMachineFacetAuthority,
+    ) -> Self {
+        Self::new_with_memory_control(objects, handoff, memory_control, machine_facets, None)
+    }
+
+    /// Typed final-release preflight for the boot-owned object kinds.  Committed handoff is the
+    /// only releasable handoff observation; MemoryControl deliberately has no R1 retirement
+    /// path, so Active/Revoking (and all non-terminal construction phases) fail closed.
+    pub(crate) fn preflight_published_final_release(
+        &self,
+        object: ObjectRef,
+    ) -> Result<(), KernelStatus>
+    where
+        O: ObjectAccess,
+    {
+        match object.kind {
+            HandleType::BootMemoryHandoff => self.handoff.committed_fact(object).map(|_| ()),
+            HandleType::MemoryControl => {
+                let control = self
+                    .memory_control
+                    .as_ref()
+                    .ok_or(KernelStatus::WrongHandleType)?;
+                if control.is_retired_exact(object) {
+                    Ok(())
+                } else {
+                    Err(KernelStatus::WrongState)
+                }
+            }
+            HandleType::Clock | HandleType::HiveBaseGateway => {
+                self.machine_facets.current_revocation(object).map(|_| ())
+            }
+            HandleType::Device => match self.devices.as_ref() {
+                Some(devices) => devices.current_revocation(object).map(|_| ()),
+                None => self.objects.current_revocation(object).map(|_| ()),
+            },
+            _ => self.objects.current_revocation(object).map(|_| ()),
         }
     }
 }
@@ -866,7 +940,10 @@ impl<O: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O> {
             HandleType::HiveBaseGateway | HandleType::Clock => {
                 self.machine_facets.current_revocation(object)
             }
-            HandleType::Device => self.devices.current_revocation(object),
+            HandleType::Device => match self.devices.as_ref() {
+                Some(devices) => devices.current_revocation(object),
+                None => self.objects.current_revocation(object),
+            },
             _ => self.objects.current_revocation(object),
         }
     }
@@ -902,7 +979,10 @@ impl<O: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O> {
                 .ok_or(KernelStatus::WrongHandleType)?
                 .retain(object),
             HandleType::HiveBaseGateway | HandleType::Clock => self.machine_facets.retain(object),
-            HandleType::Device => self.devices.retain(object),
+            HandleType::Device => match self.devices.as_mut() {
+                Some(devices) => devices.retain(object),
+                None => self.objects.retain(object),
+            },
             _ => self.objects.retain(object),
         }
     }
@@ -920,7 +1000,10 @@ impl<O: ObjectAccess> ObjectAccess for BootObjectRouter<'_, O> {
                 }
             }
             HandleType::HiveBaseGateway | HandleType::Clock => self.machine_facets.release(object),
-            HandleType::Device => self.devices.release(object),
+            HandleType::Device => match self.devices.as_mut() {
+                Some(devices) => devices.release(object),
+                None => self.objects.release(object),
+            },
             _ => self.objects.release(object),
         }
     }
@@ -1037,6 +1120,10 @@ mod tests {
         assert_eq!(authority.phase(), BootMemoryHandoffPhase::Prepared);
         authority.commit_arm(plan, start_fact(37));
         assert_eq!(authority.phase(), BootMemoryHandoffPhase::Armed);
+        assert_eq!(
+            authority.preflight_unpublished_return(object),
+            Err(KernelStatus::WrongState)
+        );
         assert_eq!(authority.verify_armed(object, start_fact(37)), Ok(()));
         assert_eq!(
             authority.verify_armed(object, start_fact(38)),

@@ -1,8 +1,9 @@
 /* ScriptOS formal SoS kernel: ET_DYN, zero-based, position-independent bootstrap image.
  *
- * The offline Native ELF builder is the only consumer of this ELF. It rejects runtime
- * relocations and emits page-complete KernelImageBytes plus KernelBootstrapPlan; HiveBase never
- * parses this file. The bootstrap stack and page-table arena are separate plan mappings.
+ * The offline Native ELF builder is the only consumer of this ELF. It admits only the sealed
+ * R_RISCV_RELATIVE table consumed by the position-independent entry before Rust; HiveBase never
+ * parses or applies this file. The bootstrap stack and page-table arena are separate plan
+ * mappings.
  */
 OUTPUT_ARCH(riscv)
 ENTRY(_start)
@@ -15,9 +16,14 @@ SECTIONS
     . = 0;
 
     .text : ALIGN(4K) {
+        HIDDEN(__formal_text_start = .);
+        HIDDEN(__formal_image_start = .);
         KEEP(*(.text.formal_entry))
+        KEEP(*(.text.formal_trap))
         *(.text .text.*)
+        HIDDEN(__formal_text_end = .);
     }
+    HIDDEN(__formal_text_bytes = ABSOLUTE(SIZEOF(.text)));
 
     . = ALIGN(4K);
     .dynsym : { *(.dynsym) }
@@ -25,16 +31,29 @@ SECTIONS
     .hash : { *(.hash) }
     .dynamic : { *(.dynamic) }
     .dynstr : { *(.dynstr) }
-    .rela.dyn : { *(.rela.dyn) }
+    .rela.dyn : {
+        HIDDEN(__formal_rela_dyn_start = .);
+        *(.rela.dyn)
+        HIDDEN(__formal_rela_dyn_end = .);
+    }
     .rodata : {
         *(.srodata .srodata.*)
         *(.rodata .rodata.*)
     }
 
     . = ALIGN(4K);
+    .got : {
+        HIDDEN(__formal_got_start = .);
+        *(.got .got.*)
+        HIDDEN(__formal_got_end = .);
+    }
+
+    . = ALIGN(4K);
     .data : {
+        HIDDEN(__formal_data_start = .);
         *(.sdata .sdata.*)
         *(.data .data.*)
+        HIDDEN(__formal_data_end = .);
     }
 
     . = ALIGN(4K);
@@ -42,10 +61,9 @@ SECTIONS
         *(.sbss .sbss.*)
         *(.bss .bss.*)
         *(COMMON)
+        . = ALIGN(4K);
+        HIDDEN(__formal_image_end = .);
     }
-
-    . = ALIGN(4K);
-    __formal_image_end = .;
 
     /DISCARD/ : {
         *(.eh_frame)

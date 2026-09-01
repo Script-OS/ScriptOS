@@ -788,6 +788,18 @@ impl ProductionEntropyCore {
             State::ReseedRequired
         })
     }
+    /// Record a canonical negative source reply while the provider remains
+    /// available. This is not a source-health or provider-lifecycle failure,
+    /// so accepted seed material and an instantiated DRBG remain intact.
+    pub fn mark_source_unavailable(&mut self) -> Result<(), CoreError> {
+        if self.exhausted {
+            return Err(CoreError::CounterExhausted);
+        }
+        if self.state == State::Unseeded {
+            self.transition(State::DegradedNoEntropy)?;
+        }
+        Ok(())
+    }
     fn fill_hash(&self, c: &FillContext, seq: u64) -> [u8; 32] {
         let mut h = Sha256::new();
         h.update(FILL);
@@ -1211,6 +1223,135 @@ mod tests {
         assert!(e
             .ingest_batch(ClockObservation { epoch: 1, ticks: 4 }, 1, 4, &a)
             .is_err());
+    }
+
+    #[test]
+    fn source_unavailable_is_degraded_and_idempotent() {
+        let mut e = ProductionEntropyCore::production(1, 2, 1).unwrap_or_else(|_| unreachable!());
+        let before_health = e.source_health();
+        assert!(e.mark_source_unavailable().is_ok());
+        let degraded = e.snapshot();
+        assert_eq!(degraded.state, State::DegradedNoEntropy);
+        assert_eq!(degraded.state_sequence, 2);
+        assert_eq!(e.source_health(), before_health);
+        assert!(e.pending.is_none());
+        assert!(e.drbg.is_none());
+
+        assert!(e.mark_source_unavailable().is_ok());
+        assert!(e.snapshot() == degraded);
+        assert_eq!(e.source_health(), before_health);
+    }
+
+    #[test]
+    fn source_unavailable_preserves_pending_pair() {
+        let mut e = ProductionEntropyCore::production(1, 2, 1).unwrap_or_else(|_| unreachable!());
+        let a = batch(58);
+        let b = batch(59);
+        assert!(e
+            .ingest_batch(ClockObservation { epoch: 1, ticks: 1 }, 1, 1, &a)
+            .is_ok());
+        let health = e.source_health();
+        let pending = e
+            .pending
+            .as_ref()
+            .map(|pending| (pending.epoch, pending.sequence, pending.digest));
+
+        assert!(e.mark_source_unavailable().is_ok());
+        assert_eq!(e.source_health(), health);
+        assert_eq!(
+            e.pending
+                .as_ref()
+                .map(|pending| (pending.epoch, pending.sequence, pending.digest)),
+            pending
+        );
+        assert!(e
+            .ingest_batch(ClockObservation { epoch: 1, ticks: 2 }, 1, 2, &b)
+            .is_ok());
+        assert_eq!(e.snapshot().state, State::CryptoReady);
+        assert_eq!(e.snapshot().entropy_epoch, 1);
+    }
+
+    #[test]
+    fn source_unavailable_preserves_ready_drbg_and_counters() {
+        let mut e = ProductionEntropyCore::production(1, 2, 1).unwrap_or_else(|_| unreachable!());
+        let a = batch(60);
+        let b = batch(61);
+        assert!(e
+            .ingest_batch(ClockObservation { epoch: 1, ticks: 1 }, 1, 1, &a)
+            .is_ok());
+        assert!(e
+            .ingest_batch(ClockObservation { epoch: 1, ticks: 2 }, 1, 2, &b)
+            .is_ok());
+        let mut first = [0; 8];
+        assert!(e
+            .generate(
+                &ctx(Quality::Cryptographic),
+                ClockObservation { epoch: 1, ticks: 3 },
+                &mut first
+            )
+            .is_ok());
+        let before = e.snapshot();
+        let health = e.source_health();
+        let generated_calls = e.generated_calls;
+        let generated_bytes = e.generated_bytes;
+
+        assert!(e.mark_source_unavailable().is_ok());
+        assert!(e.snapshot() == before);
+        assert_eq!(e.source_health(), health);
+        assert_eq!(e.generated_calls, generated_calls);
+        assert_eq!(e.generated_bytes, generated_bytes);
+        assert!(e.drbg.is_some());
+
+        let mut second = [0; 8];
+        let receipt = e.generate(
+            &ctx(Quality::Cryptographic),
+            ClockObservation { epoch: 1, ticks: 4 },
+            &mut second,
+        );
+        assert!(receipt.is_ok());
+        assert_eq!(e.snapshot().output_sequence, before.output_sequence + 1);
+        assert_ne!(first, second);
+
+        assert!(matches!(
+            e.generate(
+                &ctx(Quality::Cryptographic),
+                ClockObservation {
+                    epoch: 1,
+                    ticks: 2 + MAX_AGE_TICKS
+                },
+                &mut second
+            ),
+            Err(CoreError::ReseedRequired)
+        ));
+        let reseed_required = e.snapshot();
+        assert_eq!(reseed_required.state, State::ReseedRequired);
+        assert!(e.mark_source_unavailable().is_ok());
+        assert!(e.snapshot() == reseed_required);
+        assert!(e.drbg.is_some());
+    }
+
+    #[test]
+    fn source_unavailable_differs_from_provider_loss_and_fails_when_exhausted() {
+        let mut e = ProductionEntropyCore::production(1, 2, 1).unwrap_or_else(|_| unreachable!());
+        let a = batch(62);
+        assert!(e
+            .ingest_batch(ClockObservation { epoch: 1, ticks: 1 }, 1, 1, &a)
+            .is_ok());
+        assert!(e.mark_source_unavailable().is_ok());
+        assert!(e.pending.is_some());
+        assert_ne!(e.source_health().status, SourceStatus::ProviderLost);
+
+        assert!(e.mark_provider_lost().is_ok());
+        assert!(e.pending.is_none());
+        assert_eq!(e.source_health().status, SourceStatus::ProviderLost);
+
+        let state = e.snapshot();
+        e.exhausted = true;
+        assert!(matches!(
+            e.mark_source_unavailable(),
+            Err(CoreError::CounterExhausted)
+        ));
+        assert!(e.snapshot() == state);
     }
 
     #[test]

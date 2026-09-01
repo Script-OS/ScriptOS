@@ -14,33 +14,37 @@ use crate::capability::{
     preflight_publish_result_attachments, preflight_release_request_attachments,
     preflight_result_attachment_delivery, prepare_request_attachments,
     prepare_request_attachments_same, prepare_result_attachments,
-    preview_request_attachment_delivery, read_invocation_descriptor, release_request_attachments,
-    release_result_attachments, Capability, HandleTable, ObjectAccess, ObjectRef,
+    preview_request_attachment_delivery, preview_result_attachment_delivery,
+    read_invocation_descriptor, release_request_attachments, release_result_attachments,
+    Capability, HandleTable, HandleTableSnapshotId, ObjectAccess, ObjectRef,
     PreparedRequestAttachmentRelease, TransferRequest,
 };
 use crate::endpoint::{
-    EndpointArena, EndpointAuthority, EndpointPublication, PublicationPermitArena,
+    EndpointArena, EndpointAuthority, EndpointPublication, EndpointRoute, PreparedEndpointEnqueue,
+    PreparedEndpointReceive, PreparedProviderClosingBatch, PublicationPermitArena,
     PublicationPermitId, ENDPOINT_INVOKE, ENDPOINT_RECEIVE, ENDPOINT_REQUEST_AVAILABLE,
     ENDPOINT_SEND,
 };
 use crate::invocation::{
-    CallContext, CallId, InvocationArena, InvocationAuditBinding, InvocationAuthority,
-    InvocationBinding, InvocationBudgetSet, InvocationChargeDomain, InvocationGrantDigest,
-    InvocationPolicyAuthorization, InvocationPolicyDecision, InvocationRequest, InvocationResult,
-    PolicySetDigest, PreparedInvocationTerminal, INVOCATION_CANCEL, INVOCATION_TAKE_RESULT,
-    INVOCATION_TERMINAL, INVOCATION_WAIT,
+    BulkTerminalDisposition, CallContext, CallId, InvocationArena, InvocationAuditBinding,
+    InvocationAuthority, InvocationBinding, InvocationBudgetSet, InvocationChargeDomain,
+    InvocationGrantDigest, InvocationPolicyAuthorization, InvocationPolicyDecision,
+    InvocationRequest, InvocationResult, PolicySetDigest, PreparedInvocationDelivery,
+    PreparedInvocationTerminal, PreparedInvocationTerminalReadiness, INVOCATION_CANCEL,
+    INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL, INVOCATION_WAIT,
 };
 use crate::lifecycle::CallerIdentityAccess;
 use crate::reply::{ReplyArena, REPLY_DELEGATE, REPLY_USE};
 use crate::wait::{
-    CancelCause, ThreadKey, WaitCommit, WaitCore, WaitId, WaitObjectAccess, WaitSpec, WaitStart,
-    WakeBatch,
+    CancelCause, PreparedReadinessBatch, ThreadKey, WaitCommit, WaitCore, WaitId, WaitObjectAccess,
+    WaitSpec, WaitStart, WakeBatch,
 };
 use security::{Deadline, GrantBounds, GrantCeiling, GrantUseError, RevocationStamp, Rights};
 pub use shared::invocation_policy::InvocationCallKind;
 use shared::kernel_abi::{
-    CapInvokeRequest, HandleType, InvokeMode, KernelStatus, RawHandle, TrapResultWords,
-    WaitControlRequest, MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
+    CapInvokeRequest, HandleType, InvocationResultEnvelope, InvokeMode, KernelStatus, RawHandle,
+    TrapResultWords, WaitControlRequest, INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
+    MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
 };
 
 /// immutable operation-set registry 的内核侧查询 facet。实现只能查询 publication 已
@@ -76,7 +80,7 @@ fn invocation_grant_digest<const HANDLES: usize>(
     delegation_proof: Option<Capability>,
 ) -> Result<InvocationGrantDigest, KernelStatus> {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"ScriptOS InvocationGrant v1\0");
+    hasher.update(b"ScriptOS InvocationGrant v2\0");
     hash_capability_grant(&mut hasher, endpoint);
     hasher.update(&endpoint_epoch.to_le_bytes());
     hasher.update(&endpoint_revocation.authority.to_le_bytes());
@@ -110,6 +114,7 @@ fn invocation_grant_digest<const HANDLES: usize>(
     hasher.update(&policy.per_origin_outstanding_limit.to_le_bytes());
     hash_invocation_budget(&mut hasher, policy.per_origin_budget_limit);
     hasher.update(&[policy.maximum_delegation_depth]);
+    hasher.update(&[policy.bulk_terminal_disposition as u8]);
     hasher.update(&policy_set_digest.bytes());
 
     if descriptor == RawHandle::INVALID {
@@ -202,6 +207,7 @@ pub(crate) struct PreparedCallerInvocation {
     call: CallId,
     deadline: Deadline,
     invocation_revocation: RevocationStamp,
+    bulk_terminal_disposition: BulkTerminalDisposition,
     mode: InvokeMode,
     now: Deadline,
     attachment_count: usize,
@@ -224,6 +230,10 @@ impl PreparedCallerInvocation {
 
     pub(crate) const fn endpoint_epoch(&self) -> u64 {
         self.endpoint_epoch
+    }
+
+    pub(crate) const fn bulk_terminal_disposition(&self) -> BulkTerminalDisposition {
+        self.bulk_terminal_disposition
     }
 
     pub(crate) const fn publication(&self) -> EndpointPublication {
@@ -270,6 +280,7 @@ impl PreparedCallerInvocation {
         endpoint_epoch: u64,
         publication: EndpointPublication,
         provider: ObjectRef,
+        bulk_terminal_disposition: BulkTerminalDisposition,
         facts: &[(ObjectRef, shared::kernel_abi::TransferMode, Rights)],
         deadline: Deadline,
         now: Deadline,
@@ -292,12 +303,84 @@ impl PreparedCallerInvocation {
             },
             deadline,
             invocation_revocation: RevocationStamp::new(1, 1),
+            bulk_terminal_disposition,
             mode: InvokeMode::Start,
             now,
             attachment_count: facts.len(),
             attachments,
         }
     }
+}
+
+/// Direct, zero-attachment InvokeStart prepared through the existing caller-invocation and
+/// endpoint-enqueue mechanisms. Same-process routing carries no peer snapshot because there is
+/// only one HandleTable authority; a distinct peer is bound to its exact table digest. The core
+/// cannot derive Process ownership from a bare table: production's single `live_tables_mut` outer
+/// gate binds that exact peer table to `route.provider`.
+#[must_use = "a prepared InvokeStart must be committed or explicitly aborted"]
+pub(crate) struct PreparedInvokeStart<const THREADS: usize> {
+    caller: PreparedCallerInvocation,
+    endpoint_enqueue: PreparedEndpointEnqueue<THREADS>,
+    endpoint_handle: RawHandle,
+    endpoint_capability: Capability,
+    endpoint_revocation: RevocationStamp,
+    route: EndpointRoute,
+    caller_table_snapshot: HandleTableSnapshotId,
+    distinct_peer_table_snapshot: Option<HandleTableSnapshotId>,
+    request: InvocationRequest,
+    context: CallContext,
+}
+
+impl<const THREADS: usize> PreparedInvokeStart<THREADS> {
+    pub(crate) const fn invocation(&self) -> ObjectRef {
+        self.caller.invocation()
+    }
+
+    pub(crate) const fn call(&self) -> CallId {
+        self.caller.call()
+    }
+
+    pub(crate) const fn wait_preview(&self) -> &PreparedReadinessBatch<THREADS, 1> {
+        self.endpoint_enqueue.wait_preview()
+    }
+}
+
+/// Authority-bound one-shot TakeResult proof for the formal preview/copyout path. The encoded
+/// envelope is authority-free and may be copied before commit; dropping the token consumes no
+/// result state and does not publish any reserved result attachments.
+#[must_use = "a prepared TakeResult must be committed or explicitly aborted"]
+pub(crate) struct PreparedTakeResult {
+    invocation_handle: RawHandle,
+    capability: Capability,
+    caller_table_snapshot: HandleTableSnapshotId,
+    invocation_revocation: RevocationStamp,
+    now: Deadline,
+    result: InvocationResult,
+    delivery_status: KernelStatus,
+    attachments: [RawHandle; MAX_HANDLE_ATTACHMENTS as usize],
+    encoded: [u8; INVOCATION_RESULT_ENVELOPE_MAX_BYTES],
+    encoded_len: usize,
+}
+
+impl PreparedTakeResult {
+    pub(crate) fn encoded(&self) -> &[u8] {
+        &self.encoded[..self.encoded_len]
+    }
+}
+
+/// Exact Invocation-handle close proof. `observer_count` is local to the current HandleTable. The
+/// active-formal outer policy closes the world to Invocation attachment transfer/cross-table
+/// migration; under that policy, the last current-table observer is admitted only while Pending or
+/// after the terminal result has already been taken. This token never consumes a result.
+#[must_use = "a prepared Invocation close must be committed or explicitly aborted"]
+pub(crate) struct PreparedInvocationClose {
+    invocation_handle: RawHandle,
+    capability: Capability,
+    caller_table_snapshot: HandleTableSnapshotId,
+    observer_count: usize,
+    pending: bool,
+    terminal_result: Option<InvocationResult>,
+    result_available: bool,
 }
 
 /// Send 入队成功只表示事件进入有界 FIFO，不表示 provider 已 Receive。
@@ -404,6 +487,67 @@ pub enum ReceiveResult<const THREADS: usize> {
         status: KernelStatus,
         wakes: WakeBatch<THREADS>,
     },
+}
+
+/// Classification visible before a bounded Receive commits any kernel state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PreparedBoundedReceiveOutcome {
+    Delivered {
+        invocation: ObjectRef,
+        envelope_bytes: usize,
+    },
+    WouldBlock,
+}
+
+/// One move-only Receive transaction: a contiguous terminal FIFO prefix and at most one live
+/// Pending head, together with their single joint readiness publication. `PREFIX` bounds the
+/// selected queue entries; `EVENTS` bounds newly-won terminal sources plus the endpoint source.
+#[must_use = "a bounded Receive must be committed or explicitly aborted"]
+pub(crate) struct PreparedBoundedReceive<
+    const PREFIX: usize,
+    const EVENTS: usize,
+    const THREADS: usize,
+> {
+    endpoint_handle: RawHandle,
+    endpoint_capability: Capability,
+    provider_table_snapshot: HandleTableSnapshotId,
+    now: Deadline,
+    reply_revocation: RevocationStamp,
+    endpoint: PreparedEndpointReceive<PREFIX>,
+    terminals: [Option<PreparedInvocationTerminal>; PREFIX],
+    terminal_count: usize,
+    cleanup: [Option<ObjectRef>; PREFIX],
+    cleanup_count: usize,
+    completed: [Option<ObjectRef>; PREFIX],
+    completed_count: usize,
+    delivery: Option<PreparedInvocationDelivery>,
+    encoded: [u8; shared::kernel_abi::RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES],
+    envelope_bytes: usize,
+    readiness: PreparedReadinessBatch<THREADS, EVENTS>,
+}
+
+impl<const PREFIX: usize, const EVENTS: usize, const THREADS: usize>
+    PreparedBoundedReceive<PREFIX, EVENTS, THREADS>
+{
+    pub(crate) fn outcome(&self) -> PreparedBoundedReceiveOutcome {
+        match self.delivery.as_ref() {
+            Some(delivery) => PreparedBoundedReceiveOutcome::Delivered {
+                invocation: delivery.object(),
+                envelope_bytes: self.envelope_bytes,
+            },
+            None => PreparedBoundedReceiveOutcome::WouldBlock,
+        }
+    }
+
+    pub(crate) fn encoded_envelope(&self) -> Option<&[u8]> {
+        self.delivery
+            .as_ref()
+            .map(|_| &self.encoded[..self.envelope_bytes])
+    }
+
+    pub(crate) const fn wait_preview(&self) -> &PreparedReadinessBatch<THREADS, EVENTS> {
+        &self.readiness
+    }
 }
 
 fn received_caller_identity(
@@ -561,21 +705,28 @@ pub struct ReplyRequest {
 /// Authenticated, effect-free Reply terminal decision plus any invisible result attachment
 /// staging. `commit_reply_preterminal` closes the request BorrowScope and publishes/aborts result
 /// staging; `commit_reply_terminal` alone may expose the Invocation terminal fact and consume the
-/// one-shot ReplyHandle. A bulk MM outer gate inserts mapping return between prepare and those two
+/// one-shot ReplyHandle. A bulk MM outer gate inserts mapping terminal cleanup between prepare and those two
 /// commit halves.
 #[must_use = "a prepared Reply attempt must be aborted or committed inside one IPC authority gate"]
-pub(crate) struct PreparedReplyAttempt {
+pub(crate) struct PreparedReplyAttempt<const THREADS: usize> {
     reply_handle: RawHandle,
+    reply_capability: Capability,
     reply_object: ObjectRef,
+    reply_revocation: RevocationStamp,
+    provider: ObjectRef,
     invocation: ObjectRef,
+    now: Deadline,
+    provider_table_snapshot: HandleTableSnapshotId,
+    caller_table_snapshot: HandleTableSnapshotId,
     invocation_status: KernelStatus,
     terminal: Option<PreparedInvocationTerminal>,
+    terminal_readiness: Option<PreparedInvocationTerminalReadiness<THREADS>>,
     request_release: Option<PreparedRequestAttachmentRelease>,
     result_publish_count: usize,
     preterminal_committed: bool,
 }
 
-impl PreparedReplyAttempt {
+impl<const THREADS: usize> PreparedReplyAttempt<THREADS> {
     pub(crate) const fn invocation(&self) -> ObjectRef {
         self.invocation
     }
@@ -583,38 +734,73 @@ impl PreparedReplyAttempt {
     pub(crate) const fn terminal_won(&self) -> bool {
         self.terminal.is_some()
     }
+
+    pub(crate) fn terminal_cause(&self) -> Option<crate::invocation::InvocationTerminalCause> {
+        self.terminal.as_ref().map(|terminal| terminal.cause())
+    }
+
+    pub(crate) fn terminal_wait_preview(&self) -> Option<&PreparedReadinessBatch<THREADS, 1>> {
+        self.terminal_readiness
+            .as_ref()
+            .map(PreparedInvocationTerminalReadiness::wait_preview)
+    }
+}
+
+fn readiness_preview_matches<const THREADS: usize>(
+    expected: &PreparedReadinessBatch<THREADS, 1>,
+    actual: &PreparedReadinessBatch<THREADS, 1>,
+) -> bool {
+    expected.wakes() == actual.wakes() && expected.entries().eq(actual.entries())
 }
 
 /// Split caller-authorized Cancel. It has no result staging or one-shot Reply object, but request
 /// BorrowScope cleanup must still be delayed until the lifecycle/MM outer gate has restored a bulk
 /// Buffer mapping.
 #[must_use = "a prepared Cancel must commit inside one IPC authority gate"]
-pub(crate) struct PreparedCancelAttempt {
+pub(crate) struct PreparedCancelAttempt<const THREADS: usize> {
     invocation: ObjectRef,
     terminal: PreparedInvocationTerminal,
+    terminal_readiness: PreparedInvocationTerminalReadiness<THREADS>,
     request_release: Option<PreparedRequestAttachmentRelease>,
     preterminal_committed: bool,
 }
 
-impl PreparedCancelAttempt {
+impl<const THREADS: usize> PreparedCancelAttempt<THREADS> {
     pub(crate) const fn invocation(&self) -> ObjectRef {
         self.invocation
+    }
+
+    pub(crate) const fn terminal_cause(&self) -> crate::invocation::InvocationTerminalCause {
+        self.terminal.cause()
+    }
+
+    pub(crate) fn wait_preview(&self) -> &PreparedReadinessBatch<THREADS, 1> {
+        self.terminal_readiness.wait_preview()
     }
 }
 
 /// Kernel-timer-selected, exact due Invocation. It is structurally identical to Cancel after
 /// authorization, but its terminal result is derived solely from the Invocation deadline.
 #[must_use = "a prepared deadline terminal must commit inside one IPC authority gate"]
-pub(crate) struct PreparedExpireAttempt {
+pub(crate) struct PreparedExpireAttempt<const THREADS: usize> {
     invocation: ObjectRef,
     terminal: PreparedInvocationTerminal,
+    terminal_readiness: PreparedInvocationTerminalReadiness<THREADS>,
     request_release: Option<PreparedRequestAttachmentRelease>,
     preterminal_committed: bool,
 }
 
-impl PreparedExpireAttempt {
+impl<const THREADS: usize> PreparedExpireAttempt<THREADS> {
     pub(crate) const fn invocation(&self) -> ObjectRef {
         self.invocation
+    }
+
+    pub(crate) const fn terminal_cause(&self) -> crate::invocation::InvocationTerminalCause {
+        self.terminal.cause()
+    }
+
+    pub(crate) fn wait_preview(&self) -> &PreparedReadinessBatch<THREADS, 1> {
+        self.terminal_readiness.wait_preview()
     }
 }
 
@@ -622,16 +808,25 @@ impl PreparedExpireAttempt {
 /// Endpoint closure is durable and may span retries; this token keeps one Invocation Pending until
 /// its request scope and any MM-backed bulk projection have been returned.
 #[must_use = "a prepared provider-death Invocation must commit inside one IPC/D90 gate"]
-pub(crate) struct PreparedProviderDeadAttempt {
+pub(crate) struct PreparedProviderDeadAttempt<const THREADS: usize> {
     invocation: ObjectRef,
     terminal: PreparedInvocationTerminal,
+    terminal_readiness: PreparedInvocationTerminalReadiness<THREADS>,
     request_release: Option<PreparedRequestAttachmentRelease>,
     preterminal_committed: bool,
 }
 
-impl PreparedProviderDeadAttempt {
+impl<const THREADS: usize> PreparedProviderDeadAttempt<THREADS> {
     pub(crate) const fn invocation(&self) -> ObjectRef {
         self.invocation
+    }
+
+    pub(crate) const fn terminal_cause(&self) -> crate::invocation::InvocationTerminalCause {
+        self.terminal.cause()
+    }
+
+    pub(crate) fn wait_preview(&self) -> &PreparedReadinessBatch<THREADS, 1> {
+        self.terminal_readiness.wait_preview()
     }
 }
 
@@ -655,11 +850,24 @@ pub struct IpcProviderDeath<const THREADS: usize> {
 }
 
 impl<const THREADS: usize> IpcProviderDeath<THREADS> {
+    pub const fn provider(&self) -> ObjectRef {
+        self.receipt.provider()
+    }
+
+    pub fn into_parts(self) -> (usize, usize, WakeBatch<THREADS>, IpcReclaimReceipt) {
+        (
+            self.invalidated_endpoints,
+            self.drained_invocations,
+            self.wakes,
+            self.receipt,
+        )
+    }
+
     /// Opaque proof that the IPC authority observed no remaining live Endpoint or Pending
     /// Invocation for the exact provider generation. Counts and wakes are operational output;
     /// they are deliberately not part of the stable reclaim identity and may be zero on retry.
-    pub const fn receipt(&self) -> &IpcReclaimReceipt {
-        &self.receipt
+    pub fn into_receipt(self) -> IpcReclaimReceipt {
+        self.receipt
     }
 }
 
@@ -847,6 +1055,253 @@ impl<
         Ok(self.commit_invoke_start(caller_table, &mut provider_table, prepared))
     }
 
+    /// Prepare the formal direct-Start slice without publishing FIFO, audit, handle, or endpoint
+    /// readiness. The existing caller-invocation token owns the invisible create and rollback;
+    /// this wrapper adds the exact table topology and future endpoint readiness proof.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_invoke_start<
+        P: InterfacePolicyAccess,
+        O: ObjectAccess,
+        I: CallerIdentityAccess,
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        policy: &P,
+        identities: &I,
+        request: InvokeStartRequest,
+        now: Deadline,
+    ) -> Result<PreparedInvokeStart<THREADS>, KernelStatus> {
+        if request.descriptor != RawHandle::INVALID || request.request.attachment_count != 0 {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        validate_process(request.caller)?;
+        let endpoint_capability =
+            *caller_table.resolve(request.endpoint, HandleType::Endpoint, ENDPOINT_INVOKE)?;
+        let endpoint_revocation = self
+            .endpoints
+            .current_revocation(endpoint_capability.object)?;
+        let route = EndpointAuthority::new(self.endpoints, self.waits)
+            .preflight_invoke(endpoint_capability.object)?;
+        match &*provider_table {
+            InvocationPeerTable::SameProcess
+                if route.provider == request.caller && CALLER_HANDLES == PROVIDER_HANDLES => {}
+            InvocationPeerTable::Distinct(_)
+                if route.provider != request.caller
+                    && route.provider.slot != request.caller.slot => {}
+            InvocationPeerTable::SameProcess | InvocationPeerTable::Distinct(_)
+                if route.provider != request.caller
+                    && route.provider.slot == request.caller.slot =>
+            {
+                return Err(KernelStatus::StalePermit)
+            }
+            InvocationPeerTable::SameProcess | InvocationPeerTable::Distinct(_) => {
+                return Err(KernelStatus::OperationDenied)
+            }
+        }
+
+        let caller = self.prepare_caller_invocation(
+            caller_table,
+            provider_table,
+            external_objects,
+            policy,
+            identities,
+            &request,
+            now,
+            ENDPOINT_INVOKE,
+            InvokeMode::Start,
+            true,
+        )?;
+        if caller.bulk_terminal_disposition() != BulkTerminalDisposition::NoBulk {
+            self.abort_caller_invocation(caller_table, provider_table, external_objects, caller);
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        let endpoint_enqueue = match self.preflight_caller_invocation_enqueue(&caller) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.abort_caller_invocation(
+                    caller_table,
+                    provider_table,
+                    external_objects,
+                    caller,
+                );
+                return Err(error);
+            }
+        };
+        let invocation = caller.invocation();
+        let (canonical_request, context) = {
+            let authority = InvocationAuthority::new(self.invocations, self.waits);
+            (
+                authority
+                    .request(invocation)
+                    .expect("prepared direct Start must retain its canonical request"),
+                authority
+                    .call_context(invocation)
+                    .expect("prepared direct Start must retain its call context"),
+            )
+        };
+        let distinct_peer_table_snapshot = match &*provider_table {
+            InvocationPeerTable::SameProcess => None,
+            InvocationPeerTable::Distinct(provider) => Some(provider.snapshot_id()),
+        };
+        Ok(PreparedInvokeStart {
+            caller,
+            endpoint_enqueue,
+            endpoint_handle: request.endpoint,
+            endpoint_capability,
+            endpoint_revocation,
+            route,
+            caller_table_snapshot: caller_table.snapshot_id(),
+            distinct_peer_table_snapshot,
+            request: canonical_request,
+            context,
+        })
+    }
+
+    /// Roll back the invisible Invocation create after a future outer/copyout preflight fails.
+    pub(crate) fn abort_invoke_start<
+        O: ObjectAccess,
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        prepared: PreparedInvokeStart<THREADS>,
+    ) {
+        self.abort_caller_invocation(
+            caller_table,
+            provider_table,
+            external_objects,
+            prepared.caller,
+        );
+    }
+
+    /// Commit the exact future endpoint readiness, FIFO/audit visibility, and final caller handle.
+    /// Every drift assertion precedes the first WaitCore/FIFO mutation.
+    pub(crate) fn commit_prepared_invoke_start<
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        prepared: PreparedInvokeStart<THREADS>,
+    ) -> InvokeStartResult<THREADS> {
+        assert_eq!(caller_table.snapshot_id(), prepared.caller_table_snapshot);
+        match (prepared.distinct_peer_table_snapshot, &*provider_table) {
+            (None, InvocationPeerTable::SameProcess) => {}
+            (Some(expected), InvocationPeerTable::Distinct(provider)) => {
+                assert_eq!(provider.snapshot_id(), expected)
+            }
+            (None, InvocationPeerTable::Distinct(_))
+            | (Some(_), InvocationPeerTable::SameProcess) => {
+                panic!("prepared InvokeStart peer-table topology must remain exact")
+            }
+        }
+        assert!(caller_table.available() != 0);
+        assert_eq!(
+            *caller_table
+                .resolve(
+                    prepared.endpoint_handle,
+                    HandleType::Endpoint,
+                    ENDPOINT_INVOKE,
+                )
+                .expect("prepared InvokeStart endpoint handle must remain exact"),
+            prepared.endpoint_capability
+        );
+        assert_eq!(
+            self.endpoints
+                .current_revocation(prepared.endpoint_capability.object)
+                .expect("prepared InvokeStart endpoint must remain live"),
+            prepared.endpoint_revocation
+        );
+        assert_eq!(
+            EndpointAuthority::new(self.endpoints, self.waits)
+                .route(prepared.endpoint_capability.object)
+                .expect("prepared InvokeStart route must remain published"),
+            prepared.route
+        );
+        assert_eq!(prepared.caller.mode(), InvokeMode::Start);
+        assert_eq!(
+            prepared.caller.endpoint(),
+            prepared.endpoint_capability.object
+        );
+        assert_eq!(
+            prepared.caller.endpoint_epoch(),
+            prepared.route.endpoint_epoch
+        );
+        assert_eq!(prepared.caller.provider(), prepared.route.provider);
+        assert_eq!(prepared.caller.publication(), prepared.route.publication);
+        assert_eq!(
+            prepared.caller.bulk_terminal_disposition(),
+            BulkTerminalDisposition::NoBulk
+        );
+        let invocation = prepared.caller.invocation();
+        {
+            let authority = InvocationAuthority::new(self.invocations, self.waits);
+            assert_eq!(
+                authority
+                    .current_revocation(invocation)
+                    .expect("prepared InvokeStart invocation must remain live"),
+                prepared.caller.invocation_revocation
+            );
+            assert_eq!(authority.call_id(invocation), Ok(prepared.caller.call()));
+            assert_eq!(authority.request(invocation), Ok(prepared.request));
+            assert_eq!(authority.call_context(invocation), Ok(prepared.context));
+            assert_eq!(authority.expects_reply(invocation), Ok(true));
+            assert_eq!(authority.is_pending(invocation), Ok(true));
+            assert_eq!(authority.reference_count(invocation), Ok(3));
+            assert_eq!(
+                authority.bulk_terminal_disposition(invocation),
+                Ok(BulkTerminalDisposition::NoBulk)
+            );
+            let binding = authority
+                .reply_binding(invocation)
+                .expect("prepared direct Start must retain its reply binding");
+            assert_eq!(binding.call, prepared.caller.call());
+            assert_eq!(binding.caller, prepared.caller.caller());
+            assert_eq!(binding.authority.provider, prepared.route.provider);
+            assert_eq!(
+                binding.authority.endpoint,
+                prepared.endpoint_capability.object
+            );
+            assert_eq!(
+                binding.authority.endpoint_epoch,
+                prepared.route.endpoint_epoch
+            );
+            assert_eq!(binding.deadline, prepared.caller.deadline());
+            assert_eq!(prepared.context.delegation.depth, 0);
+            assert_eq!(prepared.context.delegation.parent_call, None);
+            authority
+                .preflight_publish_dispatched(invocation)
+                .expect("prepared InvokeStart audit capsule must remain reserved");
+        }
+
+        let expected_wakes = *prepared.endpoint_enqueue.wakes();
+        let invocation_grant = prepared_invocation_handle_grant(&prepared.caller);
+        let (committed, call, wakes) = self.commit_caller_invocation_with_readiness(
+            caller_table,
+            provider_table,
+            prepared.caller,
+            prepared.endpoint_enqueue,
+        );
+        assert_eq!(wakes, expected_wakes);
+        assert_eq!(committed, invocation);
+        let invocation_handle = caller_table
+            .issue(committed, invocation_grant)
+            .expect("prepared InvokeStart fixed one encodable caller handle slot");
+        InvokeStartResult {
+            invocation: invocation_handle,
+            call,
+            wakes,
+        }
+    }
+
     /// Start token 的不可失败 visibility + caller InvocationHandle 发布。bulk outer gate
     /// 必须保持 execution lease 到本函数返回；Send 不得调用此入口。
     pub(crate) fn commit_invoke_start<
@@ -863,19 +1318,7 @@ impl<
             InvokeMode::Start,
             "only an Invoke Start token may publish a caller InvocationHandle"
         );
-        let invocation_grant = GrantCeiling::new(
-            GrantBounds::new(
-                Rights::from_bits(
-                    INVOCATION_WAIT.bits()
-                        | INVOCATION_CANCEL.bits()
-                        | INVOCATION_TAKE_RESULT.bits(),
-                ),
-                prepared.deadline,
-                3,
-                0,
-            ),
-            prepared.invocation_revocation,
-        );
+        let invocation_grant = prepared_invocation_handle_grant(&prepared);
         let (invocation, call, wakes) =
             self.commit_caller_invocation(caller_table, provider_table, prepared);
         let invocation_handle = caller_table
@@ -1894,6 +2337,10 @@ impl<
         let call = invocation_authority
             .call_id(invocation)
             .expect("prepared invocation must remain live under the IPC gate");
+        let live_disposition = invocation_authority
+            .bulk_terminal_disposition(invocation)
+            .expect("prepared invocation must retain one exact bulk disposition");
+        assert_eq!(live_disposition, policy_decision.bulk_terminal_disposition);
         Ok(PreparedCallerInvocation {
             caller: request.caller,
             invocation,
@@ -1904,6 +2351,7 @@ impl<
             call,
             deadline: request.deadline,
             invocation_revocation: request.invocation_revocation,
+            bulk_terminal_disposition: live_disposition,
             mode,
             now,
             attachment_count,
@@ -1924,6 +2372,42 @@ impl<
         provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
         prepared: PreparedCallerInvocation,
     ) -> (ObjectRef, CallId, WakeBatch<THREADS>) {
+        let endpoint_enqueue = self
+            .preflight_caller_invocation_enqueue(&prepared)
+            .expect("caller invocation endpoint readiness must remain committable");
+        self.commit_caller_invocation_with_readiness(
+            caller_table,
+            provider_table,
+            prepared,
+            endpoint_enqueue,
+        )
+    }
+
+    /// Obtain the exact endpoint readiness/FIFO preview after caller Invocation preparation and
+    /// before any IPC visibility effect. The short token is consumed by the explicit commit seam.
+    pub(crate) fn preflight_caller_invocation_enqueue(
+        &mut self,
+        prepared: &PreparedCallerInvocation,
+    ) -> Result<PreparedEndpointEnqueue<THREADS>, KernelStatus> {
+        EndpointAuthority::new(self.endpoints, self.waits)
+            .preflight_enqueue_bound_invocation_with_readiness(
+                prepared.endpoint,
+                prepared.invocation,
+            )
+    }
+
+    pub(crate) fn commit_caller_invocation_with_readiness<
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        prepared: PreparedCallerInvocation,
+        endpoint_enqueue: PreparedEndpointEnqueue<THREADS>,
+    ) -> (ObjectRef, CallId, WakeBatch<THREADS>) {
+        assert_eq!(endpoint_enqueue.endpoint(), prepared.endpoint);
+        assert_eq!(endpoint_enqueue.invocation(), prepared.invocation);
         if prepared.attachment_count != 0 {
             let published = match provider_table {
                 InvocationPeerTable::SameProcess => commit_publish_request_attachments_same(
@@ -1944,7 +2428,7 @@ impl<
             );
         }
         let enqueue = EndpointAuthority::new(self.endpoints, self.waits)
-            .commit_enqueue_bound_invocation(prepared.endpoint, prepared.invocation);
+            .commit_enqueue_bound_invocation_with_readiness(endpoint_enqueue);
         InvocationAuthority::new(self.invocations, self.waits)
             .commit_publish_dispatched(prepared.invocation, prepared.now);
         (prepared.invocation, prepared.call, enqueue.wakes)
@@ -2018,6 +2502,359 @@ impl<
             reply_revocation,
             &mut sink,
         )
+    }
+
+    /// Effect-free C3 Receive core. It snapshots one bounded FIFO, classifies a continuous
+    /// terminal prefix plus at most one live direct Invoke, prepares its encoded envelope, and
+    /// simulates every readiness publication as one ordered WaitCore batch.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_bounded_receive<
+        O: ObjectAccess,
+        const HANDLES: usize,
+        const PREFIX: usize,
+        const EVENTS: usize,
+    >(
+        &mut self,
+        provider_table: &HandleTable<HANDLES>,
+        external_objects: &O,
+        endpoint_handle: RawHandle,
+        provider: ObjectRef,
+        now: Deadline,
+        reply_revocation: RevocationStamp,
+    ) -> Result<PreparedBoundedReceive<PREFIX, EVENTS, THREADS>, KernelStatus> {
+        validate_process(provider)?;
+        let endpoint_capability =
+            *provider_table.resolve(endpoint_handle, HandleType::Endpoint, ENDPOINT_RECEIVE)?;
+        let endpoint_revocation = self
+            .endpoints
+            .current_revocation(endpoint_capability.object)?;
+        endpoint_capability
+            .grant
+            .permits(ENDPOINT_RECEIVE, now, 1, endpoint_revocation)
+            .map_err(map_grant_use_error)?;
+        let route =
+            EndpointAuthority::new(self.endpoints, self.waits).route(endpoint_capability.object)?;
+        if route.provider != provider {
+            return Err(KernelStatus::OperationDenied);
+        }
+
+        let endpoint = EndpointAuthority::new(self.endpoints, self.waits)
+            .preflight_receive_prefix::<PREFIX>(
+                endpoint_capability.object,
+                provider,
+                route.endpoint_epoch,
+            )?;
+        let mut terminals: [Option<PreparedInvocationTerminal>; PREFIX] =
+            core::array::from_fn(|_| None);
+        let mut terminal_count = 0usize;
+        let mut cleanup = [None; PREFIX];
+        let mut cleanup_count = 0usize;
+        let mut completed = [None; PREFIX];
+        let mut completed_count = 0usize;
+        let mut delivery = None;
+        let mut selected_count = endpoint.count();
+
+        for (index, invocation) in endpoint.entries().iter().copied().enumerate() {
+            let invocation = invocation.expect("Receive prefix entries are exact and occupied");
+            if external_objects
+                .ipc_bulk_buffer_for_invocation(invocation)?
+                .is_some()
+            {
+                return Err(KernelStatus::UnsupportedOperation);
+            }
+            let (pending, expects_reply, request, context, binding, bulk_disposition) = {
+                let authority = InvocationAuthority::new(self.invocations, self.waits);
+                (
+                    authority.is_pending(invocation)?,
+                    authority.expects_reply(invocation)?,
+                    authority.request(invocation)?,
+                    authority.call_context(invocation)?,
+                    authority.reply_binding(invocation)?,
+                    authority.bulk_terminal_disposition(invocation)?,
+                )
+            };
+            if binding.authority.provider != provider
+                || binding.authority.endpoint != endpoint.endpoint()
+                || binding.authority.endpoint_epoch != endpoint.endpoint_epoch()
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+            if !expects_reply
+                || context.delegation.depth != 0
+                || request.attachment_count != 0
+                || bulk_disposition != BulkTerminalDisposition::NoBulk
+            {
+                return Err(KernelStatus::UnsupportedOperation);
+            }
+
+            if !pending {
+                cleanup[cleanup_count] = Some(invocation);
+                cleanup_count += 1;
+                completed[completed_count] = Some(invocation);
+                completed_count += 1;
+                continue;
+            }
+
+            match InvocationAuthority::new(self.invocations, self.waits)
+                .prepare_expire_if_due(invocation, now)
+            {
+                Ok(terminal) => {
+                    terminals[terminal_count] = Some(terminal);
+                    terminal_count += 1;
+                    cleanup[cleanup_count] = Some(invocation);
+                    cleanup_count += 1;
+                }
+                Err(KernelStatus::WouldBlock) => {
+                    delivery = Some(
+                        InvocationAuthority::new(self.invocations, self.waits)
+                            .preflight_receive_delivery(invocation)?,
+                    );
+                    selected_count = index + 1;
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        let endpoint = endpoint.select_count(selected_count)?;
+        let mut encoded = [0u8; shared::kernel_abi::RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES];
+        let envelope_bytes = match delivery.as_ref() {
+            Some(delivery) => {
+                if provider_table.available() == 0 {
+                    return Err(KernelStatus::HandleTableFull);
+                }
+                if !self.replies.has_capacity() {
+                    return Err(KernelStatus::ResourceExhausted);
+                }
+                let binding = delivery.binding();
+                let request = delivery.request();
+                let context = delivery.context();
+                let envelope = prepare_received_invocation_envelope(
+                    true,
+                    binding.call,
+                    binding.caller,
+                    endpoint.endpoint(),
+                    endpoint.endpoint_epoch(),
+                    context,
+                    request,
+                    0,
+                    [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+                )?;
+                envelope.encode(&mut encoded)?
+            }
+            None => 0,
+        };
+
+        let event_count = terminal_count
+            .checked_add(1)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        if event_count > EVENTS {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        let mut events = [(endpoint.wait_source(), 0, false); EVENTS];
+        for (event, terminal) in events
+            .iter_mut()
+            .zip(terminals[..terminal_count].iter().flatten())
+        {
+            *event = terminal.wait_event();
+        }
+        events[terminal_count] = (endpoint.wait_source(), endpoint.final_readiness(), false);
+        let readiness = self
+            .waits
+            .preflight_publish_readiness_batch::<EVENTS>(&events[..event_count])?;
+
+        Ok(PreparedBoundedReceive {
+            endpoint_handle,
+            endpoint_capability,
+            provider_table_snapshot: provider_table.snapshot_id(),
+            now,
+            reply_revocation,
+            endpoint,
+            terminals,
+            terminal_count,
+            cleanup,
+            cleanup_count,
+            completed,
+            completed_count,
+            delivery,
+            encoded,
+            envelope_bytes,
+            readiness,
+        })
+    }
+
+    /// Explicit no-op abort for callers that completed copyout preflight but cannot enter the
+    /// commit gate. Dropping the token has the same effect.
+    pub(crate) fn abort_bounded_receive<const PREFIX: usize, const EVENTS: usize>(
+        &mut self,
+        _prepared: PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
+    ) {
+    }
+
+    /// Infallible mechanical tail for an exact bounded Receive. All authority drift is asserted
+    /// before the one joint WaitCore mutation; no recoverable error exists after that point.
+    pub(crate) fn commit_bounded_receive<
+        O: ObjectAccess,
+        const HANDLES: usize,
+        const PREFIX: usize,
+        const EVENTS: usize,
+    >(
+        &mut self,
+        provider_table: &mut HandleTable<HANDLES>,
+        external_objects: &O,
+        mut prepared: PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
+    ) -> ReceiveResult<THREADS> {
+        assert_eq!(
+            provider_table.snapshot_id(),
+            prepared.provider_table_snapshot
+        );
+        assert_eq!(
+            *provider_table
+                .resolve(
+                    prepared.endpoint_handle,
+                    HandleType::Endpoint,
+                    ENDPOINT_RECEIVE,
+                )
+                .expect("prepared Receive endpoint handle must remain exact"),
+            prepared.endpoint_capability
+        );
+        let endpoint_revocation = self
+            .endpoints
+            .current_revocation(prepared.endpoint.endpoint())
+            .expect("prepared Receive endpoint must retain its revocation stamp");
+        prepared
+            .endpoint_capability
+            .grant
+            .permits(ENDPOINT_RECEIVE, prepared.now, 1, endpoint_revocation)
+            .expect("prepared Receive endpoint grant must remain usable");
+        EndpointAuthority::new(self.endpoints, self.waits)
+            .assert_receive_prefix_snapshot(&prepared.endpoint);
+        for invocation in prepared.endpoint.entries().iter().copied().flatten() {
+            assert_eq!(
+                external_objects
+                    .ipc_bulk_buffer_for_invocation(invocation)
+                    .expect("prepared Receive bulk classification must remain readable"),
+                None
+            );
+        }
+        for invocation in prepared.completed[..prepared.completed_count]
+            .iter()
+            .copied()
+            .flatten()
+        {
+            assert_eq!(
+                InvocationAuthority::new(self.invocations, self.waits).is_pending(invocation),
+                Ok(false)
+            );
+        }
+        for terminal in prepared.terminals[..prepared.terminal_count]
+            .iter()
+            .flatten()
+        {
+            InvocationAuthority::new(self.invocations, self.waits)
+                .assert_receive_deadline_terminal_snapshot_before_joint(terminal, prepared.now);
+        }
+        if let Some(delivery) = prepared.delivery.as_ref() {
+            assert!(provider_table.available() != 0);
+            assert!(self.replies.has_capacity());
+            InvocationAuthority::new(self.invocations, self.waits)
+                .assert_receive_delivery_snapshot(delivery);
+            let binding = delivery.binding();
+            assert_eq!(delivery.object().kind, HandleType::Invocation);
+            assert_ne!(delivery.object().generation, 0);
+            assert_eq!(binding.caller.kind, HandleType::Process);
+            assert_ne!(binding.caller.generation, 0);
+            assert_eq!(binding.authority.provider.kind, HandleType::Process);
+            assert_ne!(binding.authority.provider.generation, 0);
+            assert_eq!(binding.authority.endpoint.kind, HandleType::Endpoint);
+            assert_ne!(binding.authority.endpoint.generation, 0);
+            assert_ne!(binding.call.generation, 0);
+            assert_ne!(binding.authority.endpoint_epoch, 0);
+            assert_eq!(binding.authority.provider, prepared.endpoint.provider());
+            assert_eq!(binding.authority.endpoint, prepared.endpoint.endpoint());
+            assert_eq!(
+                binding.authority.endpoint_epoch,
+                prepared.endpoint.endpoint_epoch()
+            );
+            assert!(delivery.expects_reply());
+            assert_eq!(delivery.context().delegation.depth, 0);
+            assert_eq!(delivery.request().attachment_count, 0);
+            assert_eq!(
+                delivery.bulk_terminal_disposition(),
+                BulkTerminalDisposition::NoBulk
+            );
+        }
+
+        let expected_wakes = *prepared.readiness.wakes();
+        let wakes = self
+            .waits
+            .commit_publish_readiness_batch(prepared.readiness);
+        assert_eq!(wakes, expected_wakes);
+        for terminal in prepared.terminals[..prepared.terminal_count]
+            .iter_mut()
+            .filter_map(Option::take)
+        {
+            let tail_wakes = InvocationAuthority::new(self.invocations, self.waits)
+                .commit_terminal_state_after_joint_readiness(terminal);
+            assert!(tail_wakes.as_slice().is_empty());
+        }
+
+        let delivered = prepared.delivery.take().map(|delivery| {
+            let binding = delivery.binding();
+            let context = delivery.context();
+            let request = delivery.request();
+            let invocation = delivery.object();
+            // The pre-joint fence rechecked both capacities, every ReplyArena type/nonzero input,
+            // and the exact HandleTable snapshot. HandleTable<N>::new bounds N to RawHandle's slot
+            // field and retired generations never become vacant, so its first fixed vacancy is
+            // encodable. These commits therefore only consume their already-proved vacancies.
+            let reply = self
+                .replies
+                .create(invocation, binding, prepared.reply_revocation)
+                .expect("prepared Receive fixed one Reply arena slot");
+            let reply_rights = if context.delegation.depth < context.delegation_limit {
+                Rights::from_bits(REPLY_USE.bits() | REPLY_DELEGATE.bits())
+            } else {
+                REPLY_USE
+            };
+            let reply_grant = GrantCeiling::new(
+                GrantBounds::new(reply_rights, binding.deadline, 1, 0),
+                prepared.reply_revocation,
+            );
+            let reply_handle = provider_table
+                .issue(reply, reply_grant)
+                .expect("prepared Receive fixed one provider handle slot");
+            InvocationAuthority::new(self.invocations, self.waits)
+                .commit_mark_received(delivery, prepared.now);
+            (reply_handle, binding, context, request)
+        });
+
+        EndpointAuthority::new(self.endpoints, self.waits)
+            .commit_receive_prefix_after_readiness(prepared.endpoint);
+        for invocation in prepared.cleanup[..prepared.cleanup_count]
+            .iter()
+            .copied()
+            .flatten()
+        {
+            InvocationAuthority::new(self.invocations, self.waits).release(invocation);
+        }
+
+        match delivered {
+            Some((reply, binding, context, request)) => ReceiveResult::Delivered {
+                reply,
+                envelope_bytes: prepared.envelope_bytes,
+                call: binding.call,
+                caller: binding.caller,
+                endpoint: prepared.endpoint_capability.object,
+                endpoint_epoch: binding.authority.endpoint_epoch,
+                context,
+                request,
+                attachment_count: 0,
+                attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+                wakes,
+            },
+            None => ReceiveResult::WouldBlock { wakes },
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2397,7 +3234,7 @@ impl<
         external_objects: &mut O,
         reply_handle: RawHandle,
         reply_request: ReplyRequest,
-    ) -> Result<PreparedReplyAttempt, KernelStatus> {
+    ) -> Result<PreparedReplyAttempt<THREADS>, KernelStatus> {
         validate_process(reply_request.provider)?;
         let capability = *provider_table.resolve(reply_handle, HandleType::Reply, REPLY_USE)?;
         let reply_revocation = self.replies.current_revocation(capability.object)?;
@@ -2509,6 +3346,33 @@ impl<
             .map_or(KernelStatus::AlreadyCompleted, |prepared| {
                 prepared.result().transport
             });
+        let terminal_readiness = match terminal.as_ref() {
+            Some(terminal) => match InvocationAuthority::new(self.invocations, self.waits)
+                .preflight_terminal_readiness(terminal)
+            {
+                Ok(readiness) => Some(readiness),
+                Err(error) => {
+                    if !result_attachments.is_empty() {
+                        let mut objects = IpcObjectRouter {
+                            endpoints: self.endpoints,
+                            invocations: self.invocations,
+                            replies: self.replies,
+                            waits: self.waits,
+                            external: external_objects,
+                        };
+                        abort_result_attachments(
+                            provider_table,
+                            caller_table,
+                            invocation,
+                            &mut objects,
+                        )
+                        .expect("failed Reply readiness preflight must restore result staging");
+                    }
+                    return Err(error);
+                }
+            },
+            None => None,
+        };
         let result_publish_count = if invocation_status == KernelStatus::Success
             && !result_attachments.is_empty()
         {
@@ -2572,16 +3436,102 @@ impl<
         } else {
             None
         };
-        Ok(PreparedReplyAttempt {
+        Ok(PreparedReplyAttempt::<THREADS> {
             reply_handle,
+            reply_capability: capability,
             reply_object: capability.object,
+            reply_revocation,
+            provider: reply_request.provider,
             invocation,
+            now: reply_request.now,
+            provider_table_snapshot: provider_table.snapshot_id(),
+            caller_table_snapshot: caller_table.snapshot_id(),
             invocation_status,
             terminal,
+            terminal_readiness,
             request_release,
             result_publish_count,
             preterminal_committed: false,
         })
+    }
+
+    pub(crate) fn revalidate_reply_attempt<
+        const PROVIDER_HANDLES: usize,
+        const CALLER_HANDLES: usize,
+    >(
+        &mut self,
+        provider_table: &HandleTable<PROVIDER_HANDLES>,
+        caller_table: &HandleTable<CALLER_HANDLES>,
+        prepared: &PreparedReplyAttempt<THREADS>,
+    ) -> Result<(), KernelStatus> {
+        if provider_table.snapshot_id() != prepared.provider_table_snapshot
+            || caller_table.snapshot_id() != prepared.caller_table_snapshot
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+
+        let capability =
+            *provider_table.resolve(prepared.reply_handle, HandleType::Reply, REPLY_USE)?;
+        if capability != prepared.reply_capability || capability.object != prepared.reply_object {
+            return Err(KernelStatus::StalePermit);
+        }
+        let current = self.replies.current_revocation(capability.object)?;
+        if current != prepared.reply_revocation {
+            return Err(KernelStatus::StalePermit);
+        }
+        capability
+            .grant
+            .permits(REPLY_USE, prepared.now, 1, current)
+            .map_err(map_grant_use_error)?;
+
+        let (invocation, binding) = self
+            .replies
+            .binding_for_use(capability.object, prepared.provider)?;
+        if invocation != prepared.invocation {
+            return Err(KernelStatus::StalePermit);
+        }
+        EndpointAuthority::new(self.endpoints, self.waits).validate_reply_authority(
+            binding.authority.endpoint,
+            prepared.provider,
+            binding.authority.endpoint_epoch,
+        )?;
+
+        match (&prepared.terminal, &prepared.terminal_readiness) {
+            (Some(terminal), Some(readiness)) => {
+                let revalidated = InvocationAuthority::new(self.invocations, self.waits)
+                    .preflight_terminal_readiness(terminal)?;
+                if revalidated.invocation() != readiness.invocation()
+                    || revalidated.wait_source() != readiness.wait_source()
+                    || !readiness_preview_matches(
+                        readiness.wait_preview(),
+                        revalidated.wait_preview(),
+                    )
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+            }
+            (None, None) => {
+                if prepared.invocation_status != KernelStatus::AlreadyCompleted
+                    || InvocationAuthority::new(self.invocations, self.waits)
+                        .is_pending(prepared.invocation)?
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        }
+
+        if prepared.result_publish_count != 0
+            && preflight_publish_result_attachments(
+                provider_table,
+                caller_table,
+                prepared.invocation,
+            )? != prepared.result_publish_count
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+
+        Ok(())
     }
 
     pub(crate) fn abort_reply_attempt<
@@ -2593,7 +3543,7 @@ impl<
         provider_table: &mut HandleTable<PROVIDER_HANDLES>,
         caller_table: &mut HandleTable<CALLER_HANDLES>,
         external_objects: &mut O,
-        prepared: PreparedReplyAttempt,
+        prepared: PreparedReplyAttempt<THREADS>,
     ) {
         assert!(!prepared.preterminal_committed);
         if prepared.result_publish_count != 0 {
@@ -2626,7 +3576,7 @@ impl<
         provider_table: &mut HandleTable<PROVIDER_HANDLES>,
         caller_table: &mut HandleTable<CALLER_HANDLES>,
         external_objects: &mut O,
-        prepared: &mut PreparedReplyAttempt,
+        prepared: &mut PreparedReplyAttempt<THREADS>,
     ) {
         assert!(!prepared.preterminal_committed);
         if prepared.result_publish_count != 0 {
@@ -2663,16 +3613,27 @@ impl<
         provider_table: &mut HandleTable<PROVIDER_HANDLES>,
         caller_table: &mut HandleTable<CALLER_HANDLES>,
         external_objects: &mut O,
-        mut prepared: PreparedReplyAttempt,
+        mut prepared: PreparedReplyAttempt<THREADS>,
     ) -> ReplyCommit<THREADS> {
         assert!(prepared.preterminal_committed);
+        let reply_capability = *provider_table
+            .resolve(prepared.reply_handle, HandleType::Reply, REPLY_USE)
+            .expect("Reply handle must remain exact until terminal commit");
+        assert_eq!(reply_capability.object, prepared.reply_object);
+        let (bound_invocation, _) = self
+            .replies
+            .binding_for_use(prepared.reply_object, prepared.provider)
+            .expect("Reply object must remain available until terminal commit");
+        assert_eq!(bound_invocation, prepared.invocation);
         let result_published = prepared.result_publish_count != 0;
-        let wakes = prepared
-            .terminal
-            .take()
-            .map_or_else(WakeBatch::new, |terminal| {
-                InvocationAuthority::new(self.invocations, self.waits).commit_terminal(terminal)
-            });
+        let wakes = match (prepared.terminal.take(), prepared.terminal_readiness.take()) {
+            (Some(terminal), Some(readiness)) => {
+                InvocationAuthority::new(self.invocations, self.waits)
+                    .commit_terminal_with_readiness(terminal, readiness)
+            }
+            (None, None) => WakeBatch::new(),
+            _ => unreachable!("Reply terminal and readiness proofs must be paired"),
+        };
         if result_published && caller_table.object_handle_count(prepared.invocation) == 0 {
             let mut objects = IpcObjectRouter {
                 endpoints: self.endpoints,
@@ -2734,7 +3695,7 @@ impl<
         provider_table: &HandleTable<PROVIDER_HANDLES>,
         invocation_handle: RawHandle,
         now: Deadline,
-    ) -> Result<PreparedCancelAttempt, KernelStatus> {
+    ) -> Result<PreparedCancelAttempt<THREADS>, KernelStatus> {
         let capability =
             *caller_table.resolve(invocation_handle, HandleType::Invocation, INVOCATION_CANCEL)?;
         let revocation = self.invocations.current_revocation(capability.object)?;
@@ -2746,6 +3707,8 @@ impl<
             InvocationAuthority::new(self.invocations, self.waits).request(capability.object)?;
         let terminal = InvocationAuthority::new(self.invocations, self.waits)
             .prepare_cancel(capability.object, now)?;
+        let terminal_readiness = InvocationAuthority::new(self.invocations, self.waits)
+            .preflight_terminal_readiness(&terminal)?;
         let request_release = if request.attachment_count != 0 {
             Some(preflight_release_request_attachments(
                 provider_table,
@@ -2754,9 +3717,10 @@ impl<
         } else {
             None
         };
-        Ok(PreparedCancelAttempt {
+        Ok(PreparedCancelAttempt::<THREADS> {
             invocation: capability.object,
             terminal,
+            terminal_readiness,
             request_release,
             preterminal_committed: false,
         })
@@ -2766,7 +3730,7 @@ impl<
         &mut self,
         provider_table: &mut HandleTable<PROVIDER_HANDLES>,
         external_objects: &mut O,
-        prepared: &mut PreparedCancelAttempt,
+        prepared: &mut PreparedCancelAttempt<THREADS>,
     ) {
         assert!(!prepared.preterminal_committed);
         if let Some(release) = prepared.request_release.take() {
@@ -2785,11 +3749,12 @@ impl<
 
     pub(crate) fn commit_cancel_terminal(
         &mut self,
-        prepared: PreparedCancelAttempt,
+        prepared: PreparedCancelAttempt<THREADS>,
     ) -> WakeBatch<THREADS> {
         assert!(prepared.preterminal_committed);
         debug_assert_eq!(prepared.terminal.object(), prepared.invocation);
-        InvocationAuthority::new(self.invocations, self.waits).commit_terminal(prepared.terminal)
+        InvocationAuthority::new(self.invocations, self.waits)
+            .commit_terminal_with_readiness(prepared.terminal, prepared.terminal_readiness)
     }
 
     pub fn invocation_result<const HANDLES: usize>(
@@ -2808,6 +3773,405 @@ impl<
         }
         // 只读 terminal fact，不消费 result attachments。
         InvocationAuthority::new(self.invocations, self.waits).result(capability.object)
+    }
+
+    fn prepare_take_result_facts<const HANDLES: usize>(
+        &mut self,
+        caller_table: &HandleTable<HANDLES>,
+        invocation_handle: RawHandle,
+        now: Deadline,
+    ) -> Result<(Capability, RevocationStamp, InvocationResult), KernelStatus> {
+        let capability = *caller_table.resolve(
+            invocation_handle,
+            HandleType::Invocation,
+            INVOCATION_TAKE_RESULT,
+        )?;
+        let current = self.invocations.current_revocation(capability.object)?;
+        capability
+            .grant
+            .permits(INVOCATION_TAKE_RESULT, now, 1, current)
+            .map_err(map_grant_use_error)?;
+        let authority = InvocationAuthority::new(self.invocations, self.waits);
+        if !authority.result_is_available(capability.object)? {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        let result = authority.result(capability.object)?;
+        Ok((capability, current, result))
+    }
+
+    fn encode_take_result_preview(
+        result: InvocationResult,
+        delivery_status: KernelStatus,
+        attachments: [RawHandle; MAX_HANDLE_ATTACHMENTS as usize],
+        delivered_attachment_count: u8,
+    ) -> Result<([u8; INVOCATION_RESULT_ENVELOPE_MAX_BYTES], usize), KernelStatus> {
+        let mut inline_words = [0; MAX_INLINE_WORDS as usize];
+        inline_words[..result.inline.len()].copy_from_slice(&result.inline);
+        let envelope = InvocationResultEnvelope {
+            transport_status: result.transport,
+            provider_status: result.provider_status,
+            delivery_status,
+            result_attachment_count: result.attachment_count,
+            delivered_attachment_count,
+            inline_words,
+            attachments,
+        };
+        let mut encoded = [0; INVOCATION_RESULT_ENVELOPE_MAX_BYTES];
+        let encoded_len = envelope.encode(&mut encoded)?;
+        Ok((encoded, encoded_len))
+    }
+
+    fn validate_prepared_take_result<const HANDLES: usize>(
+        &mut self,
+        caller_table: &HandleTable<HANDLES>,
+        prepared: &PreparedTakeResult,
+    ) {
+        assert_eq!(caller_table.snapshot_id(), prepared.caller_table_snapshot);
+        assert_eq!(
+            *caller_table
+                .resolve(
+                    prepared.invocation_handle,
+                    HandleType::Invocation,
+                    INVOCATION_TAKE_RESULT,
+                )
+                .expect("prepared TakeResult handle must remain exact"),
+            prepared.capability
+        );
+        let current = self
+            .invocations
+            .current_revocation(prepared.capability.object)
+            .expect("prepared TakeResult invocation must remain live");
+        assert_eq!(current, prepared.invocation_revocation);
+        prepared
+            .capability
+            .grant
+            .permits(INVOCATION_TAKE_RESULT, prepared.now, 1, current)
+            .expect("prepared TakeResult grant must remain usable");
+        let authority = InvocationAuthority::new(self.invocations, self.waits);
+        assert_eq!(
+            authority.result_is_available(prepared.capability.object),
+            Ok(true)
+        );
+        assert_eq!(
+            authority.result(prepared.capability.object),
+            Ok(prepared.result)
+        );
+    }
+
+    fn finish_prepared_take_result<const HANDLES: usize>(
+        caller_table: &HandleTable<HANDLES>,
+        invocation_handle: RawHandle,
+        capability: Capability,
+        current: RevocationStamp,
+        now: Deadline,
+        result: InvocationResult,
+        delivery_status: KernelStatus,
+        attachments: [RawHandle; MAX_HANDLE_ATTACHMENTS as usize],
+        delivered_attachment_count: u8,
+    ) -> Result<PreparedTakeResult, KernelStatus> {
+        let (encoded, encoded_len) = Self::encode_take_result_preview(
+            result,
+            delivery_status,
+            attachments,
+            delivered_attachment_count,
+        )?;
+        Ok(PreparedTakeResult {
+            invocation_handle,
+            capability,
+            caller_table_snapshot: caller_table.snapshot_id(),
+            invocation_revocation: current,
+            now,
+            result,
+            delivery_status,
+            attachments,
+            encoded,
+            encoded_len,
+        })
+    }
+
+    /// Effect-free, zero-attachment TakeResult preparation for the formal copyout protocol.
+    /// The caller may copy `encoded()` with revision zero and still abort without consuming the
+    /// shared object-level result.
+    pub(crate) fn prepare_take_result<const HANDLES: usize>(
+        &mut self,
+        caller_table: &HandleTable<HANDLES>,
+        invocation_handle: RawHandle,
+        now: Deadline,
+    ) -> Result<PreparedTakeResult, KernelStatus> {
+        let (capability, current, result) =
+            self.prepare_take_result_facts(caller_table, invocation_handle, now)?;
+        if result.attachment_count != 0 {
+            return Err(KernelStatus::UnsupportedOperation);
+        }
+        Self::finish_prepared_take_result(
+            caller_table,
+            invocation_handle,
+            capability,
+            current,
+            now,
+            result,
+            KernelStatus::Success,
+            [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+            0,
+        )
+    }
+
+    /// Effect-free TakeResult preparation that also previews result-attachment delivery. When the
+    /// terminal result carries no attachments this exactly matches `prepare_take_result`.
+    pub(crate) fn prepare_take_result_delivery<O: ObjectAccess, const HANDLES: usize>(
+        &mut self,
+        caller_table: &HandleTable<HANDLES>,
+        external_objects: &mut O,
+        invocation_handle: RawHandle,
+        now: Deadline,
+    ) -> Result<PreparedTakeResult, KernelStatus> {
+        let (capability, current, result) =
+            self.prepare_take_result_facts(caller_table, invocation_handle, now)?;
+        if result.attachment_count == 0 {
+            return Self::finish_prepared_take_result(
+                caller_table,
+                invocation_handle,
+                capability,
+                current,
+                now,
+                result,
+                KernelStatus::Success,
+                [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+                0,
+            );
+        }
+        let objects = IpcObjectRouter {
+            endpoints: self.endpoints,
+            invocations: self.invocations,
+            replies: self.replies,
+            waits: self.waits,
+            external: external_objects,
+        };
+        let count = match preflight_result_attachment_delivery(
+            caller_table,
+            capability.object,
+            &objects,
+            now,
+        ) {
+            Ok(count) => count,
+            Err(status) => {
+                return Self::finish_prepared_take_result(
+                    caller_table,
+                    invocation_handle,
+                    capability,
+                    current,
+                    now,
+                    result,
+                    status,
+                    [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+                    0,
+                );
+            }
+        };
+        if count != result.attachment_count as usize {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mut attachments = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+        let preview = preview_result_attachment_delivery(
+            caller_table,
+            capability.object,
+            &mut attachments,
+            &objects,
+            now,
+        )?;
+        if preview != count {
+            return Err(KernelStatus::StalePermit);
+        }
+        Self::finish_prepared_take_result(
+            caller_table,
+            invocation_handle,
+            capability,
+            current,
+            now,
+            result,
+            KernelStatus::Success,
+            attachments,
+            preview as u8,
+        )
+    }
+
+    pub(crate) fn abort_take_result(&mut self, _prepared: PreparedTakeResult) {}
+
+    /// Consume the exact one-shot terminal result only after every capability and object snapshot
+    /// remains equal. The returned bytes are the same authority-free envelope exposed at prepare.
+    pub(crate) fn commit_take_result<const HANDLES: usize>(
+        &mut self,
+        caller_table: &HandleTable<HANDLES>,
+        prepared: PreparedTakeResult,
+    ) -> ([u8; INVOCATION_RESULT_ENVELOPE_MAX_BYTES], usize) {
+        self.validate_prepared_take_result(caller_table, &prepared);
+        assert_eq!(prepared.result.attachment_count, 0);
+        assert_eq!(prepared.delivery_status, KernelStatus::Success);
+        let committed = InvocationAuthority::new(self.invocations, self.waits)
+            .commit_result_taken(prepared.capability.object)
+            .expect("prepared TakeResult must consume its exact terminal result once");
+        assert_eq!(committed, prepared.result);
+        (prepared.encoded, prepared.encoded_len)
+    }
+
+    /// Attachment-aware TakeResult commit. All fallible revalidation happens before the first
+    /// delivery effect; after that point the preflighted attachment publication and result
+    /// consumption are fixed and the returned bytes remain exactly the prepared envelope.
+    pub(crate) fn commit_take_result_delivery<O: ObjectAccess, const HANDLES: usize>(
+        &mut self,
+        caller_table: &mut HandleTable<HANDLES>,
+        external_objects: &mut O,
+        prepared: PreparedTakeResult,
+    ) -> ([u8; INVOCATION_RESULT_ENVELOPE_MAX_BYTES], usize) {
+        self.validate_prepared_take_result(caller_table, &prepared);
+        let expected_count = prepared.result.attachment_count as usize;
+        if expected_count != 0 && prepared.delivery_status == KernelStatus::Success {
+            let objects = IpcObjectRouter {
+                endpoints: self.endpoints,
+                invocations: self.invocations,
+                replies: self.replies,
+                waits: self.waits,
+                external: external_objects,
+            };
+            let count = preflight_result_attachment_delivery(
+                caller_table,
+                prepared.capability.object,
+                &objects,
+                prepared.now,
+            )
+            .expect("prepared TakeResult delivery must remain preflightable");
+            assert_eq!(count, expected_count);
+            let mut attachments = [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize];
+            let committed = commit_result_attachment_delivery(
+                caller_table,
+                prepared.capability.object,
+                &mut attachments,
+            )
+            .expect("preflighted TakeResult delivery must commit without failure");
+            assert_eq!(committed, expected_count);
+            assert_eq!(
+                &attachments[..committed],
+                &prepared.attachments[..committed]
+            );
+        } else if expected_count != 0 {
+            let mut objects = IpcObjectRouter {
+                endpoints: self.endpoints,
+                invocations: self.invocations,
+                replies: self.replies,
+                waits: self.waits,
+                external: external_objects,
+            };
+            let status = preflight_result_attachment_delivery(
+                caller_table,
+                prepared.capability.object,
+                &objects,
+                prepared.now,
+            )
+            .expect_err("prepared failed TakeResult delivery must remain failing");
+            assert_eq!(status, prepared.delivery_status);
+            let released =
+                release_result_attachments(caller_table, prepared.capability.object, &mut objects)
+                    .expect("prepared failed TakeResult must release its result reservations");
+            assert_eq!(released, expected_count);
+        }
+        let committed = InvocationAuthority::new(self.invocations, self.waits)
+            .commit_result_taken(prepared.capability.object)
+            .expect("prepared TakeResult must consume its exact terminal result once");
+        assert_eq!(committed, prepared.result);
+        (prepared.encoded, prepared.encoded_len)
+    }
+
+    /// Prepare an Invocation-only close. Close is observation release, not capability use, so an
+    /// expired/revoked grant remains closeable. The narrow path never abandons a result: the last
+    /// current-table observer with any unclaimed terminal result is rejected without effect. The
+    /// active-formal outer policy must keep Invocation observations in this single table.
+    pub(crate) fn prepare_invocation_close<const HANDLES: usize>(
+        &mut self,
+        caller_table: &HandleTable<HANDLES>,
+        invocation_handle: RawHandle,
+    ) -> Result<PreparedInvocationClose, KernelStatus> {
+        let capability =
+            *caller_table.resolve(invocation_handle, HandleType::Invocation, Rights::NONE)?;
+        let observer_count = caller_table.object_handle_count(capability.object);
+        let authority = InvocationAuthority::new(self.invocations, self.waits);
+        let pending = authority.is_pending(capability.object)?;
+        let (terminal_result, result_available) = if pending {
+            (None, false)
+        } else {
+            (
+                Some(authority.result(capability.object)?),
+                authority.result_is_available(capability.object)?,
+            )
+        };
+        if observer_count == 1 && result_available {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(PreparedInvocationClose {
+            invocation_handle,
+            capability,
+            caller_table_snapshot: caller_table.snapshot_id(),
+            observer_count,
+            pending,
+            terminal_result,
+            result_available,
+        })
+    }
+
+    pub(crate) fn abort_invocation_close(&mut self, _prepared: PreparedInvocationClose) {}
+
+    /// Mechanically remove the exact Invocation observation after a read-only full snapshot fence.
+    pub(crate) fn commit_invocation_close<O: ObjectAccess, const HANDLES: usize>(
+        &mut self,
+        caller_table: &mut HandleTable<HANDLES>,
+        external_objects: &mut O,
+        prepared: PreparedInvocationClose,
+    ) {
+        assert_eq!(caller_table.snapshot_id(), prepared.caller_table_snapshot);
+        assert_eq!(
+            *caller_table
+                .resolve(
+                    prepared.invocation_handle,
+                    HandleType::Invocation,
+                    Rights::NONE,
+                )
+                .expect("prepared Invocation close handle must remain exact"),
+            prepared.capability
+        );
+        assert_eq!(
+            caller_table.object_handle_count(prepared.capability.object),
+            prepared.observer_count
+        );
+        let authority = InvocationAuthority::new(self.invocations, self.waits);
+        assert_eq!(
+            authority.is_pending(prepared.capability.object),
+            Ok(prepared.pending)
+        );
+        if prepared.pending {
+            assert_eq!(prepared.terminal_result, None);
+            assert!(!prepared.result_available);
+        } else {
+            assert_eq!(
+                authority.result(prepared.capability.object),
+                Ok(prepared
+                    .terminal_result
+                    .expect("terminal close snapshot must carry its immutable result"))
+            );
+            assert_eq!(
+                authority.result_is_available(prepared.capability.object),
+                Ok(prepared.result_available)
+            );
+        }
+        assert!(prepared.observer_count != 1 || !prepared.result_available);
+        let mut objects = IpcObjectRouter {
+            endpoints: self.endpoints,
+            invocations: self.invocations,
+            replies: self.replies,
+            waits: self.waits,
+            external: external_objects,
+        };
+        caller_table
+            .close(prepared.invocation_handle, &mut objects)
+            .expect("prepared Invocation close must remain mechanically committable");
     }
 
     /// 所有 duplicate InvocationHandle 共享的 object-level one-shot TakeResult。
@@ -2949,10 +4313,12 @@ impl<
         provider_table: &HandleTable<PROVIDER_HANDLES>,
         invocation: ObjectRef,
         now: Deadline,
-    ) -> Result<PreparedExpireAttempt, KernelStatus> {
+    ) -> Result<PreparedExpireAttempt<THREADS>, KernelStatus> {
         let request = InvocationAuthority::new(self.invocations, self.waits).request(invocation)?;
         let terminal = InvocationAuthority::new(self.invocations, self.waits)
             .prepare_expire_if_due(invocation, now)?;
+        let terminal_readiness = InvocationAuthority::new(self.invocations, self.waits)
+            .preflight_terminal_readiness(&terminal)?;
         let request_release = if request.attachment_count != 0 {
             Some(preflight_release_request_attachments(
                 provider_table,
@@ -2961,9 +4327,10 @@ impl<
         } else {
             None
         };
-        Ok(PreparedExpireAttempt {
+        Ok(PreparedExpireAttempt::<THREADS> {
             invocation,
             terminal,
+            terminal_readiness,
             request_release,
             preterminal_committed: false,
         })
@@ -2973,7 +4340,7 @@ impl<
         &mut self,
         provider_table: &mut HandleTable<PROVIDER_HANDLES>,
         external_objects: &mut O,
-        prepared: &mut PreparedExpireAttempt,
+        prepared: &mut PreparedExpireAttempt<THREADS>,
     ) {
         assert!(!prepared.preterminal_committed);
         if let Some(release) = prepared.request_release.take() {
@@ -2992,11 +4359,12 @@ impl<
 
     pub(crate) fn commit_expire_terminal(
         &mut self,
-        prepared: PreparedExpireAttempt,
+        prepared: PreparedExpireAttempt<THREADS>,
     ) -> WakeBatch<THREADS> {
         assert!(prepared.preterminal_committed);
         debug_assert_eq!(prepared.terminal.object(), prepared.invocation);
-        InvocationAuthority::new(self.invocations, self.waits).commit_terminal(prepared.terminal)
+        InvocationAuthority::new(self.invocations, self.waits)
+            .commit_terminal_with_readiness(prepared.terminal, prepared.terminal_readiness)
     }
 
     /// production deadline driver 按 exact provider table 调用；同一 provider 的所有
@@ -3052,21 +4420,32 @@ impl<
         provider: ObjectRef,
     ) -> Result<(usize, WakeBatch<THREADS>), KernelStatus> {
         validate_process(provider)?;
-        let (endpoints, endpoint_count) =
-            EndpointAuthority::new(self.endpoints, self.waits).provider_endpoints(provider)?;
-        for endpoint in endpoints[..endpoint_count].iter().flatten() {
-            EndpointAuthority::new(self.endpoints, self.waits)
-                .preflight_provider_died(*endpoint, provider)?;
-        }
-        let mut wakes = WakeBatch::new();
-        for endpoint in endpoints[..endpoint_count].iter().flatten() {
-            wakes.extend(
-                EndpointAuthority::new(self.endpoints, self.waits)
-                    .begin_provider_death(*endpoint, provider)
-                    .expect("provider-death preflight fixed every Endpoint and WaitSource"),
-            );
-        }
-        Ok((endpoint_count, wakes))
+        let prepared = self.preflight_begin_provider_death(provider)?;
+        let endpoint_count = prepared.newly_closing_count();
+        let wait_preview = self
+            .waits
+            .preflight_wait_event_batch_iter::<ENDPOINTS, _>(prepared.destroy_events())?;
+        self.commit_begin_provider_death_state_only(prepared);
+        Ok((
+            endpoint_count,
+            self.waits.commit_wait_event_batch(wait_preview),
+        ))
+    }
+
+    pub(crate) fn preflight_begin_provider_death(
+        &mut self,
+        provider: ObjectRef,
+    ) -> Result<PreparedProviderClosingBatch<ENDPOINTS>, KernelStatus> {
+        validate_process(provider)?;
+        EndpointAuthority::new(self.endpoints, self.waits).preflight_begin_provider_death(provider)
+    }
+
+    pub(crate) fn commit_begin_provider_death_state_only(
+        &mut self,
+        prepared: PreparedProviderClosingBatch<ENDPOINTS>,
+    ) {
+        EndpointAuthority::new(self.endpoints, self.waits)
+            .commit_begin_provider_death_state_only(prepared);
     }
 
     pub(crate) fn next_pending_provider_invocation(
@@ -3083,10 +4462,12 @@ impl<
         provider: ObjectRef,
         invocation: ObjectRef,
         now: Deadline,
-    ) -> Result<PreparedProviderDeadAttempt, KernelStatus> {
+    ) -> Result<PreparedProviderDeadAttempt<THREADS>, KernelStatus> {
         let request = InvocationAuthority::new(self.invocations, self.waits).request(invocation)?;
         let terminal = InvocationAuthority::new(self.invocations, self.waits)
             .prepare_provider_dead(invocation, provider, now)?;
+        let terminal_readiness = InvocationAuthority::new(self.invocations, self.waits)
+            .preflight_terminal_readiness(&terminal)?;
         let request_release = if request.attachment_count != 0 {
             Some(preflight_release_request_attachments(
                 provider_table,
@@ -3095,9 +4476,10 @@ impl<
         } else {
             None
         };
-        Ok(PreparedProviderDeadAttempt {
+        Ok(PreparedProviderDeadAttempt::<THREADS> {
             invocation,
             terminal,
+            terminal_readiness,
             request_release,
             preterminal_committed: false,
         })
@@ -3110,7 +4492,7 @@ impl<
         &mut self,
         provider_table: &mut HandleTable<PROVIDER_HANDLES>,
         external_objects: &mut O,
-        prepared: &mut PreparedProviderDeadAttempt,
+        prepared: &mut PreparedProviderDeadAttempt<THREADS>,
     ) {
         assert!(!prepared.preterminal_committed);
         if let Some(release) = prepared.request_release.take() {
@@ -3129,11 +4511,12 @@ impl<
 
     pub(crate) fn commit_provider_dead_terminal(
         &mut self,
-        prepared: PreparedProviderDeadAttempt,
+        prepared: PreparedProviderDeadAttempt<THREADS>,
     ) -> WakeBatch<THREADS> {
         assert!(prepared.preterminal_committed);
         debug_assert_eq!(prepared.terminal.object(), prepared.invocation);
-        InvocationAuthority::new(self.invocations, self.waits).commit_terminal(prepared.terminal)
+        InvocationAuthority::new(self.invocations, self.waits)
+            .commit_terminal_with_readiness(prepared.terminal, prepared.terminal_readiness)
     }
 
     /// Close every retained dead-Endpoint queue reference and mint the opaque D90 receipt. This
@@ -3295,6 +4678,20 @@ impl<
 /// DmaWindow objects already governed by the Device/DMA lifecycle; MM-backed bulk must be consumed
 /// by the split typed outer gate. Run this only after the generic prepare so failure can use its
 /// exact move-only abort token.
+fn prepared_invocation_handle_grant(prepared: &PreparedCallerInvocation) -> GrantCeiling {
+    GrantCeiling::new(
+        GrantBounds::new(
+            Rights::from_bits(
+                INVOCATION_WAIT.bits() | INVOCATION_CANCEL.bits() | INVOCATION_TAKE_RESULT.bits(),
+            ),
+            prepared.deadline,
+            3,
+            0,
+        ),
+        prepared.invocation_revocation,
+    )
+}
+
 fn preflight_direct_generic_attachments<O: ObjectAccess>(
     prepared: &PreparedCallerInvocation,
     external_objects: &O,
@@ -3566,7 +4963,7 @@ fn validate_process(process: ObjectRef) -> Result<(), KernelStatus> {
     Ok(())
 }
 
-fn invocation_request_from_cap(
+pub(crate) fn invocation_request_from_cap(
     request: CapInvokeRequest,
     expected_interface_revision: u32,
 ) -> InvocationRequest {
@@ -3583,7 +4980,7 @@ fn invocation_request_from_cap(
     }
 }
 
-fn minted_revocation(now: Deadline) -> RevocationStamp {
+pub(crate) fn minted_revocation(now: Deadline) -> RevocationStamp {
     RevocationStamp::new(1, u64::from(now.clock_epoch))
 }
 
@@ -3645,11 +5042,13 @@ fn map_grant_use_error(error: GrantUseError) -> KernelStatus {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
     use crate::endpoint::{EndpointAuthority, ENDPOINT_WAIT_RECEIVE};
-    use crate::fault::{ResidentCapabilityKey, ResidentPageAuthority};
-    use crate::lifecycle::{ExitOperationId, ReclaimDomain, TerminationActor, TerminationCause};
+    use crate::lifecycle::{ExitOperationId, TerminationActor, TerminationCause};
     use crate::objects::ObjectAuthority;
+    use crate::wait::WaitEvent;
     use core::cell::Cell;
     use shared::kernel_abi::{
         decode_request, AbsoluteDeadline, CapInvokeControl, DecodedKernelRequest, HandleAttachment,
@@ -3663,6 +5062,10 @@ mod tests {
     type Replies = ReplyArena<4>;
     type Core = WaitCore<2, 10, 8>;
     type Table = HandleTable<8>;
+    type BoundedEndpoints = EndpointArena<1, 4>;
+    type BoundedInvocations = InvocationArena<8>;
+    type BoundedReplies = ReplyArena<4>;
+    type BoundedCore = WaitCore<4, 16, 16>;
     type Life = crate::lifecycle::StartCommitAuthority<
         2,
         2,
@@ -3683,6 +5086,7 @@ mod tests {
             per_origin_outstanding_limit: 8,
             per_origin_budget_limit: InvocationBudgetSet::new(80, 8, 512, 8),
             maximum_delegation_depth: 4,
+            bulk_terminal_disposition: BulkTerminalDisposition::NoBulk,
         }
     }
 
@@ -4200,6 +5604,20 @@ mod tests {
             ),
             baseline
         );
+        let mut different_disposition = policy_decision();
+        different_disposition.bulk_terminal_disposition =
+            BulkTerminalDisposition::ReturnOnAnyTerminal;
+        assert_ne!(
+            digest(
+                7,
+                ENDPOINT_INVOKE,
+                invocation_request,
+                transfer,
+                different_disposition,
+                PolicySetDigest::from_authority([0xA5; 32]),
+            ),
+            baseline
+        );
         assert_ne!(
             digest(
                 7,
@@ -4248,6 +5666,1366 @@ mod tests {
             )
             .unwrap();
         (endpoint, caller_handle, provider_handle)
+    }
+
+    fn setup_bounded_endpoint(
+        endpoints: &mut BoundedEndpoints,
+        waits: &mut BoundedCore,
+        caller_table: &mut Table,
+        provider_table: &mut Table,
+        provider: ObjectRef,
+        life: &Life,
+    ) -> (ObjectRef, RawHandle, RawHandle) {
+        let mut authority = EndpointAuthority::new(endpoints, waits);
+        let endpoint = authority.create_unpublished(provider, 4).unwrap();
+        let endpoint_revocation = authority.current_revocation(endpoint).unwrap();
+        let identity = life.sealed_caller(provider).unwrap();
+        authority
+            .publish_fixture(
+                endpoint,
+                provider,
+                publication_for(identity.package_instance.raw()),
+            )
+            .unwrap();
+        let provider_rights =
+            Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
+        let provider_handle = provider_table
+            .issue(
+                endpoint,
+                grant(provider_rights, Deadline::new(200, 1), endpoint_revocation),
+            )
+            .unwrap();
+        authority.retain(endpoint).unwrap();
+        let caller_handle = caller_table
+            .issue(
+                endpoint,
+                grant(ENDPOINT_INVOKE, Deadline::new(200, 1), endpoint_revocation),
+            )
+            .unwrap();
+        (endpoint, caller_handle, provider_handle)
+    }
+
+    fn bounded_invoke(
+        ipc: &mut IpcAuthority<'_, 1, 4, 8, 4, 4, 16, 16>,
+        caller_table: &mut Table,
+        provider_table: &mut Table,
+        life: &Life,
+        caller: ObjectRef,
+        endpoint: RawHandle,
+        deadline_ticks: u64,
+        revocation_epoch: u64,
+    ) -> InvokeStartResult<4> {
+        let mut request = invoke_request(caller, endpoint, revocation_epoch);
+        request.deadline = Deadline::new(deadline_ticks, 1);
+        ipc.invoke_start(
+            caller_table,
+            provider_table,
+            &mut NoExternalObjects,
+            &Policy,
+            life,
+            request,
+            Deadline::new(1, 1),
+        )
+        .unwrap()
+    }
+
+    fn terminalize_for_core_seam(
+        ipc: &mut IpcAuthority<'_, 2, 2, 6, 4, 2, 10, 8>,
+        caller_table: &Table,
+        invocation_handle: RawHandle,
+        attachment_count: u8,
+    ) -> ObjectRef {
+        let invocation = caller_table
+            .resolve(
+                invocation_handle,
+                HandleType::Invocation,
+                INVOCATION_TAKE_RESULT,
+            )
+            .unwrap()
+            .object;
+        let mut authority = InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits);
+        let binding = authority.reply_binding(invocation).unwrap();
+        authority
+            .reply(
+                invocation,
+                binding.authority,
+                Deadline::new(3, 1),
+                9,
+                [10, 11],
+                attachment_count,
+            )
+            .unwrap();
+        invocation
+    }
+
+    #[test]
+    fn prepared_core_tokens_are_bounded_and_do_not_embed_authority_arenas() {
+        assert!(core::mem::size_of::<PreparedInvokeStart<2>>() < 16 * 1024);
+        assert!(core::mem::size_of::<PreparedTakeResult>() < 16 * 1024);
+        assert!(core::mem::size_of::<PreparedInvocationClose>() < 16 * 1024);
+    }
+
+    #[test]
+    fn prepared_invoke_start_future_failure_abort_and_commit_are_atomic() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let thread = ThreadKey::new(0, 1).unwrap();
+        waits.bind_thread(thread).unwrap();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (endpoint, caller_endpoint, _) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let source = EndpointAuthority::new(&mut endpoints, &mut waits)
+            .resolve_wait_source(
+                endpoint,
+                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                ENDPOINT_REQUEST_AVAILABLE,
+            )
+            .unwrap();
+        let source_before = waits.source_snapshot(source).unwrap();
+        let caller_before = caller_table.snapshot_id();
+        let provider_before = provider_table.snapshot_id();
+        let WaitStart::Prepared(registering) = waits
+            .prepare_wait(
+                thread,
+                &[WaitSpec {
+                    source,
+                    interests: ENDPOINT_REQUEST_AVAILABLE,
+                    observed_sequence: source_before.0,
+                    user_key: 0x51,
+                }],
+                Deadline::new(100, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        else {
+            panic!("empty endpoint must admit a registering waiter")
+        };
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let future_failure = {
+            let mut peer = InvocationPeerTable::Distinct(&mut provider_table);
+            ipc.prepare_invoke_start(
+                &mut caller_table,
+                &mut peer,
+                &mut NoExternalObjects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 1),
+                Deadline::new(1, 1),
+            )
+        };
+        assert!(matches!(future_failure, Err(KernelStatus::OperationDenied)));
+        assert_eq!(caller_table.snapshot_id(), caller_before);
+        assert_eq!(provider_table.snapshot_id(), provider_before);
+        assert_eq!(ipc.wait_core().source_snapshot(source), Ok(source_before));
+        assert_eq!(
+            EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(endpoint),
+            Ok(0)
+        );
+        assert_eq!(
+            InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits).audit_occupancy(),
+            0
+        );
+        assert_eq!(
+            ipc.wait_core_mut()
+                .cancel_wait(registering, CancelCause::Cancelled),
+            Ok(false)
+        );
+
+        let prepared = {
+            let mut peer = InvocationPeerTable::Distinct(&mut provider_table);
+            ipc.prepare_invoke_start(
+                &mut caller_table,
+                &mut peer,
+                &mut NoExternalObjects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 2),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        };
+        assert!(prepared.wait_preview().wakes().as_slice().is_empty());
+        assert_eq!(
+            EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(endpoint),
+            Ok(0)
+        );
+        {
+            let mut peer = InvocationPeerTable::Distinct(&mut provider_table);
+            ipc.abort_invoke_start(
+                &mut caller_table,
+                &mut peer,
+                &mut NoExternalObjects,
+                prepared,
+            );
+        }
+        assert_eq!(caller_table.snapshot_id(), caller_before);
+        assert_eq!(provider_table.snapshot_id(), provider_before);
+        assert_eq!(ipc.wait_core().source_snapshot(source), Ok(source_before));
+        assert_eq!(
+            InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits).audit_occupancy(),
+            0
+        );
+
+        let prepared = {
+            let mut peer = InvocationPeerTable::Distinct(&mut provider_table);
+            ipc.prepare_invoke_start(
+                &mut caller_table,
+                &mut peer,
+                &mut NoExternalObjects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 3),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        };
+        let expected_wakes = *prepared.wait_preview().wakes();
+        let started = {
+            let mut peer = InvocationPeerTable::Distinct(&mut provider_table);
+            ipc.commit_prepared_invoke_start(&mut caller_table, &mut peer, prepared)
+        };
+        assert_eq!(started.wakes, expected_wakes);
+        assert!(caller_table
+            .resolve(started.invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .is_ok());
+        assert_eq!(
+            EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(endpoint),
+            Ok(1)
+        );
+        assert_eq!(
+            ipc.wait_core().source_snapshot(source).unwrap().0,
+            source_before.0 + 1
+        );
+    }
+
+    #[test]
+    fn prepared_invoke_start_binds_distinct_snapshot_and_same_process_exact_identity() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (endpoint, caller_endpoint, _) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let source = EndpointAuthority::new(&mut endpoints, &mut waits)
+            .resolve_wait_source(
+                endpoint,
+                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                ENDPOINT_REQUEST_AVAILABLE,
+            )
+            .unwrap();
+        let source_before = waits.source_snapshot(source).unwrap();
+        let caller_occupied = caller_table.occupied();
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let prepared = {
+            let mut peer = InvocationPeerTable::Distinct(&mut provider_table);
+            ipc.prepare_invoke_start(
+                &mut caller_table,
+                &mut peer,
+                &mut NoExternalObjects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        };
+        provider_table
+            .issue(
+                object(HandleType::Directory, 90),
+                grant(
+                    Rights::from_bits(1),
+                    Deadline::new(200, 1),
+                    RevocationStamp::new(90, 1),
+                ),
+            )
+            .unwrap();
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut peer = InvocationPeerTable::Distinct(&mut provider_table);
+            let _ = ipc.commit_prepared_invoke_start(&mut caller_table, &mut peer, prepared);
+        }));
+        assert!(failed.is_err());
+        assert_eq!(caller_table.occupied(), caller_occupied);
+        assert_eq!(ipc.wait_core().source_snapshot(source), Ok(source_before));
+        assert_eq!(
+            EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(endpoint),
+            Ok(0)
+        );
+
+        let mut same_endpoints = Endpoints::new();
+        let mut same_invocations = Invocations::new();
+        let mut same_replies = Replies::new();
+        let mut same_waits = Core::new();
+        let mut same_table = Table::new();
+        let mut same_life = Life::new(crate::lifecycle::NoopPublication::new());
+        let process = start_live(&mut same_life, 40);
+        let mut endpoint_authority = EndpointAuthority::new(&mut same_endpoints, &mut same_waits);
+        let same_endpoint = endpoint_authority.create_unpublished(process, 2).unwrap();
+        let same_revocation = endpoint_authority
+            .current_revocation(same_endpoint)
+            .unwrap();
+        endpoint_authority
+            .publish_fixture(same_endpoint, process, publication_for(40))
+            .unwrap();
+        endpoint_authority.retain(same_endpoint).unwrap();
+        let same_handle = same_table
+            .issue(
+                same_endpoint,
+                grant(ENDPOINT_INVOKE, Deadline::new(200, 1), same_revocation),
+            )
+            .unwrap();
+        let mut same_ipc = IpcAuthority::new(
+            &mut same_endpoints,
+            &mut same_invocations,
+            &mut same_replies,
+            &mut same_waits,
+        );
+        let mut same_peer = InvocationPeerTable::<8>::SameProcess;
+        let same_prepared = same_ipc
+            .prepare_invoke_start(
+                &mut same_table,
+                &mut same_peer,
+                &mut NoExternalObjects,
+                &Policy,
+                &same_life,
+                invoke_request(process, same_handle, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        assert_eq!(same_prepared.distinct_peer_table_snapshot, None);
+        same_ipc.abort_invoke_start(
+            &mut same_table,
+            &mut same_peer,
+            &mut NoExternalObjects,
+            same_prepared,
+        );
+
+        let mut forged_endpoints = Endpoints::new();
+        let mut forged_invocations = Invocations::new();
+        let mut forged_replies = Replies::new();
+        let mut forged_waits = Core::new();
+        let mut forged_caller_table = Table::new();
+        let mut forged_provider_table = Table::new();
+        let forged_provider =
+            ObjectRef::new(HandleType::Process, process.slot, process.generation + 1).unwrap();
+        let mut forged_authority = EndpointAuthority::new(&mut forged_endpoints, &mut forged_waits);
+        let forged_endpoint = forged_authority
+            .create_unpublished(forged_provider, 2)
+            .unwrap();
+        let forged_revocation = forged_authority
+            .current_revocation(forged_endpoint)
+            .unwrap();
+        forged_authority
+            .publish_fixture(forged_endpoint, forged_provider, publication_for(40))
+            .unwrap();
+        forged_authority.retain(forged_endpoint).unwrap();
+        let forged_handle = forged_caller_table
+            .issue(
+                forged_endpoint,
+                grant(ENDPOINT_INVOKE, Deadline::new(200, 1), forged_revocation),
+            )
+            .unwrap();
+        let forged_before = forged_caller_table.snapshot_id();
+        let mut forged_ipc = IpcAuthority::new(
+            &mut forged_endpoints,
+            &mut forged_invocations,
+            &mut forged_replies,
+            &mut forged_waits,
+        );
+        let mut forged_peer = InvocationPeerTable::Distinct(&mut forged_provider_table);
+        assert!(matches!(
+            forged_ipc.prepare_invoke_start(
+                &mut forged_caller_table,
+                &mut forged_peer,
+                &mut NoExternalObjects,
+                &Policy,
+                &same_life,
+                invoke_request(process, forged_handle, 2),
+                Deadline::new(1, 1),
+            ),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert_eq!(forged_caller_table.snapshot_id(), forged_before);
+        assert_eq!(
+            InvocationAuthority::new(&mut *forged_ipc.invocations, &mut *forged_ipc.waits,)
+                .audit_occupancy(),
+            0
+        );
+    }
+
+    #[test]
+    fn prepared_take_result_abort_commit_replay_and_close_are_exact() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, _) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut NoExternalObjects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        terminalize_for_core_seam(&mut ipc, &caller_table, started.invocation, 0);
+        assert!(matches!(
+            ipc.prepare_invocation_close(&caller_table, started.invocation),
+            Err(KernelStatus::OperationDenied)
+        ));
+
+        let prepared = ipc
+            .prepare_take_result(&caller_table, started.invocation, Deadline::new(4, 1))
+            .unwrap();
+        let expected = prepared.encoded().to_vec();
+        let decoded = InvocationResultEnvelope::decode(prepared.encoded()).unwrap();
+        assert_eq!(decoded.transport_status, KernelStatus::Success);
+        assert_eq!(decoded.provider_status, 9);
+        assert_eq!(&decoded.inline_words[..2], &[10, 11]);
+        ipc.abort_take_result(prepared);
+        assert!(ipc
+            .prepare_take_result(&caller_table, started.invocation, Deadline::new(4, 1))
+            .is_ok());
+
+        let prepared = ipc
+            .prepare_take_result(&caller_table, started.invocation, Deadline::new(4, 1))
+            .unwrap();
+        let (encoded, encoded_len) = ipc.commit_take_result(&caller_table, prepared);
+        assert_eq!(&encoded[..encoded_len], expected.as_slice());
+        assert!(matches!(
+            ipc.prepare_take_result(&caller_table, started.invocation, Deadline::new(5, 1)),
+            Err(KernelStatus::AlreadyCompleted)
+        ));
+        let close = ipc
+            .prepare_invocation_close(&caller_table, started.invocation)
+            .unwrap();
+        ipc.abort_invocation_close(close);
+        assert!(caller_table
+            .resolve(started.invocation, HandleType::Invocation, Rights::NONE)
+            .is_ok());
+        let close = ipc
+            .prepare_invocation_close(&caller_table, started.invocation)
+            .unwrap();
+        ipc.commit_invocation_close(&mut caller_table, &mut NoExternalObjects, close);
+        assert!(caller_table
+            .resolve(started.invocation, HandleType::Invocation, Rights::NONE)
+            .is_err());
+    }
+
+    #[test]
+    fn prepared_take_result_rejects_revocation_and_snapshot_drift_before_consumption() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, _) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut NoExternalObjects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let invocation = terminalize_for_core_seam(&mut ipc, &caller_table, started.invocation, 0);
+        let prepared = ipc
+            .prepare_take_result(&caller_table, started.invocation, Deadline::new(4, 1))
+            .unwrap();
+        caller_table
+            .issue(
+                object(HandleType::Directory, 91),
+                grant(
+                    Rights::from_bits(1),
+                    Deadline::new(200, 1),
+                    RevocationStamp::new(91, 1),
+                ),
+            )
+            .unwrap();
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = ipc.commit_take_result(&caller_table, prepared);
+        }));
+        assert!(failed.is_err());
+        let still_available = ipc
+            .prepare_take_result(&caller_table, started.invocation, Deadline::new(4, 1))
+            .unwrap();
+        ipc.abort_take_result(still_available);
+
+        InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+            .retain(invocation)
+            .unwrap();
+        let forged = caller_table
+            .issue(
+                invocation,
+                grant(
+                    INVOCATION_TAKE_RESULT,
+                    Deadline::new(200, 1),
+                    RevocationStamp::new(999, 1),
+                ),
+            )
+            .unwrap();
+        assert!(matches!(
+            ipc.prepare_take_result(&caller_table, forged, Deadline::new(4, 1)),
+            Err(KernelStatus::OperationDenied)
+        ));
+        let close = ipc.prepare_invocation_close(&caller_table, forged).unwrap();
+        ipc.commit_invocation_close(&mut caller_table, &mut NoExternalObjects, close);
+        assert!(ipc
+            .prepare_take_result(&caller_table, started.invocation, Deadline::new(4, 1))
+            .is_ok());
+
+        let current = ipc.invocations.current_revocation(invocation).unwrap();
+        InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+            .retain(invocation)
+            .unwrap();
+        let expired = caller_table
+            .issue(
+                invocation,
+                grant(INVOCATION_TAKE_RESULT, Deadline::new(3, 1), current),
+            )
+            .unwrap();
+        assert!(matches!(
+            ipc.prepare_take_result(&caller_table, expired, Deadline::new(4, 1)),
+            Err(KernelStatus::DeadlineExceeded)
+        ));
+        let close = ipc
+            .prepare_invocation_close(&caller_table, expired)
+            .unwrap();
+        ipc.commit_invocation_close(&mut caller_table, &mut NoExternalObjects, close);
+    }
+
+    #[test]
+    fn prepared_take_result_delivery_abort_commit_replay_and_handles_are_exact() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let revocation = RevocationStamp::new(50, 1);
+        let buffer_object = object(HandleType::Buffer, 80);
+        let descriptor = provider_table
+            .issue(
+                buffer_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let moved = provider_table
+            .issue(
+                object(HandleType::File, 81),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let delegated = provider_table
+            .issue(
+                object(HandleType::Directory, 82),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let mut delegated_attachment = attachment(delegated, TransferMode::DelegateExact);
+        delegated_attachment.rights = 0;
+        delegated_attachment.deadline_ticks = 0;
+        delegated_attachment.operation_budget_ceiling = 0;
+        delegated_attachment.deadline_epoch = 0;
+        delegated_attachment.delegation_depth = 0;
+        let records = [attachment(moved, TransferMode::Move), delegated_attachment];
+        let mut objects = AttachmentObjects::new(buffer_object, &[], &records);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 51),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered { reply, .. } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 51),
+            )
+            .unwrap()
+        else {
+            panic!("inline request must be delivered")
+        };
+        ipc.reply(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            reply,
+            ReplyRequest {
+                provider,
+                now: Deadline::new(3, 1),
+                provider_status: 9,
+                inline: [10, 11],
+                descriptor,
+                attachment_count: 2,
+            },
+        )
+        .unwrap();
+        assert_eq!(caller_table.pending(), 2);
+
+        let prepared = ipc
+            .prepare_take_result_delivery(
+                &caller_table,
+                &mut objects,
+                started.invocation,
+                Deadline::new(4, 1),
+            )
+            .unwrap();
+        let expected = prepared.encoded().to_vec();
+        let preview = InvocationResultEnvelope::decode(prepared.encoded()).unwrap();
+        assert_eq!(preview.transport_status, KernelStatus::Success);
+        assert_eq!(preview.provider_status, 9);
+        assert_eq!(preview.delivery_status, KernelStatus::Success);
+        assert_eq!(preview.result_attachment_count, 2);
+        assert_eq!(preview.delivered_attachment_count, 2);
+        assert_eq!(caller_table.pending(), 2);
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation),
+            Ok(InvocationResult::provider(9, [10, 11], 2))
+        );
+        assert!(caller_table
+            .resolve(
+                preview.attachments[0],
+                HandleType::File,
+                Rights::from_bits(1)
+            )
+            .is_err());
+        assert!(caller_table
+            .resolve(
+                preview.attachments[1],
+                HandleType::Directory,
+                Rights::from_bits(1),
+            )
+            .is_err());
+        ipc.abort_take_result(prepared);
+
+        let replay = ipc
+            .prepare_take_result_delivery(
+                &caller_table,
+                &mut objects,
+                started.invocation,
+                Deadline::new(4, 1),
+            )
+            .unwrap();
+        assert_eq!(replay.encoded(), expected.as_slice());
+        let (encoded, encoded_len) =
+            ipc.commit_take_result_delivery(&mut caller_table, &mut objects, replay);
+        assert_eq!(&encoded[..encoded_len], expected.as_slice());
+        let committed = InvocationResultEnvelope::decode(&encoded[..encoded_len]).unwrap();
+        assert_eq!(
+            &committed.attachments[..committed.delivered_attachment_count as usize],
+            &preview.attachments[..preview.delivered_attachment_count as usize]
+        );
+        assert_eq!(caller_table.pending(), 0);
+        assert!(caller_table
+            .resolve(
+                committed.attachments[0],
+                HandleType::File,
+                Rights::from_bits(1)
+            )
+            .is_ok());
+        assert!(caller_table
+            .resolve(
+                committed.attachments[1],
+                HandleType::Directory,
+                Rights::from_bits(1),
+            )
+            .is_ok());
+        assert_eq!(
+            ipc.take_result(
+                &mut caller_table,
+                &mut objects,
+                started.invocation,
+                Deadline::new(5, 1),
+            ),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+    }
+
+    #[test]
+    fn prepared_take_result_delivery_preserves_prepare_time_failure_status() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let revocation = RevocationStamp::new(50, 1);
+        let buffer_object = object(HandleType::Buffer, 89);
+        let descriptor = provider_table
+            .issue(
+                buffer_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let moved = provider_table
+            .issue(
+                object(HandleType::File, 90),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let records = [attachment(moved, TransferMode::Move)];
+        let mut objects = AttachmentObjects::new(buffer_object, &[], &records);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 55),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered { reply, .. } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 55),
+            )
+            .unwrap()
+        else {
+            panic!("inline request must be delivered")
+        };
+        ipc.reply(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            reply,
+            ReplyRequest {
+                provider,
+                now: Deadline::new(3, 1),
+                provider_status: 9,
+                inline: [10, 11],
+                descriptor,
+                attachment_count: 1,
+            },
+        )
+        .unwrap();
+        objects.revocation = RevocationStamp::new(51, 1);
+
+        let prepared = ipc
+            .prepare_take_result_delivery(
+                &caller_table,
+                &mut objects,
+                started.invocation,
+                Deadline::new(4, 1),
+            )
+            .unwrap();
+        let expected = prepared.encoded().to_vec();
+        let decoded = InvocationResultEnvelope::decode(prepared.encoded()).unwrap();
+        assert_eq!(decoded.transport_status, KernelStatus::Success);
+        assert_eq!(decoded.provider_status, 9);
+        assert_eq!(decoded.delivery_status, KernelStatus::OperationDenied);
+        assert_eq!(decoded.result_attachment_count, 1);
+        assert_eq!(decoded.delivered_attachment_count, 0);
+        assert_eq!(decoded.attachments[0], RawHandle::INVALID);
+        assert_eq!(caller_table.pending(), 1);
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation),
+            Ok(InvocationResult::provider(9, [10, 11], 1))
+        );
+        ipc.abort_take_result(prepared);
+
+        let replay = ipc
+            .prepare_take_result_delivery(
+                &caller_table,
+                &mut objects,
+                started.invocation,
+                Deadline::new(4, 1),
+            )
+            .unwrap();
+        assert_eq!(replay.encoded(), expected.as_slice());
+        let (encoded, encoded_len) =
+            ipc.commit_take_result_delivery(&mut caller_table, &mut objects, replay);
+        assert_eq!(&encoded[..encoded_len], expected.as_slice());
+        assert_eq!(caller_table.pending(), 0);
+        assert_eq!(
+            ipc.take_result(
+                &mut caller_table,
+                &mut objects,
+                started.invocation,
+                Deadline::new(5, 1),
+            ),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+    }
+
+    #[test]
+    fn prepared_take_result_delivery_rejects_drift_before_first_effect() {
+        {
+            let mut endpoints = Endpoints::new();
+            let mut invocations = Invocations::new();
+            let mut replies = Replies::new();
+            let mut waits = Core::new();
+            let mut caller_table = Table::new();
+            let mut provider_table = Table::new();
+            let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+            let caller = start_live(&mut life, 30);
+            let provider = start_live(&mut life, 31);
+            let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+                &mut endpoints,
+                &mut waits,
+                &mut caller_table,
+                &mut provider_table,
+                provider,
+                &life,
+            );
+            let revocation = RevocationStamp::new(50, 1);
+            let buffer_object = object(HandleType::Buffer, 83);
+            let descriptor = provider_table
+                .issue(
+                    buffer_object,
+                    grant(
+                        crate::capability::BUFFER_READ,
+                        Deadline::new(200, 1),
+                        revocation,
+                    ),
+                )
+                .unwrap();
+            let moved = provider_table
+                .issue(
+                    object(HandleType::File, 84),
+                    grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+                )
+                .unwrap();
+            let records = [attachment(moved, TransferMode::Move)];
+            let mut objects = AttachmentObjects::new(buffer_object, &[], &records);
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let started = ipc
+                .invoke_start(
+                    &mut caller_table,
+                    &mut provider_table,
+                    &mut objects,
+                    &Policy,
+                    &life,
+                    invoke_request(caller, caller_endpoint, 52),
+                    Deadline::new(1, 1),
+                )
+                .unwrap();
+            let ReceiveResult::Delivered { reply, .. } = ipc
+                .receive(
+                    &mut provider_table,
+                    &mut objects,
+                    provider_endpoint,
+                    provider,
+                    Deadline::new(2, 1),
+                    RevocationStamp::new(40, 52),
+                )
+                .unwrap()
+            else {
+                panic!("inline request must be delivered")
+            };
+            ipc.reply(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(3, 1),
+                    provider_status: 9,
+                    inline: [10, 11],
+                    descriptor,
+                    attachment_count: 1,
+                },
+            )
+            .unwrap();
+            let prepared = ipc
+                .prepare_take_result_delivery(
+                    &caller_table,
+                    &mut objects,
+                    started.invocation,
+                    Deadline::new(4, 1),
+                )
+                .unwrap();
+            let preview = InvocationResultEnvelope::decode(prepared.encoded()).unwrap();
+            caller_table
+                .issue(
+                    object(HandleType::Directory, 91),
+                    grant(
+                        Rights::from_bits(1),
+                        Deadline::new(200, 1),
+                        RevocationStamp::new(91, 1),
+                    ),
+                )
+                .unwrap();
+            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = ipc.commit_take_result_delivery(&mut caller_table, &mut objects, prepared);
+            }));
+            assert!(failed.is_err());
+            assert_eq!(caller_table.pending(), 1);
+            assert!(caller_table
+                .resolve(
+                    preview.attachments[0],
+                    HandleType::File,
+                    Rights::from_bits(1)
+                )
+                .is_err());
+            let replay = ipc
+                .prepare_take_result_delivery(
+                    &caller_table,
+                    &mut objects,
+                    started.invocation,
+                    Deadline::new(4, 1),
+                )
+                .unwrap();
+            ipc.abort_take_result(replay);
+        }
+
+        {
+            let mut endpoints = Endpoints::new();
+            let mut invocations = Invocations::new();
+            let mut replies = Replies::new();
+            let mut waits = Core::new();
+            let mut caller_table = Table::new();
+            let mut provider_table = Table::new();
+            let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+            let caller = start_live(&mut life, 30);
+            let provider = start_live(&mut life, 31);
+            let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+                &mut endpoints,
+                &mut waits,
+                &mut caller_table,
+                &mut provider_table,
+                provider,
+                &life,
+            );
+            let revocation = RevocationStamp::new(50, 1);
+            let buffer_object = object(HandleType::Buffer, 85);
+            let descriptor = provider_table
+                .issue(
+                    buffer_object,
+                    grant(
+                        crate::capability::BUFFER_READ,
+                        Deadline::new(200, 1),
+                        revocation,
+                    ),
+                )
+                .unwrap();
+            let moved = provider_table
+                .issue(
+                    object(HandleType::File, 86),
+                    grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+                )
+                .unwrap();
+            let records = [attachment(moved, TransferMode::Move)];
+            let mut objects = AttachmentObjects::new(buffer_object, &[], &records);
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let started = ipc
+                .invoke_start(
+                    &mut caller_table,
+                    &mut provider_table,
+                    &mut objects,
+                    &Policy,
+                    &life,
+                    invoke_request(caller, caller_endpoint, 53),
+                    Deadline::new(1, 1),
+                )
+                .unwrap();
+            let ReceiveResult::Delivered { reply, .. } = ipc
+                .receive(
+                    &mut provider_table,
+                    &mut objects,
+                    provider_endpoint,
+                    provider,
+                    Deadline::new(2, 1),
+                    RevocationStamp::new(40, 53),
+                )
+                .unwrap()
+            else {
+                panic!("inline request must be delivered")
+            };
+            ipc.reply(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(3, 1),
+                    provider_status: 9,
+                    inline: [10, 11],
+                    descriptor,
+                    attachment_count: 1,
+                },
+            )
+            .unwrap();
+            let prepared = ipc
+                .prepare_take_result_delivery(
+                    &caller_table,
+                    &mut objects,
+                    started.invocation,
+                    Deadline::new(4, 1),
+                )
+                .unwrap();
+            let preview = InvocationResultEnvelope::decode(prepared.encoded()).unwrap();
+            objects.revocation = RevocationStamp::new(51, 1);
+            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = ipc.commit_take_result_delivery(&mut caller_table, &mut objects, prepared);
+            }));
+            assert!(failed.is_err());
+            assert_eq!(caller_table.pending(), 1);
+            assert!(caller_table
+                .resolve(
+                    preview.attachments[0],
+                    HandleType::File,
+                    Rights::from_bits(1)
+                )
+                .is_err());
+            let taken = ipc
+                .take_result(
+                    &mut caller_table,
+                    &mut objects,
+                    started.invocation,
+                    Deadline::new(5, 1),
+                )
+                .unwrap();
+            assert_eq!(taken.result, InvocationResult::provider(9, [10, 11], 1));
+            assert_eq!(taken.delivery_status, KernelStatus::OperationDenied);
+            assert_eq!(taken.attachment_count, 0);
+            assert_eq!(
+                ipc.take_result(
+                    &mut caller_table,
+                    &mut objects,
+                    started.invocation,
+                    Deadline::new(6, 1),
+                ),
+                Err(KernelStatus::AlreadyCompleted)
+            );
+        }
+
+        {
+            let mut endpoints = Endpoints::new();
+            let mut invocations = Invocations::new();
+            let mut replies = Replies::new();
+            let mut waits = Core::new();
+            let mut caller_table = Table::new();
+            let mut provider_table = Table::new();
+            let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+            let caller = start_live(&mut life, 30);
+            let provider = start_live(&mut life, 31);
+            let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+                &mut endpoints,
+                &mut waits,
+                &mut caller_table,
+                &mut provider_table,
+                provider,
+                &life,
+            );
+            let revocation = RevocationStamp::new(50, 1);
+            let buffer_object = object(HandleType::Buffer, 87);
+            let descriptor = provider_table
+                .issue(
+                    buffer_object,
+                    grant(
+                        crate::capability::BUFFER_READ,
+                        Deadline::new(200, 1),
+                        revocation,
+                    ),
+                )
+                .unwrap();
+            let moved = provider_table
+                .issue(
+                    object(HandleType::File, 88),
+                    grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+                )
+                .unwrap();
+            let records = [attachment(moved, TransferMode::Move)];
+            let mut objects = AttachmentObjects::new(buffer_object, &[], &records);
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let started = ipc
+                .invoke_start(
+                    &mut caller_table,
+                    &mut provider_table,
+                    &mut objects,
+                    &Policy,
+                    &life,
+                    invoke_request(caller, caller_endpoint, 54),
+                    Deadline::new(1, 1),
+                )
+                .unwrap();
+            let ReceiveResult::Delivered { reply, .. } = ipc
+                .receive(
+                    &mut provider_table,
+                    &mut objects,
+                    provider_endpoint,
+                    provider,
+                    Deadline::new(2, 1),
+                    RevocationStamp::new(40, 54),
+                )
+                .unwrap()
+            else {
+                panic!("inline request must be delivered")
+            };
+            ipc.reply(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(3, 1),
+                    provider_status: 9,
+                    inline: [10, 11],
+                    descriptor,
+                    attachment_count: 1,
+                },
+            )
+            .unwrap();
+            let prepared = ipc
+                .prepare_take_result_delivery(
+                    &caller_table,
+                    &mut objects,
+                    started.invocation,
+                    Deadline::new(4, 1),
+                )
+                .unwrap();
+            let preview = InvocationResultEnvelope::decode(prepared.encoded()).unwrap();
+            let taken = ipc
+                .take_result(
+                    &mut caller_table,
+                    &mut objects,
+                    started.invocation,
+                    Deadline::new(5, 1),
+                )
+                .unwrap();
+            assert_eq!(taken.delivery_status, KernelStatus::Success);
+            assert_eq!(taken.attachment_count, 1);
+            assert_eq!(taken.attachments[0], preview.attachments[0]);
+            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = ipc.commit_take_result_delivery(&mut caller_table, &mut objects, prepared);
+            }));
+            assert!(failed.is_err());
+            assert_eq!(
+                ipc.take_result(
+                    &mut caller_table,
+                    &mut objects,
+                    started.invocation,
+                    Deadline::new(6, 1),
+                ),
+                Err(KernelStatus::AlreadyCompleted)
+            );
+        }
+    }
+
+    #[test]
+    fn prepared_invocation_close_never_consumes_unclaimed_shared_results() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut NoExternalObjects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let duplicate = caller_table
+            .duplicate(
+                started.invocation,
+                GrantBounds::new(
+                    Rights::from_bits(INVOCATION_TAKE_RESULT.bits() | INVOCATION_WAIT.bits()),
+                    Deadline::new(100, 1),
+                    3,
+                    0,
+                ),
+                &mut ipc,
+            )
+            .unwrap();
+        terminalize_for_core_seam(&mut ipc, &caller_table, started.invocation, 0);
+        let close = ipc
+            .prepare_invocation_close(&caller_table, started.invocation)
+            .unwrap();
+        ipc.commit_invocation_close(&mut caller_table, &mut NoExternalObjects, close);
+        let take = ipc
+            .prepare_take_result(&caller_table, duplicate, Deadline::new(4, 1))
+            .unwrap();
+        ipc.abort_take_result(take);
+        assert!(matches!(
+            ipc.prepare_invocation_close(&caller_table, duplicate),
+            Err(KernelStatus::OperationDenied)
+        ));
+
+        let attached = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut NoExternalObjects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 2),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let attached_object =
+            terminalize_for_core_seam(&mut ipc, &caller_table, attached.invocation, 1);
+        assert!(matches!(
+            ipc.prepare_invocation_close(&caller_table, attached.invocation),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert_eq!(
+            InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+                .result_is_available(attached_object),
+            Ok(true)
+        );
+        let cleanup = ipc
+            .prepare_bounded_receive::<_, 8, 2, 3>(
+                &provider_table,
+                &NoExternalObjects,
+                provider_endpoint,
+                provider,
+                Deadline::new(4, 1),
+                RevocationStamp::new(40, 4),
+            )
+            .unwrap();
+        assert!(matches!(
+            ipc.commit_bounded_receive(&mut provider_table, &NoExternalObjects, cleanup),
+            ReceiveResult::WouldBlock { .. }
+        ));
+
+        let pending = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut NoExternalObjects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 3),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let pending_object = caller_table
+            .resolve(pending.invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .unwrap()
+            .object;
+        let close = ipc
+            .prepare_invocation_close(&caller_table, pending.invocation)
+            .unwrap();
+        ipc.commit_invocation_close(&mut caller_table, &mut NoExternalObjects, close);
+        assert_eq!(
+            InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+                .is_pending(pending_object),
+            Ok(true)
+        );
     }
 
     fn issue_send_handle(
@@ -5444,7 +8222,7 @@ mod tests {
             .unwrap();
         assert_eq!(death.invalidated_endpoints, 2);
         assert_eq!(death.drained_invocations, 2);
-        assert_eq!(death.receipt().provider(), provider);
+        assert_eq!(death.provider(), provider);
         let retry = ipc
             .provider_died(
                 provider,
@@ -5455,7 +8233,7 @@ mod tests {
             .unwrap();
         assert_eq!(retry.invalidated_endpoints, 0);
         assert_eq!(retry.drained_invocations, 0);
-        assert_eq!(retry.receipt().provider(), provider);
+        assert_eq!(retry.provider(), provider);
         for invocation in [first.invocation, second.invocation] {
             assert_eq!(
                 ipc.invocation_result(&caller_table, invocation)
@@ -7177,136 +9955,550 @@ mod tests {
     }
 
     #[test]
-    fn d90_finalize_requires_provider_died_ipc_receipt_and_releases_endpoints() {
-        let mut endpoints = Endpoints::new();
-        let mut invocations = Invocations::new();
-        let mut replies = Replies::new();
-        let mut waits = Core::new();
-        let mut objects = ObjectAuthority::<1, 64, 1, 1>::new();
-        let mut resident_pages =
-            ResidentPageAuthority::<1, 1>::new(ResidentCapabilityKey::for_test());
+    fn bounded_receive_token_is_a_small_preview_not_a_wait_core_copy() {
+        assert!(
+            core::mem::size_of::<PreparedBoundedReceive<4, 5, 4>>() < 16 * 1024,
+            "bounded Receive token must not embed a copied WaitCore"
+        );
+    }
+
+    #[test]
+    fn bounded_receive_abort_then_commits_expired_completed_and_live_prefix_atomically() {
+        let mut endpoints = BoundedEndpoints::new();
+        let mut invocations = BoundedInvocations::new();
+        let mut replies = BoundedReplies::new();
+        let mut waits = BoundedCore::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let objects = NoExternalObjects;
         let mut life = Life::new(crate::lifecycle::NoopPublication::new());
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
-        let endpoint = {
-            let mut authority = EndpointAuthority::new(&mut endpoints, &mut waits);
-            authority.create_unpublished(provider, 2).unwrap()
-        };
-        let endpoint_revocation = EndpointAuthority::new(&mut endpoints, &mut waits)
-            .current_revocation(endpoint)
-            .unwrap();
-        EndpointAuthority::new(&mut endpoints, &mut waits)
-            .publish_fixture(
-                endpoint,
-                provider,
-                publication_for(life.sealed_caller(provider).unwrap().package_instance.raw()),
-            )
-            .unwrap();
-        life.require_ipc_reclaim(provider).unwrap();
-        life.install_live(
+        let (endpoint, caller_endpoint, provider_endpoint) = setup_bounded_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
             provider,
-            endpoint,
-            grant(
-                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
-                Deadline::new(200, 1),
-                endpoint_revocation,
-            ),
-        )
-        .unwrap();
-        EndpointAuthority::new(&mut endpoints, &mut waits)
-            .retain(endpoint)
-            .unwrap();
-        let caller_endpoint = life
-            .install_live(
-                caller,
-                endpoint,
-                grant(ENDPOINT_INVOKE, Deadline::new(200, 1), endpoint_revocation),
-            )
-            .unwrap();
-
-        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
-        let caller_identity = SnapshotIdentities([
-            life.sealed_caller(caller).unwrap(),
-            life.sealed_caller(provider).unwrap(),
-        ]);
-        let started = {
-            let (caller_table, provider_table) = life.live_tables_mut(caller, provider).unwrap();
-            ipc.invoke_start(
-                caller_table,
-                provider_table,
-                &mut objects,
-                &Policy,
-                &caller_identity,
-                invoke_request(caller, caller_endpoint, 1),
-                Deadline::new(1, 1),
-            )
-            .unwrap()
-        };
-        let exit = ExitOperationId::new(90).unwrap();
-        life.declare_exit(
-            provider,
-            exit,
-            TerminationCause::Fault,
-            TerminationActor::Kernel,
-            1,
-        )
-        .unwrap();
-        life.begin_reclaim(provider, exit).unwrap();
-        life.record_reclaim_receipt(provider, exit, ReclaimDomain::HandleTable)
-            .unwrap();
-        life.record_reclaim_receipt(provider, exit, ReclaimDomain::AddressSpace)
-            .unwrap();
-        assert_eq!(
-            life.finalize(provider, exit, &mut ipc),
-            Err(KernelStatus::StalePermit)
+            &life,
         );
-        let closed = life
-            .reclaim_provider_ipc_step(
-                &mut ipc,
-                &mut objects,
-                &mut resident_pages,
-                provider,
-                exit,
-                Deadline::new(4, 1),
+        let endpoint_source = EndpointAuthority::new(&mut endpoints, &mut waits)
+            .resolve_wait_source(
+                endpoint,
+                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                ENDPOINT_REQUEST_AVAILABLE,
             )
             .unwrap();
-        assert_eq!(closed.invalidated_endpoints, 1);
-        assert_eq!(closed.terminalized_invocations, 0);
-        assert!(closed.wakes.as_slice().is_empty());
-        assert!(!closed.complete);
-        let terminal = life
-            .reclaim_provider_ipc_step(
-                &mut ipc,
-                &mut objects,
-                &mut resident_pages,
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let first = bounded_invoke(
+            &mut ipc,
+            &mut caller_table,
+            &mut provider_table,
+            &life,
+            caller,
+            caller_endpoint,
+            4,
+            1,
+        );
+        let second = bounded_invoke(
+            &mut ipc,
+            &mut caller_table,
+            &mut provider_table,
+            &life,
+            caller,
+            caller_endpoint,
+            5,
+            2,
+        );
+        let third = bounded_invoke(
+            &mut ipc,
+            &mut caller_table,
+            &mut provider_table,
+            &life,
+            caller,
+            caller_endpoint,
+            100,
+            3,
+        );
+        let first_object = caller_table
+            .resolve(first.invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .unwrap()
+            .object;
+        let second_object = caller_table
+            .resolve(second.invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .unwrap()
+            .object;
+        let third_object = caller_table
+            .resolve(third.invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .unwrap()
+            .object;
+        InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+            .expire_if_due(second_object, Deadline::new(10, 1))
+            .unwrap();
+        let endpoint_before = ipc.wait_core().source_snapshot(endpoint_source).unwrap();
+        let table_before = provider_table.snapshot_id();
+
+        let prepared = ipc
+            .prepare_bounded_receive::<_, 8, 4, 5>(
+                &provider_table,
+                &objects,
+                provider_endpoint,
                 provider,
-                exit,
-                Deadline::new(4, 1),
+                Deadline::new(10, 1),
+                RevocationStamp::new(40, 1),
             )
             .unwrap();
-        assert_eq!(terminal.terminalized_invocations, 1);
-        assert!(terminal.wakes.as_slice().is_empty());
-        assert!(!terminal.complete);
-        let completed = life
-            .reclaim_provider_ipc_step(
-                &mut ipc,
-                &mut objects,
-                &mut resident_pages,
-                provider,
-                exit,
-                Deadline::new(4, 1),
-            )
-            .unwrap();
-        assert_eq!(completed.drained_invocations, 1);
-        assert!(completed.complete);
-        let finalized = life.finalize(provider, exit, &mut ipc).unwrap();
-        assert_eq!(finalized.handles_closed, 1);
-        assert!(life.completion_record(provider).unwrap().ipc_reclaimed);
         assert_eq!(
-            ipc.invocation_result(life.handles(caller).unwrap(), started.invocation)
+            prepared.outcome(),
+            PreparedBoundedReceiveOutcome::Delivered {
+                invocation: third_object,
+                envelope_bytes: prepared.encoded_envelope().unwrap().len(),
+            }
+        );
+        assert!(shared::kernel_abi::ReceivedInvocationEnvelope::decode(
+            prepared.encoded_envelope().unwrap()
+        )
+        .is_ok());
+        assert!(prepared.wait_preview().wakes().as_slice().is_empty());
+        assert_eq!(provider_table.snapshot_id(), table_before);
+        assert_eq!(
+            ipc.wait_core().source_snapshot(endpoint_source),
+            Ok(endpoint_before)
+        );
+        assert_eq!(
+            InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits).result(first_object),
+            Err(KernelStatus::WouldBlock)
+        );
+        assert_eq!(
+            InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+                .result(second_object)
                 .unwrap()
                 .transport,
-            KernelStatus::ProviderDead
+            KernelStatus::DeadlineExceeded
+        );
+        ipc.abort_bounded_receive(prepared);
+        assert_eq!(
+            ipc.wait_core().source_snapshot(endpoint_source),
+            Ok(endpoint_before)
+        );
+        assert_eq!(
+            EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(endpoint),
+            Ok(3)
+        );
+
+        let prepared = ipc
+            .prepare_bounded_receive::<_, 8, 4, 5>(
+                &provider_table,
+                &objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(10, 1),
+                RevocationStamp::new(40, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered { reply, call, .. } =
+            ipc.commit_bounded_receive(&mut provider_table, &objects, prepared)
+        else {
+            panic!("bounded Receive must deliver its first live Pending head")
+        };
+        assert_eq!(call, third.call);
+        assert_ne!(reply, RawHandle::INVALID);
+        assert_eq!(reply.decode().unwrap().kind, HandleType::Reply);
+        assert_eq!(
+            ipc.wait_core().source_snapshot(endpoint_source).unwrap().0,
+            endpoint_before.0 + 1
+        );
+        assert_eq!(
+            EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(endpoint),
+            Ok(0)
+        );
+        assert_eq!(
+            InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+                .result(first_object)
+                .unwrap()
+                .transport,
+            KernelStatus::DeadlineExceeded
+        );
+        ipc.reply(
+            &mut provider_table,
+            &mut caller_table,
+            &mut NoExternalObjects,
+            reply,
+            ReplyRequest {
+                provider,
+                now: Deadline::new(11, 1),
+                provider_status: 0,
+                inline: [0; 2],
+                descriptor: RawHandle::INVALID,
+                attachment_count: 0,
+            },
+        )
+        .unwrap();
+        let mut received_at = None;
+        for _ in 0..3 {
+            let audit = InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+                .take_terminal_audit()
+                .unwrap();
+            if audit.context.call == third.call {
+                received_at = audit.received_at;
+            }
+        }
+        assert_eq!(received_at, Some(Deadline::new(10, 1)));
+    }
+
+    #[test]
+    fn bounded_receive_joint_batch_rejects_registering_then_wakes_wait_many_once_in_fifo_order() {
+        let mut endpoints = BoundedEndpoints::new();
+        let mut invocations = BoundedInvocations::new();
+        let mut replies = BoundedReplies::new();
+        let mut waits = BoundedCore::new();
+        let waiting_thread = ThreadKey::new(0, 1).unwrap();
+        let registering_thread = ThreadKey::new(1, 1).unwrap();
+        waits.bind_thread(waiting_thread).unwrap();
+        waits.bind_thread(registering_thread).unwrap();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let objects = NoExternalObjects;
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (endpoint, caller_endpoint, provider_endpoint) = setup_bounded_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let endpoint_source = EndpointAuthority::new(&mut endpoints, &mut waits)
+            .resolve_wait_source(
+                endpoint,
+                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                ENDPOINT_REQUEST_AVAILABLE,
+            )
+            .unwrap();
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let first = bounded_invoke(
+            &mut ipc,
+            &mut caller_table,
+            &mut provider_table,
+            &life,
+            caller,
+            caller_endpoint,
+            4,
+            1,
+        );
+        let second = bounded_invoke(
+            &mut ipc,
+            &mut caller_table,
+            &mut provider_table,
+            &life,
+            caller,
+            caller_endpoint,
+            5,
+            2,
+        );
+        let first_object = caller_table
+            .resolve(first.invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .unwrap()
+            .object;
+        let second_object = caller_table
+            .resolve(second.invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .unwrap()
+            .object;
+        let first_source = InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+            .resolve_wait_source(first_object, INVOCATION_WAIT, INVOCATION_TERMINAL)
+            .unwrap();
+        let second_source = InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+            .resolve_wait_source(second_object, INVOCATION_WAIT, INVOCATION_TERMINAL)
+            .unwrap();
+        let endpoint_before = ipc.wait_core().source_snapshot(endpoint_source).unwrap();
+        let first_before = ipc.wait_core().source_snapshot(first_source).unwrap();
+        let WaitStart::Prepared(registering) = ipc
+            .wait_core_mut()
+            .prepare_wait(
+                registering_thread,
+                &[WaitSpec {
+                    source: first_source,
+                    interests: INVOCATION_TERMINAL,
+                    observed_sequence: first_before.0,
+                    user_key: 0xA1,
+                }],
+                Deadline::new(100, 1),
+                Deadline::new(2, 1),
+            )
+            .unwrap()
+        else {
+            panic!("pending invocation must admit a registering waiter")
+        };
+        assert!(matches!(
+            ipc.prepare_bounded_receive::<_, 8, 4, 5>(
+                &provider_table,
+                &objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(10, 1),
+                RevocationStamp::new(40, 1),
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert_eq!(
+            ipc.wait_core().source_snapshot(first_source),
+            Ok(first_before)
+        );
+        assert_eq!(
+            ipc.wait_core().source_snapshot(endpoint_source),
+            Ok(endpoint_before)
+        );
+        assert_eq!(
+            EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(endpoint),
+            Ok(2)
+        );
+        assert_eq!(
+            ipc.wait_core_mut()
+                .cancel_wait(registering, CancelCause::Cancelled),
+            Ok(false)
+        );
+
+        let WaitStart::Prepared(wait) = ipc
+            .wait_core_mut()
+            .prepare_wait(
+                waiting_thread,
+                &[
+                    WaitSpec {
+                        source: endpoint_source,
+                        interests: 1 << 1,
+                        observed_sequence: endpoint_before.0,
+                        user_key: 0xE0,
+                    },
+                    WaitSpec {
+                        source: second_source,
+                        interests: INVOCATION_TERMINAL,
+                        observed_sequence: 0,
+                        user_key: 0xA2,
+                    },
+                    WaitSpec {
+                        source: first_source,
+                        interests: INVOCATION_TERMINAL,
+                        observed_sequence: 0,
+                        user_key: 0xA1,
+                    },
+                ],
+                Deadline::new(100, 1),
+                Deadline::new(2, 1),
+            )
+            .unwrap()
+        else {
+            panic!("exact source observations must register")
+        };
+        assert_eq!(
+            ipc.wait_core_mut().commit_wait(wait, Deadline::new(3, 1)),
+            Ok(WaitCommit::Waiting)
+        );
+
+        let prepared = ipc
+            .prepare_bounded_receive::<_, 8, 4, 5>(
+                &provider_table,
+                &objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(10, 1),
+                RevocationStamp::new(40, 1),
+            )
+            .unwrap();
+        assert_eq!(
+            prepared.outcome(),
+            PreparedBoundedReceiveOutcome::WouldBlock
+        );
+        assert_eq!(prepared.wait_preview().wakes().as_slice(), &[wait]);
+        let preview = prepared.wait_preview().entries().next().unwrap();
+        assert_eq!(preview.result().spec_index, 2);
+        assert_eq!(preview.result().user_key, 0xA1);
+        let ReceiveResult::WouldBlock { wakes } =
+            ipc.commit_bounded_receive(&mut provider_table, &objects, prepared)
+        else {
+            panic!("an all-terminal FIFO must clean up then return WouldBlock")
+        };
+        assert_eq!(wakes.as_slice(), &[wait]);
+        let result = ipc.wait_core_mut().take_result(wait).unwrap();
+        assert_eq!(result.spec_index, 2);
+        assert_eq!(result.user_key, 0xA1);
+        assert_eq!(
+            ipc.wait_core().source_snapshot(endpoint_source).unwrap().0,
+            endpoint_before.0 + 1
+        );
+        assert_eq!(
+            EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(endpoint),
+            Ok(0)
+        );
+    }
+
+    #[test]
+    fn bounded_receive_terminal_drift_fails_stop_before_joint_endpoint_publication() {
+        let mut endpoints = BoundedEndpoints::new();
+        let mut invocations = BoundedInvocations::new();
+        let mut replies = BoundedReplies::new();
+        let mut waits = BoundedCore::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let objects = NoExternalObjects;
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (endpoint, caller_endpoint, provider_endpoint) = setup_bounded_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let endpoint_source = EndpointAuthority::new(&mut endpoints, &mut waits)
+            .resolve_wait_source(
+                endpoint,
+                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                ENDPOINT_REQUEST_AVAILABLE,
+            )
+            .unwrap();
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = bounded_invoke(
+            &mut ipc,
+            &mut caller_table,
+            &mut provider_table,
+            &life,
+            caller,
+            caller_endpoint,
+            4,
+            1,
+        );
+        let invocation = caller_table
+            .resolve(started.invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .unwrap()
+            .object;
+        let invocation_source = InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+            .resolve_wait_source(invocation, INVOCATION_WAIT, INVOCATION_TERMINAL)
+            .unwrap();
+        let endpoint_before = ipc.wait_core().source_snapshot(endpoint_source).unwrap();
+        let prepared = ipc
+            .prepare_bounded_receive::<_, 8, 4, 5>(
+                &provider_table,
+                &objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(10, 1),
+                RevocationStamp::new(40, 1),
+            )
+            .unwrap();
+        ipc.wait_core_mut()
+            .publish_readiness(invocation_source, 0)
+            .unwrap();
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = ipc.commit_bounded_receive(&mut provider_table, &objects, prepared);
+        }));
+        assert!(failed.is_err());
+        assert_eq!(
+            ipc.wait_core().source_snapshot(endpoint_source),
+            Ok(endpoint_before)
+        );
+        assert_eq!(
+            EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(endpoint),
+            Ok(1)
+        );
+        assert_eq!(
+            InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits).is_pending(invocation),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn bounded_receive_handle_table_drift_fails_stop_before_joint_publication() {
+        let mut endpoints = BoundedEndpoints::new();
+        let mut invocations = BoundedInvocations::new();
+        let mut replies = BoundedReplies::new();
+        let mut waits = BoundedCore::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let objects = NoExternalObjects;
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (endpoint, caller_endpoint, provider_endpoint) = setup_bounded_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let endpoint_source = EndpointAuthority::new(&mut endpoints, &mut waits)
+            .resolve_wait_source(
+                endpoint,
+                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                ENDPOINT_REQUEST_AVAILABLE,
+            )
+            .unwrap();
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = bounded_invoke(
+            &mut ipc,
+            &mut caller_table,
+            &mut provider_table,
+            &life,
+            caller,
+            caller_endpoint,
+            100,
+            1,
+        );
+        let invocation = caller_table
+            .resolve(started.invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .unwrap()
+            .object;
+        let invocation_source = InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+            .resolve_wait_source(invocation, INVOCATION_WAIT, INVOCATION_TERMINAL)
+            .unwrap();
+        let endpoint_before = ipc.wait_core().source_snapshot(endpoint_source).unwrap();
+        let invocation_before = ipc.wait_core().source_snapshot(invocation_source).unwrap();
+        let table_before = provider_table.snapshot_id();
+        let prepared = ipc
+            .prepare_bounded_receive::<_, 8, 4, 5>(
+                &provider_table,
+                &objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(10, 1),
+                RevocationStamp::new(40, 1),
+            )
+            .unwrap();
+        provider_table
+            .issue(
+                object(HandleType::Directory, 77),
+                grant(
+                    Rights::from_bits(1),
+                    Deadline::new(200, 1),
+                    RevocationStamp::new(77, 1),
+                ),
+            )
+            .unwrap();
+        assert_ne!(provider_table.snapshot_id(), table_before);
+
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = ipc.commit_bounded_receive(&mut provider_table, &objects, prepared);
+        }));
+        assert!(failed.is_err());
+        assert_eq!(
+            ipc.wait_core().source_snapshot(endpoint_source),
+            Ok(endpoint_before)
+        );
+        assert_eq!(
+            ipc.wait_core().source_snapshot(invocation_source),
+            Ok(invocation_before)
+        );
+        assert_eq!(
+            EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits).queue_len(endpoint),
+            Ok(1)
+        );
+        assert_eq!(
+            InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits).is_pending(invocation),
+            Ok(true)
         );
     }
 
@@ -7345,6 +10537,7 @@ mod tests {
         let mut invocations = Invocations::new();
         let mut replies = Replies::new();
         let mut waits = Core::new();
+        let thread = bind_thread(&mut waits);
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
         let mut objects = NoExternalObjects;
@@ -7457,6 +10650,53 @@ mod tests {
             .resolve(invocation, HandleType::Invocation, INVOCATION_WAIT)
             .unwrap()
             .object;
+        let source = InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+            .resolve_wait_source(invocation_object, INVOCATION_WAIT, INVOCATION_TERMINAL)
+            .unwrap();
+        let WaitStart::Prepared(wait) = ipc
+            .wait_core_mut()
+            .prepare_wait(
+                thread,
+                &[WaitSpec {
+                    source,
+                    interests: INVOCATION_TERMINAL,
+                    observed_sequence: 0,
+                    user_key: 0x55,
+                }],
+                Deadline::new(90, 1),
+                Deadline::new(2, 1),
+            )
+            .unwrap()
+        else {
+            panic!("pending invocation must register")
+        };
+        let source_before = ipc.wait_core().source_snapshot(source).unwrap();
+        assert!(matches!(
+            ipc.prepare_reply_attempt(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(3, 1),
+                    provider_status: 1,
+                    inline: [0; 2],
+                    descriptor: RawHandle::INVALID,
+                    attachment_count: 0,
+                },
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert_eq!(
+            ipc.invocation_result(&caller_table, invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+        assert_eq!(ipc.wait_core().source_snapshot(source), Ok(source_before));
+        assert_eq!(
+            ipc.wait_core_mut().commit_wait(wait, Deadline::new(2, 1)),
+            Ok(WaitCommit::Waiting)
+        );
         let reply_request = ReplyRequest {
             provider,
             now: Deadline::new(3, 1),
@@ -7474,8 +10714,27 @@ mod tests {
                 reply_request,
             )
             .unwrap();
+        let provider_snapshot = provider_table.snapshot_id();
+        let caller_snapshot = caller_table.snapshot_id();
         assert_eq!(prepared.invocation(), invocation_object);
         assert!(prepared.terminal_won());
+        assert_eq!(prepared.provider_table_snapshot, provider_snapshot);
+        assert_eq!(prepared.caller_table_snapshot, caller_snapshot);
+        assert_eq!(
+            prepared
+                .terminal_wait_preview()
+                .expect("terminal preview must be exposed to the outer gate")
+                .wakes()
+                .as_slice(),
+            &[wait]
+        );
+        assert_eq!(
+            ipc.revalidate_reply_attempt(&provider_table, &caller_table, &prepared),
+            Ok(())
+        );
+        assert_eq!(provider_table.snapshot_id(), provider_snapshot);
+        assert_eq!(caller_table.snapshot_id(), caller_snapshot);
+        assert_eq!(ipc.wait_core().source_snapshot(source), Ok(source_before));
         ipc.abort_reply_attempt(
             &mut provider_table,
             &mut caller_table,
@@ -7505,16 +10764,14 @@ mod tests {
             ipc.invocation_result(&caller_table, invocation),
             Err(KernelStatus::WouldBlock)
         );
-        assert_eq!(
-            ipc.commit_reply_terminal(
-                &mut provider_table,
-                &mut caller_table,
-                &mut objects,
-                prepared,
-            )
-            .invocation_status,
-            KernelStatus::Success
+        let committed = ipc.commit_reply_terminal(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            prepared,
         );
+        assert_eq!(committed.invocation_status, KernelStatus::Success);
+        assert_eq!(committed.wakes.as_slice(), &[wait]);
         caller_table.close(invocation, &mut ipc).unwrap();
 
         let sent = ipc.cap_invoke(
@@ -7580,6 +10837,687 @@ mod tests {
             caller_table.resolve(caller_endpoint, HandleType::Endpoint, ENDPOINT_INVOKE),
             Err(KernelStatus::StaleHandle)
         );
+    }
+
+    #[test]
+    fn revalidate_reply_attempt_attachment_success_is_effect_free() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let revocation = RevocationStamp::new(50, 1);
+        let buffer_object = object(HandleType::Buffer, 120);
+        let descriptor = provider_table
+            .issue(
+                buffer_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let moved = provider_table
+            .issue(
+                object(HandleType::File, 121),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let records = [attachment(moved, TransferMode::Move)];
+        let mut objects = AttachmentObjects::new(buffer_object, &[], &records);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 60),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered { reply, .. } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 60),
+            )
+            .unwrap()
+        else {
+            panic!("inline request must be delivered")
+        };
+        let prepared = ipc
+            .prepare_reply_attempt(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(3, 1),
+                    provider_status: 1,
+                    inline: [7, 8],
+                    descriptor,
+                    attachment_count: 1,
+                },
+            )
+            .unwrap();
+        let retains_before = objects.retains;
+        let provider_snapshot = provider_table.snapshot_id();
+        let caller_snapshot = caller_table.snapshot_id();
+        assert_eq!(prepared.provider_table_snapshot, provider_snapshot);
+        assert_eq!(prepared.caller_table_snapshot, caller_snapshot);
+        assert_eq!(prepared.result_publish_count, 1);
+        assert_eq!(caller_table.pending(), 1);
+        assert_eq!(
+            ipc.revalidate_reply_attempt(&provider_table, &caller_table, &prepared),
+            Ok(())
+        );
+        assert_eq!(objects.retains, retains_before);
+        assert_eq!(provider_table.snapshot_id(), provider_snapshot);
+        assert_eq!(caller_table.snapshot_id(), caller_snapshot);
+        assert_eq!(caller_table.pending(), 1);
+        ipc.abort_reply_attempt(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            prepared,
+        );
+        assert_eq!(caller_table.pending(), 0);
+        assert!(provider_table
+            .resolve(moved, HandleType::File, Rights::from_bits(1))
+            .is_ok());
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+    }
+
+    #[test]
+    fn revalidate_reply_attempt_rejects_provider_and_caller_snapshot_drift() {
+        {
+            let mut endpoints = Endpoints::new();
+            let mut invocations = Invocations::new();
+            let mut replies = Replies::new();
+            let mut waits = Core::new();
+            let mut caller_table = Table::new();
+            let mut provider_table = Table::new();
+            let mut objects = NoExternalObjects;
+            let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+            let caller = start_live(&mut life, 30);
+            let provider = start_live(&mut life, 31);
+            let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+                &mut endpoints,
+                &mut waits,
+                &mut caller_table,
+                &mut provider_table,
+                provider,
+                &life,
+            );
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let _started = ipc
+                .invoke_start(
+                    &mut caller_table,
+                    &mut provider_table,
+                    &mut objects,
+                    &Policy,
+                    &life,
+                    invoke_request(caller, caller_endpoint, 61),
+                    Deadline::new(1, 1),
+                )
+                .unwrap();
+            let ReceiveResult::Delivered { reply, .. } = ipc
+                .receive(
+                    &mut provider_table,
+                    &mut objects,
+                    provider_endpoint,
+                    provider,
+                    Deadline::new(2, 1),
+                    RevocationStamp::new(40, 61),
+                )
+                .unwrap()
+            else {
+                panic!("queued request must be delivered")
+            };
+            let prepared = ipc
+                .prepare_reply_attempt(
+                    &mut provider_table,
+                    &mut caller_table,
+                    &mut objects,
+                    reply,
+                    ReplyRequest {
+                        provider,
+                        now: Deadline::new(3, 1),
+                        provider_status: 0,
+                        inline: [0; 2],
+                        descriptor: RawHandle::INVALID,
+                        attachment_count: 0,
+                    },
+                )
+                .unwrap();
+            provider_table
+                .issue(
+                    object(HandleType::Directory, 122),
+                    grant(
+                        Rights::from_bits(1),
+                        Deadline::new(200, 1),
+                        RevocationStamp::new(122, 1),
+                    ),
+                )
+                .unwrap();
+            assert_eq!(
+                ipc.revalidate_reply_attempt(&provider_table, &caller_table, &prepared),
+                Err(KernelStatus::StalePermit)
+            );
+            ipc.abort_reply_attempt(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                prepared,
+            );
+        }
+
+        {
+            let mut endpoints = Endpoints::new();
+            let mut invocations = Invocations::new();
+            let mut replies = Replies::new();
+            let mut waits = Core::new();
+            let mut caller_table = Table::new();
+            let mut provider_table = Table::new();
+            let mut objects = NoExternalObjects;
+            let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+            let caller = start_live(&mut life, 30);
+            let provider = start_live(&mut life, 31);
+            let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+                &mut endpoints,
+                &mut waits,
+                &mut caller_table,
+                &mut provider_table,
+                provider,
+                &life,
+            );
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let _started = ipc
+                .invoke_start(
+                    &mut caller_table,
+                    &mut provider_table,
+                    &mut objects,
+                    &Policy,
+                    &life,
+                    invoke_request(caller, caller_endpoint, 62),
+                    Deadline::new(1, 1),
+                )
+                .unwrap();
+            let ReceiveResult::Delivered { reply, .. } = ipc
+                .receive(
+                    &mut provider_table,
+                    &mut objects,
+                    provider_endpoint,
+                    provider,
+                    Deadline::new(2, 1),
+                    RevocationStamp::new(40, 62),
+                )
+                .unwrap()
+            else {
+                panic!("queued request must be delivered")
+            };
+            let prepared = ipc
+                .prepare_reply_attempt(
+                    &mut provider_table,
+                    &mut caller_table,
+                    &mut objects,
+                    reply,
+                    ReplyRequest {
+                        provider,
+                        now: Deadline::new(3, 1),
+                        provider_status: 0,
+                        inline: [0; 2],
+                        descriptor: RawHandle::INVALID,
+                        attachment_count: 0,
+                    },
+                )
+                .unwrap();
+            caller_table
+                .issue(
+                    object(HandleType::Directory, 123),
+                    grant(
+                        Rights::from_bits(1),
+                        Deadline::new(200, 1),
+                        RevocationStamp::new(123, 1),
+                    ),
+                )
+                .unwrap();
+            assert_eq!(
+                ipc.revalidate_reply_attempt(&provider_table, &caller_table, &prepared),
+                Err(KernelStatus::StalePermit)
+            );
+            ipc.abort_reply_attempt(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                prepared,
+            );
+        }
+    }
+
+    #[test]
+    fn revalidate_reply_attempt_snapshot_blocks_same_publish_count_drift() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let revocation = RevocationStamp::new(50, 1);
+        let buffer_object = object(HandleType::Buffer, 124);
+        let descriptor = provider_table
+            .issue(
+                buffer_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let moved = provider_table
+            .issue(
+                object(HandleType::File, 125),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let records = [attachment(moved, TransferMode::Move)];
+        let mut objects = AttachmentObjects::new(buffer_object, &[], &records);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 63),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered { reply, .. } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 63),
+            )
+            .unwrap()
+        else {
+            panic!("inline request must be delivered")
+        };
+        let prepared = ipc
+            .prepare_reply_attempt(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(3, 1),
+                    provider_status: 0,
+                    inline: [0; 2],
+                    descriptor,
+                    attachment_count: 1,
+                },
+            )
+            .unwrap();
+        assert_eq!(prepared.result_publish_count, 1);
+        assert_eq!(
+            preflight_publish_result_attachments(
+                &provider_table,
+                &caller_table,
+                prepared.invocation,
+            ),
+            Ok(1)
+        );
+        caller_table
+            .issue(
+                object(HandleType::Directory, 126),
+                grant(
+                    Rights::from_bits(1),
+                    Deadline::new(200, 1),
+                    RevocationStamp::new(126, 1),
+                ),
+            )
+            .unwrap();
+        assert_eq!(
+            preflight_publish_result_attachments(
+                &provider_table,
+                &caller_table,
+                prepared.invocation,
+            ),
+            Ok(1)
+        );
+        assert_eq!(
+            ipc.revalidate_reply_attempt(&provider_table, &caller_table, &prepared),
+            Err(KernelStatus::StalePermit)
+        );
+        ipc.abort_reply_attempt(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            prepared,
+        );
+        assert_eq!(caller_table.pending(), 0);
+        assert!(provider_table
+            .resolve(moved, HandleType::File, Rights::from_bits(1))
+            .is_ok());
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+    }
+
+    #[test]
+    fn revalidate_reply_attempt_rejects_readiness_drift_and_abort_restores() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let thread = bind_thread(&mut waits);
+        let second_thread = ThreadKey::new(1, 1).unwrap();
+        waits.bind_thread(second_thread).unwrap();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let revocation = RevocationStamp::new(50, 1);
+        let buffer_object = object(HandleType::Buffer, 127);
+        let descriptor = provider_table
+            .issue(
+                buffer_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let moved = provider_table
+            .issue(
+                object(HandleType::File, 128),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let records = [attachment(moved, TransferMode::Move)];
+        let mut objects = AttachmentObjects::new(buffer_object, &[], &records);
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 64),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered { reply, .. } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 64),
+            )
+            .unwrap()
+        else {
+            panic!("inline request must be delivered")
+        };
+        let invocation = caller_table
+            .resolve(started.invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .unwrap()
+            .object;
+        let source = InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
+            .resolve_wait_source(invocation, INVOCATION_WAIT, INVOCATION_TERMINAL)
+            .unwrap();
+        let WaitStart::Prepared(first_wait) = ipc
+            .wait_core_mut()
+            .prepare_wait(
+                thread,
+                &[WaitSpec {
+                    source,
+                    interests: INVOCATION_TERMINAL,
+                    observed_sequence: 0,
+                    user_key: 0x61,
+                }],
+                Deadline::new(100, 1),
+                Deadline::new(2, 1),
+            )
+            .unwrap()
+        else {
+            panic!("pending invocation must admit a waiter")
+        };
+        assert_eq!(
+            ipc.wait_core_mut()
+                .commit_wait(first_wait, Deadline::new(2, 1)),
+            Ok(WaitCommit::Waiting)
+        );
+        let prepared = ipc
+            .prepare_reply_attempt(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(3, 1),
+                    provider_status: 0,
+                    inline: [0; 2],
+                    descriptor,
+                    attachment_count: 1,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            prepared
+                .terminal_wait_preview()
+                .expect("reply terminal must capture the first readiness preview")
+                .wakes()
+                .as_slice(),
+            &[first_wait]
+        );
+        let WaitStart::Prepared(second_wait) = ipc
+            .wait_core_mut()
+            .prepare_wait(
+                second_thread,
+                &[WaitSpec {
+                    source,
+                    interests: INVOCATION_TERMINAL,
+                    observed_sequence: 0,
+                    user_key: 0x62,
+                }],
+                Deadline::new(100, 1),
+                Deadline::new(4, 1),
+            )
+            .unwrap()
+        else {
+            panic!("pending invocation must admit a second waiter")
+        };
+        assert_eq!(
+            ipc.wait_core_mut()
+                .commit_wait(second_wait, Deadline::new(4, 1)),
+            Ok(WaitCommit::Waiting)
+        );
+        assert_eq!(caller_table.pending(), 1);
+        assert_eq!(
+            ipc.revalidate_reply_attempt(&provider_table, &caller_table, &prepared),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(caller_table.pending(), 1);
+        ipc.abort_reply_attempt(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            prepared,
+        );
+        assert_eq!(caller_table.pending(), 0);
+        assert!(provider_table
+            .resolve(moved, HandleType::File, Rights::from_bits(1))
+            .is_ok());
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+    }
+
+    #[test]
+    fn revalidate_reply_attempt_already_completed_is_effect_free() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut objects = NoExternalObjects;
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live(&mut life, 30);
+        let provider = start_live(&mut life, 31);
+        let (_, caller_endpoint, provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 65),
+                Deadline::new(1, 1),
+            )
+            .unwrap();
+        let ReceiveResult::Delivered { reply, .. } = ipc
+            .receive(
+                &mut provider_table,
+                &mut objects,
+                provider_endpoint,
+                provider,
+                Deadline::new(2, 1),
+                RevocationStamp::new(40, 65),
+            )
+            .unwrap()
+        else {
+            panic!("queued invocation must be delivered")
+        };
+        ipc.cancel(
+            &caller_table,
+            &mut provider_table,
+            &mut objects,
+            started.invocation,
+            Deadline::new(3, 1),
+        )
+        .unwrap();
+        let prepared = ipc
+            .prepare_reply_attempt(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(4, 1),
+                    provider_status: 0,
+                    inline: [0; 2],
+                    descriptor: RawHandle::INVALID,
+                    attachment_count: 0,
+                },
+            )
+            .unwrap();
+        assert!(!prepared.terminal_won());
+        assert_eq!(prepared.invocation_status, KernelStatus::AlreadyCompleted);
+        let provider_snapshot = provider_table.snapshot_id();
+        let caller_snapshot = caller_table.snapshot_id();
+        assert_eq!(
+            ipc.revalidate_reply_attempt(&provider_table, &caller_table, &prepared),
+            Ok(())
+        );
+        assert_eq!(provider_table.snapshot_id(), provider_snapshot);
+        assert_eq!(caller_table.snapshot_id(), caller_snapshot);
+        ipc.abort_reply_attempt(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            prepared,
+        );
+        assert!(provider_table
+            .resolve(reply, HandleType::Reply, REPLY_USE)
+            .is_ok());
+        let replay = ipc
+            .prepare_reply_attempt(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                ReplyRequest {
+                    provider,
+                    now: Deadline::new(4, 1),
+                    provider_status: 0,
+                    inline: [0; 2],
+                    descriptor: RawHandle::INVALID,
+                    attachment_count: 0,
+                },
+            )
+            .unwrap();
+        assert_eq!(replay.invocation_status, KernelStatus::AlreadyCompleted);
+        ipc.abort_reply_attempt(&mut provider_table, &mut caller_table, &mut objects, replay);
+        provider_table.close(reply, &mut ipc).unwrap();
+        caller_table.close(started.invocation, &mut ipc).unwrap();
     }
 
     #[test]
@@ -8126,6 +12064,226 @@ mod tests {
             .unwrap();
         assert!(matches!(received, ReceiveResult::Delivered { .. }));
         caller_table.close(started.invocation, &mut ipc).unwrap();
+    }
+
+    #[test]
+    fn begin_provider_death_uses_canonical_destroy_source_order_for_wait_many() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let thread = bind_thread(&mut waits);
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut buffers = ObjectAuthority::<2, 64>::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let provider = start_live(&mut life, 31);
+        let (first_endpoint, _first_caller, first_provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let (second_endpoint, _second_caller, second_provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let provider_rights =
+            Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
+        let endpoint_authority = EndpointAuthority::new(&mut endpoints, &mut waits);
+        let first_source = endpoint_authority
+            .resolve_wait_source(first_endpoint, provider_rights, ENDPOINT_REQUEST_AVAILABLE)
+            .unwrap();
+        let second_source = endpoint_authority
+            .resolve_wait_source(second_endpoint, provider_rights, ENDPOINT_REQUEST_AVAILABLE)
+            .unwrap();
+        drop(endpoint_authority);
+        let spec_buffer = mint_wait_specs(
+            &mut buffers,
+            &mut provider_table,
+            &[
+                WireWaitSpec {
+                    target: second_provider_endpoint,
+                    interests: ENDPOINT_REQUEST_AVAILABLE,
+                    flags: 0,
+                    expected: 0,
+                    user_key: 22,
+                },
+                WireWaitSpec {
+                    target: first_provider_endpoint,
+                    interests: ENDPOINT_REQUEST_AVAILABLE,
+                    flags: 0,
+                    expected: 0,
+                    user_key: 11,
+                },
+            ],
+        );
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let WaitStart::Prepared(wait) = ipc
+            .prepare_wait_control(
+                &provider_table,
+                &buffers,
+                thread,
+                wait_many_request(spec_buffer, 2, Deadline::new(100, 1)),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        else {
+            panic!("two live endpoints must register a wait-many")
+        };
+        assert_eq!(
+            ipc.commit_wait(wait, Deadline::new(1, 1)),
+            Ok(WaitCommit::Waiting)
+        );
+
+        let prepared = ipc.preflight_begin_provider_death(provider).unwrap();
+        assert_eq!(prepared.provider(), provider);
+        assert_eq!(
+            prepared.disposition(),
+            crate::endpoint::ProviderClosingBatchDisposition::Fresh
+        );
+        assert_eq!(prepared.matched_endpoint_count(), 2);
+        assert_eq!(prepared.newly_closing_count(), 2);
+        let mut destroy_events = prepared.destroy_events();
+        assert_eq!(
+            destroy_events.next(),
+            Some(WaitEvent::DestroySource {
+                source: first_source,
+            })
+        );
+        assert_eq!(
+            destroy_events.next(),
+            Some(WaitEvent::DestroySource {
+                source: second_source,
+            })
+        );
+        assert_eq!(destroy_events.next(), None);
+
+        let (invalidated, wakes) = ipc.begin_provider_death(provider).unwrap();
+        assert_eq!(invalidated, 2);
+        assert_eq!(wakes.as_slice(), &[wait]);
+        let result = ipc.take_wait_result(wait).unwrap();
+        assert_eq!(result.status, KernelStatus::ProviderDead);
+        assert_eq!(result.spec_index, 0);
+        assert_eq!(result.user_key, 0);
+        assert_eq!(
+            ipc.wait_core().source_snapshot(first_source),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            ipc.wait_core().source_snapshot(second_source),
+            Err(KernelStatus::StaleHandle)
+        );
+        {
+            let mut authority = EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits);
+            assert_eq!(authority.endpoint_epoch(first_endpoint), Ok(2));
+            assert_eq!(authority.endpoint_epoch(second_endpoint), Ok(2));
+            assert_eq!(authority.queue_len(first_endpoint), Ok(0));
+            assert_eq!(authority.queue_len(second_endpoint), Ok(0));
+            assert_eq!(
+                authority.receive(first_endpoint, provider, 1),
+                Err(KernelStatus::ProviderDead)
+            );
+            assert_eq!(
+                authority.receive(second_endpoint, provider, 1),
+                Err(KernelStatus::ProviderDead)
+            );
+        }
+    }
+
+    #[test]
+    fn begin_provider_death_rejects_registering_source_without_mutation() {
+        let mut endpoints = Endpoints::new();
+        let mut invocations = Invocations::new();
+        let mut replies = Replies::new();
+        let mut waits = Core::new();
+        let _waiting_thread = bind_thread(&mut waits);
+        let registering_thread = ThreadKey::new(1, 1).unwrap();
+        waits.bind_thread(registering_thread).unwrap();
+        let mut caller_table = Table::new();
+        let mut provider_table = Table::new();
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let provider = start_live(&mut life, 31);
+        let (first_endpoint, _first_caller, _first_provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let (second_endpoint, _second_caller, _second_provider_endpoint) = setup_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let provider_rights =
+            Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
+        let mut endpoint_authority = EndpointAuthority::new(&mut endpoints, &mut waits);
+        let first_source = endpoint_authority
+            .resolve_wait_source(first_endpoint, provider_rights, ENDPOINT_REQUEST_AVAILABLE)
+            .unwrap();
+        let second_source = endpoint_authority
+            .resolve_wait_source(second_endpoint, provider_rights, ENDPOINT_REQUEST_AVAILABLE)
+            .unwrap();
+        let first_before = endpoint_authority
+            .wait_core_mut()
+            .source_snapshot(first_source)
+            .unwrap();
+        let second_before = endpoint_authority
+            .wait_core_mut()
+            .source_snapshot(second_source)
+            .unwrap();
+        let WaitStart::Prepared(_registering_wait) = endpoint_authority
+            .wait_core_mut()
+            .prepare_wait(
+                registering_thread,
+                &[WaitSpec {
+                    source: second_source,
+                    interests: ENDPOINT_REQUEST_AVAILABLE,
+                    observed_sequence: second_before.0,
+                    user_key: 91,
+                }],
+                Deadline::new(100, 1),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        else {
+            panic!("empty live endpoint must leave a registering wait")
+        };
+        drop(endpoint_authority);
+
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        assert_eq!(
+            ipc.begin_provider_death(provider),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            ipc.wait_core().source_snapshot(first_source),
+            Ok(first_before)
+        );
+        assert_eq!(
+            ipc.wait_core().source_snapshot(second_source),
+            Ok(second_before)
+        );
+        {
+            let authority = EndpointAuthority::new(&mut *ipc.endpoints, &mut *ipc.waits);
+            assert_eq!(authority.endpoint_epoch(first_endpoint), Ok(1));
+            assert_eq!(authority.endpoint_epoch(second_endpoint), Ok(1));
+            assert!(authority.route(first_endpoint).is_ok());
+            assert!(authority.route(second_endpoint).is_ok());
+            assert_eq!(authority.queue_len(first_endpoint), Ok(0));
+            assert_eq!(authority.queue_len(second_endpoint), Ok(0));
+        }
     }
 
     #[test]

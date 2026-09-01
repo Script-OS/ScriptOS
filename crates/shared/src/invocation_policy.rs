@@ -28,6 +28,15 @@ pub enum InvocationCallKind {
     Delegated = 1,
 }
 
+/// Closed terminal policy for MM-backed bulk Buffer custody.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BulkTerminalDisposition {
+    NoBulk = 0,
+    ReturnOnAnyTerminal = 1,
+    RestoreOnProviderReplyElseRevoke = 2,
+}
+
 /// Compact canonical set of admitted attachment transfer modes.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +159,7 @@ pub struct InvocationPolicyDecisionProfile {
     pub per_origin_outstanding_limit: u32,
     pub per_origin_budget_limit: InvocationBudgetProfile,
     pub maximum_delegation_depth: u8,
+    pub bulk_terminal_disposition: BulkTerminalDisposition,
 }
 
 impl InvocationPolicyDecisionProfile {
@@ -225,7 +235,35 @@ impl InvocationPolicyRuleProfile {
             }
             index += 1;
         }
-        true
+        self.bulk_shape_is_well_formed()
+    }
+
+    const fn bulk_shape_is_well_formed(self) -> bool {
+        let mut buffer_policies = 0u8;
+        let disposition = self.decision.bulk_terminal_disposition as u8;
+        let mut index = 0usize;
+        while index < self.attachment_count as usize {
+            let attachment = self.attachments[index];
+            if attachment.kind as u16 == HandleType::Buffer as u16 {
+                buffer_policies += 1;
+                if disposition == BulkTerminalDisposition::NoBulk as u8
+                    || attachment.transfer_modes.bits() != InvocationTransferModeSet::BORROW.bits()
+                {
+                    return false;
+                }
+            }
+            index += 1;
+        }
+        match disposition {
+            value if value == BulkTerminalDisposition::NoBulk as u8 => buffer_policies == 0,
+            value if value == BulkTerminalDisposition::ReturnOnAnyTerminal as u8 => {
+                buffer_policies == 1
+            }
+            value if value == BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke as u8 => {
+                buffer_policies == 1
+            }
+            _ => false,
+        }
     }
 }
 
@@ -264,6 +302,7 @@ pub fn encode_invocation_policy_rule(
     bytes[8] = rule.minimum_descriptor_words;
     bytes[9] = rule.maximum_descriptor_words;
     bytes[10] = rule.attachment_count;
+    bytes[11] = rule.decision.bulk_terminal_disposition as u8;
     for (index, attachment) in rule.attachments.iter().copied().enumerate() {
         let offset = 16 + index * 24;
         bytes[offset..offset + 2].copy_from_slice(&(attachment.kind as u16).to_le_bytes());
@@ -321,8 +360,19 @@ mod tests {
                 per_origin_outstanding_limit: 2,
                 per_origin_budget_limit: InvocationBudgetProfile::new(20, 2, 0, 0),
                 maximum_delegation_depth: 0,
+                bulk_terminal_disposition: BulkTerminalDisposition::NoBulk,
             },
         }
+    }
+
+    #[test]
+    fn bulk_terminal_disposition_has_closed_discriminants() {
+        assert_eq!(BulkTerminalDisposition::NoBulk as u8, 0);
+        assert_eq!(BulkTerminalDisposition::ReturnOnAnyTerminal as u8, 1);
+        assert_eq!(
+            BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke as u8,
+            2
+        );
     }
 
     #[test]
@@ -365,6 +415,8 @@ mod tests {
     fn canonical_encoding_covers_shape_attachments_and_decision() {
         let baseline = rule(1);
         let encoded = encode_invocation_policy_rule(baseline).unwrap();
+        assert_eq!(encoded[11], BulkTerminalDisposition::NoBulk as u8);
+        assert_eq!(&encoded[12..16], &[0; 4]);
         let mut changed = baseline;
         changed.maximum_descriptor_words = 2;
         assert_ne!(encode_invocation_policy_rule(changed).unwrap(), encoded);
@@ -383,5 +435,70 @@ mod tests {
             1,
         );
         assert_ne!(encode_invocation_policy_rule(changed).unwrap(), encoded);
+
+        changed = baseline;
+        changed.decision.bulk_terminal_disposition = BulkTerminalDisposition::ReturnOnAnyTerminal;
+        changed.attachment_count = 1;
+        changed.attachments[0] = InvocationAttachmentPolicyProfile::new(
+            HandleType::Buffer,
+            InvocationTransferModeSet::BORROW,
+            3,
+            4,
+            1,
+        );
+        assert_ne!(encode_invocation_policy_rule(changed).unwrap(), encoded);
+    }
+
+    #[test]
+    fn disposition_shape_is_closed_world() {
+        let mut no_bulk_with_buffer = rule(1);
+        no_bulk_with_buffer.attachment_count = 1;
+        no_bulk_with_buffer.attachments[0] = InvocationAttachmentPolicyProfile::new(
+            HandleType::Buffer,
+            InvocationTransferModeSet::BORROW,
+            3,
+            4,
+            1,
+        );
+        assert!(!no_bulk_with_buffer.is_well_formed());
+
+        let mut return_bulk = rule(1);
+        return_bulk.decision.bulk_terminal_disposition =
+            BulkTerminalDisposition::ReturnOnAnyTerminal;
+        return_bulk.attachment_count = 1;
+        return_bulk.attachments[0] = InvocationAttachmentPolicyProfile::new(
+            HandleType::Buffer,
+            InvocationTransferModeSet::BORROW,
+            3,
+            4,
+            1,
+        );
+        assert!(return_bulk.is_well_formed());
+
+        let mut missing_bulk = return_bulk;
+        missing_bulk.attachment_count = 0;
+        missing_bulk.attachments = InvocationPolicyRuleProfile::empty_attachments();
+        assert!(!missing_bulk.is_well_formed());
+
+        let mut wrong_modes = return_bulk;
+        wrong_modes.attachments[0] = InvocationAttachmentPolicyProfile::new(
+            HandleType::Buffer,
+            InvocationTransferModeSet::BORROW.union(InvocationTransferModeSet::MOVE),
+            3,
+            4,
+            1,
+        );
+        assert!(!wrong_modes.is_well_formed());
+
+        let mut double_bulk = return_bulk;
+        double_bulk.attachment_count = 2;
+        double_bulk.attachments[1] = InvocationAttachmentPolicyProfile::new(
+            HandleType::Buffer,
+            InvocationTransferModeSet::BORROW,
+            3,
+            4,
+            1,
+        );
+        assert!(!double_bulk.is_well_formed());
     }
 }

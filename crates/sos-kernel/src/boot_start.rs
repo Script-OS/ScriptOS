@@ -9,14 +9,14 @@ use security::Deadline;
 use shared::{
     boot_bundle::MAX_BOOT_ROOTS,
     boot_root::MAX_INITIAL_HANDLE_ENTRIES,
-    kernel_abi::{HandleType, KernelStatus},
+    kernel_abi::{HandleType, KernelStatus, START_PERMIT_READY_TERMINAL},
 };
 
 use crate::{
     boot_generation_ledger::{
         BootGenerationHealth, BootGenerationLedger, BootGenerationLedgerError,
-        BootGenerationWaitCommit, DeviceGatewayOperationAuthority, PreparedBootRootAbandon,
-        PreparedBootRootStart,
+        BootGenerationWaitCommit, BootRootStartPlan, DeviceGatewayOperationAuthority,
+        PreparedBootRootAbandon, PreparedBootRootStart, PreparedBootRootTermination,
     },
     boot_machine_facets::{BootMachineFacetAuthority, PreparedBootMachineFacetActivation},
     boot_memory_handoff::{
@@ -27,17 +27,23 @@ use crate::{
     device_gateway::{activate_boot_reserved_device, DeviceGatewaySession, DeviceGatewayTransport},
     endpoint::{
         BootPublicationPermitRecord, EndpointAuthority, PreparedBootEndpointPublication,
-        PublicationPermitArena,
+        PreparedProviderClosingBatch, ProviderClosingBatchDisposition, PublicationPermitArena,
     },
+    fault::{FaultDispatchAuthority, FaultOrigin, ResidentPageAuthority},
     lifecycle::{
         BootStartPublicationEffects, ExitOperationId, PreparedBootRootHandleAbort,
-        PreparedBootRootTerminalCleanup, PreparedBootStartFailure, ProcessHandleTableAccess,
-        ProcessPublicationAccess, StartCommitAuthority, StartFact, TerminationActor,
-        TerminationCause, TerminationFact,
+        PreparedBootRootTerminalCleanup, PreparedBootStartFailure, PreparedD90ExitFreeze,
+        ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority, StartFact,
+        TerminationActor, TerminationCause, TerminationFact, MAX_LAYOUT_MAPPINGS,
     },
     memory_control::{MemoryControlAuthority, PreparedMemoryControlAbort},
-    wait::{WaitCore, WakeBatch},
+    wait::{PreparedWaitEventBatch, ThreadKey, WaitCore, WaitEvent, WaitSourceId, WakeBatch},
 };
+
+/// One ordinary BootRoot can publish at most one readiness event per root and destroy at most one
+/// Endpoint WaitSource per Endpoint slot.  This is a kernel-image bound, not a persistent object
+/// or ABI promise; generation admission already fixes both arenas to `MAX_BOOT_ROOTS` in C3.
+const BOOT_ROOT_D90_WAIT_EVENTS: usize = MAX_BOOT_ROOTS * 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootRootStartError {
@@ -119,6 +125,8 @@ pub(crate) fn observe_committed_boot_mm_ready<const HANDLES: usize>(
 }
 
 struct PreparedPmChildCleanup<const PUBLICATION_PERMITS: usize> {
+    root: BootRootStartPlan,
+    detach: crate::lifecycle::PreparedBootUnpublishedDetach,
     table_abort: PreparedBootRootHandleAbort,
     start_failure: PreparedBootStartFailure,
     publication_records: [Option<BootPublicationPermitRecord>; PUBLICATION_PERMITS],
@@ -165,6 +173,8 @@ pub(crate) fn abandon_post_mm_root<
     const PUBLICATION_PERMITS: usize,
     const DEVICES: usize,
     const DEVICE_ATTACHMENTS: usize,
+    const RESIDENT_PAGES: usize,
+    const RESIDENT_ATTACHMENTS: usize,
 >(
     ledger: &mut BootGenerationLedger,
     lifecycle: &mut StartCommitAuthority<
@@ -189,6 +199,8 @@ pub(crate) fn abandon_post_mm_root<
     handoff: &mut BootMemoryHandoffAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
     coordinator: ObjectRef,
     permit: ObjectRef,
 ) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootStartError> {
@@ -196,6 +208,9 @@ pub(crate) fn abandon_post_mm_root<
         .preflight_permit_abandon_with_wait(coordinator, permit, endpoints.wait_core_mut())
         .map_err(BootRootStartError::LedgerRejected)?;
     let root = ledger_plan.root_start();
+    let lease = ledger
+        .preflight_root_view_lease(root)
+        .map_err(BootRootStartError::LedgerRejected)?;
     let table_abort = lifecycle
         .prepare_boot_root_handle_abort_from_ledger(root)
         .map_err(BootRootStartError::AuthorityRejected)?;
@@ -203,6 +218,9 @@ pub(crate) fn abandon_post_mm_root<
         .map_err(|_| BootRootStartError::DeviceReconciliationRequired)?;
     let start_failure = lifecycle
         .prepare_boot_start_failure_from_ledger(root, Some(coordinator))
+        .map_err(BootRootStartError::AuthorityRejected)?;
+    let detach = lifecycle
+        .preflight_boot_unpublished_detach(root, lease, fault, resident)
         .map_err(BootRootStartError::AuthorityRejected)?;
     let (publication_records, publication_record_count) = publication_permits
         .prepared_boot_provider_records(root.process(), root.context())
@@ -282,6 +300,9 @@ pub(crate) fn abandon_post_mm_root<
         handoff,
         machine_facets,
         devices,
+        fault,
+        resident,
+        detach,
         table_abort,
         start_failure,
         &publication_records[..publication_record_count],
@@ -310,6 +331,8 @@ pub(crate) fn terminate_boot_pm<
     const PUBLICATION_PERMITS: usize,
     const DEVICES: usize,
     const DEVICE_ATTACHMENTS: usize,
+    const RESIDENT_PAGES: usize,
+    const RESIDENT_ATTACHMENTS: usize,
 >(
     ledger: &mut BootGenerationLedger,
     lifecycle: &mut StartCommitAuthority<
@@ -335,6 +358,8 @@ pub(crate) fn terminate_boot_pm<
     memory_control: &mut MemoryControlAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
     pm_process: ObjectRef,
     exit: ExitOperationId,
     cause: TerminationCause,
@@ -350,6 +375,8 @@ pub(crate) fn terminate_boot_pm<
         memory_control,
         machine_facets,
         devices,
+        fault,
+        resident,
         pm_process,
         exit,
         cause,
@@ -379,6 +406,8 @@ pub(crate) fn terminate_boot_pm_ready_failed_from_materializer<
     const PUBLICATION_PERMITS: usize,
     const DEVICES: usize,
     const DEVICE_ATTACHMENTS: usize,
+    const RESIDENT_PAGES: usize,
+    const RESIDENT_ATTACHMENTS: usize,
 >(
     ledger: &mut BootGenerationLedger,
     lifecycle: &mut StartCommitAuthority<
@@ -404,6 +433,8 @@ pub(crate) fn terminate_boot_pm_ready_failed_from_materializer<
     memory_control: &mut MemoryControlAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
     pm_process: ObjectRef,
     exit: ExitOperationId,
     status: u32,
@@ -418,6 +449,8 @@ pub(crate) fn terminate_boot_pm_ready_failed_from_materializer<
         memory_control,
         machine_facets,
         devices,
+        fault,
+        resident,
         pm_process,
         exit,
         TerminationCause::InitializationFailed,
@@ -445,6 +478,8 @@ fn terminate_boot_pm_inner<
     const PUBLICATION_PERMITS: usize,
     const DEVICES: usize,
     const DEVICE_ATTACHMENTS: usize,
+    const RESIDENT_PAGES: usize,
+    const RESIDENT_ATTACHMENTS: usize,
 >(
     ledger: &mut BootGenerationLedger,
     lifecycle: &mut StartCommitAuthority<
@@ -470,6 +505,8 @@ fn terminate_boot_pm_inner<
     memory_control: &mut MemoryControlAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
     pm_process: ObjectRef,
     exit: ExitOperationId,
     cause: TerminationCause,
@@ -497,6 +534,14 @@ fn terminate_boot_pm_inner<
         .root_termination_fact(pm_process)
         .map_err(BootPmTerminationError::LedgerRejected)?
     {
+        let (is_pm, is_mm) = ledger
+            .root_is_pm_or_mm(pm_process)
+            .map_err(BootPmTerminationError::AuthorityRejected)?;
+        if !is_pm || is_mm {
+            return Err(BootPmTerminationError::AuthorityRejected(
+                KernelStatus::OperationDenied,
+            ));
+        }
         if recorded.exit != exit
             || recorded.cause != cause
             || recorded.actor != actor
@@ -506,11 +551,6 @@ fn terminate_boot_pm_inner<
                 KernelStatus::AlreadyCompleted,
             ));
         }
-        if let Some(failure_digest) = ready_failure_digest {
-            ledger
-                .observe_root_ready_failure(pm_process, failure_digest)
-                .map_err(BootPmTerminationError::LedgerRejected)?;
-        }
         let lifecycle_fact = lifecycle
             .termination_fact(pm_process)
             .map_err(BootPmTerminationError::AuthorityRejected)?;
@@ -518,6 +558,14 @@ fn terminate_boot_pm_inner<
             return Err(BootPmTerminationError::AuthorityRejected(
                 KernelStatus::StalePermit,
             ));
+        }
+        lifecycle
+            .preflight_boot_pm_exit_replay(recorded, fault)
+            .map_err(BootPmTerminationError::AuthorityRejected)?;
+        if let Some(failure_digest) = ready_failure_digest {
+            ledger
+                .observe_root_ready_failure(pm_process, failure_digest)
+                .map_err(BootPmTerminationError::LedgerRejected)?;
         }
         return Ok(BootGenerationWaitCommit::new(recorded, WakeBatch::new()));
     }
@@ -539,22 +587,101 @@ fn terminate_boot_pm_inner<
         }
     };
     let pm_root = ledger_plan.pm_root();
+    let require_terminal_child_sources =
+        ledger.phase() == crate::boot_generation_ledger::BootGenerationPhase::Unhealthy;
     let mut child_cleanups: [Option<PreparedPmChildCleanup<PUBLICATION_PERMITS>>; MAX_BOOT_ROOTS] =
         [const { None }; MAX_BOOT_ROOTS];
     let mut prepared_child_permits = [None; MAX_BOOT_ROOTS];
 
     for (root_index, root) in ledger_plan.unstarted_roots().iter().copied().enumerate() {
         let Some(root) = root else { continue };
+        if require_terminal_child_sources {
+            let source =
+                root.permit_wait_source()
+                    .ok_or(BootPmTerminationError::AuthorityRejected(
+                        KernelStatus::OperationDenied,
+                    ))?;
+            endpoints
+                .wait_core_mut()
+                .preflight_destroy_terminal_source(source, START_PERMIT_READY_TERMINAL)
+                .map_err(BootPmTerminationError::AuthorityRejected)?;
+        }
         let prepared = lifecycle
             .prepare_boot_root_terminal_cleanup_from_ledger(root, pm_process)
             .map_err(BootPmTerminationError::AuthorityRejected)?;
-        let PreparedBootRootTerminalCleanup::Pending {
-            table: table_abort,
-            failure: start_failure,
-        } = prepared
-        else {
-            continue;
+        let (table_abort, start_failure) = match prepared {
+            PreparedBootRootTerminalCleanup::Pending { table, failure } => {
+                let lease_present = ledger
+                    .root_view_lease_present(root)
+                    .map_err(BootPmTerminationError::LedgerRejected)?;
+                if !lease_present {
+                    return Err(BootPmTerminationError::AuthorityRejected(
+                        KernelStatus::StalePermit,
+                    ));
+                }
+                (table, failure)
+            }
+            PreparedBootRootTerminalCleanup::AlreadyTerminal => {
+                let termination = lifecycle
+                    .termination_fact(root.process())
+                    .map_err(BootPmTerminationError::AuthorityRejected)?;
+                let lease_present = ledger
+                    .root_view_lease_present(root)
+                    .map_err(BootPmTerminationError::LedgerRejected)?;
+                let recorded = ledger
+                    .root_termination_fact(root.process())
+                    .map_err(BootPmTerminationError::LedgerRejected)?;
+                let address_space_ref = ObjectRef::new(
+                    HandleType::AddressSpace,
+                    root.address_space().slot,
+                    root.address_space().generation,
+                )
+                .ok_or(BootPmTerminationError::AuthorityRejected(
+                    KernelStatus::InvalidDescriptor,
+                ))?;
+                if lease_present
+                    || recorded != Some(termination)
+                    || termination.cause != TerminationCause::StartFailed
+                    || termination.lifecycle_epoch != root.lifecycle_epoch()
+                    || termination.address_space != Some(root.address_space())
+                    || termination.context != Some(root.context())
+                    || lifecycle.address_space_phase(address_space_ref)
+                        != Ok(crate::lifecycle::AddressSpacePhase::DetachedAwaitingScrub)
+                {
+                    return Err(BootPmTerminationError::AuthorityRejected(
+                        KernelStatus::StalePermit,
+                    ));
+                }
+                continue;
+            }
+            PreparedBootRootTerminalCleanup::AlreadyCompleted(completion) => {
+                let lease_present = ledger
+                    .root_view_lease_present(root)
+                    .map_err(BootPmTerminationError::LedgerRejected)?;
+                let recorded = ledger
+                    .root_termination_fact(root.process())
+                    .map_err(BootPmTerminationError::LedgerRejected)?;
+                if lease_present
+                    || recorded != Some(completion.termination)
+                    || completion.termination.process != root.process()
+                    || completion.termination.cause != TerminationCause::StartFailed
+                    || completion.termination.lifecycle_epoch != root.lifecycle_epoch()
+                    || completion.termination.address_space != Some(root.address_space())
+                    || completion.termination.context != Some(root.context())
+                {
+                    return Err(BootPmTerminationError::AuthorityRejected(
+                        KernelStatus::StalePermit,
+                    ));
+                }
+                continue;
+            }
         };
+        let lease = ledger
+            .preflight_terminal_root_view_lease(root)
+            .map_err(BootPmTerminationError::LedgerRejected)?;
+        let detach = lifecycle
+            .preflight_boot_unpublished_detach(root, lease, fault, resident)
+            .map_err(BootPmTerminationError::AuthorityRejected)?;
         reject_pending_boot_device_publication(table_abort.initial_objects(), devices)
             .map_err(BootPmTerminationError::AuthorityRejected)?;
         let (publication_records, publication_record_count) = publication_permits
@@ -638,6 +765,8 @@ fn terminate_boot_pm_inner<
                 .all(|record| {
                     table_provider_endpoints[..table_provider_endpoint_count]
                         .contains(&Some(record.endpoint))
+                        && endpoints.publication(record.endpoint)
+                            == Err(KernelStatus::OperationDenied)
                 });
         let (machine_objects, machine_object_count) = machine_facets
             .prepared_root_objects(
@@ -661,6 +790,8 @@ fn terminate_boot_pm_inner<
         }
         prepared_child_permits[root_index] = Some(root.permit());
         child_cleanups[root_index] = Some(PreparedPmChildCleanup {
+            root,
+            detach,
             table_abort,
             start_failure,
             publication_records,
@@ -679,14 +810,23 @@ fn terminate_boot_pm_inner<
             actor,
             status,
             endpoints.wait_core_mut(),
+            fault,
         )
         .map_err(BootPmTerminationError::AuthorityRejected)?;
 
     let mut child_terminations = [None; MAX_BOOT_ROOTS];
+    // Every child Endpoint above is proven Unpublished. Such an Endpoint cannot resolve its
+    // WaitSource to any process, and zero-reference destruction therefore cannot alter the
+    // already-preflighted PM Wait binding. In an already-Unhealthy generation the first failing
+    // root has already terminalized every unstarted StartPermit source, so this second-stage PM
+    // cleanup must only verify those exact terminal facts and consume local child resources.
     for (root_index, cleanup) in child_cleanups.iter_mut().enumerate() {
         let Some(cleanup) = cleanup.take() else {
             continue;
         };
+        lifecycle.commit_boot_unpublished_detach(cleanup.detach, resident);
+        let lease = ledger.take_terminal_root_view_lease(cleanup.root);
+        fault.rollback_unpublished_views(lease);
         for record in cleanup.publication_records[..cleanup.publication_record_count]
             .iter()
             .flatten()
@@ -700,7 +840,7 @@ fn terminate_boot_pm_inner<
                 handoff,
                 memory_control,
                 machine_facets,
-                devices,
+                Some(devices),
             );
             lifecycle.commit_boot_root_handle_abort(cleanup.table_abort, &mut router);
         }
@@ -716,7 +856,8 @@ fn terminate_boot_pm_inner<
                 KernelStatus::ProcessExiting as u64,
             ));
     }
-    let termination = lifecycle.commit_boot_pm_exit_with_waits(pm_exit, endpoints.wait_core_mut());
+    let termination =
+        lifecycle.commit_boot_pm_exit_with_waits(pm_exit, endpoints.wait_core_mut(), fault);
     let (_, wakes) = ledger
         .commit_pm_termination_with_wait(
             ledger_plan,
@@ -728,6 +869,885 @@ fn terminate_boot_pm_inner<
     Ok(BootGenerationWaitCommit::new(termination, wakes))
 }
 
+/// Short-lived, move-only proof for one ordinary started SYSTEM-root D90 transaction.  It joins
+/// the generation fact, lifecycle/fault freeze, provider closing and the strict WaitEvent preview
+/// without creating a persistent phase, journal or authority.
+#[must_use = "an ordinary boot-root D90 plan must commit under the same outer mutation gate"]
+pub(crate) struct PreparedBootRootD90<
+    const THREADS: usize,
+    const ENDPOINTS: usize,
+    const WAIT_THREADS: usize,
+> {
+    ledger: PreparedBootRootTermination,
+    lifecycle: PreparedD90ExitFreeze<0, THREADS>,
+    provider: PreparedProviderClosingBatch<ENDPOINTS>,
+    waits: PreparedWaitEventBatch<WAIT_THREADS, BOOT_ROOT_D90_WAIT_EVENTS>,
+}
+
+#[cfg(any(test, feature = "formal-c3"))]
+const ORDINARY_D90_SCHEDULER_TOKEN_BYTES: usize = 64;
+/// Live-token phase A: all read-only proofs coexist before the first D90 mutation.  This is a
+/// phase profile only; the release trap frame/depth gate accounts for the remaining call chain.
+#[cfg(any(test, feature = "formal-c3"))]
+pub(crate) const ORDINARY_D90_TERMINAL_TOKEN_SET_BYTES: usize =
+    core::mem::size_of::<PreparedBootRootD90<32, MAX_BOOT_ROOTS, 32>>()
+        + core::mem::size_of::<crate::formal_runtime::PreparedFormalTerminalPublication>()
+        + core::mem::size_of::<crate::formal_runtime::PreparedFormalOrdinaryTerminalAddressSpace>()
+        + core::mem::size_of::<crate::lifecycle::FormalFirstVuExecution>()
+        + core::mem::size_of::<crate::formal_runtime::NativeTrapFrame>()
+        + core::mem::size_of::<u64>()
+        + ORDINARY_D90_SCHEDULER_TOKEN_BYTES;
+/// Live-token phase B: after D90 is consumed, its compact committed fact/wake result coexists
+/// with the formal publication and the final address-space proof.
+#[cfg(any(test, feature = "formal-c3"))]
+pub(crate) const ORDINARY_D90_COMMIT_PHASE_BYTES: usize =
+    core::mem::size_of::<BootGenerationWaitCommit<TerminationFact, 32>>()
+        + core::mem::size_of::<crate::formal_runtime::PreparedFormalTerminalPublication>()
+        + core::mem::size_of::<crate::formal_runtime::PreparedFormalOrdinaryTerminalAddressSpace>()
+        + ORDINARY_D90_SCHEDULER_TOKEN_BYTES;
+#[cfg(any(test, feature = "formal-c3"))]
+const _: () = {
+    assert!(ORDINARY_D90_TERMINAL_TOKEN_SET_BYTES <= 24 * 1024);
+    assert!(ORDINARY_D90_COMMIT_PHASE_BYTES <= 24 * 1024);
+};
+
+impl<const THREADS: usize, const ENDPOINTS: usize, const WAIT_THREADS: usize>
+    PreparedBootRootD90<THREADS, ENDPOINTS, WAIT_THREADS>
+{
+    pub(crate) const fn root(&self) -> BootRootStartPlan {
+        self.ledger.root()
+    }
+
+    pub(crate) fn threads(&self) -> &[ThreadKey] {
+        self.lifecycle.threads()
+    }
+
+    pub(crate) const fn wait_preview(&self) -> &WakeBatch<WAIT_THREADS> {
+        self.waits.wakes()
+    }
+
+    /// Exact WaitCore wake batch captured after the lifecycle freeze and provider-closing
+    /// preview. The outer formal terminal composite must compare this batch before it prepares
+    /// its own future-wake publication.
+    pub(crate) const fn wait_event_batch(
+        &self,
+    ) -> &PreparedWaitEventBatch<WAIT_THREADS, BOOT_ROOT_D90_WAIT_EVENTS> {
+        &self.waits
+    }
+
+    pub(crate) fn expected_fact(&self) -> TerminationFact {
+        self.lifecycle.expected_termination_fact()
+    }
+
+    pub(crate) fn expected_fact_ref(&self) -> &TerminationFact {
+        self.lifecycle.expected_termination_fact_ref()
+    }
+
+    pub(crate) fn fresh_fact_ref(&self) -> Option<&TerminationFact> {
+        self.lifecycle.fresh_termination_fact_ref()
+    }
+
+    pub(crate) fn is_replay(&self) -> bool {
+        self.lifecycle.is_replay()
+    }
+}
+
+fn admit_ordinary_provider_closing(
+    replay: bool,
+    requires_ipc_reclaim: bool,
+    ipc_reclaim_complete: bool,
+    disposition: ProviderClosingBatchDisposition,
+    matched_endpoint_count: usize,
+    newly_closing_count: usize,
+) -> Result<(), KernelStatus> {
+    use ProviderClosingBatchDisposition::{AlreadyClosing, Fresh, NoEndpoints};
+
+    let accepted = match (
+        replay,
+        requires_ipc_reclaim,
+        ipc_reclaim_complete,
+        disposition,
+    ) {
+        (false, false, false, NoEndpoints)
+        | (false, true, false, Fresh)
+        | (true, false, false, NoEndpoints)
+        | (true, true, false, AlreadyClosing)
+        | (true, true, true, AlreadyClosing | NoEndpoints) => true,
+        _ => false,
+    };
+    let exact_shape = match disposition {
+        NoEndpoints => matched_endpoint_count == 0 && newly_closing_count == 0,
+        Fresh => matched_endpoint_count != 0 && newly_closing_count == matched_endpoint_count,
+        AlreadyClosing => matched_endpoint_count != 0 && newly_closing_count == 0,
+    };
+    if !accepted || !exact_shape {
+        return Err(KernelStatus::WrongState);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn prepare_ordinary_boot_root_d90_core<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    ledger_plan: PreparedBootRootTermination,
+    exit: ExitOperationId,
+    cause: TerminationCause,
+    actor: TerminationActor,
+    status: u64,
+) -> Result<PreparedBootRootD90<THREADS, ENDPOINTS, WAIT_THREADS>, BootRootExitError> {
+    let lifecycle_plan = lifecycle
+        .prepare_boot_root_d90_exit_freeze_without_child_abort(
+            ledger_plan.root(),
+            exit,
+            cause,
+            actor,
+            status,
+            fault,
+            endpoints.wait_core(),
+        )
+        .map_err(BootRootExitError::AuthorityRejected)?;
+
+    let replay = match (
+        ledger_plan.replay_termination(),
+        lifecycle_plan.replay_termination_fact(),
+    ) {
+        (None, None) => false,
+        (Some(ledger_fact), Some(lifecycle_fact)) if ledger_fact == lifecycle_fact => true,
+        _ => {
+            return Err(BootRootExitError::AuthorityRejected(
+                KernelStatus::StalePermit,
+            ));
+        }
+    };
+    let expected = lifecycle_plan.expected_termination_fact();
+    ledger
+        .revalidate_root_termination_commit(&ledger_plan, expected)
+        .map_err(BootRootExitError::LedgerRejected)?;
+    let provider = endpoints
+        .preflight_begin_provider_death(ledger_plan.root().process())
+        .map_err(BootRootExitError::AuthorityRejected)?;
+    admit_ordinary_provider_closing(
+        replay,
+        lifecycle_plan.requires_ipc_reclaim(),
+        lifecycle_plan.ipc_reclaim_complete(),
+        provider.disposition(),
+        provider.matched_endpoint_count(),
+        provider.newly_closing_count(),
+    )
+    .map_err(BootRootExitError::AuthorityRejected)?;
+
+    let (ledger_events, ledger_event_count) = ledger_plan.readiness_events();
+    let provider_event_count = provider.destroy_events().len();
+    let event_count = ledger_event_count.checked_add(provider_event_count).ok_or(
+        BootRootExitError::AuthorityRejected(KernelStatus::ResourceExhausted),
+    )?;
+    if event_count > BOOT_ROOT_D90_WAIT_EVENTS {
+        return Err(BootRootExitError::AuthorityRejected(
+            KernelStatus::ResourceExhausted,
+        ));
+    }
+    let mut events = [WaitEvent::DestroySource {
+        source: WaitSourceId {
+            slot: u32::MAX,
+            generation: 0,
+        },
+    }; BOOT_ROOT_D90_WAIT_EVENTS];
+    events[..ledger_event_count].copy_from_slice(&ledger_events[..ledger_event_count]);
+    for (index, event) in provider.destroy_events().enumerate() {
+        events[ledger_event_count + index] = event;
+    }
+    let waits = endpoints
+        .wait_core()
+        .preflight_wait_event_batch_after_prepared_freeze(
+            &events[..event_count],
+            lifecycle_plan.wait_freeze(),
+        )
+        .map_err(BootRootExitError::AuthorityRejected)?;
+
+    Ok(PreparedBootRootD90 {
+        ledger: ledger_plan,
+        lifecycle: lifecycle_plan,
+        provider,
+        waits,
+    })
+}
+
+/// Direct-output form of the ordinary D90 preflight. Each proof is written to the caller-owned
+/// slot as soon as its own preflight completes; after `Empty -> Writing`, an error is terminal and
+/// the partially initialized slot must never be observed or retried.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) unsafe fn prepare_ordinary_boot_root_d90_core_into<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    ledger_plan: &PreparedBootRootTermination,
+    exit: ExitOperationId,
+    cause: TerminationCause,
+    actor: TerminationActor,
+    status: u64,
+    output: *mut PreparedBootRootD90<THREADS, ENDPOINTS, WAIT_THREADS>,
+) -> Result<(), BootRootExitError> {
+    let ledger_ref = ledger_plan;
+    let lifecycle_slot = core::ptr::addr_of_mut!((*output).lifecycle);
+    unsafe {
+        lifecycle.prepare_d90_exit_freeze_without_child_abort_into(
+            fault,
+            ledger_ref.root().process(),
+            exit,
+            cause,
+            actor,
+            status,
+            endpoints.wait_core(),
+            lifecycle_slot,
+        )
+    }
+    .map_err(BootRootExitError::AuthorityRejected)?;
+    let lifecycle_ref = &*lifecycle_slot;
+    let replay = match (
+        ledger_ref.replay_termination(),
+        lifecycle_ref.replay_termination_fact(),
+    ) {
+        (None, None) => false,
+        (Some(ledger_fact), Some(lifecycle_fact)) if ledger_fact == lifecycle_fact => true,
+        _ => {
+            return Err(BootRootExitError::AuthorityRejected(
+                KernelStatus::StalePermit,
+            ));
+        }
+    };
+    let expected = lifecycle_ref.expected_termination_fact_ref();
+    ledger
+        .revalidate_root_termination_commit_ref(ledger_ref, expected)
+        .map_err(BootRootExitError::LedgerRejected)?;
+    let provider_slot = core::ptr::addr_of_mut!((*output).provider);
+    unsafe {
+        endpoints.preflight_begin_provider_death_into(ledger_ref.root().process(), provider_slot)
+    }
+    .map_err(BootRootExitError::AuthorityRejected)?;
+    let provider_ref = &*provider_slot;
+    admit_ordinary_provider_closing(
+        replay,
+        lifecycle_ref.requires_ipc_reclaim(),
+        lifecycle_ref.ipc_reclaim_complete(),
+        provider_ref.disposition(),
+        provider_ref.matched_endpoint_count(),
+        provider_ref.newly_closing_count(),
+    )
+    .map_err(BootRootExitError::AuthorityRejected)?;
+    let (ledger_events, ledger_event_count) = ledger_ref.readiness_events();
+    let provider_event_count = provider_ref.destroy_events().len();
+    let event_count = ledger_event_count.checked_add(provider_event_count).ok_or(
+        BootRootExitError::AuthorityRejected(KernelStatus::ResourceExhausted),
+    )?;
+    if event_count > BOOT_ROOT_D90_WAIT_EVENTS {
+        return Err(BootRootExitError::AuthorityRejected(
+            KernelStatus::ResourceExhausted,
+        ));
+    }
+    let mut events = [WaitEvent::DestroySource {
+        source: WaitSourceId {
+            slot: u32::MAX,
+            generation: 0,
+        },
+    }; BOOT_ROOT_D90_WAIT_EVENTS];
+    events[..ledger_event_count].copy_from_slice(&ledger_events[..ledger_event_count]);
+    for (index, event) in provider_ref.destroy_events().enumerate() {
+        events[ledger_event_count + index] = event;
+    }
+    let waits_slot = core::ptr::addr_of_mut!((*output).waits);
+    unsafe {
+        endpoints
+            .wait_core()
+            .preflight_wait_event_batch_after_prepared_freeze_into(
+                &events[..event_count],
+                lifecycle_ref.wait_freeze(),
+                waits_slot,
+            )
+    }
+    .map_err(BootRootExitError::AuthorityRejected)?;
+    Ok(())
+}
+
+/// Prepare ProcessExitDeclare or a synchronous-fatal loss for an ordinary started SYSTEM root.
+/// PM and SYSTEM MM are rejected by the ledger admission and retain their wider coordinators.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn prepare_ordinary_boot_root_exit_d90<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    process: ObjectRef,
+    exit: ExitOperationId,
+    cause: TerminationCause,
+    actor: TerminationActor,
+    status: u64,
+) -> Result<PreparedBootRootD90<THREADS, ENDPOINTS, WAIT_THREADS>, BootRootExitError> {
+    if matches!(
+        cause,
+        TerminationCause::StartFailed | TerminationCause::InitializationFailed
+    ) {
+        return Err(BootRootExitError::AuthorityRejected(
+            KernelStatus::InvalidDescriptor,
+        ));
+    }
+    let ledger_plan = ledger
+        .preflight_root_loss_state(process)
+        .map_err(BootRootExitError::LedgerRejected)?;
+    prepare_ordinary_boot_root_d90_core(
+        ledger,
+        lifecycle,
+        endpoints,
+        fault,
+        ledger_plan,
+        exit,
+        cause,
+        actor,
+        status,
+    )
+}
+
+/// Prepare ordinary BootRoot `BootRootReadyFailed`.  Fresh admission derives its identity from
+/// the current Live StartFact; replay instead proves the retained failure receipt and exact D90
+/// fact, so a lost reply still replays the canonical ObserveTerminalSnapshot events.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn prepare_ordinary_boot_root_ready_failed_d90<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    process: ObjectRef,
+    exit: ExitOperationId,
+    status: u32,
+    failure_digest: [u8; 32],
+) -> Result<PreparedBootRootD90<THREADS, ENDPOINTS, WAIT_THREADS>, BootRootExitError> {
+    let ledger_plan = if ledger
+        .root_termination_fact(process)
+        .map_err(BootRootExitError::LedgerRejected)?
+        .is_some()
+    {
+        ledger
+            .preflight_root_ready_failure_replay(process, failure_digest)
+            .map_err(BootRootExitError::LedgerRejected)?
+    } else {
+        let caller = lifecycle
+            .preflight_boot_root_ready(process)
+            .map_err(BootRootExitError::AuthorityRejected)?;
+        ledger
+            .preflight_root_ready_failure_state(caller, failure_digest)
+            .map_err(BootRootExitError::LedgerRejected)?
+    };
+    prepare_ordinary_boot_root_d90_core(
+        ledger,
+        lifecycle,
+        endpoints,
+        fault,
+        ledger_plan,
+        exit,
+        TerminationCause::InitializationFailed,
+        TerminationActor::ProcessSelf,
+        u64::from(status),
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) unsafe fn prepare_ordinary_boot_root_exit_d90_into<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    process: ObjectRef,
+    exit: ExitOperationId,
+    cause: TerminationCause,
+    actor: TerminationActor,
+    status: u64,
+    output: *mut PreparedBootRootD90<THREADS, ENDPOINTS, WAIT_THREADS>,
+) -> Result<(), BootRootExitError> {
+    if matches!(
+        cause,
+        TerminationCause::StartFailed | TerminationCause::InitializationFailed
+    ) {
+        return Err(BootRootExitError::AuthorityRejected(
+            KernelStatus::InvalidDescriptor,
+        ));
+    }
+    let ledger_slot = core::ptr::addr_of_mut!((*output).ledger);
+    unsafe { ledger.preflight_root_loss_state_into(process, ledger_slot) }
+        .map_err(BootRootExitError::LedgerRejected)?;
+    let ledger_ref = &*ledger_slot;
+    prepare_ordinary_boot_root_d90_core_into(
+        ledger, lifecycle, endpoints, fault, ledger_ref, exit, cause, actor, status, output,
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) unsafe fn prepare_ordinary_boot_root_ready_failed_d90_into<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    process: ObjectRef,
+    exit: ExitOperationId,
+    status: u32,
+    failure_digest: [u8; 32],
+    output: *mut PreparedBootRootD90<THREADS, ENDPOINTS, WAIT_THREADS>,
+) -> Result<(), BootRootExitError> {
+    let has_termination = if ledger
+        .root_has_termination_fact(process)
+        .map_err(BootRootExitError::LedgerRejected)?
+    {
+        true
+    } else {
+        false
+    };
+    let ledger_slot = core::ptr::addr_of_mut!((*output).ledger);
+    if has_termination {
+        ledger
+            .preflight_root_ready_failure_replay_into(process, failure_digest, ledger_slot)
+            .map_err(BootRootExitError::LedgerRejected)?;
+    } else {
+        let caller = lifecycle
+            .preflight_boot_root_ready(process)
+            .map_err(BootRootExitError::AuthorityRejected)?;
+        ledger
+            .preflight_root_ready_failure_state_into(caller, failure_digest, ledger_slot)
+            .map_err(BootRootExitError::LedgerRejected)?;
+    }
+    let ledger_ref = &*ledger_slot;
+    prepare_ordinary_boot_root_d90_core_into(
+        ledger,
+        lifecycle,
+        endpoints,
+        fault,
+        ledger_ref,
+        exit,
+        TerminationCause::InitializationFailed,
+        TerminationActor::ProcessSelf,
+        u64::from(status),
+        output,
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn revalidate_ordinary_boot_root_d90<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &BootGenerationLedger,
+    lifecycle: &StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    prepared: &PreparedBootRootD90<THREADS, ENDPOINTS, WAIT_THREADS>,
+) -> Result<(), BootRootExitError> {
+    ledger
+        .revalidate_root_termination_commit(&prepared.ledger, prepared.expected_fact())
+        .map_err(BootRootExitError::LedgerRejected)?;
+    lifecycle
+        .revalidate_d90_exit_freeze_without_child_abort(
+            fault,
+            &prepared.lifecycle,
+            endpoints.wait_core(),
+        )
+        .map_err(BootRootExitError::AuthorityRejected)?;
+    endpoints
+        .revalidate_begin_provider_death(&prepared.provider)
+        .map_err(BootRootExitError::AuthorityRejected)?;
+    endpoints
+        .wait_core()
+        .revalidate_wait_event_batch_after_prepared_freeze(
+            &prepared.waits,
+            prepared.lifecycle.wait_freeze(),
+        )
+        .map_err(BootRootExitError::AuthorityRejected)
+}
+
+/// Commit a fully revalidated ordinary-root D90 plan.  Every operation after the first mutation
+/// is mechanical and infallible: lifecycle/fault/wait freeze, provider metadata Closing, the
+/// canonical event batch, then the generation fact.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn commit_prevalidated_ordinary_boot_root_d90<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    prepared: PreparedBootRootD90<THREADS, ENDPOINTS, WAIT_THREADS>,
+) -> BootGenerationWaitCommit<TerminationFact, WAIT_THREADS> {
+    let expected = prepared.expected_fact();
+    let expected_wakes = *prepared.wait_preview();
+    let PreparedBootRootD90 {
+        ledger: ledger_plan,
+        lifecycle: lifecycle_plan,
+        provider,
+        waits,
+    } = prepared;
+
+    let termination = lifecycle.commit_d90_exit_freeze_without_child_abort(
+        fault,
+        lifecycle_plan,
+        endpoints.wait_core_mut(),
+    );
+    assert_eq!(termination, expected);
+    endpoints.commit_begin_provider_death_state_only(provider);
+    let wakes = endpoints.wait_core_mut().commit_wait_event_batch(waits);
+    assert_eq!(wakes, expected_wakes);
+    ledger.commit_prevalidated_root_termination_state(ledger_plan, termination);
+    BootGenerationWaitCommit::new(termination, wakes)
+}
+
+/// In-place counterpart for the formal terminal continuation.  Only the individual linear
+/// proofs are moved out of the fixed scratch slot; the aggregate D90 plan never returns through
+/// the post-switch call chain.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) unsafe fn commit_prevalidated_ordinary_boot_root_d90_in_place<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    prepared: *mut PreparedBootRootD90<THREADS, ENDPOINTS, WAIT_THREADS>,
+) {
+    let prepared_ref = unsafe { &mut *prepared };
+    prepared_ref.ledger.assert_unconsumed(ledger);
+    lifecycle.commit_d90_exit_freeze_without_child_abort_in_place(
+        fault,
+        &mut prepared_ref.lifecycle,
+        endpoints.wait_core_mut(),
+    );
+    endpoints.commit_begin_provider_death_state_only_in_place(&mut prepared_ref.provider);
+    endpoints
+        .wait_core_mut()
+        .commit_wait_event_batch_in_place(&mut prepared_ref.waits);
+    let ledger_plan = &mut prepared_ref.ledger;
+    let lifecycle_plan = &prepared_ref.lifecycle;
+    let expected = if lifecycle_plan.is_replay() {
+        None
+    } else {
+        Some(
+            lifecycle_plan
+                .fresh_termination_fact_ref()
+                .expect("fresh D90 fact"),
+        )
+    };
+    ledger.commit_prevalidated_root_termination_state_in_place(ledger_plan, expected);
+}
+
+/// Revalidate then consume an ordinary-root D90 plan. The returned commit is mechanical; all
+/// fallible observations happen before this function delegates to the prevalidated tail.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn commit_ordinary_boot_root_d90<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    prepared: PreparedBootRootD90<THREADS, ENDPOINTS, WAIT_THREADS>,
+) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootExitError> {
+    revalidate_ordinary_boot_root_d90(ledger, lifecycle, endpoints, fault, &prepared)?;
+    Ok(commit_prevalidated_ordinary_boot_root_d90(
+        ledger, lifecycle, endpoints, fault, prepared,
+    ))
+}
+
+/// Legacy sequential helper retained only for existing host fixtures until the production caller
+/// switches to [`PreparedBootRootD90`].  It is not the formal C3 ordinary-root target.
 /// Generation-aware D90 for one already-started non-PM BootRoot. The caller provides no role,
 /// root index or generation: the ledger derives the root from the exact Process object, lifecycle
 /// rechecks the consumed start identity, and both commits remain under one outer mutation gate.
@@ -1055,6 +2075,8 @@ pub(crate) fn start_post_mm_root<
     const PUBLICATION_PERMITS: usize,
     const DEVICES: usize,
     const DEVICE_ATTACHMENTS: usize,
+    const RESIDENT_PAGES: usize,
+    const RESIDENT_ATTACHMENTS: usize,
     T: DeviceGatewayTransport,
 >(
     ledger: &mut BootGenerationLedger,
@@ -1080,6 +2102,8 @@ pub(crate) fn start_post_mm_root<
     handoff: &mut BootMemoryHandoffAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
     device_operations: &mut DeviceGatewayOperationAuthority,
     device_gateway: &mut DeviceGatewaySession<T>,
     coordinator: ObjectRef,
@@ -1093,6 +2117,9 @@ pub(crate) fn start_post_mm_root<
         .preflight_permit_start_with_wait(coordinator, permit, endpoints.wait_core_mut())
         .map_err(|error| BootRootStartError::LedgerRejected(error))?;
     let root = ledger_plan.root_start();
+    let lease = ledger
+        .preflight_root_view_lease(root)
+        .map_err(|error| BootRootStartError::LedgerRejected(error))?;
 
     // Both legal terminal outcomes are fixed before any provider publication or lifecycle
     // mutation. A later preflight rejection therefore cannot strand a PM-owned permit.
@@ -1102,9 +2129,50 @@ pub(crate) fn start_post_mm_root<
     let start_failure = lifecycle
         .prepare_boot_start_failure_from_ledger(root, Some(coordinator))
         .map_err(|status| BootRootStartError::AuthorityRejected(status))?;
+    let detach = lifecycle
+        .preflight_boot_unpublished_detach(root, lease, fault, resident)
+        .map_err(|status| BootRootStartError::AuthorityRejected(status))?;
     let (publication_records, publication_record_count) = publication_permits
         .prepared_boot_provider_records(root.process(), root.context())
         .map_err(|status| BootRootStartError::AuthorityRejected(status))?;
+
+    let thread = ThreadKey::new(root.thread().slot, root.thread().generation).ok_or(
+        BootRootStartError::AuthorityRejected(KernelStatus::InvalidDescriptor),
+    )?;
+    let context = root.context();
+    let origin = FaultOrigin {
+        subject: context.subject,
+        workspace: context.workspace.workspace,
+        package_instance: context.package_instance,
+    };
+    let publish_plan = match fault.preflight_publish_initial_views(
+        lease,
+        thread,
+        root.process(),
+        root.lifecycle_epoch(),
+        origin,
+    ) {
+        Ok(plan) => plan,
+        Err(status) => {
+            return Err(commit_terminal_failure(
+                ledger,
+                ledger_plan,
+                lifecycle,
+                endpoints,
+                publication_permits,
+                handoff,
+                machine_facets,
+                devices,
+                fault,
+                resident,
+                detach,
+                table_abort,
+                start_failure,
+                &publication_records[..publication_record_count],
+                BootRootStartError::AuthorityRejected(status),
+            ));
+        }
+    };
 
     let lifecycle_plan = {
         let router = BootObjectRouter::new(endpoints, handoff, machine_facets, devices);
@@ -1126,6 +2194,9 @@ pub(crate) fn start_post_mm_root<
                     handoff,
                     machine_facets,
                     devices,
+                    fault,
+                    resident,
+                    detach,
                     table_abort,
                     start_failure,
                     &publication_records[..publication_record_count],
@@ -1157,6 +2228,9 @@ pub(crate) fn start_post_mm_root<
                             handoff,
                             machine_facets,
                             devices,
+                            fault,
+                            resident,
+                            detach,
                             table_abort,
                             start_failure,
                             &publication_records[..publication_record_count],
@@ -1184,6 +2258,9 @@ pub(crate) fn start_post_mm_root<
                     handoff,
                     machine_facets,
                     devices,
+                    fault,
+                    resident,
+                    detach,
                     table_abort,
                     start_failure,
                     &publication_records[..publication_record_count],
@@ -1201,6 +2278,9 @@ pub(crate) fn start_post_mm_root<
                         handoff,
                         machine_facets,
                         devices,
+                        fault,
+                        resident,
+                        detach,
                         table_abort,
                         start_failure,
                         &publication_records[..publication_record_count],
@@ -1237,6 +2317,9 @@ pub(crate) fn start_post_mm_root<
                 handoff,
                 machine_facets,
                 devices,
+                fault,
+                resident,
+                detach,
                 table_abort,
                 start_failure,
                 &publication_records[..publication_record_count],
@@ -1261,6 +2344,9 @@ pub(crate) fn start_post_mm_root<
             handoff,
             machine_facets,
             devices,
+            fault,
+            resident,
+            detach,
             table_abort,
             start_failure,
             &publication_records[..publication_record_count],
@@ -1289,6 +2375,9 @@ pub(crate) fn start_post_mm_root<
                 handoff,
                 machine_facets,
                 devices,
+                fault,
+                resident,
+                detach,
                 table_abort,
                 start_failure,
                 &publication_records[..publication_record_count],
@@ -1323,6 +2412,9 @@ pub(crate) fn start_post_mm_root<
                     handoff,
                     machine_facets,
                     devices,
+                    fault,
+                    resident,
+                    detach,
                     table_abort,
                     start_failure,
                     &publication_records[..publication_record_count],
@@ -1359,6 +2451,9 @@ pub(crate) fn start_post_mm_root<
                     handoff,
                     machine_facets,
                     devices,
+                    fault,
+                    resident,
+                    detach,
                     table_abort,
                     start_failure,
                     &publication_records[..publication_record_count],
@@ -1386,6 +2481,9 @@ pub(crate) fn start_post_mm_root<
                 handoff,
                 machine_facets,
                 devices,
+                fault,
+                resident,
+                detach,
                 table_abort,
                 start_failure,
                 &publication_records[..publication_record_count],
@@ -1406,6 +2504,9 @@ pub(crate) fn start_post_mm_root<
                     handoff,
                     machine_facets,
                     devices,
+                    fault,
+                    resident,
+                    detach,
                     table_abort,
                     start_failure,
                     &publication_records[..publication_record_count],
@@ -1424,6 +2525,8 @@ pub(crate) fn start_post_mm_root<
             requires_device_reclaim: boot_device.is_some(),
         },
         |fact, _lifecycle| {
+            let lease = ledger.take_root_view_lease(root);
+            fault.commit_publish_initial_views(lease, publish_plan);
             if let Some(device) = boot_device {
                 devices.commit_boot_process_publication(device, fact, initial_handle_table);
             }
@@ -1475,6 +2578,8 @@ fn commit_abandonment<
     const PUBLICATION_PERMITS: usize,
     const DEVICES: usize,
     const DEVICE_ATTACHMENTS: usize,
+    const RESIDENT_PAGES: usize,
+    const RESIDENT_ATTACHMENTS: usize,
 >(
     ledger: &mut BootGenerationLedger,
     ledger_plan: PreparedBootRootAbandon,
@@ -1500,10 +2605,16 @@ fn commit_abandonment<
     handoff: &mut BootMemoryHandoffAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    detach: crate::lifecycle::PreparedBootUnpublishedDetach,
     table_abort: PreparedBootRootHandleAbort,
     start_failure: PreparedBootStartFailure,
     publication_records: &[Option<BootPublicationPermitRecord>],
 ) -> Result<BootGenerationWaitCommit<TerminationFact, WAIT_THREADS>, BootRootStartError> {
+    lifecycle.commit_boot_unpublished_detach(detach, resident);
+    let lease = ledger.take_root_view_lease(ledger_plan.root_start());
+    fault.rollback_unpublished_views(lease);
     for record in publication_records.iter().flatten().copied() {
         publication_permits.commit_abort_prepared(record.permit, record.generation);
     }
@@ -1535,6 +2646,8 @@ fn commit_terminal_failure<
     const PUBLICATION_PERMITS: usize,
     const DEVICES: usize,
     const DEVICE_ATTACHMENTS: usize,
+    const RESIDENT_PAGES: usize,
+    const RESIDENT_ATTACHMENTS: usize,
 >(
     ledger: &mut BootGenerationLedger,
     ledger_plan: PreparedBootRootStart,
@@ -1560,6 +2673,9 @@ fn commit_terminal_failure<
     handoff: &mut BootMemoryHandoffAuthority,
     machine_facets: &mut BootMachineFacetAuthority,
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    detach: crate::lifecycle::PreparedBootUnpublishedDetach,
     table_abort: PreparedBootRootHandleAbort,
     start_failure: PreparedBootStartFailure,
     publication_records: &[Option<BootPublicationPermitRecord>],
@@ -1568,6 +2684,9 @@ fn commit_terminal_failure<
     if reject_pending_boot_device_publication(table_abort.initial_objects(), devices).is_err() {
         return BootRootStartFailure::from(BootRootStartError::DeviceReconciliationRequired);
     }
+    lifecycle.commit_boot_unpublished_detach(detach, resident);
+    let lease = ledger.take_root_view_lease(ledger_plan.root_start());
+    fault.rollback_unpublished_views(lease);
     for record in publication_records.iter().flatten().copied() {
         publication_permits.commit_abort_prepared(record.permit, record.generation);
     }
@@ -1585,4 +2704,127 @@ fn commit_terminal_failure<
         .commit_root_start_failed(ledger_plan, termination, endpoints.wait_core_mut())
         .into_parts();
     BootRootStartFailure::new(error, wakes)
+}
+
+#[cfg(test)]
+mod ordinary_d90_tests {
+    use super::{admit_ordinary_provider_closing, ProviderClosingBatchDisposition};
+    use shared::kernel_abi::KernelStatus;
+
+    #[test]
+    fn ordinary_provider_closing_matrix_is_exact() {
+        use ProviderClosingBatchDisposition::{AlreadyClosing, Fresh, NoEndpoints};
+
+        let cases = [
+            (false, false, false, NoEndpoints, 0, 0),
+            (false, true, false, Fresh, 1, 1),
+            (true, false, false, NoEndpoints, 0, 0),
+            (true, true, false, AlreadyClosing, 1, 0),
+            (true, true, true, AlreadyClosing, 1, 0),
+            (true, true, true, NoEndpoints, 0, 0),
+        ];
+        for (replay, requires_ipc, ipc_complete, disposition, matched, fresh) in cases {
+            assert_eq!(
+                admit_ordinary_provider_closing(
+                    replay,
+                    requires_ipc,
+                    ipc_complete,
+                    disposition,
+                    matched,
+                    fresh,
+                ),
+                Ok(())
+            );
+        }
+
+        for replay in [false, true] {
+            for requires_ipc in [false, true] {
+                for ipc_complete in [false, true] {
+                    for (disposition, matched, fresh) in
+                        [(NoEndpoints, 0, 0), (Fresh, 1, 1), (AlreadyClosing, 1, 0)]
+                    {
+                        let legal = cases.contains(&(
+                            replay,
+                            requires_ipc,
+                            ipc_complete,
+                            disposition,
+                            matched,
+                            fresh,
+                        ));
+                        assert_eq!(
+                            admit_ordinary_provider_closing(
+                                replay,
+                                requires_ipc,
+                                ipc_complete,
+                                disposition,
+                                matched,
+                                fresh,
+                            ),
+                            if legal {
+                                Ok(())
+                            } else {
+                                Err(KernelStatus::WrongState)
+                            }
+                        );
+                    }
+                }
+            }
+        }
+
+        for (disposition, matched, fresh) in
+            [(NoEndpoints, 1, 0), (Fresh, 2, 1), (AlreadyClosing, 0, 0)]
+        {
+            assert_eq!(
+                admit_ordinary_provider_closing(true, true, true, disposition, matched, fresh,),
+                Err(KernelStatus::WrongState)
+            );
+        }
+    }
+
+    #[test]
+    fn production_ordinary_d90_terminal_token_set_stays_within_twenty_four_kibibytes() {
+        type ProductionShape = super::PreparedBootRootD90<32, { super::MAX_BOOT_ROOTS }, 32>;
+        let bytes = core::mem::size_of::<ProductionShape>();
+        let ledger = core::mem::size_of::<super::PreparedBootRootTermination>();
+        let lifecycle = core::mem::size_of::<super::PreparedD90ExitFreeze<0, 32>>();
+        let provider =
+            core::mem::size_of::<super::PreparedProviderClosingBatch<{ super::MAX_BOOT_ROOTS }>>();
+        let waits = core::mem::size_of::<
+            super::PreparedWaitEventBatch<32, { super::BOOT_ROOT_D90_WAIT_EVENTS }>,
+        >();
+        let formal =
+            core::mem::size_of::<crate::formal_runtime::PreparedFormalTerminalPublication>();
+        let address_space = core::mem::size_of::<
+            crate::formal_runtime::PreparedFormalOrdinaryTerminalAddressSpace,
+        >();
+        let execution = core::mem::size_of::<crate::lifecycle::FormalFirstVuExecution>();
+        let trap_frame = core::mem::size_of::<crate::formal_runtime::NativeTrapFrame>();
+        assert_eq!(bytes, ledger + lifecycle + provider + waits);
+        assert!(
+            bytes <= 19 * 1024,
+            "ordinary D90 boot token grew to {bytes} bytes"
+        );
+        assert_eq!(
+            super::ORDINARY_D90_TERMINAL_TOKEN_SET_BYTES,
+            bytes
+                + formal
+                + address_space
+                + execution
+                + trap_frame
+                + core::mem::size_of::<u64>()
+                + super::ORDINARY_D90_SCHEDULER_TOKEN_BYTES,
+        );
+        assert!(
+            super::ORDINARY_D90_TERMINAL_TOKEN_SET_BYTES <= 24 * 1024,
+            "ordinary D90 terminal token set grew to {} bytes",
+            super::ORDINARY_D90_TERMINAL_TOKEN_SET_BYTES,
+        );
+        let commit =
+            core::mem::size_of::<super::BootGenerationWaitCommit<super::TerminationFact, 32>>();
+        assert_eq!(
+            super::ORDINARY_D90_COMMIT_PHASE_BYTES,
+            commit + formal + address_space + super::ORDINARY_D90_SCHEDULER_TOKEN_BYTES,
+        );
+        assert!(super::ORDINARY_D90_COMMIT_PHASE_BYTES <= 24 * 1024);
+    }
 }

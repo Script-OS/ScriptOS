@@ -237,6 +237,23 @@ pub struct HandleTable<const N: usize> {
     slots: [Slot; N],
 }
 
+/// One exact HandleTable observation selected by a final-release preflight.  This is a
+/// short-lived plan, not a second table: commit rechecks the table snapshot and removes this
+/// exact slot from the table that remains the sole source of truth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PreparedHandleClose {
+    slot: usize,
+    generation: u32,
+    capability: Capability,
+    published_reservation: bool,
+}
+
+impl PreparedHandleClose {
+    pub(crate) const fn object(self) -> ObjectRef {
+        self.capability.object
+    }
+}
+
 impl<const N: usize> HandleTable<N> {
     pub const fn new() -> Self {
         assert!(N <= RawHandle::SLOT_MASK as usize + 1);
@@ -397,6 +414,128 @@ impl<const N: usize> HandleTable<N> {
             }
         }
         HandleTableSnapshotId(*hasher.finalize().as_bytes())
+    }
+
+    /// Freeze every releasable observation for a typed final release.  Unpublished staging is
+    /// intentionally rejected before any other authority mutates.
+    pub(crate) fn prepare_final_close_plan(
+        &self,
+        out: &mut [Option<PreparedHandleClose>],
+    ) -> Result<(HandleTableSnapshotId, usize), KernelStatus> {
+        if self.has_unpublished_staging() {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mut count = 0usize;
+        for (slot, state) in self.slots.iter().enumerate() {
+            let (generation, capability, published_reservation) = match *state {
+                Slot::Occupied {
+                    generation,
+                    capability,
+                } => (generation, capability, false),
+                Slot::Reserved {
+                    generation,
+                    capability,
+                    published: true,
+                    ..
+                } => (generation, capability, true),
+                Slot::Vacant { .. } | Slot::Retired => continue,
+                Slot::Escrowed { .. }
+                | Slot::BootStaged { .. }
+                | Slot::Reserved {
+                    published: false, ..
+                } => return Err(KernelStatus::StalePermit),
+            };
+            let Some(entry) = out.get_mut(count) else {
+                return Err(KernelStatus::ResourceExhausted);
+            };
+            *entry = Some(PreparedHandleClose {
+                slot,
+                generation,
+                capability,
+                published_reservation,
+            });
+            count += 1;
+        }
+        Ok((self.snapshot_id(), count))
+    }
+
+    /// Verify that no observation selected by final-release preflight drifted before the commit
+    /// tail starts.  It is deliberately effect-free.
+    pub(crate) fn validate_final_close_plan(
+        &self,
+        snapshot: HandleTableSnapshotId,
+        plans: &[Option<PreparedHandleClose>],
+        count: usize,
+    ) -> Result<(), KernelStatus> {
+        if count > plans.len() || self.snapshot_id() != snapshot {
+            return Err(KernelStatus::StalePermit);
+        }
+        for plan in plans[..count].iter().flatten() {
+            let matches = match self.slots.get(plan.slot) {
+                Some(Slot::Occupied {
+                    generation,
+                    capability,
+                }) => {
+                    !plan.published_reservation
+                        && *generation == plan.generation
+                        && *capability == plan.capability
+                }
+                Some(Slot::Reserved {
+                    generation,
+                    capability,
+                    published: true,
+                    ..
+                }) => {
+                    plan.published_reservation
+                        && *generation == plan.generation
+                        && *capability == plan.capability
+                }
+                _ => false,
+            };
+            if !matches {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        Ok(())
+    }
+
+    /// Infallible commit half of [`Self::validate_final_close_plan`].  The caller owns typed
+    /// routing and therefore performs the corresponding release after this observation removal.
+    pub(crate) fn commit_final_close(&mut self, plan: PreparedHandleClose) -> ObjectRef {
+        let state = self.slots[plan.slot];
+        let matches = match state {
+            Slot::Occupied {
+                generation,
+                capability,
+            } => {
+                !plan.published_reservation
+                    && generation == plan.generation
+                    && capability == plan.capability
+            }
+            Slot::Reserved {
+                generation,
+                capability,
+                published: true,
+                ..
+            } => {
+                plan.published_reservation
+                    && generation == plan.generation
+                    && capability == plan.capability
+            }
+            _ => false,
+        };
+        assert!(matches, "final-release preflight fixed HandleTable slot");
+        // Occupied entries were observable raw handles, so their generation must advance exactly
+        // like `take_slot`; published reservations deliberately retain the pre-existing
+        // `close_all` semantics because no raw handle was ever issued for that target slot.
+        self.slots[plan.slot] = if plan.published_reservation {
+            Slot::Vacant {
+                next_generation: plan.generation,
+            }
+        } else {
+            vacated_after(plan.generation)
+        };
+        plan.capability.object
     }
 
     /// 首次 StartStageHandles 的纯预检：控制 permit 必须仍是本表唯一可见的
@@ -2596,6 +2735,31 @@ pub(crate) fn preview_request_attachment_delivery<O: ObjectAccess, const T: usiz
     now: Deadline,
 ) -> Result<usize, KernelStatus> {
     let count = preflight_request_attachment_delivery(target, invocation, objects, now)?;
+    preview_invocation_attachment_delivery(target, invocation, output, count)
+}
+
+/// Return the exact RawHandles that a successful TakeResult commit will publish, without changing
+/// a target slot. The caller must retain the same HandleTable/object authority gate until commit;
+/// this preview exists so result-envelope encoding and copyout capacity can be fixed before the
+/// one-shot terminal result is consumed.
+pub(crate) fn preview_result_attachment_delivery<O: ObjectAccess, const T: usize>(
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+    output: &mut [RawHandle],
+    objects: &O,
+    now: Deadline,
+) -> Result<usize, KernelStatus> {
+    let count = preflight_result_attachment_delivery(target, invocation, objects, now)?;
+    preview_invocation_attachment_delivery(target, invocation, output, count)
+}
+
+fn preview_invocation_attachment_delivery<const T: usize>(
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+    output: &mut [RawHandle],
+    count: usize,
+) -> Result<usize, KernelStatus> {
+    validate_invocation_operation(invocation)?;
     if output.len() < count {
         return Err(KernelStatus::InvalidDescriptor);
     }
@@ -3273,6 +3437,75 @@ mod tests {
 
     fn object(kind: HandleType, slot: u32, generation: u32) -> ObjectRef {
         ObjectRef::new(kind, slot, generation).unwrap()
+    }
+
+    #[test]
+    fn final_close_plan_advances_occupied_generation_and_retires_maximum() {
+        let mut table: HandleTable<1> = HandleTable::new();
+        let handle = table
+            .issue(object(HandleType::Buffer, 1, 1), grant(READ, 0))
+            .unwrap();
+        let mut plan = [None; 1];
+        let (snapshot, count) = table.prepare_final_close_plan(&mut plan).unwrap();
+        table
+            .validate_final_close_plan(snapshot, &plan, count)
+            .unwrap();
+        assert_eq!(
+            table.commit_final_close(plan[0].unwrap()),
+            object(HandleType::Buffer, 1, 1)
+        );
+        let replacement = table
+            .issue(object(HandleType::Buffer, 2, 1), grant(READ, 0))
+            .unwrap();
+        assert_eq!(
+            replacement.decode().unwrap().generation,
+            handle.decode().unwrap().generation + 1
+        );
+
+        table.slots[0] = Slot::Occupied {
+            generation: RawHandle::GENERATION_MASK as u32,
+            capability: Capability {
+                object: object(HandleType::Buffer, 3, 1),
+                grant: grant(READ, 0),
+                retention: Retention::Owned,
+                mobility: Mobility::Movable,
+            },
+        };
+        let (snapshot, count) = table.prepare_final_close_plan(&mut plan).unwrap();
+        table
+            .validate_final_close_plan(snapshot, &plan, count)
+            .unwrap();
+        table.commit_final_close(plan[0].unwrap());
+        assert!(matches!(table.slots[0], Slot::Retired));
+    }
+
+    #[test]
+    fn final_close_plan_preserves_published_reservation_generation() {
+        let mut table: HandleTable<1> = HandleTable::new();
+        table.slots[0] = Slot::Reserved {
+            generation: 7,
+            capability: Capability {
+                object: object(HandleType::Buffer, 3, 1),
+                grant: grant(READ, 0),
+                retention: Retention::Owned,
+                mobility: Mobility::Movable,
+            },
+            operation: object(HandleType::Invocation, 9, 1),
+            mode: TransferMode::Move,
+            source_slot: 0,
+            source_generation: 1,
+            published: true,
+        };
+        let mut plan = [None; 1];
+        let (snapshot, count) = table.prepare_final_close_plan(&mut plan).unwrap();
+        table
+            .validate_final_close_plan(snapshot, &plan, count)
+            .unwrap();
+        table.commit_final_close(plan[0].unwrap());
+        assert!(matches!(
+            table.slots[0],
+            Slot::Vacant { next_generation: 7 }
+        ));
     }
 
     fn meta_request(

@@ -9,6 +9,7 @@ use crate::boot_control::BOOT_CONTROL_RECORD_BYTES;
 #[cfg(test)]
 use crate::boot_kernel::KernelBootstrapPlacementWindow;
 use crate::boot_kernel::{KernelBootstrapPlacementProfile, KernelDeviceApertureProfile};
+use crate::boot_policy::BootServiceSetPolicyProfile;
 use crate::boot_slot::{TrustedBootKey, TrustedBootRoster, MAX_TRUSTED_BOOT_KEYS};
 use crate::platform_resource::{
     canonical_platform_resource_digest, PlatformResourceDigestInput, PlatformResourceDigestKind,
@@ -17,7 +18,7 @@ use crate::platform_resource::{
 const MIN_LOGICAL_BLOCK_BYTES: u32 = 512;
 const MAX_LOGICAL_BLOCK_BYTES: u32 = 4096;
 const BOOT_SLOT_BUNDLE_OFFSET: u64 = 4096;
-pub const BOOT_MACHINE_POLICY_DIGEST_DOMAIN: &[u8] = b"SOS.boot-machine-policy.v2\0";
+pub const BOOT_MACHINE_POLICY_DIGEST_DOMAIN: &[u8] = b"SOS.boot-machine-policy.v3\0";
 
 /// Exact logical-block interval owned by one machine-generation protected boot policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +68,7 @@ pub enum MachineGenerationManifestError {
 /// HiveBase recomputes it before constructing `BootMachinePolicy`, making generated-source drift
 /// fail closed before protected I/O.
 #[derive(Clone, Copy, Debug)]
-pub struct MachineGenerationManifest<'keys> {
+pub struct MachineGenerationManifest<'keys, 'roots> {
     machine_policy_epoch: u64,
     boot_resource: PlatformResourceDigestInput,
     block_resource_digest: [u8; 32],
@@ -78,11 +79,12 @@ pub struct MachineGenerationManifest<'keys> {
     kernel_device_aperture: KernelDeviceApertureProfile,
     candidate_attempt_ceiling: u32,
     trusted_keys: &'keys [TrustedBootKey],
+    boot_service_set_policy: BootServiceSetPolicyProfile<'roots>,
 }
 
-impl<'keys> MachineGenerationManifest<'keys> {
+impl<'keys, 'roots> MachineGenerationManifest<'keys, 'roots> {
     #[allow(clippy::too_many_arguments)]
-    pub const fn new(
+    pub fn new(
         machine_policy_epoch: u64,
         boot_resource: PlatformResourceDigestInput,
         block_resource_digest: [u8; 32],
@@ -93,6 +95,7 @@ impl<'keys> MachineGenerationManifest<'keys> {
         kernel_device_aperture: KernelDeviceApertureProfile,
         candidate_attempt_ceiling: u32,
         trusted_keys: &'keys [TrustedBootKey],
+        boot_service_set_policy: BootServiceSetPolicyProfile<'roots>,
     ) -> Option<Self> {
         if machine_policy_epoch == 0
             || !boot_resource.is_well_formed()
@@ -101,6 +104,7 @@ impl<'keys> MachineGenerationManifest<'keys> {
             || !valid_logical_block_size(logical_block_bytes)
             || trusted_keys.is_empty()
             || trusted_keys.len() > MAX_TRUSTED_BOOT_KEYS
+            || boot_service_set_policy.policy_digest() == [0; 32]
         {
             return None;
         }
@@ -195,6 +199,7 @@ impl<'keys> MachineGenerationManifest<'keys> {
             kernel_device_aperture,
             candidate_attempt_ceiling,
             trusted_keys,
+            boot_service_set_policy,
         })
     }
 
@@ -270,6 +275,10 @@ impl<'keys> MachineGenerationManifest<'keys> {
         self.trusted_keys
     }
 
+    pub const fn boot_service_set_policy(self) -> BootServiceSetPolicyProfile<'roots> {
+        self.boot_service_set_policy
+    }
+
     pub fn policy_digest(self) -> [u8; 32] {
         canonical_machine_policy_digest(
             self.machine_policy_epoch,
@@ -281,6 +290,7 @@ impl<'keys> MachineGenerationManifest<'keys> {
             self.kernel_device_aperture,
             self.candidate_attempt_ceiling,
             self.trusted_keys,
+            self.boot_service_set_policy,
         )
     }
 }
@@ -288,7 +298,7 @@ impl<'keys> MachineGenerationManifest<'keys> {
 /// Hash the exact policy facts shared by the target authority and the host image builder.
 ///
 /// This function grants no authority and does not replace [`MachineGenerationManifest::validate`].
-pub fn canonical_machine_policy_digest(
+fn canonical_machine_policy_digest(
     machine_policy_epoch: u64,
     block_resource_digest: [u8; 32],
     logical_block_bytes: u32,
@@ -298,6 +308,7 @@ pub fn canonical_machine_policy_digest(
     kernel_device_aperture: KernelDeviceApertureProfile,
     candidate_attempt_ceiling: u32,
     trusted_keys: &[TrustedBootKey],
+    boot_service_set_policy: BootServiceSetPolicyProfile<'_>,
 ) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(BOOT_MACHINE_POLICY_DIGEST_DOMAIN);
@@ -320,6 +331,7 @@ pub fn canonical_machine_policy_digest(
         hasher.update(&key.key_id());
         hasher.update(&key.public_key());
     }
+    hasher.update(&boot_service_set_policy.policy_digest());
     *hasher.finalize().as_bytes()
 }
 
@@ -368,6 +380,7 @@ const fn digest_equal(left: &[u8; 32], right: &[u8; 32]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boot_policy::MachineBootRootProfile;
     use crate::platform_resource::PlatformResourceDigestKind;
 
     const RFC8032_PUBLIC_KEY: [u8; 32] = [
@@ -416,7 +429,75 @@ mod tests {
         KernelDeviceApertureProfile::new(0x2000_0000, 0x2020_0000).unwrap()
     }
 
-    fn manifest<'a>(keys: &'a [TrustedBootKey]) -> MachineGenerationManifest<'a> {
+    fn boot_service_set_policy() -> BootServiceSetPolicyProfile<'static> {
+        static ROOTS: [MachineBootRootProfile<'static>; 2] = [
+            MachineBootRootProfile {
+                root_role_id: 1,
+                direct_dependency_mask: 0,
+                pm_genesis: true,
+                memory_handoff_recipient: false,
+                root_image_plan_digest: [1; 32],
+                execution_context_digest: [2; 32],
+                initial_handle_plan_digest: [3; 32],
+                root_image_bytes_digest: [4; 32],
+                package_revision_digest: [5; 32],
+                ready_contract_digest: [6; 32],
+                entry_contract: crate::startup_abi::EntryContractId::new([1; 16]).unwrap(),
+                execution_class: crate::kernel_abi::ExecutionClass::NativeRv64Integer,
+                kernel_abi_revision: 1,
+                trap_abi_class: crate::kernel_abi::TrapAbiClass::ScriptOsNative,
+                startup_abi_revision: 1,
+                loader_policy_revision: 1,
+                system_workspace_id: 1,
+                workspace_generation: 1,
+                identity_policy_revision: 1,
+                charge_policy_revision: 1,
+                grant_policy_revision: 1,
+                initial_handle_count: 0,
+                launch_timeout_ticks: 1,
+                layout_window_start: 0x4000_0000,
+                layout_window_end: 0x8000_0000,
+                max_stack_random_padding: 0x100,
+                initial_handles: &[],
+                driver_dma_windows: &[],
+                bulk_buffer_windows: &[],
+            },
+            MachineBootRootProfile {
+                root_role_id: 2,
+                direct_dependency_mask: 1,
+                pm_genesis: false,
+                memory_handoff_recipient: true,
+                root_image_plan_digest: [7; 32],
+                execution_context_digest: [8; 32],
+                initial_handle_plan_digest: [9; 32],
+                root_image_bytes_digest: [10; 32],
+                package_revision_digest: [11; 32],
+                ready_contract_digest: [12; 32],
+                entry_contract: crate::startup_abi::EntryContractId::new([2; 16]).unwrap(),
+                execution_class: crate::kernel_abi::ExecutionClass::NativeRv64Integer,
+                kernel_abi_revision: 1,
+                trap_abi_class: crate::kernel_abi::TrapAbiClass::ScriptOsNative,
+                startup_abi_revision: 1,
+                loader_policy_revision: 1,
+                system_workspace_id: 1,
+                workspace_generation: 1,
+                identity_policy_revision: 1,
+                charge_policy_revision: 1,
+                grant_policy_revision: 1,
+                initial_handle_count: 0,
+                launch_timeout_ticks: 1,
+                layout_window_start: 0x4000_0000,
+                layout_window_end: 0x8000_0000,
+                max_stack_random_padding: 0x100,
+                initial_handles: &[],
+                driver_dma_windows: &[],
+                bulk_buffer_windows: &[],
+            },
+        ];
+        BootServiceSetPolicyProfile::new(&ROOTS).unwrap()
+    }
+
+    fn manifest<'a>(keys: &'a [TrustedBootKey]) -> MachineGenerationManifest<'a, 'a> {
         let resource = resource();
         let (control, slots) = ranges();
         MachineGenerationManifest::new(
@@ -430,6 +511,7 @@ mod tests {
             device_aperture(),
             3,
             keys,
+            boot_service_set_policy(),
         )
         .unwrap()
     }
@@ -464,6 +546,7 @@ mod tests {
             device_aperture(),
             3,
             &keys,
+            boot_service_set_policy(),
         )
         .unwrap();
         assert_ne!(canonical.policy_digest(), shifted.policy_digest());
@@ -487,6 +570,7 @@ mod tests {
             shifted_aperture,
             3,
             &keys,
+            boot_service_set_policy(),
         )
         .unwrap();
         assert_ne!(canonical.policy_digest(), shifted.policy_digest());
@@ -508,8 +592,36 @@ mod tests {
             device_aperture(),
             3,
             &keys,
+            boot_service_set_policy(),
         )
         .is_none());
+    }
+
+    #[test]
+    fn policy_digest_binds_the_complete_boot_service_set_profile() {
+        let keys = keys();
+        let canonical = manifest(&keys);
+        let original = boot_service_set_policy();
+        let mut roots = [original.root(0).unwrap(), original.root(1).unwrap()];
+        roots[1].ready_contract_digest[0] ^= 1;
+        let altered = BootServiceSetPolicyProfile::new(&roots).unwrap();
+        let resource = resource();
+        let (control, slots) = ranges();
+        let shifted = MachineGenerationManifest::new(
+            7,
+            resource,
+            canonical_platform_resource_digest(resource),
+            512,
+            control,
+            slots,
+            kernel_profile(),
+            device_aperture(),
+            3,
+            &keys,
+            altered,
+        )
+        .unwrap();
+        assert_ne!(canonical.policy_digest(), shifted.policy_digest());
     }
 
     #[test]
@@ -527,6 +639,7 @@ mod tests {
             device_aperture(),
             3,
             &keys,
+            boot_service_set_policy(),
         )
         .unwrap();
         assert_eq!(
@@ -551,6 +664,7 @@ mod tests {
             device_aperture(),
             3,
             &keys,
+            boot_service_set_policy(),
         )
         .is_none());
         let duplicate = [keys[0], keys[0]];
@@ -565,6 +679,7 @@ mod tests {
             device_aperture(),
             3,
             &duplicate,
+            boot_service_set_policy(),
         )
         .is_none());
 
@@ -583,6 +698,7 @@ mod tests {
             device_aperture(),
             3,
             &duplicate_public_key,
+            boot_service_set_policy(),
         )
         .is_none());
 
@@ -604,6 +720,7 @@ mod tests {
             device_aperture(),
             3,
             &keys,
+            boot_service_set_policy(),
         )
         .is_none());
 

@@ -131,8 +131,33 @@ fn pm_main(context: StartupContext<'static>) -> ! {
             });
     }
 
+    invoke(TrapCall::yield_now())
+        .and_then(|result| result.expect_empty())
+        .unwrap_or_else(|error| {
+            fail_after_ready(
+                PmBootstrapFailureStage::IdleYield,
+                kernel_call_failure_status(error),
+            )
+        });
+
     loop {
-        let _ = invoke(TrapCall::yield_now());
+        let deadline = request_deadline(clock).unwrap_or_else(|error| {
+            fail_after_ready(
+                PmBootstrapFailureStage::Deadline,
+                kernel_call_failure_status(error),
+            )
+        });
+        let sleep = TrapCall::sleep_until(deadline)
+            .unwrap_or_else(|status| fail_after_ready(PmBootstrapFailureStage::IdleSleep, status));
+        match invoke(sleep).and_then(|result| result.expect_empty()) {
+            Err(KernelCallError::Kernel(KernelStatus::DeadlineExceeded))
+            | Err(KernelCallError::Kernel(KernelStatus::ClockEpochMismatch)) => {}
+            Ok(()) => fail_after_ready(PmBootstrapFailureStage::IdleSleep, KernelStatus::Success),
+            Err(error) => fail_after_ready(
+                PmBootstrapFailureStage::IdleSleep,
+                kernel_call_failure_status(error),
+            ),
+        }
     }
 }
 
@@ -169,3 +194,30 @@ fn fail_after_ready(stage: PmBootstrapFailureStage, status: KernelStatus) -> ! {
 
 #[cfg(not(target_os = "scriptos"))]
 fn main() {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn pm_idle_uses_one_checked_yield_then_canonical_sleep() {
+        let source = include_str!("process-manager.rs");
+        let start = source
+            .find("invoke(TrapCall::yield_now())")
+            .expect("PM idle must yield exactly once before sleeping");
+        let end = source[start..]
+            .find("#[cfg(target_os = \"scriptos\")]\nfn now(")
+            .map(|offset| start + offset)
+            .expect("idle loop must end before clock helpers");
+        let idle = &source[start..end];
+        assert_eq!(idle.matches("TrapCall::yield_now()").count(), 1);
+        assert!(idle.contains("PmBootstrapFailureStage::IdleYield"));
+        assert!(idle.contains("let deadline = request_deadline(clock)"));
+        assert!(idle.contains("TrapCall::sleep_until(deadline)"));
+        assert!(idle.contains("KernelStatus::DeadlineExceeded"));
+        assert!(idle.contains("KernelStatus::ClockEpochMismatch"));
+        assert!(idle.contains("PmBootstrapFailureStage::IdleSleep"));
+        assert!(idle.find("TrapCall::yield_now()").unwrap() < idle.find("loop {").unwrap());
+        assert!(
+            idle.find("TrapCall::sleep_until(deadline)").unwrap() > idle.find("loop {").unwrap()
+        );
+    }
+}

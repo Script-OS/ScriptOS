@@ -5,9 +5,10 @@
 //! direct `Start` invocations; delegation and caller drift fail before business-state lookup.
 
 use crate::kernel_abi::{
-    BufferLocalWindowObservation, HandleType, InvocationResultEnvelope, KernelStatus, OperationId,
-    RawHandle, ReceivedCallerIdentity, ReceivedInvocationEnvelope, ReceivedIssuerKind,
-    ReceivedSubjectKind, BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE,
+    AbsoluteDeadline, BufferLocalWindowObservation, HandleAttachment, HandleType,
+    InvocationDescriptorHeader, InvocationResultEnvelope, KernelStatus, OperationId, RawHandle,
+    ReceivedCallerIdentity, ReceivedInvocationEnvelope, ReceivedIssuerKind, ReceivedSubjectKind,
+    TransferMode, BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE, KERNEL_ABI_REVISION,
 };
 use crate::raw_store::{
     RawStoreDomainId, RawStoreSessionState, RAW_STORE_ARENA_OFFSET, RAW_STORE_FORMAT_VERSION,
@@ -58,11 +59,44 @@ pub const RAW_STORE_OBJECT_PUT_STAGING_BYTES_PER_SLOT: usize =
     RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT * RAW_STORE_PAGE_BYTES;
 pub const RAW_STORE_SESSION_OBSERVATION_BYTES: usize = 256;
 pub const RAW_STORE_REF_OBSERVATION_BYTES: usize = 56;
+pub const RAW_STORE_BUFFER_DESCRIPTOR_MAX_BYTES: usize = InvocationDescriptorHeader::BYTE_LEN
+    + 13 * core::mem::size_of::<u64>()
+    + HandleAttachment::BYTE_LEN;
 
 const RAW_STORE_SESSION_OBSERVATION_MAGIC: [u8; 8] = *b"SOSRSES1";
 const RAW_STORE_REF_OBSERVATION_MAGIC: [u8; 8] = *b"SOSRREF1";
 const RAW_STORE_OBSERVATION_REVISION: u16 = 1;
 pub const RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreEncodedBufferDescriptor {
+    bytes: [u8; RAW_STORE_BUFFER_DESCRIPTOR_MAX_BYTES],
+    total_bytes: usize,
+}
+
+impl RawStoreEncodedBufferDescriptor {
+    pub const fn len(&self) -> usize {
+        self.total_bytes
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.total_bytes]
+    }
+}
+
+impl AsRef<[u8]> for RawStoreEncodedBufferDescriptor {
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl core::ops::Deref for RawStoreEncodedBufferDescriptor {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        self.as_bytes()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RawStoreBootDomainBinding {
@@ -73,7 +107,7 @@ pub struct RawStoreBootDomainBinding {
 pub const fn raw_store_boot_domain_bindings_are_canonical(
     bindings: &[RawStoreBootDomainBinding],
 ) -> bool {
-    if bindings.is_empty() || bindings.len() > RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS {
+    if bindings.len() > RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS {
         return false;
     }
     let mut index = 0;
@@ -172,6 +206,234 @@ pub enum RawStoreEndpointRequest {
 }
 
 impl RawStoreEndpointRequest {
+    pub const fn inline_count(self) -> u8 {
+        match self {
+            Self::DescribeSession { .. }
+            | Self::ReadObjectRange { .. }
+            | Self::ReadRef { .. }
+            | Self::DescribeCapacity => 0,
+            Self::BeginObjectPut { .. } | Self::WriteObjectChunk { .. } => 2,
+            Self::CommitObjectPut { .. }
+            | Self::AbortObjectPut { .. }
+            | Self::CompareExchangeRef { .. }
+            | Self::ReleaseObject { .. } => 1,
+        }
+    }
+
+    pub const fn inline_words(self) -> [u64; 2] {
+        match self {
+            Self::DescribeSession { .. }
+            | Self::ReadObjectRange { .. }
+            | Self::ReadRef { .. }
+            | Self::DescribeCapacity => [0, 0],
+            Self::BeginObjectPut {
+                operation_id,
+                total_bytes,
+                ..
+            } => [operation_id, total_bytes],
+            Self::WriteObjectChunk {
+                operation_id,
+                object_offset,
+                ..
+            } => [operation_id, object_offset],
+            Self::CommitObjectPut { operation_id }
+            | Self::AbortObjectPut { operation_id }
+            | Self::CompareExchangeRef { operation_id, .. }
+            | Self::ReleaseObject { operation_id, .. } => [operation_id, 0],
+        }
+    }
+
+    pub const fn descriptor_word_count(self) -> u8 {
+        match self {
+            Self::DescribeSession { .. } => 1,
+            Self::ReadObjectRange { .. } => 7,
+            Self::ReadRef { .. } => 5,
+            Self::BeginObjectPut { .. } => 4,
+            Self::WriteObjectChunk { .. } => 2,
+            Self::DescribeCapacity | Self::CommitObjectPut { .. } | Self::AbortObjectPut { .. } => {
+                0
+            }
+            Self::CompareExchangeRef { .. } => 13,
+            Self::ReleaseObject { .. } => 4,
+        }
+    }
+
+    pub const fn attachment_count(self) -> u8 {
+        match self {
+            Self::DescribeSession { .. }
+            | Self::ReadObjectRange { .. }
+            | Self::ReadRef { .. }
+            | Self::WriteObjectChunk { .. } => 1,
+            Self::DescribeCapacity
+            | Self::BeginObjectPut { .. }
+            | Self::CommitObjectPut { .. }
+            | Self::AbortObjectPut { .. }
+            | Self::CompareExchangeRef { .. }
+            | Self::ReleaseObject { .. } => 0,
+        }
+    }
+
+    pub fn encode_buffer_descriptor(
+        self,
+        deadline: AbsoluteDeadline,
+    ) -> Option<RawStoreEncodedBufferDescriptor> {
+        if !self.is_canonical() || !deadline.is_well_formed() || deadline.clock_epoch == 0 {
+            return None;
+        }
+
+        let (descriptor_words, descriptor_word_count, attachment) = match self {
+            Self::DescribeSession {
+                buffer_offset,
+                buffer,
+            } => {
+                let mut words = [0u64; 13];
+                words[0] = buffer_offset;
+                let attachment = HandleAttachment {
+                    handle: buffer,
+                    rights: BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+                    deadline_ticks: deadline.ticks,
+                    operation_budget_ceiling: 0,
+                    deadline_epoch: deadline.clock_epoch,
+                    transfer_mode: TransferMode::Borrow as u8,
+                    delegation_depth: 0,
+                    reserved: 0,
+                };
+                (words, 1usize, Some(attachment))
+            }
+            Self::ReadObjectRange {
+                object_id,
+                object_offset,
+                requested_bytes,
+                buffer_offset,
+                buffer,
+            } => {
+                let mut words = [0u64; 13];
+                words[..4].copy_from_slice(&object_id);
+                words[4] = object_offset;
+                words[5] = requested_bytes;
+                words[6] = buffer_offset;
+                let attachment = HandleAttachment {
+                    handle: buffer,
+                    rights: BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+                    deadline_ticks: deadline.ticks,
+                    operation_budget_ceiling: 0,
+                    deadline_epoch: deadline.clock_epoch,
+                    transfer_mode: TransferMode::Borrow as u8,
+                    delegation_depth: 0,
+                    reserved: 0,
+                };
+                (words, 7usize, Some(attachment))
+            }
+            Self::ReadRef {
+                ref_key,
+                buffer_offset,
+                buffer,
+            } => {
+                let mut words = [0u64; 13];
+                words[..4].copy_from_slice(&ref_key);
+                words[4] = buffer_offset;
+                let attachment = HandleAttachment {
+                    handle: buffer,
+                    rights: BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE,
+                    deadline_ticks: deadline.ticks,
+                    operation_budget_ceiling: 0,
+                    deadline_epoch: deadline.clock_epoch,
+                    transfer_mode: TransferMode::Borrow as u8,
+                    delegation_depth: 0,
+                    reserved: 0,
+                };
+                (words, 5usize, Some(attachment))
+            }
+            Self::BeginObjectPut {
+                expected_object_id, ..
+            } => {
+                let mut words = [0u64; 13];
+                words[..4].copy_from_slice(&expected_object_id);
+                (words, 4usize, None)
+            }
+            Self::WriteObjectChunk {
+                chunk_bytes,
+                buffer_offset,
+                buffer,
+                ..
+            } => {
+                let mut words = [0u64; 13];
+                words[0] = chunk_bytes;
+                words[1] = buffer_offset;
+                let attachment = HandleAttachment {
+                    handle: buffer,
+                    rights: BUFFER_RIGHT_READ,
+                    deadline_ticks: deadline.ticks,
+                    operation_budget_ceiling: 0,
+                    deadline_epoch: deadline.clock_epoch,
+                    transfer_mode: TransferMode::Borrow as u8,
+                    delegation_depth: 0,
+                    reserved: 0,
+                };
+                (words, 2usize, Some(attachment))
+            }
+            Self::CompareExchangeRef {
+                ref_key,
+                expected_object_id,
+                expected_ref_sequence,
+                desired_object_id,
+                ..
+            } => {
+                let mut words = [0u64; 13];
+                words[..4].copy_from_slice(&ref_key);
+                words[4..8].copy_from_slice(&expected_object_id);
+                words[8] = expected_ref_sequence;
+                words[9..13].copy_from_slice(&desired_object_id);
+                (words, 13usize, None)
+            }
+            Self::ReleaseObject { object_id, .. } => {
+                let mut words = [0u64; 13];
+                words[..4].copy_from_slice(&object_id);
+                (words, 4usize, None)
+            }
+            Self::DescribeCapacity | Self::CommitObjectPut { .. } | Self::AbortObjectPut { .. } => {
+                return None
+            }
+        };
+        if attachment.is_some_and(|attachment| !is_buffer(attachment.handle)) {
+            return None;
+        }
+
+        let words_bytes = descriptor_word_count.checked_mul(core::mem::size_of::<u64>())?;
+        let after_words = InvocationDescriptorHeader::BYTE_LEN.checked_add(words_bytes)?;
+        let attachment_count = if attachment.is_some() { 1usize } else { 0usize };
+        let attachments_offset = if attachment_count == 0 {
+            0
+        } else {
+            after_words
+        };
+        let total_bytes = after_words.checked_add(attachment_count * HandleAttachment::BYTE_LEN)?;
+        let header = InvocationDescriptorHeader {
+            abi_revision: KERNEL_ABI_REVISION,
+            header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+            flags: 0,
+            word_count: descriptor_word_count as u16,
+            attachment_count: attachment_count as u16,
+            words_offset: InvocationDescriptorHeader::BYTE_LEN as u32,
+            attachments_offset: attachments_offset as u32,
+            total_bytes: total_bytes as u32,
+            context_handle_low: 0,
+            context_handle_high: 0,
+        };
+        let mut bytes = [0u8; RAW_STORE_BUFFER_DESCRIPTOR_MAX_BYTES];
+        bytes[..InvocationDescriptorHeader::BYTE_LEN].copy_from_slice(&header.to_le_bytes());
+        let mut offset = InvocationDescriptorHeader::BYTE_LEN;
+        for word in descriptor_words.iter().take(descriptor_word_count) {
+            bytes[offset..offset + core::mem::size_of::<u64>()]
+                .copy_from_slice(&word.to_le_bytes());
+            offset += core::mem::size_of::<u64>();
+        }
+        if let Some(attachment) = attachment {
+            bytes[attachments_offset..total_bytes].copy_from_slice(&attachment.to_le_bytes());
+        }
+        Some(RawStoreEncodedBufferDescriptor { bytes, total_bytes })
+    }
+
     pub fn decode(
         envelope: ReceivedInvocationEnvelope,
     ) -> Result<Self, RawStoreServiceProtocolError> {
@@ -371,7 +633,7 @@ impl RawStoreEndpointRequest {
                 expected_object_id,
                 total_bytes,
             } => {
-                operation_id != 0
+                !matches!(operation_id, 0 | u64::MAX)
                     && !words_are_zero(&expected_object_id)
                     && total_bytes <= RAW_STORE_SERVICE_MAX_OBJECT_BYTES
             }
@@ -382,7 +644,7 @@ impl RawStoreEndpointRequest {
                 buffer_offset,
                 buffer,
             } => {
-                operation_id != 0
+                !matches!(operation_id, 0 | u64::MAX)
                     && is_buffer(buffer)
                     && chunk_bytes != 0
                     && chunk_bytes <= RAW_STORE_SERVICE_MAX_CHUNK_BYTES
@@ -390,7 +652,7 @@ impl RawStoreEndpointRequest {
                     && buffer_offset.checked_add(chunk_bytes).is_some()
             }
             Self::CommitObjectPut { operation_id } | Self::AbortObjectPut { operation_id } => {
-                operation_id != 0
+                !matches!(operation_id, 0 | u64::MAX)
             }
             Self::CompareExchangeRef {
                 operation_id,
@@ -399,7 +661,7 @@ impl RawStoreEndpointRequest {
                 expected_ref_sequence,
                 desired_object_id,
             } => {
-                operation_id != 0
+                !matches!(operation_id, 0 | u64::MAX)
                     && !words_are_zero(&ref_key)
                     && object_sequence_pair_is_valid(&expected_object_id, expected_ref_sequence)
                     && expected_ref_sequence != u64::MAX
@@ -408,7 +670,7 @@ impl RawStoreEndpointRequest {
             Self::ReleaseObject {
                 operation_id,
                 object_id,
-            } => operation_id != 0 && !words_are_zero(&object_id),
+            } => !matches!(operation_id, 0 | u64::MAX) && !words_are_zero(&object_id),
         }
     }
 
@@ -745,8 +1007,7 @@ impl<'pages, const SLOTS: usize> RawStoreObjectPutStagingArena<'pages, SLOTS> {
         let expected_pages = SLOTS
             .checked_mul(RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT)
             .ok_or(RawStoreObjectPutStreamError::InvalidArena)?;
-        if SLOTS == 0 || SLOTS > RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS || pages.len() != expected_pages
-        {
+        if SLOTS > RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS || pages.len() != expected_pages {
             return Err(RawStoreObjectPutStreamError::InvalidArena);
         }
         pages.fill([0; RAW_STORE_PAGE_BYTES]);
@@ -999,8 +1260,7 @@ impl<const SLOTS: usize> RawStoreObjectPutStreamTable<SLOTS> {
         store_id: [u8; 32],
         bindings: &[RawStoreBootDomainBinding],
     ) -> Result<Self, RawStoreObjectPutStreamError> {
-        if SLOTS == 0
-            || SLOTS > RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS
+        if SLOTS > RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS
             || store_id.iter().all(|byte| *byte == 0)
             || bindings.len() > SLOTS
             || !raw_store_boot_domain_bindings_are_canonical(bindings)
@@ -1082,12 +1342,13 @@ impl<const SLOTS: usize> RawStoreObjectPutStreamTable<SLOTS> {
         &mut self,
         intent: RawStoreObjectPutIntent,
         receipt: RawStoreWalkedReceiptEntry,
+        current_anchor_generation: u64,
         arena: &mut RawStoreObjectPutStagingArena<'_, SLOTS>,
     ) -> Result<RawStoreObjectPutStreamObservation, RawStoreObjectPutStreamError> {
         if intent.mutation_intent().store_id() != self.store_id {
             return Err(RawStoreObjectPutStreamError::IntentMismatch);
         }
-        let disposition = validate_object_put_replay(intent, receipt)?;
+        let disposition = validate_object_put_replay(intent, receipt, current_anchor_generation)?;
         let slot = self.slot(intent.domain())?;
         if let Some(state) = self.states[slot] {
             if !matches!(state.phase, RawStoreObjectPutStreamPhase::DurableReplay) {
@@ -1191,10 +1452,14 @@ impl<const SLOTS: usize> RawStoreObjectPutStreamTable<SLOTS> {
         &mut self,
         intent: RawStoreObjectPutIntent,
         admission: RawStoreMutationAdmission<'path>,
+        current_anchor_generation: u64,
         arena: &'pages mut RawStoreObjectPutStagingArena<'_, SLOTS>,
     ) -> Result<RawStoreObjectPutCommitAdmission<'pages, 'path>, RawStoreObjectPutStreamError> {
         if intent.mutation_intent().store_id() != self.store_id {
             return Err(RawStoreObjectPutStreamError::IntentMismatch);
+        }
+        if matches!(current_anchor_generation, 0 | u64::MAX) {
+            return Err(RawStoreObjectPutStreamError::StateDrift);
         }
         let slot = self.slot(intent.domain())?;
         let mut state = self.states[slot].ok_or(RawStoreObjectPutStreamError::NotFound)?;
@@ -1206,6 +1471,9 @@ impl<const SLOTS: usize> RawStoreObjectPutStreamTable<SLOTS> {
                 let fresh = receipt_path.fresh_mutation();
                 if fresh.store_id() != self.store_id || fresh.intent() != intent.mutation_intent() {
                     return Err(RawStoreObjectPutStreamError::IntentMismatch);
+                }
+                if fresh.anchor_generation() != current_anchor_generation {
+                    return Err(RawStoreObjectPutStreamError::StateDrift);
                 }
                 if !matches!(state.phase, RawStoreObjectPutStreamPhase::Staging) {
                     return Err(RawStoreObjectPutStreamError::WrongState);
@@ -1254,7 +1522,8 @@ impl<const SLOTS: usize> RawStoreObjectPutStreamTable<SLOTS> {
                 ))
             }
             RawStoreMutationAdmission::Replay(receipt) => {
-                let disposition = validate_object_put_replay(intent, receipt)?;
+                let disposition =
+                    validate_object_put_replay(intent, receipt, current_anchor_generation)?;
                 if receipt.anchor_generation() < state.generation_floor {
                     return Err(RawStoreObjectPutStreamError::StateDrift);
                 }
@@ -1425,6 +1694,7 @@ fn durable_observation(state: RawStoreObjectPutStreamState) -> RawStoreObjectPut
 fn validate_object_put_replay(
     intent: RawStoreObjectPutIntent,
     receipt: RawStoreWalkedReceiptEntry,
+    current_anchor_generation: u64,
 ) -> Result<RawStoreCommitDisposition, RawStoreObjectPutStreamError> {
     let disposition = RawStoreCommitDisposition::from_raw(receipt.result1())
         .ok_or(RawStoreObjectPutStreamError::StateDrift)?;
@@ -1435,6 +1705,10 @@ fn validate_object_put_replay(
         || receipt.provider_status() != RawStoreProviderStatus::Success as u32
         || receipt.anchor_generation() == 0
         || receipt.anchor_generation() == u64::MAX
+        || receipt.operation_id() > receipt.anchor_generation()
+        || current_anchor_generation == 0
+        || current_anchor_generation == u64::MAX
+        || receipt.anchor_generation() > current_anchor_generation
         || receipt.result0() != receipt.anchor_generation()
     {
         return Err(RawStoreObjectPutStreamError::StateDrift);
@@ -1622,6 +1896,7 @@ impl RawStoreServiceReply {
             || receipt.operation() != RawStoreTransactionOperation::RefCompareExchange
             || generation == 0
             || generation == u64::MAX
+            || receipt.operation_id() > generation
             || current_anchor_generation == 0
             || current_anchor_generation == u64::MAX
             || generation > current_anchor_generation
@@ -1667,6 +1942,7 @@ impl RawStoreServiceReply {
             || receipt.operation() != RawStoreTransactionOperation::ObjectRelease
             || generation == 0
             || generation == u64::MAX
+            || receipt.operation_id() > generation
             || current_anchor_generation == 0
             || current_anchor_generation == u64::MAX
             || generation > current_anchor_generation
@@ -2146,7 +2422,7 @@ fn scalar_shape(
     envelope.inline_count == inline_count
         && envelope.descriptor_word_count == descriptor_word_count
         && envelope.attachment_count == attachment_count
-        && (inline_count == 0 || envelope.inline_words[0] != 0)
+        && (inline_count == 0 || !matches!(envelope.inline_words[0], 0 | u64::MAX))
 }
 
 fn words_are_zero(words: &[u64]) -> bool {
@@ -2249,8 +2525,9 @@ mod tests {
     use self::std::vec;
     use super::*;
     use crate::kernel_abi::{
-        AbsoluteDeadline, ReceivedCallerIdentity, ReceivedIssuerKind, ReceivedSubjectKind,
-        MAX_DESCRIPTOR_WORDS, MAX_HANDLE_ATTACHMENTS,
+        AbsoluteDeadline, HandleAttachment, InvocationDescriptorHeader, ReceivedCallerIdentity,
+        ReceivedIssuerKind, ReceivedSubjectKind, TransferMode, MAX_DESCRIPTOR_WORDS,
+        MAX_HANDLE_ATTACHMENTS,
     };
 
     fn buffer() -> RawHandle {
@@ -2320,6 +2597,39 @@ mod tests {
             inline_words: words,
             attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
         }
+    }
+
+    fn decode_descriptor(
+        descriptor: &RawStoreEncodedBufferDescriptor,
+    ) -> (
+        InvocationDescriptorHeader,
+        [u64; MAX_DESCRIPTOR_WORDS as usize],
+        Option<HandleAttachment>,
+    ) {
+        let bytes = descriptor.as_bytes();
+        let mut header_bytes = [0u8; InvocationDescriptorHeader::BYTE_LEN];
+        header_bytes.copy_from_slice(&bytes[..InvocationDescriptorHeader::BYTE_LEN]);
+        let header = InvocationDescriptorHeader::from_le_bytes(header_bytes);
+        let mut words = [0u64; MAX_DESCRIPTOR_WORDS as usize];
+        for index in 0..usize::from(header.word_count) {
+            let start = InvocationDescriptorHeader::BYTE_LEN + index * core::mem::size_of::<u64>();
+            words[index] = u64::from_le_bytes(
+                bytes[start..start + core::mem::size_of::<u64>()]
+                    .try_into()
+                    .expect("descriptor word"),
+            );
+        }
+        let attachment = if header.attachment_count == 0 {
+            None
+        } else {
+            let mut attachment_bytes = [0u8; HandleAttachment::BYTE_LEN];
+            let attachment_offset = header.attachments_offset as usize;
+            attachment_bytes.copy_from_slice(
+                &bytes[attachment_offset..attachment_offset + HandleAttachment::BYTE_LEN],
+            );
+            Some(HandleAttachment::from_le_bytes(attachment_bytes))
+        };
+        (header, words, attachment)
     }
 
     #[cfg(feature = "raw-store-format")]
@@ -2420,6 +2730,7 @@ mod tests {
             table.prepare_commit(
                 intent,
                 RawStoreMutationAdmission::fresh_for_test(intent, 10).unwrap(),
+                10,
                 &mut arena,
             ),
             Err(RawStoreObjectPutStreamError::StateDrift)
@@ -2430,6 +2741,7 @@ mod tests {
                 .prepare_commit(
                     intent,
                     RawStoreMutationAdmission::fresh_for_test(intent, 12).unwrap(),
+                    12,
                     &mut arena,
                 )
                 .unwrap()
@@ -2460,6 +2772,7 @@ mod tests {
                 .prepare_commit(
                     intent,
                     RawStoreMutationAdmission::fresh_for_test(intent, 12).unwrap(),
+                    12,
                     &mut arena,
                 )
                 .unwrap()
@@ -2549,6 +2862,7 @@ mod tests {
             table.prepare_commit(
                 first,
                 RawStoreMutationAdmission::fresh_for_test(first, 10).unwrap(),
+                10,
                 &mut arena,
             ),
             Err(RawStoreObjectPutStreamError::InvalidPayload(
@@ -2624,10 +2938,20 @@ mod tests {
             12,
         );
         assert!(matches!(
+            table.prepare_commit(
+                first,
+                RawStoreMutationAdmission::Replay(receipt),
+                11,
+                &mut arena,
+            ),
+            Err(RawStoreObjectPutStreamError::StateDrift)
+        ));
+        assert!(matches!(
             table
                 .prepare_commit(
                     first,
                     RawStoreMutationAdmission::Replay(receipt),
+                    12,
                     &mut arena,
                 )
                 .unwrap(),
@@ -2648,6 +2972,7 @@ mod tests {
                 .prepare_commit(
                     first,
                     RawStoreMutationAdmission::Replay(receipt),
+                    12,
                     &mut arena,
                 )
                 .unwrap(),
@@ -2665,6 +2990,7 @@ mod tests {
             table.prepare_commit(
                 second,
                 RawStoreMutationAdmission::Replay(regressed_receipt),
+                12,
                 &mut arena,
             ),
             Err(RawStoreObjectPutStreamError::StateDrift)
@@ -2675,7 +3001,7 @@ mod tests {
         );
         assert!(matches!(
             table
-                .prepare_commit(second, RawStoreMutationAdmission::Stale, &mut arena)
+                .prepare_commit(second, RawStoreMutationAdmission::Stale, 12, &mut arena)
                 .unwrap(),
             RawStoreObjectPutCommitAdmission::Stale
         ));
@@ -2711,7 +3037,11 @@ mod tests {
             20,
         );
         assert_eq!(
-            table.install_replay(intent, receipt, &mut arena),
+            table.install_replay(intent, receipt, 19, &mut arena),
+            Err(RawStoreObjectPutStreamError::StateDrift)
+        );
+        assert_eq!(
+            table.install_replay(intent, receipt, 20, &mut arena),
             Ok(RawStoreObjectPutStreamObservation::Durable {
                 anchor_generation: 20,
                 disposition: RawStoreCommitDisposition::Deduplicated,
@@ -2864,6 +3194,325 @@ mod tests {
             RawStoreEndpointRequest::decode(malformed),
             Err(RawStoreServiceProtocolError::InvalidShape)
         );
+    }
+
+    #[test]
+    fn request_encoders_are_canonical_and_round_trip() {
+        let deadline = AbsoluteDeadline::new(7, 2);
+        let cases = [
+            (
+                RawStoreEndpointRequest::DescribeSession {
+                    buffer_offset: 32,
+                    buffer: buffer(),
+                },
+                0,
+                [0, 0],
+                1,
+                1,
+                {
+                    let mut words = [0u64; MAX_DESCRIPTOR_WORDS as usize];
+                    words[0] = 32;
+                    words
+                },
+                Some(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE),
+            ),
+            (
+                RawStoreEndpointRequest::ReadObjectRange {
+                    object_id: [1, 2, 3, 4],
+                    object_offset: 4096,
+                    requested_bytes: 2048,
+                    buffer_offset: 64,
+                    buffer: buffer(),
+                },
+                0,
+                [0, 0],
+                7,
+                1,
+                {
+                    let mut words = [0u64; MAX_DESCRIPTOR_WORDS as usize];
+                    words[..7].copy_from_slice(&[1, 2, 3, 4, 4096, 2048, 64]);
+                    words
+                },
+                Some(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE),
+            ),
+            (
+                RawStoreEndpointRequest::ReadRef {
+                    ref_key: [5, 6, 7, 8],
+                    buffer_offset: 96,
+                    buffer: buffer(),
+                },
+                0,
+                [0, 0],
+                5,
+                1,
+                {
+                    let mut words = [0u64; MAX_DESCRIPTOR_WORDS as usize];
+                    words[..5].copy_from_slice(&[5, 6, 7, 8, 96]);
+                    words
+                },
+                Some(BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE),
+            ),
+            (
+                RawStoreEndpointRequest::DescribeCapacity,
+                0,
+                [0, 0],
+                0,
+                0,
+                [0u64; MAX_DESCRIPTOR_WORDS as usize],
+                None,
+            ),
+            (
+                RawStoreEndpointRequest::BeginObjectPut {
+                    operation_id: 9,
+                    expected_object_id: [10, 11, 12, 13],
+                    total_bytes: 8192,
+                },
+                2,
+                [9, 8192],
+                4,
+                0,
+                {
+                    let mut words = [0u64; MAX_DESCRIPTOR_WORDS as usize];
+                    words[..4].copy_from_slice(&[10, 11, 12, 13]);
+                    words
+                },
+                None,
+            ),
+            (
+                RawStoreEndpointRequest::WriteObjectChunk {
+                    operation_id: 14,
+                    object_offset: 256,
+                    chunk_bytes: 1024,
+                    buffer_offset: 128,
+                    buffer: buffer(),
+                },
+                2,
+                [14, 256],
+                2,
+                1,
+                {
+                    let mut words = [0u64; MAX_DESCRIPTOR_WORDS as usize];
+                    words[..2].copy_from_slice(&[1024, 128]);
+                    words
+                },
+                Some(BUFFER_RIGHT_READ),
+            ),
+            (
+                RawStoreEndpointRequest::CommitObjectPut { operation_id: 15 },
+                1,
+                [15, 0],
+                0,
+                0,
+                [0u64; MAX_DESCRIPTOR_WORDS as usize],
+                None,
+            ),
+            (
+                RawStoreEndpointRequest::AbortObjectPut { operation_id: 16 },
+                1,
+                [16, 0],
+                0,
+                0,
+                [0u64; MAX_DESCRIPTOR_WORDS as usize],
+                None,
+            ),
+            (
+                RawStoreEndpointRequest::CompareExchangeRef {
+                    operation_id: 17,
+                    ref_key: [21, 22, 23, 24],
+                    expected_object_id: [0, 0, 0, 0],
+                    expected_ref_sequence: 0,
+                    desired_object_id: [31, 32, 33, 34],
+                },
+                1,
+                [17, 0],
+                13,
+                0,
+                {
+                    let mut words = [0u64; MAX_DESCRIPTOR_WORDS as usize];
+                    words[..13].copy_from_slice(&[21, 22, 23, 24, 0, 0, 0, 0, 0, 31, 32, 33, 34]);
+                    words
+                },
+                None,
+            ),
+            (
+                RawStoreEndpointRequest::ReleaseObject {
+                    operation_id: 18,
+                    object_id: [41, 42, 43, 44],
+                },
+                1,
+                [18, 0],
+                4,
+                0,
+                {
+                    let mut words = [0u64; MAX_DESCRIPTOR_WORDS as usize];
+                    words[..4].copy_from_slice(&[41, 42, 43, 44]);
+                    words
+                },
+                None,
+            ),
+        ];
+
+        for (
+            request,
+            inline_count,
+            inline_words,
+            descriptor_word_count,
+            attachment_count,
+            descriptor_words,
+            expected_rights,
+        ) in cases
+        {
+            assert!(request.is_canonical());
+            assert_eq!(request.inline_count(), inline_count);
+            assert_eq!(request.inline_words(), inline_words);
+            assert_eq!(request.descriptor_word_count(), descriptor_word_count);
+            assert_eq!(request.attachment_count(), attachment_count);
+
+            let attached = if attachment_count == 0 {
+                None
+            } else {
+                Some(buffer())
+            };
+            assert_eq!(
+                RawStoreEndpointRequest::decode(envelope(
+                    request.operation(),
+                    request.inline_words(),
+                    request.inline_count(),
+                    &descriptor_words[..descriptor_word_count as usize],
+                    attached,
+                )),
+                Ok(request)
+            );
+
+            if descriptor_word_count == 0 && attachment_count == 0 {
+                assert_eq!(request.encode_buffer_descriptor(deadline), None);
+                continue;
+            }
+
+            let descriptor = request.encode_buffer_descriptor(deadline).unwrap();
+            let (header, words, attachment) = decode_descriptor(&descriptor);
+            assert!(header.has_valid_fixed_fields());
+            assert_eq!(header.word_count, descriptor_word_count as u16);
+            assert_eq!(header.attachment_count, attachment_count as u16);
+            assert_eq!(
+                header.words_offset,
+                InvocationDescriptorHeader::BYTE_LEN as u32
+            );
+            assert_eq!(
+                header.attachments_offset,
+                if attachment_count == 0 {
+                    0
+                } else {
+                    (InvocationDescriptorHeader::BYTE_LEN
+                        + descriptor_word_count as usize * core::mem::size_of::<u64>())
+                        as u32
+                }
+            );
+            assert_eq!(header.total_bytes as usize, descriptor.len());
+            assert_eq!(
+                descriptor.len(),
+                InvocationDescriptorHeader::BYTE_LEN
+                    + descriptor_word_count as usize * core::mem::size_of::<u64>()
+                    + attachment_count as usize * HandleAttachment::BYTE_LEN
+            );
+            assert_eq!(
+                &words[..descriptor_word_count as usize],
+                &descriptor_words[..descriptor_word_count as usize]
+            );
+            match (expected_rights, attachment) {
+                (Some(rights), Some(attachment)) => {
+                    assert!(attachment.is_well_formed());
+                    assert_eq!(attachment.handle, buffer());
+                    assert_eq!(attachment.rights, rights);
+                    assert_eq!(attachment.deadline_ticks, deadline.ticks);
+                    assert_eq!(attachment.deadline_epoch, deadline.clock_epoch);
+                    assert_eq!(attachment.transfer_mode, TransferMode::Borrow as u8);
+                }
+                (None, None) => {}
+                _ => panic!("attachment shape mismatch"),
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_requests_fail_closed_before_encoder_can_publish_shape() {
+        let deadline = AbsoluteDeadline::new(7, 2);
+        let invalid = [
+            RawStoreEndpointRequest::DescribeSession {
+                buffer_offset: u64::MAX,
+                buffer: buffer(),
+            },
+            RawStoreEndpointRequest::ReadObjectRange {
+                object_id: [1; 4],
+                object_offset: 0,
+                requested_bytes: 0,
+                buffer_offset: 0,
+                buffer: buffer(),
+            },
+            RawStoreEndpointRequest::ReadRef {
+                ref_key: [0; 4],
+                buffer_offset: 0,
+                buffer: buffer(),
+            },
+            RawStoreEndpointRequest::BeginObjectPut {
+                operation_id: 0,
+                expected_object_id: [2; 4],
+                total_bytes: 1,
+            },
+            RawStoreEndpointRequest::WriteObjectChunk {
+                operation_id: 3,
+                object_offset: u64::MAX,
+                chunk_bytes: 1,
+                buffer_offset: 0,
+                buffer: buffer(),
+            },
+            RawStoreEndpointRequest::CommitObjectPut { operation_id: 0 },
+            RawStoreEndpointRequest::AbortObjectPut { operation_id: 0 },
+            RawStoreEndpointRequest::CompareExchangeRef {
+                operation_id: 4,
+                ref_key: [3; 4],
+                expected_object_id: [4; 4],
+                expected_ref_sequence: u64::MAX,
+                desired_object_id: [5; 4],
+            },
+            RawStoreEndpointRequest::ReleaseObject {
+                operation_id: 0,
+                object_id: [6; 4],
+            },
+            RawStoreEndpointRequest::BeginObjectPut {
+                operation_id: u64::MAX,
+                expected_object_id: [2; 4],
+                total_bytes: 1,
+            },
+            RawStoreEndpointRequest::WriteObjectChunk {
+                operation_id: u64::MAX,
+                object_offset: 0,
+                chunk_bytes: 1,
+                buffer_offset: 0,
+                buffer: buffer(),
+            },
+            RawStoreEndpointRequest::CommitObjectPut {
+                operation_id: u64::MAX,
+            },
+            RawStoreEndpointRequest::AbortObjectPut {
+                operation_id: u64::MAX,
+            },
+            RawStoreEndpointRequest::CompareExchangeRef {
+                operation_id: u64::MAX,
+                ref_key: [3; 4],
+                expected_object_id: [0; 4],
+                expected_ref_sequence: 0,
+                desired_object_id: [5; 4],
+            },
+            RawStoreEndpointRequest::ReleaseObject {
+                operation_id: u64::MAX,
+                object_id: [6; 4],
+            },
+        ];
+        for request in invalid {
+            assert!(!request.is_canonical());
+            assert_eq!(request.encode_buffer_descriptor(deadline), None);
+        }
     }
 
     #[test]
@@ -3027,6 +3676,16 @@ mod tests {
             )),
             Err(RawStoreServiceProtocolError::InvalidShape)
         );
+        assert_eq!(
+            RawStoreEndpointRequest::decode(envelope(
+                RAW_STORE_OPERATION_COMMIT_OBJECT_PUT,
+                [u64::MAX, 0],
+                1,
+                &[],
+                None,
+            )),
+            Err(RawStoreServiceProtocolError::InvalidShape)
+        );
     }
 
     #[test]
@@ -3059,6 +3718,16 @@ mod tests {
 
     #[test]
     fn boot_domain_resolution_uses_only_kernel_observed_identity() {
+        let empty = [];
+        assert!(raw_store_boot_domain_bindings_are_canonical(&empty));
+        assert_eq!(resolve_raw_store_boot_domain(caller(), 5, 1, &empty), None);
+        #[cfg(feature = "raw-store-format")]
+        {
+            let mut no_pages: [[u8; RAW_STORE_PAGE_BYTES]; 0] = [];
+            assert!(RawStoreObjectPutStagingArena::<0>::new(&mut no_pages).is_ok());
+            assert!(RawStoreObjectPutStreamTable::<0>::new([1; 32], &empty).is_ok());
+        }
+
         let first = RawStoreDomainId::new(7).unwrap();
         let second = RawStoreDomainId::new(8).unwrap();
         let bindings = [
@@ -3430,7 +4099,7 @@ mod tests {
         let store = [0x31; 32];
         let domain = RawStoreDomainId::new(7).unwrap();
         let ref_intent =
-            RawStoreRefCasIntent::new(store, domain, 9, [1; 32], [2; 32], 4, [3; 32]).unwrap();
+            RawStoreRefCasIntent::new(store, domain, 8, [1; 32], [2; 32], 4, [3; 32]).unwrap();
         let ref_receipt = |status, a, b, generation| {
             RawStoreWalkedReceiptEntry::for_test(
                 ref_intent.mutation_intent(),
@@ -3467,6 +4136,9 @@ mod tests {
             RawStoreServiceReply::replay_ref_cas(ref_intent, ref_receipt(0, 7, 8, 8), 8).is_none()
         );
         assert!(
+            RawStoreServiceReply::replay_ref_cas(ref_intent, ref_receipt(0, 7, 7, 7), 8).is_none()
+        );
+        assert!(
             RawStoreServiceReply::replay_ref_cas(ref_intent, ref_receipt(0, 4, 4, 4), 8).is_none()
         );
         assert!(
@@ -3479,12 +4151,12 @@ mod tests {
         )
         .is_none());
         let wrong =
-            RawStoreRefCasIntent::new(store, domain, 10, [1; 32], [2; 32], 4, [3; 32]).unwrap();
+            RawStoreRefCasIntent::new(store, domain, 9, [1; 32], [2; 32], 4, [3; 32]).unwrap();
         assert!(RawStoreServiceReply::replay_ref_cas(wrong, ref_receipt(0, 8, 8, 8), 8).is_none());
         let other_domain = RawStoreRefCasIntent::new(
             store,
             RawStoreDomainId::new(8).unwrap(),
-            9,
+            8,
             [1; 32],
             [2; 32],
             4,
@@ -3496,12 +4168,12 @@ mod tests {
                 .is_none()
         );
         let digest_drift =
-            RawStoreRefCasIntent::new(store, domain, 9, [4; 32], [2; 32], 4, [3; 32]).unwrap();
+            RawStoreRefCasIntent::new(store, domain, 8, [4; 32], [2; 32], 4, [3; 32]).unwrap();
         assert!(
             RawStoreServiceReply::replay_ref_cas(digest_drift, ref_receipt(0, 8, 8, 8), 8)
                 .is_none()
         );
-        let release_probe = RawStoreObjectReleaseIntent::new(store, domain, 9, [9; 32]).unwrap();
+        let release_probe = RawStoreObjectReleaseIntent::new(store, domain, 8, [9; 32]).unwrap();
         let release_receipt =
             RawStoreWalkedReceiptEntry::for_test(release_probe.mutation_intent(), 0, 8, 4096, 8);
         assert!(RawStoreServiceReply::replay_ref_cas(ref_intent, release_receipt, 8).is_none());
@@ -3509,7 +4181,7 @@ mod tests {
             RawStoreServiceReply::replay_ref_cas(ref_intent, ref_receipt(0, 8, 8, 8), 0).is_none()
         );
 
-        let release = RawStoreObjectReleaseIntent::new(store, domain, 11, [9; 32]).unwrap();
+        let release = RawStoreObjectReleaseIntent::new(store, domain, 8, [9; 32]).unwrap();
         let receipt = |status, a, b, generation| {
             RawStoreWalkedReceiptEntry::for_test(
                 release.mutation_intent(),
@@ -3534,7 +4206,7 @@ mod tests {
         )
         .is_none());
         let release_domain =
-            RawStoreObjectReleaseIntent::new(store, RawStoreDomainId::new(8).unwrap(), 11, [9; 32])
+            RawStoreObjectReleaseIntent::new(store, RawStoreDomainId::new(8).unwrap(), 8, [9; 32])
                 .unwrap();
         assert!(RawStoreServiceReply::replay_object_release(
             release_domain,
@@ -3543,7 +4215,7 @@ mod tests {
             8
         )
         .is_none());
-        let release_digest = RawStoreObjectReleaseIntent::new(store, domain, 11, [8; 32]).unwrap();
+        let release_digest = RawStoreObjectReleaseIntent::new(store, domain, 8, [8; 32]).unwrap();
         assert!(RawStoreServiceReply::replay_object_release(
             release_digest,
             receipt(0, 8, 4096, 8),

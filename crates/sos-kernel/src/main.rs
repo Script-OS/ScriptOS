@@ -33,9 +33,16 @@ mod ipc;
 mod mmu;
 mod proc;
 mod trap;
-mod uaccess;
 
 use console::{halt, puthex, putstr};
+
+#[no_mangle]
+extern "C" fn uaccess_fatal_hook(scause: usize, sepc: usize) -> ! {
+    let _ = (scause, sepc);
+    loop {
+        core::hint::spin_loop();
+    }
+}
 
 // Formal ABI 数值只从 shared::kernel_abi 注入汇编；entry.S 的 `.equ` 不再
 // 手抄第二份编号。当前 POC dispatcher 尚未激活这些入口，见 PLAN ABI-1。

@@ -29,15 +29,15 @@ fn run() -> Result<(), String> {
     )
     .map_err(format_build_error)?;
 
-    write_new(&arguments.plan, &artifact.plan)?;
-    if let Err(error) = write_new(&arguments.image, &artifact.image) {
+    write_new(&arguments.plan, artifact.plan())?;
+    if let Err(error) = write_new(&arguments.image, artifact.image()) {
         let _ = fs::remove_file(&arguments.plan);
         return Err(error);
     }
     println!(
         "kernel artifact ready: plan={} bytes image={} bytes",
-        artifact.plan.len(),
-        artifact.image.len()
+        artifact.plan().len(),
+        artifact.image().len()
     );
     Ok(())
 }

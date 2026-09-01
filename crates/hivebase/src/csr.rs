@@ -40,10 +40,14 @@ define_csr_read!(read_hgatp, "hgatp");
 define_csr_write!(write_hgatp, "hgatp");
 // C1（D30 定时器虚拟化）：hedeleg/hideleg/hvip/hcounteren 为 HS 可写 CSR（B1 平台事实③）
 define_csr_write!(write_hedeleg, "hedeleg");
+define_csr_read!(read_hideleg, "hideleg");
 define_csr_write!(write_hideleg, "hideleg");
 define_csr_read!(read_hvip, "hvip");
 define_csr_write!(write_hvip, "hvip");
+define_csr_read!(read_hcounteren, "hcounteren");
 define_csr_write!(write_hcounteren, "hcounteren");
+define_csr_read!(read_sie, "sie");
+define_csr_write!(write_sie, "sie");
 define_csr_read!(read_time, "time");
 define_csr_read!(read_sstatus, "sstatus");
 define_csr_write!(write_sstatus, "sstatus");

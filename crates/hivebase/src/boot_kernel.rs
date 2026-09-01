@@ -832,7 +832,7 @@ struct KernelMappingFact {
     backing_class: KernelBackingClass,
     first_backing_page: u32,
     page_count: u32,
-    content_digest: [u8; 32],
+    source_image_content_digest: [u8; 32],
 }
 
 /// Fully copied kernel workspace which is still unpublished and therefore safely reclaimable.
@@ -981,7 +981,8 @@ pub(crate) fn materialize_kernel_bootstrap(
                 KernelBootstrapPlanError::InvalidMapping,
             ))?;
         materialize_mapping(&backing, prepared.image_bytes, mapping)?;
-        let content_digest = mapping_content_digest(&backing, index as u32, mapping)?;
+        let source_image_content_digest =
+            source_image_content_digest(&backing, index as u32, mapping)?;
         facts[index] = Some(KernelMappingFact {
             kind: mapping.mapping.kind,
             permissions: mapping.mapping.permissions.bits(),
@@ -996,7 +997,7 @@ pub(crate) fn materialize_kernel_bootstrap(
             backing_class: mapping.backing_class,
             first_backing_page: mapping.first_backing_page,
             page_count: mapping.page_count,
-            content_digest,
+            source_image_content_digest,
         });
     }
 
@@ -1100,7 +1101,7 @@ fn materialize_mapping(
     Ok(())
 }
 
-fn mapping_content_digest(
+fn source_image_content_digest(
     backing: &KernelBootstrapBacking,
     index: u32,
     prepared: PreparedKernelMapping,
@@ -1466,6 +1467,124 @@ enum KernelExecutionState {
     Entered,
 }
 
+const FORMAL_TIME_EXTENSION: u64 = 0x5449_4d45;
+const FORMAL_TIME_FUNCTION: usize = 0;
+const FORMAL_VS_ECALL: usize = 10;
+const FORMAL_STIP: usize = (1usize << (usize::BITS - 1)) | 5;
+const FORMAL_SEIP: usize = (1usize << (usize::BITS - 1)) | 9;
+const HVIP_VSTIP: usize = 1 << 6;
+const HVIP_VSEIP: usize = 1 << 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FormalTimerPlanError {
+    InvalidProvenance,
+    InvalidRequest,
+    AddressOverflow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FormalTimerPlan {
+    Time {
+        deadline: usize,
+        continuation: usize,
+    },
+    Stip,
+}
+
+fn exact_formal_trap_provenance(
+    frame: &BootKernelTrapFrame,
+    sepc: usize,
+    current_hart: usize,
+    current_hgatp: usize,
+) -> Result<WorkspaceResourceIdentity, FormalTimerPlanError> {
+    let workspace = WorkspaceResourceIdentity::from_packed(frame.workspace_packed)
+        .ok_or(FormalTimerPlanError::InvalidProvenance)?;
+    if frame.hgatp_root == 0
+        || frame.hgatp_value == 0
+        || sepc != frame.sepc
+        || current_hart != frame.decision_hart
+        || current_hgatp != frame.hgatp_value
+    {
+        return Err(FormalTimerPlanError::InvalidProvenance);
+    }
+    Ok(workspace)
+}
+
+fn prepare_formal_timer_plan(
+    frame: &BootKernelTrapFrame,
+    scause: usize,
+    sepc: usize,
+    current_hart: usize,
+    current_hgatp: usize,
+) -> Result<FormalTimerPlan, FormalTimerPlanError> {
+    exact_formal_trap_provenance(frame, sepc, current_hart, current_hgatp)?;
+    match scause {
+        FORMAL_VS_ECALL
+            if frame.regs[17] as u64 == FORMAL_TIME_EXTENSION
+                && frame.regs[16] == FORMAL_TIME_FUNCTION =>
+        {
+            let continuation = sepc
+                .checked_add(4)
+                .ok_or(FormalTimerPlanError::AddressOverflow)?;
+            Ok(FormalTimerPlan::Time {
+                deadline: frame.regs[10],
+                continuation,
+            })
+        }
+        FORMAL_STIP => Ok(FormalTimerPlan::Stip),
+        FORMAL_VS_ECALL => Err(FormalTimerPlanError::InvalidRequest),
+        _ => Err(FormalTimerPlanError::InvalidRequest),
+    }
+}
+
+const fn clear_vstip(pending: usize) -> usize {
+    pending & !HVIP_VSTIP
+}
+
+const fn set_vstip(pending: usize) -> usize {
+    pending | HVIP_VSTIP
+}
+
+const fn clear_vseip(pending: usize) -> usize {
+    pending & !HVIP_VSEIP
+}
+
+const fn set_vseip(pending: usize) -> usize {
+    pending | HVIP_VSEIP
+}
+
+fn commit_formal_timer_frame(frame: &mut BootKernelTrapFrame, plan: FormalTimerPlan) {
+    if let FormalTimerPlan::Time { continuation, .. } = plan {
+        frame.regs[10] = 0;
+        frame.regs[11] = 0;
+        frame.sepc = continuation;
+    }
+}
+
+fn commit_formal_timer_plan(frame: &mut BootKernelTrapFrame, plan: FormalTimerPlan) {
+    match plan {
+        FormalTimerPlan::Time {
+            deadline,
+            continuation,
+        } => {
+            // The plan checked continuation overflow before this first CSR mutation.
+            crate::csr::write_hvip(clear_vstip(crate::csr::read_hvip()));
+            crate::csr::write_stimecmp(deadline);
+            commit_formal_timer_frame(
+                frame,
+                FormalTimerPlan::Time {
+                    deadline,
+                    continuation,
+                },
+            );
+        }
+        FormalTimerPlan::Stip => {
+            crate::csr::write_stimecmp(usize::MAX);
+            crate::csr::write_hvip(set_vstip(crate::csr::read_hvip()));
+        }
+    }
+}
+
 /// Dedicated stopped-state frame for the formal boot kernel. It is embedded in the execution
 /// record and is neither a schedulable `GuestContext` nor visible through G-stage mappings.
 #[repr(C, align(64))]
@@ -1751,7 +1870,7 @@ impl PreparedKernelExecution {
             hasher.update(&(fact.backing_class as u8).to_le_bytes());
             hasher.update(&fact.first_backing_page.to_le_bytes());
             hasher.update(&fact.page_count.to_le_bytes());
-            hasher.update(&fact.content_digest);
+            hasher.update(&fact.source_image_content_digest);
         }
         self.backing.update_identity_digest(&mut hasher);
         hasher.update(&(self.gstage_root.as_ptr() as u64).to_le_bytes());
@@ -1861,6 +1980,107 @@ fn formal_hgatp_value(root: usize, vmid: u16) -> usize {
     (SV39X4_MODE << 60) | ((vmid as usize) << 44) | (root >> 12)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame() -> BootKernelTrapFrame {
+        let mut frame = BootKernelTrapFrame::empty();
+        frame.sepc = 0x8000;
+        frame.workspace_packed = WorkspaceResourceIdentity::new(0, 1).unwrap().packed();
+        frame.hgatp_root = 0x4000;
+        frame.hgatp_value = 0x8000;
+        frame.decision_hart = 1;
+        frame
+    }
+
+    #[test]
+    fn formal_time_plan_rejects_wrong_eid_fid_and_sepc_overflow_without_commit() {
+        let mut wrong_eid = frame();
+        wrong_eid.regs[17] = 0xBAD;
+        wrong_eid.regs[16] = FORMAL_TIME_FUNCTION;
+        assert_eq!(
+            prepare_formal_timer_plan(&wrong_eid, FORMAL_VS_ECALL, wrong_eid.sepc, 1, 0x8000),
+            Err(FormalTimerPlanError::InvalidRequest)
+        );
+
+        let mut wrong_fid = frame();
+        wrong_fid.regs[17] = FORMAL_TIME_EXTENSION as usize;
+        wrong_fid.regs[16] = 1;
+        assert_eq!(
+            prepare_formal_timer_plan(&wrong_fid, FORMAL_VS_ECALL, wrong_fid.sepc, 1, 0x8000),
+            Err(FormalTimerPlanError::InvalidRequest)
+        );
+
+        let mut overflow = frame();
+        overflow.regs[17] = FORMAL_TIME_EXTENSION as usize;
+        overflow.regs[16] = FORMAL_TIME_FUNCTION;
+        overflow.sepc = usize::MAX - 1;
+        assert_eq!(
+            prepare_formal_timer_plan(&overflow, FORMAL_VS_ECALL, overflow.sepc, 1, 0x8000),
+            Err(FormalTimerPlanError::AddressOverflow)
+        );
+
+        let frame = frame();
+        assert_eq!(
+            prepare_formal_timer_plan(&frame, FORMAL_STIP, frame.sepc, 2, 0x8000),
+            Err(FormalTimerPlanError::InvalidProvenance)
+        );
+        assert_eq!(
+            prepare_formal_timer_plan(&frame, FORMAL_STIP, frame.sepc, 1, 0x9000),
+            Err(FormalTimerPlanError::InvalidProvenance)
+        );
+    }
+
+    #[test]
+    fn formal_time_plan_has_canonical_reply_and_continuation() {
+        let mut frame = frame();
+        frame.regs[10] = 1234;
+        frame.regs[11] = 5678;
+        frame.regs[16] = FORMAL_TIME_FUNCTION;
+        frame.regs[17] = FORMAL_TIME_EXTENSION as usize;
+        let plan = prepare_formal_timer_plan(&frame, FORMAL_VS_ECALL, frame.sepc, 1, 0x8000);
+        assert_eq!(
+            plan,
+            Ok(FormalTimerPlan::Time {
+                deadline: 1234,
+                continuation: 0x8004,
+            })
+        );
+        // The actual CSR commit is target-only; this pure half locks its exact frame effects.
+        commit_formal_timer_frame(&mut frame, plan.unwrap());
+        assert_eq!(frame.regs[10], 0);
+        assert_eq!(frame.regs[11], 0);
+        assert_eq!(frame.sepc, 0x8004);
+    }
+
+    #[test]
+    fn formal_stip_plan_preserves_pc_and_rmw_helpers_touch_only_vstip() {
+        let mut frame = frame();
+        let before_sepc = frame.sepc;
+        let before_regs = frame.regs;
+        let plan = prepare_formal_timer_plan(&frame, FORMAL_STIP, frame.sepc, 1, 0x8000).unwrap();
+        commit_formal_timer_frame(&mut frame, plan);
+        assert_eq!(frame.sepc, before_sepc);
+        assert_eq!(frame.regs, before_regs);
+        assert_eq!(
+            prepare_formal_timer_plan(&frame, FORMAL_STIP, frame.sepc, 1, 0x8000),
+            Ok(FormalTimerPlan::Stip)
+        );
+        let pending = 0xA5usize;
+        assert_eq!(clear_vstip(pending), pending & !HVIP_VSTIP);
+        assert_eq!(set_vstip(pending), pending | HVIP_VSTIP);
+        assert_eq!(clear_vstip(pending) & !HVIP_VSTIP, pending & !HVIP_VSTIP);
+        assert_eq!(set_vstip(pending) & !HVIP_VSTIP, pending & !HVIP_VSTIP);
+        assert_eq!(clear_vstip(pending) & HVIP_VSEIP, pending & HVIP_VSEIP);
+        assert_eq!(set_vstip(pending) & HVIP_VSEIP, pending & HVIP_VSEIP);
+        assert_eq!(clear_vseip(pending), pending & !HVIP_VSEIP);
+        assert_eq!(set_vseip(pending), pending | HVIP_VSEIP);
+        assert_eq!(clear_vseip(pending) & HVIP_VSTIP, pending & HVIP_VSTIP);
+        assert_eq!(set_vseip(pending) & HVIP_VSTIP, pending & HVIP_VSTIP);
+    }
+}
+
 /// Enter the formal kernel from the record-embedded frame. This function has no legacy return
 /// path; only the exact boot-handoff and Device private extensions may return, and the old
 /// rotation dispatcher is unreachable.
@@ -1881,13 +2101,28 @@ extern "C" fn boot_kernel_trap_handle(
     };
     // SAFETY: only `_boot_kernel_trap_entry` passes the record-embedded frame from sscratch.
     let frame = unsafe { &mut *frame.as_ptr() };
-    let workspace = WorkspaceResourceIdentity::from_packed(frame.workspace_packed);
-    let valid = workspace.is_some()
-        && scause == 10
-        && sepc == frame.sepc
-        && crate::context::this_hart() == frame.decision_hart
-        && crate::csr::read_hgatp() == frame.hgatp_value;
-    if valid {
+    let current_hart = crate::context::this_hart();
+    let current_hgatp = crate::csr::read_hgatp();
+    let workspace = exact_formal_trap_provenance(frame, sepc, current_hart, current_hgatp)
+        .unwrap_or_else(|_| crate::console::halt());
+
+    if scause == FORMAL_STIP
+        || (scause == FORMAL_VS_ECALL && frame.regs[17] as u64 == FORMAL_TIME_EXTENSION)
+    {
+        let plan = prepare_formal_timer_plan(frame, scause, sepc, current_hart, current_hgatp)
+            .unwrap_or_else(|_| crate::console::halt());
+        commit_formal_timer_plan(frame, plan);
+        return 0;
+    }
+
+    if scause == FORMAL_SEIP {
+        crate::boot_private_handoff::ingress_external_interrupt(workspace, frame.hgatp_root)
+            .unwrap_or_else(|_| crate::console::halt());
+        crate::csr::write_hvip(set_vseip(crate::csr::read_hvip()));
+        return 0;
+    }
+
+    if scause == FORMAL_VS_ECALL {
         let function = frame.regs[16] as u64;
         let arguments = [
             frame.regs[10] as u64,
@@ -1897,7 +2132,6 @@ extern "C" fn boot_kernel_trap_handle(
             frame.regs[14] as u64,
             frame.regs[15] as u64,
         ];
-        let workspace = workspace.expect("validated nonzero workspace identity");
         let handled = match frame.regs[17] as u64 {
             shared::boot_private_handoff::BOOT_PRIVATE_HANDOFF_EXTENSION => {
                 crate::boot_private_handoff::dispatch_exchange(

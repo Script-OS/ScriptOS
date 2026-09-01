@@ -11,7 +11,9 @@ use crate::lifecycle::{
     BootRootLaunchDraft, BoundExecutionContext, CallerIdentityAccess, ExecutionSubject,
     PermitIssuer, SealedCaller,
 };
-use crate::wait::{WaitCore, WaitObjectAccess, WaitSourceId, WakeBatch};
+use crate::wait::{
+    PreparedReadinessBatch, WaitCore, WaitEvent, WaitObjectAccess, WaitSourceId, WakeBatch,
+};
 use security::{RevocationStamp, Rights};
 pub use shared::kernel_abi::ENDPOINT_REQUEST_AVAILABLE;
 use shared::kernel_abi::{
@@ -569,10 +571,182 @@ pub struct EndpointEnqueue<const THREADS: usize> {
     pub wakes: WakeBatch<THREADS>,
 }
 
+/// Short-lived endpoint/FIFO and readiness proof. The wait preview is the only cross-arena
+/// evidence retained here; endpoint state itself remains untouched until the commit half.
+#[must_use = "an endpoint enqueue preview must be committed or discarded before IPC abort"]
+pub(crate) struct PreparedEndpointEnqueue<const THREADS: usize> {
+    endpoint: ObjectRef,
+    invocation: ObjectRef,
+    wait_source: WaitSourceId,
+    endpoint_epoch: u64,
+    queue_head: usize,
+    queue_len: usize,
+    queue_capacity: usize,
+    readiness: PreparedReadinessBatch<THREADS, 1>,
+}
+
+impl<const THREADS: usize> PreparedEndpointEnqueue<THREADS> {
+    pub(crate) const fn endpoint(&self) -> ObjectRef {
+        self.endpoint
+    }
+
+    pub(crate) const fn invocation(&self) -> ObjectRef {
+        self.invocation
+    }
+
+    pub(crate) const fn wakes(&self) -> &WakeBatch<THREADS> {
+        self.readiness.wakes()
+    }
+
+    pub(crate) const fn wait_preview(&self) -> &PreparedReadinessBatch<THREADS, 1> {
+        &self.readiness
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct EndpointReceive<const THREADS: usize> {
     pub invocation: ObjectRef,
     pub wakes: WakeBatch<THREADS>,
+}
+
+/// Short-lived exact FIFO prefix proof for the split Receive path.  It contains only the
+/// contiguous entries selected by the caller; the endpoint queue and its WaitSource remain
+/// untouched until the joint IPC commit.
+#[must_use = "a Receive prefix preview must be committed or dropped before retry"]
+pub(crate) struct PreparedEndpointReceive<const PREFIX: usize> {
+    endpoint: ObjectRef,
+    provider: ObjectRef,
+    endpoint_epoch: u64,
+    wait_source: WaitSourceId,
+    queue_head: usize,
+    queue_len: usize,
+    queue_capacity: usize,
+    entries: [Option<ObjectRef>; PREFIX],
+    count: usize,
+    final_readiness: u32,
+}
+
+impl<const PREFIX: usize> PreparedEndpointReceive<PREFIX> {
+    pub(crate) const fn endpoint(&self) -> ObjectRef {
+        self.endpoint
+    }
+
+    pub(crate) const fn provider(&self) -> ObjectRef {
+        self.provider
+    }
+
+    pub(crate) const fn endpoint_epoch(&self) -> u64 {
+        self.endpoint_epoch
+    }
+
+    pub(crate) const fn wait_source(&self) -> WaitSourceId {
+        self.wait_source
+    }
+
+    pub(crate) const fn queue_len(&self) -> usize {
+        self.queue_len
+    }
+
+    pub(crate) const fn count(&self) -> usize {
+        self.count
+    }
+
+    pub(crate) const fn final_readiness(&self) -> u32 {
+        self.final_readiness
+    }
+
+    pub(crate) fn entries(&self) -> &[Option<ObjectRef>] {
+        &self.entries[..self.count]
+    }
+
+    /// Retain the exact snapshot while narrowing the transaction to the classified FIFO prefix.
+    /// No endpoint state is reread or mutated here.
+    pub(crate) fn select_count(mut self, count: usize) -> Result<Self, KernelStatus> {
+        if count == 0 || count > self.count {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        self.count = count;
+        self.final_readiness = if self.queue_len == count {
+            0
+        } else {
+            ENDPOINT_REQUEST_AVAILABLE
+        };
+        Ok(self)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PreparedProviderClosing {
+    endpoint: ObjectRef,
+    provider: ObjectRef,
+    state_before: EndpointState,
+    wait_source: WaitSourceId,
+    endpoint_epoch_before: u64,
+    endpoint_epoch_after: u64,
+    source_live_before: bool,
+    references_before: u32,
+    references_after: u32,
+}
+
+impl PreparedProviderClosing {
+    const fn destroy_event(&self) -> WaitEvent {
+        WaitEvent::DestroySource {
+            source: self.wait_source,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProviderClosingBatchDisposition {
+    NoEndpoints,
+    Fresh,
+    AlreadyClosing,
+}
+
+#[must_use = "a provider-closing batch must commit inside one Endpoint/Wait gate"]
+pub(crate) struct PreparedProviderClosingBatch<const ENDPOINTS: usize> {
+    provider: ObjectRef,
+    disposition: ProviderClosingBatchDisposition,
+    matched_endpoint_count: usize,
+    items: [Option<PreparedProviderClosing>; ENDPOINTS],
+    newly_closing_count: usize,
+}
+
+impl<const ENDPOINTS: usize> PreparedProviderClosingBatch<ENDPOINTS> {
+    pub(crate) const fn provider(&self) -> ObjectRef {
+        self.provider
+    }
+
+    pub(crate) const fn disposition(&self) -> ProviderClosingBatchDisposition {
+        self.disposition
+    }
+
+    pub(crate) const fn matched_endpoint_count(&self) -> usize {
+        self.matched_endpoint_count
+    }
+
+    pub(crate) const fn newly_closing_count(&self) -> usize {
+        self.newly_closing_count
+    }
+
+    /// Canonical slot order is inherited from `items`; the event is a pure projection of each
+    /// prepared endpoint's exact WaitSource and is therefore not stored a second time.
+    pub(crate) fn destroy_events(&self) -> impl ExactSizeIterator<Item = WaitEvent> + '_ {
+        self.items().map(PreparedProviderClosing::destroy_event)
+    }
+
+    fn items(&self) -> impl ExactSizeIterator<Item = &PreparedProviderClosing> {
+        self.items[..self.newly_closing_count]
+            .iter()
+            .map(|item| item.as_ref().expect("prepared prefix must be dense"))
+    }
+
+    fn into_items(self) -> impl Iterator<Item = PreparedProviderClosing> {
+        self.items
+            .into_iter()
+            .take(self.newly_closing_count)
+            .flatten()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -639,6 +813,12 @@ impl<
         self.waits
     }
 
+    /// Read-only projection of the same joint authority. Prepare/revalidate paths use this so
+    /// their signatures cannot accidentally mutate WaitCore before the composite commit gate.
+    pub(crate) fn wait_core(&self) -> &WaitCore<THREADS, SOURCES, REGISTRATIONS> {
+        self.waits
+    }
+
     /// provider 创建 unpublished endpoint。唯一初始引用属于 provider-side root
     /// handle；publication 成功后内核再持有一个独立引用。
     pub fn create_unpublished(
@@ -683,6 +863,30 @@ impl<
             queue_len: 0,
         });
         Ok(endpoint)
+    }
+
+    /// Effect-free proof that a prepublication rollback owns every reference to one exact
+    /// unpublished Endpoint and can therefore destroy its WaitSource when the typed handle
+    /// handback releases the final reference.  The caller derives `expected_references` from the
+    /// sealed Boot handle journal; it is never accepted from userspace.
+    pub(crate) fn preflight_unpublished_reference_set(
+        &self,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+        expected_references: u32,
+    ) -> Result<(), KernelStatus> {
+        let live = self.locate(endpoint)?;
+        if expected_references == 0
+            || live.provider != provider
+            || live.state != EndpointState::Unpublished
+            || !live.source_live
+            || live.references != expected_references
+            || live.queue_len != 0
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.waits
+            .preflight_destroy_unregistered_source(live.wait_source)
     }
 
     fn publish_bound(
@@ -904,6 +1108,121 @@ impl<
         Ok(live.queue[live.queue_head].expect("nonempty queue must have a head"))
     }
 
+    /// Effect-free bounded Receive prefix snapshot.  C3 formal Receive is admitted only when
+    /// the endpoint's configured queue fits in the caller's fixed transaction capacity.
+    pub(crate) fn preflight_receive_prefix<const PREFIX: usize>(
+        &self,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+        endpoint_epoch: u64,
+    ) -> Result<PreparedEndpointReceive<PREFIX>, KernelStatus> {
+        let live = *self.locate_published(endpoint)?;
+        if live.provider != provider || live.endpoint_epoch != endpoint_epoch {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if live.queue_capacity > PREFIX {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        if live.queue_len == 0 {
+            return Err(KernelStatus::WouldBlock);
+        }
+        self.preflight_receive_prefix_count(endpoint, provider, endpoint_epoch, live.queue_len)
+    }
+
+    /// Same snapshot with a caller-selected prefix length, used after the read-only invocation
+    /// classification has found the first live Pending head.
+    pub(crate) fn preflight_receive_prefix_count<const PREFIX: usize>(
+        &self,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+        endpoint_epoch: u64,
+        count: usize,
+    ) -> Result<PreparedEndpointReceive<PREFIX>, KernelStatus> {
+        let live = *self.locate_published(endpoint)?;
+        if live.provider != provider || live.endpoint_epoch != endpoint_epoch {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if live.queue_capacity > PREFIX || count == 0 || count > PREFIX || count > live.queue_len {
+            return Err(if live.queue_capacity > PREFIX {
+                KernelStatus::ResourceExhausted
+            } else {
+                KernelStatus::InvalidDescriptor
+            });
+        }
+        let mut entries = [None; PREFIX];
+        for (index, entry) in entries.iter_mut().enumerate().take(count) {
+            let slot = (live.queue_head + index) % QUEUE;
+            *entry = Some(live.queue[slot].expect("bounded live queue entry must be occupied"));
+        }
+        let final_len = live.queue_len - count;
+        Ok(PreparedEndpointReceive {
+            endpoint,
+            provider,
+            endpoint_epoch,
+            wait_source: live.wait_source,
+            queue_head: live.queue_head,
+            queue_len: live.queue_len,
+            queue_capacity: live.queue_capacity,
+            entries,
+            count,
+            final_readiness: if final_len == 0 {
+                0
+            } else {
+                ENDPOINT_REQUEST_AVAILABLE
+            },
+        })
+    }
+
+    /// Infallible queue-only tail after the one joint WaitCore publication.  No readiness is
+    /// published here; the exact final level is carried by the consumed prefix proof.
+    pub(crate) fn commit_receive_prefix_after_readiness<const PREFIX: usize>(
+        &mut self,
+        prepared: PreparedEndpointReceive<PREFIX>,
+    ) {
+        self.assert_receive_prefix_snapshot(&prepared);
+        let live = *self
+            .locate_published(prepared.endpoint)
+            .expect("Receive prefix endpoint must remain published");
+        let mut received = live;
+        for index in 0..prepared.count {
+            let slot = (received.queue_head + index) % QUEUE;
+            received.queue[slot] = None;
+        }
+        received.queue_head = (received.queue_head + prepared.count) % QUEUE;
+        received.queue_len -= prepared.count;
+        assert_eq!(
+            if received.queue_len == 0 {
+                0
+            } else {
+                ENDPOINT_REQUEST_AVAILABLE
+            },
+            prepared.final_readiness
+        );
+        self.arena.slots[prepared.endpoint.slot as usize] = EndpointSlot::Live(received);
+    }
+
+    /// Fail-stop fence used immediately before a joint Receive publication. Every identity and
+    /// FIFO observation carried by the move-only prefix token must still be exact.
+    pub(crate) fn assert_receive_prefix_snapshot<const PREFIX: usize>(
+        &self,
+        prepared: &PreparedEndpointReceive<PREFIX>,
+    ) {
+        let live = *self
+            .locate_published(prepared.endpoint)
+            .expect("Receive prefix endpoint must remain published");
+        assert_eq!(live.provider, prepared.provider);
+        assert_eq!(live.endpoint_epoch, prepared.endpoint_epoch);
+        assert_eq!(live.wait_source, prepared.wait_source);
+        assert_eq!(live.queue_head, prepared.queue_head);
+        assert_eq!(live.queue_len, prepared.queue_len);
+        assert_eq!(live.queue_capacity, prepared.queue_capacity);
+        assert!(prepared.count <= live.queue_len);
+        for (index, expected) in prepared.entries().iter().copied().enumerate() {
+            let slot = (live.queue_head + index) % QUEUE;
+            assert_eq!(live.queue[slot], expected);
+        }
+    }
+
     pub fn validate_reply_authority(
         &self,
         endpoint: ObjectRef,
@@ -924,8 +1243,9 @@ impl<
         endpoint: ObjectRef,
         invocation: ObjectRef,
     ) -> Result<EndpointEnqueue<THREADS>, KernelStatus> {
-        self.preflight_enqueue_bound_invocation(endpoint, invocation)?;
-        Ok(self.commit_enqueue_bound_invocation(endpoint, invocation))
+        let prepared =
+            self.preflight_enqueue_bound_invocation_with_readiness(endpoint, invocation)?;
+        Ok(self.commit_enqueue_bound_invocation_with_readiness(prepared))
     }
 
     /// IPC outer transaction 在任何 visibility effect 前固定 FIFO/readiness 条件。
@@ -935,9 +1255,38 @@ impl<
         endpoint: ObjectRef,
         invocation: ObjectRef,
     ) -> Result<(), KernelStatus> {
-        validate_ref(invocation, HandleType::Invocation)?;
-        self.preflight_invoke(endpoint)?;
+        let _ = self.preflight_enqueue_bound_invocation_with_readiness(endpoint, invocation)?;
         Ok(())
+    }
+
+    /// Effect-free enqueue proof including the exact future endpoint readiness publication.
+    /// Callers may use this token to preflight a formal publication outer gate before either the
+    /// FIFO or WaitCore becomes visible.
+    pub(crate) fn preflight_enqueue_bound_invocation_with_readiness(
+        &self,
+        endpoint: ObjectRef,
+        invocation: ObjectRef,
+    ) -> Result<PreparedEndpointEnqueue<THREADS>, KernelStatus> {
+        validate_ref(invocation, HandleType::Invocation)?;
+        let live = *self.locate_published(endpoint)?;
+        if live.queue_len == live.queue_capacity {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        let readiness = self.waits.preflight_publish_readiness_batch::<1>(&[(
+            live.wait_source,
+            ENDPOINT_REQUEST_AVAILABLE,
+            false,
+        )])?;
+        Ok(PreparedEndpointEnqueue {
+            endpoint,
+            invocation,
+            wait_source: live.wait_source,
+            endpoint_epoch: live.endpoint_epoch,
+            queue_head: live.queue_head,
+            queue_len: live.queue_len,
+            queue_capacity: live.queue_capacity,
+            readiness,
+        })
     }
 
     /// [`Self::preflight_enqueue_bound_invocation`] 后的不可失败 FIFO/readiness 发布。
@@ -946,22 +1295,39 @@ impl<
         endpoint: ObjectRef,
         invocation: ObjectRef,
     ) -> EndpointEnqueue<THREADS> {
+        let prepared = self
+            .preflight_enqueue_bound_invocation_with_readiness(endpoint, invocation)
+            .expect("enqueue preflight must precede convenience commit");
+        self.commit_enqueue_bound_invocation_with_readiness(prepared)
+    }
+
+    /// Infallible FIFO/readiness commit for an exact endpoint enqueue preview.
+    pub(crate) fn commit_enqueue_bound_invocation_with_readiness(
+        &mut self,
+        prepared: PreparedEndpointEnqueue<THREADS>,
+    ) -> EndpointEnqueue<THREADS> {
         let live = *self
-            .locate_published(endpoint)
-            .expect("enqueue preflight fixed the published endpoint identity");
+            .locate_published(prepared.endpoint)
+            .expect("enqueue preview fixed the published endpoint identity");
+        assert_eq!(live.wait_source, prepared.wait_source);
+        assert_eq!(live.endpoint_epoch, prepared.endpoint_epoch);
+        assert_eq!(live.queue_head, prepared.queue_head);
+        assert_eq!(live.queue_len, prepared.queue_len);
+        assert_eq!(live.queue_capacity, prepared.queue_capacity);
         assert!(
             live.queue_len < live.queue_capacity,
-            "enqueue preflight fixed one exact FIFO slot"
+            "enqueue preview fixed one exact FIFO slot"
         );
+        let expected_wakes = *prepared.readiness.wakes();
         let wakes = self
             .waits
-            .publish_readiness(live.wait_source, ENDPOINT_REQUEST_AVAILABLE)
-            .expect("enqueue preflight fixed endpoint readiness capacity");
+            .commit_publish_readiness_batch(prepared.readiness);
+        assert_eq!(wakes, expected_wakes);
         let mut enqueued = live;
         let tail = (enqueued.queue_head + enqueued.queue_len) % QUEUE;
-        enqueued.queue[tail] = Some(invocation);
+        enqueued.queue[tail] = Some(prepared.invocation);
         enqueued.queue_len += 1;
-        self.arena.slots[endpoint.slot as usize] = EndpointSlot::Live(enqueued);
+        self.arena.slots[prepared.endpoint.slot as usize] = EndpointSlot::Live(enqueued);
         EndpointEnqueue { wakes }
     }
 
@@ -1000,17 +1366,194 @@ impl<
         endpoint: ObjectRef,
         provider: ObjectRef,
     ) -> Result<(), KernelStatus> {
-        let live = *self.locate(endpoint)?;
-        if live.provider != provider {
-            return Err(KernelStatus::OperationDenied);
+        self.prepare_provider_closing(endpoint, provider)
+            .map(|_| ())
+    }
+
+    pub(crate) fn preflight_begin_provider_death(
+        &self,
+        provider: ObjectRef,
+    ) -> Result<PreparedProviderClosingBatch<ENDPOINTS>, KernelStatus> {
+        let mut output =
+            core::mem::MaybeUninit::<PreparedProviderClosingBatch<ENDPOINTS>>::uninit();
+        unsafe {
+            self.preflight_begin_provider_death_into(provider, output.as_mut_ptr())?;
+            Ok(output.assume_init())
         }
-        if matches!(live.state, EndpointState::Closing | EndpointState::Dead) {
-            return Err(KernelStatus::AlreadyCompleted);
+    }
+
+    /// Direct-output provider-set preflight for the formal D90 scratch.  The endpoint array is
+    /// initialized in its destination and filled one canonical slot at a time.
+    pub(crate) unsafe fn preflight_begin_provider_death_into(
+        &self,
+        provider: ObjectRef,
+        output: *mut PreparedProviderClosingBatch<ENDPOINTS>,
+    ) -> Result<(), KernelStatus> {
+        validate_ref(provider, HandleType::Process)?;
+        core::ptr::addr_of_mut!((*output).items).write([None; ENDPOINTS]);
+        let mut newly_closing_count = 0;
+        let mut matched_endpoint_count = 0;
+        let mut saw_open = false;
+        let mut saw_terminal = false;
+
+        for (slot, state) in self.arena.slots.iter().enumerate() {
+            let EndpointSlot::Live(live) = state else {
+                continue;
+            };
+            if live.provider != provider {
+                continue;
+            }
+            matched_endpoint_count += 1;
+            match live.state {
+                EndpointState::Closing | EndpointState::Dead => {
+                    if live.source_live {
+                        return Err(KernelStatus::WrongState);
+                    }
+                    self.waits
+                        .preflight_observe_source_destroyed(live.wait_source)?;
+                    saw_terminal = true;
+                }
+                EndpointState::Unpublished | EndpointState::Published { .. } => {
+                    if !live.source_live {
+                        return Err(KernelStatus::WrongState);
+                    }
+                    saw_open = true;
+                    let endpoint =
+                        ObjectRef::new(HandleType::Endpoint, slot as u32, live.generation)
+                            .expect("live endpoint slot must reconstruct its exact ObjectRef");
+                    let prepared = self.prepare_provider_closing(endpoint, provider)?;
+                    if newly_closing_count >= ENDPOINTS {
+                        return Err(KernelStatus::ResourceExhausted);
+                    }
+                    core::ptr::addr_of_mut!((*output).items[newly_closing_count])
+                        .write(Some(prepared));
+                    newly_closing_count += 1;
+                }
+            }
         }
-        if live.state == EndpointState::Unpublished && live.references == u32::MAX {
-            return Err(KernelStatus::ResourceExhausted);
+
+        if saw_open && saw_terminal {
+            return Err(KernelStatus::WrongState);
         }
-        self.waits.preflight_destroy_source(live.wait_source)
+
+        let disposition = if matched_endpoint_count == 0 {
+            ProviderClosingBatchDisposition::NoEndpoints
+        } else if saw_open {
+            ProviderClosingBatchDisposition::Fresh
+        } else {
+            ProviderClosingBatchDisposition::AlreadyClosing
+        };
+
+        core::ptr::addr_of_mut!((*output).provider).write(provider);
+        core::ptr::addr_of_mut!((*output).disposition).write(disposition);
+        core::ptr::addr_of_mut!((*output).matched_endpoint_count).write(matched_endpoint_count);
+        core::ptr::addr_of_mut!((*output).newly_closing_count).write(newly_closing_count);
+        Ok(())
+    }
+
+    /// Re-run the complete provider-set observation immediately before an outer D90 composite
+    /// performs its first mutation.  This is intentionally narrower than a second commit API:
+    /// it proves that every Fresh item still names the same endpoint epoch/reference shape, or
+    /// that every AlreadyClosing item still retains an exactly destroyed WaitSource.  A changed
+    /// provider set is rejected rather than being silently omitted from the prepared batch.
+    pub(crate) fn revalidate_begin_provider_death(
+        &self,
+        prepared: &PreparedProviderClosingBatch<ENDPOINTS>,
+    ) -> Result<(), KernelStatus> {
+        validate_ref(prepared.provider, HandleType::Process)?;
+        if prepared.newly_closing_count > ENDPOINTS
+            || prepared.matched_endpoint_count < prepared.newly_closing_count
+            || !prepared.items[..prepared.newly_closing_count]
+                .iter()
+                .all(Option::is_some)
+            || !prepared.items[prepared.newly_closing_count..]
+                .iter()
+                .all(Option::is_none)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mut matched_endpoint_count = 0;
+        let mut newly_closing_count = 0;
+        let mut saw_open = false;
+        let mut saw_terminal = false;
+        for (slot, state) in self.arena.slots.iter().enumerate() {
+            let EndpointSlot::Live(live) = state else {
+                continue;
+            };
+            if live.provider != prepared.provider {
+                continue;
+            }
+            matched_endpoint_count += 1;
+            match live.state {
+                EndpointState::Closing | EndpointState::Dead => {
+                    if live.source_live {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    self.waits
+                        .preflight_observe_source_destroyed(live.wait_source)?;
+                    saw_terminal = true;
+                }
+                EndpointState::Unpublished | EndpointState::Published { .. } => {
+                    if !live.source_live {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    saw_open = true;
+                    let endpoint =
+                        ObjectRef::new(HandleType::Endpoint, slot as u32, live.generation)
+                            .ok_or(KernelStatus::StalePermit)?;
+                    let current = self.prepare_provider_closing(endpoint, prepared.provider)?;
+                    if newly_closing_count >= prepared.newly_closing_count
+                        || prepared.items[newly_closing_count] != Some(current)
+                    {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    newly_closing_count += 1;
+                }
+            }
+        }
+        if matched_endpoint_count != prepared.matched_endpoint_count
+            || newly_closing_count != prepared.newly_closing_count
+            || (if matched_endpoint_count == 0 {
+                prepared.disposition != ProviderClosingBatchDisposition::NoEndpoints
+            } else if saw_open {
+                saw_terminal || prepared.disposition != ProviderClosingBatchDisposition::Fresh
+            } else {
+                prepared.disposition != ProviderClosingBatchDisposition::AlreadyClosing
+            })
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn commit_begin_provider_death_state_only(
+        &mut self,
+        prepared: PreparedProviderClosingBatch<ENDPOINTS>,
+    ) {
+        for item in prepared.items() {
+            self.assert_provider_closing_matches(item);
+        }
+        for item in prepared.into_items() {
+            self.commit_provider_closing_state_only_unchecked(item);
+        }
+    }
+
+    /// In-place provider-closing commit used by the formal terminal continuation. Each endpoint
+    /// proof is consumed from its `Option` slot individually; the batch aggregate never crosses
+    /// the post-switch call boundary by value.
+    pub(crate) fn commit_begin_provider_death_state_only_in_place(
+        &mut self,
+        prepared: &mut PreparedProviderClosingBatch<ENDPOINTS>,
+    ) {
+        for item in prepared.items() {
+            self.assert_provider_closing_matches(item);
+        }
+        for item in prepared.items[..prepared.newly_closing_count]
+            .iter_mut()
+            .map(|item| item.take().expect("prepared provider prefix must be dense"))
+        {
+            self.commit_provider_closing_state_only_unchecked(item);
+        }
     }
 
     /// First monotonic provider-death half. It closes route/receive publication and destroys the
@@ -1022,26 +1565,13 @@ impl<
         endpoint: ObjectRef,
         provider: ObjectRef,
     ) -> Result<WakeBatch<THREADS>, KernelStatus> {
-        self.preflight_provider_died(endpoint, provider)?;
-        let live = *self.locate(endpoint)?;
-        let wakes = self.waits.destroy_source(live.wait_source)?;
-        let mut closing = live;
-        closing.source_live = false;
-        closing.endpoint_epoch = closing.endpoint_epoch.saturating_add(1);
-        let was_published = matches!(closing.state, EndpointState::Published { .. });
-        closing.state = EndpointState::Closing;
-        if !was_published {
-            // Published endpoints convert their existing publication reference into this
-            // death-journal reference without changing the count. An unpublished endpoint must
-            // acquire the same internal lifetime explicitly. Either way Closing cannot vanish
-            // while queued Invocation references still need deterministic release.
-            closing.references = closing
-                .references
-                .checked_add(1)
-                .expect("provider-death preflight fixed closing-reference capacity");
-        }
-        self.arena.slots[endpoint.slot as usize] = EndpointSlot::Live(closing);
-        Ok(wakes)
+        let prepared = self.prepare_provider_closing(endpoint, provider)?;
+        let wait_preview = self
+            .waits
+            .preflight_wait_event_batch::<1>(&[prepared.destroy_event()])?;
+        self.assert_provider_closing_matches(&prepared);
+        self.commit_provider_closing_state_only_unchecked(prepared);
+        Ok(self.waits.commit_wait_event_batch(wait_preview))
     }
 
     pub(crate) fn provider_closing_endpoints(
@@ -1145,6 +1675,76 @@ impl<
             EndpointState::Unpublished => Err(KernelStatus::OperationDenied),
             EndpointState::Closing | EndpointState::Dead => Err(KernelStatus::ProviderDead),
         }
+    }
+
+    fn prepare_provider_closing(
+        &self,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+    ) -> Result<PreparedProviderClosing, KernelStatus> {
+        let live = self.locate(endpoint)?;
+        if live.provider != provider {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if matches!(live.state, EndpointState::Closing | EndpointState::Dead) {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        if !live.source_live {
+            return Err(KernelStatus::WrongState);
+        }
+        let endpoint_epoch_after = live
+            .endpoint_epoch
+            .checked_add(1)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+        let references_after = match live.state {
+            EndpointState::Published { .. } => live.references,
+            EndpointState::Unpublished => live
+                .references
+                .checked_add(1)
+                .ok_or(KernelStatus::ResourceExhausted)?,
+            EndpointState::Closing | EndpointState::Dead => unreachable!(),
+        };
+        self.waits.preflight_destroy_source(live.wait_source)?;
+        Ok(PreparedProviderClosing {
+            endpoint,
+            provider,
+            state_before: live.state,
+            wait_source: live.wait_source,
+            endpoint_epoch_before: live.endpoint_epoch,
+            endpoint_epoch_after,
+            source_live_before: live.source_live,
+            references_before: live.references,
+            references_after,
+        })
+    }
+
+    fn assert_provider_closing_matches(&self, prepared: &PreparedProviderClosing) {
+        assert_eq!(prepared.endpoint.kind, HandleType::Endpoint);
+        let slot = prepared.endpoint.slot as usize;
+        assert!(slot < ENDPOINTS);
+        let EndpointSlot::Live(live) = self.arena.slots[slot] else {
+            panic!("provider-closing preflight fixed one live Endpoint slot")
+        };
+        assert_eq!(live.generation, prepared.endpoint.generation);
+        assert_eq!(live.provider, prepared.provider);
+        assert_eq!(live.state, prepared.state_before);
+        assert_eq!(live.wait_source, prepared.wait_source);
+        assert_eq!(live.endpoint_epoch, prepared.endpoint_epoch_before);
+        assert_eq!(live.source_live, prepared.source_live_before);
+        assert_eq!(live.references, prepared.references_before);
+    }
+
+    fn commit_provider_closing_state_only_unchecked(&mut self, prepared: PreparedProviderClosing) {
+        let slot = prepared.endpoint.slot as usize;
+        let EndpointSlot::Live(live) = self.arena.slots[slot] else {
+            unreachable!("the complete provider-closing batch was asserted before its first write")
+        };
+        let mut closing = live;
+        closing.state = EndpointState::Closing;
+        closing.endpoint_epoch = prepared.endpoint_epoch_after;
+        closing.source_live = false;
+        closing.references = prepared.references_after;
+        self.arena.slots[slot] = EndpointSlot::Live(closing);
     }
 
     fn destroy_zero_ref(&mut self, slot: usize) -> Result<(), KernelStatus> {
@@ -1313,6 +1913,7 @@ mod tests {
                 per_origin_outstanding_limit: 1,
                 per_origin_budget_limit: InvocationBudgetSet::new(1, 0, 0, 0),
                 maximum_delegation_depth: 0,
+                bulk_terminal_disposition: crate::invocation::BulkTerminalDisposition::NoBulk,
             },
         );
         let seal = policies
@@ -1376,14 +1977,15 @@ mod tests {
         );
 
         let invocation = object(HandleType::Invocation, 9);
-        assert_eq!(
-            authority
-                .enqueue_bound_invocation(endpoint, invocation)
-                .unwrap()
-                .wakes
-                .as_slice(),
-            &[wait]
-        );
+        let source_before = authority.waits.source_snapshot(source).unwrap();
+        let prepared = authority
+            .preflight_enqueue_bound_invocation_with_readiness(endpoint, invocation)
+            .unwrap();
+        assert_eq!(prepared.wakes().as_slice(), &[wait]);
+        assert_eq!(authority.queue_len(endpoint), Ok(0));
+        assert_eq!(authority.waits.source_snapshot(source), Ok(source_before));
+        let enqueued = authority.commit_enqueue_bound_invocation_with_readiness(prepared);
+        assert_eq!(enqueued.wakes.as_slice(), &[wait]);
         assert_eq!(authority.queue_len(endpoint), Ok(1));
         let received = authority.receive(endpoint, provider, 1).unwrap();
         assert_eq!(received.invocation, invocation);
@@ -1392,7 +1994,106 @@ mod tests {
     }
 
     #[test]
-    fn forged_provider_or_epoch_cannot_receive_or_publish() {
+    fn enqueue_readiness_preview_rejects_registering_without_mutation() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let thread = ThreadKey::new(0, 1).unwrap();
+        waits.bind_thread(thread).unwrap();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
+        authority
+            .publish_fixture(endpoint, provider, publication())
+            .unwrap();
+        let source = authority.locate(endpoint).unwrap().wait_source;
+        let WaitStart::Prepared(wait) = authority
+            .waits
+            .prepare_wait(
+                thread,
+                &[WaitSpec {
+                    source,
+                    interests: ENDPOINT_REQUEST_AVAILABLE,
+                    observed_sequence: 0,
+                    user_key: 9,
+                }],
+                security::Deadline::new(100, 1),
+                security::Deadline::new(1, 1),
+            )
+            .unwrap()
+        else {
+            panic!("empty endpoint must register")
+        };
+        let source_before = authority.waits.source_snapshot(source).unwrap();
+        assert!(matches!(
+            authority.preflight_enqueue_bound_invocation_with_readiness(
+                endpoint,
+                object(HandleType::Invocation, 9),
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert_eq!(authority.queue_len(endpoint), Ok(0));
+        assert_eq!(authority.waits.source_snapshot(source), Ok(source_before));
+        assert_eq!(authority.waits.registration_count(), 1);
+        assert_eq!(
+            authority
+                .waits
+                .cancel_wait(wait, crate::wait::CancelCause::Cancelled),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn unpublished_reference_preflight_rejects_an_endpoint_with_an_active_waiter() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let thread = ThreadKey::new(0, 1).unwrap();
+        waits.bind_thread(thread).unwrap();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
+        let source = authority.locate(endpoint).unwrap().wait_source;
+        let WaitStart::Prepared(wait) = authority
+            .waits
+            .prepare_wait(
+                thread,
+                &[WaitSpec {
+                    source,
+                    interests: ENDPOINT_REQUEST_AVAILABLE,
+                    observed_sequence: 0,
+                    user_key: 77,
+                }],
+                security::Deadline::new(100, 1),
+                security::Deadline::new(1, 1),
+            )
+            .unwrap()
+        else {
+            panic!("empty unpublished endpoint must register")
+        };
+        let snapshot_before = authority.waits.source_snapshot(source).unwrap();
+
+        assert_eq!(
+            authority.preflight_unpublished_reference_set(endpoint, provider, 1),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(authority.waits.source_snapshot(source), Ok(snapshot_before));
+        assert_eq!(authority.waits.registration_count(), 1);
+
+        assert_eq!(
+            authority
+                .waits
+                .cancel_wait(wait, crate::wait::CancelCause::Cancelled),
+            Ok(false)
+        );
+        assert_eq!(authority.waits.registration_count(), 0);
+        assert_eq!(
+            authority.preflight_unpublished_reference_set(endpoint, provider, 1),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn bounded_receive_prefix_rejects_wrong_provider_epoch_generation_and_capacity_without_mutation(
+    ) {
         let mut arena = Arena::new();
         let mut waits = Core::new();
         let provider = object(HandleType::Process, 1);
@@ -1411,6 +2112,34 @@ mod tests {
         authority
             .enqueue_bound_invocation(endpoint, invocation)
             .unwrap();
+        let source = authority
+            .resolve_wait_source(
+                endpoint,
+                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                ENDPOINT_REQUEST_AVAILABLE,
+            )
+            .unwrap();
+        let source_before = authority.waits.source_snapshot(source).unwrap();
+        assert!(matches!(
+            authority.preflight_receive_prefix::<2>(endpoint, attacker, 1),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert!(matches!(
+            authority.preflight_receive_prefix::<2>(endpoint, provider, 2),
+            Err(KernelStatus::OperationDenied)
+        ));
+        let replacement_generation =
+            ObjectRef::new(HandleType::Endpoint, endpoint.slot, endpoint.generation + 1).unwrap();
+        assert!(matches!(
+            authority.preflight_receive_prefix::<2>(replacement_generation, provider, 1),
+            Err(KernelStatus::StaleHandle)
+        ));
+        assert!(matches!(
+            authority.preflight_receive_prefix::<1>(endpoint, provider, 1),
+            Err(KernelStatus::ResourceExhausted)
+        ));
+        assert_eq!(authority.waits.source_snapshot(source), Ok(source_before));
+        assert_eq!(authority.queue_len(endpoint), Ok(1));
         assert_eq!(
             authority.receive(endpoint, attacker, 1),
             Err(KernelStatus::OperationDenied)
@@ -1601,6 +2330,327 @@ mod tests {
             authority.waits.take_result(death_wait).unwrap().status,
             KernelStatus::ProviderDead
         );
+    }
+
+    #[test]
+    fn provider_closing_batch_state_only_commit_preserves_fifo_and_wait_source_until_wait_commit() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let first = object(HandleType::Invocation, 1);
+        let second = object(HandleType::Invocation, 2);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
+        authority
+            .publish_fixture(endpoint, provider, publication())
+            .unwrap();
+        authority.enqueue_bound_invocation(endpoint, first).unwrap();
+        authority
+            .enqueue_bound_invocation(endpoint, second)
+            .unwrap();
+        let source = authority
+            .resolve_wait_source(
+                endpoint,
+                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                ENDPOINT_REQUEST_AVAILABLE,
+            )
+            .unwrap();
+        let source_before = authority.waits.source_snapshot(source).unwrap();
+        let live_before = *authority.locate(endpoint).unwrap();
+
+        let prepared = authority.preflight_begin_provider_death(provider).unwrap();
+        assert_eq!(prepared.provider(), provider);
+        assert_eq!(
+            prepared.disposition(),
+            ProviderClosingBatchDisposition::Fresh
+        );
+        assert_eq!(prepared.matched_endpoint_count(), 1);
+        assert_eq!(prepared.newly_closing_count(), 1);
+        {
+            let mut destroy_events = prepared.destroy_events();
+            assert_eq!(
+                destroy_events.next(),
+                Some(WaitEvent::DestroySource { source })
+            );
+            assert_eq!(destroy_events.next(), None);
+        }
+        assert_eq!(authority.revalidate_begin_provider_death(&prepared), Ok(()));
+        let slot = endpoint.slot as usize;
+        let EndpointSlot::Live(mut drifted) = authority.arena.slots[slot] else {
+            panic!("prepared endpoint must remain live")
+        };
+        drifted.endpoint_epoch += 1;
+        authority.arena.slots[slot] = EndpointSlot::Live(drifted);
+        assert_eq!(
+            authority.revalidate_begin_provider_death(&prepared),
+            Err(KernelStatus::StalePermit)
+        );
+        drifted.endpoint_epoch -= 1;
+        authority.arena.slots[slot] = EndpointSlot::Live(drifted);
+        assert_eq!(authority.revalidate_begin_provider_death(&prepared), Ok(()));
+
+        authority.commit_begin_provider_death_state_only(prepared);
+        let live_after = *authority.locate(endpoint).unwrap();
+        assert_eq!(authority.waits.source_snapshot(source), Ok(source_before));
+        assert_eq!(live_after.state, EndpointState::Closing);
+        assert_eq!(live_after.endpoint_epoch, live_before.endpoint_epoch + 1);
+        assert!(!live_after.source_live);
+        assert_eq!(live_after.references, live_before.references);
+        assert_eq!(live_after.queue_head, live_before.queue_head);
+        assert_eq!(live_after.queue_len, live_before.queue_len);
+        assert_eq!(live_after.queue_capacity, live_before.queue_capacity);
+        assert_eq!(live_after.queue, live_before.queue);
+
+        assert!(matches!(
+            authority.preflight_begin_provider_death(provider),
+            Err(KernelStatus::WrongState)
+        ));
+        assert_eq!(authority.waits.source_snapshot(source), Ok(source_before));
+        let rejected = *authority.locate(endpoint).unwrap();
+        assert_eq!(rejected.generation, live_after.generation);
+        assert_eq!(rejected.provider, live_after.provider);
+        assert_eq!(rejected.endpoint_epoch, live_after.endpoint_epoch);
+        assert_eq!(rejected.revocation, live_after.revocation);
+        assert_eq!(rejected.wait_source, live_after.wait_source);
+        assert_eq!(rejected.source_live, live_after.source_live);
+        assert_eq!(rejected.references, live_after.references);
+        assert_eq!(rejected.queue_capacity, live_after.queue_capacity);
+        assert_eq!(rejected.state, live_after.state);
+        assert_eq!(rejected.queue, live_after.queue);
+        assert_eq!(rejected.queue_head, live_after.queue_head);
+        assert_eq!(rejected.queue_len, live_after.queue_len);
+
+        assert!(authority
+            .waits
+            .destroy_source(source)
+            .unwrap()
+            .as_slice()
+            .is_empty());
+        let replay = authority.preflight_begin_provider_death(provider).unwrap();
+        assert_eq!(
+            replay.disposition(),
+            ProviderClosingBatchDisposition::AlreadyClosing
+        );
+        assert_eq!(replay.matched_endpoint_count(), 1);
+        assert_eq!(replay.newly_closing_count(), 0);
+        assert!(replay.destroy_events().next().is_none());
+    }
+
+    #[test]
+    fn provider_closing_batch_revalidation_checks_every_item_before_any_write() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let first = authority.create_unpublished(provider, 2).unwrap();
+        let second = authority.create_unpublished(provider, 2).unwrap();
+        authority
+            .publish_fixture(first, provider, publication())
+            .unwrap();
+        authority
+            .publish_fixture(second, provider, publication())
+            .unwrap();
+        let first_before = *authority.locate(first).unwrap();
+        let prepared = authority.preflight_begin_provider_death(provider).unwrap();
+
+        let second_slot = second.slot as usize;
+        let EndpointSlot::Live(mut drifted) = authority.arena.slots[second_slot] else {
+            panic!("prepared endpoint must remain live")
+        };
+        drifted.endpoint_epoch += 1;
+        authority.arena.slots[second_slot] = EndpointSlot::Live(drifted);
+        assert_eq!(
+            authority.revalidate_begin_provider_death(&prepared),
+            Err(KernelStatus::StalePermit)
+        );
+        let first_after = *authority.locate(first).unwrap();
+        assert_eq!(first_after.generation, first_before.generation);
+        assert_eq!(first_after.provider, first_before.provider);
+        assert_eq!(first_after.state, first_before.state);
+        assert_eq!(first_after.wait_source, first_before.wait_source);
+        assert_eq!(first_after.endpoint_epoch, first_before.endpoint_epoch);
+        assert_eq!(first_after.source_live, first_before.source_live);
+        assert_eq!(first_after.references, first_before.references);
+        assert_eq!(first_after.queue_head, first_before.queue_head);
+        assert_eq!(first_after.queue_len, first_before.queue_len);
+        assert_eq!(first_after.queue, first_before.queue);
+    }
+
+    #[test]
+    fn provider_closing_batch_adds_unpublished_reference_and_rejects_epoch_max() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
+        let source = authority.locate(endpoint).unwrap().wait_source;
+        let source_before = authority.waits.source_snapshot(source).unwrap();
+        let references_before = authority.locate(endpoint).unwrap().references;
+
+        let prepared = authority.preflight_begin_provider_death(provider).unwrap();
+        authority.commit_begin_provider_death_state_only(prepared);
+        let live = *authority.locate(endpoint).unwrap();
+        assert_eq!(authority.waits.source_snapshot(source), Ok(source_before));
+        assert_eq!(live.state, EndpointState::Closing);
+        assert_eq!(live.references, references_before + 1);
+        assert_eq!(live.endpoint_epoch, 2);
+
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
+        let source = authority.locate(endpoint).unwrap().wait_source;
+        let source_before = authority.waits.source_snapshot(source).unwrap();
+        let slot = endpoint.slot as usize;
+        let EndpointSlot::Live(mut live) = authority.arena.slots[slot] else {
+            panic!("new endpoint must be live")
+        };
+        live.endpoint_epoch = u64::MAX;
+        authority.arena.slots[slot] = EndpointSlot::Live(live);
+        assert!(matches!(
+            authority.preflight_begin_provider_death(provider),
+            Err(KernelStatus::ResourceExhausted)
+        ));
+        let live = *authority.locate(endpoint).unwrap();
+        assert_eq!(authority.waits.source_snapshot(source), Ok(source_before));
+        assert_eq!(live.state, EndpointState::Unpublished);
+        assert_eq!(live.endpoint_epoch, u64::MAX);
+        assert!(live.source_live);
+    }
+
+    #[test]
+    fn provider_closing_batch_rejects_mixed_open_and_terminal_then_replays_all_terminal() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let first = authority.create_unpublished(provider, 2).unwrap();
+        let second = authority.create_unpublished(provider, 2).unwrap();
+        authority
+            .publish_fixture(first, provider, publication())
+            .unwrap();
+        authority
+            .publish_fixture(second, provider, publication())
+            .unwrap();
+        let second_source = authority
+            .resolve_wait_source(
+                second,
+                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                ENDPOINT_REQUEST_AVAILABLE,
+            )
+            .unwrap();
+        let second_before = authority.waits.source_snapshot(second_source).unwrap();
+
+        authority.begin_provider_death(first, provider).unwrap();
+        let _ = authority.finish_provider_death(first, provider).unwrap();
+        assert!(matches!(
+            authority.preflight_begin_provider_death(provider),
+            Err(KernelStatus::WrongState)
+        ));
+        assert_eq!(
+            authority.waits.source_snapshot(second_source),
+            Ok(second_before)
+        );
+        assert_eq!(authority.endpoint_epoch(second), Ok(1));
+        assert!(authority.route(second).is_ok());
+
+        authority.begin_provider_death(second, provider).unwrap();
+        let replay = authority.preflight_begin_provider_death(provider).unwrap();
+        assert_eq!(
+            replay.disposition(),
+            ProviderClosingBatchDisposition::AlreadyClosing
+        );
+        assert_eq!(replay.matched_endpoint_count(), 2);
+        assert_eq!(replay.provider(), provider);
+        assert_eq!(replay.newly_closing_count(), 0);
+        assert!(replay.destroy_events().next().is_none());
+    }
+
+    #[test]
+    fn provider_closing_batch_distinguishes_no_endpoints_from_already_closing() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let empty = authority.preflight_begin_provider_death(provider).unwrap();
+        assert_eq!(
+            empty.disposition(),
+            ProviderClosingBatchDisposition::NoEndpoints
+        );
+        assert_eq!(empty.matched_endpoint_count(), 0);
+        assert_eq!(empty.newly_closing_count(), 0);
+        assert!(empty.destroy_events().next().is_none());
+
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
+        authority
+            .publish_fixture(endpoint, provider, publication())
+            .unwrap();
+        authority.begin_provider_death(endpoint, provider).unwrap();
+        let closing = authority.preflight_begin_provider_death(provider).unwrap();
+        assert_eq!(
+            closing.disposition(),
+            ProviderClosingBatchDisposition::AlreadyClosing
+        );
+        assert_eq!(closing.matched_endpoint_count(), 1);
+        assert_eq!(closing.newly_closing_count(), 0);
+        assert!(closing.destroy_events().next().is_none());
+        assert_eq!(authority.revalidate_begin_provider_death(&closing), Ok(()));
+
+        let slot = endpoint.slot as usize;
+        let EndpointSlot::Live(mut live) = authority.arena.slots[slot] else {
+            panic!("closing endpoint must remain live")
+        };
+        live.wait_source.generation = 0;
+        authority.arena.slots[slot] = EndpointSlot::Live(live);
+        assert!(matches!(
+            authority.preflight_begin_provider_death(provider),
+            Err(KernelStatus::InvalidHandle)
+        ));
+        assert_eq!(
+            authority.revalidate_begin_provider_death(&closing),
+            Err(KernelStatus::InvalidHandle)
+        );
+        let EndpointSlot::Live(found) = authority.arena.slots[slot] else {
+            panic!("malformed replay preflight must not mutate the endpoint")
+        };
+        assert_eq!(found.state, EndpointState::Closing);
+        assert_eq!(found.wait_source.generation, 0);
+    }
+
+    #[test]
+    fn provider_closing_preflight_rejects_wrong_provider_and_stale_endpoint_without_mutation() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let attacker = object(HandleType::Process, 2);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
+        authority
+            .publish_fixture(endpoint, provider, publication())
+            .unwrap();
+        let source = authority
+            .resolve_wait_source(
+                endpoint,
+                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                ENDPOINT_REQUEST_AVAILABLE,
+            )
+            .unwrap();
+        let source_before = authority.waits.source_snapshot(source).unwrap();
+        let epoch_before = authority.endpoint_epoch(endpoint).unwrap();
+        let replacement =
+            ObjectRef::new(HandleType::Endpoint, endpoint.slot, endpoint.generation + 1).unwrap();
+
+        assert_eq!(
+            authority.preflight_provider_died(endpoint, attacker),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            authority.preflight_provider_died(replacement, provider),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(authority.waits.source_snapshot(source), Ok(source_before));
+        assert_eq!(authority.endpoint_epoch(endpoint), Ok(epoch_before));
+        assert!(authority.route(endpoint).is_ok());
     }
 
     #[test]
@@ -1942,5 +2992,215 @@ mod tests {
             ),
             Err(KernelStatus::InvalidHandle)
         );
+    }
+
+    #[test]
+    fn consumed_publication_permit_abort_is_already_completed_without_endpoint_mutation() {
+        use crate::lifecycle::PermitIssuer;
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let provider = start_live(&mut life, 41);
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let mut permits = Permits::new();
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
+        let publication = bound_publication(41);
+        let issuer = PermitIssuer::Assembler {
+            assembly: crate::lifecycle::AssemblyRevision::new(60).unwrap(),
+        };
+        let (policies, policy_set) =
+            policy_for(BootGenerationId::new(91).unwrap(), issuer, publication, 1);
+        let permit = permits
+            .seal(
+                &life,
+                &policies,
+                issuer,
+                provider,
+                endpoint,
+                publication,
+                policy_set,
+                TrampolineId::new(1).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            authority.publish_with_permit(&mut permits, &life, permit, endpoint, provider),
+            Ok(1)
+        );
+
+        let route_before = authority.route(endpoint).unwrap();
+        let epoch_before = authority.endpoint_epoch(endpoint).unwrap();
+        let revocation_before = authority.current_revocation(endpoint).unwrap();
+        let wait_source_before = authority
+            .resolve_wait_source(
+                endpoint,
+                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                ENDPOINT_REQUEST_AVAILABLE,
+            )
+            .unwrap();
+
+        assert_eq!(
+            permits.preflight_abort_prepared(permit, endpoint, provider),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        assert_eq!(authority.route(endpoint), Ok(route_before));
+        assert_eq!(authority.endpoint_epoch(endpoint), Ok(epoch_before));
+        assert_eq!(
+            authority.current_revocation(endpoint),
+            Ok(revocation_before)
+        );
+        assert_eq!(
+            authority.resolve_wait_source(
+                endpoint,
+                Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                ENDPOINT_REQUEST_AVAILABLE,
+            ),
+            Ok(wait_source_before)
+        );
+    }
+
+    #[test]
+    fn mixed_publication_permit_preflight_rejects_without_aborting_prepared_prefix() {
+        use crate::lifecycle::PermitIssuer;
+
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let provider = start_live(&mut life, 43);
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let mut permits = Permits::new();
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let prepared_endpoint = authority.create_unpublished(provider, 2).unwrap();
+        let published_endpoint = authority.create_unpublished(provider, 2).unwrap();
+        let publication = bound_publication(43);
+        let issuer = PermitIssuer::Assembler {
+            assembly: crate::lifecycle::AssemblyRevision::new(60).unwrap(),
+        };
+        let (prepared_policies, prepared_policy_set) =
+            policy_for(BootGenerationId::new(91).unwrap(), issuer, publication, 1);
+        let (published_policies, published_policy_set) =
+            policy_for(BootGenerationId::new(91).unwrap(), issuer, publication, 2);
+        let prepared = permits
+            .seal(
+                &life,
+                &prepared_policies,
+                issuer,
+                provider,
+                prepared_endpoint,
+                publication,
+                prepared_policy_set,
+                TrampolineId::new(1).unwrap(),
+            )
+            .unwrap();
+        let consumed = permits
+            .seal(
+                &life,
+                &published_policies,
+                issuer,
+                provider,
+                published_endpoint,
+                publication,
+                published_policy_set,
+                TrampolineId::new(1).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            authority.publish_with_permit(
+                &mut permits,
+                &life,
+                consumed,
+                published_endpoint,
+                provider,
+            ),
+            Ok(1)
+        );
+
+        // A whole-generation rollback must preflight every exact permit before committing any
+        // abort. `Consumed` means publication won, not that an abort already completed; the
+        // still-Prepared sibling remains untouched when this later preflight rejects the batch.
+        let prepared_generation = permits
+            .preflight_abort_prepared(prepared, prepared_endpoint, provider)
+            .unwrap();
+        assert_eq!(
+            permits.preflight_abort_prepared(consumed, published_endpoint, provider),
+            Err(KernelStatus::AlreadyCompleted)
+        );
+        assert_eq!(
+            permits.preflight_abort_prepared(prepared, prepared_endpoint, provider),
+            Ok(prepared_generation)
+        );
+        assert_eq!(
+            authority.publication(prepared_endpoint),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(authority.publication(published_endpoint), Ok(publication));
+
+        // A later independently admitted abort advances exactly this Prepared permit once; its
+        // old id cannot become an ABA alias for the published sibling or a replacement.
+        permits.commit_abort_prepared(prepared, prepared_generation);
+        assert_eq!(
+            permits.preflight_abort_prepared(prepared, prepared_endpoint, provider),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(authority.publication(published_endpoint), Ok(publication));
+    }
+
+    #[test]
+    fn aborted_publication_permit_cannot_cross_generation_into_replacement() {
+        use crate::lifecycle::PermitIssuer;
+        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+        let provider = start_live(&mut life, 42);
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let mut permits = Permits::new();
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
+        let publication = bound_publication(42);
+        let issuer = PermitIssuer::Assembler {
+            assembly: crate::lifecycle::AssemblyRevision::new(60).unwrap(),
+        };
+        let (policies, policy_set) =
+            policy_for(BootGenerationId::new(91).unwrap(), issuer, publication, 1);
+        let old_permit = permits
+            .seal(
+                &life,
+                &policies,
+                issuer,
+                provider,
+                endpoint,
+                publication,
+                policy_set,
+                TrampolineId::new(1).unwrap(),
+            )
+            .unwrap();
+        permits
+            .abort_prepared(old_permit, endpoint, provider)
+            .unwrap();
+        let replacement = permits
+            .seal(
+                &life,
+                &policies,
+                issuer,
+                provider,
+                endpoint,
+                publication,
+                policy_set,
+                TrampolineId::new(1).unwrap(),
+            )
+            .unwrap();
+        assert_ne!(replacement, old_permit);
+
+        assert_eq!(
+            permits.abort_prepared(old_permit, endpoint, provider),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            authority.publish_with_permit(&mut permits, &life, old_permit, endpoint, provider,),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            authority.publish_with_permit(&mut permits, &life, replacement, endpoint, provider,),
+            Ok(1)
+        );
+        assert_eq!(authority.route(endpoint).unwrap().provider, provider);
+        assert_eq!(authority.endpoint_epoch(endpoint), Ok(1));
     }
 }

@@ -37,6 +37,12 @@ const PTE_D: u64 = 1 << 7;
 const STACK_PADDING_MIN: u64 = 16;
 const STACK_PADDING_MAX: u64 = 256;
 const TABLE_DIGEST_DOMAIN: &[u8] = b"ScriptOS SoSBootstrapVsRoot v1\0";
+const SUPERVISOR_BRANCH_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootstrapSupervisorBranch v1\0";
+const SUPERVISOR_L2_SLOT: usize = 1;
+const SV39_PPN_MASK: u64 = ((1u64 << 44) - 1) << 10;
+const FORMAL_RELA_BYTES: u64 = 24;
+const FORMAL_RELA_MAX_ENTRIES: u64 = 4096;
+const R_RISCV_RELATIVE: u64 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FormalBootstrapError {
@@ -110,11 +116,12 @@ impl BootstrapMappingRange {
 }
 
 /// Fully validated, still authority-free input for the one-shot page-table commit.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub struct PreparedFormalBootstrap<'source> {
     authenticated: AuthenticatedBootBundle<'source>,
     kernel_binding_digest: [u8; 32],
     group_bases: [u64; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize],
+    decision_vhart: u8,
     ranges: [Option<BootstrapMappingRange>; MAX_BOOTSTRAP_RANGES],
     range_count: usize,
     page_table_base: u64,
@@ -123,61 +130,580 @@ pub struct PreparedFormalBootstrap<'source> {
 }
 
 /// Non-authoritative execution fact for the root just built in HiveBase-owned backing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct BootstrapVsRootReceipt {
     root_gpa: u64,
     vsatp: u64,
     used_table_pages: u32,
     arena_bytes: u64,
     table_digest: [u8; 32],
+    kernel_binding_digest: [u8; 32],
+    group_bases: [u64; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize],
+    decision_vhart: u8,
+    supervisor_branch: BootstrapSupervisorBranchSeal,
+}
+
+/// One kernel-incarnation-only view of the bootstrap root's fixed supervisor subtree.
+///
+/// This is neither a Handle nor an owner of the table arena.  The arena remains bootstrap
+/// backing for the whole kernel incarnation; a VM root may only copy the exact L2 entry after
+/// validating this sealed projection.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BootstrapSupervisorBranchSeal {
+    root_gpa: u64,
+    arena_gpa: u64,
+    arena_bytes: u64,
+    used_table_pages: u32,
+    l2_slot: u16,
+    root_entry: u64,
+    kernel_binding_digest: [u8; 32],
+    branch_digest: [u8; 32],
+}
+
+impl BootstrapSupervisorBranchSeal {
+    pub(crate) const fn l2_slot(&self) -> usize {
+        self.l2_slot as usize
+    }
+
+    pub(crate) const fn root_entry(&self) -> u64 {
+        self.root_entry
+    }
+
+    /// Prove that every page in a kernel-private range is covered by this exact external
+    /// supervisor branch with the requested permissions.  The range is deliberately checked
+    /// against the sealed arena itself; callers cannot substitute a root, slot, or backing view.
+    pub(crate) fn verify_range(
+        &self,
+        start: u64,
+        bytes: u64,
+        read: bool,
+        write: bool,
+        execute: bool,
+    ) -> bool {
+        if bytes == 0 {
+            return false;
+        }
+        let end = match start.checked_add(bytes) {
+            Some(end) if end > start => end,
+            _ => return false,
+        };
+        let canonical = |va: u64| {
+            let upper = va >> 39;
+            if (va >> 38) & 1 == 0 {
+                upper == 0
+            } else {
+                upper == (1 << 25) - 1
+            }
+        };
+        let last_byte = end - 1;
+        if !canonical(start)
+            || !canonical(last_byte)
+            || ((start >> 38) & 1) != ((last_byte >> 38) & 1)
+        {
+            return false;
+        }
+        let first = start & !(KERNEL_PAGE_BYTES - 1);
+        let last = last_byte & !(KERNEL_PAGE_BYTES - 1);
+        let words = match usize::try_from(self.arena_bytes / 8) {
+            Ok(words) if self.arena_bytes != 0 && self.arena_bytes % KERNEL_PAGE_BYTES == 0 => {
+                words
+            }
+            _ => return false,
+        };
+        if !self.verify_live() {
+            return false;
+        }
+        // SAFETY: verify_live() authenticates the kernel-owned identity-mapped arena and its
+        // bounds. This read-only walk never returns an arena address to its caller.
+        let arena = unsafe { core::slice::from_raw_parts(self.arena_gpa as *const u64, words) };
+        let expected = (if read { PTE_R } else { 0 })
+            | (if write { PTE_W } else { 0 })
+            | (if execute { PTE_X } else { 0 });
+        let mut va = first;
+        loop {
+            let l2 = ((va >> 30) & 0x1ff) as usize;
+            if l2 != self.l2_slot() {
+                return false;
+            }
+            let l1_entry = arena[l2];
+            let l1 = match branch_table_index(l1_entry, self.arena_gpa, self.used_table_pages) {
+                Some(index) => index,
+                None => return false,
+            };
+            let l1_slot = ((va >> 21) & 0x1ff) as usize;
+            let l0_entry = arena[l1 * 512 + l1_slot];
+            let l0 = match branch_table_index(l0_entry, self.arena_gpa, self.used_table_pages) {
+                Some(index) => index,
+                None => return false,
+            };
+            let pte = arena[l0 * 512 + ((va >> 12) & 0x1ff) as usize];
+            if (pte & (PTE_V | PTE_R | PTE_W | PTE_X)) != (PTE_V | expected)
+                || pte & PTE_U != 0
+                || (pte & PTE_W != 0 && pte & PTE_X != 0)
+            {
+                return false;
+            }
+            if va == last {
+                return true;
+            }
+            va = match va.checked_add(KERNEL_PAGE_BYTES) {
+                Some(next) => next,
+                None => return false,
+            };
+        }
+    }
+
+    /// Revalidate the kernel-incarnation-owned identity-mapped arena before a VM preflight.
+    pub(crate) fn verify_live(&self) -> bool {
+        let Ok(words) = usize::try_from(self.arena_bytes / 8) else {
+            return false;
+        };
+        if self.arena_bytes == 0
+            || self.arena_bytes % KERNEL_PAGE_BYTES != 0
+            || self.arena_gpa % KERNEL_PAGE_BYTES != 0
+            || self.root_gpa != self.arena_gpa
+            || words == 0
+        {
+            return false;
+        }
+        // SAFETY: only a seal created from the formal bootstrap's identity-mapped,
+        // kernel-incarnation-owned arena reaches this method.  No VU/MM API can construct a
+        // seal or choose this address; callers use this solely for fail-closed revalidation.
+        let arena = unsafe { core::slice::from_raw_parts(self.arena_gpa as *const u64, words) };
+        supervisor_branch_digest(
+            self.root_gpa,
+            self.arena_gpa,
+            self.arena_bytes,
+            self.used_table_pages,
+            self.l2_slot as usize,
+            self.root_entry,
+            self.kernel_binding_digest,
+            arena,
+        )
+        .is_some_and(|digest| digest == self.branch_digest)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_arena(arena: &[u64], used_table_pages: u32, root_entry: u64) -> Self {
+        let arena_gpa = arena.as_ptr() as u64;
+        let arena_bytes = (arena.len() * core::mem::size_of::<u64>()) as u64;
+        let kernel_binding_digest = [0x5a; 32];
+        let branch_digest = supervisor_branch_digest(
+            arena_gpa,
+            arena_gpa,
+            arena_bytes,
+            used_table_pages,
+            SUPERVISOR_L2_SLOT,
+            root_entry,
+            kernel_binding_digest,
+            arena,
+        )
+        .expect("test arena must form an exact supervisor branch");
+        Self {
+            root_gpa: arena_gpa,
+            arena_gpa,
+            arena_bytes,
+            used_table_pages,
+            l2_slot: SUPERVISOR_L2_SLOT as u16,
+            root_entry,
+            kernel_binding_digest,
+            branch_digest,
+        }
+    }
 }
 
 impl BootstrapVsRootReceipt {
-    pub const fn root_gpa(self) -> u64 {
+    pub const fn root_gpa(&self) -> u64 {
         self.root_gpa
     }
 
-    pub const fn vsatp(self) -> u64 {
+    pub const fn vsatp(&self) -> u64 {
         self.vsatp
     }
 
-    pub const fn used_table_pages(self) -> u32 {
+    pub const fn used_table_pages(&self) -> u32 {
         self.used_table_pages
     }
 
-    pub const fn arena_bytes(self) -> u64 {
+    pub const fn arena_bytes(&self) -> u64 {
         self.arena_bytes
     }
 
-    pub const fn table_digest(self) -> [u8; 32] {
+    pub const fn table_digest(&self) -> [u8; 32] {
         self.table_digest
     }
-}
 
-impl<'source> PreparedFormalBootstrap<'source> {
-    pub const fn authenticated_bundle(self) -> AuthenticatedBootBundle<'source> {
-        self.authenticated
-    }
-
-    pub const fn kernel_binding_digest(self) -> [u8; 32] {
+    pub const fn kernel_binding_digest(&self) -> [u8; 32] {
         self.kernel_binding_digest
     }
 
-    pub const fn group_bases(self) -> [u64; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize] {
+    pub const fn group_bases(&self) -> [u64; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize] {
         self.group_bases
     }
 
-    pub const fn required_table_pages(self) -> usize {
+    pub const fn decision_vhart(&self) -> u8 {
+        self.decision_vhart
+    }
+
+    fn into_supervisor_branch_seal(self) -> BootstrapSupervisorBranchSeal {
+        self.supervisor_branch
+    }
+}
+
+/// Linear proof that the entry assembly validated and applied the complete sealed RELA table,
+/// and that Rust observed every target containing the expected load-base-relative value.
+///
+/// The wrapper deliberately carries no new digest: the existing kernel binding and exact image
+/// group base uniquely determine every `R_RISCV_RELATIVE` result. Its private constructor keeps
+/// the proof sequence local to this module.
+#[derive(Debug)]
+pub struct RelocatedBootstrapReceipt(BootstrapVsRootReceipt);
+
+impl RelocatedBootstrapReceipt {
+    pub const fn root_gpa(&self) -> u64 {
+        self.0.root_gpa()
+    }
+
+    pub const fn vsatp(&self) -> u64 {
+        self.0.vsatp()
+    }
+
+    pub const fn used_table_pages(&self) -> u32 {
+        self.0.used_table_pages()
+    }
+
+    pub const fn arena_bytes(&self) -> u64 {
+        self.0.arena_bytes()
+    }
+
+    pub const fn table_digest(&self) -> [u8; 32] {
+        self.0.table_digest()
+    }
+
+    pub const fn kernel_binding_digest(&self) -> [u8; 32] {
+        self.0.kernel_binding_digest()
+    }
+
+    pub const fn group_bases(&self) -> [u64; KERNEL_BOOTSTRAP_PLACEMENT_GROUPS as usize] {
+        self.0.group_bases()
+    }
+
+    pub const fn decision_vhart(&self) -> u8 {
+        self.0.decision_vhart()
+    }
+
+    pub(crate) fn into_supervisor_branch_seal(self) -> BootstrapSupervisorBranchSeal {
+        self.0.into_supervisor_branch_seal()
+    }
+
+    #[cfg(all(feature = "formal-c3", target_arch = "riscv64"))]
+    fn new(receipt: BootstrapVsRootReceipt) -> Self {
+        Self(receipt)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FormalRelocation {
+    offset: u64,
+    info: u64,
+    addend: u64,
+}
+
+fn validate_relocation_record(
+    relocation: FormalRelocation,
+    previous_offset: Option<u64>,
+    got_start: u64,
+    got_end: u64,
+    data_start: u64,
+    data_end: u64,
+    image_start: u64,
+    image_end: u64,
+    base: u64,
+) -> Option<(u64, u64)> {
+    if relocation.info >> 32 != 0
+        || relocation.info & u32::MAX as u64 != R_RISCV_RELATIVE
+        || relocation.offset & 7 != 0
+        || previous_offset.is_some_and(|previous| relocation.offset <= previous)
+        || relocation.addend < image_start
+        || relocation.addend >= image_end
+    {
+        return None;
+    }
+    let target_in_got = relocation.offset > got_start
+        && relocation
+            .offset
+            .checked_add(8)
+            .is_some_and(|end| end <= got_end);
+    let target_in_data = relocation.offset >= data_start
+        && relocation
+            .offset
+            .checked_add(8)
+            .is_some_and(|end| end <= data_end);
+    if !target_in_got && !target_in_data {
+        return None;
+    }
+    let target = base.checked_add(relocation.offset)?;
+    let expected = base.checked_add(relocation.addend)?;
+    Some((target, expected))
+}
+
+fn branch_table_index(entry: u64, arena_gpa: u64, used_table_pages: u32) -> Option<usize> {
+    if entry & !SV39_PPN_MASK != PTE_V {
+        return None;
+    }
+    let table_gpa = (entry >> 10).checked_mul(KERNEL_PAGE_BYTES)?;
+    let offset = table_gpa.checked_sub(arena_gpa)?;
+    if offset % KERNEL_PAGE_BYTES != 0 {
+        return None;
+    }
+    let index = usize::try_from(offset / KERNEL_PAGE_BYTES).ok()?;
+    if index == 0 || index >= used_table_pages as usize {
+        return None;
+    }
+    Some(index)
+}
+
+fn supervisor_branch_digest(
+    root_gpa: u64,
+    arena_gpa: u64,
+    arena_bytes: u64,
+    used_table_pages: u32,
+    l2_slot: usize,
+    root_entry: u64,
+    kernel_binding_digest: [u8; 32],
+    arena: &[u64],
+) -> Option<[u8; 32]> {
+    if l2_slot != SUPERVISOR_L2_SLOT
+        || root_gpa != arena_gpa
+        || arena_gpa % KERNEL_PAGE_BYTES != 0
+        || arena_bytes == 0
+        || arena_bytes % KERNEL_PAGE_BYTES != 0
+        || arena_bytes / 8 != arena.len() as u64
+        || used_table_pages == 0
+        || used_table_pages as u64 > arena_bytes / KERNEL_PAGE_BYTES
+        || used_table_pages as usize * 512 > arena.len()
+        || arena.get(l2_slot).copied()? != root_entry
+    {
+        return None;
+    }
+    let l1 = branch_table_index(root_entry, arena_gpa, used_table_pages)?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(SUPERVISOR_BRANCH_DIGEST_DOMAIN);
+    hasher.update(&root_gpa.to_le_bytes());
+    hasher.update(&arena_gpa.to_le_bytes());
+    hasher.update(&arena_bytes.to_le_bytes());
+    hasher.update(&used_table_pages.to_le_bytes());
+    hasher.update(&(l2_slot as u64).to_le_bytes());
+    hasher.update(&root_entry.to_le_bytes());
+    hasher.update(&kernel_binding_digest);
+    hasher.update(&1u8.to_le_bytes());
+    hasher.update(&((l2_slot as u64) << 30).to_le_bytes());
+    let l1_gpa = arena_gpa.checked_add((l1 as u64).checked_mul(KERNEL_PAGE_BYTES)?)?;
+    hasher.update(&l1_gpa.to_le_bytes());
+    for entry in &arena[l1 * 512..(l1 + 1) * 512] {
+        hasher.update(&entry.to_le_bytes());
+    }
+    for l1_slot in 0..512usize {
+        let entry = arena[l1 * 512 + l1_slot];
+        if entry == 0 {
+            continue;
+        }
+        let l0 = branch_table_index(entry, arena_gpa, used_table_pages)?;
+        if l0 == l1 {
+            return None;
+        }
+        for prior in 0..l1_slot {
+            let prior_entry = arena[l1 * 512 + prior];
+            if prior_entry != 0
+                && branch_table_index(prior_entry, arena_gpa, used_table_pages)? == l0
+            {
+                return None;
+            }
+        }
+        hasher.update(&0u8.to_le_bytes());
+        hasher.update(&(((l2_slot as u64) << 30) | ((l1_slot as u64) << 21)).to_le_bytes());
+        let l0_gpa = arena_gpa.checked_add((l0 as u64).checked_mul(KERNEL_PAGE_BYTES)?)?;
+        hasher.update(&l0_gpa.to_le_bytes());
+        for leaf in &arena[l0 * 512..(l0 + 1) * 512] {
+            hasher.update(&leaf.to_le_bytes());
+            if *leaf == 0 {
+                continue;
+            }
+            if leaf & !SV39_PPN_MASK & !(PTE_V | PTE_R | PTE_W | PTE_X | PTE_U | PTE_A | PTE_D) != 0
+                || leaf & PTE_V == 0
+                || leaf & (PTE_R | PTE_W | PTE_X) == 0
+                || leaf & PTE_U != 0
+                || leaf & PTE_W != 0 && leaf & PTE_R == 0
+                || leaf & PTE_W != 0 && leaf & PTE_X != 0
+            {
+                return None;
+            }
+        }
+    }
+    Some(*hasher.finalize().as_bytes())
+}
+
+fn relocation_span_within_live_image(
+    rela_start: u64,
+    rela_end: u64,
+    image_start: u64,
+    image_end: u64,
+) -> bool {
+    rela_start <= rela_end && image_start <= rela_start && rela_end <= image_end
+}
+
+fn live_image_offset(symbol: u64, base: u64, image_start: u64, image_end: u64) -> Option<u64> {
+    if image_start > image_end || symbol < image_start || symbol > image_end {
+        return None;
+    }
+    let offset = symbol.checked_sub(base)?;
+    if base.checked_add(offset)? != symbol {
+        return None;
+    }
+    Some(offset)
+}
+
+#[cfg(all(feature = "formal-c3", target_arch = "riscv64"))]
+unsafe fn read_formal_relocation(pointer: *const u8) -> FormalRelocation {
+    // SAFETY: the entry assembly proved the sealed table is 8-byte aligned and each record is a
+    // complete 24-byte Elf64_Rela before Rust reaches this function.
+    unsafe {
+        FormalRelocation {
+            offset: pointer.cast::<u64>().read_volatile(),
+            info: pointer.add(8).cast::<u64>().read_volatile(),
+            addend: pointer.add(16).cast::<u64>().read_volatile(),
+        }
+    }
+}
+
+/// Recheck every live relocation target after the assembly pass. The table and all range symbols
+/// are inside the same ET_DYN image; subtracting the exact image base converts them back to the
+/// linker offsets authenticated by the kernel binding digest.
+#[cfg(all(feature = "formal-c3", target_arch = "riscv64"))]
+pub fn validate_live_relocations(
+    receipt: BootstrapVsRootReceipt,
+    rela_start_address: u64,
+    rela_end_address: u64,
+    got_start_address: u64,
+    got_end_address: u64,
+    data_start_address: u64,
+    data_end_address: u64,
+    image_start_address: u64,
+    image_end_address: u64,
+) -> Option<RelocatedBootstrapReceipt> {
+    let base = receipt.group_bases()[0];
+    let rela_start = rela_start_address;
+    let rela_end = rela_end_address;
+    if rela_start & 7 != 0
+        || rela_end & 7 != 0
+        || got_start_address & 7 != 0
+        || got_end_address & 7 != 0
+        || data_start_address & 7 != 0
+        || data_end_address & 7 != 0
+        || image_start_address & 7 != 0
+        || image_end_address & 7 != 0
+        || !relocation_span_within_live_image(
+            rela_start,
+            rela_end,
+            image_start_address,
+            image_end_address,
+        )
+        || (rela_end - rela_start) % FORMAL_RELA_BYTES != 0
+        || (rela_end - rela_start) / FORMAL_RELA_BYTES > FORMAL_RELA_MAX_ENTRIES
+    {
+        return None;
+    }
+    live_image_offset(rela_start, base, image_start_address, image_end_address)?;
+    live_image_offset(rela_end, base, image_start_address, image_end_address)?;
+    let image_start = live_image_offset(
+        image_start_address,
+        base,
+        image_start_address,
+        image_end_address,
+    )?;
+    let image_end = live_image_offset(
+        image_end_address,
+        base,
+        image_start_address,
+        image_end_address,
+    )?;
+    let got_start = live_image_offset(
+        got_start_address,
+        base,
+        image_start_address,
+        image_end_address,
+    )?;
+    let got_end = live_image_offset(
+        got_end_address,
+        base,
+        image_start_address,
+        image_end_address,
+    )?;
+    let data_start = live_image_offset(
+        data_start_address,
+        base,
+        image_start_address,
+        image_end_address,
+    )?;
+    let data_end = live_image_offset(
+        data_end_address,
+        base,
+        image_start_address,
+        image_end_address,
+    )?;
+    if got_start > got_end
+        || data_start > data_end
+        || image_start > image_end
+        || got_start < image_start
+        || got_end > image_end
+        || data_start < image_start
+        || data_end > image_end
+    {
+        return None;
+    }
+
+    let mut pointer = rela_start as *const u8;
+    let mut previous_offset = None;
+    while (pointer as usize as u64) < rela_end {
+        let relocation = unsafe { read_formal_relocation(pointer) };
+        let (target, expected) = validate_relocation_record(
+            relocation,
+            previous_offset,
+            got_start,
+            got_end,
+            data_start,
+            data_end,
+            image_start,
+            image_end,
+            base,
+        )?;
+        // SAFETY: the host validator and entry pass constrain target to the private writable
+        // image sections, and the exact live mapping is still owned by this one decision vHart.
+        if unsafe { (target as *const u64).read_volatile() } != expected {
+            return None;
+        }
+        previous_offset = Some(relocation.offset);
+        pointer = unsafe { pointer.add(FORMAL_RELA_BYTES as usize) };
+    }
+    Some(RelocatedBootstrapReceipt::new(receipt))
+}
+
+impl<'source> PreparedFormalBootstrap<'source> {
+    pub const fn required_table_pages(&self) -> usize {
         self.required_table_pages
     }
 
-    pub const fn page_table_bytes(self) -> u64 {
+    pub const fn page_table_base(&self) -> u64 {
+        self.page_table_base
+    }
+
+    pub const fn page_table_bytes(&self) -> u64 {
         self.page_table_bytes
     }
 
     /// Prove that an entry-local fact lies wholly inside signed writable kernel state rather than
     /// the stack, page-table arena, sealed image or a boot-private aperture.
-    pub fn kernel_private_range_contains(self, start: u64, bytes: u64) -> bool {
+    pub fn kernel_private_range_contains(&self, start: u64, bytes: u64) -> bool {
         let Some(end) = start.checked_add(bytes) else {
             return false;
         };
@@ -272,6 +798,23 @@ impl<'source> PreparedFormalBootstrap<'source> {
                 return Err(FormalBootstrapError::PageTableArenaInvalid);
             }
         };
+        let root_entry = builder.words[SUPERVISOR_L2_SLOT];
+        let branch_digest = match supervisor_branch_digest(
+            arena_gpa,
+            arena_gpa,
+            self.page_table_bytes,
+            used_table_pages,
+            SUPERVISOR_L2_SLOT,
+            root_entry,
+            self.kernel_binding_digest,
+            builder.words,
+        ) {
+            Some(digest) => digest,
+            None => {
+                builder.words.fill(0);
+                return Err(FormalBootstrapError::PageTableConflict);
+            }
+        };
         let mut hasher = blake3::Hasher::new();
         hasher.update(TABLE_DIGEST_DOMAIN);
         hasher.update(&arena_gpa.to_le_bytes());
@@ -287,6 +830,19 @@ impl<'source> PreparedFormalBootstrap<'source> {
             used_table_pages,
             arena_bytes: self.page_table_bytes,
             table_digest,
+            kernel_binding_digest: self.kernel_binding_digest,
+            group_bases: self.group_bases,
+            decision_vhart: self.decision_vhart,
+            supervisor_branch: BootstrapSupervisorBranchSeal {
+                root_gpa: arena_gpa,
+                arena_gpa,
+                arena_bytes: self.page_table_bytes,
+                used_table_pages,
+                l2_slot: SUPERVISOR_L2_SLOT as u16,
+                root_entry,
+                kernel_binding_digest: self.kernel_binding_digest,
+                branch_digest,
+            },
         })
     }
 }
@@ -303,6 +859,7 @@ pub fn prepare_formal_bootstrap<'source>(
     if KernelBootstrapEntryRegisters::from_words(state.registers.words()) != Some(state.registers) {
         return Err(FormalBootstrapError::InvalidEntryRegisters);
     }
+    let decision_vhart = validate_decision_vhart(state.registers.decision_vhart())?;
     if state.current_vsatp != 0 {
         return Err(FormalBootstrapError::NotVsBare);
     }
@@ -487,12 +1044,20 @@ pub fn prepare_formal_bootstrap<'source>(
         authenticated,
         kernel_binding_digest,
         group_bases,
+        decision_vhart,
         ranges,
         range_count,
         page_table_base,
         page_table_bytes: page_tables.memory_bytes,
         required_table_pages,
     })
+}
+
+fn validate_decision_vhart(decision_vhart: u64) -> Result<u8, FormalBootstrapError> {
+    if !(1..=63).contains(&decision_vhart) {
+        return Err(FormalBootstrapError::InvalidEntryRegisters);
+    }
+    Ok(decision_vhart as u8)
 }
 
 fn push_range(
@@ -659,10 +1224,231 @@ mod tests {
     use shared::boot_bundle::{boot_bundle_digest, BootObjectKind};
     use shared::boot_kernel::{KernelBootstrapMappingKind, KernelBootstrapPlacementWindow};
     use shared::boot_private_handoff::BootPrivateHandoffParts;
+    use std::boxed::Box;
     use std::vec;
     use std::vec::Vec;
 
     const MACHINE_DIGEST: [u8; 32] = [0x41; 32];
+
+    #[repr(C, align(4096))]
+    struct TestSupervisorArena {
+        pages: [[u64; 512]; 3],
+    }
+
+    fn supervisor_test_digest(
+        arena: &TestSupervisorArena,
+        used_table_pages: u32,
+    ) -> Option<[u8; 32]> {
+        let base = arena.pages.as_ptr() as u64;
+        let words = unsafe { core::slice::from_raw_parts(base as *const u64, 3 * 512) };
+        supervisor_branch_digest(
+            base,
+            base,
+            3 * KERNEL_PAGE_BYTES,
+            used_table_pages,
+            SUPERVISOR_L2_SLOT,
+            arena.pages[0][SUPERVISOR_L2_SLOT],
+            [0x5a; 32],
+            words,
+        )
+    }
+
+    fn test_supervisor_arena() -> Box<TestSupervisorArena> {
+        let mut arena = Box::new(TestSupervisorArena {
+            pages: [[0; 512]; 3],
+        });
+        let base = arena.pages.as_ptr() as u64;
+        let l1 = base + KERNEL_PAGE_BYTES;
+        let l0 = l1 + KERNEL_PAGE_BYTES;
+        arena.pages[0][SUPERVISOR_L2_SLOT] = (l1 >> 2) | PTE_V;
+        arena.pages[1][0] = (l0 >> 2) | PTE_V;
+        arena.pages[2][0] = ((0x0000_0001_4000_0000u64 >> 12) << 10) | PTE_V | PTE_R | PTE_W;
+        arena
+    }
+
+    #[test]
+    fn supervisor_branch_digest_binds_only_fixed_slot_one_subtree() {
+        let mut arena = test_supervisor_arena();
+        let digest = supervisor_test_digest(&arena, 3).unwrap();
+
+        // Slot three belongs to the fixed private handoff aperture, not the shared supervisor
+        // subtree. It must never become an accidental dependency of an ordinary root seal.
+        arena.pages[0][3] = u64::MAX;
+        assert_eq!(supervisor_test_digest(&arena, 3), Some(digest));
+    }
+
+    #[test]
+    fn supervisor_branch_digest_rejects_noncanonical_or_unowned_subtrees() {
+        let mut arena = test_supervisor_arena();
+        assert!(supervisor_test_digest(&arena, 3).is_some());
+
+        // A second L1 entry may not alias the same L0 backing.
+        arena.pages[1][1] = arena.pages[1][0];
+        assert_eq!(supervisor_test_digest(&arena, 3), None);
+        arena.pages[1][1] = 0;
+
+        // A non-leaf pointing to itself is a cycle, not a valid L0 table.
+        arena.pages[1][0] = arena.pages[0][SUPERVISOR_L2_SLOT];
+        assert_eq!(supervisor_test_digest(&arena, 3), None);
+        let base = arena.pages.as_ptr() as u64;
+        arena.pages[1][0] = ((base + 2 * KERNEL_PAGE_BYTES) >> 2) | PTE_V;
+
+        // L1 huge leaves and any user/W+X L0 leaf are outside the supervisor branch contract.
+        arena.pages[1][0] |= PTE_R;
+        assert_eq!(supervisor_test_digest(&arena, 3), None);
+        arena.pages[1][0] &= !PTE_R;
+        arena.pages[2][0] |= PTE_U;
+        assert_eq!(supervisor_test_digest(&arena, 3), None);
+        arena.pages[2][0] &= !PTE_U;
+        arena.pages[2][0] |= PTE_X;
+        assert_eq!(supervisor_test_digest(&arena, 3), None);
+        arena.pages[2][0] &= !PTE_X;
+
+        // Page two is reachable, so shrinking the declared used arena is fail-closed.
+        assert_eq!(supervisor_test_digest(&arena, 2), None);
+    }
+
+    #[test]
+    fn supervisor_range_rejects_noncanonical_cross_half_and_overflow() {
+        let arena = test_supervisor_arena();
+        let words =
+            unsafe { core::slice::from_raw_parts(arena.pages.as_ptr().cast::<u64>(), 3 * 512) };
+        let seal = BootstrapSupervisorBranchSeal::from_test_arena(
+            words,
+            3,
+            arena.pages[0][SUPERVISOR_L2_SLOT],
+        );
+        let mapped = 1u64 << 30;
+        assert!(seal.verify_range(mapped, KERNEL_PAGE_BYTES, true, true, false));
+        assert!(!seal.verify_range(mapped, KERNEL_PAGE_BYTES * 2, true, true, false));
+        assert!(!seal.verify_range(1u64 << 39, KERNEL_PAGE_BYTES, true, true, false));
+        assert!(!seal.verify_range(
+            (1u64 << 38) - KERNEL_PAGE_BYTES,
+            KERNEL_PAGE_BYTES * 2,
+            true,
+            true,
+            false,
+        ));
+        assert!(!seal.verify_range(u64::MAX - 7, 8, true, true, false));
+    }
+
+    #[test]
+    fn formal_relocation_record_requires_the_sealed_shape() {
+        let valid = FormalRelocation {
+            offset: 0x1008,
+            info: R_RISCV_RELATIVE,
+            addend: 0x200,
+        };
+        assert_eq!(
+            validate_relocation_record(
+                valid, None, 0x1000, 0x2000, 0x3000, 0x4000, 0, 0x8000, 0x8000,
+            ),
+            Some((0x9008, 0x8200))
+        );
+        assert_eq!(
+            validate_relocation_record(
+                FormalRelocation {
+                    offset: 0x1000,
+                    ..valid
+                },
+                None,
+                0x1000,
+                0x2000,
+                0x3000,
+                0x4000,
+                0,
+                0x8000,
+                0x8000,
+            ),
+            None
+        );
+        for invalid in [
+            FormalRelocation {
+                info: (1u64 << 32) | R_RISCV_RELATIVE,
+                ..valid
+            },
+            FormalRelocation { info: 4, ..valid },
+            FormalRelocation {
+                offset: 0x1004,
+                ..valid
+            },
+            FormalRelocation {
+                offset: 0x2000,
+                ..valid
+            },
+            FormalRelocation {
+                offset: 0x4000,
+                ..valid
+            },
+            FormalRelocation {
+                addend: 0x8000,
+                ..valid
+            },
+        ] {
+            assert_eq!(
+                validate_relocation_record(
+                    invalid,
+                    Some(0x1008),
+                    0x1000,
+                    0x2000,
+                    0x3000,
+                    0x4000,
+                    0,
+                    0x8000,
+                    0x8000,
+                ),
+                None
+            );
+        }
+        assert_eq!(
+            validate_relocation_record(
+                valid,
+                None,
+                0x1000,
+                0x2000,
+                0x3000,
+                0x4000,
+                0,
+                0x8000,
+                u64::MAX,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn live_relocation_symbols_must_stay_in_the_exact_image() {
+        assert!(relocation_span_within_live_image(
+            0x4000_2000,
+            0x4000_2060,
+            0x4000_0000,
+            0x4000_8000,
+        ));
+        assert!(!relocation_span_within_live_image(
+            0x3fff_fff8,
+            0x4000_0010,
+            0x4000_0000,
+            0x4000_8000,
+        ));
+        assert!(!relocation_span_within_live_image(
+            0x4000_7ff8,
+            0x4000_8008,
+            0x4000_0000,
+            0x4000_8000,
+        ));
+        assert_eq!(
+            live_image_offset(0x4000_3000, 0x4000_0000, 0x4000_0000, 0x4000_8000),
+            Some(0x3000)
+        );
+        assert_eq!(
+            live_image_offset(0x3fff_fff8, 0x4000_0000, 0x4000_0000, 0x4000_8000),
+            None
+        );
+        assert_eq!(
+            live_image_offset(0x4000_3000, 0x4000_0000, 0x4000_8000, 0x4000_0000),
+            None
+        );
+    }
 
     fn profile() -> KernelBootstrapPlacementProfile {
         KernelBootstrapPlacementProfile::new([
@@ -816,10 +1602,10 @@ mod tests {
         .unwrap()
     }
 
-    fn state() -> FormalBootstrapMachineState {
+    fn state_with_decision_vhart(decision_vhart: u64) -> FormalBootstrapMachineState {
         FormalBootstrapMachineState {
             registers: KernelBootstrapEntryRegisters::new(
-                1,
+                decision_vhart,
                 0x4000_0000,
                 0x6000_0000,
                 0x7000_0000,
@@ -837,6 +1623,10 @@ mod tests {
             current_vstvec: 0,
             current_vsscratch: 0,
         }
+    }
+
+    fn state() -> FormalBootstrapMachineState {
+        state_with_decision_vhart(1)
     }
 
     fn leaf(arena: &[u64], arena_gpa: u64, address: u64) -> u64 {
@@ -857,18 +1647,23 @@ mod tests {
             prepare_formal_bootstrap(&source, &control, state(), MACHINE_DIGEST, profile())
                 .unwrap();
         assert_eq!(
-            prepared.group_bases(),
+            prepared.group_bases,
             [0x4000_0000, 0x6000_0000, 0x7000_0000]
         );
         assert_eq!(prepared.required_table_pages(), 8);
         assert!(prepared.kernel_private_range_contains(0x4000_1000, 128));
         assert!(!prepared.kernel_private_range_contains(0x4000_0000, 128));
+        let kernel_binding_digest = prepared.kernel_binding_digest;
+        let group_bases = prepared.group_bases;
         let mut arena = vec![0u64; 64 * 1024 / 8];
         let receipt = prepared
             .commit_page_tables(0x7000_0000, &mut arena)
             .unwrap();
         assert_eq!(receipt.used_table_pages(), 8);
         assert_eq!(receipt.vsatp(), (8u64 << 60) | (0x7000_0000 >> 12));
+        assert_eq!(receipt.kernel_binding_digest(), kernel_binding_digest);
+        assert_eq!(receipt.group_bases(), group_bases);
+        assert_eq!(receipt.decision_vhart(), 1);
         assert_eq!(
             leaf(&arena, 0x7000_0000, 0x4000_0000) & (PTE_R | PTE_X),
             PTE_R | PTE_X
@@ -909,6 +1704,38 @@ mod tests {
             ),
             0
         );
+    }
+
+    #[test]
+    fn decision_vhart_is_bounded_before_page_table_commit() {
+        let arena = vec![0u64; 64 * 1024 / 8];
+        assert_eq!(
+            validate_decision_vhart(0),
+            Err(FormalBootstrapError::InvalidEntryRegisters)
+        );
+        assert_eq!(
+            validate_decision_vhart(64),
+            Err(FormalBootstrapError::InvalidEntryRegisters)
+        );
+        assert_eq!(
+            validate_decision_vhart(u64::MAX),
+            Err(FormalBootstrapError::InvalidEntryRegisters)
+        );
+
+        let source = bundle();
+        let control = handoff(&source);
+        assert_eq!(
+            prepare_formal_bootstrap(
+                &source,
+                &control,
+                state_with_decision_vhart(64),
+                MACHINE_DIGEST,
+                profile(),
+            )
+            .unwrap_err(),
+            FormalBootstrapError::InvalidEntryRegisters
+        );
+        assert!(arena.iter().all(|word| *word == 0));
     }
 
     #[test]

@@ -31,6 +31,8 @@ pub enum PmBootstrapFailureStage {
     PermitTerminal = 6,
     StartCommit = 7,
     PermitClose = 8,
+    IdleYield = 9,
+    IdleSleep = 10,
 }
 
 /// Stable diagnostics for the C3 block root's pre-Ready transaction. These values identify the

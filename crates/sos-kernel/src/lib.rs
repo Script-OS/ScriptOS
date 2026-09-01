@@ -39,3 +39,6 @@ pub mod wait;
 pub use boot_runtime::{
     dispatch_production_boot_root_ready, ProductionBootGenerationState, ProductionResidentPageState,
 };
+
+#[doc(hidden)]
+pub mod uaccess;

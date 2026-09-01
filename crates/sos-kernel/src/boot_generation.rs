@@ -16,8 +16,8 @@ use shared::boot_kernel::{
     kernel_bootstrap_binding_digest, KernelBootstrapPlanError, KernelBootstrapPlanView,
 };
 use shared::boot_policy::{
-    BootServiceSetPolicyProfile, MachineBulkBufferMode, MachineBulkBufferWindowProfile,
-    MachineDriverDmaWindowProfile, MachineEndpointPolicyProfile, MachineHandlePublicationProfile,
+    BootServiceSetPolicyProfile, MachineBulkBufferWindowProfile, MachineDriverDmaWindowProfile,
+    MachineEndpointPolicyProfile, MachineHandlePublicationProfile,
 };
 
 use shared::boot_root::{
@@ -26,11 +26,19 @@ use shared::boot_root::{
     MAX_INITIAL_HANDLE_ENTRIES, MAX_ROOT_IMAGE_MAPPINGS, ROOT_PAGE_BYTES,
 };
 use shared::device_gateway::DEVICE_RIGHT_BIND_DMA;
+use shared::entropy_source::{ENTROPY_SOURCE_INTERFACE_ID, ENTROPY_SOURCE_INTERFACE_REVISION};
 use shared::kernel_abi::{
     BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, ENDPOINT_RIGHT_INVOKE, KERNEL_ABI_REVISION,
 };
 use shared::memory_service::{MM_SYSTEM_MEMORY_INTERFACE_ID, MM_SYSTEM_MEMORY_INTERFACE_REVISION};
 use shared::startup_abi::{EntryContractId, StartupDataHeader};
+use shared::system_boot::{
+    C3_ENTROPY_ROOT_INDEX, C3_RNG_DRIVER_ROOT_INDEX, C3_ROOT_ROLE_IDS,
+    ENTROPY_SOURCE_BATCH_DEADLINE_TICKS, ENTROPY_SOURCE_BULK_MODE,
+    ENTROPY_SOURCE_BULK_OPERATION_BUDGET, ENTROPY_SOURCE_BULK_PAGE_COUNT,
+    ENTROPY_SOURCE_BULK_PROFILE_KEY, ENTROPY_SOURCE_CLIENT_RIGHTS, ENTROPY_SOURCE_CLIENT_SLOT,
+    ENTROPY_SOURCE_QUEUE_UNITS,
+};
 
 use crate::lifecycle::RootRoleId;
 
@@ -104,6 +112,12 @@ pub enum BootGenerationVerificationError {
     LaunchTimeoutPolicyDenied {
         root_index: u32,
     },
+    LayoutPolicyDenied {
+        root_index: u32,
+    },
+    ReadyContractPolicyDenied {
+        root_index: u32,
+    },
     InvalidRootStartPermit {
         root_index: u32,
     },
@@ -169,6 +183,9 @@ pub struct AuthenticatedBootBundle<'a> {
 #[derive(Debug)]
 pub struct SemanticallyVerifiedBootBundle<'a> {
     authenticated: AuthenticatedBootBundle<'a>,
+    layout_window_starts: [u64; MAX_BOOT_ROOTS],
+    layout_window_ends: [u64; MAX_BOOT_ROOTS],
+    max_stack_random_paddings: [u64; MAX_BOOT_ROOTS],
     launch_timeout_ticks: [u64; MAX_BOOT_ROOTS],
     initial_handle_deadline_windows: [[u64; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS],
     endpoint_profiles:
@@ -188,6 +205,10 @@ pub struct SemanticallyVerifiedBootBundle<'a> {
     bulk_buffer_window_policy_digests: [[u8; 32]; MAX_BOOT_ROOTS],
     bulk_buffer_window_profiles:
         [[Option<MachineBulkBufferWindowProfile>; MAX_ROOT_IMAGE_MAPPINGS]; MAX_BOOT_ROOTS],
+    /// Exact machine-approved ReadyContract digest for each canonical root. This is copied from
+    /// policy before the source lease can be released and is the sole value accepted by ledger
+    /// Ready admission.
+    ready_contract_digests: [[u8; 32]; MAX_BOOT_ROOTS],
 }
 
 impl<'a> SemanticallyVerifiedBootBundle<'a> {
@@ -558,6 +579,34 @@ impl BootGenerationBlueprint {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn boot_generation_blueprint_for_test(
+    bundle_digest: [u8; 32],
+    root_count: u32,
+    pm_root_index: u32,
+    mm_root_index: u32,
+    requirements: BootGenerationRequirements,
+    roots: [Option<BootRootBlueprint>; MAX_BOOT_ROOTS],
+) -> BootGenerationBlueprint {
+    BootGenerationBlueprint {
+        bundle_digest,
+        kernel_binding_digest: [0x11; 32],
+        kernel_plan_object_index: 1,
+        kernel_plan_object_digest: [0x12; 32],
+        kernel_image_object_index: 2,
+        kernel_image_object_digest: [0x13; 32],
+        boot_attempt: 1,
+        physical_slot_generation: 1,
+        trust_policy_epoch: 1,
+        generation_sequence: 1,
+        root_count,
+        pm_root_index,
+        mm_root_index,
+        requirements,
+        roots,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BootRootBlueprint {
     pub root_index: u32,
@@ -570,12 +619,18 @@ pub struct BootRootBlueprint {
     pub initial_handle_plan_digest: [u8; 32],
     pub root_image_bytes_digest: [u8; 32],
     pub package_revision_digest: [u8; 32],
+    /// Exact machine-policy-approved ReadyContract digest. A non-zero caller report is not enough
+    /// to publish Ready; the ledger compares it with this source-independent fact.
+    pub ready_contract_digest: [u8; 32],
     /// Exact machine-policy-approved EntryContract carried by canonical StartupData.
     pub entry_contract: EntryContractId,
     /// Machine policy approved relative BootMonotonic ceiling. The materializer snapshots one
     /// trusted clock epoch and checked-adds this value; it is never interpreted as an absolute
     /// disk-provided deadline.
     pub launch_timeout_ticks: u64,
+    pub layout_window_start: u64,
+    pub layout_window_end: u64,
+    pub max_stack_random_padding: u64,
     pub mapping_count: u32,
     pub startup_abi_revision: u16,
     pub startup_mapping_index: u32,
@@ -668,6 +723,9 @@ pub trait BootRootPolicy {
         context: BootExecutionContextPlan,
     ) -> bool;
 
+    fn ready_contract_digest(&self, root_index: u32, root_role_id: u64) -> Option<[u8; 32]>;
+
+    /// Validate the initial handle plan against the exact machine profile.
     fn allows_handle_plan(
         &self,
         root_index: u32,
@@ -732,6 +790,10 @@ pub trait BootRootPolicy {
     /// `None` and zero fail semantic verification. Absolute time is deliberately unavailable at
     /// this boundary: it is supplied later by the trusted materialization gate.
     fn launch_timeout_ticks(&self, root_index: u32, root_role_id: u64) -> Option<u64>;
+
+    /// Return the raw machine-approved layout window and stack-randomization ceiling for one root.
+    /// The layout module validates the mechanical bounds when it constructs its local policy.
+    fn layout_window(&self, root_index: u32, root_role_id: u64) -> Option<(u64, u64, u64)>;
 
     /// Approve the one root role that may receive the bootstrap memory authority transfer.
     /// Generic verification proves global uniqueness and excludes PM; machine policy supplies
@@ -902,6 +964,13 @@ impl BootRootPolicy for ManifestBootRootPolicy<'_> {
             })
     }
 
+    fn ready_contract_digest(&self, root_index: u32, root_role_id: u64) -> Option<[u8; 32]> {
+        self.profile
+            .root(root_index as usize)
+            .filter(|profile| profile.root_role_id == root_role_id)
+            .map(|profile| profile.ready_contract_digest)
+    }
+
     fn allows_handle_plan(
         &self,
         root_index: u32,
@@ -1024,6 +1093,19 @@ impl BootRootPolicy for ManifestBootRootPolicy<'_> {
             .map(|profile| profile.launch_timeout_ticks)
     }
 
+    fn layout_window(&self, root_index: u32, root_role_id: u64) -> Option<(u64, u64, u64)> {
+        self.profile
+            .root(root_index as usize)
+            .filter(|profile| profile.root_role_id == root_role_id)
+            .map(|profile| {
+                (
+                    profile.layout_window_start,
+                    profile.layout_window_end,
+                    profile.max_stack_random_padding,
+                )
+            })
+    }
+
     fn allows_memory_handoff_root(&self, root_index: u32, root_role_id: u64) -> bool {
         root_index == self.profile.memory_handoff_root_index()
             && self
@@ -1106,6 +1188,9 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     let mut root_permits = [false; MAX_BOOT_ROOTS];
     let mut memory_handoff_root = None;
     let mut memory_control_root = None;
+    let mut layout_window_starts = [0u64; MAX_BOOT_ROOTS];
+    let mut layout_window_ends = [0u64; MAX_BOOT_ROOTS];
+    let mut max_stack_random_paddings = [0u64; MAX_BOOT_ROOTS];
     let mut launch_timeout_ticks = [0u64; MAX_BOOT_ROOTS];
     let mut initial_handle_deadline_windows = [[0u64; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
     let mut endpoint_profiles = [[None; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS];
@@ -1118,6 +1203,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     let mut bulk_buffer_window_policy_digests = [[0u8; 32]; MAX_BOOT_ROOTS];
     let mut bulk_buffer_window_profiles = [[None; MAX_ROOT_IMAGE_MAPPINGS]; MAX_BOOT_ROOTS];
     let mut system_memory_provider_roots = [None; MAX_BOOT_ROOTS];
+    let mut ready_contract_digests = [[0u8; 32]; MAX_BOOT_ROOTS];
 
     for root_index in 0..header.root_count as usize {
         let root = view.root(root_index)?;
@@ -1183,28 +1269,6 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
             );
         }
         let root_bulk_windows = policy.bulk_buffer_windows(root_index as u32, root.root_role_id);
-        if !bulk_buffer_windows_match_image(image_plan, root_dma_windows, root_bulk_windows) {
-            return Err(
-                BootGenerationVerificationError::BulkBufferWindowPolicyDenied {
-                    root_index: root_index as u32,
-                },
-            );
-        }
-        bulk_buffer_window_counts[root_index] = root_bulk_windows.len() as u32;
-        bulk_buffer_window_policy_digests[root_index] =
-            bulk_buffer_window_policy_digest(root_bulk_windows);
-        for (profile_index, profile) in root_bulk_windows.iter().copied().enumerate() {
-            bulk_buffer_window_profiles[root_index][profile_index] = Some(profile);
-        }
-        if !root_bulk_windows.is_empty()
-            && digest_is_zero(bulk_buffer_window_policy_digests[root_index])
-        {
-            return Err(
-                BootGenerationVerificationError::BulkBufferWindowPolicyDenied {
-                    root_index: root_index as u32,
-                },
-            );
-        }
 
         let context = parse_execution_context(view, root_index)?;
         if context.root_role_id != root.root_role_id {
@@ -1224,6 +1288,13 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                 },
             );
         }
+        let ready_contract_digest = policy
+            .ready_contract_digest(root_index as u32, root.root_role_id)
+            .filter(|digest| !digest_is_zero(*digest))
+            .ok_or(BootGenerationVerificationError::ReadyContractPolicyDenied {
+                root_index: root_index as u32,
+            })?;
+        ready_contract_digests[root_index] = ready_contract_digest;
 
         let handles = parse_handle_plan(view, root_index)?;
         let handle_plan_digest = view
@@ -1241,6 +1312,14 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
                 root_index: root_index as u32,
             })?;
         launch_timeout_ticks[root_index] = timeout;
+        let (layout_window_start, layout_window_end, max_stack_random_padding) = policy
+            .layout_window(root_index as u32, root.root_role_id)
+            .ok_or(BootGenerationVerificationError::LayoutPolicyDenied {
+                root_index: root_index as u32,
+            })?;
+        layout_window_starts[root_index] = layout_window_start;
+        layout_window_ends[root_index] = layout_window_end;
+        max_stack_random_paddings[root_index] = max_stack_random_padding;
         let mut system_memory_provider_root = None;
         for handle_index in 0..handles.header().entry_count as usize {
             let intent = handles.intent(handle_index).map_err(|error| {
@@ -1418,9 +1497,37 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
             system_memory_provider_roots[root_index] = system_memory_provider_root;
         }
         if !root_bulk_windows.is_empty() {
+            let mut dependency_mask = 0u16;
+            for local in 0..root.dependency_count as usize {
+                let dependency = view.dependency(root.first_dependency as usize + local)?;
+                dependency_mask |= 1u16
+                    .checked_shl(u32::from(dependency))
+                    .ok_or(BootGenerationVerificationError::RootSetPolicyDenied)?;
+            }
             if system_memory_provider_root.is_none()
-                || !bulk_buffer_windows_match_handles(root_index as u32, handles, root_bulk_windows)
+                || !bulk_buffer_windows_match_root(
+                    root_index as u32,
+                    root.root_role_id,
+                    dependency_mask,
+                    image_plan,
+                    handles,
+                    root_dma_windows,
+                    root_bulk_windows,
+                )
             {
+                return Err(
+                    BootGenerationVerificationError::BulkBufferWindowPolicyDenied {
+                        root_index: root_index as u32,
+                    },
+                );
+            }
+            bulk_buffer_window_counts[root_index] = root_bulk_windows.len() as u32;
+            bulk_buffer_window_policy_digests[root_index] =
+                bulk_buffer_window_policy_digest(root_bulk_windows);
+            for (profile_index, profile) in root_bulk_windows.iter().copied().enumerate() {
+                bulk_buffer_window_profiles[root_index][profile_index] = Some(profile);
+            }
+            if digest_is_zero(bulk_buffer_window_policy_digests[root_index]) {
                 return Err(
                     BootGenerationVerificationError::BulkBufferWindowPolicyDenied {
                         root_index: root_index as u32,
@@ -1473,6 +1580,9 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
     validate_endpoint_graph(view)?;
     Ok(SemanticallyVerifiedBootBundle {
         authenticated,
+        layout_window_starts,
+        layout_window_ends,
+        max_stack_random_paddings,
         launch_timeout_ticks,
         initial_handle_deadline_windows,
         endpoint_profiles,
@@ -1484,6 +1594,7 @@ pub fn verify_boot_root_plans<'a, P: BootRootPolicy>(
         bulk_buffer_window_counts,
         bulk_buffer_window_policy_digests,
         bulk_buffer_window_profiles,
+        ready_contract_digests,
     })
 }
 
@@ -1617,15 +1728,106 @@ fn driver_dma_windows_match_image(
     true
 }
 
-fn bulk_buffer_windows_match_image(
+fn ordinary_bulk_buffer_window_matches_image(
     image_plan: RootImagePlanView<'_>,
+    dma_profiles: &[MachineDriverDmaWindowProfile],
+    profile: MachineBulkBufferWindowProfile,
+) -> bool {
+    let header = image_plan.header();
+    let Ok(mapping) = image_plan.mapping(profile.owner_mapping_index as usize) else {
+        return false;
+    };
+    mapping.security_class == shared::memory_security::MemorySecurityClass::Ordinary
+        && !dma_profiles
+            .iter()
+            .any(|dma| dma.mapping_index == profile.owner_mapping_index)
+        && boot_resident_window_mapping_matches(
+            image_plan,
+            header,
+            profile.owner_mapping_index,
+            profile.page_count,
+        )
+}
+
+fn ordinary_bulk_buffer_window_matches_handle(
+    root_index: u32,
+    handles: InitialHandlePlanView<'_>,
+    profile: MachineBulkBufferWindowProfile,
+) -> bool {
+    let Ok(intent) = handles.intent_at_slot(profile.endpoint_client_slot) else {
+        return false;
+    };
+    intent.source_kind == BootHandleSourceKind::EndpointClient
+        && intent.source_root_index != root_index
+        && intent.interface_id != MM_SYSTEM_MEMORY_INTERFACE_ID
+        && intent.rights == ENDPOINT_RIGHT_INVOKE
+        && intent.delegation_depth == 0
+}
+
+fn entropy_secret_bulk_window_matches_root(
+    root_index: u32,
+    root_role_id: u64,
+    dependency_mask: u16,
+    image_plan: RootImagePlanView<'_>,
+    handles: InitialHandlePlanView<'_>,
+    profile: MachineBulkBufferWindowProfile,
+) -> bool {
+    let Ok(mapping) = image_plan.mapping(profile.owner_mapping_index as usize) else {
+        return false;
+    };
+    let Ok(intent) = handles.intent_at_slot(profile.endpoint_client_slot) else {
+        return false;
+    };
+    let Some(expected_entropy_role) = C3_ROOT_ROLE_IDS
+        .get(C3_ENTROPY_ROOT_INDEX as usize)
+        .copied()
+    else {
+        return false;
+    };
+    root_index == C3_ENTROPY_ROOT_INDEX
+        && root_role_id == expected_entropy_role
+        && dependency_mask == (1u16 << C3_RNG_DRIVER_ROOT_INDEX)
+        && profile.profile_key == ENTROPY_SOURCE_BULK_PROFILE_KEY
+        && profile.endpoint_client_slot == ENTROPY_SOURCE_CLIENT_SLOT
+        && profile.page_count == ENTROPY_SOURCE_BULK_PAGE_COUNT
+        && profile.mode == ENTROPY_SOURCE_BULK_MODE
+        && profile.buffer_operation_budget == ENTROPY_SOURCE_BULK_OPERATION_BUDGET
+        && profile.buffer_deadline_window_ticks == ENTROPY_SOURCE_BATCH_DEADLINE_TICKS
+        && mapping.kind == RootImageMappingKind::ZeroedPrivate
+        && mapping.security_class == shared::memory_security::MemorySecurityClass::SystemSecret
+        && mapping.permissions.bits() == 0b11
+        && !mapping.permissions.execute()
+        && mapping.memory_bytes == ROOT_PAGE_BYTES
+        && mapping.source_offset == 0
+        && mapping.source_bytes == 0
+        && mapping.guard_low_bytes == 0
+        && mapping.guard_high_bytes == 0
+        && profile.owner_mapping_index != image_plan.header().entry_mapping_index
+        && profile.owner_mapping_index != image_plan.header().stack_mapping_index
+        && profile.owner_mapping_index != image_plan.header().tls_mapping_index
+        && profile.owner_mapping_index != image_plan.header().startup_mapping_index
+        && profile.owner_mapping_index != image_plan.header().env_mapping_index
+        && intent.source_kind == BootHandleSourceKind::EndpointClient
+        && intent.source_root_index == C3_RNG_DRIVER_ROOT_INDEX
+        && intent.interface_id == ENTROPY_SOURCE_INTERFACE_ID
+        && intent.interface_revision == ENTROPY_SOURCE_INTERFACE_REVISION
+        && intent.rights == ENTROPY_SOURCE_CLIENT_RIGHTS
+        && intent.delegation_depth == 0
+        && intent.resource_units == ENTROPY_SOURCE_QUEUE_UNITS
+}
+
+fn bulk_buffer_windows_match_root(
+    root_index: u32,
+    root_role_id: u64,
+    dependency_mask: u16,
+    image_plan: RootImagePlanView<'_>,
+    handles: InitialHandlePlanView<'_>,
     dma_profiles: &[MachineDriverDmaWindowProfile],
     profiles: &[MachineBulkBufferWindowProfile],
 ) -> bool {
     if profiles.len() > MAX_ROOT_IMAGE_MAPPINGS {
         return false;
     }
-    let header = image_plan.header();
     let mut previous_key = 0u64;
     for (index, profile) in profiles.iter().copied().enumerate() {
         if profile.page_count == 0
@@ -1635,15 +1837,16 @@ fn bulk_buffer_windows_match_image(
             || profiles[..index]
                 .iter()
                 .any(|previous| previous.owner_mapping_index == profile.owner_mapping_index)
-            || dma_profiles
-                .iter()
-                .any(|dma| dma.mapping_index == profile.owner_mapping_index)
-            || !boot_resident_window_mapping_matches(
-                image_plan,
-                header,
-                profile.owner_mapping_index,
-                profile.page_count,
-            )
+            || !((ordinary_bulk_buffer_window_matches_image(image_plan, dma_profiles, profile)
+                && ordinary_bulk_buffer_window_matches_handle(root_index, handles, profile))
+                || entropy_secret_bulk_window_matches_root(
+                    root_index,
+                    root_role_id,
+                    dependency_mask,
+                    image_plan,
+                    handles,
+                    profile,
+                ))
         {
             return false;
         }
@@ -1678,23 +1881,6 @@ fn boot_resident_window_mapping_matches(
         && mapping.source_bytes == 0
         && mapping.guard_low_bytes == 0
         && mapping.guard_high_bytes == 0
-}
-
-fn bulk_buffer_windows_match_handles(
-    root_index: u32,
-    handles: InitialHandlePlanView<'_>,
-    profiles: &[MachineBulkBufferWindowProfile],
-) -> bool {
-    profiles.iter().copied().all(|profile| {
-        let Ok(intent) = handles.intent_at_slot(profile.endpoint_client_slot) else {
-            return false;
-        };
-        intent.source_kind == BootHandleSourceKind::EndpointClient
-            && intent.source_root_index != root_index
-            && intent.interface_id != MM_SYSTEM_MEMORY_INTERFACE_ID
-            && intent.rights == ENDPOINT_RIGHT_INVOKE
-            && intent.delegation_depth == 0
-    })
 }
 
 /// Bind the bounded preflight projection to the exact borrowed source needed by materialization.
@@ -1872,8 +2058,12 @@ fn derive_boot_generation_blueprint(
             initial_handle_plan_digest: handle_object.digest,
             root_image_bytes_digest: image_object.digest,
             package_revision_digest: image_plan.header().package_revision_digest,
+            ready_contract_digest: semantic.ready_contract_digests[root_index],
             entry_contract: startup.header().entry_contract,
             launch_timeout_ticks: semantic.launch_timeout_ticks[root_index],
+            layout_window_start: semantic.layout_window_starts[root_index],
+            layout_window_end: semantic.layout_window_ends[root_index],
+            max_stack_random_padding: semantic.max_stack_random_paddings[root_index],
             mapping_count: image_plan.header().mapping_count,
             startup_abi_revision: image_plan.header().startup_abi_revision,
             startup_mapping_index: image_plan.header().startup_mapping_index,
@@ -2136,7 +2326,7 @@ mod tests {
             BootGenerationLedger, BootGenerationLedgerError, BootGenerationMaterialization,
             BootGenerationPhase, BootGenerationRollbackReceipt, BootGenerationUnhealthyReason,
             BootPmHandoffReceipt, BootRootMaterializationReceipt, BootRootReadyFailureReceipt,
-            BootRootReadyReceipt, DeviceGatewayOperationAuthority,
+            BootRootReadyReceipt, DeviceGatewayOperationAuthority, PreparedPublishedRootClosure,
         },
         boot_import_window::{
             BootImportWindowPageRequest, BootImportWindowPhase, BootImportWindowSealReceipt,
@@ -2150,8 +2340,9 @@ mod tests {
         boot_materializer::{
             BootBackingRequest, BootContentRequest, BootImportWindowWriteRequest,
             BootMaterializerError, BootMemoryImportCommitRequest, BootMemoryImportGateway,
-            BootMemoryObjectSource, BootMonotonicError, BootMonotonicSource, BootResidentGateway,
-            BootRootMaterializer, PreparedBootMemoryImport,
+            BootMemoryObjectSource, BootMonotonicError, BootMonotonicSource,
+            BootPublishedRollbackOutcome, BootResidentGateway, BootRootMaterializer,
+            PreparedBootMemoryImport,
         },
         boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase},
         boot_private_handoff::{
@@ -2161,15 +2352,16 @@ mod tests {
         boot_runtime::{
             acknowledge_production_device_interrupt, arm_production_device_generation,
             begin_production_device_lifecycle_revoke, bind_production_device_dma,
-            finish_production_device_lifecycle_revoke, freeze_production_inventory,
-            map_production_device_mmio, project_production_mm_device_layout,
-            publish_production_boot_root_ready, publish_production_device_interrupt,
-            unmap_production_device_dma, ProductionBootGenerationState,
-            ProductionResidentPageState,
+            close_production_inventory_rollback, finish_production_device_lifecycle_revoke,
+            freeze_production_inventory, map_production_device_mmio,
+            project_production_mm_device_layout, publish_production_boot_root_ready,
+            publish_production_device_interrupt, unmap_production_device_dma,
+            ProductionBootGenerationState, ProductionResidentPageState,
         },
         boot_start::{
-            abandon_post_mm_root, observe_committed_boot_mm_ready, start_post_mm_root,
-            terminate_boot_mm, terminate_boot_pm, terminate_boot_root,
+            abandon_post_mm_root, commit_ordinary_boot_root_d90, observe_committed_boot_mm_ready,
+            prepare_ordinary_boot_root_exit_d90, prepare_ordinary_boot_root_ready_failed_d90,
+            start_post_mm_root, terminate_boot_mm, terminate_boot_pm, terminate_boot_root,
             terminate_boot_root_ready_failed, BootRootStartError,
         },
         capability::{
@@ -2186,23 +2378,27 @@ mod tests {
         },
         endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena},
         fault::{
-            BootResidentBackingReceipt, BootResidentContentPolicy, BootTransportBackingReceipt,
-            BootTransportContentReceipt, ResidentCapabilityKey, ResidentContentReceipt,
-            ResidentPageAuthority, ResidentScrubRequest, ScrubbedResidentReceipt,
+            AddressSpaceFaultPhase, BootResidentBackingReceipt, BootResidentContentPolicy,
+            BootTransportBackingReceipt, BootTransportContentReceipt, FaultDispatchAuthority,
+            ResidentCapabilityKey, ResidentContentReceipt, ResidentPageAuthority,
+            ResidentScrubRequest, ResidentTeardownKey, ScrubbedResidentReceipt,
         },
         invocation::{InvocationArena, InvocationRequest},
         ipc_core::{InvokeStartRequest, IpcAuthority, ReceiveResult, ReplyRequest},
         lifecycle::{
-            AddressSpaceId, AddressSpacePhase, BootGenerationId, BoundExecutionContext,
-            CallerIdentityAccess, ExitOperationId, InitialGrantDigest, LaunchOperationId,
-            LifecycleEpoch, MappingObjectKind, NoopPublication, PackageInstanceId, PageShareMode,
-            PermitIssuer, ProcessLifecycle, SealedCaller, StartCommitAuthority, StartFact,
-            TerminationActor, TerminationCause, TerminationFact, WorkspaceId,
+            AddressSpaceClosureKind, AddressSpaceId, AddressSpacePhase, BootGenerationId,
+            BoundExecutionContext, CallerIdentityAccess, CompletionRecord, ExitOperationId,
+            InitialGrantDigest, LaunchOperationId, LifecycleEpoch, MappingObjectKind,
+            NoopPublication, PackageInstanceId, PageShareMode, PermitIssuer, ProcessLifecycle,
+            SealedCaller, StartCommitAuthority, StartFact, TerminationActor, TerminationCause,
+            TerminationFact, UserId, WorkspaceId,
         },
         memory_control::{MemoryControlAuthority, MemoryControlPhase},
         objects::ObjectAuthority,
         reply::ReplyArena,
-        wait::{ThreadKey, WaitCommit, WaitCore, WaitObjectAccess, WaitSpec, WaitStart},
+        wait::{
+            CancelCause, ThreadKey, WaitCommit, WaitCore, WaitObjectAccess, WaitSpec, WaitStart,
+        },
     };
     use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
     use shared::boot_bundle::{
@@ -2242,12 +2438,12 @@ mod tests {
         DeviceApertureId, DeviceClass, DeviceGatewayFunction, DeviceGatewayOperationId,
         DeviceGatewayStatus, DeviceInterruptClaimGrant, DeviceInterruptRouteId, DeviceLeaseId,
         DmaBackingControlBlock, DmaBackingPinId, DmaDeviceAddress, DmaDeviceBindingId,
-        DmaDirection, DmaIsolation, PhysicalDeviceId, WorkspaceResourceIdentity,
-        DMA_CONTROL_PAGE_BYTES,
+        DmaDirection, DmaIsolation, PhysicalDeviceId, PhysicalDeviceResolution,
+        WorkspaceResourceIdentity, DMA_CONTROL_PAGE_BYTES,
     };
     use shared::invocation_policy::{
-        InvocationBudgetProfile, InvocationCallKind, InvocationPolicyDecisionProfile,
-        InvocationPolicyRuleProfile,
+        BulkTerminalDisposition, InvocationBudgetProfile, InvocationCallKind,
+        InvocationPolicyDecisionProfile, InvocationPolicyRuleProfile,
     };
     use shared::kernel_abi::HandleType;
     use shared::kernel_abi::{
@@ -2266,7 +2462,7 @@ mod tests {
         MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW,
         MEMORY_CONTROL_OPERATION_PUBLISH_PINNED_DMA_WINDOW, PROCESS_KNOWN_RIGHTS,
         PROCESS_SELF_INTERFACE_ID, PROCESS_SELF_INTERFACE_REVISION,
-        START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_TERMINAL,
+        START_PERMIT_READY_COMMIT_ELIGIBLE, START_PERMIT_READY_MASK, START_PERMIT_READY_TERMINAL,
     };
     use shared::memory_service::{
         MmDeviceLayoutSpec, MmSystemMemoryRequestId, MM_SYSTEM_MEMORY_INTERFACE_ID,
@@ -2382,6 +2578,23 @@ mod tests {
         bytes
     }
 
+    fn entropy_root_image_plan(image_object: u32, package_digest: [u8; 32]) -> Vec<u8> {
+        let mut bytes = root_image_plan_with_dma(image_object, package_digest, true);
+        let secret = ROOT_IMAGE_PLAN_HEADER_BYTES + 2 * ROOT_IMAGE_MAPPING_BYTES;
+        put_u16(
+            &mut bytes,
+            secret + 2,
+            ((shared::memory_security::MemorySecurityClass::SystemSecret.raw() as u16) << 8) | 0b11,
+        );
+        put_u64(&mut bytes, secret + 16, ROOT_PAGE_BYTES);
+        put_u64(&mut bytes, secret + 24, ROOT_PAGE_BYTES);
+        put_u64(&mut bytes, secret + 32, 0);
+        put_u64(&mut bytes, secret + 40, 0);
+        put_u64(&mut bytes, secret + 48, 0);
+        put_u64(&mut bytes, secret + 56, 0);
+        bytes
+    }
+
     fn root_image_bytes(fill: u8) -> Vec<u8> {
         let mut bytes = vec![fill; 3 * ROOT_PAGE_BYTES as usize];
         let startup = 2 * ROOT_PAGE_BYTES as usize;
@@ -2489,6 +2702,7 @@ mod tests {
     }
 
     const LAYOUT_ENDPOINT_KEY: u64 = 0x534f_534d_444c_5201;
+    const ENTROPY_ENDPOINT_KEY: u64 = 0x534f_5345_4e54_5352;
 
     fn handle_plan(intents: &[TestIntent]) -> Vec<u8> {
         let mut bytes = vec![
@@ -2582,6 +2796,24 @@ mod tests {
                 );
                 put_u64(&mut bytes, record + 48, MM_SYSTEM_MEMORY_INTERFACE_ID[0]);
                 put_u64(&mut bytes, record + 56, MM_SYSTEM_MEMORY_INTERFACE_ID[1]);
+            }
+            if matches!(
+                intent.kind,
+                BootHandleSourceKind::EndpointProvider | BootHandleSourceKind::EndpointClient
+            ) && intent.key == ENTROPY_ENDPOINT_KEY
+            {
+                put_u32(&mut bytes, record + 20, ENTROPY_SOURCE_INTERFACE_REVISION);
+                put_u64(
+                    &mut bytes,
+                    record + 24,
+                    if intent.kind == BootHandleSourceKind::EndpointProvider {
+                        ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE
+                    } else {
+                        ENDPOINT_RIGHT_INVOKE
+                    },
+                );
+                put_u64(&mut bytes, record + 48, ENTROPY_SOURCE_INTERFACE_ID[0]);
+                put_u64(&mut bytes, record + 56, ENTROPY_SOURCE_INTERFACE_ID[1]);
             }
             put_u32(&mut bytes, record + 44, intent.units);
         }
@@ -2819,6 +3051,26 @@ mod tests {
         include_dma_mapping: bool,
         include_bulk_client: bool,
     ) -> Vec<u8> {
+        semantic_three_root_bundle_with_options_and_dependency(
+            include_device,
+            include_layout,
+            include_dma_mapping,
+            include_bulk_client,
+            true,
+        )
+    }
+
+    fn semantic_three_root_bundle_without_service_dependency() -> Vec<u8> {
+        semantic_three_root_bundle_with_options_and_dependency(false, false, false, false, false)
+    }
+
+    fn semantic_three_root_bundle_with_options_and_dependency(
+        include_device: bool,
+        include_layout: bool,
+        include_dma_mapping: bool,
+        include_bulk_client: bool,
+        service_dependency: bool,
+    ) -> Vec<u8> {
         let package_digest = [0xA5; 32];
         let pm_intents = [
             TestIntent {
@@ -2986,7 +3238,7 @@ mod tests {
             BootObjectKind::KernelImageBytes,
         ];
         let root_count = 3usize;
-        let dependency_count = 2usize;
+        let dependency_count = if service_dependency { 2 } else { 1 };
         let roots_offset = BOOT_BUNDLE_HEADER_BYTES;
         let dependencies_offset = roots_offset + root_count * BOOT_ROOT_RECORD_BYTES;
         let objects_offset = dependencies_offset + dependency_count * BOOT_DEPENDENCY_RECORD_BYTES;
@@ -3041,15 +3293,21 @@ mod tests {
             put_u32(&mut bytes, root + 24, first_object + 2);
             if root_index != 0 {
                 put_u32(&mut bytes, root + 28, dependency_prefix - 1);
-                put_u32(&mut bytes, root + 32, 1);
+                put_u32(
+                    &mut bytes,
+                    root + 32,
+                    u32::from(root_index != 2 || service_dependency),
+                );
             }
         }
         put_u32(&mut bytes, dependencies_offset, 0);
-        put_u32(
-            &mut bytes,
-            dependencies_offset + BOOT_DEPENDENCY_RECORD_BYTES,
-            1,
-        );
+        if service_dependency {
+            put_u32(
+                &mut bytes,
+                dependencies_offset + BOOT_DEPENDENCY_RECORD_BYTES,
+                1,
+            );
+        }
         bytes
     }
 
@@ -3100,6 +3358,14 @@ mod tests {
                 && context.workspace_generation == 1
                 && context.identity_policy_revision == 1
                 && context.charge_policy_revision == 1
+        }
+
+        fn ready_contract_digest(&self, root_index: u32, _root_role_id: u64) -> Option<[u8; 32]> {
+            Some(if root_index == 1 {
+                [0x73; 32]
+            } else {
+                [0xA6; 32]
+            })
         }
 
         fn allows_handle_plan(
@@ -3171,6 +3437,10 @@ mod tests {
             self.launch_timeout_ticks
         }
 
+        fn layout_window(&self, _root_index: u32, _root_role_id: u64) -> Option<(u64, u64, u64)> {
+            Some((0x0000_4000_0000, 0x0000_8000_0000, 0x100))
+        }
+
         fn allows_memory_handoff_root(&self, root_index: u32, root_role_id: u64) -> bool {
             self.memory_handoff && root_index == 1 && root_role_id == 0x11
         }
@@ -3211,6 +3481,16 @@ mod tests {
             context: BootExecutionContextPlan,
         ) -> bool {
             ALLOW_ROOTS.allows_execution_context(root_index, root_role_id, context)
+        }
+
+        fn ready_contract_digest(&self, root_index: u32, root_role_id: u64) -> Option<[u8; 32]> {
+            if root_index < 2 {
+                ALLOW_ROOTS.ready_contract_digest(root_index, root_role_id)
+            } else if root_index == 2 && root_role_id == 0x12 {
+                Some([0xB7; 32])
+            } else {
+                None
+            }
         }
 
         fn allows_handle_plan(
@@ -3291,6 +3571,16 @@ mod tests {
             ALLOW_ROOTS.launch_timeout_ticks(root_index, root_role_id)
         }
 
+        fn layout_window(&self, root_index: u32, root_role_id: u64) -> Option<(u64, u64, u64)> {
+            if root_index < 2 {
+                ALLOW_ROOTS.layout_window(root_index, root_role_id)
+            } else if root_index == 2 && root_role_id == 0x12 {
+                Some((0x0000_4000_0000, 0x0000_8000_0000, 0x100))
+            } else {
+                None
+            }
+        }
+
         fn allows_memory_handoff_root(&self, root_index: u32, root_role_id: u64) -> bool {
             root_index == 1 && root_role_id == 0x11
         }
@@ -3313,6 +3603,7 @@ mod tests {
             per_origin_outstanding_limit: 1,
             per_origin_budget_limit: InvocationBudgetProfile::new(1, 0, 0, 0),
             maximum_delegation_depth: 0,
+            bulk_terminal_disposition: BulkTerminalDisposition::NoBulk,
         },
     }];
 
@@ -3370,7 +3661,7 @@ mod tests {
             owner_mapping_index: 2,
             endpoint_client_slot: 5,
             page_count: 2,
-            mode: MachineBulkBufferMode::WriteTransferred,
+            mode: shared::boot_policy::MachineBulkBufferMode::WriteTransferred,
             buffer_operation_budget: 8,
             buffer_deadline_window_ticks: 100,
         }];
@@ -3558,6 +3849,7 @@ mod tests {
                 initial_handle_plan_digest: root0_handle_digest,
                 root_image_bytes_digest: view.object(3).unwrap().digest,
                 package_revision_digest: [0xA5; 32],
+                ready_contract_digest: [0xA6; 32],
                 entry_contract: EntryContractId::new([0xCC; 16]).unwrap(),
                 execution_class: ExecutionClass::NativeRv64Integer,
                 kernel_abi_revision: KERNEL_ABI_REVISION,
@@ -3571,6 +3863,9 @@ mod tests {
                 grant_policy_revision: 1,
                 initial_handle_count: root0_handles.len() as u32,
                 launch_timeout_ticks: 100,
+                layout_window_start: 0x0000_4000_0000,
+                layout_window_end: 0x0000_8000_0000,
+                max_stack_random_padding: 0x100,
                 initial_handles: &root0_handles,
                 driver_dma_windows: &[],
                 bulk_buffer_windows: &[],
@@ -3585,6 +3880,7 @@ mod tests {
                 initial_handle_plan_digest: root1_handle_digest,
                 root_image_bytes_digest: view.object(7).unwrap().digest,
                 package_revision_digest: [0xA5; 32],
+                ready_contract_digest: [0x73; 32],
                 entry_contract: EntryContractId::new([0xDD; 16]).unwrap(),
                 execution_class: ExecutionClass::NativeRv64Integer,
                 kernel_abi_revision: KERNEL_ABI_REVISION,
@@ -3598,6 +3894,9 @@ mod tests {
                 grant_policy_revision: 1,
                 initial_handle_count: root1_handles.len() as u32,
                 launch_timeout_ticks: 100,
+                layout_window_start: 0x0000_4000_0000,
+                layout_window_end: 0x0000_8000_0000,
+                max_stack_random_padding: 0x100,
                 initial_handles: &root1_handles,
                 driver_dma_windows: &[],
                 bulk_buffer_windows: &[],
@@ -3605,6 +3904,11 @@ mod tests {
         ];
         let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
         let policy = ManifestBootRootPolicy::new(3, profile).unwrap();
+        assert_eq!(
+            policy.layout_window(1, 0x11),
+            Some((0x0000_4000_0000, 0x0000_8000_0000, 0x100))
+        );
+        assert_eq!(policy.layout_window(1, 0x10), None);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         assert!(verify_boot_root_plans(authenticated, &policy).is_ok());
 
@@ -3701,6 +4005,7 @@ mod tests {
                 initial_handle_plan_digest: [0x30; 32],
                 root_image_bytes_digest: [4; 32],
                 package_revision_digest: [5; 32],
+                ready_contract_digest: [6; 32],
                 entry_contract: entry,
                 execution_class: ExecutionClass::NativeRv64Integer,
                 kernel_abi_revision: KERNEL_ABI_REVISION,
@@ -3714,6 +4019,9 @@ mod tests {
                 grant_policy_revision: 1,
                 initial_handle_count: 1,
                 launch_timeout_ticks: 100,
+                layout_window_start: 0x0000_4000_0000,
+                layout_window_end: 0x0000_8000_0000,
+                max_stack_random_padding: 0x100,
                 initial_handles: &pm_handles,
                 driver_dma_windows: &[],
                 bulk_buffer_windows: &[],
@@ -3728,6 +4036,7 @@ mod tests {
                 initial_handle_plan_digest: [0x32; 32],
                 root_image_bytes_digest: [8; 32],
                 package_revision_digest: [9; 32],
+                ready_contract_digest: [10; 32],
                 entry_contract: entry,
                 execution_class: ExecutionClass::NativeRv64Integer,
                 kernel_abi_revision: KERNEL_ABI_REVISION,
@@ -3741,6 +4050,9 @@ mod tests {
                 grant_policy_revision: 1,
                 initial_handle_count: 1,
                 launch_timeout_ticks: 100,
+                layout_window_start: 0x0000_4000_0000,
+                layout_window_end: 0x0000_8000_0000,
+                max_stack_random_padding: 0x100,
                 initial_handles: &mm_handles,
                 driver_dma_windows: &[],
                 bulk_buffer_windows: &[],
@@ -3755,6 +4067,7 @@ mod tests {
                 initial_handle_plan_digest: plan_digest,
                 root_image_bytes_digest: [12; 32],
                 package_revision_digest: [13; 32],
+                ready_contract_digest: [14; 32],
                 entry_contract: entry,
                 execution_class: ExecutionClass::NativeRv64Integer,
                 kernel_abi_revision: KERNEL_ABI_REVISION,
@@ -3768,6 +4081,9 @@ mod tests {
                 grant_policy_revision: 1,
                 initial_handle_count: 1,
                 launch_timeout_ticks: 100,
+                layout_window_start: 0x0000_4000_0000,
+                layout_window_end: 0x0000_8000_0000,
+                max_stack_random_padding: 0x100,
                 initial_handles: &driver_handles,
                 driver_dma_windows: &[],
                 bulk_buffer_windows: &[],
@@ -3872,19 +4188,30 @@ mod tests {
             owner_mapping_index: 2,
             endpoint_client_slot: 5,
             page_count: 2,
-            mode: MachineBulkBufferMode::WriteTransferred,
+            mode: shared::boot_policy::MachineBulkBufferMode::WriteTransferred,
             buffer_operation_budget: 8,
             buffer_deadline_window_ticks: 100,
         }];
-        assert!(bulk_buffer_windows_match_image(image, &[], &profiles));
-        assert!(bulk_buffer_windows_match_handles(2, handles, &profiles));
+        assert!(bulk_buffer_windows_match_root(
+            2,
+            3,
+            0,
+            image,
+            handles,
+            &[],
+            &profiles
+        ));
         assert_ne!(bulk_buffer_window_policy_digest(&profiles), [0; 32]);
 
         let mut wrong_handle = profiles;
         wrong_handle[0].endpoint_client_slot = 1;
-        assert!(!bulk_buffer_windows_match_handles(
+        assert!(!bulk_buffer_windows_match_root(
             2,
+            3,
+            0,
+            image,
             handles,
+            &[],
             &wrong_handle
         ));
 
@@ -3904,13 +4231,21 @@ mod tests {
                 units: 4,
             },
         ]);
-        assert!(!bulk_buffer_windows_match_handles(
+        assert!(!bulk_buffer_windows_match_root(
             2,
+            3,
+            0,
+            image,
             InitialHandlePlanView::parse(&mm_handle_bytes).unwrap(),
+            &[],
             &profiles
         ));
-        assert!(!bulk_buffer_windows_match_image(
+        assert!(!bulk_buffer_windows_match_root(
+            2,
+            3,
+            0,
             image,
+            handles,
             &TEST_DRIVER_DMA_WINDOWS,
             &profiles
         ));
@@ -3926,6 +4261,208 @@ mod tests {
         let input = boot_root_input_digest(blueprint);
         blueprint.bulk_buffer_window_policy_digest[0] ^= 1;
         assert_ne!(boot_root_input_digest(blueprint), input);
+    }
+
+    #[test]
+    fn entropy_secret_bulk_profile_requires_exact_root_dependency_handle_and_mapping() {
+        let image_bytes = entropy_root_image_plan(11, [0xC7; 32]);
+        let image = RootImagePlanView::parse(&image_bytes).unwrap();
+        let handle_bytes = handle_plan(&[
+            TestIntent {
+                slot: 0,
+                kind: BootHandleSourceKind::ProcessSelf,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            },
+            TestIntent {
+                slot: ENTROPY_SOURCE_CLIENT_SLOT,
+                kind: BootHandleSourceKind::EndpointClient,
+                key: ENTROPY_ENDPOINT_KEY,
+                source_root: C3_RNG_DRIVER_ROOT_INDEX,
+                units: ENTROPY_SOURCE_QUEUE_UNITS,
+            },
+        ]);
+        let handles = InitialHandlePlanView::parse(&handle_bytes).unwrap();
+        let profile = [MachineBulkBufferWindowProfile {
+            profile_key: ENTROPY_SOURCE_BULK_PROFILE_KEY,
+            owner_mapping_index: 2,
+            endpoint_client_slot: ENTROPY_SOURCE_CLIENT_SLOT,
+            page_count: ENTROPY_SOURCE_BULK_PAGE_COUNT,
+            mode: ENTROPY_SOURCE_BULK_MODE,
+            buffer_operation_budget: ENTROPY_SOURCE_BULK_OPERATION_BUDGET,
+            buffer_deadline_window_ticks: ENTROPY_SOURCE_BATCH_DEADLINE_TICKS,
+        }];
+        assert!(bulk_buffer_windows_match_root(
+            C3_ENTROPY_ROOT_INDEX,
+            C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            1u16 << C3_RNG_DRIVER_ROOT_INDEX,
+            image,
+            handles,
+            &[],
+            &profile
+        ));
+        assert!(!bulk_buffer_windows_match_root(
+            C3_ENTROPY_ROOT_INDEX - 1,
+            C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            1u16 << C3_RNG_DRIVER_ROOT_INDEX,
+            image,
+            handles,
+            &[],
+            &profile
+        ));
+        assert!(!bulk_buffer_windows_match_root(
+            C3_ENTROPY_ROOT_INDEX,
+            C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            0,
+            image,
+            handles,
+            &[],
+            &profile
+        ));
+
+        let mut wrong_profile = profile;
+        wrong_profile[0].mode = shared::boot_policy::MachineBulkBufferMode::ReadBorrowed;
+        assert!(!bulk_buffer_windows_match_root(
+            C3_ENTROPY_ROOT_INDEX,
+            C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            1u16 << C3_RNG_DRIVER_ROOT_INDEX,
+            image,
+            handles,
+            &[],
+            &wrong_profile
+        ));
+        wrong_profile = profile;
+        wrong_profile[0].page_count = 2;
+        assert!(!bulk_buffer_windows_match_root(
+            C3_ENTROPY_ROOT_INDEX,
+            C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            1u16 << C3_RNG_DRIVER_ROOT_INDEX,
+            image,
+            handles,
+            &[],
+            &wrong_profile
+        ));
+
+        let wrong_handle_bytes = handle_plan(&[
+            TestIntent {
+                slot: 0,
+                kind: BootHandleSourceKind::ProcessSelf,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            },
+            TestIntent {
+                slot: ENTROPY_SOURCE_CLIENT_SLOT + 1,
+                kind: BootHandleSourceKind::EndpointClient,
+                key: ENTROPY_ENDPOINT_KEY,
+                source_root: C3_RNG_DRIVER_ROOT_INDEX,
+                units: ENTROPY_SOURCE_QUEUE_UNITS,
+            },
+        ]);
+        assert!(!bulk_buffer_windows_match_root(
+            C3_ENTROPY_ROOT_INDEX,
+            C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            1u16 << C3_RNG_DRIVER_ROOT_INDEX,
+            image,
+            InitialHandlePlanView::parse(&wrong_handle_bytes).unwrap(),
+            &[],
+            &profile
+        ));
+        let wrong_provider_bytes = handle_plan(&[
+            TestIntent {
+                slot: 0,
+                kind: BootHandleSourceKind::ProcessSelf,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            },
+            TestIntent {
+                slot: ENTROPY_SOURCE_CLIENT_SLOT,
+                kind: BootHandleSourceKind::EndpointClient,
+                key: ENTROPY_ENDPOINT_KEY,
+                source_root: C3_RNG_DRIVER_ROOT_INDEX - 1,
+                units: ENTROPY_SOURCE_QUEUE_UNITS,
+            },
+        ]);
+        assert!(!bulk_buffer_windows_match_root(
+            C3_ENTROPY_ROOT_INDEX,
+            C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            1u16 << C3_RNG_DRIVER_ROOT_INDEX,
+            image,
+            InitialHandlePlanView::parse(&wrong_provider_bytes).unwrap(),
+            &[],
+            &profile
+        ));
+        let wrong_interface_bytes = handle_plan(&[
+            TestIntent {
+                slot: 0,
+                kind: BootHandleSourceKind::ProcessSelf,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            },
+            TestIntent {
+                slot: ENTROPY_SOURCE_CLIENT_SLOT,
+                kind: BootHandleSourceKind::EndpointClient,
+                key: LAYOUT_ENDPOINT_KEY,
+                source_root: C3_RNG_DRIVER_ROOT_INDEX,
+                units: ENTROPY_SOURCE_QUEUE_UNITS,
+            },
+        ]);
+        assert!(!bulk_buffer_windows_match_root(
+            C3_ENTROPY_ROOT_INDEX,
+            C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            1u16 << C3_RNG_DRIVER_ROOT_INDEX,
+            image,
+            InitialHandlePlanView::parse(&wrong_interface_bytes).unwrap(),
+            &[],
+            &profile
+        ));
+
+        let mut ordinary_secret_image = image_bytes.clone();
+        let secret = ROOT_IMAGE_PLAN_HEADER_BYTES + 2 * ROOT_IMAGE_MAPPING_BYTES;
+        put_u16(
+            &mut ordinary_secret_image,
+            secret + 2,
+            ((shared::memory_security::MemorySecurityClass::SystemSecret.raw() as u16) << 8) | 0b11,
+        );
+        let ordinary_secret = RootImagePlanView::parse(&ordinary_secret_image).unwrap();
+        let ordinary_profile = [MachineBulkBufferWindowProfile {
+            profile_key: BulkBufferProfileKey::new(17).unwrap(),
+            owner_mapping_index: 2,
+            endpoint_client_slot: 5,
+            page_count: 1,
+            mode: shared::boot_policy::MachineBulkBufferMode::WriteTransferred,
+            buffer_operation_budget: 8,
+            buffer_deadline_window_ticks: 100,
+        }];
+        let ordinary_handle_bytes = handle_plan(&[
+            TestIntent {
+                slot: 0,
+                kind: BootHandleSourceKind::ProcessSelf,
+                key: 0,
+                source_root: NO_ROOT_INDEX,
+                units: 0,
+            },
+            TestIntent {
+                slot: 5,
+                kind: BootHandleSourceKind::EndpointClient,
+                key: 200,
+                source_root: 1,
+                units: 4,
+            },
+        ]);
+        let ordinary_handles = InitialHandlePlanView::parse(&ordinary_handle_bytes).unwrap();
+        assert!(!bulk_buffer_windows_match_root(
+            2,
+            3,
+            0,
+            ordinary_secret,
+            ordinary_handles,
+            &[],
+            &ordinary_profile
+        ));
     }
 
     fn source_lease(bytes: &[u8]) -> BootBundleSourceLeaseReceipt {
@@ -4118,11 +4655,27 @@ mod tests {
         assert_eq!(blueprint.root(0).unwrap().role.raw(), 0x10);
         assert_eq!(blueprint.root(0).unwrap().dependency_mask, 0);
         assert_eq!(
+            (
+                blueprint.root(0).unwrap().layout_window_start,
+                blueprint.root(0).unwrap().layout_window_end,
+                blueprint.root(0).unwrap().max_stack_random_padding,
+            ),
+            (0x0000_4000_0000, 0x0000_8000_0000, 0x100)
+        );
+        assert_eq!(
             blueprint.root(0).unwrap().entry_contract,
             EntryContractId::new([0xCC; 16]).unwrap()
         );
         assert_eq!(blueprint.root(1).unwrap().role.raw(), 0x11);
         assert_eq!(blueprint.root(1).unwrap().dependency_mask, 1);
+        assert_eq!(
+            (
+                blueprint.root(1).unwrap().layout_window_start,
+                blueprint.root(1).unwrap().layout_window_end,
+                blueprint.root(1).unwrap().max_stack_random_padding,
+            ),
+            (0x0000_4000_0000, 0x0000_8000_0000, 0x100)
+        );
         assert_eq!(
             blueprint.root(1).unwrap().entry_contract,
             EntryContractId::new([0xDD; 16]).unwrap()
@@ -4133,6 +4686,27 @@ mod tests {
         assert_ne!(
             boot_root_input_digest(changed_contract),
             original_root_input
+        );
+        let mut changed_ready_contract = blueprint.root(0).unwrap();
+        let original_ready_input = boot_root_input_digest(changed_ready_contract);
+        changed_ready_contract.ready_contract_digest[0] ^= 1;
+        assert_ne!(
+            boot_root_input_digest(changed_ready_contract),
+            original_ready_input
+        );
+        let mut changed_layout_window = blueprint.root(0).unwrap();
+        let original_layout_input = boot_root_input_digest(changed_layout_window);
+        changed_layout_window.layout_window_end += 0x1000;
+        assert_ne!(
+            boot_root_input_digest(changed_layout_window),
+            original_layout_input
+        );
+        let mut changed_layout_padding = blueprint.root(0).unwrap();
+        let original_padding_input = boot_root_input_digest(changed_layout_padding);
+        changed_layout_padding.max_stack_random_padding += 0x10;
+        assert_ne!(
+            boot_root_input_digest(changed_layout_padding),
+            original_padding_input
         );
         assert_eq!(blueprint.requirements.root_processes, 2);
         assert_eq!(blueprint.requirements.root_threads, 2);
@@ -4352,6 +4926,19 @@ mod tests {
         let mut out = MaybeUninit::uninit();
         BootRootMaterializer::init_from_transaction(&mut out, transaction)?;
         // SAFETY: successful initialization writes every field in place.
+        Ok(unsafe { out.assume_init() })
+    }
+
+    /// Keep the unusually large boot journal out of the default libtest worker stack.  This is
+    /// an allocation choice for these adversarial tests only; production initialization still
+    /// uses the in-place materializer path above.
+    fn boxed_materializer<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>(
+        transaction: &BootGenerationMaterialization<'_, '_>,
+    ) -> Result<Box<BootRootMaterializer<OBJECTS, PAGES, IMPORT_PAGES>>, BootMaterializerError>
+    {
+        let mut out = Box::<BootRootMaterializer<OBJECTS, PAGES, IMPORT_PAGES>>::new_uninit();
+        BootRootMaterializer::init_from_transaction(out.as_mut(), transaction)?;
+        // SAFETY: successful initialization writes every field in the allocated journal.
         Ok(unsafe { out.assume_init() })
     }
 
@@ -5157,9 +5744,39 @@ mod tests {
         (root0_layout, root1_layout)
     }
 
-    fn advance_fixture_to_launch_drafts(
+    fn advance_fixture_to_install_prepared(
         materializer: &mut BootRootMaterializer<6, 14, 2>,
         transaction: &BootGenerationMaterialization<'_, '_>,
+        fault: &mut FaultDispatchAuthority<2, 2, 8>,
+        lifecycle: &mut MaterializerAuth,
+        resident: &mut MaterializerPages,
+        gateway: &mut FixtureBootResidentGateway,
+    ) -> (BootRootLayoutPlan, BootRootLayoutPlan) {
+        let layouts = reserve_fixture_capacity(materializer, transaction, lifecycle, resident);
+        for (index, layout) in [layouts.0, layouts.1].iter().enumerate() {
+            let prepared = materializer
+                .prepare_root(transaction, index, layout)
+                .unwrap();
+            materializer.commit_root(prepared).unwrap();
+        }
+        materializer.complete_object_registry().unwrap();
+        materializer.prepare_mapping_records(lifecycle).unwrap();
+        materializer.prepare_initial_view_tokens(fault).unwrap();
+        while !materializer
+            .materialize_next_backing(transaction, gateway, resident)
+            .unwrap()
+        {}
+        while !materializer
+            .prepare_next_page_install(transaction, lifecycle, fault, gateway, resident)
+            .unwrap()
+        {}
+        layouts
+    }
+
+    fn advance_fixture_to_launch_drafts(
+        materializer: &mut BootRootMaterializer<6, 14, 2>,
+        transaction: &mut BootGenerationMaterialization<'_, '_>,
+        fault: &mut FaultDispatchAuthority<2, 2, 8>,
         lifecycle: &mut MaterializerAuth,
         resident: &mut MaterializerPages,
         gateway: &mut FixtureBootResidentGateway,
@@ -5174,17 +5791,22 @@ mod tests {
         }
         materializer.complete_object_registry().unwrap();
         materializer.prepare_mapping_records(lifecycle).unwrap();
+        materializer.prepare_initial_view_tokens(fault).unwrap();
         while !materializer
             .materialize_next_backing(transaction, gateway, resident)
             .unwrap()
         {}
         while !materializer
-            .prepare_next_page_install(transaction, lifecycle, gateway, resident)
+            .prepare_next_page_install(transaction, lifecycle, fault, gateway, resident)
             .unwrap()
         {}
         materializer
-            .publish_prepared_pages(lifecycle, resident)
+            .publish_prepared_pages(transaction, lifecycle, fault, resident)
             .unwrap();
+        assert_eq!(
+            transaction.phase(),
+            BootGenerationPhase::RootViewsUnpublished
+        );
         while !materializer
             .materialize_next_import_window(transaction, lifecycle, gateway, resident)
             .unwrap()
@@ -5204,7 +5826,8 @@ mod tests {
 
     fn advance_three_root_fixture_to_launch_drafts(
         materializer: &mut BootRootMaterializer<9, 21, 3>,
-        transaction: &BootGenerationMaterialization<'_, '_>,
+        transaction: &mut BootGenerationMaterialization<'_, '_>,
+        fault: &mut FaultDispatchAuthority<3, 3, 8>,
         lifecycle: &mut ThreeRootMaterializerAuth,
         resident: &mut ThreeRootMaterializerPages,
         gateway: &mut FixtureBootResidentGateway,
@@ -5241,17 +5864,22 @@ mod tests {
         }
         materializer.complete_object_registry().unwrap();
         materializer.prepare_mapping_records(lifecycle).unwrap();
+        materializer.prepare_initial_view_tokens(fault).unwrap();
         while !materializer
             .materialize_next_backing(transaction, gateway, resident)
             .unwrap()
         {}
         while !materializer
-            .prepare_next_page_install(transaction, lifecycle, gateway, resident)
+            .prepare_next_page_install(transaction, lifecycle, fault, gateway, resident)
             .unwrap()
         {}
         materializer
-            .publish_prepared_pages(lifecycle, resident)
+            .publish_prepared_pages(transaction, lifecycle, fault, resident)
             .unwrap();
+        assert_eq!(
+            transaction.phase(),
+            BootGenerationPhase::RootViewsUnpublished
+        );
         while !materializer
             .materialize_next_import_window(transaction, lifecycle, gateway, resident)
             .unwrap()
@@ -5267,6 +5895,228 @@ mod tests {
                 lifecycle,
             )
             .unwrap();
+    }
+
+    fn root_completion_slots(ledger: &BootGenerationLedger) -> [u32; 2] {
+        core::array::from_fn(|root_index| {
+            ledger
+                .root_completion_record(root_index)
+                .unwrap()
+                .expect("rollback must retain every exact root completion")
+                .process
+                .slot
+        })
+    }
+
+    fn sample_same_generation_second_draft_rollback_completions(
+        bytes: &[u8],
+    ) -> [CompletionRecord; 2] {
+        let authenticated = verify_authenticated_boot_bundle(bytes, receipt(bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
+        let mut materializer = Box::new(boxed_materializer::<6, 14, 2>(&transaction).unwrap());
+        let mut lifecycle = Box::new(MaterializerAuth::new(NoopPublication::<2, 8>::new()));
+        let mut resident = Box::new(MaterializerPages::new(ResidentCapabilityKey::for_test()));
+        let mut gateway = Box::new(FixtureBootResidentGateway::new());
+        let mut fault = Box::new(FaultDispatchAuthority::<2, 2, 8>::armed_for_test());
+        advance_fixture_to_launch_drafts(
+            &mut materializer,
+            &mut transaction,
+            &mut fault,
+            &mut lifecycle,
+            &mut resident,
+            &mut gateway,
+        );
+
+        let mut endpoint_arena = EndpointArena::<1, 4>::new();
+        let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
+        let mut no_publication_capacity = PublicationPermitArena::<0>::new();
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = heap_memory_control();
+        let mut machine_facets = BootMachineFacetAuthority::new();
+        {
+            let mut endpoint_authority =
+                EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+            assert_eq!(
+                materializer.prepare_initial_handle_producers(
+                    &mut transaction,
+                    &mut lifecycle,
+                    &mut endpoint_authority,
+                    &mut no_publication_capacity,
+                    &mut handoff,
+                    &mut memory_control,
+                    &mut machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
+                ),
+                Err(BootMaterializerError::AuthorityRejected(
+                    KernelStatus::ResourceExhausted
+                ))
+            );
+        }
+        transaction
+            .rollback_published_pages(
+                &mut materializer,
+                &mut lifecycle,
+                &mut fault,
+                &mut *gateway,
+                &mut ObjectAuthority::<0, 0>::new(),
+                &mut WaitCore::<2, 0, 0>::new(),
+                &mut resident,
+            )
+            .unwrap()
+            .retired_receipt()
+            .unwrap();
+        assert_eq!(transaction.phase(), BootGenerationPhase::InventoryBound);
+
+        let mut retry_materializer = boxed_materializer::<6, 14, 2>(&transaction).unwrap();
+        let mut retry_gateway = FixtureBootResidentGateway::new();
+        advance_fixture_to_launch_drafts(
+            &mut retry_materializer,
+            &mut transaction,
+            &mut fault,
+            &mut lifecycle,
+            &mut resident,
+            &mut retry_gateway,
+        );
+        let mut retry_endpoint_arena = EndpointArena::<1, 4>::new();
+        let mut retry_endpoint_waits = WaitCore::<2, 2, 0>::new();
+        let mut retry_no_publication_capacity = PublicationPermitArena::<0>::new();
+        let mut retry_handoff = BootMemoryHandoffAuthority::new();
+        let mut retry_memory_control = heap_memory_control();
+        let mut retry_machine_facets = BootMachineFacetAuthority::new();
+        {
+            let mut retry_endpoint_authority =
+                EndpointAuthority::new(&mut retry_endpoint_arena, &mut retry_endpoint_waits);
+            assert_eq!(
+                retry_materializer.prepare_initial_handle_producers(
+                    &mut transaction,
+                    &mut lifecycle,
+                    &mut retry_endpoint_authority,
+                    &mut retry_no_publication_capacity,
+                    &mut retry_handoff,
+                    &mut retry_memory_control,
+                    &mut retry_machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
+                ),
+                Err(BootMaterializerError::AuthorityRejected(
+                    KernelStatus::ResourceExhausted
+                ))
+            );
+        }
+        let _rollback = transaction
+            .rollback_published_pages(
+                &mut retry_materializer,
+                &mut lifecycle,
+                &mut fault,
+                &mut retry_gateway,
+                &mut ObjectAuthority::<0, 0>::new(),
+                &mut WaitCore::<2, 0, 0>::new(),
+                &mut resident,
+            )
+            .unwrap()
+            .retired_receipt()
+            .unwrap();
+        assert_eq!(transaction.phase(), BootGenerationPhase::InventoryBound);
+        core::array::from_fn(|root_index| {
+            transaction
+                .root_completion_record(root_index)
+                .unwrap()
+                .expect("same-generation sample must retain the second completion")
+        })
+    }
+
+    fn retry_ledger_owned_rollback_slots(
+        ledger: &mut BootGenerationLedger,
+        bytes: &[u8],
+        lifecycle: &mut MaterializerAuth,
+        fault: &mut FaultDispatchAuthority<2, 2, 8>,
+        resident: &mut MaterializerPages,
+    ) -> [u32; 2] {
+        let authenticated = verify_authenticated_boot_bundle(bytes, receipt(bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease_at(bytes, 5)).unwrap();
+        let mut retry = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut retry);
+        let mut retry_materializer = boxed_materializer::<6, 14, 2>(&retry).unwrap();
+        let mut retry_gateway = FixtureBootResidentGateway::new();
+        advance_fixture_to_launch_drafts(
+            &mut retry_materializer,
+            &mut retry,
+            fault,
+            lifecycle,
+            resident,
+            &mut retry_gateway,
+        );
+        let mut retry_endpoint_arena = EndpointArena::<1, 4>::new();
+        let mut retry_endpoint_waits = WaitCore::<2, 2, 0>::new();
+        let mut retry_publication_permits = PublicationPermitArena::<1>::new();
+        let mut retry_handoff = BootMemoryHandoffAuthority::new();
+        let mut retry_memory_control = heap_memory_control();
+        let mut retry_machine_facets = BootMachineFacetAuthority::new();
+        {
+            let mut retry_endpoint_authority =
+                EndpointAuthority::new(&mut retry_endpoint_arena, &mut retry_endpoint_waits);
+            retry_materializer
+                .prepare_initial_handle_producers(
+                    &mut retry,
+                    lifecycle,
+                    &mut retry_endpoint_authority,
+                    &mut retry_publication_permits,
+                    &mut retry_handoff,
+                    &mut retry_memory_control,
+                    &mut retry_machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
+                )
+                .unwrap();
+            retry_materializer
+                .stage_prepared_initial_handles(
+                    lifecycle,
+                    &mut retry_endpoint_authority,
+                    &mut retry_publication_permits,
+                    &mut retry_handoff,
+                    &mut retry_memory_control,
+                    &mut retry_machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
+                )
+                .unwrap();
+            retry_materializer
+                .commit_resident_receipts(&mut retry)
+                .unwrap();
+            retry_materializer
+                .abort_initial_handle_staging(
+                    lifecycle,
+                    &mut retry_endpoint_authority,
+                    &mut retry_publication_permits,
+                    &mut retry_handoff,
+                    &mut retry_memory_control,
+                    &mut retry_machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
+                )
+                .unwrap();
+        }
+        drop(retry);
+        let rollback = retry_materializer
+            .rollback_published_pages(
+                Some(ledger),
+                lifecycle,
+                fault,
+                &mut retry_gateway,
+                &mut ObjectAuthority::<0, 0>::new(),
+                &mut WaitCore::<2, 0, 0>::new(),
+                resident,
+            )
+            .unwrap()
+            .retired_receipt()
+            .expect(
+                "second generation ledger-owned rollback must retire the complete materializer",
+            );
+        assert_eq!(rollback.released_root_launches(), 2);
+        root_completion_slots(ledger)
     }
 
     #[test]
@@ -5285,9 +6135,11 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
         advance_fixture_to_launch_drafts(
             &mut materializer,
-            &transaction,
+            &mut transaction,
+            &mut fault,
             &mut lifecycle,
             &mut resident,
             &mut gateway,
@@ -5343,8 +6195,16 @@ mod tests {
             .unwrap();
         drop(transaction);
         assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
+        assert!(ledger.unpublished_root_leases_ready_for_rollback());
         acknowledge_exact_source(&mut ledger).unwrap();
         assert_eq!(ledger.phase(), BootGenerationPhase::RootsMaterialized);
+        assert!(ledger.unpublished_root_leases_ready_for_rollback());
+        ledger
+            .root_start_plan_for_unpublished_rollback(0)
+            .and_then(|plan| ledger.preflight_terminal_root_view_lease(plan))
+            .expect(
+                "rollback predicate must retain every root lease before late wait-facet arming",
+            );
         assert_eq!(
             endpoint_authority.publication(endpoint),
             Err(KernelStatus::OperationDenied)
@@ -5360,6 +6220,8 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -5400,9 +6262,11 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
         advance_fixture_to_launch_drafts(
             &mut materializer,
-            &transaction,
+            &mut transaction,
+            &mut fault,
             &mut lifecycle,
             &mut resident,
             &mut gateway,
@@ -5463,10 +6327,41 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
         assert_eq!(pm_fact.process, pm_process);
+        let admission_before = (
+            ledger.phase(),
+            ledger.health(),
+            endpoint_authority.wait_core_mut().registration_count(),
+        );
+        let stale_mm_permit = ObjectRef::new(
+            HandleType::StartPermit,
+            mm_permit.slot,
+            mm_permit.generation + 1,
+        )
+        .unwrap();
+        for wrong in [pm_process, stale_mm_permit] {
+            assert!(matches!(
+                ledger.preflight_permit_start_with_wait(
+                    pm_process,
+                    wrong,
+                    endpoint_authority.wait_core_mut(),
+                ),
+                Err(BootGenerationLedgerError::InvalidRootReceipt)
+            ));
+            assert_eq!(
+                (
+                    ledger.phase(),
+                    ledger.health(),
+                    endpoint_authority.wait_core_mut().registration_count(),
+                ),
+                admission_before
+            );
+        }
         assert_eq!(
             materializer
                 .start_mm(
@@ -5478,6 +6373,9 @@ mod tests {
                     &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
+                    &mut fault,
+                    &mut resident,
+                    mm_permit,
                     Deadline::new(1_001, 9),
                 )
                 .unwrap_err()
@@ -5528,7 +6426,7 @@ mod tests {
         let ready_commit = ledger
             .record_root_ready_from_lifecycle_with_wait(
                 pm_ready,
-                [0x72; 32],
+                [0xA6; 32],
                 endpoint_authority.wait_core_mut(),
             )
             .unwrap();
@@ -5552,6 +6450,9 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
+                mm_permit,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -5638,27 +6539,9 @@ mod tests {
             lifecycle.process_lifecycle(mm_process),
             Ok(ProcessLifecycle::Live)
         );
-        assert_eq!(
-            terminate_boot_pm(
-                &mut ledger,
-                &mut lifecycle,
-                &mut endpoint_authority,
-                &mut publication_permits,
-                &mut handoff,
-                &mut memory_control,
-                &mut machine_facets,
-                &mut DeviceAuthority::<0, 0>::new(),
-                pm_process,
-                ExitOperationId::new(0x8B).unwrap(),
-                TerminationCause::Fault,
-                TerminationActor::Kernel,
-                0,
-            )
-            .unwrap_err(),
-            crate::boot_start::BootPmTerminationError::LedgerRejected(
-                BootGenerationLedgerError::InvalidFailureFact
-            )
-        );
+        // PM loss while it remains current is now a valid generation-D90 edge even after MM has
+        // started. The dedicated PM-loss test below owns that terminal path; this test continues
+        // the healthy MM import path and therefore must not commit it here.
         assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
         assert_eq!(
             ledger.record_root_ready_from_lifecycle(
@@ -5667,6 +6550,33 @@ mod tests {
             ),
             Err(BootGenerationLedgerError::InvalidReadyReceipt)
         );
+
+        let health_before_wrong_mm_ready = ledger.health().unwrap();
+        let mut wrong_digest_import = FixtureBootMemoryImportGateway::new();
+        assert_eq!(
+            materializer.commit_boot_memory_handoff_and_mm_ready(
+                &mut ledger,
+                &mut handoff,
+                &mut memory_control,
+                &mut wrong_digest_import,
+                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                &mut lifecycle,
+                &mut gateway,
+                &mut resident,
+                endpoint_authority.wait_core_mut(),
+                handoff_object,
+                [0x74; 32],
+            ),
+            Err(BootMaterializerError::LedgerRejected(
+                BootGenerationLedgerError::InvalidReadyReceipt
+            ))
+        );
+        assert_eq!(wrong_digest_import.prepare_calls, 0);
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
+        assert_eq!(ledger.health().unwrap(), health_before_wrong_mm_ready);
+        assert_eq!(ledger.mm_handoff_digest(), [0; 32]);
+        assert_eq!(ledger.mm_memory_control_digest(), [0; 32]);
 
         let mut failed_import = FixtureBootMemoryImportGateway::failing();
         assert_eq!(
@@ -5863,7 +6773,9 @@ mod tests {
         let mut empty_waits = WaitCore::<2, 0, 0>::new();
         assert_eq!(
             materializer.rollback_published_pages(
+                None,
                 &mut lifecycle,
+                &mut FaultDispatchAuthority::<2, 2, 8>::unarmed(),
                 &mut gateway,
                 &mut empty_objects,
                 &mut empty_waits,
@@ -5904,9 +6816,11 @@ mod tests {
         let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
         advance_three_root_fixture_to_launch_drafts(
             &mut materializer,
-            &transaction,
+            &mut transaction,
+            &mut fault,
             &mut lifecycle,
             &mut resident,
             &mut resident_gateway,
@@ -5933,6 +6847,7 @@ mod tests {
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
+        let mm_permit = materializer.initial_handle_object(0, 1).unwrap();
         let mm_process = materializer.initial_handle_object(1, 0).unwrap();
         let handoff_object = materializer.initial_handle_object(1, 2).unwrap();
         let wrong_handoff = materializer.initial_handle_object(0, 0).unwrap();
@@ -5963,13 +6878,15 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
         let _ = ledger
             .record_root_ready_from_lifecycle_with_wait(
                 lifecycle.preflight_boot_root_ready(pm_process).unwrap(),
-                [0x72; 32],
+                [0xA6; 32],
                 endpoint_authority.wait_core_mut(),
             )
             .unwrap();
@@ -5983,6 +6900,9 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
+                mm_permit,
                 Deadline::new(1_001, 9),
             )
             .unwrap()
@@ -6149,13 +7069,15 @@ mod tests {
         let mut ledger = BootGenerationLedger::new();
         let mut transaction = ledger.begin(source).unwrap();
         bind_test_inventory(&mut transaction);
-        let mut materializer = materializer::<9, 21, 3>(&transaction).unwrap();
+        let mut materializer = ManuallyDrop::new(materializer::<9, 21, 3>(&transaction).unwrap());
         let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
         advance_three_root_fixture_to_launch_drafts(
             &mut materializer,
-            &transaction,
+            &mut transaction,
+            &mut fault,
             &mut lifecycle,
             &mut resident,
             &mut resident_gateway,
@@ -6182,6 +7104,7 @@ mod tests {
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
+        let mm_permit = materializer.initial_handle_object(0, 1).unwrap();
         let service_permit = materializer.initial_handle_object(0, 2).unwrap();
         let mm_process = materializer.initial_handle_object(1, 0).unwrap();
         let handoff_object = materializer.initial_handle_object(1, 2).unwrap();
@@ -6215,17 +7138,40 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
         let pm_ready = ledger
             .record_root_ready_from_lifecycle_with_wait(
                 lifecycle.preflight_boot_root_ready(pm_process).unwrap(),
-                [0x72; 32],
+                [0xA6; 32],
                 endpoint_authority.wait_core_mut(),
             )
             .unwrap();
         assert!(pm_ready.wakes().as_slice().is_empty());
+        let wrong_root_before = (
+            ledger.phase(),
+            ledger.health(),
+            endpoint_authority.wait_core_mut().registration_count(),
+        );
+        assert!(matches!(
+            ledger.preflight_permit_start_with_wait(
+                pm_process,
+                service_permit,
+                endpoint_authority.wait_core_mut(),
+            ),
+            Err(BootGenerationLedgerError::DependencyNotReady)
+        ));
+        assert_eq!(
+            (
+                ledger.phase(),
+                ledger.health(),
+                endpoint_authority.wait_core_mut().registration_count(),
+            ),
+            wrong_root_before
+        );
         let mm_started = materializer
             .start_mm(
                 &mut ledger,
@@ -6236,10 +7182,17 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
+                mm_permit,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
         assert!(mm_started.wakes().as_slice().is_empty());
+        assert_eq!(ledger.health().unwrap().started_mask, 0b011);
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b001);
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
         let mut import_gateway = FixtureBootMemoryImportGateway::new();
         let mm_ready = materializer
             .commit_boot_memory_handoff_and_mm_ready(
@@ -6270,6 +7223,8 @@ mod tests {
             &mut handoff,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
+            &mut fault,
+            &mut resident,
             &mut device_operations,
             &mut DeviceGatewaySession::new(FixtureNoopDeviceGateway),
             pm_process,
@@ -6296,6 +7251,8 @@ mod tests {
             &mut handoff,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
+            &mut fault,
+            &mut resident,
             &mut device_operations,
             &mut DeviceGatewaySession::new(FixtureNoopDeviceGateway),
             pm_process,
@@ -6329,6 +7286,95 @@ mod tests {
             .wait_core_mut()
             .bind_thread(mm_thread)
             .unwrap();
+
+        // The ordinary loss adapter admits the same Active root without mutating any arena.
+        // A WaitCore drift after prepare must then fail the final composite gate before ledger,
+        // lifecycle, provider metadata or the already-drifted wait state changes again.
+        let active_loss = prepare_ordinary_boot_root_exit_d90(
+            &ledger,
+            &lifecycle,
+            &endpoint_authority,
+            &fault,
+            service_process,
+            ExitOperationId::new(0x9D).unwrap(),
+            TerminationCause::Fault,
+            TerminationActor::Kernel,
+            0xD90,
+        )
+        .unwrap();
+        assert!(!active_loss.is_replay());
+        assert_eq!(active_loss.root().process(), service_process);
+        let drift_source = endpoint_authority.wait_core_mut().create_source().unwrap();
+        let drift_wait = match endpoint_authority
+            .wait_core_mut()
+            .prepare_wait(
+                service_thread,
+                &[WaitSpec {
+                    source: drift_source,
+                    interests: 1,
+                    observed_sequence: 0,
+                    user_key: 0xD90,
+                }],
+                Deadline::new(1_100, 9),
+                Deadline::new(1_001, 9),
+            )
+            .unwrap()
+        {
+            WaitStart::Prepared(wait) => wait,
+            WaitStart::Immediate(_) => panic!("fresh drift source cannot be ready"),
+        };
+        let before_rejected_commit = (
+            ledger.phase(),
+            ledger.health(),
+            lifecycle.process_lifecycle(service_process),
+            fault.address_space_fault_phase(started.value().address_space),
+            endpoint_authority.endpoint_epoch(service_endpoint),
+            endpoint_authority.wait_core().source_snapshot(drift_source),
+            endpoint_authority.wait_core().registration_count(),
+        );
+        assert_eq!(
+            commit_ordinary_boot_root_d90(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut fault,
+                active_loss,
+            ),
+            Err(crate::boot_start::BootRootExitError::AuthorityRejected(
+                KernelStatus::StalePermit
+            ))
+        );
+        assert_eq!(
+            (
+                ledger.phase(),
+                ledger.health(),
+                lifecycle.process_lifecycle(service_process),
+                fault.address_space_fault_phase(started.value().address_space),
+                endpoint_authority.endpoint_epoch(service_endpoint),
+                endpoint_authority.wait_core().source_snapshot(drift_source),
+                endpoint_authority.wait_core().registration_count(),
+            ),
+            before_rejected_commit
+        );
+        assert!(!endpoint_authority
+            .wait_core_mut()
+            .cancel_wait(drift_wait, CancelCause::Cancelled)
+            .unwrap());
+        assert_eq!(
+            endpoint_authority
+                .wait_core_mut()
+                .take_result(drift_wait)
+                .unwrap()
+                .status,
+            KernelStatus::Cancelled
+        );
+        assert!(endpoint_authority
+            .wait_core_mut()
+            .destroy_source(drift_source)
+            .unwrap()
+            .as_slice()
+            .is_empty());
+
         let mut no_child_objects = ObjectAuthority::<0, 0>::new();
         assert_eq!(
             terminate_boot_root_ready_failed(
@@ -6359,7 +7405,7 @@ mod tests {
             )
             .unwrap_err(),
             crate::boot_start::BootRootExitError::LedgerRejected(
-                BootGenerationLedgerError::InvalidReadyReceipt
+                BootGenerationLedgerError::InvalidFailureFact
             )
         );
         assert_eq!(
@@ -6398,15 +7444,48 @@ mod tests {
                 KernelStatus::InvalidDescriptor
             )
         );
-        let service_lost = terminate_boot_root_ready_failed(
-            &mut ledger,
-            &mut lifecycle,
-            &mut no_child_objects,
-            endpoint_authority.wait_core_mut(),
+        assert_eq!(
+            terminate_boot_root_ready_failed(
+                &mut ledger,
+                &mut lifecycle,
+                &mut no_child_objects,
+                endpoint_authority.wait_core_mut(),
+                service_process,
+                ExitOperationId::new(0xA2).unwrap(),
+                0xDEAD,
+                [0; 32],
+            )
+            .unwrap_err(),
+            crate::boot_start::BootRootExitError::LedgerRejected(
+                BootGenerationLedgerError::InvalidFailureFact
+            )
+        );
+        let service_d90 = prepare_ordinary_boot_root_ready_failed_d90(
+            &ledger,
+            &lifecycle,
+            &endpoint_authority,
+            &fault,
             service_process,
             ExitOperationId::new(0xA2).unwrap(),
             0xDEAD,
             [0xAD; 32],
+        )
+        .unwrap();
+        assert!(!service_d90.is_replay());
+        assert_eq!(service_d90.root().process(), service_process);
+        assert_eq!(service_d90.threads(), &[service_thread]);
+        assert!(service_d90.wait_preview().as_slice().is_empty());
+        assert_eq!(
+            service_d90.expected_fact().cause,
+            TerminationCause::InitializationFailed
+        );
+        let service_endpoint_epoch = endpoint_authority.endpoint_epoch(service_endpoint).unwrap();
+        let service_lost = commit_ordinary_boot_root_d90(
+            &mut ledger,
+            &mut lifecycle,
+            &mut endpoint_authority,
+            &mut fault,
+            service_d90,
         )
         .unwrap();
         assert!(service_lost.wakes().as_slice().is_empty());
@@ -6424,19 +7503,41 @@ mod tests {
             TerminationCause::InitializationFailed
         );
         assert_eq!(service_lost.value().actor, TerminationActor::ProcessSelf);
-        let repeated_service_loss = terminate_boot_root_ready_failed(
-            &mut ledger,
-            &mut lifecycle,
-            &mut no_child_objects,
-            endpoint_authority.wait_core_mut(),
+        assert_eq!(
+            endpoint_authority.endpoint_epoch(service_endpoint),
+            Ok(service_endpoint_epoch + 1)
+        );
+        assert_eq!(
+            endpoint_authority.publication(service_endpoint),
+            Err(KernelStatus::ProviderDead)
+        );
+        let repeated_service_d90 = prepare_ordinary_boot_root_ready_failed_d90(
+            &ledger,
+            &lifecycle,
+            &endpoint_authority,
+            &fault,
             service_process,
             ExitOperationId::new(0xA2).unwrap(),
             0xDEAD,
             [0xAD; 32],
         )
         .unwrap();
+        assert!(repeated_service_d90.is_replay());
+        assert!(repeated_service_d90.wait_preview().as_slice().is_empty());
+        let repeated_service_loss = commit_ordinary_boot_root_d90(
+            &mut ledger,
+            &mut lifecycle,
+            &mut endpoint_authority,
+            &mut fault,
+            repeated_service_d90,
+        )
+        .unwrap();
         assert_eq!(repeated_service_loss.value(), service_lost.value());
         assert!(repeated_service_loss.wakes().as_slice().is_empty());
+        assert_eq!(
+            endpoint_authority.endpoint_epoch(service_endpoint),
+            Ok(service_endpoint_epoch + 1)
+        );
         assert_eq!(
             terminate_boot_root_ready_failed(
                 &mut ledger,
@@ -6467,9 +7568,12 @@ mod tests {
                 BootGenerationLedgerError::InvalidFailureFact
             )
         );
-        // D90 freeze records attachments; typed IPC/machine-facet reclaim remains later and must
-        // not be forged as part of the generation-health transition.
-        assert!(endpoint_authority.publication(service_endpoint).is_ok());
+        // Provider routing closes in the D90 linearization. Queued Invocation reclaim and the
+        // machine-facet tail remain later typed work and are not forged by generation health.
+        assert_eq!(
+            endpoint_authority.publication(service_endpoint),
+            Err(KernelStatus::ProviderDead)
+        );
         assert_eq!(
             machine_facets.active_start_sequence(service_clock),
             Some(started.value().start_commit_sequence)
@@ -6536,9 +7640,11 @@ mod tests {
         let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
         advance_three_root_fixture_to_launch_drafts(
             &mut materializer,
-            &transaction,
+            &mut transaction,
+            &mut fault,
             &mut lifecycle,
             &mut resident,
             &mut resident_gateway,
@@ -6566,6 +7672,7 @@ mod tests {
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
+        let mm_permit = materializer.initial_handle_object(0, 1).unwrap();
         let service_permit = materializer.initial_handle_object(0, 2).unwrap();
         let mm_process = materializer.initial_handle_object(1, 0).unwrap();
         let handoff_object = materializer.initial_handle_object(1, 2).unwrap();
@@ -6607,13 +7714,15 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut devices,
+                &mut fault,
+                &mut resident,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
         let pm_ready = ledger
             .record_root_ready_from_lifecycle_with_wait(
                 lifecycle.preflight_boot_root_ready(pm_process).unwrap(),
-                [0x72; 32],
+                [0xA6; 32],
                 endpoint_authority.wait_core_mut(),
             )
             .unwrap();
@@ -6628,6 +7737,9 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut devices,
+                &mut fault,
+                &mut resident,
+                mm_permit,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -6674,6 +7786,8 @@ mod tests {
                 &mut handoff,
                 &mut machine_facets,
                 &mut devices,
+                &mut fault,
+                &mut resident,
                 pm_process,
                 service_permit,
             ),
@@ -6688,6 +7802,8 @@ mod tests {
             &mut handoff,
             &mut machine_facets,
             &mut devices,
+            &mut fault,
+            &mut resident,
             &mut device_operations,
             &mut device_gateway,
             pm_process,
@@ -6710,6 +7826,8 @@ mod tests {
             &mut handoff,
             &mut machine_facets,
             &mut devices,
+            &mut fault,
+            &mut resident,
             &mut device_operations,
             &mut device_gateway,
             pm_process,
@@ -6742,9 +7860,11 @@ mod tests {
         let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
         advance_three_root_fixture_to_launch_drafts(
             &mut materializer,
-            &transaction,
+            &mut transaction,
+            &mut fault,
             &mut lifecycle,
             &mut resident,
             &mut resident_gateway,
@@ -6784,9 +7904,38 @@ mod tests {
             )
             .unwrap();
         assert!(devices.current_revocation(device).is_ok());
+        let service_endpoint = materializer.initial_handle_object(2, 1).unwrap();
+        let table_before = lifecycle
+            .boot_root_initial_handle_snapshot(materializer.root_launch_draft_for_test(2).unwrap())
+            .unwrap();
+        let endpoint_revocation_before = endpoint_authority
+            .current_revocation(service_endpoint)
+            .unwrap();
 
-        materializer
-            .abort_initial_handle_staging(
+        let spec = devices.boot_reservation_spec(device).unwrap();
+        let resolution = PhysicalDeviceResolution::new(
+            spec.platform_resource_digest,
+            PhysicalDeviceId::new(91, 1).unwrap(),
+            1,
+            spec.device_class,
+            spec.isolation,
+            spec.interface_revision,
+        )
+        .unwrap();
+        let mut operations = DeviceGatewayOperationAuthority::from_floor_for_test(1).unwrap();
+        let operation = operations.mint().unwrap();
+        devices
+            .bind_boot_activation_attempt(device, operation, resolution)
+            .unwrap();
+
+        assert_eq!(
+            transaction.phase(),
+            BootGenerationPhase::RootViewsUnpublished
+        );
+        drop(transaction);
+        assert!(materializer
+            .normalize_unpublished_initial_handle_state(
+                &ledger,
                 &mut lifecycle,
                 &mut endpoint_authority,
                 &mut publication_permits,
@@ -6795,7 +7944,40 @@ mod tests {
                 &mut machine_facets,
                 &mut devices,
             )
+            .is_err());
+        assert_eq!(
+            devices.boot_activation_attempt(device),
+            Ok(Some((operation, resolution)))
+        );
+        assert_eq!(
+            lifecycle
+                .boot_root_initial_handle_snapshot(
+                    materializer.root_launch_draft_for_test(2).unwrap(),
+                )
+                .unwrap(),
+            table_before
+        );
+        assert_eq!(
+            endpoint_authority.current_revocation(service_endpoint),
+            Ok(endpoint_revocation_before)
+        );
+        devices
+            .clear_aborted_boot_activation_operation(device, operation)
             .unwrap();
+        assert_eq!(
+            materializer.normalize_unpublished_initial_handle_state(
+                &ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut devices,
+            ),
+            Ok(true),
+            "normal producer/staging failure must normalize while root-view leases remain ledger-owned"
+        );
         assert_eq!(
             devices.current_revocation(device),
             Err(KernelStatus::StaleHandle)
@@ -6817,9 +7999,11 @@ mod tests {
         let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
         advance_three_root_fixture_to_launch_drafts(
             &mut materializer,
-            &transaction,
+            &mut transaction,
+            &mut fault,
             &mut lifecycle,
             &mut resident,
             &mut resident_gateway,
@@ -6846,6 +8030,7 @@ mod tests {
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
+        let mm_permit = materializer.initial_handle_object(0, 1).unwrap();
         let service_permit = materializer.initial_handle_object(0, 2).unwrap();
         let mm_process = materializer.initial_handle_object(1, 0).unwrap();
         let handoff_object = materializer.initial_handle_object(1, 2).unwrap();
@@ -6879,13 +8064,15 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
         let pm_ready = ledger
             .record_root_ready_from_lifecycle_with_wait(
                 lifecycle.preflight_boot_root_ready(pm_process).unwrap(),
-                [0x72; 32],
+                [0xA6; 32],
                 endpoint_authority.wait_core_mut(),
             )
             .unwrap();
@@ -6900,6 +8087,9 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
+                mm_permit,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -6950,6 +8140,8 @@ mod tests {
             &mut handoff,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
+            &mut fault,
+            &mut resident,
             pm_process,
             service_permit,
         )
@@ -7023,6 +8215,8 @@ mod tests {
             &mut memory_control,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
+            &mut fault,
+            &mut resident,
             pm_process,
             ExitOperationId::new(0x92).unwrap(),
             TerminationCause::ExitDeclared,
@@ -7040,6 +8234,40 @@ mod tests {
             ledger.health().unwrap().unhealthy,
             Some((2, BootGenerationUnhealthyReason::RootStartFailed))
         );
+        assert_eq!(
+            fault.address_space_fault_phase(pm_exit.value().address_space.unwrap()),
+            Ok(AddressSpaceFaultPhase::Frozen)
+        );
+        let mut split_fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
+        assert_eq!(
+            terminate_boot_pm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut split_fault,
+                &mut resident,
+                pm_process,
+                ExitOperationId::new(0x92).unwrap(),
+                TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf,
+                0x55,
+            ),
+            Err(
+                crate::boot_start::BootPmTerminationError::AuthorityRejected(
+                    KernelStatus::StaleHandle,
+                ),
+            )
+        );
+        assert_eq!(lifecycle.termination_fact(pm_process), Ok(*pm_exit.value()));
+        assert_eq!(
+            ledger.root_termination_fact(pm_process),
+            Ok(Some(*pm_exit.value()))
+        );
         let repeated_pm_exit = terminate_boot_pm(
             &mut ledger,
             &mut lifecycle,
@@ -7049,6 +8277,8 @@ mod tests {
             &mut memory_control,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
+            &mut fault,
+            &mut resident,
             pm_process,
             ExitOperationId::new(0x92).unwrap(),
             TerminationCause::ExitDeclared,
@@ -7061,7 +8291,7 @@ mod tests {
     }
 
     #[test]
-    fn pm_loss_atomically_cleans_unstarted_roots_and_publishes_terminal_readiness() {
+    fn generic_post_mm_close_requires_exact_started_root_and_only_releases_pm_observation() {
         let bytes = semantic_three_root_bundle();
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
@@ -7074,9 +8304,11 @@ mod tests {
         let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
         advance_three_root_fixture_to_launch_drafts(
             &mut materializer,
-            &transaction,
+            &mut transaction,
+            &mut fault,
             &mut lifecycle,
             &mut resident,
             &mut resident_gateway,
@@ -7103,9 +8335,224 @@ mod tests {
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
+        let mm_permit = materializer.initial_handle_object(0, 1).unwrap();
         let service_permit = materializer.initial_handle_object(0, 2).unwrap();
         let mm_process = materializer.initial_handle_object(1, 0).unwrap();
         let handoff_object = materializer.initial_handle_object(1, 2).unwrap();
+        let service_process = materializer.initial_handle_object(2, 0).unwrap();
+        materializer
+            .stage_prepared_initial_handles(
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+            )
+            .unwrap();
+        materializer
+            .commit_resident_receipts(&mut transaction)
+            .unwrap();
+        drop(transaction);
+        acknowledge_exact_source(&mut ledger).unwrap();
+
+        materializer
+            .start_pm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        let pm_ready = ledger
+            .record_root_ready_from_lifecycle_with_wait(
+                lifecycle.preflight_boot_root_ready(pm_process).unwrap(),
+                [0xA6; 32],
+                endpoint_authority.wait_core_mut(),
+            )
+            .unwrap();
+        assert!(pm_ready.wakes().as_slice().is_empty());
+        let _ = materializer
+            .start_mm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
+                mm_permit,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        let mm_ready = materializer
+            .commit_boot_memory_handoff_and_mm_ready(
+                &mut ledger,
+                &mut handoff,
+                &mut memory_control,
+                &mut FixtureBootMemoryImportGateway::new(),
+                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
+                &mut lifecycle,
+                &mut resident_gateway,
+                &mut resident,
+                endpoint_authority.wait_core_mut(),
+                handoff_object,
+                [0x73; 32],
+            )
+            .unwrap();
+        assert!(mm_ready.wakes().as_slice().is_empty());
+
+        let service_permit_raw = RawHandle::new(2, 1, HandleType::StartPermit).unwrap();
+        assert_eq!(
+            lifecycle
+                .handles(pm_process)
+                .unwrap()
+                .resolve(service_permit_raw, HandleType::StartPermit, Rights::NONE)
+                .unwrap()
+                .object,
+            service_permit
+        );
+        let root = ledger
+            .active_root_plan_for_permit(pm_process, service_permit)
+            .unwrap();
+        let before_unstarted = lifecycle.handles(pm_process).unwrap().snapshot_id();
+        assert!(matches!(
+            lifecycle.preflight_close_consumed_boot_permit(pm_process, root, service_permit_raw),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert_eq!(
+            lifecycle.handles(pm_process).unwrap().snapshot_id(),
+            before_unstarted
+        );
+
+        let mut device_operations = ledger.issue_device_gateway_operations().unwrap();
+        let (started, device_started) = start_post_mm_root(
+            &mut ledger,
+            &mut lifecycle,
+            &mut endpoint_authority,
+            &mut publication_permits,
+            &mut handoff,
+            &mut machine_facets,
+            &mut DeviceAuthority::<0, 0>::new(),
+            &mut fault,
+            &mut resident,
+            &mut device_operations,
+            &mut DeviceGatewaySession::new(FixtureNoopDeviceGateway),
+            pm_process,
+            service_permit,
+            Deadline::new(1_001, 9),
+        )
+        .unwrap();
+        assert!(!device_started);
+        assert_eq!(started.value().process, service_process);
+
+        let wrong_raw = RawHandle::new(1, 1, HandleType::StartPermit).unwrap();
+        let before_wrong = lifecycle.handles(pm_process).unwrap().snapshot_id();
+        assert!(matches!(
+            lifecycle.preflight_close_consumed_boot_permit(pm_process, root, wrong_raw),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert_eq!(
+            lifecycle.handles(pm_process).unwrap().snapshot_id(),
+            before_wrong
+        );
+
+        let before_close = lifecycle.handles(pm_process).unwrap().snapshot_id();
+        let prepared = lifecycle
+            .preflight_close_consumed_boot_permit(pm_process, root, service_permit_raw)
+            .unwrap();
+        lifecycle.commit_close_consumed_boot_permit(prepared);
+        assert_eq!(
+            lifecycle.process_lifecycle(service_process),
+            Ok(ProcessLifecycle::Live)
+        );
+        assert_eq!(lifecycle.start_fact(service_process), Ok(*started.value()));
+        assert_eq!(
+            lifecycle.handles(pm_process).unwrap().resolve(
+                service_permit_raw,
+                HandleType::StartPermit,
+                Rights::NONE
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_ne!(
+            lifecycle.handles(pm_process).unwrap().snapshot_id(),
+            before_close
+        );
+
+        let after_close = lifecycle.handles(pm_process).unwrap().snapshot_id();
+        assert!(matches!(
+            lifecycle.preflight_close_consumed_boot_permit(pm_process, root, service_permit_raw),
+            Err(KernelStatus::StaleHandle)
+        ));
+        assert_eq!(
+            lifecycle.handles(pm_process).unwrap().snapshot_id(),
+            after_close
+        );
+    }
+
+    #[test]
+    fn pm_loss_atomically_cleans_unstarted_roots_and_publishes_terminal_readiness() {
+        let bytes = semantic_three_root_bundle();
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
+        // PM D90 deliberately hands the already-published MM graph to the later
+        // published-generation teardown. This focused test stops at that ownership boundary;
+        // `ManuallyDrop` must not be read as permission to drop a live materializer normally.
+        let mut materializer = ManuallyDrop::new(materializer::<9, 21, 3>(&transaction).unwrap());
+        let mut lifecycle = heap_three_root_lifecycle();
+        let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut resident_gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
+        advance_three_root_fixture_to_launch_drafts(
+            &mut materializer,
+            &mut transaction,
+            &mut fault,
+            &mut lifecycle,
+            &mut resident,
+            &mut resident_gateway,
+        );
+
+        let mut endpoint_arena = EndpointArena::<2, 4>::new();
+        let mut endpoint_waits = WaitCore::<3, 6, 2>::new();
+        let mut publication_permits = PublicationPermitArena::<2>::new();
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = heap_memory_control();
+        let mut machine_facets = BootMachineFacetAuthority::new();
+        let mut endpoint_authority =
+            EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        materializer
+            .prepare_initial_handle_producers(
+                &mut transaction,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+            )
+            .unwrap();
+        let pm_process = materializer.initial_handle_object(0, 0).unwrap();
+        let mm_permit = materializer.initial_handle_object(0, 1).unwrap();
+        let service_permit = materializer.initial_handle_object(0, 2).unwrap();
+        let mm_process = materializer.initial_handle_object(1, 0).unwrap();
         let service_process = materializer.initial_handle_object(2, 0).unwrap();
         let service_endpoint = materializer.initial_handle_object(2, 1).unwrap();
         let service_clock = materializer.initial_handle_object(2, 2).unwrap();
@@ -7136,13 +8583,15 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
         let pm_ready = ledger
             .record_root_ready_from_lifecycle_with_wait(
                 lifecycle.preflight_boot_root_ready(pm_process).unwrap(),
-                [0x72; 32],
+                [0xA6; 32],
                 endpoint_authority.wait_core_mut(),
             )
             .unwrap();
@@ -7157,28 +8606,18 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
+                mm_permit,
                 Deadline::new(1_001, 9),
             )
             .unwrap()
             .into_parts()
             .0;
-        let mut import_gateway = FixtureBootMemoryImportGateway::new();
-        let mm_ready = materializer
-            .commit_boot_memory_handoff_and_mm_ready(
-                &mut ledger,
-                &mut handoff,
-                &mut memory_control,
-                &mut import_gateway,
-                lifecycle.preflight_boot_root_ready(mm_process).unwrap(),
-                &mut lifecycle,
-                &mut resident_gateway,
-                &mut resident,
-                endpoint_authority.wait_core_mut(),
-                handoff_object,
-                [0x73; 32],
-            )
-            .unwrap();
-        assert!(mm_ready.wakes().as_slice().is_empty());
+        assert_eq!(ledger.health().unwrap().started_mask, 0b011);
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b001);
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
 
         let pm_thread = ThreadKey::new(pm_fact.thread.slot, pm_fact.thread.generation).unwrap();
         endpoint_authority
@@ -7193,26 +8632,6 @@ mod tests {
         let source = ledger
             .resolve_start_permit_wait_source(service_permit, START_PERMIT_READY_TERMINAL)
             .unwrap();
-        let first_observation = endpoint_authority
-            .wait_core_mut()
-            .prepare_wait(
-                observer,
-                &[WaitSpec {
-                    source,
-                    interests: START_PERMIT_READY_TERMINAL,
-                    observed_sequence: 0,
-                    user_key: 0x92,
-                }],
-                Deadline::new(1_100, 9),
-                Deadline::new(1_002, 9),
-            )
-            .unwrap();
-        let WaitStart::Immediate(observed) = first_observation else {
-            panic!("the first poll must expose the already-published readiness sequence")
-        };
-        assert_eq!(observed.status, KernelStatus::Success);
-        assert_eq!(observed.readiness, START_PERMIT_READY_COMMIT_ELIGIBLE);
-        let observed_sequence = observed.readiness_sequence;
         let WaitStart::Prepared(wait) = endpoint_authority
             .wait_core_mut()
             .prepare_wait(
@@ -7220,7 +8639,7 @@ mod tests {
                 &[WaitSpec {
                     source,
                     interests: START_PERMIT_READY_TERMINAL,
-                    observed_sequence,
+                    observed_sequence: 0,
                     user_key: 0x92,
                 }],
                 Deadline::new(1_100, 9),
@@ -7236,6 +8655,92 @@ mod tests {
                 .commit_wait(wait, Deadline::new(1_003, 9)),
             Ok(WaitCommit::Waiting)
         );
+
+        // PM-loss must finish every child preflight before its first mutation, including the
+        // exact PM fault-domain join. A live D130 owner reservation makes only that final PM join
+        // fail; the complete child/table/permit/ledger/lifecycle state must remain unchanged.
+        let d130_teardown = ResidentTeardownKey::new(
+            pm_process,
+            ExitOperationId::new(0x94).unwrap(),
+            pm_fact.lifecycle_epoch,
+            pm_fact.address_space,
+        )
+        .unwrap();
+        let d130_digest = [0xD1; 32];
+        fault.commit_d130_owner_reservation(
+            pm_fact.address_space,
+            pm_process,
+            pm_fact.lifecycle_epoch,
+            AddressSpaceFaultPhase::Published,
+            d130_teardown,
+            d130_digest,
+        );
+        let d130_reservation = fault.finish_d130_reservation(d130_teardown, d130_digest, 1);
+        let phase_before_rejected_exit = ledger.phase();
+        let health_before_rejected_exit = ledger.health().unwrap();
+        let pm_table_before_rejected_exit =
+            lifecycle.initial_handle_table_snapshot(pm_process).unwrap();
+        let service_table_before_rejected_exit = lifecycle
+            .initial_handle_table_snapshot(service_process)
+            .unwrap();
+        let service_endpoint_before_rejected_exit =
+            endpoint_authority.current_revocation(service_endpoint);
+        let service_clock_before_rejected_exit = machine_facets.current_revocation(service_clock);
+        assert_eq!(
+            terminate_boot_pm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
+                pm_process,
+                ExitOperationId::new(0x94).unwrap(),
+                TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf,
+                0,
+            ),
+            Err(
+                crate::boot_start::BootPmTerminationError::AuthorityRejected(
+                    KernelStatus::WouldBlock,
+                ),
+            )
+        );
+        assert_eq!(ledger.phase(), phase_before_rejected_exit);
+        assert_eq!(ledger.health().unwrap(), health_before_rejected_exit);
+        assert_eq!(
+            lifecycle.process_lifecycle(pm_process),
+            Ok(ProcessLifecycle::Live)
+        );
+        assert_eq!(
+            lifecycle.process_lifecycle(service_process),
+            Ok(ProcessLifecycle::Prepared)
+        );
+        assert_eq!(
+            lifecycle.initial_handle_table_snapshot(pm_process),
+            Ok(pm_table_before_rejected_exit)
+        );
+        assert_eq!(
+            lifecycle.initial_handle_table_snapshot(service_process),
+            Ok(service_table_before_rejected_exit)
+        );
+        assert_eq!(
+            endpoint_authority.current_revocation(service_endpoint),
+            service_endpoint_before_rejected_exit
+        );
+        assert_eq!(
+            machine_facets.current_revocation(service_clock),
+            service_clock_before_rejected_exit
+        );
+        assert_eq!(
+            fault.address_space_fault_phase(pm_fact.address_space),
+            Ok(AddressSpaceFaultPhase::Published)
+        );
+        fault.release_d130_fault_reservation(d130_reservation);
 
         // The generic lifecycle route is forbidden even if a future table shape happens to have
         // no Prepared child. BootRoot death always needs the generation ledger.
@@ -7260,6 +8765,8 @@ mod tests {
             &mut memory_control,
             &mut machine_facets,
             &mut DeviceAuthority::<0, 0>::new(),
+            &mut fault,
+            &mut resident,
             pm_process,
             ExitOperationId::new(0x94).unwrap(),
             TerminationCause::ExitDeclared,
@@ -7270,6 +8777,11 @@ mod tests {
         assert_eq!(pm_exit.wakes().as_slice(), &[wait]);
         assert_eq!(pm_exit.value().process, pm_process);
         assert_eq!(pm_exit.value().cause, TerminationCause::ExitDeclared);
+        assert_eq!(
+            fault.address_space_fault_phase(pm_fact.address_space),
+            Ok(AddressSpaceFaultPhase::Frozen)
+        );
+        assert_eq!(lifecycle.current_execution(), None);
         assert_eq!(
             lifecycle.process_lifecycle(pm_process),
             Ok(ProcessLifecycle::ExitPending)
@@ -7292,16 +8804,54 @@ mod tests {
         );
         assert_eq!(ledger.phase(), BootGenerationPhase::Unhealthy);
         assert_eq!(ledger.health().unwrap().started_mask, 0b011);
+        assert_eq!(ledger.health().unwrap().ready_mask, 0b001);
         assert_eq!(
             ledger.health().unwrap().unhealthy,
             Some((0, BootGenerationUnhealthyReason::PmLost))
         );
+        assert_eq!(
+            ledger.exact_mm_start_failed_reply_facts(pm_fact),
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(
+            lifecycle.process_lifecycle(mm_process),
+            Ok(ProcessLifecycle::Live)
+        );
+        assert_eq!(ledger.root_termination_fact(mm_process), Ok(None));
+        assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
         let observed = endpoint_authority
             .wait_core_mut()
             .take_result(wait)
             .unwrap();
         assert_eq!(observed.status, KernelStatus::Success);
         assert_eq!(observed.readiness, START_PERMIT_READY_TERMINAL);
+
+        let replay = terminate_boot_pm(
+            &mut ledger,
+            &mut lifecycle,
+            &mut endpoint_authority,
+            &mut publication_permits,
+            &mut handoff,
+            &mut memory_control,
+            &mut machine_facets,
+            &mut DeviceAuthority::<0, 0>::new(),
+            &mut fault,
+            &mut resident,
+            pm_process,
+            ExitOperationId::new(0x94).unwrap(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0,
+        )
+        .unwrap();
+        assert_eq!(replay.value(), pm_exit.value());
+        assert!(replay.wakes().as_slice().is_empty());
+        assert_eq!(
+            lifecycle.process_lifecycle(mm_process),
+            Ok(ProcessLifecycle::Live)
+        );
+        assert_eq!(ledger.root_termination_fact(mm_process), Ok(None));
     }
 
     #[test]
@@ -7318,9 +8868,11 @@ mod tests {
         let mut lifecycle = heap_three_root_lifecycle();
         let mut resident = ThreeRootMaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut resident_gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<3, 3, 8>::armed_for_test();
         advance_three_root_fixture_to_launch_drafts(
             &mut materializer,
-            &transaction,
+            &mut transaction,
+            &mut fault,
             &mut lifecycle,
             &mut resident,
             &mut resident_gateway,
@@ -7381,6 +8933,8 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -7404,6 +8958,8 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
                 pm_process,
                 ExitOperationId::new(0xA5).unwrap(),
                 TerminationCause::InitializationFailed,
@@ -7429,6 +8985,8 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
                 pm_process,
                 ExitOperationId::new(0xA6).unwrap(),
                 7,
@@ -7524,6 +9082,8 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
                 pm_process,
                 ExitOperationId::new(0xA6).unwrap(),
                 7,
@@ -7543,6 +9103,8 @@ mod tests {
                     &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
+                    &mut fault,
+                    &mut resident,
                     pm_process,
                     ExitOperationId::new(0xA6).unwrap(),
                     7,
@@ -7562,6 +9124,8 @@ mod tests {
                     &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
+                    &mut fault,
+                    &mut resident,
                     pm_process,
                     ExitOperationId::new(0xA6).unwrap(),
                     8,
@@ -7586,9 +9150,11 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
         advance_fixture_to_launch_drafts(
             &mut materializer,
-            &transaction,
+            &mut transaction,
+            &mut fault,
             &mut lifecycle,
             &mut resident,
             &mut gateway,
@@ -7634,7 +9200,7 @@ mod tests {
             .unwrap();
         drop(transaction);
         acknowledge_exact_source(&mut ledger).unwrap();
-        materializer
+        let pm_fact = materializer
             .start_pm(
                 &mut ledger,
                 &mut lifecycle,
@@ -7644,17 +9210,23 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
         let ready = ledger
             .record_root_ready_from_lifecycle_with_wait(
                 lifecycle.preflight_boot_root_ready(pm_process).unwrap(),
-                [0x72; 32],
+                [0xA6; 32],
                 endpoint_authority.wait_core_mut(),
             )
             .unwrap();
         assert!(ready.wakes().as_slice().is_empty());
+        assert_eq!(
+            ledger.exact_mm_start_failed_reply_facts(pm_fact),
+            Err(KernelStatus::WrongState)
+        );
 
         let terminal_source = ledger
             .resolve_start_permit_wait_source(mm_permit, START_PERMIT_READY_TERMINAL)
@@ -7700,6 +9272,9 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
+                mm_permit,
                 Deadline::new(u64::MAX, 9),
             )
             .unwrap_err();
@@ -7715,6 +9290,38 @@ mod tests {
             ledger.health().unwrap().unhealthy,
             Some((1, BootGenerationUnhealthyReason::RootStartFailed))
         );
+        assert!(materializer.mm_start_failed());
+        let (reply_pm, reply_mm, reply_termination) =
+            ledger.exact_mm_start_failed_reply_facts(pm_fact).unwrap();
+        assert_eq!(reply_pm.process(), pm_process);
+        assert_eq!(reply_mm.process(), mm_process);
+        assert_eq!(reply_termination.cause, TerminationCause::StartFailed);
+        assert_eq!(
+            crate::production_runtime::formal_mm_start_failure_status(reply_termination),
+            Ok(KernelStatus::DeadlineExceeded)
+        );
+        let mut canonicalized = reply_termination;
+        canonicalized.status = KernelStatus::OperationDenied as u64;
+        for internal in [
+            BootMaterializerError::WrongTransaction,
+            BootMaterializerError::WrongPhase,
+        ] {
+            let remapped = crate::boot_runtime::materializer_status(internal);
+            let from_fact =
+                crate::production_runtime::formal_mm_start_failure_status(canonicalized).unwrap();
+            assert_ne!(remapped, from_fact);
+            assert_eq!(from_fact, KernelStatus::OperationDenied);
+        }
+        assert_eq!(
+            lifecycle.termination_fact(mm_process),
+            Ok(reply_termination)
+        );
+        let mut wrong_pm_fact = pm_fact;
+        wrong_pm_fact.start_commit_sequence = wrong_pm_fact.start_commit_sequence.wrapping_add(1);
+        assert_eq!(
+            ledger.exact_mm_start_failed_reply_facts(wrong_pm_fact),
+            Err(KernelStatus::StalePermit)
+        );
         assert_eq!(
             lifecycle.process_lifecycle(pm_process),
             Ok(ProcessLifecycle::Live)
@@ -7723,11 +9330,150 @@ mod tests {
             lifecycle.process_lifecycle(mm_process),
             Ok(ProcessLifecycle::ExitPending)
         );
+        let mm_address_space = ObjectRef::new(
+            HandleType::AddressSpace,
+            reply_mm.address_space().slot,
+            reply_mm.address_space().generation,
+        )
+        .unwrap();
+        assert_eq!(
+            lifecycle.address_space_phase(mm_address_space),
+            Ok(AddressSpacePhase::DetachedAwaitingScrub)
+        );
         assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Vacant);
         assert_eq!(
             handoff.current_revocation(handoff_object),
             Err(KernelStatus::StaleHandle)
         );
+
+        // MM StartCommit failure is a distinct partially published state: PM remains live and
+        // its generation-local wait graph is still owned by the boot coordinator.  Unpublished
+        // rollback must reject without changing any of those facts.
+        let ledger_before = (ledger.phase(), ledger.health());
+        let pm_lifecycle_before = lifecycle.process_lifecycle(pm_process);
+        let mm_lifecycle_before = lifecycle.process_lifecycle(mm_process);
+        let handoff_before = handoff.phase();
+        let memory_control_before = memory_control.phase();
+        let mm_wait_source_before =
+            ledger.resolve_start_permit_wait_source(mm_permit, START_PERMIT_READY_TERMINAL);
+        let rollback_pending_before = materializer.is_unpublished_rollback_pending();
+        let mut rollback_objects = ObjectAuthority::<0, 0>::new();
+        let mut rollback_waits = WaitCore::<2, 0, 0>::new();
+        assert_eq!(
+            materializer.rollback_published_pages(
+                Some(&mut ledger),
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut rollback_objects,
+                &mut rollback_waits,
+                &mut resident,
+            ),
+            Err(BootMaterializerError::WrongPhase)
+        );
+        assert_eq!((ledger.phase(), ledger.health()), ledger_before);
+        assert_eq!(lifecycle.process_lifecycle(pm_process), pm_lifecycle_before);
+        assert_eq!(lifecycle.process_lifecycle(mm_process), mm_lifecycle_before);
+        assert_eq!(handoff.phase(), handoff_before);
+        assert_eq!(memory_control.phase(), memory_control_before);
+        assert_eq!(
+            ledger.resolve_start_permit_wait_source(mm_permit, START_PERMIT_READY_TERMINAL),
+            mm_wait_source_before
+        );
+        assert_eq!(
+            materializer.is_unpublished_rollback_pending(),
+            rollback_pending_before
+        );
+
+        // The next PM trap is the sole terminal escape from this exact MM failure.  Reuse the
+        // same production D90 composite: it must preserve MM's first cause while appending PM's
+        // ProcessSelf/ExitDeclared fact, with no unpublished rollback interpretation.
+        assert_eq!(endpoint_authority.wait_core_mut().registration_count(), 0);
+        let mm_termination_before = lifecycle.termination_fact(mm_process).unwrap();
+        let pm_exit = terminate_boot_pm(
+            &mut ledger,
+            &mut lifecycle,
+            &mut endpoint_authority,
+            &mut publication_permits,
+            &mut handoff,
+            &mut memory_control,
+            &mut machine_facets,
+            &mut DeviceAuthority::<0, 0>::new(),
+            &mut fault,
+            &mut resident,
+            pm_process,
+            ExitOperationId::new(0xA7).unwrap(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0x55,
+        )
+        .unwrap();
+        assert!(pm_exit.wakes().as_slice().is_empty());
+        assert_eq!(
+            lifecycle.process_lifecycle(pm_process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+        assert_eq!(
+            lifecycle.termination_fact(mm_process),
+            Ok(mm_termination_before)
+        );
+        let pm_termination = lifecycle.termination_fact(pm_process).unwrap();
+        assert_eq!(pm_termination.cause, TerminationCause::ExitDeclared);
+        assert_eq!(pm_termination.actor, TerminationActor::ProcessSelf);
+        assert_eq!(pm_termination.status, 0x55);
+        assert_eq!(
+            ledger.root_termination_fact(pm_process),
+            Ok(Some(pm_termination))
+        );
+        assert_eq!(
+            ledger.health().unwrap().unhealthy,
+            Some((1, BootGenerationUnhealthyReason::RootStartFailed))
+        );
+
+        let replay = terminate_boot_pm(
+            &mut ledger,
+            &mut lifecycle,
+            &mut endpoint_authority,
+            &mut publication_permits,
+            &mut handoff,
+            &mut memory_control,
+            &mut machine_facets,
+            &mut DeviceAuthority::<0, 0>::new(),
+            &mut fault,
+            &mut resident,
+            pm_process,
+            ExitOperationId::new(0xA7).unwrap(),
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            0x55,
+        )
+        .unwrap();
+        assert_eq!(replay.value(), &pm_termination);
+        assert!(replay.wakes().as_slice().is_empty());
+        assert!(matches!(
+            terminate_boot_pm(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
+                pm_process,
+                ExitOperationId::new(0xA7).unwrap(),
+                TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf,
+                0x56,
+            ),
+            Err(
+                crate::boot_start::BootPmTerminationError::AuthorityRejected(
+                    KernelStatus::AlreadyCompleted
+                )
+            )
+        ));
     }
 
     #[test]
@@ -7744,9 +9490,11 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
         advance_fixture_to_launch_drafts(
             &mut materializer,
-            &transaction,
+            &mut transaction,
+            &mut fault,
             &mut lifecycle,
             &mut resident,
             &mut gateway,
@@ -7773,6 +9521,8 @@ mod tests {
             )
             .unwrap();
         let pm_process = materializer.initial_handle_object(0, 0).unwrap();
+        let mm_process = materializer.initial_handle_object(1, 0).unwrap();
+        let mm_permit = materializer.initial_handle_object(0, 1).unwrap();
         let endpoint = materializer.initial_handle_object(0, 2).unwrap();
         let gateway_facet = materializer.initial_handle_object(0, 3).unwrap();
         let clock_facet = materializer.initial_handle_object(0, 4).unwrap();
@@ -7803,6 +9553,8 @@ mod tests {
                 &mut memory_control,
                 &mut machine_facets,
                 &mut DeviceAuthority::<0, 0>::new(),
+                &mut fault,
+                &mut resident,
                 Deadline::new(u64::MAX, 9),
             ),
             Err(BootMaterializerError::AuthorityRejected(
@@ -7815,6 +9567,8 @@ mod tests {
             ledger.health().unwrap().unhealthy,
             Some((0, BootGenerationUnhealthyReason::RootStartFailed))
         );
+        assert!(ledger.is_exact_pm_start_failed());
+        assert!(!ledger.unpublished_root_leases_ready_for_rollback());
         assert_eq!(
             lifecycle.process_lifecycle(pm_process),
             Ok(ProcessLifecycle::ExitPending)
@@ -7832,6 +9586,320 @@ mod tests {
             Err(KernelStatus::StaleHandle)
         );
         assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Prepared);
+
+        // A failed PM StartCommit still owns the non-PM staged producer graph.  It must not be
+        // reinterpreted as an unpublished rollback; the rejection must leave every observable
+        // generation and authority fact untouched.
+        let ledger_before = (ledger.phase(), ledger.health());
+        let pm_lifecycle_before = lifecycle.process_lifecycle(pm_process);
+        let endpoint_before = endpoint_authority.publication(endpoint);
+        let gateway_facet_before = machine_facets.current_revocation(gateway_facet);
+        let clock_facet_before = machine_facets.current_revocation(clock_facet);
+        let handoff_before = handoff.phase();
+        let memory_control_before = memory_control.phase();
+        let rollback_pending_before = materializer.is_unpublished_rollback_pending();
+        let mut rollback_objects = ObjectAuthority::<0, 0>::new();
+        let mut rollback_waits = WaitCore::<2, 0, 0>::new();
+        assert_eq!(
+            materializer.rollback_published_pages(
+                Some(&mut ledger),
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut rollback_objects,
+                &mut rollback_waits,
+                &mut resident,
+            ),
+            Err(BootMaterializerError::WrongPhase)
+        );
+        assert_eq!((ledger.phase(), ledger.health()), ledger_before);
+        assert_eq!(lifecycle.process_lifecycle(pm_process), pm_lifecycle_before);
+        assert_eq!(endpoint_authority.publication(endpoint), endpoint_before);
+        assert_eq!(
+            machine_facets.current_revocation(gateway_facet),
+            gateway_facet_before
+        );
+        assert_eq!(
+            machine_facets.current_revocation(clock_facet),
+            clock_facet_before
+        );
+        assert_eq!(handoff.phase(), handoff_before);
+        assert_eq!(memory_control.phase(), memory_control_before);
+        assert_eq!(
+            materializer.is_unpublished_rollback_pending(),
+            rollback_pending_before
+        );
+
+        // The PM failure terminal commit leaves every child StartPermit source in the exact
+        // terminal state until the typed-child normalizer consumes it.  The normalizer must
+        // destroy that source exactly once, then the ordinary D130 tail retires the materializer
+        // resources while the failed ledger remains Unhealthy.  A replay is a no-op and cannot
+        // advance any object generation a second time.
+        let child_wait_source = ledger
+            .resolve_start_permit_wait_source(mm_permit, START_PERMIT_READY_TERMINAL)
+            .unwrap();
+        assert!(ledger
+            .preflight_pm_start_failed_normalization(
+                ledger.health().unwrap().generation,
+                endpoint_authority.wait_core_mut(),
+            )
+            .is_ok());
+        assert_eq!(
+            materializer.normalize_pm_start_failed_children(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            ledger.resolve_start_permit_wait_source(mm_permit, START_PERMIT_READY_TERMINAL),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            materializer.normalize_pm_start_failed_children(
+                &mut ledger,
+                &mut lifecycle,
+                &mut endpoint_authority,
+                &mut publication_permits,
+                &mut handoff,
+                &mut memory_control,
+                &mut machine_facets,
+                &mut DeviceAuthority::<0, 0>::new(),
+            ),
+            Ok(false)
+        );
+        assert_eq!(
+            ledger.resolve_start_permit_wait_source(mm_permit, START_PERMIT_READY_TERMINAL),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            endpoint_authority
+                .wait_core_mut()
+                .source_snapshot(child_wait_source),
+            Err(KernelStatus::StaleHandle)
+        );
+        let rollback = materializer
+            .rollback_published_pages(
+                Some(&mut ledger),
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut ObjectAuthority::<0, 0>::new(),
+                endpoint_authority.wait_core_mut(),
+                &mut resident,
+            )
+            .unwrap()
+            .retired_receipt()
+            .expect("typed PM child normalization must retire the local materializer journal");
+        assert_eq!(ledger.phase(), BootGenerationPhase::Unhealthy);
+        let mut forbidden = LostThenCorrelatingRollbackExchange::new();
+        assert_eq!(
+            close_production_inventory_rollback(&mut ledger, rollback, &mut forbidden),
+            Err((KernelStatus::WrongState, rollback))
+        );
+        assert_eq!(
+            forbidden.attempts, 0,
+            "Unhealthy belongs to post-Frozen D90 and must never emit CommitRolledBack"
+        );
+        assert_eq!(
+            lifecycle.process_lifecycle(mm_process),
+            Ok(ProcessLifecycle::Completed)
+        );
+    }
+
+    #[test]
+    fn root_view_adoption_rejects_a_wrong_ledger_without_any_publication() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
+        let mut materializer = boxed_materializer::<6, 14, 2>(&transaction).unwrap();
+        let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
+        let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let (root0, root1) = advance_fixture_to_install_prepared(
+            &mut materializer,
+            &transaction,
+            &mut fault,
+            &mut lifecycle,
+            &mut resident,
+            &mut gateway,
+        );
+
+        // Same semantic generation, but no inventory binding: ledger adoption must reject before
+        // the first token, resident attachment, or PTE is committed.
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut rejected_ledger = BootGenerationLedger::new();
+        let mut rejected_transaction = rejected_ledger.begin(source).unwrap();
+        assert_eq!(
+            rejected_transaction.phase(),
+            BootGenerationPhase::BlueprintDerived
+        );
+        assert_eq!(
+            materializer.publish_prepared_pages(
+                &mut rejected_transaction,
+                &mut lifecycle,
+                &mut fault,
+                &mut resident,
+            ),
+            Err(BootMaterializerError::LedgerRejected(
+                BootGenerationLedgerError::WrongPhase
+            ))
+        );
+        assert_eq!(transaction.phase(), BootGenerationPhase::InventoryBound);
+        assert_eq!(
+            rejected_transaction.phase(),
+            BootGenerationPhase::BlueprintDerived
+        );
+        for layout in [root0, root1] {
+            assert_eq!(
+                fault.address_space_fault_phase(layout.address_space()),
+                Ok(AddressSpaceFaultPhase::Staged)
+            );
+            let space = ObjectRef::new(
+                HandleType::AddressSpace,
+                layout.address_space().slot,
+                layout.address_space().generation,
+            )
+            .unwrap();
+            assert_eq!(
+                lifecycle.address_space_phase(space),
+                Ok(AddressSpacePhase::Building)
+            );
+        }
+
+        materializer
+            .publish_prepared_pages(&mut transaction, &mut lifecycle, &mut fault, &mut resident)
+            .unwrap();
+        assert_eq!(
+            transaction.phase(),
+            BootGenerationPhase::RootViewsUnpublished
+        );
+        drop(rejected_transaction);
+        drop(transaction);
+        let mut objects = ObjectAuthority::<0, 0>::new();
+        let mut waits = WaitCore::<2, 0, 0>::new();
+        materializer
+            .rollback_published_pages(
+                Some(&mut ledger),
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut objects,
+                &mut waits,
+                &mut resident,
+            )
+            .unwrap();
+        assert_eq!(ledger.phase(), BootGenerationPhase::InventoryBound);
+        for root_index in 0..2 {
+            assert_eq!(ledger.root_completion_record(root_index), Ok(None));
+            assert_eq!(ledger.root_completion_acknowledged(root_index), Ok(false));
+        }
+    }
+
+    #[test]
+    fn root_view_adoption_restores_every_token_after_late_fault_preflight_rejection() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
+        let mut materializer = boxed_materializer::<6, 14, 2>(&transaction).unwrap();
+        let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
+        let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let (root0, root1) = advance_fixture_to_install_prepared(
+            &mut materializer,
+            &transaction,
+            &mut fault,
+            &mut lifecycle,
+            &mut resident,
+            &mut gateway,
+        );
+
+        // Reject the second preflight only.  The first staged token must be restored rather than
+        // becoming an unpublished lease or allowing a prefix of PTE publication.
+        fault
+            .test_set_initial_view_preflight_pending(root1.address_space(), 1)
+            .unwrap();
+        assert_eq!(
+            materializer.publish_prepared_pages(
+                &mut transaction,
+                &mut lifecycle,
+                &mut fault,
+                &mut resident,
+            ),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::OperationDenied
+            ))
+        );
+        assert_eq!(transaction.phase(), BootGenerationPhase::InventoryBound);
+        for layout in [root0, root1] {
+            assert_eq!(
+                fault.address_space_fault_phase(layout.address_space()),
+                Ok(AddressSpaceFaultPhase::Staged)
+            );
+            let space = ObjectRef::new(
+                HandleType::AddressSpace,
+                layout.address_space().slot,
+                layout.address_space().generation,
+            )
+            .unwrap();
+            assert_eq!(
+                lifecycle.address_space_phase(space),
+                Ok(AddressSpacePhase::Building)
+            );
+        }
+
+        fault
+            .test_set_initial_view_preflight_pending(root1.address_space(), 0)
+            .unwrap();
+        materializer
+            .publish_prepared_pages(&mut transaction, &mut lifecycle, &mut fault, &mut resident)
+            .unwrap();
+        assert_eq!(
+            transaction.phase(),
+            BootGenerationPhase::RootViewsUnpublished
+        );
+        for layout in [root0, root1] {
+            assert_eq!(
+                fault.address_space_fault_phase(layout.address_space()),
+                Ok(AddressSpaceFaultPhase::Unpublished)
+            );
+        }
+        drop(transaction);
+        let mut objects = ObjectAuthority::<0, 0>::new();
+        let mut waits = WaitCore::<2, 0, 0>::new();
+        materializer
+            .rollback_published_pages(
+                Some(&mut ledger),
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut objects,
+                &mut waits,
+                &mut resident,
+            )
+            .unwrap();
+        assert_eq!(ledger.phase(), BootGenerationPhase::InventoryBound);
     }
 
     #[test]
@@ -7848,9 +9916,11 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
         advance_fixture_to_launch_drafts(
             &mut materializer,
-            &transaction,
+            &mut transaction,
+            &mut fault,
             &mut lifecycle,
             &mut resident,
             &mut gateway,
@@ -7888,12 +9958,14 @@ mod tests {
         }
         assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Vacant);
         assert_eq!(materializer.initial_handle_object(0, 0), None);
-
+        drop(transaction);
         let mut objects = ObjectAuthority::<0, 0>::new();
         let mut waits = WaitCore::<2, 0, 0>::new();
         let rollback = materializer
             .rollback_published_pages(
+                Some(&mut ledger),
                 &mut lifecycle,
+                &mut fault,
                 &mut gateway,
                 &mut objects,
                 &mut waits,
@@ -7904,6 +9976,648 @@ mod tests {
             .expect("prepublication rollback must retire the complete materializer");
         assert_eq!(rollback.released_root_launches(), 2);
         assert_eq!(rollback.released_address_spaces(), 2);
+        assert_eq!(ledger.phase(), BootGenerationPhase::InventoryBound);
+        assert_eq!(
+            fault.address_space_fault_phase(
+                AddressSpaceId::new(0, 1).expect("fixture root address space")
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            fault.address_space_fault_phase(
+                AddressSpaceId::new(1, 1).expect("fixture root address space")
+            ),
+            Err(KernelStatus::StaleHandle)
+        );
+    }
+
+    #[test]
+    fn post_draft_scrub_failure_enters_root_views_rollback_pending_and_retries() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
+        let mut materializer = boxed_materializer::<6, 14, 2>(&transaction).unwrap();
+        let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
+        let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        advance_fixture_to_launch_drafts(
+            &mut materializer,
+            &mut transaction,
+            &mut fault,
+            &mut lifecycle,
+            &mut resident,
+            &mut gateway,
+        );
+
+        // Fail typed producer preparation before any handle staging, leaving exact drafts for
+        // the RootViews-owned rollback path.
+        let mut endpoint_arena = EndpointArena::<1, 4>::new();
+        let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
+        let mut no_publication_capacity = PublicationPermitArena::<0>::new();
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = heap_memory_control();
+        let mut machine_facets = BootMachineFacetAuthority::new();
+        {
+            let mut endpoint_authority =
+                EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+            assert_eq!(
+                materializer.prepare_initial_handle_producers(
+                    &mut transaction,
+                    &mut lifecycle,
+                    &mut endpoint_authority,
+                    &mut no_publication_capacity,
+                    &mut handoff,
+                    &mut memory_control,
+                    &mut machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
+                ),
+                Err(BootMaterializerError::AuthorityRejected(
+                    KernelStatus::ResourceExhausted
+                ))
+            );
+        }
+        // The prestart import close scrubs two transport pages.  Fail the first subsequent
+        // lifecycle resident scrub, after draft detach has consumed both view leases.
+        gateway.fail_scrub_on_call = Some(3);
+        let mut objects = ObjectAuthority::<0, 0>::new();
+        let mut waits = WaitCore::<2, 1, 1>::new();
+        assert_eq!(
+            transaction.rollback_published_pages(
+                &mut materializer,
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut objects,
+                &mut waits,
+                &mut resident,
+            ),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::ProviderDead
+            ))
+        );
+        assert_eq!(
+            transaction.phase(),
+            BootGenerationPhase::RootViewsRollbackPending
+        );
+        assert!(materializer.is_unpublished_rollback_pending());
+        for root_index in 0..2 {
+            assert_eq!(transaction.root_completion_record(root_index), Ok(None));
+            assert_eq!(
+                transaction.root_completion_acknowledged(root_index),
+                Ok(false)
+            );
+        }
+        for slot in 0..2 {
+            let space = AddressSpaceId::new(slot, 1).unwrap();
+            assert_eq!(
+                fault.address_space_fault_phase(space),
+                Err(KernelStatus::StaleHandle)
+            );
+            let object = ObjectRef::new(HandleType::AddressSpace, slot, 1).unwrap();
+            assert_eq!(
+                lifecycle.address_space_phase(object),
+                Ok(AddressSpacePhase::DetachedAwaitingScrub)
+            );
+        }
+
+        // All root final-release plans must be prepared before the first root commits.  An
+        // active waiter on the later root therefore rejects the whole prepare pass without
+        // recording a completion for root 0 or mutating its lifecycle.
+        let blocked_draft = materializer.root_launch_draft_for_test(1).unwrap();
+        let blocked_thread = ThreadKey::new(
+            blocked_draft.thread().slot,
+            blocked_draft.thread().generation,
+        )
+        .unwrap();
+        waits.bind_thread(blocked_thread).unwrap();
+        let blocked_source = waits.create_source().unwrap();
+        let blocked_wait = match waits
+            .prepare_wait(
+                blocked_thread,
+                &[crate::wait::WaitSpec {
+                    source: blocked_source,
+                    interests: 1,
+                    observed_sequence: 0,
+                    user_key: 0xD90,
+                }],
+                Deadline::new(100, 3),
+                Deadline::new(1, 3),
+            )
+            .unwrap()
+        {
+            crate::wait::WaitStart::Prepared(wait) => wait,
+            crate::wait::WaitStart::Immediate(_) => panic!("fresh source must not be ready"),
+        };
+        assert_eq!(
+            waits.commit_wait(blocked_wait, Deadline::new(2, 3)),
+            Ok(crate::wait::WaitCommit::Waiting)
+        );
+        assert_eq!(transaction.root_completion_record(0), Ok(None));
+        let root_zero = materializer.root_launch_draft_for_test(0).unwrap();
+        let root_zero_process = root_zero.process();
+        let root_zero_address_space = ObjectRef::new(
+            HandleType::AddressSpace,
+            root_zero.address_space().slot,
+            root_zero.address_space().generation,
+        )
+        .unwrap();
+        let root_zero_as_phase = lifecycle
+            .address_space_phase(root_zero_address_space)
+            .unwrap();
+        let root_zero_handle_snapshot = lifecycle.handles(root_zero_process).unwrap().snapshot_id();
+        let root_zero_handles_quiescent =
+            lifecycle.handles(root_zero_process).unwrap().is_quiescent();
+        let root_zero_completion = transaction.root_completion_record(0).unwrap();
+        let root_zero_ack = transaction.root_completion_acknowledged(0).unwrap();
+        assert_eq!(
+            lifecycle.process_lifecycle(root_zero_process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+        assert_eq!(
+            transaction.rollback_published_pages(
+                &mut materializer,
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut objects,
+                &mut waits,
+                &mut resident,
+            ),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::OperationDenied
+            ))
+        );
+        assert_eq!(transaction.root_completion_record(0), Ok(None));
+        assert_eq!(
+            transaction.root_completion_record(0),
+            Ok(root_zero_completion)
+        );
+        assert_eq!(
+            transaction.root_completion_acknowledged(0),
+            Ok(root_zero_ack)
+        );
+        assert_eq!(
+            lifecycle.process_lifecycle(root_zero_process),
+            Ok(ProcessLifecycle::ExitPending)
+        );
+        assert_eq!(
+            lifecycle.address_space_phase(root_zero_address_space),
+            Ok(root_zero_as_phase)
+        );
+        assert_eq!(
+            lifecycle.handles(root_zero_process).unwrap().snapshot_id(),
+            root_zero_handle_snapshot
+        );
+        assert_eq!(
+            lifecycle.handles(root_zero_process).unwrap().is_quiescent(),
+            root_zero_handles_quiescent
+        );
+
+        // Resolve the injected waiter and retry the same rollback.  The test below continues
+        // through the normal exact completion path, proving the rejection did not poison it.
+        waits.destroy_source(blocked_source).unwrap();
+        assert_eq!(
+            waits.take_result(blocked_wait).unwrap().status,
+            KernelStatus::ProviderDead
+        );
+
+        let rollback = transaction
+            .rollback_published_pages(
+                &mut materializer,
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut objects,
+                &mut waits,
+                &mut resident,
+            )
+            .unwrap()
+            .retired_receipt()
+            .unwrap();
+        assert_eq!(transaction.phase(), BootGenerationPhase::InventoryBound);
+        assert_eq!(rollback.released_root_launches(), 2);
+        assert_eq!(rollback.released_address_spaces(), 2);
+        assert!(!materializer.is_unpublished_rollback_pending());
+        let first_completions: [CompletionRecord; 2] = core::array::from_fn(|root_index| {
+            assert_eq!(
+                transaction.root_address_space_closure_fact(root_index),
+                Ok(None)
+            );
+            let completion = transaction
+                .root_completion_record(root_index)
+                .unwrap()
+                .expect("draft rollback must retain every exact root completion");
+            assert_eq!(completion.termination.cause, TerminationCause::StartFailed);
+            assert_eq!(completion.exit, completion.termination.exit);
+            assert_eq!(
+                completion.exit.raw(),
+                completion.termination.lifecycle_epoch.raw()
+            );
+            assert_eq!(
+                transaction.root_completion_acknowledged(root_index),
+                Ok(true)
+            );
+            completion
+        });
+        for slot in 0..2 {
+            assert_eq!(
+                fault.address_space_fault_phase(AddressSpaceId::new(slot, 1).unwrap()),
+                Err(KernelStatus::StaleHandle)
+            );
+        }
+
+        let mut retry_materializer = boxed_materializer::<6, 14, 2>(&transaction).unwrap();
+        let mut retry_gateway = FixtureBootResidentGateway::new();
+        advance_fixture_to_launch_drafts(
+            &mut retry_materializer,
+            &mut transaction,
+            &mut fault,
+            &mut lifecycle,
+            &mut resident,
+            &mut retry_gateway,
+        );
+        let mut retry_endpoint_arena = EndpointArena::<1, 4>::new();
+        let mut retry_endpoint_waits = WaitCore::<2, 2, 0>::new();
+        let mut retry_no_publication_capacity = PublicationPermitArena::<0>::new();
+        let mut retry_handoff = BootMemoryHandoffAuthority::new();
+        let mut retry_memory_control = heap_memory_control();
+        let mut retry_machine_facets = BootMachineFacetAuthority::new();
+        {
+            let mut retry_endpoint_authority =
+                EndpointAuthority::new(&mut retry_endpoint_arena, &mut retry_endpoint_waits);
+            assert_eq!(
+                retry_materializer.prepare_initial_handle_producers(
+                    &mut transaction,
+                    &mut lifecycle,
+                    &mut retry_endpoint_authority,
+                    &mut retry_no_publication_capacity,
+                    &mut retry_handoff,
+                    &mut retry_memory_control,
+                    &mut retry_machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
+                ),
+                Err(BootMaterializerError::AuthorityRejected(
+                    KernelStatus::ResourceExhausted
+                ))
+            );
+        }
+        let second_rollback = transaction
+            .rollback_published_pages(
+                &mut retry_materializer,
+                &mut lifecycle,
+                &mut fault,
+                &mut retry_gateway,
+                &mut ObjectAuthority::<0, 0>::new(),
+                &mut WaitCore::<2, 0, 0>::new(),
+                &mut resident,
+            )
+            .unwrap()
+            .retired_receipt()
+            .unwrap();
+        assert_eq!(transaction.phase(), BootGenerationPhase::InventoryBound);
+        assert_eq!(second_rollback.released_root_launches(), 2);
+        assert_eq!(second_rollback.released_address_spaces(), 2);
+        let second_completions: [CompletionRecord; 2] = core::array::from_fn(|root_index| {
+            assert_eq!(
+                transaction.root_address_space_closure_fact(root_index),
+                Ok(None)
+            );
+            let completion = transaction
+                .root_completion_record(root_index)
+                .unwrap()
+                .expect("same-generation retry must atomically overwrite the retained tombstone");
+            assert_eq!(
+                transaction.root_completion_acknowledged(root_index),
+                Ok(true)
+            );
+            completion
+        });
+        for root_index in 0..2 {
+            let first = first_completions[root_index];
+            let second = second_completions[root_index];
+            assert_eq!(second.process.slot, first.process.slot);
+            assert_eq!(second.process.generation, first.process.generation + 1);
+            assert_eq!(
+                second.address_space_closure.address_space().slot,
+                first.address_space_closure.address_space().slot
+            );
+            assert_eq!(
+                second.address_space_closure.address_space().generation,
+                first.address_space_closure.address_space().generation + 1
+            );
+            assert_ne!(second.exit, first.exit);
+        }
+        drop(transaction);
+        assert_eq!(ledger.phase(), BootGenerationPhase::InventoryBound);
+    }
+
+    #[test]
+    fn same_generation_replacement_rejects_mismatched_current_facts_atomically() {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+                let sample_second_completion =
+                    sample_same_generation_second_draft_rollback_completions(&bytes)[0];
+                let authenticated =
+                    verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+                let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+                let source =
+                    prepare_boot_generation_materialization(semantic, source_lease(&bytes))
+                        .unwrap();
+                let mut ledger = BootGenerationLedger::new();
+                let mut transaction = ledger.begin(source).unwrap();
+                bind_test_inventory(&mut transaction);
+                let mut materializer =
+                    Box::new(boxed_materializer::<6, 14, 2>(&transaction).unwrap());
+                let mut lifecycle = Box::new(MaterializerAuth::new(NoopPublication::<2, 8>::new()));
+                let mut resident =
+                    Box::new(MaterializerPages::new(ResidentCapabilityKey::for_test()));
+                let mut gateway = Box::new(FixtureBootResidentGateway::new());
+                let mut fault = Box::new(FaultDispatchAuthority::<2, 2, 8>::armed_for_test());
+                advance_fixture_to_launch_drafts(
+                    &mut materializer,
+                    &mut transaction,
+                    &mut fault,
+                    &mut lifecycle,
+                    &mut resident,
+                    &mut gateway,
+                );
+                let mut endpoint_arena = EndpointArena::<1, 4>::new();
+                let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
+                let mut no_publication_capacity = PublicationPermitArena::<0>::new();
+                let mut handoff = BootMemoryHandoffAuthority::new();
+                let mut memory_control = heap_memory_control();
+                let mut machine_facets = BootMachineFacetAuthority::new();
+                {
+                    let mut endpoint_authority =
+                        EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+                    assert_eq!(
+                        materializer.prepare_initial_handle_producers(
+                            &mut transaction,
+                            &mut lifecycle,
+                            &mut endpoint_authority,
+                            &mut no_publication_capacity,
+                            &mut handoff,
+                            &mut memory_control,
+                            &mut machine_facets,
+                            &mut DeviceAuthority::<0, 0>::new(),
+                        ),
+                        Err(BootMaterializerError::AuthorityRejected(
+                            KernelStatus::ResourceExhausted
+                        ))
+                    );
+                }
+                transaction
+                    .rollback_published_pages(
+                        &mut materializer,
+                        &mut lifecycle,
+                        &mut fault,
+                        &mut *gateway,
+                        &mut ObjectAuthority::<0, 0>::new(),
+                        &mut WaitCore::<2, 0, 0>::new(),
+                        &mut resident,
+                    )
+                    .unwrap()
+                    .retired_receipt()
+                    .unwrap();
+                let first_completion = transaction
+                    .root_completion_record(0)
+                    .unwrap()
+                    .expect("first same-generation rollback must retain completion");
+                assert_eq!(transaction.root_completion_acknowledged(0), Ok(true));
+
+                let mut retry_materializer = boxed_materializer::<6, 14, 2>(&transaction).unwrap();
+                let mut retry_gateway = FixtureBootResidentGateway::new();
+                advance_fixture_to_launch_drafts(
+                    &mut retry_materializer,
+                    &mut transaction,
+                    &mut fault,
+                    &mut lifecycle,
+                    &mut resident,
+                    &mut retry_gateway,
+                );
+                let mut retry_endpoint_arena = EndpointArena::<1, 4>::new();
+                let mut retry_endpoint_waits = WaitCore::<2, 2, 0>::new();
+                let mut retry_no_publication_capacity = PublicationPermitArena::<0>::new();
+                let mut retry_handoff = BootMemoryHandoffAuthority::new();
+                let mut retry_memory_control = heap_memory_control();
+                let mut retry_machine_facets = BootMachineFacetAuthority::new();
+                {
+                    let mut retry_endpoint_authority = EndpointAuthority::new(
+                        &mut retry_endpoint_arena,
+                        &mut retry_endpoint_waits,
+                    );
+                    assert_eq!(
+                        retry_materializer.prepare_initial_handle_producers(
+                            &mut transaction,
+                            &mut lifecycle,
+                            &mut retry_endpoint_authority,
+                            &mut retry_no_publication_capacity,
+                            &mut retry_handoff,
+                            &mut retry_memory_control,
+                            &mut retry_machine_facets,
+                            &mut DeviceAuthority::<0, 0>::new(),
+                        ),
+                        Err(BootMaterializerError::AuthorityRejected(
+                            KernelStatus::ResourceExhausted
+                        ))
+                    );
+                }
+                retry_gateway.fail_scrub_on_call = Some(3);
+                let mut retry_objects = ObjectAuthority::<0, 0>::new();
+                let mut retry_waits = WaitCore::<2, 0, 0>::new();
+                assert_eq!(
+                    transaction.rollback_published_pages(
+                        &mut retry_materializer,
+                        &mut lifecycle,
+                        &mut fault,
+                        &mut retry_gateway,
+                        &mut retry_objects,
+                        &mut retry_waits,
+                        &mut resident,
+                    ),
+                    Err(BootMaterializerError::AuthorityRejected(
+                        KernelStatus::ProviderDead
+                    ))
+                );
+                assert_eq!(
+                    transaction.phase(),
+                    BootGenerationPhase::RootViewsRollbackPending
+                );
+                transaction
+                    .force_unpublished_root_attempt_facts_for_test(
+                        0,
+                        first_completion.termination,
+                        first_completion.address_space_closure,
+                    )
+                    .unwrap();
+                let draft = retry_materializer.root_launch_draft_for_test(0).unwrap();
+                let seal = retry_materializer.root_seal_digest_for_test(0).unwrap();
+                assert_eq!(
+                    transaction.record_root_views_rollback_completion(
+                        0,
+                        draft,
+                        seal,
+                        sample_second_completion,
+                    ),
+                    Err(BootGenerationLedgerError::InvalidFailureFact)
+                );
+                assert_eq!(
+                    transaction.root_completion_record(0),
+                    Ok(Some(first_completion))
+                );
+                assert_eq!(transaction.root_completion_acknowledged(0), Ok(true));
+                assert_eq!(
+                    transaction.acknowledge_unpublished_root_completion(
+                        first_completion.process,
+                        first_completion.exit
+                    ),
+                    Ok(())
+                );
+                transaction
+                    .clear_unpublished_root_attempt_facts_for_test(0)
+                    .unwrap();
+                retry_gateway.fail_scrub_on_call = None;
+                transaction
+                    .rollback_published_pages(
+                        &mut retry_materializer,
+                        &mut lifecycle,
+                        &mut fault,
+                        &mut retry_gateway,
+                        &mut retry_objects,
+                        &mut retry_waits,
+                        &mut resident,
+                    )
+                    .unwrap()
+                    .retired_receipt()
+                    .expect("retry rollback should retire cleanly after hostile validation");
+                assert_eq!(transaction.phase(), BootGenerationPhase::InventoryBound);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn same_generation_pure_early_rollback_preserves_latest_completion_tombstone() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
+        let mut materializer = boxed_materializer::<6, 14, 2>(&transaction).unwrap();
+        let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
+        let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
+        let mut gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        advance_fixture_to_launch_drafts(
+            &mut materializer,
+            &mut transaction,
+            &mut fault,
+            &mut lifecycle,
+            &mut resident,
+            &mut gateway,
+        );
+        let mut endpoint_arena = EndpointArena::<1, 4>::new();
+        let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
+        let mut no_publication_capacity = PublicationPermitArena::<0>::new();
+        let mut handoff = BootMemoryHandoffAuthority::new();
+        let mut memory_control = heap_memory_control();
+        let mut machine_facets = BootMachineFacetAuthority::new();
+        {
+            let mut endpoint_authority =
+                EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+            assert_eq!(
+                materializer.prepare_initial_handle_producers(
+                    &mut transaction,
+                    &mut lifecycle,
+                    &mut endpoint_authority,
+                    &mut no_publication_capacity,
+                    &mut handoff,
+                    &mut memory_control,
+                    &mut machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
+                ),
+                Err(BootMaterializerError::AuthorityRejected(
+                    KernelStatus::ResourceExhausted
+                ))
+            );
+        }
+        transaction
+            .rollback_published_pages(
+                &mut materializer,
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut ObjectAuthority::<0, 0>::new(),
+                &mut WaitCore::<2, 0, 0>::new(),
+                &mut resident,
+            )
+            .unwrap()
+            .retired_receipt()
+            .unwrap();
+        let first_completions: [CompletionRecord; 2] = core::array::from_fn(|root_index| {
+            transaction
+                .root_completion_record(root_index)
+                .unwrap()
+                .expect("first rollback must retain canonical tombstones")
+        });
+
+        let mut retry_materializer = boxed_materializer::<6, 14, 2>(&transaction).unwrap();
+        let mut retry_gateway = FixtureBootResidentGateway::new();
+        advance_fixture_to_install_prepared(
+            &mut retry_materializer,
+            &transaction,
+            &mut fault,
+            &mut lifecycle,
+            &mut resident,
+            &mut retry_gateway,
+        );
+        retry_materializer
+            .publish_prepared_pages(&mut transaction, &mut lifecycle, &mut fault, &mut resident)
+            .unwrap();
+        assert_eq!(
+            transaction.phase(),
+            BootGenerationPhase::RootViewsUnpublished
+        );
+        transaction
+            .rollback_published_pages(
+                &mut retry_materializer,
+                &mut lifecycle,
+                &mut fault,
+                &mut retry_gateway,
+                &mut ObjectAuthority::<0, 0>::new(),
+                &mut WaitCore::<2, 0, 0>::new(),
+                &mut resident,
+            )
+            .unwrap()
+            .retired_receipt()
+            .unwrap();
+        assert_eq!(transaction.phase(), BootGenerationPhase::InventoryBound);
+        for root_index in 0..2 {
+            assert_eq!(
+                transaction.root_address_space_closure_fact(root_index),
+                Ok(None)
+            );
+            assert_eq!(
+                transaction.root_completion_record(root_index),
+                Ok(Some(first_completions[root_index]))
+            );
+            assert_eq!(
+                transaction.root_completion_acknowledged(root_index),
+                Ok(true)
+            );
+        }
     }
 
     #[test]
@@ -7929,6 +10643,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
             &mut materializer,
             &transaction,
@@ -8002,6 +10717,9 @@ mod tests {
         materializer
             .prepare_mapping_records(&mut lifecycle)
             .unwrap();
+        materializer
+            .prepare_initial_view_tokens(&mut fault)
+            .unwrap();
         assert_eq!(
             materializer.complete_object_registry().unwrap_err(),
             BootMaterializerError::WrongPhase
@@ -8011,13 +10729,19 @@ mod tests {
             .unwrap()
         {}
         while !materializer
-            .prepare_next_page_install(&transaction, &mut lifecycle, &mut gateway, &mut resident)
+            .prepare_next_page_install(
+                &transaction,
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut resident,
+            )
             .unwrap()
         {}
         assert_eq!(gateway.backing_calls, 14);
         assert_eq!(gateway.content_calls, 14);
         let rollback = materializer
-            .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
+            .abort_prepublication(&mut lifecycle, &mut fault, &mut gateway, &mut resident)
             .unwrap();
         assert_eq!(gateway.scrub_calls, 14);
         assert_eq!(rollback.released_objects(), 6);
@@ -8028,7 +10752,7 @@ mod tests {
         assert_eq!(materializer.record(0, 0), None);
         assert_eq!(
             materializer
-                .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
+                .abort_prepublication(&mut lifecycle, &mut fault, &mut gateway, &mut resident)
                 .unwrap_err(),
             BootMaterializerError::WrongPhase
         );
@@ -8048,6 +10772,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
             &mut materializer,
             &transaction,
@@ -8123,7 +10848,7 @@ mod tests {
             Err(BootMaterializerError::InvalidLayout)
         ));
         materializer
-            .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
+            .abort_prepublication(&mut lifecycle, &mut fault, &mut gateway, &mut resident)
             .unwrap();
     }
 
@@ -8143,6 +10868,7 @@ mod tests {
         let mut resident: ResidentPageAuthority<13, 1> =
             ResidentPageAuthority::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
 
         let root0_space = lifecycle.address_space_begin().unwrap();
         let root0_layout = root_layout(
@@ -8198,7 +10924,7 @@ mod tests {
         );
 
         let rollback = materializer
-            .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
+            .abort_prepublication(&mut lifecycle, &mut fault, &mut gateway, &mut resident)
             .unwrap();
         assert_eq!(rollback.released_objects(), 0);
         assert_eq!(rollback.released_mappings(), 6);
@@ -8221,6 +10947,7 @@ mod tests {
         let mut lifecycle = SmallMaterializerAuth::new(NoopPublication::<1, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::new();
+        let mut fault = FaultDispatchAuthority::<1, 2, 8>::armed_for_test();
 
         let root0_space = lifecycle.address_space_begin().unwrap();
         let root1_space = lifecycle.address_space_begin().unwrap();
@@ -8257,7 +10984,7 @@ mod tests {
         );
 
         let rollback = materializer
-            .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
+            .abort_prepublication(&mut lifecycle, &mut fault, &mut gateway, &mut resident)
             .unwrap();
         assert_eq!(rollback.released_objects(), 0);
         assert_eq!(rollback.released_mappings(), 0);
@@ -8288,6 +11015,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::with_duplicate_gpa();
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
             &mut materializer,
             &transaction,
@@ -8314,7 +11042,7 @@ mod tests {
             ))
         );
         let rollback = materializer
-            .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
+            .abort_prepublication(&mut lifecycle, &mut fault, &mut gateway, &mut resident)
             .unwrap();
         assert_eq!(gateway.abort_acquired_calls, 1);
         assert_eq!(gateway.scrub_calls, 1);
@@ -8338,6 +11066,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::with_scrub_failure(3);
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
             &mut materializer,
             &transaction,
@@ -8353,23 +11082,37 @@ mod tests {
         materializer
             .prepare_mapping_records(&mut lifecycle)
             .unwrap();
+        materializer
+            .prepare_initial_view_tokens(&mut fault)
+            .unwrap();
         while !materializer
             .materialize_next_backing(&transaction, &mut gateway, &mut resident)
             .unwrap()
         {}
         while !materializer
-            .prepare_next_page_install(&transaction, &mut lifecycle, &mut gateway, &mut resident)
+            .prepare_next_page_install(
+                &transaction,
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut resident,
+            )
             .unwrap()
         {}
 
         assert_eq!(
-            materializer.abort_prepublication(&mut lifecycle, &mut gateway, &mut resident,),
+            materializer.abort_prepublication(
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut resident,
+            ),
             Err(BootMaterializerError::AuthorityRejected(
                 KernelStatus::ProviderDead
             ))
         );
         let rollback = materializer
-            .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
+            .abort_prepublication(&mut lifecycle, &mut fault, &mut gateway, &mut resident)
             .unwrap();
         // The third semantic scrub fails; the two already recycled reverse slots are not
         // reconstructed, so retry consumes the remaining twelve pages exactly once.
@@ -8380,7 +11123,7 @@ mod tests {
     }
 
     #[test]
-    fn partial_import_window_build_closes_before_semantic_page_rollback() {
+    fn early_dense_rollback_retains_root_views_until_scrub_retry() {
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
         let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
@@ -8392,7 +11135,8 @@ mod tests {
         let mut materializer = materializer::<6, 14, 2>(&transaction).unwrap();
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
-        let mut gateway = FixtureBootResidentGateway::new();
+        let mut gateway = FixtureBootResidentGateway::with_scrub_failure(3);
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
         let mut objects = ObjectAuthority::<0, 0>::new();
         let mut waits = WaitCore::<2, 0, 0>::new();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
@@ -8411,16 +11155,25 @@ mod tests {
         materializer
             .prepare_mapping_records(&mut lifecycle)
             .unwrap();
+        materializer
+            .prepare_initial_view_tokens(&mut fault)
+            .unwrap();
         while !materializer
             .materialize_next_backing(&transaction, &mut gateway, &mut resident)
             .unwrap()
         {}
         while !materializer
-            .prepare_next_page_install(&transaction, &mut lifecycle, &mut gateway, &mut resident)
+            .prepare_next_page_install(
+                &transaction,
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut resident,
+            )
             .unwrap()
         {}
         materializer
-            .publish_prepared_pages(&mut lifecycle, &mut resident)
+            .publish_prepared_pages(&mut transaction, &mut lifecycle, &mut fault, &mut resident)
             .unwrap();
 
         assert!(!materializer
@@ -8435,9 +11188,66 @@ mod tests {
             materializer.import_window_phase(),
             BootImportWindowPhase::Building
         );
+        drop(transaction);
+        let scrub_calls_before = gateway.scrub_calls;
+        assert_eq!(
+            materializer.rollback_published_pages_step(
+                Some(&mut ledger),
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut objects,
+                &mut waits,
+                &mut resident,
+                1,
+            ),
+            Ok(BootPublishedRollbackOutcome::Progressed)
+        );
+        assert_eq!(gateway.scrub_calls - scrub_calls_before, 1);
+        let scrub_calls_before = gateway.scrub_calls;
+        assert_eq!(
+            materializer.rollback_published_pages_step(
+                Some(&mut ledger),
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut objects,
+                &mut waits,
+                &mut resident,
+                1,
+            ),
+            Ok(BootPublishedRollbackOutcome::Progressed)
+        );
+        assert_eq!(gateway.scrub_calls - scrub_calls_before, 1);
+        assert_eq!(
+            materializer.rollback_published_pages_step(
+                Some(&mut ledger),
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut objects,
+                &mut waits,
+                &mut resident,
+                1,
+            ),
+            Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::ProviderDead
+            ))
+        );
+        // The provider failed before the linear lease-consumption tail.  No root view is lost:
+        // retry begins from the same unpublished generation, not a partially pending tail.
+        assert_eq!(ledger.phase(), BootGenerationPhase::RootViewsUnpublished);
+        for layout in [root0_layout, root1_layout] {
+            assert_eq!(
+                fault.address_space_fault_phase(layout.address_space()),
+                Ok(AddressSpaceFaultPhase::Unpublished)
+            );
+        }
         let rollback = materializer
             .rollback_published_pages(
+                Some(&mut ledger),
                 &mut lifecycle,
+                &mut fault,
                 &mut gateway,
                 &mut objects,
                 &mut waits,
@@ -8446,10 +11256,21 @@ mod tests {
             .unwrap()
             .retired_receipt()
             .unwrap();
-        assert_eq!(gateway.scrub_calls, 15);
+        assert_eq!(gateway.scrub_calls, 16);
         assert_eq!(rollback.released_pages(), 14);
         assert_eq!(rollback.released_mappings(), 6);
         assert_eq!(rollback.released_objects(), 6);
+        assert_eq!(ledger.phase(), BootGenerationPhase::InventoryBound);
+        for layout in [root0_layout, root1_layout] {
+            assert_eq!(
+                fault.address_space_fault_phase(layout.address_space()),
+                Err(KernelStatus::StaleHandle)
+            );
+        }
+        for root_index in 0..2 {
+            assert_eq!(ledger.root_completion_record(root_index), Ok(None));
+            assert_eq!(ledger.root_completion_acknowledged(root_index), Ok(false));
+        }
     }
 
     #[test]
@@ -8466,6 +11287,7 @@ mod tests {
         let mut lifecycle = MaterializerAuth::new(NoopPublication::<2, 8>::new());
         let mut resident = MaterializerPages::new(ResidentCapabilityKey::for_test());
         let mut gateway = FixtureBootResidentGateway::with_scrub_failure(3);
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
         let mut objects = ObjectAuthority::<0, 0>::new();
         let mut waits = WaitCore::<2, 0, 0>::new();
         let (root0_layout, root1_layout) = reserve_fixture_capacity(
@@ -8484,20 +11306,29 @@ mod tests {
         materializer
             .prepare_mapping_records(&mut lifecycle)
             .unwrap();
+        materializer
+            .prepare_initial_view_tokens(&mut fault)
+            .unwrap();
         while !materializer
             .materialize_next_backing(&transaction, &mut gateway, &mut resident)
             .unwrap()
         {}
         while !materializer
-            .prepare_next_page_install(&transaction, &mut lifecycle, &mut gateway, &mut resident)
+            .prepare_next_page_install(
+                &transaction,
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut resident,
+            )
             .unwrap()
         {}
         materializer
-            .publish_prepared_pages(&mut lifecycle, &mut resident)
+            .publish_prepared_pages(&mut transaction, &mut lifecycle, &mut fault, &mut resident)
             .unwrap();
         assert_eq!(
             materializer
-                .abort_prepublication(&mut lifecycle, &mut gateway, &mut resident)
+                .abort_prepublication(&mut lifecycle, &mut fault, &mut gateway, &mut resident)
                 .unwrap_err(),
             BootMaterializerError::WrongPhase
         );
@@ -8514,6 +11345,38 @@ mod tests {
             root1_layout.address_space().generation,
         )
         .unwrap();
+
+        // A missing ledger is rejected before any rollback observation or mutation.  In
+        // particular, the exact PTE/resident/fault/materializer state remains untouched.
+        let ledger_phase = transaction.phase();
+        let import_phase = materializer.import_window_phase();
+        let root0_fault_phase = fault.address_space_fault_phase(root0_layout.address_space());
+        let root0_lifecycle_phase = lifecycle.address_space_phase(root0_space);
+        assert_eq!(
+            materializer.rollback_published_pages(
+                None,
+                &mut lifecycle,
+                &mut fault,
+                &mut gateway,
+                &mut objects,
+                &mut waits,
+                &mut resident,
+            ),
+            Err(BootMaterializerError::LedgerRejected(
+                BootGenerationLedgerError::WrongPhase
+            ))
+        );
+        assert_eq!(transaction.phase(), ledger_phase);
+        assert_eq!(materializer.import_window_phase(), import_phase);
+        assert_eq!(
+            fault.address_space_fault_phase(root0_layout.address_space()),
+            root0_fault_phase
+        );
+        assert_eq!(
+            lifecycle.address_space_phase(root0_space),
+            root0_lifecycle_phase
+        );
+
         let root0_code = materializer.record(0, 0).unwrap().mapping();
         let root1_code = materializer.record(1, 0).unwrap().mapping();
 
@@ -8524,14 +11387,16 @@ mod tests {
             .unwrap();
         assert_eq!(
             materializer.rollback_published_pages(
+                None,
                 &mut lifecycle,
+                &mut fault,
                 &mut gateway,
                 &mut objects,
                 &mut waits,
                 &mut resident,
             ),
-            Err(BootMaterializerError::AuthorityRejected(
-                KernelStatus::StaleHandle
+            Err(BootMaterializerError::LedgerRejected(
+                BootGenerationLedgerError::WrongPhase
             ))
         );
         assert_eq!(gateway.scrub_calls, 0);
@@ -8672,6 +11537,8 @@ mod tests {
                 )
                 .unwrap();
             endpoint = materializer.initial_handle_object(0, 2).unwrap();
+            let provider = materializer.initial_handle_object(0, 0).unwrap();
+            let old_publication_permit = materializer.endpoint_publication_permit(99).unwrap().2;
             assert_eq!(endpoint.kind, HandleType::Endpoint);
             assert_eq!(materializer.initial_handle_object(1, 1), Some(endpoint));
             let gateway_facet = materializer.initial_handle_object(0, 3).unwrap();
@@ -8736,7 +11603,9 @@ mod tests {
             );
             assert_eq!(
                 materializer.rollback_published_pages(
+                    None,
                     &mut lifecycle,
+                    &mut fault,
                     &mut gateway,
                     &mut objects,
                     &mut waits,
@@ -8744,8 +11613,10 @@ mod tests {
                 ),
                 Err(BootMaterializerError::WrongPhase)
             );
-            materializer
-                .abort_initial_handle_staging(
+            drop(transaction);
+            assert_eq!(
+                materializer.normalize_unpublished_initial_handle_state(
+                    &ledger,
                     &mut lifecycle,
                     &mut endpoint_authority,
                     &mut publication_permits,
@@ -8753,11 +11624,35 @@ mod tests {
                     &mut memory_control,
                     &mut machine_facets,
                     &mut DeviceAuthority::<0, 0>::new(),
-                )
-                .unwrap();
+                ),
+                Ok(true)
+            );
+            assert_eq!(
+                materializer.normalize_unpublished_initial_handle_state(
+                    &ledger,
+                    &mut lifecycle,
+                    &mut endpoint_authority,
+                    &mut publication_permits,
+                    &mut handoff,
+                    &mut memory_control,
+                    &mut machine_facets,
+                    &mut DeviceAuthority::<0, 0>::new(),
+                ),
+                Ok(false),
+                "same-generation retry must not abort permits or advance object generations twice"
+            );
             assert_eq!(
                 endpoint_authority.current_revocation(endpoint),
                 Err(KernelStatus::StaleHandle)
+            );
+            assert_eq!(
+                publication_permits.preflight_abort_prepared(
+                    old_publication_permit,
+                    endpoint,
+                    provider,
+                ),
+                Err(KernelStatus::StaleHandle),
+                "the completed normalization must advance the exact permit generation once and reject its stale id"
             );
             assert_eq!(
                 machine_facets.current_revocation(gateway_facet),
@@ -8789,7 +11684,9 @@ mod tests {
         );
         assert_eq!(
             materializer.rollback_published_pages(
+                Some(&mut ledger),
                 &mut lifecycle,
+                &mut fault,
                 &mut gateway,
                 &mut objects,
                 &mut waits,
@@ -8799,9 +11696,16 @@ mod tests {
                 KernelStatus::ProviderDead
             ))
         );
+        for root_index in 0..2 {
+            assert_eq!(ledger.root_address_space_closure_fact(root_index), Ok(None));
+            assert_eq!(ledger.root_completion_record(root_index), Ok(None));
+            assert_eq!(ledger.root_completion_acknowledged(root_index), Ok(false));
+        }
         let rollback = materializer
             .rollback_published_pages(
+                Some(&mut ledger),
                 &mut lifecycle,
+                &mut fault,
                 &mut gateway,
                 &mut objects,
                 &mut waits,
@@ -8820,12 +11724,28 @@ mod tests {
         assert_eq!(rollback.released_address_spaces(), 2);
         assert_ne!(rollback.rollback_digest(), [0; 32]);
         assert_eq!(materializer.record(0, 0), None);
-        let generation_rollback = rollback.into_generation_rollback(4).unwrap();
-        drop(transaction);
-        assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
-        // No terminal response means no ledger mutation; transport failure is outside this
-        // authority and the exact pending key remains recoverable.
-        assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
+        let generation_rollback = rollback.into_generation_rollback().unwrap();
+        assert_eq!(ledger.phase(), BootGenerationPhase::InventoryBound);
+        for root_index in 0..2 {
+            assert_eq!(ledger.root_address_space_closure_fact(root_index), Ok(None));
+            let completion = ledger
+                .root_completion_record(root_index)
+                .unwrap()
+                .expect("ledger-owned rollback must retain the full completion record");
+            let closure = completion.address_space_closure;
+            assert_eq!(closure.kind(), AddressSpaceClosureKind::UnpublishedRollback);
+            let details = closure
+                .unpublished_rollback_details()
+                .expect("unpublished rollback closure carries typed details");
+            assert_eq!(details.root_index(), root_index as u32);
+            assert_ne!(closure.closure_digest(), [0; 32]);
+            assert_eq!(completion.termination.cause, TerminationCause::StartFailed);
+            assert_eq!(completion.exit, completion.termination.exit);
+            assert_eq!(ledger.root_completion_acknowledged(root_index), Ok(true));
+        }
+        // The exact local detach/rollback is complete; only the external source-release
+        // acknowledgment remains, so the ledger is back at its inventory-bound phase.
+        assert_eq!(ledger.phase(), BootGenerationPhase::InventoryBound);
         let bound = ledger.inventory_bound_receipt().unwrap();
         let mut wrong_digest = generation_rollback.rollback_digest();
         wrong_digest[0] ^= 1;
@@ -8843,12 +11763,23 @@ mod tests {
             ledger.acknowledge_inventory_failed(generation_rollback, wrong),
             Err(BootGenerationLedgerError::WrongSourceLease)
         );
-        assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
+        assert_eq!(ledger.phase(), BootGenerationPhase::InventoryBound);
         let failed = inventory_failed(&ledger, generation_rollback);
         ledger
             .acknowledge_inventory_failed(generation_rollback, failed)
             .unwrap();
         assert_eq!(ledger.phase(), BootGenerationPhase::Empty);
+
+        assert_eq!(
+            retry_ledger_owned_rollback_slots(
+                &mut ledger,
+                &bytes,
+                &mut lifecycle,
+                &mut fault,
+                &mut resident,
+            ),
+            [0, 1]
+        );
     }
 
     fn capacity_receipt(
@@ -9206,7 +12137,7 @@ mod tests {
             start_fact(generation, pm, blueprint.root(0).unwrap().role, 1),
         );
         let pm_ready =
-            BootRootReadyReceipt::from_ready_gate(generation, 0, pm.process(), 1, [0x72; 32])
+            BootRootReadyReceipt::from_ready_gate(generation, 0, pm.process(), 1, [0xA6; 32])
                 .unwrap();
         let ready = ledger
             .record_root_ready_with_wait(pm_ready, &mut waits)
@@ -9222,6 +12153,44 @@ mod tests {
         );
         assert!(wakes.as_slice().is_empty());
         (ledger, blueprint, generation, pm, child, waits)
+    }
+
+    fn materialized_three_root_ledger(
+        bytes: Vec<u8>,
+    ) -> (
+        BootGenerationLedger,
+        BootGenerationBlueprint,
+        crate::lifecycle::BootGenerationId,
+        BootRootMaterializationReceipt,
+    ) {
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &THREE_ROOT_POLICY).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let blueprint = source.blueprint();
+        let mut ledger = BootGenerationLedger::new();
+        let mut materialization = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut materialization);
+        let generation = materialization.generation();
+        materialization
+            .record_capacity_reserved(capacity_receipt(generation, blueprint, 4))
+            .unwrap();
+        for root_index in 0..blueprint.root_count as usize {
+            materialization
+                .record_root_materialized(root_materialization_receipt(
+                    generation, blueprint, root_index, 4,
+                ))
+                .unwrap();
+        }
+        materialization.complete_resident_materialization().unwrap();
+        drop(materialization);
+        acknowledge_exact_source(&mut ledger).unwrap();
+        (
+            ledger,
+            blueprint,
+            generation,
+            root_materialization_receipt(generation, blueprint, 0, 4),
+        )
     }
 
     #[test]
@@ -9325,13 +12294,17 @@ mod tests {
         drop(materialization);
         acknowledge_exact_source(&mut ledger).unwrap();
 
+        let table_snapshot = HandleTable::<1>::new().snapshot_id();
         let mut no_capacity = WaitCore::<1, 0, 0>::new();
-        assert_eq!(
-            ledger.arm_start_permit_wait_facets(&mut no_capacity),
+        let admission = ledger
+            .preflight_pm_start_admission(generation, pm.process(), table_snapshot, 0b10)
+            .unwrap();
+        assert!(matches!(
+            ledger.arm_pm_start_wait_facets(admission, &mut no_capacity),
             Err(BootGenerationLedgerError::WaitAuthorityRejected(
                 KernelStatus::ResourceExhausted
             ))
-        );
+        ));
         assert_eq!(ledger.phase(), BootGenerationPhase::RootsMaterialized);
         assert_eq!(
             ledger.resolve_start_permit_wait_source(
@@ -9342,16 +12315,40 @@ mod tests {
         );
 
         let mut exact_capacity = WaitCore::<1, 1, 0>::new();
-        ledger
-            .arm_start_permit_wait_facets(&mut exact_capacity)
+        let admission = ledger
+            .preflight_pm_start_admission(generation, pm.process(), table_snapshot, 0b10)
             .unwrap();
+        let replay_admission = ledger
+            .preflight_pm_start_admission(generation, pm.process(), table_snapshot, 0b10)
+            .unwrap();
+        let plan = ledger
+            .arm_pm_start_wait_facets(admission, &mut exact_capacity)
+            .unwrap();
+        assert_eq!(plan.root_start().process(), pm.process());
+        let mut replay_waits = WaitCore::<1, 1, 0>::new();
+        assert!(matches!(
+            ledger.arm_pm_start_wait_facets(replay_admission, &mut replay_waits),
+            Err(BootGenerationLedgerError::InvalidPmHandoff)
+        ));
+        let replacement = replay_waits.create_source().unwrap();
+        assert_eq!(replacement.slot, 0);
+        assert!(replay_waits
+            .destroy_source(replacement)
+            .unwrap()
+            .as_slice()
+            .is_empty());
         let source = ledger
             .resolve_start_permit_wait_source(
                 child.start_permit(),
                 START_PERMIT_READY_COMMIT_ELIGIBLE | START_PERMIT_READY_TERMINAL,
             )
             .unwrap();
+        assert_eq!(exact_capacity.source_snapshot(source), Ok((0, 0)));
         assert!(exact_capacity.preflight_publish_readiness(source).is_ok());
+        assert!(matches!(
+            ledger.preflight_pm_start_admission(generation, pm.process(), table_snapshot, 0b10),
+            Err(BootGenerationLedgerError::ResidentReceiptMissing)
+        ));
         assert_eq!(
             ledger.resolve_start_permit_wait_source(child.start_permit(), 0),
             Err(KernelStatus::InvalidDescriptor)
@@ -9371,6 +12368,72 @@ mod tests {
             ledger
                 .resolve_start_permit_wait_source(pm.start_permit(), START_PERMIT_READY_TERMINAL,),
             Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    #[test]
+    fn late_pm_wait_arm_reclaims_created_prefix_before_capacity_failure() {
+        let (mut ledger, blueprint, generation, pm) =
+            materialized_three_root_ledger(semantic_three_root_bundle());
+        let table_snapshot = HandleTable::<1>::new().snapshot_id();
+        let admission = ledger
+            .preflight_pm_start_admission(generation, pm.process(), table_snapshot, 0b110)
+            .unwrap();
+        let mut waits = WaitCore::<1, 1, 0>::new();
+        assert!(matches!(
+            ledger.arm_pm_start_wait_facets(admission, &mut waits),
+            Err(BootGenerationLedgerError::WaitAuthorityRejected(
+                KernelStatus::ResourceExhausted
+            ))
+        ));
+        assert_eq!(ledger.phase(), BootGenerationPhase::RootsMaterialized);
+        for root_index in 1..blueprint.root_count {
+            let permit = object(HandleType::StartPermit, root_index);
+            assert_eq!(
+                ledger
+                    .resolve_start_permit_wait_source(permit, START_PERMIT_READY_COMMIT_ELIGIBLE,),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+        let replacement = waits.create_source().unwrap();
+        assert_eq!(replacement.slot, 0);
+        assert!(waits
+            .destroy_source(replacement)
+            .unwrap()
+            .as_slice()
+            .is_empty());
+    }
+
+    #[test]
+    fn late_pm_wait_arm_publishes_dependency_free_child_initial_readiness() {
+        let (mut ledger, blueprint, generation, pm) =
+            materialized_three_root_ledger(semantic_three_root_bundle_without_service_dependency());
+        assert_eq!(blueprint.root(1).unwrap().dependency_mask, 1);
+        assert_eq!(blueprint.root(2).unwrap().dependency_mask, 0);
+        let table_snapshot = HandleTable::<1>::new().snapshot_id();
+        let admission = ledger
+            .preflight_pm_start_admission(generation, pm.process(), table_snapshot, 0b110)
+            .unwrap();
+        let mut waits = WaitCore::<1, 2, 0>::new();
+        let _plan = ledger
+            .arm_pm_start_wait_facets(admission, &mut waits)
+            .unwrap();
+        let root1_source = ledger
+            .resolve_start_permit_wait_source(
+                object(HandleType::StartPermit, 1),
+                START_PERMIT_READY_COMMIT_ELIGIBLE,
+            )
+            .unwrap();
+        let root2_source = ledger
+            .resolve_start_permit_wait_source(
+                object(HandleType::StartPermit, 2),
+                START_PERMIT_READY_COMMIT_ELIGIBLE,
+            )
+            .unwrap();
+        assert_eq!(waits.source_snapshot(root1_source), Ok((0, 0)));
+        assert_eq!(
+            waits.source_snapshot(root2_source),
+            Ok((1, START_PERMIT_READY_COMMIT_ELIGIBLE))
         );
     }
 
@@ -9485,6 +12548,19 @@ mod tests {
             ledger.mark_root_start_failed(pm_start_failure).unwrap(),
             failed
         );
+        assert!(ledger.is_exact_pm_start_failed());
+
+        let (mut child_ledger, child_blueprint, child_generation, _pm, child, _) =
+            active_two_root_wait_ledger();
+        child_ledger
+            .mark_root_lost(termination_fact(
+                child_generation,
+                child,
+                child_blueprint.root(1).unwrap().role,
+                2,
+            ))
+            .unwrap();
+        assert!(!child_ledger.is_exact_pm_start_failed());
 
         let (mut ledger, _blueprint, generation, _pm, child, mut waits) =
             active_two_root_wait_ledger();
@@ -9611,6 +12687,121 @@ mod tests {
     }
 
     #[test]
+    fn rollback_terminal_admission_is_inventory_bound_only() {
+        for stop_after_roots in [false, true] {
+            let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+            let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+            let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+            let source =
+                prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+            let blueprint = source.blueprint();
+            let mut ledger = BootGenerationLedger::new();
+            let mut transaction = ledger.begin(source).unwrap();
+            bind_test_inventory(&mut transaction);
+            let generation = transaction.generation();
+            transaction
+                .record_capacity_reserved(capacity_receipt(generation, blueprint, 4))
+                .unwrap();
+            if stop_after_roots {
+                transaction
+                    .record_root_materialized(root_materialization_receipt(
+                        generation, blueprint, 0, 4,
+                    ))
+                    .unwrap();
+                transaction
+                    .record_root_materialized(root_materialization_receipt(
+                        generation, blueprint, 1, 4,
+                    ))
+                    .unwrap();
+            }
+            let expected_phase = if stop_after_roots {
+                BootGenerationPhase::RootReceiptsComplete
+            } else {
+                BootGenerationPhase::CapacityReserved
+            };
+            assert_eq!(transaction.phase(), expected_phase);
+            drop(transaction);
+            let rollback = BootGenerationRollbackReceipt::from_test(
+                generation,
+                blueprint.bundle_digest,
+                4,
+                [0x91; 32],
+            )
+            .unwrap();
+            let failed = inventory_failed(&ledger, rollback);
+            assert_eq!(
+                ledger.acknowledge_inventory_failed(rollback, failed),
+                Err(BootGenerationLedgerError::WrongPhase)
+            );
+            assert_eq!(ledger.phase(), expected_phase);
+        }
+
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let blueprint = source.blueprint();
+        let mut ledger = BootGenerationLedger::new();
+        let mut transaction = ledger.begin(source).unwrap();
+        bind_test_inventory(&mut transaction);
+        let generation = transaction.generation();
+        transaction
+            .record_capacity_reserved(capacity_receipt(generation, blueprint, 4))
+            .unwrap();
+        transaction
+            .record_root_materialized(root_materialization_receipt(generation, blueprint, 0, 4))
+            .unwrap();
+        transaction
+            .record_root_materialized(root_materialization_receipt(generation, blueprint, 1, 4))
+            .unwrap();
+        transaction.complete_resident_materialization().unwrap();
+        drop(transaction);
+        let rollback = BootGenerationRollbackReceipt::from_test(
+            generation,
+            blueprint.bundle_digest,
+            4,
+            [0x92; 32],
+        )
+        .unwrap();
+        let failed = inventory_failed(&ledger, rollback);
+        assert_eq!(
+            ledger.acknowledge_inventory_failed(rollback, failed),
+            Err(BootGenerationLedgerError::WrongPhase)
+        );
+        assert_eq!(ledger.phase(), BootGenerationPhase::SourceReleasePending);
+        acknowledge_exact_source(&mut ledger).unwrap();
+        let failed = inventory_failed(&ledger, rollback);
+        assert_eq!(
+            ledger.acknowledge_inventory_failed(rollback, failed),
+            Err(BootGenerationLedgerError::WrongPhase)
+        );
+        assert_eq!(ledger.phase(), BootGenerationPhase::RootsMaterialized);
+
+        let (mut ledger, blueprint, generation, _pm, child, mut waits) =
+            active_two_root_wait_ledger();
+        let _ = ledger
+            .mark_root_lost_with_wait(
+                termination_fact(generation, child, blueprint.root(1).unwrap().role, 2),
+                &mut waits,
+            )
+            .unwrap();
+        let rollback = BootGenerationRollbackReceipt::from_test(
+            generation,
+            blueprint.bundle_digest,
+            4,
+            [0x93; 32],
+        )
+        .unwrap();
+        let failed = inventory_failed(&ledger, rollback);
+        assert_eq!(
+            ledger.acknowledge_inventory_failed(rollback, failed),
+            Err(BootGenerationLedgerError::WrongPhase)
+        );
+        assert_eq!(ledger.phase(), BootGenerationPhase::Unhealthy);
+    }
+
+    #[test]
     fn pm_first_publication_and_ready_dependencies_are_ledger_enforced() {
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
@@ -9687,8 +12878,17 @@ mod tests {
                 .unwrap_err(),
             BootGenerationLedgerError::DependencyNotReady
         );
+        let health_before_wrong_ready = ledger.health().unwrap();
+        let wrong_pm_ready =
+            BootRootReadyReceipt::from_ready_gate(generation, 0, pm.process(), 1, [0xA7; 32])
+                .unwrap();
+        assert_eq!(
+            ledger.record_root_ready(wrong_pm_ready),
+            Err(BootGenerationLedgerError::InvalidReadyReceipt)
+        );
+        assert_eq!(ledger.health().unwrap(), health_before_wrong_ready);
         let pm_ready =
-            BootRootReadyReceipt::from_ready_gate(generation, 0, pm.process(), 1, [0x72; 32])
+            BootRootReadyReceipt::from_ready_gate(generation, 0, pm.process(), 1, [0xA6; 32])
                 .unwrap();
         ledger.record_root_ready(pm_ready).unwrap();
         assert_eq!(ledger.record_root_ready(pm_ready).unwrap().ready_mask, 0b01);
@@ -9743,6 +12943,166 @@ mod tests {
         );
         assert_eq!(ledger.mark_root_lost(child_termination).unwrap(), lost);
         assert_eq!(ledger.record_root_ready(pm_ready).unwrap(), lost);
+    }
+
+    #[test]
+    fn published_root_closure_preflight_classifies_ordinary_process() {
+        let (ledger, _, _, _, _, _) = active_two_root_wait_ledger();
+        let ordinary = object(HandleType::Process, 8);
+        let ordinary_context = BoundExecutionContext {
+            subject: crate::lifecycle::ExecutionSubject::User(UserId::new(10).unwrap()),
+            workspace: crate::lifecycle::WorkspaceGeneration {
+                workspace: WorkspaceId::new(20).unwrap(),
+                generation: 1,
+            },
+            package_instance: PackageInstanceId::new(30).unwrap(),
+            process: ordinary,
+        };
+        let classification = ledger
+            .preflight_published_root_closure(
+                ordinary,
+                ExitOperationId::new(1).unwrap(),
+                LifecycleEpoch::new(1).unwrap(),
+                AddressSpaceId::new(ordinary.slot, 1).unwrap(),
+                [0x55; 32],
+                TerminationFact {
+                    process: ordinary,
+                    exit: ExitOperationId::new(1).unwrap(),
+                    cause: TerminationCause::ExitDeclared,
+                    actor: TerminationActor::ProcessSelf,
+                    status: 0,
+                    lifecycle_epoch: LifecycleEpoch::new(1).unwrap(),
+                    address_space: Some(AddressSpaceId::new(ordinary.slot, 1).unwrap()),
+                    context: Some(ordinary_context),
+                    attachment_count: 0,
+                    attachments: [None; MAX_HANDLES_PER_PROCESS],
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            classification,
+            PreparedPublishedRootClosure::OrdinaryProcess
+        ));
+    }
+
+    #[test]
+    fn published_root_closure_preflight_rejects_boot_root_before_active_phase() {
+        let (ledger, blueprint, generation, pm, _) = sealed_two_root_ledger();
+        let termination = termination_fact(generation, pm, blueprint.root(0).unwrap().role, 1);
+        assert!(matches!(
+            ledger.preflight_published_root_closure(
+                pm.process(),
+                termination.exit,
+                pm.prepared_lifecycle_epoch(),
+                pm.address_space(),
+                pm.final_layout_digest(),
+                termination,
+            ),
+            Err(BootGenerationLedgerError::WrongPhase)
+        ));
+    }
+
+    #[test]
+    fn published_root_closure_preflight_rejects_drifted_boot_root_termination() {
+        let (mut ledger, blueprint, generation, _pm, child, _) = active_two_root_wait_ledger();
+        let termination = termination_fact(generation, child, blueprint.root(1).unwrap().role, 2);
+        let lost = ledger.mark_root_lost(termination).unwrap();
+        assert_eq!(
+            lost.unhealthy,
+            Some((1, BootGenerationUnhealthyReason::RootLost))
+        );
+        let mut drifted = termination;
+        drifted.status = 9;
+        assert!(matches!(
+            ledger.preflight_published_root_closure(
+                child.process(),
+                termination.exit,
+                child.prepared_lifecycle_epoch(),
+                child.address_space(),
+                child.final_layout_digest(),
+                drifted,
+            ),
+            Err(BootGenerationLedgerError::InvalidFailureFact)
+        ));
+    }
+
+    #[test]
+    fn published_root_closure_preflight_rejects_unknown_boot_root_process() {
+        let (ledger, blueprint, generation, _pm, _child, _) = active_two_root_wait_ledger();
+        let unknown = object(HandleType::Process, 8);
+        let termination = TerminationFact {
+            process: unknown,
+            exit: ExitOperationId::new(12).unwrap(),
+            cause: TerminationCause::ExitDeclared,
+            actor: TerminationActor::ProcessSelf,
+            status: 0,
+            lifecycle_epoch: LifecycleEpoch::new(22).unwrap(),
+            address_space: Some(AddressSpaceId::new(unknown.slot, 1).unwrap()),
+            context: Some(BoundExecutionContext {
+                subject: crate::lifecycle::ExecutionSubject::BootRoot {
+                    generation,
+                    role: blueprint.root(1).unwrap().role,
+                },
+                workspace: crate::lifecycle::WorkspaceGeneration {
+                    workspace: WorkspaceId::new(7).unwrap(),
+                    generation: 1,
+                },
+                package_instance: PackageInstanceId::new(9).unwrap(),
+                process: unknown,
+            }),
+            attachment_count: 0,
+            attachments: [None; MAX_HANDLES_PER_PROCESS],
+        };
+        assert!(matches!(
+            ledger.preflight_published_root_closure(
+                unknown,
+                termination.exit,
+                termination.lifecycle_epoch,
+                termination.address_space.unwrap(),
+                [0x44; 32],
+                termination,
+            ),
+            Err(BootGenerationLedgerError::UnknownRootProcess)
+        ));
+    }
+
+    #[test]
+    fn published_root_closure_preflight_rejects_boot_root_when_blueprint_is_absent() {
+        let ledger = BootGenerationLedger::new();
+        let process = object(HandleType::Process, 8);
+        let generation = BootGenerationId::new(1).unwrap();
+        let role = RootRoleId::new(1).unwrap();
+        let termination = TerminationFact {
+            process,
+            exit: ExitOperationId::new(12).unwrap(),
+            cause: TerminationCause::ExitDeclared,
+            actor: TerminationActor::ProcessSelf,
+            status: 0,
+            lifecycle_epoch: LifecycleEpoch::new(22).unwrap(),
+            address_space: Some(AddressSpaceId::new(process.slot, 1).unwrap()),
+            context: Some(BoundExecutionContext {
+                subject: crate::lifecycle::ExecutionSubject::BootRoot { generation, role },
+                workspace: crate::lifecycle::WorkspaceGeneration {
+                    workspace: WorkspaceId::new(7).unwrap(),
+                    generation: 1,
+                },
+                package_instance: PackageInstanceId::new(9).unwrap(),
+                process,
+            }),
+            attachment_count: 0,
+            attachments: [None; MAX_HANDLES_PER_PROCESS],
+        };
+        assert!(matches!(
+            ledger.preflight_published_root_closure(
+                process,
+                termination.exit,
+                termination.lifecycle_epoch,
+                termination.address_space.unwrap(),
+                [0x44; 32],
+                termination,
+            ),
+            Err(BootGenerationLedgerError::InvalidRootReceipt)
+        ));
     }
 
     #[test]
@@ -10051,14 +13411,41 @@ mod tests {
         }
     }
 
-    struct RejectingBindExchange;
+    struct OverwritingMailboxBindExchange {
+        live_mailbox: [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        attempts: u32,
+        first_correlation: Option<[u8; 32]>,
+    }
 
-    impl BootPrivateBindExchange for RejectingBindExchange {
+    impl OverwritingMailboxBindExchange {
+        fn new() -> Self {
+            Self {
+                live_mailbox: [0; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+                attempts: 0,
+                first_correlation: None,
+            }
+        }
+    }
+
+    impl BootPrivateBindExchange for OverwritingMailboxBindExchange {
         fn exchange(
             &mut self,
-            _request: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+            request: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
         ) -> Option<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]> {
-            None
+            self.live_mailbox.copy_from_slice(request);
+            let request_page = BootPrivateHandoffPage::parse_digest_verified(request)
+                .ok()?
+                .page();
+            let correlation = request_page.message_digest();
+            self.live_mailbox.fill(0xEE);
+            if self.attempts == 0 {
+                self.first_correlation = Some(correlation);
+                self.attempts = 1;
+                return None;
+            }
+            assert_eq!(self.first_correlation, Some(correlation));
+            self.attempts += 1;
+            CorrelatingBindExchange.exchange(request)
         }
     }
 
@@ -10114,12 +13501,11 @@ mod tests {
         let mut ledger = heap_ledger();
         let mut boot = ProductionBootGenerationState::heap_new();
         let mut resident = ProductionResidentPageState::heap_new();
-        let presented_view = BootPrivateHandoffPage::parse_digest_verified(presented).unwrap();
-        let result = boot.begin_production_generation(
+        let result = boot.begin_production_generation_and_bind(
             &mut ledger,
             &mut resident,
             bytes,
-            presented_view,
+            presented,
             policy,
             exchange,
         );
@@ -10189,26 +13575,37 @@ mod tests {
     }
 
     #[test]
-    fn production_boot_producer_bind_failure_leaves_generation_busy() {
+    fn production_boot_producer_bind_failure_keeps_transaction_retryable() {
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let presented = presented_page_for(&bytes);
-        let (mut ledger, mut boot, mut resident, result) =
-            begin_production(&bytes, &presented, &ALLOW_ROOTS, &mut RejectingBindExchange);
-        assert_eq!(result, Err(KernelStatus::ProviderDead));
-        assert_eq!(ledger.phase(), BootGenerationPhase::BlueprintDerived);
+        let mut ledger = heap_ledger();
+        let mut boot = ProductionBootGenerationState::heap_new();
+        let mut resident = ProductionResidentPageState::heap_new();
+        let mut transaction = boot
+            .begin_production_generation(&mut ledger, &bytes, &presented, &ALLOW_ROOTS)
+            .unwrap();
+        let mut exchange = OverwritingMailboxBindExchange::new();
+        assert_eq!(
+            boot.bind_production_generation(
+                &mut transaction,
+                &mut resident,
+                &presented,
+                &mut exchange,
+            ),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(transaction.phase(), BootGenerationPhase::BlueprintDerived);
         assert!(!boot.is_published());
         assert!(resident.initialized_generation().is_none());
 
-        let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
-        let retry = boot.begin_production_generation(
-            &mut *ledger,
-            &mut *resident,
-            &bytes,
-            presented_view,
-            &ALLOW_ROOTS,
-            &mut CorrelatingBindExchange,
-        );
-        assert_eq!(retry.err(), Some(KernelStatus::AlreadyCompleted));
+        boot.bind_production_generation(&mut transaction, &mut resident, &presented, &mut exchange)
+            .expect("the same transaction must accept an exact retry");
+        drop(transaction);
+        assert_eq!(ledger.phase(), BootGenerationPhase::InventoryBound);
+        assert!(boot.is_published());
+        assert!(resident.initialized_generation().is_some());
+        core::mem::forget(boot);
+        core::mem::forget(resident);
     }
 
     #[test]
@@ -10241,12 +13638,11 @@ mod tests {
 
         let second_bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let mut second_ledger = heap_ledger();
-        let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
-        let second = boot.begin_production_generation(
+        let second = boot.begin_production_generation_and_bind(
             &mut second_ledger,
             &mut resident,
             &second_bytes,
-            presented_view,
+            &presented,
             &ALLOW_ROOTS,
             &mut CorrelatingBindExchange,
         );
@@ -10287,8 +13683,57 @@ mod tests {
         }
     }
 
-    fn production_layout_policy() -> BootLayoutPolicy {
-        BootLayoutPolicy::new(0x0000_4000_0000, 0x0000_8000_0000, 0x100).unwrap()
+    struct LostThenCorrelatingRollbackExchange {
+        attempts: usize,
+        first_request: Option<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]>,
+    }
+
+    impl LostThenCorrelatingRollbackExchange {
+        const fn new() -> Self {
+            Self {
+                attempts: 0,
+                first_request: None,
+            }
+        }
+    }
+
+    impl BootPrivateBindExchange for LostThenCorrelatingRollbackExchange {
+        fn exchange(
+            &mut self,
+            request: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        ) -> Option<[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES]> {
+            let request_page = BootPrivateHandoffPage::parse_digest_verified(request)
+                .ok()?
+                .page();
+            if request_page.owner() != HandoffOwner::SoS
+                || request_page.operation() != HandoffOperation::CommitRolledBack
+                || request_page.status() != HandoffStatus::Request
+                || request_page.root_set_digest() != [0; 32]
+                || request_page.operation_digest() == [0; 32]
+            {
+                return None;
+            }
+            if let Some(first) = self.first_request {
+                assert_eq!(first, *request, "rollback retry bytes must remain exact");
+            } else {
+                self.first_request = Some(*request);
+            }
+            self.attempts += 1;
+            if self.attempts == 1 {
+                return None;
+            }
+            let mut response = request_page.parts();
+            response.owner = HandoffOwner::HiveBase;
+            response.status = HandoffStatus::Success;
+            response.correlation_digest = request_page.message_digest();
+            response.inventory_transition_sequence = request_page
+                .inventory_transition_sequence()
+                .checked_add(1)?;
+            response.receipt_digest = boot_private_handoff_success_receipt_digest(response)
+                .unwrap()
+                .bytes();
+            BootPrivateHandoffPage::new(response).ok()?.encode().ok()
+        }
     }
 
     fn heap_lifecycle() -> Box<MaterializerAuth> {
@@ -10324,13 +13769,12 @@ mod tests {
         let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
         let presented = presented_page_for(&bytes);
         let mut ledger = heap_ledger();
-        let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
         let mut transaction = boot
-            .begin_production_generation(
+            .begin_production_generation_and_bind(
                 &mut ledger,
                 &mut resident,
                 &bytes,
-                presented_view,
+                &presented,
                 &ALLOW_ROOTS,
                 &mut CorrelatingBindExchange,
             )
@@ -10354,12 +13798,12 @@ mod tests {
             unpublished.commit_production_residents_with_sources(
                 &mut transaction,
                 &mut resident,
+                &mut FaultDispatchAuthority::<2, 2, 8>::armed_for_test(),
                 lifecycle.as_mut(),
                 &mut endpoints,
                 &mut publication_permits,
                 &mut memory_control,
                 &mut devices,
-                production_layout_policy(),
                 &mut entropy,
                 &mut clock,
                 &mut gateway,
@@ -10367,6 +13811,292 @@ mod tests {
             Err(KernelStatus::WrongState)
         );
         drop(transaction);
+        core::mem::forget(resident);
+    }
+
+    #[test]
+    fn failed_production_materialization_keeps_transaction_until_exact_terminal_retry() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let presented = presented_page_for(&bytes);
+        let mut ledger = heap_ledger();
+        let mut boot = ProductionBootGenerationState::heap_new();
+        let mut resident = ProductionResidentPageState::heap_new();
+        let mut transaction = boot
+            .begin_production_generation_and_bind(
+                &mut ledger,
+                &mut resident,
+                &bytes,
+                &presented,
+                &ALLOW_ROOTS,
+                &mut CorrelatingBindExchange,
+            )
+            .unwrap();
+        let mut lifecycle = heap_lifecycle();
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut endpoint_arena = EndpointArena::<1, 4>::new();
+        let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
+        let mut publication_permits = PublicationPermitArena::<1>::new();
+        let mut memory_control = heap_memory_control();
+        let mut objects = ObjectAuthority::<0, 0, 0, 0>::new();
+        let mut gateway = FixtureBootResidentGateway::with_duplicate_gpa();
+        let mut entropy = DegradedBootEntropy;
+        let mut clock = FixtureBootMonotonic {
+            calls: 0,
+            result: Ok(Deadline::new(1_000, 9)),
+        };
+        {
+            let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+            assert!(boot
+                .commit_production_residents_with_sources(
+                    &mut transaction,
+                    &mut resident,
+                    &mut fault,
+                    lifecycle.as_mut(),
+                    &mut endpoints,
+                    &mut publication_permits,
+                    &mut memory_control,
+                    objects.devices_mut(),
+                    &mut entropy,
+                    &mut clock,
+                    &mut gateway,
+                )
+                .is_err());
+        }
+        assert_eq!(transaction.phase(), BootGenerationPhase::InventoryBound);
+
+        gateway.fail_scrub_on_call = Some(gateway.scrub_calls + 1);
+        {
+            let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+            let pages = resident.authority_mut().unwrap();
+            assert_eq!(
+                boot.progress_failed_production_materialization_with_gateway(
+                    &mut transaction,
+                    lifecycle.as_mut(),
+                    &mut fault,
+                    &mut endpoints,
+                    &mut publication_permits,
+                    &mut memory_control,
+                    &mut objects,
+                    pages,
+                    &mut gateway,
+                ),
+                Err(BootMaterializerError::AuthorityRejected(
+                    KernelStatus::ProviderDead
+                ))
+            );
+        }
+        assert_eq!(transaction.phase(), BootGenerationPhase::InventoryBound);
+        let rollback = {
+            let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+            let pages = resident.authority_mut().unwrap();
+            boot.progress_failed_production_materialization_with_gateway(
+                &mut transaction,
+                lifecycle.as_mut(),
+                &mut fault,
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                &mut objects,
+                pages,
+                &mut gateway,
+            )
+            .unwrap()
+            .retired_receipt()
+            .expect("retry must retire the exact failed materialization")
+        };
+        assert_eq!(rollback.source_lease_epoch(), 4);
+        assert_eq!(transaction.phase(), BootGenerationPhase::InventoryBound);
+        drop(transaction);
+        assert_eq!(ledger.phase(), BootGenerationPhase::InventoryBound);
+
+        // A committed resident set has crossed the source-release linearization point. Even an
+        // otherwise exact retired receipt cannot turn that phase into CommitRolledBack; the only
+        // legal action is exact freeze retry, and no rollback transport call may occur.
+        let authenticated = verify_authenticated_boot_bundle(&bytes, receipt(&bytes)).unwrap();
+        let semantic = verify_boot_root_plans(authenticated, &ALLOW_ROOTS).unwrap();
+        let source =
+            prepare_boot_generation_materialization(semantic, source_lease(&bytes)).unwrap();
+        let blueprint = source.blueprint();
+        let mut source_pending = BootGenerationLedger::new();
+        let mut pending_transaction = source_pending.begin(source).unwrap();
+        bind_test_inventory(&mut pending_transaction);
+        let pending_generation = pending_transaction.generation();
+        pending_transaction
+            .record_capacity_reserved(capacity_receipt(pending_generation, blueprint, 4))
+            .unwrap();
+        pending_transaction
+            .record_root_materialized(root_materialization_receipt(
+                pending_generation,
+                blueprint,
+                0,
+                4,
+            ))
+            .unwrap();
+        pending_transaction
+            .record_root_materialized(root_materialization_receipt(
+                pending_generation,
+                blueprint,
+                1,
+                4,
+            ))
+            .unwrap();
+        pending_transaction
+            .complete_resident_materialization()
+            .unwrap();
+        drop(pending_transaction);
+        let mut forbidden = LostThenCorrelatingRollbackExchange::new();
+        assert_eq!(
+            close_production_inventory_rollback(&mut source_pending, rollback, &mut forbidden),
+            Err((KernelStatus::WrongState, rollback))
+        );
+        assert_eq!(forbidden.attempts, 0);
+        assert_eq!(
+            source_pending.phase(),
+            BootGenerationPhase::SourceReleasePending
+        );
+        freeze_production_inventory(&mut source_pending, &mut CorrelatingFreezeExchange)
+            .expect("SourceReleasePending must retain the exact freeze retry");
+        assert_eq!(
+            source_pending.phase(),
+            BootGenerationPhase::RootsMaterialized
+        );
+        assert_eq!(
+            close_production_inventory_rollback(&mut source_pending, rollback, &mut forbidden),
+            Err((KernelStatus::WrongState, rollback))
+        );
+        assert_eq!(forbidden.attempts, 0);
+
+        let mut exchange = LostThenCorrelatingRollbackExchange::new();
+        let returned = close_production_inventory_rollback(&mut ledger, rollback, &mut exchange)
+            .expect_err("first response is deliberately lost")
+            .1;
+        assert_eq!(returned, rollback);
+        assert_eq!(ledger.phase(), BootGenerationPhase::InventoryBound);
+        close_production_inventory_rollback(&mut ledger, returned, &mut exchange)
+            .expect("same receipt and exact request bytes must retry successfully");
+        assert_eq!(ledger.phase(), BootGenerationPhase::Empty);
+        assert_eq!(exchange.attempts, 2);
+        assert_eq!(
+            close_production_inventory_rollback(&mut ledger, rollback, &mut exchange),
+            Err((KernelStatus::WrongState, rollback))
+        );
+        assert_eq!(
+            exchange.attempts, 2,
+            "ack replay must not issue a new terminal"
+        );
+
+        core::mem::forget(boot);
+        core::mem::forget(resident);
+    }
+
+    #[test]
+    fn published_page_failure_retries_bounded_cleanup_with_live_transaction() {
+        let bytes = semantic_bundle(true, true, 0x11, [0xA5; 32]);
+        let presented = presented_page_for(&bytes);
+        let mut ledger = heap_ledger();
+        let mut boot = ProductionBootGenerationState::heap_new();
+        let mut resident = ProductionResidentPageState::heap_new();
+        let mut transaction = boot
+            .begin_production_generation_and_bind(
+                &mut ledger,
+                &mut resident,
+                &bytes,
+                &presented,
+                &ALLOW_ROOTS,
+                &mut CorrelatingBindExchange,
+            )
+            .unwrap();
+        let mut lifecycle = heap_lifecycle();
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
+        let mut endpoint_arena = EndpointArena::<1, 4>::new();
+        let mut endpoint_waits = WaitCore::<2, 2, 0>::new();
+        let mut publication_permits = PublicationPermitArena::<1>::new();
+        let mut memory_control = heap_memory_control();
+        let mut objects = ObjectAuthority::<0, 0, 0, 0>::new();
+        let mut gateway = FixtureBootResidentGateway::new();
+        let mut entropy = DegradedBootEntropy;
+        let mut unavailable_clock = FixtureBootMonotonic {
+            calls: 0,
+            result: Err(BootMonotonicError::Unavailable),
+        };
+        {
+            let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+            assert_eq!(
+                boot.commit_production_residents_with_sources(
+                    &mut transaction,
+                    &mut resident,
+                    &mut fault,
+                    lifecycle.as_mut(),
+                    &mut endpoints,
+                    &mut publication_permits,
+                    &mut memory_control,
+                    objects.devices_mut(),
+                    &mut entropy,
+                    &mut unavailable_clock,
+                    &mut gateway,
+                ),
+                Err(KernelStatus::ProviderDead)
+            );
+        }
+        assert_eq!(unavailable_clock.calls, 1);
+        assert_eq!(
+            transaction.phase(),
+            BootGenerationPhase::RootViewsUnpublished
+        );
+
+        gateway.fail_scrub_on_call = Some(gateway.scrub_calls + 1);
+        {
+            let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+            let pages = resident.authority_mut().unwrap();
+            assert_eq!(
+                boot.progress_failed_production_materialization_with_gateway(
+                    &mut transaction,
+                    lifecycle.as_mut(),
+                    &mut fault,
+                    &mut endpoints,
+                    &mut publication_permits,
+                    &mut memory_control,
+                    &mut objects,
+                    pages,
+                    &mut gateway,
+                ),
+                Err(BootMaterializerError::AuthorityRejected(
+                    KernelStatus::ProviderDead
+                ))
+            );
+        }
+        assert!(matches!(
+            transaction.phase(),
+            BootGenerationPhase::RootViewsUnpublished
+                | BootGenerationPhase::RootViewsRollbackPending
+        ));
+
+        let rollback = (0..64)
+            .find_map(|_| {
+                let mut endpoints =
+                    EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+                let pages = resident.authority_mut().unwrap();
+                boot.progress_failed_production_materialization_with_gateway(
+                    &mut transaction,
+                    lifecycle.as_mut(),
+                    &mut fault,
+                    &mut endpoints,
+                    &mut publication_permits,
+                    &mut memory_control,
+                    &mut objects,
+                    pages,
+                    &mut gateway,
+                )
+                .unwrap()
+                .retired_receipt()
+            })
+            .expect("bounded D130 re-entry must retire the exact published root views");
+        assert_eq!(rollback.source_lease_epoch(), 4);
+        assert_eq!(transaction.phase(), BootGenerationPhase::InventoryBound);
+        drop(transaction);
+        assert_eq!(ledger.phase(), BootGenerationPhase::InventoryBound);
+
+        core::mem::forget(boot);
         core::mem::forget(resident);
     }
 
@@ -10386,13 +14116,12 @@ mod tests {
         let mut ledger = heap_ledger();
         let mut boot = ProductionBootGenerationState::heap_new();
         let mut resident = ProductionResidentPageState::heap_new();
-        let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
         let mut transaction = boot
-            .begin_production_generation(
+            .begin_production_generation_and_bind(
                 &mut ledger,
                 &mut resident,
                 &bytes,
-                presented_view,
+                &presented,
                 &ALLOW_ROOTS,
                 &mut CorrelatingBindExchange,
             )
@@ -10414,12 +14143,12 @@ mod tests {
             .commit_production_residents_with_sources(
                 &mut transaction,
                 &mut resident,
+                &mut FaultDispatchAuthority::<2, 2, 8>::armed_for_test(),
                 lifecycle.as_mut(),
                 &mut endpoints,
                 &mut publication_permits,
                 &mut memory_control,
                 &mut devices,
-                production_layout_policy(),
                 &mut entropy,
                 &mut clock,
                 &mut gateway,
@@ -10440,6 +14169,7 @@ mod tests {
         ledger: Box<BootGenerationLedger>,
         boot: Box<ProductionBootGenerationState>,
         resident: Box<ProductionResidentPageState>,
+        fault: Box<FaultDispatchAuthority<2, 2, 8>>,
         lifecycle: Box<MaterializerAuth>,
         endpoint_arena: EndpointArena<1, 4>,
         endpoint_waits: WaitCore<2, 2, 0>,
@@ -10454,13 +14184,13 @@ mod tests {
         let mut ledger = heap_ledger();
         let mut boot = ProductionBootGenerationState::heap_new();
         let mut resident = ProductionResidentPageState::heap_new();
-        let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
+        let mut fault = Box::new(FaultDispatchAuthority::<2, 2, 8>::armed_for_test());
         let mut transaction = boot
-            .begin_production_generation(
+            .begin_production_generation_and_bind(
                 &mut ledger,
                 &mut resident,
                 &bytes,
-                presented_view,
+                &presented,
                 &ALLOW_ROOTS,
                 &mut CorrelatingBindExchange,
             )
@@ -10482,12 +14212,12 @@ mod tests {
             boot.commit_production_residents_with_sources(
                 &mut transaction,
                 &mut resident,
+                fault.as_mut(),
                 lifecycle.as_mut(),
                 &mut endpoints,
                 &mut publication_permits,
                 &mut memory_control,
                 &mut devices,
-                production_layout_policy(),
                 &mut entropy,
                 &mut clock,
                 &mut gateway,
@@ -10501,6 +14231,7 @@ mod tests {
             ledger,
             boot,
             resident,
+            fault,
             lifecycle,
             endpoint_arena,
             endpoint_waits,
@@ -10514,12 +14245,50 @@ mod tests {
         ledger: Box<BootGenerationLedger>,
         boot: Box<ProductionBootGenerationState>,
         resident: Box<ProductionResidentPageState>,
+        fault: Box<FaultDispatchAuthority<3, 3, 8>>,
         lifecycle: Box<ThreeRootMaterializerAuth>,
         endpoint_arena: EndpointArena<3, 4>,
         endpoint_waits: WaitCore<3, 12, 4>,
         publication_permits: PublicationPermitArena<3>,
         memory_control: Box<MemoryControlAuthority>,
-        objects: ObjectAuthority<4, 64, 1, 2>,
+        objects: Box<ObjectAuthority<4, 64, 1, 2>>,
+    }
+
+    impl ObjectAccess for Box<ObjectAuthority<4, 64, 1, 2>> {
+        fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+            (**self).current_revocation(object)
+        }
+
+        fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
+            (**self).buffer_len(object)
+        }
+
+        fn read_buffer_exact(
+            &self,
+            object: ObjectRef,
+            output: &mut [u8],
+        ) -> Result<(), KernelStatus> {
+            (**self).read_buffer_exact(object, output)
+        }
+
+        fn preflight_generic_ipc_transfer(&self, object: ObjectRef) -> Result<(), KernelStatus> {
+            (**self).preflight_generic_ipc_transfer(object)
+        }
+
+        fn ipc_bulk_buffer_for_invocation(
+            &self,
+            invocation: ObjectRef,
+        ) -> Result<Option<ObjectRef>, KernelStatus> {
+            (**self).ipc_bulk_buffer_for_invocation(invocation)
+        }
+
+        fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
+            (**self).retain(object)
+        }
+
+        fn release(&mut self, object: ObjectRef) {
+            (**self).release(object)
+        }
     }
 
     fn freeze_production_three_root_boot() -> FrozenProductionThreeRootBoot {
@@ -10561,13 +14330,13 @@ mod tests {
         let mut ledger = heap_ledger();
         let mut boot = ProductionBootGenerationState::heap_new();
         let mut resident = ProductionResidentPageState::heap_new();
-        let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
+        let mut fault = Box::new(FaultDispatchAuthority::<3, 3, 8>::armed_for_test());
         let mut transaction = boot
-            .begin_production_generation(
+            .begin_production_generation_and_bind(
                 &mut ledger,
                 &mut resident,
                 &bytes,
-                presented_view,
+                &presented,
                 policy,
                 &mut CorrelatingBindExchange,
             )
@@ -10577,7 +14346,7 @@ mod tests {
         let mut endpoint_waits = WaitCore::<3, 12, 4>::new();
         let mut publication_permits = PublicationPermitArena::<3>::new();
         let mut memory_control = heap_memory_control();
-        let mut objects = ObjectAuthority::<4, 64, 1, 2>::new();
+        let mut objects = Box::new(ObjectAuthority::<4, 64, 1, 2>::new());
         let mut gateway = if dma_workspace {
             FixtureBootResidentGateway::for_workspace(WorkspaceResourceIdentity::new(4, 5).unwrap())
         } else {
@@ -10593,12 +14362,12 @@ mod tests {
             boot.commit_production_residents_with_sources(
                 &mut transaction,
                 &mut resident,
+                fault.as_mut(),
                 lifecycle.as_mut(),
                 &mut endpoints,
                 &mut publication_permits,
                 &mut memory_control,
                 objects.devices_mut(),
-                production_layout_policy(),
                 &mut entropy,
                 &mut clock,
                 &mut gateway,
@@ -10612,6 +14381,7 @@ mod tests {
             ledger,
             boot,
             resident,
+            fault,
             lifecycle,
             endpoint_arena,
             endpoint_waits,
@@ -10628,13 +14398,13 @@ mod tests {
         let mut ledger = heap_ledger();
         let mut boot = ProductionBootGenerationState::heap_new();
         let mut resident = ProductionResidentPageState::heap_new();
-        let presented_view = BootPrivateHandoffPage::parse_digest_verified(&presented).unwrap();
+        let mut fault = FaultDispatchAuthority::<2, 2, 8>::armed_for_test();
         let mut transaction = boot
-            .begin_production_generation(
+            .begin_production_generation_and_bind(
                 &mut ledger,
                 &mut resident,
                 &bytes,
-                presented_view,
+                &presented,
                 &ALLOW_ROOTS,
                 &mut CorrelatingBindExchange,
             )
@@ -10656,12 +14426,12 @@ mod tests {
             boot.commit_production_residents_with_sources(
                 &mut transaction,
                 &mut resident,
+                &mut fault,
                 lifecycle.as_mut(),
                 &mut endpoints,
                 &mut publication_permits,
                 &mut memory_control,
                 &mut devices,
-                production_layout_policy(),
                 &mut entropy,
                 &mut clock,
                 &mut gateway,
@@ -10678,6 +14448,8 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 &mut devices,
+                &mut fault,
+                &mut resident,
                 Deadline::new(1_001, 9),
             ),
             Err(KernelStatus::OperationDenied)
@@ -10692,7 +14464,8 @@ mod tests {
         let FrozenProductionBoot {
             mut ledger,
             mut boot,
-            resident,
+            mut resident,
+            mut fault,
             mut lifecycle,
             mut endpoint_arena,
             mut endpoint_waits,
@@ -10716,6 +14489,8 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 &mut devices,
+                &mut fault,
+                &mut resident,
                 Deadline::new(1_001, 9),
             )
             .expect("Frozen generation must StartCommit PM first");
@@ -10749,6 +14524,8 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 &mut devices,
+                &mut fault,
+                &mut resident,
                 Deadline::new(1_002, 9),
             ),
             Err(KernelStatus::WrongState)
@@ -10762,7 +14539,8 @@ mod tests {
         let FrozenProductionBoot {
             mut ledger,
             mut boot,
-            resident,
+            mut resident,
+            mut fault,
             mut lifecycle,
             mut endpoint_arena,
             mut endpoint_waits,
@@ -10771,6 +14549,7 @@ mod tests {
             mut devices,
         } = freeze_production_boot();
         let pm_process = boot.initial_handle_object(0, 0).unwrap();
+        let mm_permit = boot.initial_handle_object(0, 1).unwrap();
         let mm_process = boot.initial_handle_object(1, 0).unwrap();
         let handoff_object = boot.initial_handle_object(1, 2).unwrap();
         let memory_control_object = boot.initial_handle_object(1, 3).unwrap();
@@ -10784,7 +14563,7 @@ mod tests {
                 lifecycle.as_mut(),
                 endpoints.wait_core_mut(),
                 pm_process,
-                [0x72; 32],
+                [0xA6; 32],
             ),
             Err(KernelStatus::OperationDenied)
         );
@@ -10796,6 +14575,9 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 &mut devices,
+                &mut fault,
+                &mut resident,
+                mm_permit,
                 Deadline::new(1_001, 9),
             )
             .unwrap_err()
@@ -10811,6 +14593,8 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 &mut devices,
+                &mut fault,
+                &mut resident,
                 Deadline::new(1_001, 9),
             )
             .expect("Frozen generation must StartCommit PM first");
@@ -10823,6 +14607,9 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 &mut devices,
+                &mut fault,
+                &mut resident,
+                mm_permit,
                 Deadline::new(1_001, 9),
             )
             .unwrap_err()
@@ -10837,7 +14624,7 @@ mod tests {
                 lifecycle.as_mut(),
                 endpoints.wait_core_mut(),
                 mm_process,
-                [0x72; 32],
+                [0xA6; 32],
             ),
             Err(KernelStatus::OperationDenied)
         );
@@ -10847,7 +14634,7 @@ mod tests {
             lifecycle.as_mut(),
             endpoints.wait_core_mut(),
             pm_process,
-            [0x72; 32],
+            [0xA6; 32],
         )
         .expect("Live PM must publish ordinary Ready");
         assert_eq!(ready.value().ready_mask, 0b01);
@@ -10857,7 +14644,7 @@ mod tests {
             lifecycle.as_mut(),
             endpoints.wait_core_mut(),
             pm_process,
-            [0x72; 32],
+            [0xA6; 32],
         )
         .expect("identical Ready digest is idempotent");
         assert_eq!(ready_again.value().ready_mask, 0b01);
@@ -10880,6 +14667,9 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 &mut devices,
+                &mut fault,
+                &mut resident,
+                mm_permit,
                 Deadline::new(1_001, 9),
             )
             .expect("PM Ready must admit SYSTEM MM StartCommit");
@@ -10901,7 +14691,7 @@ mod tests {
                 lifecycle.as_mut(),
                 endpoints.wait_core_mut(),
                 mm_process,
-                [0x72; 32],
+                [0xA6; 32],
             ),
             Err(KernelStatus::OperationDenied)
         );
@@ -10913,6 +14703,9 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 &mut devices,
+                &mut fault,
+                &mut resident,
+                mm_permit,
                 Deadline::new(1_002, 9),
             )
             .unwrap_err()
@@ -10930,6 +14723,7 @@ mod tests {
             mut ledger,
             mut boot,
             mut resident,
+            mut fault,
             mut lifecycle,
             mut endpoint_arena,
             mut endpoint_waits,
@@ -10938,6 +14732,7 @@ mod tests {
             mut devices,
         } = freeze_production_boot();
         let pm_process = boot.initial_handle_object(0, 0).unwrap();
+        let mm_permit = boot.initial_handle_object(0, 1).unwrap();
         let mm_process = boot.initial_handle_object(1, 0).unwrap();
         let memory_control_object = boot.initial_handle_object(1, 3).unwrap();
         let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
@@ -10948,6 +14743,8 @@ mod tests {
             &mut publication_permits,
             &mut memory_control,
             &mut devices,
+            &mut fault,
+            &mut resident,
             Deadline::new(1_001, 9),
         )
         .unwrap();
@@ -10956,7 +14753,7 @@ mod tests {
             lifecycle.as_mut(),
             endpoints.wait_core_mut(),
             pm_process,
-            [0x72; 32],
+            [0xA6; 32],
         )
         .unwrap();
         assert_eq!(pm_ready.value().ready_mask, 0b01);
@@ -10969,6 +14766,9 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 &mut devices,
+                &mut fault,
+                &mut resident,
+                mm_permit,
                 Deadline::new(1_001, 9),
             )
             .unwrap()
@@ -10984,7 +14784,7 @@ mod tests {
             Err(KernelStatus::WrongState)
         );
         assert_eq!(
-            boot.commit_production_mm_ready(
+            boot.commit_production_mm_ready_with_gateway(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -10997,7 +14797,7 @@ mod tests {
             Err(KernelStatus::OperationDenied)
         );
         assert_eq!(
-            boot.commit_production_mm_ready(
+            boot.commit_production_mm_ready_with_gateway(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -11011,7 +14811,7 @@ mod tests {
         );
 
         let health = boot
-            .commit_production_mm_ready(
+            .commit_production_mm_ready_with_gateway(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -11066,7 +14866,7 @@ mod tests {
             Err(KernelStatus::OperationDenied)
         );
         assert_eq!(
-            boot.commit_production_mm_ready(
+            boot.commit_production_mm_ready_with_gateway(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -11084,11 +14884,12 @@ mod tests {
     }
 
     #[test]
-    fn production_post_mm_device_root_starts_after_mm_ready_without_driver_ready() {
+    fn production_mm_ready_wakes_exact_pm_wait_once() {
         let FrozenProductionThreeRootBoot {
             mut ledger,
             mut boot,
             mut resident,
+            mut fault,
             mut lifecycle,
             mut endpoint_arena,
             mut endpoint_waits,
@@ -11097,6 +14898,136 @@ mod tests {
             mut objects,
         } = freeze_production_three_root_boot();
         let pm_process = boot.initial_handle_object(0, 0).unwrap();
+        let mm_permit = boot.initial_handle_object(0, 1).unwrap();
+        let block_permit = boot.initial_handle_object(0, 2).unwrap();
+        let mm_process = boot.initial_handle_object(1, 0).unwrap();
+
+        let mut endpoints = EndpointAuthority::new(&mut endpoint_arena, &mut endpoint_waits);
+        let pm_fact = boot
+            .start_production_pm(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut endpoints,
+                &mut publication_permits,
+                &mut memory_control,
+                objects.devices_mut(),
+                &mut fault,
+                &mut resident,
+                Deadline::new(1_001, 9),
+            )
+            .unwrap();
+        let pm_ready = publish_production_boot_root_ready(
+            &mut ledger,
+            lifecycle.as_mut(),
+            endpoints.wait_core_mut(),
+            pm_process,
+            [0xA6; 32],
+        )
+        .unwrap();
+        assert_eq!(pm_ready.value().ready_mask, 0b001);
+
+        boot.start_production_mm(
+            &mut ledger,
+            lifecycle.as_mut(),
+            &mut endpoints,
+            &mut publication_permits,
+            &mut memory_control,
+            objects.devices_mut(),
+            &mut fault,
+            &mut resident,
+            mm_permit,
+            Deadline::new(1_001, 9),
+        )
+        .unwrap();
+
+        let source = ledger
+            .resolve_start_permit_wait_source(block_permit, START_PERMIT_READY_MASK)
+            .unwrap();
+        let (observed_sequence, readiness) =
+            endpoints.wait_core_mut().source_snapshot(source).unwrap();
+        assert_eq!(readiness & START_PERMIT_READY_MASK, 0);
+        let waiter = ThreadKey::new(pm_fact.thread.slot, pm_fact.thread.generation).unwrap();
+        endpoints.wait_core_mut().bind_thread(waiter).unwrap();
+        let wait = match endpoints
+            .wait_core_mut()
+            .prepare_wait(
+                waiter,
+                &[WaitSpec {
+                    source,
+                    interests: START_PERMIT_READY_MASK,
+                    observed_sequence,
+                    user_key: 0xC3,
+                }],
+                Deadline::new(1_100, 9),
+                Deadline::new(1_001, 9),
+            )
+            .unwrap()
+        {
+            WaitStart::Prepared(wait) => wait,
+            WaitStart::Immediate(_) => panic!("the block permit is not ready before MM Ready"),
+        };
+        assert_eq!(
+            endpoints
+                .wait_core_mut()
+                .commit_wait(wait, Deadline::new(1_001, 9))
+                .unwrap(),
+            WaitCommit::Waiting
+        );
+        assert_eq!(endpoints.wait_core_mut().registration_count(), 1);
+        endpoints
+            .wait_core_mut()
+            .preflight_exact_waiting_registration(wait, source, START_PERMIT_READY_MASK)
+            .unwrap();
+
+        let mm_ready = boot
+            .commit_production_mm_ready_with_gateway(
+                &mut ledger,
+                lifecycle.as_mut(),
+                &mut resident,
+                &mut memory_control,
+                endpoints.wait_core_mut(),
+                &mut FixtureBootResidentGateway::new(),
+                mm_process,
+                [0x73; 32],
+            )
+            .unwrap();
+        assert_eq!(mm_ready.value().started_mask, 0b011);
+        assert_eq!(mm_ready.value().ready_mask, 0b011);
+        assert_eq!(mm_ready.wakes().as_slice(), &[wait]);
+
+        let result = endpoints.wait_core_mut().take_result(wait).unwrap();
+        assert_eq!(result.status, KernelStatus::Success);
+        assert_eq!(result.spec_index, 0);
+        assert_eq!(result.user_key, 0xC3);
+        assert_ne!(result.readiness & START_PERMIT_READY_COMMIT_ELIGIBLE, 0);
+        assert_eq!(result.readiness & START_PERMIT_READY_TERMINAL, 0);
+        assert_eq!(
+            endpoints.wait_core_mut().take_result(wait),
+            Err(KernelStatus::StaleHandle)
+        );
+
+        assert_eq!(boot.handoff_phase(), BootMemoryHandoffPhase::Committed);
+        assert_eq!(memory_control.phase(), MemoryControlPhase::Active);
+        core::mem::forget(boot);
+        core::mem::forget(resident);
+    }
+
+    #[test]
+    fn production_post_mm_device_root_starts_after_mm_ready_without_driver_ready() {
+        let FrozenProductionThreeRootBoot {
+            mut ledger,
+            mut boot,
+            mut resident,
+            mut fault,
+            mut lifecycle,
+            mut endpoint_arena,
+            mut endpoint_waits,
+            mut publication_permits,
+            mut memory_control,
+            mut objects,
+        } = freeze_production_three_root_boot();
+        let pm_process = boot.initial_handle_object(0, 0).unwrap();
+        let mm_permit = boot.initial_handle_object(0, 1).unwrap();
         let driver_permit = boot.initial_handle_object(0, 2).unwrap();
         let mm_process = boot.initial_handle_object(1, 0).unwrap();
         let driver_process = boot.initial_handle_object(2, 0).unwrap();
@@ -11135,6 +15066,8 @@ mod tests {
                 &mut endpoints,
                 &mut publication_permits,
                 objects.devices_mut(),
+                &mut fault,
+                &mut resident,
                 &mut device_owner,
                 pm_process,
                 driver_permit,
@@ -11153,6 +15086,8 @@ mod tests {
             &mut publication_permits,
             &mut memory_control,
             objects.devices_mut(),
+            &mut fault,
+            &mut resident,
             Deadline::new(1_001, 9),
         )
         .unwrap();
@@ -11161,7 +15096,7 @@ mod tests {
             lifecycle.as_mut(),
             endpoints.wait_core_mut(),
             pm_process,
-            [0x72; 32],
+            [0xA6; 32],
         )
         .unwrap();
         assert_eq!(pm_ready.value().ready_mask, 0b001);
@@ -11173,6 +15108,9 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 objects.devices_mut(),
+                &mut fault,
+                &mut resident,
+                mm_permit,
                 Deadline::new(1_001, 9),
             )
             .unwrap()
@@ -11184,6 +15122,8 @@ mod tests {
                 &mut endpoints,
                 &mut publication_permits,
                 objects.devices_mut(),
+                &mut fault,
+                &mut resident,
                 &mut device_owner,
                 pm_process,
                 driver_permit,
@@ -11196,7 +15136,7 @@ mod tests {
         assert!(device_owner.is_armed());
 
         let mm_ready = boot
-            .commit_production_mm_ready(
+            .commit_production_mm_ready_with_gateway(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -11223,6 +15163,8 @@ mod tests {
                 &mut endpoints,
                 &mut publication_permits,
                 objects.devices_mut(),
+                &mut fault,
+                &mut resident,
                 &mut device_owner,
                 pm_process,
                 driver_permit,
@@ -11284,6 +15226,8 @@ mod tests {
                 &mut endpoints,
                 &mut publication_permits,
                 objects.devices_mut(),
+                &mut fault,
+                &mut resident,
                 &mut device_owner,
                 pm_process,
                 driver_permit,
@@ -11343,6 +15287,7 @@ mod tests {
             mut ledger,
             mut boot,
             mut resident,
+            mut fault,
             mut lifecycle,
             mut endpoint_arena,
             mut endpoint_waits,
@@ -11351,6 +15296,7 @@ mod tests {
             mut objects,
         } = freeze_production_three_root_boot();
         let pm_process = boot.initial_handle_object(0, 0).unwrap();
+        let mm_permit = boot.initial_handle_object(0, 1).unwrap();
         let driver_permit = boot.initial_handle_object(0, 2).unwrap();
         let mm_process = boot.initial_handle_object(1, 0).unwrap();
         let driver_process = boot.initial_handle_object(2, 0).unwrap();
@@ -11374,6 +15320,8 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 objects.devices_mut(),
+                &mut fault,
+                &mut resident,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -11382,7 +15330,7 @@ mod tests {
             lifecycle.as_mut(),
             endpoints.wait_core_mut(),
             pm_process,
-            [0x72; 32],
+            [0xA6; 32],
         )
         .unwrap();
         let _ = boot
@@ -11393,11 +15341,14 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 objects.devices_mut(),
+                &mut fault,
+                &mut resident,
+                mm_permit,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
         let _ = boot
-            .commit_production_mm_ready(
+            .commit_production_mm_ready_with_gateway(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -11415,6 +15366,8 @@ mod tests {
                 &mut endpoints,
                 &mut publication_permits,
                 objects.devices_mut(),
+                &mut fault,
+                &mut resident,
                 &mut device_owner,
                 pm_process,
                 driver_permit,
@@ -11527,6 +15480,7 @@ mod tests {
             mut ledger,
             mut boot,
             mut resident,
+            mut fault,
             mut lifecycle,
             mut endpoint_arena,
             mut endpoint_waits,
@@ -11535,6 +15489,7 @@ mod tests {
             mut objects,
         } = freeze_production_three_root_boot();
         let pm_process = boot.initial_handle_object(0, 0).unwrap();
+        let mm_permit = boot.initial_handle_object(0, 1).unwrap();
         let driver_permit = boot.initial_handle_object(0, 2).unwrap();
         let mm_process = boot.initial_handle_object(1, 0).unwrap();
         let driver_process = boot.initial_handle_object(2, 0).unwrap();
@@ -11558,6 +15513,8 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 objects.devices_mut(),
+                &mut fault,
+                &mut resident,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
@@ -11566,7 +15523,7 @@ mod tests {
             lifecycle.as_mut(),
             endpoints.wait_core_mut(),
             pm_process,
-            [0x72; 32],
+            [0xA6; 32],
         )
         .unwrap();
         let _ = boot
@@ -11577,11 +15534,14 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 objects.devices_mut(),
+                &mut fault,
+                &mut resident,
+                mm_permit,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
         let _ = boot
-            .commit_production_mm_ready(
+            .commit_production_mm_ready_with_gateway(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -11599,6 +15559,8 @@ mod tests {
                 &mut endpoints,
                 &mut publication_permits,
                 objects.devices_mut(),
+                &mut fault,
+                &mut resident,
                 &mut device_owner,
                 pm_process,
                 driver_permit,
@@ -11750,6 +15712,7 @@ mod tests {
             mut ledger,
             mut boot,
             mut resident,
+            mut fault,
             mut lifecycle,
             mut endpoint_arena,
             mut endpoint_waits,
@@ -11759,6 +15722,7 @@ mod tests {
         } = freeze_production_three_root_bulk_boot();
         let generation = ledger.generation().unwrap();
         let pm_process = boot.initial_handle_object(0, 0).unwrap();
+        let mm_permit = boot.initial_handle_object(0, 1).unwrap();
         let owner_permit = boot.initial_handle_object(0, 2).unwrap();
         let mm_process = boot.initial_handle_object(1, 0).unwrap();
         let owner_process = boot.initial_handle_object(2, 0).unwrap();
@@ -11781,6 +15745,8 @@ mod tests {
             &mut publication_permits,
             &mut memory_control,
             objects.devices_mut(),
+            &mut fault,
+            &mut resident,
             Deadline::new(1_001, 9),
         )
         .unwrap();
@@ -11789,7 +15755,7 @@ mod tests {
             lifecycle.as_mut(),
             endpoints.wait_core_mut(),
             pm_process,
-            [0x72; 32],
+            [0xA6; 32],
         )
         .unwrap();
         let _ = boot
@@ -11800,11 +15766,14 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 objects.devices_mut(),
+                &mut fault,
+                &mut resident,
+                mm_permit,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
         let _ = boot
-            .commit_production_mm_ready(
+            .commit_production_mm_ready_with_gateway(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -11822,6 +15791,8 @@ mod tests {
                 &mut endpoints,
                 &mut publication_permits,
                 objects.devices_mut(),
+                &mut fault,
+                &mut resident,
                 &mut device_owner,
                 pm_process,
                 owner_permit,
@@ -12114,6 +16085,7 @@ mod tests {
             mut ledger,
             mut boot,
             mut resident,
+            mut fault,
             mut lifecycle,
             mut endpoint_arena,
             mut endpoint_waits,
@@ -12122,6 +16094,7 @@ mod tests {
             mut objects,
         } = freeze_production_three_root_dma_boot();
         let pm_process = boot.initial_handle_object(0, 0).unwrap();
+        let mm_permit = boot.initial_handle_object(0, 1).unwrap();
         let driver_permit = boot.initial_handle_object(0, 2).unwrap();
         let mm_process = boot.initial_handle_object(1, 0).unwrap();
         let mm_layout_endpoint = boot.initial_handle_object(1, 4).unwrap();
@@ -12150,6 +16123,8 @@ mod tests {
             &mut publication_permits,
             &mut memory_control,
             objects.devices_mut(),
+            &mut fault,
+            &mut resident,
             Deadline::new(1_001, 9),
         )
         .unwrap();
@@ -12158,7 +16133,7 @@ mod tests {
             lifecycle.as_mut(),
             endpoints.wait_core_mut(),
             pm_process,
-            [0x72; 32],
+            [0xA6; 32],
         )
         .unwrap();
         assert_eq!(pm_ready.value().ready_mask, 0b001);
@@ -12170,12 +16145,15 @@ mod tests {
                 &mut publication_permits,
                 &mut memory_control,
                 objects.devices_mut(),
+                &mut fault,
+                &mut resident,
+                mm_permit,
                 Deadline::new(1_001, 9),
             )
             .unwrap();
         assert_eq!(mm_started.value().process, mm_process);
         let mm_ready = boot
-            .commit_production_mm_ready(
+            .commit_production_mm_ready_with_gateway(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -12194,6 +16172,8 @@ mod tests {
                 &mut endpoints,
                 &mut publication_permits,
                 objects.devices_mut(),
+                &mut fault,
+                &mut resident,
                 &mut device_owner,
                 pm_process,
                 driver_permit,
@@ -12788,7 +16768,7 @@ mod tests {
             lifecycle.as_mut(),
             &mut endpoint_waits,
             driver_process,
-            [0x74; 32],
+            [0xB7; 32],
         )
         .unwrap();
         assert_eq!(driver_ready.value().ready_mask, 0b111);

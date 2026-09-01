@@ -21,7 +21,8 @@ use shared::boot_bundle::{
 };
 use shared::boot_memory_import::expected_stream_words;
 use shared::boot_private_handoff::{
-    BootPrivateHandoffDigestVerifiedView, BOOT_PRIVATE_HANDOFF_PAGE_BYTES,
+    BootPrivateHandoffDigestVerifiedView, BootPrivateHandoffPage, HandoffOperation, HandoffOwner,
+    HandoffStatus, BOOT_PRIVATE_HANDOFF_PAGE_BYTES,
 };
 
 use crate::{
@@ -31,7 +32,7 @@ use crate::{
     },
     boot_generation_ledger::{
         BootGenerationHealth, BootGenerationLedger, BootGenerationLedgerError,
-        BootGenerationMaterialization, BootGenerationWaitCommit,
+        BootGenerationMaterialization, BootGenerationPhase, BootGenerationWaitCommit,
         BootResidentMaterializationReceipt,
     },
     boot_layout::{
@@ -40,21 +41,24 @@ use crate::{
     },
     boot_machine_facets::BootMachineFacetAuthority,
     boot_materializer::{
-        validate_production_resident_budget, BootMaterializerError, BootMaterializerStartError,
-        BootMemoryImportGateway, BootMonotonicError, BootMonotonicSource, BootResidentGateway,
+        validate_blueprint_admission, validate_production_resident_budget, BootMaterializerError,
+        BootMaterializerRollbackReceipt, BootMaterializerStartError, BootMemoryImportGateway,
+        BootMonotonicError, BootMonotonicSource, BootPublishedRollbackOutcome, BootResidentGateway,
         BootRootMaterializer, PreparedBootMemoryImport,
     },
-    boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase},
+    boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase, BootObjectRouter},
     boot_private_handoff::{
-        bind_inventory_generation, freeze_inventory_generation, BootInventoryBoundReceipt,
-        BootPrivateBindExchange,
+        bind_inventory_generation, freeze_inventory_generation, rollback_inventory_generation,
+        BootInventoryBoundReceipt, BootPrivateBindExchange,
     },
     boot_resident_gateway::ProductionBootResidentGateway,
     boot_start::{
-        observe_committed_boot_mm_ready, start_post_mm_root, BootRootStartError,
-        BootRootStartFailure,
+        observe_committed_boot_mm_ready, start_post_mm_root, terminate_boot_pm,
+        BootPmTerminationError, BootRootStartError, BootRootStartFailure,
     },
-    capability::{map_grant_use_error, HandleTable, ObjectAccess, ObjectRef},
+    capability::{
+        map_grant_use_error, HandleTable, ObjectAccess, ObjectRef, MAX_HANDLES_PER_PROCESS,
+    },
     device::{DeviceAttachmentId, DeviceAuthority, DmaDeviceQuiesceReceipt},
     device_gateway::{
         DeviceGatewaySession, DeviceGatewayTransport, DeviceGenerationOwner,
@@ -62,13 +66,23 @@ use crate::{
         ProductionDmaControlPage,
     },
     endpoint::{EndpointAuthority, PublicationPermitArena},
-    fault::{ProductionResidentPageAuthority, ResidentCapabilityKey, ResidentPageAuthority},
+    fault::{
+        FaultDispatchAuthority, ProductionResidentPageAuthority, ResidentCapabilityKey,
+        ResidentPageAuthority,
+    },
     lifecycle::{
         AddressSpaceId, BootGenerationId, ExecutionSubject, PermitIssuer, ProcessHandleTableAccess,
-        ProcessPublicationAccess, StartCommitAuthority, StartFact,
+        ProcessPublicationAccess, ResidentPageLifecycle, ResidentReleaseSite, StartCommitAuthority,
+        StartFact, TerminationActor, TerminationCause, TerminationFact,
     },
     memory_control::MemoryControlAuthority,
     objects::ObjectAuthority,
+    production_runtime::{
+        ProductionFaultAuthority, ProductionLifeAuthority, PRODUCTION_DEVICES,
+        PRODUCTION_DEVICE_ATTACHMENTS, PRODUCTION_ENDPOINTS, PRODUCTION_ENDPOINT_QUEUE_UNITS,
+        PRODUCTION_PUBLICATION_PERMITS, PRODUCTION_THREAD_SLOTS, PRODUCTION_WAIT_REGISTRATIONS,
+        PRODUCTION_WAIT_SOURCES,
+    },
     wait::{WaitCore, WakeBatch},
 };
 
@@ -88,6 +102,19 @@ impl BootLayoutEntropySource for ProductionDegradedBootEntropy {
     ) -> Result<BootLayoutEntropyDecision, BootLayoutEntropyError> {
         Ok(BootLayoutEntropyDecision::DegradedNoEntropy)
     }
+}
+
+/// No resident mapping can exist while a freshly minted AddressSpace is still `Building`.
+/// This adapter is used only to run the lifecycle's exact empty-building abort gate if layout
+/// preparation fails before the materializer takes ownership of the space.
+struct EmptyBuildingResidentLifecycle;
+
+impl ResidentPageLifecycle for EmptyBuildingResidentLifecycle {
+    fn preflight_release(&self, _site: ResidentReleaseSite) -> Result<(), KernelStatus> {
+        Ok(())
+    }
+
+    fn commit_release(&mut self, _site: ResidentReleaseSite) {}
 }
 
 /// Exact BootMonotonic view for one live materialization transaction.
@@ -295,17 +322,6 @@ impl ProductionBootGenerationState {
         {
             return Err(KernelStatus::StalePermit);
         }
-        let semantic_pages = usize::try_from(blueprint.requirements.resident_pages())
-            .map_err(|_| KernelStatus::ResourceExhausted)?;
-        validate_production_resident_budget(
-            blueprint.root_count as usize,
-            blueprint.requirements.memory_objects as usize,
-            semantic_pages,
-            blueprint
-                .bulk_buffer_window_count_total()
-                .ok_or(KernelStatus::ResourceExhausted)?,
-        )
-        .map_err(materializer_status)?;
         let resident_key = ResidentCapabilityKey::from_boot_binding(
             generation,
             blueprint.bundle_digest,
@@ -323,9 +339,9 @@ impl ProductionBootGenerationState {
         // before either resident/gateway/materializer authority storage is published.
         transaction
             .record_inventory_bound(inventory_bound)
-            .map_err(|_| KernelStatus::OperationDenied)?;
+            .expect("bind admission fixed the exact InventoryBound transition");
         BootRootMaterializer::init_from_transaction(&mut self.materializer, transaction)
-            .map_err(materializer_status)?;
+            .expect("begin admission fixed the materializer blueprint capacity");
         // Key derivation and every fallible materializer check complete before either publication
         // marker changes. Resident initialization itself writes only vacant kernel-private slots.
         resident.initialize(generation, resident_key);
@@ -340,32 +356,53 @@ impl ProductionBootGenerationState {
         self.initialized
     }
 
-    /// The only production-shaped BootGeneration begin/bind/materializer-init composite.
+    /// Gate-1 read-only materializer phase observer. The materializer remains the sole owner of
+    /// the phase; callers receive no journal, receipt, or transition authority from this check.
+    pub(crate) fn pm_started(&self) -> bool {
+        self.initialized && unsafe { self.materializer.assume_init_ref() }.pm_started()
+    }
+
+    pub(crate) fn pm_current_runtime_open(&self) -> bool {
+        self.initialized && unsafe { self.materializer.assume_init_ref() }.pm_current_runtime_open()
+    }
+
+    pub(crate) fn mm_started(&self) -> bool {
+        self.initialized && unsafe { self.materializer.assume_init_ref() }.mm_started()
+    }
+
+    pub(crate) fn mm_start_failed(&self) -> bool {
+        self.initialized && unsafe { self.materializer.assume_init_ref() }.mm_start_failed()
+    }
+
+    /// Gate-1's materializer-side counterpart to the ledger's exact PM StartFailed fact.
+    pub(crate) fn pm_start_failed(&self) -> bool {
+        self.initialized && unsafe { self.materializer.assume_init_ref() }.pm_start_failed()
+    }
+
+    /// The first production BootGeneration stage.  All source, semantic, static-capacity and
+    /// materializer-admission checks finish before the ledger creates a generation transaction.
+    /// The returned transaction must be retained by the caller until the separate bind stage
+    /// succeeds; a failed bind therefore cannot lose the live source lease.
     ///
     /// Authenticity receipt and source lease are derived from the digest-verified SourcePresented
     /// snapshot; callers cannot supply an independent lease. BindGeneration is the sole HiveBase
-    /// side effect. The live materialization transaction is returned so later resident copy still
-    /// borrows the exact source bytes. Capacity reservation, Frozen inventory and PM StartCommit
-    /// remain later slices.
-    pub(crate) fn begin_production_generation<'source, 'ledger, P, E>(
+    /// side effect. Capacity reservation, Frozen inventory and PM StartCommit remain later slices.
+    pub(crate) fn begin_production_generation<'source, 'ledger, P>(
         &mut self,
         ledger: &'ledger mut BootGenerationLedger,
-        resident: &mut ProductionResidentPageState,
         source_bytes: &'source [u8],
-        presented: BootPrivateHandoffDigestVerifiedView<'_>,
+        presented_snapshot: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
         policy: &P,
-        exchange: &mut E,
     ) -> Result<BootGenerationMaterialization<'source, 'ledger>, KernelStatus>
     where
         P: BootRootPolicy,
-        E: BootPrivateBindExchange,
     {
-        let presented_bytes: [u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES] =
-            presented
-                .bytes()
-                .try_into()
-                .map_err(|_| KernelStatus::InvalidDescriptor)?;
+        let presented = BootPrivateHandoffPage::parse_digest_verified(presented_snapshot)
+            .map_err(|_| KernelStatus::InvalidDescriptor)?;
         let page = presented.page();
+        if !is_canonical_source_presented(page) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
         let authenticity =
             authenticity_from_presented(page).ok_or(KernelStatus::InvalidDescriptor)?;
         let source_lease =
@@ -379,17 +416,103 @@ impl ProductionBootGenerationState {
             verify_boot_root_plans(authenticated, policy).map_err(verification_status)?;
         let source = prepare_boot_generation_materialization(semantic, source_lease)
             .map_err(verification_status)?;
-        let mut transaction = match ledger.begin(source) {
+        let blueprint = source.blueprint();
+        validate_blueprint_admission::<
+            { crate::boot_materializer::MAX_BOOT_MEMORY_OBJECTS },
+            { crate::boot_materializer::MAX_BOOT_RESIDENT_PAGES },
+        >(blueprint)
+        .map_err(materializer_status)?;
+        let semantic_pages = usize::try_from(blueprint.requirements.resident_pages())
+            .map_err(|_| KernelStatus::ResourceExhausted)?;
+        validate_production_resident_budget(
+            blueprint.root_count as usize,
+            blueprint.requirements.memory_objects as usize,
+            semantic_pages,
+            blueprint
+                .bulk_buffer_window_count_total()
+                .ok_or(KernelStatus::ResourceExhausted)?,
+        )
+        .map_err(materializer_status)?;
+        for root_index in 0..blueprint.root_count as usize {
+            let root = source
+                .root(root_index)
+                .map_err(|_| KernelStatus::InvalidDescriptor)?;
+            BootLayoutPolicy::new(
+                root.blueprint.layout_window_start,
+                root.blueprint.layout_window_end,
+                root.blueprint.max_stack_random_padding,
+            )
+            .ok_or(KernelStatus::InvalidDescriptor)?;
+            let _ = mapped_import_window_bytes(&blueprint, root_index)?;
+        }
+        let transaction = match ledger.begin(source) {
             Ok(transaction) => transaction,
             Err((error, _)) => return Err(ledger_begin_status(error)),
         };
-        let presented_view =
-            shared::boot_private_handoff::BootPrivateHandoffPage::parse_digest_verified(
-                &presented_bytes,
-            )
+        Ok(transaction)
+    }
+
+    /// The second production BootGeneration stage.  HiveBase BindGeneration is attempted only
+    /// after the transaction, resident owner and handoff slot have passed exact admission.  The
+    /// transaction is borrowed mutably, so a provider error or malformed response returns while
+    /// preserving the same generation/source for exact retry.
+    pub(crate) fn bind_production_generation(
+        &mut self,
+        transaction: &mut BootGenerationMaterialization<'_, '_>,
+        resident: &mut ProductionResidentPageState,
+        presented_snapshot: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        exchange: &mut impl BootPrivateBindExchange,
+    ) -> Result<(), KernelStatus> {
+        let presented = BootPrivateHandoffPage::parse_digest_verified(presented_snapshot)
             .map_err(|_| KernelStatus::InvalidDescriptor)?;
-        let bound = bind_inventory_generation(presented_view, transaction.generation(), exchange)?;
-        self.initialize_materializer(resident, &mut transaction, bound)?;
+        if self.initialized || resident.initialized_generation().is_some() {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
+        if self.handoff.phase() != BootMemoryHandoffPhase::Vacant {
+            return Err(KernelStatus::StalePermit);
+        }
+        if !presented_matches_materialization(transaction, presented)? {
+            return Err(KernelStatus::StalePermit);
+        }
+        let blueprint = transaction.blueprint();
+        let source = transaction
+            .source_lease()
+            .map_err(|_| KernelStatus::StalePermit)?;
+        ResidentCapabilityKey::from_boot_binding(
+            transaction.generation(),
+            blueprint.bundle_digest,
+            blueprint.kernel_binding_digest,
+            source.boot_attempt(),
+            source.physical_slot_generation(),
+            source.source_lease_epoch(),
+            source.bundle_bytes(),
+            blueprint.trust_policy_epoch,
+            blueprint.generation_sequence,
+        )
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+        let bound = bind_inventory_generation(presented, transaction.generation(), exchange)?;
+        self.initialize_materializer(resident, transaction, bound)
+            .expect("bind admission fixed all local publication transitions");
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn begin_production_generation_and_bind<'source, 'ledger, P, E>(
+        &mut self,
+        ledger: &'ledger mut BootGenerationLedger,
+        resident: &mut ProductionResidentPageState,
+        source_bytes: &'source [u8],
+        presented_snapshot: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        policy: &P,
+        exchange: &mut E,
+    ) -> Result<BootGenerationMaterialization<'source, 'ledger>, KernelStatus>
+    where
+        P: BootRootPolicy,
+        E: BootPrivateBindExchange,
+    {
+        let mut transaction =
+            self.begin_production_generation(ledger, source_bytes, presented_snapshot, policy)?;
+        self.bind_production_generation(&mut transaction, resident, presented_snapshot, exchange)?;
         Ok(transaction)
     }
 
@@ -420,6 +543,11 @@ impl ProductionBootGenerationState {
         &mut self,
         transaction: &mut BootGenerationMaterialization<'_, '_>,
         resident: &mut ProductionResidentPageState,
+        fault: &mut FaultDispatchAuthority<
+            THREADS,
+            ADDRESS_SPACES,
+            { crate::lifecycle::MAX_LAYOUT_MAPPINGS },
+        >,
         lifecycle: &mut StartCommitAuthority<
             PROCESSES,
             THREADS,
@@ -441,7 +569,6 @@ impl ProductionBootGenerationState {
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         memory_control: &mut MemoryControlAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
-        layout_policy: BootLayoutPolicy,
     ) -> Result<BootResidentMaterializationReceipt, KernelStatus> {
         if !self.initialized {
             return Err(KernelStatus::WrongState);
@@ -456,9 +583,9 @@ impl ProductionBootGenerationState {
         reserve_and_materialize_roots(
             materializer,
             transaction,
+            fault,
             lifecycle,
             pages,
-            layout_policy,
             &mut entropy,
             &mut clock,
             gateway,
@@ -520,6 +647,11 @@ impl ProductionBootGenerationState {
         &mut self,
         transaction: &mut BootGenerationMaterialization<'_, '_>,
         resident: &mut ProductionResidentPageState,
+        fault: &mut FaultDispatchAuthority<
+            THREADS,
+            ADDRESS_SPACES,
+            { crate::lifecycle::MAX_LAYOUT_MAPPINGS },
+        >,
         lifecycle: &mut StartCommitAuthority<
             PROCESSES,
             THREADS,
@@ -541,7 +673,6 @@ impl ProductionBootGenerationState {
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         memory_control: &mut MemoryControlAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
-        layout_policy: BootLayoutPolicy,
         entropy: &mut E,
         clock: &mut C,
         gateway: &mut G,
@@ -555,9 +686,9 @@ impl ProductionBootGenerationState {
         reserve_and_materialize_roots(
             materializer,
             transaction,
+            fault,
             lifecycle,
             pages,
-            layout_policy,
             entropy,
             clock,
             gateway,
@@ -638,11 +769,18 @@ impl ProductionBootGenerationState {
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         memory_control: &mut MemoryControlAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        fault: &mut FaultDispatchAuthority<
+            THREADS,
+            ADDRESS_SPACES,
+            { crate::lifecycle::MAX_LAYOUT_MAPPINGS },
+        >,
+        resident: &mut ProductionResidentPageState,
         now: Deadline,
     ) -> Result<StartFact, KernelStatus> {
         if !self.initialized {
             return Err(KernelStatus::WrongState);
         }
+        let resident = resident.authority_mut()?;
         // SAFETY: `initialized` is published only after in-place materializer initialization.
         let materializer = unsafe { self.materializer.assume_init_mut() };
         materializer
@@ -655,9 +793,173 @@ impl ProductionBootGenerationState {
                 memory_control,
                 &mut self.machine_facets,
                 devices,
+                fault,
+                resident,
                 now,
             )
             .map_err(materializer_status)
+    }
+
+    /// Production PM D90 projection. The PM-specific handoff and machine-facet authorities stay
+    /// private to this wrapper; the caller supplies only the disjoint outer production facets.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn terminate_production_pm<PUB>(
+        &mut self,
+        ledger: &mut BootGenerationLedger,
+        lifecycle: &mut ProductionLifeAuthority<PUB>,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            PRODUCTION_ENDPOINTS,
+            PRODUCTION_ENDPOINT_QUEUE_UNITS,
+            PRODUCTION_THREAD_SLOTS,
+            PRODUCTION_WAIT_SOURCES,
+            PRODUCTION_WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PRODUCTION_PUBLICATION_PERMITS>,
+        memory_control: &mut MemoryControlAuthority,
+        devices: &mut DeviceAuthority<PRODUCTION_DEVICES, PRODUCTION_DEVICE_ATTACHMENTS>,
+        fault: &mut ProductionFaultAuthority,
+        resident: &mut ProductionResidentPageState,
+        process: ObjectRef,
+        exit: crate::lifecycle::ExitOperationId,
+        cause: TerminationCause,
+        actor: TerminationActor,
+        status: u64,
+    ) -> Result<
+        BootGenerationWaitCommit<TerminationFact, PRODUCTION_THREAD_SLOTS>,
+        BootPmTerminationError,
+    >
+    where
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+    {
+        if !self.initialized {
+            return Err(BootPmTerminationError::AuthorityRejected(
+                KernelStatus::WrongState,
+            ));
+        }
+        let pages = resident
+            .authority_mut()
+            .map_err(BootPmTerminationError::AuthorityRejected)?;
+        terminate_boot_pm(
+            ledger,
+            lifecycle,
+            endpoints,
+            publication_permits,
+            &mut self.handoff,
+            memory_control,
+            &mut self.machine_facets,
+            devices,
+            fault,
+            pages,
+            process,
+            exit,
+            cause,
+            actor,
+            status,
+        )
+    }
+
+    /// Production PM ReadyFailed projection. `fail_pm_ready` owns the materializer transition to
+    /// `PmReadyFailurePending`; this wrapper never exposes its journal to the trap caller.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn terminate_production_pm_ready_failed<PUB>(
+        &mut self,
+        ledger: &mut BootGenerationLedger,
+        lifecycle: &mut ProductionLifeAuthority<PUB>,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            PRODUCTION_ENDPOINTS,
+            PRODUCTION_ENDPOINT_QUEUE_UNITS,
+            PRODUCTION_THREAD_SLOTS,
+            PRODUCTION_WAIT_SOURCES,
+            PRODUCTION_WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PRODUCTION_PUBLICATION_PERMITS>,
+        memory_control: &mut MemoryControlAuthority,
+        devices: &mut DeviceAuthority<PRODUCTION_DEVICES, PRODUCTION_DEVICE_ATTACHMENTS>,
+        fault: &mut ProductionFaultAuthority,
+        resident: &mut ProductionResidentPageState,
+        process: ObjectRef,
+        exit: crate::lifecycle::ExitOperationId,
+        status: u32,
+        failure_digest: [u8; 32],
+    ) -> Result<
+        BootGenerationWaitCommit<TerminationFact, PRODUCTION_THREAD_SLOTS>,
+        BootMaterializerError,
+    >
+    where
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+    {
+        if !self.initialized {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let pages = resident
+            .authority_mut()
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let materializer = unsafe { self.materializer.assume_init_mut() };
+        materializer.fail_pm_ready(
+            ledger,
+            lifecycle,
+            endpoints,
+            publication_permits,
+            &mut self.handoff,
+            memory_control,
+            &mut self.machine_facets,
+            devices,
+            fault,
+            pages,
+            process,
+            exit,
+            status,
+            failure_digest,
+        )
+    }
+
+    /// Production MM pre-Ready diagnostic projection. The handoff object and caller token are
+    /// derived from the exact current lifecycle StartFact; only stage/status/digest cross the ABI.
+    pub fn record_production_mm_initialization_failure<PUB>(
+        &mut self,
+        ledger: &mut BootGenerationLedger,
+        lifecycle: &ProductionLifeAuthority<PUB>,
+        process: ObjectRef,
+        stage: shared::kernel_abi::MmInitializationFailureStage,
+        status: KernelStatus,
+        failure_digest: [u8; 32],
+    ) -> Result<(), KernelStatus>
+    where
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+    {
+        if !self.initialized {
+            return Err(KernelStatus::WrongState);
+        }
+        let (is_pm, is_mm) = ledger.root_is_pm_or_mm(process)?;
+        if is_pm || !is_mm {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let caller = lifecycle.preflight_boot_root_ready(process)?;
+        let presented_handoff =
+            unique_typed_object(lifecycle.handles(process)?, HandleType::BootMemoryHandoff)?;
+        let clock_epoch = ledger
+            .boot_clock_epoch()
+            .map_err(|_| KernelStatus::WrongState)?;
+        if clock_epoch == 0 {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mut clock = ProductionBootMonotonicSource { clock_epoch };
+        let materializer = unsafe { self.materializer.assume_init_mut() };
+        materializer
+            .record_mm_initialization_failure(
+                ledger,
+                &self.handoff,
+                &mut clock,
+                caller,
+                presented_handoff,
+                stage,
+                status,
+                failure_digest,
+            )
+            .map_err(materializer_status)
+            .map(|_| ())
     }
 
     /// PM Ready 之后 production-shaped SYSTEM MM StartCommit.
@@ -707,6 +1009,13 @@ impl ProductionBootGenerationState {
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         memory_control: &mut MemoryControlAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        fault: &mut FaultDispatchAuthority<
+            THREADS,
+            ADDRESS_SPACES,
+            { crate::lifecycle::MAX_LAYOUT_MAPPINGS },
+        >,
+        resident: &mut ProductionResidentPageState,
+        permit: crate::capability::ObjectRef,
         now: Deadline,
     ) -> Result<
         BootGenerationWaitCommit<StartFact, WAIT_THREADS>,
@@ -717,6 +1026,9 @@ impl ProductionBootGenerationState {
         }
         // SAFETY: `initialized` is published only after in-place materializer initialization.
         let materializer = unsafe { self.materializer.assume_init_mut() };
+        let resident = resident
+            .authority_mut()
+            .map_err(BootMaterializerError::AuthorityRejected)?;
         materializer.start_mm(
             ledger,
             lifecycle,
@@ -726,19 +1038,91 @@ impl ProductionBootGenerationState {
             memory_control,
             &mut self.machine_facets,
             devices,
+            fault,
+            resident,
+            permit,
             now,
         )
     }
 
     /// Armed MM 上 production-shaped first Ready / MemoryControl 激活联合提交.
     ///
-    /// The live MM table selects the unique BootMemoryHandoff object; identity still comes from
-    /// the lifecycle StartFact. The kernel-private import adapter commits ownership facts and does
-    /// not write MM's private registry. HiveBase scrub stays on the caller-supplied resident
-    /// gateway so host tests can inject a fixture without claiming production backing. Lost-success
-    /// observation remains `observe_committed_mm_ready`; this method is the first-commit path.
+    /// The resident gateway is the in-place peer of the materializer.  Production must not accept
+    /// a caller-selected gateway: doing so would create a second apparent owner for the resident
+    /// backing transition.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn commit_production_mm_ready<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+    >(
+        &mut self,
+        ledger: &mut BootGenerationLedger,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        resident: &mut ProductionResidentPageState,
+        memory_control: &mut MemoryControlAuthority,
+        waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
+        process: ObjectRef,
+        ready_contract_digest: [u8; 32],
+    ) -> Result<BootGenerationWaitCommit<BootGenerationHealth, WAIT_THREADS>, KernelStatus> {
+        if !self.initialized {
+            return Err(KernelStatus::WrongState);
+        }
+        if ready_contract_digest == [0; 32] {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let (is_pm, is_mm) = ledger.root_is_pm_or_mm(process)?;
+        if is_pm || !is_mm {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let prepared = lifecycle.preflight_boot_root_ready(process)?;
+        let presented_handoff =
+            unique_typed_object(lifecycle.handles(process)?, HandleType::BootMemoryHandoff)?;
+        let pages = resident.authority_mut()?;
+        let mut import_gateway = ProductionBootMemoryImportGateway;
+        // SAFETY: `initialized` publishes these exact disjoint fields together.  No authority is
+        // moved or copied; the joint gate borrows the sole materializer and resident adapter.
+        let materializer = unsafe { self.materializer.assume_init_mut() };
+        let resident_gateway = unsafe { self.resident_gateway.assume_init_mut() };
+        materializer
+            .commit_boot_memory_handoff_and_mm_ready(
+                ledger,
+                &mut self.handoff,
+                memory_control,
+                &mut import_gateway,
+                prepared,
+                lifecycle,
+                resident_gateway,
+                pages,
+                waits,
+                presented_handoff,
+                ready_contract_digest,
+            )
+            .map_err(materializer_status)
+    }
+
+    /// Test-only fault-injection seam.  It is deliberately private to this module's tests so the
+    /// production call graph above cannot be supplied a generic resident-gateway authority.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_production_mm_ready_with_gateway<
         const PROCESSES: usize,
         const THREADS: usize,
         const PERMITS: usize,
@@ -777,12 +1161,15 @@ impl ProductionBootGenerationState {
         if ready_contract_digest == [0; 32] {
             return Err(KernelStatus::InvalidDescriptor);
         }
+        let (is_pm, is_mm) = ledger.root_is_pm_or_mm(process)?;
+        if is_pm || !is_mm {
+            return Err(KernelStatus::OperationDenied);
+        }
         let prepared = lifecycle.preflight_boot_root_ready(process)?;
         let presented_handoff =
             unique_typed_object(lifecycle.handles(process)?, HandleType::BootMemoryHandoff)?;
         let pages = resident.authority_mut()?;
         let mut import_gateway = ProductionBootMemoryImportGateway;
-        // SAFETY: `initialized` is published only after in-place materializer initialization.
         let materializer = unsafe { self.materializer.assume_init_mut() };
         materializer
             .commit_boot_memory_handoff_and_mm_ready(
@@ -799,6 +1186,108 @@ impl ProductionBootGenerationState {
                 ready_contract_digest,
             )
             .map_err(materializer_status)
+    }
+
+    /// First MM Ready accepts exactly the sealed five-handle live set.  Snapshot generations are
+    /// deliberately not compared: a closed temporary control Buffer may have advanced an empty
+    /// slot.  Live attachments, however, may not contain a sixth object, a duplicate, a foreign
+    /// object, or unpublished staging.
+    pub(crate) fn preflight_formal_c3_current_mm_canonical_handles<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+    >(
+        &self,
+        lifecycle: &StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        process: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        if !self.initialized {
+            return Err(KernelStatus::WrongState);
+        }
+        let table = lifecycle.handles(process)?;
+        if table.has_unpublished_staging() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let materializer = unsafe { self.materializer.assume_init_ref() };
+        let root = shared::system_boot::C3_MM_ROOT_INDEX as usize;
+        let expected = [
+            materializer.initial_handle_object(root, 0),
+            materializer.initial_handle_object(root, 1),
+            materializer.initial_handle_object(root, 2),
+            materializer.initial_handle_object(root, 3),
+            materializer.initial_handle_object(root, 4),
+        ];
+        let expected = expected.map(|object| object.ok_or(KernelStatus::StalePermit));
+        let [process_self, handoff, control, clock, endpoint] = expected;
+        let expected = [process_self?, handoff?, control?, clock?, endpoint?];
+        let selectors = [
+            (
+                shared::system_boot::mm_process_self_handle(),
+                HandleType::Process,
+                shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
+            ),
+            (
+                shared::system_boot::mm_boot_memory_handoff_handle(),
+                HandleType::BootMemoryHandoff,
+                0,
+            ),
+            (
+                shared::system_boot::mm_memory_control_handle(),
+                HandleType::MemoryControl,
+                shared::kernel_abi::MEMORY_CONTROL_KNOWN_RIGHTS,
+            ),
+            (
+                shared::system_boot::mm_boot_clock_handle(),
+                HandleType::Clock,
+                shared::kernel_abi::CLOCK_RIGHT_READ_NOW,
+            ),
+            (
+                shared::system_boot::mm_system_memory_endpoint_handle(),
+                HandleType::Endpoint,
+                shared::system_boot::MM_SYSTEM_MEMORY_PROVIDER_RIGHTS,
+            ),
+        ];
+        for ((raw, kind, required), expected) in selectors.into_iter().zip(expected) {
+            let capability = table.resolve(raw, kind, Rights::from_bits(required))?;
+            if capability.object != expected
+                || capability.grant.bounds.rights != Rights::from_bits(required)
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        if expected[0] != process {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mut attachments = [None; HANDLES];
+        if table.snapshot_attachments(&mut attachments) != expected.len() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        for expected in expected {
+            if attachments
+                .iter()
+                .flatten()
+                .filter(|found| **found == expected)
+                .count()
+                != 1
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        Ok(())
     }
 
     /// MM Ready 之后 production-shaped post-MM StartCommit.
@@ -851,6 +1340,12 @@ impl ProductionBootGenerationState {
         >,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        fault: &mut FaultDispatchAuthority<
+            THREADS,
+            ADDRESS_SPACES,
+            { crate::lifecycle::MAX_LAYOUT_MAPPINGS },
+        >,
+        resident: &mut ProductionResidentPageState,
         device_owner: &mut DeviceGenerationOwnerSlot<T, P>,
         coordinator: ObjectRef,
         permit: ObjectRef,
@@ -864,6 +1359,9 @@ impl ProductionBootGenerationState {
         let (operations, gateway) = device_owner
             .operation_session()
             .map_err(BootRootStartError::AuthorityRejected)?;
+        let resident = resident
+            .authority_mut()
+            .map_err(BootRootStartError::AuthorityRejected)?;
         let (started, device_started) = start_post_mm_root(
             ledger,
             lifecycle,
@@ -872,6 +1370,8 @@ impl ProductionBootGenerationState {
             &mut self.handoff,
             &mut self.machine_facets,
             devices,
+            fault,
+            resident,
             operations,
             gateway,
             coordinator,
@@ -884,6 +1384,314 @@ impl ProductionBootGenerationState {
                 .expect("successful first Device StartCommit consumes the armed owner");
         }
         Ok(started)
+    }
+
+    /// Production-owned pre-Frozen materialization rollback. The transaction remains live across
+    /// every provider retry, retaining the exact source borrow and exclusive ledger generation.
+    /// Early capacity/materialization journals abort directly; published root views use the
+    /// bounded typed D130 path. A successfully committed resident set is SourceReleasePending and
+    /// must retry freeze instead of entering rollback.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn progress_failed_production_materialization<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const PUBLICATION_PERMITS: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        transaction: &mut BootGenerationMaterialization<'_, '_>,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        fault: &mut FaultDispatchAuthority<
+            THREADS,
+            ADDRESS_SPACES,
+            { crate::lifecycle::MAX_LAYOUT_MAPPINGS },
+        >,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        memory_control: &mut MemoryControlAuthority,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    ) -> Result<BootPublishedRollbackOutcome, BootMaterializerError> {
+        if !self.initialized {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let gateway = unsafe { self.resident_gateway.assume_init_mut() };
+        let materializer = unsafe { self.materializer.assume_init_mut() };
+        if materializer.requires_prepublication_abort() {
+            if transaction.phase() != BootGenerationPhase::InventoryBound {
+                return Err(BootMaterializerError::LedgerRejected(
+                    BootGenerationLedgerError::WrongPhase,
+                ));
+            }
+            let receipt = materializer.abort_prepublication(lifecycle, fault, gateway, resident)?;
+            return Ok(BootPublishedRollbackOutcome::Retired(receipt));
+        }
+        if !matches!(
+            transaction.phase(),
+            BootGenerationPhase::RootViewsUnpublished
+                | BootGenerationPhase::RootViewsRollbackPending
+        ) {
+            return Err(BootMaterializerError::LedgerRejected(
+                BootGenerationLedgerError::WrongPhase,
+            ));
+        }
+        materializer.normalize_failed_materialization_initial_handles(
+            transaction,
+            lifecycle,
+            endpoints,
+            publication_permits,
+            &mut self.handoff,
+            memory_control,
+            &mut self.machine_facets,
+            objects.devices_mut(),
+        )?;
+        let waits = endpoints.wait_core_mut();
+        transaction.rollback_published_pages_step(
+            materializer,
+            lifecycle,
+            fault,
+            gateway,
+            objects,
+            waits,
+            resident,
+        )
+    }
+
+    /// Host-only fault-injection seam. It preserves the production state/transaction selection
+    /// and substitutes only the resident transport used by the preceding test commit.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn progress_failed_production_materialization_with_gateway<
+        G: BootResidentGateway,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const PUBLICATION_PERMITS: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        transaction: &mut BootGenerationMaterialization<'_, '_>,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        fault: &mut FaultDispatchAuthority<
+            THREADS,
+            ADDRESS_SPACES,
+            { crate::lifecycle::MAX_LAYOUT_MAPPINGS },
+        >,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        memory_control: &mut MemoryControlAuthority,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        gateway: &mut G,
+    ) -> Result<BootPublishedRollbackOutcome, BootMaterializerError> {
+        if !self.initialized {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let materializer = unsafe { self.materializer.assume_init_mut() };
+        if materializer.requires_prepublication_abort() {
+            if transaction.phase() != BootGenerationPhase::InventoryBound {
+                return Err(BootMaterializerError::LedgerRejected(
+                    BootGenerationLedgerError::WrongPhase,
+                ));
+            }
+            let receipt = materializer.abort_prepublication(lifecycle, fault, gateway, resident)?;
+            return Ok(BootPublishedRollbackOutcome::Retired(receipt));
+        }
+        if !matches!(
+            transaction.phase(),
+            BootGenerationPhase::RootViewsUnpublished
+                | BootGenerationPhase::RootViewsRollbackPending
+        ) {
+            return Err(BootMaterializerError::LedgerRejected(
+                BootGenerationLedgerError::WrongPhase,
+            ));
+        }
+        materializer.normalize_failed_materialization_initial_handles(
+            transaction,
+            lifecycle,
+            endpoints,
+            publication_permits,
+            &mut self.handoff,
+            memory_control,
+            &mut self.machine_facets,
+            objects.devices_mut(),
+        )?;
+        let waits = endpoints.wait_core_mut();
+        transaction.rollback_published_pages_step(
+            materializer,
+            lifecycle,
+            fault,
+            gateway,
+            objects,
+            waits,
+            resident,
+        )
+    }
+
+    /// Production-owned post-Frozen whole-generation unpublished rollback composite.
+    ///
+    /// The caller cannot supply a materializer journal or a detached rollback receipt. Both the
+    /// live resident gateway and the exact rollback identity are re-derived from this boot owner
+    /// under the runtime's single mutation gate.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn progress_production_unpublished_rollback<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const PUBLICATION_PERMITS: usize,
+        const BUFFERS: usize,
+        const BYTES: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        ledger: &mut BootGenerationLedger,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        fault: &mut FaultDispatchAuthority<
+            THREADS,
+            ADDRESS_SPACES,
+            { crate::lifecycle::MAX_LAYOUT_MAPPINGS },
+        >,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        memory_control: &mut MemoryControlAuthority,
+        objects: &mut ObjectAuthority<BUFFERS, BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+        resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    ) -> Result<BootPublishedRollbackOutcome, BootMaterializerError> {
+        if !self.initialized {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let gateway = unsafe { self.resident_gateway.assume_init_mut() };
+        let materializer = unsafe { self.materializer.assume_init_mut() };
+        if ledger.phase() != BootGenerationPhase::Unhealthy {
+            return Err(BootMaterializerError::LedgerRejected(
+                BootGenerationLedgerError::WrongPhase,
+            ));
+        }
+        let normalized_pm = materializer.normalize_pm_start_failed_children(
+            ledger,
+            lifecycle,
+            endpoints,
+            publication_permits,
+            &mut self.handoff,
+            memory_control,
+            &mut self.machine_facets,
+            objects.devices_mut(),
+        )?;
+        if !normalized_pm {
+            materializer.normalize_unpublished_initial_handle_state(
+                ledger,
+                lifecycle,
+                endpoints,
+                publication_permits,
+                &mut self.handoff,
+                memory_control,
+                &mut self.machine_facets,
+                objects.devices_mut(),
+            )?;
+        }
+        let waits = endpoints.wait_core_mut();
+        materializer.rollback_published_pages_step(
+            Some(ledger),
+            lifecycle,
+            fault,
+            gateway,
+            objects,
+            waits,
+            resident,
+            1,
+        )
     }
 
     pub(crate) fn initial_handle_object(
@@ -905,6 +1713,22 @@ impl ProductionBootGenerationState {
 
     pub(crate) fn machine_facets(&self) -> &BootMachineFacetAuthority {
         &self.machine_facets
+    }
+
+    /// Construct the short-lived published-runtime boot router.  Runtime final release has no
+    /// generation Device facet: `BootObjectRouter` deliberately falls back to the supplied
+    /// production objects authority for Device.
+    pub(crate) fn published_final_release_router<'a, O>(
+        &'a mut self,
+        objects: &'a mut O,
+        memory_control: &'a mut MemoryControlAuthority,
+    ) -> BootObjectRouter<'a, O> {
+        BootObjectRouter::new_runtime_with_memory_control(
+            objects,
+            &mut self.handoff,
+            memory_control,
+            &mut self.machine_facets,
+        )
     }
 
     /// The only production-shaped `BootMemoryHandoff::ImportWindowDescribe` composite.
@@ -956,6 +1780,115 @@ impl ProductionBootGenerationState {
             table,
             ready_contract_digest,
         )
+    }
+
+    /// Narrow lost-success admission for the formal SYSTEM MM route.  The materializer is
+    /// intentionally Retired here, so this validates the live canonical table and the two
+    /// remaining authority facts directly rather than attempting to reconstruct an initial
+    /// snapshot whose vacant-slot generations may legitimately have advanced.
+    fn preflight_formal_c3_committed_mm_canonical_handles<const HANDLES: usize>(
+        &self,
+        memory_control: &MemoryControlAuthority,
+        current_start: StartFact,
+        table: &HandleTable<HANDLES>,
+    ) -> Result<(), KernelStatus> {
+        if !self.initialized || table.has_unpublished_staging() {
+            return Err(KernelStatus::WrongState);
+        }
+        let selectors = [
+            (
+                shared::system_boot::mm_process_self_handle(),
+                HandleType::Process,
+                shared::kernel_abi::PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
+            ),
+            (
+                shared::system_boot::mm_boot_memory_handoff_handle(),
+                HandleType::BootMemoryHandoff,
+                0,
+            ),
+            (
+                shared::system_boot::mm_memory_control_handle(),
+                HandleType::MemoryControl,
+                shared::kernel_abi::MEMORY_CONTROL_KNOWN_RIGHTS,
+            ),
+            (
+                shared::system_boot::mm_boot_clock_handle(),
+                HandleType::Clock,
+                shared::kernel_abi::CLOCK_RIGHT_READ_NOW,
+            ),
+            (
+                shared::system_boot::mm_system_memory_endpoint_handle(),
+                HandleType::Endpoint,
+                shared::system_boot::MM_SYSTEM_MEMORY_PROVIDER_RIGHTS,
+            ),
+        ];
+        let mut objects = [None; 5];
+        for (index, (raw, kind, rights)) in selectors.into_iter().enumerate() {
+            let capability = table.resolve(raw, kind, Rights::from_bits(rights))?;
+            if capability.grant.bounds.rights != Rights::from_bits(rights) {
+                return Err(KernelStatus::OperationDenied);
+            }
+            objects[index] = Some(capability.object);
+        }
+        let [process_self, handoff, control, clock, endpoint] = objects;
+        let objects = [
+            process_self.ok_or(KernelStatus::StalePermit)?,
+            handoff.ok_or(KernelStatus::StalePermit)?,
+            control.ok_or(KernelStatus::StalePermit)?,
+            clock.ok_or(KernelStatus::StalePermit)?,
+            endpoint.ok_or(KernelStatus::StalePermit)?,
+        ];
+        if objects[0] != current_start.process {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.handoff.committed_fact(objects[1])?;
+        memory_control.active_fact(objects[2], current_start)?;
+        let mut attachments = [None; HANDLES];
+        if table.snapshot_attachments(&mut attachments) != objects.len() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        for object in objects {
+            if attachments
+                .iter()
+                .flatten()
+                .filter(|found| **found == object)
+                .count()
+                != 1
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        Ok(())
+    }
+
+    /// Full narrow committed-MM validation for a post-MM PM trap.  The materializer has already
+    /// retired, so the exact live table selects the committed type-32 fact and Active type-20
+    /// fact; the ledger performs the final digest/receipt equality check.
+    pub(crate) fn validate_formal_c3_committed_mm_current<const HANDLES: usize>(
+        &self,
+        ledger: &BootGenerationLedger,
+        memory_control: &MemoryControlAuthority,
+        current_start: StartFact,
+        table: &HandleTable<HANDLES>,
+    ) -> Result<(), KernelStatus> {
+        self.preflight_formal_c3_committed_mm_canonical_handles(
+            memory_control,
+            current_start,
+            table,
+        )?;
+        let handoff = table
+            .resolve(
+                shared::system_boot::mm_boot_memory_handoff_handle(),
+                HandleType::BootMemoryHandoff,
+                Rights::NONE,
+            )?
+            .object;
+        let digest = self
+            .handoff
+            .committed_fact(handoff)?
+            .ready_contract_digest();
+        self.observe_committed_mm_ready(ledger, memory_control, current_start, table, digest)
+            .map(|_| ())
     }
 
     fn dispatch_import_window_describe_inner<const HANDLES: usize>(
@@ -1071,6 +2004,51 @@ pub(crate) fn freeze_production_inventory(
         .map_err(ledger_begin_status)
 }
 
+/// Construct the one PM StartCommit time from the exact post-Frozen generation.
+///
+/// This is deliberately not a caller input.  `RootsMaterialized` proves that the same
+/// InventoryBound receipt which supplied the boot clock epoch has received the exact
+/// HiveBase source-release acknowledgement.  RV64 reads the granted time counter directly;
+/// host builds do not fabricate a production deadline.
+pub(crate) fn production_pm_start_deadline(
+    ledger: &BootGenerationLedger,
+) -> Result<Deadline, KernelStatus> {
+    if ledger.phase() != BootGenerationPhase::RootsMaterialized {
+        return Err(KernelStatus::WrongState);
+    }
+    let clock_epoch = ledger.boot_clock_epoch().map_err(ledger_begin_status)?;
+    if clock_epoch == 0 {
+        return Err(KernelStatus::StalePermit);
+    }
+    let mut clock = ProductionBootMonotonicSource { clock_epoch };
+    clock.snapshot().map_err(|_| KernelStatus::ProviderDead)
+}
+
+/// Close one exact retired pre-Frozen generation. Provider loss or malformed correlation leaves
+/// the ledger at InventoryBound and returns the same materializer receipt for exact retry.
+pub(crate) fn close_production_inventory_rollback(
+    ledger: &mut BootGenerationLedger,
+    rollback: BootMaterializerRollbackReceipt,
+    exchange: &mut impl BootPrivateBindExchange,
+) -> Result<(), (KernelStatus, BootMaterializerRollbackReceipt)> {
+    let generation_rollback = match ledger.bind_retired_materializer_rollback(rollback) {
+        Ok(receipt) => receipt,
+        Err(error) => return Err((ledger_begin_status(error), rollback)),
+    };
+    let bound = match ledger.inventory_bound_receipt() {
+        Some(bound) => bound,
+        None => return Err((KernelStatus::WrongState, rollback)),
+    };
+    let failed = match rollback_inventory_generation(bound, generation_rollback, exchange) {
+        Ok(failed) => failed,
+        Err(status) => return Err((status, rollback)),
+    };
+    match ledger.acknowledge_inventory_failed(generation_rollback, failed) {
+        Ok(()) => Ok(()),
+        Err(error) => Err((ledger_begin_status(error), rollback)),
+    }
+}
+
 /// Production-shaped ordinary BootRoot Ready joint gate. SYSTEM MM is excluded by the ledger: its Ready bit
 /// belongs to the later memory-handoff ownership transfer.
 pub(crate) fn publish_production_boot_root_ready<
@@ -1126,9 +2104,9 @@ pub fn dispatch_production_boot_root_ready<
     const WAIT_SOURCES: usize,
     const WAIT_REGISTRATIONS: usize,
 >(
-    boot: &ProductionBootGenerationState,
+    boot: &mut ProductionBootGenerationState,
     ledger: &mut BootGenerationLedger,
-    lifecycle: &StartCommitAuthority<
+    lifecycle: &mut StartCommitAuthority<
         PROCESSES,
         THREADS,
         PERMITS,
@@ -1138,7 +2116,8 @@ pub fn dispatch_production_boot_root_ready<
         PUB,
         VM_POOL,
     >,
-    memory_control: &MemoryControlAuthority,
+    _resident: &mut ProductionResidentPageState,
+    memory_control: &mut MemoryControlAuthority,
     waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
     fact: StartFact,
     table: &HandleTable<HANDLES>,
@@ -1152,15 +2131,22 @@ pub fn dispatch_production_boot_root_ready<
     }
 
     if ledger.active_runtime_root_is_mm(process)? {
-        boot.observe_committed_mm_ready(ledger, memory_control, fact, table, ready_contract_digest)
-            .map_err(|status| match status {
-                // First MM Ready still requires the resident/HiveBase/MM-adapter closure. Keep that
-                // path fail-closed until its composite is connected; only a committed observation is
-                // allowed through this branch.
-                KernelStatus::WrongState => KernelStatus::UnsupportedOperation,
-                status => status,
-            })?;
-        return Ok(WakeBatch::new());
+        return match boot.handoff_phase() {
+            BootMemoryHandoffPhase::Committed => boot
+                .observe_committed_mm_ready(
+                    ledger,
+                    memory_control,
+                    fact,
+                    table,
+                    ready_contract_digest,
+                )
+                .map(|_| WakeBatch::new()),
+            // The generic production dispatcher cannot prove the exact Waiting PM identity.
+            // Formal C3 reaches the dedicated wrapper only after its scheduler/WaitCore token is
+            // complete; every other Armed caller fails before the import-window closing effect.
+            BootMemoryHandoffPhase::Armed => Err(KernelStatus::OperationDenied),
+            _ => Err(KernelStatus::WrongState),
+        };
     }
 
     let commit = publish_production_boot_root_ready(
@@ -1339,6 +2325,7 @@ pub(crate) fn bind_production_device_dma<
 
 /// Production-shaped HS claim poll into the Device WaitSource already armed at Live publication.
 /// This is not a Native trap, PLIC backend, or driver Ready.
+#[cfg(test)]
 pub(crate) fn publish_production_device_interrupt<
     T: DeviceGatewayTransport,
     P: DmaControlPageAccess,
@@ -1533,7 +2520,12 @@ fn reserve_and_materialize_roots<
     const ATTACHMENTS: usize,
 >(
     materializer: &mut BootRootMaterializer,
-    transaction: &BootGenerationMaterialization<'_, '_>,
+    transaction: &mut BootGenerationMaterialization<'_, '_>,
+    fault: &mut FaultDispatchAuthority<
+        THREADS,
+        ADDRESS_SPACES,
+        { crate::lifecycle::MAX_LAYOUT_MAPPINGS },
+    >,
     lifecycle: &mut StartCommitAuthority<
         PROCESSES,
         THREADS,
@@ -1545,7 +2537,6 @@ fn reserve_and_materialize_roots<
         VM_POOL,
     >,
     resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
-    layout_policy: BootLayoutPolicy,
     entropy: &mut E,
     clock: &mut C,
     gateway: &mut G,
@@ -1557,18 +2548,36 @@ fn reserve_and_materialize_roots<
     }
     let mut spaces = [None; MAX_BOOT_ROOTS];
     let mut layouts = [None; MAX_BOOT_ROOTS];
+    let mut empty_building_resident = EmptyBuildingResidentLifecycle;
     for root_index in 0..root_count {
-        let space = lifecycle
-            .address_space_begin()
-            .map_err(|_| KernelStatus::ResourceExhausted)?;
-        let address_space = AddressSpaceId::new(space.slot, space.generation)
-            .filter(|_| space.kind == HandleType::AddressSpace)
-            .ok_or(KernelStatus::InvalidDescriptor)?;
         let root = transaction
             .root(root_index)
             .map_err(|_| KernelStatus::StalePermit)?;
+        // All source-derived static checks are performed before minting an AddressSpace.  The
+        // remaining layout call is deterministic over this exact fresh space identity; if its
+        // entropy/plan check rejects, the still-empty Building slot is synchronously reclaimed.
+        let layout_policy = BootLayoutPolicy::new(
+            root.blueprint.layout_window_start,
+            root.blueprint.layout_window_end,
+            root.blueprint.max_stack_random_padding,
+        )
+        .ok_or(KernelStatus::InvalidDescriptor)?;
         let import_window_bytes = mapped_import_window_bytes(&blueprint, root_index)?;
-        let layout = prepare_boot_root_layout(
+        let space = lifecycle
+            .address_space_begin()
+            .map_err(|_| KernelStatus::ResourceExhausted)?;
+        let address_space = match AddressSpaceId::new(space.slot, space.generation)
+            .filter(|_| space.kind == HandleType::AddressSpace)
+        {
+            Some(address_space) => address_space,
+            None => {
+                lifecycle
+                    .abort_building_address_space(space, &mut empty_building_resident)
+                    .expect("fresh malformed AddressSpace must have an exact empty abort path");
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+        };
+        let layout = match prepare_boot_root_layout(
             transaction.generation(),
             blueprint.bundle_digest,
             address_space,
@@ -1577,11 +2586,27 @@ fn reserve_and_materialize_roots<
             import_window_bytes,
             root,
             entropy,
-        )
-        .map_err(layout_status)?;
-        materializer
-            .reserve_root_lifecycle_capacity(transaction, root_index, space, lifecycle)
-            .map_err(materializer_status)?;
+        ) {
+            Ok(layout) => layout,
+            Err(error) => {
+                lifecycle
+                    .abort_building_address_space(space, &mut empty_building_resident)
+                    .expect("fresh Building AddressSpace must have an exact empty abort path");
+                return Err(layout_status(error));
+            }
+        };
+        let reserve_result =
+            materializer.reserve_root_lifecycle_capacity(transaction, root_index, space, lifecycle);
+        if let Err(error) = reserve_result {
+            if !materializer.owns_address_space(space) {
+                lifecycle
+                    .abort_building_address_space(space, &mut empty_building_resident)
+                    .expect(
+                        "unowned fresh Building AddressSpace must have an exact empty abort path",
+                    );
+            }
+            return Err(materializer_status(error));
+        }
         spaces[root_index] = Some(space);
         layouts[root_index] = Some(layout);
     }
@@ -1607,16 +2632,19 @@ fn reserve_and_materialize_roots<
     materializer
         .prepare_mapping_records(lifecycle)
         .map_err(materializer_status)?;
+    materializer
+        .prepare_initial_view_tokens(fault)
+        .map_err(materializer_status)?;
     while !materializer
         .materialize_next_backing(transaction, gateway, resident)
         .map_err(materializer_status)?
     {}
     while !materializer
-        .prepare_next_page_install(transaction, lifecycle, gateway, resident)
+        .prepare_next_page_install(transaction, lifecycle, fault, gateway, resident)
         .map_err(materializer_status)?
     {}
     materializer
-        .publish_prepared_pages(lifecycle, resident)
+        .publish_prepared_pages(transaction, lifecycle, fault, resident)
         .map_err(materializer_status)?;
     while !materializer
         .materialize_next_import_window(transaction, lifecycle, gateway, resident)
@@ -1667,6 +2695,19 @@ fn layout_status(error: BootRootLayoutError) -> KernelStatus {
     }
 }
 
+/// Verify that a digest-checked handoff page is specifically the immutable first source reply.
+/// Digest verification alone deliberately accepts every canonical handoff operation; this
+/// predicate keeps a later Bind/terminal page from ever becoming a source aperture authority.
+pub(crate) fn is_canonical_source_presented(
+    page: shared::boot_private_handoff::BootPrivateHandoffPage,
+) -> bool {
+    page.owner() == HandoffOwner::HiveBase
+        && page.operation() == HandoffOperation::SourcePresented
+        && page.status() == HandoffStatus::Success
+        && page.sequence() == 1
+        && page.message_digest() != [0; 32]
+}
+
 fn authenticity_from_presented(
     page: shared::boot_private_handoff::BootPrivateHandoffPage,
 ) -> Option<BootBundleAuthenticityReceipt> {
@@ -1678,6 +2719,27 @@ fn authenticity_from_presented(
         page.bundle_bytes(),
         page.bundle_digest(),
     )
+}
+
+fn presented_matches_materialization(
+    transaction: &BootGenerationMaterialization<'_, '_>,
+    presented: BootPrivateHandoffDigestVerifiedView<'_>,
+) -> Result<bool, KernelStatus> {
+    let page = presented.page();
+    let source = transaction
+        .source_lease()
+        .map_err(|_| KernelStatus::StalePermit)?;
+    let blueprint = transaction.blueprint();
+    Ok(page.boot_attempt() == source.boot_attempt()
+        && page.physical_slot_generation() == source.physical_slot_generation()
+        && page.source_lease_epoch() == source.source_lease_epoch()
+        && page.bundle_bytes() == source.bundle_bytes()
+        && page.bundle_digest() == source.bundle_digest()
+        && page.generation_sequence() == blueprint.generation_sequence
+        && page.trust_policy_epoch() == blueprint.trust_policy_epoch
+        && page.bundle_digest() == blueprint.bundle_digest
+        && page.boot_attempt() == blueprint.boot_attempt
+        && page.physical_slot_generation() == blueprint.physical_slot_generation)
 }
 
 fn source_lease_from_presented(
@@ -1728,7 +2790,7 @@ fn ledger_begin_status(error: BootGenerationLedgerError) -> KernelStatus {
     }
 }
 
-fn materializer_status(error: BootMaterializerError) -> KernelStatus {
+pub(crate) fn materializer_status(error: BootMaterializerError) -> KernelStatus {
     match error {
         BootMaterializerError::InvalidGeneration
         | BootMaterializerError::InvalidContext

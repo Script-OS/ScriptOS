@@ -25,6 +25,8 @@
 //! 以 RISC-V asm 就位（`#[cfg(target_arch)]` 门控），host 路径为无副作用
 //! 空实现（测试经 cfg(test) 计数器观察调用发生）。
 
+use crate::formal_bootstrap::BootstrapSupervisorBranchSeal;
+
 /// 4KiB 页大小（VS 标准进程页）。
 pub const PAGE_SIZE: u64 = 4096;
 
@@ -185,6 +187,8 @@ pub enum VmError {
     StaleTable,
     /// L1/L2 出现 leaf（2MiB/1GiB huge leaf，本 primitive 不创建不解释）。
     HugeLeaf,
+    /// kernel-incarnation supervisor branch 所在的 L2 slot 不属于普通 AddressSpace。
+    ReservedSupervisorRange,
     /// 页树内部不一致（防御性；正常路径不可达）。
     Corrupt,
 }
@@ -684,6 +688,23 @@ pub struct VmCore<
     /// 最近一次 translation/I-cache closure 的 exact target（诊断/host gate）。
     last_shootdown_harts: u64,
     last_icache_harts: u64,
+    /// One adopted bootstrap supervisor view. It is external to this page-table pool and is never
+    /// represented as a local `TableRef` or released by a process teardown.
+    supervisor_branch: Option<BootstrapSupervisorBranchSeal>,
+}
+
+/// Move-only scheduler/VM token produced by a read-only ASID switch preflight.
+///
+/// It is deliberately kernel-private and contains only bounded array coordinates already
+/// authenticated against this [`VmCore`].  The caller must retain the VM mutation gate until
+/// [`VmCore::commit_prepared_asid_switch`]; commit performs no lookup and cannot return an error.
+pub(crate) struct PreparedAsidSwitch {
+    old_asid: Option<u16>,
+    target_asid: Option<u16>,
+    old_slot: Option<usize>,
+    target_slot: Option<usize>,
+    hart: usize,
+    bit: u64,
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -850,6 +871,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         core::ptr::addr_of_mut!((*out).translation_closures).write(0);
         core::ptr::addr_of_mut!((*out).last_shootdown_harts).write(0);
         core::ptr::addr_of_mut!((*out).last_icache_harts).write(0);
+        core::ptr::addr_of_mut!((*out).supervisor_branch).write(None);
     }
 
     /// 由可信 BootGeneration 一次安装本 kernel instance 可调度的 virtual-hart
@@ -859,6 +881,31 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             return Err(VmError::Corrupt);
         }
         self.schedulable_harts = harts;
+        Ok(())
+    }
+
+    /// Install the one kernel-incarnation supervisor branch before any AddressSpace exists.
+    /// This does not acquire ownership of bootstrap backing and is deliberately one-shot.
+    pub(crate) fn adopt_bootstrap_supervisor_branch(
+        &mut self,
+        seal: BootstrapSupervisorBranchSeal,
+    ) -> Result<(), VmError> {
+        if self.supervisor_branch.is_some()
+            || self.meta.iter().any(|meta| meta.allocated)
+            || self
+                .leaf_attachments
+                .iter()
+                .any(|attachment| !attachment.is_empty())
+            || self
+                .asid_bindings
+                .iter()
+                .any(|binding| *binding != AsidBinding::EMPTY)
+            || self.hart_active_asids.iter().any(|asid| *asid != 0)
+            || !seal.verify_live()
+        {
+            return Err(VmError::Corrupt);
+        }
+        self.supervisor_branch = Some(seal);
         Ok(())
     }
 
@@ -873,13 +920,12 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     /// 时提前清 active，或伪造“一个 hart 同时 active 于两个 ASID”。调用方
     /// 必须持有排他 gate，且 closure 只能不可失败地写入已预检的
     /// `satp`（或 kernel root）。
-    pub(crate) fn switch_asid(
-        &mut self,
+    pub(crate) fn preflight_asid_switch(
+        &self,
         old_asid: Option<u16>,
         target_asid: Option<u16>,
         hart: u8,
-        switch_hardware: impl FnOnce(),
-    ) -> Result<(), VmError> {
+    ) -> Result<PreparedAsidSwitch, VmError> {
         if self.schedulable_harts == 0 {
             return Err(VmError::HartDomainUninitialized);
         }
@@ -904,9 +950,57 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             Some(asid) => Some(self.asid_live_slot(asid)?.ok_or(VmError::Corrupt)?),
             None => None,
         };
+        // Gate-2: every scheduler edge observes the current external supervisor backing before
+        // it can issue a remote closure or change a hart/ASID ledger.  Validate both ends: a
+        // switch to kernel/idle still leaves the old root and must not hide its drift.
+        self.verify_supervisor_branch_live()?;
+        if let Some(slot) = old_slot {
+            let root = self.asid_bindings[slot].root.ok_or(VmError::Corrupt)?;
+            self.verify_root_supervisor_branch(self.page_index(root)?)?;
+        }
+        if let Some(slot) = target_slot {
+            let root = self.asid_bindings[slot].root.ok_or(VmError::Corrupt)?;
+            self.verify_root_supervisor_branch(self.page_index(root)?)?;
+        }
+
+        Ok(PreparedAsidSwitch {
+            old_asid,
+            target_asid,
+            old_slot,
+            target_slot,
+            hart: hart as usize,
+            bit,
+        })
+    }
+
+    /// Commit one exact preflighted scheduler switch.  Remote translation/I-cache closure may
+    /// fail-stop, but it cannot return a recoverable error.  After `switch_hardware` the remaining
+    /// work is only fixed-size local ledger publication, keeping hardware truth and VM truth in
+    /// one non-fallible tail.
+    pub(crate) fn commit_prepared_asid_switch(
+        &mut self,
+        mut prepared: PreparedAsidSwitch,
+        switch_hardware: impl FnOnce(),
+    ) {
+        self.commit_prepared_asid_switch_in_place(&mut prepared, switch_hardware);
+    }
+
+    /// In-place variant used by the formal terminal continuation. The switch proof is consumed
+    /// from its stable slot and no aggregate is moved through the continuation stack.
+    pub(crate) fn commit_prepared_asid_switch_in_place(
+        &mut self,
+        prepared: &mut PreparedAsidSwitch,
+        switch_hardware: impl FnOnce(),
+    ) {
+        let old_asid = prepared.old_asid;
+        let target_asid = prepared.target_asid;
+        let old_slot = prepared.old_slot;
+        let target_slot = prepared.target_slot;
+        let hart = prepared.hart;
+        let bit = prepared.bit;
 
         if old_asid == target_asid {
-            return Ok(());
+            return;
         }
 
         if let (Some(asid), Some(slot)) = (target_asid, target_slot) {
@@ -927,11 +1021,22 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         if let Some(slot) = old_slot {
             self.asid_bindings[slot].active_harts &= !bit;
         }
-        self.hart_active_asids[hart as usize] = target_asid.unwrap_or(0);
+        self.hart_active_asids[hart] = target_asid.unwrap_or(0);
         if let Some(slot) = target_slot {
             self.asid_bindings[slot].active_harts |= bit;
             self.asid_bindings[slot].resident_harts |= bit;
         }
+    }
+
+    pub(crate) fn switch_asid(
+        &mut self,
+        old_asid: Option<u16>,
+        target_asid: Option<u16>,
+        hart: u8,
+        switch_hardware: impl FnOnce(),
+    ) -> Result<(), VmError> {
+        let prepared = self.preflight_asid_switch(old_asid, target_asid, hart)?;
+        self.commit_prepared_asid_switch(prepared, switch_hardware);
         Ok(())
     }
 
@@ -940,6 +1045,14 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     pub(crate) fn active_harts_for_root(&self, root: TableRef) -> Result<u64, VmError> {
         let slot = self.asid_slot_for_root(root)?.ok_or(VmError::Corrupt)?;
         Ok(self.asid_bindings[slot].active_harts)
+    }
+
+    /// Gate-1 observer: before the first scheduler transition no AddressSpace may be active or
+    /// retain a translation on any hart. This is read-only and grants no VM mutation authority.
+    pub(crate) fn execution_closed(&self) -> bool {
+        self.asid_bindings
+            .iter()
+            .all(|binding| binding.active_harts == 0 && binding.resident_harts == 0)
     }
 
     /// 对 root/ASID 的 exact resident set 执行同步 translation closure。RFENCE
@@ -1014,7 +1127,12 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
 
     /// 分配根（L2）页表页。返回句柄携带分配时 generation。
     pub fn alloc_root(&mut self) -> Result<TableRef, VmError> {
-        self.alloc_page()
+        self.verify_supervisor_branch_live()?;
+        let root = self.alloc_page()?;
+        if let Some(seal) = &self.supervisor_branch {
+            self.pages[root.index as usize][seal.l2_slot()] = seal.root_entry();
+        }
+        Ok(root)
     }
 
     /// 释放整棵页表树（叶子表先释放、根最后），随后对 exact resident-hart
@@ -1022,6 +1140,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     /// attachment 时拒绝释放，防止绕过 ResidentPage 引用/计费归还 gate。
     pub fn free_root(&mut self, root: TableRef) -> Result<(), VmError> {
         let root_index = self.page_index(root)?;
+        self.verify_root_supervisor_branch(root_index)?;
         let binding_slot = self.asid_slot_for_root(root)?;
         if let Some(slot) = binding_slot {
             if self.asid_bindings[slot].active_harts != 0 {
@@ -1029,11 +1148,17 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             }
         }
         let mut verify_visited = [false; POOL_PAGES];
-        self.verify_tree_has_no_leaves(root_index, &mut verify_visited)?;
+        self.verify_tree_has_no_leaves(root_index, root_index, &mut verify_visited)?;
         let mut detached = [usize::MAX; POOL_PAGES];
         let mut visited = [false; POOL_PAGES];
         let mut detached_count = 0;
-        self.detach_tree_links(root_index, &mut visited, &mut detached, &mut detached_count)?;
+        self.detach_tree_links(
+            root_index,
+            root_index,
+            &mut visited,
+            &mut detached,
+            &mut detached_count,
+        );
         if binding_slot.is_some() {
             self.shootdown(root, 0, 0);
         }
@@ -1128,17 +1253,15 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             leaf_digest, prepared.leaf_digest,
             "prepared detach canonical leaf digest must remain exact"
         );
-        let retired = self
-            .retire_root_resident_leaf_set(prepared.root)
-            .expect("prepared detach must retire the exact resident leaf set");
+        // The preceding count/hash is the final fallible structural and supervisor-branch
+        // recheck. Once the first PTE is retired this commit cannot return an error.
+        let retired = self.retire_root_resident_leaf_set(root_index);
         assert_eq!(
             retired, prepared.leaf_count,
             "prepared detach must retire the exact prepared leaf count"
         );
         self.shootdown(prepared.root, 0, 0);
-        let cleared = self
-            .clear_root_retiring_leaf_set(prepared.root)
-            .expect("prepared detach must clear the exact retired leaf set");
+        let cleared = self.clear_root_retiring_leaf_set(root_index);
         assert_eq!(
             cleared, prepared.leaf_count,
             "prepared detach must clear the exact prepared leaf count"
@@ -1313,6 +1436,11 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             return Err(VmError::Corrupt);
         }
         let root_index = self.page_index(root)?;
+        // This is the mutation preflight for both resident and MMIO leaf paths. It must perform
+        // the Gate-2 rehash/reserved-slot rejection before it decodes any child or calculates a
+        // capacity plan; `walk_or_create` below is the already-preflighted commit half.
+        self.verify_root_supervisor_branch(root_index)?;
+        self.reject_supervisor_l2(va)?;
         let l2 = ((va >> 30) & 0x1ff) as usize;
         let mut required_tables = 0usize;
         let mid = match self.child_index(self.pages[root_index][l2])? {
@@ -1867,7 +1995,15 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         visit: &mut dyn FnMut(u64, PagePerms, LeafOwner) -> Result<(), VmError>,
     ) -> Result<(), VmError> {
         let root_index = self.page_index(root)?;
+        self.verify_root_supervisor_branch(root_index)?;
         for l2 in 0..PT_ENTRIES {
+            if self
+                .supervisor_branch
+                .as_ref()
+                .is_some_and(|seal| seal.l2_slot() == l2)
+            {
+                continue;
+            }
             let entry2 = self.pages[root_index][l2];
             if entry2 & PTE_V == 0 {
                 if entry2 != 0 {
@@ -1929,11 +2065,39 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         usize::try_from(self.table_gpa(index)?).map_err(|_| VmError::Overflow)
     }
 
+    /// Gate-2 preflight: a sealed root must still carry the exact live bootstrap branch before
+    /// publication or any scheduler hardware edge.
+    pub(crate) fn verify_supervisor_branch_for_root(&self, root: TableRef) -> Result<(), VmError> {
+        self.verify_root_supervisor_branch(self.page_index(root)?)
+    }
+
+    /// Verify a kernel-private range in the adopted external supervisor subtree. Ordinary
+    /// AddressSpace mappings are intentionally not searched here: formal trap state and stacks
+    /// must remain in the one sealed branch and must never become ordinary user leaves.
+    pub(crate) fn verify_formal_supervisor_range(
+        &self,
+        root: TableRef,
+        start: u64,
+        bytes: u64,
+        read: bool,
+        write: bool,
+        execute: bool,
+    ) -> Result<(), VmError> {
+        self.verify_root_supervisor_branch(self.page_index(root)?)?;
+        let seal = self.supervisor_branch.as_ref().ok_or(VmError::Corrupt)?;
+        if seal.verify_range(start, bytes, read, write, execute) {
+            Ok(())
+        } else {
+            Err(VmError::Corrupt)
+        }
+    }
+
     /// 分配一个当前未被任何 AddressSpace 持有的 ASID（1..=65535）。数值扫描
     /// 可以回绕，但 sparse live ledger 不会被覆盖；并发 live ceiling 或完整命名
     /// 空间任一耗尽时都结构化失败。
     pub fn alloc_asid(&mut self, root: TableRef) -> Result<u16, VmError> {
-        self.page_index(root)?;
+        let root_index = self.page_index(root)?;
+        self.verify_root_supervisor_branch(root_index)?;
         if self
             .asid_bindings
             .iter()
@@ -2063,6 +2227,42 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         }
     }
 
+    fn verify_supervisor_branch_live(&self) -> Result<(), VmError> {
+        if self
+            .supervisor_branch
+            .as_ref()
+            .is_some_and(|seal| !seal.verify_live())
+        {
+            return Err(VmError::Corrupt);
+        }
+        Ok(())
+    }
+
+    fn verify_root_supervisor_branch(&self, root_index: usize) -> Result<(), VmError> {
+        self.verify_supervisor_branch_live()?;
+        if let Some(seal) = &self.supervisor_branch {
+            if root_index >= POOL_PAGES
+                || self.pages[root_index][seal.l2_slot()] != seal.root_entry()
+            {
+                return Err(VmError::Corrupt);
+            }
+        }
+        Ok(())
+    }
+
+    fn reject_supervisor_l2(&self, va: u64) -> Result<(), VmError> {
+        let l2 = ((va >> 30) & 0x1ff) as usize;
+        if self
+            .supervisor_branch
+            .as_ref()
+            .is_some_and(|seal| seal.l2_slot() == l2)
+        {
+            self.verify_supervisor_branch_live()?;
+            return Err(VmError::ReservedSupervisorRange);
+        }
+        Ok(())
+    }
+
     /// 非 leaf 中间表项指向的子表页池 index；V=0 返回 None。
     fn child_index(&self, entry: u64) -> Result<Option<usize>, VmError> {
         if entry & PTE_V == 0 {
@@ -2102,6 +2302,8 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             return Err(VmError::NonCanonical);
         }
         let root_index = self.page_index(root)?;
+        self.verify_root_supervisor_branch(root_index)?;
+        self.reject_supervisor_l2(va)?;
         let l2 = ((va >> 30) & 0x1FF) as usize;
         let Some(mid) = self.child_index(self.pages[root_index][l2])? else {
             return Ok(None);
@@ -2124,6 +2326,8 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             return Err(VmError::NonCanonical);
         }
         let root = self.page_index(root)?;
+        self.verify_root_supervisor_branch(root)?;
+        self.reject_supervisor_l2(va)?;
         let l2 = ((va >> 30) & 0x1FF) as usize;
         let mid = self
             .child_index(self.pages[root][l2])?
@@ -2176,6 +2380,8 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             return Err(VmError::NonCanonical);
         }
         let root_index = self.page_index(root)?;
+        self.verify_root_supervisor_branch(root_index)?;
+        self.reject_supervisor_l2(va)?;
         let l2 = ((va >> 30) & 0x1FF) as usize;
         let (mid, created_mid) = self.child_or_create(root_index, l2)?;
         let l1 = ((va >> 21) & 0x1FF) as usize;
@@ -2219,25 +2425,37 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     fn detach_tree_links(
         &mut self,
         table: usize,
+        root_table: usize,
         visited: &mut [bool; POOL_PAGES],
         detached: &mut [usize; POOL_PAGES],
         detached_count: &mut usize,
-    ) -> Result<(), VmError> {
-        if table >= POOL_PAGES || visited[table] || *detached_count >= POOL_PAGES {
-            return Err(VmError::Corrupt);
-        }
+    ) {
+        assert!(
+            table < POOL_PAGES && !visited[table] && *detached_count < POOL_PAGES,
+            "free_root must use the complete preflighted local page-table tree"
+        );
         visited[table] = true;
         for slot in 0..PT_ENTRIES {
+            if table == root_table
+                && self
+                    .supervisor_branch
+                    .as_ref()
+                    .is_some_and(|seal| seal.l2_slot() == slot)
+            {
+                self.pages[table][slot] = 0;
+                continue;
+            }
             let entry = self.pages[table][slot];
             if entry & PTE_V != 0 && entry & PTE_PERM_MASK == 0 {
-                let child = self.live_child(entry)?;
-                self.detach_tree_links(child, visited, detached, detached_count)?;
+                let child = self
+                    .live_child(entry)
+                    .expect("free_root preflighted every local child table");
+                self.detach_tree_links(child, root_table, visited, detached, detached_count);
                 self.pages[table][slot] = 0;
             }
         }
         detached[*detached_count] = table;
         *detached_count += 1;
-        Ok(())
     }
 
     /// 预检整棵树不含 leaf，保证 `free_table` 不会中途发现 page attachment
@@ -2245,6 +2463,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
     fn verify_tree_has_no_leaves(
         &self,
         table: usize,
+        root_table: usize,
         visited: &mut [bool; POOL_PAGES],
     ) -> Result<(), VmError> {
         if table >= POOL_PAGES || visited[table] {
@@ -2281,6 +2500,14 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             return Err(VmError::LeafAttached);
         }
         for slot in 0..PT_ENTRIES {
+            if table == root_table
+                && self
+                    .supervisor_branch
+                    .as_ref()
+                    .is_some_and(|seal| seal.l2_slot() == slot)
+            {
+                continue;
+            }
             let entry = self.pages[table][slot];
             if entry & PTE_V == 0 {
                 if entry != 0 {
@@ -2291,7 +2518,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
             if entry & PTE_PERM_MASK != 0 {
                 return Err(VmError::Corrupt);
             }
-            self.verify_tree_has_no_leaves(self.live_child(entry)?, visited)?;
+            self.verify_tree_has_no_leaves(self.live_child(entry)?, root_table, visited)?;
         }
         Ok(())
     }
@@ -2478,6 +2705,7 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         asid: u16,
         target_harts: u64,
     ) -> Result<(u32, [u8; 32]), VmError> {
+        self.verify_root_supervisor_branch(root_index)?;
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"ScriptOS Vm PreparedResidentRootDetach v1\0");
         hasher.update(&(root_index as u64).to_le_bytes());
@@ -2486,6 +2714,13 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         hasher.update(&target_harts.to_le_bytes());
         let mut leaf_count = 0u32;
         for l2 in 0..PT_ENTRIES {
+            if self
+                .supervisor_branch
+                .as_ref()
+                .is_some_and(|seal| seal.l2_slot() == l2)
+            {
+                continue;
+            }
             let entry2 = self.pages[root_index][l2];
             if entry2 & PTE_V == 0 {
                 if entry2 != 0 {
@@ -2573,10 +2808,18 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         if root_index >= POOL_PAGES || target >= POOL_PAGES {
             return Err(VmError::Corrupt);
         }
+        self.verify_root_supervisor_branch(root_index)?;
         if root_index == target {
             return Ok((true, false));
         }
         for l2 in 0..PT_ENTRIES {
+            if self
+                .supervisor_branch
+                .as_ref()
+                .is_some_and(|seal| seal.l2_slot() == l2)
+            {
+                continue;
+            }
             let entry2 = self.pages[root_index][l2];
             if entry2 & PTE_V == 0 {
                 if entry2 != 0 {
@@ -2610,112 +2853,160 @@ impl<const POOL_PAGES: usize, const LEAF_ATTACHMENTS: usize, const ACTIVE_ASIDS:
         Ok((false, false))
     }
 
-    fn retire_root_resident_leaf_set(&mut self, root: TableRef) -> Result<u32, VmError> {
-        let root_index = self.page_index(root)?;
+    /// Commit half of a preflighted resident detach.  The caller has already performed the
+    /// complete fallible root/branch/tree/hash validation; this may therefore only fail-stop,
+    /// never return after it has changed a leaf PTE.
+    fn retire_root_resident_leaf_set(&mut self, root_index: usize) -> u32 {
         let mut retired = 0u32;
         for l2 in 0..PT_ENTRIES {
-            let entry2 = self.pages[root_index][l2];
-            if entry2 & PTE_V == 0 {
-                if entry2 != 0 {
-                    return Err(VmError::Corrupt);
-                }
+            if self
+                .supervisor_branch
+                .as_ref()
+                .is_some_and(|seal| seal.l2_slot() == l2)
+            {
                 continue;
             }
-            if entry2 & PTE_PERM_MASK != 0 {
-                return Err(VmError::HugeLeaf);
+            let entry2 = self.pages[root_index][l2];
+            if entry2 & PTE_V == 0 {
+                assert_eq!(
+                    entry2, 0,
+                    "prepared detach must retain exact empty L2 entries"
+                );
+                continue;
             }
-            let mid = self.live_child(entry2)?;
+            assert_eq!(
+                entry2 & PTE_PERM_MASK,
+                0,
+                "prepared detach cannot contain L2 leaves"
+            );
+            let mid = self
+                .live_child(entry2)
+                .expect("prepared detach must retain exact L1 table");
             for l1 in 0..PT_ENTRIES {
                 let entry1 = self.pages[mid][l1];
                 if entry1 & PTE_V == 0 {
-                    if entry1 != 0 {
-                        return Err(VmError::Corrupt);
-                    }
+                    assert_eq!(
+                        entry1, 0,
+                        "prepared detach must retain exact empty L1 entries"
+                    );
                     continue;
                 }
-                if entry1 & PTE_PERM_MASK != 0 {
-                    return Err(VmError::HugeLeaf);
-                }
-                let leaf_table = self.live_child(entry1)?;
+                assert_eq!(
+                    entry1 & PTE_PERM_MASK,
+                    0,
+                    "prepared detach cannot contain L1 leaves"
+                );
+                let leaf_table = self
+                    .live_child(entry1)
+                    .expect("prepared detach must retain exact L0 table");
                 for l0 in 0..PT_ENTRIES {
                     let entry0 = self.pages[leaf_table][l0];
-                    if !leaf_pte_is_live(entry0)? {
+                    if !leaf_pte_is_live(entry0)
+                        .expect("prepared detach must retain structurally valid leaf PTEs")
+                    {
                         continue;
                     }
                     let (attachment_index, attachment) = self
-                        .leaf_attachment(leaf_table, l0)?
-                        .ok_or(VmError::Corrupt)?;
-                    if attachment.is_reserved() || attachment.is_retiring() {
-                        return Err(VmError::Corrupt);
-                    }
-                    match attachment.owner {
-                        LeafOwner::Resident(_) => {}
-                        LeafOwner::Device(_) => return Err(VmError::LeafOwnerMismatch),
-                        LeafOwner::Empty => return Err(VmError::Corrupt),
-                    }
+                        .leaf_attachment(leaf_table, l0)
+                        .expect("prepared detach must retain valid attachment ledger")
+                        .expect("prepared detach must retain exact leaf attachment");
+                    assert!(
+                        !attachment.is_reserved()
+                            && !attachment.is_retiring()
+                            && matches!(attachment.owner, LeafOwner::Resident(_)),
+                        "prepared detach must retain exact resident attachment"
+                    );
                     self.leaf_attachments[attachment_index] = attachment.retire();
                     self.pages[leaf_table][l0] = 0;
-                    retired = retired.checked_add(1).ok_or(VmError::Overflow)?;
+                    retired = retired
+                        .checked_add(1)
+                        .expect("prepared detach leaf count was preflighted");
                 }
             }
         }
-        Ok(retired)
+        retired
     }
 
-    fn clear_root_retiring_leaf_set(&mut self, root: TableRef) -> Result<u32, VmError> {
-        let root_index = self.page_index(root)?;
+    /// Infallible tail of [`Self::retire_root_resident_leaf_set`].  It deliberately performs no
+    /// live branch hash after PTE retirement/shootdown: the exact mutable state was preflighted
+    /// before the first mutation and any impossible drift is a fail-stop invariant violation.
+    fn clear_root_retiring_leaf_set(&mut self, root_index: usize) -> u32 {
         let mut cleared = 0u32;
         for l2 in 0..PT_ENTRIES {
-            let entry2 = self.pages[root_index][l2];
-            if entry2 & PTE_V == 0 {
-                if entry2 != 0 {
-                    return Err(VmError::Corrupt);
-                }
+            if self
+                .supervisor_branch
+                .as_ref()
+                .is_some_and(|seal| seal.l2_slot() == l2)
+            {
                 continue;
             }
-            if entry2 & PTE_PERM_MASK != 0 {
-                return Err(VmError::HugeLeaf);
+            let entry2 = self.pages[root_index][l2];
+            if entry2 & PTE_V == 0 {
+                assert_eq!(
+                    entry2, 0,
+                    "retired detach must retain exact empty L2 entries"
+                );
+                continue;
             }
-            let mid = self.live_child(entry2)?;
+            assert_eq!(
+                entry2 & PTE_PERM_MASK,
+                0,
+                "retired detach cannot contain L2 leaves"
+            );
+            let mid = self
+                .live_child(entry2)
+                .expect("retired detach must retain exact L1 table");
             for l1 in 0..PT_ENTRIES {
                 let entry1 = self.pages[mid][l1];
                 if entry1 & PTE_V == 0 {
-                    if entry1 != 0 {
-                        return Err(VmError::Corrupt);
-                    }
+                    assert_eq!(
+                        entry1, 0,
+                        "retired detach must retain exact empty L1 entries"
+                    );
                     continue;
                 }
-                if entry1 & PTE_PERM_MASK != 0 {
-                    return Err(VmError::HugeLeaf);
-                }
-                let leaf_table = self.live_child(entry1)?;
-                if !self.table_is_empty(leaf_table) {
-                    return Err(VmError::Corrupt);
-                }
+                assert_eq!(
+                    entry1 & PTE_PERM_MASK,
+                    0,
+                    "retired detach cannot contain L1 leaves"
+                );
+                let leaf_table = self
+                    .live_child(entry1)
+                    .expect("retired detach must retain exact L0 table");
+                assert!(
+                    self.table_is_empty(leaf_table),
+                    "retired detach must clear all leaf PTEs before attachment release"
+                );
                 for index in 0..LEAF_ATTACHMENTS {
                     let attachment = self.leaf_attachments[index];
-                    self.validate_leaf_attachment(attachment)?;
+                    self.validate_leaf_attachment(attachment)
+                        .expect("retired detach must retain valid attachment ledger");
                     if attachment.is_empty() || attachment.table() != leaf_table {
                         continue;
                     }
-                    if !attachment.is_retiring()
-                        || attachment.is_reserved()
-                        || !matches!(attachment.owner, LeafOwner::Resident(_))
-                    {
-                        return Err(VmError::Corrupt);
-                    }
+                    assert!(
+                        attachment.is_retiring()
+                            && !attachment.is_reserved()
+                            && matches!(attachment.owner, LeafOwner::Resident(_)),
+                        "retired detach must retain exact retiring resident attachment"
+                    );
                     self.leaf_attachments[index] = LeafAttachment::EMPTY;
-                    cleared = cleared.checked_add(1).ok_or(VmError::Overflow)?;
+                    cleared = cleared
+                        .checked_add(1)
+                        .expect("prepared detach leaf count was preflighted");
                 }
             }
         }
-        Ok(cleared)
+        cleared
     }
 }
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
+    use std::boxed::Box;
 
     type Core = VmCore<32>;
 
@@ -2741,6 +3032,168 @@ mod tests {
         let root = core.alloc_root().unwrap();
         let asid = core.alloc_asid(root).unwrap();
         (root, asid)
+    }
+
+    /// The external bootstrap subtree is deliberately not a `VmCore` table.  Its backing must
+    /// stay 4KiB-aligned so the production seal verifier exercises the same raw-PTE encoding.
+    #[repr(C, align(4096))]
+    struct TestSupervisorArena {
+        pages: [[u64; PT_ENTRIES]; 3],
+    }
+
+    fn test_supervisor_branch() -> (Box<TestSupervisorArena>, BootstrapSupervisorBranchSeal) {
+        let mut arena = Box::new(TestSupervisorArena {
+            pages: [[0; PT_ENTRIES]; 3],
+        });
+        let base = arena.pages.as_ptr() as u64;
+        let l1 = base.checked_add(PAGE_SIZE).unwrap();
+        let l0 = l1.checked_add(PAGE_SIZE).unwrap();
+        let root_entry = (l1 >> 2) | PTE_V;
+        arena.pages[0][1] = root_entry;
+        arena.pages[1][0] = (l0 >> 2) | PTE_V;
+        arena.pages[2][0] =
+            ((0x0000_0001_4000_0000u64 >> 12) << 10) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;
+        let words = unsafe {
+            // `pages` is the first and only field of the C-layout aligned backing above.
+            core::slice::from_raw_parts(arena.pages.as_ptr().cast::<u64>(), 3 * PT_ENTRIES)
+        };
+        let seal = BootstrapSupervisorBranchSeal::from_test_arena(words, 3, root_entry);
+        (arena, seal)
+    }
+
+    #[test]
+    fn adopted_supervisor_branch_grafts_exact_entry_and_reserves_slot_one() {
+        let (arena, seal) = test_supervisor_branch();
+        let mut core = Core::new();
+        core.adopt_bootstrap_supervisor_branch(seal).unwrap();
+        let root = core.alloc_root().unwrap();
+        let asid = core.alloc_asid(root).unwrap();
+        let free_pages = core.free_pages();
+        let reserved = L2_SPAN;
+
+        assert_eq!(
+            core.map_4k(root, reserved, RW),
+            Err(VmError::ReservedSupervisorRange)
+        );
+        assert_eq!(
+            core.query_perms(root, reserved),
+            Err(VmError::ReservedSupervisorRange)
+        );
+        assert_eq!(
+            core.protect_4k(root, reserved, RO),
+            Err(VmError::ReservedSupervisorRange)
+        );
+        assert_eq!(
+            core.unmap_4k(root, reserved),
+            Err(VmError::ReservedSupervisorRange)
+        );
+        assert_eq!(
+            core.free_pages(),
+            free_pages,
+            "reserved access may not allocate a table"
+        );
+
+        let ordinary = 2 * L2_SPAN;
+        core.map_4k(root, ordinary, RW).unwrap();
+        assert_eq!(core.query_perms(root, ordinary), Ok(Some(RW)));
+        core.unmap_4k(root, ordinary).unwrap();
+        core.free_root(root).unwrap();
+        core.release_asid(asid).unwrap();
+        assert_ne!(
+            arena.pages[0][1], 0,
+            "the test backing must stay live through root teardown"
+        );
+    }
+
+    #[test]
+    fn supervisor_branch_adoption_is_one_shot_and_rejects_dirty_vm_state() {
+        let (mut first_arena, first_seal) = test_supervisor_branch();
+        let mut dirty = Core::new();
+        dirty.alloc_root().unwrap();
+        assert_eq!(
+            dirty.adopt_bootstrap_supervisor_branch(first_seal),
+            Err(VmError::Corrupt)
+        );
+
+        let (second_arena, second_seal) = test_supervisor_branch();
+        let mut core = Core::new();
+        core.adopt_bootstrap_supervisor_branch(second_seal).unwrap();
+        first_arena.pages[2][0] ^= PTE_A;
+        let words = unsafe {
+            core::slice::from_raw_parts(first_arena.pages.as_ptr().cast::<u64>(), 3 * PT_ENTRIES)
+        };
+        let replacement =
+            BootstrapSupervisorBranchSeal::from_test_arena(words, 3, first_arena.pages[0][1]);
+        assert_eq!(
+            core.adopt_bootstrap_supervisor_branch(replacement),
+            Err(VmError::Corrupt)
+        );
+        assert_ne!(
+            second_arena.pages[0][1], 0,
+            "the adopted backing must remain live"
+        );
+    }
+
+    #[test]
+    fn supervisor_branch_drift_fails_closed_before_asid_or_leaf_mutation() {
+        let (mut arena, seal) = test_supervisor_branch();
+        let mut core = Core::new();
+        core.adopt_bootstrap_supervisor_branch(seal).unwrap();
+        let root = core.alloc_root().unwrap();
+        let free_pages = core.free_pages();
+        arena.pages[2][0] ^= PTE_A;
+
+        assert_eq!(core.alloc_asid(root), Err(VmError::Corrupt));
+        assert_eq!(core.map_4k(root, 2 * L2_SPAN, RW), Err(VmError::Corrupt));
+        assert_eq!(core.free_root(root), Err(VmError::Corrupt));
+        assert_eq!(core.free_pages(), free_pages);
+    }
+
+    #[test]
+    fn supervisor_branch_drift_blocks_old_to_idle_before_hardware_or_closure() {
+        let (mut arena, seal) = test_supervisor_branch();
+        let mut core = Core::new();
+        core.adopt_bootstrap_supervisor_branch(seal).unwrap();
+        core.adopt_schedulable_harts(1).unwrap();
+        let root = core.alloc_root().unwrap();
+        let asid = core.alloc_asid(root).unwrap();
+        core.switch_asid(None, Some(asid), 0, || {}).unwrap();
+        let closures = core.test_translation_closures();
+        let switched = core::cell::Cell::new(false);
+        arena.pages[2][0] ^= PTE_A;
+
+        assert_eq!(
+            core.switch_asid(Some(asid), None, 0, || switched.set(true)),
+            Err(VmError::Corrupt)
+        );
+        assert!(
+            !switched.get(),
+            "a drifted old root may not reach the hardware edge"
+        );
+        assert_eq!(core.test_translation_closures(), closures);
+    }
+
+    #[test]
+    fn supervisor_branch_is_ignored_by_d130_detach_and_never_freed_with_root() {
+        let (arena, seal) = test_supervisor_branch();
+        let before = arena.pages;
+        let mut core = Core::new();
+        core.adopt_bootstrap_supervisor_branch(seal).unwrap();
+        let root = core.alloc_root().unwrap();
+        let asid = core.alloc_asid(root).unwrap();
+        let ordinary = 2 * L2_SPAN;
+        core.map_4k(root, ordinary, RW).unwrap();
+        let prepared = core.prepare_detach_resident_root(root).unwrap();
+        assert_eq!(prepared.leaf_count(), 1);
+        let fact = core.commit_prepared_detach_resident_root(prepared);
+        assert_eq!(fact.leaf_count(), 1);
+        assert_eq!(core.query_perms(root, ordinary), Ok(None));
+        core.free_root(root).unwrap();
+        core.release_asid(asid).unwrap();
+        assert_eq!(
+            arena.pages, before,
+            "root reclaim must only detach its local slot one link"
+        );
     }
 
     #[test]
@@ -3774,6 +4227,52 @@ mod tests {
             .unwrap();
         assert_eq!(hardware_edges, 3);
         assert_eq!(core.hart_active_asids[0], 0);
+        core.free_root(first_root).unwrap();
+        core.release_asid(first_asid).unwrap();
+        core.free_root(second_root).unwrap();
+        core.release_asid(second_asid).unwrap();
+    }
+
+    #[test]
+    fn prepared_asid_switch_is_read_only_until_one_infallible_commit() {
+        let mut core = Core::new();
+        let (first_root, first_asid) = alloc_space(&mut core);
+        let (second_root, second_asid) = alloc_space(&mut core);
+        core.adopt_schedulable_harts(0b1).unwrap();
+        core.switch_asid(None, Some(first_asid), 0, || {}).unwrap();
+
+        let first_slot = core.asid_live_slot(first_asid).unwrap().unwrap();
+        let second_slot = core.asid_live_slot(second_asid).unwrap().unwrap();
+        let before = (
+            core.hart_active_asids,
+            core.asid_bindings[first_slot],
+            core.asid_bindings[second_slot],
+            core.translation_closures,
+            core.icache_syncs,
+        );
+        let prepared = core
+            .preflight_asid_switch(Some(first_asid), Some(second_asid), 0)
+            .unwrap();
+        assert_eq!(
+            (
+                core.hart_active_asids,
+                core.asid_bindings[first_slot],
+                core.asid_bindings[second_slot],
+                core.translation_closures,
+                core.icache_syncs,
+            ),
+            before,
+            "preflight must not publish VM or scheduler truth"
+        );
+
+        let mut hardware_edges = 0;
+        core.commit_prepared_asid_switch(prepared, || hardware_edges += 1);
+        assert_eq!(hardware_edges, 1);
+        assert_eq!(core.hart_active_asids[0], second_asid);
+        assert_eq!(core.asid_bindings[first_slot].active_harts, 0);
+        assert_eq!(core.asid_bindings[second_slot].active_harts, 0b1);
+
+        core.switch_asid(Some(second_asid), None, 0, || {}).unwrap();
         core.free_root(first_root).unwrap();
         core.release_asid(first_asid).unwrap();
         core.free_root(second_root).unwrap();

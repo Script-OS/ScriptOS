@@ -13,9 +13,9 @@ use packaging::system_root_package::{
 use shared::system_boot::{
     block_driver_ready_contract_digest, mm_ready_contract_digest, pm_ready_contract_digest,
     raw_store_ready_contract_digest, rng_driver_ready_contract_digest, BLOCK_DRIVER_DMA_PAGE_COUNT,
-    BLOCK_DRIVER_ENTRY_CONTRACT_ID, C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT,
-    MM_ENTRY_CONTRACT_ID, PM_ENTRY_CONTRACT_ID, RAW_STORE_BLOCK_BUFFER_PAGE_COUNT,
-    RAW_STORE_ENTRY_CONTRACT_ID, RNG_DRIVER_DMA_PAGE_COUNT, RNG_DRIVER_ENTRY_CONTRACT_ID,
+    BLOCK_DRIVER_ENTRY_CONTRACT_ID, MM_ENTRY_CONTRACT_ID, PM_ENTRY_CONTRACT_ID,
+    RAW_STORE_BLOCK_BUFFER_PAGE_COUNT, RAW_STORE_ENTRY_CONTRACT_ID, RNG_DRIVER_DMA_PAGE_COUNT,
+    RNG_DRIVER_ENTRY_CONTRACT_ID,
 };
 
 fn main() {
@@ -66,9 +66,6 @@ fn run() -> Result<(), String> {
             raw_store_bulk_buffer_page_count: arguments
                 .system_root_contract
                 .raw_store_bulk_buffer_page_count(),
-            raw_store_object_put_staging_page_count: arguments
-                .system_root_contract
-                .raw_store_object_put_staging_page_count(),
         },
         SystemRootBuildProvenance {
             source_revision_digest: arguments.source_revision_digest,
@@ -102,7 +99,7 @@ fn run() -> Result<(), String> {
         return Err(error);
     }
     println!(
-        "SYSTEM root package ready: revision={} plan={} bytes image={} bytes provenance={} bytes driver-dma-mapping={} raw-store-bulk-mappings={} raw-store-staging-mapping={}",
+        "SYSTEM root package ready: revision={} plan={} bytes image={} bytes provenance={} bytes driver-dma-mapping={} raw-store-bulk-mappings={}",
         format_digest(artifact.package_revision_digest),
         artifact.plan.len(),
         artifact.image.len(),
@@ -113,10 +110,7 @@ fn run() -> Result<(), String> {
         artifact.raw_store_bulk_mapping_indices.map_or_else(
             || "none".to_owned(),
             |indices| format!("{},{}", indices[0], indices[1]),
-        ),
-        artifact
-            .raw_store_object_put_staging_mapping_index
-            .map_or_else(|| "none".to_owned(), |index| index.to_string())
+        )
     );
     Ok(())
 }
@@ -390,13 +384,6 @@ impl SystemRootContract {
             Self::PmV1 | Self::MmV4 | Self::BlockV1 | Self::RngV1 => None,
         }
     }
-
-    fn raw_store_object_put_staging_page_count(self) -> Option<u32> {
-        match self {
-            Self::RawStoreV1 => Some(C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT),
-            Self::PmV1 | Self::MmV4 | Self::BlockV1 | Self::RngV1 => None,
-        }
-    }
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -512,7 +499,14 @@ mod tests {
 
     #[test]
     fn rejects_pre_normalization_contract_names() {
-        for legacy in ["pm-v1", "mm-v4", "block-v1", "rng-v1", "raw-store-v1"] {
+        for legacy in [
+            "pm-v1",
+            "mm-v4",
+            "block-v1",
+            "rng-v1",
+            "raw-store-v1",
+            "package-store-v1",
+        ] {
             assert!(SystemRootContract::parse(OsStr::new(legacy)).is_err());
         }
     }
@@ -586,15 +580,7 @@ mod tests {
             Some(RAW_STORE_BLOCK_BUFFER_PAGE_COUNT)
         );
         assert_eq!(
-            contract.raw_store_object_put_staging_page_count(),
-            Some(C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT)
-        );
-        assert_eq!(
             SystemRootContract::PmV1.raw_store_bulk_buffer_page_count(),
-            None
-        );
-        assert_eq!(
-            SystemRootContract::PmV1.raw_store_object_put_staging_page_count(),
             None
         );
     }

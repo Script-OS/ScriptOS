@@ -11,6 +11,9 @@ use crate::boot_memory_import::{
     BOOT_MEMORY_IMPORT_RECORD_HEADER_WORDS, BOOT_MEMORY_IMPORT_ROOT_PAYLOAD_WORDS,
     BOOT_MEMORY_IMPORT_STREAM_REVISION,
 };
+use crate::boot_policy::MachineBulkBufferMode;
+#[cfg(feature = "boot-handoff")]
+use crate::invocation_policy::BulkTerminalDisposition;
 #[cfg(feature = "boot-handoff")]
 use crate::memory_service::{
     MM_SYSTEM_MEMORY_INTERFACE_ID, MM_SYSTEM_MEMORY_INTERFACE_REVISION,
@@ -19,11 +22,18 @@ use crate::memory_service::{
     MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT,
     MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT, MM_SYSTEM_MEMORY_OPERATION_SET_ID,
 };
+#[cfg(feature = "boot-handoff")]
+use crate::random_service::{
+    RANDOM_MAX_REQUEST_BYTES, RANDOM_SERVICE_INTERFACE_ID, RANDOM_SERVICE_INTERFACE_REVISION,
+    RANDOM_SERVICE_OPERATION_DESCRIBE_STATE, RANDOM_SERVICE_OPERATION_FILL,
+    RANDOM_SERVICE_OPERATION_SET_ID,
+};
 use crate::{
     device_gateway::DEVICE_KNOWN_RIGHTS,
     kernel_abi::{
-        BulkBufferProfileKey, DmaWindowProfileKey, HandleType, RawHandle, ENDPOINT_RIGHT_INVOKE,
-        ENDPOINT_RIGHT_RECEIVE, ENDPOINT_RIGHT_WAIT_RECEIVE, PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT,
+        BulkBufferProfileKey, DmaWindowProfileKey, HandleType, RawHandle, BUFFER_RIGHT_READ,
+        BUFFER_RIGHT_WRITE, ENDPOINT_RIGHT_INVOKE, ENDPOINT_RIGHT_RECEIVE,
+        ENDPOINT_RIGHT_WAIT_RECEIVE, PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT,
         PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER,
     },
     startup_abi::EntryContractId,
@@ -42,9 +52,9 @@ use crate::entropy_source::{
 };
 #[cfg(feature = "boot-handoff")]
 use crate::raw_store::{
-    RawStoreDomainId, RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES, RAW_STORE_ARENA_OFFSET,
-    RAW_STORE_SEGMENT_BYTES, RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES,
-    RAW_STORE_TREE_INTERNAL_MAX_ENTRIES,
+    RAW_STORE_ALLOCATION_LEAF_MAX_ENTRIES, RAW_STORE_ARENA_OFFSET,
+    RAW_STORE_OPERATION_ID_POLICY_REVISION, RAW_STORE_SEGMENT_BYTES,
+    RAW_STORE_SEGMENT_PAGE_LEDGER_BYTES, RAW_STORE_TREE_INTERNAL_MAX_ENTRIES,
 };
 #[cfg(feature = "boot-handoff")]
 use crate::raw_store_service::{
@@ -60,25 +70,57 @@ use crate::{
     device_gateway::{DEVICE_INTERFACE_ID, DEVICE_INTERFACE_REVISION},
     kernel_abi::{
         BOOT_MONOTONIC_CLOCK_INTERFACE_ID, BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION,
-        BUFFER_RIGHT_READ, BUFFER_RIGHT_WRITE, CLOCK_RIGHT_READ_NOW,
+        BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID, CLOCK_OPERATION_NOW, CLOCK_RIGHT_READ_NOW,
         DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA,
         DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE, DEVICE_OPERATION_MAP_MMIO,
-        PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT, PROCESS_SELF_INTERFACE_ID,
-        PROCESS_SELF_INTERFACE_REVISION, PROCESS_SELF_OPERATION_SET_ID,
+        PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+        PROCESS_SELF_INTERFACE_ID, PROCESS_SELF_INTERFACE_REVISION, PROCESS_SELF_OPERATION_SET_ID,
     },
 };
 
-pub const C3_SYSTEM_ROOT_COUNT: u32 = 10;
+pub const C3_SYSTEM_ROOT_COUNT: u32 = 6;
 pub const C3_PM_ROOT_INDEX: u32 = 0;
 pub const C3_MM_ROOT_INDEX: u32 = 1;
 pub const C3_BLOCK_DRIVER_ROOT_INDEX: u32 = 2;
 pub const C3_RNG_DRIVER_ROOT_INDEX: u32 = 3;
 pub const C3_RAW_STORE_ROOT_INDEX: u32 = 4;
 pub const C3_ENTROPY_ROOT_INDEX: u32 = 5;
-pub const C3_PACKAGE_STORE_ROOT_INDEX: u32 = 6;
-pub const C3_IDENTITY_ROOT_INDEX: u32 = 7;
-pub const C3_CREDENTIAL_ROOT_INDEX: u32 = 8;
-pub const C3_BOOTSTRAP_ASSEMBLER_ROOT_INDEX: u32 = 9;
+
+pub const ENTROPY_PROCESS_SELF_SLOT: u32 = 0;
+pub const ENTROPY_SOURCE_CLIENT_SLOT: u32 = 1;
+pub const ENTROPY_BOOT_CLOCK_SLOT: u32 = 2;
+pub const ENTROPY_RANDOM_PROVIDER_SLOT: u32 = 3;
+pub const ENTROPY_MEMORY_CLIENT_SLOT: u32 = 4;
+pub const ENTROPY_INITIAL_HANDLE_COUNT: usize = 5;
+pub const ENTROPY_GRANT_POLICY_REVISION: u32 = 1;
+pub const ENTROPY_SOURCE_QUEUE_UNITS: u32 = 2;
+pub const ENTROPY_SOURCE_BULK_PAGE_COUNT: u32 = 1;
+pub const ENTROPY_SOURCE_BULK_MODE: MachineBulkBufferMode = MachineBulkBufferMode::WriteTransferred;
+pub const ENTROPY_RANDOM_QUEUE_UNITS: u32 = 16;
+pub const ENTROPY_RANDOM_MAX_OPERATION_UNITS: u64 = 16;
+pub const ENTROPY_RANDOM_BUFFER_RIGHTS: u64 = BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE;
+pub const ENTROPY_SOURCE_BUFFER_RIGHTS: u64 = BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE;
+pub const ENTROPY_READY_STATE_SEQUENCE: u32 = 1;
+pub const ENTROPY_READY_ENTROPY_EPOCH: u64 = 0;
+pub const ENTROPY_SOURCE_BATCH_DEADLINE_TICKS: u64 = 1_000_000;
+pub const ENTROPY_RANDOM_CALL_DEADLINE_TICKS: u64 = 2_500_000;
+pub const ENTROPY_RANDOM_CPU_TICKS: u64 = 500_000;
+pub const ENTROPY_FIRST_SEED_ATTEMPT_TICKS: u64 = 4_000_000;
+pub const ENTROPY_SOURCE_BULK_PROFILE_KEY: BulkBufferProfileKey = match BulkBufferProfileKey::new(1)
+{
+    Some(value) => value,
+    None => panic!("entropy source bulk profile key must be non-zero"),
+};
+pub const ENTROPY_PROCESS_SELF_RIGHTS: u64 =
+    PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER | PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT;
+pub const ENTROPY_SOURCE_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
+pub const ENTROPY_RANDOM_PROVIDER_RIGHTS: u64 =
+    ENDPOINT_RIGHT_RECEIVE | ENDPOINT_RIGHT_WAIT_RECEIVE;
+pub const ENTROPY_MEMORY_CLIENT_RIGHTS: u64 = ENDPOINT_RIGHT_INVOKE;
+pub const ENTROPY_SOURCE_BULK_OPERATION_BUDGET: u64 = 1;
+
+pub const ENTROPY_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS Entropy Service ReadyContract v1\0";
+pub const ENTROPY_FAILURE_DOMAIN: &[u8] = b"ScriptOS Entropy Service Failure v1\0";
 
 /// Canonical runtime-semantic target profile used by the current Native RV64 SYSTEM roots.
 /// The raw JSON target file and compiler invocation belong to build provenance; this identifier
@@ -87,45 +129,20 @@ pub const SCRIPTOS_NATIVE_RV64_SEMANTIC_PROFILE_ID: [u8; 32] =
     *b"SOS.Native.RV64IMAC.lp64.v1\0\0\0\0\0";
 
 /// C3 root roles are generation-local and deliberately equal to `root_index + 1`.
-pub const C3_ROOT_ROLE_IDS: [u64; C3_SYSTEM_ROOT_COUNT as usize] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+pub const C3_ROOT_ROLE_IDS: [u64; C3_SYSTEM_ROOT_COUNT as usize] = [1, 2, 3, 4, 5, 6];
 
 #[cfg(feature = "boot-handoff")]
 pub const RAW_STORE_BOOT_DOMAIN_POLICY_REVISION: u32 = 1;
+/// C3 has no persistent-store clients. The first client domains enter atomically with the four
+/// C4 roots that consume them; predeclaring those domains here would bind nonexistent roles.
 #[cfg(feature = "boot-handoff")]
-pub const RAW_STORE_PACKAGE_DOMAIN_ID: RawStoreDomainId = raw_store_domain(1);
-#[cfg(feature = "boot-handoff")]
-pub const RAW_STORE_IDENTITY_DOMAIN_ID: RawStoreDomainId = raw_store_domain(2);
-#[cfg(feature = "boot-handoff")]
-pub const RAW_STORE_CREDENTIAL_DOMAIN_ID: RawStoreDomainId = raw_store_domain(3);
-#[cfg(feature = "boot-handoff")]
-pub const RAW_STORE_ASSEMBLER_DOMAIN_ID: RawStoreDomainId = raw_store_domain(4);
-
-#[cfg(feature = "boot-handoff")]
-pub const C3_RAW_STORE_BOOT_DOMAIN_BINDINGS: [RawStoreBootDomainBinding; 4] = [
-    RawStoreBootDomainBinding {
-        root_role_id: C3_ROOT_ROLE_IDS[C3_PACKAGE_STORE_ROOT_INDEX as usize],
-        domain: RAW_STORE_PACKAGE_DOMAIN_ID,
-    },
-    RawStoreBootDomainBinding {
-        root_role_id: C3_ROOT_ROLE_IDS[C3_IDENTITY_ROOT_INDEX as usize],
-        domain: RAW_STORE_IDENTITY_DOMAIN_ID,
-    },
-    RawStoreBootDomainBinding {
-        root_role_id: C3_ROOT_ROLE_IDS[C3_CREDENTIAL_ROOT_INDEX as usize],
-        domain: RAW_STORE_CREDENTIAL_DOMAIN_ID,
-    },
-    RawStoreBootDomainBinding {
-        root_role_id: C3_ROOT_ROLE_IDS[C3_BOOTSTRAP_ASSEMBLER_ROOT_INDEX as usize],
-        domain: RAW_STORE_ASSEMBLER_DOMAIN_ID,
-    },
-];
+pub const C3_RAW_STORE_BOOT_DOMAIN_BINDINGS: [RawStoreBootDomainBinding; 0] = [];
 
 /// Exact provider-private ObjectPut staging shape for the current raw-store root package.
-/// One slot belongs to each boot-sealed base domain; these pages are not caller Buffers and are
-/// never published through SYSTEM MM.
+/// C3 has no ObjectPut stream owner, so it also carries no provider-private staging pages. C4
+/// introduces both the four domains and their exact staging capacity in a new machine generation.
 #[cfg(feature = "boot-handoff")]
-pub const C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT: usize =
-    C3_RAW_STORE_BOOT_DOMAIN_BINDINGS.len();
+pub const C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT: usize = 0;
 #[cfg(feature = "boot-handoff")]
 pub const C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT: u32 =
     (C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT * RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT)
@@ -133,21 +150,13 @@ pub const C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT: u32 =
 
 #[cfg(feature = "boot-handoff")]
 const _: () = assert!(
-    C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT > 0
-        && C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT
-            <= crate::raw_store_service::RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS
+    C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT
+        <= crate::raw_store_service::RAW_STORE_BOOT_DOMAIN_MAX_BINDINGS
+        && C3_RAW_STORE_BOOT_DOMAIN_BINDINGS.len() <= C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT
         && C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT as usize
             == C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT
                 * RAW_STORE_OBJECT_PUT_STAGING_PAGES_PER_SLOT
 );
-
-#[cfg(feature = "boot-handoff")]
-const fn raw_store_domain(raw: u64) -> RawStoreDomainId {
-    match RawStoreDomainId::new(raw) {
-        Some(domain) => domain,
-        None => panic!("canonical raw-store domain must be a nonzero base domain"),
-    }
-}
 
 pub const PM_ENTRY_CONTRACT_ID: EntryContractId = match EntryContractId::new(*b"SOS.PM.BOOT.v1!!") {
     Some(value) => value,
@@ -175,6 +184,12 @@ pub const RAW_STORE_ENTRY_CONTRACT_ID: EntryContractId =
     match EntryContractId::new(*b"SOS.RAW.BOOT.v1!") {
         Some(value) => value,
         None => panic!("the raw-store EntryContract identifier must be non-zero"),
+    };
+
+pub const ENTROPY_ENTRY_CONTRACT_ID: EntryContractId =
+    match EntryContractId::new(*b"SOS.ENT.BOOT.v1!") {
+        Some(value) => value,
+        None => panic!("the entropy EntryContract identifier must be non-zero"),
     };
 
 pub const PM_PROCESS_SELF_SLOT: u32 = 0;
@@ -328,7 +343,6 @@ pub const RAW_STORE_BLOCK_WRITE_PROFILE_KEY: BulkBufferProfileKey =
         Some(value) => value,
         None => panic!("the raw-store block-write profile key must be non-zero"),
     };
-
 pub const PM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator ReadyContract v1\0";
 pub const PM_FAILURE_DOMAIN: &[u8] = b"ScriptOS PM BootCoordinator Failure v1\0";
 pub const MM_READY_CONTRACT_DOMAIN: &[u8] = b"ScriptOS SYSTEM MM BootRegistry ReadyContract v4\0";
@@ -342,7 +356,6 @@ pub const RNG_DRIVER_FAILURE_DOMAIN: &[u8] = b"ScriptOS VirtIO RNG Driver Failur
 pub const RAW_STORE_READY_CONTRACT_DOMAIN: &[u8] =
     b"ScriptOS Persistent RawStore ReadyContract v1\0";
 pub const RAW_STORE_FAILURE_DOMAIN: &[u8] = b"ScriptOS Persistent RawStore Failure v1\0";
-
 pub const fn pm_process_self_handle() -> RawHandle {
     match RawHandle::new(
         PM_PROCESS_SELF_SLOT,
@@ -540,6 +553,151 @@ pub const fn rng_driver_memory_endpoint_handle() -> RawHandle {
         Some(value) => value,
         None => panic!("the canonical rng-driver SystemMemory client must be representable"),
     }
+}
+
+pub const fn entropy_process_self_handle() -> RawHandle {
+    match RawHandle::new(
+        ENTROPY_PROCESS_SELF_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Process,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical entropy ProcessSelf handle must be representable"),
+    }
+}
+pub const fn entropy_source_client_handle() -> RawHandle {
+    match RawHandle::new(
+        ENTROPY_SOURCE_CLIENT_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Endpoint,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical entropy source client handle must be representable"),
+    }
+}
+pub const fn entropy_boot_clock_handle() -> RawHandle {
+    match RawHandle::new(
+        ENTROPY_BOOT_CLOCK_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Clock,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical entropy Clock handle must be representable"),
+    }
+}
+pub const fn entropy_random_provider_handle() -> RawHandle {
+    match RawHandle::new(
+        ENTROPY_RANDOM_PROVIDER_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Endpoint,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical entropy provider handle must be representable"),
+    }
+}
+pub const fn entropy_memory_client_handle() -> RawHandle {
+    match RawHandle::new(
+        ENTROPY_MEMORY_CLIENT_SLOT,
+        BOOT_INITIAL_HANDLE_GENERATION,
+        HandleType::Endpoint,
+    ) {
+        Some(value) => value,
+        None => panic!("the canonical entropy memory client handle must be representable"),
+    }
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn entropy_ready_contract_digest() -> [u8; 32] {
+    entropy_ready_contract_digest_with_facts(
+        MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+        ENTROPY_SOURCE_BUFFER_RIGHTS,
+        ENTROPY_RANDOM_BUFFER_RIGHTS,
+        BulkTerminalDisposition::ReturnOnAnyTerminal,
+        BulkTerminalDisposition::NoBulk,
+        BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
+    )
+}
+
+#[cfg(feature = "boot-handoff")]
+fn entropy_ready_contract_digest_with_facts(
+    acquire_bulk_buffer_window: crate::kernel_abi::OperationId,
+    source_buffer_rights: u64,
+    random_buffer_rights: u64,
+    source_fill_batch: BulkTerminalDisposition,
+    random_describe_state: BulkTerminalDisposition,
+    random_fill: BulkTerminalDisposition,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(ENTROPY_READY_CONTRACT_DOMAIN);
+    for handle in [
+        entropy_process_self_handle(),
+        entropy_source_client_handle(),
+        entropy_boot_clock_handle(),
+        entropy_random_provider_handle(),
+        entropy_memory_client_handle(),
+    ] {
+        hasher.update(&handle.raw().to_le_bytes());
+    }
+    hasher.update(&RANDOM_SERVICE_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&RANDOM_SERVICE_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&RANDOM_SERVICE_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&RANDOM_SERVICE_OPERATION_SET_ID.to_le_bytes());
+    hasher.update(&RANDOM_SERVICE_OPERATION_DESCRIBE_STATE.0.to_le_bytes());
+    hasher.update(&RANDOM_SERVICE_OPERATION_FILL.0.to_le_bytes());
+    hasher.update(&RANDOM_MAX_REQUEST_BYTES.to_le_bytes());
+    hasher.update(&crate::random_service::RANDOM_PAGE_BYTES.to_le_bytes());
+    hasher.update(&ENTROPY_RANDOM_MAX_OPERATION_UNITS.to_le_bytes());
+    hasher.update(&ENTROPY_RANDOM_PROVIDER_RIGHTS.to_le_bytes());
+    hasher.update(&random_buffer_rights.to_le_bytes());
+    hasher.update(&PROCESS_SELF_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&PROCESS_SELF_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&PROCESS_SELF_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&PROCESS_SELF_OPERATION_SET_ID.to_le_bytes());
+    hasher.update(&PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER.0.to_le_bytes());
+    hasher.update(&PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT.0.to_le_bytes());
+    hasher.update(&PROCESS_RIGHT_SNAPSHOT_CONTROL_BUFFER.to_le_bytes());
+    hasher.update(&PROCESS_RIGHT_DESCRIBE_BOOT_CONTEXT.to_le_bytes());
+    hasher.update(&ENTROPY_PROCESS_SELF_RIGHTS.to_le_bytes());
+    hasher.update(&ENTROPY_SOURCE_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&ENTROPY_SOURCE_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&ENTROPY_SOURCE_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&ENTROPY_SOURCE_OPERATION_SET_ID.to_le_bytes());
+    hasher.update(&ENTROPY_SOURCE_OPERATION_FILL_BATCH.0.to_le_bytes());
+    hasher.update(&ENTROPY_SOURCE_BATCH_BYTES.to_le_bytes());
+    hasher.update(&ENTROPY_SOURCE_CLIENT_RIGHTS.to_le_bytes());
+    hasher.update(&ENTROPY_SOURCE_BULK_OPERATION_BUDGET.to_le_bytes());
+    hasher.update(&ENTROPY_SOURCE_BULK_PAGE_COUNT.to_le_bytes());
+    hasher.update(&[ENTROPY_SOURCE_BULK_MODE as u8]);
+    hasher.update(&source_buffer_rights.to_le_bytes());
+    hasher.update(&[source_fill_batch as u8]);
+    hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&BOOT_MONOTONIC_CLOCK_OPERATION_SET_ID.to_le_bytes());
+    hasher.update(&CLOCK_OPERATION_NOW.0.to_le_bytes());
+    hasher.update(&CLOCK_RIGHT_READ_NOW.to_le_bytes());
+    hasher.update(&crate::memory_service::MM_SYSTEM_MEMORY_INTERFACE_ID[0].to_le_bytes());
+    hasher.update(&crate::memory_service::MM_SYSTEM_MEMORY_INTERFACE_ID[1].to_le_bytes());
+    hasher.update(&crate::memory_service::MM_SYSTEM_MEMORY_INTERFACE_REVISION.to_le_bytes());
+    hasher.update(&ENTROPY_GRANT_POLICY_REVISION.to_le_bytes());
+    hasher.update(&ENTROPY_SOURCE_QUEUE_UNITS.to_le_bytes());
+    hasher.update(&ENTROPY_RANDOM_QUEUE_UNITS.to_le_bytes());
+    hasher.update(&ENTROPY_SOURCE_BATCH_DEADLINE_TICKS.to_le_bytes());
+    hasher.update(&ENTROPY_RANDOM_CALL_DEADLINE_TICKS.to_le_bytes());
+    hasher.update(&ENTROPY_RANDOM_CPU_TICKS.to_le_bytes());
+    hasher.update(&ENTROPY_FIRST_SEED_ATTEMPT_TICKS.to_le_bytes());
+    hasher.update(&ENTROPY_SOURCE_BULK_PROFILE_KEY.raw().to_le_bytes());
+    hasher.update(&ENTROPY_MEMORY_CLIENT_RIGHTS.to_le_bytes());
+    hasher.update(&MM_SYSTEM_MEMORY_OPERATION_SET_ID.to_le_bytes());
+    hasher.update(&acquire_bulk_buffer_window.0.to_le_bytes());
+    hasher.update(&[crate::random_service::RandomState::Unseeded as u8]);
+    hasher.update(&[random_describe_state as u8]);
+    hasher.update(&[random_fill as u8]);
+    hasher.update(&[crate::random_service::RandomProfile::HmacDrbgSha256Rbg2NpV1 as u8]);
+    hasher.update(&[crate::random_service::RandomQuality::Cryptographic as u8]);
+    hasher.update(&ENTROPY_READY_STATE_SEQUENCE.to_le_bytes());
+    hasher.update(&ENTROPY_READY_ENTROPY_EPOCH.to_le_bytes());
+    *hasher.finalize().as_bytes()
 }
 
 pub const fn raw_store_process_self_handle() -> RawHandle {
@@ -816,6 +974,7 @@ pub fn raw_store_ready_contract_digest() -> [u8; 32] {
     hasher.update(&RAW_STORE_SERVICE_INTERFACE_REVISION.to_le_bytes());
     hasher.update(&RAW_STORE_SERVICE_OPERATION_SET_ID.to_le_bytes());
     hasher.update(&RAW_STORE_SERVICE_REPLY_SCHEMA_REVISION.to_le_bytes());
+    hasher.update(&RAW_STORE_OPERATION_ID_POLICY_REVISION.to_le_bytes());
     hasher.update(&(RAW_STORE_SESSION_OBSERVATION_BYTES as u64).to_le_bytes());
     hasher.update(&(RAW_STORE_REF_OBSERVATION_BYTES as u64).to_le_bytes());
     hasher.update(&(RAW_STORE_SERVICE_OPERATIONS.len() as u64).to_le_bytes());
@@ -872,6 +1031,15 @@ pub fn raw_store_ready_contract_digest() -> [u8; 32] {
     hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_ID[1].to_le_bytes());
     hasher.update(&BOOT_MONOTONIC_CLOCK_INTERFACE_REVISION.to_le_bytes());
     hasher.update(&CLOCK_RIGHT_READ_NOW.to_le_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+#[cfg(feature = "boot-handoff")]
+pub fn entropy_failure_digest(stage: u32, status: u32) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(ENTROPY_FAILURE_DOMAIN);
+    hasher.update(&stage.to_le_bytes());
+    hasher.update(&status.to_le_bytes());
     *hasher.finalize().as_bytes()
 }
 
@@ -983,12 +1151,20 @@ mod tests {
         assert_ne!(rng_failure, block_failure);
         assert_ne!(rng_failure, rng_driver_failure_digest(1, 3));
 
+        let entropy_ready = entropy_ready_contract_digest();
+        let entropy_failure = entropy_failure_digest(1, 2);
+        assert_ne!(entropy_ready, [0; 32]);
+        assert_ne!(entropy_failure, [0; 32]);
+        assert_ne!(entropy_ready, rng_ready);
+        assert_ne!(entropy_failure, rng_failure);
+        assert_ne!(entropy_failure, entropy_failure_digest(1, 3));
+
         let raw_store_ready = raw_store_ready_contract_digest();
         let raw_store_failure = raw_store_failure_digest(1, 2);
         assert_ne!(raw_store_ready, [0; 32]);
         assert_ne!(raw_store_failure, [0; 32]);
-        assert_ne!(raw_store_ready, rng_ready);
-        assert_ne!(raw_store_failure, rng_failure);
+        assert_ne!(raw_store_ready, entropy_ready);
+        assert_ne!(raw_store_failure, entropy_failure);
         assert_ne!(raw_store_failure, raw_store_failure_digest(1, 3));
     }
 
@@ -1047,6 +1223,80 @@ mod tests {
         assert_eq!(RNG_DRIVER_DEVICE_RIGHTS, DEVICE_KNOWN_RIGHTS);
     }
 
+    #[cfg(feature = "boot-handoff")]
+    #[test]
+    fn entropy_ready_contract_digest_is_stable_and_nonzero() {
+        let first = entropy_ready_contract_digest();
+        assert_ne!(first, [0; 32]);
+        assert_eq!(first, entropy_ready_contract_digest());
+        assert_ne!(
+            first,
+            entropy_ready_contract_digest_with_facts(
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                ENTROPY_SOURCE_BUFFER_RIGHTS,
+                ENTROPY_RANDOM_BUFFER_RIGHTS,
+                BulkTerminalDisposition::NoBulk,
+                BulkTerminalDisposition::NoBulk,
+                BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
+            )
+        );
+        assert_ne!(
+            first,
+            entropy_ready_contract_digest_with_facts(
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                ENTROPY_SOURCE_BUFFER_RIGHTS,
+                ENTROPY_RANDOM_BUFFER_RIGHTS,
+                BulkTerminalDisposition::ReturnOnAnyTerminal,
+                BulkTerminalDisposition::ReturnOnAnyTerminal,
+                BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
+            )
+        );
+        assert_ne!(
+            first,
+            entropy_ready_contract_digest_with_facts(
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                ENTROPY_SOURCE_BUFFER_RIGHTS,
+                ENTROPY_RANDOM_BUFFER_RIGHTS,
+                BulkTerminalDisposition::ReturnOnAnyTerminal,
+                BulkTerminalDisposition::NoBulk,
+                BulkTerminalDisposition::ReturnOnAnyTerminal,
+            )
+        );
+        assert_ne!(
+            first,
+            entropy_ready_contract_digest_with_facts(
+                crate::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+                ENTROPY_SOURCE_BUFFER_RIGHTS,
+                ENTROPY_RANDOM_BUFFER_RIGHTS,
+                BulkTerminalDisposition::ReturnOnAnyTerminal,
+                BulkTerminalDisposition::NoBulk,
+                BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
+            )
+        );
+        assert_ne!(
+            first,
+            entropy_ready_contract_digest_with_facts(
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                BUFFER_RIGHT_READ,
+                ENTROPY_RANDOM_BUFFER_RIGHTS,
+                BulkTerminalDisposition::ReturnOnAnyTerminal,
+                BulkTerminalDisposition::NoBulk,
+                BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
+            )
+        );
+        assert_ne!(
+            first,
+            entropy_ready_contract_digest_with_facts(
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                ENTROPY_SOURCE_BUFFER_RIGHTS,
+                BUFFER_RIGHT_WRITE,
+                BulkTerminalDisposition::ReturnOnAnyTerminal,
+                BulkTerminalDisposition::NoBulk,
+                BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
+            )
+        );
+    }
+
     #[test]
     fn raw_store_initial_handles_are_dense_exact_and_fresh() {
         let handles = [
@@ -1065,23 +1315,15 @@ mod tests {
         }
         assert_eq!(C3_RAW_STORE_ROOT_INDEX, 4);
         assert_eq!(C3_ENTROPY_ROOT_INDEX, 5);
-        assert_eq!(C3_PACKAGE_STORE_ROOT_INDEX, 6);
-        assert_eq!(C3_IDENTITY_ROOT_INDEX, 7);
-        assert_eq!(C3_CREDENTIAL_ROOT_INDEX, 8);
-        assert_eq!(C3_BOOTSTRAP_ASSEMBLER_ROOT_INDEX, 9);
         #[cfg(feature = "boot-handoff")]
         {
             assert!(raw_store_boot_domain_bindings_are_canonical(
                 &C3_RAW_STORE_BOOT_DOMAIN_BINDINGS
             ));
             assert_eq!(RAW_STORE_BOOT_DOMAIN_POLICY_REVISION, 1);
-            assert_eq!(
-                C3_RAW_STORE_BOOT_DOMAIN_BINDINGS
-                    .map(|binding| (binding.root_role_id, binding.domain.raw())),
-                [(7, 1), (8, 2), (9, 3), (10, 4)]
-            );
-            assert_eq!(C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT, 4);
-            assert_eq!(C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT, 256);
+            assert!(C3_RAW_STORE_BOOT_DOMAIN_BINDINGS.is_empty());
+            assert_eq!(C3_RAW_STORE_OBJECT_PUT_STAGING_SLOT_COUNT, 0);
+            assert_eq!(C3_RAW_STORE_OBJECT_PUT_STAGING_PAGE_COUNT, 0);
         }
         assert_eq!(RAW_STORE_BLOCK_READ_PROFILE_KEY.raw(), 1);
         assert_eq!(RAW_STORE_BLOCK_WRITE_PROFILE_KEY.raw(), 2);

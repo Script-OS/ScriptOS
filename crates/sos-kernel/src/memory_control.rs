@@ -14,6 +14,10 @@ use shared::{
     },
     boot_root::MAX_ROOT_IMAGE_MAPPINGS,
     device_gateway::PinnedDmaKind,
+    entropy_source::{
+        ENTROPY_SOURCE_INTERFACE_ID, ENTROPY_SOURCE_INTERFACE_REVISION,
+        ENTROPY_SOURCE_OPERATION_SET_ID,
+    },
     kernel_abi::{
         BulkBufferProfileKey, CapInvokeRequest, HandleType, InvokeMode, KernelStatus,
         MemoryControlAddressSpaceIdentity, MemoryControlDeviceLayoutRequest,
@@ -35,11 +39,18 @@ use shared::{
         MEMORY_CONTROL_RIGHT_PUBLISH_BULK_BUFFER_WINDOW,
         MEMORY_CONTROL_RIGHT_PUBLISH_PINNED_DMA_WINDOW,
     },
+    system_boot::{
+        C3_ENTROPY_ROOT_INDEX, C3_RNG_DRIVER_ROOT_INDEX, C3_ROOT_ROLE_IDS,
+        ENTROPY_SOURCE_BATCH_DEADLINE_TICKS, ENTROPY_SOURCE_BULK_MODE,
+        ENTROPY_SOURCE_BULK_OPERATION_BUDGET, ENTROPY_SOURCE_BULK_PAGE_COUNT,
+        ENTROPY_SOURCE_BULK_PROFILE_KEY, ENTROPY_SOURCE_CLIENT_SLOT,
+    },
 };
 
 use crate::{
     boot_generation::{
         bulk_buffer_window_policy_projection_digest, driver_dma_window_policy_projection_digest,
+        BootRootBlueprint,
     },
     boot_generation_ledger::BootGenerationLedger,
     capability::{
@@ -920,6 +931,100 @@ impl MemoryControlAuthority {
         found.ok_or(KernelStatus::OperationDenied)
     }
 
+    fn exact_entropy_secret_bulk_owner(
+        owner_blueprint: BootRootBlueprint,
+        owner_mapping: crate::lifecycle::MappingRecord,
+        sealed: MemoryControlBulkProfileBinding,
+    ) -> bool {
+        owner_mapping.binding.security_class
+            == shared::memory_security::MemorySecurityClass::SystemSecret
+            && sealed.owner_root_index() == C3_ENTROPY_ROOT_INDEX
+            && owner_blueprint.root_index == C3_ENTROPY_ROOT_INDEX
+            && owner_blueprint.role.raw() == C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize]
+            && owner_blueprint.dependency_mask == (1u16 << C3_RNG_DRIVER_ROOT_INDEX)
+            && sealed.profile().profile_key == ENTROPY_SOURCE_BULK_PROFILE_KEY
+            && sealed.profile().endpoint_client_slot == ENTROPY_SOURCE_CLIENT_SLOT
+            && sealed.profile().page_count == ENTROPY_SOURCE_BULK_PAGE_COUNT
+            && sealed.profile().mode == ENTROPY_SOURCE_BULK_MODE
+            && sealed.profile().buffer_operation_budget == ENTROPY_SOURCE_BULK_OPERATION_BUDGET
+            && sealed.profile().buffer_deadline_window_ticks == ENTROPY_SOURCE_BATCH_DEADLINE_TICKS
+            && owner_mapping.binding.kind == crate::lifecycle::MappingObjectKind::Anonymous
+            && owner_mapping.binding.share == PageShareMode::Private
+            && owner_mapping.population == crate::lifecycle::MappingPopulation::FullyMapped
+            && owner_mapping.size == crate::vm::PAGE_SIZE
+            && owner_mapping.read
+            && owner_mapping.write
+            && !owner_mapping.execute
+            && !owner_mapping.content_sealed
+            && owner_mapping.guard_low_size == 0
+            && owner_mapping.guard_high_size == 0
+    }
+
+    fn exact_entropy_secret_bulk_provider(
+        provider_blueprint: BootRootBlueprint,
+        route: crate::endpoint::EndpointRoute,
+    ) -> bool {
+        provider_blueprint.root_index == C3_RNG_DRIVER_ROOT_INDEX
+            && provider_blueprint.role.raw() == C3_ROOT_ROLE_IDS[C3_RNG_DRIVER_ROOT_INDEX as usize]
+            && route.publication.interface_id == ENTROPY_SOURCE_INTERFACE_ID
+            && route.publication.interface_revision == ENTROPY_SOURCE_INTERFACE_REVISION
+            && route.publication.operation_set_id == ENTROPY_SOURCE_OPERATION_SET_ID
+    }
+
+    pub(crate) fn derive_bulk_provider_mapping_for_binding<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+    >(
+        &self,
+        lifecycle: &StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        owner_blueprint: BootRootBlueprint,
+        owner_mapping: crate::lifecycle::MappingRecord,
+        sealed: MemoryControlBulkProfileBinding,
+        provider_blueprint: BootRootBlueprint,
+        provider_start: StartFact,
+        route: crate::endpoint::EndpointRoute,
+        provider_reservation: shared::kernel_abi::VirtualLayoutReservationId,
+        provider_gva: u64,
+        mode: PageShareMode,
+    ) -> Result<crate::lifecycle::MappingRecord, KernelStatus> {
+        if Self::exact_entropy_secret_bulk_owner(owner_blueprint, owner_mapping, sealed) {
+            if mode != PageShareMode::WriteTransferred
+                || !Self::exact_entropy_secret_bulk_provider(provider_blueprint, route)
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+            lifecycle.derive_transferred_system_secret_provider_mapping(
+                provider_start,
+                owner_mapping,
+                provider_reservation,
+                provider_gva,
+            )
+        } else {
+            lifecycle.derive_bulk_provider_mapping(
+                provider_start,
+                owner_mapping,
+                provider_reservation,
+                provider_gva,
+                mode,
+            )
+        }
+    }
+
     /// Host-testable MemoryControl v3 layout mechanism used by the production trap composite. The
     /// caller must supply the Active ledger generation and current Live StartFact from the same
     /// outer runtime gate; this method then rebinds both to the exact active type-20 object before
@@ -1499,7 +1604,7 @@ impl MemoryControlAuthority {
             return Err(KernelStatus::OperationDenied);
         }
         let provider_start = lifecycle.start_fact(route.provider)?;
-        let (_provider_blueprint, provider_receipt) =
+        let (provider_blueprint, provider_receipt) =
             ledger.active_started_root_runtime_facts(provider_start)?;
         if provider_receipt.address_space() != provider_start.address_space {
             return Err(KernelStatus::StalePermit);
@@ -1535,9 +1640,14 @@ impl MemoryControlAuthority {
             MachineBulkBufferMode::ReadBorrowed => PageShareMode::ReadBorrowed,
             MachineBulkBufferMode::WriteTransferred => PageShareMode::WriteTransferred,
         };
-        let provider_mapping = lifecycle.derive_bulk_provider_mapping(
-            provider_start,
+        let provider_mapping = self.derive_bulk_provider_mapping_for_binding(
+            lifecycle,
+            owner_blueprint,
             owner_mapping,
+            sealed,
+            provider_blueprint,
+            provider_start,
+            route,
             decoded.provider_reservation(),
             decoded.provider_gva(),
             mode,
@@ -1931,6 +2041,14 @@ impl MemoryControlAuthority {
         }
     }
 
+    /// The only terminal observation R1 may remove.  Retired is reachable solely after the
+    /// namespace's maximum generation, so the exact historical object remains unambiguous even
+    /// though the slot intentionally retains no live binding.
+    pub(crate) fn is_retired_exact(&self, object: ObjectRef) -> bool {
+        matches!(self.slot, MemoryControlSlot::Retired)
+            && matches_object(object, RawHandle::GENERATION_MASK as u32)
+    }
+
     fn current_revocation_for(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
         let object_generation = match self.slot {
             MemoryControlSlot::Minted {
@@ -1957,6 +2075,32 @@ impl MemoryControlAuthority {
             MEMORY_CONTROL_REVOCATION_AUTHORITY,
             u64::from(object_generation),
         ))
+    }
+
+    pub(crate) fn preflight_unpublished_return(
+        &self,
+        object: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        let object_generation = match self.slot {
+            MemoryControlSlot::Minted {
+                object_generation, ..
+            }
+            | MemoryControlSlot::Prepared {
+                object_generation, ..
+            } => object_generation,
+            MemoryControlSlot::Active { .. }
+            | MemoryControlSlot::Revoking { .. }
+            | MemoryControlSlot::Vacant { .. }
+            | MemoryControlSlot::Retired => return Err(KernelStatus::WrongState),
+        };
+        if !matches_object(object, object_generation) {
+            return Err(if object.kind == HandleType::MemoryControl {
+                KernelStatus::StaleHandle
+            } else {
+                KernelStatus::WrongHandleType
+            });
+        }
+        Ok(())
     }
 
     fn release_exact(&mut self, object: ObjectRef) {
@@ -2352,17 +2496,18 @@ fn digest_is_zero(digest: &[u8; 32]) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        capability::HandleTable,
+        capability::{HandleTable, ObjectAccess},
         lifecycle::{
-            testutil, AssemblyRevision, BoundExecutionContext, InitialGrantDigest,
-            LaunchOperationId, NoopPublication, PackageInstanceId, WorkspaceId,
+            testutil, AssemblyRevision, BootRootLaunchSpec, BootStartPublicationEffects,
+            BoundExecutionContext, InitialGrantDigest, InitialPagerMode, LaunchOperationId,
+            MappingId, NoopPublication, PackageInstanceId, WorkspaceId,
         },
         objects::ObjectAuthority,
     };
     use security::{GrantBounds, GrantCeiling};
     use shared::device_gateway::DmaDirection;
     use shared::kernel_abi::{
-        AbsoluteDeadline, CapInvokeControl, DmaWindowProfileKey,
+        AbsoluteDeadline, CapInvokeControl, DmaWindowProfileKey, ExecutionClass,
         MemoryControlDeviceLayoutObservation, MemoryControlDeviceLayoutPhase,
         MemoryControlProcessIdentity, MemoryControlPublishPinnedDmaWindowRequest,
         VirtualLayoutReservationId, MEMORY_CONTROL_KNOWN_RIGHTS, MEMORY_CONTROL_PAGE_BYTES,
@@ -2372,6 +2517,32 @@ mod tests {
     const ROOT_INDEX: u32 = 1;
     type Life = StartCommitAuthority<2, 2, 2, 4, 2, 2, NoopPublication, 34>;
     type Objects = ObjectAuthority<8, 64, 1, 1>;
+
+    struct NoObjects;
+
+    impl ObjectAccess for NoObjects {
+        fn current_revocation(&self, _object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+            Ok(RevocationStamp::new(1, 0))
+        }
+
+        fn buffer_len(&self, _object: ObjectRef) -> Result<usize, KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+
+        fn read_buffer_exact(
+            &self,
+            _object: ObjectRef,
+            _output: &mut [u8],
+        ) -> Result<(), KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+
+        fn retain(&mut self, _object: ObjectRef) -> Result<(), KernelStatus> {
+            Ok(())
+        }
+
+        fn release(&mut self, _object: ObjectRef) {}
+    }
 
     fn boot_identity() -> (
         BootGenerationId,
@@ -2489,6 +2660,93 @@ mod tests {
         .unwrap()
     }
 
+    fn entropy_bulk_profile_binding(endpoint_generation: u32) -> MemoryControlBulkProfileBinding {
+        let owner = ObjectRef::new(HandleType::Process, 6, 1).unwrap();
+        let provider = ObjectRef::new(HandleType::Process, 7, 1).unwrap();
+        let owner_space = AddressSpaceId::new(6, 1).unwrap();
+        let provider_space = AddressSpaceId::new(7, 1).unwrap();
+        let profile = MachineBulkBufferWindowProfile {
+            profile_key: ENTROPY_SOURCE_BULK_PROFILE_KEY,
+            owner_mapping_index: 1,
+            endpoint_client_slot: ENTROPY_SOURCE_CLIENT_SLOT,
+            page_count: ENTROPY_SOURCE_BULK_PAGE_COUNT,
+            mode: ENTROPY_SOURCE_BULK_MODE,
+            buffer_operation_budget: ENTROPY_SOURCE_BULK_OPERATION_BUDGET,
+            buffer_deadline_window_ticks: ENTROPY_SOURCE_BATCH_DEADLINE_TICKS,
+        };
+        let policy_set_digest =
+            bulk_buffer_window_policy_projection_digest(&[Some(profile)], 1).unwrap();
+        MemoryControlBulkProfileBinding::from_materializer(
+            BootMemoryImportBulkWindowRecord {
+                owner_root_index: C3_ENTROPY_ROOT_INDEX,
+                provider_root_index: C3_RNG_DRIVER_ROOT_INDEX,
+                profile_key: ENTROPY_SOURCE_BULK_PROFILE_KEY.raw(),
+                owner_mapping_index: profile.owner_mapping_index,
+                endpoint_client_slot: profile.endpoint_client_slot,
+                page_count: profile.page_count,
+                mode: profile.mode as u8,
+                buffer_operation_budget: profile.buffer_operation_budget,
+                buffer_deadline_window_ticks: profile.buffer_deadline_window_ticks,
+                owner_mapping_id: 9,
+                owner_object: BootMemoryImportIdentity {
+                    slot: 11,
+                    generation: 1,
+                },
+                provider_address_space: BootMemoryImportIdentity {
+                    slot: provider_space.slot,
+                    generation: provider_space.generation,
+                },
+                provider_layout_generation: 1,
+                provider_layout_window_start: 0x4000_0000,
+                provider_layout_window_end: 0x5000_0000,
+                policy_set_digest,
+            },
+            owner,
+            owner_space,
+            ObjectRef::new(HandleType::Endpoint, 2, endpoint_generation).unwrap(),
+            provider,
+            provider_space,
+        )
+        .unwrap()
+    }
+
+    fn blueprint(
+        root_index: u32,
+        role: u64,
+        dependency_mask: u16,
+        bulk_digest: [u8; 32],
+    ) -> BootRootBlueprint {
+        BootRootBlueprint {
+            root_index,
+            role: RootRoleId::new(role).unwrap(),
+            dependency_mask,
+            root_image_plan_digest: [1; 32],
+            execution_context_digest: [2; 32],
+            initial_handle_plan_digest: [3; 32],
+            root_image_bytes_digest: [4; 32],
+            package_revision_digest: [5; 32],
+            ready_contract_digest: [6; 32],
+            entry_contract: shared::startup_abi::EntryContractId::new([7; 16]).unwrap(),
+            launch_timeout_ticks: 1,
+            layout_window_start: 0x4000_0000,
+            layout_window_end: 0x5000_0000,
+            max_stack_random_padding: 0,
+            mapping_count: 1,
+            startup_abi_revision: 1,
+            startup_mapping_index: 0,
+            startup_data_offset: 0,
+            startup_data_bytes: 1,
+            initial_handle_count: 1,
+            immutable_image_pages: 0,
+            private_image_pages: 0,
+            zeroed_private_pages: 1,
+            driver_dma_window_count: 0,
+            driver_dma_window_policy_digest: [0; 32],
+            bulk_buffer_window_count: 1,
+            bulk_buffer_window_policy_digest: bulk_digest,
+        }
+    }
+
     fn dma_profile_binding(
         owner_root_index: u32,
         profile_key: u64,
@@ -2543,6 +2801,70 @@ mod tests {
         let process =
             testutil::resolve_ref(&source, prepared.process, HandleType::Process).unwrap();
         lifecycle.start_fact(process).unwrap()
+    }
+
+    fn start_boot_live_target(
+        lifecycle: &mut Life,
+        generation: BootGenerationId,
+        role: RootRoleId,
+        launch: LaunchOperationId,
+    ) -> StartFact {
+        let mut layout = testutil::fixture_boot_layout(launch, AssemblyRevision::new(71).unwrap());
+        layout.seal.pager = InitialPagerMode::BootWired { generation, role };
+        let space = lifecycle.address_space_begin().unwrap();
+        let capacity = lifecycle
+            .reserve_boot_root_launch_capacity(space, generation, role, 0)
+            .unwrap();
+        for record in layout.mappings.iter().flatten().copied() {
+            lifecycle.address_space_map(space, record).unwrap();
+        }
+        lifecycle.address_space_seal(space, layout.seal).unwrap();
+        let plan = lifecycle
+            .prepare_boot_root_launch_draft(
+                &capacity,
+                BootRootLaunchSpec {
+                    context: BoundExecutionContext {
+                        subject: ExecutionSubject::BootRoot { generation, role },
+                        workspace: crate::lifecycle::WorkspaceGeneration {
+                            workspace: WorkspaceId::new(20).unwrap(),
+                            generation: 1,
+                        },
+                        package_instance: PackageInstanceId::new(u64::from(role.raw())).unwrap(),
+                        process: capacity.process(),
+                    },
+                    launch,
+                    assembly: AssemblyRevision::new(71).unwrap(),
+                    abi_revision: shared::kernel_abi::KERNEL_ABI_REVISION,
+                    execution_class: ExecutionClass::NativeRv64Integer,
+                    deadline: AbsoluteDeadline::new(150, 3),
+                    entry: MappingId::new(testutil::FIXTURE_ENTRY).unwrap(),
+                    entry_offset: testutil::FIXTURE_ENTRY_OFFSET,
+                    stack: MappingId::new(testutil::FIXTURE_STACK).unwrap(),
+                    initial_sp_offset: testutil::FIXTURE_SP_OFFSET,
+                    tls: Some(MappingId::new(testutil::FIXTURE_TLS).unwrap()),
+                    tls_offset: 0,
+                    initial_handle_count: 0,
+                },
+            )
+            .unwrap();
+        let draft = lifecycle.commit_boot_root_launch_draft(capacity, plan);
+        let commit = lifecycle
+            .preflight_boot_start_commit(
+                &draft,
+                None,
+                lifecycle.handles(draft.process()).unwrap().snapshot_id(),
+                &NoObjects,
+                Deadline::new(50, 3),
+            )
+            .unwrap();
+        lifecycle.commit_boot_start_with(
+            commit,
+            BootStartPublicationEffects {
+                provides_ipc: false,
+                requires_device_reclaim: false,
+            },
+            |_, _| {},
+        )
     }
 
     fn issue_descriptor<const N: usize>(
@@ -2640,6 +2962,10 @@ mod tests {
             .unwrap();
         let active = authority.commit_activate(plan);
         assert_eq!(authority.phase(), MemoryControlPhase::Active);
+        assert_eq!(
+            authority.preflight_unpublished_return(object),
+            Err(KernelStatus::WrongState)
+        );
         assert_eq!(active.object(), object);
         assert_eq!(active.generation(), BootGenerationId::new(7).unwrap());
         assert_eq!(active.root_index(), ROOT_INDEX);
@@ -2891,6 +3217,193 @@ mod tests {
     }
 
     #[test]
+    fn entropy_secret_bulk_gate_requires_exact_root_provider_and_route() {
+        let mut lifecycle = Life::new(NoopPublication::new());
+        let mut objects = Objects::new();
+        let _owner_start = start_live_target(&mut lifecycle, &mut objects);
+        let provider_start = start_boot_live_target(
+            &mut lifecycle,
+            BootGenerationId::new(91).unwrap(),
+            RootRoleId::new(C3_ROOT_ROLE_IDS[C3_RNG_DRIVER_ROOT_INDEX as usize]).unwrap(),
+            LaunchOperationId::new(502).unwrap(),
+        );
+        let fixture_layout = crate::lifecycle::testutil::fixture_layout(
+            LaunchOperationId::new(70).unwrap(),
+            AssemblyRevision::new(71).unwrap(),
+        );
+        let owner_layout = fixture_layout;
+        let provider_layout = crate::lifecycle::testutil::fixture_boot_layout(
+            LaunchOperationId::new(502).unwrap(),
+            AssemblyRevision::new(71).unwrap(),
+        );
+        let mut owner_mapping = owner_layout.mappings[2].unwrap();
+        owner_mapping.binding.kind = crate::lifecycle::MappingObjectKind::Anonymous;
+        owner_mapping.binding.security_class =
+            shared::memory_security::MemorySecurityClass::SystemSecret;
+        owner_mapping.size = crate::vm::PAGE_SIZE;
+        owner_mapping.read = true;
+        owner_mapping.write = true;
+        owner_mapping.execute = false;
+        owner_mapping.content_sealed = false;
+        owner_mapping.guard_low_size = 0;
+        owner_mapping.guard_high_size = 0;
+        owner_mapping.population = crate::lifecycle::MappingPopulation::FullyMapped;
+
+        let provider_base = provider_layout.seal.layout_window_start;
+        let reservation = VirtualLayoutReservationId::new(0, 1).unwrap();
+        let sealed = entropy_bulk_profile_binding(3);
+        let owner_blueprint = blueprint(
+            C3_ENTROPY_ROOT_INDEX,
+            C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize],
+            1u16 << C3_RNG_DRIVER_ROOT_INDEX,
+            sealed.policy_set_digest(),
+        );
+        let provider_blueprint = blueprint(
+            C3_RNG_DRIVER_ROOT_INDEX,
+            C3_ROOT_ROLE_IDS[C3_RNG_DRIVER_ROOT_INDEX as usize],
+            0,
+            [0; 32],
+        );
+        let route = crate::endpoint::EndpointRoute {
+            provider: provider_start.process,
+            endpoint_epoch: 5,
+            publication: crate::endpoint::EndpointPublication {
+                package_instance_id: [provider_start.context.package_instance.raw(), 0],
+                workspace_id: [provider_start.context.workspace.workspace.raw(), 0],
+                interface_id: ENTROPY_SOURCE_INTERFACE_ID,
+                interface_revision: ENTROPY_SOURCE_INTERFACE_REVISION,
+                operation_set_id: ENTROPY_SOURCE_OPERATION_SET_ID,
+                invocation_policy_id: 9,
+            },
+            policy_set_digest: crate::invocation::PolicySetDigest::from_authority([8; 32]),
+        };
+        let authority = MemoryControlAuthority::new();
+        let derived = authority
+            .derive_bulk_provider_mapping_for_binding(
+                &lifecycle,
+                owner_blueprint,
+                owner_mapping,
+                sealed,
+                provider_blueprint,
+                provider_start,
+                route,
+                reservation,
+                provider_base,
+                PageShareMode::WriteTransferred,
+            )
+            .unwrap();
+        assert_eq!(
+            derived.binding.security_class,
+            shared::memory_security::MemorySecurityClass::SystemSecret
+        );
+        assert_eq!(derived.base, provider_base);
+        assert_eq!(derived.size, crate::vm::PAGE_SIZE);
+        assert!(derived.write);
+
+        let mut wrong_dependency = owner_blueprint;
+        wrong_dependency.dependency_mask = 0;
+        assert_eq!(
+            authority.derive_bulk_provider_mapping_for_binding(
+                &lifecycle,
+                wrong_dependency,
+                owner_mapping,
+                sealed,
+                provider_blueprint,
+                provider_start,
+                route,
+                reservation,
+                provider_base,
+                PageShareMode::WriteTransferred,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut wrong_owner_role = owner_blueprint;
+        wrong_owner_role.role =
+            RootRoleId::new(C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize] + 1).unwrap();
+        assert_eq!(
+            authority.derive_bulk_provider_mapping_for_binding(
+                &lifecycle,
+                wrong_owner_role,
+                owner_mapping,
+                sealed,
+                provider_blueprint,
+                provider_start,
+                route,
+                reservation,
+                provider_base,
+                PageShareMode::WriteTransferred,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut wrong_provider = provider_blueprint;
+        wrong_provider.root_index = C3_RNG_DRIVER_ROOT_INDEX - 1;
+        assert_eq!(
+            authority.derive_bulk_provider_mapping_for_binding(
+                &lifecycle,
+                owner_blueprint,
+                owner_mapping,
+                sealed,
+                wrong_provider,
+                provider_start,
+                route,
+                reservation,
+                provider_base,
+                PageShareMode::WriteTransferred,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        let mut wrong_route = route;
+        wrong_route.publication.interface_id = [0x4242, 0];
+        assert_eq!(
+            authority.derive_bulk_provider_mapping_for_binding(
+                &lifecycle,
+                owner_blueprint,
+                owner_mapping,
+                sealed,
+                provider_blueprint,
+                provider_start,
+                wrong_route,
+                reservation,
+                provider_base,
+                PageShareMode::WriteTransferred,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        let mut wrong_operation_set = route;
+        wrong_operation_set.publication.operation_set_id += 1;
+        assert_eq!(
+            authority.derive_bulk_provider_mapping_for_binding(
+                &lifecycle,
+                owner_blueprint,
+                owner_mapping,
+                sealed,
+                provider_blueprint,
+                provider_start,
+                wrong_operation_set,
+                reservation,
+                provider_base,
+                PageShareMode::WriteTransferred,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            authority.derive_bulk_provider_mapping_for_binding(
+                &lifecycle,
+                owner_blueprint,
+                owner_mapping,
+                sealed,
+                provider_blueprint,
+                provider_start,
+                route,
+                reservation,
+                provider_base,
+                PageShareMode::ReadBorrowed,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    #[test]
     fn active_dispatch_projects_observes_cancels_and_acknowledges_exact_reservation() {
         let mut lifecycle = Life::new(NoopPublication::new());
         let mut objects = Objects::new();
@@ -2926,6 +3439,25 @@ mod tests {
             length: MEMORY_CONTROL_PAGE_BYTES,
             writable: true,
         };
+        let observe = MemoryControlDeviceLayoutRequest::Observe {
+            address_space,
+            reservation,
+        };
+        let observe_descriptor = issue_descriptor(&mut objects, &mut table, observe);
+        assert_eq!(
+            control
+                .dispatch_device_layout_for_test(
+                    BootGenerationId::new(7).unwrap(),
+                    &mut lifecycle,
+                    mm_start,
+                    &table,
+                    &objects,
+                    invoke_request(control_handle, observe_descriptor, observe.operation()),
+                    Deadline::new(50, 3),
+                )
+                .words,
+            [KernelStatus::StalePermit as u64, 0, 0, 0]
+        );
         let project_descriptor = issue_descriptor(&mut objects, &mut table, project);
         let projected = control.dispatch_device_layout_for_test(
             BootGenerationId::new(7).unwrap(),
@@ -2970,12 +3502,6 @@ mod tests {
                 .observe_device_layout_reservation(target.address_space, over_budget_reservation,),
             Err(KernelStatus::StalePermit)
         );
-
-        let observe = MemoryControlDeviceLayoutRequest::Observe {
-            address_space,
-            reservation,
-        };
-        let observe_descriptor = issue_descriptor(&mut objects, &mut table, observe);
         let observed = control.dispatch_device_layout_for_test(
             BootGenerationId::new(7).unwrap(),
             &mut lifecycle,
@@ -3370,5 +3896,29 @@ mod tests {
             )
             .unwrap();
         assert_eq!(next.generation, object.generation + 1);
+    }
+
+    #[test]
+    fn retired_observation_requires_the_exact_maximum_generation_object() {
+        let mut authority = MemoryControlAuthority::new();
+        authority.slot = MemoryControlSlot::Retired;
+        let exact = ObjectRef::new(
+            HandleType::MemoryControl,
+            MEMORY_CONTROL_SLOT,
+            RawHandle::GENERATION_MASK as u32,
+        )
+        .unwrap();
+        assert!(authority.is_retired_exact(exact));
+        assert!(!authority.is_retired_exact(
+            ObjectRef::new(HandleType::MemoryControl, MEMORY_CONTROL_SLOT, 1).unwrap()
+        ));
+        assert!(!authority.is_retired_exact(
+            ObjectRef::new(
+                HandleType::MemoryControl,
+                MEMORY_CONTROL_SLOT + 1,
+                RawHandle::GENERATION_MASK as u32,
+            )
+            .unwrap()
+        ));
     }
 }

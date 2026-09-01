@@ -2,6 +2,16 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[derive(Debug)]
+pub(crate) enum AtomicPublishError {
+    Io(io::Error),
+    OutputAlreadyExists,
+    PublishIndeterminate {
+        publish_error: io::Error,
+        rollback_error: io::Error,
+    },
+}
+
 pub(crate) struct AtomicNewFile {
     file: File,
     temporary_path: PathBuf,
@@ -36,24 +46,52 @@ impl AtomicNewFile {
         &mut self.file
     }
 
-    pub(crate) fn publish(mut self) -> io::Result<()> {
-        self.file.sync_all()?;
-        fs::hard_link(&self.temporary_path, &self.output_path)?;
-        if let Some(parent) = self
-            .output_path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-        {
-            if let Err(error) = File::open(parent).and_then(|directory| directory.sync_all()) {
-                let _ = fs::remove_file(&self.output_path);
-                let _ = File::open(parent).and_then(|directory| directory.sync_all());
-                return Err(error);
+    pub(crate) fn publish(mut self) -> Result<(), AtomicPublishError> {
+        self.file.sync_all().map_err(AtomicPublishError::Io)?;
+        match fs::hard_link(&self.temporary_path, &self.output_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(AtomicPublishError::OutputAlreadyExists)
             }
+            Err(error) => return Err(AtomicPublishError::Io(error)),
         }
+
+        let parent = parent_directory(&self.output_path);
+        if let Err(publish_error) = sync_directory(parent) {
+            let rollback_error = match fs::remove_file(&self.output_path) {
+                Ok(()) => sync_directory(parent).err(),
+                Err(unlink_error) => {
+                    // A failed unlink leaves publication uncertain even if the compensating
+                    // directory sync happens to succeed. Still attempt that sync so a successful
+                    // unlink cannot remain unflushed merely because the first operation failed.
+                    let _ = sync_directory(parent);
+                    Some(unlink_error)
+                }
+            };
+            return match rollback_error {
+                None => Err(AtomicPublishError::Io(publish_error)),
+                Some(rollback_error) => Err(AtomicPublishError::PublishIndeterminate {
+                    publish_error,
+                    rollback_error,
+                }),
+            };
+        }
+
         self.published = true;
         let _ = fs::remove_file(&self.temporary_path);
         Ok(())
     }
+}
+
+fn parent_directory(output_path: &Path) -> &Path {
+    output_path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn sync_directory(path: &Path) -> io::Result<()> {
+    File::open(path).and_then(|directory| directory.sync_all())
 }
 
 impl Drop for AtomicNewFile {
@@ -61,5 +99,19 @@ impl Drop for AtomicNewFile {
         if !self.published {
             let _ = fs::remove_file(&self.temporary_path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_output_uses_current_directory_for_directory_sync() {
+        assert_eq!(parent_directory(Path::new("scriptos.raw")), Path::new("."));
+        assert_eq!(
+            parent_directory(Path::new("out/scriptos.raw")),
+            Path::new("out")
+        );
     }
 }

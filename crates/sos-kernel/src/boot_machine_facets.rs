@@ -229,6 +229,38 @@ impl BootMachineFacetAuthority {
         ))
     }
 
+    pub(crate) fn preflight_unpublished_return(
+        &self,
+        object: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        let slot = self
+            .slots
+            .get(object.slot as usize)
+            .ok_or(KernelStatus::StaleHandle)?;
+        let (object_generation, expected_type) = match *slot {
+            BootMachineFacetSlot::Prepared {
+                object_generation,
+                kind: BootMachineFacetKind::HiveBaseGateway { .. },
+                ..
+            } => (object_generation, HandleType::HiveBaseGateway),
+            BootMachineFacetSlot::Prepared {
+                object_generation,
+                kind: BootMachineFacetKind::BootMonotonicClock,
+                ..
+            } => (object_generation, HandleType::Clock),
+            BootMachineFacetSlot::Active { .. }
+            | BootMachineFacetSlot::Vacant { .. }
+            | BootMachineFacetSlot::Retired => return Err(KernelStatus::WrongState),
+        };
+        if object.kind != expected_type {
+            return Err(KernelStatus::WrongHandleType);
+        }
+        if object.generation != object_generation {
+            return Err(KernelStatus::StaleHandle);
+        }
+        Ok(())
+    }
+
     /// Root StartCommit 的 effect-free activation half. The table identity is the exact
     /// BootStaged snapshot already bound into the root materialization receipt; it is never
     /// reconstructed from a post-publication RawHandle table.
@@ -706,6 +738,10 @@ mod tests {
             )
             .unwrap();
         authority.commit_activate(activation, start_fact(exact, 1));
+        assert_eq!(
+            authority.preflight_unpublished_return(clock),
+            Err(KernelStatus::WrongState)
+        );
         assert_eq!(
             authority.read_boot_monotonic_snapshot(
                 clock,

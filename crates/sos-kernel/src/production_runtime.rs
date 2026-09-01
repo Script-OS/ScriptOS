@@ -18,28 +18,165 @@ use shared::{
     boot_bundle::MAX_BOOT_ROOTS,
     boot_root::MAX_BOOT_ENDPOINT_QUEUE_UNITS,
     kernel_abi::{
-        CapInvokeRequest, TrapResultWords, MAX_WAIT_SPECS, PROCESS_CONTROL_BUFFER_MAX_BYTES,
+        CapInvokeRequest, HandleType, KernelStatus, TrapResultWords, MAX_WAIT_SPECS,
+        PROCESS_CONTROL_BUFFER_MAX_BYTES,
     },
 };
 
-use crate::lifecycle::MAX_LAYOUT_MAPPINGS;
+#[cfg(target_arch = "riscv64")]
+use crate::boot_generation::BootRootPolicy;
+use crate::lifecycle::{MAX_BULK_BUFFER_MAPPING_PAGES, MAX_LAYOUT_MAPPINGS};
+
 use crate::{
-    boot_generation_ledger::{BootGenerationLedger, BOOT_GENERATION_POLICY_SETS},
-    capability::MAX_HANDLES_PER_PROCESS,
+    boot_generation_ledger::{
+        BootGenerationHealth, BootGenerationLedger, BootGenerationLedgerError,
+        BootGenerationLedgerError::UnknownRootProcess, BootGenerationMaterialization,
+        BootGenerationPhase, BootGenerationWaitCommit, PreparedBootRootReadyWait,
+        BOOT_GENERATION_POLICY_SETS,
+    },
+    boot_materializer::{BootMaterializerError, BootPublishedRollbackOutcome},
+    boot_start::{
+        commit_prevalidated_ordinary_boot_root_d90, prepare_ordinary_boot_root_exit_d90,
+        prepare_ordinary_boot_root_ready_failed_d90, revalidate_ordinary_boot_root_d90,
+        terminate_boot_mm, terminate_boot_root, terminate_boot_root_ready_failed,
+        BootPmTerminationError, BootRootExitError, BootRootStartError, PreparedBootRootD90,
+    },
+    capability::{HandleTable, ObjectRef, MAX_HANDLES_PER_PROCESS},
     device_gateway::{
-        DeviceGenerationOwnerSlot, ProductionDeviceGatewayTransport, ProductionDmaControlPage,
+        preflight_device_interrupt_publication, DeviceGenerationOwnerSlot,
+        ProductionDeviceGatewayTransport, ProductionDmaControlPage,
     },
     endpoint::{EndpointArena, EndpointAuthority, PublicationPermitArena},
     fault::FaultDispatchAuthority,
     invocation::InvocationArena,
+    ipc_core::IpcAuthority,
     lifecycle::{
+        AddressSpaceClosureKind, BootGenerationId, CompletionRecord, ExecutionSubject,
+        ExitOperationId, FormalFirstVuExecution, PermitIssuer, PreparedAddressSpaceSwitch,
         ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority, StartFact,
+        TerminationActor, TerminationCause, TerminationFact,
     },
     objects::ObjectAuthority,
-    reply::ReplyArena,
+    reply::{ReplyArena, REPLY_USE},
     vm,
-    wait::WaitCore,
+    wait::{WaitCore, WakeBatch},
     MemoryControlAuthority, ProductionBootGenerationState, ProductionResidentPageState,
+};
+
+#[cfg(target_arch = "riscv64")]
+use crate::boot_generation_ledger::BootRootStartPlan;
+#[cfg(target_arch = "riscv64")]
+use crate::buffer::{snapshot_control_buffer, ControlBufferSnapshotSource};
+#[cfg(any(test, target_arch = "riscv64"))]
+use crate::endpoint::ENDPOINT_INVOKE;
+#[cfg(target_arch = "riscv64")]
+use crate::lifecycle::CurrentUserAccess;
+#[cfg(target_arch = "riscv64")]
+use crate::lifecycle::CurrentUserRangePermit;
+
+#[cfg(target_arch = "riscv64")]
+use crate::{
+    boot_memory_handoff::BootMemoryHandoffPhase,
+    dispatch_production_boot_root_ready,
+    endpoint::{ENDPOINT_RECEIVE, ENDPOINT_WAIT_RECEIVE},
+    lifecycle::FORMAL_EXIT_OPERATION,
+    memory_control::MemoryControlPhase,
+};
+#[cfg(any(test, target_arch = "riscv64"))]
+use security::RevocationStamp;
+#[cfg(any(test, target_arch = "riscv64"))]
+use shared::kernel_abi::{InvokeMode, RawHandle};
+#[cfg(any(test, target_arch = "riscv64"))]
+use shared::kernel_abi::{
+    DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA,
+    DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE, DEVICE_OPERATION_MAP_MMIO,
+    DEVICE_OPERATION_UNMAP_MMIO,
+};
+
+#[cfg(target_arch = "riscv64")]
+use shared::kernel_abi::{
+    ENDPOINT_REQUEST_AVAILABLE, META_OPERATION_CLOSE, PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+    START_PERMIT_OPERATION_COMMIT, START_PERMIT_READY_MASK,
+};
+
+#[cfg(any(test, target_arch = "riscv64"))]
+use shared::memory_service::{
+    MmDeviceLayoutSpec, MmSystemMemoryRequestId,
+    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+    MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+};
+
+#[cfg(any(test, target_arch = "riscv64"))]
+use shared::memory_service::{
+    MM_SYSTEM_MEMORY_INTERFACE_ID, MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+    MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+};
+
+#[cfg(target_arch = "riscv64")]
+use crate::ipc_core::{
+    invocation_request_from_cap, minted_revocation, InvocationPeerTable, InvokeStartRequest,
+    InvokeStartResult,
+};
+
+#[cfg(any(test, target_arch = "riscv64"))]
+use crate::{
+    capability::{
+        map_grant_use_error, read_invocation_descriptor, Capability, HandleTableSnapshotId,
+        ObjectAccess, TransferRequest, BUFFER_BIND_DMA, BUFFER_READ, BUFFER_READ_WRITE,
+    },
+    device::{
+        DeviceBinding, DeviceClass, DeviceInterruptDelivery, PreparedDeviceInterruptPublication,
+        DEVICE_CONTROL,
+    },
+    endpoint::EndpointRoute,
+    fault::ResidentPageSource,
+    invocation::{
+        BulkTerminalDisposition, CallContext, InvocationAuditBinding, InvocationAuthority,
+        InvocationReplyBinding, InvocationRequest, INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL,
+        INVOCATION_WAIT,
+    },
+    ipc_core::{
+        InterfacePolicyAccess, InvocationCallKind, PreparedBoundedReceive,
+        PreparedBoundedReceiveOutcome, PreparedInvocationClose, PreparedInvokeStart,
+        PreparedReplyAttempt, PreparedTakeResult, ReplyCommit, ReplyRequest,
+    },
+    lifecycle::{AddressSpaceId, CallerIdentityAccess, MappingRecord, PageShareMode, SealedCaller},
+    wait::{
+        prepare_wait_control, ThreadKey, WaitCommit, WaitId, WaitObjectAccess, WaitSourceId,
+        WaitStart,
+    },
+};
+
+#[cfg(any(test, target_arch = "riscv64"))]
+use crate::boot_generation_ledger::BootRootMaterializationReceipt;
+
+#[cfg(any(test, target_arch = "riscv64"))]
+use crate::boot_materializer::BootMaterializerRollbackReceipt;
+
+#[cfg(any(test, target_arch = "riscv64"))]
+use security::GrantBounds;
+#[cfg(any(test, target_arch = "riscv64"))]
+use security::Rights;
+
+#[cfg(any(test, target_arch = "riscv64"))]
+use shared::kernel_abi::{
+    pack_wait_observation, AbsoluteDeadline, InvocationResultEnvelope, ReceivedCallerIdentity,
+    ReceivedInvocationEnvelope, ReceivedIssuerKind, ReceivedSubjectKind, TransferMode,
+    VirtualLayoutReservationId, WaitArguments, WaitControlRequest, WaitOperation,
+    DEVICE_READY_INTERRUPT_PENDING, DEVICE_READY_MASK, DEVICE_READY_TERMINAL,
+    ENDPOINT_OPERATION_RECEIVE, INVOCATION_RESULT_ENVELOPE_HEADER_BYTES,
+    INVOCATION_RESULT_ENVELOPE_MAX_BYTES, RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES,
+    RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES, REPLY_OPERATION_COMMIT,
+};
+
+#[cfg(test)]
+use crate::boot_private_handoff::BootPrivateBindExchange;
+#[cfg(target_arch = "riscv64")]
+use crate::boot_private_handoff::ProductionBootPrivateBindExchange;
+#[cfg(target_arch = "riscv64")]
+use shared::boot_private_handoff::{
+    BOOT_PRIVATE_SOURCE_WINDOW_BASE, BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES,
 };
 
 /// Current C3 production build profile.
@@ -77,6 +214,17 @@ pub type ProductionReplies = ReplyArena<PRODUCTION_REPLIES>;
 pub type ProductionPublicationPermits = PublicationPermitArena<PRODUCTION_PUBLICATION_PERMITS>;
 pub(crate) type ProductionDeviceGenerationOwner =
     DeviceGenerationOwnerSlot<ProductionDeviceGatewayTransport, ProductionDmaControlPage>;
+#[cfg(any(test, target_arch = "riscv64"))]
+type ProductionIpcAuthority<'a> = IpcAuthority<
+    'a,
+    PRODUCTION_ENDPOINTS,
+    PRODUCTION_ENDPOINT_QUEUE_UNITS,
+    PRODUCTION_INVOCATIONS,
+    PRODUCTION_REPLIES,
+    PRODUCTION_THREAD_SLOTS,
+    PRODUCTION_WAIT_SOURCES,
+    PRODUCTION_WAIT_REGISTRATIONS,
+>;
 pub type ProductionLifeAuthority<PUB> = StartCommitAuthority<
     PRODUCTION_PROCESS_SLOTS,
     PRODUCTION_THREAD_SLOTS,
@@ -89,6 +237,2361 @@ pub type ProductionLifeAuthority<PUB> = StartCommitAuthority<
 >;
 pub type ProductionFaultAuthority =
     FaultDispatchAuthority<PRODUCTION_THREAD_SLOTS, PRODUCTION_PROCESS_SLOTS, MAX_LAYOUT_MAPPINGS>;
+pub(crate) type ProductionPreparedBootRootD90 =
+    PreparedBootRootD90<PRODUCTION_THREAD_SLOTS, PRODUCTION_ENDPOINTS, PRODUCTION_THREAD_SLOTS>;
+
+#[cfg(target_arch = "riscv64")]
+struct FormalBootPermitWaitObjects<'a, PUB>
+where
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+{
+    lifecycle: &'a ProductionLifeAuthority<PUB>,
+    ledger: &'a BootGenerationLedger,
+    owner: ObjectRef,
+}
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) struct FormalControlSnapshotSource<'a> {
+    permit: Option<CurrentUserRangePermit<'a>>,
+}
+
+#[cfg(target_arch = "riscv64")]
+impl ControlBufferSnapshotSource for FormalControlSnapshotSource<'_> {
+    fn copy_control_snapshot(
+        &mut self,
+        fact: StartFact,
+        local_va: u64,
+        output: &mut [u8],
+    ) -> Result<(), KernelStatus> {
+        let permit = self.permit.take().ok_or(KernelStatus::OperationDenied)?;
+        if permit.process() != fact.process
+            || permit.thread() != fact.thread
+            || permit.lifecycle_epoch() != fact.lifecycle_epoch
+            || permit.address_space() != fact.address_space
+            || permit.local_va() != local_va
+            || permit.bytes() != output.len()
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        crate::uaccess::copy_from_current_user(permit, output)
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+impl<PUB> ObjectAccess for FormalBootPermitWaitObjects<'_, PUB>
+where
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+{
+    fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+        self.lifecycle
+            .boot_lifecycle_current_revocation(self.owner, object)
+    }
+
+    fn buffer_len(&self, _object: ObjectRef) -> Result<usize, KernelStatus> {
+        Err(KernelStatus::WrongHandleType)
+    }
+
+    fn read_buffer_exact(
+        &self,
+        _object: ObjectRef,
+        _output: &mut [u8],
+    ) -> Result<(), KernelStatus> {
+        Err(KernelStatus::WrongHandleType)
+    }
+
+    fn retain(&mut self, _object: ObjectRef) -> Result<(), KernelStatus> {
+        Err(KernelStatus::OperationDenied)
+    }
+
+    fn release(&mut self, _object: ObjectRef) {
+        unreachable!("formal boot WaitOne never transfers an object reference")
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+impl<PUB> WaitObjectAccess for FormalBootPermitWaitObjects<'_, PUB>
+where
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+{
+    fn resolve_wait_source(
+        &self,
+        object: ObjectRef,
+        granted_rights: Rights,
+        interests: u32,
+    ) -> Result<crate::wait::WaitSourceId, KernelStatus> {
+        if granted_rights != Rights::NONE {
+            return Err(KernelStatus::OperationDenied);
+        }
+        self.ledger
+            .resolve_start_permit_wait_source(object, interests)
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) struct PreparedFormalBootWaitSwitch {
+    address_space: Option<PreparedAddressSpaceSwitch>,
+    current_thread: ThreadKey,
+    request: WaitControlRequest,
+    now: Deadline,
+    target_start: Option<StartFact>,
+}
+
+/// Read-only runtime half of the MM-Ready handoff.  It derives the waiting PM only from the
+/// generation receipt and lifecycle fact, then reserves the exact MM -> PM VM transition.  The
+/// publication layer owns the corresponding `WaitId`; no process/thread table scan is involved.
+#[cfg(target_arch = "riscv64")]
+pub(crate) struct PreparedFormalMmReadyTarget {
+    pub(crate) pm_start: StartFact,
+    pub(crate) address_space: PreparedAddressSpaceSwitch,
+}
+
+/// Short-lived lifecycle/VM half of one formal scheduler Yield.  Publication supplies only the
+/// exact target selected by its own bounded Ready scan; this token re-derives both root facts and
+/// the AddressSpace switch from the active generation before any publication mutation.
+#[cfg(target_arch = "riscv64")]
+pub(crate) struct PreparedFormalActiveYield {
+    address_space: PreparedAddressSpaceSwitch,
+    source_satp: usize,
+    target_satp: usize,
+}
+
+#[cfg(target_arch = "riscv64")]
+impl PreparedFormalActiveYield {
+    pub(crate) const fn source_satp(&self) -> usize {
+        self.source_satp
+    }
+
+    pub(crate) const fn target_satp(&self) -> usize {
+        self.target_satp
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+impl PreparedFormalMmReadyTarget {
+    pub(crate) const fn target_satp(&self) -> usize {
+        match self.address_space.target_satp() {
+            Some(satp) => satp,
+            None => panic!("MM Ready always transfers to PM's AddressSpace"),
+        }
+    }
+}
+
+/// Sole formal proof that the receipt-selected PM is Waiting on the precise still-unready block
+/// permit source.  It is created only by the read-only preflight below and consumed by the MM
+/// first-Ready wrapper; it is not a scheduler entity or a generic dispatcher argument.
+#[cfg(target_arch = "riscv64")]
+pub(crate) struct PreparedFormalMmReadyWake {
+    pm_start: StartFact,
+    pm_wait: WaitId,
+    source: WaitSourceId,
+}
+
+#[cfg(target_arch = "riscv64")]
+impl PreparedFormalMmReadyWake {
+    pub(crate) const fn pm_wait(&self) -> WaitId {
+        self.pm_wait
+    }
+
+    pub(crate) const fn pm_start(&self) -> StartFact {
+        self.pm_start
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+impl PreparedFormalBootWaitSwitch {
+    pub(crate) const fn target_start(&self) -> Option<StartFact> {
+        self.target_start
+    }
+
+    pub(crate) fn target_satp(&self) -> usize {
+        match self.address_space.as_ref() {
+            Some(switch) => switch.target_satp().unwrap_or(0),
+            None => 0,
+        }
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) enum FormalBootWaitCommit {
+    Immediate(TrapResultWords),
+    Waiting {
+        wait: WaitId,
+        address_space: Option<PreparedAddressSpaceSwitch>,
+        target_start: Option<StartFact>,
+    },
+}
+
+/// Read-only identity and VM half of the MM's sole resumable WaitOne.  This is a short-lived
+/// move-only token; the pending wait itself remains owned by WaitCore and the formal Thread's
+/// exact `WaitId` publication.
+#[cfg(target_arch = "riscv64")]
+pub(crate) struct PreparedFormalMmWait {
+    pub(crate) address_space: Option<PreparedAddressSpaceSwitch>,
+    pub(crate) current_thread: ThreadKey,
+    pub(crate) request: WaitControlRequest,
+    pub(crate) now: Deadline,
+    pub(crate) deadline: Deadline,
+    target_start: Option<StartFact>,
+}
+
+#[cfg(target_arch = "riscv64")]
+impl PreparedFormalMmWait {
+    pub(crate) const fn target_start(&self) -> Option<StartFact> {
+        self.target_start
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) enum FormalMmWaitCommit {
+    Immediate(TrapResultWords),
+    Waiting {
+        wait: WaitId,
+        address_space: Option<PreparedAddressSpaceSwitch>,
+        deadline: Deadline,
+        target_start: Option<StartFact>,
+    },
+}
+
+/// Narrow ordinary-root WaitOne proof for the caller-owned MM Invocation admitted by the current
+/// root->SystemMemory contract. Every fallible provenance fact is copied out of the live
+/// lifecycle/IPC graph before WaitCore is allowed to publish Registering. Commit mechanically
+/// revalidates this exact snapshot and only then consumes it through the ordinary wait path.
+#[cfg(any(test, target_arch = "riscv64"))]
+pub(crate) struct PreparedFormalOrdinaryInvocationWait {
+    address_space: Option<PreparedAddressSpaceSwitch>,
+    current_thread: ThreadKey,
+    request: WaitControlRequest,
+    now: Deadline,
+    target_start: Option<StartFact>,
+    current_process: ObjectRef,
+    current_execution_thread: ObjectRef,
+    current_address_space_satp: usize,
+    current_frame: usize,
+    current_kernel_stack_top: usize,
+    generation: BootGenerationId,
+    caller_start: StartFact,
+    caller_root_index: u32,
+    caller_identity: SealedCaller,
+    current_table_snapshot: HandleTableSnapshotId,
+    waited_handle: RawHandle,
+    waited_capability: Capability,
+    waited_invocation: ObjectRef,
+    reply: InvocationReplyBinding,
+    context: CallContext,
+    audit: InvocationAuditBinding,
+    immutable_request: InvocationRequest,
+    expects_reply: bool,
+    bulk_terminal_disposition: BulkTerminalDisposition,
+    provider_start: StartFact,
+    provider_identity: SealedCaller,
+    provider_table_snapshot: HandleTableSnapshotId,
+    canonical_mm_endpoint: ObjectRef,
+    route: EndpointRoute,
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+impl PreparedFormalOrdinaryInvocationWait {
+    pub(crate) const fn target_start(&self) -> Option<StartFact> {
+        self.target_start
+    }
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+pub(crate) enum FormalOrdinaryWaitCommit {
+    Immediate(TrapResultWords),
+    Waiting {
+        wait: WaitId,
+        address_space: Option<PreparedAddressSpaceSwitch>,
+        target_start: Option<StartFact>,
+    },
+}
+
+/// Narrow ordinary driver-root WaitOne proof for the root's canonical Device. The token remains
+/// distinct from Invocation wait provenance: it snapshots the live Device binding and interrupt
+/// source directly, then commit revalidates every fact before WaitCore may publish Registering.
+#[cfg(any(test, target_arch = "riscv64"))]
+pub(crate) struct PreparedFormalOrdinaryDeviceWait {
+    address_space: Option<PreparedAddressSpaceSwitch>,
+    current_thread: ThreadKey,
+    request: WaitControlRequest,
+    now: Deadline,
+    target_start: Option<StartFact>,
+    current_process: ObjectRef,
+    current_execution_thread: ObjectRef,
+    current_address_space_satp: usize,
+    current_frame: usize,
+    current_kernel_stack_top: usize,
+    generation: BootGenerationId,
+    caller_start: StartFact,
+    caller_receipt: BootRootMaterializationReceipt,
+    caller_root_index: u32,
+    caller_identity: SealedCaller,
+    current_table_snapshot: HandleTableSnapshotId,
+    waited_handle: RawHandle,
+    waited_capability: Capability,
+    waited_device: ObjectRef,
+    waited_revocation: RevocationStamp,
+    binding: DeviceBinding,
+    wait_source: WaitSourceId,
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+impl PreparedFormalOrdinaryDeviceWait {
+    pub(crate) const fn target_start(&self) -> Option<StartFact> {
+        self.target_start
+    }
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+#[derive(Clone, Copy)]
+struct PreparedFormalOrdinaryInvocationObservation {
+    current_process: ObjectRef,
+    current_execution_thread: ObjectRef,
+    current_address_space_satp: usize,
+    current_frame: usize,
+    current_kernel_stack_top: usize,
+    generation: BootGenerationId,
+    caller_start: StartFact,
+    caller_root_index: u32,
+    current_table_snapshot: HandleTableSnapshotId,
+    waited_handle: RawHandle,
+    waited_capability: Capability,
+    waited_invocation: ObjectRef,
+    reply: InvocationReplyBinding,
+    context: CallContext,
+    audit: InvocationAuditBinding,
+    immutable_request: InvocationRequest,
+    expects_reply: bool,
+    bulk_terminal_disposition: BulkTerminalDisposition,
+    canonical_mm_endpoint: ObjectRef,
+    route: EndpointRoute,
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+impl PreparedFormalOrdinaryInvocationObservation {
+    fn validate_current_table(
+        &self,
+        execution: &FormalFirstVuExecution,
+        table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
+    ) -> Result<(), KernelStatus> {
+        if execution.process() != self.current_process
+            || execution.thread() != self.current_execution_thread
+            || execution.address_space_satp() != self.current_address_space_satp
+            || execution.frame() != self.current_frame
+            || execution.kernel_stack_top() != self.current_kernel_stack_top
+            || table.snapshot_id() != self.current_table_snapshot
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+}
+
+#[must_use = "a prepared ordinary TakeResult must be committed or explicitly aborted"]
+#[cfg(any(test, target_arch = "riscv64"))]
+pub(crate) struct PreparedFormalOrdinaryInvocationTakeResult {
+    observation: PreparedFormalOrdinaryInvocationObservation,
+    prepared: PreparedTakeResult,
+    now: Deadline,
+    local_va: u64,
+    encoded_len: usize,
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+impl PreparedFormalOrdinaryInvocationTakeResult {
+    pub(crate) const fn local_va(&self) -> u64 {
+        self.local_va
+    }
+
+    pub(crate) const fn encoded_len(&self) -> usize {
+        self.encoded_len
+    }
+
+    pub(crate) fn encoded(&self) -> &[u8] {
+        self.prepared.encoded()
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) fn validate_write_permit(
+        &self,
+        execution: &FormalFirstVuExecution,
+        permit: &CurrentUserRangePermit<'_>,
+    ) -> Result<(), KernelStatus> {
+        if execution.process() != self.observation.current_process
+            || execution.thread() != self.observation.current_execution_thread
+            || execution.address_space_satp() != self.observation.current_address_space_satp
+            || execution.frame() != self.observation.current_frame
+            || execution.kernel_stack_top() != self.observation.current_kernel_stack_top
+            || permit.process() != self.observation.current_process
+            || permit.thread() != self.observation.current_execution_thread
+            || permit.lifecycle_epoch() != self.observation.caller_start.lifecycle_epoch
+            || permit.address_space() != self.observation.caller_start.address_space
+            || permit.address_space_satp() != self.observation.current_address_space_satp
+            || permit.local_va() != self.local_va
+            || permit.bytes() != self.encoded_len
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+}
+
+#[must_use = "a prepared ordinary Invocation close must be committed or explicitly aborted"]
+#[cfg(any(test, target_arch = "riscv64"))]
+pub(crate) struct PreparedFormalOrdinaryInvocationClose {
+    observation: PreparedFormalOrdinaryInvocationObservation,
+    prepared: PreparedInvocationClose,
+}
+
+#[must_use = "a prepared active-MM receive must be committed or explicitly aborted"]
+#[cfg(any(test, target_arch = "riscv64"))]
+pub(crate) struct PreparedFormalActiveMmReceive {
+    current_process: ObjectRef,
+    current_execution_thread: ObjectRef,
+    current_address_space: crate::lifecycle::AddressSpaceId,
+    current_address_space_satp: usize,
+    current_lifecycle_epoch: crate::lifecycle::LifecycleEpoch,
+    current_frame: usize,
+    current_kernel_stack_top: usize,
+    generation: crate::lifecycle::BootGenerationId,
+    current_table_snapshot: HandleTableSnapshotId,
+    canonical_mm_endpoint: ObjectRef,
+    route: EndpointRoute,
+    endpoint_handle: RawHandle,
+    reply_revocation: RevocationStamp,
+    now: Deadline,
+    local_va: u64,
+    encoded_len: usize,
+    prepared: PreparedBoundedReceive<4, 5, PRODUCTION_THREAD_SLOTS>,
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+impl PreparedFormalActiveMmReceive {
+    pub(crate) const fn local_va(&self) -> u64 {
+        self.local_va
+    }
+
+    pub(crate) const fn encoded_len(&self) -> usize {
+        self.encoded_len
+    }
+
+    pub(crate) fn encoded_envelope(&self) -> Option<&[u8]> {
+        self.prepared.encoded_envelope()
+    }
+
+    pub(crate) fn outcome(&self) -> PreparedBoundedReceiveOutcome {
+        self.prepared.outcome()
+    }
+
+    pub(crate) const fn wait_preview(
+        &self,
+    ) -> &crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 5> {
+        self.prepared.wait_preview()
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) fn validate_write_permit(
+        &self,
+        execution: &FormalFirstVuExecution,
+        permit: &CurrentUserRangePermit<'_>,
+    ) -> Result<(), KernelStatus> {
+        if execution.process() != self.current_process
+            || execution.thread() != self.current_execution_thread
+            || permit.address_space() != self.current_address_space
+            || execution.address_space_satp() != self.current_address_space_satp
+            || execution.frame() != self.current_frame
+            || execution.kernel_stack_top() != self.current_kernel_stack_top
+            || permit.process() != self.current_process
+            || permit.thread() != self.current_execution_thread
+            || permit.lifecycle_epoch() != self.current_lifecycle_epoch
+            || permit.address_space_satp() != self.current_address_space_satp
+            || permit.local_va() != self.local_va
+            || permit.bytes() != self.encoded_len
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+}
+
+#[must_use = "a prepared active-MM reply must be committed or explicitly aborted"]
+#[cfg(any(test, target_arch = "riscv64"))]
+pub(crate) struct PreparedFormalActiveMmReply {
+    current_process: ObjectRef,
+    current_execution_thread: ObjectRef,
+    current_address_space_satp: usize,
+    current_frame: usize,
+    current_kernel_stack_top: usize,
+    generation: crate::lifecycle::BootGenerationId,
+    current_table_snapshot: HandleTableSnapshotId,
+    caller_table_snapshot: HandleTableSnapshotId,
+    caller_process: ObjectRef,
+    reply_handle: RawHandle,
+    operation: shared::kernel_abi::OperationId,
+    delegated_result: Option<FormalMmDelegatedResultProof>,
+    prepared: PreparedReplyAttempt<PRODUCTION_THREAD_SLOTS>,
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+impl PreparedFormalActiveMmReply {
+    pub(crate) const fn terminal_won(&self) -> bool {
+        self.prepared.terminal_won()
+    }
+
+    pub(crate) fn terminal_wait_preview(
+        &self,
+    ) -> Option<&crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 1>> {
+        self.prepared.terminal_wait_preview()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(any(test, target_arch = "riscv64"))]
+struct FormalActiveMmReplyRequest {
+    provider_status: shared::memory_service::MmSystemMemoryProviderStatus,
+    inline: [u64; 2],
+    descriptor: RawHandle,
+    attachment_count: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(any(test, target_arch = "riscv64"))]
+struct FormalMmBulkResultProof {
+    source_handle: RawHandle,
+    source_object: ObjectRef,
+    source_capability: Capability,
+    binding: crate::buffer::BulkBufferBinding,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(any(test, target_arch = "riscv64"))]
+struct FormalMmPinnedDmaResultProof {
+    source_handle: RawHandle,
+    source_object: ObjectRef,
+    source_capability: Capability,
+    receipt: crate::device::PinnedDmaBufferReceipt,
+    caller_mapping: MappingRecord,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(any(test, target_arch = "riscv64"))]
+enum FormalMmDelegatedResultProof {
+    Bulk(FormalMmBulkResultProof),
+    PinnedDma(FormalMmPinnedDmaResultProof),
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+impl FormalMmDelegatedResultProof {
+    const fn source_handle(self) -> RawHandle {
+        match self {
+            Self::Bulk(proof) => proof.source_handle,
+            Self::PinnedDma(proof) => proof.source_handle,
+        }
+    }
+
+    const fn source_object(self) -> ObjectRef {
+        match self {
+            Self::Bulk(proof) => proof.source_object,
+            Self::PinnedDma(proof) => proof.source_object,
+        }
+    }
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+struct FormalMmReplyExactResultObjects<'a, O> {
+    inner: &'a mut O,
+    exact_source: ObjectRef,
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+impl<O: ObjectAccess> ObjectAccess for FormalMmReplyExactResultObjects<'_, O> {
+    fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+        self.inner.current_revocation(object)
+    }
+
+    fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
+        self.inner.buffer_len(object)
+    }
+
+    fn read_buffer_exact(&self, object: ObjectRef, output: &mut [u8]) -> Result<(), KernelStatus> {
+        self.inner.read_buffer_exact(object, output)
+    }
+
+    fn preflight_generic_ipc_transfer(&self, object: ObjectRef) -> Result<(), KernelStatus> {
+        if object.kind != HandleType::Buffer {
+            return self.inner.preflight_generic_ipc_transfer(object);
+        }
+        if object == self.exact_source {
+            Ok(())
+        } else {
+            Err(KernelStatus::UnsupportedOperation)
+        }
+    }
+
+    fn ipc_bulk_buffer_for_invocation(
+        &self,
+        invocation: ObjectRef,
+    ) -> Result<Option<ObjectRef>, KernelStatus> {
+        self.inner.ipc_bulk_buffer_for_invocation(invocation)
+    }
+
+    fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
+        self.inner.retain(object)
+    }
+
+    fn release(&mut self, object: ObjectRef) {
+        self.inner.release(object);
+    }
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn canonical_mm_provider_wait_rights() -> Rights {
+    Rights::from_bits(
+        crate::endpoint::ENDPOINT_RECEIVE.bits() | crate::endpoint::ENDPOINT_WAIT_RECEIVE.bits(),
+    )
+}
+
+/// Kernel-owned caller/provider identity snapshot for the only formal ordinary-root Start path.
+/// It is populated exclusively from two Live lifecycle records before either HandleTable becomes
+/// mutable and cannot be constructed from request payload.
+#[derive(Clone, Copy)]
+#[cfg(any(test, target_arch = "riscv64"))]
+pub(crate) struct FormalOrdinaryMmInvokeIdentities {
+    caller: SealedCaller,
+    provider: SealedCaller,
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+impl CallerIdentityAccess for FormalOrdinaryMmInvokeIdentities {
+    fn sealed_caller(&self, process: ObjectRef) -> Result<SealedCaller, KernelStatus> {
+        if process == self.caller.process {
+            Ok(self.caller)
+        } else if process == self.provider.process {
+            Ok(self.provider)
+        } else {
+            Err(KernelStatus::StalePermit)
+        }
+    }
+}
+
+/// Invisible Start transaction whose caller/provider lifecycle facts were fixed before the
+/// distinct mutable HandleTables were projected. The formal dispatcher must either abort it after
+/// future-wake preflight failure or consume it through the matching commit method.
+#[must_use = "a prepared formal InvokeStart must be committed or explicitly aborted"]
+#[cfg(any(test, target_arch = "riscv64"))]
+pub(crate) struct PreparedFormalOrdinaryMmInvokeStart {
+    prepared: PreparedInvokeStart<PRODUCTION_THREAD_SLOTS>,
+    caller_start: StartFact,
+    provider_start: StartFact,
+    identities: FormalOrdinaryMmInvokeIdentities,
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+impl PreparedFormalOrdinaryMmInvokeStart {
+    pub(crate) const fn wait_preview(
+        &self,
+    ) -> &crate::wait::PreparedReadinessBatch<PRODUCTION_THREAD_SLOTS, 1> {
+        self.prepared.wait_preview()
+    }
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn formal_active_driver_root_handles(root_index: u32) -> Option<(RawHandle, RawHandle)> {
+    Some(match root_index {
+        shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => (
+            shared::system_boot::block_driver_process_self_handle(),
+            shared::system_boot::block_driver_device_handle(),
+        ),
+        shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX => (
+            shared::system_boot::rng_driver_process_self_handle(),
+            shared::system_boot::rng_driver_device_handle(),
+        ),
+        _ => return None,
+    })
+}
+
+/// Authority-free shape/root admission for the first ordinary SYSTEM-root IPC operation. Root
+/// identity comes from the active BootGeneration receipt in production; this helper only maps that
+/// already-trusted index to its canonical local client handle and validates the register request.
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_ordinary_mm_invoke_start_request(
+    root_index: u32,
+    request: CapInvokeRequest,
+) -> Result<RawHandle, KernelStatus> {
+    let expected_target = formal_ordinary_root_memory_endpoint_handle(root_index)
+        .ok_or(KernelStatus::OperationDenied)?;
+    if request.target != expected_target {
+        return Err(KernelStatus::OperationDenied);
+    }
+    if !formal_ordinary_root_allows_memory_operation(root_index, request.control.operation())
+        || request.control.mode() != InvokeMode::Start
+    {
+        return Err(KernelStatus::UnsupportedOperation);
+    }
+    if request.control.inline_count() != 2
+        || request.control.attachment_count() != 0
+        || request.descriptor != RawHandle::INVALID
+        || request.deadline.clock_epoch == 0
+        || !request.deadline.is_well_formed()
+        || !formal_ordinary_mm_inline_words_are_canonical(
+            root_index,
+            request.control.operation(),
+            request.inline_words,
+        )
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok(expected_target)
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn formal_ordinary_root_memory_endpoint_handle(root_index: u32) -> Option<RawHandle> {
+    Some(match root_index {
+        shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => {
+            shared::system_boot::block_driver_memory_endpoint_handle()
+        }
+        shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX => {
+            shared::system_boot::rng_driver_memory_endpoint_handle()
+        }
+        shared::system_boot::C3_RAW_STORE_ROOT_INDEX => {
+            shared::system_boot::raw_store_memory_endpoint_handle()
+        }
+        shared::system_boot::C3_ENTROPY_ROOT_INDEX => {
+            shared::system_boot::entropy_memory_client_handle()
+        }
+        _ => return None,
+    })
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn formal_ordinary_root_allows_memory_operation(
+    root_index: u32,
+    operation: shared::kernel_abi::OperationId,
+) -> bool {
+    match root_index {
+        shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
+        | shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX => matches!(
+            operation,
+            MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
+                | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+        ),
+        shared::system_boot::C3_RAW_STORE_ROOT_INDEX
+        | shared::system_boot::C3_ENTROPY_ROOT_INDEX => {
+            operation == MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+        }
+        _ => false,
+    }
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_driver_device_request(
+    root_index: u32,
+    request: CapInvokeRequest,
+) -> Result<RawHandle, KernelStatus> {
+    let (_, expected_device) =
+        formal_active_driver_root_handles(root_index).ok_or(KernelStatus::OperationDenied)?;
+    if request
+        .target
+        .decode()
+        .is_none_or(|parts| parts.kind != HandleType::Device)
+        || request.target != expected_device
+    {
+        return Err(KernelStatus::OperationDenied);
+    }
+    match request.control.operation() {
+        DEVICE_OPERATION_MAP_MMIO | DEVICE_OPERATION_BIND_DMA => {}
+        DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE => {
+            if root_index != shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT => {
+            if request.control.mode() != InvokeMode::Blocking
+                || request.control.inline_count() != 1
+                || request.control.attachment_count() != 0
+                || request.deadline != AbsoluteDeadline::new(0, 0)
+                || request.inline_words[0] == 0
+                || request.inline_words[1] != 0
+                || request.descriptor != RawHandle::INVALID
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+        }
+        DEVICE_OPERATION_UNMAP_MMIO => return Err(KernelStatus::UnsupportedOperation),
+        _ => return Err(KernelStatus::UnsupportedOperation),
+    }
+    Ok(expected_device)
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn formal_ordinary_mm_inline_words_are_canonical(
+    root_index: u32,
+    operation: shared::kernel_abi::OperationId,
+    inline_words: [u64; 2],
+) -> bool {
+    MmSystemMemoryRequestId::new(inline_words[0]).is_some()
+        && match operation {
+            MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT => {
+                MmDeviceLayoutSpec::from_word(inline_words[1]).is_some()
+            }
+            MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW => {
+                shared::kernel_abi::BulkBufferProfileKey::new(inline_words[1]).is_some()
+            }
+            MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW => {
+                shared::kernel_abi::DmaWindowProfileKey::new(inline_words[1])
+                    == formal_ordinary_driver_dma_profile_key(root_index)
+            }
+            _ => false,
+        }
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn formal_ordinary_driver_dma_profile_key(
+    root_index: u32,
+) -> Option<shared::kernel_abi::DmaWindowProfileKey> {
+    match root_index {
+        shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => {
+            Some(shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY)
+        }
+        shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX => {
+            Some(shared::system_boot::RNG_DRIVER_DMA_PROFILE_KEY)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_ordinary_mm_invocation_request(
+    root_index: u32,
+    request: InvocationRequest,
+    expects_reply: bool,
+    bulk_terminal_disposition: BulkTerminalDisposition,
+) -> Result<(), KernelStatus> {
+    let _ = formal_ordinary_root_memory_endpoint_handle(root_index)
+        .ok_or(KernelStatus::OperationDenied)?;
+    if !expects_reply
+        || bulk_terminal_disposition != BulkTerminalDisposition::NoBulk
+        || !request.is_well_formed()
+        || request.expected_interface_revision != MM_SYSTEM_MEMORY_INTERFACE_REVISION
+        || !formal_ordinary_root_allows_memory_operation(root_index, request.operation)
+        || request.inline_count != 2
+        || request.descriptor_word_count != 0
+        || request.attachment_count != 0
+        || !formal_ordinary_mm_inline_words_are_canonical(
+            root_index,
+            request.operation,
+            request.inline,
+        )
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    Ok(())
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_ordinary_mm_received_request(
+    root_index: u32,
+    envelope: ReceivedInvocationEnvelope,
+) -> Result<(), KernelStatus> {
+    let _ = formal_ordinary_root_memory_endpoint_handle(root_index)
+        .ok_or(KernelStatus::OperationDenied)?;
+    if !formal_ordinary_root_allows_memory_operation(root_index, envelope.operation) {
+        return Err(KernelStatus::OperationDenied);
+    }
+    if !formal_ordinary_mm_inline_words_are_canonical(
+        root_index,
+        envelope.operation,
+        envelope.inline_words,
+    ) {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok(())
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_ordinary_invocation_wait_request(
+    root_index: u32,
+    request: WaitControlRequest,
+) -> Result<RawHandle, KernelStatus> {
+    let _ = formal_ordinary_root_memory_endpoint_handle(root_index)
+        .ok_or(KernelStatus::OperationDenied)?;
+    let (target, interests, _expected) = match request.arguments {
+        WaitArguments::One {
+            target,
+            interests,
+            expected,
+        } if request.control.operation() == WaitOperation::WaitOne
+            && request.control.spec_count() == 0 =>
+        {
+            (target, interests, expected)
+        }
+        _ => return Err(KernelStatus::InvalidDescriptor),
+    };
+    if interests != INVOCATION_TERMINAL {
+        return Err(KernelStatus::OperationDenied);
+    }
+    if !request.deadline.is_well_formed() {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok(target)
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn formal_ordinary_device_class(root_index: u32) -> Option<DeviceClass> {
+    match root_index {
+        shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => Some(DeviceClass::Block),
+        shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX => Some(DeviceClass::Entropy),
+        _ => None,
+    }
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_ordinary_device_wait_request(
+    root_index: u32,
+    request: WaitControlRequest,
+) -> Result<(RawHandle, u32), KernelStatus> {
+    let (_, expected_device) =
+        formal_active_driver_root_handles(root_index).ok_or(KernelStatus::OperationDenied)?;
+    let (target, interests) = match request.arguments {
+        WaitArguments::One {
+            target, interests, ..
+        } if request.control.operation() == WaitOperation::WaitOne
+            && request.control.spec_count() == 0 =>
+        {
+            (target, interests)
+        }
+        _ => return Err(KernelStatus::InvalidDescriptor),
+    };
+    if target != expected_device {
+        return Err(KernelStatus::OperationDenied);
+    }
+    if interests == 0 || interests & !DEVICE_READY_MASK != 0 {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    if !request.deadline.is_well_formed() {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok((target, interests))
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_ordinary_device_binding(
+    root_index: u32,
+    caller_start: StartFact,
+    binding: DeviceBinding,
+) -> Result<(), KernelStatus> {
+    if formal_ordinary_device_class(root_index) != Some(binding.class)
+        || binding.driver != caller_start.process
+        || binding.driver_lifecycle_epoch != caller_start.lifecycle_epoch
+        || binding.workspace != caller_start.context.workspace.workspace
+        || binding.address_space != caller_start.address_space
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    Ok(())
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+pub(crate) fn validate_formal_ordinary_device_wait_deadline(
+    now: Deadline,
+    request: WaitControlRequest,
+) -> Result<Deadline, KernelStatus> {
+    if !request.deadline.is_well_formed() {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let deadline = Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
+    if deadline.clock_epoch != now.clock_epoch {
+        return Err(KernelStatus::ClockEpochMismatch);
+    }
+    if now.ticks >= deadline.ticks {
+        return Err(KernelStatus::DeadlineExceeded);
+    }
+    Ok(deadline)
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FormalOrdinaryDeviceWaitAuthority {
+    capability: Capability,
+    device: ObjectRef,
+    revocation: RevocationStamp,
+    binding: DeviceBinding,
+    source: WaitSourceId,
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn resolve_formal_ordinary_device_wait_authority<
+    const HANDLES: usize,
+    const BUFFERS: usize,
+    const BUFFER_BYTES: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
+>(
+    root_index: u32,
+    caller_start: StartFact,
+    table: &HandleTable<HANDLES>,
+    objects: &ObjectAuthority<BUFFERS, BUFFER_BYTES, DEVICES, DEVICE_ATTACHMENTS>,
+    waited_handle: RawHandle,
+    interests: u32,
+    deadline: Deadline,
+) -> Result<FormalOrdinaryDeviceWaitAuthority, KernelStatus> {
+    let (_, canonical_handle) =
+        formal_active_driver_root_handles(root_index).ok_or(KernelStatus::OperationDenied)?;
+    if waited_handle != canonical_handle {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let capability = *table.resolve(waited_handle, HandleType::Device, Rights::NONE)?;
+    let device = capability.object;
+    if table.unique_occupied_handle_for_object(device)? != Some((waited_handle, capability)) {
+        return Err(KernelStatus::StalePermit);
+    }
+    let revocation = objects.current_revocation(device)?;
+    capability
+        .grant
+        .permits(Rights::NONE, deadline, 0, revocation)
+        .map_err(map_grant_use_error)?;
+    let binding = objects.devices().binding(device)?;
+    validate_formal_ordinary_device_binding(root_index, caller_start, binding)?;
+    let source = objects.resolve_wait_source(device, capability.grant.bounds.rights, interests)?;
+    Ok(FormalOrdinaryDeviceWaitAuthority {
+        capability,
+        device,
+        revocation,
+        binding,
+        source,
+    })
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_ordinary_invocation_take_result_request(
+    root_index: u32,
+    request: CapInvokeRequest,
+) -> Result<(RawHandle, u64, usize), KernelStatus> {
+    let _ = formal_ordinary_root_memory_endpoint_handle(root_index)
+        .ok_or(KernelStatus::OperationDenied)?;
+    if request.control.operation() != shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT
+        || request.control.mode() != InvokeMode::Receive
+    {
+        return Err(KernelStatus::UnsupportedOperation);
+    }
+    if request.control.inline_count() != 2
+        || request.control.attachment_count() != 0
+        || request.descriptor != RawHandle::INVALID
+        || request.deadline != AbsoluteDeadline::new(0, 0)
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let local_va = request.inline_words[0];
+    let capacity =
+        usize::try_from(request.inline_words[1]).map_err(|_| KernelStatus::InvalidDescriptor)?;
+    if local_va == 0
+        || !(INVOCATION_RESULT_ENVELOPE_HEADER_BYTES..=INVOCATION_RESULT_ENVELOPE_MAX_BYTES)
+            .contains(&capacity)
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let capacity_u64 = u64::try_from(capacity).map_err(|_| KernelStatus::InvalidDescriptor)?;
+    if local_va.checked_add(capacity_u64).is_none() {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok((request.target, local_va, capacity))
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_ordinary_invocation_close_request(
+    root_index: u32,
+    request: CapInvokeRequest,
+) -> Result<RawHandle, KernelStatus> {
+    let _ = formal_ordinary_root_memory_endpoint_handle(root_index)
+        .ok_or(KernelStatus::OperationDenied)?;
+    if request.control.operation() != shared::kernel_abi::META_OPERATION_CLOSE {
+        return Err(KernelStatus::UnsupportedOperation);
+    }
+    if request.control.mode() != InvokeMode::Blocking
+        || request.control.inline_count() != 0
+        || request.control.attachment_count() != 0
+        || request.descriptor != RawHandle::INVALID
+        || request.deadline != AbsoluteDeadline::new(0, 0)
+        || request.inline_words != [0, 0]
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok(request.target)
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_active_mm_receive_request(
+    request: CapInvokeRequest,
+) -> Result<(u64, usize), KernelStatus> {
+    if request.target != shared::system_boot::mm_system_memory_endpoint_handle()
+        || request.control.operation() != ENDPOINT_OPERATION_RECEIVE
+        || request.control.mode() != InvokeMode::Receive
+    {
+        return Err(KernelStatus::UnsupportedOperation);
+    }
+    if request.control.inline_count() != 2
+        || request.control.attachment_count() != 0
+        || request.descriptor != RawHandle::INVALID
+        || request.deadline.ticks == 0
+        || request.deadline.clock_epoch == 0
+        || !request.deadline.is_well_formed()
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let local_va = request.inline_words[0];
+    let capacity =
+        usize::try_from(request.inline_words[1]).map_err(|_| KernelStatus::InvalidDescriptor)?;
+    if local_va == 0
+        || !(RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES..=RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES)
+            .contains(&capacity)
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    if local_va
+        .checked_add(u64::try_from(capacity).map_err(|_| KernelStatus::InvalidDescriptor)?)
+        .is_none()
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok((local_va, capacity))
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_active_mm_reply_request(
+    request: CapInvokeRequest,
+) -> Result<(RawHandle, FormalActiveMmReplyRequest), KernelStatus> {
+    if request.control.operation() != REPLY_OPERATION_COMMIT
+        || request.control.mode() != InvokeMode::Blocking
+    {
+        return Err(KernelStatus::UnsupportedOperation);
+    }
+    if request.control.inline_count() != 2
+        || request.control.attachment_count() > 1
+        || !request.deadline.is_well_formed()
+        || request.deadline.clock_epoch != 0
+        || ((request.control.attachment_count() == 0) != (request.descriptor == RawHandle::INVALID))
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let provider_status =
+        u32::try_from(request.deadline.ticks).map_err(|_| KernelStatus::InvalidDescriptor)?;
+    Ok((
+        request.target,
+        FormalActiveMmReplyRequest {
+            provider_status: shared::memory_service::MmSystemMemoryProviderStatus::from_raw(
+                provider_status,
+            )
+            .ok_or(KernelStatus::InvalidDescriptor)?,
+            inline: request.inline_words,
+            descriptor: request.descriptor,
+            attachment_count: request.control.attachment_count(),
+        },
+    ))
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn formal_received_caller_identity(
+    caller: SealedCaller,
+) -> Result<ReceivedCallerIdentity, KernelStatus> {
+    let (subject_kind, subject_primary, subject_role) = match caller.subject {
+        crate::lifecycle::ExecutionSubject::User(id) => (ReceivedSubjectKind::User, id.raw(), 0),
+        crate::lifecycle::ExecutionSubject::BootRoot { generation, role } => {
+            (ReceivedSubjectKind::BootRoot, generation.raw(), role.raw())
+        }
+    };
+    let (issuer_kind, issuer_revision) = match caller.issuer {
+        crate::lifecycle::PermitIssuer::Assembler { assembly } => {
+            (ReceivedIssuerKind::Assembler, assembly.raw())
+        }
+        crate::lifecycle::PermitIssuer::BootServiceSet { generation } => {
+            (ReceivedIssuerKind::BootServiceSet, generation.raw())
+        }
+    };
+    let identity = ReceivedCallerIdentity {
+        process_slot: caller.process.slot,
+        process_generation: caller.process.generation,
+        subject_kind,
+        issuer_kind,
+        workspace_generation: caller.workspace.generation,
+        subject_primary,
+        subject_role,
+        workspace_id: caller.workspace.workspace.raw(),
+        package_instance_id: caller.package_instance.raw(),
+        issuer_revision,
+    };
+    if identity.is_well_formed() {
+        Ok(identity)
+    } else {
+        Err(KernelStatus::InvalidDescriptor)
+    }
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn formal_decode_live_mm_request(
+    request: InvocationRequest,
+    caller: SealedCaller,
+    endpoint: ObjectRef,
+    endpoint_epoch: u64,
+) -> Result<shared::memory_service::MmSystemMemoryRequest, KernelStatus> {
+    let identity = formal_received_caller_identity(caller)?;
+    shared::memory_service::MmSystemMemoryRequest::decode(ReceivedInvocationEnvelope {
+        expects_reply: true,
+        delegated: false,
+        interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+        operation: request.operation,
+        inline_count: request.inline_count,
+        descriptor_word_count: request.descriptor_word_count,
+        attachment_count: request.attachment_count,
+        delegation_depth: 0,
+        deadline: AbsoluteDeadline::new(1, 1),
+        call_slot: 1,
+        call_generation: 1,
+        audit_trace_epoch: 1,
+        audit_trace_sequence: 1,
+        endpoint_slot: endpoint.slot,
+        endpoint_generation: endpoint.generation,
+        endpoint_epoch,
+        origin: identity,
+        current_sender: identity,
+        inline_words: request.inline,
+        descriptor_words: request.descriptor_words,
+        attachments: [RawHandle::INVALID; shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize],
+    })
+    .map_err(|_| KernelStatus::InvalidDescriptor)
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_active_mm_reply_shape(
+    operation: shared::kernel_abi::OperationId,
+    reply: FormalActiveMmReplyRequest,
+    attachment: Option<RawHandle>,
+) -> Result<(), KernelStatus> {
+    let mut envelope = InvocationResultEnvelope {
+        transport_status: KernelStatus::Success,
+        provider_status: reply.provider_status as u32,
+        delivery_status: KernelStatus::Success,
+        result_attachment_count: 0,
+        delivered_attachment_count: 0,
+        inline_words: reply.inline,
+        attachments: [RawHandle::INVALID; shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize],
+    };
+    if reply.provider_status != shared::memory_service::MmSystemMemoryProviderStatus::Success {
+        if reply.inline != [0, 0]
+            || reply.attachment_count != 0
+            || reply.descriptor != RawHandle::INVALID
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        return match shared::memory_service::MmSystemMemoryReply::decode(operation, envelope) {
+            Ok(shared::memory_service::MmSystemMemoryReply::Failed(_))
+                if matches!(
+                    operation,
+                    MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
+                        | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+                        | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+                ) =>
+            {
+                Ok(())
+            }
+            _ if matches!(
+                operation,
+                MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
+                    | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+                    | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+            ) =>
+            {
+                Err(KernelStatus::InvalidDescriptor)
+            }
+            _ => Err(KernelStatus::UnsupportedOperation),
+        };
+    }
+    match operation {
+        MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT => {
+            if reply.attachment_count != 0 || reply.descriptor != RawHandle::INVALID {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            match shared::memory_service::MmSystemMemoryReply::decode(operation, envelope) {
+                Ok(shared::memory_service::MmSystemMemoryReply::Reserved { .. }) => Ok(()),
+                _ => Err(KernelStatus::InvalidDescriptor),
+            }
+        }
+        MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+        | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW => {
+            let buffer = attachment.ok_or(KernelStatus::InvalidDescriptor)?;
+            if reply.attachment_count != 1 || reply.descriptor == RawHandle::INVALID {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            envelope.result_attachment_count = 1;
+            envelope.delivered_attachment_count = 1;
+            envelope.attachments[0] = buffer;
+            match (
+                operation,
+                shared::memory_service::MmSystemMemoryReply::decode(operation, envelope),
+            ) {
+                (
+                    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                    Ok(shared::memory_service::MmSystemMemoryReply::BulkBufferWindow { .. }),
+                )
+                | (
+                    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+                    Ok(shared::memory_service::MmSystemMemoryReply::PinnedDmaWindow { .. }),
+                ) => Ok(()),
+                _ => Err(KernelStatus::InvalidDescriptor),
+            }
+        }
+        _ => Err(KernelStatus::UnsupportedOperation),
+    }
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn formal_mm_bulk_result_required_rights(mode: PageShareMode) -> Rights {
+    match mode {
+        PageShareMode::ReadBorrowed => BUFFER_READ,
+        PageShareMode::WriteTransferred => BUFFER_READ_WRITE,
+        PageShareMode::Private => unreachable!("machine bulk profiles exclude private mappings"),
+    }
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_received_boot_root_identity(
+    identity: ReceivedCallerIdentity,
+    process: ObjectRef,
+    sealed: SealedCaller,
+    active_generation: crate::lifecycle::BootGenerationId,
+    root_index: u32,
+) -> Result<(), KernelStatus> {
+    if identity.process_slot != process.slot
+        || identity.process_generation != process.generation
+        || identity.subject_kind != ReceivedSubjectKind::BootRoot
+        || identity.issuer_kind != ReceivedIssuerKind::BootServiceSet
+        || identity.workspace_generation != sealed.workspace.generation
+        || identity.workspace_id != sealed.workspace.workspace.raw()
+        || identity.package_instance_id != sealed.package_instance.raw()
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    let (subject_generation, role) = match sealed.subject {
+        crate::lifecycle::ExecutionSubject::BootRoot { generation, role } => (generation, role),
+        crate::lifecycle::ExecutionSubject::User(_) => return Err(KernelStatus::OperationDenied),
+    };
+    let issuer_generation = match sealed.issuer {
+        crate::lifecycle::PermitIssuer::BootServiceSet { generation } => generation,
+        crate::lifecycle::PermitIssuer::Assembler { .. } => {
+            return Err(KernelStatus::OperationDenied)
+        }
+    };
+    if subject_generation != active_generation || issuer_generation != active_generation {
+        return Err(KernelStatus::StalePermit);
+    }
+    if identity.subject_primary != subject_generation.raw()
+        || identity.subject_role != role.raw()
+        || identity.issuer_revision != issuer_generation.raw()
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    if formal_ordinary_root_memory_endpoint_handle(root_index).is_none() {
+        return Err(KernelStatus::OperationDenied);
+    }
+    Ok(())
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_active_mm_endpoint_route(
+    route: EndpointRoute,
+    provider: ObjectRef,
+    provider_identity: SealedCaller,
+) -> Result<(), KernelStatus> {
+    if route.provider != provider {
+        return Err(KernelStatus::StalePermit);
+    }
+    if route.publication.interface_id != MM_SYSTEM_MEMORY_INTERFACE_ID
+        || route.publication.interface_revision != MM_SYSTEM_MEMORY_INTERFACE_REVISION
+        || route.publication.operation_set_id != MM_SYSTEM_MEMORY_OPERATION_SET_ID
+        || route.publication.package_instance_id != [provider_identity.package_instance.raw(), 0]
+        || route.publication.workspace_id != [provider_identity.workspace.workspace.raw(), 0]
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    Ok(())
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_mm_bulk_result_proof<PUB>(
+    runtime: &mut ProductionRuntimeAuthority<PUB>,
+    current_process: ObjectRef,
+    generation: crate::lifecycle::BootGenerationId,
+    canonical_mm_endpoint: ObjectRef,
+    mm_route: EndpointRoute,
+    caller_process: ObjectRef,
+    caller_start: StartFact,
+    caller_identity: SealedCaller,
+    caller_root_index: u32,
+    invocation: ObjectRef,
+    request: InvocationRequest,
+    now: Deadline,
+) -> Result<FormalMmBulkResultProof, KernelStatus>
+where
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+{
+    if formal_ordinary_root_memory_endpoint_handle(caller_root_index).is_none()
+        || !formal_ordinary_root_allows_memory_operation(
+            caller_root_index,
+            MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+        )
+    {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let decoded = formal_decode_live_mm_request(
+        request,
+        caller_identity,
+        canonical_mm_endpoint,
+        mm_route.endpoint_epoch,
+    )?;
+    let (request_id, profile_key) = match decoded {
+        shared::memory_service::MmSystemMemoryRequest::AcquireBulkBufferWindow {
+            request,
+            profile_key,
+        } => (request.raw(), profile_key),
+        _ => return Err(KernelStatus::UnsupportedOperation),
+    };
+    let ledger = &runtime.boot_generation;
+    let (caller_blueprint, caller_receipt) =
+        ledger.active_pre_ready_root_runtime_facts(caller_start)?;
+    if caller_receipt.generation() != generation
+        || caller_receipt.root_index() != caller_root_index
+        || caller_blueprint.root_index != caller_root_index
+        || caller_blueprint.role != caller_receipt.role()
+        || caller_receipt.process() != caller_start.process
+        || caller_receipt.thread() != caller_start.thread
+        || caller_receipt.address_space() != caller_start.address_space
+        || caller_receipt.expected_context() != caller_start.context
+        || caller_receipt.prepared_lifecycle_epoch() != caller_start.lifecycle_epoch
+        || caller_receipt.launch_operation() != caller_start.launch
+        || caller_receipt.final_layout_digest() != caller_start.initial_layout_seal_digest
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+
+    let current_start = runtime.lifecycle.start_fact(current_process)?;
+    let current_table = runtime.lifecycle.process_handle_table(current_process)?;
+    let memory_control = current_table
+        .resolve(
+            shared::system_boot::mm_memory_control_handle(),
+            HandleType::MemoryControl,
+            Rights::from_bits(shared::kernel_abi::MEMORY_CONTROL_RIGHT_PUBLISH_BULK_BUFFER_WINDOW),
+        )?
+        .object;
+    let active = runtime
+        .memory_control
+        .active_fact(memory_control, current_start)?;
+    ledger.validate_active_memory_control(active)?;
+    let sealed =
+        runtime
+            .memory_control
+            .bulk_profile_binding(active, caller_root_index, profile_key)?;
+    if sealed.policy_set_digest() != caller_blueprint.bulk_buffer_window_policy_digest() {
+        return Err(KernelStatus::StalePermit);
+    }
+    let profile = sealed.profile();
+    let page_count =
+        usize::try_from(profile.page_count).map_err(|_| KernelStatus::InvalidDescriptor)?;
+    if page_count == 0 || page_count > MAX_BULK_BUFFER_MAPPING_PAGES {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+
+    let owner_table = runtime.lifecycle.handles(caller_process)?;
+    let endpoint_capability = owner_table.occupied_capability_at_slot(
+        profile.endpoint_client_slot,
+        HandleType::Endpoint,
+        ENDPOINT_INVOKE,
+    )?;
+    if endpoint_capability.object != sealed.endpoint() {
+        return Err(KernelStatus::StalePermit);
+    }
+    endpoint_capability
+        .grant
+        .permits(
+            ENDPOINT_INVOKE,
+            now,
+            0,
+            runtime
+                .endpoints
+                .current_revocation(endpoint_capability.object)?,
+        )
+        .map_err(map_grant_use_error)?;
+    let downstream_route = EndpointAuthority::new(&mut runtime.endpoints, &mut runtime.waits)
+        .route(endpoint_capability.object)?;
+    if downstream_route.provider == caller_process || downstream_route.provider == current_process {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let provider_start = runtime.lifecycle.start_fact(downstream_route.provider)?;
+    let (provider_blueprint, provider_receipt) =
+        ledger.active_started_root_runtime_facts(provider_start)?;
+    if provider_receipt.address_space() != provider_start.address_space
+        || provider_receipt.process() != provider_start.process
+        || provider_receipt.thread() != provider_start.thread
+        || provider_receipt.expected_context() != provider_start.context
+        || provider_receipt.prepared_lifecycle_epoch() != provider_start.lifecycle_epoch
+        || provider_receipt.launch_operation() != provider_start.launch
+        || provider_receipt.final_layout_digest() != provider_start.initial_layout_seal_digest
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+
+    let resident = runtime.resident.authority_mut()?;
+    let mut resident_ids = [None; MAX_BULK_BUFFER_MAPPING_PAGES];
+    let owner_mapping = runtime.lifecycle.resolve_boot_owned_window(
+        caller_start,
+        caller_start.address_space,
+        caller_receipt.final_layout_digest(),
+        profile.owner_mapping_index,
+        page_count,
+        &mut resident_ids,
+    )?;
+    for (page_index, resident_id) in resident_ids.iter().copied().take(page_count).enumerate() {
+        let resident_id = resident_id.ok_or(KernelStatus::StalePermit)?;
+        let fact = resident
+            .boot_fact(resident_id)
+            .ok_or(KernelStatus::StalePermit)?;
+        let identity = fact.identity();
+        if fact.page().resident_id() != resident_id
+            || fact.source() != ResidentPageSource::OwnedInitialized
+            || identity.generation() != caller_receipt.generation()
+            || identity.root_index() != caller_blueprint.root_index
+            || identity.mapping_index() != profile.owner_mapping_index
+            || identity.page_index() as usize != page_index
+            || identity.source_lease_epoch() != caller_receipt.source_lease_epoch()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+    }
+    let mode = match profile.mode {
+        shared::boot_policy::MachineBulkBufferMode::ReadBorrowed => PageShareMode::ReadBorrowed,
+        shared::boot_policy::MachineBulkBufferMode::WriteTransferred => {
+            PageShareMode::WriteTransferred
+        }
+    };
+
+    let Some((buffer, found_binding)) = runtime.objects.bulk_buffer_for_request(
+        caller_receipt.generation(),
+        caller_process,
+        request_id,
+    )?
+    else {
+        return Err(KernelStatus::StalePermit);
+    };
+    let provider_mapping = runtime
+        .memory_control
+        .derive_bulk_provider_mapping_for_binding(
+            &runtime.lifecycle,
+            caller_blueprint,
+            owner_mapping,
+            sealed,
+            provider_blueprint,
+            provider_start,
+            downstream_route,
+            found_binding.provider_reservation(),
+            found_binding.provider_mapping().base,
+            mode,
+        )?;
+    if provider_mapping.size != (profile.page_count as u64) * crate::vm::PAGE_SIZE {
+        return Err(KernelStatus::StalePermit);
+    }
+    let expected = crate::buffer::BulkBufferBinding::from_mm_authority(
+        caller_receipt.generation(),
+        request_id,
+        profile_key,
+        found_binding.grant_deadline(),
+        caller_process,
+        caller_start.address_space,
+        owner_mapping,
+        0,
+        owner_mapping.size,
+        endpoint_capability.object,
+        downstream_route.endpoint_epoch,
+        downstream_route.publication,
+        downstream_route.provider,
+        provider_start.address_space,
+        found_binding.provider_reservation(),
+        provider_mapping,
+        mode,
+    )?;
+    if expected != found_binding {
+        return Err(KernelStatus::StalePermit);
+    }
+    let reservation = runtime
+        .lifecycle
+        .bulk_layout_reservation(buffer, found_binding.provider_reservation())?;
+    if reservation.buffer() != buffer
+        || reservation.owner_space() != found_binding.owner_space()
+        || reservation.owner_mapping() != found_binding.owner_mapping()
+        || reservation.owner_window_offset() != found_binding.window_offset()
+        || reservation.provider_space() != found_binding.provider_space()
+        || reservation.provider_mapping() != provider_mapping
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    let (source_handle, source_capability) = current_table
+        .unique_occupied_handle_for_object(buffer)?
+        .ok_or(KernelStatus::StalePermit)?;
+    let rights = formal_mm_bulk_result_required_rights(mode);
+    let current_revocation = runtime.objects.current_revocation(buffer)?;
+    if source_capability != *current_table.resolve(source_handle, HandleType::Buffer, rights)?
+        || source_capability.is_borrowed()
+        || source_capability.is_coordinator_pinned()
+        || source_capability.grant.bounds.rights != rights
+        || source_capability.grant.bounds.deadline != found_binding.grant_deadline()
+        || source_capability.grant.bounds.operation_budget_ceiling
+            != profile.buffer_operation_budget
+        || source_capability.grant.bounds.delegation_depth != 1
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    source_capability
+        .grant
+        .permits(rights, now, 0, current_revocation)
+        .map_err(map_grant_use_error)?;
+    if runtime.objects.bulk_buffer_custody_phase(buffer)?
+        != crate::buffer::BulkBufferCustodyPhase::CallerOwned
+        || runtime
+            .objects
+            .bulk_buffer_for_invocation(invocation)?
+            .is_some()
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    Ok(FormalMmBulkResultProof {
+        source_handle,
+        source_object: buffer,
+        source_capability,
+        binding: found_binding,
+    })
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_mm_pinned_dma_result_proof<PUB>(
+    runtime: &mut ProductionRuntimeAuthority<PUB>,
+    current_process: ObjectRef,
+    generation: crate::lifecycle::BootGenerationId,
+    canonical_mm_endpoint: ObjectRef,
+    mm_route: EndpointRoute,
+    caller_process: ObjectRef,
+    caller_start: StartFact,
+    caller_identity: SealedCaller,
+    caller_root_index: u32,
+    request: InvocationRequest,
+    now: Deadline,
+) -> Result<FormalMmPinnedDmaResultProof, KernelStatus>
+where
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+{
+    if formal_ordinary_root_memory_endpoint_handle(caller_root_index).is_none()
+        || !formal_ordinary_root_allows_memory_operation(
+            caller_root_index,
+            MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+        )
+    {
+        return Err(KernelStatus::OperationDenied);
+    }
+    let decoded = formal_decode_live_mm_request(
+        request,
+        caller_identity,
+        canonical_mm_endpoint,
+        mm_route.endpoint_epoch,
+    )?;
+    let (request_id, profile_key) = match decoded {
+        shared::memory_service::MmSystemMemoryRequest::AcquirePinnedDmaWindow {
+            request,
+            profile_key,
+        } => (request.raw(), profile_key),
+        _ => return Err(KernelStatus::UnsupportedOperation),
+    };
+    if Some(profile_key) != formal_ordinary_driver_dma_profile_key(caller_root_index) {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+
+    let ledger = &runtime.boot_generation;
+    let (caller_blueprint, caller_receipt) =
+        ledger.active_pre_ready_root_runtime_facts(caller_start)?;
+    if caller_receipt.generation() != generation
+        || caller_receipt.root_index() != caller_root_index
+        || caller_blueprint.root_index != caller_root_index
+        || caller_blueprint.role != caller_receipt.role()
+        || caller_receipt.process() != caller_start.process
+        || caller_receipt.thread() != caller_start.thread
+        || caller_receipt.address_space() != caller_start.address_space
+        || caller_receipt.expected_context() != caller_start.context
+        || caller_receipt.prepared_lifecycle_epoch() != caller_start.lifecycle_epoch
+        || caller_receipt.launch_operation() != caller_start.launch
+        || caller_receipt.final_layout_digest() != caller_start.initial_layout_seal_digest
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+
+    let current_start = runtime.lifecycle.start_fact(current_process)?;
+    let current_table = runtime.lifecycle.process_handle_table(current_process)?;
+    let memory_control = current_table
+        .resolve(
+            shared::system_boot::mm_memory_control_handle(),
+            HandleType::MemoryControl,
+            Rights::from_bits(shared::kernel_abi::MEMORY_CONTROL_RIGHT_PUBLISH_PINNED_DMA_WINDOW),
+        )?
+        .object;
+    let active = runtime
+        .memory_control
+        .active_fact(memory_control, current_start)?;
+    ledger.validate_active_memory_control(active)?;
+    let sealed =
+        runtime
+            .memory_control
+            .dma_profile_binding(active, caller_root_index, profile_key)?;
+    if sealed.policy_set_digest() != caller_blueprint.driver_dma_window_policy_digest() {
+        return Err(KernelStatus::StalePermit);
+    }
+    let profile = sealed.profile();
+    let page_count =
+        usize::try_from(profile.page_count).map_err(|_| KernelStatus::InvalidDescriptor)?;
+    if page_count == 0 || page_count > crate::fault::MAX_RESIDENT_DMA_PIN_PAGES {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+
+    let caller_table = runtime.lifecycle.handles(caller_process)?;
+    let (_, canonical_device_handle) = formal_active_driver_root_handles(caller_root_index)
+        .ok_or(KernelStatus::OperationDenied)?;
+    let device_capability = *caller_table.resolve(
+        canonical_device_handle,
+        HandleType::Device,
+        crate::device::DEVICE_BIND_DMA,
+    )?;
+    if device_capability.object != sealed.device()
+        || caller_table.unique_occupied_handle_for_object(device_capability.object)?
+            != Some((canonical_device_handle, device_capability))
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    let device_revocation = runtime
+        .objects
+        .devices()
+        .current_revocation(device_capability.object)?;
+    device_capability
+        .grant
+        .permits(crate::device::DEVICE_BIND_DMA, now, 0, device_revocation)
+        .map_err(map_grant_use_error)?;
+    let device_binding = runtime
+        .objects
+        .devices()
+        .binding(device_capability.object)?;
+    if device_binding.driver != caller_process
+        || device_binding.driver_lifecycle_epoch != caller_start.lifecycle_epoch
+        || device_binding.workspace != caller_start.context.workspace.workspace
+        || device_binding.address_space != caller_start.address_space
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+
+    let resident = runtime.resident.authority_mut()?;
+    let mut resident_ids = [None; crate::fault::MAX_RESIDENT_DMA_PIN_PAGES];
+    let caller_mapping = runtime.lifecycle.resolve_boot_owned_window(
+        caller_start,
+        caller_start.address_space,
+        caller_receipt.final_layout_digest(),
+        profile.mapping_index,
+        page_count,
+        &mut resident_ids,
+    )?;
+    if caller_mapping.binding.workspace != caller_start.context.workspace.workspace
+        || caller_mapping.size != u64::from(profile.page_count) * crate::vm::PAGE_SIZE
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    let first_resident = resident_ids[0].ok_or(KernelStatus::StalePermit)?;
+    let first_page = resident
+        .boot_fact(first_resident)
+        .ok_or(KernelStatus::StalePermit)?
+        .page();
+    let mut resolved_pages = [first_page; crate::fault::MAX_RESIDENT_DMA_PIN_PAGES];
+    for page_index in 0..page_count {
+        let resident_id = resident_ids[page_index].ok_or(KernelStatus::StalePermit)?;
+        let fact = resident
+            .boot_fact(resident_id)
+            .ok_or(KernelStatus::StalePermit)?;
+        let resolved = fact.page();
+        let identity = fact.identity();
+        if resolved.resident_id() != resident_id
+            || fact.source() != ResidentPageSource::OwnedInitialized
+            || identity.generation() != caller_receipt.generation()
+            || identity.root_index() != caller_blueprint.root_index
+            || identity.mapping_index() != profile.mapping_index
+            || identity.page_index() as usize != page_index
+            || identity.source_lease_epoch() != caller_receipt.source_lease_epoch()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        resolved_pages[page_index] = resolved;
+    }
+    let object_offset = caller_mapping
+        .binding
+        .object_page_base
+        .checked_mul(crate::device::DEVICE_PAGE_SIZE)
+        .ok_or(KernelStatus::InvalidDescriptor)?;
+    let plan = crate::device::MmDmaPinPlan::from_system_mm(
+        caller_receipt.generation(),
+        request_id,
+        profile_key,
+        device_binding.hivebase_workspace,
+        caller_mapping.binding.object,
+        caller_process,
+        caller_mapping.binding.workspace,
+        caller_mapping.binding.security_scope,
+        caller_mapping.binding.security_class,
+        object_offset,
+        caller_mapping.size,
+        profile.kind,
+        profile.allowed_direction,
+    )
+    .ok_or(KernelStatus::InvalidDescriptor)?;
+    let (buffer, receipt) = runtime
+        .objects
+        .existing_dma_window(plan, &resolved_pages[..page_count])?
+        .ok_or(KernelStatus::StalePermit)?;
+    if runtime.objects.dma_window_receipt(buffer)? != receipt {
+        return Err(KernelStatus::StalePermit);
+    }
+    let (source_handle, source_capability) = current_table
+        .unique_occupied_handle_for_object(buffer)?
+        .ok_or(KernelStatus::StalePermit)?;
+    let current_revocation = runtime.objects.current_revocation(buffer)?;
+    if source_capability
+        != *current_table.resolve(source_handle, HandleType::Buffer, BUFFER_BIND_DMA)?
+        || source_capability.is_borrowed()
+        || source_capability.is_coordinator_pinned()
+        || source_capability.grant.bounds.rights != BUFFER_BIND_DMA
+        || source_capability.grant.bounds.operation_budget_ceiling
+            != profile.buffer_operation_budget
+        || source_capability.grant.bounds.delegation_depth != 1
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    source_capability
+        .grant
+        .permits(
+            BUFFER_BIND_DMA,
+            now,
+            profile.buffer_operation_budget,
+            current_revocation,
+        )
+        .map_err(map_grant_use_error)?;
+    Ok(FormalMmPinnedDmaResultProof {
+        source_handle,
+        source_object: buffer,
+        source_capability,
+        receipt,
+        caller_mapping,
+    })
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_mm_exact_result_descriptor<O, const HANDLES: usize>(
+    table: &HandleTable<HANDLES>,
+    objects: &O,
+    descriptor: RawHandle,
+    expected_source_handle: RawHandle,
+    expected_source_object: ObjectRef,
+    now: Deadline,
+) -> Result<(), KernelStatus>
+where
+    O: ObjectAccess,
+{
+    let descriptor_capability = *table.resolve(descriptor, HandleType::Buffer, BUFFER_READ)?;
+    if descriptor_capability.object == expected_source_object {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    match objects.preflight_generic_ipc_transfer(descriptor_capability.object) {
+        Ok(()) => {}
+        Err(KernelStatus::UnsupportedOperation) => return Err(KernelStatus::InvalidDescriptor),
+        Err(status) => return Err(status),
+    }
+    let parsed = read_invocation_descriptor(table, objects, descriptor, 1, now)?;
+    if !parsed.words().is_empty()
+        || parsed.delegation_parent().is_some()
+        || parsed.attachments().len() != 1
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    let attachment: TransferRequest = parsed.attachments()[0];
+    if attachment.mode != TransferMode::DelegateExact
+        || attachment.source != expected_source_handle
+        || attachment.requested != GrantBounds::new(Rights::NONE, Deadline::new(0, 0), 0, 0)
+    {
+        return Err(KernelStatus::InvalidDescriptor);
+    }
+    Ok(())
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_active_mm_received_invocation<PUB>(
+    lifecycle: &ProductionLifeAuthority<PUB>,
+    ledger: &BootGenerationLedger,
+    active_generation: crate::lifecycle::BootGenerationId,
+    canonical_mm_endpoint: ObjectRef,
+    route: EndpointRoute,
+    envelope: ReceivedInvocationEnvelope,
+) -> Result<(), KernelStatus>
+where
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+{
+    if envelope.endpoint_slot != canonical_mm_endpoint.slot
+        || envelope.endpoint_generation != canonical_mm_endpoint.generation
+        || envelope.endpoint_epoch != route.endpoint_epoch
+        || envelope.origin != envelope.current_sender
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    let process = ObjectRef::new(
+        HandleType::Process,
+        envelope.current_sender.process_slot,
+        envelope.current_sender.process_generation,
+    )
+    .ok_or(KernelStatus::StalePermit)?;
+    let start = lifecycle.start_fact(process)?;
+    let operation = envelope.operation;
+    let (blueprint, receipt) = if matches!(
+        operation,
+        MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+            | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+    ) {
+        ledger.active_pre_ready_root_runtime_facts(start)?
+    } else {
+        ledger.active_started_root_runtime_facts(start)?
+    };
+    if receipt.generation() != active_generation
+        || blueprint.root_index != receipt.root_index()
+        || blueprint.role != receipt.role()
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    let sealed = lifecycle.sealed_caller(process)?;
+    let role = match sealed.subject {
+        crate::lifecycle::ExecutionSubject::BootRoot { role, .. } => role,
+        crate::lifecycle::ExecutionSubject::User(_) => return Err(KernelStatus::OperationDenied),
+    };
+    if role != blueprint.role {
+        return Err(KernelStatus::StalePermit);
+    }
+    validate_formal_received_boot_root_identity(
+        envelope.current_sender,
+        process,
+        sealed,
+        active_generation,
+        blueprint.root_index,
+    )?;
+    validate_formal_ordinary_mm_received_request(blueprint.root_index, envelope)
+}
+
+#[cfg(target_arch = "riscv64")]
+unsafe fn validate_formal_current_active_mm_service_trap<PUB>(
+    target: *mut ProductionRuntimeAuthority<PUB>,
+    execution: &FormalFirstVuExecution,
+) -> Result<
+    (
+        FormalFirstVuExecution,
+        crate::lifecycle::BootGenerationId,
+        SealedCaller,
+    ),
+    KernelStatus,
+>
+where
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+{
+    let (current, is_mm) = unsafe {
+        ProductionRuntimeAuthority::<PUB>::validate_formal_current_active_root_trap(target)
+    }?;
+    if !is_mm
+        || current.process() != execution.process()
+        || current.thread() != execution.thread()
+        || current.address_space_satp() != execution.address_space_satp()
+        || current.frame() != execution.frame()
+        || current.kernel_stack_top() != execution.kernel_stack_top()
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+    let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+    let pm_mm = (1u16 << shared::system_boot::C3_PM_ROOT_INDEX)
+        | (1u16 << shared::system_boot::C3_MM_ROOT_INDEX);
+    if health.started_mask & pm_mm != pm_mm
+        || health.ready_mask & pm_mm != pm_mm
+        || health.unhealthy.is_some()
+        || ledger.pending_source_release().is_some()
+        || unsafe { &*core::ptr::addr_of!((*target).boot) }.handoff_phase()
+            != BootMemoryHandoffPhase::Committed
+        || unsafe { &*core::ptr::addr_of!((*target).memory_control) }.phase()
+            != MemoryControlPhase::Active
+    {
+        return Err(KernelStatus::WrongState);
+    }
+    let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+    let start = lifecycle.start_fact(current.process())?;
+    let (blueprint, receipt) = ledger.active_started_root_runtime_facts(start)?;
+    if blueprint.root_index != shared::system_boot::C3_MM_ROOT_INDEX
+        || receipt.root_index() != shared::system_boot::C3_MM_ROOT_INDEX
+        || blueprint.role != receipt.role()
+        || receipt.generation() != health.generation
+        || receipt.process() != current.process()
+        || receipt.thread() != current.thread()
+        || receipt.address_space() != start.address_space
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    let identity = lifecycle.sealed_caller(current.process())?;
+    let (subject_generation, role) = match identity.subject {
+        crate::lifecycle::ExecutionSubject::BootRoot { generation, role } => (generation, role),
+        crate::lifecycle::ExecutionSubject::User(_) => return Err(KernelStatus::OperationDenied),
+    };
+    let issuer_generation = match identity.issuer {
+        crate::lifecycle::PermitIssuer::BootServiceSet { generation } => generation,
+        crate::lifecycle::PermitIssuer::Assembler { .. } => {
+            return Err(KernelStatus::OperationDenied)
+        }
+    };
+    if subject_generation != health.generation
+        || issuer_generation != health.generation
+        || role != blueprint.role
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    Ok((current, health.generation, identity))
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_ordinary_invocation_wait_provenance(
+    caller_root_index: u32,
+    current_identity: SealedCaller,
+    route: EndpointRoute,
+    provider_identity: SealedCaller,
+    canonical_mm_endpoint: ObjectRef,
+    reply: InvocationReplyBinding,
+    context: CallContext,
+    audit: InvocationAuditBinding,
+    request: InvocationRequest,
+    expects_reply: bool,
+    bulk_terminal_disposition: BulkTerminalDisposition,
+) -> Result<(), KernelStatus> {
+    let current_process = current_identity.process;
+    if route.provider == current_process {
+        return Err(KernelStatus::OperationDenied);
+    }
+    if route.provider.slot == current_process.slot {
+        return Err(KernelStatus::StalePermit);
+    }
+    if !route.publication.is_well_formed()
+        || route.provider != provider_identity.process
+        || route.endpoint_epoch == 0
+        || route.publication.interface_id != MM_SYSTEM_MEMORY_INTERFACE_ID
+        || route.publication.interface_revision != MM_SYSTEM_MEMORY_INTERFACE_REVISION
+        || route.publication.operation_set_id != MM_SYSTEM_MEMORY_OPERATION_SET_ID
+        || route.publication.package_instance_id != [provider_identity.package_instance.raw(), 0]
+        || route.publication.workspace_id != [provider_identity.workspace.workspace.raw(), 0]
+        || route.publication.invocation_policy_id == 0
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    if reply.caller != current_process
+        || reply.call != context.call
+        || reply.deadline != context.deadline
+        || reply.authority.provider != route.provider
+        || reply.authority.endpoint != canonical_mm_endpoint
+        || reply.authority.endpoint_epoch != route.endpoint_epoch
+        || context.origin != current_identity
+        || context.current_sender != current_identity
+        || context.charge_owner != current_identity
+        || context.delegation.depth != 0
+        || context.delegation.parent_call.is_some()
+        || audit.provider_identity != provider_identity
+        || audit.provider_package_instance_id != route.publication.package_instance_id
+        || audit.provider_workspace_id != route.publication.workspace_id
+        || audit.interface_id != route.publication.interface_id
+        || audit.interface_revision != route.publication.interface_revision
+        || audit.operation_set_id != route.publication.operation_set_id
+        || audit.invocation_policy_id != route.publication.invocation_policy_id
+        || audit.policy_set_digest != route.policy_set_digest
+        || audit.mode != InvokeMode::Start
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    validate_formal_ordinary_mm_invocation_request(
+        caller_root_index,
+        request,
+        expects_reply,
+        bulk_terminal_disposition,
+    )
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_ordinary_invocation_wait_policy(
+    policy: &impl InterfacePolicyAccess,
+    route: EndpointRoute,
+    request: InvocationRequest,
+    bulk_terminal_disposition: BulkTerminalDisposition,
+) -> Result<(), KernelStatus> {
+    let authorization = policy
+        .authorize(
+            route.publication,
+            request,
+            &[],
+            InvokeMode::Start,
+            InvocationCallKind::Own,
+        )
+        .map_err(|status| match status {
+            KernelStatus::UnsupportedOperation => KernelStatus::StalePermit,
+            other => other,
+        })?;
+    if authorization.policy_set_digest != route.policy_set_digest
+        || authorization.decision.bulk_terminal_disposition != bulk_terminal_disposition
+    {
+        return Err(KernelStatus::StalePermit);
+    }
+    Ok(())
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+#[inline(always)]
+fn formal_runtime_invariant_breach() -> ! {
+    #[cfg(test)]
+    panic!("formal runtime invariant breached");
+    #[cfg(all(not(test), target_arch = "riscv64"))]
+    production_boot_fatal()
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn commit_formal_ordinary_invocation_wait_with_ipc<
+    O: ObjectAccess,
+    const HANDLES: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const INVOCATIONS: usize,
+    const REPLIES: usize,
+    const THREADS: usize,
+    const SOURCES: usize,
+    const REGISTRATIONS: usize,
+>(
+    table: &HandleTable<HANDLES>,
+    objects: &O,
+    ipc: &mut IpcAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        INVOCATIONS,
+        REPLIES,
+        THREADS,
+        SOURCES,
+        REGISTRATIONS,
+    >,
+    current_thread: ThreadKey,
+    request: WaitControlRequest,
+    now: Deadline,
+    address_space: Option<PreparedAddressSpaceSwitch>,
+    target_start: Option<StartFact>,
+) -> Result<FormalOrdinaryWaitCommit, KernelStatus> {
+    let start = ipc.prepare_wait_control(table, objects, current_thread, request, now)?;
+    let wait = match start {
+        WaitStart::Immediate(result) => {
+            return Ok(FormalOrdinaryWaitCommit::Immediate(formal_wait_result(
+                result,
+            )));
+        }
+        WaitStart::Prepared(wait) => wait,
+    };
+    match ipc.commit_wait(wait, now) {
+        Ok(WaitCommit::Immediate(result)) => {
+            let exact = ipc
+                .take_wait_result(wait)
+                .unwrap_or_else(|_| formal_runtime_invariant_breach());
+            if exact != result {
+                formal_runtime_invariant_breach();
+            }
+            Ok(FormalOrdinaryWaitCommit::Immediate(formal_wait_result(
+                exact,
+            )))
+        }
+        Ok(WaitCommit::Waiting) => Ok(FormalOrdinaryWaitCommit::Waiting {
+            wait,
+            address_space,
+            target_start,
+        }),
+        Err(_) => formal_runtime_invariant_breach(),
+    }
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn commit_formal_ordinary_device_wait_with_objects<
+    O: ObjectAccess + WaitObjectAccess,
+    const HANDLES: usize,
+    const THREADS: usize,
+    const SOURCES: usize,
+    const REGISTRATIONS: usize,
+>(
+    table: &HandleTable<HANDLES>,
+    objects: &O,
+    waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    current_thread: ThreadKey,
+    request: WaitControlRequest,
+    now: Deadline,
+    address_space: Option<PreparedAddressSpaceSwitch>,
+    target_start: Option<StartFact>,
+) -> Result<FormalOrdinaryWaitCommit, KernelStatus> {
+    let start = prepare_wait_control(table, objects, waits, current_thread, request, now)?;
+    let wait = match start {
+        WaitStart::Immediate(result) => {
+            return Ok(FormalOrdinaryWaitCommit::Immediate(formal_wait_result(
+                result,
+            )));
+        }
+        WaitStart::Prepared(wait) => wait,
+    };
+    match waits.commit_wait(wait, now) {
+        Ok(WaitCommit::Immediate(result)) => {
+            let exact = waits
+                .take_result(wait)
+                .unwrap_or_else(|_| formal_runtime_invariant_breach());
+            if exact != result {
+                formal_runtime_invariant_breach();
+            }
+            Ok(FormalOrdinaryWaitCommit::Immediate(formal_wait_result(
+                exact,
+            )))
+        }
+        Ok(WaitCommit::Waiting) => Ok(FormalOrdinaryWaitCommit::Waiting {
+            wait,
+            address_space,
+            target_start,
+        }),
+        Err(_) => formal_runtime_invariant_breach(),
+    }
+}
+
+/// Closed-world timer admission for the MM resumable wait. This predicate is available to host
+/// tests as well as the RV64 artifact so PM+MM deadline ordering is not only a target property.
+#[cfg(any(test, target_arch = "riscv64"))]
+fn validate_formal_mm_wait_deadline(
+    existing: Option<Deadline>,
+    now: Deadline,
+    requested: Deadline,
+) -> Result<(), KernelStatus> {
+    if requested.clock_epoch != now.clock_epoch {
+        return Err(KernelStatus::ClockEpochMismatch);
+    }
+    if now.ticks >= requested.ticks {
+        return Ok(());
+    }
+    match existing {
+        Some(existing)
+            if existing.clock_epoch == requested.clock_epoch
+                && existing.ticks > requested.ticks =>
+        {
+            Ok(())
+        }
+        Some(existing) if existing.clock_epoch != requested.clock_epoch => {
+            Err(KernelStatus::ClockEpochMismatch)
+        }
+        Some(_) | None => Err(KernelStatus::OperationDenied),
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+enum FormalStartPermitRoute {
+    Mm,
+    PostMm,
+}
+
+#[cfg(target_arch = "riscv64")]
+fn classify_formal_start_permit_route(root: BootRootStartPlan) -> FormalStartPermitRoute {
+    if root.root_index() == shared::system_boot::C3_MM_ROOT_INDEX {
+        FormalStartPermitRoute::Mm
+    } else {
+        FormalStartPermitRoute::PostMm
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FormalPmTrapShape {
+    PreMm,
+    PostMm,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FormalPostMmStartFailureDisposition {
+    Reply(KernelStatus),
+    Fatal,
+}
+
+fn formal_known_root_mask(ledger: &BootGenerationLedger) -> Result<u16, KernelStatus> {
+    ledger.known_root_mask().map_err(|error| match error {
+        BootGenerationLedgerError::WrongPhase => KernelStatus::WrongState,
+        _ => KernelStatus::StalePermit,
+    })
+}
+
+fn classify_formal_pm_trap_shape(
+    health: BootGenerationHealth,
+    known_mask: u16,
+    handoff_phase: crate::boot_memory_handoff::BootMemoryHandoffPhase,
+    memory_control_phase: crate::memory_control::MemoryControlPhase,
+    pm_runtime_open: bool,
+    pending_source_release: bool,
+) -> Result<FormalPmTrapShape, KernelStatus> {
+    let pm_bit = 1u16 << shared::system_boot::C3_PM_ROOT_INDEX;
+    let mm_bit = 1u16 << shared::system_boot::C3_MM_ROOT_INDEX;
+    let required_started = pm_bit | mm_bit;
+    let masks_are_bounded =
+        health.started_mask & !known_mask == 0 && health.ready_mask & !known_mask == 0;
+    let ready_is_started = health.ready_mask & !health.started_mask == 0;
+    if !masks_are_bounded
+        || !ready_is_started
+        || health.unhealthy.is_some()
+        || pending_source_release
+    {
+        return Err(KernelStatus::WrongState);
+    }
+    let pre_mm_shape = matches!(
+        (health.started_mask, health.ready_mask),
+        (started, ready)
+            if started == pm_bit && (ready == 0 || ready == pm_bit)
+                || started == required_started && ready == pm_bit
+    );
+    if pre_mm_shape {
+        return if pm_runtime_open {
+            Ok(FormalPmTrapShape::PreMm)
+        } else {
+            Err(KernelStatus::WrongState)
+        };
+    }
+    let post_mm_shape = health.started_mask & required_started == required_started
+        && health.ready_mask & required_started == required_started
+        && handoff_phase == crate::boot_memory_handoff::BootMemoryHandoffPhase::Committed
+        && memory_control_phase == crate::memory_control::MemoryControlPhase::Active;
+    if post_mm_shape {
+        Ok(FormalPmTrapShape::PostMm)
+    } else {
+        Err(KernelStatus::WrongState)
+    }
+}
+
+fn classify_formal_post_mm_start_failure(
+    error: BootRootStartError,
+    phase: BootGenerationPhase,
+    health: Option<BootGenerationHealth>,
+    post_mm_shape: Result<FormalPmTrapShape, KernelStatus>,
+) -> FormalPostMmStartFailureDisposition {
+    if phase == BootGenerationPhase::Active
+        && health.is_some_and(|health| health.unhealthy.is_none())
+        && matches!(post_mm_shape, Ok(FormalPmTrapShape::PostMm))
+    {
+        FormalPostMmStartFailureDisposition::Reply(map_boot_root_start_error(error))
+    } else {
+        FormalPostMmStartFailureDisposition::Fatal
+    }
+}
 
 /// The sole production runtime owner instantiated by one kernel artifact.
 ///
@@ -247,6 +2750,47 @@ where
         unsafe { core::ptr::addr_of_mut!((*target).publication_permits) }
     }
 
+    /// Enter the only production aggregate for MemoryControl v3 layout op1/op3.
+    ///
+    /// # Safety
+    ///
+    /// The caller must hold the artifact's unique runtime mutation gate, pass the current sealed
+    /// SYSTEM MM `StartFact`, provide the exact current MM HandleTable, and create no overlapping
+    /// aggregate projection for the duration of this call.
+    pub(crate) unsafe fn dispatch_layout_memory_control(
+        target: *mut Self,
+        current_start: StartFact,
+        caller_table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> TrapResultWords {
+        if !matches!(
+            request.control.operation(),
+            shared::kernel_abi::MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT
+                | shared::kernel_abi::MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT
+        ) {
+            return TrapResultWords {
+                words: [KernelStatus::UnsupportedOperation as u64, 0, 0, 0],
+            };
+        }
+        // SAFETY: upheld by the caller. Every raw projection names one disjoint field of the one
+        // initialized runtime aggregate, and the exact caller HandleTable comes from the separate
+        // formal publication owner rather than a second lifecycle table projection.
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+        let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
+        control.dispatch_device_layout(
+            ledger,
+            lifecycle,
+            current_start,
+            caller_table,
+            objects,
+            request,
+            now,
+        )
+    }
+
     /// Enter the only production aggregate for MemoryControl v3 op6.
     ///
     /// # Safety
@@ -329,6 +2873,5716 @@ where
             now,
         )
     }
+
+    /// The production BootRoot caller for `ProcessExitDeclare` and fatal faults.
+    ///
+    /// The caller supplies only the kernel-stamped operation/cause.  Root identity is recovered
+    /// from the exact Live `StartFact` and the active generation ledger before either authority is
+    /// mutably projected. Ordinary ScriptOsNative processes are deliberately rejected by the
+    /// `proc` boundary; this composite never falls through to the legacy death path. PM, SYSTEM
+    /// MM, and ordinary roots each enter their exact generation-aware coordinator.
+    pub unsafe fn terminate_current_system_root(
+        target: *mut Self,
+        process: crate::capability::ObjectRef,
+        exit: ExitOperationId,
+        cause: TerminationCause,
+        actor: TerminationActor,
+        status: u64,
+    ) -> Result<(TerminationFact, WakeBatch<PRODUCTION_THREAD_SLOTS>), KernelStatus> {
+        {
+            let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+            let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+            let generation = ledger.generation().ok_or(KernelStatus::WrongState)?;
+            if let Some(termination) = ledger
+                .root_termination_fact(process)
+                .map_err(|_| KernelStatus::StalePermit)?
+            {
+                match termination.context.map(|context| context.subject) {
+                    Some(ExecutionSubject::BootRoot {
+                        generation: subject_generation,
+                        ..
+                    }) if subject_generation == generation => {}
+                    _ => return Err(KernelStatus::OperationDenied),
+                }
+            } else {
+                let start = lifecycle.start_fact(process)?;
+                match (start.context.subject, start.issuer) {
+                    (
+                        ExecutionSubject::BootRoot {
+                            generation: subject_generation,
+                            ..
+                        },
+                        PermitIssuer::BootServiceSet {
+                            generation: issuer_generation,
+                        },
+                    ) if subject_generation == generation && issuer_generation == generation => {}
+                    _ => return Err(KernelStatus::OperationDenied),
+                }
+                if start.process != process || start.context.process != process {
+                    return Err(KernelStatus::StalePermit);
+                }
+            }
+            // PM and SYSTEM MM have wider generation/device/memory-control closures. Select their
+            // exact composite here rather than silently routing either special root through the
+            // ordinary-root transaction.
+            let (is_pm, is_mm) = ledger.root_is_pm_or_mm(process)?;
+            if is_pm && is_mm {
+                return Err(KernelStatus::OperationDenied);
+            }
+            if is_pm {
+                return Self::terminate_pm_d90(target, process, exit, cause, actor, status);
+            }
+            if is_mm {
+                return Self::terminate_mm_d90(target, process, exit, cause, actor, status);
+            }
+        }
+
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let commit = terminate_boot_root(
+            ledger, lifecycle, objects, waits, process, exit, cause, actor, status,
+        )
+        .map_err(map_boot_root_exit_error)?;
+        Ok(commit.into_parts())
+    }
+
+    unsafe fn terminate_pm_d90(
+        target: *mut Self,
+        process: crate::capability::ObjectRef,
+        exit: ExitOperationId,
+        cause: TerminationCause,
+        actor: TerminationActor,
+        status: u64,
+    ) -> Result<(TerminationFact, WakeBatch<PRODUCTION_THREAD_SLOTS>), KernelStatus> {
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let publication_permits =
+            unsafe { &mut *core::ptr::addr_of_mut!((*target).publication_permits) };
+        let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let devices = objects.devices_mut();
+        let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
+        let resident_state = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
+        let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+        let mut endpoint_authority = EndpointAuthority::new(endpoints, waits);
+        let commit = boot
+            .terminate_production_pm(
+                ledger,
+                lifecycle,
+                &mut endpoint_authority,
+                publication_permits,
+                memory_control,
+                devices,
+                fault,
+                resident_state,
+                process,
+                exit,
+                cause,
+                actor,
+                status,
+            )
+            .map_err(map_boot_pm_exit_error)?;
+        Ok(commit.into_parts())
+    }
+
+    unsafe fn terminate_mm_d90(
+        target: *mut Self,
+        process: crate::capability::ObjectRef,
+        exit: ExitOperationId,
+        cause: TerminationCause,
+        actor: TerminationActor,
+        status: u64,
+    ) -> Result<(TerminationFact, WakeBatch<PRODUCTION_THREAD_SLOTS>), KernelStatus> {
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let commit = terminate_boot_mm(
+            ledger,
+            lifecycle,
+            memory_control,
+            objects,
+            waits,
+            process,
+            exit,
+            cause,
+            actor,
+            status,
+        )
+        .map_err(map_boot_root_exit_error)?;
+        Ok(commit.into_parts())
+    }
+
+    unsafe fn terminate_pm_ready_failed_d90(
+        target: *mut Self,
+        process: crate::capability::ObjectRef,
+        exit: ExitOperationId,
+        status: u32,
+        failure_digest: [u8; 32],
+    ) -> Result<(TerminationFact, WakeBatch<PRODUCTION_THREAD_SLOTS>), KernelStatus> {
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let publication_permits =
+            unsafe { &mut *core::ptr::addr_of_mut!((*target).publication_permits) };
+        let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let devices = objects.devices_mut();
+        let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
+        let resident_state = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
+        let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+        let mut endpoint_authority = EndpointAuthority::new(endpoints, waits);
+        let commit = boot
+            .terminate_production_pm_ready_failed(
+                ledger,
+                lifecycle,
+                &mut endpoint_authority,
+                publication_permits,
+                memory_control,
+                devices,
+                fault,
+                resident_state,
+                process,
+                exit,
+                status,
+                failure_digest,
+            )
+            .map_err(crate::boot_runtime::materializer_status)?;
+        Ok(commit.into_parts())
+    }
+
+    /// Classify the current process using only kernel-owned lifecycle and generation provenance.
+    /// `Ok(false)` is reserved for a verified ordinary process; a BootRoot-shaped fact with any
+    /// issuer, role, process, or generation drift is an error and cannot downgrade to ordinary.
+    pub unsafe fn classify_current_system_root(
+        target: *mut Self,
+        process: crate::capability::ObjectRef,
+    ) -> Result<bool, KernelStatus> {
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let generation = ledger.generation();
+        let ledger_member = ledger.root_membership(process)?;
+        let termination = match ledger.root_termination_fact(process) {
+            Ok(termination) => termination,
+            Err(UnknownRootProcess) if !ledger_member => None,
+            Err(UnknownRootProcess) => return Err(KernelStatus::StalePermit),
+            Err(BootGenerationLedgerError::WrongPhase) => None,
+            Err(_) => return Err(KernelStatus::StalePermit),
+        };
+        if let Some(termination) = termination {
+            if termination.process != process {
+                return Err(KernelStatus::StalePermit);
+            }
+            let context = termination.context.ok_or(KernelStatus::StalePermit)?;
+            let subject_generation = match context.subject {
+                ExecutionSubject::BootRoot { generation, .. } => generation,
+                ExecutionSubject::User(_) => return Err(KernelStatus::OperationDenied),
+            };
+            if context.process != process || Some(subject_generation) != generation {
+                return Err(KernelStatus::StalePermit);
+            }
+            ledger.validate_root_subject(process, context.subject)?;
+            return Ok(true);
+        }
+
+        let start = match lifecycle.start_fact(process) {
+            Ok(start) => start,
+            Err(KernelStatus::InvalidHandle) if !ledger_member => {
+                return Err(KernelStatus::StalePermit);
+            }
+            Err(status) => return Err(status),
+        };
+        if !classify_start_provenance(generation, ledger_member, start)? {
+            return Ok(false);
+        }
+        ledger.validate_root_start(start)?;
+        Ok(true)
+    }
+
+    /// The production BootRoot `BootRootReadyFailed` caller. Its identity and generation are
+    /// checked by the same composite boundary as process exit; PM enters its materializer-owned
+    /// failure transaction, while SYSTEM MM requires the separate nonterminal diagnostic form.
+    pub unsafe fn terminate_current_system_root_ready_failed(
+        target: *mut Self,
+        process: crate::capability::ObjectRef,
+        exit: ExitOperationId,
+        status: u32,
+        failure_digest: [u8; 32],
+    ) -> Result<(TerminationFact, WakeBatch<PRODUCTION_THREAD_SLOTS>), KernelStatus> {
+        {
+            let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+            let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+            let generation = ledger.generation().ok_or(KernelStatus::WrongState)?;
+            if let Some(termination) = ledger
+                .root_termination_fact(process)
+                .map_err(|_| KernelStatus::StalePermit)?
+            {
+                match termination.context.map(|context| context.subject) {
+                    Some(ExecutionSubject::BootRoot {
+                        generation: subject_generation,
+                        ..
+                    }) if subject_generation == generation => {}
+                    _ => return Err(KernelStatus::OperationDenied),
+                }
+            } else {
+                let start = lifecycle.start_fact(process)?;
+                match (start.context.subject, start.issuer) {
+                    (
+                        ExecutionSubject::BootRoot {
+                            generation: subject_generation,
+                            ..
+                        },
+                        PermitIssuer::BootServiceSet {
+                            generation: issuer_generation,
+                        },
+                    ) if subject_generation == generation && issuer_generation == generation => {}
+                    _ => return Err(KernelStatus::OperationDenied),
+                }
+                if start.process != process || start.context.process != process {
+                    return Err(KernelStatus::StalePermit);
+                }
+            }
+            let (is_pm, is_mm) = ledger.root_is_pm_or_mm(process)?;
+            if is_pm && is_mm {
+                return Err(KernelStatus::OperationDenied);
+            }
+            if is_pm {
+                return Self::terminate_pm_ready_failed_d90(
+                    target,
+                    process,
+                    exit,
+                    status,
+                    failure_digest,
+                );
+            }
+            if is_mm {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let commit = terminate_boot_root_ready_failed(
+            ledger,
+            lifecycle,
+            objects,
+            waits,
+            process,
+            exit,
+            status,
+            failure_digest,
+        )
+        .map_err(map_boot_root_exit_error)?;
+        Ok(commit.into_parts())
+    }
+
+    /// Enter the only production aggregate for published D90 final release.
+    ///
+    /// # Safety
+    ///
+    /// The caller must hold the artifact's unique runtime mutation gate and must not keep any
+    /// overlapping field projection alive across this composite.
+    pub(crate) unsafe fn commit_published_d90_final_release(
+        target: *mut Self,
+        process: crate::capability::ObjectRef,
+        exit: ExitOperationId,
+    ) -> Result<CompletionRecord, KernelStatus> {
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
+        let resident_state = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
+        let resident = resident_state
+            .authority_mut()
+            .expect("published D90 final-release caller must enter with resident authority armed");
+        let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let mut boot_router = boot.published_final_release_router(objects, memory_control);
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        if let Ok(completion) = lifecycle.completion_record(process) {
+            if let Some(completion) =
+                replay_published_d90_completion(ledger, process, exit, completion)?
+            {
+                return Ok(completion);
+            }
+        }
+        let prepared = lifecycle.prepare_published_d90_final_release(
+            process,
+            exit,
+            fault,
+            &mut ipc,
+            &mut boot_router,
+            resident,
+        )?;
+        let termination = lifecycle.termination_fact(process)?;
+        let root_closure = ledger
+            .preflight_published_root_closure(
+                prepared.process(),
+                prepared.exit(),
+                termination.lifecycle_epoch,
+                prepared.address_space(),
+                prepared.expected_initial_layout_seal_digest(),
+                termination,
+            )
+            .map_err(published_root_closure_status)?;
+        let completion = lifecycle.commit_published_d90_final_release(
+            fault,
+            prepared,
+            &mut ipc,
+            &mut boot_router,
+            resident,
+        );
+        ledger.commit_published_root_address_space_closure(
+            root_closure,
+            completion.address_space_closure,
+        );
+        Ok(completion)
+    }
+
+    /// Enter the only production aggregate for a failed pre-Frozen materialization while its
+    /// transaction still owns the exact ledger/source borrow.
+    ///
+    /// # Safety
+    ///
+    /// The caller must hold the artifact's unique runtime mutation gate. `transaction` must have
+    /// been minted from this aggregate's boot-generation field; the caller must not project that
+    /// field separately while this composite borrows every disjoint materialization authority.
+    pub(crate) unsafe fn progress_failed_production_materialization(
+        target: *mut Self,
+        transaction: &mut BootGenerationMaterialization<'_, '_>,
+    ) -> Result<BootPublishedRollbackOutcome, BootMaterializerError> {
+        let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+        if !boot.is_published() {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let publication_permits =
+            unsafe { &mut *core::ptr::addr_of_mut!((*target).publication_permits) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let resident_state = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
+        let resident = resident_state
+            .authority_mut()
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let mut endpoint_authority = EndpointAuthority::new(endpoints, waits);
+        boot.progress_failed_production_materialization(
+            transaction,
+            lifecycle,
+            fault,
+            &mut endpoint_authority,
+            publication_permits,
+            memory_control,
+            objects,
+            resident,
+        )
+    }
+
+    /// Enter the only production aggregate for post-Frozen whole-generation unpublished rollback.
+    ///
+    /// # Safety
+    ///
+    /// The caller must hold the artifact's unique runtime mutation gate and must not keep any
+    /// overlapping field projection alive across this composite.
+    pub(crate) unsafe fn progress_production_unpublished_rollback(
+        target: *mut Self,
+    ) -> Result<BootPublishedRollbackOutcome, BootMaterializerError> {
+        let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+        if !boot.is_published() {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let publication_permits =
+            unsafe { &mut *core::ptr::addr_of_mut!((*target).publication_permits) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let resident_state = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
+        let resident = resident_state
+            .authority_mut()
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let mut endpoint_authority = EndpointAuthority::new(endpoints, waits);
+        boot.progress_production_unpublished_rollback(
+            ledger,
+            lifecycle,
+            fault,
+            &mut endpoint_authority,
+            publication_permits,
+            memory_control,
+            objects,
+            resident,
+        )
+    }
+
+    /// Close the retired pre-Frozen generation through the one fixed production SBH1 exchange.
+    /// No mailbox, generation, digest or lease identity is accepted from the artifact caller.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn close_production_inventory_rollback(
+        target: *mut Self,
+        rollback: BootMaterializerRollbackReceipt,
+    ) -> Result<(), (KernelStatus, BootMaterializerRollbackReceipt)> {
+        let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+        if !boot.is_published() {
+            return Err((KernelStatus::WrongState, rollback));
+        }
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let mut exchange = ProductionBootPrivateBindExchange;
+        crate::boot_runtime::close_production_inventory_rollback(ledger, rollback, &mut exchange)
+    }
+
+    /// Host-only seam for validating the same aggregate ownership/correlation contract without
+    /// exposing a production transport parameter.
+    #[cfg(test)]
+    pub(crate) unsafe fn close_production_inventory_rollback_with_exchange(
+        target: *mut Self,
+        rollback: BootMaterializerRollbackReceipt,
+        exchange: &mut impl BootPrivateBindExchange,
+    ) -> Result<(), (KernelStatus, BootMaterializerRollbackReceipt)> {
+        let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+        if !boot.is_published() {
+            return Err((KernelStatus::WrongState, rollback));
+        }
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        crate::boot_runtime::close_production_inventory_rollback(ledger, rollback, exchange)
+    }
+
+    /// The one formal C3 Gate-1 aggregate.  The caller owns no mutable runtime projection: it
+    /// supplies only its copied SourcePresented snapshot and the immutable machine root policy.
+    /// The aggregate itself opens the fixed protected source aperture for the live transaction's
+    /// short borrow. Every mutable authority below is a disjoint field of this one aggregate and
+    /// remains behind the formal artifact's single-hart mutation gate.
+    ///
+    /// A returned error is possible only before a transaction exists, after a fully closed
+    /// pre-Frozen rollback, or after the exact `PmStartFailed` normalizer has retired its local
+    /// state into `Unhealthy`.  Any other failure is terminal here so a live source transaction
+    /// can never unwind out of the composite.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn boot_to_pm_active<P>(
+        target: *mut Self,
+        presented_snapshot: &[u8; shared::boot_private_handoff::BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+        policy: &P,
+    ) -> Result<StartFact, KernelStatus>
+    where
+        P: BootRootPolicy,
+    {
+        let boot = unsafe { core::ptr::addr_of_mut!((*target).boot) };
+        let ledger = unsafe { core::ptr::addr_of_mut!((*target).boot_generation) };
+        let resident_state = unsafe { core::ptr::addr_of_mut!((*target).resident) };
+        let mut exchange = ProductionBootPrivateBindExchange;
+
+        // Begin is effect-free until it has obtained the live ledger/source transaction.  A
+        // rejection here owns no transaction and is therefore an ordinary terminal admission
+        // result for the formal facade.
+        let mut transaction = {
+            let presented =
+                shared::boot_private_handoff::BootPrivateHandoffPage::parse_digest_verified(
+                    presented_snapshot,
+                )
+                .map_err(|_| KernelStatus::InvalidDescriptor)?;
+            if !crate::boot_runtime::is_canonical_source_presented(presented.page())
+                || presented.page().bundle_bytes() > BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES
+                || presented.page().source_window_bytes() > BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES
+                || presented.page().source_window_bytes() < presented.page().bundle_bytes()
+            {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            let source_bytes = usize::try_from(presented.page().bundle_bytes())
+                .map_err(|_| KernelStatus::InvalidDescriptor)?;
+            // SAFETY: the authenticated SourcePresented snapshot is the only source length
+            // authority.  This short borrow is captured solely by the live materialization
+            // transaction and is ended when the resident receipt consumes and drops it before
+            // Frozen; no formal caller supplies an address, length, or retained source view.
+            let source = unsafe {
+                core::slice::from_raw_parts(
+                    BOOT_PRIVATE_SOURCE_WINDOW_BASE as *const u8,
+                    source_bytes,
+                )
+            };
+            unsafe {
+                (&mut *boot).begin_production_generation(
+                    &mut *ledger,
+                    source,
+                    presented_snapshot,
+                    policy,
+                )?
+            }
+        };
+
+        // Bind is the one pre-resident provider side effect.  Provider absence means the exact
+        // request remains retriable; every other response drift must retain the transaction and
+        // stop instead of returning through its destructor.
+        loop {
+            let result = unsafe {
+                (&mut *boot).bind_production_generation(
+                    &mut transaction,
+                    &mut *resident_state,
+                    presented_snapshot,
+                    &mut exchange,
+                )
+            };
+            match result {
+                Ok(()) => break,
+                Err(KernelStatus::ProviderDead) => continue,
+                Err(_) => production_boot_fatal(),
+            }
+        }
+
+        let resident_commit = unsafe {
+            let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+            let fault = &mut *core::ptr::addr_of_mut!((*target).fault);
+            let endpoints = &mut *core::ptr::addr_of_mut!((*target).endpoints);
+            let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+            let publication_permits = &mut *core::ptr::addr_of_mut!((*target).publication_permits);
+            let memory_control = &mut *core::ptr::addr_of_mut!((*target).memory_control);
+            let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+            let mut endpoint_authority = EndpointAuthority::new(endpoints, waits);
+            (&mut *boot).commit_production_residents(
+                &mut transaction,
+                &mut *resident_state,
+                fault,
+                lifecycle,
+                &mut endpoint_authority,
+                publication_permits,
+                memory_control,
+                objects.devices_mut(),
+            )
+        };
+
+        if let Err(status) = resident_commit {
+            let rollback = loop {
+                match unsafe {
+                    Self::progress_failed_production_materialization(target, &mut transaction)
+                } {
+                    Ok(BootPublishedRollbackOutcome::Progressed) => continue,
+                    Ok(BootPublishedRollbackOutcome::Retired(receipt)) => break receipt,
+                    Err(BootMaterializerError::AuthorityRejected(KernelStatus::ProviderDead)) => {
+                        continue;
+                    }
+                    Err(_) => production_boot_fatal(),
+                }
+            };
+            if transaction.phase() != BootGenerationPhase::InventoryBound {
+                production_boot_fatal();
+            }
+            drop(transaction);
+            let mut rollback = rollback;
+            loop {
+                match unsafe { Self::close_production_inventory_rollback(target, rollback) } {
+                    Ok(()) => return Err(status),
+                    Err((KernelStatus::ProviderDead, receipt)) => rollback = receipt,
+                    Err(_) => production_boot_fatal(),
+                }
+            }
+        }
+
+        // A successful resident receipt consumes the Rust source borrow.  It must be dropped
+        // before Frozen obtains its direct ledger projection; SourceReleasePending has no
+        // rollback path.
+        drop(transaction);
+        loop {
+            let result = unsafe {
+                crate::boot_runtime::freeze_production_inventory(&mut *ledger, &mut exchange)
+            };
+            match result {
+                Ok(()) => break,
+                Err(KernelStatus::ProviderDead) => continue,
+                Err(_) => production_boot_fatal(),
+            }
+        }
+        unsafe {
+            crate::boot_runtime::arm_production_device_generation(
+                &mut *ledger,
+                &mut *core::ptr::addr_of_mut!((*target).device_generation),
+            )
+        }
+        .unwrap_or_else(|_| production_boot_fatal());
+
+        let now = unsafe { crate::boot_runtime::production_pm_start_deadline(&*ledger) }
+            .unwrap_or_else(|_| production_boot_fatal());
+        let pm_start = unsafe {
+            let lifecycle = &mut *core::ptr::addr_of_mut!((*target).lifecycle);
+            let endpoints = &mut *core::ptr::addr_of_mut!((*target).endpoints);
+            let waits = &mut *core::ptr::addr_of_mut!((*target).waits);
+            let publication_permits = &mut *core::ptr::addr_of_mut!((*target).publication_permits);
+            let memory_control = &mut *core::ptr::addr_of_mut!((*target).memory_control);
+            let fault = &mut *core::ptr::addr_of_mut!((*target).fault);
+            let objects = &mut *core::ptr::addr_of_mut!((*target).objects);
+            let mut endpoint_authority = EndpointAuthority::new(endpoints, waits);
+            (&mut *boot).start_production_pm(
+                &mut *ledger,
+                lifecycle,
+                &mut endpoint_authority,
+                publication_permits,
+                memory_control,
+                objects.devices_mut(),
+                fault,
+                &mut *resident_state,
+                now,
+            )
+        };
+        let start = match pm_start {
+            Ok(start) => start,
+            Err(status) => {
+                if !unsafe { (&*ledger).is_exact_pm_start_failed() }
+                    || !unsafe { (&*boot).pm_start_failed() }
+                {
+                    production_boot_fatal();
+                }
+                loop {
+                    match unsafe { Self::progress_production_unpublished_rollback(target) } {
+                        Ok(BootPublishedRollbackOutcome::Progressed) => continue,
+                        Ok(BootPublishedRollbackOutcome::Retired(_)) => return Err(status),
+                        Err(BootMaterializerError::AuthorityRejected(
+                            KernelStatus::ProviderDead,
+                        )) => continue,
+                        Err(_) => production_boot_fatal(),
+                    }
+                }
+            }
+        };
+
+        let health = unsafe { (&*ledger).health() };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let (is_pm, is_mm) = unsafe { (&*ledger).root_is_pm_or_mm(start.process) }
+            .unwrap_or_else(|_| production_boot_fatal());
+        if unsafe { (&*ledger).phase() } != BootGenerationPhase::Active
+            || unsafe { (&*ledger).pending_source_release() }.is_some()
+            || !matches!(
+                health,
+                Some(health)
+                    if health.started_mask.count_ones() == 1
+                        && health.ready_mask == 0
+                        && health.unhealthy.is_none()
+            )
+            || !is_pm
+            || is_mm
+            || unsafe { (&*ledger).validate_root_start(start) }.is_err()
+            || lifecycle.start_fact(start.process) != Ok(start)
+            || lifecycle.process_lifecycle(start.process)
+                != Ok(crate::lifecycle::ProcessLifecycle::Live)
+            || lifecycle.initial_thread(start.process) != Ok(start.thread)
+            || lifecycle.thread_lifecycle(start.thread)
+                != Ok(crate::lifecycle::ThreadLifecycle::Ready)
+            || !unsafe { (&*boot).pm_started() }
+            || !lifecycle.execution_closed()
+        {
+            production_boot_fatal();
+        }
+        Ok(start)
+    }
+
+    /// Formal C3's sole post-Gate-1 execution edge. The composite rechecks the generation ledger
+    /// and PM materializer while borrowing every authority together, then delegates the final
+    /// lifecycle/VM linearization. No caller-provided identity is trusted after this boundary.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn enter_formal_first_vu(
+        target: *mut Self,
+        start: StartFact,
+        decision_vhart: u8,
+        trap_entry: u64,
+        restore_entry: u64,
+        terminal_entry: u64,
+        text_start: u64,
+        text_bytes: u64,
+        state_start: u64,
+        state_bytes: u64,
+        init_start: u64,
+        init_bytes: u64,
+        stack_bytes: u64,
+        after_hardware: impl FnOnce(),
+        switch_hardware: impl FnOnce(usize),
+    ) -> Result<FormalFirstVuExecution, KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+        if ledger.phase() != BootGenerationPhase::Active
+            || health.started_mask != (1u16 << shared::system_boot::C3_PM_ROOT_INDEX)
+            || health.ready_mask != 0
+            || health.unhealthy.is_some()
+            || ledger.pending_source_release().is_some()
+            || !boot.pm_started()
+            || ledger.validate_root_start(start).is_err()
+            || ledger
+                .root_materialization_receipt(shared::system_boot::C3_PM_ROOT_INDEX as usize)
+                .is_err()
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let (pm_blueprint, pm_receipt) = ledger
+            .active_pre_ready_root_runtime_facts(start)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        if pm_receipt.process() != start.process
+            || pm_receipt.root_index() != shared::system_boot::C3_PM_ROOT_INDEX
+            || pm_blueprint.root_index != shared::system_boot::C3_PM_ROOT_INDEX
+            || pm_blueprint.role != pm_receipt.role()
+            || pm_receipt.thread() != start.thread
+            || pm_receipt.address_space() != start.address_space
+            || pm_receipt.expected_context() != start.context
+            || pm_receipt.prepared_lifecycle_epoch() != start.lifecycle_epoch
+            || pm_receipt.launch_operation() != start.launch
+            || pm_receipt.final_layout_digest() != start.initial_layout_seal_digest
+            || lifecycle.start_fact(start.process)? != start
+            || lifecycle.initial_handle_table_snapshot(start.process)?
+                != pm_receipt.initial_handle_table()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        lifecycle.enter_formal_first_vu(
+            start,
+            decision_vhart,
+            trap_entry,
+            restore_entry,
+            terminal_entry,
+            text_start,
+            text_bytes,
+            state_start,
+            state_bytes,
+            init_start,
+            init_bytes,
+            stack_bytes,
+            after_hardware,
+            switch_hardware,
+        )
+    }
+
+    /// Reconstruct the first-ready slice's current formal PM fact from the live
+    /// generation/lifecycle/VM aggregate.
+    ///
+    /// The trap supplies no identity. This validator derives it from the only current
+    /// publication. Pre-MM, PM may be alone or MM may already be StartedNotReady. After MM Ready
+    /// has committed, later roots may also be Started/Ready, but the current tuple must still
+    /// re-derive the exact PM receipt and the committed MM facts from authority-owned state.
+    pub(crate) unsafe fn validate_formal_current_pm_trap(
+        target: *mut Self,
+    ) -> Result<FormalFirstVuExecution, KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        let memory_control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+        let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+        let known_mask = formal_known_root_mask(ledger)?;
+        let shape = classify_formal_pm_trap_shape(
+            health,
+            known_mask,
+            boot.handoff_phase(),
+            memory_control.phase(),
+            boot.pm_current_runtime_open(),
+            ledger.pending_source_release().is_some(),
+        )?;
+        if ledger.phase() != BootGenerationPhase::Active {
+            return Err(KernelStatus::WrongState);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let execution = lifecycle.current_formal_execution()?;
+        let start = lifecycle.start_fact(execution.process())?;
+        let (blueprint, receipt) = ledger.active_started_root_runtime_facts(start)?;
+        if receipt.root_index() != shared::system_boot::C3_PM_ROOT_INDEX
+            || blueprint.root_index != shared::system_boot::C3_PM_ROOT_INDEX
+            || blueprint.role != receipt.role()
+            || receipt.process() != start.process
+            || receipt.thread() != start.thread
+            || receipt.address_space() != start.address_space
+            || receipt.expected_context() != start.context
+            || receipt.prepared_lifecycle_epoch() != start.lifecycle_epoch
+            || receipt.launch_operation() != start.launch
+            || receipt.final_layout_digest() != start.initial_layout_seal_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        if shape == FormalPmTrapShape::PostMm {
+            let mm_receipt = ledger
+                .root_materialization_receipt(shared::system_boot::C3_MM_ROOT_INDEX as usize)
+                .map_err(|_| KernelStatus::StalePermit)?;
+            let mm_start = lifecycle.start_fact(mm_receipt.process())?;
+            if mm_receipt.thread() != mm_start.thread
+                || mm_receipt.address_space() != mm_start.address_space
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let mm_table = lifecycle.handles(mm_start.process)?;
+            let memory_control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+            boot.validate_formal_c3_committed_mm_current(
+                ledger,
+                memory_control,
+                mm_start,
+                mm_table,
+            )?;
+        }
+        Ok(execution)
+    }
+
+    /// Return the authority-derived PM route shape without accepting any request payload.  The
+    /// dispatcher uses this only to keep post-MM generic waits from falling back into the
+    /// pre-Ready block-permit special case after a malformed/stale active admission.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn formal_current_pm_is_post_mm(
+        target: *mut Self,
+    ) -> Result<bool, KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        let memory_control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+        Ok(matches!(
+            classify_formal_pm_trap_shape(
+                health,
+                formal_known_root_mask(ledger)?,
+                boot.handoff_phase(),
+                memory_control.phase(),
+                boot.pm_current_runtime_open(),
+                ledger.pending_source_release().is_some(),
+            )?,
+            FormalPmTrapShape::PostMm
+        ))
+    }
+
+    /// D90's first-ready PM closure deliberately does not extend across the MM Ready handoff.
+    /// The post-MM PM classifier is useful for ordinary follow-up traps, but a synchronous fatal
+    /// there remains fail-stop until its wider closure is introduced explicitly.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn validate_formal_first_ready_pm_fatal(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+    ) -> Result<(), KernelStatus> {
+        let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        if !boot.pm_current_runtime_open()
+            || current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        Ok(())
+    }
+
+    /// Joint terminal preflight for the formal PM scheduler edge.  The exact current execution,
+    /// PM AddressSpace and vHart are derived from lifecycle publication; no caller payload can
+    /// select them.  The global registration count is checked here, before any PM D90 mutation,
+    /// because the closed-world terminal path has no deliverable waiter.
+    pub(crate) unsafe fn prepare_formal_pm_terminal_address_space_switch(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+    ) -> Result<PreparedAddressSpaceSwitch, KernelStatus> {
+        let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
+        if waits.registration_count() != 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let current = lifecycle.current_formal_execution()?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let start = lifecycle.start_fact(execution.process())?;
+        let address_space = ObjectRef::new(
+            HandleType::AddressSpace,
+            start.address_space.slot,
+            start.address_space.generation,
+        )
+        .ok_or(KernelStatus::StalePermit)?;
+        let virtual_hart = lifecycle.current_formal_virtual_hart(execution)?;
+        lifecycle.preflight_address_space_switch(Some(address_space), None, virtual_hart)
+    }
+
+    /// Read-only admission for the canonical pre-Ready PM `BootRootReadyFailed` form.  The
+    /// materializer must still be exactly `PmStarted`; a Ready PM or any other generation shape
+    /// cannot be downgraded into this initialization-failure transaction.
+    pub(crate) unsafe fn validate_formal_pm_ready_failed(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+    ) -> Result<(), KernelStatus> {
+        let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+        let pm_bit = 1u16 << shared::system_boot::C3_PM_ROOT_INDEX;
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        if health.started_mask != pm_bit
+            || health.ready_mask != 0
+            || health.unhealthy.is_some()
+            || ledger.pending_source_release().is_some()
+            || !boot.pm_started()
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        Ok(())
+    }
+
+    /// Reconstruct the exact current SYSTEM MM execution from kernel publication, generation
+    /// receipts, and the pre-Ready resource gate. This never consults PM identity or a legacy
+    /// process table; a drifted/foreign current tuple fails closed.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn validate_formal_current_mm_trap(
+        target: *mut Self,
+    ) -> Result<FormalFirstVuExecution, KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+        let pm_bit = 1u16 << shared::system_boot::C3_PM_ROOT_INDEX;
+        let mm_bit = 1u16 << shared::system_boot::C3_MM_ROOT_INDEX;
+        if ledger.phase() != BootGenerationPhase::Active
+            || health.started_mask != pm_bit | mm_bit
+            || health.ready_mask != pm_bit
+            || health.unhealthy.is_some()
+            || ledger.pending_source_release().is_some()
+            || !boot.mm_started()
+            || boot.handoff_phase() != BootMemoryHandoffPhase::Armed
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        let memory_control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+        if memory_control.phase() != MemoryControlPhase::Prepared {
+            return Err(KernelStatus::WrongState);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let execution = lifecycle.current_formal_execution()?;
+        let start = lifecycle.start_fact(execution.process())?;
+        let (blueprint, receipt) = ledger.active_pre_ready_root_runtime_facts(start)?;
+        if receipt.root_index() != shared::system_boot::C3_MM_ROOT_INDEX
+            || blueprint.root_index != shared::system_boot::C3_MM_ROOT_INDEX
+            || blueprint.role != receipt.role()
+            || receipt.role().raw()
+                != shared::system_boot::C3_ROOT_ROLE_IDS
+                    [shared::system_boot::C3_MM_ROOT_INDEX as usize]
+            || receipt.process() != start.process
+            || receipt.thread() != start.thread
+            || receipt.address_space() != start.address_space
+            || receipt.expected_context() != start.context
+            || receipt.prepared_lifecycle_epoch() != start.lifecycle_epoch
+            || receipt.launch_operation() != start.launch
+            || receipt.final_layout_digest() != start.initial_layout_seal_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(execution)
+    }
+
+    /// Validate one exact current started BootRoot without applying the PM exclusion used by the
+    /// generic active-root classifier. This is the common provenance gate for any Running started
+    /// root that wants to reuse root-generic formal scheduler machinery.
+    #[cfg(target_arch = "riscv64")]
+    unsafe fn validate_formal_current_started_root_trap(
+        target: *mut Self,
+    ) -> Result<(FormalFirstVuExecution, BootRootMaterializationReceipt), KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let generation = ledger.active_runtime_generation()?;
+        let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+        if health.unhealthy.is_some() || ledger.pending_source_release().is_some() {
+            return Err(KernelStatus::WrongState);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let execution = lifecycle.current_formal_execution()?;
+        let start = lifecycle.start_fact(execution.process())?;
+        let (blueprint, receipt) = ledger.active_started_root_runtime_facts(start)?;
+        if receipt.generation() != generation
+            || blueprint.root_index != receipt.root_index()
+            || blueprint.role != receipt.role()
+            || receipt.process() != start.process
+            || receipt.thread() != start.thread
+            || receipt.address_space() != start.address_space
+            || receipt.expected_context() != start.context
+            || receipt.prepared_lifecycle_epoch() != start.lifecycle_epoch
+            || receipt.launch_operation() != start.launch
+            || receipt.final_layout_digest() != start.initial_layout_seal_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let _ = lifecycle.current_formal_virtual_hart(&execution)?;
+        Ok((execution, receipt))
+    }
+
+    #[cfg(any(test, target_arch = "riscv64"))]
+    fn classify_formal_active_started_root(
+        receipt: BootRootMaterializationReceipt,
+    ) -> Result<bool, KernelStatus> {
+        if receipt.root_index() == shared::system_boot::C3_PM_ROOT_INDEX {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(receipt.root_index() == shared::system_boot::C3_MM_ROOT_INDEX)
+    }
+
+    /// Validate an active BootRoot current not admitted by the narrow PM/MM classifiers. The
+    /// returned bit identifies MM after its post-MM shape has acquired later-root mask bits; all
+    /// other roots are ordinary and only use this classifier to reach the Yield arm.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn validate_formal_current_active_root_trap(
+        target: *mut Self,
+    ) -> Result<(FormalFirstVuExecution, bool), KernelStatus> {
+        let (execution, receipt) =
+            unsafe { Self::validate_formal_current_started_root_trap(target) }?;
+        let is_mm = Self::classify_formal_active_started_root(receipt)?;
+        Ok((execution, is_mm))
+    }
+
+    /// Terminal-only current-root validator. Unlike the ordinary capability/IPC validator this
+    /// admits an already-Unhealthy generation so the next started ordinary root can publish its
+    /// own D90 fact. It never downgrades PM/MM and it requires the current root's termination
+    /// fact to be absent; all nonterminal routes continue using the Active-only validator above.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    fn validate_formal_terminal_published_started_root(
+        ledger: &BootGenerationLedger,
+        start: StartFact,
+    ) -> Result<BootRootMaterializationReceipt, KernelStatus> {
+        let (_, receipt) = ledger.terminal_started_root_runtime_facts(start)?;
+        Ok(receipt)
+    }
+
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn validate_formal_current_terminal_root_trap(
+        target: *mut Self,
+    ) -> Result<(FormalFirstVuExecution, BootRootMaterializationReceipt), KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        if !matches!(
+            ledger.phase(),
+            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
+        ) {
+            return Err(KernelStatus::WrongState);
+        }
+        let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+        if health.started_mask == 0 || ledger.pending_source_release().is_some() {
+            return Err(KernelStatus::WrongState);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let execution = lifecycle.current_formal_execution()?;
+        let start = lifecycle.start_fact(execution.process())?;
+        if start.process != execution.process()
+            || start.thread != execution.thread()
+            || start.address_space.generation == 0
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let receipt = Self::validate_formal_terminal_published_started_root(ledger, start)?;
+        let (is_pm, is_mm) = ledger.root_is_pm_or_mm(execution.process())?;
+        if is_pm || is_mm {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok((execution, receipt))
+    }
+
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn validate_formal_current_terminal_root_trap_against(
+        target: *mut Self,
+        expected: &FormalFirstVuExecution,
+    ) -> Result<(), KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        if !matches!(
+            ledger.phase(),
+            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
+        ) {
+            return Err(KernelStatus::WrongState);
+        }
+        let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+        if health.started_mask == 0 || ledger.pending_source_release().is_some() {
+            return Err(KernelStatus::WrongState);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        lifecycle.validate_current_formal_execution(expected)?;
+        let start = lifecycle.start_fact_ref(expected.process())?;
+        if start.thread != expected.thread() || start.address_space.generation == 0 {
+            return Err(KernelStatus::StalePermit);
+        }
+        ledger.validate_terminal_started_root_runtime_facts(start)?;
+        let (is_pm, is_mm) = ledger.root_is_pm_or_mm(expected.process())?;
+        if is_pm || is_mm {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok(())
+    }
+
+    /// Prepare ordinary ProcessExitDeclare with all identity/cause/actor fields fixed by the
+    /// kernel. The caller contributes only the exact current execution and status evidence.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn prepare_formal_ordinary_process_exit_declare(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        status: u64,
+    ) -> Result<ProductionPreparedBootRootD90, KernelStatus> {
+        let (current, _) = unsafe { Self::validate_formal_current_terminal_root_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let fault = unsafe { &*core::ptr::addr_of!((*target).fault) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let endpoint_authority = EndpointAuthority::new(endpoints, waits);
+        prepare_ordinary_boot_root_exit_d90(
+            ledger,
+            lifecycle,
+            &endpoint_authority,
+            fault,
+            current.process(),
+            crate::lifecycle::FORMAL_EXIT_OPERATION,
+            TerminationCause::ExitDeclared,
+            TerminationActor::ProcessSelf,
+            status,
+        )
+        .map_err(map_boot_root_exit_error)
+    }
+
+    /// Prepare ordinary ReadyFailed with the canonical InitializationFailed/ProcessSelf shape.
+    /// The digest is part of the typed admission and must be nonzero.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn prepare_formal_ordinary_ready_failed(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        status: u32,
+        failure_digest: [u8; 32],
+    ) -> Result<ProductionPreparedBootRootD90, KernelStatus> {
+        let (current, _) = unsafe { Self::validate_formal_current_terminal_root_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let fault = unsafe { &*core::ptr::addr_of!((*target).fault) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let endpoint_authority = EndpointAuthority::new(endpoints, waits);
+        let exit = crate::lifecycle::FORMAL_EXIT_OPERATION;
+        prepare_ordinary_boot_root_ready_failed_d90(
+            ledger,
+            lifecycle,
+            &endpoint_authority,
+            fault,
+            current.process(),
+            exit,
+            status,
+            failure_digest,
+        )
+        .map_err(map_boot_root_exit_error)
+    }
+
+    /// Prepare ordinary synchronous fatal loss. The hardware cause is accepted only when it is
+    /// neither the user-ecall code nor an interrupt-marked scause.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn prepare_formal_ordinary_synchronous_fatal(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        synchronous_code: u64,
+    ) -> Result<ProductionPreparedBootRootD90, KernelStatus> {
+        if synchronous_code == 8 || synchronous_code & (1u64 << 63) != 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let (current, _) = unsafe { Self::validate_formal_current_terminal_root_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let fault = unsafe { &*core::ptr::addr_of!((*target).fault) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let endpoint_authority = EndpointAuthority::new(endpoints, waits);
+        prepare_ordinary_boot_root_exit_d90(
+            ledger,
+            lifecycle,
+            &endpoint_authority,
+            fault,
+            current.process(),
+            crate::lifecycle::FORMAL_EXIT_OPERATION,
+            TerminationCause::Fault,
+            TerminationActor::Kernel,
+            synchronous_code,
+        )
+        .map_err(map_boot_root_exit_error)
+    }
+
+    /// Direct-output ordinary terminal D90 preparations. The output slot belongs to the formal
+    /// terminal scratch; no `ProductionPreparedBootRootD90` aggregate is returned to the trap
+    /// stack.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn prepare_formal_ordinary_process_exit_declare_into(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        status: u64,
+        output: *mut ProductionPreparedBootRootD90,
+    ) -> Result<(), KernelStatus> {
+        let (current, _) = unsafe { Self::validate_formal_current_terminal_root_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let fault = unsafe { &*core::ptr::addr_of!((*target).fault) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let endpoint_authority = EndpointAuthority::new(endpoints, waits);
+        unsafe {
+            crate::boot_start::prepare_ordinary_boot_root_exit_d90_into(
+                ledger,
+                lifecycle,
+                &endpoint_authority,
+                fault,
+                current.process(),
+                crate::lifecycle::FORMAL_EXIT_OPERATION,
+                TerminationCause::ExitDeclared,
+                TerminationActor::ProcessSelf,
+                status,
+                output,
+            )
+        }
+        .map_err(map_boot_root_exit_error)
+    }
+
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn prepare_formal_ordinary_ready_failed_into(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        status: u32,
+        failure_digest: [u8; 32],
+        output: *mut ProductionPreparedBootRootD90,
+    ) -> Result<(), KernelStatus> {
+        let (current, _) = unsafe { Self::validate_formal_current_terminal_root_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let fault = unsafe { &*core::ptr::addr_of!((*target).fault) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let endpoint_authority = EndpointAuthority::new(endpoints, waits);
+        unsafe {
+            crate::boot_start::prepare_ordinary_boot_root_ready_failed_d90_into(
+                ledger,
+                lifecycle,
+                &endpoint_authority,
+                fault,
+                current.process(),
+                crate::lifecycle::FORMAL_EXIT_OPERATION,
+                status,
+                failure_digest,
+                output,
+            )
+        }
+        .map_err(map_boot_root_exit_error)
+    }
+
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn prepare_formal_ordinary_synchronous_fatal_into(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        synchronous_code: u64,
+        output: *mut ProductionPreparedBootRootD90,
+    ) -> Result<(), KernelStatus> {
+        if synchronous_code == 8 || synchronous_code & (1u64 << 63) != 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let (current, _) = unsafe { Self::validate_formal_current_terminal_root_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let fault = unsafe { &*core::ptr::addr_of!((*target).fault) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let endpoint_authority = EndpointAuthority::new(endpoints, waits);
+        unsafe {
+            crate::boot_start::prepare_ordinary_boot_root_exit_d90_into(
+                ledger,
+                lifecycle,
+                &endpoint_authority,
+                fault,
+                current.process(),
+                crate::lifecycle::FORMAL_EXIT_OPERATION,
+                TerminationCause::Fault,
+                TerminationActor::Kernel,
+                synchronous_code,
+                output,
+            )
+        }
+        .map_err(map_boot_root_exit_error)
+    }
+
+    /// Final read-only gate for the exact ordinary D90 token.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn revalidate_formal_ordinary_boot_root_d90(
+        target: *mut Self,
+        prepared: &ProductionPreparedBootRootD90,
+    ) -> Result<(), KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let fault = unsafe { &*core::ptr::addr_of!((*target).fault) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let endpoint_authority = EndpointAuthority::new(endpoints, waits);
+        revalidate_ordinary_boot_root_d90(ledger, lifecycle, &endpoint_authority, fault, prepared)
+            .map_err(map_boot_root_exit_error)
+    }
+
+    /// Mechanical ordinary D90 commit. All fallible checks must have completed in the final
+    /// gate; this function performs no lookup or Result-producing operation.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn commit_prevalidated_formal_ordinary_boot_root_d90(
+        target: *mut Self,
+        prepared: ProductionPreparedBootRootD90,
+    ) -> BootGenerationWaitCommit<TerminationFact, PRODUCTION_THREAD_SLOTS> {
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
+        let mut endpoint_authority = EndpointAuthority::new(endpoints, waits);
+        commit_prevalidated_ordinary_boot_root_d90(
+            ledger,
+            lifecycle,
+            &mut endpoint_authority,
+            fault,
+            prepared,
+        )
+    }
+
+    /// Consume the formal ordinary D90 plan directly from its terminal scratch slot.  This
+    /// continuation is entered only after the assembly stack switch and performs no fallible
+    /// observation or result construction.
+    #[cfg(any(test, target_arch = "riscv64"))]
+    pub(crate) unsafe fn commit_prevalidated_formal_ordinary_boot_root_d90_in_place(
+        target: *mut Self,
+        prepared: *mut ProductionPreparedBootRootD90,
+    ) {
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
+        let mut endpoint_authority = EndpointAuthority::new(endpoints, waits);
+        unsafe {
+            crate::boot_start::commit_prevalidated_ordinary_boot_root_d90_in_place(
+                ledger,
+                lifecycle,
+                &mut endpoint_authority,
+                fault,
+                prepared,
+            );
+        }
+    }
+
+    /// Last-gate VM proof for the formal ordinary terminal publication. The publication token
+    /// has already fixed either the exact successor tuple or the idle SATP; this method only
+    /// reserves the corresponding lifecycle AddressSpace switch and does no scheduler lookup.
+    #[cfg(any(test, feature = "formal-c3"))]
+    pub(crate) unsafe fn prepare_formal_ordinary_terminal_address_space_into(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        publication: &crate::formal_runtime::PreparedFormalTerminalPublication,
+        output: *mut crate::formal_runtime::PreparedFormalOrdinaryTerminalAddressSpace,
+    ) -> Result<(), KernelStatus> {
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let source_start = lifecycle.start_fact_ref(execution.process())?;
+        if source_start.thread != execution.thread() || source_start.address_space.generation == 0 {
+            return Err(KernelStatus::StalePermit);
+        }
+        let source_space = ObjectRef::new(
+            HandleType::AddressSpace,
+            source_start.address_space.slot,
+            source_start.address_space.generation,
+        )
+        .ok_or(KernelStatus::StalePermit)?;
+        let virtual_hart = lifecycle.current_formal_virtual_hart(execution)?;
+        let (target_space, target_satp, expected_switch_satp) = match publication.successor_target()
+        {
+            Some((process, thread, target_satp)) => {
+                if process == execution.process()
+                    || target_satp == 0
+                    || target_satp == execution.address_space_satp()
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                let target_start = lifecycle.start_fact_ref(process)?;
+                if target_start.thread != thread
+                    || target_start.process != process
+                    || target_start.address_space.generation == 0
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                ledger.validate_terminal_started_root_runtime_facts(target_start)?;
+                let target_space = ObjectRef::new(
+                    HandleType::AddressSpace,
+                    target_start.address_space.slot,
+                    target_start.address_space.generation,
+                )
+                .ok_or(KernelStatus::StalePermit)?;
+                if target_space == source_space {
+                    return Err(KernelStatus::StalePermit);
+                }
+                (Some(target_space), target_satp, Some(target_satp))
+            }
+            None => {
+                let target_satp = publication
+                    .resumable_idle_satp()
+                    .ok_or(KernelStatus::StalePermit)?;
+                if target_satp == 0 || target_satp == execution.address_space_satp() {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                (None, target_satp, None)
+            }
+        };
+        let switch_output = unsafe {
+            crate::formal_runtime::PreparedFormalOrdinaryTerminalAddressSpace::address_space_slot(
+                output,
+            )
+        };
+        unsafe {
+            lifecycle.preflight_address_space_switch_into(
+                Some(source_space),
+                target_space,
+                virtual_hart,
+                expected_switch_satp,
+                switch_output,
+            )?;
+            crate::formal_runtime::PreparedFormalOrdinaryTerminalAddressSpace::write_exact_hardware_target_satp(
+                output,
+                target_satp,
+            );
+        }
+        Ok(())
+    }
+
+    /// Derive the sole MM-Ready scheduler target without accepting any identity from the trap.
+    ///
+    /// This is intentionally separate from publication's Waiting-token preflight: lifecycle owns
+    /// the receipt/AddressSpace facts while publication owns the kernel-held `WaitId`.  Both are
+    /// read-only and the formal trap's single mutation gate keeps their observations coherent
+    /// until the Ready composite begins its first irreversible window effect.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_mm_ready_target(
+        target: *mut Self,
+        current_mm: &FormalFirstVuExecution,
+    ) -> Result<PreparedFormalMmReadyTarget, KernelStatus> {
+        let current = unsafe { Self::validate_formal_current_mm_trap(target) }?;
+        if current.process() != current_mm.process()
+            || current.thread() != current_mm.thread()
+            || current.address_space_satp() != current_mm.address_space_satp()
+            || current.frame() != current_mm.frame()
+            || current.kernel_stack_top() != current_mm.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let pm_receipt = ledger
+            .root_materialization_receipt(shared::system_boot::C3_PM_ROOT_INDEX as usize)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        if pm_receipt.root_index() != shared::system_boot::C3_PM_ROOT_INDEX {
+            return Err(KernelStatus::StalePermit);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let pm_start = lifecycle.start_fact(pm_receipt.process())?;
+        let (pm_blueprint, checked_receipt) = ledger.active_started_root_runtime_facts(pm_start)?;
+        if checked_receipt != pm_receipt
+            || pm_blueprint.root_index != shared::system_boot::C3_PM_ROOT_INDEX
+            || pm_receipt.process() != pm_start.process
+            || pm_receipt.thread() != pm_start.thread
+            || pm_receipt.address_space() != pm_start.address_space
+            || pm_receipt.expected_context() != pm_start.context
+            || pm_receipt.prepared_lifecycle_epoch() != pm_start.lifecycle_epoch
+            || pm_receipt.launch_operation() != pm_start.launch
+            || pm_receipt.final_layout_digest() != pm_start.initial_layout_seal_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mm_start = lifecycle.start_fact(current.process())?;
+        if mm_start.thread != current.thread() {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mm_space = ObjectRef::new(
+            HandleType::AddressSpace,
+            mm_start.address_space.slot,
+            mm_start.address_space.generation,
+        )
+        .ok_or(KernelStatus::StalePermit)?;
+        let pm_space = ObjectRef::new(
+            HandleType::AddressSpace,
+            pm_start.address_space.slot,
+            pm_start.address_space.generation,
+        )
+        .ok_or(KernelStatus::StalePermit)?;
+        let virtual_hart = lifecycle.current_formal_virtual_hart(&current)?;
+        let address_space = lifecycle.preflight_address_space_switch(
+            Some(mm_space),
+            Some(pm_space),
+            virtual_hart,
+        )?;
+        if address_space.target_satp() == Some(current.address_space_satp()) {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(PreparedFormalMmReadyTarget {
+            pm_start,
+            address_space,
+        })
+    }
+
+    /// Joint active-generation preflight for the generic formal Yield edge.  The publication
+    /// token names only the B1-selected target; process/thread roots, generation, AddressSpace
+    /// and vHart are all re-derived here from lifecycle and the materialization ledger.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_active_yield(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        target_process: ObjectRef,
+        target_thread: ObjectRef,
+        target_satp: usize,
+    ) -> Result<PreparedFormalActiveYield, KernelStatus> {
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let current = lifecycle.current_formal_execution()?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let generation = ledger.active_runtime_generation()?;
+
+        let validate_root = |start: StartFact| -> Result<(), KernelStatus> {
+            let (blueprint, receipt) = ledger.active_started_root_runtime_facts(start)?;
+            let subject_generation = match start.context.subject {
+                ExecutionSubject::BootRoot { generation, .. } => generation,
+                ExecutionSubject::User(_) => return Err(KernelStatus::StalePermit),
+            };
+            if subject_generation != generation
+                || receipt.generation() != generation
+                || blueprint.root_index != receipt.root_index()
+                || blueprint.role != receipt.role()
+                || receipt.process() != start.process
+                || receipt.thread() != start.thread
+                || receipt.address_space() != start.address_space
+                || receipt.expected_context() != start.context
+                || receipt.prepared_lifecycle_epoch() != start.lifecycle_epoch
+                || receipt.launch_operation() != start.launch
+                || receipt.final_layout_digest() != start.initial_layout_seal_digest
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            Ok(())
+        };
+
+        let source_start = lifecycle.start_fact(execution.process())?;
+        if source_start.thread != execution.thread()
+            || source_start.process != execution.process()
+            || source_start.address_space.generation == 0
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        validate_root(source_start)?;
+
+        let target_start = lifecycle.start_fact(target_process)?;
+        if target_start.process != target_process
+            || target_start.thread != target_thread
+            || target_start.address_space.generation == 0
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        validate_root(target_start)?;
+
+        let source_space = ObjectRef::new(
+            HandleType::AddressSpace,
+            source_start.address_space.slot,
+            source_start.address_space.generation,
+        )
+        .ok_or(KernelStatus::StalePermit)?;
+        let target_space = ObjectRef::new(
+            HandleType::AddressSpace,
+            target_start.address_space.slot,
+            target_start.address_space.generation,
+        )
+        .ok_or(KernelStatus::StalePermit)?;
+        if target_satp == 0
+            || (source_space == target_space && target_satp != execution.address_space_satp())
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let virtual_hart = lifecycle.current_formal_virtual_hart(execution)?;
+        let address_space = lifecycle.preflight_address_space_switch(
+            Some(source_space),
+            Some(target_space),
+            virtual_hart,
+        )?;
+        if address_space.target_satp() != Some(target_satp)
+            || address_space.target_satp() == Some(0)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(PreparedFormalActiveYield {
+            address_space,
+            source_satp: execution.address_space_satp(),
+            target_satp,
+        })
+    }
+
+    /// Derive the lifecycle/VM half of an active wait switch from the B1-selected target.  The
+    /// waited permit/endpoint is deliberately absent from this helper: its target identity is
+    /// bound only after the independent publication Ready scan has produced the same process,
+    /// thread and satp.
+    #[cfg(target_arch = "riscv64")]
+    unsafe fn preflight_formal_active_wait_target(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        target_process: ObjectRef,
+        target_thread: ObjectRef,
+        target_satp: usize,
+    ) -> Result<(StartFact, PreparedAddressSpaceSwitch), KernelStatus> {
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let current = lifecycle.current_formal_execution()?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let generation = ledger.active_runtime_generation()?;
+        let validate_root = |start: StartFact| -> Result<(), KernelStatus> {
+            let (blueprint, receipt) = ledger.active_started_root_runtime_facts(start)?;
+            let subject_generation = match start.context.subject {
+                ExecutionSubject::BootRoot { generation, .. } => generation,
+                ExecutionSubject::User(_) => return Err(KernelStatus::StalePermit),
+            };
+            if subject_generation != generation
+                || receipt.generation() != generation
+                || blueprint.root_index != receipt.root_index()
+                || blueprint.role != receipt.role()
+                || receipt.process() != start.process
+                || receipt.thread() != start.thread
+                || receipt.address_space() != start.address_space
+                || receipt.expected_context() != start.context
+                || receipt.prepared_lifecycle_epoch() != start.lifecycle_epoch
+                || receipt.launch_operation() != start.launch
+                || receipt.final_layout_digest() != start.initial_layout_seal_digest
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            Ok(())
+        };
+        let source_start = lifecycle.start_fact(execution.process())?;
+        if source_start.process != execution.process()
+            || source_start.thread != execution.thread()
+            || source_start.address_space.generation == 0
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        validate_root(source_start)?;
+        let target_start = lifecycle.start_fact(target_process)?;
+        if target_start.process != target_process
+            || target_start.thread != target_thread
+            || target_start.address_space.generation == 0
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        validate_root(target_start)?;
+        let source_space = ObjectRef::new(
+            HandleType::AddressSpace,
+            source_start.address_space.slot,
+            source_start.address_space.generation,
+        )
+        .ok_or(KernelStatus::StalePermit)?;
+        let target_space = ObjectRef::new(
+            HandleType::AddressSpace,
+            target_start.address_space.slot,
+            target_start.address_space.generation,
+        )
+        .ok_or(KernelStatus::StalePermit)?;
+        if target_satp == 0
+            || target_satp == execution.address_space_satp()
+            || source_space == target_space
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let virtual_hart = lifecycle.current_formal_virtual_hart(execution)?;
+        let address_space = lifecycle.preflight_address_space_switch(
+            Some(source_space),
+            Some(target_space),
+            virtual_hart,
+        )?;
+        if address_space.target_satp() != Some(target_satp)
+            || address_space.target_satp() == Some(0)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok((target_start, address_space))
+    }
+
+    /// Prove that the PM publication token names the one still-blocked wait on the canonical
+    /// block-driver permit.  This must complete before MM closes its import window: publishing
+    /// Ready later wakes that source and therefore has no recoverable "wrong waiter" path.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_mm_ready_wait(
+        target: *mut Self,
+        pm_start: StartFact,
+        pm_wait: WaitId,
+    ) -> Result<PreparedFormalMmReadyWake, KernelStatus> {
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        if lifecycle.start_fact(pm_start.process)? != pm_start {
+            return Err(KernelStatus::StalePermit);
+        }
+        let raw = shared::system_boot::pm_child_start_permit(
+            shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+        )
+        .ok_or(KernelStatus::StalePermit)?;
+        let permit = lifecycle.resolve_process_handle_object(
+            pm_start.process,
+            raw,
+            HandleType::StartPermit,
+            Rights::NONE,
+        )?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let plan = ledger.active_root_plan_for_permit(pm_start.process, permit)?;
+        if plan.root_index() != shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX {
+            return Err(KernelStatus::StalePermit);
+        }
+        let source = ledger.resolve_start_permit_wait_source(permit, START_PERMIT_READY_MASK)?;
+        let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
+        let (_, readiness) = waits.source_snapshot(source)?;
+        if readiness & START_PERMIT_READY_MASK != 0 {
+            return Err(KernelStatus::WrongState);
+        }
+        waits.preflight_exact_waiting_registration(pm_wait, source, START_PERMIT_READY_MASK)?;
+        Ok(PreparedFormalMmReadyWake {
+            pm_start,
+            pm_wait,
+            source,
+        })
+    }
+
+    /// Narrow lost-success current validator.  It deliberately admits only the completed C3 MM
+    /// shape; it does not reuse the Armed import-window validator or a retired materializer.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn validate_formal_current_committed_mm_trap(
+        target: *mut Self,
+    ) -> Result<FormalFirstVuExecution, KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+        let pm_bit = 1u16 << shared::system_boot::C3_PM_ROOT_INDEX;
+        let mm_bit = 1u16 << shared::system_boot::C3_MM_ROOT_INDEX;
+        let memory_control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+        if ledger.phase() != BootGenerationPhase::Active
+            || health.started_mask != pm_bit | mm_bit
+            || health.ready_mask != pm_bit | mm_bit
+            || health.unhealthy.is_some()
+            || ledger.pending_source_release().is_some()
+            || boot.handoff_phase() != BootMemoryHandoffPhase::Committed
+            || memory_control.phase() != MemoryControlPhase::Active
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let execution = lifecycle.current_formal_execution()?;
+        let start = lifecycle.start_fact(execution.process())?;
+        let (blueprint, receipt) = ledger.active_started_root_runtime_facts(start)?;
+        if receipt.root_index() != shared::system_boot::C3_MM_ROOT_INDEX
+            || blueprint.root_index != shared::system_boot::C3_MM_ROOT_INDEX
+            || receipt.process() != start.process
+            || receipt.thread() != start.thread
+            || receipt.address_space() != start.address_space
+            || receipt.expected_context() != start.context
+            || receipt.prepared_lifecycle_epoch() != start.lifecycle_epoch
+            || receipt.launch_operation() != start.launch
+            || receipt.final_layout_digest() != start.initial_layout_seal_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(execution)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn validate_formal_current_execution(
+        target: *mut Self,
+        expected: &FormalFirstVuExecution,
+    ) -> Result<FormalFirstVuExecution, KernelStatus> {
+        let current = unsafe { Self::validate_formal_current_mm_trap(target) }
+            .or_else(|_| unsafe { Self::validate_formal_current_committed_mm_trap(target) })
+            .or_else(|_| unsafe { Self::validate_formal_current_pm_trap(target) })
+            .or_else(|_| unsafe {
+                Self::validate_formal_current_active_root_trap(target)
+                    .map(|(execution, _)| execution)
+            })?;
+        if current.process() != expected.process()
+            || current.thread() != expected.thread()
+            || current.address_space_satp() != expected.address_space_satp()
+            || current.frame() != expected.frame()
+            || current.kernel_stack_top() != expected.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(current)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_mm_import_window_describe(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
+        request: CapInvokeRequest,
+    ) -> TrapResultWords {
+        let failure = |status| TrapResultWords {
+            words: [status as u64, 0, 0, 0],
+        };
+        let current = match unsafe { Self::validate_formal_current_mm_trap(target) } {
+            Ok(current) => current,
+            Err(status) => return failure(status),
+        };
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return failure(KernelStatus::StalePermit);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let generation = match ledger.active_runtime_generation() {
+            Ok(generation) => generation,
+            Err(status) => return failure(status),
+        };
+        let now = match unsafe { Self::formal_boot_now(target) } {
+            Ok(now) => now,
+            Err(status) => return failure(status),
+        };
+        let start = match unsafe { &*core::ptr::addr_of!((*target).lifecycle) }
+            .start_fact(current.process())
+        {
+            Ok(start) => start,
+            Err(status) => return failure(status),
+        };
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        boot.dispatch_import_window_describe(generation, start, table, request, now)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_mm_clock_now(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
+        request: CapInvokeRequest,
+    ) -> TrapResultWords {
+        let failure = |status| TrapResultWords {
+            words: [status as u64, 0, 0, 0],
+        };
+        let current = match unsafe { Self::validate_formal_current_mm_trap(target) } {
+            Ok(current) => current,
+            Err(status) => return failure(status),
+        };
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return failure(KernelStatus::StalePermit);
+        }
+        let start = match unsafe { &*core::ptr::addr_of!((*target).lifecycle) }
+            .start_fact(current.process())
+        {
+            Ok(start) => start,
+            Err(status) => return failure(status),
+        };
+        let now = match unsafe { Self::formal_boot_now(target) } {
+            Ok(now) => now,
+            Err(status) => return failure(status),
+        };
+        unsafe {
+            Self::dispatch_formal_boot_clock_now_for_start(target, start, table, request, now)
+        }
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) fn prepare_formal_snapshot_control_buffer_source<'a>(
+        lifecycle: &'a ProductionLifeAuthority<PUB>,
+        execution: &FormalFirstVuExecution,
+        expected_target: RawHandle,
+        request: CapInvokeRequest,
+    ) -> Result<FormalControlSnapshotSource<'a>, KernelStatus> {
+        if request.target != expected_target {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if request.control.operation() != PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER
+            || request.control.mode() != InvokeMode::Blocking
+            || request.control.inline_count() != 2
+            || request.control.attachment_count() != 0
+            || request.descriptor != RawHandle::INVALID
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let local_va = request.inline_words[0];
+        let length = usize::try_from(request.inline_words[1])
+            .map_err(|_| KernelStatus::InvalidDescriptor)?;
+        if local_va == 0 || length == 0 || length > PROCESS_CONTROL_BUFFER_MAX_BYTES as usize {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let permit =
+            lifecycle.prepare_current_user_range(local_va, length, CurrentUserAccess::Read)?;
+        let fact = lifecycle.start_fact(execution.process())?;
+        if permit.process() != execution.process()
+            || permit.thread() != execution.thread()
+            || permit.lifecycle_epoch() != fact.lifecycle_epoch
+            || permit.address_space() != fact.address_space
+            || permit.address_space_satp() != execution.address_space_satp()
+            || fact.thread != execution.thread()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(FormalControlSnapshotSource {
+            permit: Some(permit),
+        })
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_snapshot_control_buffer(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        table: &mut HandleTable<MAX_HANDLES_PER_PROCESS>,
+        request: CapInvokeRequest,
+        mut source: FormalControlSnapshotSource<'_>,
+    ) -> TrapResultWords {
+        let failure = |status| TrapResultWords {
+            words: [status as u64, 0, 0, 0],
+        };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let now = match unsafe { Self::formal_boot_now(target) } {
+            Ok(now) => now,
+            Err(status) => return failure(status),
+        };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        match snapshot_control_buffer(
+            lifecycle,
+            execution.process(),
+            table,
+            objects,
+            &mut source,
+            request,
+            now,
+        ) {
+            Ok(words) => TrapResultWords {
+                words: [KernelStatus::Success as u64, words[0], words[1], words[2]],
+            },
+            Err(status) => failure(status),
+        }
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_buffer_close(
+        target: *mut Self,
+        _execution: &FormalFirstVuExecution,
+        table: &mut HandleTable<MAX_HANDLES_PER_PROCESS>,
+        request: CapInvokeRequest,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        if request.control.operation() != META_OPERATION_CLOSE
+            || request.control.mode() != shared::kernel_abi::InvokeMode::Blocking
+            || request.control.inline_count() != 0
+            || request.control.attachment_count() != 0
+            || request.deadline != shared::kernel_abi::AbsoluteDeadline::new(0, 0)
+            || request.inline_words != [0, 0]
+            || request.descriptor != RawHandle::INVALID
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        table.resolve(request.target, HandleType::Buffer, Rights::NONE)?;
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        Ok(crate::capability::dispatch_cap_invoke(
+            table,
+            objects,
+            request,
+            Deadline::new(0, 0),
+        ))
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_driver_device_request(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
+        request: CapInvokeRequest,
+    ) -> TrapResultWords {
+        let failure = |status| TrapResultWords {
+            words: [status as u64, 0, 0, 0],
+        };
+        if request
+            .target
+            .decode()
+            .is_none_or(|parts| parts.kind != HandleType::Device)
+        {
+            return failure(KernelStatus::OperationDenied);
+        }
+        if !matches!(
+            request.control.operation(),
+            DEVICE_OPERATION_MAP_MMIO
+                | DEVICE_OPERATION_BIND_DMA
+                | DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE
+                | DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT
+        ) {
+            return failure(KernelStatus::UnsupportedOperation);
+        }
+        let (start, root_index, _expected_process, _expected_device) =
+            match unsafe { Self::rebind_formal_current_driver_root(target, execution) } {
+                Ok(binding) => binding,
+                Err(status) => return failure(status),
+            };
+        if let Err(status) = validate_formal_driver_device_request(root_index, request) {
+            return failure(status);
+        }
+        if request.control.operation() == DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT {
+            let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+            let live_table = match lifecycle.process_handle_table(start.process) {
+                Ok(table) => table,
+                Err(status) => return failure(status),
+            };
+            let capability = match table.resolve(request.target, HandleType::Device, Rights::NONE) {
+                Ok(capability) => *capability,
+                Err(status) => return failure(status),
+            };
+            if live_table.snapshot_id() != table.snapshot_id()
+                || live_table
+                    .resolve(request.target, HandleType::Device, Rights::NONE)
+                    .is_ok_and(|found| *found == capability)
+                    == false
+                || table
+                    .unique_occupied_handle_for_object(capability.object)
+                    .is_ok_and(|found| found == Some((request.target, capability)))
+                    == false
+            {
+                return failure(KernelStatus::StalePermit);
+            }
+            let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
+            let binding = match objects.devices().binding(capability.object) {
+                Ok(binding) => binding,
+                Err(status) => return failure(status),
+            };
+            if validate_formal_ordinary_device_binding(root_index, start, binding).is_err() {
+                return failure(KernelStatus::StalePermit);
+            }
+            let owner = match unsafe { &mut *core::ptr::addr_of_mut!((*target).device_generation) }
+                .get_mut()
+            {
+                Ok(owner) => owner,
+                Err(status) => return failure(status),
+            };
+            let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+            return owner.dispatch_acknowledge_interrupt(
+                lifecycle,
+                start.process,
+                table,
+                objects,
+                waits,
+                request,
+            );
+        }
+        let now = match unsafe { Self::formal_boot_now(target) } {
+            Ok(now) => now,
+            Err(status) => return failure(status),
+        };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let owner =
+            match unsafe { &mut *core::ptr::addr_of_mut!((*target).device_generation) }.get_mut() {
+                Ok(owner) => owner,
+                Err(status) => return failure(status),
+            };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        owner.dispatch_mmio(lifecycle, start.process, table, objects, request, now)
+    }
+
+    /// Read the unique private-HS interrupt journal and prepare Device/Wait publication without
+    /// changing either local authority. The owner read journal remains live until the formal
+    /// scheduler publication tail commits and explicitly closes it.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_device_interrupt_publication(
+        target: *mut Self,
+    ) -> Result<Option<PreparedDeviceInterruptPublication<PRODUCTION_THREAD_SLOTS>>, KernelStatus>
+    {
+        let owner =
+            unsafe { &mut *core::ptr::addr_of_mut!((*target).device_generation) }.get_mut()?;
+        let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
+        let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
+        preflight_device_interrupt_publication(owner, objects.devices(), waits)
+    }
+
+    /// First local interrupt-publication commit: Device pending is written before WaitCore makes
+    /// the claim observable. This does not close the private owner journal; formal publication
+    /// must commit its future wake batch first.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_device_interrupt_readiness(
+        target: *mut Self,
+        prepared: PreparedDeviceInterruptPublication<PRODUCTION_THREAD_SLOTS>,
+    ) -> DeviceInterruptDelivery<PRODUCTION_THREAD_SLOTS> {
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        objects
+            .devices_mut()
+            .commit_interrupt_publication(waits, prepared)
+    }
+
+    /// Final assert-only owner-journal closure after Device, WaitCore and scheduler publication
+    /// have all committed the exact claim.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_device_interrupt_delivery(
+        target: *mut Self,
+        claim: crate::device::DeviceInterruptClaimGrant,
+    ) {
+        let owner = unsafe { &mut *core::ptr::addr_of_mut!((*target).device_generation) }
+            .get_mut()
+            .expect("preflight retained the live Device generation owner");
+        owner.commit_finish_interrupt_delivery(claim);
+    }
+
+    /// Total machine-neutral fact consumed by the formal RISC-V artifact's CSR projection.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn formal_has_pending_device_interrupt(target: *mut Self) -> bool {
+        unsafe { &*core::ptr::addr_of!((*target).objects) }
+            .devices()
+            .has_pending_interrupt()
+    }
+
+    /// Rebind the sole PM execution admitted after the exact MM StartCommit failure.  This is a
+    /// read-only sibling of `validate_formal_current_pm_trap`: it admits only the one canonical
+    /// PM ProcessExitDeclare trap needed to preserve the MM first-cause fact and append PM's
+    /// exact ExitDeclared fact.  No other operation may use an Unhealthy generation.
+    pub(crate) unsafe fn validate_formal_mm_start_failed_pm_trap(
+        target: *mut Self,
+    ) -> Result<(FormalFirstVuExecution, TerminationFact), KernelStatus> {
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        if !boot.mm_start_failed() {
+            return Err(KernelStatus::WrongState);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let current = lifecycle.current_formal_execution()?;
+        let pm_start = lifecycle.start_fact(current.process())?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let (pm, mm, termination) = ledger.exact_mm_start_failed_reply_facts(pm_start)?;
+        if pm.root_index() != shared::system_boot::C3_PM_ROOT_INDEX
+            || pm.process() != pm_start.process
+            || pm.thread() != pm_start.thread
+            || pm.address_space() != pm_start.address_space
+            || pm.expected_context() != pm_start.context
+            || pm.prepared_lifecycle_epoch() != pm_start.lifecycle_epoch
+            || pm.launch_operation() != pm_start.launch
+            || pm.final_layout_digest() != pm_start.initial_layout_seal_digest
+            || mm.root_index() != shared::system_boot::C3_MM_ROOT_INDEX
+            || ledger
+                .root_termination_fact(pm.process())
+                .map_err(|_| KernelStatus::StalePermit)?
+                != None
+            || lifecycle.process_lifecycle(pm_start.process)?
+                != crate::lifecycle::ProcessLifecycle::Live
+            || lifecycle.thread_lifecycle(pm_start.thread)?
+                != crate::lifecycle::ThreadLifecycle::Ready
+            || lifecycle.process_lifecycle(mm.process())?
+                != crate::lifecycle::ProcessLifecycle::ExitPending
+            || lifecycle.thread_lifecycle(mm.thread())? != crate::lifecycle::ThreadLifecycle::Frozen
+            || lifecycle.address_space_phase(
+                ObjectRef::new(
+                    HandleType::AddressSpace,
+                    mm.address_space().slot,
+                    mm.address_space().generation,
+                )
+                .ok_or(KernelStatus::StalePermit)?,
+            )? != crate::lifecycle::AddressSpacePhase::DetachedAwaitingScrub
+            || lifecycle.termination_fact(mm.process())? != termination
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok((current, termination))
+    }
+
+    /// Terminate the exact first-ready PM after a hardware-stamped synchronous Native fault.
+    /// The trap supplies no identity, exit operation, cause or actor. This composite rebinds the
+    /// captured execution to the one Active PM root, then enters the existing generation-aware
+    /// PM D90 transaction with only the non-ecall synchronous cause code as status evidence.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn terminate_formal_first_ready_pm_fault(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        scause_code: u64,
+    ) -> Result<(TerminationFact, WakeBatch<PRODUCTION_THREAD_SLOTS>), KernelStatus> {
+        if scause_code == 8 || scause_code & (1u64 << 63) != 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let result = unsafe {
+            Self::terminate_current_system_root(
+                target,
+                current.process(),
+                FORMAL_EXIT_OPERATION,
+                TerminationCause::Fault,
+                TerminationActor::Kernel,
+                scause_code,
+            )
+        }?;
+        Ok(result)
+    }
+
+    /// Rebind one first-ready slice operation to the exact current PM and caller HandleTable.
+    ///
+    /// `table` is projected directly from the artifact's `FormalPublicationState`; this method
+    /// deliberately does not ask lifecycle publication for another table reference. The immutable
+    /// lifecycle borrow is used only for the current execution and StartFact; the caller-projected
+    /// table is compared directly with the materializer's sealed initial snapshot.
+    /// The snapshot equality is intentionally scoped to Clock -> Ready and immediate Ready replay:
+    /// later PM operations such as Close(StartPermit) legitimately change the table and require the
+    /// next dispatcher slice's wider post-bootstrap validator.
+    #[cfg(target_arch = "riscv64")]
+    unsafe fn validate_formal_pm_initial_table(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
+    ) -> Result<StartFact, KernelStatus> {
+        let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let start = lifecycle.start_fact(current.process())?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let (_, receipt) = ledger.active_started_root_runtime_facts(start)?;
+        if table.snapshot_id() != receipt.initial_handle_table() {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(start)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    unsafe fn dispatch_formal_boot_clock_now_for_start(
+        target: *mut Self,
+        start: StartFact,
+        table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
+        request: CapInvokeRequest,
+        now: Deadline,
+    ) -> TrapResultWords {
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        crate::lifecycle::dispatch_formal_clock_now(
+            lifecycle,
+            start.process,
+            table,
+            boot.machine_facets(),
+            request,
+            now,
+        )
+    }
+
+    /// Dispatch the sole Clock operation enabled by the current formal runtime slice.
+    ///
+    /// The Boot clock view is owned by `ProductionBootGenerationState.machine_facets`; the
+    /// ordinary object authority cannot impersonate it. `rdtime` is sampled exactly once and the
+    /// epoch comes only from the active generation ledger.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_clock_now(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
+        request: CapInvokeRequest,
+    ) -> TrapResultWords {
+        let failure = |status| TrapResultWords {
+            words: [status as u64, 0, 0, 0],
+        };
+        let current = match unsafe { Self::validate_formal_current_execution(target, execution) } {
+            Ok(current) => current,
+            Err(status) => return failure(status),
+        };
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let start = match lifecycle.start_fact(current.process()) {
+            Ok(start) => start,
+            Err(status) => return failure(status),
+        };
+        let now = match unsafe { Self::formal_boot_now(target) } {
+            Ok(now) => now,
+            Err(status) => return failure(status),
+        };
+        unsafe {
+            Self::dispatch_formal_boot_clock_now_for_start(target, start, table, request, now)
+        }
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn rebind_formal_current_driver_root(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+    ) -> Result<(StartFact, u32, RawHandle, RawHandle), KernelStatus> {
+        let (current, is_mm) = unsafe { Self::validate_formal_current_active_root_trap(target) }?;
+        if is_mm {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let start = lifecycle.start_fact(current.process())?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let generation = ledger.active_runtime_generation()?;
+        let (blueprint, receipt) = ledger.active_started_root_runtime_facts(start)?;
+        if receipt.generation() != generation
+            || blueprint.root_index != receipt.root_index()
+            || blueprint.role != receipt.role()
+            || receipt.process() != start.process
+            || receipt.thread() != start.thread
+            || receipt.address_space() != start.address_space
+            || receipt.expected_context() != start.context
+            || receipt.prepared_lifecycle_epoch() != start.lifecycle_epoch
+            || receipt.launch_operation() != start.launch
+            || receipt.final_layout_digest() != start.initial_layout_seal_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (expected_process, expected_device) =
+            formal_active_driver_root_handles(receipt.root_index())
+                .ok_or(KernelStatus::OperationDenied)?;
+        Ok((
+            start,
+            receipt.root_index(),
+            expected_process,
+            expected_device,
+        ))
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    fn formal_ordinary_root_handles(root_index: u32) -> Option<(RawHandle, RawHandle)> {
+        use shared::system_boot::*;
+        Some(match root_index {
+            C3_BLOCK_DRIVER_ROOT_INDEX => (
+                block_driver_process_self_handle(),
+                block_driver_boot_clock_handle(),
+            ),
+            C3_RNG_DRIVER_ROOT_INDEX => (
+                rng_driver_process_self_handle(),
+                rng_driver_boot_clock_handle(),
+            ),
+            C3_RAW_STORE_ROOT_INDEX => (
+                raw_store_process_self_handle(),
+                raw_store_boot_clock_handle(),
+            ),
+            C3_ENTROPY_ROOT_INDEX => (entropy_process_self_handle(), entropy_boot_clock_handle()),
+            _ => return None,
+        })
+    }
+
+    /// Prepare the sole ordinary Active-root IPC Start admitted by the current formal artifact.
+    /// Every identity and route fact is copied from kernel-owned lifecycle/Endpoint state before
+    /// `live_tables_mut` creates the one distinct caller/provider table transaction.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_ordinary_mm_invoke_start(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+    ) -> Result<PreparedFormalOrdinaryMmInvokeStart, KernelStatus> {
+        let (current, is_mm) = unsafe { Self::validate_formal_current_active_root_trap(target) }?;
+        if is_mm
+            || current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let caller_start = lifecycle.start_fact(current.process())?;
+        let (_, caller_receipt) = ledger.active_started_root_runtime_facts(caller_start)?;
+        let expected_target =
+            validate_formal_ordinary_mm_invoke_start_request(caller_receipt.root_index(), request)?;
+        let caller_identity = lifecycle.sealed_caller(current.process())?;
+        let endpoint_capability = *lifecycle.handles(current.process())?.resolve(
+            expected_target,
+            HandleType::Endpoint,
+            ENDPOINT_INVOKE,
+        )?;
+
+        let route = {
+            let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+            EndpointAuthority::new(endpoints, waits).route(endpoint_capability.object)?
+        };
+        if route.provider == current.process() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if route.provider.slot == current.process().slot {
+            return Err(KernelStatus::StalePermit);
+        }
+        let provider_start = lifecycle.start_fact(route.provider)?;
+        let (_, provider_receipt) = ledger.active_started_root_runtime_facts(provider_start)?;
+        if provider_receipt.root_index() != shared::system_boot::C3_MM_ROOT_INDEX {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let provider_identity = lifecycle.sealed_caller(route.provider)?;
+        if route.publication.interface_id != MM_SYSTEM_MEMORY_INTERFACE_ID
+            || route.publication.interface_revision != MM_SYSTEM_MEMORY_INTERFACE_REVISION
+            || route.publication.operation_set_id != MM_SYSTEM_MEMORY_OPERATION_SET_ID
+            || route.publication.package_instance_id
+                != [provider_identity.package_instance.raw(), 0]
+            || route.publication.workspace_id != [provider_identity.workspace.workspace.raw(), 0]
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let identities = FormalOrdinaryMmInvokeIdentities {
+            caller: caller_identity,
+            provider: provider_identity,
+        };
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        let dispatch = InvokeStartRequest {
+            caller: current.process(),
+            endpoint: expected_target,
+            request: invocation_request_from_cap(request, MM_SYSTEM_MEMORY_INTERFACE_REVISION),
+            descriptor: RawHandle::INVALID,
+            deadline: Deadline::new(request.deadline.ticks, request.deadline.clock_epoch),
+            invocation_revocation: minted_revocation(now),
+        };
+
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let (caller_table, provider_table) =
+            lifecycle.live_tables_mut(current.process(), route.provider)?;
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let mut peer = InvocationPeerTable::Distinct(provider_table);
+        let prepared = ipc.prepare_invoke_start(
+            caller_table,
+            &mut peer,
+            objects,
+            ledger,
+            &identities,
+            dispatch,
+            now,
+        )?;
+        Ok(PreparedFormalOrdinaryMmInvokeStart {
+            prepared,
+            caller_start,
+            provider_start,
+            identities,
+        })
+    }
+
+    /// Roll back an invisible Start after the publication layer rejects its future wake batch.
+    /// No recoverable observation is allowed here: the same formal trap gate retained every fact.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn abort_formal_ordinary_mm_invoke_start(
+        target: *mut Self,
+        prepared: PreparedFormalOrdinaryMmInvokeStart,
+    ) {
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        assert_eq!(
+            lifecycle.start_fact(prepared.caller_start.process),
+            Ok(prepared.caller_start)
+        );
+        assert_eq!(
+            lifecycle.start_fact(prepared.provider_start.process),
+            Ok(prepared.provider_start)
+        );
+        assert_eq!(
+            lifecycle.sealed_caller(prepared.caller_start.process),
+            Ok(prepared.identities.caller)
+        );
+        assert_eq!(
+            lifecycle.sealed_caller(prepared.provider_start.process),
+            Ok(prepared.identities.provider)
+        );
+        let (caller_table, provider_table) = lifecycle
+            .live_tables_mut(
+                prepared.caller_start.process,
+                prepared.provider_start.process,
+            )
+            .expect("prepared formal Start must retain both Live HandleTables");
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let mut peer = InvocationPeerTable::Distinct(provider_table);
+        ipc.abort_invoke_start(caller_table, &mut peer, objects, prepared.prepared);
+    }
+
+    /// Commit the exact prepared Start. Every recheck is an assertion because the invisible core
+    /// transaction has already passed its final recoverable outer preflight.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_ordinary_mm_invoke_start(
+        target: *mut Self,
+        prepared: PreparedFormalOrdinaryMmInvokeStart,
+    ) -> InvokeStartResult<PRODUCTION_THREAD_SLOTS> {
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        assert_eq!(
+            lifecycle.start_fact(prepared.caller_start.process),
+            Ok(prepared.caller_start)
+        );
+        assert_eq!(
+            lifecycle.start_fact(prepared.provider_start.process),
+            Ok(prepared.provider_start)
+        );
+        assert_eq!(
+            lifecycle.sealed_caller(prepared.caller_start.process),
+            Ok(prepared.identities.caller)
+        );
+        assert_eq!(
+            lifecycle.sealed_caller(prepared.provider_start.process),
+            Ok(prepared.identities.provider)
+        );
+        let (caller_table, provider_table) = lifecycle
+            .live_tables_mut(
+                prepared.caller_start.process,
+                prepared.provider_start.process,
+            )
+            .expect("prepared formal Start must retain both Live HandleTables");
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let mut peer = InvocationPeerTable::Distinct(provider_table);
+        ipc.commit_prepared_invoke_start(caller_table, &mut peer, prepared.prepared)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    unsafe fn preflight_formal_ordinary_invocation_observation(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        waited_handle: RawHandle,
+        rights: Rights,
+    ) -> Result<(u32, PreparedFormalOrdinaryInvocationObservation), KernelStatus> {
+        let (current, is_mm) = unsafe { Self::validate_formal_current_active_root_trap(target) }?;
+        if is_mm
+            || current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let caller_identity = lifecycle.sealed_caller(current.process())?;
+        let caller_start = lifecycle.start_fact(current.process())?;
+        let generation = ledger.active_runtime_generation()?;
+        let (caller_blueprint, caller_receipt) =
+            ledger.active_started_root_runtime_facts(caller_start)?;
+        if caller_receipt.generation() != generation
+            || caller_blueprint.root_index != caller_receipt.root_index()
+            || caller_blueprint.role != caller_receipt.role()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let caller_root_index = caller_receipt.root_index();
+        let table = lifecycle.process_handle_table(current.process())?;
+        let current_table_snapshot = table.snapshot_id();
+        let waited_capability = *table.resolve(waited_handle, HandleType::Invocation, rights)?;
+        let waited_invocation = waited_capability.object;
+        let (reply, context, audit, immutable_request, expects_reply, bulk_terminal_disposition) = {
+            let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+            let invocation_authority = InvocationAuthority::new(invocations, waits);
+            (
+                invocation_authority.reply_binding(waited_invocation)?,
+                invocation_authority.call_context(waited_invocation)?,
+                invocation_authority.audit_binding(waited_invocation)?,
+                invocation_authority.request(waited_invocation)?,
+                invocation_authority.expects_reply(waited_invocation)?,
+                invocation_authority.bulk_terminal_disposition(waited_invocation)?,
+            )
+        };
+        let provider_start = lifecycle.start_fact(reply.authority.provider)?;
+        let (provider_blueprint, provider_receipt) =
+            ledger.active_started_root_runtime_facts(provider_start)?;
+        if provider_receipt.generation() != generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        if provider_blueprint.root_index != shared::system_boot::C3_MM_ROOT_INDEX
+            || provider_receipt.root_index() != shared::system_boot::C3_MM_ROOT_INDEX
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let provider_identity = lifecycle.sealed_caller(reply.authority.provider)?;
+        let provider_table = lifecycle.process_handle_table(reply.authority.provider)?;
+        let canonical_mm_endpoint = provider_table
+            .resolve(
+                shared::system_boot::mm_system_memory_endpoint_handle(),
+                HandleType::Endpoint,
+                canonical_mm_provider_wait_rights(),
+            )?
+            .object;
+        let route = {
+            let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+            EndpointAuthority::new(endpoints, waits).route(canonical_mm_endpoint)?
+        };
+        validate_formal_ordinary_invocation_wait_provenance(
+            caller_root_index,
+            caller_identity,
+            route,
+            provider_identity,
+            canonical_mm_endpoint,
+            reply,
+            context,
+            audit,
+            immutable_request,
+            expects_reply,
+            bulk_terminal_disposition,
+        )?;
+        validate_formal_ordinary_invocation_wait_policy(
+            ledger,
+            route,
+            immutable_request,
+            bulk_terminal_disposition,
+        )?;
+        let _ = provider_start;
+        Ok((
+            caller_root_index,
+            PreparedFormalOrdinaryInvocationObservation {
+                current_process: current.process(),
+                current_execution_thread: current.thread(),
+                current_address_space_satp: current.address_space_satp(),
+                current_frame: current.frame(),
+                current_kernel_stack_top: current.kernel_stack_top(),
+                generation,
+                caller_start,
+                caller_root_index,
+                current_table_snapshot,
+                waited_handle,
+                waited_capability,
+                waited_invocation,
+                reply,
+                context,
+                audit,
+                immutable_request,
+                expects_reply,
+                bulk_terminal_disposition,
+                canonical_mm_endpoint,
+                route,
+            },
+        ))
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_ordinary_invocation_take_result(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+    ) -> Result<PreparedFormalOrdinaryInvocationTakeResult, KernelStatus> {
+        let (caller_root_index, observation) = unsafe {
+            Self::preflight_formal_ordinary_invocation_observation(
+                target,
+                execution,
+                request.target,
+                INVOCATION_TAKE_RESULT,
+            )
+        }?;
+        let (_, local_va, capacity) =
+            validate_formal_ordinary_invocation_take_result_request(caller_root_index, request)?;
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let table = lifecycle.process_handle_table(observation.current_process)?;
+        if table.snapshot_id() != observation.current_table_snapshot {
+            return Err(KernelStatus::StalePermit);
+        }
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let prepared =
+            ipc.prepare_take_result_delivery(table, objects, observation.waited_handle, now)?;
+        let encoded_len = prepared.encoded().len();
+        if encoded_len > capacity {
+            ipc.abort_take_result(prepared);
+            return Err(KernelStatus::InvalidUserBuffer);
+        }
+        Ok(PreparedFormalOrdinaryInvocationTakeResult {
+            observation,
+            prepared,
+            now,
+            local_va,
+            encoded_len,
+        })
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn abort_formal_ordinary_invocation_take_result(
+        target: *mut Self,
+        prepared: PreparedFormalOrdinaryInvocationTakeResult,
+    ) {
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        ipc.abort_take_result(prepared.prepared);
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn revalidate_formal_ordinary_invocation_take_result(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
+        prepared: &PreparedFormalOrdinaryInvocationTakeResult,
+    ) -> Result<(), KernelStatus> {
+        let observation = &prepared.observation;
+        observation.validate_current_table(execution, table)?;
+        if *table.resolve(
+            observation.waited_handle,
+            HandleType::Invocation,
+            INVOCATION_TAKE_RESULT,
+        )? != observation.waited_capability
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        if ledger.active_runtime_generation()? != observation.generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let live_route =
+            EndpointAuthority::new(endpoints, waits).route(observation.canonical_mm_endpoint)?;
+        let invocation_authority = InvocationAuthority::new(invocations, waits);
+        let live_reply = invocation_authority.reply_binding(observation.waited_invocation)?;
+        let live_context = invocation_authority.call_context(observation.waited_invocation)?;
+        let live_audit = invocation_authority.audit_binding(observation.waited_invocation)?;
+        let live_request = invocation_authority.request(observation.waited_invocation)?;
+        let live_expects_reply =
+            invocation_authority.expects_reply(observation.waited_invocation)?;
+        let live_bulk =
+            invocation_authority.bulk_terminal_disposition(observation.waited_invocation)?;
+        if live_route != observation.route
+            || live_reply != observation.reply
+            || live_context != observation.context
+            || live_audit != observation.audit
+            || live_request != observation.immutable_request
+            || live_expects_reply != observation.expects_reply
+            || live_bulk != observation.bulk_terminal_disposition
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        validate_formal_ordinary_invocation_wait_provenance(
+            observation.caller_root_index,
+            observation.context.origin,
+            live_route,
+            observation.audit.provider_identity,
+            observation.canonical_mm_endpoint,
+            live_reply,
+            live_context,
+            live_audit,
+            live_request,
+            live_expects_reply,
+            live_bulk,
+        )?;
+        validate_formal_ordinary_invocation_wait_policy(
+            ledger,
+            live_route,
+            live_request,
+            live_bulk,
+        )?;
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let revalidated = ipc.prepare_take_result_delivery(
+            table,
+            objects,
+            observation.waited_handle,
+            prepared.now,
+        )?;
+        let matches = revalidated.encoded() == prepared.prepared.encoded();
+        ipc.abort_take_result(revalidated);
+        if !matches {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_ordinary_invocation_take_result(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        table: &mut HandleTable<MAX_HANDLES_PER_PROCESS>,
+        prepared: PreparedFormalOrdinaryInvocationTakeResult,
+    ) -> (
+        [u8; shared::kernel_abi::INVOCATION_RESULT_ENVELOPE_MAX_BYTES],
+        usize,
+    ) {
+        prepared
+            .observation
+            .validate_current_table(execution, table)
+            .unwrap_or_else(|_| production_boot_fatal());
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let committed = ipc.commit_take_result_delivery(table, objects, prepared.prepared);
+        if committed.1 != prepared.encoded_len {
+            production_boot_fatal();
+        }
+        committed
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_ordinary_invocation_close(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+    ) -> Result<PreparedFormalOrdinaryInvocationClose, KernelStatus> {
+        let (caller_root_index, observation) = unsafe {
+            Self::preflight_formal_ordinary_invocation_observation(
+                target,
+                execution,
+                request.target,
+                Rights::NONE,
+            )
+        }?;
+        validate_formal_ordinary_invocation_close_request(caller_root_index, request)?;
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let table = lifecycle.process_handle_table(observation.current_process)?;
+        if table.snapshot_id() != observation.current_table_snapshot {
+            return Err(KernelStatus::StalePermit);
+        }
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let prepared = ipc.prepare_invocation_close(table, observation.waited_handle)?;
+        Ok(PreparedFormalOrdinaryInvocationClose {
+            observation,
+            prepared,
+        })
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn abort_formal_ordinary_invocation_close(
+        target: *mut Self,
+        prepared: PreparedFormalOrdinaryInvocationClose,
+    ) {
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        ipc.abort_invocation_close(prepared.prepared);
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn revalidate_formal_ordinary_invocation_close(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
+        prepared: &PreparedFormalOrdinaryInvocationClose,
+    ) -> Result<(), KernelStatus> {
+        let observation = &prepared.observation;
+        observation.validate_current_table(execution, table)?;
+        if *table.resolve(
+            observation.waited_handle,
+            HandleType::Invocation,
+            Rights::NONE,
+        )? != observation.waited_capability
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        if ledger.active_runtime_generation()? != observation.generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let live_route =
+            EndpointAuthority::new(endpoints, waits).route(observation.canonical_mm_endpoint)?;
+        let invocation_authority = InvocationAuthority::new(invocations, waits);
+        let live_reply = invocation_authority.reply_binding(observation.waited_invocation)?;
+        let live_context = invocation_authority.call_context(observation.waited_invocation)?;
+        let live_audit = invocation_authority.audit_binding(observation.waited_invocation)?;
+        let live_request = invocation_authority.request(observation.waited_invocation)?;
+        let live_expects_reply =
+            invocation_authority.expects_reply(observation.waited_invocation)?;
+        let live_bulk =
+            invocation_authority.bulk_terminal_disposition(observation.waited_invocation)?;
+        if live_route != observation.route
+            || live_reply != observation.reply
+            || live_context != observation.context
+            || live_audit != observation.audit
+            || live_request != observation.immutable_request
+            || live_expects_reply != observation.expects_reply
+            || live_bulk != observation.bulk_terminal_disposition
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        validate_formal_ordinary_invocation_wait_provenance(
+            observation.caller_root_index,
+            observation.context.origin,
+            live_route,
+            observation.audit.provider_identity,
+            observation.canonical_mm_endpoint,
+            live_reply,
+            live_context,
+            live_audit,
+            live_request,
+            live_expects_reply,
+            live_bulk,
+        )?;
+        validate_formal_ordinary_invocation_wait_policy(
+            ledger,
+            live_route,
+            live_request,
+            live_bulk,
+        )?;
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let revalidated = ipc.prepare_invocation_close(table, observation.waited_handle)?;
+        ipc.abort_invocation_close(revalidated);
+        Ok(())
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_ordinary_invocation_close(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        table: &mut HandleTable<MAX_HANDLES_PER_PROCESS>,
+        prepared: PreparedFormalOrdinaryInvocationClose,
+    ) {
+        prepared
+            .observation
+            .validate_current_table(execution, table)
+            .unwrap_or_else(|_| production_boot_fatal());
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        ipc.commit_invocation_close(table, objects, prepared.prepared);
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_active_mm_receive(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+    ) -> Result<PreparedFormalActiveMmReceive, KernelStatus> {
+        let (current, generation, current_identity) =
+            unsafe { validate_formal_current_active_mm_service_trap(target, execution) }?;
+        let (local_va, capacity) = validate_formal_active_mm_receive_request(request)?;
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let current_start = lifecycle.start_fact(current.process())?;
+        let table = lifecycle.process_handle_table(current.process())?;
+        let current_table_snapshot = table.snapshot_id();
+        let endpoint_capability =
+            *table.resolve(request.target, HandleType::Endpoint, ENDPOINT_RECEIVE)?;
+        let route = {
+            let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+            EndpointAuthority::new(endpoints, waits).route(endpoint_capability.object)?
+        };
+        validate_formal_active_mm_endpoint_route(route, current.process(), current_identity)?;
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        let reply_revocation = minted_revocation(now);
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let prepared = ipc.prepare_bounded_receive::<_, MAX_HANDLES_PER_PROCESS, 4, 5>(
+            table,
+            objects,
+            request.target,
+            current.process(),
+            now,
+            reply_revocation,
+        )?;
+        let encoded_len = match prepared.encoded_envelope() {
+            Some(encoded) => {
+                let envelope = ReceivedInvocationEnvelope::decode(encoded)?;
+                let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+                validate_formal_active_mm_received_invocation(
+                    lifecycle,
+                    ledger,
+                    generation,
+                    endpoint_capability.object,
+                    route,
+                    envelope,
+                )?;
+                if encoded.len() > capacity {
+                    ipc.abort_bounded_receive(prepared);
+                    return Err(KernelStatus::InvalidUserBuffer);
+                }
+                encoded.len()
+            }
+            None => 0,
+        };
+        Ok(PreparedFormalActiveMmReceive {
+            current_process: current.process(),
+            current_execution_thread: current.thread(),
+            current_address_space: current_start.address_space,
+            current_address_space_satp: current.address_space_satp(),
+            current_lifecycle_epoch: current_start.lifecycle_epoch,
+            current_frame: current.frame(),
+            current_kernel_stack_top: current.kernel_stack_top(),
+            generation,
+            current_table_snapshot,
+            canonical_mm_endpoint: endpoint_capability.object,
+            route,
+            endpoint_handle: request.target,
+            reply_revocation,
+            now,
+            local_va,
+            encoded_len,
+            prepared,
+        })
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn abort_formal_active_mm_receive(
+        target: *mut Self,
+        prepared: PreparedFormalActiveMmReceive,
+    ) {
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        ipc.abort_bounded_receive(prepared.prepared);
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn revalidate_formal_active_mm_receive(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
+        prepared: &PreparedFormalActiveMmReceive,
+    ) -> Result<(), KernelStatus> {
+        if execution.process() != prepared.current_process
+            || execution.thread() != prepared.current_execution_thread
+            || execution.address_space_satp() != prepared.current_address_space_satp
+            || execution.frame() != prepared.current_frame
+            || execution.kernel_stack_top() != prepared.current_kernel_stack_top
+            || table.snapshot_id() != prepared.current_table_snapshot
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        if ledger.active_runtime_generation()? != prepared.generation
+            || ledger.pending_source_release().is_some()
+            || unsafe { &*core::ptr::addr_of!((*target).boot) }.handoff_phase()
+                != BootMemoryHandoffPhase::Committed
+            || unsafe { &*core::ptr::addr_of!((*target).memory_control) }.phase()
+                != MemoryControlPhase::Active
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let endpoint_capability = *table.resolve(
+            prepared.endpoint_handle,
+            HandleType::Endpoint,
+            ENDPOINT_RECEIVE,
+        )?;
+        if endpoint_capability.object != prepared.canonical_mm_endpoint {
+            return Err(KernelStatus::StalePermit);
+        }
+        let live_route = {
+            let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+            EndpointAuthority::new(endpoints, waits).route(endpoint_capability.object)?
+        };
+        if live_route != prepared.route || live_route.provider != execution.process() {
+            return Err(KernelStatus::StalePermit);
+        }
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let revalidated = ipc.prepare_bounded_receive::<_, MAX_HANDLES_PER_PROCESS, 4, 5>(
+            table,
+            objects,
+            prepared.endpoint_handle,
+            prepared.current_process,
+            prepared.now,
+            prepared.reply_revocation,
+        )?;
+        let same_outcome = revalidated.outcome() == prepared.prepared.outcome();
+        let same_envelope = revalidated.encoded_envelope() == prepared.prepared.encoded_envelope();
+        ipc.abort_bounded_receive(revalidated);
+        if !same_outcome || !same_envelope {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_active_mm_receive(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        table: &mut HandleTable<MAX_HANDLES_PER_PROCESS>,
+        prepared: PreparedFormalActiveMmReceive,
+    ) -> crate::ipc_core::ReceiveResult<PRODUCTION_THREAD_SLOTS> {
+        if execution.process() != prepared.current_process
+            || execution.thread() != prepared.current_execution_thread
+            || execution.address_space_satp() != prepared.current_address_space_satp
+            || execution.frame() != prepared.current_frame
+            || execution.kernel_stack_top() != prepared.current_kernel_stack_top
+        {
+            production_boot_fatal();
+        }
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let committed = ipc.commit_bounded_receive(table, objects, prepared.prepared);
+        match &committed {
+            crate::ipc_core::ReceiveResult::Delivered { envelope_bytes, .. } => {
+                if *envelope_bytes != prepared.encoded_len {
+                    production_boot_fatal();
+                }
+            }
+            crate::ipc_core::ReceiveResult::WouldBlock { .. } => {
+                if prepared.encoded_len != 0 {
+                    production_boot_fatal();
+                }
+            }
+            crate::ipc_core::ReceiveResult::Failed { .. } => production_boot_fatal(),
+        }
+        committed
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_active_mm_reply(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+    ) -> Result<PreparedFormalActiveMmReply, KernelStatus> {
+        let (current, generation, current_identity) =
+            unsafe { validate_formal_current_active_mm_service_trap(target, execution) }?;
+        let (reply_handle, reply) = validate_formal_active_mm_reply_request(request)?;
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let current_table = lifecycle.process_handle_table(current.process())?;
+        let reply_capability =
+            *current_table.resolve(reply_handle, HandleType::Reply, REPLY_USE)?;
+        let (invocation, live_reply, live_context, live_audit, live_request, live_expects_reply) = {
+            let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+            let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+            let (invocation, _) =
+                replies.binding_for_use(reply_capability.object, current.process())?;
+            let invocation_authority = InvocationAuthority::new(invocations, waits);
+            (
+                invocation,
+                invocation_authority.reply_binding(invocation)?,
+                invocation_authority.call_context(invocation)?,
+                invocation_authority.audit_binding(invocation)?,
+                invocation_authority.request(invocation)?,
+                invocation_authority.expects_reply(invocation)?,
+            )
+        };
+        let caller_process = live_context.origin.process;
+        let caller_start = lifecycle.start_fact(caller_process)?;
+        let (caller_blueprint, caller_receipt) = {
+            let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+            if matches!(
+                live_request.operation,
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+                    | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+            ) {
+                ledger.active_pre_ready_root_runtime_facts(caller_start)?
+            } else {
+                ledger.active_started_root_runtime_facts(caller_start)?
+            }
+        };
+        if caller_receipt.generation() != generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        let caller_identity = lifecycle.sealed_caller(caller_process)?;
+        let (caller_subject_generation, caller_role) = match caller_identity.subject {
+            crate::lifecycle::ExecutionSubject::BootRoot { generation, role } => (generation, role),
+            crate::lifecycle::ExecutionSubject::User(_) => {
+                return Err(KernelStatus::OperationDenied)
+            }
+        };
+        let caller_issuer_generation = match caller_identity.issuer {
+            crate::lifecycle::PermitIssuer::BootServiceSet { generation } => generation,
+            crate::lifecycle::PermitIssuer::Assembler { .. } => {
+                return Err(KernelStatus::OperationDenied)
+            }
+        };
+        if caller_subject_generation != generation
+            || caller_issuer_generation != generation
+            || caller_blueprint.root_index != caller_receipt.root_index()
+            || caller_blueprint.role != caller_receipt.role()
+            || formal_ordinary_root_memory_endpoint_handle(caller_blueprint.root_index).is_none()
+            || caller_role != caller_blueprint.role
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let canonical_mm_endpoint = current_table
+            .resolve(
+                shared::system_boot::mm_system_memory_endpoint_handle(),
+                HandleType::Endpoint,
+                canonical_mm_provider_wait_rights(),
+            )?
+            .object;
+        let route = {
+            let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+            EndpointAuthority::new(endpoints, waits).route(canonical_mm_endpoint)?
+        };
+        validate_formal_active_mm_endpoint_route(route, current.process(), current_identity)?;
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let live_bulk =
+            InvocationAuthority::new(invocations, waits).bulk_terminal_disposition(invocation)?;
+        validate_formal_ordinary_invocation_wait_provenance(
+            caller_blueprint.root_index,
+            caller_identity,
+            route,
+            current_identity,
+            canonical_mm_endpoint,
+            live_reply,
+            live_context,
+            live_audit,
+            live_request,
+            live_expects_reply,
+            live_bulk,
+        )?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        validate_formal_ordinary_invocation_wait_policy(ledger, route, live_request, live_bulk)?;
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        let delegated_result = match (reply.provider_status, live_request.operation) {
+            (
+                shared::memory_service::MmSystemMemoryProviderStatus::Success,
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+            ) => {
+                let proof = validate_formal_mm_bulk_result_proof(
+                    unsafe { &mut *target },
+                    current.process(),
+                    generation,
+                    canonical_mm_endpoint,
+                    route,
+                    caller_process,
+                    caller_start,
+                    caller_identity,
+                    caller_blueprint.root_index,
+                    invocation,
+                    live_request,
+                    now,
+                )?;
+                let base = proof
+                    .binding
+                    .owner_mapping()
+                    .base
+                    .checked_add(proof.binding.window_offset())
+                    .ok_or(KernelStatus::InvalidDescriptor)?;
+                if reply.inline != [base, proof.binding.length()] {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+                validate_formal_active_mm_reply_shape(
+                    live_request.operation,
+                    reply,
+                    Some(proof.source_handle),
+                )?;
+                Some(FormalMmDelegatedResultProof::Bulk(proof))
+            }
+            (
+                shared::memory_service::MmSystemMemoryProviderStatus::Success,
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+            ) => {
+                let proof = validate_formal_mm_pinned_dma_result_proof(
+                    unsafe { &mut *target },
+                    current.process(),
+                    generation,
+                    canonical_mm_endpoint,
+                    route,
+                    caller_process,
+                    caller_start,
+                    caller_identity,
+                    caller_blueprint.root_index,
+                    live_request,
+                    now,
+                )?;
+                if reply.inline != [proof.caller_mapping.base, proof.caller_mapping.size] {
+                    return Err(KernelStatus::InvalidDescriptor);
+                }
+                validate_formal_active_mm_reply_shape(
+                    live_request.operation,
+                    reply,
+                    Some(proof.source_handle),
+                )?;
+                Some(FormalMmDelegatedResultProof::PinnedDma(proof))
+            }
+            _ => {
+                validate_formal_active_mm_reply_shape(live_request.operation, reply, None)?;
+                None
+            }
+        };
+        if let Some(proof) = delegated_result {
+            let current_table = unsafe { &*core::ptr::addr_of!((*target).lifecycle) }
+                .process_handle_table(current.process())?;
+            let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
+            validate_formal_mm_exact_result_descriptor(
+                current_table,
+                objects,
+                reply.descriptor,
+                proof.source_handle(),
+                proof.source_object(),
+                now,
+            )?;
+        }
+        let reply_request = ReplyRequest {
+            provider: current.process(),
+            now,
+            provider_status: reply.provider_status as u32,
+            inline: reply.inline,
+            descriptor: reply.descriptor,
+            attachment_count: reply.attachment_count,
+        };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let (provider_table, caller_table) =
+            lifecycle.live_tables_mut(current.process(), caller_process)?;
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let prepared = if let Some(proof) = delegated_result {
+            let mut scoped = FormalMmReplyExactResultObjects {
+                inner: objects,
+                exact_source: proof.source_object(),
+            };
+            ipc.prepare_reply_attempt(
+                provider_table,
+                caller_table,
+                &mut scoped,
+                reply_handle,
+                reply_request,
+            )?
+        } else {
+            ipc.prepare_reply_attempt(
+                provider_table,
+                caller_table,
+                objects,
+                reply_handle,
+                reply_request,
+            )?
+        };
+        let current_table_snapshot = provider_table.snapshot_id();
+        let caller_table_snapshot = caller_table.snapshot_id();
+        Ok(PreparedFormalActiveMmReply {
+            current_process: current.process(),
+            current_execution_thread: current.thread(),
+            current_address_space_satp: current.address_space_satp(),
+            current_frame: current.frame(),
+            current_kernel_stack_top: current.kernel_stack_top(),
+            generation,
+            current_table_snapshot,
+            caller_table_snapshot,
+            caller_process,
+            reply_handle,
+            operation: live_request.operation,
+            delegated_result,
+            prepared,
+        })
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn abort_formal_active_mm_reply(
+        target: *mut Self,
+        prepared: PreparedFormalActiveMmReply,
+    ) {
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let (provider_table, caller_table) = lifecycle
+            .live_tables_mut(prepared.current_process, prepared.caller_process)
+            .expect("prepared active-MM reply must retain both live tables");
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        ipc.abort_reply_attempt(provider_table, caller_table, objects, prepared.prepared);
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn revalidate_formal_active_mm_reply(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        prepared: &PreparedFormalActiveMmReply,
+    ) -> Result<(), KernelStatus> {
+        let (current, generation, current_identity) =
+            unsafe { validate_formal_current_active_mm_service_trap(target, execution) }?;
+        if current.process() != prepared.current_process
+            || current.thread() != prepared.current_execution_thread
+            || current.address_space_satp() != prepared.current_address_space_satp
+            || current.frame() != prepared.current_frame
+            || current.kernel_stack_top() != prepared.current_kernel_stack_top
+            || generation != prepared.generation
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let caller_identity = lifecycle.sealed_caller(prepared.caller_process)?;
+        let caller_start = lifecycle.start_fact(prepared.caller_process)?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let (caller_blueprint, caller_receipt) = if matches!(
+            prepared.operation,
+            MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+                | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+        ) {
+            ledger.active_pre_ready_root_runtime_facts(caller_start)?
+        } else {
+            ledger.active_started_root_runtime_facts(caller_start)?
+        };
+        if caller_receipt.generation() != generation
+            || caller_blueprint.root_index != caller_receipt.root_index()
+            || caller_blueprint.role != caller_receipt.role()
+            || formal_ordinary_root_memory_endpoint_handle(caller_blueprint.root_index).is_none()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let provider_table = lifecycle.process_handle_table(current.process())?;
+        let caller_table = lifecycle.process_handle_table(prepared.caller_process)?;
+        if provider_table.snapshot_id() != prepared.current_table_snapshot
+            || caller_table.snapshot_id() != prepared.caller_table_snapshot
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let reply_capability =
+            *provider_table.resolve(prepared.reply_handle, HandleType::Reply, REPLY_USE)?;
+        let canonical_mm_endpoint = provider_table
+            .resolve(
+                shared::system_boot::mm_system_memory_endpoint_handle(),
+                HandleType::Endpoint,
+                canonical_mm_provider_wait_rights(),
+            )?
+            .object;
+        let route = {
+            let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+            EndpointAuthority::new(endpoints, waits).route(canonical_mm_endpoint)?
+        };
+        validate_formal_active_mm_endpoint_route(route, current.process(), current_identity)?;
+        let (caller_process, invocation, immutable_request) = {
+            let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+            let (invocation, _) =
+                replies.binding_for_use(reply_capability.object, current.process())?;
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+            let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+            let authority = InvocationAuthority::new(invocations, waits);
+            let reply = authority.reply_binding(invocation)?;
+            let context = authority.call_context(invocation)?;
+            let audit = authority.audit_binding(invocation)?;
+            let immutable_request = authority.request(invocation)?;
+            let expects_reply = authority.expects_reply(invocation)?;
+            let bulk = authority.bulk_terminal_disposition(invocation)?;
+            validate_formal_ordinary_invocation_wait_provenance(
+                caller_blueprint.root_index,
+                caller_identity,
+                route,
+                current_identity,
+                canonical_mm_endpoint,
+                reply,
+                context,
+                audit,
+                immutable_request,
+                expects_reply,
+                bulk,
+            )?;
+            validate_formal_ordinary_invocation_wait_policy(
+                unsafe { &*core::ptr::addr_of!((*target).boot_generation) },
+                route,
+                immutable_request,
+                bulk,
+            )?;
+            (context.origin.process, invocation, immutable_request)
+        };
+        if caller_process != prepared.caller_process {
+            return Err(KernelStatus::StalePermit);
+        }
+        if immutable_request.operation != prepared.operation {
+            return Err(KernelStatus::StalePermit);
+        }
+        if let Some(expected) = prepared.delegated_result {
+            let now = unsafe { Self::formal_boot_now(target) }?;
+            let actual = match expected {
+                FormalMmDelegatedResultProof::Bulk(_) => {
+                    FormalMmDelegatedResultProof::Bulk(validate_formal_mm_bulk_result_proof(
+                        unsafe { &mut *target },
+                        current.process(),
+                        generation,
+                        canonical_mm_endpoint,
+                        route,
+                        caller_process,
+                        caller_start,
+                        caller_identity,
+                        caller_blueprint.root_index,
+                        invocation,
+                        immutable_request,
+                        now,
+                    )?)
+                }
+                FormalMmDelegatedResultProof::PinnedDma(_) => {
+                    FormalMmDelegatedResultProof::PinnedDma(
+                        validate_formal_mm_pinned_dma_result_proof(
+                            unsafe { &mut *target },
+                            current.process(),
+                            generation,
+                            canonical_mm_endpoint,
+                            route,
+                            caller_process,
+                            caller_start,
+                            caller_identity,
+                            caller_blueprint.root_index,
+                            immutable_request,
+                            now,
+                        )?,
+                    )
+                }
+            };
+            if actual != expected {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let (provider_table, caller_table) =
+            lifecycle.live_tables_mut(current.process(), prepared.caller_process)?;
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        ipc.revalidate_reply_attempt(provider_table, caller_table, &prepared.prepared)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_active_mm_reply(
+        target: *mut Self,
+        prepared: PreparedFormalActiveMmReply,
+    ) -> ReplyCommit<PRODUCTION_THREAD_SLOTS> {
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let (provider_table, caller_table) = lifecycle
+            .live_tables_mut(prepared.current_process, prepared.caller_process)
+            .expect("prepared active-MM reply must retain both live tables");
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let mut prepared = prepared.prepared;
+        ipc.commit_reply_preterminal(provider_table, caller_table, objects, &mut prepared);
+        ipc.commit_reply_terminal(provider_table, caller_table, objects, prepared)
+    }
+
+    /// Read-only admission for the sole ordinary-root Invocation WaitOne. The current root,
+    /// waited Invocation, immutable request, and MM endpoint publication are all re-derived from
+    /// kernel-owned state before WaitCore can publish Registering.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_ordinary_invocation_wait(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: WaitControlRequest,
+        scheduler_target: Option<(ObjectRef, ObjectRef, usize)>,
+    ) -> Result<PreparedFormalOrdinaryInvocationWait, KernelStatus> {
+        let (current, is_mm) = unsafe { Self::validate_formal_current_active_root_trap(target) }?;
+        if is_mm
+            || current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let caller_identity = lifecycle.sealed_caller(current.process())?;
+        let caller_start = lifecycle.start_fact(current.process())?;
+        let generation = ledger.active_runtime_generation()?;
+        let (caller_blueprint, caller_receipt) =
+            ledger.active_started_root_runtime_facts(caller_start)?;
+        if caller_receipt.generation() != generation
+            || caller_blueprint.root_index != caller_receipt.root_index()
+            || caller_blueprint.role != caller_receipt.role()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let caller_root_index = caller_receipt.root_index();
+        let raw = validate_formal_ordinary_invocation_wait_request(caller_root_index, request)?;
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        if request.deadline.clock_epoch != now.clock_epoch {
+            return Err(KernelStatus::ClockEpochMismatch);
+        }
+
+        let table = lifecycle.process_handle_table(current.process())?;
+        let current_table_snapshot = table.snapshot_id();
+        let waited_capability = *table.resolve(raw, HandleType::Invocation, INVOCATION_WAIT)?;
+        let invocation = waited_capability.object;
+        let (reply, context, audit, immutable_request, expects_reply, bulk_terminal_disposition) = {
+            let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+            let invocation_authority = InvocationAuthority::new(invocations, waits);
+            (
+                invocation_authority.reply_binding(invocation)?,
+                invocation_authority.call_context(invocation)?,
+                invocation_authority.audit_binding(invocation)?,
+                invocation_authority.request(invocation)?,
+                invocation_authority.expects_reply(invocation)?,
+                invocation_authority.bulk_terminal_disposition(invocation)?,
+            )
+        };
+        let provider_start = lifecycle.start_fact(reply.authority.provider)?;
+        let (provider_blueprint, provider_receipt) =
+            ledger.active_started_root_runtime_facts(provider_start)?;
+        if provider_receipt.generation() != generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        if provider_blueprint.root_index != shared::system_boot::C3_MM_ROOT_INDEX
+            || provider_receipt.root_index() != shared::system_boot::C3_MM_ROOT_INDEX
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let provider_identity = lifecycle.sealed_caller(reply.authority.provider)?;
+        let provider_table = lifecycle.process_handle_table(reply.authority.provider)?;
+        let provider_table_snapshot = provider_table.snapshot_id();
+        let canonical_mm_endpoint = provider_table
+            .resolve(
+                shared::system_boot::mm_system_memory_endpoint_handle(),
+                HandleType::Endpoint,
+                canonical_mm_provider_wait_rights(),
+            )?
+            .object;
+        let route = {
+            let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+            EndpointAuthority::new(endpoints, waits).route(canonical_mm_endpoint)?
+        };
+        validate_formal_ordinary_invocation_wait_provenance(
+            caller_root_index,
+            caller_identity,
+            route,
+            provider_identity,
+            canonical_mm_endpoint,
+            reply,
+            context,
+            audit,
+            immutable_request,
+            expects_reply,
+            bulk_terminal_disposition,
+        )?;
+        validate_formal_ordinary_invocation_wait_policy(
+            ledger,
+            route,
+            immutable_request,
+            bulk_terminal_disposition,
+        )?;
+
+        let (target_start, address_space) = match scheduler_target {
+            Some((target_process, target_thread, target_satp)) => {
+                let (start, address_space) = unsafe {
+                    Self::preflight_formal_active_wait_target(
+                        target,
+                        execution,
+                        target_process,
+                        target_thread,
+                        target_satp,
+                    )
+                }?;
+                (Some(start), Some(address_space))
+            }
+            None => {
+                let old_space = ObjectRef::new(
+                    HandleType::AddressSpace,
+                    caller_start.address_space.slot,
+                    caller_start.address_space.generation,
+                )
+                .ok_or(KernelStatus::StalePermit)?;
+                let virtual_hart = lifecycle.current_formal_virtual_hart(&current)?;
+                let address_space = lifecycle.preflight_address_space_switch(
+                    Some(old_space),
+                    None,
+                    virtual_hart,
+                )?;
+                (None, Some(address_space))
+            }
+        };
+        let current_thread = ThreadKey::new(current.thread().slot, current.thread().generation)
+            .ok_or(KernelStatus::StalePermit)?;
+        Ok(PreparedFormalOrdinaryInvocationWait {
+            address_space,
+            current_thread,
+            request,
+            now,
+            target_start,
+            current_process: current.process(),
+            current_execution_thread: current.thread(),
+            current_address_space_satp: current.address_space_satp(),
+            current_frame: current.frame(),
+            current_kernel_stack_top: current.kernel_stack_top(),
+            generation,
+            caller_start,
+            caller_root_index,
+            caller_identity,
+            current_table_snapshot,
+            waited_handle: raw,
+            waited_capability,
+            waited_invocation: invocation,
+            reply,
+            context,
+            audit,
+            immutable_request,
+            expects_reply,
+            bulk_terminal_disposition,
+            provider_start,
+            provider_identity,
+            provider_table_snapshot,
+            canonical_mm_endpoint,
+            route,
+        })
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_ordinary_invocation_wait(
+        target: *mut Self,
+        prepared: PreparedFormalOrdinaryInvocationWait,
+    ) -> Result<FormalOrdinaryWaitCommit, KernelStatus> {
+        let PreparedFormalOrdinaryInvocationWait {
+            address_space,
+            current_thread,
+            request,
+            now,
+            target_start,
+            current_process,
+            current_execution_thread,
+            current_address_space_satp,
+            current_frame,
+            current_kernel_stack_top,
+            generation,
+            caller_start,
+            caller_root_index,
+            caller_identity,
+            current_table_snapshot,
+            waited_handle,
+            waited_capability,
+            waited_invocation,
+            reply,
+            context,
+            audit,
+            immutable_request,
+            expects_reply,
+            bulk_terminal_disposition,
+            provider_start,
+            provider_identity,
+            provider_table_snapshot,
+            canonical_mm_endpoint,
+            route,
+        } = prepared;
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let current = lifecycle.current_formal_execution()?;
+        if current.process() != current_process
+            || current.thread() != current_execution_thread
+            || current.address_space_satp() != current_address_space_satp
+            || current.frame() != current_frame
+            || current.kernel_stack_top() != current_kernel_stack_top
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        if lifecycle.start_fact(current_process)? != caller_start
+            || lifecycle.sealed_caller(current_process)? != caller_identity
+            || ledger.active_runtime_generation()? != generation
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (caller_blueprint, caller_receipt) =
+            ledger.active_started_root_runtime_facts(caller_start)?;
+        if caller_receipt.generation() != generation
+            || caller_receipt.root_index() != caller_root_index
+            || caller_blueprint.root_index != caller_root_index
+            || caller_blueprint.role != caller_receipt.role()
+            || caller_receipt.process() != caller_start.process
+            || caller_receipt.thread() != caller_start.thread
+            || caller_receipt.address_space() != caller_start.address_space
+            || caller_receipt.expected_context() != caller_start.context
+            || caller_receipt.prepared_lifecycle_epoch() != caller_start.lifecycle_epoch
+            || caller_receipt.launch_operation() != caller_start.launch
+            || caller_receipt.final_layout_digest() != caller_start.initial_layout_seal_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let table = lifecycle.process_handle_table(current_process)?;
+        if table.snapshot_id() != current_table_snapshot {
+            return Err(KernelStatus::StalePermit);
+        }
+        if validate_formal_ordinary_invocation_wait_request(caller_root_index, request)?
+            != waited_handle
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let live_waited = *table.resolve(waited_handle, HandleType::Invocation, INVOCATION_WAIT)?;
+        if live_waited != waited_capability || live_waited.object != waited_invocation {
+            return Err(KernelStatus::StalePermit);
+        }
+        if lifecycle.start_fact(provider_identity.process)? != provider_start
+            || lifecycle.sealed_caller(provider_identity.process)? != provider_identity
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (provider_blueprint, provider_receipt) =
+            ledger.active_started_root_runtime_facts(provider_start)?;
+        if provider_receipt.generation() != generation
+            || provider_blueprint.root_index != shared::system_boot::C3_MM_ROOT_INDEX
+            || provider_receipt.root_index() != shared::system_boot::C3_MM_ROOT_INDEX
+            || provider_receipt.process() != provider_start.process
+            || provider_receipt.thread() != provider_start.thread
+            || provider_receipt.address_space() != provider_start.address_space
+            || provider_receipt.expected_context() != provider_start.context
+            || provider_receipt.prepared_lifecycle_epoch() != provider_start.lifecycle_epoch
+            || provider_receipt.launch_operation() != provider_start.launch
+            || provider_receipt.final_layout_digest() != provider_start.initial_layout_seal_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let provider_table = lifecycle.process_handle_table(provider_identity.process)?;
+        if provider_table.snapshot_id() != provider_table_snapshot {
+            return Err(KernelStatus::StalePermit);
+        }
+        let provider_endpoint = *provider_table.resolve(
+            shared::system_boot::mm_system_memory_endpoint_handle(),
+            HandleType::Endpoint,
+            canonical_mm_provider_wait_rights(),
+        )?;
+        if provider_endpoint.object != canonical_mm_endpoint {
+            return Err(KernelStatus::StalePermit);
+        }
+        let live_route = {
+            let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+            EndpointAuthority::new(endpoints, waits).route(canonical_mm_endpoint)?
+        };
+        if live_route != route {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (live_reply, live_context, live_audit, live_request, live_expects_reply, live_bulk) = {
+            let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+            let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+            let invocation_authority = InvocationAuthority::new(invocations, waits);
+            (
+                invocation_authority.reply_binding(waited_invocation)?,
+                invocation_authority.call_context(waited_invocation)?,
+                invocation_authority.audit_binding(waited_invocation)?,
+                invocation_authority.request(waited_invocation)?,
+                invocation_authority.expects_reply(waited_invocation)?,
+                invocation_authority.bulk_terminal_disposition(waited_invocation)?,
+            )
+        };
+        if live_context != context
+            || live_audit != audit
+            || live_request != immutable_request
+            || live_expects_reply != expects_reply
+            || live_bulk != bulk_terminal_disposition
+            || live_reply != reply
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        validate_formal_ordinary_invocation_wait_provenance(
+            caller_root_index,
+            caller_identity,
+            route,
+            provider_identity,
+            canonical_mm_endpoint,
+            reply,
+            context,
+            audit,
+            immutable_request,
+            expects_reply,
+            bulk_terminal_disposition,
+        )?;
+        validate_formal_ordinary_invocation_wait_policy(
+            ledger,
+            route,
+            immutable_request,
+            bulk_terminal_disposition,
+        )?;
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
+        let mut ipc: ProductionIpcAuthority<'_> =
+            IpcAuthority::new(endpoints, invocations, replies, waits);
+        commit_formal_ordinary_invocation_wait_with_ipc(
+            table,
+            objects,
+            &mut ipc,
+            current_thread,
+            request,
+            now,
+            address_space,
+            target_start,
+        )
+    }
+
+    /// Read-only admission for an ordinary block/rng root waiting on its canonical Device. The
+    /// live root, table, capability, Device binding and WaitSource are fixed before WaitCore may
+    /// publish a registration; raw handle shape alone never selects this path.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_ordinary_device_wait(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: WaitControlRequest,
+        scheduler_target: Option<(ObjectRef, ObjectRef, usize)>,
+    ) -> Result<PreparedFormalOrdinaryDeviceWait, KernelStatus> {
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        let deadline = validate_formal_ordinary_device_wait_deadline(now, request)?;
+        let (caller_start, caller_root_index, _expected_process, expected_device) =
+            unsafe { Self::rebind_formal_current_driver_root(target, execution) }?;
+        let (waited_handle, interests) =
+            validate_formal_ordinary_device_wait_request(caller_root_index, request)?;
+        if waited_handle != expected_device {
+            return Err(KernelStatus::OperationDenied);
+        }
+
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let current = lifecycle.current_formal_execution()?;
+        let caller_identity = lifecycle.sealed_caller(current.process())?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let generation = ledger.active_runtime_generation()?;
+        let (caller_blueprint, caller_receipt) =
+            ledger.active_started_root_runtime_facts(caller_start)?;
+        if caller_receipt.generation() != generation
+            || caller_receipt.root_index() != caller_root_index
+            || caller_blueprint.root_index != caller_root_index
+            || caller_blueprint.role != caller_receipt.role()
+            || caller_receipt.process() != caller_start.process
+            || caller_receipt.thread() != caller_start.thread
+            || caller_receipt.address_space() != caller_start.address_space
+            || caller_receipt.expected_context() != caller_start.context
+            || caller_receipt.prepared_lifecycle_epoch() != caller_start.lifecycle_epoch
+            || caller_receipt.launch_operation() != caller_start.launch
+            || caller_receipt.final_layout_digest() != caller_start.initial_layout_seal_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+
+        let table = lifecycle.process_handle_table(current.process())?;
+        let current_table_snapshot = table.snapshot_id();
+        let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
+        let authority = resolve_formal_ordinary_device_wait_authority(
+            caller_root_index,
+            caller_start,
+            table,
+            objects,
+            waited_handle,
+            interests,
+            deadline,
+        )?;
+        let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
+        waits.source_snapshot(authority.source)?;
+
+        let (target_start, address_space) = match scheduler_target {
+            Some((target_process, target_thread, target_satp)) => {
+                let (start, address_space) = unsafe {
+                    Self::preflight_formal_active_wait_target(
+                        target,
+                        execution,
+                        target_process,
+                        target_thread,
+                        target_satp,
+                    )
+                }?;
+                (Some(start), Some(address_space))
+            }
+            None => {
+                let old_space = ObjectRef::new(
+                    HandleType::AddressSpace,
+                    caller_start.address_space.slot,
+                    caller_start.address_space.generation,
+                )
+                .ok_or(KernelStatus::StalePermit)?;
+                let virtual_hart = lifecycle.current_formal_virtual_hart(&current)?;
+                let address_space = lifecycle.preflight_address_space_switch(
+                    Some(old_space),
+                    None,
+                    virtual_hart,
+                )?;
+                (None, Some(address_space))
+            }
+        };
+        let current_thread = ThreadKey::new(current.thread().slot, current.thread().generation)
+            .ok_or(KernelStatus::StalePermit)?;
+        Ok(PreparedFormalOrdinaryDeviceWait {
+            address_space,
+            current_thread,
+            request,
+            now,
+            target_start,
+            current_process: current.process(),
+            current_execution_thread: current.thread(),
+            current_address_space_satp: current.address_space_satp(),
+            current_frame: current.frame(),
+            current_kernel_stack_top: current.kernel_stack_top(),
+            generation,
+            caller_start,
+            caller_receipt,
+            caller_root_index,
+            caller_identity,
+            current_table_snapshot,
+            waited_handle,
+            waited_capability: authority.capability,
+            waited_device: authority.device,
+            waited_revocation: authority.revocation,
+            binding: authority.binding,
+            wait_source: authority.source,
+        })
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_ordinary_device_wait(
+        target: *mut Self,
+        prepared: PreparedFormalOrdinaryDeviceWait,
+    ) -> Result<FormalOrdinaryWaitCommit, KernelStatus> {
+        let PreparedFormalOrdinaryDeviceWait {
+            address_space,
+            current_thread,
+            request,
+            now,
+            target_start,
+            current_process,
+            current_execution_thread,
+            current_address_space_satp,
+            current_frame,
+            current_kernel_stack_top,
+            generation,
+            caller_start,
+            caller_receipt,
+            caller_root_index,
+            caller_identity,
+            current_table_snapshot,
+            waited_handle,
+            waited_capability,
+            waited_device,
+            waited_revocation,
+            binding,
+            wait_source,
+        } = prepared;
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let current = lifecycle.current_formal_execution()?;
+        if current.process() != current_process
+            || current.thread() != current_execution_thread
+            || current.address_space_satp() != current_address_space_satp
+            || current.frame() != current_frame
+            || current.kernel_stack_top() != current_kernel_stack_top
+            || lifecycle.start_fact(current_process)? != caller_start
+            || lifecycle.sealed_caller(current_process)? != caller_identity
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        if ledger.active_runtime_generation()? != generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (caller_blueprint, live_receipt) =
+            ledger.active_started_root_runtime_facts(caller_start)?;
+        if live_receipt != caller_receipt
+            || live_receipt.generation() != generation
+            || live_receipt.root_index() != caller_root_index
+            || caller_blueprint.root_index != caller_root_index
+            || caller_blueprint.role != live_receipt.role()
+            || live_receipt.process() != caller_start.process
+            || live_receipt.thread() != caller_start.thread
+            || live_receipt.address_space() != caller_start.address_space
+            || live_receipt.expected_context() != caller_start.context
+            || live_receipt.prepared_lifecycle_epoch() != caller_start.lifecycle_epoch
+            || live_receipt.launch_operation() != caller_start.launch
+            || live_receipt.final_layout_digest() != caller_start.initial_layout_seal_digest
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (live_handle, interests) =
+            validate_formal_ordinary_device_wait_request(caller_root_index, request)?;
+        if live_handle != waited_handle {
+            return Err(KernelStatus::StalePermit);
+        }
+        let table = lifecycle.process_handle_table(current_process)?;
+        if table.snapshot_id() != current_table_snapshot {
+            return Err(KernelStatus::StalePermit);
+        }
+        let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
+        let deadline = Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
+        let live_authority = resolve_formal_ordinary_device_wait_authority(
+            caller_root_index,
+            caller_start,
+            table,
+            objects,
+            waited_handle,
+            interests,
+            deadline,
+        )?;
+        if live_authority
+            != (FormalOrdinaryDeviceWaitAuthority {
+                capability: waited_capability,
+                device: waited_device,
+                revocation: waited_revocation,
+                binding,
+                source: wait_source,
+            })
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        waits.source_snapshot(wait_source)?;
+        commit_formal_ordinary_device_wait_with_objects(
+            table,
+            objects,
+            waits,
+            current_thread,
+            request,
+            now,
+            address_space,
+            target_start,
+        )
+    }
+
+    /// Ordinary SYSTEM roots use the same lifecycle clock composite as PM/MM.  The current
+    /// publication supplies the live HandleTable; the initial table is provenance only and is
+    /// intentionally not compared here.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_ordinary_clock_now(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
+        request: CapInvokeRequest,
+    ) -> TrapResultWords {
+        let failure = |status| TrapResultWords {
+            words: [status as u64, 0, 0, 0],
+        };
+        let (current, is_mm) =
+            match unsafe { Self::validate_formal_current_active_root_trap(target) } {
+                Ok(value) => value,
+                Err(status) => return failure(status),
+            };
+        if is_mm
+            || current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return failure(KernelStatus::StalePermit);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let start = match lifecycle.start_fact(current.process()) {
+            Ok(start) => start,
+            Err(status) => return failure(status),
+        };
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let (_, receipt) = match ledger.active_started_root_runtime_facts(start) {
+            Ok(facts) => facts,
+            Err(status) => return failure(status),
+        };
+        let (_, expected_clock) = match Self::formal_ordinary_root_handles(receipt.root_index()) {
+            Some(handles) => handles,
+            None => return failure(KernelStatus::OperationDenied),
+        };
+        if request.target != expected_clock {
+            return failure(KernelStatus::OperationDenied);
+        }
+        let now = match unsafe { Self::formal_boot_now(target) } {
+            Ok(now) => now,
+            Err(status) => return failure(status),
+        };
+        unsafe {
+            Self::dispatch_formal_boot_clock_now_for_start(target, start, table, request, now)
+        }
+    }
+
+    /// Ordinary ProcessSelf::DescribeBootContext derives identity from the exact current
+    /// lifecycle StartFact and validates the current (possibly evolved) HandleTable grant.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_ordinary_describe_boot_context(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
+        request: CapInvokeRequest,
+    ) -> TrapResultWords {
+        let failure = |status| TrapResultWords {
+            words: [status as u64, 0, 0, 0],
+        };
+        let (current, is_mm) =
+            match unsafe { Self::validate_formal_current_active_root_trap(target) } {
+                Ok(value) => value,
+                Err(status) => return failure(status),
+            };
+        if is_mm
+            || current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return failure(KernelStatus::StalePermit);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let start = match lifecycle.start_fact(current.process()) {
+            Ok(start) => start,
+            Err(status) => return failure(status),
+        };
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let (_, receipt) = match ledger.active_started_root_runtime_facts(start) {
+            Ok(facts) => facts,
+            Err(status) => return failure(status),
+        };
+        let (expected_process, _) = match Self::formal_ordinary_root_handles(receipt.root_index()) {
+            Some(handles) => handles,
+            None => return failure(KernelStatus::OperationDenied),
+        };
+        if request.target != expected_process {
+            return failure(KernelStatus::OperationDenied);
+        }
+        let now = match unsafe { Self::formal_boot_now(target) } {
+            Ok(now) => now,
+            Err(status) => return failure(status),
+        };
+        lifecycle
+            .describe_boot_process_context(current.process(), table, request, now)
+            .map(|observation| TrapResultWords {
+                words: [
+                    KernelStatus::Success as u64,
+                    observation.to_result_words()[0],
+                    observation.to_result_words()[1],
+                    observation.to_result_words()[2],
+                ],
+            })
+            .unwrap_or_else(failure)
+    }
+
+    /// Commit or exactly replay PM's BootRootReady publication through the existing production
+    /// joint gate. The returned WakeBatch is operational output and must be consumed by the trap
+    /// scheduler boundary even though the one-running-PM state cannot currently contain a waiter.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_pm_boot_root_ready(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
+        ready_contract_digest: [u8; 32],
+    ) -> Result<WakeBatch<PRODUCTION_THREAD_SLOTS>, KernelStatus> {
+        let start = unsafe { Self::validate_formal_pm_initial_table(target, execution, table) }?;
+        let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let resident = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
+        let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        dispatch_production_boot_root_ready(
+            boot,
+            ledger,
+            lifecycle,
+            resident,
+            memory_control,
+            waits,
+            start,
+            table,
+            start.process,
+            ready_contract_digest,
+        )
+    }
+
+    /// Ordinary active-root Ready preflight.  Lifecycle derives the caller identity, while the
+    /// ledger joins its exact receipt to the WaitCore shadow publication before either authority
+    /// is mutated.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_ordinary_boot_root_ready(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        ready_contract_digest: [u8; 32],
+    ) -> Result<PreparedBootRootReadyWait<PRODUCTION_THREAD_SLOTS>, KernelStatus> {
+        let (current, is_mm) = unsafe { Self::validate_formal_current_active_root_trap(target) }?;
+        if is_mm
+            || current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let caller = lifecycle.preflight_boot_root_ready(current.process())?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
+        ledger
+            .preflight_root_ready_from_lifecycle_with_wait(caller, ready_contract_digest, waits)
+            .map_err(|error| match error {
+                BootGenerationLedgerError::WaitAuthorityRejected(status) => status,
+                BootGenerationLedgerError::WrongPhase => KernelStatus::WrongState,
+                BootGenerationLedgerError::WrongGeneration
+                | BootGenerationLedgerError::InvalidReadyReceipt
+                | BootGenerationLedgerError::StaleSourceLease => KernelStatus::StalePermit,
+                _ => KernelStatus::OperationDenied,
+            })
+    }
+
+    /// Commit half of ordinary Ready.  The caller must have completed publication's whole-batch
+    /// preflight against the token returned above; only the fixed ledger/WaitCore mutation occurs.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_ordinary_boot_root_ready(
+        target: *mut Self,
+        prepared: PreparedBootRootReadyWait<PRODUCTION_THREAD_SLOTS>,
+    ) -> BootGenerationWaitCommit<BootGenerationHealth, PRODUCTION_THREAD_SLOTS> {
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        ledger.commit_root_ready_with_wait(prepared, waits)
+    }
+
+    /// Formal MM `BootRootReady` production call graph.  The formal dispatcher has already
+    /// proved the PM Waiting target and its exact registration; this wrapper only re-derives the
+    /// current MM fact/table under the aggregate gate before entering the shared production path.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_mm_boot_root_ready(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        wake: PreparedFormalMmReadyWake,
+        ready_contract_digest: [u8; 32],
+    ) -> Result<WakeBatch<PRODUCTION_THREAD_SLOTS>, KernelStatus> {
+        let start = unsafe { Self::validate_formal_current_mm_trap(target) }
+            .or_else(|_| unsafe { Self::validate_formal_current_committed_mm_trap(target) })?;
+        if start.process() != execution.process()
+            || start.thread() != execution.thread()
+            || start.address_space_satp() != execution.address_space_satp()
+            || start.frame() != execution.frame()
+            || start.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let resident = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
+        let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        if wake.pm_start() != lifecycle.start_fact(wake.pm_start().process)? {
+            return Err(KernelStatus::StalePermit);
+        }
+        boot.preflight_formal_c3_current_mm_canonical_handles(lifecycle, start.process())?;
+        waits.preflight_exact_waiting_registration(
+            wake.pm_wait,
+            wake.source,
+            START_PERMIT_READY_MASK,
+        )?;
+        boot.commit_production_mm_ready(
+            ledger,
+            lifecycle,
+            resident,
+            memory_control,
+            waits,
+            start.process(),
+            ready_contract_digest,
+        )
+        .map(|commit| commit.into_parts().1)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn observe_formal_committed_mm_boot_root_ready(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
+        ready_contract_digest: [u8; 32],
+    ) -> Result<WakeBatch<PRODUCTION_THREAD_SLOTS>, KernelStatus> {
+        let start = unsafe { Self::validate_formal_current_committed_mm_trap(target) }?;
+        if start.process() != execution.process() || start.thread() != execution.thread() {
+            return Err(KernelStatus::StalePermit);
+        }
+        let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let resident = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
+        let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        boot.validate_formal_c3_committed_mm_current(
+            ledger,
+            memory_control,
+            lifecycle.start_fact(start.process())?,
+            table,
+        )?;
+        dispatch_production_boot_root_ready(
+            boot,
+            ledger,
+            lifecycle,
+            resident,
+            memory_control,
+            waits,
+            lifecycle.start_fact(start.process())?,
+            table,
+            start.process(),
+            ready_contract_digest,
+        )
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn take_formal_mm_ready_wait_result(
+        target: *mut Self,
+        wait: WaitId,
+    ) -> Result<crate::wait::WaitResult, KernelStatus> {
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        waits.take_result(wait)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn formal_boot_now(target: *mut Self) -> Result<Deadline, KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let clock_epoch = ledger
+            .boot_clock_epoch()
+            .map_err(|_| KernelStatus::WrongState)?;
+        if clock_epoch == 0 {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ticks: usize;
+        unsafe {
+            core::arch::asm!(
+                "rdtime {ticks}",
+                ticks = out(reg) ticks,
+                options(nomem, nostack, preserves_flags)
+            );
+        }
+        Ok(Deadline::new(ticks as u64, clock_epoch))
+    }
+
+    /// BootServiceSet-only StartCommit selected by the exact StartPermit in PM's table.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_start_commit(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.frame() != execution.frame()
+            || request.control.operation().0 != START_PERMIT_OPERATION_COMMIT.0
+            || request.control.mode() != shared::kernel_abi::InvokeMode::Blocking
+            || request.control.inline_count() != 0
+            || request.control.attachment_count() != 0
+            || request.inline_words != [0, 0]
+            || request.descriptor != RawHandle::INVALID
+            || request.deadline.clock_epoch == 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        if request.deadline.clock_epoch != now.clock_epoch {
+            return Err(KernelStatus::ClockEpochMismatch);
+        }
+        if request.deadline.ticks < now.ticks {
+            return Err(KernelStatus::DeadlineExceeded);
+        }
+        let (permit, route) = {
+            let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+            let permit = lifecycle.resolve_process_handle_object(
+                current.process(),
+                request.target,
+                HandleType::StartPermit,
+                Rights::NONE,
+            )?;
+            let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+            let root = ledger.active_root_plan_for_permit(current.process(), permit)?;
+            (permit, classify_formal_start_permit_route(root))
+        };
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let endpoint_arena = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let mut endpoints = EndpointAuthority::new(endpoint_arena, waits);
+        let publication_permits =
+            unsafe { &mut *core::ptr::addr_of_mut!((*target).publication_permits) };
+        let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let devices = objects.devices_mut();
+        let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
+        let resident = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
+        let commit = match route {
+            FormalStartPermitRoute::Mm => match boot.start_production_mm(
+                ledger,
+                lifecycle,
+                &mut endpoints,
+                publication_permits,
+                memory_control,
+                devices,
+                fault,
+                resident,
+                permit,
+                now,
+            ) {
+                Ok(commit) => commit,
+                Err(error) => {
+                    if !error.wakes().as_slice().is_empty() {
+                        production_boot_fatal();
+                    }
+                    return Err(crate::boot_runtime::materializer_status(error.error()));
+                }
+            },
+            FormalStartPermitRoute::PostMm => {
+                let device_owner =
+                    unsafe { &mut *core::ptr::addr_of_mut!((*target).device_generation) };
+                match boot.start_production_post_mm_root(
+                    ledger,
+                    lifecycle,
+                    &mut endpoints,
+                    publication_permits,
+                    devices,
+                    fault,
+                    resident,
+                    device_owner,
+                    current.process(),
+                    permit,
+                    now,
+                ) {
+                    Ok(commit) => commit,
+                    Err(error) => {
+                        if !error.wakes().as_slice().is_empty() {
+                            production_boot_fatal();
+                        }
+                        let health = ledger.health();
+                        let post_mm_shape = match (health, formal_known_root_mask(ledger)) {
+                            (Some(health), Ok(known_mask)) => classify_formal_pm_trap_shape(
+                                health,
+                                known_mask,
+                                boot.handoff_phase(),
+                                memory_control.phase(),
+                                boot.pm_current_runtime_open(),
+                                ledger.pending_source_release().is_some(),
+                            ),
+                            _ => Err(KernelStatus::WrongState),
+                        };
+                        match classify_formal_post_mm_start_failure(
+                            error.error(),
+                            ledger.phase(),
+                            health,
+                            post_mm_shape,
+                        ) {
+                            FormalPostMmStartFailureDisposition::Reply(status) => {
+                                return Err(status);
+                            }
+                            FormalPostMmStartFailureDisposition::Fatal => {
+                                production_boot_fatal();
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        if !commit.wakes().as_slice().is_empty() {
+            production_boot_fatal();
+        }
+        let fact = *commit.value();
+        Ok(TrapResultWords {
+            words: [
+                KernelStatus::Success as u64,
+                fact.lifecycle_epoch.raw(),
+                fact.start_commit_sequence,
+                0,
+            ],
+        })
+    }
+
+    /// Canonical WaitOne on the MM permit after PM Ready.  The ledger source is already
+    /// CommitEligible, so the same wait parser/core must return Immediate and no scheduler or VM
+    /// state is prepared or changed.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_mm_permit_wait(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: WaitControlRequest,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
+        let (raw, interests) = match request.arguments {
+            WaitArguments::One {
+                target, interests, ..
+            } if request.control.operation() == WaitOperation::WaitOne
+                && request.control.spec_count() == 0 =>
+            {
+                (target, interests)
+            }
+            _ => return Err(KernelStatus::InvalidDescriptor),
+        };
+        let expected_raw =
+            shared::system_boot::pm_child_start_permit(shared::system_boot::C3_MM_ROOT_INDEX)
+                .ok_or(KernelStatus::StalePermit)?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.frame() != execution.frame()
+            || raw != expected_raw
+            || interests != START_PERMIT_READY_MASK
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let permit = lifecycle.resolve_process_handle_object(
+            current.process(),
+            raw,
+            HandleType::StartPermit,
+            Rights::NONE,
+        )?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let root = ledger.active_root_plan_for_permit(current.process(), permit)?;
+        let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+        let pm_bit = 1u16 << shared::system_boot::C3_PM_ROOT_INDEX;
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        if root.root_index() != shared::system_boot::C3_MM_ROOT_INDEX
+            || health.started_mask != pm_bit
+            || health.ready_mask != pm_bit
+            || !boot.pm_started()
+            || boot.handoff_phase() != BootMemoryHandoffPhase::Prepared
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let source = ledger.resolve_start_permit_wait_source(permit, interests)?;
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let (_, readiness) = waits.source_snapshot(source)?;
+        if readiness & interests == 0 {
+            return Err(KernelStatus::WrongState);
+        }
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        let thread = ThreadKey::new(current.thread().slot, current.thread().generation)
+            .ok_or(KernelStatus::StalePermit)?;
+        let table = lifecycle.process_handle_table(current.process())?;
+        let adapter = FormalBootPermitWaitObjects {
+            lifecycle,
+            ledger,
+            owner: current.process(),
+        };
+        match prepare_wait_control(table, &adapter, waits, thread, request, now)? {
+            WaitStart::Immediate(result) => Ok(formal_wait_result(result)),
+            WaitStart::Prepared(_) => production_boot_fatal(),
+        }
+    }
+
+    /// Typed post-commit close for the exact PM-owned StartPermit observation.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn dispatch_formal_permit_close(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.frame() != execution.frame()
+            || request.control.operation() != META_OPERATION_CLOSE
+            || request.control.mode() != shared::kernel_abi::InvokeMode::Blocking
+            || request.control.inline_count() != 0
+            || request.control.attachment_count() != 0
+            || request.deadline != shared::kernel_abi::AbsoluteDeadline::new(0, 0)
+            || request.inline_words != [0, 0]
+            || request.descriptor != RawHandle::INVALID
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let permit = lifecycle.resolve_process_handle_object(
+            current.process(),
+            request.target,
+            HandleType::StartPermit,
+            Rights::NONE,
+        )?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let root = ledger.active_root_plan_for_permit(current.process(), permit)?;
+        if root.root_index() == shared::system_boot::C3_MM_ROOT_INDEX {
+            let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+            let expected_started = (1u16 << shared::system_boot::C3_PM_ROOT_INDEX)
+                | (1u16 << shared::system_boot::C3_MM_ROOT_INDEX);
+            let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+            let memory_control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+            let mm_pre_ready = health.started_mask == expected_started
+                && health.ready_mask == (1u16 << shared::system_boot::C3_PM_ROOT_INDEX)
+                && health.unhealthy.is_none()
+                && ledger.pending_source_release().is_none()
+                && boot.mm_started()
+                && boot.handoff_phase() == BootMemoryHandoffPhase::Armed
+                && memory_control.phase() == MemoryControlPhase::Prepared;
+            if mm_pre_ready {
+                let prepared = lifecycle.preflight_close_consumed_boot_permit(
+                    current.process(),
+                    root,
+                    request.target,
+                )?;
+                let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+                lifecycle.commit_close_consumed_boot_permit(prepared);
+                return Ok(TrapResultWords {
+                    words: [KernelStatus::Success as u64, 0, 0, 0],
+                });
+            }
+        }
+        let prepared = lifecycle.preflight_close_consumed_boot_permit(
+            current.process(),
+            root,
+            request.target,
+        )?;
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        lifecycle.commit_close_consumed_boot_permit(prepared);
+        Ok(TrapResultWords {
+            words: [KernelStatus::Success as u64, 0, 0, 0],
+        })
+    }
+
+    /// Read-only admission for the MM's one resumable WaitOne.  The endpoint capability, typed
+    /// wait facet, deadline and MM -> idle AddressSpace transition are all fixed before the IPC
+    /// authority is allowed to publish a Registering WaitCore record.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_mm_wait(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: WaitControlRequest,
+    ) -> Result<PreparedFormalMmWait, KernelStatus> {
+        let current = unsafe { Self::validate_formal_current_mm_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (raw, interests, expected) = match request.arguments {
+            WaitArguments::One {
+                target,
+                interests,
+                expected,
+            } if request.control.operation() == WaitOperation::WaitOne
+                && request.control.spec_count() == 0 =>
+            {
+                (target, interests, expected)
+            }
+            _ => return Err(KernelStatus::InvalidDescriptor),
+        };
+        if raw != shared::system_boot::mm_system_memory_endpoint_handle()
+            || interests != ENDPOINT_REQUEST_AVAILABLE
+            || expected != 0
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if !request.deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        let deadline = Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
+        // The closed world already has PM's blocking StartPermit wait registered.  Admit the
+        // MM timer only when that older wait is strictly later in the same clock epoch; then an
+        // expire_due sweep can only wake this exact MM wait before PM becomes deliverable.  A
+        // deadline already elapsed is intentionally left to the ordinary immediate path below.
+        let existing_deadline = if now.ticks < deadline.ticks {
+            unsafe { &*core::ptr::addr_of!((*target).waits) }.next_deadline()?
+        } else {
+            None
+        };
+        validate_formal_mm_wait_deadline(existing_deadline, now, deadline)?;
+
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let table = lifecycle.process_handle_table(current.process())?;
+        let rights = Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
+        let capability = table.resolve(raw, HandleType::Endpoint, rights)?;
+        let endpoint = shared::system_boot::mm_system_memory_endpoint_handle()
+            .decode()
+            .and_then(|parts| ObjectRef::new(HandleType::Endpoint, parts.slot, parts.generation))
+            .ok_or(KernelStatus::StalePermit)?;
+        if capability.object != endpoint {
+            return Err(KernelStatus::StalePermit);
+        }
+        let endpoint_arena = unsafe { &*core::ptr::addr_of!((*target).endpoints) };
+        endpoint_arena.resolve_wait_source(
+            capability.object,
+            capability.grant.bounds.rights,
+            interests,
+        )?;
+
+        let current_start = lifecycle.start_fact(current.process())?;
+        let old_space = ObjectRef::new(
+            HandleType::AddressSpace,
+            current_start.address_space.slot,
+            current_start.address_space.generation,
+        )
+        .ok_or(KernelStatus::StalePermit)?;
+        let virtual_hart = lifecycle.current_formal_virtual_hart(&current)?;
+        let address_space =
+            lifecycle.preflight_address_space_switch(Some(old_space), None, virtual_hart)?;
+        let current_thread = ThreadKey::new(current.thread().slot, current.thread().generation)
+            .ok_or(KernelStatus::StalePermit)?;
+        Ok(PreparedFormalMmWait {
+            address_space: Some(address_space),
+            current_thread,
+            request,
+            now,
+            deadline,
+            target_start: None,
+        })
+    }
+
+    /// Read-only admission for root-generic active sleep. The request carries no wait source, so
+    /// the exact current root identity and optional Ready target are re-derived entirely from the
+    /// active generation and publication before WaitCore may publish a timer-backed wait.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_active_sleep(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: WaitControlRequest,
+        scheduler_target: Option<(ObjectRef, ObjectRef, usize)>,
+    ) -> Result<PreparedFormalBootWaitSwitch, KernelStatus> {
+        let (current, _receipt) =
+            unsafe { Self::validate_formal_current_started_root_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        match request.arguments {
+            WaitArguments::Many {
+                spec_count: 0,
+                spec_buffer,
+            } if request.control.operation() == WaitOperation::WaitMany
+                && request.control.spec_count() == 0
+                && spec_buffer == RawHandle::INVALID => {}
+            _ => return Err(KernelStatus::InvalidDescriptor),
+        }
+        if request.deadline.clock_epoch == 0 || !request.deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let (target_start, address_space) = match scheduler_target {
+            Some((target_process, target_thread, target_satp)) => {
+                let (start, address_space) = unsafe {
+                    Self::preflight_formal_active_wait_target(
+                        target,
+                        execution,
+                        target_process,
+                        target_thread,
+                        target_satp,
+                    )
+                }?;
+                (Some(start), Some(address_space))
+            }
+            None => {
+                let current_start = lifecycle.start_fact(current.process())?;
+                let old_space = ObjectRef::new(
+                    HandleType::AddressSpace,
+                    current_start.address_space.slot,
+                    current_start.address_space.generation,
+                )
+                .ok_or(KernelStatus::StalePermit)?;
+                let virtual_hart = lifecycle.current_formal_virtual_hart(&current)?;
+                let address_space = lifecycle.preflight_address_space_switch(
+                    Some(old_space),
+                    None,
+                    virtual_hart,
+                )?;
+                (None, Some(address_space))
+            }
+        };
+        let current_thread = ThreadKey::new(current.thread().slot, current.thread().generation)
+            .ok_or(KernelStatus::StalePermit)?;
+        Ok(PreparedFormalBootWaitSwitch {
+            address_space,
+            current_thread,
+            request,
+            now,
+            target_start,
+        })
+    }
+
+    /// Read-only post-MM admission for MM's endpoint WaitOne.  Endpoint identity/authentication
+    /// remains exact, but the scheduling target is independently selected by publication rather
+    /// than inferred from the endpoint or its eventual producer.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_active_mm_wait(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: WaitControlRequest,
+        scheduler_target: Option<(ObjectRef, ObjectRef, usize)>,
+    ) -> Result<PreparedFormalMmWait, KernelStatus> {
+        let (current, is_mm) = unsafe { Self::validate_formal_current_active_root_trap(target) }?;
+        if !is_mm
+            || current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (raw, interests, _expected) = match request.arguments {
+            WaitArguments::One {
+                target,
+                interests,
+                expected,
+            } if request.control.operation() == WaitOperation::WaitOne
+                && request.control.spec_count() == 0 =>
+            {
+                (target, interests, expected)
+            }
+            _ => return Err(KernelStatus::InvalidDescriptor),
+        };
+        if raw != shared::system_boot::mm_system_memory_endpoint_handle()
+            || interests != ENDPOINT_REQUEST_AVAILABLE
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if !request.deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        let deadline = Deadline::new(request.deadline.ticks, request.deadline.clock_epoch);
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+        let pm_mm = (1u16 << shared::system_boot::C3_PM_ROOT_INDEX)
+            | (1u16 << shared::system_boot::C3_MM_ROOT_INDEX);
+        if health.started_mask & pm_mm != pm_mm
+            || health.ready_mask & pm_mm != pm_mm
+            || health.unhealthy.is_some()
+            || ledger.pending_source_release().is_some()
+            || unsafe { &*core::ptr::addr_of!((*target).boot) }.handoff_phase()
+                != BootMemoryHandoffPhase::Committed
+            || unsafe { &*core::ptr::addr_of!((*target).memory_control) }.phase()
+                != MemoryControlPhase::Active
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let table = lifecycle.process_handle_table(current.process())?;
+        let rights = Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
+        let capability = table.resolve(raw, HandleType::Endpoint, rights)?;
+        let endpoint = shared::system_boot::mm_system_memory_endpoint_handle()
+            .decode()
+            .and_then(|parts| ObjectRef::new(HandleType::Endpoint, parts.slot, parts.generation))
+            .ok_or(KernelStatus::StalePermit)?;
+        if capability.object != endpoint {
+            return Err(KernelStatus::StalePermit);
+        }
+        let endpoint_arena = unsafe { &*core::ptr::addr_of!((*target).endpoints) };
+        let source = endpoint_arena.resolve_wait_source(
+            capability.object,
+            capability.grant.bounds.rights,
+            interests,
+        )?;
+        let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
+        waits.source_snapshot(source)?;
+        let (target_start, address_space) = match scheduler_target {
+            Some((target_process, target_thread, target_satp)) => {
+                let (start, address_space) = unsafe {
+                    Self::preflight_formal_active_wait_target(
+                        target,
+                        execution,
+                        target_process,
+                        target_thread,
+                        target_satp,
+                    )
+                }?;
+                (Some(start), Some(address_space))
+            }
+            None => {
+                let current_start = lifecycle.start_fact(current.process())?;
+                let old_space = ObjectRef::new(
+                    HandleType::AddressSpace,
+                    current_start.address_space.slot,
+                    current_start.address_space.generation,
+                )
+                .ok_or(KernelStatus::StalePermit)?;
+                let virtual_hart = lifecycle.current_formal_virtual_hart(&current)?;
+                let address_space = lifecycle.preflight_address_space_switch(
+                    Some(old_space),
+                    None,
+                    virtual_hart,
+                )?;
+                (None, Some(address_space))
+            }
+        };
+        let current_thread = ThreadKey::new(current.thread().slot, current.thread().generation)
+            .ok_or(KernelStatus::StalePermit)?;
+        Ok(PreparedFormalMmWait {
+            address_space,
+            current_thread,
+            request,
+            now,
+            deadline,
+            target_start,
+        })
+    }
+
+    /// Commit the already-preflighted MM WaitOne through the full Endpoint+Invocation+Reply+
+    /// WaitCore authority. A prepared wait is the only path that may return a resumable token;
+    /// an immediate race result is taken from WaitCore before this function returns.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_mm_wait(
+        target: *mut Self,
+        prepared: PreparedFormalMmWait,
+    ) -> Result<FormalMmWaitCommit, KernelStatus> {
+        let PreparedFormalMmWait {
+            address_space,
+            current_thread,
+            request,
+            now,
+            deadline,
+            target_start,
+        } = prepared;
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let table =
+            lifecycle.process_handle_table(lifecycle.current_formal_execution()?.process())?;
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let start = ipc.prepare_wait_control(table, objects, current_thread, request, now)?;
+        let wait = match start {
+            WaitStart::Immediate(result) => {
+                return Ok(FormalMmWaitCommit::Immediate(formal_wait_result(result)));
+            }
+            WaitStart::Prepared(wait) => wait,
+        };
+        match ipc.commit_wait(wait, now) {
+            Ok(WaitCommit::Immediate(result)) => {
+                let exact = ipc
+                    .take_wait_result(wait)
+                    .unwrap_or_else(|_| production_boot_fatal());
+                if exact != result {
+                    production_boot_fatal();
+                }
+                Ok(FormalMmWaitCommit::Immediate(formal_wait_result(exact)))
+            }
+            Ok(WaitCommit::Waiting) => Ok(FormalMmWaitCommit::Waiting {
+                wait,
+                address_space,
+                deadline,
+                target_start,
+            }),
+            Err(_) => production_boot_fatal(),
+        }
+    }
+
+    /// Resume preflight for the exact MM WaitOne identity captured by formal publication.  The
+    /// target is derived from the generation receipt rather than from timer-interrupt payload.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_mm_wait_resume(
+        target: *mut Self,
+        process: ObjectRef,
+        thread: ObjectRef,
+        address_space_satp: usize,
+        virtual_hart: u8,
+    ) -> Result<PreparedAddressSpaceSwitch, KernelStatus> {
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let start = lifecycle.start_fact(process)?;
+        if start.thread != thread || start.address_space.generation == 0 {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let (blueprint, receipt) = ledger.active_pre_ready_root_runtime_facts(start)?;
+        if receipt.root_index() != shared::system_boot::C3_MM_ROOT_INDEX
+            || blueprint.root_index != shared::system_boot::C3_MM_ROOT_INDEX
+            || receipt.process() != process
+            || receipt.thread() != thread
+            || receipt.address_space() != start.address_space
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        if address_space_satp == 0 || virtual_hart == 0 || virtual_hart >= 64 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let space = ObjectRef::new(
+            HandleType::AddressSpace,
+            start.address_space.slot,
+            start.address_space.generation,
+        )
+        .ok_or(KernelStatus::StalePermit)?;
+        lifecycle.preflight_address_space_switch(None, Some(space), virtual_hart)
+    }
+
+    /// Resume the exact waiter selected by the formal publication gate.  This is deliberately
+    /// root-generic: the saved publication identity may be the pre-Ready MM or any Active root,
+    /// and the idle interrupt contributes no process/thread identity.  Ledger facts only prove
+    /// that the saved StartFact belongs to the current Active generation; they do not select a
+    /// waiter or substitute for the publication tuple.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_resumable_wait_resume(
+        target: *mut Self,
+        process: ObjectRef,
+        thread: ObjectRef,
+        address_space_satp: usize,
+        virtual_hart: u8,
+    ) -> Result<PreparedAddressSpaceSwitch, KernelStatus> {
+        if address_space_satp == 0 || virtual_hart == 0 || virtual_hart >= 64 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let start = lifecycle.start_fact(process)?;
+        if start.thread != thread {
+            return Err(KernelStatus::StalePermit);
+        }
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        // The resumable idle edge is shared by the pre-Ready MM bootstrap waiter and a
+        // later Active-root waiter.  The publication tuple selects the waiter; ledger facts
+        // only classify which exact root lifecycle state owns it.
+        let receipt = Self::validate_formal_terminal_published_started_root(ledger, start)?;
+        if receipt.process() != process
+            || receipt.thread() != thread
+            || receipt.address_space() != start.address_space
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let space = ObjectRef::new(
+            HandleType::AddressSpace,
+            start.address_space.slot,
+            start.address_space.generation,
+        )
+        .ok_or(KernelStatus::StalePermit)?;
+        let prepared = lifecycle.preflight_address_space_switch(None, Some(space), virtual_hart)?;
+        if prepared.target_satp() != Some(address_space_satp) {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(prepared)
+    }
+
+    /// Read-only half of the first truly blocking PM permit wait and PM -> MM switch.  Every
+    /// lifecycle/publication/AddressSpace/VM check must complete before the caller runs
+    /// `prepare_wait_control`, because that operation may publish Registering state.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_block_wait_switch(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: WaitControlRequest,
+    ) -> Result<PreparedFormalBootWaitSwitch, KernelStatus> {
+        let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
+        let (raw, interests) = match request.arguments {
+            WaitArguments::One {
+                target, interests, ..
+            } if request.control.operation() == WaitOperation::WaitOne
+                && request.control.spec_count() == 0 =>
+            {
+                (target, interests)
+            }
+            _ => return Err(KernelStatus::InvalidDescriptor),
+        };
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.frame() != execution.frame()
+            || interests != START_PERMIT_READY_MASK
+            || raw
+                != shared::system_boot::pm_child_start_permit(
+                    shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                )
+                .ok_or(KernelStatus::StalePermit)?
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        // The consumed MM observation must already be absent before PM can block on the next root.
+        if lifecycle
+            .resolve_process_handle_object(
+                current.process(),
+                shared::system_boot::pm_child_start_permit(shared::system_boot::C3_MM_ROOT_INDEX)
+                    .ok_or(KernelStatus::StalePermit)?,
+                HandleType::StartPermit,
+                Rights::NONE,
+            )
+            .is_ok()
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let permit = lifecycle.resolve_process_handle_object(
+            current.process(),
+            raw,
+            HandleType::StartPermit,
+            Rights::NONE,
+        )?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let block = ledger.active_root_plan_for_permit(current.process(), permit)?;
+        let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+        let expected_started = (1u16 << shared::system_boot::C3_PM_ROOT_INDEX)
+            | (1u16 << shared::system_boot::C3_MM_ROOT_INDEX);
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        let memory_control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+        if block.root_index() != shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
+            || health.started_mask != expected_started
+            || health.ready_mask != (1u16 << shared::system_boot::C3_PM_ROOT_INDEX)
+            || !boot.mm_started()
+            || boot.handoff_phase() != BootMemoryHandoffPhase::Armed
+            || memory_control.phase() != MemoryControlPhase::Prepared
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let mm_receipt = ledger
+            .root_materialization_receipt(shared::system_boot::C3_MM_ROOT_INDEX as usize)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        let target_start = lifecycle.start_fact(mm_receipt.process())?;
+        let (mm_blueprint, checked_receipt) =
+            ledger.active_pre_ready_root_runtime_facts(target_start)?;
+        if mm_blueprint.root_index != shared::system_boot::C3_MM_ROOT_INDEX
+            || checked_receipt != mm_receipt
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let virtual_hart = lifecycle.current_formal_virtual_hart(&current)?;
+        let current_start = lifecycle.start_fact(current.process())?;
+        let old_space = ObjectRef::new(
+            HandleType::AddressSpace,
+            current_start.address_space.slot,
+            current_start.address_space.generation,
+        )
+        .ok_or(KernelStatus::StalePermit)?;
+        let target_space = ObjectRef::new(
+            HandleType::AddressSpace,
+            target_start.address_space.slot,
+            target_start.address_space.generation,
+        )
+        .ok_or(KernelStatus::StalePermit)?;
+        let address_space = lifecycle.preflight_address_space_switch(
+            Some(old_space),
+            Some(target_space),
+            virtual_hart,
+        )?;
+        let current_thread = ThreadKey::new(current.thread().slot, current.thread().generation)
+            .ok_or(KernelStatus::StalePermit)?;
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        Ok(PreparedFormalBootWaitSwitch {
+            address_space: Some(address_space),
+            current_thread,
+            request,
+            now,
+            target_start: Some(target_start),
+        })
+    }
+
+    /// Read-only post-MM admission for a PM-owned ordinary-child StartPermit WaitOne.  The
+    /// permit identifies only the waited root; the scheduler target is supplied separately by
+    /// publication's current-relative Ready scan.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_active_pm_wait(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: WaitControlRequest,
+        scheduler_target: Option<(ObjectRef, ObjectRef, usize)>,
+    ) -> Result<PreparedFormalBootWaitSwitch, KernelStatus> {
+        let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (raw, interests, _expected) = match request.arguments {
+            WaitArguments::One {
+                target,
+                interests,
+                expected,
+            } if request.control.operation() == WaitOperation::WaitOne
+                && request.control.spec_count() == 0 =>
+            {
+                (target, interests, expected)
+            }
+            _ => return Err(KernelStatus::InvalidDescriptor),
+        };
+        if interests != START_PERMIT_READY_MASK {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if !request.deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let permit = lifecycle.resolve_process_handle_object(
+            current.process(),
+            raw,
+            HandleType::StartPermit,
+            Rights::NONE,
+        )?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let plan = ledger.active_root_plan_for_permit(current.process(), permit)?;
+        if plan.root_index() == shared::system_boot::C3_PM_ROOT_INDEX
+            || plan.root_index() == shared::system_boot::C3_MM_ROOT_INDEX
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let generation = ledger.active_runtime_generation()?;
+        if plan.generation() != generation {
+            return Err(KernelStatus::StalePermit);
+        }
+        let health = ledger.health().ok_or(KernelStatus::WrongState)?;
+        let pm_mm = (1u16 << shared::system_boot::C3_PM_ROOT_INDEX)
+            | (1u16 << shared::system_boot::C3_MM_ROOT_INDEX);
+        let root_bit = 1u16
+            .checked_shl(u32::from(plan.root_index()))
+            .ok_or(KernelStatus::StalePermit)?;
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        let memory_control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+        if health.started_mask & pm_mm != pm_mm
+            || health.ready_mask & pm_mm != pm_mm
+            || health.started_mask & root_bit != 0
+            || health.ready_mask & root_bit != 0
+            || health.unhealthy.is_some()
+            || ledger.pending_source_release().is_some()
+            || boot.handoff_phase() != BootMemoryHandoffPhase::Committed
+            || memory_control.phase() != MemoryControlPhase::Active
+        {
+            return Err(KernelStatus::WrongState);
+        }
+        let source = ledger.resolve_start_permit_wait_source(permit, interests)?;
+        let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
+        waits.source_snapshot(source)?;
+        let (target_start, address_space) = match scheduler_target {
+            Some((target_process, target_thread, target_satp)) => {
+                let (start, address_space) = unsafe {
+                    Self::preflight_formal_active_wait_target(
+                        target,
+                        execution,
+                        target_process,
+                        target_thread,
+                        target_satp,
+                    )
+                }?;
+                (Some(start), Some(address_space))
+            }
+            None => {
+                let current_start = lifecycle.start_fact(current.process())?;
+                let old_space = ObjectRef::new(
+                    HandleType::AddressSpace,
+                    current_start.address_space.slot,
+                    current_start.address_space.generation,
+                )
+                .ok_or(KernelStatus::StalePermit)?;
+                let virtual_hart = lifecycle.current_formal_virtual_hart(&current)?;
+                let address_space = lifecycle.preflight_address_space_switch(
+                    Some(old_space),
+                    None,
+                    virtual_hart,
+                )?;
+                (None, Some(address_space))
+            }
+        };
+        let current_thread = ThreadKey::new(current.thread().slot, current.thread().generation)
+            .ok_or(KernelStatus::StalePermit)?;
+        Ok(PreparedFormalBootWaitSwitch {
+            address_space,
+            current_thread,
+            request,
+            now,
+            target_start,
+        })
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_block_wait(
+        target: *mut Self,
+        prepared: PreparedFormalBootWaitSwitch,
+    ) -> Result<FormalBootWaitCommit, KernelStatus> {
+        let PreparedFormalBootWaitSwitch {
+            address_space,
+            current_thread,
+            request,
+            now,
+            target_start,
+        } = prepared;
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let owner = lifecycle
+            .current_formal_execution()
+            .map(|execution| execution.process())?;
+        let table = lifecycle.process_handle_table(owner)?;
+        let adapter = FormalBootPermitWaitObjects {
+            lifecycle,
+            ledger,
+            owner,
+        };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let start = prepare_wait_control(table, &adapter, waits, current_thread, request, now)?;
+        let wait = match start {
+            WaitStart::Immediate(result) => {
+                return Ok(FormalBootWaitCommit::Immediate(formal_wait_result(result)));
+            }
+            WaitStart::Prepared(wait) => match waits.commit_wait(wait, now) {
+                Ok(WaitCommit::Immediate(result)) => {
+                    let terminal = waits
+                        .take_result(wait)
+                        .unwrap_or_else(|_| production_boot_fatal());
+                    if terminal != result {
+                        production_boot_fatal();
+                    }
+                    return Ok(FormalBootWaitCommit::Immediate(formal_wait_result(
+                        terminal,
+                    )));
+                }
+                Ok(WaitCommit::Waiting) => wait,
+                Err(_) => production_boot_fatal(),
+            },
+        };
+        Ok(FormalBootWaitCommit::Waiting {
+            wait,
+            address_space,
+            target_start,
+        })
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_address_space_switch(
+        target: *mut Self,
+        prepared: PreparedAddressSpaceSwitch,
+        switch_hardware: impl FnOnce(Option<usize>),
+    ) {
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        lifecycle.commit_address_space_switch(prepared, switch_hardware);
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_address_space_switch_in_place(
+        target: *mut Self,
+        prepared: &mut PreparedAddressSpaceSwitch,
+        switch_hardware: impl FnOnce(Option<usize>),
+    ) {
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        lifecycle.commit_address_space_switch_in_place(prepared, switch_hardware);
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_active_yield_address_space(
+        target: *mut Self,
+        prepared: PreparedFormalActiveYield,
+        switch_hardware: impl FnOnce(Option<usize>),
+    ) {
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        lifecycle.commit_address_space_switch(prepared.address_space, switch_hardware);
+    }
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn formal_wait_result(result: crate::wait::WaitResult) -> TrapResultWords {
+    TrapResultWords {
+        words: [
+            result.status as u64,
+            result.user_key,
+            result.readiness_sequence,
+            pack_wait_observation(result.spec_index, result.readiness),
+        ],
+    }
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+pub(crate) fn formal_mm_start_failure_status(
+    termination: TerminationFact,
+) -> Result<KernelStatus, KernelStatus> {
+    match KernelStatus::from_raw(termination.status) {
+        Some(KernelStatus::Success) | None => Err(KernelStatus::StalePermit),
+        Some(status) => Ok(status),
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn production_boot_fatal() -> ! {
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+fn classify_start_provenance(
+    generation: Option<BootGenerationId>,
+    ledger_member: bool,
+    start: StartFact,
+) -> Result<bool, KernelStatus> {
+    match (start.context.subject, start.issuer) {
+        (ExecutionSubject::User(_), PermitIssuer::Assembler { .. }) if !ledger_member => Ok(false),
+        (ExecutionSubject::User(_), PermitIssuer::Assembler { .. }) => {
+            Err(KernelStatus::StalePermit)
+        }
+        (ExecutionSubject::User(_), PermitIssuer::BootServiceSet { .. })
+        | (ExecutionSubject::BootRoot { .. }, PermitIssuer::Assembler { .. }) => {
+            Err(KernelStatus::OperationDenied)
+        }
+        (
+            ExecutionSubject::BootRoot {
+                generation: subject_generation,
+                ..
+            },
+            PermitIssuer::BootServiceSet {
+                generation: issuer_generation,
+            },
+        ) => {
+            if Some(subject_generation) != generation || Some(issuer_generation) != generation {
+                return Err(KernelStatus::StalePermit);
+            }
+            Ok(true)
+        }
+    }
+}
+
+fn map_boot_root_exit_error(error: BootRootExitError) -> KernelStatus {
+    match error {
+        BootRootExitError::AuthorityRejected(status) => status,
+        BootRootExitError::LedgerRejected(error) => match error {
+            BootGenerationLedgerError::WrongPhase => KernelStatus::WrongState,
+            BootGenerationLedgerError::UnknownRootProcess
+            | BootGenerationLedgerError::WrongGeneration
+            | BootGenerationLedgerError::InvalidFailureFact
+            | BootGenerationLedgerError::InvalidRootReceipt => KernelStatus::StalePermit,
+            _ => KernelStatus::OperationDenied,
+        },
+    }
+}
+
+fn map_boot_root_start_error(error: BootRootStartError) -> KernelStatus {
+    match error {
+        BootRootStartError::AuthorityRejected(status) => status,
+        BootRootStartError::DeviceReconciliationRequired => KernelStatus::ProviderDead,
+        BootRootStartError::LedgerRejected(error) => match error {
+            BootGenerationLedgerError::Busy | BootGenerationLedgerError::RootAlreadyStarted => {
+                KernelStatus::AlreadyCompleted
+            }
+            BootGenerationLedgerError::WrongPhase => KernelStatus::WrongState,
+            BootGenerationLedgerError::WrongGeneration
+            | BootGenerationLedgerError::InvalidRootReceipt
+            | BootGenerationLedgerError::UnknownRootProcess => KernelStatus::StalePermit,
+            _ => KernelStatus::OperationDenied,
+        },
+    }
+}
+
+fn map_boot_pm_exit_error(error: BootPmTerminationError) -> KernelStatus {
+    match error {
+        BootPmTerminationError::AuthorityRejected(status) => status,
+        BootPmTerminationError::LedgerRejected(error) => match error {
+            BootGenerationLedgerError::WrongPhase => KernelStatus::WrongState,
+            BootGenerationLedgerError::UnknownRootProcess
+            | BootGenerationLedgerError::WrongGeneration
+            | BootGenerationLedgerError::InvalidFailureFact
+            | BootGenerationLedgerError::InvalidRootReceipt => KernelStatus::StalePermit,
+            _ => KernelStatus::OperationDenied,
+        },
+    }
+}
+
+fn published_root_closure_status(error: BootGenerationLedgerError) -> KernelStatus {
+    match error {
+        BootGenerationLedgerError::WrongPhase => KernelStatus::WrongState,
+        BootGenerationLedgerError::InvalidFailureFact
+        | BootGenerationLedgerError::InvalidRootReceipt
+        | BootGenerationLedgerError::WrongGeneration
+        | BootGenerationLedgerError::UnknownRootProcess => KernelStatus::StalePermit,
+        BootGenerationLedgerError::WaitAuthorityRejected(status) => status,
+        _ => KernelStatus::OperationDenied,
+    }
+}
+
+pub(crate) fn replay_published_d90_completion(
+    ledger: &mut BootGenerationLedger,
+    process: crate::capability::ObjectRef,
+    exit: ExitOperationId,
+    completion: CompletionRecord,
+) -> Result<Option<CompletionRecord>, KernelStatus> {
+    if completion.exit != exit
+        || completion.address_space_closure.kind() != AddressSpaceClosureKind::PublishedD90
+        || completion.process != process
+        || completion.termination.process != process
+        || completion.termination.exit != exit
+        || completion.address_space_closure.process() != process
+        || completion.address_space_closure.exit() != exit
+    {
+        return Err(KernelStatus::AlreadyCompleted);
+    }
+    ledger
+        .ensure_published_root_address_space_closure(completion)
+        .map_err(published_root_closure_status)?;
+    Ok(Some(completion))
 }
 
 #[cfg(test)]
@@ -337,13 +8591,2989 @@ mod tests {
 
     use std::boxed::Box;
 
-    use crate::{capability::MAX_HANDLES_PER_PROCESS, lifecycle::NoopPublication};
+    use crate::{
+        boot_generation_ledger::{BootGenerationHealth, BootGenerationUnhealthyReason},
+        boot_memory_handoff::BootMemoryHandoffPhase,
+        capability::{
+            HandleTable, ObjectAccess, ObjectRef, TransferRequest, BUFFER_READ, BUFFER_READ_WRITE,
+            MAX_HANDLES_PER_PROCESS,
+        },
+        device::{
+            DeviceLeaseReceipt, DmaIsolation, PhysicalDeviceId, PhysicalDeviceLeaseGrant,
+            DEVICE_CONTROL,
+        },
+        endpoint::{
+            EndpointAuthority, EndpointPublication, ENDPOINT_INVOKE, ENDPOINT_RECEIVE,
+            ENDPOINT_WAIT_RECEIVE,
+        },
+        invocation::{
+            BulkTerminalDisposition, InvocationAuthority, InvocationPolicyAuthorization,
+            InvocationPolicyDecision, InvocationRequest, PolicySetDigest, INVOCATION_TERMINAL,
+            INVOCATION_WAIT,
+        },
+        ipc_core::{InterfacePolicyAccess, InvocationCallKind, InvokeStartRequest, IpcAuthority},
+        lifecycle::{
+            testutil, AddressSpaceId, AssemblyRevision, BoundExecutionContext, InitialGrantDigest,
+            LaunchOperationId, LifecycleEpoch, MappingId, MappingObjectKind, MappingPopulation,
+            NoopPublication, PackageInstanceId, PageShareMode, RootRoleId, UserId,
+            WorkspaceGeneration, WorkspaceId,
+        },
+        memory_control::MemoryControlPhase,
+        objects::ObjectAuthority,
+        reply::ReplyArena,
+        wait::{CancelCause, ThreadKey, WaitCore},
+    };
+    use security::{Deadline, GrantBounds, GrantCeiling, RevocationStamp, Rights};
+    use shared::device_gateway::{
+        DeviceClass, DeviceLeaseId, DeviceWindowGrant, WorkspaceResourceIdentity,
+    };
+    use shared::kernel_abi::{
+        AbsoluteDeadline, HandleAttachment, HandleType, InvocationDescriptorHeader, KernelStatus,
+        TransferMode, WaitArguments, WaitControlRequest, WaitControlWord, WaitOperation,
+        DEVICE_READY_INTERRUPT_PENDING, DEVICE_READY_TERMINAL, MAX_INVOCATION_DESCRIPTOR_BYTES,
+    };
 
     use super::*;
 
     type TestPublication = NoopPublication<PRODUCTION_PROCESS_SLOTS, MAX_HANDLES_PER_PROCESS>;
-    type TestOwner = ProductionRuntimeAuthority<TestPublication>;
+    type SmallEndpoints = crate::endpoint::EndpointArena<2, 2>;
+    type SmallInvocations = crate::invocation::InvocationArena<6>;
+    type SmallReplies = ReplyArena<4>;
+    type SmallWaits = WaitCore<2, 10, 8>;
+    type SmallTable = HandleTable<12>;
+    type SmallLife = crate::lifecycle::StartCommitAuthority<
+        2,
+        2,
+        2,
+        4,
+        2,
+        2,
+        crate::lifecycle::NoopPublication,
+        34,
+    >;
 
+    fn ordinary_mm_start_request(
+        target: RawHandle,
+        operation: shared::kernel_abi::OperationId,
+        mode: InvokeMode,
+        attachment_count: u8,
+        descriptor: RawHandle,
+        request_id: u64,
+        spec: u64,
+    ) -> CapInvokeRequest {
+        CapInvokeRequest {
+            target,
+            control: shared::kernel_abi::CapInvokeControl::new(
+                operation,
+                mode,
+                2,
+                attachment_count,
+            )
+            .unwrap(),
+            deadline: shared::kernel_abi::AbsoluteDeadline::new(500, 7),
+            inline_words: [request_id, spec],
+            descriptor,
+        }
+    }
+
+    #[test]
+    fn formal_ordinary_mm_start_admission_matches_exact_root_contract() {
+        let reserve_spec = MmDeviceLayoutSpec::new(2, 12, true).unwrap().to_word();
+        let bulk_profile = shared::kernel_abi::BulkBufferProfileKey::new(1)
+            .unwrap()
+            .raw();
+        for (root, target, operation, word1) in [
+            (
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                shared::system_boot::block_driver_memory_endpoint_handle(),
+                MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+                reserve_spec,
+            ),
+            (
+                shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+                shared::system_boot::rng_driver_memory_endpoint_handle(),
+                MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+                reserve_spec,
+            ),
+            (
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                shared::system_boot::block_driver_memory_endpoint_handle(),
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+                shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY.raw(),
+            ),
+            (
+                shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+                shared::system_boot::rng_driver_memory_endpoint_handle(),
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+                shared::system_boot::RNG_DRIVER_DMA_PROFILE_KEY.raw(),
+            ),
+            (
+                shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                shared::system_boot::raw_store_memory_endpoint_handle(),
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                bulk_profile,
+            ),
+            (
+                shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                shared::system_boot::entropy_memory_client_handle(),
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                bulk_profile,
+            ),
+        ] {
+            let request = ordinary_mm_start_request(
+                target,
+                operation,
+                InvokeMode::Start,
+                0,
+                RawHandle::INVALID,
+                1,
+                word1,
+            );
+            assert_eq!(
+                validate_formal_ordinary_mm_invoke_start_request(root, request),
+                Ok(target)
+            );
+        }
+    }
+
+    #[test]
+    fn formal_ordinary_mm_start_rejects_cross_root_operations_and_bad_shapes() {
+        let reserve_spec = MmDeviceLayoutSpec::new(1, 12, false).unwrap().to_word();
+        let bulk_profile = shared::kernel_abi::BulkBufferProfileKey::new(2)
+            .unwrap()
+            .raw();
+        let block_target = shared::system_boot::block_driver_memory_endpoint_handle();
+        let raw_target = shared::system_boot::raw_store_memory_endpoint_handle();
+
+        assert_eq!(
+            validate_formal_ordinary_mm_invoke_start_request(
+                shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                ordinary_mm_start_request(
+                    block_target,
+                    MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+                    InvokeMode::Start,
+                    0,
+                    RawHandle::INVALID,
+                    1,
+                    reserve_spec,
+                )
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            validate_formal_ordinary_mm_invoke_start_request(
+                shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                ordinary_mm_start_request(
+                    shared::system_boot::entropy_memory_client_handle(),
+                    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+                    InvokeMode::Start,
+                    0,
+                    RawHandle::INVALID,
+                    1,
+                    shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY.raw(),
+                ),
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        for root in [
+            shared::system_boot::C3_PM_ROOT_INDEX,
+            shared::system_boot::C3_MM_ROOT_INDEX,
+        ] {
+            assert_eq!(
+                validate_formal_ordinary_mm_invoke_start_request(
+                    root,
+                    ordinary_mm_start_request(
+                        block_target,
+                        MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+                        InvokeMode::Start,
+                        0,
+                        RawHandle::INVALID,
+                        1,
+                        shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY.raw(),
+                    ),
+                ),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+        assert_eq!(
+            validate_formal_ordinary_mm_invoke_start_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                ordinary_mm_start_request(
+                    raw_target,
+                    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                    InvokeMode::Start,
+                    0,
+                    RawHandle::INVALID,
+                    1,
+                    bulk_profile,
+                )
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            validate_formal_ordinary_mm_invoke_start_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                ordinary_mm_start_request(
+                    block_target,
+                    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                    InvokeMode::Start,
+                    0,
+                    RawHandle::INVALID,
+                    1,
+                    bulk_profile,
+                )
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            validate_formal_ordinary_mm_invoke_start_request(
+                shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                ordinary_mm_start_request(
+                    raw_target,
+                    MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+                    InvokeMode::Start,
+                    0,
+                    RawHandle::INVALID,
+                    1,
+                    reserve_spec,
+                )
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            validate_formal_ordinary_mm_invoke_start_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                ordinary_mm_start_request(
+                    shared::system_boot::block_driver_service_endpoint_handle(),
+                    MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+                    InvokeMode::Start,
+                    0,
+                    RawHandle::INVALID,
+                    1,
+                    reserve_spec,
+                )
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        assert_eq!(
+            validate_formal_ordinary_mm_invoke_start_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                ordinary_mm_start_request(
+                    block_target,
+                    shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT,
+                    InvokeMode::Start,
+                    0,
+                    RawHandle::INVALID,
+                    1,
+                    reserve_spec,
+                )
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            validate_formal_ordinary_mm_invoke_start_request(
+                shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                ordinary_mm_start_request(
+                    raw_target,
+                    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+                    InvokeMode::Start,
+                    0,
+                    RawHandle::INVALID,
+                    1,
+                    shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY.raw(),
+                )
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            validate_formal_ordinary_mm_invoke_start_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                ordinary_mm_start_request(
+                    block_target,
+                    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+                    InvokeMode::Start,
+                    0,
+                    RawHandle::INVALID,
+                    1,
+                    2,
+                )
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        for mode in [InvokeMode::Blocking, InvokeMode::Send] {
+            assert_eq!(
+                validate_formal_ordinary_mm_invoke_start_request(
+                    shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                    ordinary_mm_start_request(
+                        raw_target,
+                        MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                        mode,
+                        0,
+                        RawHandle::INVALID,
+                        1,
+                        bulk_profile,
+                    )
+                ),
+                Err(KernelStatus::UnsupportedOperation)
+            );
+        }
+
+        let descriptor = RawHandle::new(9, 1, HandleType::Buffer).unwrap();
+        for request in [
+            ordinary_mm_start_request(
+                raw_target,
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                InvokeMode::Start,
+                0,
+                descriptor,
+                1,
+                bulk_profile,
+            ),
+            ordinary_mm_start_request(
+                raw_target,
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                InvokeMode::Start,
+                1,
+                descriptor,
+                1,
+                bulk_profile,
+            ),
+            ordinary_mm_start_request(
+                raw_target,
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                InvokeMode::Start,
+                0,
+                RawHandle::INVALID,
+                0,
+                bulk_profile,
+            ),
+            ordinary_mm_start_request(
+                raw_target,
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                InvokeMode::Start,
+                0,
+                RawHandle::INVALID,
+                1,
+                0,
+            ),
+        ] {
+            assert_eq!(
+                validate_formal_ordinary_mm_invoke_start_request(
+                    shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                    request,
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+        let mut wrong_inline = ordinary_mm_start_request(
+            block_target,
+            MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+            InvokeMode::Start,
+            0,
+            RawHandle::INVALID,
+            1,
+            reserve_spec,
+        );
+        wrong_inline.control = shared::kernel_abi::CapInvokeControl::new(
+            MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+            InvokeMode::Start,
+            1,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            validate_formal_ordinary_mm_invoke_start_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                wrong_inline,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let mut no_deadline = ordinary_mm_start_request(
+            raw_target,
+            MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+            InvokeMode::Start,
+            0,
+            RawHandle::INVALID,
+            1,
+            bulk_profile,
+        );
+        no_deadline.deadline = AbsoluteDeadline::new(0, 0);
+        assert_eq!(
+            validate_formal_ordinary_mm_invoke_start_request(
+                shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                no_deadline,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    #[test]
+    fn formal_active_driver_root_handles_only_block_and_rng() {
+        assert_eq!(
+            formal_active_driver_root_handles(shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX),
+            Some((
+                shared::system_boot::block_driver_process_self_handle(),
+                shared::system_boot::block_driver_device_handle(),
+            ))
+        );
+        assert_eq!(
+            formal_active_driver_root_handles(shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX),
+            Some((
+                shared::system_boot::rng_driver_process_self_handle(),
+                shared::system_boot::rng_driver_device_handle(),
+            ))
+        );
+        for root in [
+            shared::system_boot::C3_PM_ROOT_INDEX,
+            shared::system_boot::C3_MM_ROOT_INDEX,
+            shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+            shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+        ] {
+            assert_eq!(formal_active_driver_root_handles(root), None);
+        }
+    }
+
+    #[test]
+    fn formal_driver_device_request_validator_matrix() {
+        let block_describe = CapInvokeRequest {
+            target: shared::system_boot::block_driver_device_handle(),
+            control: shared::kernel_abi::CapInvokeControl::new(
+                DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .unwrap(),
+            deadline: AbsoluteDeadline::new(100, 3),
+            inline_words: [0, 0],
+            descriptor: RawHandle::INVALID,
+        };
+        assert_eq!(
+            validate_formal_driver_device_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                block_describe,
+            ),
+            Ok(shared::system_boot::block_driver_device_handle())
+        );
+        assert_eq!(
+            validate_formal_driver_device_request(
+                shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+                CapInvokeRequest {
+                    target: shared::system_boot::rng_driver_device_handle(),
+                    ..block_describe
+                },
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            validate_formal_driver_device_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                CapInvokeRequest {
+                    control: shared::kernel_abi::CapInvokeControl::new(
+                        DEVICE_OPERATION_MAP_MMIO,
+                        InvokeMode::Blocking,
+                        0,
+                        0,
+                    )
+                    .unwrap(),
+                    ..block_describe
+                },
+            ),
+            Ok(shared::system_boot::block_driver_device_handle())
+        );
+        assert_eq!(
+            validate_formal_driver_device_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                CapInvokeRequest {
+                    control: shared::kernel_abi::CapInvokeControl::new(
+                        DEVICE_OPERATION_BIND_DMA,
+                        InvokeMode::Blocking,
+                        0,
+                        0,
+                    )
+                    .unwrap(),
+                    ..block_describe
+                },
+            ),
+            Ok(shared::system_boot::block_driver_device_handle())
+        );
+        assert_eq!(
+            validate_formal_driver_device_request(
+                shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+                CapInvokeRequest {
+                    target: shared::system_boot::rng_driver_device_handle(),
+                    control: shared::kernel_abi::CapInvokeControl::new(
+                        DEVICE_OPERATION_MAP_MMIO,
+                        InvokeMode::Blocking,
+                        0,
+                        0,
+                    )
+                    .unwrap(),
+                    ..block_describe
+                },
+            ),
+            Ok(shared::system_boot::rng_driver_device_handle())
+        );
+        assert_eq!(
+            validate_formal_driver_device_request(
+                shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+                CapInvokeRequest {
+                    target: shared::system_boot::rng_driver_device_handle(),
+                    control: shared::kernel_abi::CapInvokeControl::new(
+                        DEVICE_OPERATION_BIND_DMA,
+                        InvokeMode::Blocking,
+                        0,
+                        0,
+                    )
+                    .unwrap(),
+                    ..block_describe
+                },
+            ),
+            Ok(shared::system_boot::rng_driver_device_handle())
+        );
+        assert_eq!(
+            validate_formal_driver_device_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                CapInvokeRequest {
+                    target: RawHandle::new(99, 1, HandleType::Device).unwrap(),
+                    ..block_describe
+                },
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            validate_formal_driver_device_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                CapInvokeRequest {
+                    target: shared::system_boot::block_driver_process_self_handle(),
+                    ..block_describe
+                },
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            validate_formal_driver_device_request(
+                shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                block_describe,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            validate_formal_driver_device_request(
+                shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                block_describe,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            validate_formal_driver_device_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                CapInvokeRequest {
+                    control: shared::kernel_abi::CapInvokeControl::new(
+                        DEVICE_OPERATION_UNMAP_MMIO,
+                        InvokeMode::Blocking,
+                        0,
+                        0,
+                    )
+                    .unwrap(),
+                    ..block_describe
+                },
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            validate_formal_driver_device_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                CapInvokeRequest {
+                    control: shared::kernel_abi::CapInvokeControl::new(
+                        DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT,
+                        InvokeMode::Blocking,
+                        1,
+                        0,
+                    )
+                    .unwrap(),
+                    deadline: AbsoluteDeadline::new(0, 0),
+                    inline_words: [1, 0],
+                    ..block_describe
+                },
+            ),
+            Ok(shared::system_boot::block_driver_device_handle())
+        );
+        assert_eq!(
+            validate_formal_driver_device_request(
+                shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+                CapInvokeRequest {
+                    target: shared::system_boot::rng_driver_device_handle(),
+                    control: shared::kernel_abi::CapInvokeControl::new(
+                        DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT,
+                        InvokeMode::Blocking,
+                        1,
+                        0,
+                    )
+                    .unwrap(),
+                    deadline: AbsoluteDeadline::new(0, 0),
+                    inline_words: [1, 0],
+                    ..block_describe
+                },
+            ),
+            Ok(shared::system_boot::rng_driver_device_handle())
+        );
+        assert_eq!(
+            validate_formal_driver_device_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                CapInvokeRequest {
+                    control: shared::kernel_abi::CapInvokeControl::new(
+                        shared::kernel_abi::OperationId(0xffff),
+                        InvokeMode::Blocking,
+                        0,
+                        0,
+                    )
+                    .unwrap(),
+                    ..block_describe
+                },
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            validate_formal_driver_device_request(
+                shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+                CapInvokeRequest {
+                    target: shared::system_boot::rng_driver_device_handle(),
+                    control: shared::kernel_abi::CapInvokeControl::new(
+                        DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE,
+                        InvokeMode::Blocking,
+                        0,
+                        0,
+                    )
+                    .unwrap(),
+                    ..block_describe
+                },
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    struct MmPolicy;
+
+    impl InterfacePolicyAccess for MmPolicy {
+        fn authorize(
+            &self,
+            publication: EndpointPublication,
+            request: InvocationRequest,
+            attachments: &[TransferRequest],
+            mode: InvokeMode,
+            _call_kind: InvocationCallKind,
+        ) -> Result<InvocationPolicyAuthorization, KernelStatus> {
+            if publication.interface_id == MM_SYSTEM_MEMORY_INTERFACE_ID
+                && publication.interface_revision == MM_SYSTEM_MEMORY_INTERFACE_REVISION
+                && publication.operation_set_id == MM_SYSTEM_MEMORY_OPERATION_SET_ID
+                && publication.invocation_policy_id == 8
+                && request.inline_count == 2
+                && request.descriptor_word_count == 0
+                && request.attachment_count == 0
+                && match request.operation {
+                    MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
+                    | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW => {
+                        formal_ordinary_mm_inline_words_are_canonical(
+                            shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                            request.operation,
+                            request.inline,
+                        )
+                    }
+                    MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW => {
+                        formal_ordinary_mm_inline_words_are_canonical(
+                            shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+                            request.operation,
+                            request.inline,
+                        )
+                    }
+                    _ => false,
+                }
+                && attachments.is_empty()
+                && mode == InvokeMode::Start
+                && matches!(
+                    request.operation,
+                    MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
+                        | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+                        | MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+                )
+            {
+                Ok(InvocationPolicyAuthorization {
+                    decision: InvocationPolicyDecision {
+                        operation_units: 2,
+                        maximum_call_ticks: 1_000,
+                        reservation: crate::invocation::InvocationBudgetSet::new(10, 1, 64, 1),
+                        per_origin_outstanding_limit: 8,
+                        per_origin_budget_limit: crate::invocation::InvocationBudgetSet::new(
+                            80, 8, 512, 8,
+                        ),
+                        maximum_delegation_depth: 4,
+                        bulk_terminal_disposition: BulkTerminalDisposition::NoBulk,
+                    },
+                    policy_set_digest: PolicySetDigest::from_authority([0xA5; 32]),
+                })
+            } else {
+                Err(KernelStatus::UnsupportedOperation)
+            }
+        }
+    }
+
+    struct NoExternalObjects;
+
+    impl ObjectAccess for NoExternalObjects {
+        fn current_revocation(&self, _object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+
+        fn buffer_len(&self, _object: ObjectRef) -> Result<usize, KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+
+        fn read_buffer_exact(
+            &self,
+            _object: ObjectRef,
+            _output: &mut [u8],
+        ) -> Result<(), KernelStatus> {
+            Err(KernelStatus::WrongHandleType)
+        }
+
+        fn retain(&mut self, _object: ObjectRef) -> Result<(), KernelStatus> {
+            Err(KernelStatus::OperationDenied)
+        }
+
+        fn release(&mut self, _object: ObjectRef) {
+            unreachable!("ordinary invocation wait tests never transfer external objects")
+        }
+    }
+
+    fn object(kind: HandleType, slot: u32) -> ObjectRef {
+        ObjectRef::new(kind, slot, 1).unwrap()
+    }
+
+    struct ReplyBulkObjects {
+        descriptor_object: ObjectRef,
+        source_object: ObjectRef,
+        descriptor_is_bulk: bool,
+        revocation: RevocationStamp,
+        bytes: [u8; MAX_INVOCATION_DESCRIPTOR_BYTES as usize],
+        len: usize,
+        retained: usize,
+    }
+
+    impl ReplyBulkObjects {
+        fn new(
+            descriptor_object: ObjectRef,
+            source_object: ObjectRef,
+            attachment: HandleAttachment,
+        ) -> Self {
+            Self::new_with_descriptor_bulk(descriptor_object, source_object, false, attachment)
+        }
+
+        fn new_with_descriptor_bulk(
+            descriptor_object: ObjectRef,
+            source_object: ObjectRef,
+            descriptor_is_bulk: bool,
+            attachment: HandleAttachment,
+        ) -> Self {
+            let mut bytes = [0u8; MAX_INVOCATION_DESCRIPTOR_BYTES as usize];
+            let attachments_offset = InvocationDescriptorHeader::BYTE_LEN;
+            let total = attachments_offset + HandleAttachment::BYTE_LEN;
+            let header = InvocationDescriptorHeader {
+                abi_revision: shared::kernel_abi::KERNEL_ABI_REVISION,
+                header_bytes: InvocationDescriptorHeader::BYTE_LEN as u16,
+                flags: 0,
+                word_count: 0,
+                attachment_count: 1,
+                words_offset: 0,
+                attachments_offset: attachments_offset as u32,
+                total_bytes: total as u32,
+                context_handle_low: 0,
+                context_handle_high: 0,
+            };
+            bytes[..InvocationDescriptorHeader::BYTE_LEN].copy_from_slice(&header.to_le_bytes());
+            bytes[attachments_offset..total].copy_from_slice(&attachment.to_le_bytes());
+            Self {
+                descriptor_object,
+                source_object,
+                descriptor_is_bulk,
+                revocation: RevocationStamp::new(50, 1),
+                bytes,
+                len: total,
+                retained: 1,
+            }
+        }
+    }
+
+    impl ObjectAccess for ReplyBulkObjects {
+        fn current_revocation(&self, object: ObjectRef) -> Result<RevocationStamp, KernelStatus> {
+            if object == self.descriptor_object || object == self.source_object {
+                Ok(self.revocation)
+            } else {
+                Err(KernelStatus::WrongHandleType)
+            }
+        }
+
+        fn buffer_len(&self, object: ObjectRef) -> Result<usize, KernelStatus> {
+            if object == self.descriptor_object {
+                Ok(self.len)
+            } else {
+                Err(KernelStatus::WrongHandleType)
+            }
+        }
+
+        fn read_buffer_exact(
+            &self,
+            object: ObjectRef,
+            output: &mut [u8],
+        ) -> Result<(), KernelStatus> {
+            if object != self.descriptor_object || output.len() != self.len {
+                return Err(KernelStatus::WrongHandleType);
+            }
+            output.copy_from_slice(&self.bytes[..self.len]);
+            Ok(())
+        }
+
+        fn preflight_generic_ipc_transfer(&self, object: ObjectRef) -> Result<(), KernelStatus> {
+            if object == self.source_object {
+                Ok(())
+            } else if object == self.descriptor_object && self.descriptor_is_bulk {
+                Err(KernelStatus::UnsupportedOperation)
+            } else if object.kind == HandleType::Buffer {
+                Ok(())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn retain(&mut self, object: ObjectRef) -> Result<(), KernelStatus> {
+            if object != self.source_object {
+                return Err(KernelStatus::OperationDenied);
+            }
+            self.retained += 1;
+            Ok(())
+        }
+
+        fn release(&mut self, object: ObjectRef) {
+            assert_eq!(object, self.source_object);
+            self.retained -= 1;
+        }
+    }
+
+    fn small_grant(
+        rights: Rights,
+        deadline: Deadline,
+        revocation: RevocationStamp,
+    ) -> GrantCeiling {
+        GrantCeiling::new(GrantBounds::new(rights, deadline, 16, 1), revocation)
+    }
+
+    fn exact_delegate_attachment(source: RawHandle) -> HandleAttachment {
+        HandleAttachment {
+            handle: source,
+            rights: 0,
+            deadline_ticks: 0,
+            operation_budget_ceiling: 0,
+            deadline_epoch: 0,
+            transfer_mode: TransferMode::DelegateExact as u8,
+            delegation_depth: 0,
+            reserved: 0,
+        }
+    }
+
+    fn dummy_bulk_binding(
+        owner: ObjectRef,
+        provider: ObjectRef,
+    ) -> crate::buffer::BulkBufferBinding {
+        let owner_mapping = MappingRecord {
+            id: MappingId::new(0x900).unwrap(),
+            generation: 1,
+            binding: testutil::fixture_mapping_binding(
+                3,
+                MappingObjectKind::Anonymous,
+                PageShareMode::WriteTransferred,
+            ),
+            charge_owner: testutil::fixture_charge_owner(),
+            read: true,
+            write: true,
+            execute: false,
+            content_sealed: false,
+            base: 0x0000_4000_0000,
+            size: crate::vm::PAGE_SIZE,
+            population: MappingPopulation::FullyMapped,
+            alignment: crate::vm::PAGE_SIZE,
+            guard_low_size: 0,
+            guard_high_size: 0,
+        };
+        let mut provider_mapping = owner_mapping;
+        provider_mapping.id = MappingId::new(0x901).unwrap();
+        provider_mapping.generation = 7;
+        provider_mapping.base = 0x0000_5000_0000;
+        provider_mapping.population = MappingPopulation::CustodyLatent;
+        crate::buffer::BulkBufferBinding::from_mm_authority(
+            BootGenerationId::new(7).unwrap(),
+            19,
+            shared::kernel_abi::BulkBufferProfileKey::new(17).unwrap(),
+            Deadline::new(100, 7),
+            owner,
+            AddressSpaceId::new(5, 1).unwrap(),
+            owner_mapping,
+            0,
+            owner_mapping.size,
+            object(HandleType::Endpoint, 12),
+            5,
+            publication_for_mm(31),
+            provider,
+            AddressSpaceId::new(6, 1).unwrap(),
+            VirtualLayoutReservationId::new(0, 1).unwrap(),
+            provider_mapping,
+            PageShareMode::WriteTransferred,
+        )
+        .unwrap()
+    }
+
+    fn start_live_small(life: &mut SmallLife, package: u64) -> ObjectRef {
+        let launch = LaunchOperationId::new(package).unwrap();
+        let assembly = AssemblyRevision::new(60).unwrap();
+        let authority = life
+            .mint_launch_authority(testutil::fixture_scope(package))
+            .unwrap();
+        let space = life
+            .mint_sealed_address_space(testutil::fixture_layout(launch, assembly))
+            .unwrap();
+        let words = testutil::fixture_words(launch, assembly, package);
+        let mut source: HandleTable<4> = HandleTable::new();
+        let prepared =
+            testutil::prepare_launch(life, &mut source, authority, space, &words).unwrap();
+        let permit =
+            testutil::resolve_ref(&source, prepared.permit, HandleType::StartPermit).unwrap();
+        let plan = life
+            .start_commit_preflight(
+                &mut source,
+                permit,
+                &mut NoExternalObjects,
+                Deadline::new(50, 3),
+            )
+            .unwrap();
+        life.commit_start(&mut source, plan);
+        testutil::resolve_ref(&source, prepared.process, HandleType::Process).unwrap()
+    }
+
+    fn publication_for_mm(provider_package: u64) -> EndpointPublication {
+        EndpointPublication {
+            package_instance_id: [provider_package, 0],
+            workspace_id: [20, 0],
+            interface_id: MM_SYSTEM_MEMORY_INTERFACE_ID,
+            interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+            operation_set_id: MM_SYSTEM_MEMORY_OPERATION_SET_ID,
+            invocation_policy_id: 8,
+        }
+    }
+
+    fn setup_mm_endpoint(
+        endpoints: &mut SmallEndpoints,
+        waits: &mut SmallWaits,
+        caller_table: &mut SmallTable,
+        provider_table: &mut SmallTable,
+        provider: ObjectRef,
+        life: &SmallLife,
+    ) -> (ObjectRef, RawHandle, RawHandle) {
+        let mut authority = EndpointAuthority::new(endpoints, waits);
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
+        let endpoint_revocation = authority.current_revocation(endpoint).unwrap();
+        let identity = life.sealed_caller(provider).unwrap();
+        authority
+            .publish_fixture(
+                endpoint,
+                provider,
+                publication_for_mm(identity.package_instance.raw()),
+            )
+            .unwrap();
+        let provider_endpoint = provider_table
+            .issue(
+                endpoint,
+                small_grant(
+                    Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits()),
+                    Deadline::new(200, 1),
+                    endpoint_revocation,
+                ),
+            )
+            .unwrap();
+        authority.retain(endpoint).unwrap();
+        let caller_endpoint = caller_table
+            .issue(
+                endpoint,
+                small_grant(ENDPOINT_INVOKE, Deadline::new(200, 1), endpoint_revocation),
+            )
+            .unwrap();
+        (endpoint, caller_endpoint, provider_endpoint)
+    }
+
+    fn reserve_layout_request(request_id: u64, spec: u64) -> InvocationRequest {
+        let mut inline = [0u64; shared::kernel_abi::MAX_INLINE_WORDS as usize];
+        inline[0] = request_id;
+        inline[1] = spec;
+        InvocationRequest {
+            expected_interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+            operation: MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+            inline_count: 2,
+            inline,
+            descriptor_word_count: 0,
+            descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
+            attachment_count: 0,
+        }
+    }
+
+    fn acquire_bulk_buffer_window_request(request_id: u64, profile_key: u64) -> InvocationRequest {
+        let mut inline = [0u64; shared::kernel_abi::MAX_INLINE_WORDS as usize];
+        inline[0] = request_id;
+        inline[1] = profile_key;
+        InvocationRequest {
+            expected_interface_revision: MM_SYSTEM_MEMORY_INTERFACE_REVISION,
+            operation: MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+            inline_count: 2,
+            inline,
+            descriptor_word_count: 0,
+            descriptor_words: [0; shared::kernel_abi::MAX_DESCRIPTOR_WORDS as usize],
+            attachment_count: 0,
+        }
+    }
+
+    fn acquire_pinned_dma_window_request(request_id: u64, profile_key: u64) -> InvocationRequest {
+        let mut request = acquire_bulk_buffer_window_request(request_id, profile_key);
+        request.operation = MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW;
+        request
+    }
+
+    fn invoke_request(
+        caller: ObjectRef,
+        endpoint: RawHandle,
+        request_id: u64,
+        spec: u64,
+    ) -> InvokeStartRequest {
+        InvokeStartRequest {
+            caller,
+            endpoint,
+            request: reserve_layout_request(request_id, spec),
+            descriptor: RawHandle::INVALID,
+            deadline: Deadline::new(100, 1),
+            invocation_revocation: RevocationStamp::new(30, request_id),
+        }
+    }
+
+    fn invoke_request_with_operation(
+        caller: ObjectRef,
+        endpoint: RawHandle,
+        request: InvocationRequest,
+        request_id: u64,
+    ) -> InvokeStartRequest {
+        InvokeStartRequest {
+            caller,
+            endpoint,
+            request,
+            descriptor: RawHandle::INVALID,
+            deadline: Deadline::new(100, 1),
+            invocation_revocation: RevocationStamp::new(30, request_id),
+        }
+    }
+
+    fn wait_one_request(
+        target: RawHandle,
+        expected: u64,
+        deadline: Deadline,
+    ) -> WaitControlRequest {
+        WaitControlRequest {
+            control: WaitControlWord::new(WaitOperation::WaitOne, 0).unwrap(),
+            deadline: AbsoluteDeadline::new(deadline.ticks, deadline.clock_epoch),
+            arguments: WaitArguments::One {
+                target,
+                interests: INVOCATION_TERMINAL,
+                expected,
+            },
+        }
+    }
+
+    fn device_wait_one_request(
+        target: RawHandle,
+        interests: u32,
+        expected: u64,
+        deadline: Deadline,
+    ) -> WaitControlRequest {
+        WaitControlRequest {
+            control: WaitControlWord::new(WaitOperation::WaitOne, 0).unwrap(),
+            deadline: AbsoluteDeadline::new(deadline.ticks, deadline.clock_epoch),
+            arguments: WaitArguments::One {
+                target,
+                interests,
+                expected,
+            },
+        }
+    }
+
+    type DeviceWaitObjects = ObjectAuthority<1, 4096, 1, 1>;
+    type DeviceWaits = WaitCore<1, 2, 2>;
+
+    struct DeviceWaitFixture {
+        start: StartFact,
+        objects: DeviceWaitObjects,
+        waits: DeviceWaits,
+        table: SmallTable,
+        thread: ThreadKey,
+        raw: RawHandle,
+        device: ObjectRef,
+        source: WaitSourceId,
+        revocation: RevocationStamp,
+    }
+
+    fn device_wait_fixture_with_grant_revocation(
+        class: DeviceClass,
+        rights: Rights,
+        grant_revocation: RevocationStamp,
+    ) -> DeviceWaitFixture {
+        let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live_small(&mut life, 30);
+        let start = life.start_fact(caller).unwrap();
+        let thread = ThreadKey::new(start.thread.slot, start.thread.generation).unwrap();
+        let mut waits = DeviceWaits::new();
+        waits.bind_thread(thread).unwrap();
+        let revocation = RevocationStamp::new(0xD0, 1);
+        let grant = PhysicalDeviceLeaseGrant::new(
+            PhysicalDeviceId::new(1, 1).unwrap(),
+            DeviceLeaseId::new(1, 1).unwrap(),
+            7,
+            11,
+            class,
+            DmaIsolation::NoIommuBounce,
+            WorkspaceResourceIdentity::new(9, 1).unwrap(),
+            1,
+            [DeviceWindowGrant::unused(); crate::device::MAX_DEVICE_WINDOWS],
+        )
+        .unwrap();
+        let receipt = DeviceLeaseReceipt::from_gateway_grant(
+            grant,
+            caller,
+            start.lifecycle_epoch,
+            start.context.workspace.workspace,
+            start.address_space,
+            1,
+            revocation,
+        )
+        .unwrap();
+        let mut objects = DeviceWaitObjects::new();
+        let device = objects.devices_mut().mint(receipt).unwrap();
+        let source = objects
+            .devices_mut()
+            .arm_interrupt_wait_source(&mut waits, device)
+            .unwrap();
+        let mut table = SmallTable::new();
+        for slot in 0..shared::system_boot::BLOCK_DRIVER_DEVICE_SLOT {
+            let raw = table
+                .issue(
+                    object(HandleType::Buffer, 80 + slot),
+                    small_grant(Rights::NONE, Deadline::new(100, 1), revocation),
+                )
+                .unwrap();
+            assert_eq!(raw.decode().unwrap().slot, slot);
+        }
+        let raw = table
+            .issue(
+                device,
+                small_grant(rights, Deadline::new(100, 1), grant_revocation),
+            )
+            .unwrap();
+        assert_eq!(raw.decode().unwrap().slot, 3);
+        DeviceWaitFixture {
+            start,
+            objects,
+            waits,
+            table,
+            thread,
+            raw,
+            device,
+            source,
+            revocation,
+        }
+    }
+
+    fn device_wait_fixture(class: DeviceClass, rights: Rights) -> DeviceWaitFixture {
+        device_wait_fixture_with_grant_revocation(class, rights, RevocationStamp::new(0xD0, 1))
+    }
+
+    fn take_result_request(
+        target: RawHandle,
+        operation: shared::kernel_abi::OperationId,
+        mode: InvokeMode,
+        inline_count: u8,
+        attachment_count: u8,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+        local_va: u64,
+        capacity: u64,
+    ) -> CapInvokeRequest {
+        CapInvokeRequest {
+            target,
+            control: shared::kernel_abi::CapInvokeControl::new(
+                operation,
+                mode,
+                inline_count,
+                attachment_count,
+            )
+            .unwrap(),
+            deadline,
+            inline_words: [local_va, capacity],
+            descriptor,
+        }
+    }
+
+    fn close_request(
+        target: RawHandle,
+        operation: shared::kernel_abi::OperationId,
+        mode: InvokeMode,
+        inline_count: u8,
+        attachment_count: u8,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+        inline_words: [u64; 2],
+    ) -> CapInvokeRequest {
+        CapInvokeRequest {
+            target,
+            control: shared::kernel_abi::CapInvokeControl::new(
+                operation,
+                mode,
+                inline_count,
+                attachment_count,
+            )
+            .unwrap(),
+            deadline,
+            inline_words,
+            descriptor,
+        }
+    }
+
+    fn active_mm_receive_request(
+        target: RawHandle,
+        operation: shared::kernel_abi::OperationId,
+        mode: InvokeMode,
+        inline_count: u8,
+        attachment_count: u8,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+        local_va: u64,
+        capacity: u64,
+    ) -> CapInvokeRequest {
+        CapInvokeRequest {
+            target,
+            control: shared::kernel_abi::CapInvokeControl::new(
+                operation,
+                mode,
+                inline_count,
+                attachment_count,
+            )
+            .unwrap(),
+            deadline,
+            inline_words: [local_va, capacity],
+            descriptor,
+        }
+    }
+
+    fn active_mm_reply_request(
+        target: RawHandle,
+        operation: shared::kernel_abi::OperationId,
+        mode: InvokeMode,
+        inline_count: u8,
+        attachment_count: u8,
+        descriptor: RawHandle,
+        provider_status: u64,
+        reserved: u32,
+        inline_words: [u64; 2],
+    ) -> CapInvokeRequest {
+        CapInvokeRequest {
+            target,
+            control: shared::kernel_abi::CapInvokeControl::new(
+                operation,
+                mode,
+                inline_count,
+                attachment_count,
+            )
+            .unwrap(),
+            deadline: AbsoluteDeadline::new(provider_status, reserved),
+            inline_words,
+            descriptor,
+        }
+    }
+
+    #[test]
+    fn formal_ordinary_invocation_wait_request_is_exact_waitone_on_allowed_roots() {
+        let target = RawHandle::new(7, 1, HandleType::Invocation).unwrap();
+        let request = wait_one_request(target, 9, Deadline::new(100, 7));
+        for root in [
+            shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+            shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+            shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+            shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+        ] {
+            assert_eq!(
+                validate_formal_ordinary_invocation_wait_request(root, request),
+                Ok(target)
+            );
+        }
+        for root in [
+            shared::system_boot::C3_PM_ROOT_INDEX,
+            shared::system_boot::C3_MM_ROOT_INDEX,
+        ] {
+            assert_eq!(
+                validate_formal_ordinary_invocation_wait_request(root, request),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+
+        assert_eq!(
+            validate_formal_ordinary_invocation_wait_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                WaitControlRequest {
+                    control: WaitControlWord::new(WaitOperation::WaitMany, 1).unwrap(),
+                    deadline: AbsoluteDeadline::new(100, 7),
+                    arguments: WaitArguments::Many {
+                        spec_count: 1,
+                        spec_buffer: RawHandle::INVALID,
+                    },
+                }
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            validate_formal_ordinary_invocation_wait_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                WaitControlRequest {
+                    arguments: WaitArguments::One {
+                        target,
+                        interests: 0,
+                        expected: 0,
+                    },
+                    ..request
+                }
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            validate_formal_ordinary_invocation_wait_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                WaitControlRequest {
+                    deadline: AbsoluteDeadline {
+                        reserved: 1,
+                        ..AbsoluteDeadline::new(100, 7)
+                    },
+                    ..request
+                }
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    #[test]
+    fn formal_ordinary_device_wait_request_is_exact_driver_waitone() {
+        let block = shared::system_boot::block_driver_device_handle();
+        let pending = device_wait_one_request(
+            block,
+            DEVICE_READY_INTERRUPT_PENDING,
+            7,
+            Deadline::new(100, 1),
+        );
+        assert_eq!(
+            validate_formal_ordinary_device_wait_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                pending,
+            ),
+            Ok((block, DEVICE_READY_INTERRUPT_PENDING))
+        );
+        for interests in [
+            DEVICE_READY_TERMINAL,
+            DEVICE_READY_INTERRUPT_PENDING | DEVICE_READY_TERMINAL,
+        ] {
+            assert_eq!(
+                validate_formal_ordinary_device_wait_request(
+                    shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                    device_wait_one_request(block, interests, 0, Deadline::new(100, 1)),
+                ),
+                Ok((block, interests))
+            );
+        }
+        for root in [
+            shared::system_boot::C3_PM_ROOT_INDEX,
+            shared::system_boot::C3_MM_ROOT_INDEX,
+            shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+            shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+        ] {
+            assert_eq!(
+                validate_formal_ordinary_device_wait_request(root, pending),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+        assert_eq!(
+            validate_formal_ordinary_device_wait_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                device_wait_one_request(
+                    RawHandle::new(4, 1, HandleType::Device).unwrap(),
+                    DEVICE_READY_TERMINAL,
+                    0,
+                    Deadline::new(100, 1),
+                ),
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        for interests in [0, DEVICE_READY_MASK << 1, DEVICE_READY_MASK | (1 << 31)] {
+            assert_eq!(
+                validate_formal_ordinary_device_wait_request(
+                    shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                    device_wait_one_request(block, interests, 0, Deadline::new(100, 1)),
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+        let malformed = WaitControlRequest {
+            control: WaitControlWord::new(WaitOperation::WaitMany, 1).unwrap(),
+            ..pending
+        };
+        assert_eq!(
+            validate_formal_ordinary_device_wait_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                malformed,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            validate_formal_ordinary_device_wait_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                WaitControlRequest {
+                    deadline: AbsoluteDeadline {
+                        reserved: 1,
+                        ..pending.deadline
+                    },
+                    ..pending
+                },
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+
+        assert_eq!(
+            validate_formal_ordinary_device_wait_deadline(Deadline::new(10, 1), pending),
+            Ok(Deadline::new(100, 1))
+        );
+        for ticks in [10, 9] {
+            assert_eq!(
+                validate_formal_ordinary_device_wait_deadline(
+                    Deadline::new(10, 1),
+                    WaitControlRequest {
+                        deadline: AbsoluteDeadline::new(ticks, 1),
+                        ..pending
+                    },
+                ),
+                Err(KernelStatus::DeadlineExceeded)
+            );
+        }
+        assert_eq!(
+            validate_formal_ordinary_device_wait_deadline(
+                Deadline::new(10, 1),
+                WaitControlRequest {
+                    deadline: AbsoluteDeadline::new(9, 2),
+                    ..pending
+                },
+            ),
+            Err(KernelStatus::ClockEpochMismatch)
+        );
+    }
+
+    #[test]
+    fn formal_ordinary_device_wait_authority_rebinds_class_identity_table_and_revocation() {
+        let block_root = shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX;
+        let fixture = device_wait_fixture(DeviceClass::Block, DEVICE_CONTROL);
+        let deadline = Deadline::new(100, 1);
+        assert_eq!(
+            fixture.raw,
+            shared::system_boot::block_driver_device_handle()
+        );
+        assert_eq!(
+            resolve_formal_ordinary_device_wait_authority(
+                block_root,
+                fixture.start,
+                &fixture.table,
+                &fixture.objects,
+                fixture.raw,
+                DEVICE_READY_INTERRUPT_PENDING,
+                deadline,
+            ),
+            Ok(FormalOrdinaryDeviceWaitAuthority {
+                capability: *fixture
+                    .table
+                    .resolve(fixture.raw, HandleType::Device, Rights::NONE)
+                    .unwrap(),
+                device: fixture.device,
+                revocation: fixture.revocation,
+                binding: fixture.objects.devices().binding(fixture.device).unwrap(),
+                source: fixture.source,
+            })
+        );
+        assert_eq!(
+            resolve_formal_ordinary_device_wait_authority(
+                shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+                fixture.start,
+                &fixture.table,
+                &fixture.objects,
+                fixture.raw,
+                DEVICE_READY_INTERRUPT_PENDING,
+                deadline,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+
+        let binding = fixture.objects.devices().binding(fixture.device).unwrap();
+        for drifted in [
+            DeviceBinding {
+                class: DeviceClass::Entropy,
+                ..binding
+            },
+            DeviceBinding {
+                driver: object(HandleType::Process, fixture.start.process.slot + 1),
+                ..binding
+            },
+            DeviceBinding {
+                driver_lifecycle_epoch: LifecycleEpoch::new(
+                    fixture.start.lifecycle_epoch.raw() + 1,
+                )
+                .unwrap(),
+                ..binding
+            },
+            DeviceBinding {
+                workspace: WorkspaceId::new(fixture.start.context.workspace.workspace.raw() + 1)
+                    .unwrap(),
+                ..binding
+            },
+            DeviceBinding {
+                address_space: AddressSpaceId::new(
+                    fixture.start.address_space.slot + 1,
+                    fixture.start.address_space.generation,
+                )
+                .unwrap(),
+                ..binding
+            },
+        ] {
+            assert_eq!(
+                validate_formal_ordinary_device_binding(block_root, fixture.start, drifted),
+                Err(KernelStatus::StalePermit)
+            );
+        }
+
+        let stale_grant = device_wait_fixture_with_grant_revocation(
+            DeviceClass::Block,
+            DEVICE_CONTROL,
+            RevocationStamp::new(0xD0, 2),
+        );
+        assert_eq!(
+            resolve_formal_ordinary_device_wait_authority(
+                block_root,
+                stale_grant.start,
+                &stale_grant.table,
+                &stale_grant.objects,
+                stale_grant.raw,
+                DEVICE_READY_INTERRUPT_PENDING,
+                deadline,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let mut duplicate = device_wait_fixture(DeviceClass::Block, DEVICE_CONTROL);
+        let before = duplicate.table.snapshot_id();
+        duplicate
+            .table
+            .issue(
+                duplicate.device,
+                small_grant(DEVICE_CONTROL, deadline, duplicate.revocation),
+            )
+            .unwrap();
+        assert_ne!(duplicate.table.snapshot_id(), before);
+        assert_eq!(
+            resolve_formal_ordinary_device_wait_authority(
+                block_root,
+                duplicate.start,
+                &duplicate.table,
+                &duplicate.objects,
+                duplicate.raw,
+                DEVICE_READY_INTERRUPT_PENDING,
+                deadline,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn formal_ordinary_device_wait_commit_preserves_wait_core_semantics_and_rights() {
+        let block = shared::system_boot::block_driver_device_handle();
+        let now = Deadline::new(10, 1);
+        let deadline = Deadline::new(100, 1);
+
+        for interests in [
+            DEVICE_READY_INTERRUPT_PENDING,
+            DEVICE_READY_TERMINAL,
+            DEVICE_READY_INTERRUPT_PENDING | DEVICE_READY_TERMINAL,
+        ] {
+            let mut fixture = device_wait_fixture(DeviceClass::Block, DEVICE_CONTROL);
+            fixture
+                .waits
+                .publish_readiness(fixture.source, interests)
+                .unwrap();
+            assert!(matches!(
+                commit_formal_ordinary_device_wait_with_objects(
+                    &fixture.table,
+                    &fixture.objects,
+                    &mut fixture.waits,
+                    fixture.thread,
+                    device_wait_one_request(block, interests, 1, deadline),
+                    now,
+                    None,
+                    None,
+                ),
+                Ok(FormalOrdinaryWaitCommit::Immediate(TrapResultWords {
+                    words: [status, _, 1, observation],
+                })) if status == KernelStatus::Success as u64
+                    && observation == pack_wait_observation(0, interests)
+            ));
+            assert_eq!(fixture.waits.registration_count(), 0);
+        }
+
+        let mut blocked = device_wait_fixture(DeviceClass::Block, DEVICE_CONTROL);
+        let wait = match commit_formal_ordinary_device_wait_with_objects(
+            &blocked.table,
+            &blocked.objects,
+            &mut blocked.waits,
+            blocked.thread,
+            device_wait_one_request(block, DEVICE_READY_INTERRUPT_PENDING, 0, deadline),
+            now,
+            None,
+            None,
+        )
+        .unwrap()
+        {
+            FormalOrdinaryWaitCommit::Waiting { wait, .. } => wait,
+            FormalOrdinaryWaitCommit::Immediate(result) => {
+                panic!("zero-readiness exact-current wait must block: {result:?}")
+            }
+        };
+        assert_eq!(blocked.waits.registration_count(), 1);
+        assert_eq!(
+            blocked
+                .waits
+                .publish_readiness(blocked.source, DEVICE_READY_INTERRUPT_PENDING)
+                .unwrap()
+                .as_slice(),
+            &[wait]
+        );
+        let result = blocked.waits.take_result(wait).unwrap();
+        assert_eq!(result.readiness_sequence, 1);
+        assert_eq!(result.readiness, DEVICE_READY_INTERRUPT_PENDING);
+
+        for expected in [0, 99] {
+            let mut changed = device_wait_fixture(DeviceClass::Block, DEVICE_CONTROL);
+            changed.waits.publish_readiness(changed.source, 0).unwrap();
+            assert!(matches!(
+                commit_formal_ordinary_device_wait_with_objects(
+                    &changed.table,
+                    &changed.objects,
+                    &mut changed.waits,
+                    changed.thread,
+                    device_wait_one_request(block, DEVICE_READY_TERMINAL, expected, deadline),
+                    now,
+                    None,
+                    None,
+                ),
+                Ok(FormalOrdinaryWaitCommit::Immediate(TrapResultWords {
+                    words: [status, _, 1, observation],
+                })) if status == KernelStatus::Success as u64
+                    && observation == pack_wait_observation(0, 0)
+            ));
+            assert_eq!(changed.waits.registration_count(), 0);
+        }
+
+        for timed_deadline in [Deadline::new(10, 1), Deadline::new(9, 1)] {
+            let mut timed = device_wait_fixture(DeviceClass::Block, DEVICE_CONTROL);
+            assert!(matches!(
+                commit_formal_ordinary_device_wait_with_objects(
+                    &timed.table,
+                    &timed.objects,
+                    &mut timed.waits,
+                    timed.thread,
+                    device_wait_one_request(
+                        block,
+                        DEVICE_READY_INTERRUPT_PENDING,
+                        0,
+                        timed_deadline,
+                    ),
+                    now,
+                    None,
+                    None,
+                ),
+                Ok(FormalOrdinaryWaitCommit::Immediate(TrapResultWords {
+                    words: [status, 0, 0, 0],
+                })) if status == KernelStatus::DeadlineExceeded as u64
+            ));
+            assert_eq!(timed.waits.registration_count(), 0);
+        }
+
+        for (rights, interests) in [
+            (Rights::NONE, DEVICE_READY_TERMINAL),
+            (Rights::NONE, DEVICE_READY_INTERRUPT_PENDING),
+            (
+                Rights::from_bits(shared::device_gateway::DEVICE_RIGHT_MAP_MMIO),
+                DEVICE_READY_INTERRUPT_PENDING | DEVICE_READY_TERMINAL,
+            ),
+        ] {
+            let denied = device_wait_fixture(DeviceClass::Block, rights);
+            assert_eq!(
+                resolve_formal_ordinary_device_wait_authority(
+                    shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                    denied.start,
+                    &denied.table,
+                    &denied.objects,
+                    denied.raw,
+                    interests,
+                    deadline,
+                ),
+                Err(KernelStatus::OperationDenied)
+            );
+            assert_eq!(denied.waits.registration_count(), 0);
+        }
+    }
+
+    #[test]
+    fn formal_ordinary_invocation_take_result_request_is_exact_receive_on_allowed_roots() {
+        let target = RawHandle::new(8, 2, HandleType::Invocation).unwrap();
+        let request = take_result_request(
+            target,
+            shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT,
+            InvokeMode::Receive,
+            2,
+            0,
+            RawHandle::INVALID,
+            AbsoluteDeadline::new(0, 0),
+            0x4000,
+            INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64,
+        );
+        for root in [
+            shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+            shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+            shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+            shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+        ] {
+            assert_eq!(
+                validate_formal_ordinary_invocation_take_result_request(root, request),
+                Ok((target, 0x4000, INVOCATION_RESULT_ENVELOPE_HEADER_BYTES))
+            );
+        }
+        for root in [
+            shared::system_boot::C3_PM_ROOT_INDEX,
+            shared::system_boot::C3_MM_ROOT_INDEX,
+        ] {
+            assert_eq!(
+                validate_formal_ordinary_invocation_take_result_request(root, request),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+        assert_eq!(
+            validate_formal_ordinary_invocation_take_result_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                take_result_request(
+                    target,
+                    shared::kernel_abi::CLOCK_OPERATION_NOW,
+                    InvokeMode::Receive,
+                    2,
+                    0,
+                    RawHandle::INVALID,
+                    AbsoluteDeadline::new(0, 0),
+                    0x4000,
+                    INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64,
+                )
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            validate_formal_ordinary_invocation_take_result_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                take_result_request(
+                    target,
+                    shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT,
+                    InvokeMode::Blocking,
+                    2,
+                    0,
+                    RawHandle::INVALID,
+                    AbsoluteDeadline::new(0, 0),
+                    0x4000,
+                    INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64,
+                )
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        for invalid in [
+            take_result_request(
+                target,
+                shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT,
+                InvokeMode::Receive,
+                1,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(0, 0),
+                0x4000,
+                INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64,
+            ),
+            take_result_request(
+                target,
+                shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT,
+                InvokeMode::Receive,
+                2,
+                1,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(0, 0),
+                0x4000,
+                INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64,
+            ),
+            take_result_request(
+                target,
+                shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT,
+                InvokeMode::Receive,
+                2,
+                0,
+                RawHandle::new(1, 1, HandleType::Process).unwrap(),
+                AbsoluteDeadline::new(0, 0),
+                0x4000,
+                INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64,
+            ),
+            take_result_request(
+                target,
+                shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT,
+                InvokeMode::Receive,
+                2,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(1, 0),
+                0x4000,
+                INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64,
+            ),
+            take_result_request(
+                target,
+                shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT,
+                InvokeMode::Receive,
+                2,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(0, 0),
+                0,
+                INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64,
+            ),
+            take_result_request(
+                target,
+                shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT,
+                InvokeMode::Receive,
+                2,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(0, 0),
+                0x4000,
+                (INVOCATION_RESULT_ENVELOPE_HEADER_BYTES - 1) as u64,
+            ),
+            take_result_request(
+                target,
+                shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT,
+                InvokeMode::Receive,
+                2,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(0, 0),
+                0x4000,
+                (INVOCATION_RESULT_ENVELOPE_MAX_BYTES + 1) as u64,
+            ),
+            take_result_request(
+                target,
+                shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT,
+                InvokeMode::Receive,
+                2,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(0, 0),
+                u64::MAX - INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64 + 1,
+                INVOCATION_RESULT_ENVELOPE_HEADER_BYTES as u64,
+            ),
+        ] {
+            assert_eq!(
+                validate_formal_ordinary_invocation_take_result_request(
+                    shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                    invalid
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+    }
+
+    #[test]
+    fn formal_ordinary_invocation_close_request_is_exact_meta_close_on_allowed_roots() {
+        let target = RawHandle::new(9, 3, HandleType::Invocation).unwrap();
+        let request = close_request(
+            target,
+            shared::kernel_abi::META_OPERATION_CLOSE,
+            InvokeMode::Blocking,
+            0,
+            0,
+            RawHandle::INVALID,
+            AbsoluteDeadline::new(0, 0),
+            [0, 0],
+        );
+        for root in [
+            shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+            shared::system_boot::C3_RNG_DRIVER_ROOT_INDEX,
+            shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+            shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+        ] {
+            assert_eq!(
+                validate_formal_ordinary_invocation_close_request(root, request),
+                Ok(target)
+            );
+        }
+        for root in [
+            shared::system_boot::C3_PM_ROOT_INDEX,
+            shared::system_boot::C3_MM_ROOT_INDEX,
+        ] {
+            assert_eq!(
+                validate_formal_ordinary_invocation_close_request(root, request),
+                Err(KernelStatus::OperationDenied)
+            );
+        }
+        assert_eq!(
+            validate_formal_ordinary_invocation_close_request(
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                close_request(
+                    target,
+                    shared::kernel_abi::CLOCK_OPERATION_NOW,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                    RawHandle::INVALID,
+                    AbsoluteDeadline::new(0, 0),
+                    [0, 0],
+                )
+            ),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        for invalid in [
+            close_request(
+                target,
+                shared::kernel_abi::META_OPERATION_CLOSE,
+                InvokeMode::Receive,
+                0,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(0, 0),
+                [0, 0],
+            ),
+            close_request(
+                target,
+                shared::kernel_abi::META_OPERATION_CLOSE,
+                InvokeMode::Blocking,
+                1,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(0, 0),
+                [0, 0],
+            ),
+            close_request(
+                target,
+                shared::kernel_abi::META_OPERATION_CLOSE,
+                InvokeMode::Blocking,
+                0,
+                1,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(0, 0),
+                [0, 0],
+            ),
+            close_request(
+                target,
+                shared::kernel_abi::META_OPERATION_CLOSE,
+                InvokeMode::Blocking,
+                0,
+                0,
+                RawHandle::new(1, 1, HandleType::Process).unwrap(),
+                AbsoluteDeadline::new(0, 0),
+                [0, 0],
+            ),
+            close_request(
+                target,
+                shared::kernel_abi::META_OPERATION_CLOSE,
+                InvokeMode::Blocking,
+                0,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(1, 0),
+                [0, 0],
+            ),
+            close_request(
+                target,
+                shared::kernel_abi::META_OPERATION_CLOSE,
+                InvokeMode::Blocking,
+                0,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(0, 0),
+                [1, 0],
+            ),
+        ] {
+            assert_eq!(
+                validate_formal_ordinary_invocation_close_request(
+                    shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+                    invalid
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+    }
+
+    #[test]
+    fn formal_active_mm_receive_request_is_exact_receive_on_mm_endpoint() {
+        let target = shared::system_boot::mm_system_memory_endpoint_handle();
+        let request = active_mm_receive_request(
+            target,
+            ENDPOINT_OPERATION_RECEIVE,
+            InvokeMode::Receive,
+            2,
+            0,
+            RawHandle::INVALID,
+            AbsoluteDeadline::new(100, 7),
+            0x5000,
+            RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES as u64,
+        );
+        assert_eq!(
+            validate_formal_active_mm_receive_request(request),
+            Ok((0x5000, RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES))
+        );
+        for invalid in [
+            active_mm_receive_request(
+                target,
+                shared::kernel_abi::CLOCK_OPERATION_NOW,
+                InvokeMode::Receive,
+                2,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(100, 7),
+                0x5000,
+                RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES as u64,
+            ),
+            active_mm_receive_request(
+                target,
+                ENDPOINT_OPERATION_RECEIVE,
+                InvokeMode::Blocking,
+                2,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(100, 7),
+                0x5000,
+                RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES as u64,
+            ),
+            active_mm_receive_request(
+                target,
+                ENDPOINT_OPERATION_RECEIVE,
+                InvokeMode::Receive,
+                1,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(100, 7),
+                0x5000,
+                RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES as u64,
+            ),
+            active_mm_receive_request(
+                target,
+                ENDPOINT_OPERATION_RECEIVE,
+                InvokeMode::Receive,
+                2,
+                1,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(100, 7),
+                0x5000,
+                RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES as u64,
+            ),
+            active_mm_receive_request(
+                target,
+                ENDPOINT_OPERATION_RECEIVE,
+                InvokeMode::Receive,
+                2,
+                0,
+                RawHandle::new(1, 1, HandleType::Process).unwrap(),
+                AbsoluteDeadline::new(100, 7),
+                0x5000,
+                RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES as u64,
+            ),
+            active_mm_receive_request(
+                target,
+                ENDPOINT_OPERATION_RECEIVE,
+                InvokeMode::Receive,
+                2,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(0, 7),
+                0x5000,
+                RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES as u64,
+            ),
+            active_mm_receive_request(
+                target,
+                ENDPOINT_OPERATION_RECEIVE,
+                InvokeMode::Receive,
+                2,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(100, 0),
+                0x5000,
+                RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES as u64,
+            ),
+            active_mm_receive_request(
+                target,
+                ENDPOINT_OPERATION_RECEIVE,
+                InvokeMode::Receive,
+                2,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(100, 7),
+                0,
+                RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES as u64,
+            ),
+            active_mm_receive_request(
+                target,
+                ENDPOINT_OPERATION_RECEIVE,
+                InvokeMode::Receive,
+                2,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(100, 7),
+                0x5000,
+                (RECEIVED_INVOCATION_ENVELOPE_HEADER_BYTES - 1) as u64,
+            ),
+        ] {
+            assert!(matches!(
+                validate_formal_active_mm_receive_request(invalid),
+                Err(KernelStatus::UnsupportedOperation | KernelStatus::InvalidDescriptor)
+            ));
+        }
+    }
+
+    #[test]
+    fn formal_active_mm_reply_request_and_shape_are_canonical_for_op1_op3_and_op4() {
+        let target = RawHandle::new(3, 2, HandleType::Reply).unwrap();
+        let request = active_mm_reply_request(
+            target,
+            REPLY_OPERATION_COMMIT,
+            InvokeMode::Blocking,
+            2,
+            0,
+            RawHandle::INVALID,
+            shared::memory_service::MmSystemMemoryProviderStatus::Success as u64,
+            0,
+            [0x6000, 0x8000_0000],
+        );
+        assert_eq!(
+            validate_formal_active_mm_reply_request(request),
+            Ok((
+                target,
+                FormalActiveMmReplyRequest {
+                    provider_status: shared::memory_service::MmSystemMemoryProviderStatus::Success,
+                    inline: [0x6000, 0x8000_0000],
+                    descriptor: RawHandle::INVALID,
+                    attachment_count: 0,
+                }
+            ))
+        );
+        assert_eq!(
+            validate_formal_active_mm_reply_shape(
+                MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+                FormalActiveMmReplyRequest {
+                    provider_status: shared::memory_service::MmSystemMemoryProviderStatus::Success,
+                    inline: [
+                        VirtualLayoutReservationId::new(2, 3).unwrap().raw(),
+                        0x8000_0000
+                    ],
+                    descriptor: RawHandle::INVALID,
+                    attachment_count: 0,
+                },
+                None,
+            ),
+            Ok(())
+        );
+        let bulk_attachment = RawHandle::new(7, 4, HandleType::Buffer).unwrap();
+        assert_eq!(
+            validate_formal_active_mm_reply_shape(
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                FormalActiveMmReplyRequest {
+                    provider_status: shared::memory_service::MmSystemMemoryProviderStatus::Success,
+                    inline: [0x6000, 0x4000],
+                    descriptor: RawHandle::new(8, 1, HandleType::Buffer).unwrap(),
+                    attachment_count: 1,
+                },
+                Some(bulk_attachment),
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_formal_active_mm_reply_shape(
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+                FormalActiveMmReplyRequest {
+                    provider_status: shared::memory_service::MmSystemMemoryProviderStatus::Success,
+                    inline: [0x8000, 0x2000],
+                    descriptor: RawHandle::new(8, 1, HandleType::Buffer).unwrap(),
+                    attachment_count: 1,
+                },
+                Some(bulk_attachment),
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_formal_active_mm_reply_shape(
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                FormalActiveMmReplyRequest {
+                    provider_status: shared::memory_service::MmSystemMemoryProviderStatus::Pending,
+                    inline: [0, 0],
+                    descriptor: RawHandle::INVALID,
+                    attachment_count: 0,
+                },
+                None,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_formal_active_mm_reply_request(active_mm_reply_request(
+                target,
+                ENDPOINT_OPERATION_RECEIVE,
+                InvokeMode::Blocking,
+                2,
+                0,
+                RawHandle::INVALID,
+                0,
+                0,
+                [0, 0],
+            )),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            validate_formal_active_mm_reply_request(active_mm_reply_request(
+                target,
+                REPLY_OPERATION_COMMIT,
+                InvokeMode::Receive,
+                2,
+                0,
+                RawHandle::INVALID,
+                0,
+                0,
+                [0, 0],
+            )),
+            Err(KernelStatus::UnsupportedOperation)
+        );
+        assert_eq!(
+            validate_formal_active_mm_reply_request(active_mm_reply_request(
+                target,
+                REPLY_OPERATION_COMMIT,
+                InvokeMode::Blocking,
+                1,
+                0,
+                RawHandle::INVALID,
+                0,
+                0,
+                [0, 0],
+            )),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            validate_formal_active_mm_reply_request(active_mm_reply_request(
+                target,
+                REPLY_OPERATION_COMMIT,
+                InvokeMode::Blocking,
+                2,
+                1,
+                RawHandle::INVALID,
+                0,
+                0,
+                [0, 0],
+            )),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            validate_formal_active_mm_reply_request(active_mm_reply_request(
+                target,
+                REPLY_OPERATION_COMMIT,
+                InvokeMode::Blocking,
+                2,
+                1,
+                RawHandle::new(1, 1, HandleType::Buffer).unwrap(),
+                9,
+                0,
+                [0, 0],
+            )),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            validate_formal_active_mm_reply_request(active_mm_reply_request(
+                target,
+                REPLY_OPERATION_COMMIT,
+                InvokeMode::Blocking,
+                2,
+                0,
+                RawHandle::new(1, 1, HandleType::Process).unwrap(),
+                0,
+                0,
+                [0, 0],
+            )),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            validate_formal_active_mm_reply_request(active_mm_reply_request(
+                target,
+                REPLY_OPERATION_COMMIT,
+                InvokeMode::Blocking,
+                2,
+                0,
+                RawHandle::INVALID,
+                u64::from(u32::MAX) + 1,
+                0,
+                [0, 0],
+            )),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            validate_formal_active_mm_reply_request(active_mm_reply_request(
+                target,
+                REPLY_OPERATION_COMMIT,
+                InvokeMode::Blocking,
+                2,
+                0,
+                RawHandle::INVALID,
+                0,
+                1,
+                [0, 0],
+            )),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            validate_formal_active_mm_reply_request(CapInvokeRequest {
+                deadline: AbsoluteDeadline {
+                    reserved: 1,
+                    ..AbsoluteDeadline::new(0, 0)
+                },
+                ..active_mm_reply_request(
+                    target,
+                    REPLY_OPERATION_COMMIT,
+                    InvokeMode::Blocking,
+                    2,
+                    0,
+                    RawHandle::INVALID,
+                    0,
+                    0,
+                    [0, 0],
+                )
+            }),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            validate_formal_active_mm_reply_shape(
+                MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+                FormalActiveMmReplyRequest {
+                    provider_status: shared::memory_service::MmSystemMemoryProviderStatus::Success,
+                    inline: [0x6000, 0x8000],
+                    descriptor: RawHandle::new(8, 1, HandleType::Buffer).unwrap(),
+                    attachment_count: 1,
+                },
+                Some(bulk_attachment),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            validate_formal_active_mm_reply_shape(
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                FormalActiveMmReplyRequest {
+                    provider_status: shared::memory_service::MmSystemMemoryProviderStatus::Success,
+                    inline: [0x6000, 0x4000],
+                    descriptor: RawHandle::INVALID,
+                    attachment_count: 0,
+                },
+                None,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            validate_formal_active_mm_reply_shape(
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+                FormalActiveMmReplyRequest {
+                    provider_status: shared::memory_service::MmSystemMemoryProviderStatus::Pending,
+                    inline: [0, 0],
+                    descriptor: RawHandle::INVALID,
+                    attachment_count: 0,
+                },
+                None,
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn formal_ordinary_invocation_wait_provenance_rejects_drifted_live_mm_start() {
+        let mut endpoints = SmallEndpoints::new();
+        let mut invocations = SmallInvocations::new();
+        let mut replies = SmallReplies::new();
+        let mut waits = SmallWaits::new();
+        let mut caller_table = SmallTable::new();
+        let mut provider_table = SmallTable::new();
+        let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live_small(&mut life, 30);
+        let provider = start_live_small(&mut life, 31);
+        let (endpoint, caller_endpoint, _provider_endpoint) = setup_mm_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let spec = MmDeviceLayoutSpec::new(1, 12, false).unwrap().to_word();
+        let started = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            ipc.invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut NoExternalObjects,
+                &MmPolicy,
+                &life,
+                invoke_request(caller, caller_endpoint, 1, spec),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        };
+        let invocation = caller_table
+            .resolve(started.invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .unwrap()
+            .object;
+        let caller_identity = life.sealed_caller(caller).unwrap();
+        let provider_identity = life.sealed_caller(provider).unwrap();
+        let route = EndpointAuthority::new(&mut endpoints, &mut waits)
+            .route(endpoint)
+            .unwrap();
+        let authority = InvocationAuthority::new(&mut invocations, &mut waits);
+        let reply = authority.reply_binding(invocation).unwrap();
+        let context = authority.call_context(invocation).unwrap();
+        let audit = authority.audit_binding(invocation).unwrap();
+        let request = authority.request(invocation).unwrap();
+        let expects_reply = authority.expects_reply(invocation).unwrap();
+        let bulk = authority.bulk_terminal_disposition(invocation).unwrap();
+        let block_root = shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX;
+
+        assert_eq!(
+            validate_formal_ordinary_invocation_wait_provenance(
+                block_root,
+                caller_identity,
+                route,
+                provider_identity,
+                endpoint,
+                reply,
+                context,
+                audit,
+                request,
+                expects_reply,
+                bulk,
+            ),
+            Ok(())
+        );
+
+        let mut send_audit = audit;
+        send_audit.mode = InvokeMode::Send;
+        assert_eq!(
+            validate_formal_ordinary_invocation_wait_provenance(
+                block_root,
+                caller_identity,
+                route,
+                provider_identity,
+                endpoint,
+                reply,
+                context,
+                send_audit,
+                request,
+                expects_reply,
+                bulk,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        let mut delegated = context;
+        delegated.delegation.depth = 1;
+        assert_eq!(
+            validate_formal_ordinary_invocation_wait_provenance(
+                block_root,
+                caller_identity,
+                route,
+                provider_identity,
+                endpoint,
+                reply,
+                delegated,
+                audit,
+                request,
+                expects_reply,
+                bulk,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        let mut wrong_origin = context;
+        wrong_origin.origin = provider_identity;
+        assert_eq!(
+            validate_formal_ordinary_invocation_wait_provenance(
+                block_root,
+                caller_identity,
+                route,
+                provider_identity,
+                endpoint,
+                reply,
+                wrong_origin,
+                audit,
+                request,
+                expects_reply,
+                bulk,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        let mut wrong_request = request;
+        wrong_request.attachment_count = 1;
+        assert_eq!(
+            validate_formal_ordinary_invocation_wait_provenance(
+                block_root,
+                caller_identity,
+                route,
+                provider_identity,
+                endpoint,
+                reply,
+                context,
+                audit,
+                wrong_request,
+                expects_reply,
+                bulk,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        let mut wrong_reply = reply;
+        wrong_reply.authority.endpoint_epoch = route.endpoint_epoch + 1;
+        assert_eq!(
+            validate_formal_ordinary_invocation_wait_provenance(
+                block_root,
+                caller_identity,
+                route,
+                provider_identity,
+                endpoint,
+                wrong_reply,
+                context,
+                audit,
+                request,
+                expects_reply,
+                bulk,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        let mut wrong_route = route;
+        wrong_route.provider = caller;
+        assert_eq!(
+            validate_formal_ordinary_invocation_wait_provenance(
+                block_root,
+                caller_identity,
+                wrong_route,
+                provider_identity,
+                endpoint,
+                reply,
+                context,
+                audit,
+                request,
+                expects_reply,
+                bulk,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let bulk_profile = shared::kernel_abi::BulkBufferProfileKey::new(3)
+            .unwrap()
+            .raw();
+        let started_bulk = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            ipc.invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut NoExternalObjects,
+                &MmPolicy,
+                &life,
+                invoke_request_with_operation(
+                    caller,
+                    caller_endpoint,
+                    acquire_bulk_buffer_window_request(2, bulk_profile),
+                    2,
+                ),
+                Deadline::new(2, 1),
+            )
+            .unwrap()
+        };
+        let bulk_invocation = caller_table
+            .resolve(
+                started_bulk.invocation,
+                HandleType::Invocation,
+                INVOCATION_WAIT,
+            )
+            .unwrap()
+            .object;
+        let bulk_authority = InvocationAuthority::new(&mut invocations, &mut waits);
+        let bulk_reply = bulk_authority.reply_binding(bulk_invocation).unwrap();
+        let bulk_context = bulk_authority.call_context(bulk_invocation).unwrap();
+        let bulk_audit = bulk_authority.audit_binding(bulk_invocation).unwrap();
+        let bulk_request = bulk_authority.request(bulk_invocation).unwrap();
+        let bulk_expects_reply = bulk_authority.expects_reply(bulk_invocation).unwrap();
+        let bulk_disposition = bulk_authority
+            .bulk_terminal_disposition(bulk_invocation)
+            .unwrap();
+        let raw_store_root = shared::system_boot::C3_RAW_STORE_ROOT_INDEX;
+        assert_eq!(
+            validate_formal_ordinary_invocation_wait_provenance(
+                raw_store_root,
+                caller_identity,
+                route,
+                provider_identity,
+                endpoint,
+                bulk_reply,
+                bulk_context,
+                bulk_audit,
+                bulk_request,
+                bulk_expects_reply,
+                bulk_disposition,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_formal_ordinary_invocation_wait_provenance(
+                block_root,
+                caller_identity,
+                route,
+                provider_identity,
+                endpoint,
+                bulk_reply,
+                bulk_context,
+                bulk_audit,
+                bulk_request,
+                bulk_expects_reply,
+                bulk_disposition,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        let mut bad_bulk_request = bulk_request;
+        bad_bulk_request.inline[1] = 0;
+        assert_eq!(
+            validate_formal_ordinary_invocation_wait_provenance(
+                raw_store_root,
+                caller_identity,
+                route,
+                provider_identity,
+                endpoint,
+                bulk_reply,
+                bulk_context,
+                bulk_audit,
+                bad_bulk_request,
+                bulk_expects_reply,
+                bulk_disposition,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn formal_ordinary_invocation_wait_commit_preserves_wait_core_semantics() {
+        let mut endpoints = SmallEndpoints::new();
+        let mut invocations = SmallInvocations::new();
+        let mut replies = SmallReplies::new();
+        let mut waits = SmallWaits::new();
+        let mut caller_table = SmallTable::new();
+        let mut provider_table = SmallTable::new();
+        let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live_small(&mut life, 30);
+        let provider = start_live_small(&mut life, 31);
+        let caller_thread = life.start_fact(caller).unwrap().thread;
+        let thread = ThreadKey::new(caller_thread.slot, caller_thread.generation).unwrap();
+        waits.bind_thread(thread).unwrap();
+        let (_endpoint, caller_endpoint, _provider_endpoint) = setup_mm_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let spec = MmDeviceLayoutSpec::new(2, 12, true).unwrap().to_word();
+        let started = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            ipc.invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut NoExternalObjects,
+                &MmPolicy,
+                &life,
+                invoke_request(caller, caller_endpoint, 1, spec),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        };
+
+        let waiting = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            commit_formal_ordinary_invocation_wait_with_ipc(
+                &caller_table,
+                &NoExternalObjects,
+                &mut ipc,
+                thread,
+                wait_one_request(started.invocation, 0, Deadline::new(100, 1)),
+                Deadline::new(1, 1),
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let wait = match waiting {
+            FormalOrdinaryWaitCommit::Waiting { wait, .. } => wait,
+            FormalOrdinaryWaitCommit::Immediate(result) => {
+                panic!("pending invocation must not be immediate: {result:?}")
+            }
+        };
+        let invocation = caller_table
+            .resolve(started.invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .unwrap()
+            .object;
+        let reply_binding = InvocationAuthority::new(&mut invocations, &mut waits)
+            .reply_binding(invocation)
+            .unwrap();
+        let wakes = InvocationAuthority::new(&mut invocations, &mut waits)
+            .reply(
+                invocation,
+                reply_binding.authority,
+                Deadline::new(3, 1),
+                0,
+                [0; 2],
+                0,
+            )
+            .unwrap();
+        assert_eq!(wakes.as_slice(), &[wait]);
+        let taken = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits)
+            .take_wait_result(wait)
+            .unwrap();
+        assert_eq!(taken.status, KernelStatus::Success);
+        assert_eq!(taken.readiness_sequence, 1);
+        assert_eq!(taken.readiness, INVOCATION_TERMINAL);
+        assert_eq!(
+            IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits)
+                .take_wait_result(wait),
+            Err(KernelStatus::StaleHandle)
+        );
+
+        let terminal = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            commit_formal_ordinary_invocation_wait_with_ipc(
+                &caller_table,
+                &NoExternalObjects,
+                &mut ipc,
+                thread,
+                wait_one_request(started.invocation, 1, Deadline::new(100, 1)),
+                Deadline::new(4, 1),
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            terminal,
+            FormalOrdinaryWaitCommit::Immediate(TrapResultWords {
+                words: [status, _, sequence, readiness],
+            }) if status == KernelStatus::Success as u64
+                && sequence == 1
+                && readiness == pack_wait_observation(0, INVOCATION_TERMINAL)
+        ));
+
+        let stale_expected = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            commit_formal_ordinary_invocation_wait_with_ipc(
+                &caller_table,
+                &NoExternalObjects,
+                &mut ipc,
+                thread,
+                wait_one_request(started.invocation, 0, Deadline::new(100, 1)),
+                Deadline::new(4, 1),
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            stale_expected,
+            FormalOrdinaryWaitCommit::Immediate(TrapResultWords {
+                words: [status, _, sequence, readiness],
+            }) if status == KernelStatus::Success as u64
+                && sequence == 1
+                && readiness == pack_wait_observation(0, INVOCATION_TERMINAL)
+        ));
+
+        let second = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            ipc.invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut NoExternalObjects,
+                &MmPolicy,
+                &life,
+                invoke_request(caller, caller_endpoint, 2, spec),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        };
+        let timed_out = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            commit_formal_ordinary_invocation_wait_with_ipc(
+                &caller_table,
+                &NoExternalObjects,
+                &mut ipc,
+                thread,
+                wait_one_request(second.invocation, 0, Deadline::new(1, 1)),
+                Deadline::new(1, 1),
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            timed_out,
+            FormalOrdinaryWaitCommit::Immediate(TrapResultWords {
+                words: [status, ..],
+            }) if status == KernelStatus::DeadlineExceeded as u64
+        ));
+        assert_eq!(
+            IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits)
+                .invocation_result(&caller_table, second.invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+
+        let pending_mismatch = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            commit_formal_ordinary_invocation_wait_with_ipc(
+                &caller_table,
+                &NoExternalObjects,
+                &mut ipc,
+                thread,
+                wait_one_request(second.invocation, 1, Deadline::new(100, 1)),
+                Deadline::new(2, 1),
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            pending_mismatch,
+            FormalOrdinaryWaitCommit::Immediate(TrapResultWords {
+                words: [status, _, sequence, readiness],
+            }) if status == KernelStatus::Success as u64 && sequence == 0 && readiness == 0
+        ));
+
+        let no_wait_rights = caller_table
+            .issue(
+                invocation,
+                small_grant(
+                    Rights::NONE,
+                    Deadline::new(100, 1),
+                    RevocationStamp::new(30, 1),
+                ),
+            )
+            .unwrap();
+        assert!(matches!(
+            commit_formal_ordinary_invocation_wait_with_ipc(
+                &caller_table,
+                &NoExternalObjects,
+                &mut IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits),
+                thread,
+                wait_one_request(no_wait_rights, 1, Deadline::new(100, 1)),
+                Deadline::new(4, 1),
+                None,
+                None,
+            ),
+            Err(KernelStatus::OperationDenied)
+        ));
+        let stale = RawHandle::new(
+            started.invocation.decode().unwrap().slot,
+            started.invocation.decode().unwrap().generation + 1,
+            HandleType::Invocation,
+        )
+        .unwrap();
+        assert!(matches!(
+            commit_formal_ordinary_invocation_wait_with_ipc(
+                &caller_table,
+                &NoExternalObjects,
+                &mut IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits),
+                thread,
+                wait_one_request(stale, 0, Deadline::new(100, 1)),
+                Deadline::new(4, 1),
+                None,
+                None,
+            ),
+            Err(KernelStatus::StaleHandle)
+        ));
+        assert!(matches!(
+            commit_formal_ordinary_invocation_wait_with_ipc(
+                &caller_table,
+                &NoExternalObjects,
+                &mut IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits),
+                thread,
+                wait_one_request(caller_endpoint, 0, Deadline::new(100, 1)),
+                Deadline::new(4, 1),
+                None,
+                None,
+            ),
+            Err(KernelStatus::WrongHandleType
+                | KernelStatus::InvalidDescriptor
+                | KernelStatus::OperationDenied)
+        ));
+        let cancelled = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            commit_formal_ordinary_invocation_wait_with_ipc(
+                &caller_table,
+                &NoExternalObjects,
+                &mut ipc,
+                thread,
+                wait_one_request(second.invocation, 0, Deadline::new(100, 1)),
+                Deadline::new(2, 1),
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let wait = match cancelled {
+            FormalOrdinaryWaitCommit::Waiting { wait, .. } => wait,
+            FormalOrdinaryWaitCommit::Immediate(result) => {
+                panic!("third invocation unexpectedly immediate: {result:?}")
+            }
+        };
+        assert_eq!(
+            IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits)
+                .cancel_wait(wait, CancelCause::Cancelled),
+            Ok(true)
+        );
+        assert_eq!(
+            IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits)
+                .invocation_result(&caller_table, second.invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+    }
+
+    type TestOwner = ProductionRuntimeAuthority<TestPublication>;
     #[test]
     fn in_place_owner_initialization_publishes_one_disjoint_graph() {
         let mut storage = Box::<TestOwner>::new_uninit();
@@ -382,5 +11612,1635 @@ mod tests {
         // SAFETY: every field has been initialized exactly once above.
         let owner = unsafe { storage.assume_init() };
         drop(owner);
+    }
+
+    #[test]
+    fn unpublished_rollback_enters_only_through_initialized_aggregate_storage() {
+        let mut storage = Box::<TestOwner>::new_uninit();
+        let owner = storage.as_mut_ptr();
+        // SAFETY: Box provides one aligned uninitialized slot and no projection occurs before the
+        // complete in-place initialization returns.
+        unsafe { TestOwner::init_in_place(owner, TestPublication::new()) };
+
+        let entry: unsafe fn(
+            *mut TestOwner,
+        )
+            -> Result<BootPublishedRollbackOutcome, BootMaterializerError> =
+            TestOwner::progress_production_unpublished_rollback;
+        // SAFETY: initialization is complete and this call is the test's only live aggregate
+        // projection. The boot owner has not published a materializer, so the composite must fail
+        // before attempting to project an uninitialized resident authority.
+        assert_eq!(
+            unsafe { entry(owner) },
+            Err(BootMaterializerError::WrongPhase)
+        );
+
+        // SAFETY: every field has been initialized exactly once above.
+        let owner = unsafe { storage.assume_init() };
+        drop(owner);
+    }
+
+    fn classifier_start(subject: ExecutionSubject, issuer: PermitIssuer) -> StartFact {
+        let process = ObjectRef::new(HandleType::Process, 7, 1).expect("fixture process");
+        StartFact {
+            process,
+            thread: ObjectRef::new(HandleType::Thread, 8, 1).expect("fixture thread"),
+            launch: LaunchOperationId::new(1).expect("fixture launch"),
+            lifecycle_epoch: LifecycleEpoch::new(1).expect("fixture epoch"),
+            initial_grant_digest: InitialGrantDigest::from_bytes([0; 32]),
+            initial_layout_seal_digest: [0; 32],
+            address_space: AddressSpaceId::new(1, 1).expect("fixture address space"),
+            issuer,
+            context: BoundExecutionContext {
+                subject,
+                workspace: WorkspaceGeneration {
+                    workspace: WorkspaceId::new(1).expect("fixture workspace"),
+                    generation: 1,
+                },
+                package_instance: PackageInstanceId::new(1).expect("fixture package"),
+                process,
+            },
+            abi_revision: 1,
+            start_commit_sequence: 1,
+        }
+    }
+
+    fn sealed_boot_root_identity_fixture(
+        generation: BootGenerationId,
+        role: RootRoleId,
+    ) -> (ObjectRef, SealedCaller, ReceivedCallerIdentity) {
+        let process = ObjectRef::new(HandleType::Process, 7, 1).expect("fixture process");
+        let workspace = WorkspaceGeneration {
+            workspace: WorkspaceId::new(1).expect("fixture workspace"),
+            generation: 1,
+        };
+        let sealed = SealedCaller {
+            process,
+            subject: ExecutionSubject::BootRoot { generation, role },
+            workspace,
+            package_instance: PackageInstanceId::new(1).expect("fixture package"),
+            issuer: PermitIssuer::BootServiceSet { generation },
+        };
+        let identity = ReceivedCallerIdentity {
+            process_slot: process.slot,
+            process_generation: process.generation,
+            subject_kind: ReceivedSubjectKind::BootRoot,
+            issuer_kind: ReceivedIssuerKind::BootServiceSet,
+            workspace_generation: workspace.generation,
+            subject_primary: generation.raw(),
+            subject_role: role.raw(),
+            workspace_id: workspace.workspace.raw(),
+            package_instance_id: sealed.package_instance.raw(),
+            issuer_revision: generation.raw(),
+        };
+        (process, sealed, identity)
+    }
+
+    #[test]
+    fn root_classifier_keeps_ordinary_and_exact_bootroot_provenance_separate() {
+        let generation = BootGenerationId::new(7).expect("fixture generation");
+        let ordinary = classifier_start(
+            ExecutionSubject::User(UserId::new(11).expect("fixture user")),
+            PermitIssuer::Assembler {
+                assembly: AssemblyRevision::new(3).expect("fixture assembly"),
+            },
+        );
+        assert_eq!(
+            classify_start_provenance(Some(generation), false, ordinary),
+            Ok(false)
+        );
+        assert_eq!(
+            classify_start_provenance(Some(generation), true, ordinary),
+            Err(KernelStatus::StalePermit)
+        );
+
+        let exact = classifier_start(
+            ExecutionSubject::BootRoot {
+                generation,
+                role: RootRoleId::new(2).expect("fixture role"),
+            },
+            PermitIssuer::BootServiceSet { generation },
+        );
+        assert_eq!(
+            classify_start_provenance(Some(generation), true, exact),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn root_classifier_rejects_issuer_subject_and_generation_drift() {
+        let generation = BootGenerationId::new(7).expect("fixture generation");
+        let role = RootRoleId::new(2).expect("fixture role");
+        let bootroot = |subject_generation, issuer_generation| {
+            classifier_start(
+                ExecutionSubject::BootRoot {
+                    generation: subject_generation,
+                    role,
+                },
+                PermitIssuer::BootServiceSet {
+                    generation: issuer_generation,
+                },
+            )
+        };
+        let stale_generation = BootGenerationId::new(8).expect("fixture stale generation");
+        assert_eq!(
+            classify_start_provenance(
+                Some(generation),
+                true,
+                bootroot(stale_generation, generation)
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            classify_start_provenance(
+                Some(generation),
+                true,
+                bootroot(generation, stale_generation)
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+
+        let wrong_issuer = classifier_start(
+            ExecutionSubject::BootRoot { generation, role },
+            PermitIssuer::Assembler {
+                assembly: AssemblyRevision::new(3).expect("fixture assembly"),
+            },
+        );
+        assert_eq!(
+            classify_start_provenance(Some(generation), true, wrong_issuer),
+            Err(KernelStatus::OperationDenied)
+        );
+
+        let wrong_subject = classifier_start(
+            ExecutionSubject::User(UserId::new(11).expect("fixture user")),
+            PermitIssuer::BootServiceSet { generation },
+        );
+        assert_eq!(
+            classify_start_provenance(Some(generation), true, wrong_subject),
+            Err(KernelStatus::OperationDenied)
+        );
+    }
+
+    #[test]
+    fn formal_mm_deadline_admission_closes_pm_wake_race_before_registration() {
+        let now = Deadline::new(10, 7);
+        assert_eq!(
+            validate_formal_mm_wait_deadline(Some(Deadline::new(30, 7)), now, Deadline::new(20, 7)),
+            Ok(())
+        );
+        assert_eq!(
+            validate_formal_mm_wait_deadline(Some(Deadline::new(20, 7)), now, Deadline::new(20, 7)),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            validate_formal_mm_wait_deadline(None, now, Deadline::new(20, 7)),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            validate_formal_mm_wait_deadline(Some(Deadline::new(30, 7)), now, Deadline::new(9, 7)),
+            Ok(())
+        );
+        assert_eq!(
+            validate_formal_mm_wait_deadline(Some(Deadline::new(30, 8)), now, Deadline::new(20, 7)),
+            Err(KernelStatus::ClockEpochMismatch)
+        );
+    }
+
+    #[test]
+    fn formal_received_boot_root_identity_rejects_role_drift() {
+        let generation = BootGenerationId::new(7).expect("fixture generation");
+        let role = RootRoleId::new(2).expect("fixture role");
+        let (process, sealed, identity) = sealed_boot_root_identity_fixture(generation, role);
+        assert_eq!(
+            validate_formal_received_boot_root_identity(
+                identity,
+                process,
+                sealed,
+                generation,
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+            ),
+            Ok(())
+        );
+        let drifted = ReceivedCallerIdentity {
+            subject_role: RootRoleId::new(3).expect("fixture drifted role").raw(),
+            ..identity
+        };
+        assert_eq!(
+            validate_formal_received_boot_root_identity(
+                drifted,
+                process,
+                sealed,
+                generation,
+                shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn formal_mm_reply_decode_keeps_transport_and_provider_status_separate() {
+        let reservation =
+            shared::kernel_abi::VirtualLayoutReservationId::new(2, 3).expect("reservation");
+        let reserved = shared::kernel_abi::InvocationResultEnvelope {
+            transport_status: KernelStatus::Success,
+            provider_status: shared::memory_service::MmSystemMemoryProviderStatus::Success as u32,
+            delivery_status: KernelStatus::Success,
+            result_attachment_count: 0,
+            delivered_attachment_count: 0,
+            inline_words: [reservation.raw(), 0x4000],
+            attachments: [RawHandle::INVALID; shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize],
+        };
+        assert_eq!(
+            shared::memory_service::MmSystemMemoryReply::decode(
+                MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+                reserved,
+            ),
+            Ok(shared::memory_service::MmSystemMemoryReply::Reserved {
+                reservation,
+                gva: 0x4000,
+            })
+        );
+
+        let pending = shared::kernel_abi::InvocationResultEnvelope {
+            provider_status: shared::memory_service::MmSystemMemoryProviderStatus::Pending as u32,
+            inline_words: [0, 0],
+            ..reserved
+        };
+        assert_eq!(
+            shared::memory_service::MmSystemMemoryReply::decode(
+                MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+                pending,
+            ),
+            Ok(shared::memory_service::MmSystemMemoryReply::Failed(
+                shared::memory_service::MmSystemMemoryProviderStatus::Pending,
+            ))
+        );
+    }
+
+    #[test]
+    fn formal_mm_op1_core_fixture_closes_start_receive_reply_wait_take_and_close() {
+        let mut endpoints = SmallEndpoints::new();
+        let mut invocations = SmallInvocations::new();
+        let mut replies = SmallReplies::new();
+        let mut waits = SmallWaits::new();
+        let mut caller_table = SmallTable::new();
+        let mut provider_table = SmallTable::new();
+        let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live_small(&mut life, 30);
+        let provider = start_live_small(&mut life, 31);
+        let caller_thread = life.start_fact(caller).unwrap().thread;
+        let thread = ThreadKey::new(caller_thread.slot, caller_thread.generation).unwrap();
+        waits.bind_thread(thread).unwrap();
+        let (_endpoint, caller_endpoint, provider_endpoint) = setup_mm_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let spec = MmDeviceLayoutSpec::new(2, 12, true).unwrap().to_word();
+        let started = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            ipc.invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut NoExternalObjects,
+                &MmPolicy,
+                &life,
+                invoke_request(caller, caller_endpoint, 1, spec),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        };
+
+        let (reply, received_call) = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let prepared = ipc
+                .prepare_bounded_receive::<_, 12, 4, 5>(
+                    &provider_table,
+                    &NoExternalObjects,
+                    provider_endpoint,
+                    provider,
+                    Deadline::new(2, 1),
+                    RevocationStamp::new(40, 1),
+                )
+                .unwrap();
+            let envelope = shared::kernel_abi::ReceivedInvocationEnvelope::decode(
+                prepared.encoded_envelope().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                envelope.operation,
+                MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
+            );
+            assert_eq!(envelope.attachment_count, 0);
+            match ipc.commit_bounded_receive(&mut provider_table, &NoExternalObjects, prepared) {
+                crate::ipc_core::ReceiveResult::Delivered { reply, call, .. } => (reply, call),
+                other => panic!("canonical op1 must be delivered: {other:?}"),
+            }
+        };
+        assert_eq!(received_call, started.call);
+
+        let reservation =
+            shared::kernel_abi::VirtualLayoutReservationId::new(2, 3).expect("reservation");
+        {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let mut prepared = ipc
+                .prepare_reply_attempt(
+                    &mut provider_table,
+                    &mut caller_table,
+                    &mut NoExternalObjects,
+                    reply,
+                    crate::ipc_core::ReplyRequest {
+                        provider,
+                        now: Deadline::new(3, 1),
+                        provider_status:
+                            shared::memory_service::MmSystemMemoryProviderStatus::Success as u32,
+                        inline: [reservation.raw(), 0x4000],
+                        descriptor: RawHandle::INVALID,
+                        attachment_count: 0,
+                    },
+                )
+                .unwrap();
+            ipc.commit_reply_preterminal(
+                &mut provider_table,
+                &mut caller_table,
+                &mut NoExternalObjects,
+                &mut prepared,
+            );
+            let commit = ipc.commit_reply_terminal(
+                &mut provider_table,
+                &mut caller_table,
+                &mut NoExternalObjects,
+                prepared,
+            );
+            assert_eq!(commit.invocation_status, KernelStatus::Success);
+        }
+
+        let terminal = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            commit_formal_ordinary_invocation_wait_with_ipc(
+                &caller_table,
+                &NoExternalObjects,
+                &mut ipc,
+                thread,
+                wait_one_request(started.invocation, 0, Deadline::new(100, 1)),
+                Deadline::new(4, 1),
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            terminal,
+            FormalOrdinaryWaitCommit::Immediate(TrapResultWords {
+                words: [status, _, 1, readiness],
+            }) if status == KernelStatus::Success as u64
+                && readiness == pack_wait_observation(0, INVOCATION_TERMINAL)
+        ));
+
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let prepared = ipc
+            .prepare_take_result_delivery(
+                &caller_table,
+                &mut NoExternalObjects,
+                started.invocation,
+                Deadline::new(4, 1),
+            )
+            .unwrap();
+        let (encoded, encoded_len) =
+            ipc.commit_take_result_delivery(&mut caller_table, &mut NoExternalObjects, prepared);
+        let envelope =
+            shared::kernel_abi::InvocationResultEnvelope::decode(&encoded[..encoded_len]).unwrap();
+        assert_eq!(envelope.result_attachment_count, 0);
+        assert_eq!(envelope.delivered_attachment_count, 0);
+        assert_eq!(
+            shared::memory_service::MmSystemMemoryReply::decode(
+                MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT,
+                envelope,
+            ),
+            Ok(shared::memory_service::MmSystemMemoryReply::Reserved {
+                reservation,
+                gva: 0x4000,
+            })
+        );
+        let close = ipc
+            .prepare_invocation_close(&caller_table, started.invocation)
+            .unwrap();
+        ipc.commit_invocation_close(&mut caller_table, &mut NoExternalObjects, close);
+        assert!(matches!(
+            caller_table.resolve(started.invocation, HandleType::Invocation, Rights::NONE),
+            Err(KernelStatus::StaleHandle)
+        ));
+    }
+
+    #[test]
+    fn formal_mm_op4_reply_take_result_delegates_one_buffer_and_preserves_mm_source() {
+        let mut endpoints = SmallEndpoints::new();
+        let mut invocations = SmallInvocations::new();
+        let mut replies = SmallReplies::new();
+        let mut waits = SmallWaits::new();
+        let mut caller_table = SmallTable::new();
+        let mut provider_table = SmallTable::new();
+        let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live_small(&mut life, 30);
+        let provider = start_live_small(&mut life, 31);
+        let (_endpoint, caller_endpoint, provider_endpoint) = setup_mm_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let source_buffer = object(HandleType::Buffer, 87);
+        let descriptor_buffer = object(HandleType::Buffer, 88);
+        let source_handle = provider_table
+            .issue(
+                source_buffer,
+                small_grant(
+                    BUFFER_READ_WRITE,
+                    Deadline::new(200, 1),
+                    RevocationStamp::new(50, 1),
+                ),
+            )
+            .unwrap();
+        let descriptor = provider_table
+            .issue(
+                descriptor_buffer,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(200, 1), 0, 0),
+                    RevocationStamp::new(50, 1),
+                ),
+            )
+            .unwrap();
+        let mut objects = ReplyBulkObjects::new(
+            descriptor_buffer,
+            source_buffer,
+            exact_delegate_attachment(source_handle),
+        );
+        let request = acquire_bulk_buffer_window_request(
+            2,
+            shared::kernel_abi::BulkBufferProfileKey::new(17)
+                .unwrap()
+                .raw(),
+        );
+        let started = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            ipc.invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &MmPolicy,
+                &life,
+                invoke_request_with_operation(caller, caller_endpoint, request, 2),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        };
+        let reply = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let prepared = ipc
+                .prepare_bounded_receive::<_, 12, 4, 5>(
+                    &provider_table,
+                    &objects,
+                    provider_endpoint,
+                    provider,
+                    Deadline::new(2, 1),
+                    RevocationStamp::new(40, 2),
+                )
+                .unwrap();
+            let envelope = shared::kernel_abi::ReceivedInvocationEnvelope::decode(
+                prepared.encoded_envelope().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                envelope.operation,
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+            );
+            assert_eq!(envelope.attachment_count, 0);
+            match ipc.commit_bounded_receive(&mut provider_table, &objects, prepared) {
+                crate::ipc_core::ReceiveResult::Delivered { reply, .. } => reply,
+                other => panic!("canonical op4 must be delivered: {other:?}"),
+            }
+        };
+
+        let source_before = *provider_table
+            .resolve(source_handle, HandleType::Buffer, BUFFER_READ_WRITE)
+            .unwrap();
+        {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let mut prepared = ipc
+                .prepare_reply_attempt(
+                    &mut provider_table,
+                    &mut caller_table,
+                    &mut objects,
+                    reply,
+                    crate::ipc_core::ReplyRequest {
+                        provider,
+                        now: Deadline::new(3, 1),
+                        provider_status:
+                            shared::memory_service::MmSystemMemoryProviderStatus::Success as u32,
+                        inline: [0x8000, 0x4000],
+                        descriptor,
+                        attachment_count: 1,
+                    },
+                )
+                .unwrap();
+            ipc.commit_reply_preterminal(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                &mut prepared,
+            );
+            let commit = ipc.commit_reply_terminal(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                prepared,
+            );
+            assert_eq!(commit.invocation_status, KernelStatus::Success);
+        }
+
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let prepared = ipc
+            .prepare_take_result_delivery(
+                &caller_table,
+                &mut objects,
+                started.invocation,
+                Deadline::new(4, 1),
+            )
+            .unwrap();
+        let preview =
+            shared::kernel_abi::InvocationResultEnvelope::decode(prepared.encoded()).unwrap();
+        assert_eq!(preview.result_attachment_count, 1);
+        assert_eq!(preview.delivered_attachment_count, 1);
+        let (encoded, encoded_len) =
+            ipc.commit_take_result_delivery(&mut caller_table, &mut objects, prepared);
+        let envelope =
+            shared::kernel_abi::InvocationResultEnvelope::decode(&encoded[..encoded_len]).unwrap();
+        let child = envelope.attachments[0];
+        assert_eq!(
+            shared::memory_service::MmSystemMemoryReply::decode(
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW,
+                envelope,
+            ),
+            Ok(
+                shared::memory_service::MmSystemMemoryReply::BulkBufferWindow {
+                    buffer: child,
+                    gva: 0x8000,
+                    length: 0x4000,
+                }
+            )
+        );
+        let child_capability = *caller_table
+            .resolve(child, HandleType::Buffer, BUFFER_READ_WRITE)
+            .unwrap();
+        assert_eq!(child_capability.object, source_buffer);
+        assert_eq!(
+            child_capability.grant.bounds.rights,
+            source_before.grant.bounds.rights
+        );
+        assert_eq!(
+            child_capability.grant.bounds.deadline,
+            source_before.grant.bounds.deadline
+        );
+        assert_eq!(
+            child_capability.grant.bounds.operation_budget_ceiling,
+            source_before.grant.bounds.operation_budget_ceiling
+        );
+        assert_eq!(child_capability.grant.bounds.delegation_depth, 0);
+        assert_eq!(
+            *provider_table
+                .resolve(source_handle, HandleType::Buffer, BUFFER_READ_WRITE)
+                .unwrap(),
+            source_before
+        );
+    }
+
+    #[test]
+    fn formal_mm_op3_reply_take_result_delegates_exact_dma_window_and_preserves_mm_source() {
+        let mut endpoints = SmallEndpoints::new();
+        let mut invocations = SmallInvocations::new();
+        let mut replies = SmallReplies::new();
+        let mut waits = SmallWaits::new();
+        let mut caller_table = SmallTable::new();
+        let mut provider_table = SmallTable::new();
+        let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live_small(&mut life, 30);
+        let provider = start_live_small(&mut life, 31);
+        let (_endpoint, caller_endpoint, provider_endpoint) = setup_mm_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let source_buffer = object(HandleType::Buffer, 91);
+        let descriptor_buffer = object(HandleType::Buffer, 92);
+        let source_handle = provider_table
+            .issue(
+                source_buffer,
+                small_grant(
+                    BUFFER_BIND_DMA,
+                    Deadline::new(200, 1),
+                    RevocationStamp::new(50, 1),
+                ),
+            )
+            .unwrap();
+        let descriptor = provider_table
+            .issue(
+                descriptor_buffer,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(200, 1), 0, 0),
+                    RevocationStamp::new(50, 1),
+                ),
+            )
+            .unwrap();
+        let mut objects = ReplyBulkObjects::new(
+            descriptor_buffer,
+            source_buffer,
+            exact_delegate_attachment(source_handle),
+        );
+        let request = acquire_pinned_dma_window_request(
+            2,
+            shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY.raw(),
+        );
+        let started = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            ipc.invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &MmPolicy,
+                &life,
+                invoke_request_with_operation(caller, caller_endpoint, request, 2),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        };
+        let reply = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let prepared = ipc
+                .prepare_bounded_receive::<_, 12, 4, 5>(
+                    &provider_table,
+                    &objects,
+                    provider_endpoint,
+                    provider,
+                    Deadline::new(2, 1),
+                    RevocationStamp::new(40, 3),
+                )
+                .unwrap();
+            let envelope = shared::kernel_abi::ReceivedInvocationEnvelope::decode(
+                prepared.encoded_envelope().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                envelope.operation,
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
+            );
+            match ipc.commit_bounded_receive(&mut provider_table, &objects, prepared) {
+                crate::ipc_core::ReceiveResult::Delivered { reply, .. } => reply,
+                other => panic!("canonical op3 must be delivered: {other:?}"),
+            }
+        };
+        let source_before = *provider_table
+            .resolve(source_handle, HandleType::Buffer, BUFFER_BIND_DMA)
+            .unwrap();
+        validate_formal_mm_exact_result_descriptor(
+            &provider_table,
+            &objects,
+            descriptor,
+            source_handle,
+            source_buffer,
+            Deadline::new(3, 1),
+        )
+        .unwrap();
+        {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let mut scoped = FormalMmReplyExactResultObjects {
+                inner: &mut objects,
+                exact_source: source_buffer,
+            };
+            let mut prepared = ipc
+                .prepare_reply_attempt(
+                    &mut provider_table,
+                    &mut caller_table,
+                    &mut scoped,
+                    reply,
+                    crate::ipc_core::ReplyRequest {
+                        provider,
+                        now: Deadline::new(3, 1),
+                        provider_status:
+                            shared::memory_service::MmSystemMemoryProviderStatus::Success as u32,
+                        inline: [0xa000, 0x2000],
+                        descriptor,
+                        attachment_count: 1,
+                    },
+                )
+                .unwrap();
+            ipc.commit_reply_preterminal(
+                &mut provider_table,
+                &mut caller_table,
+                &mut scoped,
+                &mut prepared,
+            );
+            let commit = ipc.commit_reply_terminal(
+                &mut provider_table,
+                &mut caller_table,
+                &mut scoped,
+                prepared,
+            );
+            assert_eq!(commit.invocation_status, KernelStatus::Success);
+        }
+
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let prepared = ipc
+            .prepare_take_result_delivery(
+                &caller_table,
+                &mut objects,
+                started.invocation,
+                Deadline::new(4, 1),
+            )
+            .unwrap();
+        let preview =
+            shared::kernel_abi::InvocationResultEnvelope::decode(prepared.encoded()).unwrap();
+        assert_eq!(preview.result_attachment_count, 1);
+        assert_eq!(preview.delivered_attachment_count, 1);
+        let preview_handle = preview.attachments[0];
+        let (encoded, encoded_len) =
+            ipc.commit_take_result_delivery(&mut caller_table, &mut objects, prepared);
+        let envelope =
+            shared::kernel_abi::InvocationResultEnvelope::decode(&encoded[..encoded_len]).unwrap();
+        assert_eq!(envelope.attachments[0], preview_handle);
+        assert_eq!(
+            shared::memory_service::MmSystemMemoryReply::decode(
+                MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+                envelope,
+            ),
+            Ok(
+                shared::memory_service::MmSystemMemoryReply::PinnedDmaWindow {
+                    buffer: preview_handle,
+                    gva: 0xa000,
+                    length: 0x2000,
+                }
+            )
+        );
+        let child_capability = *caller_table
+            .resolve(preview_handle, HandleType::Buffer, BUFFER_BIND_DMA)
+            .unwrap();
+        assert_eq!(child_capability.object, source_buffer);
+        assert_eq!(child_capability.grant.bounds.rights, BUFFER_BIND_DMA);
+        assert_eq!(child_capability.grant.bounds.delegation_depth, 0);
+        assert_eq!(
+            *provider_table
+                .resolve(source_handle, HandleType::Buffer, BUFFER_BIND_DMA)
+                .unwrap(),
+            source_before
+        );
+    }
+
+    #[test]
+    fn formal_active_mm_bulk_result_descriptor_rejects_non_exact_delegate_and_requested_drift() {
+        let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
+        let owner = start_live_small(&mut life, 30);
+        let provider = start_live_small(&mut life, 31);
+        let source_buffer = object(HandleType::Buffer, 87);
+        let descriptor_buffer = object(HandleType::Buffer, 88);
+        let mut table = SmallTable::new();
+        let source_handle = table
+            .issue(
+                source_buffer,
+                small_grant(
+                    BUFFER_READ_WRITE,
+                    Deadline::new(200, 1),
+                    RevocationStamp::new(50, 1),
+                ),
+            )
+            .unwrap();
+        let source_capability = *table
+            .resolve(source_handle, HandleType::Buffer, BUFFER_READ_WRITE)
+            .unwrap();
+        let proof = FormalMmBulkResultProof {
+            source_handle,
+            source_object: source_buffer,
+            source_capability,
+            binding: dummy_bulk_binding(owner, provider),
+        };
+        for mode in [
+            TransferMode::Move,
+            TransferMode::Borrow,
+            TransferMode::Delegate,
+        ] {
+            let mut bad = exact_delegate_attachment(source_handle);
+            bad.transfer_mode = mode as u8;
+            let objects = ReplyBulkObjects::new(descriptor_buffer, source_buffer, bad);
+            let descriptor = table
+                .issue(
+                    descriptor_buffer,
+                    GrantCeiling::new(
+                        GrantBounds::new(BUFFER_READ, Deadline::new(200, 1), 0, 0),
+                        RevocationStamp::new(50, 1),
+                    ),
+                )
+                .unwrap();
+            assert_eq!(
+                validate_formal_mm_exact_result_descriptor(
+                    &table,
+                    &objects,
+                    descriptor,
+                    proof.source_handle,
+                    proof.source_object,
+                    Deadline::new(3, 1),
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+
+        let mut bad = exact_delegate_attachment(source_handle);
+        bad.rights = BUFFER_READ.bits();
+        let objects = ReplyBulkObjects::new(descriptor_buffer, source_buffer, bad);
+        let descriptor = table
+            .issue(
+                descriptor_buffer,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(200, 1), 0, 0),
+                    RevocationStamp::new(50, 1),
+                ),
+            )
+            .unwrap();
+        assert_eq!(
+            validate_formal_mm_exact_result_descriptor(
+                &table,
+                &objects,
+                descriptor,
+                proof.source_handle,
+                proof.source_object,
+                Deadline::new(3, 1),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    #[test]
+    fn formal_active_mm_bulk_result_descriptor_rejects_source_self_descriptor() {
+        let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
+        let owner = start_live_small(&mut life, 30);
+        let provider = start_live_small(&mut life, 31);
+        let source_buffer = object(HandleType::Buffer, 87);
+        let mut table = SmallTable::new();
+        let source_handle = table
+            .issue(
+                source_buffer,
+                small_grant(
+                    BUFFER_READ_WRITE,
+                    Deadline::new(200, 1),
+                    RevocationStamp::new(50, 1),
+                ),
+            )
+            .unwrap();
+        let source_capability = *table
+            .resolve(source_handle, HandleType::Buffer, BUFFER_READ_WRITE)
+            .unwrap();
+        let proof = FormalMmBulkResultProof {
+            source_handle,
+            source_object: source_buffer,
+            source_capability,
+            binding: dummy_bulk_binding(owner, provider),
+        };
+        let objects = ReplyBulkObjects::new(
+            source_buffer,
+            source_buffer,
+            exact_delegate_attachment(source_handle),
+        );
+        assert_eq!(
+            validate_formal_mm_exact_result_descriptor(
+                &table,
+                &objects,
+                source_handle,
+                proof.source_handle,
+                proof.source_object,
+                Deadline::new(3, 1),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    #[test]
+    fn formal_active_mm_bulk_result_descriptor_rejects_other_bulk_buffer_descriptor() {
+        let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
+        let owner = start_live_small(&mut life, 30);
+        let provider = start_live_small(&mut life, 31);
+        let source_buffer = object(HandleType::Buffer, 87);
+        let descriptor_buffer = object(HandleType::Buffer, 88);
+        let mut table = SmallTable::new();
+        let source_handle = table
+            .issue(
+                source_buffer,
+                small_grant(
+                    BUFFER_READ_WRITE,
+                    Deadline::new(200, 1),
+                    RevocationStamp::new(50, 1),
+                ),
+            )
+            .unwrap();
+        let descriptor_handle = table
+            .issue(
+                descriptor_buffer,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(200, 1), 0, 0),
+                    RevocationStamp::new(50, 1),
+                ),
+            )
+            .unwrap();
+        let source_capability = *table
+            .resolve(source_handle, HandleType::Buffer, BUFFER_READ_WRITE)
+            .unwrap();
+        let proof = FormalMmBulkResultProof {
+            source_handle,
+            source_object: source_buffer,
+            source_capability,
+            binding: dummy_bulk_binding(owner, provider),
+        };
+        let objects = ReplyBulkObjects::new_with_descriptor_bulk(
+            descriptor_buffer,
+            source_buffer,
+            true,
+            exact_delegate_attachment(source_handle),
+        );
+        assert_eq!(
+            validate_formal_mm_exact_result_descriptor(
+                &table,
+                &objects,
+                descriptor_handle,
+                proof.source_handle,
+                proof.source_object,
+                Deadline::new(3, 1),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    #[test]
+    fn formal_ordinary_take_result_uses_delivery_prepare_and_commit_seams() {
+        let source = include_str!("production_runtime.rs");
+        let preflight = {
+            let start = source
+                .find("pub(crate) unsafe fn preflight_formal_ordinary_invocation_take_result")
+                .unwrap();
+            let end = source[start..]
+                .find("pub(crate) unsafe fn abort_formal_ordinary_invocation_take_result")
+                .map(|offset| start + offset)
+                .unwrap();
+            &source[start..end]
+        };
+        assert!(preflight.contains("prepare_take_result_delivery("));
+        let revalidate = {
+            let start = source
+                .find("pub(crate) unsafe fn revalidate_formal_ordinary_invocation_take_result")
+                .unwrap();
+            let end = source[start..]
+                .find("pub(crate) unsafe fn commit_formal_ordinary_invocation_take_result")
+                .map(|offset| start + offset)
+                .unwrap();
+            &source[start..end]
+        };
+        assert!(revalidate.contains("prepare_take_result_delivery("));
+        let commit = {
+            let start = source
+                .find("pub(crate) unsafe fn commit_formal_ordinary_invocation_take_result")
+                .unwrap();
+            let end = source[start..]
+                .find("pub(crate) unsafe fn preflight_formal_ordinary_invocation_close")
+                .map(|offset| start + offset)
+                .unwrap();
+            &source[start..end]
+        };
+        assert!(commit.contains("commit_take_result_delivery("));
+        assert!(!commit.contains("commit_take_result(table,"));
+    }
+
+    #[test]
+    fn formal_active_mm_reply_revalidate_uses_snapshot_revalidate_without_reprepare() {
+        let source = include_str!("production_runtime.rs");
+        let start = source
+            .find("pub(crate) unsafe fn revalidate_formal_active_mm_reply")
+            .unwrap();
+        let end = source[start..]
+            .find("pub(crate) unsafe fn commit_formal_active_mm_reply")
+            .map(|offset| start + offset)
+            .unwrap();
+        let route = &source[start..end];
+        assert!(route.contains("validate_formal_mm_bulk_result_proof("));
+        assert!(route.contains("ipc.revalidate_reply_attempt("));
+        assert!(!route.contains("prepare_reply_attempt("));
+    }
+
+    #[test]
+    fn formal_active_mm_reply_revalidate_uses_pre_ready_outer_facts_for_delegated_results() {
+        let source = include_str!("production_runtime.rs");
+        let start = source
+            .find("pub(crate) unsafe fn revalidate_formal_active_mm_reply")
+            .unwrap();
+        let end = source[start..]
+            .find("pub(crate) unsafe fn commit_formal_active_mm_reply")
+            .map(|offset| start + offset)
+            .unwrap();
+        let route = &source[start..end];
+        assert!(route.contains("prepared.operation,"));
+        assert!(route.contains("MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW"));
+        assert!(route.contains("prepared.delegated_result"));
+        assert!(route.contains("ledger.active_pre_ready_root_runtime_facts(caller_start)?"));
+        assert!(route.contains("ledger.active_started_root_runtime_facts(caller_start)?"));
+    }
+
+    #[test]
+    fn formal_active_mm_bulk_result_proof_keeps_live_root_profile_route_and_binding_checks() {
+        let source = include_str!("production_runtime.rs");
+        let start = source
+            .find("fn validate_formal_mm_bulk_result_proof")
+            .unwrap();
+        let end = source[start..]
+            .find("fn validate_formal_mm_pinned_dma_result_proof")
+            .map(|offset| start + offset)
+            .unwrap();
+        let proof = &source[start..end];
+
+        assert!(proof.contains("formal_ordinary_root_allows_memory_operation("));
+        assert!(proof.contains("active_pre_ready_root_runtime_facts(caller_start)"));
+        assert!(proof.contains(".bulk_profile_binding(active, caller_root_index, profile_key)"));
+        assert!(proof.contains(".route(endpoint_capability.object)?"));
+        assert!(proof.contains("let (provider_blueprint, provider_receipt) ="));
+        assert!(proof.contains(
+            ".derive_bulk_provider_mapping_for_binding(\n            &runtime.lifecycle,\n            caller_blueprint,\n            owner_mapping,\n            sealed,\n            provider_blueprint,\n            provider_start,\n            downstream_route,\n            found_binding.provider_reservation(),\n            found_binding.provider_mapping().base,\n            mode,"
+        ));
+        assert!(!proof.contains("runtime.lifecycle.derive_bulk_provider_mapping("));
+        assert!(
+            proof.contains("let expected = crate::buffer::BulkBufferBinding::from_mm_authority(")
+        );
+        assert!(proof.contains("if expected != found_binding {"));
+    }
+
+    #[test]
+    fn formal_active_mm_pinned_result_proof_rebinds_live_dma_authorities() {
+        let source = include_str!("production_runtime.rs");
+        let start = source
+            .find("fn validate_formal_mm_pinned_dma_result_proof")
+            .unwrap();
+        let end = source[start..]
+            .find("fn validate_formal_mm_exact_result_descriptor")
+            .map(|offset| start + offset)
+            .unwrap();
+        let proof = &source[start..end];
+
+        assert!(proof.contains("active_pre_ready_root_runtime_facts(caller_start)"));
+        assert!(proof.contains(".dma_profile_binding(active, caller_root_index, profile_key)"));
+        assert!(proof.contains("canonical_device_handle"));
+        assert!(proof.contains(".resolve_boot_owned_window("));
+        assert!(proof.contains("MmDmaPinPlan::from_system_mm("));
+        assert!(proof.contains(".existing_dma_window(plan, &resolved_pages[..page_count])?"));
+        assert!(proof.contains("runtime.objects.dma_window_receipt(buffer)? != receipt"));
+        assert!(proof.contains(".unique_occupied_handle_for_object(buffer)?"));
+        assert!(proof.contains("source_capability.grant.bounds.rights != BUFFER_BIND_DMA"));
+    }
+
+    #[test]
+    fn layout_memory_control_composite_uses_exact_table_and_never_reaches_proc_legacy_route() {
+        let source = include_str!("production_runtime.rs");
+        let start = source
+            .find("pub(crate) unsafe fn dispatch_layout_memory_control(")
+            .expect("production runtime must expose the layout-only MemoryControl composite");
+        let end = source[start..]
+            .find("pub unsafe fn dispatch_bulk_memory_control(")
+            .map(|offset| start + offset)
+            .expect("layout composite must precede the existing op6 composite");
+        let route = &source[start..end];
+        let guard = route
+            .find("if !matches!(")
+            .expect("layout composite must reject unsupported ops before any field projection");
+        let first_projection = route
+            .find("let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };")
+            .expect("layout composite must project runtime fields explicitly");
+        assert!(route.contains("caller_table: &HandleTable<MAX_HANDLES_PER_PROCESS>"));
+        assert!(route.contains("MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT"));
+        assert!(route.contains("MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT"));
+        assert!(route.contains("KernelStatus::UnsupportedOperation as u64"));
+        assert!(route.contains(
+            "let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };"
+        ));
+        assert!(route
+            .contains("let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };"));
+        assert!(route
+            .contains("let control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };"));
+        assert!(
+            route.contains("let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };")
+        );
+        assert!(route.contains("control.dispatch_device_layout("));
+        assert!(!route.contains("crate::proc::dispatch_current_memory_control("));
+        assert!(!route.contains("production_runtime_authority_ptr("));
+        assert!(guard < first_projection);
+    }
+
+    #[test]
+    fn layout_memory_control_composite_rejects_cancel_and_ack_without_mutating_owner_state() {
+        let mut storage = Box::<TestOwner>::new_uninit();
+        let owner = storage.as_mut_ptr();
+        unsafe { TestOwner::init_in_place(owner, TestPublication::new()) };
+
+        let boot_phase_before = unsafe { (&*TestOwner::boot_generation_ptr(owner)).phase() };
+        let memory_phase_before = unsafe { (&*TestOwner::memory_control_ptr(owner)).phase() };
+        let device_vacant_before =
+            unsafe { (&*TestOwner::device_generation_ptr(owner)).is_vacant() };
+        let table = HandleTable::<MAX_HANDLES_PER_PROCESS>::new();
+        let current_start = classifier_start(
+            ExecutionSubject::User(UserId::new(11).unwrap()),
+            PermitIssuer::Assembler {
+                assembly: AssemblyRevision::new(3).unwrap(),
+            },
+        );
+        for operation in [
+            shared::kernel_abi::MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT,
+            shared::kernel_abi::MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
+        ] {
+            let request = CapInvokeRequest {
+                target: shared::system_boot::mm_memory_control_handle(),
+                control: shared::kernel_abi::CapInvokeControl::new(
+                    operation,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(100, 3),
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            };
+            let result = unsafe {
+                TestOwner::dispatch_layout_memory_control(
+                    owner,
+                    current_start,
+                    &table,
+                    request,
+                    Deadline::new(50, 3),
+                )
+            };
+            assert_eq!(
+                result.words,
+                [KernelStatus::UnsupportedOperation as u64, 0, 0, 0]
+            );
+            assert_eq!(
+                unsafe { (&*TestOwner::boot_generation_ptr(owner)).phase() },
+                boot_phase_before
+            );
+            assert_eq!(
+                unsafe { (&*TestOwner::memory_control_ptr(owner)).phase() },
+                memory_phase_before
+            );
+            assert_eq!(
+                unsafe { (&*TestOwner::device_generation_ptr(owner)).is_vacant() },
+                device_vacant_before
+            );
+        }
+
+        let owner = unsafe { storage.assume_init() };
+        drop(owner);
+    }
+
+    #[test]
+    fn active_wait_keeps_observed_sequence_and_only_pre_ready_is_zero_based() {
+        let source = include_str!("production_runtime.rs");
+        let active_mm = source
+            .find("pub(crate) unsafe fn preflight_formal_active_mm_wait")
+            .unwrap();
+        let active_pm = source
+            .find("pub(crate) unsafe fn preflight_formal_active_pm_wait")
+            .unwrap();
+        let active_end = source
+            .find("pub(crate) unsafe fn commit_formal_mm_wait")
+            .unwrap();
+        let active = &source[active_mm..active_end];
+        assert!(!active.contains("expected != 0"));
+        assert!(!active.contains("readiness & interests"));
+        let pm = &source[active_pm..];
+        assert!(!pm[..pm
+            .find("pub(crate) unsafe fn commit_formal_block_wait")
+            .unwrap()]
+            .contains("expected != 0"));
+        let pre_ready = &source[source
+            .find("pub(crate) unsafe fn preflight_formal_mm_wait")
+            .unwrap()..active_mm];
+        assert!(pre_ready.contains("expected != 0"));
+    }
+
+    #[test]
+    fn formal_active_started_root_classifier_keeps_pm_exclusion_outside_shared_validator() {
+        let initial_handle_table = HandleTable::<MAX_HANDLES_PER_PROCESS>::new().snapshot_id();
+        let pm_start = classifier_start(
+            ExecutionSubject::BootRoot {
+                generation: BootGenerationId::new(9).unwrap(),
+                role: RootRoleId::new(
+                    shared::system_boot::C3_ROOT_ROLE_IDS
+                        [shared::system_boot::C3_PM_ROOT_INDEX as usize],
+                )
+                .unwrap(),
+            },
+            PermitIssuer::BootServiceSet {
+                generation: BootGenerationId::new(9).unwrap(),
+            },
+        );
+        let pm = BootRootMaterializationReceipt::from_materializer(
+            BootGenerationId::new(9).unwrap(),
+            [1; 32],
+            1,
+            shared::system_boot::C3_PM_ROOT_INDEX,
+            RootRoleId::new(
+                shared::system_boot::C3_ROOT_ROLE_IDS
+                    [shared::system_boot::C3_PM_ROOT_INDEX as usize],
+            )
+            .unwrap(),
+            [2; 32],
+            pm_start.process,
+            pm_start.thread,
+            pm_start.address_space,
+            object(HandleType::LaunchAuthority, 4),
+            pm_start.launch,
+            object(HandleType::StartPermit, 5),
+            pm_start.context,
+            pm_start.lifecycle_epoch,
+            [3; 32],
+            initial_handle_table,
+            1,
+            0,
+            [4; 32],
+        )
+        .unwrap();
+        let mm_start = classifier_start(
+            ExecutionSubject::BootRoot {
+                generation: BootGenerationId::new(9).unwrap(),
+                role: RootRoleId::new(
+                    shared::system_boot::C3_ROOT_ROLE_IDS
+                        [shared::system_boot::C3_MM_ROOT_INDEX as usize],
+                )
+                .unwrap(),
+            },
+            PermitIssuer::BootServiceSet {
+                generation: BootGenerationId::new(9).unwrap(),
+            },
+        );
+        let mm = BootRootMaterializationReceipt::from_materializer(
+            BootGenerationId::new(9).unwrap(),
+            [1; 32],
+            1,
+            shared::system_boot::C3_MM_ROOT_INDEX,
+            RootRoleId::new(
+                shared::system_boot::C3_ROOT_ROLE_IDS
+                    [shared::system_boot::C3_MM_ROOT_INDEX as usize],
+            )
+            .unwrap(),
+            [2; 32],
+            mm_start.process,
+            mm_start.thread,
+            mm_start.address_space,
+            object(HandleType::LaunchAuthority, 4),
+            mm_start.launch,
+            object(HandleType::StartPermit, 5),
+            mm_start.context,
+            mm_start.lifecycle_epoch,
+            [3; 32],
+            initial_handle_table,
+            1,
+            0,
+            [4; 32],
+        )
+        .unwrap();
+        let ordinary_start = classifier_start(
+            ExecutionSubject::BootRoot {
+                generation: BootGenerationId::new(9).unwrap(),
+                role: RootRoleId::new(
+                    shared::system_boot::C3_ROOT_ROLE_IDS
+                        [shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX as usize],
+                )
+                .unwrap(),
+            },
+            PermitIssuer::BootServiceSet {
+                generation: BootGenerationId::new(9).unwrap(),
+            },
+        );
+        let ordinary = BootRootMaterializationReceipt::from_materializer(
+            BootGenerationId::new(9).unwrap(),
+            [1; 32],
+            1,
+            shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+            RootRoleId::new(
+                shared::system_boot::C3_ROOT_ROLE_IDS
+                    [shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX as usize],
+            )
+            .unwrap(),
+            [2; 32],
+            ordinary_start.process,
+            ordinary_start.thread,
+            ordinary_start.address_space,
+            object(HandleType::LaunchAuthority, 4),
+            ordinary_start.launch,
+            object(HandleType::StartPermit, 5),
+            ordinary_start.context,
+            ordinary_start.lifecycle_epoch,
+            [3; 32],
+            initial_handle_table,
+            1,
+            0,
+            [4; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            TestOwner::classify_formal_active_started_root(pm),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(TestOwner::classify_formal_active_started_root(mm), Ok(true));
+        assert_eq!(
+            TestOwner::classify_formal_active_started_root(ordinary),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn formal_active_sleep_preflight_rebinds_current_root_before_waitcore_mutation() {
+        let source = include_str!("production_runtime.rs");
+        let start = source
+            .find("pub(crate) unsafe fn preflight_formal_active_sleep")
+            .expect("active sleep must have one production preflight composite");
+        let end = source[start..]
+            .find("pub(crate) unsafe fn preflight_formal_active_mm_wait")
+            .map(|offset| start + offset)
+            .expect("active sleep must precede active MM wait");
+        let route = &source[start..end];
+        let current = route
+            .find("validate_formal_current_started_root_trap")
+            .expect("active sleep must rebind the exact started root without PM exclusion");
+        let deadline = route
+            .find("request.deadline.clock_epoch == 0")
+            .expect("active sleep must validate finite deadline shape");
+        let now = route
+            .find("formal_boot_now")
+            .expect("active sleep must obtain trusted current time");
+        let target = route
+            .find("preflight_formal_active_wait_target")
+            .expect("active sleep must reuse the active wait target composite");
+        let idle = route
+            .find("preflight_address_space_switch")
+            .expect("active sleep must reserve the idle switch before mutation");
+        assert!(current < deadline && deadline < now);
+        assert!(now < target && target < idle);
+        assert!(!route.contains("prepare_wait_control("));
+        assert!(!route.contains("commit_wait("));
+        assert!(!route.contains("resolve_process_handle_object("));
+        assert!(!route.contains("validate_formal_current_active_root_trap"));
+    }
+
+    #[test]
+    fn formal_active_root_validator_still_excludes_pm_after_shared_started_root_validation() {
+        let source = include_str!("production_runtime.rs");
+        let start = source
+            .find("pub(crate) unsafe fn validate_formal_current_active_root_trap")
+            .expect("active root validator must exist");
+        let end = source[start..]
+            .find("pub(crate) unsafe fn preflight_formal_mm_ready_target")
+            .map(|offset| start + offset)
+            .expect("active root validator must precede mm-ready target");
+        let route = &source[start..end];
+        assert!(route.contains("validate_formal_current_started_root_trap"));
+        assert!(route.contains("classify_formal_active_started_root"));
+        assert!(!route.contains("receipt.root_index() == shared::system_boot::C3_PM_ROOT_INDEX"));
+    }
+
+    #[test]
+    fn formal_pm_trap_shape_allows_started_not_ready_later_root_post_mm() {
+        let known_mask = 0b111;
+        let health = BootGenerationHealth {
+            generation: BootGenerationId::new(1).unwrap(),
+            started_mask: 0b111,
+            ready_mask: 0b011,
+            unhealthy: None,
+        };
+        assert_eq!(
+            classify_formal_pm_trap_shape(
+                health,
+                known_mask,
+                BootMemoryHandoffPhase::Committed,
+                MemoryControlPhase::Active,
+                false,
+                false,
+            ),
+            Ok(FormalPmTrapShape::PostMm)
+        );
+    }
+
+    #[test]
+    fn formal_pm_trap_shape_allows_ready_later_root_post_mm() {
+        let known_mask = 0b111;
+        let health = BootGenerationHealth {
+            generation: BootGenerationId::new(1).unwrap(),
+            started_mask: 0b111,
+            ready_mask: 0b111,
+            unhealthy: None,
+        };
+        assert_eq!(
+            classify_formal_pm_trap_shape(
+                health,
+                known_mask,
+                BootMemoryHandoffPhase::Committed,
+                MemoryControlPhase::Active,
+                false,
+                false,
+            ),
+            Ok(FormalPmTrapShape::PostMm)
+        );
+    }
+
+    #[test]
+    fn formal_pm_trap_shape_rejects_unknown_started_mask_bits() {
+        let known_mask = 0b011;
+        let health = BootGenerationHealth {
+            generation: BootGenerationId::new(1).unwrap(),
+            started_mask: 0b111,
+            ready_mask: 0b011,
+            unhealthy: None,
+        };
+        assert_eq!(
+            classify_formal_pm_trap_shape(
+                health,
+                known_mask,
+                BootMemoryHandoffPhase::Committed,
+                MemoryControlPhase::Active,
+                false,
+                false,
+            ),
+            Err(KernelStatus::WrongState)
+        );
+    }
+
+    #[test]
+    fn formal_pm_trap_shape_rejects_ready_outside_started() {
+        let known_mask = 0b111;
+        let health = BootGenerationHealth {
+            generation: BootGenerationId::new(1).unwrap(),
+            started_mask: 0b011,
+            ready_mask: 0b111,
+            unhealthy: None,
+        };
+        assert_eq!(
+            classify_formal_pm_trap_shape(
+                health,
+                known_mask,
+                BootMemoryHandoffPhase::Committed,
+                MemoryControlPhase::Active,
+                false,
+                false,
+            ),
+            Err(KernelStatus::WrongState)
+        );
+    }
+
+    #[test]
+    fn formal_pm_trap_shape_rejects_unhealthy_generation() {
+        let known_mask = 0b111;
+        let health = BootGenerationHealth {
+            generation: BootGenerationId::new(1).unwrap(),
+            started_mask: 0b111,
+            ready_mask: 0b011,
+            unhealthy: Some((2, BootGenerationUnhealthyReason::RootStartFailed)),
+        };
+        assert_eq!(
+            classify_formal_pm_trap_shape(
+                health,
+                known_mask,
+                BootMemoryHandoffPhase::Committed,
+                MemoryControlPhase::Active,
+                false,
+                false,
+            ),
+            Err(KernelStatus::WrongState)
+        );
+    }
+
+    #[test]
+    fn formal_post_mm_start_failure_terminalized_generation_is_fatal() {
+        let health = BootGenerationHealth {
+            generation: BootGenerationId::new(1).unwrap(),
+            started_mask: 0b111,
+            ready_mask: 0b011,
+            unhealthy: Some((
+                2,
+                crate::boot_generation_ledger::BootGenerationUnhealthyReason::RootStartFailed,
+            )),
+        };
+        assert_eq!(
+            classify_formal_post_mm_start_failure(
+                BootRootStartError::AuthorityRejected(KernelStatus::ProviderDead),
+                BootGenerationPhase::Unhealthy,
+                Some(health),
+                Err(KernelStatus::WrongState),
+            ),
+            FormalPostMmStartFailureDisposition::Fatal
+        );
+    }
+
+    #[test]
+    fn formal_post_mm_start_failure_healthy_provider_dead_is_replyable() {
+        let health = BootGenerationHealth {
+            generation: BootGenerationId::new(1).unwrap(),
+            started_mask: 0b011,
+            ready_mask: 0b011,
+            unhealthy: None,
+        };
+        assert_eq!(
+            classify_formal_post_mm_start_failure(
+                BootRootStartError::AuthorityRejected(KernelStatus::ProviderDead),
+                BootGenerationPhase::Active,
+                Some(health),
+                Ok(FormalPmTrapShape::PostMm),
+            ),
+            FormalPostMmStartFailureDisposition::Reply(KernelStatus::ProviderDead)
+        );
+        assert_eq!(
+            classify_formal_post_mm_start_failure(
+                BootRootStartError::DeviceReconciliationRequired,
+                BootGenerationPhase::Active,
+                Some(health),
+                Ok(FormalPmTrapShape::PostMm),
+            ),
+            FormalPostMmStartFailureDisposition::Reply(KernelStatus::ProviderDead)
+        );
+    }
+
+    #[test]
+    fn formal_post_mm_start_failure_unhealthy_other_reason_is_fatal() {
+        let health = BootGenerationHealth {
+            generation: BootGenerationId::new(1).unwrap(),
+            started_mask: 0b111,
+            ready_mask: 0b111,
+            unhealthy: Some((
+                1,
+                crate::boot_generation_ledger::BootGenerationUnhealthyReason::RootReadyFailed,
+            )),
+        };
+        assert_eq!(
+            classify_formal_post_mm_start_failure(
+                BootRootStartError::AuthorityRejected(KernelStatus::ProviderDead),
+                BootGenerationPhase::Unhealthy,
+                Some(health),
+                Err(KernelStatus::WrongState),
+            ),
+            FormalPostMmStartFailureDisposition::Fatal
+        );
+    }
+
+    #[test]
+    fn formal_post_mm_start_failure_non_active_or_missing_health_is_fatal() {
+        let healthy = BootGenerationHealth {
+            generation: BootGenerationId::new(1).unwrap(),
+            started_mask: 0b111,
+            ready_mask: 0b111,
+            unhealthy: None,
+        };
+        assert_eq!(
+            classify_formal_post_mm_start_failure(
+                BootRootStartError::AuthorityRejected(KernelStatus::ProviderDead),
+                BootGenerationPhase::PmHandoffSealed,
+                None,
+                Err(KernelStatus::WrongState),
+            ),
+            FormalPostMmStartFailureDisposition::Fatal
+        );
+        assert_eq!(
+            classify_formal_post_mm_start_failure(
+                BootRootStartError::AuthorityRejected(KernelStatus::ProviderDead),
+                BootGenerationPhase::Active,
+                None,
+                Err(KernelStatus::WrongState),
+            ),
+            FormalPostMmStartFailureDisposition::Fatal
+        );
+        assert_eq!(
+            classify_formal_post_mm_start_failure(
+                BootRootStartError::AuthorityRejected(KernelStatus::ProviderDead),
+                BootGenerationPhase::Active,
+                Some(healthy),
+                Ok(FormalPmTrapShape::PreMm),
+            ),
+            FormalPostMmStartFailureDisposition::Fatal
+        );
     }
 }

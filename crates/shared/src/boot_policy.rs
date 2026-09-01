@@ -20,7 +20,13 @@ use crate::{
 use crate::invocation_policy::encode_invocation_policy_rule;
 
 #[cfg(feature = "boot-handoff")]
-pub const BOOT_SERVICE_SET_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootServiceSetPolicy v5\0";
+pub const BOOT_SERVICE_SET_POLICY_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootServiceSetPolicy v6\0";
+
+/// Lower canonical Sv39 user half.  A root's policy window may be any non-empty page-aligned
+/// subrange in this half; the machine profile, rather than this ABI crate, chooses the subrange.
+pub const SV39_USER_HALF_START: u64 = 0;
+pub const SV39_USER_HALF_END: u64 = 1 << 38;
+pub const ROOT_LAYOUT_PAGE_BYTES: u64 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MachineEndpointPolicyProfile {
@@ -205,6 +211,9 @@ pub struct MachineBootRootProfile<'handles> {
     pub initial_handle_plan_digest: [u8; 32],
     pub root_image_bytes_digest: [u8; 32],
     pub package_revision_digest: [u8; 32],
+    /// Exact machine-approved ReadyContract for this root. A root is not ready merely because it
+    /// reports any non-zero digest; the lifecycle fact must equal this value.
+    pub ready_contract_digest: [u8; 32],
     pub entry_contract: EntryContractId,
     pub execution_class: ExecutionClass,
     pub kernel_abi_revision: u32,
@@ -218,6 +227,11 @@ pub struct MachineBootRootProfile<'handles> {
     pub grant_policy_revision: u32,
     pub initial_handle_count: u32,
     pub launch_timeout_ticks: u64,
+    /// Per-root address-space placement window.  This is policy, not a runtime reservation.
+    pub layout_window_start: u64,
+    pub layout_window_end: u64,
+    /// Maximum random stack padding, in bytes; the layout algorithm samples 16-byte slots.
+    pub max_stack_random_padding: u64,
     pub initial_handles: &'handles [MachineInitialHandlePolicy],
     pub driver_dma_windows: &'handles [MachineDriverDmaWindowProfile],
     pub bulk_buffer_windows: &'handles [MachineBulkBufferWindowProfile],
@@ -231,6 +245,7 @@ impl MachineBootRootProfile<'_> {
             || digest_is_zero(&self.initial_handle_plan_digest)
             || digest_is_zero(&self.root_image_bytes_digest)
             || digest_is_zero(&self.package_revision_digest)
+            || digest_is_zero(&self.ready_contract_digest)
             || self.execution_class != ExecutionClass::NativeRv64Integer
             || self.kernel_abi_revision == 0
             || self.startup_abi_revision == 0
@@ -243,6 +258,11 @@ impl MachineBootRootProfile<'_> {
             || self.initial_handle_count as usize != self.initial_handles.len()
             || self.initial_handles.len() > MAX_INITIAL_HANDLE_ENTRIES
             || self.launch_timeout_ticks == 0
+            || !layout_window_is_well_formed(
+                self.layout_window_start,
+                self.layout_window_end,
+                self.max_stack_random_padding,
+            )
         {
             return false;
         }
@@ -333,11 +353,15 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
         if roots.is_empty() || roots.len() > MAX_BOOT_ROOTS {
             return None;
         }
+        let system_workspace_id = roots[0].system_workspace_id;
+        let workspace_generation = roots[0].workspace_generation;
         let mut pm_root_index = None;
         let mut memory_handoff_root_index = None;
         for (index, root) in roots.iter().copied().enumerate() {
             let allowed_dependency_bits = if index == 0 { 0 } else { (1u16 << index) - 1 };
             if !root.is_well_formed()
+                || root.system_workspace_id != system_workspace_id
+                || root.workspace_generation != workspace_generation
                 || root.direct_dependency_mask & !allowed_dependency_bits != 0
                 || roots[..index]
                     .iter()
@@ -406,6 +430,7 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
             hasher.update(&root.initial_handle_plan_digest);
             hasher.update(&root.root_image_bytes_digest);
             hasher.update(&root.package_revision_digest);
+            hasher.update(&root.ready_contract_digest);
             hasher.update(&root.entry_contract.bytes());
             hasher.update(&(root.execution_class as u32).to_le_bytes());
             hasher.update(&root.kernel_abi_revision.to_le_bytes());
@@ -419,6 +444,9 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
             hasher.update(&root.grant_policy_revision.to_le_bytes());
             hasher.update(&root.initial_handle_count.to_le_bytes());
             hasher.update(&root.launch_timeout_ticks.to_le_bytes());
+            hasher.update(&root.layout_window_start.to_le_bytes());
+            hasher.update(&root.layout_window_end.to_le_bytes());
+            hasher.update(&root.max_stack_random_padding.to_le_bytes());
             for handle in root.initial_handles {
                 hasher.update(&handle.initial_handle_plan_digest);
                 hasher.update(&handle.handle_index.to_le_bytes());
@@ -481,6 +509,16 @@ impl<'profile> BootServiceSetPolicyProfile<'profile> {
     }
 }
 
+const fn layout_window_is_well_formed(start: u64, end: u64, max_stack_random_padding: u64) -> bool {
+    start >= SV39_USER_HALF_START
+        && end <= SV39_USER_HALF_END
+        && start < end
+        && start & (ROOT_LAYOUT_PAGE_BYTES - 1) == 0
+        && end & (ROOT_LAYOUT_PAGE_BYTES - 1) == 0
+        && max_stack_random_padding != 0
+        && max_stack_random_padding & 15 == 0
+}
+
 const fn digest_is_zero(digest: &[u8; 32]) -> bool {
     let mut index = 0;
     while index < digest.len() {
@@ -510,7 +548,8 @@ mod tests {
     use super::*;
     use crate::{
         invocation_policy::{
-            InvocationBudgetProfile, InvocationCallKind, InvocationPolicyDecisionProfile,
+            BulkTerminalDisposition, InvocationBudgetProfile, InvocationCallKind,
+            InvocationPolicyDecisionProfile,
         },
         kernel_abi::{InvokeMode, OperationId},
     };
@@ -539,6 +578,7 @@ mod tests {
             per_origin_outstanding_limit: 1,
             per_origin_budget_limit: InvocationBudgetProfile::new(1, 0, 0, 0),
             maximum_delegation_depth: 0,
+            bulk_terminal_disposition: BulkTerminalDisposition::NoBulk,
         },
     }];
     const CHANGED_ENDPOINT_RULES: [InvocationPolicyRuleProfile; 1] = {
@@ -572,6 +612,7 @@ mod tests {
             initial_handle_plan_digest: [3; 32],
             root_image_bytes_digest: [4; 32],
             package_revision_digest: [5; 32],
+            ready_contract_digest: [6; 32],
             entry_contract: ENTRY,
             execution_class: ExecutionClass::NativeRv64Integer,
             kernel_abi_revision: crate::kernel_abi::KERNEL_ABI_REVISION,
@@ -585,6 +626,9 @@ mod tests {
             grant_policy_revision: 1,
             initial_handle_count: 1,
             launch_timeout_ticks: 100,
+            layout_window_start: 0x4000_0000,
+            layout_window_end: 0x8000_0000,
+            max_stack_random_padding: 0x100,
             initial_handles: &HANDLES,
             driver_dma_windows: &[],
             bulk_buffer_windows: &[],
@@ -609,6 +653,48 @@ mod tests {
                     .policy_digest(),
                 profile.policy_digest()
             );
+
+            let mut changed_layout = roots;
+            changed_layout[1].layout_window_start += ROOT_LAYOUT_PAGE_BYTES;
+            assert_ne!(
+                BootServiceSetPolicyProfile::new(&changed_layout)
+                    .unwrap()
+                    .policy_digest(),
+                profile.policy_digest()
+            );
+
+            let mut changed_ready = roots;
+            changed_ready[1].ready_contract_digest[0] ^= 1;
+            assert_ne!(
+                BootServiceSetPolicyProfile::new(&changed_ready)
+                    .unwrap()
+                    .policy_digest(),
+                profile.policy_digest()
+            );
+        }
+    }
+
+    #[test]
+    fn root_layout_policy_is_page_aligned_bounded_and_padded() {
+        let roots = [root(1, 0, true, false), root(2, 1, false, true)];
+        assert!(BootServiceSetPolicyProfile::new(&roots).is_some());
+
+        for (field, value) in [
+            (0u8, SV39_USER_HALF_END),
+            (1u8, SV39_USER_HALF_END + ROOT_LAYOUT_PAGE_BYTES),
+            (2u8, 0x4000_0000 + 1),
+            (3u8, 0),
+            (4u8, 15),
+        ] {
+            let mut changed = roots;
+            match field {
+                0 => changed[1].layout_window_start = value,
+                1 => changed[1].layout_window_end = value,
+                2 => changed[1].layout_window_start = value,
+                3 | 4 => changed[1].max_stack_random_padding = value,
+                _ => unreachable!(),
+            }
+            assert!(BootServiceSetPolicyProfile::new(&changed).is_none());
         }
     }
 
@@ -629,6 +715,20 @@ mod tests {
             root(2, 1, false, false),
         ])
         .is_none());
+    }
+
+    #[test]
+    fn roots_must_share_one_system_workspace_generation() {
+        let roots = [root(1, 0, true, false), root(2, 1, false, true)];
+        assert!(BootServiceSetPolicyProfile::new(&roots).is_some());
+
+        let mut changed_workspace_id = roots;
+        changed_workspace_id[1].system_workspace_id += 1;
+        assert!(BootServiceSetPolicyProfile::new(&changed_workspace_id).is_none());
+
+        let mut changed_generation = roots;
+        changed_generation[1].workspace_generation += 1;
+        assert!(BootServiceSetPolicyProfile::new(&changed_generation).is_none());
     }
 
     #[test]

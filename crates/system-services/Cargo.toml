@@ -9,6 +9,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("scripto
 
 [dependencies]
 blake3 = { version = "1.5", default-features = false }
+entropy-core = { path = "../entropy-core" }
 layout-core = { path = "../layout-core" }
 runtime-native = { path = "../runtime-native" }
 shared = { path = "../shared", features = ["boot-handoff", "raw-store-format"] }
@@ -30,6 +31,10 @@ path = "src/bin/block-driver.rs"
 [[bin]]
 name = "scriptos-rng"
 path = "src/bin/rng-driver.rs"
+
+[[bin]]
+name = "scriptos-entropy"
+path = "src/bin/entropy.rs"
 
 [[bin]]
 name = "scriptos-raw-store"

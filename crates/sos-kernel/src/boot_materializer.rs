@@ -45,8 +45,9 @@ use crate::{
     boot_generation_ledger::{
         boot_root_input_digest, BootCapacityReservationReceipt, BootGenerationHealth,
         BootGenerationLedger, BootGenerationLedgerError, BootGenerationMaterialization,
-        BootGenerationRollbackReceipt, BootGenerationWaitCommit, BootMmInitializationDiagnostic,
-        BootResidentMaterializationReceipt, BootRootMaterializationReceipt, PreparedBootPmStart,
+        BootGenerationPhase, BootGenerationRollbackReceipt, BootGenerationWaitCommit,
+        BootMmInitializationDiagnostic, BootResidentMaterializationReceipt,
+        BootRootMaterializationReceipt, BootRootStartPlan, PreparedBootPmStart,
         PreparedBootRootStart,
     },
     boot_import_window::{
@@ -69,29 +70,31 @@ use crate::{
     fault::{
         BootResidentBackingReceipt, BootResidentClaims, BootResidentContentPolicy,
         BootResidentPageFact, BootResidentPageIdentity, BootTransportBackingReceipt,
-        BootTransportContentReceipt, MaterializingResidentPage, PreparedResidentInstall,
-        PreparedResidentRelease, PreparedResidentSlot, ResidentContentReceipt,
-        ResidentPageAuthority, ResidentPageSource, ResidentScrubRequest, ScrubbedResidentReceipt,
+        BootTransportContentReceipt, FaultDispatchAuthority, FaultOrigin, InitialViewToken,
+        KernelMappingView, MappingViewState, MaterializingResidentPage, PreparedResidentInstall,
+        PreparedResidentRelease, PreparedResidentSlot, PreparedUnpublishedFaultRollback,
+        ResidentContentReceipt, ResidentPageAuthority, ResidentPageSource, ResidentScrubRequest,
+        ScrubbedResidentReceipt, UnpublishedFaultRollbackFact,
     },
     invocation_policy::InvocationPolicySetKey,
     lifecycle::{
         AddressSpaceId, AddressSpacePhase, AssemblyRevision, BootGenerationId, BootRootLaunchDraft,
-        BootRootLaunchSpec, BootStartFailedHandback, BootStartPublicationEffects,
-        BoundExecutionContext, ChargeOwner, ExecutionSubject, ExitOperationId, InitialLayoutSeal,
-        InitialPagerMode, LaunchOperationId, MappingId, MappingObjectBinding, MappingObjectKind,
-        MappingPopulation, MappingRecord, MemoryObjectId, PackageInstanceId, PageShareMode,
-        PermitIssuer, PreparedBootLaunchCapacity, PreparedBootLayoutRollback,
-        PreparedBootRootLaunchHandback, PreparedBootRootLaunchPlan, PreparedBootRootReady,
+        BootRootLaunchSpec, BootStartPublicationEffects, BoundExecutionContext, ChargeOwner,
+        ExecutionSubject, ExitOperationId, InitialLayoutSeal, InitialPagerMode, LaunchOperationId,
+        MappingId, MappingObjectBinding, MappingObjectKind, MappingPopulation, MappingRecord,
+        MemoryObjectId, PackageInstanceId, PageShareMode, PermitIssuer, PreparedBootLaunchCapacity,
+        PreparedBootLayoutRollback, PreparedBootRootHandleAbort, PreparedBootRootLaunchPlan,
+        PreparedBootRootReady, PreparedBootStartFailure, PreparedBootUnpublishedDetach,
         PreparedInitialLayoutSeal, PreparedInitialMapping, PreparedInitialMappingRemoval,
-        PreparedMappingSlot, ProcessHandleTableAccess, ProcessPublicationAccess, RootRoleId,
-        SecurityScopeId, StartCommitAuthority, StartFact, TerminationActor, TerminationCause,
-        TerminationFact, WorkspaceGeneration, WorkspaceId,
+        PreparedMappingSlot, PreparedUnpublishedRollbackFinalRelease, ProcessHandleTableAccess,
+        ProcessPublicationAccess, RootRoleId, SecurityScopeId, StartCommitAuthority, StartFact,
+        TerminationCause, TerminationFact, WorkspaceGeneration, WorkspaceId, MAX_LAYOUT_MAPPINGS,
     },
     memory_control::{
         MemoryControlAuthority, MemoryControlBulkProfileBinding, MemoryControlDmaProfileBinding,
     },
     vm,
-    wait::{WaitCore, WakeBatch},
+    wait::{ThreadKey, WaitCore, WakeBatch},
 };
 
 const OBJECT_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS BootRootObjectSet v3\0";
@@ -104,6 +107,46 @@ pub(crate) const MAX_BOOT_RESIDENT_PAGES: usize = vm::PRODUCTION_VM_LEAF_ATTACHM
 pub(crate) const MAX_BOOT_INITIAL_HANDLES: usize = MAX_BOOT_ROOTS * MAX_INITIAL_HANDLE_ENTRIES;
 pub(crate) const MAX_BOOT_IMPORT_WINDOW_PAGES: usize =
     (MM_BOOT_IMPORT_MAX_BYTES + vm::PAGE_SIZE as usize - 1) / vm::PAGE_SIZE as usize;
+
+struct PreparedBootStartFailureOutcome {
+    detach: crate::lifecycle::PreparedBootUnpublishedDetach,
+    fault_rollback: PreparedUnpublishedFaultRollback<MAX_LAYOUT_MAPPINGS>,
+    table_abort: PreparedBootRootHandleAbort,
+    start_failure: PreparedBootStartFailure,
+    endpoint_aborts: [Option<(PublicationPermitId, u32)>; MAX_BOOT_INITIAL_HANDLES],
+    endpoint_abort_count: usize,
+}
+
+/// Whole-generation ledger-owned rollback witness.  It is retained only between the complete
+/// effect-free admission and the per-root infallible detach/lease rollback sequence.
+#[must_use = "ledger-owned unpublished rollback must commit every prepared root"]
+struct PreparedLedgerOwnedRootRollback {
+    root: crate::boot_generation_ledger::BootRootStartPlan,
+    detach: PreparedBootUnpublishedDetach,
+    fault_rollback: PreparedUnpublishedFaultRollback<MAX_LAYOUT_MAPPINGS>,
+    table_abort: PreparedBootRootHandleAbort,
+    start_failure: PreparedBootStartFailure,
+}
+
+/// Final D90 closure admission for one ledger-owned unpublished rollback root. The exact
+/// BootRoot plan is cached beside the lifecycle token so the post-scrub commit tail consumes
+/// only preflighted data and performs no recoverable ledger lookup.
+#[must_use = "ledger-owned unpublished rollback final release must commit every prepared root"]
+struct PreparedLedgerOwnedRootFinalRelease {
+    root: crate::boot_generation_ledger::BootRootStartPlan,
+    final_release: PreparedUnpublishedRollbackFinalRelease<MAX_LAYOUT_MAPPINGS>,
+}
+
+/// Draft-specific unpublished rollback witness.  The draft remains in the materializer journal;
+/// this short-lived array carries only the exact detach/abort tokens until the same gate commits
+/// them.  It is never stored in the generation ledger or reconstructed from a receipt.
+struct PreparedDraftOwnedRootRollback {
+    root_index: usize,
+    detach: PreparedBootUnpublishedDetach,
+    fault_rollback: PreparedUnpublishedFaultRollback<MAX_LAYOUT_MAPPINGS>,
+    table_abort: PreparedBootRootHandleAbort,
+    start_failure: PreparedBootStartFailure,
+}
 
 /// Prove that the production resident arena can hold both the semantic boot pages and the
 /// temporary MM import transport at the same time. The stream schema intentionally permits more
@@ -518,6 +561,7 @@ impl BootObjectRegistryReceipt {
 pub(crate) struct BootMaterializerRollbackReceipt {
     generation: BootGenerationId,
     bundle_digest: [u8; 32],
+    source_lease_epoch: u64,
     released_objects: u32,
     released_mappings: u32,
     released_pages: u64,
@@ -527,6 +571,10 @@ pub(crate) struct BootMaterializerRollbackReceipt {
 }
 
 impl BootMaterializerRollbackReceipt {
+    pub(crate) const fn source_lease_epoch(self) -> u64 {
+        self.source_lease_epoch
+    }
+
     pub(crate) const fn released_objects(self) -> u32 {
         self.released_objects
     }
@@ -554,14 +602,11 @@ impl BootMaterializerRollbackReceipt {
     /// Bridge an already-retired materializer journal into the only ledger rollback receipt.
     /// This consumes the cleanup receipt so callers cannot detach an arbitrary digest from the
     /// exact release counts that produced it.
-    pub(crate) fn into_generation_rollback(
-        self,
-        source_lease_epoch: u64,
-    ) -> Option<BootGenerationRollbackReceipt> {
+    pub(crate) fn into_generation_rollback(self) -> Option<BootGenerationRollbackReceipt> {
         BootGenerationRollbackReceipt::from_materializer_cleanup(
             self.generation,
             self.bundle_digest,
-            source_lease_epoch,
+            self.source_lease_epoch,
             self.released_objects,
             self.released_mappings,
             self.released_pages,
@@ -574,6 +619,9 @@ impl BootMaterializerRollbackReceipt {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootPublishedRollbackOutcome {
+    /// One exact scrub unit committed. Production must yield and re-enter through the same
+    /// aggregate; no final closure fact has been published yet.
+    Progressed,
     /// Every materializer-owned lifecycle and memory resource is retired; only this variant may
     /// be bridged into a generation rollback receipt.
     Retired(BootMaterializerRollbackReceipt),
@@ -583,6 +631,7 @@ impl BootPublishedRollbackOutcome {
     #[cfg(test)]
     pub(crate) const fn retired_receipt(self) -> Option<BootMaterializerRollbackReceipt> {
         match self {
+            Self::Progressed => None,
             Self::Retired(receipt) => Some(receipt),
         }
     }
@@ -612,7 +661,10 @@ enum BootMaterializerPhase {
     MmStarted,
     MmStartFailed,
     LaunchDraftsFailed,
-    LaunchHandbackD90,
+    /// Ledger-owned unpublished roots have been detached and their linear view leases rolled
+    /// back; only exact D90 scrub/finalization remains.  This phase is resumable after a provider
+    /// scrub failure and cannot reopen the import window or rebuild a lease.
+    UnpublishedRollbackPending,
     PublishedRollbackPrepared,
     PublishedRollbackDetached,
     MaterializationFailed,
@@ -973,7 +1025,6 @@ pub(crate) struct BootRootMaterializer<
     phase: BootMaterializerPhase,
     root_launch_capacity: [MaybeUninit<PreparedBootLaunchCapacity>; MAX_BOOT_ROOTS],
     root_launch_drafts: [MaybeUninit<BootRootLaunchDraft>; MAX_BOOT_ROOTS],
-    root_start_failed_handbacks: [MaybeUninit<BootStartFailedHandback>; MAX_BOOT_ROOTS],
     /// Locally minted package identity is meaningful only together with this exact
     /// `(BootRoot subject, SYSTEM workspace)` and never comes from a disk integer.
     root_contexts: [Option<BoundExecutionContext>; MAX_BOOT_ROOTS],
@@ -981,13 +1032,14 @@ pub(crate) struct BootRootMaterializer<
     owned_address_space_count: usize,
     reserved_launch_count: usize,
     drafted_launch_count: usize,
-    handback_count: usize,
     mapping_phases: [BootMappingJournalPhase; OBJECTS],
     mapping_tokens: [MaybeUninit<PreparedMappingSlot>; OBJECTS],
     prepared_mapping_tokens: [MaybeUninit<PreparedInitialMapping>; OBJECTS],
     mapping_removal_tokens: [MaybeUninit<PreparedInitialMappingRemoval>; OBJECTS],
     mapping_address_spaces: [Option<AddressSpaceId>; OBJECTS],
     mapping_records: [Option<MappingRecord>; OBJECTS],
+    initial_view_tokens: [MaybeUninit<InitialViewToken<MAX_LAYOUT_MAPPINGS>>; MAX_BOOT_ROOTS],
+    initial_view_token_count: usize,
     page_phases: [BootPageJournalPhase; PAGES],
     page_locations: [Option<BootPageLocation>; PAGES],
     resident_tokens: [MaybeUninit<PreparedResidentSlot>; PAGES],
@@ -1026,6 +1078,8 @@ pub(crate) struct BootRootMaterializer<
     prepared_mm_import: Option<PreparedBootMemoryImport>,
     root_layout_seals: [Option<InitialLayoutSeal>; MAX_BOOT_ROOTS],
     root_seal_digests: [Option<[u8; 32]>; MAX_BOOT_ROOTS],
+    root_fault_rollbacks:
+        [Option<UnpublishedFaultRollbackFact<MAX_LAYOUT_MAPPINGS>>; MAX_BOOT_ROOTS],
     root_initial_handle_deadlines: [[Option<Deadline>; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS],
     initial_handles: [Option<PreparedBootInitialHandle>; MAX_BOOT_INITIAL_HANDLES],
     initial_handle_objects: [Option<ObjectRef>; MAX_BOOT_INITIAL_HANDLES],
@@ -1061,6 +1115,56 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize> Drop
 impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
     BootRootMaterializer<OBJECTS, PAGES, IMPORT_PAGES>
 {
+    /// Gate-1 observer only. StartFact truth remains in lifecycle and the ledger; this phase
+    /// check proves the materializer did not stop before PM StartCommit.
+    pub(crate) fn pm_started(&self) -> bool {
+        self.phase == BootMaterializerPhase::PmStarted
+    }
+
+    /// The formal scheduler may still be executing PM after MM StartCommit and before the next
+    /// child-permit wait blocks.  This observer does not claim MM Ready or handoff consumption.
+    pub(crate) fn pm_current_runtime_open(&self) -> bool {
+        matches!(
+            self.phase,
+            BootMaterializerPhase::PmStarted | BootMaterializerPhase::MmStarted
+        )
+    }
+
+    pub(crate) fn mm_started(&self) -> bool {
+        self.phase == BootMaterializerPhase::MmStarted
+    }
+
+    /// Read-only observer for the exact terminal MM StartCommit cleanup state.  It carries no
+    /// authority by itself; the ledger and lifecycle termination facts must be checked with it.
+    pub(crate) fn mm_start_failed(&self) -> bool {
+        self.phase == BootMaterializerPhase::MmStartFailed
+    }
+
+    /// Gate-1's sole recoverable post-Frozen StartCommit failure reaches this exact local phase.
+    /// The phase is only an observer: lifecycle and ledger facts remain the authoritative proof.
+    pub(crate) fn pm_start_failed(&self) -> bool {
+        self.phase == BootMaterializerPhase::PmStartFailed
+    }
+
+    /// Whether rollback still owns only the pre-publication capacity/materialization journal.
+    /// Once initial views or pages are published, callers must use the typed D130 path instead.
+    pub(crate) const fn requires_prepublication_abort(&self) -> bool {
+        matches!(
+            self.phase,
+            BootMaterializerPhase::LifecycleCapacityOpen
+                | BootMaterializerPhase::CapacityOpen
+                | BootMaterializerPhase::CapacityFailed
+                | BootMaterializerPhase::ObjectRegistryOpen
+                | BootMaterializerPhase::ObjectsComplete
+                | BootMaterializerPhase::MappingsPrepared
+                | BootMaterializerPhase::BackingMaterializing
+                | BootMaterializerPhase::BackingsComplete
+                | BootMaterializerPhase::InstallPreparing
+                | BootMaterializerPhase::InstallPrepared
+                | BootMaterializerPhase::MaterializationFailed
+        )
+    }
+
     /// Initialize directly into caller-owned storage to avoid a large boot-stack return value.
     pub(crate) fn init_from_transaction(
         out: &mut MaybeUninit<Self>,
@@ -1092,14 +1196,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 .write([const { MaybeUninit::uninit() }; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_launch_drafts)
                 .write([const { MaybeUninit::uninit() }; MAX_BOOT_ROOTS]);
-            core::ptr::addr_of_mut!((*this).root_start_failed_handbacks)
-                .write([const { MaybeUninit::uninit() }; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_contexts).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_address_spaces).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).owned_address_space_count).write(0);
             core::ptr::addr_of_mut!((*this).reserved_launch_count).write(0);
             core::ptr::addr_of_mut!((*this).drafted_launch_count).write(0);
-            core::ptr::addr_of_mut!((*this).handback_count).write(0);
             core::ptr::addr_of_mut!((*this).mapping_phases)
                 .write([BootMappingJournalPhase::Empty; OBJECTS]);
             core::ptr::addr_of_mut!((*this).mapping_tokens)
@@ -1110,6 +1211,9 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 .write([const { MaybeUninit::uninit() }; OBJECTS]);
             core::ptr::addr_of_mut!((*this).mapping_address_spaces).write([None; OBJECTS]);
             core::ptr::addr_of_mut!((*this).mapping_records).write([None; OBJECTS]);
+            core::ptr::addr_of_mut!((*this).initial_view_tokens)
+                .write([const { MaybeUninit::uninit() }; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).initial_view_token_count).write(0);
             core::ptr::addr_of_mut!((*this).page_phases)
                 .write([BootPageJournalPhase::Empty; PAGES]);
             core::ptr::addr_of_mut!((*this).page_locations).write([None; PAGES]);
@@ -1159,6 +1263,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             core::ptr::addr_of_mut!((*this).prepared_mm_import).write(None);
             core::ptr::addr_of_mut!((*this).root_layout_seals).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_seal_digests).write([None; MAX_BOOT_ROOTS]);
+            core::ptr::addr_of_mut!((*this).root_fault_rollbacks).write([None; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).root_initial_handle_deadlines)
                 .write([[None; MAX_INITIAL_HANDLE_ENTRIES]; MAX_BOOT_ROOTS]);
             core::ptr::addr_of_mut!((*this).initial_handles)
@@ -1189,6 +1294,15 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
     /// 在任何 mapping/resident/page 预留前，按 canonical root 顺序占住 exact
     /// Process/Thread/StartPermit/LaunchAuthority、InitialHandleTable 与 production
     /// publication 容量。AddressSpace 由 materializer 接管，失败后也必须随整代回滚。
+    pub(crate) fn owns_address_space(&self, space: ObjectRef) -> bool {
+        let Some(address_space) = AddressSpaceId::new(space.slot, space.generation)
+            .filter(|_| space.kind == HandleType::AddressSpace)
+        else {
+            return false;
+        };
+        self.root_address_spaces[..self.owned_address_space_count].contains(&Some(address_space))
+    }
+
     pub(crate) fn reserve_root_lifecycle_capacity<
         const PROCESSES: usize,
         const THREADS: usize,
@@ -1831,6 +1945,111 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         Ok(())
     }
 
+    /// Project every canonical MappingRecord into the one kernel-owned initial view set for its
+    /// root.  The resulting token is the only source from which initial resident installation may
+    /// obtain a non-zero mapping epoch; no layout generation is carried across this boundary.
+    pub(crate) fn prepare_initial_view_tokens<const THREADS: usize, const ADDRESS_SPACES: usize>(
+        &mut self,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    ) -> Result<(), BootMaterializerError> {
+        if self.phase != BootMaterializerPhase::MappingsPrepared
+            || self.initial_view_token_count != 0
+        {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let root_count = self.blueprint.root_count as usize;
+        // Purely inspect the complete canonical projection before touching the fault authority.
+        // This keeps a partially prepared prefix from depending on scattered recovery branches.
+        for root_index in 0..root_count {
+            let address_space = self.root_address_space(root_index as u32)?;
+            let root = self
+                .blueprint
+                .root(root_index)
+                .ok_or(BootMaterializerError::WrongRoot)?;
+            let mut count = 0usize;
+            let mut previous_mapping = None;
+            for index in 0..self.reserved_mapping_count {
+                if self.mapping_address_spaces[index] != Some(address_space) {
+                    continue;
+                }
+                if self.mapping_phases[index] != BootMappingJournalPhase::RecordPrepared {
+                    return Err(BootMaterializerError::WrongPhase);
+                }
+                let record =
+                    self.mapping_records[index].ok_or(BootMaterializerError::WrongPhase)?;
+                if previous_mapping.is_some_and(|previous| previous >= record.id.raw()) {
+                    return Err(BootMaterializerError::InvalidLayout);
+                }
+                previous_mapping = Some(record.id.raw());
+                count += 1;
+            }
+            if count == 0 || count > MAX_LAYOUT_MAPPINGS || root.role.raw() == 0 {
+                return Err(if count > MAX_LAYOUT_MAPPINGS {
+                    BootMaterializerError::CapacityExceeded
+                } else {
+                    BootMaterializerError::InvalidLayout
+                });
+            }
+        }
+        let mut prepared_count = 0usize;
+        for root_index in 0..root_count {
+            let address_space = self
+                .root_address_space(root_index as u32)
+                .expect("initial view preflight fixed every root address space");
+            let mut views =
+                [const { MaybeUninit::<KernelMappingView>::uninit() }; MAX_LAYOUT_MAPPINGS];
+            let mut count = 0usize;
+            for index in 0..self.reserved_mapping_count {
+                if self.mapping_address_spaces[index] != Some(address_space) {
+                    continue;
+                }
+                let record = self.mapping_records[index]
+                    .expect("initial view preflight fixed every mapping record");
+                views[count].write(KernelMappingView::from_initial_record(
+                    record,
+                    MappingViewState::Active,
+                ));
+                count += 1;
+            }
+            let root = self
+                .blueprint
+                .root(root_index)
+                .expect("initial view preflight fixed every root");
+            let mode = InitialPagerMode::BootWired {
+                generation: self.generation,
+                role: root.role,
+            };
+            // SAFETY: the canonical prefix was written exactly once above and `count` bounds it.
+            let views = unsafe {
+                core::slice::from_raw_parts(views.as_ptr().cast::<KernelMappingView>(), count)
+            };
+            let token = match fault.prepare_initial_views(address_space, mode, views) {
+                Ok(token) => token,
+                Err(status) => {
+                    self.abort_staged_initial_view_tokens(fault, prepared_count);
+                    return Err(BootMaterializerError::AuthorityRejected(status));
+                }
+            };
+            self.initial_view_tokens[prepared_count].write(token);
+            prepared_count += 1;
+            self.initial_view_token_count = prepared_count;
+        }
+        Ok(())
+    }
+
+    fn abort_staged_initial_view_tokens<const THREADS: usize, const ADDRESS_SPACES: usize>(
+        &mut self,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+        count: usize,
+    ) {
+        for token in self.initial_view_tokens[..count].iter_mut().rev() {
+            // SAFETY: only the canonical prefix has been initialized.
+            let token = unsafe { token.assume_init_read() };
+            fault.abort_initial_views(token);
+        }
+        self.initial_view_token_count = 0;
+    }
+
     /// Acquire and bind one canonical backing page. The gateway receipt is journaled before page
     /// authority validation, so even an adversarial guest-physical alias or stale receipt still has
     /// an exact unbound-backing abort path instead of being dropped as an unowned external effect.
@@ -1935,6 +2154,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             PUB,
             VM_POOL,
         >,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
         gateway: &mut G,
         resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
     ) -> Result<bool, BootMaterializerError> {
@@ -1955,6 +2175,19 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         let location = self.page_locations[index].ok_or(BootMaterializerError::WrongPhase)?;
         let object_slot = self.object_slot_for_location(location)?;
         let record = self.mapping_records[object_slot].ok_or(BootMaterializerError::WrongPhase)?;
+        let root_index = location.root_index as usize;
+        if root_index >= self.initial_view_token_count {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let token = self
+            .initial_view_tokens
+            .get(root_index)
+            .expect("view token count bounds the root index");
+        // SAFETY: root view tokens are initialized as one canonical prefix before page prepare.
+        let token = unsafe { token.assume_init_ref() };
+        let view = fault
+            .initial_view(token, record.id)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
         let claims = self.resident_claims[index].ok_or(BootMaterializerError::WrongPhase)?;
         let policy = self.content_policies[index].ok_or(BootMaterializerError::WrongPhase)?;
         let identity = self.page_identity(location)?;
@@ -2016,6 +2249,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             fact.page(),
             mapping.address_space(),
             record,
+            view,
             location.gva,
         ) {
             Ok(prepared) => prepared,
@@ -2055,6 +2289,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const ATTACHMENTS: usize,
     >(
         &mut self,
+        transaction: &mut BootGenerationMaterialization<'_, '_>,
         lifecycle: &mut StartCommitAuthority<
             PROCESSES,
             THREADS,
@@ -2065,6 +2300,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             PUB,
             VM_POOL,
         >,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
         resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
     ) -> Result<(), BootMaterializerError> {
         if self.phase != BootMaterializerPhase::InstallPrepared
@@ -2116,6 +2352,60 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 return Err(BootMaterializerError::InvalidLayout);
             }
         }
+
+        if self.initial_view_token_count != self.blueprint.root_count as usize
+            || transaction.generation() != self.generation
+            || transaction.blueprint() != self.blueprint
+        {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        // All page/content/PTE reservations are complete. Adopt every staged token into the
+        // generation ledger before the first attachment/PTE publication; the materializer keeps
+        // no lease field after this point. A rejected effect-free adoption returns every token.
+        let mut tokens = [const { None }; MAX_BOOT_ROOTS];
+        for index in 0..self.initial_view_token_count {
+            // SAFETY: the preceding preflight fixed the initialized canonical token prefix.
+            tokens[index] = Some(unsafe { self.initial_view_tokens[index].assume_init_read() });
+        }
+        let identities = core::array::from_fn(|index| {
+            tokens[index].as_ref().map(|token| {
+                crate::boot_generation_ledger::RootViewLeaseAdoptionIdentity {
+                    address_space: token.address_space(),
+                    pager_mode: token.pager_mode(),
+                    digest: token.digest(),
+                    count: token.count(),
+                }
+            })
+        });
+        let adoption = match transaction.preflight_root_view_lease_adoption(identities) {
+            Ok(adoption) => adoption,
+            Err(error) => {
+                for (index, token) in tokens.into_iter().enumerate() {
+                    if let Some(token) = token {
+                        self.initial_view_tokens[index].write(token);
+                    }
+                }
+                return Err(BootMaterializerError::LedgerRejected(error));
+            }
+        };
+        for token in tokens.iter().flatten() {
+            if let Err(status) = fault.preflight_commit_initial_views(token) {
+                for (index, token) in tokens.into_iter().enumerate() {
+                    if let Some(token) = token {
+                        self.initial_view_tokens[index].write(token);
+                    }
+                }
+                return Err(BootMaterializerError::AuthorityRejected(status));
+            }
+        }
+        let mut leases = [const { None }; MAX_BOOT_ROOTS];
+        for (index, token) in tokens.iter_mut().enumerate() {
+            if let Some(token) = token.take() {
+                leases[index] = Some(fault.commit_initial_views(token));
+            }
+        }
+        transaction.commit_root_view_lease_adoption(adoption, leases);
+        self.initial_view_token_count = 0;
 
         for index in 0..self.reserved_page_count {
             let location = self.page_locations[index]
@@ -2244,7 +2534,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         loop {
             match self.import_build_cursor {
                 BootImportBuildCursor::Inactive | BootImportBuildCursor::Complete => {
-                    return Err(BootMaterializerError::WrongPhase)
+                    return Err(BootMaterializerError::WrongPhase);
                 }
                 BootImportBuildCursor::NeedPage => {
                     let mm_index = self.blueprint.mm_root_index as usize;
@@ -2526,7 +2816,6 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         if self.phase != BootMaterializerPhase::LayoutsSealed
             || self.reserved_launch_count != self.blueprint.root_count as usize
             || self.drafted_launch_count != 0
-            || self.handback_count != 0
         {
             return Err(BootMaterializerError::WrongPhase);
         }
@@ -2811,6 +3100,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 | BootMaterializerPhase::InitialHandleProducersPrepared
                 | BootMaterializerPhase::InitialHandlesStaged
                 | BootMaterializerPhase::PmStarted
+                | BootMaterializerPhase::PmStartFailed
                 | BootMaterializerPhase::MmStarted
                 | BootMaterializerPhase::LaunchDraftsFailed
         ) || root_index >= self.drafted_launch_count
@@ -2819,6 +3109,44 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         }
         // SAFETY: LaunchDraftsPrepared owns the exact canonical initialized draft prefix.
         Ok(unsafe { self.root_launch_drafts[root_index].assume_init_ref() })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn root_launch_draft_for_test(
+        &self,
+        root_index: usize,
+    ) -> Result<&BootRootLaunchDraft, BootMaterializerError> {
+        if !matches!(
+            self.phase,
+            BootMaterializerPhase::LaunchDraftsPrepared
+                | BootMaterializerPhase::InitialHandleProducersPrepared
+                | BootMaterializerPhase::InitialHandlesStaged
+                | BootMaterializerPhase::LaunchDraftsFailed
+                | BootMaterializerPhase::UnpublishedRollbackPending
+        ) || root_index >= self.drafted_launch_count
+        {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        Ok(unsafe { self.root_launch_drafts[root_index].assume_init_ref() })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn root_seal_digest_for_test(
+        &self,
+        root_index: usize,
+    ) -> Result<[u8; 32], BootMaterializerError> {
+        if !matches!(
+            self.phase,
+            BootMaterializerPhase::LaunchDraftsPrepared
+                | BootMaterializerPhase::InitialHandleProducersPrepared
+                | BootMaterializerPhase::InitialHandlesStaged
+                | BootMaterializerPhase::LaunchDraftsFailed
+                | BootMaterializerPhase::UnpublishedRollbackPending
+        ) || root_index >= self.drafted_launch_count
+        {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        self.root_seal_digests[root_index].ok_or(BootMaterializerError::WrongPhase)
     }
 
     /// Resolve the one signed BootMemoryHandoff intent through its dedicated linear authority.
@@ -3515,6 +3843,14 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     ) -> Result<(), BootMaterializerError> {
         if self.phase == BootMaterializerPhase::InitialHandleProducersPrepared {
+            self.preflight_complete_initial_handle_cleanup(
+                endpoints,
+                handoff,
+                memory_control,
+                machine_facets,
+                devices,
+                true,
+            )?;
             return self.discard_prepared_initial_handle_producers(
                 lifecycle,
                 endpoints,
@@ -3549,13 +3885,27 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             }
         }
         let permit_generations = self.preflight_endpoint_permit_abort(publication_permits)?;
+        if let Err(error) = self.preflight_complete_initial_handle_cleanup(
+            endpoints,
+            handoff,
+            memory_control,
+            machine_facets,
+            devices,
+            true,
+        ) {
+            for plan in plans.iter_mut().take(prepared_roots).rev() {
+                // SAFETY: handle-abort preflight initialized this exact prefix and no commit ran.
+                unsafe { plan.assume_init_drop() };
+            }
+            return Err(error);
+        }
         self.commit_endpoint_permit_abort(publication_permits, &permit_generations);
         let mut router = BootObjectRouter::new_with_memory_control(
             endpoints,
             handoff,
             memory_control,
             machine_facets,
-            devices,
+            Some(devices),
         );
         for root_index in (0..prepared_roots).rev() {
             let plan = unsafe { plans[root_index].assume_init_read() };
@@ -3564,6 +3914,483 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         self.clear_initial_handle_journal();
         self.phase = BootMaterializerPhase::LaunchDraftsFailed;
         Ok(())
+    }
+
+    /// Normalize only the two fully unpublished initial-handle construction phases.  The
+    /// generation ledger must still own every root lease and must have no started root.  Mixed
+    /// publication (`PmStartFailed`/`MmStartFailed`, a Consumed permit, or a Published Endpoint)
+    /// is deliberately rejected by the phase and exact permit/endpoint preflights.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn normalize_unpublished_initial_handle_state<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const PUBLICATION_PERMITS: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        ledger: &BootGenerationLedger,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        handoff: &mut BootMemoryHandoffAuthority,
+        memory_control: &mut MemoryControlAuthority,
+        machine_facets: &mut BootMachineFacetAuthority,
+        devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    ) -> Result<bool, BootMaterializerError> {
+        match self.phase {
+            BootMaterializerPhase::InitialHandleProducersPrepared
+            | BootMaterializerPhase::InitialHandlesStaged => {
+                self.preflight_initial_handle_normalization_ledger(ledger)?;
+                self.abort_initial_handle_staging(
+                    lifecycle,
+                    endpoints,
+                    publication_permits,
+                    handoff,
+                    memory_control,
+                    machine_facets,
+                    devices,
+                )?;
+                Ok(true)
+            }
+            BootMaterializerPhase::PmStartFailed
+            | BootMaterializerPhase::MmStartFailed
+            | BootMaterializerPhase::PmStarted
+            | BootMaterializerPhase::MmStarted => Err(BootMaterializerError::WrongPhase),
+            _ => Ok(false),
+        }
+    }
+
+    /// Live-transaction form of unpublished initial-handle normalization. Production must retain
+    /// the transaction (and therefore the protected source borrow) until local rollback retires;
+    /// it cannot drop the transaction merely to recover a direct ledger borrow.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn normalize_failed_materialization_initial_handles<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const PUBLICATION_PERMITS: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        transaction: &BootGenerationMaterialization<'_, '_>,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        handoff: &mut BootMemoryHandoffAuthority,
+        memory_control: &mut MemoryControlAuthority,
+        machine_facets: &mut BootMachineFacetAuthority,
+        devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    ) -> Result<bool, BootMaterializerError> {
+        match self.phase {
+            BootMaterializerPhase::InitialHandleProducersPrepared
+            | BootMaterializerPhase::InitialHandlesStaged => {
+                if transaction.phase() != BootGenerationPhase::RootViewsUnpublished {
+                    return Err(BootMaterializerError::LedgerRejected(
+                        BootGenerationLedgerError::WrongPhase,
+                    ));
+                }
+                for root_index in 0..self.blueprint.root_count as usize {
+                    let root = self
+                        .blueprint
+                        .root(root_index)
+                        .ok_or(BootMaterializerError::WrongRoot)?;
+                    let draft = self.root_launch_draft(root_index)?;
+                    transaction
+                        .preflight_materializer_root_view_lease(
+                            root_index,
+                            self.generation,
+                            root.role,
+                            draft.address_space(),
+                        )
+                        .map_err(BootMaterializerError::LedgerRejected)?;
+                }
+                self.abort_initial_handle_staging(
+                    lifecycle,
+                    endpoints,
+                    publication_permits,
+                    handoff,
+                    memory_control,
+                    machine_facets,
+                    devices,
+                )?;
+                Ok(true)
+            }
+            BootMaterializerPhase::PmStartFailed
+            | BootMaterializerPhase::MmStartFailed
+            | BootMaterializerPhase::PmStarted
+            | BootMaterializerPhase::MmStarted => Err(BootMaterializerError::WrongPhase),
+            _ => Ok(false),
+        }
+    }
+
+    fn preflight_initial_handle_normalization_ledger(
+        &self,
+        ledger: &BootGenerationLedger,
+    ) -> Result<(), BootMaterializerError> {
+        match ledger.phase() {
+            BootGenerationPhase::RootViewsUnpublished => {
+                for root_index in 0..self.blueprint.root_count as usize {
+                    let root = self
+                        .blueprint
+                        .root(root_index)
+                        .ok_or(BootMaterializerError::WrongRoot)?;
+                    let draft = self.root_launch_draft(root_index)?;
+                    ledger
+                        .preflight_materializer_root_view_lease(
+                            root_index,
+                            self.generation,
+                            root.role,
+                            draft.address_space(),
+                        )
+                        .map_err(BootMaterializerError::LedgerRejected)?;
+                }
+                Ok(())
+            }
+            BootGenerationPhase::SourceReleasePending | BootGenerationPhase::RootsMaterialized
+                if ledger.unpublished_root_leases_ready_for_rollback() =>
+            {
+                Ok(())
+            }
+            _ => Err(BootMaterializerError::LedgerRejected(
+                BootGenerationLedgerError::WrongPhase,
+            )),
+        }
+    }
+
+    fn verify_pm_start_failed_root_plan(
+        &self,
+        root_index: usize,
+        plan: BootRootStartPlan,
+        draft: &BootRootLaunchDraft,
+        initial_handle_table: HandleTableSnapshotId,
+    ) -> Result<(), BootMaterializerError> {
+        let seal_digest = self
+            .root_seal_digests
+            .get(root_index)
+            .copied()
+            .flatten()
+            .ok_or(BootMaterializerError::WrongPhase)?;
+        if plan.generation() != self.generation
+            || plan.root_index() != root_index as u32
+            || plan.process() != draft.process()
+            || plan.thread() != draft.thread()
+            || plan.permit() != draft.permit()
+            || plan.launch_authority() != draft.authority()
+            || plan.launch_operation() != draft.launch()
+            || plan.role() != draft.role()
+            || plan.address_space() != draft.address_space()
+            || plan.context() != draft.context()
+            || plan.lifecycle_epoch() != draft.lifecycle_epoch()
+            || plan.initial_layout_seal_digest() != seal_digest
+            || plan.initial_handle_table() != initial_handle_table
+            || draft.boot_generation() != self.generation
+        {
+            return Err(BootMaterializerError::WrongTransaction);
+        }
+        Ok(())
+    }
+
+    /// Normalize the non-PM producer/table side of a failed PM start.  `fail_pm_start` has
+    /// already committed PM's exact StartFailed fact, PM table abort and PM permit abort before
+    /// installing `PmStartFailed`; that phase plus the immutable journal is the bounded witness
+    /// for PM.  This routine therefore never inspects or touches a PM publication permit.  It
+    /// only removes the still-prepared non-PM producer state so the existing ledger-owned D130
+    /// rollback can perform detach, fault rollback and StartFailed publication for those roots.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn normalize_pm_start_failed_children<
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const PUBLICATION_PERMITS: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+    >(
+        &mut self,
+        ledger: &mut BootGenerationLedger,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+        handoff: &mut BootMemoryHandoffAuthority,
+        memory_control: &mut MemoryControlAuthority,
+        machine_facets: &mut BootMachineFacetAuthority,
+        devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    ) -> Result<bool, BootMaterializerError> {
+        match self.phase {
+            BootMaterializerPhase::PmStartFailed => {}
+            BootMaterializerPhase::MmStartFailed => return Err(BootMaterializerError::WrongPhase),
+            _ => return Ok(false),
+        }
+        let normalization = ledger
+            .preflight_pm_start_failed_normalization(self.generation, endpoints.wait_core_mut())
+            .map_err(BootMaterializerError::LedgerRejected)?;
+        let pm_root_index = self.blueprint.pm_root_index as usize;
+        let pm_root = normalization.pm_root();
+        let pm_draft = self.root_launch_draft(pm_root_index)?;
+        let pm_snapshot = self.root_initial_handle_snapshots[pm_root_index]
+            .ok_or(BootMaterializerError::WrongPhase)?;
+        self.verify_pm_start_failed_root_plan(pm_root_index, pm_root, pm_draft, pm_snapshot)?;
+        let pm_termination = ledger
+            .root_termination_fact(pm_root.process())
+            .map_err(BootMaterializerError::LedgerRejected)?
+            .ok_or(BootMaterializerError::WrongPhase)?;
+        let pm_exit = ExitOperationId::new(pm_root.lifecycle_epoch().raw())
+            .ok_or(BootMaterializerError::WrongPhase)?;
+        lifecycle
+            .verify_boot_root_terminal_fact(pm_root.process(), pm_exit, pm_termination)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        if !lifecycle
+            .handles(pm_root.process())
+            .map_err(BootMaterializerError::AuthorityRejected)?
+            .is_quiescent()
+        {
+            return Err(BootMaterializerError::AuthorityRejected(
+                KernelStatus::StalePermit,
+            ));
+        }
+
+        let root_count = self.blueprint.root_count as usize;
+        let mut table_aborts: [Option<PreparedBootRootHandleAbort>; MAX_BOOT_ROOTS] =
+            [const { None }; MAX_BOOT_ROOTS];
+        for root_index in 0..root_count {
+            if root_index == pm_root_index {
+                continue;
+            }
+            let root = normalization
+                .root(root_index)
+                .ok_or(BootMaterializerError::WrongPhase)?;
+            let draft = self.root_launch_draft(root_index)?;
+            let staged_snapshot = lifecycle
+                .boot_root_initial_handle_snapshot(draft)
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+            let recorded_snapshot = self.root_initial_handle_snapshots[root_index]
+                .ok_or(BootMaterializerError::WrongPhase)?;
+            self.verify_pm_start_failed_root_plan(root_index, root, draft, staged_snapshot)?;
+            if staged_snapshot != recorded_snapshot {
+                return Err(BootMaterializerError::WrongTransaction);
+            }
+            table_aborts[root_index] = Some(
+                lifecycle
+                    .prepare_boot_root_handle_abort(draft)
+                    .map_err(BootMaterializerError::AuthorityRejected)?,
+            );
+        }
+
+        let mut permit_generations = [None; MAX_BOOT_INITIAL_HANDLES];
+        for index in 0..self.endpoint_count {
+            let record = self.endpoint_journal[index].ok_or(BootMaterializerError::WrongPhase)?;
+            if record.provider_root_index as usize == pm_root_index {
+                // PM publication permits were already aborted by fail_pm_start. `Consumed`
+                // would mean publication won and is never an unpublished-rollback witness. The
+                // PmStartFailed phase and immutable journal are the bounded witness for this
+                // exact abort; do not query the arena or attempt a second abort here.
+                continue;
+            }
+            let provider = self
+                .root_launch_draft(record.provider_root_index as usize)?
+                .process();
+            permit_generations[index] = Some(
+                publication_permits
+                    .preflight_abort_prepared(record.publication_permit, record.endpoint, provider)
+                    .map_err(BootMaterializerError::AuthorityRejected)?,
+            );
+        }
+
+        // PM's table has already released its references.  Count only still-staged non-PM
+        // handles, then add the producer-owned reference when it was not represented by a table
+        // handle.  A live Unpublished endpoint must match that exact remaining count; a PM
+        // endpoint whose remaining count is zero may already have been destroyed by PM abort.
+        for index in 0..self.endpoint_count {
+            let record = self.endpoint_journal[index].ok_or(BootMaterializerError::WrongPhase)?;
+            let mut references = self.initial_handle_objects[..]
+                .iter()
+                .enumerate()
+                .filter(|(object_index, object)| {
+                    let root_index = *object_index / MAX_INITIAL_HANDLE_ENTRIES;
+                    root_index != pm_root_index
+                        && object.is_some_and(|object| object == record.endpoint)
+                })
+                .count() as u32;
+            if !record.provider_reference_in_handle {
+                references = references
+                    .checked_add(1)
+                    .ok_or(BootMaterializerError::WrongPhase)?;
+            }
+            if references == 0 && record.provider_root_index as usize == pm_root_index {
+                match endpoints.publication(record.endpoint) {
+                    Err(KernelStatus::StaleHandle) => continue,
+                    Err(KernelStatus::OperationDenied) => {
+                        return Err(BootMaterializerError::AuthorityRejected(
+                            KernelStatus::StalePermit,
+                        ));
+                    }
+                    Ok(_) => {
+                        return Err(BootMaterializerError::AuthorityRejected(
+                            KernelStatus::AlreadyCompleted,
+                        ));
+                    }
+                    Err(status) => return Err(BootMaterializerError::AuthorityRejected(status)),
+                }
+            }
+            let provider = self
+                .root_launch_draft(record.provider_root_index as usize)?
+                .process();
+            endpoints
+                .preflight_unpublished_reference_set(record.endpoint, provider, references)
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+        }
+
+        for root_index in 0..root_count {
+            if root_index == pm_root_index {
+                continue;
+            }
+            let root = self
+                .blueprint
+                .root(root_index)
+                .ok_or(BootMaterializerError::WrongRoot)?;
+            for handle_index in 0..root.initial_handle_count as usize {
+                let object = self.initial_handle_objects
+                    [initial_handle_journal_index(root_index, handle_index)]
+                .ok_or(BootMaterializerError::WrongPhase)?;
+                let result = match object.kind {
+                    HandleType::BootMemoryHandoff => handoff.preflight_unpublished_return(object),
+                    HandleType::MemoryControl => {
+                        memory_control.preflight_unpublished_return(object)
+                    }
+                    HandleType::Clock | HandleType::HiveBaseGateway => {
+                        machine_facets.preflight_unpublished_return(object)
+                    }
+                    HandleType::Device => devices.preflight_unpublished_return(object),
+                    HandleType::Process | HandleType::StartPermit | HandleType::Endpoint => Ok(()),
+                    _ => Err(KernelStatus::WrongHandleType),
+                };
+                result.map_err(BootMaterializerError::AuthorityRejected)?;
+            }
+        }
+
+        // All fallible checks are complete.  From this point every operation is the typed
+        // prepared commit half; no recoverable error may be introduced after the first mutation.
+        for index in (0..self.endpoint_count).rev() {
+            let record = self.endpoint_journal[index]
+                .expect("normalization preflight fixed the dense endpoint journal");
+            if record.provider_root_index as usize != pm_root_index {
+                publication_permits.commit_abort_prepared(
+                    record.publication_permit,
+                    permit_generations[index].expect("non-PM permit preflight is complete"),
+                );
+            }
+        }
+        {
+            let mut router = BootObjectRouter::new_with_memory_control(
+                endpoints,
+                handoff,
+                memory_control,
+                machine_facets,
+                Some(devices),
+            );
+            for root_index in (0..root_count).rev() {
+                if root_index == pm_root_index {
+                    continue;
+                }
+                lifecycle.commit_boot_root_handle_abort(
+                    table_aborts[root_index]
+                        .take()
+                        .expect("non-PM table abort preflight is complete"),
+                    &mut router,
+                );
+            }
+        }
+        for index in (0..self.endpoint_count).rev() {
+            let record = self.endpoint_journal[index]
+                .expect("endpoint journal remains immutable until final cleanup");
+            if !record.provider_reference_in_handle {
+                endpoints.release(record.endpoint);
+            }
+        }
+        ledger.commit_pm_start_failed_wait_source_cleanup(normalization, endpoints.wait_core_mut());
+        self.clear_initial_handle_journal();
+        self.phase = BootMaterializerPhase::LaunchDraftsFailed;
+        Ok(true)
     }
 
     /// Transfer each complete verified bulk profile, its owner-root set digest and the exact
@@ -3727,7 +4554,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
     /// object, mapping, resident, layout, lifecycle and InitialHandleTable facts before asking the
     /// short-lived transaction to perform its all-or-nothing ledger commit.
     pub(crate) fn commit_resident_receipts(
-        &self,
+        &mut self,
         transaction: &mut BootGenerationMaterialization<'_, '_>,
     ) -> Result<BootResidentMaterializationReceipt, BootMaterializerError> {
         if self.phase != BootMaterializerPhase::InitialHandlesStaged
@@ -3805,6 +4632,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const PUBLICATION_PERMITS: usize,
         const DEVICES: usize,
         const DEVICE_ATTACHMENTS: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
     >(
         &mut self,
         ledger: &mut BootGenerationLedger,
@@ -3831,6 +4660,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
         now: Deadline,
     ) -> Result<StartFact, BootMaterializerError> {
         if self.phase != BootMaterializerPhase::InitialHandlesStaged {
@@ -3852,20 +4683,78 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         }
 
         let pm_draft = self.root_launch_draft(pm_root_index)?;
-        ledger
-            .arm_start_permit_wait_facets(endpoints.wait_core_mut())
-            .map_err(BootMaterializerError::LedgerRejected)?;
-        let ledger_plan = ledger
-            .preflight_pm_start(
+        let admission = ledger
+            .preflight_pm_start_admission(
                 self.generation,
                 pm_draft.process(),
                 pm_table,
                 pinned_permit_mask,
-                endpoints.wait_core_mut(),
             )
             .map_err(BootMaterializerError::LedgerRejected)?;
 
+        let root_plan = admission.root_start();
+        let lease = ledger
+            .preflight_root_view_lease(root_plan)
+            .map_err(BootMaterializerError::LedgerRejected)?;
+        let table_abort = lifecycle
+            .prepare_boot_root_handle_abort(pm_draft)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let start_failure = lifecycle
+            .prepare_boot_start_failure(pm_draft, None)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let mut endpoint_aborts = [None; MAX_BOOT_INITIAL_HANDLES];
+        let mut endpoint_abort_count = 0usize;
+        for record in self.endpoint_journal[..self.endpoint_count]
+            .iter()
+            .flatten()
+            .copied()
+        {
+            if record.provider_root_index != pm_root_index as u32 {
+                continue;
+            }
+            let generation = publication_permits
+                .preflight_abort_prepared(
+                    record.publication_permit,
+                    record.endpoint,
+                    pm_draft.process(),
+                )
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+            endpoint_aborts[endpoint_abort_count] = Some((record.publication_permit, generation));
+            endpoint_abort_count += 1;
+        }
+        let detach_plan = lifecycle
+            .preflight_boot_unpublished_detach(root_plan, lease, fault, resident)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let fault_rollback = fault
+            .prepare_unpublished_fault_rollback(&lease)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let failure_outcome = PreparedBootStartFailureOutcome {
+            detach: detach_plan,
+            fault_rollback,
+            table_abort,
+            start_failure,
+            endpoint_aborts,
+            endpoint_abort_count,
+        };
+
         let preflight = (|| {
+            let thread = ThreadKey::new(root_plan.thread().slot, root_plan.thread().generation)
+                .ok_or(BootMaterializerError::WrongTransaction)?;
+            let context = root_plan.context();
+            let origin = FaultOrigin {
+                subject: context.subject,
+                workspace: context.workspace.workspace,
+                package_instance: context.package_instance,
+            };
+            let publish_plan = fault
+                .preflight_publish_initial_views(
+                    lease,
+                    thread,
+                    root_plan.process(),
+                    root_plan.lifecycle_epoch(),
+                    origin,
+                )
+                .map_err(BootMaterializerError::AuthorityRejected)?;
             let pm_context = pm_draft.context();
             let lifecycle_plan = {
                 let router = BootObjectRouter::new_with_memory_control(
@@ -3873,15 +4762,10 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     handoff,
                     memory_control,
                     machine_facets,
-                    devices,
+                    Some(devices),
                 );
                 lifecycle
-                    .preflight_boot_start_commit_from_ledger(
-                        ledger_plan.root_start(),
-                        None,
-                        &router,
-                        now,
-                    )
+                    .preflight_boot_start_commit_from_ledger(root_plan, None, &router, now)
                     .map_err(BootMaterializerError::AuthorityRejected)?
             };
 
@@ -3932,7 +4816,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                         facet_plan_count += 1;
                     }
                     HandleType::BootMemoryHandoff => {
-                        return Err(BootMaterializerError::WrongTransaction)
+                        return Err(BootMaterializerError::WrongTransaction);
                     }
                     _ => {}
                 }
@@ -3943,6 +4827,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 endpoint_plan_count,
                 facet_plans,
                 facet_plan_count,
+                publish_plan,
             ))
         })();
         let (
@@ -3951,9 +4836,13 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             endpoint_plan_count,
             mut facet_plans,
             facet_plan_count,
+            publish_plan,
         ) = match preflight {
             Ok(prepared) => prepared,
             Err(error) => {
+                let ledger_plan = ledger
+                    .arm_pm_start_wait_facets(admission, endpoints.wait_core_mut())
+                    .map_err(BootMaterializerError::LedgerRejected)?;
                 let status = match error {
                     BootMaterializerError::AuthorityRejected(status) => status as u64,
                     _ => KernelStatus::OperationDenied as u64,
@@ -3968,8 +4857,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     memory_control,
                     machine_facets,
                     devices,
+                    fault,
+                    resident,
+                    failure_outcome,
                     status,
-                )?;
+                );
                 assert!(
                     wakes.as_slice().is_empty(),
                     "PM is not schedulable before its failed StartCommit"
@@ -3977,6 +4869,9 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 return Err(error);
             }
         };
+        let ledger_plan = ledger
+            .arm_pm_start_wait_facets(admission, endpoints.wait_core_mut())
+            .map_err(BootMaterializerError::LedgerRejected)?;
 
         let fact = lifecycle.commit_boot_start_with(
             lifecycle_plan,
@@ -3985,6 +4880,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 requires_device_reclaim: false,
             },
             |fact, _lifecycle| {
+                let lease = ledger.take_root_view_lease(root_plan);
+                fault.commit_publish_initial_views(lease, publish_plan);
                 for plan in endpoint_plans[..endpoint_plan_count]
                     .iter_mut()
                     .map(Option::take)
@@ -4029,6 +4926,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const PUBLICATION_PERMITS: usize,
         const DEVICES: usize,
         const DEVICE_ATTACHMENTS: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
     >(
         &mut self,
         ledger: &mut BootGenerationLedger,
@@ -4055,6 +4954,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+        resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
         pm_process: ObjectRef,
         exit: ExitOperationId,
         status: u32,
@@ -4077,6 +4978,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             memory_control,
             machine_facets,
             devices,
+            fault,
+            resident,
             pm_process,
             exit,
             status,
@@ -4127,6 +5030,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const PUBLICATION_PERMITS: usize,
         const DEVICES: usize,
         const DEVICE_ATTACHMENTS: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
     >(
         &mut self,
         ledger: &mut BootGenerationLedger,
@@ -4153,6 +5058,9 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+        permit: ObjectRef,
         now: Deadline,
     ) -> Result<
         BootGenerationWaitCommit<StartFact, WAIT_THREADS>,
@@ -4176,15 +5084,84 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         // DependencyNotReady and all other admission errors precede the terminal boundary. PM may
         // retry after the exact direct dependencies publish typed Ready facts.
         let ledger_plan = ledger
-            .preflight_root_start_with_wait(
-                self.generation,
-                pm_draft.process(),
-                self.blueprint.mm_root_index,
-                endpoints.wait_core_mut(),
-            )
+            .preflight_permit_start_with_wait(pm_draft.process(), permit, endpoints.wait_core_mut())
             .map_err(BootMaterializerError::LedgerRejected)?;
 
+        let root_plan = ledger_plan.root_start();
+        // The caller contributes only the raw permit selected from PM's table.  The ledger first
+        // recovers the exact generation/root/role; before crossing the terminal StartCommit
+        // boundary the materializer proves that selection is the sealed SYSTEM MM root.
+        if root_plan.root_index() != self.blueprint.mm_root_index
+            || root_plan.permit() != permit
+            || root_plan.process() != mm_draft.process()
+            || root_plan.thread() != mm_draft.thread()
+            || root_plan.role() != mm_root.role
+            || root_plan.generation() != self.generation
+        {
+            return Err(BootMaterializerError::WrongRoot.into());
+        }
+        let lease = ledger
+            .preflight_root_view_lease(root_plan)
+            .map_err(BootMaterializerError::LedgerRejected)?;
+        let table_abort = lifecycle
+            .prepare_boot_root_handle_abort(mm_draft)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let start_failure = lifecycle
+            .prepare_boot_start_failure(mm_draft, Some(pm_draft.process()))
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let mut endpoint_aborts = [None; MAX_BOOT_INITIAL_HANDLES];
+        let mut endpoint_abort_count = 0usize;
+        for record in self.endpoint_journal[..self.endpoint_count]
+            .iter()
+            .flatten()
+            .copied()
+        {
+            if record.provider_root_index != mm_root_index as u32 {
+                continue;
+            }
+            let generation = publication_permits
+                .preflight_abort_prepared(
+                    record.publication_permit,
+                    record.endpoint,
+                    mm_draft.process(),
+                )
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+            endpoint_aborts[endpoint_abort_count] = Some((record.publication_permit, generation));
+            endpoint_abort_count += 1;
+        }
+        let detach_plan = lifecycle
+            .preflight_boot_unpublished_detach(root_plan, lease, fault, resident)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let fault_rollback = fault
+            .prepare_unpublished_fault_rollback(&lease)
+            .map_err(BootMaterializerError::AuthorityRejected)?;
+        let failure_outcome = PreparedBootStartFailureOutcome {
+            detach: detach_plan,
+            fault_rollback,
+            table_abort,
+            start_failure,
+            endpoint_aborts,
+            endpoint_abort_count,
+        };
+
         let preflight = (|| {
+            let thread = ThreadKey::new(root_plan.thread().slot, root_plan.thread().generation)
+                .ok_or(BootMaterializerError::WrongTransaction)?;
+            let context = root_plan.context();
+            let origin = FaultOrigin {
+                subject: context.subject,
+                workspace: context.workspace.workspace,
+                package_instance: context.package_instance,
+            };
+            let publish_plan = fault
+                .preflight_publish_initial_views(
+                    lease,
+                    thread,
+                    root_plan.process(),
+                    root_plan.lifecycle_epoch(),
+                    origin,
+                )
+                .map_err(BootMaterializerError::AuthorityRejected)?;
             let mm_context = mm_draft.context();
             let lifecycle_plan = {
                 let router = BootObjectRouter::new_with_memory_control(
@@ -4192,7 +5169,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     handoff,
                     memory_control,
                     machine_facets,
-                    devices,
+                    Some(devices),
                 );
                 lifecycle
                     .preflight_boot_start_commit_from_ledger(
@@ -4283,6 +5260,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 endpoint_plan_count,
                 facet_plans,
                 facet_plan_count,
+                publish_plan,
             ))
         })();
 
@@ -4293,6 +5271,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             endpoint_plan_count,
             mut facet_plans,
             facet_plan_count,
+            publish_plan,
         ) = match preflight {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -4310,10 +5289,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     memory_control,
                     machine_facets,
                     devices,
-                    pm_draft.process(),
-                    mm_root_index,
+                    fault,
+                    resident,
+                    failure_outcome,
                     status,
-                )?;
+                );
                 return Err(BootMaterializerStartError::new(error, wakes));
             }
         };
@@ -4326,6 +5306,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 requires_device_reclaim: false,
             },
             |fact, lifecycle_view| {
+                let lease = ledger.take_root_view_lease(root_plan);
+                fault.commit_publish_initial_views(lease, publish_plan);
                 let handoff_object = handoff_plan.object();
                 handoff.commit_arm(handoff_plan, fact);
                 let armed = handoff
@@ -4524,34 +5506,31 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     .import_window
                     .prepare_close(presented_handoff, start, lifecycle, resident)
                     .map_err(BootMaterializerError::AuthorityRejected)?;
-                self.import_window.commit_close(prepared, lifecycle);
+                self.import_window
+                    .commit_close(prepared, lifecycle, resident);
             }
             BootImportWindowPhase::Closing | BootImportWindowPhase::Closed => {}
             _ => return Err(BootMaterializerError::WrongPhase),
         }
 
         if self.import_window.phase() == BootImportWindowPhase::Closing {
-            let mut scrubbed = [const { None }; IMPORT_PAGES];
-            for (index, slot) in scrubbed
-                .iter_mut()
-                .enumerate()
-                .take(self.import_window.page_count())
-            {
-                let scrub = self
+            for index in 0..self.import_window.page_count() {
+                if !self.import_window.page_needs_scrub(index) {
+                    continue;
+                }
+                let request = self
                     .import_window
                     .scrub_request(index)
                     .map_err(BootMaterializerError::AuthorityRejected)?;
-                *slot = Some(
-                    resident_gateway
-                        .scrub_backing(scrub)
-                        .map_err(BootMaterializerError::AuthorityRejected)?,
-                );
+                let scrubbed = resident_gateway
+                    .scrub_backing(request)
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                let prepared = self
+                    .import_window
+                    .prepare_recycle_page(index, scrubbed, resident)
+                    .map_err(|(status, _)| BootMaterializerError::AuthorityRejected(status))?;
+                self.import_window.commit_recycle_page(prepared, resident);
             }
-            let prepared = self
-                .import_window
-                .prepare_recycle(scrubbed, resident)
-                .map_err(|(status, _)| BootMaterializerError::AuthorityRejected(status))?;
-            self.import_window.commit_recycle(prepared, resident);
         }
         if self.import_window.phase() != BootImportWindowPhase::Closed {
             return Err(BootMaterializerError::WrongPhase);
@@ -4565,10 +5544,13 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             .prepared_mm_import
             .take()
             .expect("Ready preflight retains the exact MM import plan");
+        // The ownership fact is the first irreversible effect.  Nothing that can still return
+        // normally is permitted after this point: retire the boot-only policy shadow before
+        // consuming the handoff, then activate the runtime-only MemoryControl and publish Ready.
         gateway.commit_import(prepared_import);
-        let active_memory_control = memory_control.commit_activate(memory_control_plan);
         self.commit_retire_after_mm_import();
         let committed = handoff.commit_import(handoff_plan);
+        let active_memory_control = memory_control.commit_activate(memory_control_plan);
         Ok(ledger.commit_mm_handoff_ready(ledger_plan, committed, active_memory_control, waits))
     }
 
@@ -4843,6 +5825,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         assert_eq!(self.phase, BootMaterializerPhase::MmStarted);
         assert_eq!(self.import_window.phase(), BootImportWindowPhase::Closed);
         assert!(self.prepared_mm_import.is_none());
+        assert_eq!(self.initial_view_token_count, 0);
 
         for slot in &mut self.root_launch_capacity {
             *slot = MaybeUninit::uninit();
@@ -4856,15 +5839,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         for slot in &mut self.root_launch_drafts {
             *slot = MaybeUninit::uninit();
         }
-        for slot in &mut self.root_start_failed_handbacks {
-            *slot = MaybeUninit::uninit();
-        }
         self.root_contexts.fill(None);
         self.root_address_spaces.fill(None);
         self.owned_address_space_count = 0;
         self.reserved_launch_count = 0;
         self.drafted_launch_count = 0;
-        self.handback_count = 0;
 
         self.mapping_phases.fill(BootMappingJournalPhase::Empty);
         for slot in &mut self.mapping_tokens {
@@ -4972,6 +5951,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const PUBLICATION_PERMITS: usize,
         const DEVICES: usize,
         const DEVICE_ATTACHMENTS: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
     >(
         &mut self,
         ledger: &mut BootGenerationLedger,
@@ -4999,40 +5980,21 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
-        coordinator: ObjectRef,
-        root_index: usize,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+        failure_outcome: PreparedBootStartFailureOutcome,
         status: u64,
-    ) -> Result<WakeBatch<WAIT_THREADS>, BootMaterializerError> {
-        let draft = self.root_launch_draft(root_index)?;
-        let table_abort = lifecycle
-            .prepare_boot_root_handle_abort(draft)
-            .map_err(BootMaterializerError::AuthorityRejected)?;
-        let start_failure = lifecycle
-            .prepare_boot_start_failure(draft, Some(coordinator))
-            .map_err(BootMaterializerError::AuthorityRejected)?;
+    ) -> WakeBatch<WAIT_THREADS> {
+        lifecycle.commit_boot_unpublished_detach(failure_outcome.detach, resident);
+        let lease = ledger.take_root_view_lease(ledger_plan.root_start());
+        let fault_rollback = fault
+            .commit_unpublished_fault_rollback(lease, failure_outcome.fault_rollback)
+            .expect("MM start-failure preflight fixed the exact unpublished fault rollback");
+        self.root_fault_rollbacks[ledger_plan.root_start().root_index() as usize] =
+            Some(fault_rollback);
 
-        let mut endpoint_aborts = [None; MAX_BOOT_INITIAL_HANDLES];
-        let mut endpoint_abort_count = 0usize;
-        for record in self.endpoint_journal[..self.endpoint_count]
-            .iter()
-            .flatten()
-            .copied()
-        {
-            if record.provider_root_index != root_index as u32 {
-                continue;
-            }
-            let generation = publication_permits
-                .preflight_abort_prepared(
-                    record.publication_permit,
-                    record.endpoint,
-                    draft.process(),
-                )
-                .map_err(BootMaterializerError::AuthorityRejected)?;
-            endpoint_aborts[endpoint_abort_count] = Some((record.publication_permit, generation));
-            endpoint_abort_count += 1;
-        }
-
-        for (permit, generation) in endpoint_aborts[..endpoint_abort_count]
+        for (permit, generation) in failure_outcome.endpoint_aborts
+            [..failure_outcome.endpoint_abort_count]
             .iter()
             .flatten()
             .copied()
@@ -5044,14 +6006,15 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             handoff,
             memory_control,
             machine_facets,
-            devices,
+            Some(devices),
         );
-        lifecycle.commit_boot_root_handle_abort(table_abort, &mut router);
-        let termination = lifecycle.commit_boot_start_failure(start_failure, status);
+        lifecycle.commit_boot_root_handle_abort(failure_outcome.table_abort, &mut router);
+        let termination =
+            lifecycle.commit_boot_start_failure(failure_outcome.start_failure, status);
         let commit =
             ledger.commit_root_start_failed(ledger_plan, termination, endpoints.wait_core_mut());
         self.phase = BootMaterializerPhase::MmStartFailed;
-        Ok(commit.into_parts().1)
+        commit.into_parts().1
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5072,6 +6035,8 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const PUBLICATION_PERMITS: usize,
         const DEVICES: usize,
         const DEVICE_ATTACHMENTS: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
     >(
         &mut self,
         ledger: &mut BootGenerationLedger,
@@ -5099,39 +6064,21 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         memory_control: &mut MemoryControlAuthority,
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+        failure_outcome: PreparedBootStartFailureOutcome,
         status: u64,
-    ) -> Result<WakeBatch<WAIT_THREADS>, BootMaterializerError> {
-        let pm_root_index = self.blueprint.pm_root_index as usize;
-        let pm_draft = self.root_launch_draft(pm_root_index)?;
-        let table_abort = lifecycle
-            .prepare_boot_root_handle_abort(pm_draft)
-            .map_err(BootMaterializerError::AuthorityRejected)?;
-        let start_failure = lifecycle
-            .prepare_boot_start_failure(pm_draft, None)
-            .map_err(BootMaterializerError::AuthorityRejected)?;
+    ) -> WakeBatch<WAIT_THREADS> {
+        lifecycle.commit_boot_unpublished_detach(failure_outcome.detach, resident);
+        let lease = ledger.take_root_view_lease(ledger_plan.root_start());
+        let fault_rollback = fault
+            .commit_unpublished_fault_rollback(lease, failure_outcome.fault_rollback)
+            .expect("PM start-failure preflight fixed the exact unpublished fault rollback");
+        self.root_fault_rollbacks[ledger_plan.root_start().root_index() as usize] =
+            Some(fault_rollback);
 
-        let mut endpoint_aborts = [None; MAX_BOOT_INITIAL_HANDLES];
-        let mut endpoint_abort_count = 0usize;
-        for record in self.endpoint_journal[..self.endpoint_count]
-            .iter()
-            .flatten()
-            .copied()
-        {
-            if record.provider_root_index != pm_root_index as u32 {
-                continue;
-            }
-            let generation = publication_permits
-                .preflight_abort_prepared(
-                    record.publication_permit,
-                    record.endpoint,
-                    pm_draft.process(),
-                )
-                .map_err(BootMaterializerError::AuthorityRejected)?;
-            endpoint_aborts[endpoint_abort_count] = Some((record.publication_permit, generation));
-            endpoint_abort_count += 1;
-        }
-
-        for (permit, generation) in endpoint_aborts[..endpoint_abort_count]
+        for (permit, generation) in failure_outcome.endpoint_aborts
+            [..failure_outcome.endpoint_abort_count]
             .iter()
             .flatten()
             .copied()
@@ -5143,14 +6090,15 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             handoff,
             memory_control,
             machine_facets,
-            devices,
+            Some(devices),
         );
-        lifecycle.commit_boot_root_handle_abort(table_abort, &mut router);
-        let termination = lifecycle.commit_boot_start_failure(start_failure, status);
+        lifecycle.commit_boot_root_handle_abort(failure_outcome.table_abort, &mut router);
+        let termination =
+            lifecycle.commit_boot_start_failure(failure_outcome.start_failure, status);
         let commit =
             ledger.commit_pm_start_failed(ledger_plan, termination, endpoints.wait_core_mut());
         self.phase = BootMaterializerPhase::PmStartFailed;
-        Ok(commit.into_parts().1)
+        commit.into_parts().1
     }
 
     fn pm_start_permit_mask(&self, pm_root_index: usize) -> Result<u16, BootMaterializerError> {
@@ -5539,6 +6487,14 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         machine_facets: &mut BootMachineFacetAuthority,
         devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     ) -> Result<(), BootMaterializerError> {
+        self.preflight_complete_initial_handle_cleanup(
+            endpoints,
+            handoff,
+            memory_control,
+            machine_facets,
+            devices,
+            false,
+        )?;
         let permit_generations = self.preflight_endpoint_permit_abort(publication_permits)?;
         for root_index in (0..self.blueprint.root_count as usize).rev() {
             let root = self
@@ -5624,6 +6580,73 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         Ok(generations)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn preflight_complete_initial_handle_cleanup<
+        const ENDPOINTS: usize,
+        const QUEUE: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+        const DEVICES: usize,
+        const DEVICE_ATTACHMENTS: usize,
+    >(
+        &self,
+        endpoints: &mut EndpointAuthority<
+            '_,
+            ENDPOINTS,
+            QUEUE,
+            WAIT_THREADS,
+            WAIT_SOURCES,
+            WAIT_REGISTRATIONS,
+        >,
+        handoff: &mut BootMemoryHandoffAuthority,
+        memory_control: &mut MemoryControlAuthority,
+        machine_facets: &mut BootMachineFacetAuthority,
+        devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+        require_complete_provider_handles: bool,
+    ) -> Result<(), BootMaterializerError> {
+        for index in 0..self.endpoint_count {
+            let record = self.endpoint_journal[index].ok_or(BootMaterializerError::WrongPhase)?;
+            if require_complete_provider_handles && !record.provider_reference_in_handle {
+                return Err(BootMaterializerError::WrongPhase);
+            }
+            let provider = self
+                .root_launch_draft(record.provider_root_index as usize)?
+                .process();
+            let reference_count = self
+                .initial_handle_objects
+                .iter()
+                .flatten()
+                .filter(|object| **object == record.endpoint)
+                .count();
+            let mut reference_count =
+                u32::try_from(reference_count).map_err(|_| BootMaterializerError::WrongPhase)?;
+            if !record.provider_reference_in_handle {
+                reference_count = reference_count
+                    .checked_add(1)
+                    .ok_or(BootMaterializerError::WrongPhase)?;
+            }
+            endpoints
+                .preflight_unpublished_reference_set(record.endpoint, provider, reference_count)
+                .map_err(BootMaterializerError::AuthorityRejected)?;
+        }
+
+        for object in self.initial_handle_objects.iter().flatten().copied() {
+            let result = match object.kind {
+                HandleType::BootMemoryHandoff => handoff.preflight_unpublished_return(object),
+                HandleType::MemoryControl => memory_control.preflight_unpublished_return(object),
+                HandleType::Clock | HandleType::HiveBaseGateway => {
+                    machine_facets.preflight_unpublished_return(object)
+                }
+                HandleType::Device => devices.preflight_unpublished_return(object),
+                HandleType::Process | HandleType::StartPermit | HandleType::Endpoint => continue,
+                _ => endpoints.current_revocation(object).map(|_| ()),
+            };
+            result.map_err(BootMaterializerError::AuthorityRejected)?;
+        }
+        Ok(())
+    }
+
     fn commit_endpoint_permit_abort<const PUBLICATION_PERMITS: usize>(
         &mut self,
         publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
@@ -5646,6 +6669,84 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         self.prepared_initial_handle_count = 0;
         self.endpoint_journal.fill(None);
         self.endpoint_count = 0;
+    }
+
+    fn preflight_materializer_root_view_rollback<
+        const THREADS: usize,
+        const ADDRESS_SPACES: usize,
+    >(
+        &self,
+        ledger: &BootGenerationLedger,
+        fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    ) -> Result<(), BootMaterializerError> {
+        if ledger.phase() != BootGenerationPhase::RootViewsUnpublished
+            || self.initial_view_token_count != 0
+        {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        let root_count = self.blueprint.root_count as usize;
+        for root_index in 0..root_count {
+            let root = self
+                .blueprint
+                .root(root_index)
+                .ok_or(BootMaterializerError::WrongRoot)?;
+            let address_space = self.root_address_space(root_index as u32)?;
+            let lease = ledger
+                .preflight_materializer_root_view_lease(
+                    root_index,
+                    self.generation,
+                    root.role,
+                    address_space,
+                )
+                .map_err(BootMaterializerError::LedgerRejected)?;
+            let mut mapping_count = 0usize;
+            let mut previous_mapping = None;
+            for index in 0..self.reserved_mapping_count {
+                if self.mapping_address_spaces[index] != Some(address_space) {
+                    continue;
+                }
+                if self.mapping_phases[index] != BootMappingJournalPhase::Live {
+                    return Err(BootMaterializerError::WrongPhase);
+                }
+                let record =
+                    self.mapping_records[index].ok_or(BootMaterializerError::WrongPhase)?;
+                if previous_mapping.is_some_and(|previous| previous >= record.id.raw()) {
+                    return Err(BootMaterializerError::InvalidLayout);
+                }
+                let view = fault
+                    .unpublished_view_observation(lease, record.id)
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                if view.state != MappingViewState::Active || !view.matches_record(record) {
+                    return Err(BootMaterializerError::AuthorityRejected(
+                        KernelStatus::OperationDenied,
+                    ));
+                }
+                previous_mapping = Some(record.id.raw());
+                mapping_count += 1;
+            }
+            if mapping_count != lease.count() as usize
+                || mapping_count == 0
+                || (0..lease.count() as usize).any(|index| lease.epoch(index) == Some(0))
+            {
+                return Err(BootMaterializerError::LedgerRejected(
+                    BootGenerationLedgerError::InvalidRootReceipt,
+                ));
+            }
+        }
+        for index in 0..self.reserved_page_count {
+            let location = self.page_locations[index].ok_or(BootMaterializerError::WrongPhase)?;
+            if self.page_phases[index] != BootPageJournalPhase::Published
+                || self.live_page_facts[index].is_none()
+                || location.object_slot as usize >= self.reserved_mapping_count
+            {
+                return Err(BootMaterializerError::WrongPhase);
+            }
+            let object_slot = self.object_slot_for_location(location)?;
+            if self.mapping_phases[object_slot] != BootMappingJournalPhase::Live {
+                return Err(BootMaterializerError::WrongPhase);
+            }
+        }
+        Ok(())
     }
 
     /// Roll back a fully published or sealed-but-unbound boot page set. A sealed generation is
@@ -5674,6 +6775,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const WAIT_REGISTRATIONS: usize,
     >(
         &mut self,
+        mut ledger: Option<&mut BootGenerationLedger>,
         lifecycle: &mut StartCommitAuthority<
             PROCESSES,
             THREADS,
@@ -5684,17 +6786,451 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             PUB,
             VM_POOL,
         >,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
         gateway: &mut G,
         objects: &mut O,
         waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
         resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
     ) -> Result<BootPublishedRollbackOutcome, BootMaterializerError> {
+        loop {
+            match self.rollback_published_pages_step(
+                ledger.as_deref_mut(),
+                lifecycle,
+                fault,
+                gateway,
+                objects,
+                waits,
+                resident,
+                1,
+            )? {
+                BootPublishedRollbackOutcome::Progressed => {}
+                retired @ BootPublishedRollbackOutcome::Retired(_) => return Ok(retired),
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn rollback_published_pages_step<
+        G: BootResidentGateway,
+        O: ObjectAccess,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+        const WAIT_THREADS: usize,
+        const WAIT_SOURCES: usize,
+        const WAIT_REGISTRATIONS: usize,
+    >(
+        &mut self,
+        mut ledger: Option<&mut BootGenerationLedger>,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+        gateway: &mut G,
+        objects: &mut O,
+        waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+        mut scrub_budget: usize,
+    ) -> Result<BootPublishedRollbackOutcome, BootMaterializerError> {
+        if scrub_budget == 0 {
+            return Err(BootMaterializerError::WrongPhase);
+        }
         if self.phase == BootMaterializerPhase::Retired {
+            return Err(BootMaterializerError::WrongPhase);
+        }
+        // This low-level D130 tail never interprets a failed StartCommit directly.  The unique
+        // production aggregate must first convert PmStartFailed through the typed child
+        // normalizer into LaunchDraftsFailed; MmStartFailed still coexists with a live/published
+        // PM and remains published-D90-only.  Reject both raw phases before consulting or
+        // mutating any ledger/authority.
+        if matches!(
+            self.phase,
+            BootMaterializerPhase::PmStartFailed | BootMaterializerPhase::MmStartFailed
+        ) {
             return Err(BootMaterializerError::WrongPhase);
         }
         let rollback_entry = BootMaterializerPhase::PagesPublished;
         let rollback_prepared = BootMaterializerPhase::PublishedRollbackPrepared;
         let rollback_detached = BootMaterializerPhase::PublishedRollbackDetached;
+        let root_views_unpublished = ledger
+            .as_deref()
+            .is_some_and(|ledger| ledger.phase() == BootGenerationPhase::RootViewsUnpublished);
+        let root_views_rollback_pending = ledger
+            .as_deref()
+            .is_some_and(|ledger| ledger.phase() == BootGenerationPhase::RootViewsRollbackPending);
+        let root_views_draft = ledger.as_deref().is_some_and(|ledger| {
+            ledger.phase() == BootGenerationPhase::RootViewsUnpublished
+                && matches!(
+                    self.phase,
+                    BootMaterializerPhase::LaunchDraftsPrepared
+                        | BootMaterializerPhase::LaunchDraftsFailed
+                )
+        });
+        let draft_rollback_continuation = root_views_rollback_pending
+            && self.phase == BootMaterializerPhase::UnpublishedRollbackPending;
+        // Drafts have no ledger root receipts yet.  Their unpublished rollback therefore uses
+        // the exact draft identity and keeps the ledger in its closed rollback-pending phase.
+        if root_views_draft {
+            if self.close_import_window_for_prestart_rollback(
+                lifecycle,
+                gateway,
+                resident,
+                &mut scrub_budget,
+            )? {
+                return Ok(BootPublishedRollbackOutcome::Progressed);
+            }
+            let ledger = ledger
+                .as_deref_mut()
+                .expect("draft rollback requires the RootViewsUnpublished ledger");
+            let root_count = self.drafted_launch_count;
+            if root_count != self.blueprint.root_count as usize {
+                return Err(BootMaterializerError::WrongPhase);
+            }
+            let mut prepared =
+                [const { MaybeUninit::<PreparedDraftOwnedRootRollback>::uninit() }; MAX_BOOT_ROOTS];
+            let mut lease_mapping_count = 0usize;
+            let mut actual_unique_pages = 0u64;
+            let mut actual_leaf_attachments = 0u64;
+            for root_index in 0..root_count {
+                let draft = unsafe { self.root_launch_drafts[root_index].assume_init_ref() };
+                let seal_digest =
+                    self.root_seal_digests[root_index].ok_or(BootMaterializerError::WrongPhase)?;
+                let lease = ledger
+                    .preflight_materializer_root_view_lease(
+                        root_index,
+                        self.generation,
+                        draft.role(),
+                        draft.address_space(),
+                    )
+                    .map_err(BootMaterializerError::LedgerRejected)?;
+                lease_mapping_count = lease_mapping_count
+                    .checked_add(lease.count() as usize)
+                    .ok_or(BootMaterializerError::WrongPhase)?;
+                let detach = lifecycle
+                    .preflight_boot_unpublished_detach_from_draft(
+                        draft,
+                        seal_digest,
+                        lease,
+                        fault,
+                        resident,
+                    )
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                let fault_rollback = fault
+                    .prepare_unpublished_fault_rollback(&lease)
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                actual_unique_pages = actual_unique_pages
+                    .checked_add(u64::from(detach.unique_page_count()))
+                    .ok_or(BootMaterializerError::WrongPhase)?;
+                actual_leaf_attachments = actual_leaf_attachments
+                    .checked_add(u64::from(detach.leaf_count()))
+                    .ok_or(BootMaterializerError::WrongPhase)?;
+                let table_abort = lifecycle
+                    .prepare_boot_root_handle_abort(draft)
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                let start_failure = lifecycle
+                    .prepare_boot_start_failure(draft, None)
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                prepared[root_index].write(PreparedDraftOwnedRootRollback {
+                    root_index,
+                    detach,
+                    fault_rollback,
+                    table_abort,
+                    start_failure,
+                });
+            }
+            if lease_mapping_count != self.reserved_mapping_count
+                || lease_mapping_count != self.blueprint.requirements.mapping_records as usize
+                || actual_unique_pages != self.reserved_page_count as u64
+                || actual_leaf_attachments != self.reserved_page_count as u64
+                || self.reserved_page_count != self.blueprint.requirements.resident_pages() as usize
+                || self.reserved_mapping_count
+                    != self.blueprint.requirements.mapping_records as usize
+                || self.object_count != self.blueprint.requirements.memory_objects as usize
+            {
+                return Err(BootMaterializerError::WrongPhase);
+            }
+            // The sealed mapping journal, exact ledger lease counts, and resident reverse scan
+            // jointly prove the canonical root/page bijection.  Fold and report those observed
+            // totals; the reserved counters are checked only as a consistency bound, never as
+            // the source of the rollback receipt.
+            let mut actual_digest = self.rollback_digest_state;
+            let mut actual_mapping_count = 0usize;
+            let mut actual_object_count = 0usize;
+            for root_index in 0..root_count {
+                let draft = unsafe { self.root_launch_drafts[root_index].assume_init_ref() };
+                let prepared = unsafe { prepared[root_index].assume_init_ref() };
+                fold_rollback_root_draft(&mut actual_digest, root_index as u32, draft);
+                fold_rollback_unpublished_draft_detach(
+                    &mut actual_digest,
+                    root_index as u32,
+                    draft,
+                    &prepared.detach,
+                );
+            }
+            for index in 0..self.reserved_mapping_count {
+                if self.mapping_phases[index] != BootMappingJournalPhase::Live
+                    || self.mapping_records[index].is_none()
+                    || self.mapping_address_spaces[index].is_none()
+                {
+                    return Err(BootMaterializerError::WrongPhase);
+                }
+                fold_rollback_mapping(&mut actual_digest, index as u32);
+                actual_mapping_count += 1;
+            }
+            for index in 0..self.reserved_page_count {
+                let location =
+                    self.page_locations[index].ok_or(BootMaterializerError::WrongPhase)?;
+                if self.page_phases[index] != BootPageJournalPhase::Published
+                    || self.live_page_facts[index].is_none()
+                {
+                    return Err(BootMaterializerError::WrongPhase);
+                }
+                fold_rollback_page(&mut actual_digest, location);
+            }
+            for index in 0..self.object_count {
+                let object = self.objects[index].ok_or(BootMaterializerError::WrongPhase)?;
+                fold_rollback_object(&mut actual_digest, object);
+                actual_object_count += 1;
+            }
+            if actual_mapping_count != lease_mapping_count
+                || actual_object_count != self.object_count
+            {
+                return Err(BootMaterializerError::WrongPhase);
+            }
+            for root_index in 0..root_count {
+                let prepared = unsafe { prepared[root_index].assume_init_read() };
+                let draft =
+                    unsafe { self.root_launch_drafts[prepared.root_index].assume_init_ref() };
+                lifecycle.commit_boot_unpublished_detach(prepared.detach, resident);
+                let lease = ledger.take_materializer_root_view_lease(
+                    prepared.root_index,
+                    self.generation,
+                    draft.role(),
+                    draft.address_space(),
+                );
+                let fault_rollback = fault
+                    .commit_unpublished_fault_rollback(lease, prepared.fault_rollback)
+                    .expect("draft rollback preflight fixed the exact unpublished fault rollback");
+                self.root_fault_rollbacks[prepared.root_index] = Some(fault_rollback);
+                lifecycle.commit_boot_root_handle_abort(prepared.table_abort, objects);
+                let termination = lifecycle.commit_boot_start_failure(prepared.start_failure, 0);
+                assert_eq!(termination.process, draft.process());
+                assert_eq!(termination.lifecycle_epoch, draft.lifecycle_epoch());
+                assert_eq!(termination.address_space, Some(draft.address_space()));
+                assert_eq!(termination.context, Some(draft.context()));
+                assert_eq!(termination.cause, TerminationCause::StartFailed);
+                fold_rollback_termination(&mut actual_digest, termination);
+            }
+            ledger.mark_root_views_rollback_pending();
+            self.rollback_digest_state = actual_digest;
+            self.rollback_released_pages = actual_unique_pages;
+            self.rollback_released_mappings = actual_mapping_count as u32;
+            self.rollback_released_objects = actual_object_count as u32;
+            self.rollback_released_root_launches = root_count as u32;
+            self.rollback_released_address_spaces = root_count as u32;
+            self.phase = BootMaterializerPhase::UnpublishedRollbackPending;
+        }
+
+        if root_views_draft || draft_rollback_continuation {
+            let ledger = ledger
+                .as_deref_mut()
+                .expect("draft rollback continuation requires its ledger");
+            let root_count = self.drafted_launch_count;
+            for root_index in 0..root_count {
+                let draft = unsafe { self.root_launch_drafts[root_index].assume_init_ref() };
+                let exit = ExitOperationId::new(draft.lifecycle_epoch().raw())
+                    .ok_or(BootMaterializerError::WrongPhase)?;
+                while let Some(request) = lifecycle
+                    .next_resident_scrub_request(draft.process(), exit, resident)
+                    .map_err(BootMaterializerError::AuthorityRejected)?
+                {
+                    let receipt = gateway
+                        .scrub_backing(request)
+                        .map_err(BootMaterializerError::AuthorityRejected)?;
+                    lifecycle
+                        .commit_resident_scrub(draft.process(), exit, resident, receipt)
+                        .map_err(|(status, _)| BootMaterializerError::AuthorityRejected(status))?;
+                    scrub_budget -= 1;
+                    if scrub_budget == 0 {
+                        return Ok(BootPublishedRollbackOutcome::Progressed);
+                    }
+                }
+            }
+            let rollback = BootGenerationRollbackReceipt::from_materializer_cleanup(
+                self.generation,
+                self.blueprint.bundle_digest,
+                self.source_lease_epoch,
+                self.rollback_released_objects,
+                self.rollback_released_mappings,
+                self.rollback_released_pages,
+                self.rollback_released_root_launches,
+                self.rollback_released_address_spaces,
+                self.rollback_digest_state,
+            )
+            .ok_or(BootMaterializerError::WrongPhase)?;
+            let mut finalizations = [const {
+                MaybeUninit::<PreparedUnpublishedRollbackFinalRelease<MAX_LAYOUT_MAPPINGS>>::uninit(
+                )
+            }; MAX_BOOT_ROOTS];
+            for root_index in 0..root_count {
+                let draft = unsafe { self.root_launch_drafts[root_index].assume_init_ref() };
+                let seal_digest =
+                    self.root_seal_digests[root_index].ok_or(BootMaterializerError::WrongPhase)?;
+                let fault_rollback = self.root_fault_rollbacks[root_index]
+                    .ok_or(BootMaterializerError::WrongPhase)?;
+                finalizations[root_index].write(
+                    lifecycle
+                        .prepare_unpublished_rollback_final_release(
+                            draft,
+                            root_index as u32,
+                            seal_digest,
+                            rollback,
+                            fault_rollback,
+                            resident,
+                            waits,
+                        )
+                        .map_err(BootMaterializerError::AuthorityRejected)?,
+                );
+            }
+            for root_index in 0..root_count {
+                let finalization = unsafe { finalizations[root_index].assume_init_read() };
+                let draft = unsafe { self.root_launch_drafts[root_index].assume_init_ref() };
+                let seal_digest = self.root_seal_digests[root_index].expect(
+                    "post-final-release draft rollback tail must consume the preflighted seal digest",
+                );
+                let completion = lifecycle.commit_unpublished_rollback_final_release(
+                    finalization,
+                    waits,
+                    resident,
+                );
+                ledger
+                    .record_root_views_rollback_completion(
+                        root_index,
+                        draft,
+                        seal_digest,
+                        completion,
+                    )
+                    .expect("post-final-release draft rollback tail must record the exact root completion");
+                lifecycle
+                    .acknowledge_completion(completion.process, completion.exit)
+                    .expect("post-final-release draft rollback tail must exact-ack the recorded completion");
+                ledger
+                    .acknowledge_unpublished_root_completion(completion.process, completion.exit)
+                    .expect(
+                        "post-final-release draft rollback tail must retain the exact ack marker",
+                    );
+                self.root_fault_rollbacks[root_index] = None;
+                unsafe { self.root_launch_drafts[root_index].assume_init_drop() };
+            }
+            self.drafted_launch_count = 0;
+            for index in 0..self.reserved_page_count {
+                self.page_phases[index] = BootPageJournalPhase::Empty;
+                self.page_locations[index] = None;
+                self.resident_claims[index] = None;
+                self.content_policies[index] = None;
+                self.live_page_facts[index] = None;
+            }
+            for slot in &mut self.resident_tokens {
+                *slot = MaybeUninit::uninit();
+            }
+            for slot in &mut self.acquired_backing_tokens {
+                *slot = MaybeUninit::uninit();
+            }
+            for slot in &mut self.leaf_tokens {
+                *slot = MaybeUninit::uninit();
+            }
+            for slot in &mut self.materializing_tokens {
+                *slot = MaybeUninit::uninit();
+            }
+            for slot in &mut self.prepared_page_maps {
+                *slot = MaybeUninit::uninit();
+            }
+            for slot in &mut self.prepared_page_unmaps {
+                *slot = MaybeUninit::uninit();
+            }
+            for slot in &mut self.resident_install_tokens {
+                *slot = MaybeUninit::uninit();
+            }
+            for slot in &mut self.resident_release_tokens {
+                *slot = MaybeUninit::uninit();
+            }
+            for slot in &mut self.prepared_scrub_tokens {
+                *slot = MaybeUninit::uninit();
+            }
+            self.reserved_page_count = 0;
+            for index in 0..self.reserved_mapping_count {
+                self.mapping_phases[index] = BootMappingJournalPhase::Empty;
+                self.mapping_records[index] = None;
+                self.mapping_address_spaces[index] = None;
+            }
+            self.reserved_mapping_count = 0;
+            for slot in &mut self.mapping_tokens {
+                *slot = MaybeUninit::uninit();
+            }
+            for slot in &mut self.prepared_mapping_tokens {
+                *slot = MaybeUninit::uninit();
+            }
+            for slot in &mut self.mapping_removal_tokens {
+                *slot = MaybeUninit::uninit();
+            }
+            while self.object_count != 0 {
+                self.object_count -= 1;
+                self.objects[self.object_count]
+                    .take()
+                    .expect("draft rollback object journal is dense");
+            }
+            self.owned_address_space_count = 0;
+            self.reserved_launch_count = 0;
+            self.initial_view_token_count = 0;
+            for handle in &mut self.initial_handles {
+                *handle = None;
+            }
+            self.initial_handle_objects.fill(None);
+            self.root_initial_handle_snapshots.fill(None);
+            self.prepared_initial_handle_count = 0;
+            self.endpoint_journal.fill(None);
+            self.endpoint_count = 0;
+            self.root_scopes = [None; MAX_BOOT_ROOTS];
+            self.root_receipts = [None; MAX_BOOT_ROOTS];
+            self.root_contexts = [None; MAX_BOOT_ROOTS];
+            self.root_layout_digests = [None; MAX_BOOT_ROOTS];
+            self.root_layout_generations = [None; MAX_BOOT_ROOTS];
+            self.root_initial_sp_offsets = [None; MAX_BOOT_ROOTS];
+            self.root_entropy_quality = [None; MAX_BOOT_ROOTS];
+            self.root_layout_seals = [None; MAX_BOOT_ROOTS];
+            self.root_seal_digests = [None; MAX_BOOT_ROOTS];
+            self.root_fault_rollbacks = [None; MAX_BOOT_ROOTS];
+            self.phase = BootMaterializerPhase::Retired;
+            ledger.complete_root_views_rollback_to_inventory_bound();
+            return Ok(BootPublishedRollbackOutcome::Retired(
+                BootMaterializerRollbackReceipt {
+                    generation: self.generation,
+                    bundle_digest: self.blueprint.bundle_digest,
+                    source_lease_epoch: self.source_lease_epoch,
+                    released_objects: self.rollback_released_objects,
+                    released_mappings: self.rollback_released_mappings,
+                    released_pages: self.rollback_released_pages,
+                    released_root_launches: self.rollback_released_root_launches,
+                    released_address_spaces: self.rollback_released_address_spaces,
+                    rollback_digest: self.rollback_digest_state,
+                },
+            ));
+        }
+
         if matches!(
             self.phase,
             BootMaterializerPhase::InitialHandleProducersPrepared
@@ -5704,100 +7240,386 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         }
         if matches!(
             self.phase,
+            BootMaterializerPhase::PagesPublished
+                | BootMaterializerPhase::ImportWindowSealed
+                | BootMaterializerPhase::LayoutsSealed
+        ) && ledger.is_none()
+        {
+            return Err(BootMaterializerError::LedgerRejected(
+                BootGenerationLedgerError::WrongPhase,
+            ));
+        }
+        if root_views_unpublished
+            && matches!(
+                self.phase,
+                BootMaterializerPhase::PagesPublished
+                    | BootMaterializerPhase::ImportWindowSealed
+                    | BootMaterializerPhase::LayoutsSealed
+            )
+        {
+            self.preflight_materializer_root_view_rollback(
+                ledger
+                    .as_deref()
+                    .expect("RootViewsUnpublished rollback requires its ledger"),
+                fault,
+            )?;
+        }
+        let ledger_owned_prepublication = ledger
+            .as_deref()
+            .is_some_and(BootGenerationLedger::unpublished_root_leases_ready_for_rollback)
+            || self.phase == BootMaterializerPhase::UnpublishedRollbackPending
+            || root_views_draft
+            || root_views_rollback_pending;
+        if matches!(
+            self.phase,
             BootMaterializerPhase::PagesPublished | BootMaterializerPhase::ImportWindowSealed
         ) && self.import_window.phase() != BootImportWindowPhase::Vacant
             && self.import_window.phase() != BootImportWindowPhase::Closed
         {
-            self.close_import_window_before_layout_seal(lifecycle, gateway, resident)?;
+            if self.close_import_window_before_layout_seal(
+                lifecycle,
+                gateway,
+                resident,
+                &mut scrub_budget,
+            )? {
+                return Ok(BootPublishedRollbackOutcome::Progressed);
+            }
             self.phase = BootMaterializerPhase::PagesPublished;
         }
-        if matches!(
-            self.phase,
-            BootMaterializerPhase::LaunchDraftsPrepared | BootMaterializerPhase::LaunchDraftsFailed
-        ) {
-            let mut prepared =
-                [const { MaybeUninit::<PreparedBootRootLaunchHandback>::uninit() }; MAX_BOOT_ROOTS];
-            let mut prepared_count = 0usize;
-            for root_index in 0..self.drafted_launch_count {
-                // SAFETY: LaunchDraftsPrepared owns the exact canonical initialized prefix.
-                let draft = unsafe { self.root_launch_drafts[root_index].assume_init_ref() };
-                match lifecycle.prepare_boot_root_launch_handback(draft) {
-                    Ok(plan) => {
-                        prepared[root_index].write(plan);
-                        prepared_count += 1;
-                    }
-                    Err(status) => {
-                        for plan in prepared.iter_mut().take(prepared_count).rev() {
-                            // SAFETY: handback prepare is effect-free; only the prefix exists.
-                            unsafe { plan.assume_init_drop() };
+        // Once the resident set has crossed into the generation ledger, the old dense
+        // MappingRecord-removal path is no longer legal: those roots are DraftBound and their
+        // exact fault-view leases are the rollback authority.  The complete root admission is
+        // effect-free; only after every root has a detach, handle-abort and StartFailed plan do
+        // we consume the leases and begin the irreversible detach sequence.
+        if ledger_owned_prepublication
+            && !root_views_draft
+            && !root_views_rollback_pending
+            && matches!(
+                self.phase,
+                BootMaterializerPhase::LaunchDraftsPrepared
+                    | BootMaterializerPhase::LaunchDraftsFailed
+                    | BootMaterializerPhase::UnpublishedRollbackPending
+            )
+        {
+            let ledger = ledger.expect("ledger-owned rollback requires the generation ledger");
+            if matches!(
+                self.phase,
+                BootMaterializerPhase::LaunchDraftsPrepared
+                    | BootMaterializerPhase::LaunchDraftsFailed
+            ) {
+                if self.close_import_window_for_prestart_rollback(
+                    lifecycle,
+                    gateway,
+                    resident,
+                    &mut scrub_budget,
+                )? {
+                    return Ok(BootPublishedRollbackOutcome::Progressed);
+                }
+                let root_count = self.blueprint.root_count as usize;
+                let mut prepared = [const { MaybeUninit::<PreparedLedgerOwnedRootRollback>::uninit() };
+                    MAX_BOOT_ROOTS];
+                let mut prepared_mask = [false; MAX_BOOT_ROOTS];
+                for root_index in 0..root_count {
+                    let root = ledger
+                        .root_start_plan_for_unpublished_rollback(root_index)
+                        .map_err(BootMaterializerError::LedgerRejected)?;
+                    let lease = match ledger.preflight_terminal_root_view_lease(root) {
+                        Ok(lease) => lease,
+                        Err(error) => {
+                            if let Some(termination) = ledger
+                                .root_start_failed_without_lease(root)
+                                .map_err(BootMaterializerError::LedgerRejected)?
+                            {
+                                let exit = ExitOperationId::new(root.lifecycle_epoch().raw())
+                                    .ok_or(BootMaterializerError::WrongPhase)?;
+                                lifecycle
+                                    .verify_boot_root_terminal_fact(
+                                        root.process(),
+                                        exit,
+                                        termination,
+                                    )
+                                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                                continue;
+                            }
+                            return Err(BootMaterializerError::LedgerRejected(error));
                         }
-                        return Err(BootMaterializerError::AuthorityRejected(status));
+                    };
+                    let detach = lifecycle
+                        .preflight_boot_unpublished_detach(root, lease, fault, resident)
+                        .map_err(BootMaterializerError::AuthorityRejected)?;
+                    let fault_rollback = fault
+                        .prepare_unpublished_fault_rollback(&lease)
+                        .map_err(BootMaterializerError::AuthorityRejected)?;
+                    let table_abort = lifecycle
+                        .prepare_boot_root_handle_abort_from_ledger(root)
+                        .map_err(BootMaterializerError::AuthorityRejected)?;
+                    let start_failure = lifecycle
+                        .prepare_boot_start_failure_from_ledger(root, None)
+                        .map_err(BootMaterializerError::AuthorityRejected)?;
+                    prepared[root_index].write(PreparedLedgerOwnedRootRollback {
+                        root,
+                        detach,
+                        fault_rollback,
+                        table_abort,
+                        start_failure,
+                    });
+                    prepared_mask[root_index] = true;
+                }
+                let mut actual_digest = self.rollback_digest_state;
+                let mut actual_mappings = 0u32;
+                let mut actual_objects = 0u32;
+                let mut actual_pages = 0u64;
+                let mut actual_leaf_attachments = 0u64;
+                for root_index in 0..root_count {
+                    let root = ledger
+                        .root_start_plan_for_unpublished_rollback(root_index)
+                        .map_err(BootMaterializerError::LedgerRejected)?;
+                    if !prepared_mask[root_index] {
+                        let exit = ExitOperationId::new(root.lifecycle_epoch().raw())
+                            .ok_or(BootMaterializerError::WrongPhase)?;
+                        let termination = ledger
+                            .root_termination_fact(root.process())
+                            .map_err(BootMaterializerError::LedgerRejected)?
+                            .ok_or(BootMaterializerError::WrongPhase)?;
+                        let (pages, leaves, vm_digest, resident_digest) = lifecycle
+                            .detached_boot_root_counts(root.process(), exit, termination)
+                            .map_err(BootMaterializerError::AuthorityRejected)?;
+                        actual_pages = actual_pages
+                            .checked_add(u64::from(pages))
+                            .ok_or(BootMaterializerError::WrongPhase)?;
+                        actual_leaf_attachments = actual_leaf_attachments
+                            .checked_add(u64::from(leaves))
+                            .ok_or(BootMaterializerError::WrongPhase)?;
+                        fold_rollback_existing_detach(
+                            &mut actual_digest,
+                            root,
+                            pages,
+                            leaves,
+                            vm_digest,
+                            resident_digest,
+                        );
+                        fold_rollback_termination(&mut actual_digest, termination);
+                        continue;
+                    }
+                    let prepared = unsafe { prepared[root_index].assume_init_ref() };
+                    fold_rollback_unpublished_detach(
+                        &mut actual_digest,
+                        prepared.root,
+                        &prepared.detach,
+                    );
+                    actual_pages = actual_pages
+                        .checked_add(u64::from(prepared.detach.unique_page_count()))
+                        .ok_or(BootMaterializerError::WrongPhase)?;
+                    actual_leaf_attachments = actual_leaf_attachments
+                        .checked_add(u64::from(prepared.detach.leaf_count()))
+                        .ok_or(BootMaterializerError::WrongPhase)?;
+                }
+                for index in 0..self.reserved_mapping_count {
+                    if self.mapping_records[index].is_none() {
+                        return Err(BootMaterializerError::WrongPhase);
+                    }
+                    let Some(object) = self.objects[index] else {
+                        return Err(BootMaterializerError::WrongPhase);
+                    };
+                    if self.mapping_phases[index] != BootMappingJournalPhase::Live {
+                        return Err(BootMaterializerError::WrongPhase);
+                    }
+                    fold_rollback_mapping(&mut actual_digest, index as u32);
+                    fold_rollback_object(&mut actual_digest, object);
+                    actual_mappings = actual_mappings
+                        .checked_add(1)
+                        .ok_or(BootMaterializerError::WrongPhase)?;
+                    actual_objects = actual_objects
+                        .checked_add(1)
+                        .ok_or(BootMaterializerError::WrongPhase)?;
+                }
+                for index in 0..self.reserved_page_count {
+                    let Some(location) = self.page_locations[index] else {
+                        return Err(BootMaterializerError::WrongPhase);
+                    };
+                    if self.page_phases[index] != BootPageJournalPhase::Published
+                        || self.live_page_facts[index].is_none()
+                    {
+                        return Err(BootMaterializerError::WrongPhase);
+                    }
+                    fold_rollback_page(&mut actual_digest, location);
+                }
+                if actual_mappings != self.reserved_mapping_count as u32
+                    || actual_objects != self.object_count as u32
+                {
+                    return Err(BootMaterializerError::WrongPhase);
+                }
+                if actual_pages != self.reserved_page_count as u64
+                    || actual_leaf_attachments != self.reserved_page_count as u64
+                {
+                    return Err(BootMaterializerError::WrongPhase);
+                }
+                for root_index in 0..root_count {
+                    if !prepared_mask[root_index] {
+                        continue;
+                    }
+                    let prepared = unsafe { prepared[root_index].assume_init_read() };
+                    lifecycle.commit_boot_unpublished_detach(prepared.detach, resident);
+                    let lease = ledger.take_terminal_root_view_lease(prepared.root);
+                    let fault_rollback = fault
+                        .commit_unpublished_fault_rollback(lease, prepared.fault_rollback)
+                        .expect(
+                            "ledger-owned rollback preflight fixed the exact unpublished fault rollback",
+                        );
+                    self.root_fault_rollbacks[prepared.root.root_index() as usize] =
+                        Some(fault_rollback);
+                    lifecycle.commit_boot_root_handle_abort(prepared.table_abort, objects);
+                    let termination =
+                        lifecycle.commit_boot_start_failure(prepared.start_failure, 0);
+                    assert_eq!(termination.process, prepared.root.process());
+                    assert_eq!(termination.lifecycle_epoch, prepared.root.lifecycle_epoch());
+                    assert_eq!(
+                        termination.address_space,
+                        Some(prepared.root.address_space())
+                    );
+                    assert_eq!(termination.context, Some(prepared.root.context()));
+                    ledger.record_unpublished_root_start_failed(prepared.root, termination);
+                    fold_rollback_termination(&mut actual_digest, termination);
+                }
+                self.drafted_launch_count = root_count;
+                self.rollback_released_pages = actual_pages;
+                self.rollback_released_mappings = actual_mappings;
+                self.rollback_released_objects = actual_objects;
+                self.rollback_released_root_launches = root_count as u32;
+                self.rollback_released_address_spaces = root_count as u32;
+                self.rollback_digest_state = actual_digest;
+                self.phase = BootMaterializerPhase::UnpublishedRollbackPending;
+            }
+
+            // Detached pages are scrubbed through lifecycle's exact D130 cursor.  A provider
+            // failure leaves both the cursor and the materializer phase intact for retry.
+            for root_index in 0..self.blueprint.root_count as usize {
+                let root = ledger
+                    .root_start_plan_for_unpublished_rollback(root_index)
+                    .map_err(BootMaterializerError::LedgerRejected)?;
+                let process = root.process();
+                let exit = ExitOperationId::new(root.lifecycle_epoch().raw())
+                    .ok_or(BootMaterializerError::WrongPhase)?;
+                while let Some(request) = lifecycle
+                    .next_resident_scrub_request(process, exit, resident)
+                    .map_err(BootMaterializerError::AuthorityRejected)?
+                {
+                    let receipt = gateway
+                        .scrub_backing(request)
+                        .map_err(BootMaterializerError::AuthorityRejected)?;
+                    lifecycle
+                        .commit_resident_scrub(process, exit, resident, receipt)
+                        .map_err(|(status, _)| BootMaterializerError::AuthorityRejected(status))?;
+                    scrub_budget -= 1;
+                    if scrub_budget == 0 {
+                        return Ok(BootPublishedRollbackOutcome::Progressed);
                     }
                 }
             }
-            for root_index in (0..prepared_count).rev() {
-                // SAFETY: whole-generation preflight fixed both full prefixes. Both tokens are
-                // consumed once by an infallible handback commit.
-                let draft = unsafe { self.root_launch_drafts[root_index].assume_init_read() };
-                let mut next_digest = self.rollback_digest_state;
-                fold_rollback_root_draft(&mut next_digest, root_index as u32, &draft);
-                let plan = unsafe { prepared[root_index].assume_init_read() };
-                let handback = lifecycle.commit_boot_root_launch_handback(draft, plan);
-                self.root_start_failed_handbacks[root_index].write(handback);
-                self.rollback_digest_state = next_digest;
-            }
-            self.drafted_launch_count = 0;
-            self.handback_count = prepared_count;
-            self.phase = BootMaterializerPhase::LaunchHandbackD90;
-        }
 
-        if self.phase == BootMaterializerPhase::LaunchHandbackD90 {
-            while self.handback_count != 0 {
-                let root_index = self.handback_count - 1;
-                // SAFETY: handback commit initialized the full canonical array. Decrement only
-                // follows D90 finalize + authority close; failures restore the exact token.
-                let handback =
-                    unsafe { self.root_start_failed_handbacks[root_index].assume_init_read() };
-                let process = handback.process();
-                let exit = handback.rollback_exit_operation();
-                let d90 = lifecycle
-                    .declare_exit_with_waits(
-                        process,
-                        exit,
-                        TerminationCause::StartFailed,
-                        TerminationActor::Kernel,
-                        0,
-                        objects,
+            // All D90 scrub/finalization checks are now complete.  Consume the retained launch
+            // drafts in one last effect-free preflight, then close each AS and its authority.
+            let rollback = BootGenerationRollbackReceipt::from_materializer_cleanup(
+                self.generation,
+                self.blueprint.bundle_digest,
+                self.source_lease_epoch,
+                self.rollback_released_objects,
+                self.rollback_released_mappings,
+                self.rollback_released_pages,
+                self.rollback_released_root_launches,
+                self.rollback_released_address_spaces,
+                self.rollback_digest_state,
+            )
+            .ok_or(BootMaterializerError::WrongPhase)?;
+            let root_count = self.blueprint.root_count as usize;
+            let mut finalizations =
+                [const { MaybeUninit::<PreparedLedgerOwnedRootFinalRelease>::uninit() };
+                    MAX_BOOT_ROOTS];
+            for root_index in 0..root_count {
+                let root = ledger
+                    .root_start_plan_for_unpublished_rollback(root_index)
+                    .map_err(BootMaterializerError::LedgerRejected)?;
+                let draft = unsafe { self.root_launch_drafts[root_index].assume_init_ref() };
+                let fault_rollback = self.root_fault_rollbacks[root_index]
+                    .ok_or(BootMaterializerError::WrongPhase)?;
+                let final_release = lifecycle
+                    .prepare_unpublished_rollback_final_release(
+                        draft,
+                        root.root_index(),
+                        root.initial_layout_seal_digest(),
+                        rollback,
+                        fault_rollback,
+                        resident,
                         waits,
                     )
-                    .and_then(|_| lifecycle.begin_reclaim(process, exit))
-                    .and_then(|_| lifecycle.record_boot_empty_handle_table_reclaim(&handback, exit))
-                    .and_then(|_| {
-                        lifecycle
-                            .finalize_with_waits_and_resident(
-                                process, exit, objects, waits, resident,
-                            )
-                            .map(|_| ())
-                    });
-                if let Err(status) = d90 {
-                    self.root_start_failed_handbacks[root_index].write(handback);
-                    return Err(BootMaterializerError::AuthorityRejected(status));
-                }
-                if let Err((status, handback)) =
-                    lifecycle.close_boot_start_failed_authority(handback)
-                {
-                    self.root_start_failed_handbacks[root_index].write(handback);
-                    return Err(BootMaterializerError::AuthorityRejected(status));
-                }
-                self.rollback_released_root_launches += 1;
-                self.reserved_launch_count -= 1;
-                self.handback_count -= 1;
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                finalizations[root_index].write(PreparedLedgerOwnedRootFinalRelease {
+                    root,
+                    final_release,
+                });
             }
-            self.phase = BootMaterializerPhase::LayoutsSealed;
+            for root_index in 0..root_count {
+                let prepared = unsafe { finalizations[root_index].assume_init_read() };
+                let completion = lifecycle.commit_unpublished_rollback_final_release(
+                    prepared.final_release,
+                    waits,
+                    resident,
+                );
+                ledger
+                    .record_unpublished_root_completion(prepared.root, completion)
+                    .expect("post-final-release ledger rollback tail must record the exact root completion");
+                lifecycle
+                    .acknowledge_completion(completion.process, completion.exit)
+                    .expect("post-final-release ledger rollback tail must exact-ack the recorded completion");
+                ledger
+                    .acknowledge_unpublished_root_completion(completion.process, completion.exit)
+                    .expect(
+                        "post-final-release ledger rollback tail must retain the exact ack marker",
+                    );
+                self.root_fault_rollbacks[root_index] = None;
+                unsafe { self.root_launch_drafts[root_index].assume_init_drop() };
+            }
+            self.drafted_launch_count = 0;
+            self.reserved_page_count = 0;
+            self.reserved_mapping_count = 0;
+            self.object_count = 0;
+            self.owned_address_space_count = 0;
+            ledger.commit_materializer_unpublished_rollback();
+            self.root_scopes = [None; MAX_BOOT_ROOTS];
+            self.root_receipts = [None; MAX_BOOT_ROOTS];
+            self.root_contexts = [None; MAX_BOOT_ROOTS];
+            self.root_layout_digests = [None; MAX_BOOT_ROOTS];
+            self.root_layout_generations = [None; MAX_BOOT_ROOTS];
+            self.root_initial_sp_offsets = [None; MAX_BOOT_ROOTS];
+            self.root_entropy_quality = [None; MAX_BOOT_ROOTS];
+            self.root_layout_seals = [None; MAX_BOOT_ROOTS];
+            self.root_seal_digests = [None; MAX_BOOT_ROOTS];
+            self.root_fault_rollbacks = [None; MAX_BOOT_ROOTS];
+            self.phase = BootMaterializerPhase::Retired;
+            return Ok(BootPublishedRollbackOutcome::Retired(
+                BootMaterializerRollbackReceipt {
+                    generation: self.generation,
+                    bundle_digest: self.blueprint.bundle_digest,
+                    source_lease_epoch: self.source_lease_epoch,
+                    released_objects: self.rollback_released_objects,
+                    released_mappings: self.rollback_released_mappings,
+                    released_pages: self.rollback_released_pages,
+                    released_root_launches: self.rollback_released_root_launches,
+                    released_address_spaces: self.rollback_released_address_spaces,
+                    rollback_digest: self.rollback_digest_state,
+                },
+            ));
         }
 
         if self.phase == BootMaterializerPhase::LayoutsSealed {
-            self.close_import_window_for_prestart_rollback(lifecycle, gateway, resident)?;
+            if self.close_import_window_for_prestart_rollback(
+                lifecycle,
+                gateway,
+                resident,
+                &mut scrub_budget,
+            )? {
+                return Ok(BootPublishedRollbackOutcome::Progressed);
+            }
         }
 
         // A sealed transport window can only be closed monotonically. Once its PTEs are gone,
@@ -6050,6 +7872,10 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 };
                 self.prepared_scrub_tokens[index].write(scrub);
                 self.page_phases[index] = BootPageJournalPhase::ScrubReadyDetached;
+                scrub_budget -= 1;
+                if scrub_budget == 0 {
+                    return Ok(BootPublishedRollbackOutcome::Progressed);
+                }
             }
             if self.page_phases[index] != BootPageJournalPhase::ScrubReadyDetached {
                 return Err(BootMaterializerError::WrongPhase);
@@ -6092,6 +7918,29 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             fold_rollback_object(&mut self.rollback_digest_state, record);
             self.rollback_released_objects += 1;
         }
+        if root_views_unpublished {
+            let ledger = ledger
+                .as_deref_mut()
+                .expect("RootViewsUnpublished rollback requires its ledger");
+            for root_index in 0..self.blueprint.root_count as usize {
+                let address_space = self
+                    .root_address_space(root_index as u32)
+                    .expect("root-view rollback preflight fixed every address space");
+                let role = self
+                    .blueprint
+                    .root(root_index)
+                    .expect("root-view rollback preflight fixed every root")
+                    .role;
+                let lease = ledger.take_materializer_root_view_lease(
+                    root_index,
+                    self.generation,
+                    role,
+                    address_space,
+                );
+                fault.rollback_unpublished_views(lease);
+            }
+            ledger.mark_root_views_rollback_pending();
+        }
         self.release_root_lifecycle_capacity(lifecycle, resident)?;
         self.root_scopes = [None; MAX_BOOT_ROOTS];
         self.root_receipts = [None; MAX_BOOT_ROOTS];
@@ -6103,10 +7952,17 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         self.root_layout_seals = [None; MAX_BOOT_ROOTS];
         self.root_seal_digests = [None; MAX_BOOT_ROOTS];
         self.phase = BootMaterializerPhase::Retired;
+        if root_views_unpublished || root_views_rollback_pending {
+            ledger
+                .as_deref_mut()
+                .expect("root-view rollback completion requires its ledger")
+                .complete_root_views_rollback_to_inventory_bound();
+        }
         Ok(BootPublishedRollbackOutcome::Retired(
             BootMaterializerRollbackReceipt {
                 generation: self.generation,
                 bundle_digest: self.blueprint.bundle_digest,
+                source_lease_epoch: self.source_lease_epoch,
                 released_objects: self.rollback_released_objects,
                 released_mappings: self.rollback_released_mappings,
                 released_pages: self.rollback_released_pages,
@@ -6143,45 +7999,47 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         >,
         gateway: &mut G,
         resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
-    ) -> Result<(), BootMaterializerError> {
+        scrub_budget: &mut usize,
+    ) -> Result<bool, BootMaterializerError> {
         match self.import_window.phase() {
             BootImportWindowPhase::Sealed => {
                 let prepared = self
                     .import_window
                     .prepare_prestart_close(lifecycle, resident)
                     .map_err(BootMaterializerError::AuthorityRejected)?;
-                self.import_window.commit_close(prepared, lifecycle);
+                self.import_window
+                    .commit_close(prepared, lifecycle, resident);
             }
             BootImportWindowPhase::Closing | BootImportWindowPhase::Closed => {}
             _ => return Err(BootMaterializerError::WrongPhase),
         }
         if self.import_window.phase() == BootImportWindowPhase::Closing {
-            let mut scrubbed = [const { None }; IMPORT_PAGES];
-            for (index, slot) in scrubbed
-                .iter_mut()
-                .enumerate()
-                .take(self.import_window.page_count())
-            {
+            for index in 0..self.import_window.page_count() {
+                if !self.import_window.page_needs_scrub(index) {
+                    continue;
+                }
                 let request = self
                     .import_window
                     .scrub_request(index)
                     .map_err(BootMaterializerError::AuthorityRejected)?;
-                *slot = Some(
-                    gateway
-                        .scrub_backing(request)
-                        .map_err(BootMaterializerError::AuthorityRejected)?,
-                );
+                let scrubbed = gateway
+                    .scrub_backing(request)
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                let prepared = self
+                    .import_window
+                    .prepare_recycle_page(index, scrubbed, resident)
+                    .map_err(|(status, _)| BootMaterializerError::AuthorityRejected(status))?;
+                self.import_window.commit_recycle_page(prepared, resident);
+                *scrub_budget -= 1;
+                if *scrub_budget == 0 {
+                    return Ok(true);
+                }
             }
-            let prepared = self
-                .import_window
-                .prepare_recycle(scrubbed, resident)
-                .map_err(|(status, _)| BootMaterializerError::AuthorityRejected(status))?;
-            self.import_window.commit_recycle(prepared, resident);
         }
         if self.import_window.phase() != BootImportWindowPhase::Closed {
             return Err(BootMaterializerError::WrongPhase);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Terminal teardown before InitialLayoutSeal exists. At most one canonical tail page can be
@@ -6213,9 +8071,10 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         >,
         gateway: &mut G,
         resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
-    ) -> Result<(), BootMaterializerError> {
+        scrub_budget: &mut usize,
+    ) -> Result<bool, BootMaterializerError> {
         if self.import_window.phase() == BootImportWindowPhase::Vacant {
-            return Ok(());
+            return Ok(false);
         }
         if let Some(rejected) = self.rejected_import_backing.take() {
             if let Err((status, returned)) = gateway.abort_acquired_import_window_backing(rejected)
@@ -6237,9 +8096,16 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 ),
                 None => None,
             };
+            let consumed_scrub = scrubbed.is_some();
             self.import_window
                 .abort_building_tail(scrubbed, lifecycle, resident)
                 .map_err(BootMaterializerError::AuthorityRejected)?;
+            if consumed_scrub {
+                *scrub_budget -= 1;
+                if *scrub_budget == 0 {
+                    return Ok(true);
+                }
+            }
         }
         if matches!(
             self.import_window.phase(),
@@ -6261,27 +8127,27 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             }
         }
         if self.import_window.phase() == BootImportWindowPhase::Closing {
-            let mut scrubbed = [const { None }; IMPORT_PAGES];
-            for (index, slot) in scrubbed
-                .iter_mut()
-                .enumerate()
-                .take(self.import_window.page_count())
-            {
+            for index in 0..self.import_window.page_count() {
+                if !self.import_window.page_needs_scrub(index) {
+                    continue;
+                }
                 let request = self
                     .import_window
                     .scrub_request(index)
                     .map_err(BootMaterializerError::AuthorityRejected)?;
-                *slot = Some(
-                    gateway
-                        .scrub_backing(request)
-                        .map_err(BootMaterializerError::AuthorityRejected)?,
-                );
+                let scrubbed = gateway
+                    .scrub_backing(request)
+                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                let prepared = self
+                    .import_window
+                    .prepare_recycle_page(index, scrubbed, resident)
+                    .map_err(|(status, _)| BootMaterializerError::AuthorityRejected(status))?;
+                self.import_window.commit_recycle_page(prepared, resident);
+                *scrub_budget -= 1;
+                if *scrub_budget == 0 {
+                    return Ok(true);
+                }
             }
-            let prepared = self
-                .import_window
-                .prepare_recycle(scrubbed, resident)
-                .map_err(|(status, _)| BootMaterializerError::AuthorityRejected(status))?;
-            self.import_window.commit_recycle(prepared, resident);
         }
         if self.import_window.phase() != BootImportWindowPhase::Closed {
             return Err(BootMaterializerError::WrongPhase);
@@ -6289,7 +8155,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         self.import_window_projection = None;
         self.import_build_cursor = BootImportBuildCursor::Inactive;
         self.rejected_import_backing = None;
-        Ok(())
+        Ok(false)
     }
 
     fn abort_published_rollback_preparation<
@@ -6366,6 +8232,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             PUB,
             VM_POOL,
         >,
+        fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
         gateway: &mut G,
         resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
     ) -> Result<BootMaterializerRollbackReceipt, BootMaterializerError> {
@@ -6570,6 +8437,9 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             fold_rollback_object(&mut self.rollback_digest_state, record);
             self.rollback_released_objects += 1;
         }
+        if self.initial_view_token_count != 0 {
+            self.abort_staged_initial_view_tokens(fault, self.initial_view_token_count);
+        }
         self.release_root_lifecycle_capacity(lifecycle, resident)?;
         self.root_scopes = [None; MAX_BOOT_ROOTS];
         self.root_receipts = [None; MAX_BOOT_ROOTS];
@@ -6584,6 +8454,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         Ok(BootMaterializerRollbackReceipt {
             generation: self.generation,
             bundle_digest: self.blueprint.bundle_digest,
+            source_lease_epoch: self.source_lease_epoch,
             released_objects: self.rollback_released_objects,
             released_mappings: self.rollback_released_mappings,
             released_pages: self.rollback_released_pages,
@@ -6690,6 +8561,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
     #[cfg(test)]
     pub(crate) const fn import_window_phase(&self) -> BootImportWindowPhase {
         self.import_window.phase()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_unpublished_rollback_pending(&self) -> bool {
+        self.phase == BootMaterializerPhase::UnpublishedRollbackPending
     }
 
     fn root_address_space(&self, root_index: u32) -> Result<AddressSpaceId, BootMaterializerError> {
@@ -6987,6 +8863,21 @@ pub(crate) fn validate_blueprint_capacity<const OBJECTS: usize, const PAGES: usi
     if generation.raw() == 0 || digest_is_zero(&blueprint.bundle_digest) {
         return Err(BootMaterializerError::InvalidGeneration);
     }
+    validate_blueprint_shape::<OBJECTS, PAGES>(blueprint)
+}
+
+/// Static admission used before `BootGenerationLedger::begin`.  It deliberately has no
+/// generation argument: the check is source/blueprint-only and must not be rediscovered after a
+/// live generation transaction has been minted.
+pub(crate) fn validate_blueprint_admission<const OBJECTS: usize, const PAGES: usize>(
+    blueprint: BootGenerationBlueprint,
+) -> Result<(), BootMaterializerError> {
+    validate_blueprint_shape::<OBJECTS, PAGES>(blueprint)
+}
+
+fn validate_blueprint_shape<const OBJECTS: usize, const PAGES: usize>(
+    blueprint: BootGenerationBlueprint,
+) -> Result<(), BootMaterializerError> {
     let resident_pages = usize::try_from(blueprint.requirements.resident_pages())
         .map_err(|_| BootMaterializerError::CapacityExceeded)?;
     if blueprint.root_count == 0
@@ -7176,7 +9067,7 @@ fn encode_stream_record_word(
         1 => return u64::try_from(ordinal).map_err(|_| BootMaterializerError::CapacityExceeded),
         2 => {
             return u64::try_from(payload_words)
-                .map_err(|_| BootMaterializerError::CapacityExceeded)
+                .map_err(|_| BootMaterializerError::CapacityExceeded);
         }
         _ => {}
     }
@@ -7772,6 +9663,102 @@ fn fold_rollback_address_space(
     hasher.update(&root_index.to_le_bytes());
     hasher.update(&address_space.slot.to_le_bytes());
     hasher.update(&address_space.generation.to_le_bytes());
+    *state = *hasher.finalize().as_bytes();
+}
+
+fn fold_rollback_unpublished_detach(
+    state: &mut [u8; 32],
+    root: crate::boot_generation_ledger::BootRootStartPlan,
+    detach: &PreparedBootUnpublishedDetach,
+) {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(MATERIALIZER_ROLLBACK_DIGEST_DOMAIN);
+    hasher.update(state);
+    hasher.update(&[6]);
+    hasher.update(&root.root_index().to_le_bytes());
+    hash_object_ref(&mut hasher, root.process());
+    hash_object_ref(&mut hasher, root.thread());
+    hasher.update(&root.role().raw().to_le_bytes());
+    hasher.update(&root.address_space().slot.to_le_bytes());
+    hasher.update(&root.address_space().generation.to_le_bytes());
+    hasher.update(&root.lifecycle_epoch().raw().to_le_bytes());
+    hasher.update(&detach.leaf_count().to_le_bytes());
+    hasher.update(&detach.unique_page_count().to_le_bytes());
+    hasher.update(&detach.page_set_digest());
+    hasher.update(&detach.prepare_digest());
+    *state = *hasher.finalize().as_bytes();
+}
+
+fn fold_rollback_unpublished_draft_detach(
+    state: &mut [u8; 32],
+    root_index: u32,
+    draft: &BootRootLaunchDraft,
+    detach: &PreparedBootUnpublishedDetach,
+) {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(MATERIALIZER_ROLLBACK_DIGEST_DOMAIN);
+    hasher.update(state);
+    hasher.update(&[6]);
+    hasher.update(&root_index.to_le_bytes());
+    hash_object_ref(&mut hasher, draft.process());
+    hash_object_ref(&mut hasher, draft.thread());
+    hasher.update(&draft.role().raw().to_le_bytes());
+    hasher.update(&draft.address_space().slot.to_le_bytes());
+    hasher.update(&draft.address_space().generation.to_le_bytes());
+    hasher.update(&draft.lifecycle_epoch().raw().to_le_bytes());
+    hasher.update(&detach.leaf_count().to_le_bytes());
+    hasher.update(&detach.unique_page_count().to_le_bytes());
+    hasher.update(&detach.page_set_digest());
+    hasher.update(&detach.prepare_digest());
+    *state = *hasher.finalize().as_bytes();
+}
+
+fn fold_rollback_existing_detach(
+    state: &mut [u8; 32],
+    root: crate::boot_generation_ledger::BootRootStartPlan,
+    page_count: u32,
+    leaf_count: u32,
+    vm_leaf_digest: [u8; 32],
+    resident_detach_digest: [u8; 32],
+) {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(MATERIALIZER_ROLLBACK_DIGEST_DOMAIN);
+    hasher.update(state);
+    hasher.update(&[8]);
+    hasher.update(&root.root_index().to_le_bytes());
+    hash_object_ref(&mut hasher, root.process());
+    hasher.update(&root.address_space().slot.to_le_bytes());
+    hasher.update(&root.address_space().generation.to_le_bytes());
+    hasher.update(&root.lifecycle_epoch().raw().to_le_bytes());
+    hasher.update(&page_count.to_le_bytes());
+    hasher.update(&leaf_count.to_le_bytes());
+    hasher.update(&vm_leaf_digest);
+    hasher.update(&resident_detach_digest);
+    *state = *hasher.finalize().as_bytes();
+}
+
+fn fold_rollback_termination(state: &mut [u8; 32], termination: TerminationFact) {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(MATERIALIZER_ROLLBACK_DIGEST_DOMAIN);
+    hasher.update(state);
+    hasher.update(&[7]);
+    hash_object_ref(&mut hasher, termination.process);
+    hasher.update(&termination.lifecycle_epoch.raw().to_le_bytes());
+    hasher.update(&termination.exit.raw().to_le_bytes());
+    if let Some(address_space) = termination.address_space {
+        hasher.update(&[1]);
+        hasher.update(&address_space.slot.to_le_bytes());
+        hasher.update(&address_space.generation.to_le_bytes());
+    } else {
+        hasher.update(&[0]);
+    }
+    if let Some(context) = termination.context {
+        hasher.update(&[1]);
+        hash_context(&mut hasher, context);
+    } else {
+        hasher.update(&[0]);
+    }
+    hasher.update(&[termination.cause as u8, termination.actor as u8]);
     *state = *hasher.finalize().as_bytes();
 }
 

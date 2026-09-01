@@ -3,7 +3,7 @@
 use shared::machine_generation::MachineGenerationManifest;
 
 /// Enter one compile-time D125 generation. There is no runtime mode or fallback parameter.
-pub fn start_formal_with_dtb(dtb: usize, manifest: MachineGenerationManifest<'static>) -> ! {
+pub fn start_formal_with_dtb(dtb: usize, manifest: MachineGenerationManifest<'static, '_>) -> ! {
     crate::console::putstr("\n[hivebase] formal raw-slot generation: initializing decision hart\n");
     crate::formal_trap::configure();
     crate::console::uart_enable_fifo();

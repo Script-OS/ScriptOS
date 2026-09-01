@@ -258,10 +258,13 @@ pub(crate) struct PreparedBootImportWindowBuildingAbort<const PAGES: usize> {
     resident_retirements: [MaybeUninit<PreparedBootTransportRetire>; PAGES],
 }
 
-#[must_use = "prepared scrub receipts must be committed or returned for exact retry"]
-pub(crate) struct PreparedBootImportWindowRecycle<const PAGES: usize> {
-    page_count: usize,
-    scrubbed: [Option<ScrubbedResidentReceipt>; PAGES],
+/// One transport page's scrub/recycle step.  Keeping this token per page makes a failed
+/// HiveBase scrub resumable from the exact Closing page without moving a prefix of receipts into
+/// a temporary `[Option<_>; PAGES]` that would be lost on the first error.
+#[must_use = "a prepared import-window page recycle must be committed immediately"]
+pub(crate) struct PreparedBootImportWindowPageRecycle {
+    index: usize,
+    scrubbed: ScrubbedResidentReceipt,
 }
 
 /// 单代、单 SYSTEM MM window journal。`PAGES` 是 boot profile ceiling，不是 ABI。
@@ -865,7 +868,7 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
             ) {
                 Ok(unmap) => unmap,
                 Err(status) => {
-                    drop(retire);
+                    let _ = retire;
                     abort_building_unmap_prefix(lifecycle, &mut plan, prepared_count);
                     return Err(status);
                 }
@@ -1127,6 +1130,8 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
         const AUTHORITIES: usize,
         PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
         const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
     >(
         &mut self,
         prepared: PreparedBootImportWindowCommit<PAGES>,
@@ -1140,6 +1145,7 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
             PUB,
             VM_POOL,
         >,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
     ) {
         assert_eq!(self.phase, BootImportWindowPhase::ClosePrepared);
         assert_eq!(prepared.page_count, self.page_count);
@@ -1163,6 +1169,12 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
             self.closed_pages[index].write(closed);
         }
         lifecycle.commit_boot_import_window_close(prepared.lifecycle);
+        for index in 0..prepared.page_count {
+            // The PTE closure above is the first effect; resident transport truth now advances
+            // monotonically to Detached and cannot be reopened if scrub later fails.
+            let retire = unsafe { self.retirements[index].assume_init_ref() };
+            resident.commit_boot_transport_detach(*retire);
+        }
         self.phase = BootImportWindowPhase::Closing;
     }
 
@@ -1174,64 +1186,71 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
         if self.phase != BootImportWindowPhase::Closing || page_index >= self.page_count {
             return Err(KernelStatus::OperationDenied);
         }
+        if self.page_phases[page_index] != BootImportWindowPagePhase::Closing {
+            return Err(KernelStatus::AlreadyCompleted);
+        }
         let fact = self.facts[page_index].ok_or(KernelStatus::StalePermit)?;
         ResidentScrubRequest::new(fact.page().resident_id(), fact.backing_operation())
             .ok_or(KernelStatus::InvalidDescriptor)
     }
 
-    /// 全批 scrub receipt 先只读核对；失败时把 move-only receipts 原样返还，调用方可按
-    /// HiveBase exact-idempotent gateway 修正/重取后重试，resident generation 零修改。
-    pub(crate) fn prepare_recycle<const RESIDENTS: usize, const ATTACHMENTS: usize>(
+    /// Prepare one exact Closing page. Earlier pages may already be Recycled; they are never
+    /// revisited and their receipts do not need to remain on the caller's stack.
+    pub(crate) fn prepare_recycle_page<const RESIDENTS: usize, const ATTACHMENTS: usize>(
         &self,
-        scrubbed: [Option<ScrubbedResidentReceipt>; PAGES],
+        index: usize,
+        scrubbed: ScrubbedResidentReceipt,
         resident: &ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
-    ) -> Result<
-        PreparedBootImportWindowRecycle<PAGES>,
-        (KernelStatus, [Option<ScrubbedResidentReceipt>; PAGES]),
-    > {
-        if self.phase != BootImportWindowPhase::Closing {
+    ) -> Result<PreparedBootImportWindowPageRecycle, (KernelStatus, ScrubbedResidentReceipt)> {
+        if self.phase != BootImportWindowPhase::Closing
+            || index >= self.page_count
+            || self.page_phases[index] != BootImportWindowPagePhase::Closing
+        {
             return Err((KernelStatus::OperationDenied, scrubbed));
         }
-        for (index, receipt) in scrubbed.iter().enumerate().take(self.page_count) {
-            let Some(receipt) = receipt else {
-                return Err((KernelStatus::InvalidDescriptor, scrubbed));
-            };
-            // SAFETY: Closing owns the exact initialized canonical prefix.
-            let retire = unsafe { self.retirements[index].assume_init_ref() };
-            let closed = unsafe { self.closed_pages[index].assume_init_ref() };
-            if let Err(status) = resident.preflight_boot_transport_recycle(retire, closed, receipt)
-            {
-                return Err((status, scrubbed));
-            }
+        let fact = match self.facts[index] {
+            Some(fact) => fact,
+            None => return Err((KernelStatus::StalePermit, scrubbed)),
+        };
+        // SAFETY: a Closing page owns its exact retirement and PTE-closure facts.
+        let retire = unsafe { self.retirements[index].assume_init_ref() };
+        let closed = unsafe { self.closed_pages[index].assume_init_ref() };
+        if let Err(status) = resident.preflight_boot_transport_recycle(retire, closed, &scrubbed) {
+            return Err((status, scrubbed));
         }
-        Ok(PreparedBootImportWindowRecycle {
-            page_count: self.page_count,
-            scrubbed,
-        })
+        if retire.page() != fact.page().resident_id() {
+            return Err((KernelStatus::OperationDenied, scrubbed));
+        }
+        Ok(PreparedBootImportWindowPageRecycle { index, scrubbed })
     }
 
-    pub(crate) fn commit_recycle<const RESIDENTS: usize, const ATTACHMENTS: usize>(
+    /// Commit one exact transport page after its PTE closure and scrub receipt were checked.
+    /// The window reaches Closed only after every canonical page has crossed this point.
+    pub(crate) fn commit_recycle_page<const RESIDENTS: usize, const ATTACHMENTS: usize>(
         &mut self,
-        prepared: PreparedBootImportWindowRecycle<PAGES>,
+        prepared: PreparedBootImportWindowPageRecycle,
         resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
     ) {
         assert_eq!(self.phase, BootImportWindowPhase::Closing);
-        assert_eq!(prepared.page_count, self.page_count);
-        for (index, receipt) in prepared
-            .scrubbed
-            .into_iter()
-            .enumerate()
-            .take(prepared.page_count)
+        let index = prepared.index;
+        assert!(index < self.page_count);
+        assert_eq!(self.page_phases[index], BootImportWindowPagePhase::Closing);
+        // SAFETY: prepare_recycle_page initialized and retained these exact tokens.
+        let retire = unsafe { self.retirements[index].assume_init_read() };
+        let closed = unsafe { self.closed_pages[index].assume_init_read() };
+        resident.commit_boot_transport_retire(retire, closed, prepared.scrubbed);
+        self.page_phases[index] = BootImportWindowPagePhase::Recycled;
+        self.facts[index] = None;
+        if self.page_phases[..self.page_count]
+            .iter()
+            .all(|phase| *phase == BootImportWindowPagePhase::Recycled)
         {
-            let receipt = receipt.expect("prepared recycle retains exact scrub receipt");
-            // SAFETY: prepared recycle verified every initialized Closing token.
-            let retire = unsafe { self.retirements[index].assume_init_read() };
-            let closed = unsafe { self.closed_pages[index].assume_init_read() };
-            resident.commit_boot_transport_retire(retire, closed, receipt);
-            self.page_phases[index] = BootImportWindowPagePhase::Recycled;
-            self.facts[index] = None;
+            self.phase = BootImportWindowPhase::Closed;
         }
-        self.phase = BootImportWindowPhase::Closed;
+    }
+
+    pub(crate) fn page_needs_scrub(&self, index: usize) -> bool {
+        index < self.page_count && self.page_phases[index] == BootImportWindowPagePhase::Closing
     }
 
     pub(crate) const fn phase(&self) -> BootImportWindowPhase {
@@ -1631,7 +1650,7 @@ mod tests {
             .prepare_close(handoff, start, &mut lifecycle, &resident)
             .unwrap();
         let closures = lifecycle.test_translation_closures();
-        window.commit_close(close, &mut lifecycle);
+        window.commit_close(close, &mut lifecycle, &mut resident);
         assert_eq!(lifecycle.test_translation_closures(), closures + 2);
         assert_eq!(window.phase(), BootImportWindowPhase::Closing);
         assert_eq!(
@@ -1642,22 +1661,33 @@ mod tests {
         let request1 = window.scrub_request(1).unwrap();
         assert_eq!(request0.backing_operation(), backing_operations[0]);
         assert_eq!(request1.backing_operation(), backing_operations[1]);
-        let wrong_scrubbed = [
-            ScrubbedResidentReceipt::from_hivebase(request0.page(), backing_operations[0] + 1),
-            ScrubbedResidentReceipt::from_hivebase(request1.page(), backing_operations[1]),
-        ];
-        let (status, _returned) = match window.prepare_recycle(wrong_scrubbed, &resident) {
-            Err(error) => error,
+        let wrong_scrubbed =
+            ScrubbedResidentReceipt::from_hivebase(request0.page(), backing_operations[0] + 1)
+                .unwrap();
+        let status = match window.prepare_recycle_page(0, wrong_scrubbed, &resident) {
+            Err((status, _)) => status,
             Ok(_) => panic!("wrong scrub operation must fail closed"),
         };
         assert_eq!(status, KernelStatus::OperationDenied);
         assert_eq!(window.phase(), BootImportWindowPhase::Closing);
-        let scrubbed = [
-            ScrubbedResidentReceipt::from_hivebase(request0.page(), backing_operations[0]),
-            ScrubbedResidentReceipt::from_hivebase(request1.page(), backing_operations[1]),
-        ];
-        let recycle = window.prepare_recycle(scrubbed, &resident).unwrap();
-        window.commit_recycle(recycle, &mut resident);
+        let recycle = window
+            .prepare_recycle_page(
+                0,
+                ScrubbedResidentReceipt::from_hivebase(request0.page(), backing_operations[0])
+                    .unwrap(),
+                &resident,
+            )
+            .unwrap();
+        window.commit_recycle_page(recycle, &mut resident);
+        let recycle = window
+            .prepare_recycle_page(
+                1,
+                ScrubbedResidentReceipt::from_hivebase(request1.page(), backing_operations[1])
+                    .unwrap(),
+                &resident,
+            )
+            .unwrap();
+        window.commit_recycle_page(recycle, &mut resident);
         assert_eq!(window.phase(), BootImportWindowPhase::Closed);
         assert_eq!(
             window.describe(handoff, start),

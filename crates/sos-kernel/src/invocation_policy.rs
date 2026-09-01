@@ -10,8 +10,8 @@ use core::mem::MaybeUninit;
 use crate::capability::TransferRequest;
 use crate::endpoint::EndpointPublication;
 use crate::invocation::{
-    InvocationBudgetSet, InvocationPolicyAuthorization, InvocationPolicyDecision,
-    InvocationRequest, PolicySetDigest,
+    BulkTerminalDisposition, InvocationBudgetSet, InvocationPolicyAuthorization,
+    InvocationPolicyDecision, InvocationRequest, PolicySetDigest,
 };
 use crate::ipc_core::{InterfacePolicyAccess, InvocationCallKind};
 use crate::lifecycle::{BootGenerationId, PermitIssuer};
@@ -27,7 +27,7 @@ use shared::kernel_abi::{
     MAX_HANDLE_ATTACHMENTS, MAX_INLINE_WORDS,
 };
 
-const POLICY_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS InvocationPolicySet v1\0";
+const POLICY_SET_DIGEST_DOMAIN: &[u8] = b"ScriptOS InvocationPolicySet v2\0";
 
 /// Exact registry lookup domain carried by one sealed Endpoint publication.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,6 +220,7 @@ impl InvocationPolicyRule {
                     profile.decision.per_origin_budget_limit.io_queue_entries,
                 ),
                 maximum_delegation_depth: profile.decision.maximum_delegation_depth,
+                bulk_terminal_disposition: profile.decision.bulk_terminal_disposition,
             },
         }
     }
@@ -259,6 +260,7 @@ impl InvocationPolicyRule {
                     self.decision.per_origin_budget_limit.io_queue_entries,
                 ),
                 maximum_delegation_depth: self.decision.maximum_delegation_depth,
+                bulk_terminal_disposition: self.decision.bulk_terminal_disposition,
             },
         }
     }
@@ -282,17 +284,37 @@ impl InvocationPolicyRule {
             return false;
         }
         let count = self.attachment_count as usize;
-        let active = &self.attachments[..count];
-        active
-            .iter()
-            .all(|policy| policy.transfer_modes.is_well_formed())
-            && !(self.mode == InvokeMode::Send
-                && active
-                    .iter()
-                    .any(|policy| policy.transfer_modes.contains(TransferMode::Borrow)))
-            && self.attachments[count..]
-                .iter()
-                .all(|policy| *policy == InvocationAttachmentPolicy::EMPTY)
+        let mut buffer_policies = 0u8;
+        let mut index = 0usize;
+        while index < count {
+            let policy = self.attachments[index];
+            if !policy.transfer_modes.is_well_formed()
+                || (self.mode == InvokeMode::Send
+                    && policy.transfer_modes.contains(TransferMode::Borrow))
+            {
+                return false;
+            }
+            if policy.kind == HandleType::Buffer {
+                buffer_policies += 1;
+                if self.decision.bulk_terminal_disposition == BulkTerminalDisposition::NoBulk
+                    || policy.transfer_modes != TransferModeSet::BORROW
+                {
+                    return false;
+                }
+            }
+            index += 1;
+        }
+        while index < self.attachments.len() {
+            if self.attachments[index] != InvocationAttachmentPolicy::EMPTY {
+                return false;
+            }
+            index += 1;
+        }
+        match self.decision.bulk_terminal_disposition {
+            BulkTerminalDisposition::NoBulk => buffer_policies == 0,
+            BulkTerminalDisposition::ReturnOnAnyTerminal
+            | BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke => buffer_policies == 1,
+        }
     }
 
     fn admits(self, request: InvocationRequest, attachments: &[TransferRequest]) -> bool {
@@ -734,7 +756,7 @@ fn policy_set_hasher(
 mod tests {
     use super::*;
     use crate::{
-        capability::TransferRequest,
+        capability::{TransferRequest, BUFFER_READ_WRITE},
         invocation::{InvocationBudgetSet, InvocationRequest},
         lifecycle::AssemblyRevision,
     };
@@ -768,6 +790,7 @@ mod tests {
             per_origin_outstanding_limit: 4,
             per_origin_budget_limit: InvocationBudgetSet::new(20, 4, 128, 4),
             maximum_delegation_depth: 2,
+            bulk_terminal_disposition: BulkTerminalDisposition::NoBulk,
         }
     }
 
@@ -793,6 +816,31 @@ mod tests {
             attachment as u8,
             policies,
             decision(operation as u64),
+        )
+    }
+
+    fn bulk_rule(operation: u32, disposition: BulkTerminalDisposition) -> InvocationPolicyRule {
+        let mut policies = InvocationPolicyRule::empty_attachments();
+        policies[0] = InvocationAttachmentPolicy::new(
+            HandleType::Buffer,
+            TransferModeSet::BORROW,
+            BUFFER_READ_WRITE,
+            8,
+            0,
+        );
+        let mut decision = decision(operation as u64);
+        decision.bulk_terminal_disposition = disposition;
+        InvocationPolicyRule::new(
+            OperationId(operation),
+            InvokeMode::Start,
+            InvocationCallKind::Own,
+            1,
+            2,
+            0,
+            1,
+            1,
+            policies,
+            decision,
         )
     }
 
@@ -867,6 +915,27 @@ mod tests {
     }
 
     #[test]
+    fn policy_set_digest_changes_with_bulk_terminal_disposition() {
+        let issuer = PermitIssuer::Assembler {
+            assembly: AssemblyRevision::new(5).unwrap(),
+        };
+        let return_rules = [bulk_rule(1, BulkTerminalDisposition::ReturnOnAnyTerminal)];
+        let restore_rules = [bulk_rule(
+            1,
+            BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke,
+        )];
+        let mut return_registry = InvocationPolicyRegistry::<1, 1>::new(generation());
+        let mut restore_registry = InvocationPolicyRegistry::<1, 1>::new(generation());
+        let return_seal = return_registry
+            .install_set(issuer, key(), &return_rules)
+            .unwrap();
+        let restore_seal = restore_registry
+            .install_set(issuer, key(), &restore_rules)
+            .unwrap();
+        assert_ne!(return_seal.digest(), restore_seal.digest());
+    }
+
+    #[test]
     fn invalid_order_capacity_and_wrong_boot_generation_are_mutation_free() {
         let mut registry = InvocationPolicyRegistry::<1, 2>::new(generation());
         let issuer = PermitIssuer::BootServiceSet {
@@ -900,6 +969,34 @@ mod tests {
             ),
             Err(InvocationPolicyRegistryError::CapacityExhausted)
         );
+    }
+
+    #[test]
+    fn invalid_bulk_shape_sets_are_rejected_without_registry_mutation() {
+        let issuer = PermitIssuer::Assembler {
+            assembly: AssemblyRevision::new(5).unwrap(),
+        };
+
+        let mut no_bulk_with_buffer = bulk_rule(1, BulkTerminalDisposition::ReturnOnAnyTerminal);
+        no_bulk_with_buffer.decision.bulk_terminal_disposition = BulkTerminalDisposition::NoBulk;
+        let mut registry = InvocationPolicyRegistry::<1, 1>::new(generation());
+        assert_eq!(
+            registry.install_set(issuer, key(), &[no_bulk_with_buffer]),
+            Err(InvocationPolicyRegistryError::InvalidSet)
+        );
+        assert_eq!(registry.installed_sets(), 0);
+        assert_eq!(registry.installed_rules(), 0);
+
+        let mut non_bulk_without_buffer = rule(1, false);
+        non_bulk_without_buffer.decision.bulk_terminal_disposition =
+            BulkTerminalDisposition::ReturnOnAnyTerminal;
+        let profiles = [non_bulk_without_buffer.profile()];
+        assert_eq!(
+            registry.install_profile_set(issuer, key(), &profiles),
+            Err(InvocationPolicyRegistryError::InvalidSet)
+        );
+        assert_eq!(registry.installed_sets(), 0);
+        assert_eq!(registry.installed_rules(), 0);
     }
 
     #[test]

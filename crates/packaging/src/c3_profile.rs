@@ -1,0 +1,820 @@
+//! Host-only producer for the exact typed C3 BootServiceSet profile source.
+//!
+//! The emitted source is an immutable, authority-free Rust projection of already validated
+//! artifacts. It contains no bundle bytes, provenance, key material, parser or fallback root.
+
+use std::fmt::Write;
+
+use shared::{
+    boot_policy::{
+        BootServiceSetPolicyProfile, MachineBootRootProfile, MachineHandlePublicationProfile,
+    },
+    boot_root::RootImagePlanView,
+    device_gateway::{DeviceClass, DmaDirection, DmaIsolation, PinnedDmaKind},
+    invocation_policy::{
+        BulkTerminalDisposition, InvocationCallKind, InvocationPolicyRuleProfile,
+        InvocationTransferModeSet,
+    },
+    kernel_abi::{ExecutionClass, HandleType, InvokeMode, TrapAbiClass},
+};
+
+use crate::{c3_system_boot::C3SystemRootArtifact, entropy_root::EntropyRootArtifact};
+
+/// Failure while projecting six complete artifacts into the generated typed source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum C3ProfileSourceError {
+    InvalidArtifact { root_index: usize },
+    InvalidRootIdentity { root_index: usize },
+    InvalidDependencyGraph { root_index: usize },
+    InvalidProfile,
+    NonRepresentable(&'static str),
+}
+
+/// Build the only accepted C3 profile input and emit deterministic Rust source for it.
+///
+/// The argument order is the canonical root-table order. No caller-provided role, dependency,
+/// digest or profile list is accepted; every field is obtained by revalidating the six complete
+/// producer artifacts.
+pub fn emit_exact_six_profile_source<'a>(
+    pm: &'a C3SystemRootArtifact,
+    mm: &'a C3SystemRootArtifact,
+    block: &'a C3SystemRootArtifact,
+    rng: &'a C3SystemRootArtifact,
+    raw_store: &'a C3SystemRootArtifact,
+    entropy: &'a EntropyRootArtifact,
+) -> Result<String, C3ProfileSourceError> {
+    let profiles = [
+        pm.machine_boot_root_profile()
+            .map_err(|_| C3ProfileSourceError::InvalidArtifact { root_index: 0 })?,
+        mm.machine_boot_root_profile()
+            .map_err(|_| C3ProfileSourceError::InvalidArtifact { root_index: 1 })?,
+        block
+            .machine_boot_root_profile()
+            .map_err(|_| C3ProfileSourceError::InvalidArtifact { root_index: 2 })?,
+        rng.machine_boot_root_profile()
+            .map_err(|_| C3ProfileSourceError::InvalidArtifact { root_index: 3 })?,
+        raw_store
+            .machine_boot_root_profile()
+            .map_err(|_| C3ProfileSourceError::InvalidArtifact { root_index: 4 })?,
+        entropy
+            .machine_boot_root_profile()
+            .map_err(|_| C3ProfileSourceError::InvalidArtifact { root_index: 5 })?,
+    ];
+
+    let plans = [
+        pm.plan(),
+        mm.plan(),
+        block.plan(),
+        rng.plan(),
+        raw_store.plan(),
+        entropy.plan(),
+    ];
+    for (root_index, bytes) in plans.into_iter().enumerate() {
+        let plan = RootImagePlanView::parse(bytes)
+            .map_err(|_| C3ProfileSourceError::InvalidArtifact { root_index })?;
+        if plan.header().root_image_bytes_object != (4 * root_index + 3) as u32 {
+            return Err(C3ProfileSourceError::InvalidArtifact { root_index });
+        }
+    }
+
+    validate_exact_six(&profiles)?;
+    BootServiceSetPolicyProfile::new(&profiles).ok_or(C3ProfileSourceError::InvalidProfile)?;
+    emit_source(&profiles)
+}
+
+fn validate_exact_six(
+    profiles: &[MachineBootRootProfile<'_>; 6],
+) -> Result<(), C3ProfileSourceError> {
+    let expected_dependencies = [0, 1u16 << 0, 1u16 << 1, 1u16 << 1, 1u16 << 2, 1u16 << 3];
+    for (index, profile) in profiles.iter().copied().enumerate() {
+        if profile.root_role_id != shared::system_boot::C3_ROOT_ROLE_IDS[index]
+            || (index == 0) != profile.pm_genesis
+            || (index == 1) != profile.memory_handoff_recipient
+        {
+            return Err(C3ProfileSourceError::InvalidRootIdentity { root_index: index });
+        }
+        if profile.direct_dependency_mask != expected_dependencies[index] {
+            return Err(C3ProfileSourceError::InvalidDependencyGraph { root_index: index });
+        }
+    }
+    Ok(())
+}
+
+fn emit_source(profiles: &[MachineBootRootProfile<'_>; 6]) -> Result<String, C3ProfileSourceError> {
+    let mut source = String::new();
+    source.push_str("// Generated from six validated C3 root artifacts; do not edit.\n");
+    source.push('\n');
+
+    for (root_index, profile) in profiles.iter().copied().enumerate() {
+        for (handle_index, handle) in profile.initial_handles.iter().copied().enumerate() {
+            if let MachineHandlePublicationProfile::Endpoint(endpoint) = handle.publication {
+                writeln!(
+                    source,
+                    "static C3_ROOT_{root_index}_HANDLE_{handle_index}_RULES: [shared::invocation_policy::InvocationPolicyRuleProfile; {}] = [",
+                    endpoint.rules.len()
+                )
+                .unwrap();
+                for rule in endpoint.rules.iter().copied() {
+                    emit_rule(&mut source, rule)?;
+                }
+                source.push_str("];\n");
+                writeln!(
+                    source,
+                    "static C3_ROOT_{root_index}_HANDLE_{handle_index}_ENDPOINT: shared::boot_policy::MachineEndpointPolicyProfile = shared::boot_policy::MachineEndpointPolicyProfile {{"
+                )
+                .unwrap();
+                writeln!(
+                    source,
+                    "    operation_set_id: {}, invocation_policy_id: {}, trampoline_id: {}, rules: &C3_ROOT_{root_index}_HANDLE_{handle_index}_RULES,"
+                    , endpoint.operation_set_id, endpoint.invocation_policy_id, endpoint.trampoline_id
+                )
+                .unwrap();
+                source.push_str("};\n\n");
+            }
+        }
+    }
+
+    for (root_index, profile) in profiles.iter().copied().enumerate() {
+        emit_handles(&mut source, root_index, profile)?;
+        emit_dma_windows(&mut source, root_index, profile)?;
+        emit_bulk_windows(&mut source, root_index, profile)?;
+    }
+
+    source.push_str(
+        "static C3_ROOTS: [shared::boot_policy::MachineBootRootProfile<'static>; 6] = [\n",
+    );
+    for (root_index, profile) in profiles.iter().copied().enumerate() {
+        emit_root(&mut source, root_index, profile)?;
+    }
+    source.push_str("];\n\n");
+    source.push_str(
+        "pub fn profile() -> shared::boot_policy::BootServiceSetPolicyProfile<'static> {\n",
+    );
+    source.push_str(
+        "    match shared::boot_policy::BootServiceSetPolicyProfile::new(&C3_ROOTS) {\n        Some(profile) => profile,\n        None => panic!(\"generated exact-six C3 profile is structurally valid\"),\n    }\n}\n",
+    );
+    Ok(source)
+}
+
+fn emit_handles(
+    source: &mut String,
+    root_index: usize,
+    profile: MachineBootRootProfile<'_>,
+) -> Result<(), C3ProfileSourceError> {
+    writeln!(
+        source,
+        "static C3_ROOT_{root_index}_HANDLES: [shared::boot_policy::MachineInitialHandlePolicy; {}] = [",
+        profile.initial_handles.len()
+    )
+    .unwrap();
+    for (handle_index, handle) in profile.initial_handles.iter().copied().enumerate() {
+        source.push_str("    shared::boot_policy::MachineInitialHandlePolicy {\n");
+        source.push_str("        initial_handle_plan_digest: ");
+        emit_bytes(source, &handle.initial_handle_plan_digest);
+        source.push_str(",\n");
+        let publication = endpoint_publication(root_index, handle_index, handle.publication)?;
+        writeln!(
+            source,
+            "        handle_index: {}, deadline_window_ticks: {}, publication: {publication},",
+            handle.handle_index, handle.deadline_window_ticks
+        )
+        .unwrap();
+        source.push_str("    },\n");
+    }
+    source.push_str("];\n\n");
+    Ok(())
+}
+
+fn endpoint_publication(
+    root_index: usize,
+    handle_index: usize,
+    publication: MachineHandlePublicationProfile,
+) -> Result<String, C3ProfileSourceError> {
+    Ok(match publication {
+        MachineHandlePublicationProfile::None => {
+            "shared::boot_policy::MachineHandlePublicationProfile::None".to_owned()
+        }
+        MachineHandlePublicationProfile::Endpoint(_) => format!(
+            "shared::boot_policy::MachineHandlePublicationProfile::Endpoint(&C3_ROOT_{root_index}_HANDLE_{handle_index}_ENDPOINT)"
+        ),
+        MachineHandlePublicationProfile::MachineFacet(facet) => format!(
+            "shared::boot_policy::MachineHandlePublicationProfile::MachineFacet(shared::boot_policy::MachineFacetPolicyProfile {{ operation_set_id: {}, facet_policy_id: {} }})",
+            facet.operation_set_id, facet.facet_policy_id
+        ),
+        MachineHandlePublicationProfile::Device(device) => {
+            let class = device_class(device.device_class)?;
+            let isolation = dma_isolation(device.isolation)?;
+            format!(
+                "shared::boot_policy::MachineHandlePublicationProfile::Device(shared::boot_policy::MachineDevicePolicyProfile {{ platform_resource_digest: {}, device_class: {class}, isolation: {isolation}, grant_rights: {}, activation_policy_revision: {}, normal_block_start_lba: {}, logical_block_bytes: {} }})",
+                bytes_literal(&device.platform_resource_digest),
+                device.grant_rights,
+                device.activation_policy_revision,
+                device.normal_block_start_lba,
+                device.logical_block_bytes
+            )
+        }
+    })
+}
+
+fn emit_dma_windows(
+    source: &mut String,
+    root_index: usize,
+    profile: MachineBootRootProfile<'_>,
+) -> Result<(), C3ProfileSourceError> {
+    writeln!(
+        source,
+        "static C3_ROOT_{root_index}_DMA: [shared::boot_policy::MachineDriverDmaWindowProfile; {}] = [",
+        profile.driver_dma_windows.len()
+    )
+    .unwrap();
+    for window in profile.driver_dma_windows.iter().copied() {
+        let kind = pinned_dma_kind(window.kind)?;
+        let direction = dma_direction(window.allowed_direction)?;
+        writeln!(
+            source,
+            "    shared::boot_policy::MachineDriverDmaWindowProfile {{ profile_key: match shared::kernel_abi::DmaWindowProfileKey::new({}) {{ Some(value) => value, None => panic!(\"generated nonzero DMA profile key\"), }}, mapping_index: {}, page_count: {}, kind: {kind}, allowed_direction: {direction}, buffer_operation_budget: {}, buffer_deadline_window_ticks: {} }},",
+            window.profile_key.raw(),
+            window.mapping_index,
+            window.page_count,
+            window.buffer_operation_budget,
+            window.buffer_deadline_window_ticks
+        )
+        .unwrap();
+    }
+    source.push_str("];\n\n");
+    Ok(())
+}
+
+fn emit_bulk_windows(
+    source: &mut String,
+    root_index: usize,
+    profile: MachineBootRootProfile<'_>,
+) -> Result<(), C3ProfileSourceError> {
+    writeln!(
+        source,
+        "static C3_ROOT_{root_index}_BULK: [shared::boot_policy::MachineBulkBufferWindowProfile; {}] = [",
+        profile.bulk_buffer_windows.len()
+    )
+    .unwrap();
+    for window in profile.bulk_buffer_windows.iter().copied() {
+        let mode = bulk_mode(window.mode)?;
+        writeln!(
+            source,
+            "    shared::boot_policy::MachineBulkBufferWindowProfile {{ profile_key: match shared::kernel_abi::BulkBufferProfileKey::new({}) {{ Some(value) => value, None => panic!(\"generated nonzero bulk profile key\"), }}, owner_mapping_index: {}, endpoint_client_slot: {}, page_count: {}, mode: {mode}, buffer_operation_budget: {}, buffer_deadline_window_ticks: {} }},",
+            window.profile_key.raw(),
+            window.owner_mapping_index,
+            window.endpoint_client_slot,
+            window.page_count,
+            window.buffer_operation_budget,
+            window.buffer_deadline_window_ticks
+        )
+        .unwrap();
+    }
+    source.push_str("];\n\n");
+    Ok(())
+}
+
+fn emit_root(
+    source: &mut String,
+    root_index: usize,
+    profile: MachineBootRootProfile<'_>,
+) -> Result<(), C3ProfileSourceError> {
+    source.push_str("    shared::boot_policy::MachineBootRootProfile {\n");
+    writeln!(source, "        root_role_id: {},", profile.root_role_id).unwrap();
+    writeln!(
+        source,
+        "        direct_dependency_mask: {}, pm_genesis: {}, memory_handoff_recipient: {},",
+        profile.direct_dependency_mask, profile.pm_genesis, profile.memory_handoff_recipient
+    )
+    .unwrap();
+    for (name, value) in [
+        ("root_image_plan_digest", profile.root_image_plan_digest),
+        ("execution_context_digest", profile.execution_context_digest),
+        (
+            "initial_handle_plan_digest",
+            profile.initial_handle_plan_digest,
+        ),
+        ("root_image_bytes_digest", profile.root_image_bytes_digest),
+        ("package_revision_digest", profile.package_revision_digest),
+        ("ready_contract_digest", profile.ready_contract_digest),
+    ] {
+        write!(source, "        {name}: ").unwrap();
+        emit_bytes(source, &value);
+        source.push_str(",\n");
+    }
+    writeln!(
+        source,
+        "        entry_contract: match shared::startup_abi::EntryContractId::new({}) {{ Some(value) => value, None => panic!(\"generated nonzero entry contract\"), }},",
+        bytes_literal(&profile.entry_contract.bytes())
+    )
+    .unwrap();
+    let execution_class = execution_class(profile.execution_class)?;
+    let trap_abi_class = trap_abi_class(profile.trap_abi_class)?;
+    writeln!(
+        source,
+        "        execution_class: {execution_class}, kernel_abi_revision: {}, trap_abi_class: {trap_abi_class}, startup_abi_revision: {}, loader_policy_revision: {},",
+        profile.kernel_abi_revision, profile.startup_abi_revision, profile.loader_policy_revision
+    )
+    .unwrap();
+    writeln!(
+        source,
+        "        system_workspace_id: {}, workspace_generation: {}, identity_policy_revision: {}, charge_policy_revision: {}, grant_policy_revision: {}, initial_handle_count: {}, launch_timeout_ticks: {}, layout_window_start: {}, layout_window_end: {}, max_stack_random_padding: {},",
+        profile.system_workspace_id,
+        profile.workspace_generation,
+        profile.identity_policy_revision,
+        profile.charge_policy_revision,
+        profile.grant_policy_revision,
+        profile.initial_handle_count,
+        profile.launch_timeout_ticks,
+        profile.layout_window_start,
+        profile.layout_window_end,
+        profile.max_stack_random_padding
+    )
+    .unwrap();
+    writeln!(
+        source,
+        "        initial_handles: &C3_ROOT_{root_index}_HANDLES, driver_dma_windows: &C3_ROOT_{root_index}_DMA, bulk_buffer_windows: &C3_ROOT_{root_index}_BULK,"
+    )
+    .unwrap();
+    source.push_str("    },\n");
+    Ok(())
+}
+
+fn emit_rule(
+    source: &mut String,
+    rule: InvocationPolicyRuleProfile,
+) -> Result<(), C3ProfileSourceError> {
+    writeln!(
+        source,
+        "    shared::invocation_policy::InvocationPolicyRuleProfile {{"
+    )
+    .unwrap();
+    let mode = invoke_mode(rule.mode)?;
+    let call_kind = invocation_call_kind(rule.call_kind)?;
+    writeln!(
+        source,
+        "        operation: shared::kernel_abi::OperationId({}), mode: {mode}, call_kind: {call_kind}, minimum_inline_words: {}, maximum_inline_words: {}, minimum_descriptor_words: {}, maximum_descriptor_words: {}, attachment_count: {},",
+        rule.operation.0,
+        rule.minimum_inline_words,
+        rule.maximum_inline_words,
+        rule.minimum_descriptor_words,
+        rule.maximum_descriptor_words,
+        rule.attachment_count
+    )
+    .unwrap();
+    source.push_str("        attachments: [\n");
+    for attachment in rule.attachments {
+        let kind = handle_type(attachment.kind)?;
+        let transfer_modes = transfer_modes(attachment.transfer_modes)?;
+        writeln!(
+            source,
+            "            shared::invocation_policy::InvocationAttachmentPolicyProfile::new({kind}, {transfer_modes}, {}, {}, {}),",
+            attachment.maximum_rights,
+            attachment.maximum_operation_budget,
+            attachment.maximum_delegation_depth
+        )
+        .unwrap();
+    }
+    source.push_str("        ],\n        decision: shared::invocation_policy::InvocationPolicyDecisionProfile {\n");
+    let decision = rule.decision;
+    let bulk_disposition = bulk_terminal_disposition(decision.bulk_terminal_disposition)?;
+    writeln!(
+        source,
+        "            operation_units: {}, maximum_call_ticks: {}, reservation: shared::invocation_policy::InvocationBudgetProfile::new({}, {}, {}, {}), per_origin_outstanding_limit: {}, per_origin_budget_limit: shared::invocation_policy::InvocationBudgetProfile::new({}, {}, {}, {}), maximum_delegation_depth: {}, bulk_terminal_disposition: {bulk_disposition},",
+        decision.operation_units,
+        decision.maximum_call_ticks,
+        decision.reservation.cpu_ticks,
+        decision.reservation.resident_pages,
+        decision.reservation.io_bytes,
+        decision.reservation.io_queue_entries,
+        decision.per_origin_outstanding_limit,
+        decision.per_origin_budget_limit.cpu_ticks,
+        decision.per_origin_budget_limit.resident_pages,
+        decision.per_origin_budget_limit.io_bytes,
+        decision.per_origin_budget_limit.io_queue_entries,
+        decision.maximum_delegation_depth
+    )
+    .unwrap();
+    source.push_str("        },\n    },\n");
+    Ok(())
+}
+
+fn emit_bytes(source: &mut String, bytes: &[u8]) {
+    source.push_str(&bytes_literal(bytes));
+}
+
+fn bytes_literal(bytes: &[u8]) -> String {
+    let mut literal = String::from("[");
+    for (index, byte) in bytes.iter().copied().enumerate() {
+        if index != 0 {
+            literal.push_str(", ");
+        }
+        write!(literal, "0x{byte:02x}").unwrap();
+    }
+    literal.push(']');
+    literal
+}
+
+fn transfer_modes(value: InvocationTransferModeSet) -> Result<String, C3ProfileSourceError> {
+    if value.bits() == 0 {
+        Ok("shared::invocation_policy::InvocationTransferModeSet::NONE".to_owned())
+    } else {
+        Ok(format!(
+            "match shared::invocation_policy::InvocationTransferModeSet::from_bits({}) {{ Some(value) => value, None => panic!(\"generated transfer-mode set is canonical\"), }}",
+            value.bits()
+        ))
+    }
+}
+
+fn handle_type(value: HandleType) -> Result<&'static str, C3ProfileSourceError> {
+    Ok(match value {
+        HandleType::Endpoint => "shared::kernel_abi::HandleType::Endpoint",
+        HandleType::Reply => "shared::kernel_abi::HandleType::Reply",
+        HandleType::Invocation => "shared::kernel_abi::HandleType::Invocation",
+        HandleType::Process => "shared::kernel_abi::HandleType::Process",
+        HandleType::Thread => "shared::kernel_abi::HandleType::Thread",
+        HandleType::Buffer => "shared::kernel_abi::HandleType::Buffer",
+        HandleType::SharedRegion => "shared::kernel_abi::HandleType::SharedRegion",
+        HandleType::Clock => "shared::kernel_abi::HandleType::Clock",
+        HandleType::StartPermit => "shared::kernel_abi::HandleType::StartPermit",
+        HandleType::HiveBaseGateway => "shared::kernel_abi::HandleType::HiveBaseGateway",
+        HandleType::ByteSource => "shared::kernel_abi::HandleType::ByteSource",
+        HandleType::ByteSink => "shared::kernel_abi::HandleType::ByteSink",
+        HandleType::Namespace => "shared::kernel_abi::HandleType::Namespace",
+        HandleType::Directory => "shared::kernel_abi::HandleType::Directory",
+        HandleType::File => "shared::kernel_abi::HandleType::File",
+        HandleType::AddressSpace => "shared::kernel_abi::HandleType::AddressSpace",
+        HandleType::LaunchAuthority => "shared::kernel_abi::HandleType::LaunchAuthority",
+        HandleType::EnvView => "shared::kernel_abi::HandleType::EnvView",
+        HandleType::Device => "shared::kernel_abi::HandleType::Device",
+        HandleType::MemoryControl => "shared::kernel_abi::HandleType::MemoryControl",
+        HandleType::BootMemoryHandoff => "shared::kernel_abi::HandleType::BootMemoryHandoff",
+    })
+}
+
+fn invoke_mode(value: InvokeMode) -> Result<&'static str, C3ProfileSourceError> {
+    Ok(match value {
+        InvokeMode::Blocking => "shared::kernel_abi::InvokeMode::Blocking",
+        InvokeMode::Start => "shared::kernel_abi::InvokeMode::Start",
+        InvokeMode::Send => "shared::kernel_abi::InvokeMode::Send",
+        InvokeMode::Receive => "shared::kernel_abi::InvokeMode::Receive",
+    })
+}
+
+fn invocation_call_kind(value: InvocationCallKind) -> Result<&'static str, C3ProfileSourceError> {
+    Ok(match value {
+        InvocationCallKind::Own => "shared::invocation_policy::InvocationCallKind::Own",
+        InvocationCallKind::Delegated => "shared::invocation_policy::InvocationCallKind::Delegated",
+    })
+}
+
+fn bulk_terminal_disposition(
+    value: BulkTerminalDisposition,
+) -> Result<&'static str, C3ProfileSourceError> {
+    Ok(match value {
+        BulkTerminalDisposition::NoBulk => {
+            "shared::invocation_policy::BulkTerminalDisposition::NoBulk"
+        }
+        BulkTerminalDisposition::ReturnOnAnyTerminal => {
+            "shared::invocation_policy::BulkTerminalDisposition::ReturnOnAnyTerminal"
+        }
+        BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke => {
+            "shared::invocation_policy::BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke"
+        }
+    })
+}
+
+fn device_class(value: DeviceClass) -> Result<&'static str, C3ProfileSourceError> {
+    Ok(match value {
+        DeviceClass::Block => "shared::device_gateway::DeviceClass::Block",
+        DeviceClass::Network => "shared::device_gateway::DeviceClass::Network",
+        DeviceClass::Entropy => "shared::device_gateway::DeviceClass::Entropy",
+        DeviceClass::Uart => "shared::device_gateway::DeviceClass::Uart",
+    })
+}
+
+fn dma_isolation(value: DmaIsolation) -> Result<&'static str, C3ProfileSourceError> {
+    Ok(match value {
+        DmaIsolation::IommuDomain => "shared::device_gateway::DmaIsolation::IommuDomain",
+        DmaIsolation::NoIommuBounce => "shared::device_gateway::DmaIsolation::NoIommuBounce",
+    })
+}
+
+fn dma_direction(value: DmaDirection) -> Result<&'static str, C3ProfileSourceError> {
+    Ok(match value {
+        DmaDirection::DeviceReads => "shared::device_gateway::DmaDirection::DeviceReads",
+        DmaDirection::DeviceWrites => "shared::device_gateway::DmaDirection::DeviceWrites",
+        DmaDirection::Bidirectional => "shared::device_gateway::DmaDirection::Bidirectional",
+    })
+}
+
+fn pinned_dma_kind(value: PinnedDmaKind) -> Result<&'static str, C3ProfileSourceError> {
+    Ok(match value {
+        PinnedDmaKind::DriverPrivateBounce => {
+            "shared::device_gateway::PinnedDmaKind::DriverPrivateBounce"
+        }
+        PinnedDmaKind::TransferredBuffer => {
+            "shared::device_gateway::PinnedDmaKind::TransferredBuffer"
+        }
+    })
+}
+
+fn bulk_mode(
+    value: shared::boot_policy::MachineBulkBufferMode,
+) -> Result<&'static str, C3ProfileSourceError> {
+    Ok(match value {
+        shared::boot_policy::MachineBulkBufferMode::ReadBorrowed => {
+            "shared::boot_policy::MachineBulkBufferMode::ReadBorrowed"
+        }
+        shared::boot_policy::MachineBulkBufferMode::WriteTransferred => {
+            "shared::boot_policy::MachineBulkBufferMode::WriteTransferred"
+        }
+    })
+}
+
+fn execution_class(value: ExecutionClass) -> Result<&'static str, C3ProfileSourceError> {
+    match value {
+        ExecutionClass::NativeRv64Integer => {
+            Ok("shared::kernel_abi::ExecutionClass::NativeRv64Integer")
+        }
+        ExecutionClass::None => Err(C3ProfileSourceError::NonRepresentable(
+            "ExecutionClass::None",
+        )),
+    }
+}
+
+fn trap_abi_class(value: TrapAbiClass) -> Result<&'static str, C3ProfileSourceError> {
+    match value {
+        TrapAbiClass::ScriptOsNative => Ok("shared::kernel_abi::TrapAbiClass::ScriptOsNative"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        path::PathBuf,
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    use ed25519_dalek::SigningKey;
+
+    use super::*;
+    use crate::{
+        c3_system_boot::{
+            build_block_driver_root_artifact, build_entropy_root_artifact, build_mm_root_artifact,
+            build_pm_root_artifact, build_raw_store_root_artifact, build_rng_driver_root_artifact,
+            C3SystemRootBuildPolicy,
+        },
+        entropy_root::EntropyRootBuildPolicy,
+        system_root_package::{NativeBuildContract, SystemRootBuildProvenance},
+    };
+
+    fn root_policy(root_image_bytes_object: u32) -> C3SystemRootBuildPolicy {
+        C3SystemRootBuildPolicy {
+            root_image_bytes_object,
+            stack_bytes: 64 * 1024,
+            system_workspace_id: 9,
+            workspace_generation: 7,
+            identity_policy_revision: 2,
+            charge_policy_revision: 3,
+        }
+    }
+
+    fn provenance<'a>(signing_key: &'a SigningKey) -> SystemRootBuildProvenance<'a> {
+        SystemRootBuildProvenance {
+            source_revision_digest: [0x71; 32],
+            source_content_digest: [0x72; 32],
+            native_build: NativeBuildContract {
+                compiler: b"rustc exact",
+                target_spec: b"target exact",
+                cargo: b"cargo exact",
+                codegen: b"codegen exact",
+                linker_script: b"link exact",
+            },
+            build_environment_digest: [0x73; 32],
+            builder_identity: [0x74; 32],
+            trust_policy_epoch: 7,
+            signing_key,
+        }
+    }
+
+    struct Artifacts {
+        pm: C3SystemRootArtifact,
+        mm: C3SystemRootArtifact,
+        block: C3SystemRootArtifact,
+        rng: C3SystemRootArtifact,
+        raw_store: C3SystemRootArtifact,
+        entropy: EntropyRootArtifact,
+    }
+
+    fn artifacts() -> Artifacts {
+        let signing_key = SigningKey::from_bytes(&[0x91; 32]);
+        let pm = build_pm_root_artifact(
+            &crate::root_elf::tests::fixture_elf(),
+            root_policy(3),
+            provenance(&signing_key),
+        )
+        .unwrap();
+        let mm = build_mm_root_artifact(
+            &crate::root_elf::tests::fixture_elf(),
+            root_policy(7),
+            provenance(&signing_key),
+        )
+        .unwrap();
+        let block = build_block_driver_root_artifact(
+            &crate::root_elf::tests::driver_fixture_elf(),
+            root_policy(11),
+            provenance(&signing_key),
+        )
+        .unwrap();
+        let rng = build_rng_driver_root_artifact(
+            &crate::root_elf::tests::driver_fixture_elf(),
+            root_policy(15),
+            provenance(&signing_key),
+        )
+        .unwrap();
+        let raw_store = build_raw_store_root_artifact(
+            &crate::root_elf::tests::raw_store_fixture_elf(),
+            root_policy(19),
+            provenance(&signing_key),
+        )
+        .unwrap();
+        let entropy = build_entropy_root_artifact(
+            &crate::root_elf::tests::entropy_fixture_elf(),
+            EntropyRootBuildPolicy {
+                root_image_bytes_object: 23,
+                stack_bytes: 64 * 1024,
+                system_workspace_id: 9,
+                workspace_generation: 7,
+                identity_policy_revision: 2,
+                charge_policy_revision: 3,
+            },
+            provenance(&signing_key),
+        )
+        .unwrap();
+        Artifacts {
+            pm,
+            mm,
+            block,
+            rng,
+            raw_store,
+            entropy,
+        }
+    }
+
+    fn emit(artifacts: &Artifacts) -> Result<String, C3ProfileSourceError> {
+        emit_exact_six_profile_source(
+            &artifacts.pm,
+            &artifacts.mm,
+            &artifacts.block,
+            &artifacts.rng,
+            &artifacts.raw_store,
+            &artifacts.entropy,
+        )
+    }
+
+    #[test]
+    fn exact_six_source_is_deterministic_and_contains_nested_policy() {
+        let artifacts = artifacts();
+        let first = emit(&artifacts).unwrap();
+        assert_eq!(first, emit(&artifacts).unwrap());
+        assert!(first.contains("MachineBootRootProfile<'static>; 6"));
+        assert!(first.contains("C3_ROOT_0_HANDLES"));
+        assert!(first.contains("C3_ROOT_2_DMA"));
+        assert!(first.contains("C3_ROOT_4_BULK"));
+        assert!(first.contains("C3_ROOT_5_HANDLES"));
+        assert!(!first.contains("BootBundle"));
+        assert!(!first.contains("provenance"));
+        assert!(!first.contains("PrivateKey"));
+        assert!(!first.contains("parse("));
+    }
+
+    #[test]
+    fn canonical_argument_order_and_unique_roots_are_required() {
+        let artifacts = artifacts();
+        let wrong_order = emit_exact_six_profile_source(
+            &artifacts.mm,
+            &artifacts.pm,
+            &artifacts.block,
+            &artifacts.rng,
+            &artifacts.raw_store,
+            &artifacts.entropy,
+        );
+        assert_eq!(
+            wrong_order,
+            Err(C3ProfileSourceError::InvalidArtifact { root_index: 0 })
+        );
+
+        let duplicate = emit_exact_six_profile_source(
+            &artifacts.pm,
+            &artifacts.pm,
+            &artifacts.block,
+            &artifacts.rng,
+            &artifacts.raw_store,
+            &artifacts.entropy,
+        );
+        assert_eq!(
+            duplicate,
+            Err(C3ProfileSourceError::InvalidArtifact { root_index: 1 })
+        );
+    }
+
+    #[test]
+    fn root_image_object_index_is_fixed_before_emission() {
+        let signing_key = SigningKey::from_bytes(&[0x92; 32]);
+        let wrong_pm = build_pm_root_artifact(
+            &crate::root_elf::tests::fixture_elf(),
+            root_policy(4),
+            provenance(&signing_key),
+        )
+        .unwrap();
+        let artifacts = artifacts();
+        assert_eq!(
+            emit_exact_six_profile_source(
+                &wrong_pm,
+                &artifacts.mm,
+                &artifacts.block,
+                &artifacts.rng,
+                &artifacts.raw_store,
+                &artifacts.entropy,
+            ),
+            Err(C3ProfileSourceError::InvalidArtifact { root_index: 0 })
+        );
+    }
+
+    #[test]
+    fn shared_workspace_generation_mismatch_is_rejected_by_profile_constructor() {
+        let signing_key = SigningKey::from_bytes(&[0x93; 32]);
+        let mut drifted = root_policy(7);
+        drifted.workspace_generation += 1;
+        let wrong_mm = build_mm_root_artifact(
+            &crate::root_elf::tests::fixture_elf(),
+            drifted,
+            provenance(&signing_key),
+        )
+        .unwrap();
+        let artifacts = artifacts();
+        assert_eq!(
+            emit_exact_six_profile_source(
+                &artifacts.pm,
+                &wrong_mm,
+                &artifacts.block,
+                &artifacts.rng,
+                &artifacts.raw_store,
+                &artifacts.entropy,
+            ),
+            Err(C3ProfileSourceError::InvalidProfile)
+        );
+    }
+
+    #[test]
+    fn emitted_source_compiles_against_shared_crate() {
+        let artifacts = artifacts();
+        let source = emit(&artifacts).unwrap();
+        let package_dir = temp_compile_dir();
+        let source_dir = package_dir.join("src");
+        fs::create_dir_all(&source_dir).unwrap();
+        let shared_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../shared")
+            .canonicalize()
+            .unwrap();
+        fs::write(
+            package_dir.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"c3-profile-generated-smoke\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dependencies]\nshared = {{ path = {:?} }}\n",
+                shared_path
+            ),
+        )
+        .unwrap();
+        fs::write(source_dir.join("lib.rs"), source).unwrap();
+
+        let cargo_program = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let output = Command::new(cargo_program)
+            .current_dir(&package_dir)
+            .env("CARGO_NET_OFFLINE", "true")
+            .arg("check")
+            .arg("--quiet")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let _ = fs::remove_dir_all(&package_dir);
+        assert!(
+            output.status.success(),
+            "generated source failed to compile\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+
+    fn temp_compile_dir() -> PathBuf {
+        let unique_suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "scriptos-c3-profile-smoke-{}-{unique_suffix}",
+            std::process::id()
+        ))
+    }
+}

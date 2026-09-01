@@ -10,11 +10,14 @@ use core::panic::PanicInfo;
 
 use shared::boot_kernel::KernelBootstrapEntryRegisters;
 use shared::boot_private_handoff::{
-    BootPrivateHandoffPage, BOOT_PRIVATE_CONTROL_WINDOW_BASE, BOOT_PRIVATE_HANDOFF_PAGE_BYTES,
-    BOOT_PRIVATE_SOURCE_WINDOW_BASE,
+    BootPrivateHandoffPage, HandoffOperation, HandoffOwner, HandoffStatus,
+    BOOT_PRIVATE_CONTROL_WINDOW_BASE, BOOT_PRIVATE_HANDOFF_PAGE_BYTES,
+    BOOT_PRIVATE_SOURCE_WINDOW_BASE, BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES,
 };
+use sos_kernel::boot_generation::ManifestBootRootPolicy;
 use sos_kernel::formal_bootstrap::{
-    prepare_formal_bootstrap, BootstrapVsRootReceipt, FormalBootstrapMachineState,
+    prepare_formal_bootstrap, validate_live_relocations, FormalBootstrapMachineState,
+    RelocatedBootstrapReceipt,
 };
 
 #[allow(dead_code)]
@@ -34,6 +37,14 @@ struct FormalEntrySnapshot {
     vsscratch: u64,
     fact_slot: u64,
     reserved: u64,
+    rela_start: u64,
+    rela_end: u64,
+    got_start: u64,
+    got_end: u64,
+    data_start: u64,
+    data_end: u64,
+    image_start: u64,
+    image_end: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -57,7 +68,7 @@ struct FormalBootstrapRootFactSlot {
 }
 
 const _: () = {
-    assert!(size_of::<FormalEntrySnapshot>() == 144);
+    assert!(size_of::<FormalEntrySnapshot>() == 208);
     assert!(offset_of!(FormalEntrySnapshot, words) == 0);
     assert!(offset_of!(FormalEntrySnapshot, entry_pc) == 64);
     assert!(offset_of!(FormalEntrySnapshot, initial_sp) == 72);
@@ -68,6 +79,14 @@ const _: () = {
     assert!(offset_of!(FormalEntrySnapshot, vsscratch) == 112);
     assert!(offset_of!(FormalEntrySnapshot, fact_slot) == 120);
     assert!(offset_of!(FormalEntrySnapshot, reserved) == 128);
+    assert!(offset_of!(FormalEntrySnapshot, rela_start) == 136);
+    assert!(offset_of!(FormalEntrySnapshot, rela_end) == 144);
+    assert!(offset_of!(FormalEntrySnapshot, got_start) == 152);
+    assert!(offset_of!(FormalEntrySnapshot, got_end) == 160);
+    assert!(offset_of!(FormalEntrySnapshot, data_start) == 168);
+    assert!(offset_of!(FormalEntrySnapshot, data_end) == 176);
+    assert!(offset_of!(FormalEntrySnapshot, image_start) == 184);
+    assert!(offset_of!(FormalEntrySnapshot, image_end) == 192);
 };
 
 global_asm!(
@@ -83,12 +102,71 @@ global_asm!(
     sscratch_offset = const offset_of!(FormalEntrySnapshot, vsscratch),
     fact_slot_offset = const offset_of!(FormalEntrySnapshot, fact_slot),
     reserved_offset = const offset_of!(FormalEntrySnapshot, reserved),
+    rela_start_offset = const offset_of!(FormalEntrySnapshot, rela_start),
+    rela_end_offset = const offset_of!(FormalEntrySnapshot, rela_end),
+    got_start_offset = const offset_of!(FormalEntrySnapshot, got_start),
+    got_end_offset = const offset_of!(FormalEntrySnapshot, got_end),
+    data_start_offset = const offset_of!(FormalEntrySnapshot, data_start),
+    data_end_offset = const offset_of!(FormalEntrySnapshot, data_end),
+    image_start_offset = const offset_of!(FormalEntrySnapshot, image_start),
+    image_end_offset = const offset_of!(FormalEntrySnapshot, image_end),
     fact_slot_bytes = const size_of::<FormalBootstrapRootFactSlot>(),
 );
+global_asm!(
+    include_str!("../formal_trap.S"),
+    context_offset = const sos_kernel::formal_runtime::FORMAL_CURRENT_CONTEXT_OFFSET,
+    stack_top_offset = const sos_kernel::formal_runtime::FORMAL_CURRENT_STACK_TOP_OFFSET,
+    idle_stack_top_offset = const sos_kernel::formal_runtime::FORMAL_KERNEL_IDLE_STACK_TOP_OFFSET,
+    terminal_scratch_offset = const sos_kernel::formal_runtime::FORMAL_TERMINAL_SCRATCH_OFFSET,
+    terminal_scratch_state_offset = const sos_kernel::formal_runtime::FORMAL_TERMINAL_SCRATCH_STATE_OFFSET,
+    terminal_scratch_bytes = const sos_kernel::formal_runtime::FORMAL_TERMINAL_SCRATCH_BYTES,
+    terminal_scratch_align = const sos_kernel::formal_runtime::FORMAL_TERMINAL_SCRATCH_ALIGN,
+    terminal_scratch_armed_state = const sos_kernel::formal_runtime::FORMAL_TERMINAL_SCRATCH_ARMED_STATE,
+    runtime_stack_bytes = const sos_kernel::formal_runtime::FORMAL_RUNTIME_KERNEL_STACK_BYTES,
+    ipc_live_token_limit_bytes = const sos_kernel::formal_runtime::FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES,
+    non_ipc_stack_reserve_bytes = const sos_kernel::formal_runtime::FORMAL_NON_IPC_STACK_RESERVE_BYTES,
+    terminal_phase_a_live_token_bytes = const sos_kernel::formal_runtime::FORMAL_TERMINAL_PHASE_A_LIVE_TOKEN_BYTES,
+    terminal_phase_b_live_token_bytes = const sos_kernel::formal_runtime::FORMAL_TERMINAL_PHASE_B_LIVE_TOKEN_BYTES,
+    x1_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(1),
+    x2_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(2),
+    x3_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(3),
+    x4_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(4),
+    x5_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(5),
+    x6_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(6),
+    x7_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(7),
+    x8_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(8),
+    x9_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(9),
+    x10_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(10),
+    x11_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(11),
+    x12_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(12),
+    x13_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(13),
+    x14_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(14),
+    x15_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(15),
+    x16_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(16),
+    x17_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(17),
+    x18_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(18),
+    x19_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(19),
+    x20_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(20),
+    x21_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(21),
+    x22_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(22),
+    x23_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(23),
+    x24_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(24),
+    x25_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(25),
+    x26_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(26),
+    x27_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(27),
+    x28_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(28),
+    x29_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(29),
+    x30_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(30),
+    x31_offset = const sos_kernel::formal_runtime::formal_trap_register_offset(31),
+    sepc_offset = const sos_kernel::formal_runtime::FORMAL_TRAP_SEPC_OFFSET,
+    scause_offset = const sos_kernel::formal_runtime::FORMAL_TRAP_SCAUSE_OFFSET,
+    stval_offset = const sos_kernel::formal_runtime::FORMAL_TRAP_STVAL_OFFSET,
+);
+global_asm!(include_str!("../uaccess.S"));
 
 #[no_mangle]
 extern "C" fn formal_rust_entry(snapshot: *const FormalEntrySnapshot) -> ! {
-    // SAFETY: `_start` passes its own aligned 144-byte frame inside the HiveBase-provisioned
+    // SAFETY: `_start` passes its own aligned 208-byte frame inside the HiveBase-provisioned
     // bootstrap stack. Copying it once prevents later stack use from changing the entry facts.
     let snapshot = unsafe { snapshot.read() };
     if snapshot.reserved != 0
@@ -101,27 +179,41 @@ extern "C" fn formal_rust_entry(snapshot: *const FormalEntrySnapshot) -> ! {
         fail();
     };
 
-    // SAFETY: D123 reserves these two exact SYSTEM-workspace apertures before entering SoS. The
-    // control page is one canonical page; its verified bundle length bounds the source slice.
-    let control = unsafe {
-        core::slice::from_raw_parts(
-            BOOT_PRIVATE_CONTROL_WINDOW_BASE as *const u8,
-            BOOT_PRIVATE_HANDOFF_PAGE_BYTES,
-        )
-    };
-    let Ok(presented) = BootPrivateHandoffPage::parse_digest_verified(control) else {
+    let mut presented_snapshot = [0u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES];
+    for (index, byte) in presented_snapshot.iter_mut().enumerate() {
+        // SAFETY: D123 reserves one canonical control page. This first complete volatile copy
+        // ends the live mailbox view before parsing, bootstrap construction, or any SBH1 write.
+        *byte = unsafe {
+            (BOOT_PRIVATE_CONTROL_WINDOW_BASE as *const u8)
+                .add(index)
+                .read_volatile()
+        };
+    }
+    let manifest = machine_generation::manifest();
+    // Digest verification and machine epoch agreement precede every use of snapshot-controlled
+    // source-window dimensions.  The policy is then derived from this one manifest object only.
+    let Ok(presented) = BootPrivateHandoffPage::parse_digest_verified(&presented_snapshot) else {
         fail();
     };
-    let Ok(source_bytes) = usize::try_from(presented.page().bundle_bytes()) else {
+    let page = presented.page();
+    if page.owner() != HandoffOwner::HiveBase
+        || page.operation() != HandoffOperation::SourcePresented
+        || page.status() != HandoffStatus::Success
+        || page.sequence() != 1
+        || page.message_digest() == [0; 32]
+        || page.trust_policy_epoch() != manifest.machine_policy_epoch()
+        || page.bundle_bytes() > BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES
+        || page.source_window_bytes() > BOOT_PRIVATE_SOURCE_WINDOW_CEILING_BYTES
+        || page.source_window_bytes() < page.bundle_bytes()
+    {
+        fail();
+    }
+    let Some(policy) = ManifestBootRootPolicy::new(
+        manifest.machine_policy_epoch(),
+        manifest.boot_service_set_policy(),
+    ) else {
         fail();
     };
-    // SAFETY: the digest-verified control page supplies the exact initialized prefix length. The
-    // formal consumer rechecks it against the bundle and source-window ceiling before any PTE.
-    let source = unsafe {
-        core::slice::from_raw_parts(BOOT_PRIVATE_SOURCE_WINDOW_BASE as *const u8, source_bytes)
-    };
-
-    let (machine_policy_digest, placement) = machine_generation::kernel_bootstrap_policy();
     let state = FormalBootstrapMachineState {
         registers,
         current_pc: snapshot.entry_pc,
@@ -132,31 +224,56 @@ extern "C" fn formal_rust_entry(snapshot: *const FormalEntrySnapshot) -> ! {
         current_vstvec: snapshot.vstvec,
         current_vsscratch: snapshot.vsscratch,
     };
-    let Ok(prepared) =
-        prepare_formal_bootstrap(source, control, state, machine_policy_digest, placement)
-    else {
-        fail();
+    let receipt = {
+        let Ok(source_bytes) = usize::try_from(page.bundle_bytes()) else {
+            fail();
+        };
+        // SAFETY: only the immutable SourcePresented snapshot supplies the short source view's
+        // exact length. The reference ends at this scope boundary before Gate-1 Freeze.
+        let source = unsafe {
+            core::slice::from_raw_parts(BOOT_PRIVATE_SOURCE_WINDOW_BASE as *const u8, source_bytes)
+        };
+        let Ok(prepared) = prepare_formal_bootstrap(
+            source,
+            &presented_snapshot,
+            state,
+            manifest.policy_digest(),
+            manifest.kernel_bootstrap_profile(),
+        ) else {
+            fail();
+        };
+        if !prepared.kernel_private_range_contains(
+            snapshot.fact_slot,
+            size_of::<FormalBootstrapRootFactSlot>() as u64,
+        ) {
+            fail();
+        }
+        let arena_bytes = prepared.page_table_bytes();
+        let Ok(arena_words) = usize::try_from(arena_bytes / 8) else {
+            fail();
+        };
+        let arena_gpa = prepared.page_table_base();
+        // SAFETY: the signed plan, shared placement profile and exact capacity checks proved this
+        // complete mapping is the sole zeroed BootstrapPageTables arena before exposing the slice.
+        let arena = unsafe { core::slice::from_raw_parts_mut(arena_gpa as *mut u64, arena_words) };
+        let Ok(receipt) = prepared.commit_page_tables(arena_gpa, arena) else {
+            fail();
+        };
+        receipt
     };
-    if !prepared.kernel_private_range_contains(
-        snapshot.fact_slot,
-        size_of::<FormalBootstrapRootFactSlot>() as u64,
-    ) {
-        fail();
-    }
-    let kernel_binding_digest = prepared.kernel_binding_digest();
-    let group_bases = prepared.group_bases();
 
-    let arena_bytes = prepared.page_table_bytes();
-    let Ok(arena_words) = usize::try_from(arena_bytes / 8) else {
-        fail();
-    };
-    let arena_gpa = registers.group_bases()[2];
-    // SAFETY: the signed plan, shared placement profile and exact capacity checks proved this
-    // complete mapping is the sole zeroed BootstrapPageTables arena before exposing the slice.
-    let arena = unsafe { core::slice::from_raw_parts_mut(arena_gpa as *mut u64, arena_words) };
-    let Ok(receipt) = prepared.commit_page_tables(arena_gpa, arena) else {
-        fail();
-    };
+    let relocated = validate_live_relocations(
+        receipt,
+        snapshot.rela_start,
+        snapshot.rela_end,
+        snapshot.got_start,
+        snapshot.got_end,
+        snapshot.data_start,
+        snapshot.data_end,
+        snapshot.image_start,
+        snapshot.image_end,
+    )
+    .unwrap_or_else(|| fail());
 
     // SAFETY: the root is complete, its PTE pages are release-visible, current code/stack remain
     // identity mapped and `satp` is still Bare. The second fence invalidates translations after
@@ -167,29 +284,22 @@ extern "C" fn formal_rust_entry(snapshot: *const FormalEntrySnapshot) -> ! {
             "sfence.vma x0, x0",
             "csrw satp, {root}",
             "sfence.vma x0, x0",
-            root = in(reg) receipt.vsatp(),
+            root = in(reg) relocated.vsatp(),
             options(nostack)
         );
     }
-    if read_satp() != receipt.vsatp() {
+    if read_satp() != relocated.vsatp() {
         fail();
     }
-    formal_bootstrap_root_active(
-        snapshot.fact_slot,
-        receipt,
-        group_bases,
-        kernel_binding_digest,
-        registers.decision_vhart(),
-    )
+    formal_bootstrap_root_active(snapshot.fact_slot, relocated, &presented_snapshot, &policy)
 }
 
 #[inline(never)]
 fn formal_bootstrap_root_active(
     fact_slot: u64,
-    receipt: BootstrapVsRootReceipt,
-    group_bases: [u64; 3],
-    kernel_binding_digest: [u8; 32],
-    decision_vhart: u64,
+    receipt: RelocatedBootstrapReceipt,
+    presented_snapshot: &[u8; BOOT_PRIVATE_HANDOFF_PAGE_BYTES],
+    policy: &ManifestBootRootPolicy<'static>,
 ) -> ! {
     let slot = fact_slot as *mut FormalBootstrapRootFactSlot;
     // SAFETY: `_start` supplied the aligned PC-relative address of its own zeroed BSS slot, and the
@@ -208,9 +318,9 @@ fn formal_bootstrap_root_active(
         vsatp: receipt.vsatp(),
         used_table_pages: u64::from(receipt.used_table_pages()),
         arena_bytes: receipt.arena_bytes(),
-        group_bases,
+        group_bases: receipt.group_bases(),
         table_digest: receipt.table_digest(),
-        kernel_binding_digest,
+        kernel_binding_digest: receipt.kernel_binding_digest(),
     };
     // SAFETY: the fact storage is private, correctly aligned and still unpublished. The hardware
     // release fence makes all fields visible before the one-way marker becomes observable to a
@@ -218,15 +328,7 @@ fn formal_bootstrap_root_active(
     unsafe { core::ptr::addr_of_mut!((*slot).fact).write_volatile(fact) };
     unsafe { asm!("fence rw, rw", options(nostack)) };
     unsafe { published.write_volatile(1) };
-    // The formal artifact owns exactly one production runtime graph. Its Process/Thread tables
-    // contain only Native publication state; initialization imports the already validated v1
-    // single-vHart ceiling but does not synthesize a generation, Process, PM fact, current-hart
-    // projection or trap route. Until the raw generation producer is wired, the artifact
-    // therefore remains deliberately terminal after this storage gate.
-    if sos_kernel::formal_runtime::initialize_runtime_owner(decision_vhart).is_err() {
-        fail();
-    }
-    fail()
+    sos_kernel::formal_runtime::boot_to_formal_first_vu(receipt, presented_snapshot, policy)
 }
 
 fn read_satp() -> u64 {
@@ -243,6 +345,11 @@ fn fail() -> ! {
     // SAFETY: this artifact has no recovery or compatibility route; the assembly target is a
     // register-independent terminal loop.
     unsafe { formal_entry_fail() }
+}
+
+#[no_mangle]
+extern "C" fn uaccess_fatal_hook(_scause: usize, _sepc: usize) -> ! {
+    fail()
 }
 
 #[panic_handler]

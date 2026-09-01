@@ -4,17 +4,39 @@
 //! [`CurrentUserRangePermit`]。底层汇编只在 exact 用户访存指令周围设置
 //! `sscratch=1`，由 trap entry 把该指令的 access/page fault 收束成失败返回。
 
+use crate::lifecycle::{CurrentUserAccess, CurrentUserRangePermit};
 use shared::kernel_abi::KernelStatus;
-use sos_kernel::lifecycle::{CurrentUserAccess, CurrentUserRangePermit};
 
 const COPY_FROM_USER: usize = 0;
 const COPY_TO_USER: usize = 1;
+
+#[cfg(target_arch = "riscv64")]
+#[inline(always)]
+unsafe fn outer_trap_is_ecall() -> bool {
+    let sepc: usize;
+    let scause: usize;
+    core::arch::asm!(
+        "csrr {sepc}, sepc",
+        "csrr {scause}, scause",
+        sepc = out(reg) sepc,
+        scause = out(reg) scause,
+        options(nostack)
+    );
+    scause == 8 && sepc != 0 && sepc & 1 == 0 && crate::vm::is_canonical_va(sepc as u64)
+}
+
+#[cfg(not(target_arch = "riscv64"))]
+#[inline(always)]
+unsafe fn outer_trap_is_ecall() -> bool {
+    true
+}
 
 /// 消费一个 exact readable permit，把当前 AddressSpace 的 bytes 复制到 kernel slice。
 /// permit 与 slice 不一致属于调用方内部错误；用户访存 fault 统一收束为
 /// `InvalidUserBuffer`，不会进入 pager。
 #[allow(dead_code)]
-pub(crate) fn copy_from_current_user(
+#[doc(hidden)]
+pub fn copy_from_current_user(
     permit: CurrentUserRangePermit<'_>,
     output: &mut [u8],
 ) -> Result<(), KernelStatus> {
@@ -25,6 +47,10 @@ pub(crate) fn copy_from_current_user(
     // SAFETY：permit 已证明 current satp 下完整 range 为 readable U=1 resident leaf；
     // output 是同一调用期间独占的 kernel slice。汇编会在 success/fault 两条路径清
     // SUM/sscratch，且只把 exact 用户 load fault 转成非零返回。
+    #[cfg(target_arch = "riscv64")]
+    if !unsafe { outer_trap_is_ecall() } {
+        return Err(KernelStatus::OperationDenied);
+    }
     let outcome = unsafe {
         __scriptos_uaccess_copy(
             output.as_mut_ptr(),
@@ -44,7 +70,8 @@ pub(crate) fn copy_from_current_user(
 /// 该入口供 Receive/TakeResult 的预提交 copyout 使用；在 joint router 接线前
 /// 保持 production 不可达。
 #[allow(dead_code)]
-pub(crate) fn copy_to_current_user(
+#[doc(hidden)]
+pub fn copy_to_current_user(
     permit: CurrentUserRangePermit<'_>,
     input: &[u8],
 ) -> Result<(), KernelStatus> {
@@ -57,7 +84,8 @@ pub(crate) fn copy_to_current_user(
 /// Copy one bounded subrange while retaining the same exact range permit across a multi-stage
 /// publication. Receive uses this to invalidate the revision, copy the body, commit kernel state,
 /// and finally publish the revision without releasing the lifecycle/runtime gate in between.
-pub(crate) fn copy_to_current_user_part(
+#[doc(hidden)]
+pub fn copy_to_current_user_part(
     permit: &CurrentUserRangePermit<'_>,
     offset: usize,
     input: &[u8],
@@ -78,6 +106,10 @@ pub(crate) fn copy_to_current_user_part(
     let user = usize::try_from(local_va).map_err(|_| KernelStatus::InvalidDescriptor)?;
     // SAFETY：permit 已证明 current satp 下完整 range 为 writable U=1 resident leaf；
     // input 在调用期间不可变。汇编只把 exact 用户 store fault 转成非零返回。
+    #[cfg(target_arch = "riscv64")]
+    if !unsafe { outer_trap_is_ecall() } {
+        return Err(KernelStatus::OperationDenied);
+    }
     let outcome = unsafe {
         __scriptos_uaccess_copy(
             input.as_ptr() as *mut u8,

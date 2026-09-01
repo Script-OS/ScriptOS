@@ -17,7 +17,7 @@ use crate::lifecycle::{
     AddressSpaceId, BootGenerationId, ExitOperationId, LifecycleEpoch, MemoryObjectId, RootRoleId,
     SealedCaller, SecurityScopeId, StartFact, WorkspaceId,
 };
-use crate::wait::{WaitCore, WaitSourceId, WakeBatch};
+use crate::wait::{PreparedReadinessBatch, WaitCore, WaitSourceId, WakeBatch};
 use security::{GrantBounds, GrantCeiling, RevocationStamp, Rights};
 pub use shared::device_gateway::{
     DeviceApertureId, DeviceClass, DeviceGatewayOperationId, DeviceInterruptClaimGrant,
@@ -711,6 +711,38 @@ impl PinnedDmaBufferReceipt {
         self.pin
     }
 
+    pub(crate) const fn object(self) -> MemoryObjectId {
+        self.object
+    }
+
+    pub(crate) const fn security_scope(self) -> SecurityScopeId {
+        self.security_scope
+    }
+
+    pub(crate) const fn object_offset(self) -> u64 {
+        self.object_offset
+    }
+
+    pub(crate) const fn kind(self) -> PinnedDmaKind {
+        self.kind
+    }
+
+    pub(crate) fn matches_generation_profile(
+        self,
+        boot_generation: BootGenerationId,
+        profile_key: DmaWindowProfileKey,
+    ) -> bool {
+        self.boot_generation == boot_generation && self.profile_key == profile_key
+    }
+
+    pub(crate) fn matches_device_custody(
+        self,
+        custodian: ObjectRef,
+        workspace: WorkspaceId,
+    ) -> bool {
+        self.custodian == custodian && self.workspace == workspace
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) const fn from_mm_pin_authority(
         pin: DmaPinId,
@@ -873,6 +905,7 @@ impl DmaBackingPinReceipt {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeviceDmaRequest {
     pub pin: PinnedDmaBufferReceipt,
+    pub binding_key: u64,
     pub buffer_offset: u64,
     pub length: u64,
     pub direction: DmaDirection,
@@ -884,6 +917,7 @@ pub struct DeviceDmaAttachment {
     pub device: ObjectRef,
     pub lease_epoch: u64,
     pub pin: DmaPinId,
+    pub binding_key: u64,
     pub object: MemoryObjectId,
     pub security_scope: SecurityScopeId,
     pub object_offset: u64,
@@ -899,9 +933,33 @@ pub struct DeviceDmaAttachment {
     pub unmap_operation: Option<DeviceGatewayOperationId>,
 }
 
+fn dma_attachment_matches_prepared_use(
+    found: DeviceDmaAttachment,
+    binding: DeviceBinding,
+    device: ObjectRef,
+    prepared: &PreparedDmaPinUse,
+    backing_offset: u64,
+) -> bool {
+    let receipt = prepared.receipt;
+    let use_claim = prepared.use_claim;
+    found.device == device
+        && found.lease_epoch == binding.lease_epoch
+        && found.pin == prepared.pin
+        && found.binding_key == use_claim.binding_key
+        && found.object == receipt.object
+        && found.security_scope == receipt.security_scope
+        && found.object_offset == use_claim.object_offset
+        && found.length == use_claim.length
+        && found.direction == use_claim.direction
+        && found.kind == receipt.kind
+        && found.backing == prepared.backing
+        && found.backing_offset == backing_offset
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DmaPinUse {
     device: ObjectRef,
+    binding_key: u64,
     object_offset: u64,
     length: u64,
     direction: DmaDirection,
@@ -1010,9 +1068,28 @@ pub(crate) struct PreparedDmaPinUse {
     fresh: bool,
 }
 
+pub(crate) enum PrepareDmaPinUseOutcome {
+    Prepared(PreparedDmaPinUse),
+    AlreadyCommitted {
+        attachment: DeviceAttachmentId,
+        backing: DmaBackingPinId,
+    },
+}
+
 impl PreparedDmaPinUse {
     pub(crate) const fn is_fresh(&self) -> bool {
         self.fresh
+    }
+
+    pub(crate) const fn transport_binding_parts(
+        &self,
+    ) -> (DmaBackingPinId, u64, u64, DmaDirection) {
+        (
+            self.backing,
+            self.use_claim.object_offset - self.receipt.object_offset,
+            self.use_claim.length,
+            self.use_claim.direction,
+        )
     }
 }
 
@@ -1415,18 +1492,18 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
         Ok(found)
     }
 
-    pub(crate) fn prepare_device_use(
-        &mut self,
+    pub(crate) fn preflight_device_use(
+        &self,
         device: ObjectRef,
         request: DeviceDmaRequest,
-    ) -> Result<PreparedDmaPinUse, KernelStatus> {
+    ) -> Result<PrepareDmaPinUseOutcome, KernelStatus> {
         let slot = self.locate(request.pin.pin)?;
-        let DmaPinSlot::Live { record, .. } = &mut self.slots[slot] else {
+        let DmaPinSlot::Live { record, .. } = &self.slots[slot] else {
             return Err(KernelStatus::StalePermit);
         };
         if request.pin != record.receipt
             || record.backing.is_none()
-            || record.attached_use.is_some()
+            || request.binding_key == 0
             || request.length == 0
             || request.buffer_offset % DEVICE_PAGE_SIZE != 0
             || request.length % DEVICE_PAGE_SIZE != 0
@@ -1445,25 +1522,54 @@ impl<const PINS: usize> DmaPinAuthority<PINS> {
             .ok_or(KernelStatus::InvalidDescriptor)?;
         let use_claim = DmaPinUse {
             device,
+            binding_key: request.binding_key,
             object_offset,
             length: request.length,
             direction: request.direction,
         };
+        if let Some((found, attachment)) = record.attached_use {
+            return if found == use_claim {
+                Ok(PrepareDmaPinUseOutcome::AlreadyCommitted {
+                    attachment,
+                    backing: record.backing.expect("Live pin must have a backing pin"),
+                })
+            } else {
+                Err(KernelStatus::OperationDenied)
+            };
+        }
         let fresh = match record.prepared_use {
-            None => {
-                record.prepared_use = Some(use_claim);
-                true
-            }
+            None => true,
             Some(found) if found == use_claim => false,
             Some(_) => return Err(KernelStatus::OperationDenied),
         };
-        Ok(PreparedDmaPinUse {
+        Ok(PrepareDmaPinUseOutcome::Prepared(PreparedDmaPinUse {
             pin: request.pin.pin,
             receipt: record.receipt,
             backing: record.backing.expect("Live pin must have a backing pin"),
             use_claim,
             fresh,
-        })
+        }))
+    }
+
+    pub(crate) fn prepare_device_use(
+        &mut self,
+        device: ObjectRef,
+        request: DeviceDmaRequest,
+    ) -> Result<PrepareDmaPinUseOutcome, KernelStatus> {
+        let outcome = self.preflight_device_use(device, request)?;
+        if let PrepareDmaPinUseOutcome::Prepared(prepared) = &outcome {
+            if prepared.fresh {
+                let slot = self.locate(prepared.pin)?;
+                let DmaPinSlot::Live { record, .. } = &mut self.slots[slot] else {
+                    return Err(KernelStatus::StalePermit);
+                };
+                if record.prepared_use.is_some() {
+                    return Err(KernelStatus::StalePermit);
+                }
+                record.prepared_use = Some(prepared.use_claim);
+            }
+        }
+        Ok(outcome)
     }
 
     pub(crate) fn abort_device_use(
@@ -2000,11 +2106,35 @@ pub(crate) struct DeviceInterruptDelivery<const THREADS: usize> {
     pub(crate) already_published: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Move-only proof that one private-HS interrupt claim can be published into the exact Device
+/// and WaitSource pair.  Replay carries an empty readiness preview so both variants share one
+/// fail-stop commit tail without adding a second journal or persistent marker.
+#[must_use = "an interrupt publication must be committed under the same Device/Wait gate"]
+pub(crate) struct PreparedDeviceInterruptPublication<const THREADS: usize> {
+    slot: usize,
+    device: ObjectRef,
+    source: WaitSourceId,
+    claim: DeviceInterruptClaimGrant,
+    previous_route: Option<(DeviceInterruptRouteId, u64)>,
+    already_published: bool,
+    readiness: PreparedReadinessBatch<THREADS, 1>,
+}
+
+impl<const THREADS: usize> PreparedDeviceInterruptPublication<THREADS> {
+    pub(crate) const fn claim(&self) -> DeviceInterruptClaimGrant {
+        self.claim
+    }
+
+    pub(crate) const fn wait_preview(&self) -> &PreparedReadinessBatch<THREADS, 1> {
+        &self.readiness
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PreparedDeviceInterruptAck {
-    pub(crate) device: ObjectRef,
-    pub(crate) source: WaitSourceId,
-    pub(crate) claim: DeviceInterruptClaimGrant,
+    device: ObjectRef,
+    source: WaitSourceId,
+    claim: DeviceInterruptClaimGrant,
 }
 
 #[derive(Clone, Copy)]
@@ -2273,6 +2403,25 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             DeviceSlot::Revoking { .. } | DeviceSlot::Revoked { .. } => {
                 Err(KernelStatus::ProviderDead)
             }
+            DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
+        }
+    }
+
+    pub(crate) fn preflight_unpublished_return(
+        &self,
+        device: ObjectRef,
+    ) -> Result<(), KernelStatus> {
+        let slot = self.locate(device)?;
+        match self.devices[slot] {
+            DeviceSlot::BootReserved { reservation, .. }
+                if reservation.activation_attempt.is_none() =>
+            {
+                Ok(())
+            }
+            DeviceSlot::BootReserved { .. }
+            | DeviceSlot::Live { .. }
+            | DeviceSlot::Revoking { .. }
+            | DeviceSlot::Revoked { .. } => Err(KernelStatus::WrongState),
             DeviceSlot::Vacant { .. } | DeviceSlot::Retired => unreachable!(),
         }
     }
@@ -2736,18 +2885,18 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         }
     }
 
-    /// Joint Device/WaitCore publication. The physical claim sequence becomes the WaitSource
-    /// sequence; retries after local publication observe the exact pending tuple and do not wake a
-    /// second time.
-    pub(crate) fn publish_interrupt_claim<
+    /// Read-only half of the joint Device/WaitCore publication.  The physical claim sequence
+    /// becomes the WaitSource sequence; retries after local publication carry an empty readiness
+    /// preview and therefore cannot wake a second time.
+    pub(crate) fn preflight_interrupt_publication<
         const THREADS: usize,
         const SOURCES: usize,
         const REGISTRATIONS: usize,
     >(
-        &mut self,
-        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+        &self,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
         claim: DeviceInterruptClaimGrant,
-    ) -> Result<DeviceInterruptDelivery<THREADS>, KernelStatus> {
+    ) -> Result<PreparedDeviceInterruptPublication<THREADS>, KernelStatus> {
         let slot = self
             .devices
             .iter()
@@ -2785,11 +2934,14 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             {
                 return Err(KernelStatus::StalePermit);
             }
-            return Ok(DeviceInterruptDelivery {
+            return Ok(PreparedDeviceInterruptPublication {
+                slot,
                 device,
                 source,
-                wakes: WakeBatch::new(),
+                claim,
+                previous_route: route,
                 already_published: true,
+                readiness: waits.preflight_publish_readiness_batch::<1>(&[])?,
             });
         }
         let expected_previous = claim
@@ -2799,27 +2951,110 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         if waits.source_snapshot(source)? != (expected_previous, 0) {
             return Err(KernelStatus::StalePermit);
         }
-        let wakes = waits.publish_readiness_exact(
+        let readiness = waits.preflight_publish_readiness_batch::<1>(&[(
             source,
-            claim.claim_sequence(),
             DEVICE_READY_INTERRUPT_PENDING,
-        )?;
-        let DeviceSlot::Live { record, .. } = &mut self.devices[slot] else {
-            unreachable!("same-gate readiness publication keeps Device live")
-        };
-        let DeviceInterruptFacet::Armed { route, pending, .. } = &mut record.interrupt else {
-            unreachable!("publication preflight retained an armed facet")
-        };
-        if route.is_none() {
-            *route = Some((claim.route(), claim.route_epoch()));
-        }
-        *pending = Some(claim);
-        Ok(DeviceInterruptDelivery {
+            false,
+        )])?;
+        Ok(PreparedDeviceInterruptPublication {
+            slot,
             device,
             source,
+            claim,
+            previous_route: route,
+            already_published: false,
+            readiness,
+        })
+    }
+
+    /// Infallible publication half. Every live identity and readiness transition is asserted
+    /// before the Device fact is written; Device pending is installed before WaitCore makes the
+    /// claim observable to a waiter.
+    pub(crate) fn commit_interrupt_publication<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+        prepared: PreparedDeviceInterruptPublication<THREADS>,
+    ) -> DeviceInterruptDelivery<THREADS> {
+        let record = self
+            .record(prepared.slot)
+            .expect("prepared interrupt publication retained a Device record");
+        let generation = match self.devices[prepared.slot] {
+            DeviceSlot::Live { generation, .. } => generation,
+            _ => panic!("prepared interrupt publication retained a live Device"),
+        };
+        assert_eq!(
+            ObjectRef::new(HandleType::Device, prepared.slot as u32, generation),
+            Some(prepared.device)
+        );
+        let DeviceInterruptFacet::Armed {
+            source,
+            route,
+            pending,
+        } = record.interrupt
+        else {
+            panic!("prepared interrupt publication retained an armed Device")
+        };
+        assert_eq!(source, prepared.source);
+        assert_eq!(route, prepared.previous_route);
+        if prepared.already_published {
+            assert_eq!(pending, Some(prepared.claim));
+            assert_eq!(
+                waits
+                    .source_snapshot(prepared.source)
+                    .expect("prepared interrupt source remains live"),
+                (
+                    prepared.claim.claim_sequence(),
+                    DEVICE_READY_INTERRUPT_PENDING
+                )
+            );
+            let wakes = waits.commit_publish_readiness_batch(prepared.readiness);
+            assert!(wakes.as_slice().is_empty());
+            return DeviceInterruptDelivery {
+                device: prepared.device,
+                source: prepared.source,
+                wakes,
+                already_published: true,
+            };
+        }
+        assert_eq!(pending, None);
+        assert!(route.is_none_or(|found| {
+            found == (prepared.claim.route(), prepared.claim.route_epoch())
+        }));
+        assert_eq!(
+            waits
+                .source_snapshot(prepared.source)
+                .expect("prepared interrupt source remains live"),
+            (
+                prepared
+                    .claim
+                    .claim_sequence()
+                    .checked_sub(1)
+                    .expect("preflight rejected sequence zero"),
+                0
+            )
+        );
+
+        let DeviceSlot::Live { record, .. } = &mut self.devices[prepared.slot] else {
+            unreachable!("prepared interrupt publication retained a live Device")
+        };
+        let DeviceInterruptFacet::Armed { route, pending, .. } = &mut record.interrupt else {
+            unreachable!("prepared interrupt publication retained an armed Device")
+        };
+        if route.is_none() {
+            *route = Some((prepared.claim.route(), prepared.claim.route_epoch()));
+        }
+        *pending = Some(prepared.claim);
+        let wakes = waits.commit_publish_readiness_batch(prepared.readiness);
+        DeviceInterruptDelivery {
+            device: prepared.device,
+            source: prepared.source,
             wakes,
             already_published: false,
-        })
+        }
     }
 
     pub(crate) fn preflight_interrupt_ack<
@@ -2886,32 +3121,77 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         &mut self,
         waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
         prepared: PreparedDeviceInterruptAck,
-    ) -> Result<(), KernelStatus> {
-        let slot = self.locate_live(prepared.device)?;
-        let record = self.record(slot)?;
-        if !matches!(
+    ) {
+        let slot = self
+            .locate_live(prepared.device)
+            .expect("ack preflight retained a live Device");
+        let record = self
+            .record(slot)
+            .expect("ack preflight retained a Device record");
+        assert!(matches!(
             record.interrupt,
             DeviceInterruptFacet::Armed {
                 pending: Some(found),
                 ..
             } if found == prepared.claim
-        ) {
-            return Err(KernelStatus::StalePermit);
-        }
-        waits.consume_readiness_exact(
-            prepared.source,
-            prepared.claim.claim_sequence(),
-            DEVICE_READY_INTERRUPT_PENDING,
-        )?;
+        ));
+        assert_eq!(
+            waits
+                .source_snapshot(prepared.source)
+                .expect("ack preflight retained a live WaitSource"),
+            (
+                prepared.claim.claim_sequence(),
+                DEVICE_READY_INTERRUPT_PENDING
+            )
+        );
+        waits
+            .consume_readiness_exact(
+                prepared.source,
+                prepared.claim.claim_sequence(),
+                DEVICE_READY_INTERRUPT_PENDING,
+            )
+            .expect("ack readiness consumption was preflighted");
         let DeviceSlot::Live { record, .. } = &mut self.devices[slot] else {
             unreachable!("ack preflight fixed a live Device")
         };
         let DeviceInterruptFacet::Armed { pending, .. } = &mut record.interrupt else {
             unreachable!("ack preflight fixed an armed interrupt facet")
         };
-        debug_assert_eq!(*pending, Some(prepared.claim));
+        assert_eq!(*pending, Some(prepared.claim));
         *pending = None;
-        Ok(())
+    }
+
+    /// Total read-only projection of the M1 interrupt level.  The machine artifact decides how
+    /// that fact maps to interrupt-controller or CSR bits.
+    pub(crate) fn has_pending_interrupt(&self) -> bool {
+        let mut count = 0usize;
+        for slot in &self.devices {
+            let record = match slot {
+                DeviceSlot::Live { record, .. }
+                | DeviceSlot::Revoking { record, .. }
+                | DeviceSlot::Revoked { record, .. } => record,
+                DeviceSlot::Vacant { .. }
+                | DeviceSlot::BootReserved { .. }
+                | DeviceSlot::Retired => continue,
+            };
+            if matches!(
+                record.interrupt,
+                DeviceInterruptFacet::Armed {
+                    pending: Some(_),
+                    ..
+                } | DeviceInterruptFacet::Closing {
+                    pending: Some(_),
+                    ..
+                }
+            ) {
+                count = count.checked_add(1).expect("bounded Device count");
+            }
+        }
+        assert!(
+            count <= 1,
+            "M1 admits at most one pending physical interrupt"
+        );
+        count != 0
     }
 
     pub fn reference_count(&self, device: ObjectRef) -> Result<u32, KernelStatus> {
@@ -3236,12 +3516,12 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         }
     }
 
-    pub(crate) fn prepare_dma(
-        &mut self,
+    fn validate_dma_use_context(
+        &self,
         device: ObjectRef,
         caller: SealedCaller,
         prepared: &PreparedDmaPinUse,
-    ) -> Result<(DeviceAttachmentId, Option<DeviceGatewayOperationId>), KernelStatus> {
+    ) -> Result<(DeviceBinding, u64), KernelStatus> {
         let device_slot = self.locate_live(device)?;
         let record = self.record(device_slot)?;
         let receipt = prepared.receipt;
@@ -3276,20 +3556,75 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             .object_offset
             .checked_sub(receipt.object_offset)
             .ok_or(KernelStatus::InvalidDescriptor)?;
+        Ok((record.binding, backing_offset))
+    }
+
+    pub(crate) fn preflight_dma_binding_recovery(
+        &self,
+        device: ObjectRef,
+        caller: SealedCaller,
+        prepared: &PreparedDmaPinUse,
+    ) -> Result<(DeviceBinding, u64, DeviceGatewayOperationId), KernelStatus> {
+        let (binding, backing_offset) = self.validate_dma_use_context(device, caller, prepared)?;
+        let mut found = None;
+        for slot in &self.attachments {
+            match slot {
+                AttachmentSlot::PreparedDma(attachment)
+                    if dma_attachment_matches_prepared_use(
+                        *attachment,
+                        binding,
+                        device,
+                        prepared,
+                        backing_offset,
+                    ) && attachment.dma_binding.is_none()
+                        && attachment.device_address.is_none()
+                        && attachment.mapping_operation.is_some()
+                        && attachment.quiesce_sequence.is_none()
+                        && attachment.unmap_operation.is_none() =>
+                {
+                    if found
+                        .replace((
+                            attachment.id,
+                            attachment
+                                .mapping_operation
+                                .expect("recovery shape requires a mapping operation"),
+                        ))
+                        .is_some()
+                    {
+                        return Err(KernelStatus::ProviderDead);
+                    }
+                }
+                AttachmentSlot::PreparedDma(attachment) | AttachmentSlot::LiveDma(attachment)
+                    if attachment.pin == prepared.pin =>
+                {
+                    return Err(KernelStatus::StalePermit);
+                }
+                _ => {}
+            }
+        }
+        let (_, operation) = found.ok_or(KernelStatus::StalePermit)?;
+        Ok((binding, backing_offset, operation))
+    }
+
+    pub(crate) fn prepare_dma(
+        &mut self,
+        device: ObjectRef,
+        caller: SealedCaller,
+        prepared: &PreparedDmaPinUse,
+    ) -> Result<(DeviceAttachmentId, Option<DeviceGatewayOperationId>), KernelStatus> {
+        let (binding, backing_offset) = self.validate_dma_use_context(device, caller, prepared)?;
+        let receipt = prepared.receipt;
+        let use_claim = prepared.use_claim;
         for slot in &self.attachments {
             match slot {
                 AttachmentSlot::PreparedDma(found)
-                    if found.device == device
-                        && found.lease_epoch == record.binding.lease_epoch
-                        && found.pin == prepared.pin
-                        && found.object == receipt.object
-                        && found.security_scope == receipt.security_scope
-                        && found.object_offset == use_claim.object_offset
-                        && found.length == use_claim.length
-                        && found.direction == use_claim.direction
-                        && found.kind == receipt.kind
-                        && found.backing == prepared.backing
-                        && found.backing_offset == backing_offset =>
+                    if dma_attachment_matches_prepared_use(
+                        *found,
+                        binding,
+                        device,
+                        prepared,
+                        backing_offset,
+                    ) =>
                 {
                     return Ok((found.id, found.mapping_operation));
                 }
@@ -3307,8 +3642,9 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
         self.attachments[slot] = AttachmentSlot::PreparedDma(DeviceDmaAttachment {
             id,
             device,
-            lease_epoch: record.binding.lease_epoch,
+            lease_epoch: binding.lease_epoch,
             pin: prepared.pin,
+            binding_key: use_claim.binding_key,
             object: receipt.object,
             security_scope: receipt.security_scope,
             object_offset: use_claim.object_offset,
@@ -3536,6 +3872,61 @@ impl<const DEVICES: usize, const ATTACHMENTS: usize> DeviceAuthority<DEVICES, AT
             }
         }
         found.ok_or(KernelStatus::StalePermit)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_prepared_dma_operation_for_test(
+        &mut self,
+        device: ObjectRef,
+        operation: DeviceGatewayOperationId,
+    ) -> Result<DeviceGatewayOperationId, KernelStatus> {
+        let mut found = None;
+        for slot in &mut self.attachments {
+            let AttachmentSlot::PreparedDma(attachment) = slot else {
+                continue;
+            };
+            if attachment.device != device {
+                continue;
+            }
+            if found.is_some() {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let previous = attachment
+                .mapping_operation
+                .replace(operation)
+                .ok_or(KernelStatus::StalePermit)?;
+            found = Some(previous);
+        }
+        found.ok_or(KernelStatus::StalePermit)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_prepared_dma_visibility_for_test(
+        &mut self,
+        device: ObjectRef,
+        prepared: bool,
+    ) -> Result<(), KernelStatus> {
+        let mut found = None;
+        for (index, slot) in self.attachments.iter().enumerate() {
+            let attachment = match slot {
+                AttachmentSlot::PreparedDma(attachment) | AttachmentSlot::LiveDma(attachment)
+                    if attachment.device == device =>
+                {
+                    *attachment
+                }
+                _ => continue,
+            };
+            if found.replace((index, attachment)).is_some() {
+                return Err(KernelStatus::OperationDenied);
+            }
+        }
+        let (index, attachment) = found.ok_or(KernelStatus::StalePermit)?;
+        self.attachments[index] = if prepared {
+            AttachmentSlot::PreparedDma(attachment)
+        } else {
+            AttachmentSlot::LiveDma(attachment)
+        };
+        Ok(())
     }
 
     pub(crate) fn live_dma_attachment(
@@ -4578,6 +4969,7 @@ mod tests {
         devices
             .bind_boot_initial_handle_table(device, table)
             .unwrap();
+        assert_eq!(devices.preflight_unpublished_return(device), Ok(()));
         devices
             .bind_boot_initial_handle_table(device, table)
             .unwrap();
@@ -4599,6 +4991,10 @@ mod tests {
         devices
             .bind_boot_activation_attempt(device, operation, resolution)
             .unwrap();
+        assert_eq!(
+            devices.preflight_unpublished_return(device),
+            Err(KernelStatus::WrongState)
+        );
         devices
             .bind_boot_activation_attempt(device, operation, resolution)
             .unwrap();
@@ -4652,6 +5048,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(devices.commit_boot_activation(prepared, receipt), device);
+        assert_eq!(
+            devices.preflight_unpublished_return(device),
+            Err(KernelStatus::WrongState)
+        );
         let binding = devices.binding(device).unwrap();
         assert_eq!(binding.physical_device, resolution.physical_device());
         assert_eq!(binding.driver, driver);
@@ -4871,6 +5271,7 @@ mod tests {
                 .unwrap(),
             use_claim: DmaPinUse {
                 device,
+                binding_key: request.binding_key,
                 object_offset: request
                     .pin
                     .object_offset
@@ -5191,6 +5592,7 @@ mod tests {
             backing_offset: u64,
             length: u64,
             direction: DmaDirection,
+            _binding_key: u64,
             operation: DeviceGatewayOperationId,
         ) -> Result<
             crate::device_gateway::PreparedDmaDeviceBindingOutcome<Self::Prepared>,
@@ -5461,6 +5863,7 @@ mod tests {
             .unwrap();
         let transferred = DeviceDmaRequest {
             pin: pin(driver, PinnedDmaKind::TransferredBuffer),
+            binding_key: 1,
             buffer_offset: 0,
             length: DEVICE_PAGE_SIZE,
             direction: DmaDirection::DeviceWrites,
@@ -5487,6 +5890,7 @@ mod tests {
             .unwrap();
         let mut request = DeviceDmaRequest {
             pin: pin(driver, PinnedDmaKind::TransferredBuffer),
+            binding_key: 1,
             buffer_offset: 0,
             length: DEVICE_PAGE_SIZE,
             direction: DmaDirection::Bidirectional,
@@ -5567,6 +5971,7 @@ mod tests {
             .unwrap();
         let denied_direction = DeviceDmaRequest {
             pin: live,
+            binding_key: 1,
             buffer_offset: 0,
             length: DEVICE_PAGE_SIZE,
             direction: DmaDirection::DeviceReads,

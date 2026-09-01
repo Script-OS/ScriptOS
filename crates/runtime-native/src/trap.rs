@@ -12,17 +12,19 @@ use shared::entropy_source::{EntropySourceProviderStatus, EntropySourceRequest};
 use shared::kernel_abi::{
     decode_request, unpack_wait_observation, AbsoluteDeadline, CapInvokeControl, CapInvokeRequest,
     CurrentExecutionRequest, DecodedKernelRequest, DeviceBlockNamespaceObservation,
-    DeviceDmaBindDescriptor, DeviceMmioMapDescriptor, InvokeMode, KernelCall, KernelStatus,
-    MmInitializationFailureStage, OperationId, ProcessBootContextObservation, RawHandle,
-    TrapRequestWords, WaitArguments, WaitControlRequest, WaitControlWord, WaitOperation,
-    BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE, BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW,
-    CLOCK_OPERATION_NOW, DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA,
+    DeviceDmaBindDescriptor, DeviceMmioMapDescriptor, InvocationResultEnvelope, InvokeMode,
+    KernelCall, KernelStatus, MmInitializationFailureStage, OperationId,
+    ProcessBootContextObservation, RawHandle, TrapRequestWords, WaitArguments, WaitControlRequest,
+    WaitControlWord, WaitOperation, BOOT_MEMORY_HANDOFF_OPERATION_IMPORT_WINDOW_DESCRIBE,
+    BUFFER_OPERATION_DESCRIBE_LOCAL_WINDOW, CLOCK_OPERATION_NOW,
+    DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT, DEVICE_OPERATION_BIND_DMA,
     DEVICE_OPERATION_DESCRIBE_BLOCK_NAMESPACE, DEVICE_OPERATION_MAP_MMIO,
     DEVICE_OPERATION_UNMAP_MMIO, DEVICE_READY_INTERRUPT_PENDING, DEVICE_READY_MASK,
     DEVICE_READY_TERMINAL, ENDPOINT_OPERATION_RECEIVE, ENDPOINT_REQUEST_AVAILABLE,
     INVOCATION_OPERATION_CANCEL, INVOCATION_OPERATION_TAKE_RESULT,
     INVOCATION_RESULT_ENVELOPE_HEADER_BYTES, INVOCATION_RESULT_ENVELOPE_MAX_BYTES,
-    INVOCATION_TERMINAL, MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
+    INVOCATION_TERMINAL, MAX_WAIT_SPECS,
+    MEMORY_CONTROL_OPERATION_ACKNOWLEDGE_DEVICE_LAYOUT_RELEASE,
     MEMORY_CONTROL_OPERATION_CANCEL_DEVICE_LAYOUT, MEMORY_CONTROL_OPERATION_OBSERVE_DEVICE_LAYOUT,
     MEMORY_CONTROL_OPERATION_PROJECT_DEVICE_LAYOUT,
     MEMORY_CONTROL_OPERATION_PUBLISH_BULK_BUFFER_WINDOW,
@@ -374,7 +376,37 @@ impl TrapCall {
         if !request.is_canonical() {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        let expected = request.attachment_count() != 0;
+        let expected = request.descriptor_word_count() != 0 || request.attachment_count() != 0;
+        if expected != (descriptor != RawHandle::INVALID) {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if expected {
+            require_handle_type(descriptor, shared::kernel_abi::HandleType::Buffer)?;
+        }
+        Self::endpoint_invoke_start(
+            endpoint,
+            request.operation(),
+            request.inline_count(),
+            request.inline_words(),
+            descriptor,
+            request.attachment_count(),
+            deadline,
+        )
+    }
+
+    /// Start one typed RawStore service request. Operations with descriptor words or attachments
+    /// require an immutable control Buffer containing the exact descriptor produced by
+    /// `RawStoreEndpointRequest::encode_buffer_descriptor`; operations with neither forbid one.
+    pub fn raw_store_service_invoke_start(
+        endpoint: RawHandle,
+        request: RawStoreEndpointRequest,
+        descriptor: RawHandle,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        if !request.is_canonical() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let expected = request.descriptor_word_count() != 0 || request.attachment_count() != 0;
         if expected != (descriptor != RawHandle::INVALID) {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -615,6 +647,31 @@ impl TrapCall {
             RawHandle::INVALID,
             0,
         )
+    }
+
+    /// Commit the narrow rejection reply for a received Random service envelope before a
+    /// canonical request exists. Only known operations and scalar-free request/authentication
+    /// rejections are accepted.
+    pub fn random_service_rejection_reply_commit(
+        reply: RawHandle,
+        operation: OperationId,
+        result: RandomServiceReply,
+    ) -> Result<Self, KernelStatus> {
+        if !matches!(
+            operation,
+            shared::random_service::RANDOM_SERVICE_OPERATION_DESCRIBE_STATE
+                | shared::random_service::RANDOM_SERVICE_OPERATION_FILL
+        ) || result.operation() != operation
+            || !matches!(
+                result.status(),
+                shared::random_service::RandomProviderStatus::InvalidRequest
+                    | shared::random_service::RandomProviderStatus::NotAuthorized
+            )
+            || result.inline_words() != [0, 0]
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::reply_commit(reply, result.status() as u32, [0, 0], RawHandle::INVALID, 0)
     }
 
     /// Construct the only canonical StartPermit `StartCommit` invocation used by assembler/PM.
@@ -966,6 +1023,46 @@ impl TrapCall {
             .expect("the fixed Yield request is canonical")
     }
 
+    /// Wait on a caller-owned immutable array of canonical `WaitSpec` values.
+    pub fn wait_many(
+        spec_buffer: RawHandle,
+        spec_count: u8,
+        deadline: AbsoluteDeadline,
+    ) -> Result<Self, KernelStatus> {
+        require_handle_type(spec_buffer, shared::kernel_abi::HandleType::Buffer)?;
+        if deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        if spec_count == 0 || spec_count > MAX_WAIT_SPECS {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::wait_control(WaitControlRequest {
+            control: WaitControlWord::new(WaitOperation::WaitMany, spec_count)
+                .expect("validated WaitMany spec count is canonical"),
+            deadline,
+            arguments: WaitArguments::Many {
+                spec_count,
+                spec_buffer,
+            },
+        })
+    }
+
+    /// Sleep until the finite absolute deadline without creating a separate timer object.
+    pub fn sleep_until(deadline: AbsoluteDeadline) -> Result<Self, KernelStatus> {
+        if deadline.clock_epoch == 0 || !deadline.is_well_formed() {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        Self::wait_control(WaitControlRequest {
+            control: WaitControlWord::new(WaitOperation::WaitMany, 0)
+                .expect("zero-spec WaitMany sleep is canonical"),
+            deadline,
+            arguments: WaitArguments::Many {
+                spec_count: 0,
+                spec_buffer: RawHandle::INVALID,
+            },
+        })
+    }
+
     /// Construct the canonical inline fast path for one typed wait source.
     fn wait_one(
         target: RawHandle,
@@ -1240,6 +1337,53 @@ impl InvocationTakeResultDelivery {
     }
 }
 
+/// Typed caller-local RawStore invocation. This only binds the canonical request to the started
+/// Invocation handle so later TakeResult decoding and final close stay operation-bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawStoreInvocation {
+    request: RawStoreEndpointRequest,
+    invocation: RawHandle,
+}
+
+impl RawStoreInvocation {
+    pub fn from_call_success(
+        request: RawStoreEndpointRequest,
+        result: KernelCallSuccess,
+    ) -> Result<Self, KernelCallError> {
+        if !request.is_canonical() {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        let invocation = InvocationStartResult::from_call_success(result)?.invocation();
+        Ok(Self {
+            request,
+            invocation,
+        })
+    }
+
+    pub const fn request(self) -> RawStoreEndpointRequest {
+        self.request
+    }
+
+    pub const fn invocation(self) -> RawHandle {
+        self.invocation
+    }
+
+    pub fn take_result(self, local_va: u64, capacity: u64) -> Result<TrapCall, KernelStatus> {
+        TrapCall::invocation_take_result(self.invocation, local_va, capacity)
+    }
+
+    pub fn decode_result(
+        self,
+        envelope: InvocationResultEnvelope,
+    ) -> Result<RawStoreServiceReply, shared::raw_store_service::RawStoreServiceProtocolError> {
+        RawStoreServiceReply::decode(self.request, envelope)
+    }
+
+    pub fn close(self) -> Result<TrapCall, KernelStatus> {
+        TrapCall::close_invocation(self.invocation)
+    }
+}
+
 /// Provider-local handles and request-envelope length returned by Endpoint Receive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EndpointReceiveDelivery {
@@ -1418,6 +1562,52 @@ impl BootMemoryImportWindowDescription {
 pub struct StartPermitWaitResult {
     readiness_sequence: u64,
     readiness: u32,
+}
+
+/// Authority-free observation selected from one caller-provided WaitMany spec array.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaitManyResult {
+    user_key: u64,
+    readiness_sequence: u64,
+    spec_index: u32,
+    readiness: u32,
+}
+
+impl WaitManyResult {
+    pub fn from_call_success(
+        result: KernelCallSuccess,
+        expected_spec_count: u8,
+    ) -> Result<Self, KernelCallError> {
+        let (spec_index, readiness) = unpack_wait_observation(result.words[2]);
+        if expected_spec_count == 0
+            || expected_spec_count > MAX_WAIT_SPECS
+            || spec_index >= u32::from(expected_spec_count)
+        {
+            return Err(KernelCallError::NonCanonicalSuccess);
+        }
+        Ok(Self {
+            user_key: result.words[0],
+            readiness_sequence: result.words[1],
+            spec_index,
+            readiness,
+        })
+    }
+
+    pub const fn user_key(self) -> u64 {
+        self.user_key
+    }
+
+    pub const fn readiness_sequence(self) -> u64 {
+        self.readiness_sequence
+    }
+
+    pub const fn spec_index(self) -> u32 {
+        self.spec_index
+    }
+
+    pub const fn readiness(self) -> u32 {
+        self.readiness
+    }
 }
 
 /// Exact Device WaitSource observation. It cannot acknowledge an interrupt or authorize cleanup;
@@ -2734,6 +2924,136 @@ mod tests {
     }
 
     #[test]
+    fn wait_many_round_trips_and_zero_count_stays_reserved_for_sleep_until() {
+        let spec_buffer = RawHandle::new(21, 4, HandleType::Buffer).unwrap();
+        let deadline = AbsoluteDeadline::new(300, 8);
+        let call = TrapCall::wait_many(spec_buffer, 2, deadline).unwrap();
+        assert_eq!(
+            decode_request(call.call() as u64, call.words()),
+            Ok(DecodedKernelRequest::WaitControl(WaitControlRequest {
+                control: WaitControlWord::new(WaitOperation::WaitMany, 2).unwrap(),
+                deadline,
+                arguments: WaitArguments::Many {
+                    spec_count: 2,
+                    spec_buffer,
+                },
+            }))
+        );
+        assert_eq!(
+            TrapCall::wait_many(spec_buffer, 0, deadline),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::wait_many(spec_buffer, MAX_WAIT_SPECS + 1, deadline),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::wait_many(
+                RawHandle::new(22, 4, HandleType::File).unwrap(),
+                2,
+                deadline,
+            ),
+            Err(KernelStatus::WrongHandleType)
+        );
+        assert_eq!(
+            TrapCall::wait_many(spec_buffer, 2, AbsoluteDeadline::new(300, 0)),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::wait_many(
+                spec_buffer,
+                2,
+                AbsoluteDeadline {
+                    ticks: 300,
+                    clock_epoch: 8,
+                    reserved: 1,
+                },
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    #[test]
+    fn sleep_until_round_trips_and_rejects_noncanonical_deadlines() {
+        let deadline = AbsoluteDeadline::new(300, 8);
+        let call = TrapCall::sleep_until(deadline).unwrap();
+        assert_eq!(
+            decode_request(call.call() as u64, call.words()),
+            Ok(DecodedKernelRequest::WaitControl(WaitControlRequest {
+                control: WaitControlWord::new(WaitOperation::WaitMany, 0).unwrap(),
+                deadline,
+                arguments: WaitArguments::Many {
+                    spec_count: 0,
+                    spec_buffer: RawHandle::INVALID,
+                },
+            }))
+        );
+        assert_eq!(
+            TrapCall::sleep_until(AbsoluteDeadline::new(300, 0)),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::sleep_until(AbsoluteDeadline {
+                ticks: 300,
+                clock_epoch: 8,
+                reserved: 1,
+            }),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    #[test]
+    fn wait_many_result_is_count_bound_and_authority_free() {
+        let result = WaitManyResult::from_call_success(
+            KernelCallSuccess::from_result_words([
+                KernelStatus::Success as u64,
+                0x55,
+                19,
+                shared::kernel_abi::pack_wait_observation(1, 0x12),
+            ])
+            .unwrap(),
+            2,
+        )
+        .unwrap();
+        assert_eq!(result.user_key(), 0x55);
+        assert_eq!(result.readiness_sequence(), 19);
+        assert_eq!(result.spec_index(), 1);
+        assert_eq!(result.readiness(), 0x12);
+
+        let spurious = WaitManyResult::from_call_success(
+            KernelCallSuccess {
+                words: [0x77, 23, shared::kernel_abi::pack_wait_observation(1, 0)],
+            },
+            2,
+        )
+        .unwrap();
+        assert_eq!(spurious.user_key(), 0x77);
+        assert_eq!(spurious.readiness_sequence(), 23);
+        assert_eq!(spurious.spec_index(), 1);
+        assert_eq!(spurious.readiness(), 0);
+
+        for (words, expected_spec_count) in [
+            (
+                [0x55, 19, shared::kernel_abi::pack_wait_observation(0, 0x12)],
+                0,
+            ),
+            (
+                [0x55, 19, shared::kernel_abi::pack_wait_observation(0, 0x12)],
+                MAX_WAIT_SPECS + 1,
+            ),
+            (
+                [0x55, 19, shared::kernel_abi::pack_wait_observation(2, 0x12)],
+                2,
+            ),
+        ] {
+            assert_eq!(
+                WaitManyResult::from_call_success(KernelCallSuccess { words }, expected_spec_count,),
+                Err(KernelCallError::NonCanonicalSuccess)
+            );
+        }
+    }
+
+    #[test]
     fn client_rejects_noncanonical_typed_structs_and_unknown_results() {
         assert_eq!(
             TrapCall::boot_root_ready([0; 32]),
@@ -3251,6 +3571,264 @@ mod tests {
                 inline_words: [1, 1],
                 descriptor: RawHandle::INVALID,
             }))
+        );
+    }
+
+    #[test]
+    fn random_service_rejection_reply_is_operation_bound_and_scalar_free() {
+        use shared::random_service::{
+            RandomProviderStatus, RANDOM_SERVICE_OPERATION_DESCRIBE_STATE,
+            RANDOM_SERVICE_OPERATION_FILL,
+        };
+
+        let reply = RawHandle::new(7, 2, HandleType::Reply).unwrap();
+        for (operation, status) in [
+            (
+                RANDOM_SERVICE_OPERATION_DESCRIBE_STATE,
+                RandomProviderStatus::InvalidRequest,
+            ),
+            (
+                RANDOM_SERVICE_OPERATION_FILL,
+                RandomProviderStatus::NotAuthorized,
+            ),
+        ] {
+            let result = RandomServiceReply::failure(operation, status).unwrap();
+            let call =
+                TrapCall::random_service_rejection_reply_commit(reply, operation, result).unwrap();
+            assert_eq!(
+                decode_request(call.call() as u64, call.words()),
+                Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                    target: reply,
+                    control: CapInvokeControl::new(
+                        REPLY_OPERATION_COMMIT,
+                        InvokeMode::Blocking,
+                        2,
+                        0,
+                    )
+                    .unwrap(),
+                    deadline: AbsoluteDeadline::new(status as u64, 0),
+                    inline_words: [0, 0],
+                    descriptor: RawHandle::INVALID,
+                }))
+            );
+        }
+
+        let rejected = RandomServiceReply::failure(
+            RANDOM_SERVICE_OPERATION_DESCRIBE_STATE,
+            RandomProviderStatus::InvalidRequest,
+        )
+        .unwrap();
+        assert_eq!(
+            TrapCall::random_service_rejection_reply_commit(reply, OperationId(99), rejected),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::random_service_rejection_reply_commit(
+                reply,
+                RANDOM_SERVICE_OPERATION_FILL,
+                rejected,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+
+        for status in [
+            RandomProviderStatus::EntropyUnavailable,
+            RandomProviderStatus::ReseedRequired,
+            RandomProviderStatus::ResourceExhausted,
+        ] {
+            let result =
+                RandomServiceReply::failure(RANDOM_SERVICE_OPERATION_FILL, status).unwrap();
+            assert_eq!(
+                TrapCall::random_service_rejection_reply_commit(
+                    reply,
+                    RANDOM_SERVICE_OPERATION_FILL,
+                    result,
+                ),
+                Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+
+        let success_with_inline = RandomServiceReply::random_fill(1, 1).unwrap();
+        assert_ne!(success_with_inline.inline_words(), [0, 0]);
+        assert_eq!(
+            TrapCall::random_service_rejection_reply_commit(
+                reply,
+                RANDOM_SERVICE_OPERATION_FILL,
+                success_with_inline,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    #[test]
+    fn raw_store_wrappers_are_typed_and_shape_bound() {
+        let endpoint = RawHandle::new(7, 1, HandleType::Endpoint).unwrap();
+        let buffer = RawHandle::new(8, 1, HandleType::Buffer).unwrap();
+        let control = RawHandle::new(9, 1, HandleType::Buffer).unwrap();
+        let invocation_handle = RawHandle::new(10, 1, HandleType::Invocation).unwrap();
+        let deadline = AbsoluteDeadline::new(200, 3);
+
+        let describe = RawStoreEndpointRequest::DescribeCapacity;
+        let describe_call = TrapCall::raw_store_service_invoke_start(
+            endpoint,
+            describe,
+            RawHandle::INVALID,
+            deadline,
+        )
+        .unwrap();
+        assert_eq!(
+            decode_request(describe_call.call() as u64, describe_call.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: endpoint,
+                control: CapInvokeControl::new(
+                    shared::raw_store_service::RAW_STORE_OPERATION_DESCRIBE_CAPACITY,
+                    InvokeMode::Start,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline,
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+
+        let read = RawStoreEndpointRequest::ReadObjectRange {
+            object_id: [1, 2, 3, 4],
+            object_offset: 4096,
+            requested_bytes: 1024,
+            buffer_offset: 128,
+            buffer,
+        };
+        let read_call =
+            TrapCall::raw_store_service_invoke_start(endpoint, read, control, deadline).unwrap();
+        assert_eq!(
+            decode_request(read_call.call() as u64, read_call.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: endpoint,
+                control: CapInvokeControl::new(
+                    shared::raw_store_service::RAW_STORE_OPERATION_READ_OBJECT_RANGE,
+                    InvokeMode::Start,
+                    0,
+                    1,
+                )
+                .unwrap(),
+                deadline,
+                inline_words: [0, 0],
+                descriptor: control,
+            }))
+        );
+        let begin = RawStoreEndpointRequest::BeginObjectPut {
+            operation_id: 12,
+            expected_object_id: [5, 6, 7, 8],
+            total_bytes: 2048,
+        };
+        let begin_call =
+            TrapCall::raw_store_service_invoke_start(endpoint, begin, control, deadline).unwrap();
+        assert_eq!(
+            decode_request(begin_call.call() as u64, begin_call.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: endpoint,
+                control: CapInvokeControl::new(
+                    shared::raw_store_service::RAW_STORE_OPERATION_BEGIN_OBJECT_PUT,
+                    InvokeMode::Start,
+                    2,
+                    0,
+                )
+                .unwrap(),
+                deadline,
+                inline_words: [12, 2048],
+                descriptor: control,
+            }))
+        );
+        assert_eq!(
+            TrapCall::raw_store_service_invoke_start(endpoint, read, RawHandle::INVALID, deadline),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        assert_eq!(
+            TrapCall::raw_store_service_invoke_start(endpoint, begin, RawHandle::INVALID, deadline,),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let non_buffer = RawHandle::new(11, 1, HandleType::File).unwrap();
+        assert_eq!(
+            TrapCall::raw_store_service_invoke_start(endpoint, read, non_buffer, deadline),
+            Err(KernelStatus::WrongHandleType)
+        );
+        assert_eq!(
+            TrapCall::raw_store_service_invoke_start(endpoint, describe, control, deadline),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+        let invalid = RawStoreEndpointRequest::CommitObjectPut { operation_id: 0 };
+        assert_eq!(
+            TrapCall::raw_store_service_invoke_start(
+                endpoint,
+                invalid,
+                RawHandle::INVALID,
+                deadline,
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+
+        let started = RawStoreInvocation::from_call_success(
+            read,
+            KernelCallSuccess {
+                words: [invocation_handle.raw(), 0, 0],
+            },
+        )
+        .unwrap();
+        assert_eq!(started.request(), read);
+        assert_eq!(started.invocation(), invocation_handle);
+        let take = started
+            .take_result(0x4000, INVOCATION_RESULT_ENVELOPE_MAX_BYTES as u64)
+            .unwrap();
+        assert_eq!(
+            decode_request(take.call() as u64, take.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: invocation_handle,
+                control: CapInvokeControl::new(
+                    INVOCATION_OPERATION_TAKE_RESULT,
+                    InvokeMode::Receive,
+                    2,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [0x4000, INVOCATION_RESULT_ENVELOPE_MAX_BYTES as u64],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+        let close = started.close().unwrap();
+        assert_eq!(
+            decode_request(close.call() as u64, close.words()),
+            Ok(DecodedKernelRequest::CapInvoke(CapInvokeRequest {
+                target: invocation_handle,
+                control: CapInvokeControl::new(META_OPERATION_CLOSE, InvokeMode::Blocking, 0, 0)
+                    .unwrap(),
+                deadline: AbsoluteDeadline::new(0, 0),
+                inline_words: [0, 0],
+                descriptor: RawHandle::INVALID,
+            }))
+        );
+
+        let reply = RawStoreServiceReply::read_object_range(8192, 1024).unwrap();
+        let envelope = InvocationResultEnvelope {
+            transport_status: KernelStatus::Success,
+            provider_status: shared::raw_store_service::RawStoreProviderStatus::Success as u32,
+            delivery_status: KernelStatus::Success,
+            result_attachment_count: 0,
+            delivered_attachment_count: 0,
+            inline_words: reply.inline_words(),
+            attachments: [RawHandle::INVALID; shared::kernel_abi::MAX_HANDLE_ATTACHMENTS as usize],
+        };
+        assert_eq!(started.decode_result(envelope), Ok(reply));
+        assert_eq!(
+            RawStoreInvocation::from_call_success(
+                invalid,
+                KernelCallSuccess {
+                    words: [invocation_handle.raw(), 0, 0],
+                },
+            ),
+            Err(KernelCallError::NonCanonicalSuccess)
         );
     }
 }

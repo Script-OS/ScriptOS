@@ -21,7 +21,7 @@ use shared::raw_store::{
 #[cfg(test)]
 use shared::raw_store::RAW_STORE_MINIMUM_CAPACITY_BYTES;
 
-use crate::atomic_file::AtomicNewFile;
+use crate::atomic_file::{AtomicNewFile, AtomicPublishError};
 
 const TREE_MAGIC: [u8; 8] = *b"SOSRPG01";
 const SEGMENT_MAGIC: [u8; 8] = *b"SOSRSEG1";
@@ -37,6 +37,10 @@ pub enum RawStoreImageBuildError {
     TreeTooDeep,
     AddressOverflow,
     OutputAlreadyExists,
+    PublishIndeterminate {
+        publish_error: io::Error,
+        rollback_error: io::Error,
+    },
 }
 
 impl fmt::Display for RawStoreImageBuildError {
@@ -55,6 +59,13 @@ impl fmt::Display for RawStoreImageBuildError {
             Self::OutputAlreadyExists => {
                 formatter.write_str("output already exists; provisioner never overwrites artifacts")
             }
+            Self::PublishIndeterminate {
+                publish_error,
+                rollback_error,
+            } => write!(
+                formatter,
+                "raw-store publication state is indeterminate (publish: {publish_error}; rollback: {rollback_error})"
+            ),
         }
     }
 }
@@ -94,7 +105,7 @@ pub fn build_raw_store_image(
         .map_err(map_atomic_file_error)?;
     layout.write(output.file_mut())?;
     verify_formatter_file(output.file_mut(), geometry, spec.store_id)?;
-    output.publish().map_err(map_atomic_file_error)
+    output.publish().map_err(map_publish_error)
 }
 
 fn map_atomic_file_error(error: io::Error) -> RawStoreImageBuildError {
@@ -102,6 +113,20 @@ fn map_atomic_file_error(error: io::Error) -> RawStoreImageBuildError {
         RawStoreImageBuildError::OutputAlreadyExists
     } else {
         RawStoreImageBuildError::Io(error)
+    }
+}
+
+fn map_publish_error(error: AtomicPublishError) -> RawStoreImageBuildError {
+    match error {
+        AtomicPublishError::Io(error) => map_atomic_file_error(error),
+        AtomicPublishError::OutputAlreadyExists => RawStoreImageBuildError::OutputAlreadyExists,
+        AtomicPublishError::PublishIndeterminate {
+            publish_error,
+            rollback_error,
+        } => RawStoreImageBuildError::PublishIndeterminate {
+            publish_error,
+            rollback_error,
+        },
     }
 }
 
@@ -692,6 +717,18 @@ mod tests {
             Err(RawStoreImageBuildError::InvalidFormat(
                 RawStoreFormatError::NonZeroReserved
             ))
+        ));
+    }
+
+    #[test]
+    fn publish_indeterminate_is_not_reported_as_existing_output() {
+        let error = map_publish_error(AtomicPublishError::PublishIndeterminate {
+            publish_error: io::Error::from(io::ErrorKind::Other),
+            rollback_error: io::Error::from(io::ErrorKind::PermissionDenied),
+        });
+        assert!(matches!(
+            error,
+            RawStoreImageBuildError::PublishIndeterminate { .. }
         ));
     }
 

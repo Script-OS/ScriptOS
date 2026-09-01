@@ -156,7 +156,7 @@ impl CancelCause {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SourceSlot {
     Vacant {
         next_generation: u32,
@@ -183,7 +183,7 @@ enum WaitState {
     Terminal,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct WaitEntry {
     owner: ThreadKey,
     next_generation: u32,
@@ -193,6 +193,67 @@ struct WaitEntry {
     spec_count: u8,
     deadline: Deadline,
     result: WaitResult,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PreparedWaitFreezeEntry {
+    slot: usize,
+    owner: ThreadKey,
+    state: WaitState,
+    active: WaitId,
+    next_generation: u32,
+    registration_count: usize,
+    registration_sources: [WaitSourceId; MAX_WAIT_SPECS as usize],
+    detach: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WaitFreezeBatchKind {
+    Fresh,
+    Replay,
+}
+
+/// Short-lived, move-only proof for one exact D90 Thread set.  It is neither an ABI object nor a
+/// persistent WaitCore phase: an outer lifecycle transaction must revalidate it immediately
+/// before its first mutation and consume it under the same joint gate.
+#[must_use = "a prepared wait freeze batch must be revalidated and consumed by D90"]
+pub(crate) struct PreparedWaitFreezeBatch<const THREADS: usize> {
+    entries: [Option<PreparedWaitFreezeEntry>; THREADS],
+    count: usize,
+    kind: WaitFreezeBatchKind,
+}
+
+impl<const THREADS: usize> PreparedWaitFreezeBatch<THREADS> {
+    pub(crate) fn assert_unconsumed(&self) {
+        assert!(self.entries[..self.count].iter().all(Option::is_some));
+    }
+
+    pub(crate) const fn len(&self) -> usize {
+        self.count
+    }
+
+    pub(crate) fn contains_thread(&self, thread: ThreadKey) -> bool {
+        self.entries[..self.count]
+            .iter()
+            .flatten()
+            .any(|entry| entry.owner == thread)
+    }
+
+    pub(crate) fn active_wait(&self, thread: ThreadKey) -> Option<WaitId> {
+        self.entries[..self.count]
+            .iter()
+            .flatten()
+            .find(|entry| entry.owner == thread && entry.detach)
+            .map(|entry| entry.active)
+    }
+
+    pub(crate) fn pending_waits(&self) -> impl Iterator<Item = (ThreadKey, WaitId)> + '_ {
+        self.entries[..self.count]
+            .iter()
+            .flatten()
+            .filter(|entry| entry.detach)
+            .map(|entry| (entry.owner, entry.active))
+    }
 }
 
 impl WaitEntry {
@@ -210,7 +271,7 @@ impl WaitEntry {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Registration {
     active: bool,
     wait: WaitId,
@@ -229,7 +290,7 @@ impl Registration {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WakeBatch<const THREADS: usize> {
     waits: [WaitId; THREADS],
     count: usize,
@@ -247,10 +308,25 @@ impl<const THREADS: usize> WakeBatch<THREADS> {
         &self.waits[..self.count]
     }
 
+    /// Copy an exact readiness projection without constructing a second batch value.  Formal
+    /// scratch producers use this field-wise path so the wake proof stays in its final slot.
+    pub(crate) fn copy_from_exact(&mut self, other: &Self) {
+        assert!(other.count <= THREADS);
+        self.count = other.count;
+        for index in 0..THREADS {
+            self.waits[index] = other.waits[index];
+        }
+    }
+
     fn push(&mut self, wait: WaitId) {
         debug_assert!(self.count < THREADS);
         self.waits[self.count] = wait;
         self.count += 1;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_for_test(&mut self, wait: WaitId) {
+        self.push(wait);
     }
 
     /// 在同一个 wait/lifecycle gate 内合并多个发布动作产生的唤醒集合。
@@ -275,6 +351,135 @@ pub struct WaitCore<const THREADS: usize, const SOURCES: usize, const REGISTRATI
     registrations: [Registration; REGISTRATIONS],
 }
 
+/// Short-lived proof that one exact wait has a terminal result ready to consume.
+///
+/// This is deliberately produced only by `WaitCore`; it is not a durable receipt or
+/// capability.  Keeping the owner and next generation in the proof makes the cleanup
+/// operation local and infallible after the read-only preflight.
+pub(crate) struct PreparedWaitResult {
+    wait: WaitId,
+    owner: ThreadKey,
+    next_generation: u32,
+    result: WaitResult,
+}
+
+impl PreparedWaitResult {
+    pub(crate) const fn wait(&self) -> WaitId {
+        self.wait
+    }
+
+    pub(crate) const fn owner(&self) -> ThreadKey {
+        self.owner
+    }
+
+    pub(crate) const fn next_generation(&self) -> u32 {
+        self.next_generation
+    }
+
+    pub(crate) const fn result(&self) -> WaitResult {
+        self.result
+    }
+}
+
+/// Read-only result of one wait-event simulation.  This is deliberately not a
+/// `PreparedWaitResult`: the shadow state used to calculate it is not the live terminal entry.
+/// The live token is created only after the real event has crossed its mutation gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WaitEventPreviewWake {
+    wait: WaitId,
+    owner: ThreadKey,
+    next_generation: u32,
+    result: WaitResult,
+}
+
+impl WaitEventPreviewWake {
+    pub(crate) const fn wait(self) -> WaitId {
+        self.wait
+    }
+
+    pub(crate) const fn owner(self) -> ThreadKey {
+        self.owner
+    }
+
+    pub(crate) const fn next_generation(self) -> u32 {
+        self.next_generation
+    }
+
+    pub(crate) const fn result(self) -> WaitResult {
+        self.result
+    }
+}
+
+/// The only event kinds admitted by the joint wait preview.  `DestroySource` deliberately has
+/// no caller-provided result: source death always resolves pending waits as `ProviderDead` and
+/// advances or retires the exact source generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WaitEvent {
+    PublishReadiness {
+        source: WaitSourceId,
+        readiness: u32,
+        terminal: bool,
+    },
+    ObserveTerminalSnapshot {
+        source: WaitSourceId,
+        readiness: u32,
+    },
+    DestroySource {
+        source: WaitSourceId,
+    },
+}
+
+impl WaitEvent {
+    const fn source(self) -> WaitSourceId {
+        match self {
+            Self::PublishReadiness { source, .. }
+            | Self::ObserveTerminalSnapshot { source, .. }
+            | Self::DestroySource { source } => source,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PreparedWaitEvent {
+    event: WaitEvent,
+    before: SourceSlot,
+    after: SourceSlot,
+}
+
+/// Short-lived, move-only proof for one canonical sequence of readiness publications and source
+/// destruction events.  It binds source ABA identity, source state transitions, exact future
+/// WaitIds and their future results.  No authority or queue is retained after this transaction.
+#[must_use = "a wait-event preview must be committed under the same wait gate"]
+pub(crate) struct PreparedWaitEventBatch<const THREADS: usize, const EVENTS: usize> {
+    events: [Option<PreparedWaitEvent>; EVENTS],
+    event_count: usize,
+    excluded_threads: [ThreadKey; THREADS],
+    excluded_thread_count: usize,
+    after_prepared_freeze: bool,
+    wakes: WakeBatch<THREADS>,
+    entries: [Option<WaitEventPreviewWake>; THREADS],
+    count: usize,
+}
+
+impl<const THREADS: usize, const EVENTS: usize> PreparedWaitEventBatch<THREADS, EVENTS> {
+    pub(crate) const fn wakes(&self) -> &WakeBatch<THREADS> {
+        &self.wakes
+    }
+
+    pub(crate) fn entries(&self) -> impl Iterator<Item = WaitEventPreviewWake> + '_ {
+        self.entries[..self.count].iter().copied().flatten()
+    }
+}
+
+/// Existing readiness-only users are a semantic view over the same event engine, not a second
+/// preview path.
+pub(crate) type PreparedReadinessBatch<const THREADS: usize, const EVENTS: usize> =
+    PreparedWaitEventBatch<THREADS, EVENTS>;
+
+/// Existing readiness-only consumers retain their vocabulary while observing the same preview
+/// wake produced by the joint event engine.
+pub(crate) type ReadinessPreviewWake = WaitEventPreviewWake;
+
 impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
     WaitCore<THREADS, SOURCES, REGISTRATIONS>
 {
@@ -284,6 +489,303 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
             sources: [SourceSlot::fresh(); SOURCES],
             registrations: [Registration::vacant(); REGISTRATIONS],
         }
+    }
+
+    /// Capture the exact active-registration set for one WaitEntry in canonical `spec_index`
+    /// order. The physical registration arena order carries no authority: every active record for
+    /// this Thread slot must name the exact active WaitId, use a unique in-range spec index, and
+    /// repeat the source already sealed in that WaitEntry spec.
+    fn canonical_registration_shape(
+        &self,
+        entry: WaitEntry,
+        pending: bool,
+    ) -> Result<([WaitSourceId; MAX_WAIT_SPECS as usize], usize), KernelStatus> {
+        let spec_count = entry.spec_count as usize;
+        if spec_count > MAX_WAIT_SPECS as usize {
+            return Err(KernelStatus::StalePermit);
+        }
+        let mut sources = [WaitSourceId::INVALID; MAX_WAIT_SPECS as usize];
+        let mut count = 0usize;
+        for registration in self.registrations.iter().filter(|registration| {
+            registration.active && registration.wait.thread.slot == entry.owner.slot
+        }) {
+            if registration.wait != entry.active {
+                return Err(KernelStatus::StalePermit);
+            }
+            let spec_index = registration.spec_index as usize;
+            if spec_index >= spec_count
+                || sources[spec_index] != WaitSourceId::INVALID
+                || registration.source != entry.specs[spec_index].source
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            self.locate_source(registration.source)
+                .map_err(|_| KernelStatus::StalePermit)?;
+            sources[spec_index] = registration.source;
+            count += 1;
+        }
+
+        let expected_count = if pending { spec_count } else { 0 };
+        if count != expected_count
+            || sources[..expected_count]
+                .iter()
+                .enumerate()
+                .any(|(index, source)| *source != entry.specs[index].source)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok((sources, count))
+    }
+
+    fn prepare_wait_freeze_batch<const BATCH: usize>(
+        &self,
+        threads: &[ThreadKey],
+        kind: WaitFreezeBatchKind,
+    ) -> Result<PreparedWaitFreezeBatch<BATCH>, KernelStatus> {
+        if threads.is_empty() || threads.len() > BATCH {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let mut entries = [None; BATCH];
+        for (index, thread) in threads.iter().copied().enumerate() {
+            if threads[..index].contains(&thread) {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            let slot = self.locate_bound_thread(thread)?;
+            let entry = self.waits[slot];
+            let pending = matches!(entry.state, WaitState::Registering | WaitState::Waiting);
+            if kind == WaitFreezeBatchKind::Replay && pending {
+                return Err(KernelStatus::WouldBlock);
+            }
+            if pending && (entry.active.thread != thread || entry.active.generation == 0) {
+                return Err(KernelStatus::StalePermit);
+            }
+            let (registration_sources, registration_count) =
+                self.canonical_registration_shape(entry, pending)?;
+            entries[index] = Some(PreparedWaitFreezeEntry {
+                slot,
+                owner: thread,
+                state: entry.state,
+                active: entry.active,
+                next_generation: entry.next_generation,
+                registration_count,
+                registration_sources,
+                detach: pending,
+            });
+        }
+        Ok(PreparedWaitFreezeBatch {
+            entries,
+            count: threads.len(),
+            kind,
+        })
+    }
+
+    unsafe fn prepare_wait_freeze_batch_into<const BATCH: usize>(
+        &self,
+        threads: &[ThreadKey],
+        kind: WaitFreezeBatchKind,
+        output: *mut PreparedWaitFreezeBatch<BATCH>,
+    ) -> Result<(), KernelStatus> {
+        if threads.is_empty() || threads.len() > BATCH {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        core::ptr::addr_of_mut!((*output).entries).write([None; BATCH]);
+        core::ptr::addr_of_mut!((*output).count).write(threads.len());
+        core::ptr::addr_of_mut!((*output).kind).write(kind);
+        let entries = core::ptr::addr_of_mut!((*output).entries);
+        for (index, thread) in threads.iter().copied().enumerate() {
+            if threads[..index].contains(&thread) {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            let slot = self.locate_bound_thread(thread)?;
+            let entry = self.waits[slot];
+            let pending = matches!(entry.state, WaitState::Registering | WaitState::Waiting);
+            if kind == WaitFreezeBatchKind::Replay && pending {
+                return Err(KernelStatus::WouldBlock);
+            }
+            if pending && (entry.active.thread != thread || entry.active.generation == 0) {
+                return Err(KernelStatus::StalePermit);
+            }
+            let (registration_sources, registration_count) =
+                self.canonical_registration_shape(entry, pending)?;
+            core::ptr::addr_of_mut!((*entries)[index]).write(Some(PreparedWaitFreezeEntry {
+                slot,
+                owner: thread,
+                state: entry.state,
+                active: entry.active,
+                next_generation: entry.next_generation,
+                registration_count,
+                registration_sources,
+                detach: pending,
+            }));
+        }
+        Ok(())
+    }
+
+    /// Effect-free Fresh D90 preflight for the exact lifecycle Thread set.  Every key must be
+    /// bound to the same WaitCore slot/generation; no process-wide scan or caller-supplied WaitId
+    /// participates in the decision.
+    pub(crate) fn preflight_freeze_threads_exact<const BATCH: usize>(
+        &self,
+        threads: &[ThreadKey],
+    ) -> Result<PreparedWaitFreezeBatch<BATCH>, KernelStatus> {
+        let mut output = core::mem::MaybeUninit::uninit();
+        unsafe {
+            self.prepare_wait_freeze_batch_into(
+                threads,
+                WaitFreezeBatchKind::Fresh,
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
+    /// Replay observes only an already non-pending exact set.  Registering/Waiting means the
+    /// published lifecycle fact and WaitCore disagree, so replay fails closed without mutation.
+    pub(crate) fn observe_frozen_threads_exact<const BATCH: usize>(
+        &self,
+        threads: &[ThreadKey],
+    ) -> Result<PreparedWaitFreezeBatch<BATCH>, KernelStatus> {
+        let mut output = core::mem::MaybeUninit::uninit();
+        unsafe {
+            self.prepare_wait_freeze_batch_into(
+                threads,
+                WaitFreezeBatchKind::Replay,
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
+    pub(crate) unsafe fn preflight_freeze_threads_exact_into<const BATCH: usize>(
+        &self,
+        threads: &[ThreadKey],
+        output: *mut PreparedWaitFreezeBatch<BATCH>,
+    ) -> Result<(), KernelStatus> {
+        self.prepare_wait_freeze_batch_into(threads, WaitFreezeBatchKind::Fresh, output)
+    }
+
+    pub(crate) unsafe fn observe_frozen_threads_exact_into<const BATCH: usize>(
+        &self,
+        threads: &[ThreadKey],
+        output: *mut PreparedWaitFreezeBatch<BATCH>,
+    ) -> Result<(), KernelStatus> {
+        self.prepare_wait_freeze_batch_into(threads, WaitFreezeBatchKind::Replay, output)
+    }
+
+    /// Final effect-free gate used by the outer D90 composite immediately before its first
+    /// mutation.  It checks the exact saved slots rather than locating or rescanning by process.
+    pub(crate) fn revalidate_prepared_freeze_batch<const BATCH: usize>(
+        &self,
+        prepared: &PreparedWaitFreezeBatch<BATCH>,
+    ) -> Result<(), KernelStatus> {
+        for saved in prepared.entries[..prepared.count].iter().flatten() {
+            let Some(entry) = self.waits.get(saved.slot).copied() else {
+                return Err(KernelStatus::StalePermit);
+            };
+            if entry.owner != saved.owner
+                || entry.state != saved.state
+                || entry.active != saved.active
+                || entry.next_generation != saved.next_generation
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            let pending = matches!(entry.state, WaitState::Registering | WaitState::Waiting);
+            let (registration_sources, registration_count) =
+                self.canonical_registration_shape(entry, pending)?;
+            if registration_count != saved.registration_count
+                || registration_sources != saved.registration_sources
+                || saved.detach
+                    != matches!(saved.state, WaitState::Registering | WaitState::Waiting)
+                || (prepared.kind == WaitFreezeBatchKind::Replay && saved.detach)
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        Ok(())
+    }
+
+    /// Infallible Fresh D90 half.  The caller already passed
+    /// [`Self::revalidate_prepared_freeze_batch`] under the joint gate.  Pending entries become
+    /// the exact ProcessExiting terminal and detach their saved WaitId; Idle/Terminal are no-ops.
+    pub(crate) fn commit_prepared_freeze_batch_in_place<const BATCH: usize>(
+        &mut self,
+        prepared: &mut PreparedWaitFreezeBatch<BATCH>,
+    ) {
+        assert_eq!(prepared.kind, WaitFreezeBatchKind::Fresh);
+        assert!(prepared.entries[..prepared.count]
+            .iter()
+            .all(Option::is_some));
+        // This is the infallible half of D90.  Repeat the complete saved-slot and canonical
+        // registration proof directly so no fallible lookup or Result-producing revalidation can
+        // run after an earlier slot has detached.
+        for saved in prepared.entries[..prepared.count].iter().flatten() {
+            assert!(saved.slot < THREADS);
+            let entry = self.waits[saved.slot];
+            assert_eq!(entry.owner, saved.owner);
+            assert_eq!(entry.state, saved.state);
+            assert_eq!(entry.active, saved.active);
+            assert_eq!(entry.next_generation, saved.next_generation);
+            let pending = matches!(entry.state, WaitState::Registering | WaitState::Waiting);
+            assert_eq!(saved.detach, pending);
+            assert!(!(prepared.kind == WaitFreezeBatchKind::Replay && saved.detach));
+
+            let spec_count = entry.spec_count as usize;
+            assert!(spec_count <= MAX_WAIT_SPECS as usize);
+            let mut sources = [WaitSourceId::INVALID; MAX_WAIT_SPECS as usize];
+            let mut count = 0usize;
+            for registration in self.registrations.iter().filter(|registration| {
+                registration.active && registration.wait.thread.slot == entry.owner.slot
+            }) {
+                assert_eq!(registration.wait, entry.active);
+                let spec_index = registration.spec_index as usize;
+                assert!(spec_index < spec_count);
+                assert_eq!(sources[spec_index], WaitSourceId::INVALID);
+                assert_eq!(registration.source, entry.specs[spec_index].source);
+                let source_slot = registration.source.slot as usize;
+                assert!(registration.source.generation != 0 && source_slot < SOURCES);
+                assert!(matches!(
+                    self.sources[source_slot],
+                    SourceSlot::Live { generation, .. }
+                        if generation == registration.source.generation
+                ));
+                sources[spec_index] = registration.source;
+                count += 1;
+            }
+            let expected_count = if pending { spec_count } else { 0 };
+            assert_eq!(count, expected_count);
+            for (index, source) in sources[..expected_count].iter().enumerate() {
+                assert_eq!(*source, entry.specs[index].source);
+            }
+            assert_eq!(saved.registration_count, count);
+            assert_eq!(saved.registration_sources, sources);
+        }
+        for saved in prepared.entries[..prepared.count].iter().flatten() {
+            let entry = &mut self.waits[saved.slot];
+            assert_eq!(entry.owner, saved.owner);
+            assert_eq!(entry.state, saved.state);
+            assert_eq!(entry.active, saved.active);
+            assert_eq!(entry.next_generation, saved.next_generation);
+            if !saved.detach {
+                continue;
+            }
+            entry.state = WaitState::Terminal;
+            entry.result = WaitResult::error(KernelStatus::ProcessExiting);
+            self.detach(saved.active);
+        }
+        for saved in &mut prepared.entries[..prepared.count] {
+            let _ = saved
+                .take()
+                .expect("prepared freeze prefix must be consumed");
+        }
+    }
+
+    /// Host/legacy value wrapper. Formal terminal continuation uses the in-place form above so
+    /// the large freeze proof never crosses a post-switch call boundary by value.
+    pub(crate) fn commit_prepared_freeze_batch<const BATCH: usize>(
+        &mut self,
+        mut prepared: PreparedWaitFreezeBatch<BATCH>,
+    ) {
+        self.commit_prepared_freeze_batch_in_place(&mut prepared);
     }
 
     /// Thread table 发布 exact slot/generation 时绑定其唯一 wait entry。一个旧
@@ -333,7 +835,7 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
         let slot = self.locate_bound_thread(thread)?;
         match self.waits[slot].state {
             WaitState::Registering | WaitState::Waiting => {
-                return Err(KernelStatus::OperationDenied)
+                return Err(KernelStatus::OperationDenied);
             }
             WaitState::Idle | WaitState::Terminal => {}
         }
@@ -493,7 +995,7 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
         let source_slot = self.locate_source(source)?;
         let sequence = match self.sources[source_slot] {
             SourceSlot::Live { sequence, .. } if sequence == u64::MAX => {
-                return Err(KernelStatus::ResourceExhausted)
+                return Err(KernelStatus::ResourceExhausted);
             }
             SourceSlot::Live { sequence, .. } => sequence + 1,
             SourceSlot::Vacant { .. } | SourceSlot::Retired => unreachable!(),
@@ -545,6 +1047,711 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
             SourceSlot::Live { .. } => Ok(()),
             SourceSlot::Vacant { .. } | SourceSlot::Retired => unreachable!(),
         }
+    }
+
+    /// Simulate one canonical group of wait events without changing the live core.  Events are
+    /// applied in caller-provided order.  A Registering waiter which would be terminalized is
+    /// rejected: only an already committed Waiting registration may enter the future WakeBatch.
+    pub(crate) fn preflight_wait_event_batch<const EVENTS: usize>(
+        &self,
+        events: &[WaitEvent],
+    ) -> Result<PreparedWaitEventBatch<THREADS, EVENTS>, KernelStatus> {
+        self.preflight_wait_event_batch_after_freeze(events, &[])
+    }
+
+    /// Iterator adapter for typed producers that already retain a canonical fixed-capacity
+    /// projection. This avoids materializing a duplicate event array beside their prepared token.
+    pub(crate) fn preflight_wait_event_batch_iter<const EVENTS: usize, I>(
+        &self,
+        events: I,
+    ) -> Result<PreparedWaitEventBatch<THREADS, EVENTS>, KernelStatus>
+    where
+        I: IntoIterator<Item = WaitEvent>,
+        I::IntoIter: ExactSizeIterator,
+    {
+        self.preflight_wait_event_batch_inner(events, &[])
+    }
+
+    /// Preview wait events after an outer lifecycle transaction freezes the supplied exact
+    /// ThreadKeys.  Matching Registering/Waiting entries are simulated as ProcessFrozen and
+    /// detached before the first event; a different generation in the same slot is not excluded.
+    pub(crate) fn preflight_wait_event_batch_after_freeze<const EVENTS: usize>(
+        &self,
+        events: &[WaitEvent],
+        frozen_threads: &[ThreadKey],
+    ) -> Result<PreparedWaitEventBatch<THREADS, EVENTS>, KernelStatus> {
+        self.preflight_wait_event_batch_inner(events.iter().copied(), frozen_threads)
+    }
+
+    /// Preview events against an exact freeze observation. The full freeze proof remains owned by
+    /// the outer lifecycle token; this event token retains only the post-freeze mechanical
+    /// projection needed after that freeze commits. The outer composite must revalidate both
+    /// tokens together immediately before its first mutation.
+    pub(crate) fn preflight_wait_event_batch_after_prepared_freeze<
+        const EVENTS: usize,
+        const BATCH: usize,
+    >(
+        &self,
+        events: &[WaitEvent],
+        prepared: &PreparedWaitFreezeBatch<BATCH>,
+    ) -> Result<PreparedWaitEventBatch<THREADS, EVENTS>, KernelStatus> {
+        let mut output =
+            core::mem::MaybeUninit::<PreparedWaitEventBatch<THREADS, EVENTS>>::uninit();
+        unsafe {
+            self.preflight_wait_event_batch_after_prepared_freeze_into(
+                events,
+                prepared,
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
+    /// Direct-output variant used by the formal terminal scratch.  The canonical event engine
+    /// remains shared with host callers; the destination is written only after the complete
+    /// preview has passed.
+    pub(crate) unsafe fn preflight_wait_event_batch_after_prepared_freeze_into<
+        const EVENTS: usize,
+        const BATCH: usize,
+    >(
+        &self,
+        events: &[WaitEvent],
+        prepared: &PreparedWaitFreezeBatch<BATCH>,
+        output: *mut PreparedWaitEventBatch<THREADS, EVENTS>,
+    ) -> Result<(), KernelStatus> {
+        self.revalidate_prepared_freeze_batch(prepared)?;
+        if prepared.count > THREADS {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        let mut frozen_threads = [ThreadKey::INVALID; THREADS];
+        for (index, entry) in prepared.entries[..prepared.count]
+            .iter()
+            .copied()
+            .enumerate()
+        {
+            let entry = entry.ok_or(KernelStatus::StalePermit)?;
+            frozen_threads[index] = entry.owner;
+        }
+        self.preflight_wait_event_batch_inner_into(
+            events.iter().copied(),
+            &frozen_threads[..prepared.count],
+            output,
+        )?;
+        (*output).after_prepared_freeze = true;
+        Ok(())
+    }
+
+    /// Re-run a strict event preview from its own canonical events immediately before an outer
+    /// composite performs its first mutation. The supplied freeze proof is revalidated first;
+    /// then every saved source transition, excluded/frozen identity, future result and WakeBatch
+    /// must be field-for-field equivalent to the fresh preview. This is observation only.
+    pub(crate) fn revalidate_wait_event_batch_after_prepared_freeze<
+        const EVENTS: usize,
+        const BATCH: usize,
+    >(
+        &self,
+        prepared_events: &PreparedWaitEventBatch<THREADS, EVENTS>,
+        prepared_freeze: &PreparedWaitFreezeBatch<BATCH>,
+    ) -> Result<(), KernelStatus> {
+        if !prepared_events.after_prepared_freeze
+            || prepared_events.event_count > EVENTS
+            || prepared_events.count > THREADS
+            || prepared_events.excluded_thread_count > THREADS
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.revalidate_prepared_freeze_batch(prepared_freeze)
+            .map_err(|_| KernelStatus::StalePermit)?;
+
+        if prepared_events.excluded_thread_count != prepared_freeze.count {
+            return Err(KernelStatus::StalePermit);
+        }
+        for index in 0..prepared_freeze.count {
+            let entry = prepared_freeze.entries[index].ok_or(KernelStatus::StalePermit)?;
+            if prepared_events.excluded_threads[index] != entry.owner {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        let mut terminated = [false; THREADS];
+        for (slot, entry) in self.waits.iter().copied().enumerate() {
+            if matches!(entry.state, WaitState::Registering | WaitState::Waiting)
+                && prepared_freeze
+                    .entries
+                    .iter()
+                    .take(prepared_freeze.count)
+                    .flatten()
+                    .any(|frozen| frozen.owner == entry.owner)
+            {
+                terminated[slot] = true;
+            }
+        }
+        for (registration_index, registration) in self.registrations.iter().enumerate() {
+            if !registration.active {
+                continue;
+            }
+            let wait_slot = self.locate_wait(registration.wait)?;
+            let entry = self.waits[wait_slot];
+            if !terminated[wait_slot]
+                && !matches!(entry.state, WaitState::Registering | WaitState::Waiting)
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            if registration.spec_index >= entry.spec_count
+                || entry.specs[registration.spec_index as usize].source != registration.source
+                || self.registrations[..registration_index]
+                    .iter()
+                    .any(|previous| {
+                        previous.active
+                            && previous.wait == registration.wait
+                            && previous.spec_index == registration.spec_index
+                    })
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        let mut seen_sources = [WaitSourceId::INVALID; EVENTS];
+        let mut wake_count = 0usize;
+        for index in 0..prepared_events.event_count {
+            let prepared_event = prepared_events.events[index].ok_or(KernelStatus::StalePermit)?;
+            let event = prepared_event.event;
+            let source = event.source();
+            if seen_sources[..index].contains(&source) {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            seen_sources[index] = source;
+            let source_slot = self.locate_source(source)?;
+            let before = self.sources[source_slot];
+            let (after, publish_snapshot, event_is_idempotent) = match event {
+                WaitEvent::PublishReadiness {
+                    readiness,
+                    terminal,
+                    ..
+                } => {
+                    if terminal && readiness == 0 {
+                        return Err(KernelStatus::InvalidDescriptor);
+                    }
+                    let SourceSlot::Live {
+                        sequence,
+                        readiness: before_readiness,
+                        ..
+                    } = before
+                    else {
+                        unreachable!()
+                    };
+                    if terminal && sequence == u64::MAX {
+                        if before_readiness != readiness
+                            || self.registrations.iter().any(|registration| {
+                                registration.active && registration.source == source
+                            })
+                        {
+                            return Err(KernelStatus::StalePermit);
+                        }
+                        (before, Some((u64::MAX, readiness, terminal)), true)
+                    } else {
+                        let after_sequence = if terminal {
+                            u64::MAX
+                        } else {
+                            sequence
+                                .checked_add(1)
+                                .ok_or(KernelStatus::ResourceExhausted)?
+                        };
+                        (
+                            SourceSlot::Live {
+                                generation: source.generation,
+                                readiness,
+                                sequence: after_sequence,
+                            },
+                            Some((after_sequence, readiness, terminal)),
+                            false,
+                        )
+                    }
+                }
+                WaitEvent::ObserveTerminalSnapshot { readiness, .. } => {
+                    if readiness == 0 {
+                        return Err(KernelStatus::InvalidDescriptor);
+                    }
+                    let SourceSlot::Live {
+                        sequence,
+                        readiness: found_readiness,
+                        ..
+                    } = before
+                    else {
+                        unreachable!()
+                    };
+                    if sequence != u64::MAX
+                        || found_readiness != readiness
+                        || self.registrations.iter().any(|registration| {
+                            registration.active && registration.source == source
+                        })
+                    {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    (before, None, true)
+                }
+                WaitEvent::DestroySource { .. } => (
+                    if source.generation == u32::MAX {
+                        SourceSlot::Retired
+                    } else {
+                        SourceSlot::Vacant {
+                            next_generation: source.generation + 1,
+                        }
+                    },
+                    None,
+                    false,
+                ),
+            };
+            if prepared_event.before != before || prepared_event.after != after {
+                return Err(KernelStatus::StalePermit);
+            }
+            if !event_is_idempotent {
+                for registration in self.registrations.iter() {
+                    if !registration.active || registration.source != source {
+                        continue;
+                    }
+                    let wait_slot = self.locate_wait(registration.wait)?;
+                    if terminated[wait_slot] {
+                        continue;
+                    }
+                    let entry = self.waits[wait_slot];
+                    if !matches!(entry.state, WaitState::Registering | WaitState::Waiting)
+                        || registration.spec_index >= entry.spec_count
+                    {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    let spec = entry.specs[registration.spec_index as usize];
+                    let result = match publish_snapshot {
+                        Some((sequence, readiness, terminal)) => {
+                            if !terminal
+                                && readiness & spec.interests == 0
+                                && sequence == spec.observed_sequence
+                            {
+                                continue;
+                            }
+                            WaitResult::ready(
+                                spec,
+                                sequence,
+                                readiness,
+                                registration.spec_index as usize,
+                            )
+                        }
+                        None => WaitResult::error(KernelStatus::ProviderDead),
+                    };
+                    if entry.state == WaitState::Registering {
+                        return Err(KernelStatus::OperationDenied);
+                    }
+                    if wake_count >= prepared_events.count
+                        || prepared_events.entries[wake_count]
+                            != Some(WaitEventPreviewWake {
+                                wait: registration.wait,
+                                owner: entry.owner,
+                                next_generation: entry.next_generation,
+                                result,
+                            })
+                        || prepared_events.wakes.as_slice().get(wake_count)
+                            != Some(&registration.wait)
+                    {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    wake_count += 1;
+                    terminated[wait_slot] = true;
+                }
+            }
+        }
+        if wake_count != prepared_events.count
+            || prepared_events.wakes.as_slice().len() != prepared_events.count
+            || prepared_events.entries[..prepared_events.count]
+                .iter()
+                .any(Option::is_none)
+            || prepared_events.entries[prepared_events.count..]
+                .iter()
+                .any(Option::is_some)
+            || prepared_events.events[prepared_events.event_count..]
+                .iter()
+                .any(Option::is_some)
+            || prepared_events.excluded_threads[prepared_events.excluded_thread_count..]
+                .iter()
+                .any(|thread| *thread != ThreadKey::INVALID)
+            || prepared_events.wakes.waits[prepared_events.count..]
+                .iter()
+                .any(|wait| *wait != WaitId::INVALID)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    /// Existing readiness-only users are a thin input adapter over the joint event engine.
+    pub(crate) fn preflight_publish_readiness_batch<const EVENTS: usize>(
+        &self,
+        events: &[(WaitSourceId, u32, bool)],
+    ) -> Result<PreparedReadinessBatch<THREADS, EVENTS>, KernelStatus> {
+        self.preflight_wait_event_batch_inner(
+            events.iter().copied().map(|(source, readiness, terminal)| {
+                WaitEvent::PublishReadiness {
+                    source,
+                    readiness,
+                    terminal,
+                }
+            }),
+            &[],
+        )
+    }
+
+    fn preflight_wait_event_batch_inner<const EVENTS: usize, I>(
+        &self,
+        events: I,
+        frozen_threads: &[ThreadKey],
+    ) -> Result<PreparedWaitEventBatch<THREADS, EVENTS>, KernelStatus>
+    where
+        I: IntoIterator<Item = WaitEvent>,
+        I::IntoIter: ExactSizeIterator,
+    {
+        let mut output =
+            core::mem::MaybeUninit::<PreparedWaitEventBatch<THREADS, EVENTS>>::uninit();
+        unsafe {
+            self.preflight_wait_event_batch_inner_into(
+                events,
+                frozen_threads,
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
+    unsafe fn preflight_wait_event_batch_inner_into<const EVENTS: usize, I>(
+        &self,
+        events: I,
+        frozen_threads: &[ThreadKey],
+        output: *mut PreparedWaitEventBatch<THREADS, EVENTS>,
+    ) -> Result<(), KernelStatus>
+    where
+        I: IntoIterator<Item = WaitEvent>,
+        I::IntoIter: ExactSizeIterator,
+    {
+        let events = events.into_iter();
+        let event_count = events.len();
+        if event_count > EVENTS || frozen_threads.len() > THREADS {
+            return Err(KernelStatus::ResourceExhausted);
+        }
+        for (index, thread) in frozen_threads.iter().enumerate() {
+            if frozen_threads[..index].contains(thread) {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+        }
+
+        core::ptr::addr_of_mut!((*output).events).write([None; EVENTS]);
+        core::ptr::addr_of_mut!((*output).event_count).write(event_count);
+        core::ptr::addr_of_mut!((*output).excluded_threads).write([ThreadKey::INVALID; THREADS]);
+        core::ptr::addr_of_mut!((*output).excluded_thread_count).write(frozen_threads.len());
+        core::ptr::addr_of_mut!((*output).after_prepared_freeze).write(false);
+        core::ptr::addr_of_mut!((*output).wakes).write(WakeBatch::new());
+        core::ptr::addr_of_mut!((*output).entries).write([None; THREADS]);
+        core::ptr::addr_of_mut!((*output).count).write(0);
+        let prepared_events = &mut *core::ptr::addr_of_mut!((*output).events);
+        let wakes = &mut *core::ptr::addr_of_mut!((*output).wakes);
+        let entries = &mut *core::ptr::addr_of_mut!((*output).entries);
+        let mut seen_sources = [WaitSourceId::INVALID; EVENTS];
+        let mut terminated = [false; THREADS];
+        let excluded_threads = &mut *core::ptr::addr_of_mut!((*output).excluded_threads);
+        excluded_threads[..frozen_threads.len()].copy_from_slice(frozen_threads);
+
+        for (slot, entry) in self.waits.iter().copied().enumerate() {
+            if !matches!(entry.state, WaitState::Registering | WaitState::Waiting)
+                || !frozen_threads.contains(&entry.owner)
+            {
+                continue;
+            }
+            terminated[slot] = true;
+        }
+
+        // An active registration must never be left attached to an Idle/Terminal entry. The
+        // only permitted exception is a pending entry covered by this exact freeze projection;
+        // its registration is detached by the freeze commit before this event can commit.
+        for (registration_index, registration) in self.registrations.iter().enumerate() {
+            if !registration.active {
+                continue;
+            }
+            let wait_slot = match self.locate_wait(registration.wait) {
+                Ok(slot) => slot,
+                Err(_) => return Err(KernelStatus::StalePermit),
+            };
+            let entry = self.waits[wait_slot];
+            if !terminated[wait_slot]
+                && !matches!(entry.state, WaitState::Registering | WaitState::Waiting)
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            if registration.spec_index >= entry.spec_count {
+                return Err(KernelStatus::StalePermit);
+            }
+            if entry.specs[registration.spec_index as usize].source != registration.source {
+                return Err(KernelStatus::StalePermit);
+            }
+            if self.registrations[..registration_index]
+                .iter()
+                .any(|previous| {
+                    previous.active
+                        && previous.wait == registration.wait
+                        && previous.spec_index == registration.spec_index
+                })
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+
+        for (index, event) in events.enumerate() {
+            let source = event.source();
+            if seen_sources[..index].contains(&source) {
+                return Err(KernelStatus::InvalidDescriptor);
+            }
+            seen_sources[index] = source;
+            let source_slot = self.locate_source(source)?;
+            let before = self.sources[source_slot];
+            let (after, publish_snapshot, event_is_idempotent) =
+                match event {
+                    WaitEvent::PublishReadiness {
+                        readiness,
+                        terminal,
+                        ..
+                    } => {
+                        if terminal && readiness == 0 {
+                            return Err(KernelStatus::InvalidDescriptor);
+                        }
+                        let SourceSlot::Live {
+                            sequence,
+                            readiness: before_readiness,
+                            ..
+                        } = before
+                        else {
+                            unreachable!()
+                        };
+                        if terminal && sequence == u64::MAX {
+                            if before_readiness != readiness {
+                                return Err(KernelStatus::StalePermit);
+                            }
+                            if self.registrations.iter().any(|registration| {
+                                registration.active && registration.source == source
+                            }) {
+                                return Err(KernelStatus::StalePermit);
+                            }
+                            (before, Some((u64::MAX, readiness, terminal)), true)
+                        } else {
+                            let after_sequence = if terminal {
+                                u64::MAX
+                            } else {
+                                sequence
+                                    .checked_add(1)
+                                    .ok_or(KernelStatus::ResourceExhausted)?
+                            };
+                            (
+                                SourceSlot::Live {
+                                    generation: source.generation,
+                                    readiness,
+                                    sequence: after_sequence,
+                                },
+                                Some((after_sequence, readiness, terminal)),
+                                false,
+                            )
+                        }
+                    }
+                    WaitEvent::ObserveTerminalSnapshot { readiness, .. } => {
+                        if readiness == 0 {
+                            return Err(KernelStatus::InvalidDescriptor);
+                        }
+                        let SourceSlot::Live {
+                            sequence,
+                            readiness: found_readiness,
+                            ..
+                        } = before
+                        else {
+                            unreachable!()
+                        };
+                        if sequence != u64::MAX || found_readiness != readiness {
+                            return Err(KernelStatus::StalePermit);
+                        }
+                        if self.registrations.iter().any(|registration| {
+                            registration.active && registration.source == source
+                        }) {
+                            return Err(KernelStatus::StalePermit);
+                        }
+                        (before, None, true)
+                    }
+                    WaitEvent::DestroySource { .. } => (
+                        if source.generation == u32::MAX {
+                            SourceSlot::Retired
+                        } else {
+                            SourceSlot::Vacant {
+                                next_generation: source.generation + 1,
+                            }
+                        },
+                        None,
+                        false,
+                    ),
+                };
+
+            if !event_is_idempotent {
+                for registration in self.registrations.iter() {
+                    if !registration.active || registration.source != source {
+                        continue;
+                    }
+                    let wait_slot = self.locate_wait(registration.wait)?;
+                    if terminated[wait_slot] {
+                        continue;
+                    }
+                    let entry = self.waits[wait_slot];
+                    if !matches!(entry.state, WaitState::Registering | WaitState::Waiting) {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    if registration.spec_index >= entry.spec_count {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    let spec = entry.specs[registration.spec_index as usize];
+                    let result = match publish_snapshot {
+                        Some((sequence, readiness, terminal)) => {
+                            if !terminal
+                                && readiness & spec.interests == 0
+                                && sequence == spec.observed_sequence
+                            {
+                                continue;
+                            }
+                            WaitResult::ready(
+                                spec,
+                                sequence,
+                                readiness,
+                                registration.spec_index as usize,
+                            )
+                        }
+                        None => WaitResult::error(KernelStatus::ProviderDead),
+                    };
+                    if entry.state == WaitState::Registering {
+                        return Err(KernelStatus::OperationDenied);
+                    }
+                    entries[wakes.as_slice().len()] = Some(WaitEventPreviewWake {
+                        wait: registration.wait,
+                        owner: entry.owner,
+                        next_generation: entry.next_generation,
+                        result,
+                    });
+                    wakes.push(registration.wait);
+                    terminated[wait_slot] = true;
+                }
+            }
+            prepared_events[index] = Some(PreparedWaitEvent {
+                event,
+                before,
+                after,
+            });
+        }
+        let wake_count = wakes.as_slice().len();
+        *core::ptr::addr_of_mut!((*output).count) = wake_count;
+        Ok(())
+    }
+
+    /// Commit one exact event simulation.  Every fallible check belongs to preflight; these
+    /// assertions form the fail-stop linearization fence and bind source states, future results,
+    /// and the actual WakeBatch to the same preview.
+    pub(crate) fn commit_wait_event_batch_in_place<const EVENTS: usize>(
+        &mut self,
+        prepared: &mut PreparedWaitEventBatch<THREADS, EVENTS>,
+    ) {
+        assert!(prepared.event_count <= EVENTS);
+        assert!(prepared.count <= THREADS);
+        assert!(prepared.excluded_thread_count <= THREADS);
+        assert!(prepared.events[..prepared.event_count]
+            .iter()
+            .all(Option::is_some));
+        assert!(prepared.entries[..prepared.count]
+            .iter()
+            .all(Option::is_some));
+        assert_eq!(prepared.wakes.as_slice().len(), prepared.count);
+        assert_eq!(
+            prepared.event_count,
+            prepared.events[..prepared.event_count]
+                .iter()
+                .filter(|event| event.is_some())
+                .count()
+        );
+        assert_eq!(
+            prepared.count,
+            prepared.entries[..prepared.count]
+                .iter()
+                .filter(|entry| entry.is_some())
+                .count()
+        );
+        for event in prepared.events[..prepared.event_count]
+            .iter()
+            .copied()
+            .flatten()
+        {
+            let slot = event.event.source().slot as usize;
+            assert!(slot < SOURCES);
+            assert_eq!(self.sources[slot], event.before);
+        }
+        for thread in &prepared.excluded_threads[..prepared.excluded_thread_count] {
+            let slot = thread.slot as usize;
+            assert!(slot < THREADS);
+            let entry = self.waits[slot];
+            if entry.owner != *thread {
+                assert!(!prepared.after_prepared_freeze);
+                continue;
+            }
+            assert!(matches!(entry.state, WaitState::Idle | WaitState::Terminal));
+            assert!(!self
+                .registrations
+                .iter()
+                .any(|registration| registration.active && registration.wait.thread == *thread));
+        }
+        for wake in prepared.entries() {
+            let slot = wake.wait().thread.slot as usize;
+            let entry = self.waits[slot];
+            assert_eq!(entry.owner, wake.owner());
+            assert_eq!(entry.active, wake.wait());
+            assert_eq!(entry.next_generation, wake.next_generation());
+            assert_eq!(entry.state, WaitState::Waiting);
+        }
+
+        for event in prepared.events[..prepared.event_count]
+            .iter()
+            .copied()
+            .flatten()
+        {
+            let slot = event.event.source().slot as usize;
+            if event.after != event.before {
+                self.sources[slot] = event.after;
+            }
+        }
+        for wake in prepared.entries() {
+            let slot = wake.wait().thread.slot as usize;
+            self.waits[slot].state = WaitState::Terminal;
+            self.waits[slot].result = wake.result();
+            self.detach(wake.wait());
+        }
+        for event in &mut prepared.events[..prepared.event_count] {
+            let _ = event
+                .take()
+                .expect("prepared event prefix must be consumed");
+        }
+        for entry in &mut prepared.entries[..prepared.count] {
+            let _ = entry.take().expect("prepared wake prefix must be consumed");
+        }
+    }
+
+    /// Host/legacy value wrapper. Formal terminal continuation consumes the exact event preview
+    /// in place and does not materialize a returned WakeBatch on the continuation stack.
+    pub(crate) fn commit_wait_event_batch<const EVENTS: usize>(
+        &mut self,
+        mut prepared: PreparedWaitEventBatch<THREADS, EVENTS>,
+    ) -> WakeBatch<THREADS> {
+        self.commit_wait_event_batch_in_place(&mut prepared);
+        *prepared.wakes()
+    }
+
+    /// Existing readiness-only users commit the same move-only event token.
+    pub(crate) fn commit_publish_readiness_batch<const EVENTS: usize>(
+        &mut self,
+        prepared: PreparedReadinessBatch<THREADS, EVENTS>,
+    ) -> WakeBatch<THREADS> {
+        self.commit_wait_event_batch(prepared)
     }
 
     /// Typed providers use this inside their joint mutation gate to bind an external monotonic
@@ -743,7 +1950,7 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
             earliest = match earliest {
                 None => Some(entry.deadline),
                 Some(found) if found.clock_epoch != entry.deadline.clock_epoch => {
-                    return Err(KernelStatus::ClockEpochMismatch)
+                    return Err(KernelStatus::ClockEpochMismatch);
                 }
                 Some(found) if entry.deadline.ticks < found.ticks => Some(entry.deadline),
                 Some(found) => Some(found),
@@ -791,6 +1998,40 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
         self.locate_source(source).map(|_| ())
     }
 
+    /// Effect-free replay observation for an exact source identity retained by its typed owner.
+    /// A live source means destruction has not committed. A malformed identity is never accepted
+    /// as a tombstone; only the generational stale result for a well-formed identity proves that
+    /// the exact old source is no longer live in this slot.
+    pub(crate) fn preflight_observe_source_destroyed(
+        &self,
+        source: WaitSourceId,
+    ) -> Result<(), KernelStatus> {
+        match self.locate_source(source) {
+            Err(KernelStatus::StaleHandle) => Ok(()),
+            Ok(_) => Err(KernelStatus::WrongState),
+            Err(status) => Err(status),
+        }
+    }
+
+    /// Unpublished object teardown must not discover or terminate an unrelated waiter.  The
+    /// endpoint/object composite therefore proves that its source is live and registration-free
+    /// before the final reference release; unlike [`Self::preflight_destroy_source`], this is not
+    /// merely a slot/generation check.
+    pub(crate) fn preflight_destroy_unregistered_source(
+        &self,
+        source: WaitSourceId,
+    ) -> Result<(), KernelStatus> {
+        self.locate_source(source)?;
+        if self
+            .registrations
+            .iter()
+            .any(|registration| registration.active && registration.source == source)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
     pub fn destroy_source(
         &mut self,
         source: WaitSourceId,
@@ -831,17 +2072,89 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
     /// Thread 恢复 syscall 时取得 kernel-owned result，并释放 per-Thread WaitId。
     /// wake path 从不接收或写入用户 buffer。
     pub fn take_result(&mut self, wait: WaitId) -> Result<WaitResult, KernelStatus> {
+        let prepared = self.preflight_take_result(wait)?;
+        Ok(self.commit_take_result(prepared))
+    }
+
+    /// Read-only first half of terminal-result consumption.  Registering and Waiting are
+    /// deliberately reported as WouldBlock; Idle and stale identities retain locate_wait's
+    /// StaleHandle rejection.
+    pub(crate) fn preflight_take_result(
+        &self,
+        wait: WaitId,
+    ) -> Result<PreparedWaitResult, KernelStatus> {
         let slot = self.locate_wait(wait)?;
         if self.waits[slot].state != WaitState::Terminal {
             return Err(KernelStatus::WouldBlock);
         }
-        let result = self.waits[slot].result;
-        let owner = self.waits[slot].owner;
-        let next_generation = self.waits[slot].next_generation;
-        self.waits[slot] = WaitEntry::fresh();
-        self.waits[slot].owner = owner;
-        self.waits[slot].next_generation = next_generation;
-        Ok(result)
+        let entry = self.waits[slot];
+        Ok(PreparedWaitResult {
+            wait,
+            owner: entry.owner,
+            next_generation: entry.next_generation,
+            result: entry.result,
+        })
+    }
+
+    /// Assert-only bridge from an event preview to the exact terminal snapshot created by the
+    /// event commit. This intentionally has no fallible lookup and no mutation so formal commit
+    /// can validate every wake before consuming the first result.
+    pub(crate) fn observe_terminal_snapshot(
+        &self,
+        preview: WaitEventPreviewWake,
+    ) -> PreparedWaitResult {
+        let slot = preview.wait.thread.slot as usize;
+        assert!(slot < THREADS);
+        let entry = self.waits[slot];
+        assert_eq!(preview.owner, preview.wait.thread);
+        assert_eq!(entry.owner, preview.owner);
+        assert_eq!(entry.active, preview.wait);
+        assert_eq!(entry.next_generation, preview.next_generation);
+        assert_eq!(entry.state, WaitState::Terminal);
+        assert_eq!(entry.result, preview.result);
+        assert!(!self
+            .registrations
+            .iter()
+            .any(|registration| registration.active && registration.wait == preview.wait));
+        PreparedWaitResult {
+            wait: preview.wait,
+            owner: preview.owner,
+            next_generation: preview.next_generation,
+            result: preview.result,
+        }
+    }
+
+    /// Assert the exact identity and result of a previously observed terminal snapshot.
+    pub(crate) fn assert_prepared_wait_result(&self, prepared: &PreparedWaitResult) {
+        let slot = prepared.wait.thread.slot as usize;
+        assert!(slot < THREADS);
+        let entry = self.waits[slot];
+        assert_eq!(prepared.owner, prepared.wait.thread);
+        assert_eq!(entry.owner, prepared.owner);
+        assert_eq!(entry.active, prepared.wait);
+        assert_eq!(entry.next_generation, prepared.next_generation);
+        assert_eq!(entry.state, WaitState::Terminal);
+        assert_eq!(entry.result, prepared.result);
+        assert!(!self
+            .registrations
+            .iter()
+            .any(|registration| registration.active && registration.wait == prepared.wait));
+    }
+
+    /// Infallible second half of terminal-result consumption.  The token is move-only and its
+    /// exact wait identity binds cleanup to the same entry examined by preflight_take_result.
+    pub(crate) fn commit_take_result(&mut self, prepared: PreparedWaitResult) -> WaitResult {
+        let slot = prepared.wait.thread.slot as usize;
+        let entry = &mut self.waits[slot];
+        assert_eq!(entry.active, prepared.wait);
+        assert_eq!(entry.state, WaitState::Terminal);
+        assert_eq!(entry.owner, prepared.owner);
+        assert_eq!(entry.next_generation, prepared.next_generation);
+        assert_eq!(entry.result, prepared.result);
+        *entry = WaitEntry::fresh();
+        entry.owner = prepared.owner;
+        entry.next_generation = prepared.next_generation;
+        prepared.result
     }
 
     pub fn registration_count(&self) -> usize {
@@ -849,6 +2162,48 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
             .iter()
             .filter(|registration| registration.active)
             .count()
+    }
+
+    /// Read-only proof for a boot handoff that wakes one already-blocked thread.  This is kept
+    /// crate-private because ordinary callers must never inspect another thread's registration.
+    /// The exact generation, Waiting state, one specification and one registration are all part
+    /// of the proof; in particular a second active registration is rejected before any Ready
+    /// publication can terminalize the waiter.
+    pub(crate) fn preflight_exact_waiting_registration(
+        &self,
+        wait: WaitId,
+        source: WaitSourceId,
+        interests: u32,
+    ) -> Result<(), KernelStatus> {
+        if interests == 0 {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let slot = self.locate_wait(wait)?;
+        let entry = self.waits[slot];
+        if entry.active != wait || entry.state != WaitState::Waiting || entry.spec_count != 1 {
+            return Err(KernelStatus::StalePermit);
+        }
+        let spec = entry.specs[0];
+        if spec.source != source || spec.interests != interests {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let registrations = self
+            .registrations
+            .iter()
+            .filter(|registration| registration.active && registration.wait == wait)
+            .count();
+        if self.registration_count() != 1
+            || registrations != 1
+            || !self.registrations.iter().any(|registration| {
+                registration.active
+                    && registration.wait == wait
+                    && registration.source == source
+                    && registration.spec_index == 0
+            })
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.locate_source(source).map(|_| ())
     }
 
     fn validate_specs(&self, specs: &[WaitSpec]) -> Result<(), KernelStatus> {
@@ -1118,6 +2473,8 @@ fn map_grant_use_error(error: GrantUseError) -> KernelStatus {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
     use core::cell::Cell;
     use security::{GrantBounds, GrantCeiling, RevocationStamp};
@@ -1424,6 +2781,53 @@ mod tests {
     }
 
     #[test]
+    fn zero_spec_waitmany_sleep_uses_only_deadline_and_never_reads_a_buffer() {
+        let stamp = RevocationStamp::new(9, 4);
+        let (table, objects, mut core, _buffer, _) = formal_fixture(WAIT_RIGHT, stamp, 1, 0);
+        let wait = prepared(
+            prepare_wait_control(
+                &table,
+                &objects,
+                &mut core,
+                thread(0, 1),
+                wait_request(RawHandle::INVALID, 0, Deadline::new(40, 7)),
+                Deadline::new(10, 7),
+            )
+            .unwrap(),
+        );
+        assert_eq!(objects.reads.get(), 0);
+        assert_eq!(core.registration_count(), 0);
+        assert_eq!(core.next_deadline(), Ok(Some(Deadline::new(40, 7))));
+        assert_eq!(
+            core.commit_wait(wait, Deadline::new(11, 7)).unwrap(),
+            WaitCommit::Waiting
+        );
+        assert_eq!(core.registration_count(), 0);
+        assert_eq!(core.next_deadline(), Ok(Some(Deadline::new(40, 7))));
+        assert_eq!(core.expire_due(Deadline::new(40, 7)).as_slice(), &[wait]);
+        assert_eq!(
+            core.take_result(wait).unwrap().status,
+            KernelStatus::DeadlineExceeded
+        );
+        assert_eq!(core.next_deadline(), Ok(None));
+        assert_eq!(
+            prepare_wait_control(
+                &table,
+                &objects,
+                &mut core,
+                thread(0, 1),
+                wait_request(
+                    RawHandle::new(99, 1, HandleType::Buffer).unwrap(),
+                    0,
+                    Deadline::new(50, 7)
+                ),
+                Deadline::new(12, 7),
+            ),
+            Err(KernelStatus::InvalidDescriptor)
+        );
+    }
+
+    #[test]
     fn formal_wait_many_rejects_bad_interest_right_or_record_without_partial_attach() {
         let stamp = RevocationStamp::new(9, 4);
         for (rights, interests, flags, expected) in [
@@ -1665,6 +3069,36 @@ mod tests {
     }
 
     #[test]
+    fn terminal_readiness_preview_replays_exact_and_rejects_different_level() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        assert!(core
+            .publish_terminal_readiness(source, 3)
+            .unwrap()
+            .as_slice()
+            .is_empty());
+        let preview = core
+            .preflight_publish_readiness_batch::<2>(&[(source, 3, true)])
+            .unwrap();
+        assert!(preview.wakes().as_slice().is_empty());
+        assert!(preview.entries().next().is_none());
+        let sources_before = core.sources;
+        let waits_before = core.waits;
+        let registrations_before = core.registrations;
+        let actual = core.commit_publish_readiness_batch(preview);
+        assert!(actual.as_slice().is_empty());
+        assert_eq!(core.sources, sources_before);
+        assert_eq!(core.waits, waits_before);
+        assert_eq!(core.registrations, registrations_before);
+        assert_eq!(core.source_snapshot(source), Ok((u64::MAX, 3)));
+        assert!(matches!(
+            core.preflight_publish_readiness_batch::<2>(&[(source, 4, true)]),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert_eq!(core.source_snapshot(source), Ok((u64::MAX, 3)));
+    }
+
+    #[test]
     fn readiness_between_registration_and_commit_cannot_be_lost() {
         let mut core = core();
         let source = core.create_source().unwrap();
@@ -1739,6 +3173,757 @@ mod tests {
             core.cancel_wait(wait, CancelCause::Cancelled),
             Err(KernelStatus::StaleHandle)
         );
+    }
+
+    #[test]
+    fn readiness_preview_binds_future_result_and_rejects_registering_race() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        let wait = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[spec(source, 0, 0x42)],
+                Deadline::new(50, 3),
+                Deadline::new(10, 3),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            core.commit_wait(wait, Deadline::new(11, 3)).unwrap(),
+            WaitCommit::Waiting
+        );
+        let preview = core
+            .preflight_publish_readiness_batch::<2>(&[(source, 1, false)])
+            .unwrap();
+        assert_eq!(preview.wakes().as_slice(), &[wait]);
+        let wake = preview.entries().next().unwrap();
+        assert_eq!(wake.wait(), wait);
+        assert_eq!(wake.owner(), wait.thread);
+        assert_eq!(wake.result().user_key, 0x42);
+        let actual = core.commit_publish_readiness_batch(preview);
+        assert_eq!(actual.as_slice(), &[wait]);
+        assert_eq!(core.take_result(wait).unwrap().user_key, 0x42);
+
+        let source = core.create_source().unwrap();
+        let registering = prepared(
+            core.prepare_wait(
+                thread(1, 2),
+                &[spec(source, 0, 0)],
+                Deadline::new(50, 3),
+                Deadline::new(10, 3),
+            )
+            .unwrap(),
+        );
+        assert!(matches!(
+            core.preflight_publish_readiness_batch::<2>(&[(source, 1, false)]),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert!(core
+            .publish_readiness(source, 1)
+            .unwrap()
+            .as_slice()
+            .is_empty());
+        assert_eq!(
+            core.commit_wait(registering, Deadline::new(11, 3)).unwrap(),
+            WaitCommit::Immediate(WaitResult::ready(spec(source, 0, 0), 1, 1, 0))
+        );
+    }
+
+    #[test]
+    fn readiness_preview_applies_multi_source_wait_in_event_order() {
+        let mut core = core();
+        let first = core.create_source().unwrap();
+        let second = core.create_source().unwrap();
+        let wait = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[spec(first, 0, 0x11), spec(second, 0, 0x22)],
+                Deadline::new(50, 3),
+                Deadline::new(10, 3),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            core.commit_wait(wait, Deadline::new(11, 3)).unwrap(),
+            WaitCommit::Waiting
+        );
+        let preview = core
+            .preflight_publish_readiness_batch::<2>(&[(first, 1, false), (second, 2, false)])
+            .unwrap();
+        let wake = preview.entries().next().unwrap();
+        assert_eq!(wake.wait(), wait);
+        assert_eq!(wake.result().spec_index, 0);
+        assert_eq!(wake.result().user_key, 0x11);
+        let actual = core.commit_publish_readiness_batch(preview);
+        assert_eq!(actual.as_slice(), &[wait]);
+        assert_eq!(core.take_result(wait).unwrap().spec_index, 0);
+    }
+
+    #[test]
+    fn mixed_wait_events_resolve_one_wait_by_the_first_event() {
+        let mut publish_first = core();
+        let first = publish_first.create_source().unwrap();
+        let second = publish_first.create_source().unwrap();
+        let wait = prepared(
+            publish_first
+                .prepare_wait(
+                    thread(0, 1),
+                    &[spec(first, 0, 0x11), spec(second, 0, 0x22)],
+                    Deadline::new(50, 3),
+                    Deadline::new(10, 3),
+                )
+                .unwrap(),
+        );
+        assert_eq!(
+            publish_first
+                .commit_wait(wait, Deadline::new(11, 3))
+                .unwrap(),
+            WaitCommit::Waiting
+        );
+        let preview = publish_first
+            .preflight_wait_event_batch::<2>(&[
+                WaitEvent::PublishReadiness {
+                    source: first,
+                    readiness: 7,
+                    terminal: true,
+                },
+                WaitEvent::DestroySource { source: second },
+            ])
+            .unwrap();
+        assert_eq!(preview.wakes().as_slice(), &[wait]);
+        let future = preview.entries().next().unwrap().result();
+        assert_eq!(future.status, KernelStatus::Success);
+        assert_eq!(future.user_key, 0x11);
+        assert_eq!(future.spec_index, 0);
+        assert_eq!(
+            publish_first.commit_wait_event_batch(preview).as_slice(),
+            &[wait]
+        );
+        assert_eq!(publish_first.take_result(wait).unwrap(), future);
+
+        let mut destroy_first = core();
+        let first = destroy_first.create_source().unwrap();
+        let second = destroy_first.create_source().unwrap();
+        let wait = prepared(
+            destroy_first
+                .prepare_wait(
+                    thread(0, 1),
+                    &[spec(first, 0, 0x11), spec(second, 0, 0x22)],
+                    Deadline::new(50, 3),
+                    Deadline::new(10, 3),
+                )
+                .unwrap(),
+        );
+        assert_eq!(
+            destroy_first
+                .commit_wait(wait, Deadline::new(11, 3))
+                .unwrap(),
+            WaitCommit::Waiting
+        );
+        let preview = destroy_first
+            .preflight_wait_event_batch::<2>(&[
+                WaitEvent::DestroySource { source: second },
+                WaitEvent::PublishReadiness {
+                    source: first,
+                    readiness: 7,
+                    terminal: true,
+                },
+            ])
+            .unwrap();
+        assert_eq!(preview.wakes().as_slice(), &[wait]);
+        let future = preview.entries().next().unwrap().result();
+        assert_eq!(future, WaitResult::error(KernelStatus::ProviderDead));
+        assert_eq!(
+            destroy_first.commit_wait_event_batch(preview).as_slice(),
+            &[wait]
+        );
+        assert_eq!(destroy_first.take_result(wait).unwrap(), future);
+    }
+
+    #[test]
+    fn mixed_wait_events_wake_two_distinct_waiters_as_one_batch() {
+        let mut core = core();
+        let ready_source = core.create_source().unwrap();
+        let dead_source = core.create_source().unwrap();
+        let ready_wait = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[spec(ready_source, 0, 0x31)],
+                Deadline::new(50, 3),
+                Deadline::new(10, 3),
+            )
+            .unwrap(),
+        );
+        let dead_wait = prepared(
+            core.prepare_wait(
+                thread(1, 2),
+                &[spec(dead_source, 0, 0x32)],
+                Deadline::new(50, 3),
+                Deadline::new(10, 3),
+            )
+            .unwrap(),
+        );
+        for wait in [ready_wait, dead_wait] {
+            assert_eq!(
+                core.commit_wait(wait, Deadline::new(11, 3)).unwrap(),
+                WaitCommit::Waiting
+            );
+        }
+
+        let preview = core
+            .preflight_wait_event_batch::<2>(&[
+                WaitEvent::PublishReadiness {
+                    source: ready_source,
+                    readiness: 1,
+                    terminal: true,
+                },
+                WaitEvent::DestroySource {
+                    source: dead_source,
+                },
+            ])
+            .unwrap();
+        assert_eq!(preview.wakes().as_slice(), &[ready_wait, dead_wait]);
+        assert_eq!(
+            core.commit_wait_event_batch(preview).as_slice(),
+            &[ready_wait, dead_wait]
+        );
+        assert_eq!(
+            core.take_result(ready_wait).unwrap().status,
+            KernelStatus::Success
+        );
+        assert_eq!(
+            core.take_result(dead_wait).unwrap().status,
+            KernelStatus::ProviderDead
+        );
+    }
+
+    #[test]
+    fn after_freeze_preview_excludes_only_the_exact_thread_generation() {
+        let mut exact_generation = core();
+        let source = exact_generation.create_source().unwrap();
+        let frozen_wait = prepared(
+            exact_generation
+                .prepare_wait(
+                    thread(0, 1),
+                    &[spec(source, 0, 0x41)],
+                    Deadline::new(50, 3),
+                    Deadline::new(10, 3),
+                )
+                .unwrap(),
+        );
+        let live_wait = prepared(
+            exact_generation
+                .prepare_wait(
+                    thread(1, 2),
+                    &[spec(source, 0, 0x42)],
+                    Deadline::new(50, 3),
+                    Deadline::new(10, 3),
+                )
+                .unwrap(),
+        );
+        for wait in [frozen_wait, live_wait] {
+            assert_eq!(
+                exact_generation
+                    .commit_wait(wait, Deadline::new(11, 3))
+                    .unwrap(),
+                WaitCommit::Waiting
+            );
+        }
+        let preview = exact_generation
+            .preflight_wait_event_batch_after_freeze::<1>(
+                &[WaitEvent::PublishReadiness {
+                    source,
+                    readiness: 1,
+                    terminal: true,
+                }],
+                &[thread(0, 1)],
+            )
+            .unwrap();
+        assert_eq!(preview.wakes().as_slice(), &[live_wait]);
+        assert_eq!(exact_generation.freeze_thread(thread(0, 1)), Ok(()));
+        assert_eq!(
+            exact_generation.commit_wait_event_batch(preview).as_slice(),
+            &[live_wait]
+        );
+        assert_eq!(
+            exact_generation.take_result(frozen_wait).unwrap().status,
+            KernelStatus::ProcessExiting
+        );
+        assert_eq!(
+            exact_generation.take_result(live_wait).unwrap().status,
+            KernelStatus::Success
+        );
+
+        let mut wrong_generation = core();
+        let source = wrong_generation.create_source().unwrap();
+        let wait = prepared(
+            wrong_generation
+                .prepare_wait(
+                    thread(0, 1),
+                    &[spec(source, 0, 0x43)],
+                    Deadline::new(50, 3),
+                    Deadline::new(10, 3),
+                )
+                .unwrap(),
+        );
+        assert_eq!(
+            wrong_generation
+                .commit_wait(wait, Deadline::new(11, 3))
+                .unwrap(),
+            WaitCommit::Waiting
+        );
+        let preview = wrong_generation
+            .preflight_wait_event_batch_after_freeze::<1>(
+                &[WaitEvent::DestroySource { source }],
+                &[thread(0, 2)],
+            )
+            .unwrap();
+        assert_eq!(preview.wakes().as_slice(), &[wait]);
+        assert_eq!(
+            wrong_generation.commit_wait_event_batch(preview).as_slice(),
+            &[wait]
+        );
+        assert_eq!(
+            wrong_generation.take_result(wait).unwrap().status,
+            KernelStatus::ProviderDead
+        );
+
+        let mut registering_generation = core();
+        let source = registering_generation.create_source().unwrap();
+        let registering_wait = prepared(
+            registering_generation
+                .prepare_wait(
+                    thread(0, 1),
+                    &[spec(source, 0, 0x44)],
+                    Deadline::new(50, 3),
+                    Deadline::new(10, 3),
+                )
+                .unwrap(),
+        );
+        let preview = registering_generation
+            .preflight_wait_event_batch_after_freeze::<1>(
+                &[WaitEvent::DestroySource { source }],
+                &[thread(0, 1)],
+            )
+            .unwrap();
+        assert!(preview.wakes().as_slice().is_empty());
+        assert_eq!(registering_generation.freeze_thread(thread(0, 1)), Ok(()));
+        assert!(registering_generation
+            .commit_wait_event_batch(preview)
+            .as_slice()
+            .is_empty());
+        assert_eq!(
+            registering_generation
+                .take_result(registering_wait)
+                .unwrap()
+                .status,
+            KernelStatus::ProcessExiting
+        );
+    }
+
+    #[test]
+    fn wait_event_batch_rejects_registering_without_any_source_effect() {
+        let mut core = core();
+        let ready_source = core.create_source().unwrap();
+        let dead_source = core.create_source().unwrap();
+        let registering = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[spec(dead_source, 0, 0x51)],
+                Deadline::new(50, 3),
+                Deadline::new(10, 3),
+            )
+            .unwrap(),
+        );
+        let ready_before = core.source_snapshot(ready_source).unwrap();
+        let dead_before = core.source_snapshot(dead_source).unwrap();
+        assert!(matches!(
+            core.preflight_wait_event_batch::<2>(&[
+                WaitEvent::PublishReadiness {
+                    source: ready_source,
+                    readiness: 1,
+                    terminal: true,
+                },
+                WaitEvent::DestroySource {
+                    source: dead_source,
+                },
+            ]),
+            Err(KernelStatus::OperationDenied)
+        ));
+        assert_eq!(core.source_snapshot(ready_source), Ok(ready_before));
+        assert_eq!(core.source_snapshot(dead_source), Ok(dead_before));
+        assert_eq!(core.registration_count(), 1);
+        assert_eq!(
+            core.commit_wait(registering, Deadline::new(11, 3)),
+            Ok(WaitCommit::Waiting)
+        );
+    }
+
+    #[test]
+    fn wait_event_batch_validation_and_destroy_preserve_source_aba() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        assert!(matches!(
+            core.preflight_wait_event_batch::<1>(&[
+                WaitEvent::DestroySource { source },
+                WaitEvent::DestroySource { source },
+            ]),
+            Err(KernelStatus::ResourceExhausted)
+        ));
+        assert!(matches!(
+            core.preflight_wait_event_batch::<2>(&[
+                WaitEvent::DestroySource { source },
+                WaitEvent::DestroySource { source },
+            ]),
+            Err(KernelStatus::InvalidDescriptor)
+        ));
+        assert!(matches!(
+            core.preflight_wait_event_batch::<1>(&[WaitEvent::PublishReadiness {
+                source,
+                readiness: 0,
+                terminal: true,
+            }]),
+            Err(KernelStatus::InvalidDescriptor)
+        ));
+        let destroy = core
+            .preflight_wait_event_batch::<1>(&[WaitEvent::DestroySource { source }])
+            .unwrap();
+        assert!(core.commit_wait_event_batch(destroy).as_slice().is_empty());
+        assert_eq!(core.source_snapshot(source), Err(KernelStatus::StaleHandle));
+        assert!(matches!(
+            core.preflight_wait_event_batch::<1>(&[WaitEvent::DestroySource { source }]),
+            Err(KernelStatus::StaleHandle)
+        ));
+        let replacement = core.create_source().unwrap();
+        assert_eq!(replacement.slot, source.slot);
+        assert_eq!(replacement.generation, source.generation + 1);
+
+        assert!(core
+            .publish_terminal_readiness(replacement, 1)
+            .unwrap()
+            .as_slice()
+            .is_empty());
+        assert!(matches!(
+            core.preflight_wait_event_batch::<1>(&[WaitEvent::PublishReadiness {
+                source: replacement,
+                readiness: 1,
+                terminal: false,
+            }]),
+            Err(KernelStatus::ResourceExhausted)
+        ));
+
+        let mut retiring: WaitCore<1, 1, 1> = WaitCore::new();
+        let initial = retiring.create_source().unwrap();
+        let terminal_generation = WaitSourceId {
+            slot: initial.slot,
+            generation: u32::MAX,
+        };
+        retiring.sources[initial.slot as usize] = SourceSlot::Live {
+            generation: u32::MAX,
+            readiness: 0,
+            sequence: 0,
+        };
+        let destroy = retiring
+            .preflight_wait_event_batch::<1>(&[WaitEvent::DestroySource {
+                source: terminal_generation,
+            }])
+            .unwrap();
+        assert!(retiring
+            .commit_wait_event_batch(destroy)
+            .as_slice()
+            .is_empty());
+        assert_eq!(
+            retiring.source_snapshot(terminal_generation),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(
+            retiring.create_source(),
+            Err(KernelStatus::ResourceExhausted)
+        );
+    }
+
+    #[test]
+    fn observe_terminal_snapshot_event_is_exact_noop() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        assert!(core
+            .publish_terminal_readiness(source, 7)
+            .unwrap()
+            .as_slice()
+            .is_empty());
+        let before = core.source_snapshot(source).unwrap();
+        let preview = core
+            .preflight_wait_event_batch::<1>(&[WaitEvent::ObserveTerminalSnapshot {
+                source,
+                readiness: 7,
+            }])
+            .unwrap();
+        assert!(preview.wakes().as_slice().is_empty());
+        let sources_before = core.sources;
+        let waits_before = core.waits;
+        let registrations_before = core.registrations;
+        assert!(core.commit_wait_event_batch(preview).as_slice().is_empty());
+        assert_eq!(core.sources, sources_before);
+        assert_eq!(core.waits, waits_before);
+        assert_eq!(core.registrations, registrations_before);
+        assert_eq!(core.source_snapshot(source), Ok(before));
+    }
+
+    #[test]
+    fn observe_terminal_snapshot_rejects_nonterminal_and_level_drift() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        let before = core.source_snapshot(source).unwrap();
+        assert!(matches!(
+            core.preflight_wait_event_batch::<1>(&[WaitEvent::ObserveTerminalSnapshot {
+                source,
+                readiness: 1,
+            }]),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert_eq!(core.source_snapshot(source), Ok(before));
+
+        core.publish_terminal_readiness(source, 7).unwrap();
+        let before = core.source_snapshot(source).unwrap();
+        assert!(matches!(
+            core.preflight_wait_event_batch::<1>(&[WaitEvent::ObserveTerminalSnapshot {
+                source,
+                readiness: 8,
+            }]),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert_eq!(core.source_snapshot(source), Ok(before));
+    }
+
+    #[test]
+    fn observe_terminal_snapshot_rejects_active_registration_without_mutation() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        let waiting = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[spec(source, 0, 0x71)],
+                Deadline::new(50, 3),
+                Deadline::new(10, 3),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            core.commit_wait(waiting, Deadline::new(11, 3)).unwrap(),
+            WaitCommit::Waiting
+        );
+        core.sources[source.slot as usize] = SourceSlot::Live {
+            generation: source.generation,
+            readiness: 7,
+            sequence: u64::MAX,
+        };
+        let before = core.source_snapshot(source).unwrap();
+        assert!(matches!(
+            core.preflight_wait_event_batch::<1>(&[WaitEvent::ObserveTerminalSnapshot {
+                source,
+                readiness: 7,
+            }]),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert_eq!(core.source_snapshot(source), Ok(before));
+        assert_eq!(core.registration_count(), 1);
+    }
+
+    #[test]
+    fn wait_event_rejects_registration_with_mismatched_spec_source() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        let other = core.create_source().unwrap();
+        let waiting = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[spec(source, 0, 0x74)],
+                Deadline::new(50, 3),
+                Deadline::new(10, 3),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            core.commit_wait(waiting, Deadline::new(11, 3)).unwrap(),
+            WaitCommit::Waiting
+        );
+        core.registrations[0].source = other;
+        let source_before = core.source_snapshot(source).unwrap();
+        let other_before = core.source_snapshot(other).unwrap();
+        assert!(matches!(
+            core.preflight_wait_event_batch::<1>(&[WaitEvent::PublishReadiness {
+                source,
+                readiness: 1,
+                terminal: true,
+            }]),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert_eq!(core.source_snapshot(source), Ok(source_before));
+        assert_eq!(core.source_snapshot(other), Ok(other_before));
+        assert_eq!(core.registration_count(), 1);
+    }
+
+    #[test]
+    fn terminal_readiness_idempotent_retry_rejects_active_registration() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        let waiting = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[spec(source, 0, 0x75)],
+                Deadline::new(50, 3),
+                Deadline::new(10, 3),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            core.commit_wait(waiting, Deadline::new(11, 3)).unwrap(),
+            WaitCommit::Waiting
+        );
+        core.sources[source.slot as usize] = SourceSlot::Live {
+            generation: source.generation,
+            readiness: 1,
+            sequence: u64::MAX,
+        };
+        let before = core.source_snapshot(source).unwrap();
+        assert!(matches!(
+            core.preflight_wait_event_batch::<1>(&[WaitEvent::PublishReadiness {
+                source,
+                readiness: 1,
+                terminal: true,
+            }]),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert_eq!(core.source_snapshot(source), Ok(before));
+        assert_eq!(core.registration_count(), 1);
+    }
+
+    #[test]
+    fn prepared_freeze_event_fresh_and_replay_use_exact_mechanical_commit() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        let waiting = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[spec(source, 0, 0x72)],
+                Deadline::new(50, 3),
+                Deadline::new(10, 3),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            core.commit_wait(waiting, Deadline::new(11, 3)).unwrap(),
+            WaitCommit::Waiting
+        );
+        let fresh = core
+            .preflight_freeze_threads_exact::<4>(&[thread(0, 1)])
+            .unwrap();
+        let preview = core
+            .preflight_wait_event_batch_after_prepared_freeze::<1, 4>(
+                &[WaitEvent::PublishReadiness {
+                    source,
+                    readiness: 1,
+                    terminal: true,
+                }],
+                &fresh,
+            )
+            .unwrap();
+        assert_eq!(
+            core.revalidate_wait_event_batch_after_prepared_freeze(&preview, &fresh),
+            Ok(())
+        );
+        core.commit_prepared_freeze_batch(fresh);
+        assert!(core.commit_wait_event_batch(preview).as_slice().is_empty());
+        assert_eq!(
+            core.take_result(waiting).unwrap().status,
+            KernelStatus::ProcessExiting
+        );
+
+        let replay = core
+            .observe_frozen_threads_exact::<4>(&[thread(0, 1)])
+            .unwrap();
+        let replay_preview = core
+            .preflight_wait_event_batch_after_prepared_freeze::<1, 4>(
+                &[WaitEvent::ObserveTerminalSnapshot {
+                    source,
+                    readiness: 1,
+                }],
+                &replay,
+            )
+            .unwrap();
+        assert!(core
+            .commit_wait_event_batch(replay_preview)
+            .as_slice()
+            .is_empty());
+        assert_eq!(core.take_result(waiting), Err(KernelStatus::StaleHandle));
+    }
+
+    #[test]
+    fn prepared_freeze_event_requires_freeze_commit_before_source_mutation() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        let waiting = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[spec(source, 0, 0x73)],
+                Deadline::new(50, 3),
+                Deadline::new(10, 3),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            core.commit_wait(waiting, Deadline::new(11, 3)).unwrap(),
+            WaitCommit::Waiting
+        );
+        let fresh = core
+            .preflight_freeze_threads_exact::<4>(&[thread(0, 1)])
+            .unwrap();
+        let preview = core
+            .preflight_wait_event_batch_after_prepared_freeze::<1, 4>(
+                &[WaitEvent::PublishReadiness {
+                    source,
+                    readiness: 1,
+                    terminal: true,
+                }],
+                &fresh,
+            )
+            .unwrap();
+        let before = core.source_snapshot(source).unwrap();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            core.commit_wait_event_batch(preview);
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(core.source_snapshot(source), Ok(before));
+        assert_eq!(core.registration_count(), 1);
+    }
+
+    #[test]
+    fn prepared_freeze_event_rejects_same_slot_different_thread_generation() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        let freeze = core
+            .preflight_freeze_threads_exact::<4>(&[thread(0, 1)])
+            .unwrap();
+        let preview = core
+            .preflight_wait_event_batch_after_prepared_freeze::<1, 4>(
+                &[WaitEvent::PublishReadiness {
+                    source,
+                    readiness: 1,
+                    terminal: true,
+                }],
+                &freeze,
+            )
+            .unwrap();
+        core.commit_prepared_freeze_batch(freeze);
+        core.waits[0].owner = thread(0, 2);
+        let before = core.source_snapshot(source).unwrap();
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            core.commit_wait_event_batch(preview);
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(core.source_snapshot(source), Ok(before));
+        assert_eq!(core.waits[0].owner, thread(0, 2));
     }
 
     #[test]
@@ -1947,6 +4132,78 @@ mod tests {
     }
 
     #[test]
+    fn destroyed_source_observation_rejects_live_and_malformed_but_survives_slot_reuse() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        let source_before = core.source_snapshot(source).unwrap();
+
+        assert_eq!(
+            core.preflight_observe_source_destroyed(source),
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(core.source_snapshot(source), Ok(source_before));
+        assert_eq!(
+            core.preflight_observe_source_destroyed(WaitSourceId {
+                slot: source.slot,
+                generation: 0,
+            }),
+            Err(KernelStatus::InvalidHandle)
+        );
+        assert_eq!(
+            core.preflight_observe_source_destroyed(WaitSourceId {
+                slot: u32::MAX,
+                generation: source.generation,
+            }),
+            Err(KernelStatus::InvalidHandle)
+        );
+
+        assert!(core.destroy_source(source).unwrap().as_slice().is_empty());
+        assert_eq!(core.preflight_observe_source_destroyed(source), Ok(()));
+
+        let replacement = core.create_source().unwrap();
+        assert_eq!(replacement.slot, source.slot);
+        assert_eq!(replacement.generation, source.generation + 1);
+        let replacement_before = core.source_snapshot(replacement).unwrap();
+        assert_eq!(core.preflight_observe_source_destroyed(source), Ok(()));
+        assert_eq!(core.source_snapshot(replacement), Ok(replacement_before));
+        assert_eq!(
+            core.preflight_observe_source_destroyed(replacement),
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(core.source_snapshot(replacement), Ok(replacement_before));
+    }
+
+    #[test]
+    fn unpublished_source_destroy_preflight_rejects_an_active_registration_without_mutation() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        let snapshot_before = core.source_snapshot(source).unwrap();
+        let wait = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[spec(source, 0, 77)],
+                Deadline::new(100, 5),
+                Deadline::new(1, 5),
+            )
+            .unwrap(),
+        );
+
+        assert_eq!(core.registration_count(), 1);
+        assert_eq!(
+            core.preflight_destroy_unregistered_source(source),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(core.source_snapshot(source), Ok(snapshot_before));
+        assert_eq!(core.registration_count(), 1);
+
+        assert_eq!(core.cancel_wait(wait, CancelCause::Cancelled), Ok(false));
+        assert_eq!(core.registration_count(), 0);
+        core.preflight_destroy_unregistered_source(source).unwrap();
+        assert!(core.destroy_source(source).unwrap().as_slice().is_empty());
+        assert_eq!(core.source_snapshot(source), Err(KernelStatus::StaleHandle));
+    }
+
+    #[test]
     fn deadline_epoch_is_part_of_wait_authority() {
         let mut core = core();
         assert_eq!(
@@ -1963,6 +4220,282 @@ mod tests {
             Ok(WaitStart::Immediate(WaitResult::error(
                 KernelStatus::DeadlineExceeded
             )))
+        );
+    }
+
+    #[test]
+    fn terminal_result_preflight_then_commit_consumes_exact_entry() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        let wait = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[spec(source, 0, 0x55)],
+                Deadline::new(100, 9),
+                Deadline::new(1, 9),
+            )
+            .unwrap(),
+        );
+        core.commit_wait(wait, Deadline::new(2, 9)).unwrap();
+        let wakes = core.publish_readiness(source, 1).unwrap();
+        assert_eq!(wakes.as_slice(), &[wait]);
+        let prepared = core.preflight_take_result(wait).unwrap();
+        assert_eq!(core.registration_count(), 0);
+        let result = core.commit_take_result(prepared);
+        assert_eq!(result.user_key, 0x55);
+        assert!(matches!(
+            core.preflight_take_result(wait),
+            Err(KernelStatus::StaleHandle)
+        ));
+    }
+
+    #[test]
+    fn terminal_result_preflight_rejects_pending_and_idle_without_mutation() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        let wait = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[spec(source, 0, 1)],
+                Deadline::new(100, 9),
+                Deadline::new(1, 9),
+            )
+            .unwrap(),
+        );
+        assert!(matches!(
+            core.preflight_take_result(wait),
+            Err(KernelStatus::WouldBlock)
+        ));
+        core.commit_wait(wait, Deadline::new(2, 9)).unwrap();
+        assert!(matches!(
+            core.preflight_take_result(wait),
+            Err(KernelStatus::WouldBlock)
+        ));
+        core.cancel_wait(wait, CancelCause::Cancelled).unwrap();
+        let _ = core.take_result(wait).unwrap();
+        assert!(matches!(
+            core.preflight_take_result(wait),
+            Err(KernelStatus::StaleHandle)
+        ));
+    }
+
+    #[test]
+    fn exact_d90_wait_batch_freezes_pending_and_preserves_idle() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        let waiting = prepared(
+            core.prepare_wait(
+                thread(1, 2),
+                &[spec(source, 0, 0x90)],
+                Deadline::new(100, 9),
+                Deadline::new(1, 9),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            core.commit_wait(waiting, Deadline::new(2, 9)),
+            Ok(WaitCommit::Waiting)
+        );
+        let batch = core
+            .preflight_freeze_threads_exact::<4>(&[thread(0, 1), thread(1, 2)])
+            .unwrap();
+        assert_eq!(core.revalidate_prepared_freeze_batch(&batch), Ok(()));
+        core.commit_prepared_freeze_batch(batch);
+        assert_eq!(core.registration_count(), 0);
+        assert_eq!(
+            core.preflight_take_result(waiting).unwrap().result.status,
+            KernelStatus::ProcessExiting
+        );
+        assert_eq!(core.preflight_unbind_thread(thread(0, 1)), Ok(()));
+    }
+
+    #[test]
+    fn exact_d90_wait_batch_rejects_duplicate_stale_and_pending_replay_without_mutation() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        let wait = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[spec(source, 0, 0x91)],
+                Deadline::new(100, 9),
+                Deadline::new(1, 9),
+            )
+            .unwrap(),
+        );
+        assert!(matches!(
+            core.preflight_freeze_threads_exact::<4>(&[thread(0, 1), thread(0, 1)]),
+            Err(KernelStatus::InvalidDescriptor)
+        ));
+        assert!(matches!(
+            core.preflight_freeze_threads_exact::<4>(&[thread(0, 2)]),
+            Err(KernelStatus::StaleHandle)
+        ));
+        assert!(matches!(
+            core.observe_frozen_threads_exact::<4>(&[thread(0, 1)]),
+            Err(KernelStatus::WouldBlock)
+        ));
+        assert_eq!(core.registration_count(), 1);
+        assert!(matches!(
+            core.preflight_take_result(wait),
+            Err(KernelStatus::WouldBlock)
+        ));
+    }
+
+    #[test]
+    fn exact_d90_wait_batch_revalidation_detects_terminal_drift_before_commit() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        let wait = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[spec(source, 0, 0x92)],
+                Deadline::new(100, 9),
+                Deadline::new(1, 9),
+            )
+            .unwrap(),
+        );
+        let batch = core
+            .preflight_freeze_threads_exact::<4>(&[thread(0, 1)])
+            .unwrap();
+        core.cancel_wait(wait, CancelCause::Cancelled).unwrap();
+        assert_eq!(
+            core.revalidate_prepared_freeze_batch(&batch),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            core.preflight_take_result(wait).unwrap().result.status,
+            KernelStatus::Cancelled
+        );
+    }
+
+    fn two_spec_freeze_fixture() -> (
+        Core,
+        WaitId,
+        WaitSourceId,
+        WaitSourceId,
+        PreparedWaitFreezeBatch<4>,
+    ) {
+        let mut core = core();
+        let first = core.create_source().unwrap();
+        let second = core.create_source().unwrap();
+        let wait = prepared(
+            core.prepare_wait(
+                thread(0, 1),
+                &[spec(first, 0, 0xa1), spec(second, 0, 0xa2)],
+                Deadline::new(100, 9),
+                Deadline::new(1, 9),
+            )
+            .unwrap(),
+        );
+        let freeze = core
+            .preflight_freeze_threads_exact::<4>(&[thread(0, 1)])
+            .unwrap();
+        (core, wait, first, second, freeze)
+    }
+
+    fn assert_freeze_revalidation_rejects_without_mutation(
+        core: &Core,
+        freeze: &PreparedWaitFreezeBatch<4>,
+    ) {
+        let sources_before = core.sources;
+        let waits_before = core.waits;
+        let registrations_before = core.registrations;
+        assert_eq!(
+            core.revalidate_prepared_freeze_batch(freeze),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(core.sources, sources_before);
+        assert_eq!(core.waits, waits_before);
+        assert_eq!(core.registrations, registrations_before);
+    }
+
+    #[test]
+    fn exact_d90_wait_batch_binds_canonical_registration_shape_not_only_count() {
+        let (mut reordered, _, _, _, reordered_freeze) = two_spec_freeze_fixture();
+        reordered.registrations.swap(0, 1);
+        assert_eq!(
+            reordered.revalidate_prepared_freeze_batch(&reordered_freeze),
+            Ok(())
+        );
+
+        let (mut missing, _, _, _, missing_freeze) = two_spec_freeze_fixture();
+        missing.registrations[1] = Registration::vacant();
+        assert_freeze_revalidation_rejects_without_mutation(&missing, &missing_freeze);
+
+        let (mut extra, _, _, _, extra_freeze) = two_spec_freeze_fixture();
+        extra.registrations[2] = extra.registrations[0];
+        assert_freeze_revalidation_rejects_without_mutation(&extra, &extra_freeze);
+
+        let (mut duplicate, _, _, _, duplicate_freeze) = two_spec_freeze_fixture();
+        duplicate.registrations[1] = duplicate.registrations[0];
+        assert_freeze_revalidation_rejects_without_mutation(&duplicate, &duplicate_freeze);
+
+        let (mut wrong_source, _, _, second, wrong_source_freeze) = two_spec_freeze_fixture();
+        wrong_source.registrations[0].source = second;
+        assert!(matches!(
+            wrong_source.preflight_freeze_threads_exact::<4>(&[thread(0, 1)]),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert_freeze_revalidation_rejects_without_mutation(&wrong_source, &wrong_source_freeze);
+
+        let (mut permuted, _, _, _, permuted_freeze) = two_spec_freeze_fixture();
+        permuted.registrations[0].spec_index = 1;
+        permuted.registrations[1].spec_index = 0;
+        assert_freeze_revalidation_rejects_without_mutation(&permuted, &permuted_freeze);
+    }
+
+    #[test]
+    fn exact_d90_wait_batch_commit_asserts_full_shape_before_first_detach() {
+        let (mut core, _, _, second, freeze) = two_spec_freeze_fixture();
+        core.registrations[0].source = second;
+        let sources_before = core.sources;
+        let waits_before = core.waits;
+        let registrations_before = core.registrations;
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            core.commit_prepared_freeze_batch(freeze);
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(core.sources, sources_before);
+        assert_eq!(core.waits, waits_before);
+        assert_eq!(core.registrations, registrations_before);
+    }
+
+    #[test]
+    fn strict_event_revalidation_rejects_equal_count_registration_drift_without_mutation() {
+        let (mut core, _, first, second, freeze) = two_spec_freeze_fixture();
+        let event = core
+            .preflight_wait_event_batch_after_prepared_freeze::<1, 4>(
+                &[WaitEvent::PublishReadiness {
+                    source: first,
+                    readiness: 1,
+                    terminal: true,
+                }],
+                &freeze,
+            )
+            .unwrap();
+        core.registrations[0].source = second;
+        let sources_before = core.sources;
+        let waits_before = core.waits;
+        let registrations_before = core.registrations;
+
+        assert_eq!(
+            core.revalidate_wait_event_batch_after_prepared_freeze(&event, &freeze),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(core.sources, sources_before);
+        assert_eq!(core.waits, waits_before);
+        assert_eq!(core.registrations, registrations_before);
+    }
+
+    #[test]
+    fn production_freeze_token_stays_within_six_kibibytes() {
+        let size = core::mem::size_of::<
+            PreparedWaitFreezeBatch<{ crate::production_runtime::PRODUCTION_THREAD_SLOTS }>,
+        >();
+        assert!(
+            size <= 6 * 1024,
+            "production freeze token grew to {size} bytes"
         );
     }
 }

@@ -14,9 +14,11 @@ use shared::boot_slot::{
     BOOT_SLOT_BUNDLE_OFFSET, BOOT_SLOT_HEADER_BLOCK_BYTES, BOOT_SLOT_HEADER_BYTES, BOOT_SLOT_MAGIC,
     BOOT_SLOT_SIGNATURE_ALGORITHM_ED25519, BOOT_SLOT_VERSION,
 };
+use shared::build_provenance::provenance_signing_key_id;
 use shared::machine_generation::{MachineBootRange, MachineGenerationManifest};
 
-use crate::atomic_file::AtomicNewFile;
+use crate::atomic_file::{AtomicNewFile, AtomicPublishError};
+use crate::c3_generation::C3BootBundleAssembly;
 
 const INITIAL_RECORD_GENERATION: u64 = 1;
 const INITIAL_PHYSICAL_SLOT_GENERATION: u64 = 1;
@@ -25,13 +27,19 @@ const INITIAL_PHYSICAL_SLOT_GENERATION: u64 = 1;
 pub enum RawImageBuildError {
     Io(io::Error),
     InvalidManifest,
+    MachinePolicyMismatch,
     InvalidBundle,
     BundleTooLarge,
     InvalidSigningKey,
+    SigningRoleCollision,
     SigningKeyNotTrusted,
     ImageTooSmall,
     ImageSizeMisaligned,
     OutputAlreadyExists,
+    PublishIndeterminate {
+        publish_error: io::Error,
+        rollback_error: io::Error,
+    },
     AddressOverflow,
 }
 
@@ -40,11 +48,17 @@ impl fmt::Display for RawImageBuildError {
         match self {
             Self::Io(error) => write!(formatter, "I/O failed: {error}"),
             Self::InvalidManifest => formatter.write_str("machine manifest validation failed"),
+            Self::MachinePolicyMismatch => {
+                formatter.write_str("assembled bundle belongs to another machine policy")
+            }
             Self::InvalidBundle => formatter.write_str("boot bundle is not canonical"),
             Self::BundleTooLarge => formatter.write_str("boot bundle exceeds the protected slot"),
             Self::InvalidSigningKey => {
                 formatter.write_str("external Ed25519 PKCS#8 DER is invalid")
             }
+            Self::SigningRoleCollision => formatter.write_str(
+                "boot signing key is also used by a C3 root build-provenance attestation",
+            ),
             Self::SigningKeyNotTrusted => {
                 formatter.write_str("external signing key is absent from the manifest roster")
             }
@@ -57,6 +71,13 @@ impl fmt::Display for RawImageBuildError {
             Self::OutputAlreadyExists => {
                 formatter.write_str("output already exists; builder never overwrites artifacts")
             }
+            Self::PublishIndeterminate {
+                publish_error,
+                rollback_error,
+            } => write!(
+                formatter,
+                "raw-image publication state is indeterminate (publish: {publish_error}; rollback: {rollback_error})"
+            ),
             Self::AddressOverflow => {
                 formatter.write_str("raw image address calculation overflowed")
             }
@@ -72,26 +93,57 @@ impl From<io::Error> for RawImageBuildError {
     }
 }
 
-pub struct RawImageBuildSpec<'a> {
-    pub manifest: MachineGenerationManifest<'a>,
-    pub bundle_path: &'a Path,
-    pub signing_key_path: &'a Path,
-    pub output_path: &'a Path,
-    pub image_bytes: u64,
+/// Sign one already verified exact-six C3 assembly and publish a new raw image atomically.
+///
+/// The opaque assembly is the only accepted bundle input. This function rebinds it to the unique
+/// no-argument machine manifest before reading the boot signing key or creating a temporary file.
+pub fn write_exact_six_c3_raw_image(
+    assembly: &C3BootBundleAssembly,
+    boot_signing_key_path: &Path,
+    output_path: &Path,
+    image_bytes: u64,
+) -> Result<(), RawImageBuildError> {
+    let manifest = crate::qemu_virt_m1_c3::manifest();
+    if assembly.machine_policy_digest() != manifest.policy_digest() {
+        return Err(RawImageBuildError::MachinePolicyMismatch);
+    }
+    write_validated_bundle(
+        Some(assembly),
+        manifest,
+        assembly.bytes(),
+        assembly.generation_sequence(),
+        assembly.bundle_digest(),
+        boot_signing_key_path,
+        output_path,
+        image_bytes,
+    )
 }
 
-/// Build a new image atomically without ever overwriting an existing output path.
-pub fn build_raw_image(spec: RawImageBuildSpec<'_>) -> Result<(), RawImageBuildError> {
-    spec.manifest
+#[allow(clippy::too_many_arguments)]
+fn write_validated_bundle(
+    exact_assembly: Option<&C3BootBundleAssembly>,
+    manifest: MachineGenerationManifest<'_, '_>,
+    bundle: &[u8],
+    generation_sequence: u64,
+    expected_bundle_digest: [u8; 32],
+    boot_signing_key_path: &Path,
+    output_path: &Path,
+    image_bytes: u64,
+) -> Result<(), RawImageBuildError> {
+    manifest
         .validate()
         .map_err(|_| RawImageBuildError::InvalidManifest)?;
-    validate_image_geometry(spec.manifest, spec.image_bytes)?;
-
-    let bundle = fs::read(spec.bundle_path)?;
+    validate_image_geometry(manifest, image_bytes)?;
+    if boot_bundle_digest(bundle) != expected_bundle_digest {
+        return Err(RawImageBuildError::InvalidBundle);
+    }
     let bundle_view =
-        BootBundleView::parse(&bundle).map_err(|_| RawImageBuildError::InvalidBundle)?;
-    let slot_bytes = spec.manifest.slots()[0]
-        .bytes(spec.manifest.logical_block_bytes())
+        BootBundleView::parse(bundle).map_err(|_| RawImageBuildError::InvalidBundle)?;
+    if bundle_view.header().generation_sequence != generation_sequence {
+        return Err(RawImageBuildError::InvalidBundle);
+    }
+    let slot_bytes = manifest.slots()[0]
+        .bytes(manifest.logical_block_bytes())
         .ok_or(RawImageBuildError::AddressOverflow)?;
     let bundle_bytes =
         u64::try_from(bundle.len()).map_err(|_| RawImageBuildError::BundleTooLarge)?;
@@ -102,36 +154,37 @@ pub fn build_raw_image(spec: RawImageBuildSpec<'_>) -> Result<(), RawImageBuildE
         return Err(RawImageBuildError::BundleTooLarge);
     }
 
-    let signing_der = fs::read(spec.signing_key_path)?;
+    let signing_der = fs::read(boot_signing_key_path)?;
     let signing = SigningKey::from_pkcs8_der(&signing_der)
         .map_err(|_| RawImageBuildError::InvalidSigningKey)?;
     let public_key = signing.verifying_key().to_bytes();
-    let trusted_key = spec
-        .manifest
+    if exact_assembly.is_some_and(|assembly| {
+        assembly.collides_with_provenance_signing_key(provenance_signing_key_id(public_key))
+    }) {
+        return Err(RawImageBuildError::SigningRoleCollision);
+    }
+    let trusted_key = manifest
         .trusted_keys()
         .iter()
         .find(|key| key.public_key() == public_key)
         .copied()
         .ok_or(RawImageBuildError::SigningKeyNotTrusted)?;
 
-    let bundle_digest = boot_bundle_digest(&bundle);
+    let bundle_digest = expected_bundle_digest;
     let header = encode_signed_slot_header(
         slot_bytes,
         INITIAL_PHYSICAL_SLOT_GENERATION,
         bundle_view.header().generation_sequence,
         trusted_key.key_id(),
         bundle_digest,
-        &bundle,
+        bundle,
         &signing,
     )?;
-    let roster = TrustedBootRoster::new(
-        spec.manifest.machine_policy_epoch(),
-        spec.manifest.trusted_keys(),
-    )
-    .map_err(|_| RawImageBuildError::InvalidManifest)?;
+    let roster = TrustedBootRoster::new(manifest.machine_policy_epoch(), manifest.trusted_keys())
+        .map_err(|_| RawImageBuildError::InvalidManifest)?;
     let authenticated = authenticate_boot_slot_header(&header, slot_bytes, roster)
         .map_err(|_| RawImageBuildError::InvalidSigningKey)?;
-    verify_boot_slot_payload(authenticated, &bundle)
+    verify_boot_slot_payload(authenticated, bundle)
         .map_err(|_| RawImageBuildError::InvalidBundle)?;
 
     let identity = BootSlotIdentity::new(
@@ -144,8 +197,8 @@ pub fn build_raw_image(spec: RawImageBuildSpec<'_>) -> Result<(), RawImageBuildE
     .ok_or(RawImageBuildError::InvalidBundle)?;
     let control = BootControlState {
         record_generation: INITIAL_RECORD_GENERATION,
-        machine_policy_epoch: spec.manifest.machine_policy_epoch(),
-        machine_policy_digest: spec.manifest.policy_digest(),
+        machine_policy_epoch: manifest.machine_policy_epoch(),
+        machine_policy_digest: manifest.policy_digest(),
         last_boot_attempt: 0,
         candidate_attempts_started: 0,
         last_good: Some(identity),
@@ -156,30 +209,27 @@ pub fn build_raw_image(spec: RawImageBuildSpec<'_>) -> Result<(), RawImageBuildE
     .map_err(|_| RawImageBuildError::InvalidManifest)?;
 
     let mut output =
-        AtomicNewFile::create(spec.output_path, spec.image_bytes).map_err(map_atomic_file_error)?;
+        AtomicNewFile::create(output_path, image_bytes).map_err(map_atomic_file_error)?;
     write_range(
         output.file_mut(),
-        spec.manifest.control_pages()[0],
-        spec.manifest.logical_block_bytes(),
+        manifest.control_pages()[0],
+        manifest.logical_block_bytes(),
         &control,
     )?;
     write_range(
         output.file_mut(),
-        spec.manifest.slots()[0],
-        spec.manifest.logical_block_bytes(),
+        manifest.slots()[0],
+        manifest.logical_block_bytes(),
         &header,
     )?;
     write_at(
         output.file_mut(),
-        range_byte_offset(
-            spec.manifest.slots()[0],
-            spec.manifest.logical_block_bytes(),
-        )?
-        .checked_add(BOOT_SLOT_BUNDLE_OFFSET)
-        .ok_or(RawImageBuildError::AddressOverflow)?,
-        &bundle,
+        range_byte_offset(manifest.slots()[0], manifest.logical_block_bytes())?
+            .checked_add(BOOT_SLOT_BUNDLE_OFFSET)
+            .ok_or(RawImageBuildError::AddressOverflow)?,
+        bundle,
     )?;
-    output.publish().map_err(map_atomic_file_error)
+    output.publish().map_err(map_publish_error)
 }
 
 fn map_atomic_file_error(error: io::Error) -> RawImageBuildError {
@@ -190,8 +240,22 @@ fn map_atomic_file_error(error: io::Error) -> RawImageBuildError {
     }
 }
 
+fn map_publish_error(error: AtomicPublishError) -> RawImageBuildError {
+    match error {
+        AtomicPublishError::Io(error) => map_atomic_file_error(error),
+        AtomicPublishError::OutputAlreadyExists => RawImageBuildError::OutputAlreadyExists,
+        AtomicPublishError::PublishIndeterminate {
+            publish_error,
+            rollback_error,
+        } => RawImageBuildError::PublishIndeterminate {
+            publish_error,
+            rollback_error,
+        },
+    }
+}
+
 fn validate_image_geometry(
-    manifest: MachineGenerationManifest<'_>,
+    manifest: MachineGenerationManifest<'_, '_>,
     image_bytes: u64,
 ) -> Result<(), RawImageBuildError> {
     if image_bytes == 0 || image_bytes % u64::from(manifest.logical_block_bytes()) != 0 {
@@ -335,13 +399,11 @@ mod tests {
     }
 
     #[test]
-    fn complete_image_round_trips_and_refuses_overwrite() {
+    fn fixture_raw_layout_round_trips_and_refuses_overwrite() {
         let directory = TestDirectory::new();
-        let bundle_path = directory.path.join("generation.bundle");
         let key_path = directory.path.join("signing-key.der");
         let output_path = directory.path.join("machine.raw");
         let bundle = canonical_bundle_fixture();
-        fs::write(&bundle_path, &bundle).unwrap();
 
         let seed = [0x73; 32];
         let signing = SigningKey::from_bytes(&seed);
@@ -360,18 +422,22 @@ mod tests {
             canonical.kernel_device_aperture(),
             canonical.candidate_attempt_ceiling(),
             &trusted_keys,
+            canonical.boot_service_set_policy(),
         )
         .unwrap();
         manifest.validate().unwrap();
         let image_bytes = 64 * 1024 * 1024;
-        let spec = RawImageBuildSpec {
+        write_validated_bundle(
+            None,
             manifest,
-            bundle_path: &bundle_path,
-            signing_key_path: &key_path,
-            output_path: &output_path,
+            &bundle,
+            9,
+            boot_bundle_digest(&bundle),
+            &key_path,
+            &output_path,
             image_bytes,
-        };
-        build_raw_image(spec).unwrap();
+        )
+        .unwrap();
         assert_eq!(fs::metadata(&output_path).unwrap().len(), image_bytes);
 
         let mut image = File::open(&output_path).unwrap();
@@ -414,14 +480,87 @@ mod tests {
         assert!(inactive_slot.iter().all(|byte| *byte == 0));
 
         assert!(matches!(
-            build_raw_image(RawImageBuildSpec {
+            write_validated_bundle(
+                None,
                 manifest,
-                bundle_path: &bundle_path,
-                signing_key_path: &key_path,
-                output_path: &output_path,
+                &bundle,
+                9,
+                boot_bundle_digest(&bundle),
+                &key_path,
+                &output_path,
                 image_bytes,
-            }),
+            ),
             Err(RawImageBuildError::OutputAlreadyExists)
+        ));
+    }
+
+    #[test]
+    fn fixture_preflight_and_key_failures_create_no_raw_file() {
+        let directory = TestDirectory::new();
+        let missing_key = directory.path.join("missing-key.der");
+        let untrusted_key = directory.path.join("untrusted-key.der");
+        let output_path = directory.path.join("machine.raw");
+        let bundle = canonical_bundle_fixture();
+        let digest = boot_bundle_digest(&bundle);
+        let manifest = crate::qemu_virt_m1_c3::manifest();
+
+        assert!(matches!(
+            write_validated_bundle(
+                None,
+                manifest,
+                &bundle,
+                9,
+                digest,
+                &missing_key,
+                &output_path,
+                64 * 1024 * 1024 + 1,
+            ),
+            Err(RawImageBuildError::ImageSizeMisaligned)
+        ));
+        assert!(!output_path.exists());
+
+        assert!(matches!(
+            write_validated_bundle(
+                None,
+                manifest,
+                &bundle,
+                9,
+                [0; 32],
+                &missing_key,
+                &output_path,
+                64 * 1024 * 1024,
+            ),
+            Err(RawImageBuildError::InvalidBundle)
+        ));
+        assert!(!output_path.exists());
+
+        fs::write(&untrusted_key, pkcs8_der([0x73; 32])).unwrap();
+        assert!(matches!(
+            write_validated_bundle(
+                None,
+                manifest,
+                &bundle,
+                9,
+                digest,
+                &untrusted_key,
+                &output_path,
+                64 * 1024 * 1024,
+            ),
+            Err(RawImageBuildError::SigningKeyNotTrusted)
+        ));
+        assert!(!output_path.exists());
+        assert!(!temporary_path(&output_path).exists());
+    }
+
+    #[test]
+    fn publish_indeterminate_is_not_reported_as_existing_output() {
+        let error = map_publish_error(AtomicPublishError::PublishIndeterminate {
+            publish_error: io::Error::from(io::ErrorKind::Other),
+            rollback_error: io::Error::from(io::ErrorKind::PermissionDenied),
+        });
+        assert!(matches!(
+            error,
+            RawImageBuildError::PublishIndeterminate { .. }
         ));
     }
 
@@ -496,6 +635,12 @@ mod tests {
         file.seek(SeekFrom::Start(offset)).unwrap();
         file.read_exact(&mut bytes).unwrap();
         bytes
+    }
+
+    fn temporary_path(output: &Path) -> PathBuf {
+        let mut temporary = output.as_os_str().to_os_string();
+        temporary.push(format!(".{}.tmp", std::process::id()));
+        PathBuf::from(temporary)
     }
 
     struct TestDirectory {

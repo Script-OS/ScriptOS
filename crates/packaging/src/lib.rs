@@ -6,8 +6,11 @@
 mod atomic_file;
 pub mod boot_bundle;
 pub mod boot_root;
+pub mod c3_generation;
+pub mod c3_profile;
 pub mod c3_system_boot;
 mod elf_page_template;
+pub mod entropy_root;
 pub mod kernel_bootstrap;
 pub mod kernel_elf;
 #[path = "../../../machines/qemu-virt-m1-c3.rs"]
@@ -24,7 +27,7 @@ mod tests {
     use super::qemu_virt_m1_c3;
 
     #[test]
-    fn c3_machine_generation_is_canonical_and_self_consistent() {
+    fn machine_generation_manifest_binds_checked_service_profile() {
         let manifest = qemu_virt_m1_c3::manifest();
         assert_eq!(
             canonical_platform_resource_digest(manifest.boot_resource()),

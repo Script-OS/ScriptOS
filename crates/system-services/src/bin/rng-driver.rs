@@ -53,10 +53,11 @@ use shared::{
     system_boot::{
         rng_driver_boot_clock_handle, rng_driver_device_handle, rng_driver_failure_digest,
         rng_driver_memory_endpoint_handle, rng_driver_process_self_handle,
-        rng_driver_ready_contract_digest, rng_driver_source_endpoint_handle, C3_ROOT_ROLE_IDS,
-        RNG_DRIVER_DMA_PAGE_COUNT, RNG_DRIVER_DMA_PROFILE_KEY, RNG_DRIVER_ENTRY_CONTRACT_ID,
-        RNG_DRIVER_FORBIDDEN_FEATURES, RNG_DRIVER_QUEUE_SIZE, RNG_DRIVER_RECEIVE_WINDOW_TICKS,
-        RNG_DRIVER_REQUEST_WINDOW_TICKS, RNG_DRIVER_REQUIRED_FEATURES,
+        rng_driver_ready_contract_digest, rng_driver_source_endpoint_handle, C3_ENTROPY_ROOT_INDEX,
+        C3_ROOT_ROLE_IDS, RNG_DRIVER_DMA_PAGE_COUNT, RNG_DRIVER_DMA_PROFILE_KEY,
+        RNG_DRIVER_ENTRY_CONTRACT_ID, RNG_DRIVER_FORBIDDEN_FEATURES, RNG_DRIVER_QUEUE_SIZE,
+        RNG_DRIVER_RECEIVE_WINDOW_TICKS, RNG_DRIVER_REQUEST_WINDOW_TICKS,
+        RNG_DRIVER_REQUIRED_FEATURES,
     },
 };
 #[cfg(target_os = "scriptos")]
@@ -87,7 +88,7 @@ const SAMPLE_OFFSET: usize = PAGE_BYTES as usize;
 #[cfg(target_os = "scriptos")]
 const VIRTQ_DESC_F_WRITE: u16 = 2;
 #[cfg(target_os = "scriptos")]
-const ENTROPY_ROOT_ROLE: u64 = C3_ROOT_ROLE_IDS[5];
+const ENTROPY_ROOT_ROLE: u64 = C3_ROOT_ROLE_IDS[C3_ENTROPY_ROOT_INDEX as usize];
 
 #[cfg(target_os = "scriptos")]
 #[repr(C, align(4096))]

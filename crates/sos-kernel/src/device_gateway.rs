@@ -8,14 +8,16 @@ use crate::boot_generation_ledger::DeviceGatewayOperationAuthority;
 use crate::capability::{
     map_grant_use_error, HandleTable, ObjectAccess, ObjectRef, BUFFER_BIND_DMA, BUFFER_READ,
 };
+#[cfg(test)]
+use crate::device::DeviceInterruptDelivery;
 use crate::device::{
     DeviceActivationOutcome, DeviceActivationPermitArena, DeviceActivationPermitId,
     DeviceAttachmentCommitReceipt, DeviceAttachmentDetachReceipt, DeviceAttachmentId,
-    DeviceAuthority, DeviceDmaRequest, DeviceInterruptDelivery, DeviceLeaseReceipt,
-    DeviceMappingId, DeviceMmioMappingState, DeviceMmioRequest, DeviceReleasedReceipt,
-    DeviceRevokeRequest, DmaBackingPinReceipt, DmaBackingUnpinReceipt, DmaBackingUnpinRequest,
-    DmaDeviceQuiesceReceipt, DmaPinAuthority, MmDmaPinPlan, PreparedDmaPinTransaction,
-    PreparedDmaPinUse, DEVICE_BIND_DMA, DEVICE_CONTROL, DEVICE_MAP_MMIO,
+    DeviceAuthority, DeviceDmaRequest, DeviceLeaseReceipt, DeviceMappingId, DeviceMmioMappingState,
+    DeviceMmioRequest, DeviceReleasedReceipt, DeviceRevokeRequest, DmaBackingPinReceipt,
+    DmaBackingUnpinReceipt, DmaBackingUnpinRequest, DmaDeviceQuiesceReceipt, DmaPinAuthority,
+    MmDmaPinPlan, PrepareDmaPinUseOutcome, PreparedDmaPinTransaction, PreparedDmaPinUse,
+    DEVICE_BIND_DMA, DEVICE_CONTROL, DEVICE_MAP_MMIO,
 };
 use crate::fault::{ResidentDmaBackingFact, ResidentPageAuthority, MAX_RESIDENT_DMA_PIN_PAGES};
 use crate::lifecycle::{ProcessHandleTableAccess, ProcessPublicationAccess, StartCommitAuthority};
@@ -253,6 +255,7 @@ struct TransportDmaBindingRequest {
     backing_offset: u64,
     length: u64,
     direction: DmaDirection,
+    binding_key: u64,
     operation: DeviceGatewayOperationId,
 }
 
@@ -395,14 +398,21 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
         request: CapInvokeRequest,
         now: Deadline,
     ) -> TrapResultWords {
-        if !matches!(self.transport_journal, DeviceTransportJournal::Idle)
+        let operation = request.control.operation();
+        let resumes_exact_dma_binding = operation == DEVICE_OPERATION_BIND_DMA
+            && matches!(
+                self.transport_journal,
+                DeviceTransportJournal::Binding { .. }
+            );
+        if (!matches!(self.transport_journal, DeviceTransportJournal::Idle)
+            && !resumes_exact_dma_binding)
             || self.gateway.reconciliation_required()
         {
             return TrapResultWords {
                 words: [KernelStatus::ProviderDead as u64, 0, 0, 0],
             };
         }
-        let result = match request.control.operation() {
+        let result = match operation {
             DEVICE_OPERATION_MAP_MMIO => {
                 self.route_map_mmio(lifecycle, caller, table, objects, request, now)
             }
@@ -536,9 +546,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
         waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
         request: CapInvokeRequest,
     ) -> TrapResultWords {
-        if !matches!(self.transport_journal, DeviceTransportJournal::Idle)
-            || self.gateway.reconciliation_required()
-        {
+        if self.gateway.reconciliation_required() {
             return TrapResultWords {
                 words: [KernelStatus::ProviderDead as u64, 0, 0, 0],
             };
@@ -867,7 +875,62 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
             .map_err(map_grant_use_error)?;
         let receipt = objects.dma_window_receipt(dma_capability.object)?;
         validate_live_driver(lifecycle, objects, caller, device_capability.object)?;
+        let binding = objects.devices().binding(device_capability.object)?;
+        let canonical_profile = match binding.class {
+            DeviceClass::Block => shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY,
+            DeviceClass::Entropy => shared::system_boot::RNG_DRIVER_DMA_PROFILE_KEY,
+            DeviceClass::Network | DeviceClass::Uart => {
+                return Err(KernelStatus::UnsupportedOperation)
+            }
+        };
+        if !receipt.matches_generation_profile(self.generation, canonical_profile) {
+            return Err(KernelStatus::StalePermit);
+        }
         let sealed = lifecycle.sealed_caller(caller)?;
+        let dma_request = DeviceDmaRequest {
+            pin: receipt,
+            binding_key: descriptor.binding_key(),
+            buffer_offset: descriptor.buffer_offset(),
+            length: descriptor.length(),
+            direction,
+        };
+        if let DeviceTransportJournal::Binding {
+            request: expected, ..
+        } = self.transport_journal
+        {
+            let prepared = match objects
+                .dma_pins()
+                .preflight_device_use(device_capability.object, dma_request)?
+            {
+                PrepareDmaPinUseOutcome::Prepared(prepared) if !prepared.is_fresh() => prepared,
+                PrepareDmaPinUseOutcome::Prepared(_)
+                | PrepareDmaPinUseOutcome::AlreadyCommitted { .. } => {
+                    return Err(KernelStatus::ProviderDead)
+                }
+            };
+            let (backing, backing_offset, length, direction) = prepared.transport_binding_parts();
+            let (recovery_binding, recovery_backing_offset, recovery_operation) = objects
+                .devices()
+                .preflight_dma_binding_recovery(device_capability.object, sealed, &prepared)
+                .map_err(|_| KernelStatus::ProviderDead)?;
+            if recovery_binding != binding || recovery_backing_offset != backing_offset {
+                return Err(KernelStatus::ProviderDead);
+            }
+            if expected
+                != (TransportDmaBindingRequest {
+                    lease: recovery_binding.lease,
+                    workspace: recovery_binding.hivebase_workspace,
+                    backing,
+                    backing_offset,
+                    length,
+                    direction,
+                    binding_key: dma_request.binding_key,
+                    operation: recovery_operation,
+                })
+            {
+                return Err(KernelStatus::ProviderDead);
+            }
+        }
         let (operations, mut transport) = self.split_operations();
         let (pins, devices) = objects.dma_bind_parts_mut();
         let mapped = map_device_dma(
@@ -877,12 +940,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
             operations,
             sealed,
             device_capability.object,
-            DeviceDmaRequest {
-                pin: receipt,
-                buffer_offset: descriptor.buffer_offset(),
-                length: descriptor.length(),
-                direction,
-            },
+            dma_request,
         )?;
         Ok([
             descriptor.binding_key(),
@@ -969,16 +1027,37 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
         Ok(Some(claim))
     }
 
-    pub(crate) fn finish_interrupt_delivery(
-        &mut self,
+    pub(crate) fn preflight_finish_interrupt_delivery(
+        &self,
         claim: DeviceInterruptClaimGrant,
     ) -> Result<(), KernelStatus> {
         match self.transport_journal {
             DeviceTransportJournal::InterruptRead { claim: Some(found) } if found == claim => {
-                self.transport_journal = DeviceTransportJournal::Idle;
                 Ok(())
             }
             _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    pub(crate) fn commit_finish_interrupt_delivery(&mut self, claim: DeviceInterruptClaimGrant) {
+        assert!(matches!(
+            self.transport_journal,
+            DeviceTransportJournal::InterruptRead { claim: Some(found) } if found == claim
+        ));
+        self.transport_journal = DeviceTransportJournal::Idle;
+    }
+
+    pub(crate) fn preflight_interrupt_completion(
+        &self,
+        claim: DeviceInterruptClaimGrant,
+    ) -> Result<(), KernelStatus> {
+        self.admit_private_transport()?;
+        match self.transport_journal {
+            DeviceTransportJournal::Idle => Ok(()),
+            DeviceTransportJournal::InterruptCompletion { claim: found } if found == claim => {
+                Ok(())
+            }
+            _ => Err(KernelStatus::ProviderDead),
         }
     }
 
@@ -986,7 +1065,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
         &mut self,
         claim: DeviceInterruptClaimGrant,
     ) -> Result<(), KernelStatus> {
-        self.admit_private_transport()?;
+        self.preflight_interrupt_completion(claim)?;
         match self.transport_journal {
             DeviceTransportJournal::Idle => {
                 self.transport_journal = DeviceTransportJournal::InterruptCompletion { claim };
@@ -1008,17 +1087,12 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceGenerationOwner<T
         Self::require_empty_private_success(words)
     }
 
-    pub(crate) fn finish_interrupt_completion(
-        &mut self,
-        claim: DeviceInterruptClaimGrant,
-    ) -> Result<(), KernelStatus> {
-        match self.transport_journal {
-            DeviceTransportJournal::InterruptCompletion { claim: found } if found == claim => {
-                self.transport_journal = DeviceTransportJournal::Idle;
-                Ok(())
-            }
-            _ => Err(KernelStatus::StalePermit),
-        }
+    pub(crate) fn commit_finish_interrupt_completion(&mut self, claim: DeviceInterruptClaimGrant) {
+        assert!(matches!(
+            self.transport_journal,
+            DeviceTransportJournal::InterruptCompletion { claim: found } if found == claim
+        ));
+        self.transport_journal = DeviceTransportJournal::Idle;
     }
 
     pub(crate) fn begin_device_lifecycle_revoke<
@@ -1192,6 +1266,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DeviceRevokeGateway
 
 /// One kernel-local transaction from the private HS claim journal into the unique WaitCore. If
 /// Device/Wait publication fails, the owner retains the exact read journal for reconciliation.
+#[cfg(test)]
 pub(crate) fn publish_device_interrupt<
     T: DeviceGatewayTransport,
     P: DmaControlPageAccess,
@@ -1205,12 +1280,37 @@ pub(crate) fn publish_device_interrupt<
     devices: &mut DeviceAuthority<DEVICES, ATTACHMENTS>,
     waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
 ) -> Result<Option<DeviceInterruptDelivery<THREADS>>, KernelStatus> {
+    let Some(prepared) = preflight_device_interrupt_publication(owner, devices, waits)? else {
+        return Ok(None);
+    };
+    let claim = prepared.claim();
+    let delivery = devices.commit_interrupt_publication(waits, prepared);
+    owner.commit_finish_interrupt_delivery(claim);
+    Ok(Some(delivery))
+}
+
+/// Read the one private-HS claim and jointly preflight Device/Wait publication plus owner-journal
+/// closure.  The returned token is the only mutable publication authority; the owner journal
+/// remains recoverable until the caller commits its scheduler wake tail.
+pub(crate) fn preflight_device_interrupt_publication<
+    T: DeviceGatewayTransport,
+    P: DmaControlPageAccess,
+    const DEVICES: usize,
+    const ATTACHMENTS: usize,
+    const THREADS: usize,
+    const SOURCES: usize,
+    const REGISTRATIONS: usize,
+>(
+    owner: &mut DeviceGenerationOwner<T, P>,
+    devices: &DeviceAuthority<DEVICES, ATTACHMENTS>,
+    waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+) -> Result<Option<crate::device::PreparedDeviceInterruptPublication<THREADS>>, KernelStatus> {
     let Some(claim) = owner.read_interrupt_claim()? else {
         return Ok(None);
     };
-    let delivery = devices.publish_interrupt_claim(waits, claim)?;
-    owner.finish_interrupt_delivery(claim)?;
-    Ok(Some(delivery))
+    let prepared = devices.preflight_interrupt_publication(waits, claim)?;
+    owner.preflight_finish_interrupt_delivery(claim)?;
+    Ok(Some(prepared))
 }
 
 /// Complete the HS claim before clearing the kernel level. A lost completion response or local
@@ -1233,8 +1333,9 @@ pub(crate) fn acknowledge_device_interrupt<
     let claim = devices.pending_interrupt_claim(device, sequence)?;
     let prepared = devices.preflight_interrupt_ack(waits, device, claim)?;
     owner.complete_interrupt_claim(claim)?;
-    devices.commit_interrupt_ack(waits, prepared)?;
-    owner.finish_interrupt_completion(claim)
+    devices.commit_interrupt_ack(waits, prepared);
+    owner.commit_finish_interrupt_completion(claim);
+    Ok(())
 }
 
 fn dma_control_request(
@@ -1680,6 +1781,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaDeviceBindingGateway
         backing_offset: u64,
         length: u64,
         direction: DmaDirection,
+        binding_key: u64,
         operation: DeviceGatewayOperationId,
     ) -> Result<PreparedDmaDeviceBindingOutcome<Self::Prepared>, KernelStatus> {
         self.admit_private_transport()?;
@@ -1690,6 +1792,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaDeviceBindingGateway
             backing_offset,
             length,
             direction,
+            binding_key,
             operation,
         };
         let known_binding = match *self.transport_journal {
@@ -1896,6 +1999,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaDeviceBindingGateway
         backing_offset: u64,
         length: u64,
         direction: DmaDirection,
+        binding_key: u64,
         operation: DeviceGatewayOperationId,
     ) -> Result<PreparedDmaDeviceBindingOutcome<Self::Prepared>, KernelStatus> {
         DmaDeviceBindingGateway::prepare(
@@ -1906,6 +2010,7 @@ impl<T: DeviceGatewayTransport, P: DmaControlPageAccess> DmaDeviceBindingGateway
             backing_offset,
             length,
             direction,
+            binding_key,
             operation,
         )
     }
@@ -3156,6 +3261,7 @@ pub(crate) trait DmaDeviceBindingGateway {
         backing_offset: u64,
         length: u64,
         direction: DmaDirection,
+        binding_key: u64,
         operation: DeviceGatewayOperationId,
     ) -> Result<PreparedDmaDeviceBindingOutcome<Self::Prepared>, KernelStatus>;
     fn commit(&mut self, prepared: Self::Prepared) -> Result<DmaDeviceBindingGrant, KernelStatus>;
@@ -3228,7 +3334,57 @@ pub(crate) fn map_device_dma<
     device: ObjectRef,
     request: DeviceDmaRequest,
 ) -> Result<DeviceDmaMapOutcome, KernelStatus> {
-    let pin_use = pins.prepare_device_use(device, request)?;
+    let pin_use = match pins.prepare_device_use(device, request)? {
+        PrepareDmaPinUseOutcome::Prepared(prepared) => prepared,
+        PrepareDmaPinUseOutcome::AlreadyCommitted {
+            attachment,
+            backing,
+        } => {
+            let binding = devices.binding(device)?;
+            if caller.process != binding.driver
+                || caller.workspace.workspace != binding.workspace
+                || !request
+                    .pin
+                    .matches_device_custody(binding.driver, binding.workspace)
+            {
+                return Err(KernelStatus::OperationDenied);
+            }
+            let found = devices.live_dma_attachment(attachment)?;
+            let object_offset = request
+                .pin
+                .object_offset()
+                .checked_add(request.buffer_offset)
+                .ok_or(KernelStatus::InvalidDescriptor)?;
+            if found.device != device
+                || found.lease_epoch != binding.lease_epoch
+                || found.pin != request.pin.pin()
+                || found.binding_key != request.binding_key
+                || found.object != request.pin.object()
+                || found.security_scope != request.pin.security_scope()
+                || found.object_offset != object_offset
+                || found.length != request.length
+                || found.direction != request.direction
+                || found.kind != request.pin.kind()
+                || found.backing != backing
+                || found.dma_binding.is_none()
+                || found.device_address.is_none()
+                || found.mapping_operation.is_none()
+                || found.quiesce_sequence.is_some()
+                || found.unmap_operation.is_some()
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            return Ok(DeviceDmaMapOutcome {
+                attachment,
+                binding: found
+                    .dma_binding
+                    .expect("revalidated live DMA attachment has a binding"),
+                device_address: found
+                    .device_address
+                    .expect("revalidated live DMA attachment has a device address"),
+            });
+        }
+    };
     let (attachment, saved_operation) = match devices.prepare_dma(device, caller, &pin_use) {
         Ok(value) => value,
         Err(error) => {
@@ -3276,6 +3432,7 @@ pub(crate) fn map_device_dma<
         dma.backing_offset,
         dma.length,
         dma.direction,
+        request.binding_key,
         operation,
     )?;
     let grant = match outcome {
@@ -3967,6 +4124,7 @@ mod tests {
         completed: Option<DeviceInterruptClaimGrant>,
         revoke: Option<(DeviceLeaseId, DeviceGatewayOperationId)>,
         corrupt_read_once: bool,
+        reject_complete_once: bool,
         corrupt_complete_once: bool,
         corrupt_stop_once: bool,
         reads: usize,
@@ -4014,6 +4172,11 @@ mod tests {
                             claim.claim_sequence(),
                         ]
                     );
+                    if core::mem::take(&mut self.reject_complete_once) {
+                        let mut words = [0; 8];
+                        words[0] = DeviceGatewayStatus::Busy as u64;
+                        return words;
+                    }
                     if self.pending == Some(claim) {
                         self.pending = None;
                         self.completed = Some(claim);
@@ -4097,6 +4260,8 @@ mod tests {
         device_address: DmaDeviceAddress,
         binding_request: Option<TransportDmaBindingRequest>,
         live_binding: bool,
+        fail_binding_commit_once: bool,
+        fail_binding_abort_once: bool,
     }
 
     impl DeviceGatewayTransport for DmaWireTransport {
@@ -4159,6 +4324,7 @@ mod tests {
                         backing_offset: args[2],
                         length: args[3],
                         direction: DmaDirection::from_raw(args[4] as u8).unwrap(),
+                        binding_key: 0,
                         operation: DeviceGatewayOperationId::new(args[5]).unwrap(),
                     };
                     self.binding_request = Some(request);
@@ -4183,12 +4349,24 @@ mod tests {
                         args,
                         [self.binding.packed(), request.operation.raw(), 0, 0, 0, 0]
                     );
-                    self.live_binding = true;
-                    self.binding_words(request)
+                    if core::mem::take(&mut self.fail_binding_commit_once) {
+                        let mut words = [0; 8];
+                        words[0] = DeviceGatewayStatus::WrongState as u64;
+                        words
+                    } else {
+                        self.live_binding = true;
+                        self.binding_words(request)
+                    }
                 }
                 DeviceGatewayFunction::AbortDmaBinding => {
-                    self.live_binding = false;
-                    [0; 8]
+                    if core::mem::take(&mut self.fail_binding_abort_once) {
+                        let mut words = [0; 8];
+                        words[0] = DeviceGatewayStatus::WrongState as u64;
+                        words
+                    } else {
+                        self.live_binding = false;
+                        [0; 8]
+                    }
                 }
                 DeviceGatewayFunction::UnmapDmaBinding => {
                     let request = self.binding_request.unwrap();
@@ -4780,7 +4958,7 @@ mod tests {
     }
 
     type Life = StartCommitAuthority<2, 2, 2, 4, 2, 2, NoopPublication, 34>;
-    type Objects = ObjectAuthority<2, 64, 2, 4>;
+    type Objects = ObjectAuthority<8, 64, 2, 4>;
 
     fn live_device_fixture() -> (Life, Objects, ObjectRef, ObjectRef, DeviceLeaseId) {
         let launch = lifecycle::LaunchOperationId::new(50).unwrap();
@@ -4851,6 +5029,95 @@ mod tests {
         .unwrap();
         let device = objects.mint_device(receipt).unwrap();
         (life, objects, driver, device, lease)
+    }
+
+    type DmaDispatchOwner = DeviceGenerationOwner<DmaWireTransport, SharedDmaControlPage>;
+
+    fn dma_dispatch_owner(generation: BootGenerationId, lease: DeviceLeaseId) -> DmaDispatchOwner {
+        let shared_page = Rc::new(RefCell::new([0u8; DMA_CONTROL_PAGE_BYTES]));
+        let transport = DmaWireTransport {
+            page: Rc::clone(&shared_page),
+            calls: 0,
+            corrupt_prepare_once: false,
+            backing_state: WireBackingState::Fresh,
+            backing: DmaBackingPinId::new(3, 1).unwrap(),
+            binding: DmaDeviceBindingId::new(4, 1).unwrap(),
+            lease,
+            lease_epoch: 7,
+            device_address: DmaDeviceAddress::new(0x9000_0000).unwrap(),
+            binding_request: None,
+            live_binding: false,
+            fail_binding_commit_once: false,
+            fail_binding_abort_once: false,
+        };
+        DeviceGenerationOwner::new(
+            generation,
+            DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap(),
+            DeviceGatewaySession::new(transport),
+            SharedDmaControlPage(shared_page),
+        )
+    }
+
+    fn live_dma_window_fixture(
+        boot_generation: BootGenerationId,
+        profile_key: shared::kernel_abi::DmaWindowProfileKey,
+        allowed_direction: DmaDirection,
+    ) -> (
+        Life,
+        Objects,
+        ObjectRef,
+        ObjectRef,
+        ObjectRef,
+        DmaDispatchOwner,
+    ) {
+        let (life, mut objects, driver, device, lease) = live_device_fixture();
+        let start = life.start_fact(driver).unwrap();
+        let memory_object = lifecycle::MemoryObjectId::new(7, 1).unwrap();
+        let security_scope = lifecycle::SecurityScopeId::new(8).unwrap();
+        let hivebase_workspace = WorkspaceResourceIdentity::new(2, 1).unwrap();
+        let mut resident =
+            ResidentPageAuthority::<1, 1>::new(crate::fault::ResidentCapabilityKey::for_test());
+        let backing = crate::fault::ResidentBackingReceipt::from_hivebase(
+            start.context.workspace.workspace,
+            hivebase_workspace,
+            0x3000_0000,
+            crate::fault::ResidentPageSource::OwnedInitialized,
+            31,
+        )
+        .unwrap();
+        let resolved = resident
+            .register_backing(
+                backing,
+                memory_object,
+                0,
+                lifecycle::PageShareMode::Private,
+                MemorySecurityClass::Ordinary,
+                security_scope,
+            )
+            .unwrap()
+            .0;
+        let plan = MmDmaPinPlan::from_system_mm(
+            boot_generation,
+            1,
+            profile_key,
+            hivebase_workspace,
+            memory_object,
+            driver,
+            start.context.workspace.workspace,
+            security_scope,
+            MemorySecurityClass::Ordinary,
+            0,
+            crate::device::DEVICE_PAGE_SIZE,
+            shared::device_gateway::PinnedDmaKind::DriverPrivateBounce,
+            allowed_direction,
+        )
+        .unwrap();
+        let mut owner = dma_dispatch_owner(boot_generation, lease);
+        let (dma_window, fresh) = owner
+            .publish_dma_window(&mut objects, &mut resident, plan, &[resolved])
+            .unwrap();
+        assert!(fresh);
+        (life, objects, driver, device, dma_window, owner)
     }
 
     fn live_boot_block_namespace_fixture() -> (Life, Objects, ObjectRef, ObjectRef, GrantCeiling) {
@@ -5023,8 +5290,689 @@ mod tests {
     }
 
     #[test]
+    fn native_generation_owner_binds_exact_mm_dma_window_and_returns_structured_result() {
+        let (mut life, mut objects, driver, device, dma_window, mut owner) =
+            live_dma_window_fixture(
+                BootGenerationId::new(1).unwrap(),
+                shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY,
+                DmaDirection::Bidirectional,
+            );
+        let start = life.start_fact(driver).unwrap();
+        let mut second_resident =
+            ResidentPageAuthority::<1, 1>::new(crate::fault::ResidentCapabilityKey::for_test());
+        let second_object = lifecycle::MemoryObjectId::new(8, 1).unwrap();
+        let second_scope = lifecycle::SecurityScopeId::new(9).unwrap();
+        let hivebase_workspace = WorkspaceResourceIdentity::new(2, 1).unwrap();
+        let second_page = second_resident
+            .register_backing(
+                crate::fault::ResidentBackingReceipt::from_hivebase(
+                    start.context.workspace.workspace,
+                    hivebase_workspace,
+                    0x3100_0000,
+                    crate::fault::ResidentPageSource::OwnedInitialized,
+                    32,
+                )
+                .unwrap(),
+                second_object,
+                0,
+                lifecycle::PageShareMode::Private,
+                MemorySecurityClass::Ordinary,
+                second_scope,
+            )
+            .unwrap()
+            .0;
+        owner.gateway.transport.backing_state = WireBackingState::Fresh;
+        owner.gateway.transport.backing = DmaBackingPinId::new(5, 1).unwrap();
+        let (second_dma_window, second_fresh) = owner
+            .publish_dma_window(
+                &mut objects,
+                &mut second_resident,
+                MmDmaPinPlan::from_system_mm(
+                    BootGenerationId::new(1).unwrap(),
+                    2,
+                    shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY,
+                    hivebase_workspace,
+                    second_object,
+                    driver,
+                    start.context.workspace.workspace,
+                    second_scope,
+                    MemorySecurityClass::Ordinary,
+                    0,
+                    crate::device::DEVICE_PAGE_SIZE,
+                    shared::device_gateway::PinnedDmaKind::DriverPrivateBounce,
+                    DmaDirection::Bidirectional,
+                )
+                .unwrap(),
+                &[second_page],
+            )
+            .unwrap();
+        assert!(second_fresh);
+        let mut table = HandleTable::<10>::new();
+        let device_handle = table
+            .issue(
+                device,
+                GrantCeiling::new(
+                    GrantBounds::new(DEVICE_BIND_DMA, Deadline::new(100, 3), 1, 0),
+                    objects.current_revocation(device).unwrap(),
+                ),
+            )
+            .unwrap();
+        let dma_handle = table
+            .issue(
+                dma_window,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_BIND_DMA, Deadline::new(100, 3), 1, 0),
+                    objects.current_revocation(dma_window).unwrap(),
+                ),
+            )
+            .unwrap();
+        let second_dma_handle = table
+            .issue(
+                second_dma_window,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_BIND_DMA, Deadline::new(100, 3), 1, 0),
+                    objects.current_revocation(second_dma_window).unwrap(),
+                ),
+            )
+            .unwrap();
+        let descriptor = DeviceDmaBindDescriptor::new(
+            55,
+            dma_handle,
+            0,
+            crate::device::DEVICE_PAGE_SIZE,
+            DmaDirection::DeviceWrites,
+        )
+        .unwrap();
+        let descriptor_object = objects.mint_buffer(&descriptor.to_le_bytes()).unwrap();
+        let descriptor_handle = table
+            .issue(
+                descriptor_object,
+                GrantCeiling::new(
+                    GrantBounds::new(BUFFER_READ, Deadline::new(100, 3), 0, 0),
+                    objects.current_revocation(descriptor_object).unwrap(),
+                ),
+            )
+            .unwrap();
+        let request = CapInvokeRequest {
+            target: device_handle,
+            control: shared::kernel_abi::CapInvokeControl::new(
+                DEVICE_OPERATION_BIND_DMA,
+                InvokeMode::Blocking,
+                0,
+                0,
+            )
+            .unwrap(),
+            deadline: AbsoluteDeadline::new(60, 3),
+            inline_words: [0, 0],
+            descriptor: descriptor_handle,
+        };
+        let issue_descriptor =
+            |objects: &mut Objects,
+             table: &mut HandleTable<10>,
+             descriptor: DeviceDmaBindDescriptor| {
+                let object = objects.mint_buffer(&descriptor.to_le_bytes()).unwrap();
+                table
+                    .issue(
+                        object,
+                        GrantCeiling::new(
+                            GrantBounds::new(BUFFER_READ, Deadline::new(100, 3), 0, 0),
+                            objects.current_revocation(object).unwrap(),
+                        ),
+                    )
+                    .unwrap()
+            };
+        let wrong_key_descriptor = issue_descriptor(
+            &mut objects,
+            &mut table,
+            DeviceDmaBindDescriptor::new(
+                56,
+                dma_handle,
+                0,
+                crate::device::DEVICE_PAGE_SIZE,
+                DmaDirection::DeviceWrites,
+            )
+            .unwrap(),
+        );
+        let wrong_window_descriptor = issue_descriptor(
+            &mut objects,
+            &mut table,
+            DeviceDmaBindDescriptor::new(
+                55,
+                dma_handle,
+                crate::device::DEVICE_PAGE_SIZE,
+                crate::device::DEVICE_PAGE_SIZE,
+                DmaDirection::DeviceWrites,
+            )
+            .unwrap(),
+        );
+        let wrong_direction_descriptor = issue_descriptor(
+            &mut objects,
+            &mut table,
+            DeviceDmaBindDescriptor::new(
+                55,
+                dma_handle,
+                0,
+                crate::device::DEVICE_PAGE_SIZE,
+                DmaDirection::DeviceReads,
+            )
+            .unwrap(),
+        );
+        let wrong_pin_descriptor = issue_descriptor(
+            &mut objects,
+            &mut table,
+            DeviceDmaBindDescriptor::new(
+                55,
+                second_dma_handle,
+                0,
+                crate::device::DEVICE_PAGE_SIZE,
+                DmaDirection::DeviceWrites,
+            )
+            .unwrap(),
+        );
+        let other_grant = PhysicalDeviceLeaseGrant::new(
+            PhysicalDeviceId::new(10, 1).unwrap(),
+            DeviceLeaseId::new(10, 1).unwrap(),
+            7,
+            11,
+            DeviceClass::Block,
+            DmaIsolation::NoIommuBounce,
+            WorkspaceResourceIdentity::new(2, 1).unwrap(),
+            shared::device_gateway::DEVICE_INTERFACE_REVISION,
+            [
+                DeviceWindowGrant::new(0, 2, true).unwrap(),
+                DeviceWindowGrant::unused(),
+                DeviceWindowGrant::unused(),
+                DeviceWindowGrant::unused(),
+            ],
+        )
+        .unwrap();
+        let other_receipt = DeviceLeaseReceipt::from_gateway_grant(
+            other_grant,
+            driver,
+            start.lifecycle_epoch,
+            start.context.workspace.workspace,
+            start.address_space,
+            shared::device_gateway::DEVICE_INTERFACE_REVISION,
+            RevocationStamp::new(10, 1),
+        )
+        .unwrap();
+        let other_device = objects.mint_device(other_receipt).unwrap();
+        let other_device_handle = table
+            .issue(
+                other_device,
+                GrantCeiling::new(
+                    GrantBounds::new(DEVICE_BIND_DMA, Deadline::new(100, 3), 1, 0),
+                    objects.current_revocation(other_device).unwrap(),
+                ),
+            )
+            .unwrap();
+
+        owner.gateway.transport.fail_binding_commit_once = true;
+        owner.gateway.transport.fail_binding_abort_once = true;
+        assert_eq!(
+            owner
+                .dispatch_mmio(
+                    &mut life,
+                    driver,
+                    &table,
+                    &mut objects,
+                    request,
+                    Deadline::new(50, 3),
+                )
+                .words,
+            [KernelStatus::ProviderDead as u64, 0, 0, 0]
+        );
+        assert!(matches!(
+            owner.transport_journal,
+            DeviceTransportJournal::Binding { .. }
+        ));
+        assert_eq!(
+            objects.devices().only_live_dma_attachment_for_test(device),
+            Err(KernelStatus::StalePermit)
+        );
+        let calls_before_drift = owner.gateway.transport.calls;
+        let saved_operation = objects
+            .devices_mut()
+            .set_prepared_dma_operation_for_test(device, DeviceGatewayOperationId::new(99).unwrap())
+            .unwrap();
+        assert_eq!(
+            owner
+                .dispatch_mmio(
+                    &mut life,
+                    driver,
+                    &table,
+                    &mut objects,
+                    request,
+                    Deadline::new(50, 3),
+                )
+                .words,
+            [KernelStatus::ProviderDead as u64, 0, 0, 0]
+        );
+        assert_eq!(owner.gateway.transport.calls, calls_before_drift);
+        assert_eq!(
+            objects
+                .devices_mut()
+                .set_prepared_dma_operation_for_test(device, saved_operation),
+            Ok(DeviceGatewayOperationId::new(99).unwrap())
+        );
+        objects
+            .devices_mut()
+            .set_prepared_dma_visibility_for_test(device, false)
+            .unwrap();
+        assert_eq!(
+            owner
+                .dispatch_mmio(
+                    &mut life,
+                    driver,
+                    &table,
+                    &mut objects,
+                    request,
+                    Deadline::new(50, 3),
+                )
+                .words,
+            [KernelStatus::ProviderDead as u64, 0, 0, 0]
+        );
+        assert_eq!(owner.gateway.transport.calls, calls_before_drift);
+        objects
+            .devices_mut()
+            .set_prepared_dma_visibility_for_test(device, true)
+            .unwrap();
+        for (target, descriptor) in [
+            (device_handle, wrong_key_descriptor),
+            (device_handle, wrong_window_descriptor),
+            (device_handle, wrong_direction_descriptor),
+            (device_handle, wrong_pin_descriptor),
+            (other_device_handle, descriptor_handle),
+        ] {
+            let rejected = owner.dispatch_mmio(
+                &mut life,
+                driver,
+                &table,
+                &mut objects,
+                CapInvokeRequest {
+                    target,
+                    descriptor,
+                    ..request
+                },
+                Deadline::new(50, 3),
+            );
+            assert_ne!(rejected.words[0], KernelStatus::Success as u64);
+            assert_eq!(rejected.words[1..], [0, 0, 0]);
+            assert_eq!(owner.gateway.transport.calls, calls_before_drift);
+            assert!(matches!(
+                owner.transport_journal,
+                DeviceTransportJournal::Binding { .. }
+            ));
+        }
+        let second_receipt = objects.dma_window_receipt(second_dma_window).unwrap();
+        assert!(matches!(
+            objects.dma_pins().preflight_device_use(
+                device,
+                DeviceDmaRequest {
+                    pin: second_receipt,
+                    binding_key: 55,
+                    buffer_offset: 0,
+                    length: crate::device::DEVICE_PAGE_SIZE,
+                    direction: DmaDirection::DeviceWrites,
+                },
+            ),
+            Ok(PrepareDmaPinUseOutcome::Prepared(prepared)) if prepared.is_fresh()
+        ));
+
+        let expected = [
+            KernelStatus::Success as u64,
+            55,
+            0x9000_0000,
+            crate::device::DEVICE_PAGE_SIZE,
+        ];
+        assert_eq!(
+            owner
+                .dispatch_mmio(
+                    &mut life,
+                    driver,
+                    &table,
+                    &mut objects,
+                    request,
+                    Deadline::new(50, 3),
+                )
+                .words,
+            expected
+        );
+        let calls_after_first = owner.gateway.transport.calls;
+        assert_eq!(
+            owner
+                .dispatch_mmio(
+                    &mut life,
+                    driver,
+                    &table,
+                    &mut objects,
+                    request,
+                    Deadline::new(50, 3),
+                )
+                .words,
+            expected
+        );
+        assert_eq!(owner.gateway.transport.calls, calls_after_first);
+        let attachment = objects
+            .devices()
+            .only_live_dma_attachment_for_test(device)
+            .unwrap();
+        let live = objects.devices().live_dma_attachment(attachment).unwrap();
+        assert_eq!(live.device, device);
+        assert_eq!(live.length, crate::device::DEVICE_PAGE_SIZE);
+        assert_eq!(live.direction, DmaDirection::DeviceWrites);
+        assert_eq!(
+            live.dma_binding,
+            Some(DmaDeviceBindingId::new(4, 1).unwrap())
+        );
+        assert_eq!(
+            live.device_address,
+            Some(DmaDeviceAddress::new(0x9000_0000).unwrap())
+        );
+        assert_eq!(
+            live.mapping_operation,
+            Some(DeviceGatewayOperationId::new(22).unwrap())
+        );
+
+        let wrong_caller = crate::lifecycle::SealedCaller {
+            process: ObjectRef::new(HandleType::Process, 99, 1).unwrap(),
+            ..life.sealed_caller(driver).unwrap()
+        };
+        let receipt = objects.dma_window_receipt(dma_window).unwrap();
+        let calls_before_wrong_caller = owner.gateway.transport.calls;
+        let wrong_caller_result = {
+            let (operations, mut transport) = owner.split_operations();
+            let (pins, devices) = objects.dma_bind_parts_mut();
+            map_device_dma(
+                &mut transport,
+                pins,
+                devices,
+                operations,
+                wrong_caller,
+                device,
+                DeviceDmaRequest {
+                    pin: receipt,
+                    binding_key: 55,
+                    buffer_offset: 0,
+                    length: crate::device::DEVICE_PAGE_SIZE,
+                    direction: DmaDirection::DeviceWrites,
+                },
+            )
+        };
+        assert_eq!(wrong_caller_result, Err(KernelStatus::OperationDenied));
+        assert_eq!(owner.gateway.transport.calls, calls_before_wrong_caller);
+        assert_eq!(
+            objects.devices().only_live_dma_attachment_for_test(device),
+            Ok(attachment)
+        );
+
+        for (target, descriptor) in [
+            (device_handle, wrong_key_descriptor),
+            (device_handle, wrong_window_descriptor),
+            (device_handle, wrong_direction_descriptor),
+            (other_device_handle, descriptor_handle),
+        ] {
+            let drifted = CapInvokeRequest {
+                target,
+                descriptor,
+                ..request
+            };
+            let rejected = owner.dispatch_mmio(
+                &mut life,
+                driver,
+                &table,
+                &mut objects,
+                drifted,
+                Deadline::new(50, 3),
+            );
+            assert_ne!(rejected.words[0], KernelStatus::Success as u64);
+            assert_eq!(rejected.words[1..], [0, 0, 0]);
+            assert_eq!(owner.gateway.transport.calls, calls_after_first);
+            assert_eq!(
+                objects.devices().only_live_dma_attachment_for_test(device),
+                Ok(attachment)
+            );
+        }
+        assert_eq!(
+            owner.operations.mint(),
+            Ok(DeviceGatewayOperationId::new(23).unwrap())
+        );
+    }
+
+    #[test]
+    fn native_generation_owner_bind_dma_rejects_shape_object_rights_and_direction_without_effects()
+    {
+        fn run_case(
+            dma_rights: Rights,
+            allowed_direction: DmaDirection,
+            descriptor_direction: DmaDirection,
+            use_ordinary_buffer_as_dma: bool,
+            malformed_request: bool,
+        ) -> (
+            TrapResultWords,
+            usize,
+            usize,
+            Result<DeviceAttachmentId, KernelStatus>,
+        ) {
+            let (mut life, mut objects, driver, device, dma_window, mut owner) =
+                live_dma_window_fixture(
+                    BootGenerationId::new(1).unwrap(),
+                    shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY,
+                    allowed_direction,
+                );
+            let mut table = HandleTable::<4>::new();
+            let device_handle = table
+                .issue(
+                    device,
+                    GrantCeiling::new(
+                        GrantBounds::new(DEVICE_BIND_DMA, Deadline::new(100, 3), 1, 0),
+                        objects.current_revocation(device).unwrap(),
+                    ),
+                )
+                .unwrap();
+            let dma_handle = table
+                .issue(
+                    dma_window,
+                    GrantCeiling::new(
+                        GrantBounds::new(dma_rights, Deadline::new(100, 3), 1, 0),
+                        objects.current_revocation(dma_window).unwrap(),
+                    ),
+                )
+                .unwrap();
+            let descriptor_target = if use_ordinary_buffer_as_dma {
+                let ordinary = objects.mint_buffer(b"ordinary buffer").unwrap();
+                table
+                    .issue(
+                        ordinary,
+                        GrantCeiling::new(
+                            GrantBounds::new(BUFFER_BIND_DMA, Deadline::new(100, 3), 1, 0),
+                            objects.current_revocation(ordinary).unwrap(),
+                        ),
+                    )
+                    .unwrap()
+            } else {
+                dma_handle
+            };
+            let descriptor_bytes = DeviceDmaBindDescriptor::new(
+                55,
+                descriptor_target,
+                0,
+                crate::device::DEVICE_PAGE_SIZE,
+                descriptor_direction,
+            )
+            .unwrap()
+            .to_le_bytes();
+            let descriptor_object = objects.mint_buffer(&descriptor_bytes).unwrap();
+            let descriptor_handle = table
+                .issue(
+                    descriptor_object,
+                    GrantCeiling::new(
+                        GrantBounds::new(BUFFER_READ, Deadline::new(100, 3), 0, 0),
+                        objects.current_revocation(descriptor_object).unwrap(),
+                    ),
+                )
+                .unwrap();
+            let request = CapInvokeRequest {
+                target: device_handle,
+                control: shared::kernel_abi::CapInvokeControl::new(
+                    DEVICE_OPERATION_BIND_DMA,
+                    InvokeMode::Blocking,
+                    0,
+                    0,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(60, 3),
+                inline_words: if malformed_request { [1, 0] } else { [0, 0] },
+                descriptor: descriptor_handle,
+            };
+            let calls_before = owner.gateway.transport.calls;
+            let result = owner.dispatch_mmio(
+                &mut life,
+                driver,
+                &table,
+                &mut objects,
+                request,
+                Deadline::new(50, 3),
+            );
+            let calls_after = owner.gateway.transport.calls;
+            let attachment = objects.devices().only_live_dma_attachment_for_test(device);
+            (result, calls_before, calls_after, attachment)
+        }
+
+        for (result, calls_before, calls_after, attachment) in [
+            run_case(
+                BUFFER_BIND_DMA,
+                DmaDirection::Bidirectional,
+                DmaDirection::DeviceWrites,
+                false,
+                true,
+            ),
+            run_case(
+                BUFFER_BIND_DMA,
+                DmaDirection::Bidirectional,
+                DmaDirection::DeviceWrites,
+                true,
+                false,
+            ),
+            run_case(
+                BUFFER_READ,
+                DmaDirection::Bidirectional,
+                DmaDirection::DeviceWrites,
+                false,
+                false,
+            ),
+            run_case(
+                BUFFER_BIND_DMA,
+                DmaDirection::DeviceWrites,
+                DmaDirection::DeviceReads,
+                false,
+                false,
+            ),
+        ] {
+            assert_ne!(result.words[0], KernelStatus::Success as u64);
+            assert_eq!(result.words[1..], [0, 0, 0]);
+            assert_eq!(calls_after, calls_before);
+            assert_eq!(attachment, Err(KernelStatus::StalePermit));
+        }
+    }
+
+    #[test]
+    fn native_generation_owner_bind_dma_rejects_stale_generation_and_noncanonical_profile_without_effects(
+    ) {
+        fn run_policy_case(
+            pin_generation: BootGenerationId,
+            dispatch_generation: BootGenerationId,
+            profile: shared::kernel_abi::DmaWindowProfileKey,
+        ) {
+            let (mut life, mut objects, driver, device, dma_window, published_owner) =
+                live_dma_window_fixture(pin_generation, profile, DmaDirection::Bidirectional);
+            let lease = objects.devices().binding(device).unwrap().lease;
+            let mut owner = if pin_generation == dispatch_generation {
+                published_owner
+            } else {
+                dma_dispatch_owner(dispatch_generation, lease)
+            };
+            let mut table = HandleTable::<3>::new();
+            let device_handle = table
+                .issue(
+                    device,
+                    GrantCeiling::new(
+                        GrantBounds::new(DEVICE_BIND_DMA, Deadline::new(100, 3), 1, 0),
+                        objects.current_revocation(device).unwrap(),
+                    ),
+                )
+                .unwrap();
+            let dma_handle = table
+                .issue(
+                    dma_window,
+                    GrantCeiling::new(
+                        GrantBounds::new(BUFFER_BIND_DMA, Deadline::new(100, 3), 1, 0),
+                        objects.current_revocation(dma_window).unwrap(),
+                    ),
+                )
+                .unwrap();
+            let descriptor = DeviceDmaBindDescriptor::new(
+                55,
+                dma_handle,
+                0,
+                crate::device::DEVICE_PAGE_SIZE,
+                DmaDirection::DeviceWrites,
+            )
+            .unwrap();
+            let descriptor_object = objects.mint_buffer(&descriptor.to_le_bytes()).unwrap();
+            let descriptor_handle = table
+                .issue(
+                    descriptor_object,
+                    GrantCeiling::new(
+                        GrantBounds::new(BUFFER_READ, Deadline::new(100, 3), 0, 0),
+                        objects.current_revocation(descriptor_object).unwrap(),
+                    ),
+                )
+                .unwrap();
+            let calls_before = owner.gateway.transport.calls;
+            let result = owner.dispatch_mmio(
+                &mut life,
+                driver,
+                &table,
+                &mut objects,
+                CapInvokeRequest {
+                    target: device_handle,
+                    control: shared::kernel_abi::CapInvokeControl::new(
+                        DEVICE_OPERATION_BIND_DMA,
+                        InvokeMode::Blocking,
+                        0,
+                        0,
+                    )
+                    .unwrap(),
+                    deadline: AbsoluteDeadline::new(60, 3),
+                    inline_words: [0, 0],
+                    descriptor: descriptor_handle,
+                },
+                Deadline::new(50, 3),
+            );
+            assert_eq!(result.words, [KernelStatus::StalePermit as u64, 0, 0, 0]);
+            assert_eq!(owner.gateway.transport.calls, calls_before);
+            assert_eq!(
+                objects.devices().only_live_dma_attachment_for_test(device),
+                Err(KernelStatus::StalePermit)
+            );
+        }
+
+        run_policy_case(
+            BootGenerationId::new(2).unwrap(),
+            BootGenerationId::new(1).unwrap(),
+            shared::system_boot::BLOCK_DRIVER_DMA_PROFILE_KEY,
+        );
+        run_policy_case(
+            BootGenerationId::new(1).unwrap(),
+            BootGenerationId::new(1).unwrap(),
+            shared::kernel_abi::DmaWindowProfileKey::new(2).unwrap(),
+        );
+    }
+
+    #[test]
     fn interrupt_claim_wait_and_ack_share_one_recoverable_sequence() {
-        let (_life, mut objects, driver, device, lease) = live_device_fixture();
+        let (life, mut objects, driver, device, lease) = live_device_fixture();
         let mut waits = WaitCore::<2, 2, 2>::new();
         let source = objects
             .devices_mut()
@@ -5062,6 +6010,7 @@ mod tests {
             completed: None,
             revoke: None,
             corrupt_read_once: true,
+            reject_complete_once: true,
             corrupt_complete_once: true,
             corrupt_stop_once: true,
             reads: 0,
@@ -5074,21 +6023,66 @@ mod tests {
             DeviceGatewaySession::new(transport),
             NoDmaControlPage,
         );
+        let mut ack_table = HandleTable::<1>::new();
+        let ack_handle = ack_table
+            .issue(
+                device,
+                GrantCeiling::new(
+                    GrantBounds::new(Rights::NONE, Deadline::new(1, 3), 0, 0),
+                    RevocationStamp::new(999, 999),
+                ),
+            )
+            .unwrap();
+        let ack_request = CapInvokeRequest {
+            target: ack_handle,
+            control: shared::kernel_abi::CapInvokeControl::new(
+                DEVICE_OPERATION_ACKNOWLEDGE_INTERRUPT,
+                InvokeMode::Blocking,
+                1,
+                0,
+            )
+            .unwrap(),
+            deadline: AbsoluteDeadline::new(0, 0),
+            inline_words: [1, 0],
+            descriptor: RawHandle::INVALID,
+        };
 
         assert!(matches!(
             publish_device_interrupt(&mut owner, objects.devices_mut(), &mut waits),
             Err(KernelStatus::ProviderDead)
         ));
         assert_eq!(waits.source_snapshot(source), Ok((0, 0)));
-        let delivery = publish_device_interrupt(&mut owner, objects.devices_mut(), &mut waits)
-            .unwrap()
-            .unwrap();
+        let prepared =
+            preflight_device_interrupt_publication(&mut owner, objects.devices(), &waits)
+                .unwrap()
+                .unwrap();
+        assert_eq!(waits.source_snapshot(source), Ok((0, 0)));
+        assert!(!objects.devices().has_pending_interrupt());
+        let delivery = objects
+            .devices_mut()
+            .commit_interrupt_publication(&mut waits, prepared);
         assert_eq!(delivery.device, device);
         assert_eq!(delivery.source, source);
         assert!(!delivery.already_published);
         assert!(delivery.wakes.as_slice().is_empty());
         assert_eq!(waits.source_snapshot(source), Ok((1, 1)));
+        assert!(objects.devices().has_pending_interrupt());
         assert_eq!(owner.gateway.transport.reads, 2);
+        assert!(matches!(
+            owner.transport_journal,
+            DeviceTransportJournal::InterruptRead { claim: Some(found) } if found == claim
+        ));
+        let local_retry =
+            preflight_device_interrupt_publication(&mut owner, objects.devices(), &waits)
+                .unwrap()
+                .unwrap();
+        let local_replay = objects
+            .devices_mut()
+            .commit_interrupt_publication(&mut waits, local_retry);
+        assert!(local_replay.already_published);
+        assert!(local_replay.wakes.as_slice().is_empty());
+        assert_eq!(owner.gateway.transport.reads, 2);
+        owner.commit_finish_interrupt_delivery(claim);
 
         let replay = publish_device_interrupt(&mut owner, objects.devices_mut(), &mut waits)
             .unwrap()
@@ -5096,16 +6090,119 @@ mod tests {
         assert!(replay.already_published);
         assert!(replay.wakes.as_slice().is_empty());
         assert_eq!(waits.source_snapshot(source), Ok((1, 1)));
+        assert_eq!(
+            objects.devices().pending_interrupt_claim(device, 2),
+            Err(KernelStatus::StalePermit)
+        );
+        let completions_before_rejects = owner.gateway.transport.completions;
+        for (caller, request) in [
+            (
+                ObjectRef::new(HandleType::Process, 1, 1).unwrap(),
+                ack_request,
+            ),
+            (
+                driver,
+                CapInvokeRequest {
+                    target: RawHandle::INVALID,
+                    ..ack_request
+                },
+            ),
+            (
+                driver,
+                CapInvokeRequest {
+                    inline_words: [2, 0],
+                    ..ack_request
+                },
+            ),
+        ] {
+            assert_ne!(
+                owner
+                    .dispatch_acknowledge_interrupt(
+                        &life,
+                        caller,
+                        &ack_table,
+                        &mut objects,
+                        &mut waits,
+                        request,
+                    )
+                    .words[0],
+                KernelStatus::Success as u64
+            );
+            assert_eq!(
+                owner.gateway.transport.completions,
+                completions_before_rejects
+            );
+            assert_eq!(waits.source_snapshot(source), Ok((1, 1)));
+        }
 
+        assert_eq!(
+            owner
+                .dispatch_acknowledge_interrupt(
+                    &life,
+                    driver,
+                    &ack_table,
+                    &mut objects,
+                    &mut waits,
+                    ack_request,
+                )
+                .words,
+            [KernelStatus::OperationDenied as u64, 0, 0, 0]
+        );
         assert!(matches!(
-            acknowledge_device_interrupt(&mut owner, objects.devices_mut(), &mut waits, device, 1,),
+            owner.transport_journal,
+            DeviceTransportJournal::InterruptCompletion { claim: found } if found == claim
+        ));
+        let reads_before_completion = owner.gateway.transport.reads;
+        assert_eq!(
+            owner.read_interrupt_claim(),
             Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(owner.gateway.transport.reads, reads_before_completion);
+        assert_eq!(waits.source_snapshot(source), Ok((1, 1)));
+        assert_eq!(
+            owner
+                .dispatch_acknowledge_interrupt(
+                    &life,
+                    driver,
+                    &ack_table,
+                    &mut objects,
+                    &mut waits,
+                    ack_request,
+                )
+                .words,
+            [KernelStatus::ProviderDead as u64, 0, 0, 0]
+        );
+        assert!(matches!(
+            owner.transport_journal,
+            DeviceTransportJournal::InterruptCompletion { claim: found } if found == claim
         ));
         assert_eq!(waits.source_snapshot(source), Ok((1, 1)));
-        acknowledge_device_interrupt(&mut owner, objects.devices_mut(), &mut waits, device, 1)
+        let prepared_local_ack = objects
+            .devices()
+            .preflight_interrupt_ack(&waits, device, claim)
             .unwrap();
+        owner.complete_interrupt_claim(claim).unwrap();
+        let reads_after_physical_completion = owner.gateway.transport.reads;
+        assert_eq!(
+            owner.read_interrupt_claim(),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(
+            owner.gateway.transport.reads,
+            reads_after_physical_completion
+        );
+        assert_eq!(waits.source_snapshot(source), Ok((1, 1)));
+        assert_eq!(
+            objects.devices().pending_interrupt_claim(device, 1),
+            Ok(claim)
+        );
+        objects
+            .devices_mut()
+            .commit_interrupt_ack(&mut waits, prepared_local_ack);
+        owner.commit_finish_interrupt_completion(claim);
         assert_eq!(waits.source_snapshot(source), Ok((1, 0)));
-        assert_eq!(owner.gateway.transport.completions, 2);
+        assert!(!objects.devices().has_pending_interrupt());
+        assert_eq!(owner.gateway.transport.completions, 3);
 
         let next = DeviceInterruptClaimGrant::new(claim.route(), physical, lease, 7, 9, 2).unwrap();
         owner.gateway.transport.pending = Some(next);
@@ -5114,6 +6211,46 @@ mod tests {
             .unwrap();
         assert_eq!(delivery.device, device);
         assert_eq!(waits.source_snapshot(source), Ok((2, 1)));
+        assert!(objects.devices().has_pending_interrupt());
+        let completions_before_stale_ack = owner.gateway.transport.completions;
+        assert_eq!(
+            acknowledge_device_interrupt(&mut owner, objects.devices_mut(), &mut waits, device, 1,),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            owner.gateway.transport.completions,
+            completions_before_stale_ack
+        );
+        assert_eq!(waits.source_snapshot(source), Ok((2, 1)));
+        let ack_request_n2 = CapInvokeRequest {
+            inline_words: [2, 0],
+            ..ack_request
+        };
+        assert_eq!(
+            owner
+                .dispatch_acknowledge_interrupt(
+                    &life,
+                    driver,
+                    &ack_table,
+                    &mut objects,
+                    &mut waits,
+                    ack_request_n2,
+                )
+                .words,
+            [KernelStatus::Success as u64, 2, 0, 0]
+        );
+        assert_eq!(waits.source_snapshot(source), Ok((2, 0)));
+        assert!(!objects.devices().has_pending_interrupt());
+
+        let terminal_claim =
+            DeviceInterruptClaimGrant::new(claim.route(), physical, lease, 7, 9, 3).unwrap();
+        owner.gateway.transport.pending = Some(terminal_claim);
+        let delivery = publish_device_interrupt(&mut owner, objects.devices_mut(), &mut waits)
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivery.device, device);
+        assert_eq!(waits.source_snapshot(source), Ok((3, 1)));
+        assert!(objects.devices().has_pending_interrupt());
 
         let exit = ExitOperationId::new(70).unwrap();
         let (request, wakes) = owner
@@ -5126,7 +6263,7 @@ mod tests {
             Ok((u64::MAX, shared::kernel_abi::DEVICE_READY_TERMINAL))
         );
         assert_eq!(
-            acknowledge_device_interrupt(&mut owner, objects.devices_mut(), &mut waits, device, 2),
+            acknowledge_device_interrupt(&mut owner, objects.devices_mut(), &mut waits, device, 3),
             Err(KernelStatus::ProviderDead)
         );
         assert_eq!(
@@ -5159,6 +6296,90 @@ mod tests {
                 .device_count(),
             1
         );
+    }
+
+    #[test]
+    fn interrupt_completion_blocks_next_claim_until_local_ack_tail_finishes() {
+        let (_life, mut objects, _driver, device, lease) = live_device_fixture();
+        let mut waits = WaitCore::<2, 2, 2>::new();
+        let source = objects
+            .devices_mut()
+            .arm_interrupt_wait_source(&mut waits, device)
+            .unwrap();
+        let physical = objects.devices().binding(device).unwrap().physical_device;
+        let first = DeviceInterruptClaimGrant::new(
+            DeviceInterruptRouteId::new(1, 1).unwrap(),
+            physical,
+            lease,
+            7,
+            9,
+            1,
+        )
+        .unwrap();
+        let transport = InterruptWireTransport {
+            pending: Some(first),
+            completed: None,
+            revoke: None,
+            corrupt_read_once: false,
+            reject_complete_once: false,
+            corrupt_complete_once: false,
+            corrupt_stop_once: false,
+            reads: 0,
+            completions: 0,
+            stops: 0,
+        };
+        let mut owner = DeviceGenerationOwner::new(
+            BootGenerationId::new(1).unwrap(),
+            DeviceGatewayOperationAuthority::from_floor_for_test(20).unwrap(),
+            DeviceGatewaySession::new(transport),
+            NoDmaControlPage,
+        );
+        publish_device_interrupt(&mut owner, objects.devices_mut(), &mut waits)
+            .unwrap()
+            .unwrap();
+        assert_eq!(waits.source_snapshot(source), Ok((1, 1)));
+
+        let prepared = objects
+            .devices()
+            .preflight_interrupt_ack(&waits, device, first)
+            .unwrap();
+        owner.complete_interrupt_claim(first).unwrap();
+        assert!(matches!(
+            owner.transport_journal,
+            DeviceTransportJournal::InterruptCompletion { claim } if claim == first
+        ));
+        let second =
+            DeviceInterruptClaimGrant::new(first.route(), physical, lease, 7, 9, 2).unwrap();
+        owner.gateway.transport.pending = Some(second);
+        let reads_before = owner.gateway.transport.reads;
+        assert_eq!(
+            owner.read_interrupt_claim(),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(owner.gateway.transport.reads, reads_before);
+        assert_eq!(waits.source_snapshot(source), Ok((1, 1)));
+        assert_eq!(
+            objects.devices().pending_interrupt_claim(device, 1),
+            Ok(first)
+        );
+
+        objects
+            .devices_mut()
+            .commit_interrupt_ack(&mut waits, prepared);
+        owner.commit_finish_interrupt_completion(first);
+        assert_eq!(waits.source_snapshot(source), Ok((1, 0)));
+        let prepared =
+            preflight_device_interrupt_publication(&mut owner, objects.devices(), &waits)
+                .unwrap()
+                .unwrap();
+        assert_eq!(owner.gateway.transport.reads, reads_before + 1);
+        let delivered = objects
+            .devices_mut()
+            .commit_interrupt_publication(&mut waits, prepared);
+        assert_eq!(delivered.device, device);
+        assert!(!delivered.already_published);
+        owner.commit_finish_interrupt_delivery(second);
+        assert_eq!(waits.source_snapshot(source), Ok((2, 1)));
     }
 
     struct FakeRevokeGateway {
@@ -5795,6 +7016,8 @@ mod tests {
             device_address: DmaDeviceAddress::new(0x9000_0000).unwrap(),
             binding_request: None,
             live_binding: false,
+            fail_binding_commit_once: false,
+            fail_binding_abort_once: false,
         };
         let mut owner = DeviceGenerationOwner::new(
             BootGenerationId::new(1).unwrap(),
@@ -5863,6 +7086,7 @@ mod tests {
             0,
             0x2000,
             DmaDirection::Bidirectional,
+            1,
             mapping_operation,
         )
         .unwrap()

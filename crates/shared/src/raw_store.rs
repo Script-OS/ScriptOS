@@ -8,6 +8,9 @@
 use crate::boot_control::crc32c;
 
 pub const RAW_STORE_FORMAT_VERSION: u16 = 1;
+/// Revision of the hard operation-id/generation relation enforced by admission, authoring and
+/// durable Receipt validation. This is a runtime policy revision, not an on-disk format version.
+pub const RAW_STORE_OPERATION_ID_POLICY_REVISION: u32 = 1;
 pub const RAW_STORE_PAGE_BYTES: usize = 4096;
 pub const RAW_STORE_SEGMENT_BYTES: u64 = 1024 * 1024;
 pub const RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES: u64 = 256 * 1024;
@@ -21,6 +24,46 @@ pub const RAW_STORE_ANCHOR_A_OFFSET: u64 = 0;
 pub const RAW_STORE_ANCHOR_B_OFFSET: u64 = RAW_STORE_PAGE_BYTES as u64;
 pub const RAW_STORE_RESERVED_PREFIX_OFFSET: u64 = 2 * RAW_STORE_PAGE_BYTES as u64;
 pub const RAW_STORE_ARENA_OFFSET: u64 = RAW_STORE_SEGMENT_BYTES;
+
+#[cfg(feature = "raw-store-format")]
+const fn raw_store_fresh_operation_id_is_valid(operation_id: u64, anchor_generation: u64) -> bool {
+    if operation_id == 0 || operation_id == u64::MAX || anchor_generation == 0 {
+        return false;
+    }
+    match anchor_generation.checked_add(1) {
+        Some(next_generation) => next_generation != u64::MAX && operation_id <= next_generation,
+        None => false,
+    }
+}
+
+#[cfg(feature = "raw-store-format")]
+const fn raw_store_operation_id_is_classifiable(operation_id: u64, anchor_generation: u64) -> bool {
+    if operation_id == 0
+        || operation_id == u64::MAX
+        || anchor_generation == 0
+        || anchor_generation == u64::MAX
+    {
+        return false;
+    }
+    operation_id <= anchor_generation
+        || raw_store_fresh_operation_id_is_valid(operation_id, anchor_generation)
+}
+
+#[cfg(feature = "raw-store-format")]
+fn require_fresh_operation_id(
+    operation_id: u64,
+    anchor_generation: u64,
+) -> Result<(), RawStoreFormatError> {
+    if raw_store_fresh_operation_id_is_valid(operation_id, anchor_generation) {
+        Ok(())
+    } else if anchor_generation == u64::MAX - 1
+        && raw_store_operation_id_is_classifiable(operation_id, anchor_generation)
+    {
+        Err(RawStoreFormatError::GenerationExhausted)
+    } else {
+        Err(RawStoreFormatError::InvalidGeneration)
+    }
+}
 
 /// Persistent caller-visible store domain. The high bit is reserved for the corresponding
 /// internal object-claim namespace and can never be minted as a caller domain.
@@ -94,6 +137,7 @@ pub enum RawStoreFormatError {
     InvalidSession,
     ZeroStoreId,
     InvalidGeneration,
+    GenerationExhausted,
     InvalidCommittedCapacity,
     InvalidAllocationCursor,
     InvalidTransaction,
@@ -1273,6 +1317,7 @@ fn validate_leaf_value(
                 || read_u16(entry, 74) != 0
                 || anchor_generation == 0
                 || anchor_generation == u64::MAX
+                || read_u64(entry, 8) > anchor_generation
                 || !raw_store_receipt_result_is_canonical(
                     operation,
                     provider_status,
@@ -1375,7 +1420,7 @@ impl RawStoreMutationIntent {
         total_bytes: u64,
     ) -> Option<Self> {
         if digest_is_zero(&store_id)
-            || operation_id == 0
+            || matches!(operation_id, 0 | u64::MAX)
             || digest_is_zero(&expected_object_id)
             || total_bytes > RAW_STORE_OBJECT_MAX_PAYLOAD_BYTES
         {
@@ -1409,7 +1454,7 @@ impl RawStoreMutationIntent {
         desired_object_id: [u8; 32],
     ) -> Option<Self> {
         if digest_is_zero(&store_id)
-            || operation_id == 0
+            || matches!(operation_id, 0 | u64::MAX)
             || digest_is_zero(&ref_key)
             || digest_is_zero(&expected_object_id) != (expected_ref_sequence == 0)
             || expected_ref_sequence == u64::MAX
@@ -1442,7 +1487,10 @@ impl RawStoreMutationIntent {
         operation_id: u64,
         object_id: [u8; 32],
     ) -> Option<Self> {
-        if digest_is_zero(&store_id) || operation_id == 0 || digest_is_zero(&object_id) {
+        if digest_is_zero(&store_id)
+            || matches!(operation_id, 0 | u64::MAX)
+            || digest_is_zero(&object_id)
+        {
             return None;
         }
         let mut hasher = raw_store_mutation_request_hasher(
@@ -2113,6 +2161,15 @@ impl<'page> RawStoreTransactionPageView<'page> {
             || digest_is_zero(&read_array(page, 200))
             || digest_is_zero(&read_array(page, 560))
             || digest_is_zero(&read_array(page, 592))
+        {
+            return Err(RawStoreFormatError::InvalidTransaction);
+        }
+        if matches!(
+            operation,
+            RawStoreTransactionOperation::ObjectPut
+                | RawStoreTransactionOperation::RefCompareExchange
+                | RawStoreTransactionOperation::ObjectRelease
+        ) && read_u64(page, 192) > proposed_generation
         {
             return Err(RawStoreFormatError::InvalidTransaction);
         }
@@ -4166,6 +4223,24 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         Ok(())
     }
 
+    fn page_claim(&self, offset: u64) -> Result<u8, RawStoreFormatError> {
+        let relative = offset
+            .checked_sub(RAW_STORE_ARENA_OFFSET)
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+        let segment_index = relative / RAW_STORE_SEGMENT_BYTES;
+        let page_index = (relative % RAW_STORE_SEGMENT_BYTES) / RAW_STORE_PAGE_BYTES as u64;
+        if relative % RAW_STORE_PAGE_BYTES as u64 != 0
+            || page_index == 0
+            || page_index as usize > RAW_STORE_SEGMENT_DATA_PAGE_COUNT
+        {
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        self.segments
+            .get(segment_index as usize)
+            .map(|segment| segment.claims[page_index as usize - 1])
+            .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)
+    }
+
     fn claim_current_allocation_tree(
         &mut self,
         page: RawStoreTreePageView<'_>,
@@ -4263,6 +4338,37 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
         let base = self.base_trees[index].matches(page.kind(), walked.root());
         if !current && !base {
             return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        let prior_claim = self.page_claim(page.self_offset())?;
+        if page.kind() == RawStoreTreeKind::Receipt
+            && current
+            && !base
+            && !self.base_trees[index].closed
+        {
+            // Distinct Receipt roots must be walked base-first. Otherwise a shared descendant
+            // could be mistaken for a current-only page before its older provenance is known.
+            return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+        }
+        if page.kind() == RawStoreTreeKind::Receipt && page.level() == 0 {
+            // A page reachable from both roots is constrained by the older base generation. This
+            // derives provenance from authenticated root membership rather than from the caller.
+            let receipt_generation_ceiling = if base || prior_claim & RAW_STORE_PAGE_CLAIM_BASE != 0
+            {
+                self.selected_base_anchor_generation
+            } else {
+                self.anchor.anchor_generation
+            };
+            if receipt_generation_ceiling == 0 {
+                return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+            }
+            for entry_index in 0..usize::from(page.entry_count()) {
+                let receipt = walked
+                    .receipt_entry(entry_index)
+                    .ok_or(RawStoreFormatError::PhysicalPageClaimMismatch)?;
+                if receipt.anchor_generation() > receipt_generation_ceiling {
+                    return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
+                }
+            }
         }
         let scope = if current {
             RAW_STORE_PAGE_CLAIM_CURRENT
@@ -4627,6 +4733,7 @@ impl<'scratch> RawStorePhysicalPageLedger<'scratch> {
             )
             || receipt.operation() != transaction.operation()
             || receipt.anchor_generation() != self.anchor.anchor_generation
+            || receipt.operation_id() > receipt.anchor_generation()
         {
             return Err(RawStoreFormatError::PhysicalPageClaimMismatch);
         }
@@ -8543,6 +8650,12 @@ impl<'path> RawStoreReceiptCowShape<'path> {
             .checked_add(1)
             .filter(|generation| *generation != u64::MAX)
             .ok_or(RawStoreFormatError::InvalidGeneration)?;
+        if !raw_store_fresh_operation_id_is_valid(
+            fresh.intent().operation_id(),
+            fresh.anchor_generation(),
+        ) {
+            return Err(RawStoreFormatError::InvalidGeneration);
+        }
         let valid_terminal = match (fresh.intent().operation(), terminal) {
             (
                 RawStoreTransactionOperation::ObjectPut,
@@ -11732,7 +11845,10 @@ impl RawStoreMutationAdmission<'static> {
         intent: RawStoreObjectPutIntent,
         anchor_generation: u64,
     ) -> Option<Self> {
-        if anchor_generation == 0 || anchor_generation == u64::MAX {
+        if !raw_store_fresh_operation_id_is_valid(
+            intent.mutation_intent().operation_id(),
+            anchor_generation,
+        ) {
             return None;
         }
         Some(Self::Fresh(RawStoreReceiptCowPath {
@@ -11787,7 +11903,10 @@ impl RawStoreFreshObjectPutStream {
         intent: RawStoreObjectPutIntent,
         anchor_generation: u64,
     ) -> Option<Self> {
-        if anchor_generation == 0 || anchor_generation == u64::MAX {
+        if !raw_store_fresh_operation_id_is_valid(
+            intent.mutation_intent().operation_id(),
+            anchor_generation,
+        ) {
             return None;
         }
         Some(Self {
@@ -11851,6 +11970,10 @@ impl<'path> RawStoreMutationAdmissionVerifier<'path> {
             offset: anchor.receipt_root_offset,
             digest: anchor.receipt_root_digest,
         };
+        if !raw_store_operation_id_is_classifiable(intent.operation_id(), anchor.anchor_generation)
+        {
+            return Err(RawStoreFormatError::InvalidGeneration);
+        }
         if intent.store_id() != anchor.store_id
             || !matches!(
                 anchor.session_state,
@@ -11863,6 +11986,7 @@ impl<'path> RawStoreMutationAdmissionVerifier<'path> {
             if receipt_tree.is_some() {
                 return Err(RawStoreFormatError::InvalidRoot);
             }
+            require_fresh_operation_id(intent.operation_id(), anchor.anchor_generation)?;
             (
                 None,
                 true,
@@ -12006,7 +12130,7 @@ impl<'path> RawStoreMutationAdmissionVerifier<'path> {
         }
 
         let target_entry_index = lower_bound_index.unwrap_or(view.entry_count() as usize);
-        let admission = if target_entry_index < view.entry_count() as usize
+        let (admission, replaces_existing) = if target_entry_index < view.entry_count() as usize
             && read_u64(view.entry(target_entry_index), 0) == self.intent.domain().raw()
         {
             let entry = view.entry(target_entry_index);
@@ -12025,11 +12149,11 @@ impl<'path> RawStoreMutationAdmissionVerifier<'path> {
                 return Err(RawStoreFormatError::InvalidGeneration);
             }
             match receipt.operation_id().cmp(&self.intent.operation_id()) {
-                core::cmp::Ordering::Less => {
-                    self.replaces_existing = true;
-                    RawStoreMutationAdmissionState::Fresh(self.fresh_mutation())
-                }
-                core::cmp::Ordering::Greater => RawStoreMutationAdmissionState::Stale,
+                core::cmp::Ordering::Less => (
+                    RawStoreMutationAdmissionState::Fresh(self.fresh_mutation()?),
+                    true,
+                ),
+                core::cmp::Ordering::Greater => (RawStoreMutationAdmissionState::Stale, false),
                 core::cmp::Ordering::Equal
                     if receipt.operation() == self.intent.operation()
                         && constant_time_eq::constant_time_eq_32(
@@ -12037,16 +12161,20 @@ impl<'path> RawStoreMutationAdmissionVerifier<'path> {
                             &self.intent.request_digest(),
                         ) =>
                 {
-                    RawStoreMutationAdmissionState::Replay(receipt)
+                    (RawStoreMutationAdmissionState::Replay(receipt), false)
                 }
-                core::cmp::Ordering::Equal => RawStoreMutationAdmissionState::Stale,
+                core::cmp::Ordering::Equal => (RawStoreMutationAdmissionState::Stale, false),
             }
         } else {
-            RawStoreMutationAdmissionState::Fresh(self.fresh_mutation())
+            (
+                RawStoreMutationAdmissionState::Fresh(self.fresh_mutation()?),
+                false,
+            )
         };
         self.path_scratch[self.path_page_count].copy_from_slice(page);
         self.path_page_count += 1;
         self.target_entry_index = target_entry_index as u16;
+        self.replaces_existing = replaces_existing;
         self.close(admission);
         Ok(())
     }
@@ -12120,14 +12248,15 @@ impl<'path> RawStoreMutationAdmissionVerifier<'path> {
         self.admission = Some(admission);
     }
 
-    fn fresh_mutation(&self) -> RawStoreFreshMutation {
-        RawStoreFreshMutation {
+    fn fresh_mutation(&self) -> Result<RawStoreFreshMutation, RawStoreFormatError> {
+        require_fresh_operation_id(self.intent.operation_id(), self.anchor_generation)?;
+        Ok(RawStoreFreshMutation {
             store_id: self.intent.store_id(),
             anchor_generation: self.anchor_generation,
             committed_capacity_bytes: self.committed_capacity_bytes,
             receipt_root: self.root,
             intent: self.intent,
-        }
+        })
     }
 }
 
@@ -16851,6 +16980,20 @@ mod tests {
         .is_none());
         let release = RawStoreMutationIntent::object_release(store_id, domain, 11, object).unwrap();
         assert_ne!(cas.request_digest(), release.request_digest());
+        assert!(RawStoreObjectPutIntent::new(store_id, domain, u64::MAX, object, 8192).is_none());
+        assert!(RawStoreMutationIntent::ref_compare_exchange(
+            store_id,
+            domain,
+            u64::MAX,
+            [0x41; 32],
+            [0; 32],
+            0,
+            [0x42; 32],
+        )
+        .is_none());
+        assert!(
+            RawStoreMutationIntent::object_release(store_id, domain, u64::MAX, object).is_none()
+        );
     }
 
     #[cfg(feature = "raw-store-format")]
@@ -18732,7 +18875,7 @@ mod tests {
         put_u64(&mut page, 168, proposed.allocation_cursor);
         put_u64(&mut page, 176, proposed.charged_bytes);
         put_u64(&mut page, 184, domain);
-        put_u64(&mut page, 192, 7);
+        put_u64(&mut page, 192, proposed.anchor_generation);
         page[200..232].fill(0x52);
         for (offset, base_offset, base_digest, proposed_offset, proposed_digest) in [
             (
@@ -18856,6 +18999,214 @@ mod tests {
         );
         proposed.last_transaction_digest = read_array(&transaction, RAW_STORE_PAGE_DIGEST_OFFSET);
         (base_page, proposed.encode().unwrap(), transaction)
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[derive(Clone, Copy)]
+    enum ReceiptRootMembership {
+        CurrentOnly,
+        BaseOnly,
+        Shared,
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    fn assert_receipt_generation_drift_rejected(membership: ReceiptRootMembership) {
+        const SEGMENTS: usize = 15;
+        let allocation_offset = RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64;
+        let receipt_offset = allocation_offset + RAW_STORE_PAGE_BYTES as u64;
+        let base_receipt_root_offset = receipt_offset + RAW_STORE_PAGE_BYTES as u64;
+        let current_receipt_root_offset = base_receipt_root_offset + RAW_STORE_PAGE_BYTES as u64;
+        let transaction_offset = current_receipt_root_offset + RAW_STORE_PAGE_BYTES as u64;
+        let receipt_anchor_generation = match membership {
+            ReceiptRootMembership::CurrentOnly => 4,
+            ReceiptRootMembership::BaseOnly | ReceiptRootMembership::Shared => 3,
+        };
+        let receipt = receipt_entry(
+            8,
+            1,
+            [0x72; 32],
+            RawStoreTransactionOperation::ObjectPut,
+            0,
+            receipt_anchor_generation,
+            1,
+            receipt_anchor_generation,
+        );
+        let receipt_page =
+            tree_page_at(RawStoreTreeKind::Receipt, 0, receipt_offset, None, &receipt);
+        let receipt_leaf_root = RawStoreRootPair {
+            offset: receipt_offset,
+            digest: read_array(&receipt_page, RAW_STORE_PAGE_DIGEST_OFFSET),
+        };
+        let base_receipt_root_page = tree_page_at(
+            RawStoreTreeKind::Receipt,
+            1,
+            base_receipt_root_offset,
+            None,
+            &internal_entry(
+                &receipt[..40],
+                receipt_leaf_root.offset(),
+                receipt_leaf_root.digest(),
+            ),
+        );
+        let current_receipt_root_page = tree_page_at(
+            RawStoreTreeKind::Receipt,
+            1,
+            current_receipt_root_offset,
+            None,
+            &internal_entry(
+                &receipt[..40],
+                receipt_leaf_root.offset(),
+                receipt_leaf_root.digest(),
+            ),
+        );
+        let base_receipt_root = if matches!(membership, ReceiptRootMembership::Shared) {
+            RawStoreRootPair {
+                offset: base_receipt_root_offset,
+                digest: read_array(&base_receipt_root_page, RAW_STORE_PAGE_DIGEST_OFFSET),
+            }
+        } else {
+            receipt_leaf_root
+        };
+        let current_receipt_root = if matches!(membership, ReceiptRootMembership::Shared) {
+            RawStoreRootPair {
+                offset: current_receipt_root_offset,
+                digest: read_array(&current_receipt_root_page, RAW_STORE_PAGE_DIGEST_OFFSET),
+            }
+        } else {
+            receipt_leaf_root
+        };
+        let allocation_page = tree_page_at(
+            RawStoreTreeKind::Allocation,
+            0,
+            allocation_offset,
+            None,
+            &allocation_entry(0, 1, RawStoreSegmentState::Active, 3, 4, [0x41; 32]),
+        );
+        let allocation_root = RawStoreRootPair {
+            offset: allocation_offset,
+            digest: read_array(&allocation_page, RAW_STORE_PAGE_DIGEST_OFFSET),
+        };
+
+        let mut base = committed_anchor(2);
+        base.allocation_cursor = transaction_offset + RAW_STORE_PAGE_BYTES as u64;
+        base.allocation_root_offset = allocation_root.offset();
+        base.allocation_root_digest = allocation_root.digest();
+        base.object_root_offset = 0;
+        base.object_root_digest = [0; 32];
+        base.ref_root_offset = 0;
+        base.ref_root_digest = [0; 32];
+        if matches!(
+            membership,
+            ReceiptRootMembership::BaseOnly | ReceiptRootMembership::Shared
+        ) {
+            base.receipt_root_offset = base_receipt_root.offset();
+            base.receipt_root_digest = base_receipt_root.digest();
+        } else {
+            base.receipt_root_offset = 0;
+            base.receipt_root_digest = [0; 32];
+        }
+        base.charged_bytes = 4 * RAW_STORE_PAGE_BYTES as u64;
+        let base_page = base.encode().unwrap();
+
+        let mut proposed = RawStoreAnchor {
+            anchor_generation: 3,
+            last_transaction_offset: transaction_offset,
+            last_transaction_digest: [0xa5; 32],
+            ..base
+        };
+        if matches!(
+            membership,
+            ReceiptRootMembership::CurrentOnly | ReceiptRootMembership::Shared
+        ) {
+            proposed.receipt_root_offset = current_receipt_root.offset();
+            proposed.receipt_root_digest = current_receipt_root.digest();
+        } else {
+            proposed.receipt_root_offset = 0;
+            proposed.receipt_root_digest = [0; 32];
+        }
+        let write_set = [(current_receipt_root.offset(), current_receipt_root.digest())];
+        let transaction_page = transaction_page(
+            0,
+            base,
+            1,
+            proposed,
+            RawStoreTransactionOperation::ObjectPut,
+            9,
+            &write_set,
+        );
+        proposed.last_transaction_digest =
+            read_array(&transaction_page, RAW_STORE_PAGE_DIGEST_OFFSET);
+        let proposed_page = proposed.encode().unwrap();
+        let selection = select_newest_anchor(&base_page, &proposed_page, geometry()).unwrap();
+        let selected =
+            bind_selected_raw_store_transaction(selection, &proposed_page, &transaction_page)
+                .unwrap();
+        let (walked_allocation, allocation_closure) =
+            walk_single_tree_page(RawStoreTreeKind::Allocation, &allocation_page);
+        let mut scratch = [RawStoreSegmentPageLedger::EMPTY; SEGMENTS];
+        let mut ledger = RawStorePhysicalPageLedger::new(
+            selection.active_index(),
+            selection.anchor(),
+            &mut scratch,
+        )
+        .unwrap();
+        ledger
+            .claim_current_allocation_tree(walked_allocation.view())
+            .unwrap();
+        ledger
+            .close_current_allocation_tree(allocation_closure)
+            .unwrap();
+        ledger.observe_selected_transaction(selected).unwrap();
+
+        let receipt_index = raw_store_tree_index(RawStoreTreeKind::Receipt);
+        let walked_receipt = if matches!(membership, ReceiptRootMembership::Shared) {
+            let mut premature_current = RawStoreTreeClosureVerifier::new();
+            premature_current
+                .begin(
+                    RawStoreTreeKind::Receipt,
+                    current_receipt_root.offset(),
+                    current_receipt_root.digest(),
+                    proposed.committed_capacity_bytes,
+                )
+                .unwrap();
+            let walked_current_root = premature_current
+                .consume(&current_receipt_root_page)
+                .unwrap();
+            let before_current = ledger.observed_live_pages;
+            assert_eq!(
+                ledger.observe_tree_page(walked_current_root),
+                Err(RawStoreFormatError::PhysicalPageClaimMismatch)
+            );
+            assert_eq!(ledger.observed_live_pages, before_current);
+            assert_eq!(ledger.current_trees[receipt_index].observed_pages, 0);
+
+            let mut base_walker = RawStoreTreeClosureVerifier::new();
+            base_walker
+                .begin(
+                    RawStoreTreeKind::Receipt,
+                    base_receipt_root.offset(),
+                    base_receipt_root.digest(),
+                    proposed.committed_capacity_bytes,
+                )
+                .unwrap();
+            let walked_root = base_walker.consume(&base_receipt_root_page).unwrap();
+            ledger.observe_tree_page(walked_root).unwrap();
+            base_walker.consume(&receipt_page).unwrap()
+        } else {
+            walk_single_tree_page(RawStoreTreeKind::Receipt, &receipt_page).0
+        };
+        let observed_live_pages = ledger.observed_live_pages;
+        assert_eq!(
+            ledger.observe_tree_page(walked_receipt),
+            Err(RawStoreFormatError::PhysicalPageClaimMismatch)
+        );
+        assert_eq!(ledger.observed_live_pages, observed_live_pages);
+        assert_eq!(ledger.current_trees[receipt_index].observed_pages, 0);
+        assert_eq!(
+            ledger.base_trees[receipt_index].observed_pages,
+            u64::from(matches!(membership, ReceiptRootMembership::Shared))
+        );
+        assert_eq!(ledger.segments[0].claims[1], 0);
     }
 
     #[cfg(feature = "raw-store-format")]
@@ -19146,6 +19497,22 @@ mod tests {
             16 * 1024 * 1024,
         )
         .unwrap();
+        put_u64(&mut receipt, 8, 2);
+        RawStoreTreePageView::parse(
+            &tree_page(RawStoreTreeKind::Receipt, 0, &receipt),
+            16 * 1024 * 1024,
+        )
+        .unwrap();
+        put_u64(&mut receipt, 8, 3);
+        assert_eq!(
+            RawStoreTreePageView::parse(
+                &tree_page(RawStoreTreeKind::Receipt, 0, &receipt),
+                16 * 1024 * 1024,
+            )
+            .unwrap_err(),
+            RawStoreFormatError::InvalidEntryValue
+        );
+        put_u64(&mut receipt, 8, 1);
         put_u16(
             &mut receipt,
             72,
@@ -19255,7 +19622,7 @@ mod tests {
         assert_eq!(view.base_anchor_generation(), 2);
         assert_eq!(view.proposed_anchor_generation(), 3);
         assert_eq!(view.store_domain_id(), 9);
-        assert_eq!(view.operation_id(), 7);
+        assert_eq!(view.operation_id(), 3);
         assert_eq!(view.write_set_page_count(), 2);
 
         let mut verifier = RawStoreWriteSetVerifier::new(view);
@@ -19304,6 +19671,16 @@ mod tests {
         assert_eq!(
             RawStoreTransactionPageView::parse(&hidden, 16 * 1024 * 1024).unwrap_err(),
             RawStoreFormatError::NonZeroReserved
+        );
+
+        let mut future_operation = canonical;
+        put_u64(&mut future_operation, 192, 4);
+        let digest =
+            raw_store_page_digest(RawStorePageKind::Transaction, &future_operation).unwrap();
+        future_operation[RAW_STORE_PAGE_DIGEST_OFFSET..].copy_from_slice(&digest);
+        assert_eq!(
+            RawStoreTransactionPageView::parse(&future_operation, 16 * 1024 * 1024).unwrap_err(),
+            RawStoreFormatError::InvalidTransaction
         );
 
         let mut drifted_intent = canonical;
@@ -20101,6 +20478,24 @@ mod tests {
 
     #[cfg(feature = "raw-store-format")]
     #[test]
+    fn physical_page_ledger_rejects_future_non_target_receipt_in_current_root() {
+        assert_receipt_generation_drift_rejected(ReceiptRootMembership::CurrentOnly);
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn physical_page_ledger_rejects_receipt_newer_than_base_root() {
+        assert_receipt_generation_drift_rejected(ReceiptRootMembership::BaseOnly);
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn physical_page_ledger_applies_base_ceiling_to_shared_receipt_root() {
+        assert_receipt_generation_drift_rejected(ReceiptRootMembership::Shared);
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
     fn physical_page_ledger_rejects_transaction_tree_role_alias() {
         const SEGMENTS: usize = 15;
         let allocation_offset = RAW_STORE_ARENA_OFFSET + RAW_STORE_PAGE_BYTES as u64;
@@ -20414,7 +20809,7 @@ mod tests {
             None,
             &receipt_entry(
                 9,
-                7,
+                3,
                 [0x52; 32],
                 RawStoreTransactionOperation::ObjectPut,
                 0,
@@ -23161,6 +23556,220 @@ mod tests {
             Err(RawStoreFormatError::InvalidRoot)
         ));
         assert_eq!(anchor.committed_capacity_bytes, CAPACITY);
+    }
+
+    #[cfg(feature = "raw-store-format")]
+    #[test]
+    fn fresh_mutation_operation_id_is_generation_bounded_and_domain_local() {
+        let anchor = committed_anchor(12);
+        let store_id = anchor.store_id;
+        let first_domain = RawStoreDomainId::new(7).unwrap();
+        let second_domain = RawStoreDomainId::new(8).unwrap();
+
+        let upper =
+            RawStoreMutationIntent::object_release(store_id, first_domain, 13, [0x61; 32]).unwrap();
+        let mut upper_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let upper_admission =
+            RawStoreMutationAdmissionVerifier::new(anchor, None, upper, &mut upper_scratch)
+                .unwrap();
+        assert!(matches!(
+            upper_admission.finish(),
+            Ok(RawStoreMutationAdmission::Fresh(path))
+                if path.fresh_mutation().intent() == upper
+        ));
+
+        let over =
+            RawStoreMutationIntent::object_release(store_id, first_domain, 14, [0x62; 32]).unwrap();
+        let mut over_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        assert!(matches!(
+            RawStoreMutationAdmissionVerifier::new(anchor, None, over, &mut over_scratch,),
+            Err(RawStoreFormatError::InvalidGeneration)
+        ));
+        let forged_path = RawStoreReceiptCowPath {
+            fresh: RawStoreFreshMutation {
+                store_id,
+                anchor_generation: anchor.anchor_generation,
+                committed_capacity_bytes: anchor.committed_capacity_bytes,
+                receipt_root: RawStoreRootPair::EMPTY,
+                intent: over,
+            },
+            pages: &[],
+            target_entry_index: 0,
+            replaces_existing: false,
+        };
+        assert!(matches!(
+            forged_path.plan_terminal(RawStoreMutationTerminal::ObjectRelease {
+                domain_charged_bytes: RAW_STORE_PAGE_BYTES as u64,
+            }),
+            Err(RawStoreFormatError::InvalidGeneration)
+        ));
+
+        let mut last_authorable_anchor = anchor;
+        last_authorable_anchor.anchor_generation = u64::MAX - 2;
+        let last_authorable = RawStoreMutationIntent::object_release(
+            store_id,
+            first_domain,
+            u64::MAX - 1,
+            [0x64; 32],
+        )
+        .unwrap();
+        let mut last_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        assert!(matches!(
+            RawStoreMutationAdmissionVerifier::new(
+                last_authorable_anchor,
+                None,
+                last_authorable,
+                &mut last_scratch,
+            )
+            .unwrap()
+            .finish(),
+            Ok(RawStoreMutationAdmission::Fresh(_))
+        ));
+
+        assert_eq!(
+            RawStoreMutationIntent::object_release(store_id, first_domain, u64::MAX, [0x65; 32]),
+            None
+        );
+
+        for invalid_generation in [0, u64::MAX] {
+            let mut boundary_anchor = anchor;
+            boundary_anchor.anchor_generation = invalid_generation;
+            let intent =
+                RawStoreMutationIntent::object_release(store_id, first_domain, 1, [0x63; 32])
+                    .unwrap();
+            let mut scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+            assert!(matches!(
+                RawStoreMutationAdmissionVerifier::new(boundary_anchor, None, intent, &mut scratch,),
+                Err(RawStoreFormatError::InvalidGeneration)
+            ));
+        }
+
+        let terminal_receipt = receipt_entry(
+            first_domain.raw(),
+            u64::MAX - 1,
+            last_authorable.request_digest(),
+            RawStoreTransactionOperation::ObjectRelease,
+            0,
+            u64::MAX - 1,
+            RAW_STORE_PAGE_BYTES as u64,
+            u64::MAX - 1,
+        );
+        let terminal_root_offset = RAW_STORE_ARENA_OFFSET + 4 * RAW_STORE_PAGE_BYTES as u64;
+        let terminal_page = tree_page_at(
+            RawStoreTreeKind::Receipt,
+            0,
+            terminal_root_offset,
+            None,
+            &terminal_receipt,
+        );
+        let (_, terminal_closure) =
+            walk_single_tree_page(RawStoreTreeKind::Receipt, &terminal_page);
+        let mut terminal_anchor = anchor;
+        terminal_anchor.anchor_generation = u64::MAX - 1;
+        terminal_anchor.receipt_root_offset = terminal_root_offset;
+        terminal_anchor.receipt_root_digest = terminal_closure.root_digest();
+        let mut replay_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let mut replay = RawStoreMutationAdmissionVerifier::new(
+            terminal_anchor,
+            Some(terminal_closure),
+            last_authorable,
+            &mut replay_scratch,
+        )
+        .unwrap();
+        replay.consume(&terminal_page).unwrap();
+        assert!(matches!(
+            replay.finish(),
+            Ok(RawStoreMutationAdmission::Replay(receipt))
+                if receipt.anchor_generation() == u64::MAX - 1
+                    && receipt.operation_id() == u64::MAX - 1
+        ));
+
+        let terminal_stale = RawStoreMutationIntent::object_release(
+            store_id,
+            first_domain,
+            u64::MAX - 2,
+            [0x67; 32],
+        )
+        .unwrap();
+        let mut stale_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let mut stale = RawStoreMutationAdmissionVerifier::new(
+            terminal_anchor,
+            Some(terminal_closure),
+            terminal_stale,
+            &mut stale_scratch,
+        )
+        .unwrap();
+        stale.consume(&terminal_page).unwrap();
+        assert_eq!(stale.finish(), Ok(RawStoreMutationAdmission::Stale));
+
+        let terminal_fresh = RawStoreMutationIntent::object_release(
+            store_id,
+            second_domain,
+            u64::MAX - 1,
+            [0x66; 32],
+        )
+        .unwrap();
+        let mut exhausted_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let mut exhausted = RawStoreMutationAdmissionVerifier::new(
+            terminal_anchor,
+            Some(terminal_closure),
+            terminal_fresh,
+            &mut exhausted_scratch,
+        )
+        .unwrap();
+        assert_eq!(
+            exhausted.consume(&terminal_page),
+            Err(RawStoreFormatError::GenerationExhausted)
+        );
+
+        let mut empty_terminal_anchor = terminal_anchor;
+        empty_terminal_anchor.receipt_root_offset = 0;
+        empty_terminal_anchor.receipt_root_digest = [0; 32];
+        let mut empty_terminal_scratch =
+            [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        assert!(matches!(
+            RawStoreMutationAdmissionVerifier::new(
+                empty_terminal_anchor,
+                None,
+                terminal_fresh,
+                &mut empty_terminal_scratch,
+            ),
+            Err(RawStoreFormatError::GenerationExhausted)
+        ));
+
+        let receipt = receipt_entry(
+            first_domain.raw(),
+            12,
+            [0x71; 32],
+            RawStoreTransactionOperation::ObjectRelease,
+            0,
+            12,
+            RAW_STORE_PAGE_BYTES as u64,
+            12,
+        );
+        let root_offset = RAW_STORE_ARENA_OFFSET + 5 * RAW_STORE_PAGE_BYTES as u64;
+        let page = tree_page_at(RawStoreTreeKind::Receipt, 0, root_offset, None, &receipt);
+        let (_, closure) = walk_single_tree_page(RawStoreTreeKind::Receipt, &page);
+        let mut rooted_anchor = anchor;
+        rooted_anchor.receipt_root_offset = root_offset;
+        rooted_anchor.receipt_root_digest = closure.root_digest();
+        let same_id_other_domain =
+            RawStoreMutationIntent::object_release(store_id, second_domain, 12, [0x72; 32])
+                .unwrap();
+        let mut domain_scratch = [[0u8; RAW_STORE_PAGE_BYTES]; RAW_STORE_TREE_PATH_MAX_PAGES];
+        let mut domain_admission = RawStoreMutationAdmissionVerifier::new(
+            rooted_anchor,
+            Some(closure),
+            same_id_other_domain,
+            &mut domain_scratch,
+        )
+        .unwrap();
+        domain_admission.consume(&page).unwrap();
+        assert!(matches!(
+            domain_admission.finish(),
+            Ok(RawStoreMutationAdmission::Fresh(path))
+                if path.fresh_mutation().intent() == same_id_other_domain
+        ));
     }
 
     #[cfg(feature = "raw-store-format")]

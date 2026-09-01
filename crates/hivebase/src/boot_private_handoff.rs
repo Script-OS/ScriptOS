@@ -1181,6 +1181,16 @@ impl BootPrivateHandoffOwner {
         ))
     }
 
+    pub(crate) fn external_interrupt(
+        &mut self,
+        workspace: WorkspaceResourceIdentity,
+        hgatp_root: usize,
+    ) -> Result<(), BootPrivateHandoffOwnerError> {
+        self.validate_trap_provenance(workspace, hgatp_root)?;
+        crate::device::ingress_formal_external_interrupt(workspace)
+            .map_err(|_| BootPrivateHandoffOwnerError::KernelExecution)
+    }
+
     fn validate_trap_provenance(
         &self,
         workspace: WorkspaceResourceIdentity,
@@ -1416,6 +1426,20 @@ pub(crate) fn dispatch_device(
         .as_mut()
         .ok_or(BootPrivateHandoffOwnerError::Conflict)?;
     owner.device_gateway(function, arguments, workspace, hgatp_root)
+}
+
+#[cfg(target_arch = "riscv64")]
+pub(crate) fn ingress_external_interrupt(
+    workspace: WorkspaceResourceIdentity,
+    hgatp_root: usize,
+) -> Result<(), BootPrivateHandoffOwnerError> {
+    if crate::context::this_hart() != crate::mp::init_hart_id() {
+        return Err(BootPrivateHandoffOwnerError::WrongHart);
+    }
+    let owner = unsafe { &mut *BOOT_PRIVATE_HANDOFF_OWNER.0.get() }
+        .as_mut()
+        .ok_or(BootPrivateHandoffOwnerError::Conflict)?;
+    owner.external_interrupt(workspace, hgatp_root)
 }
 
 fn encode_handoff_page(

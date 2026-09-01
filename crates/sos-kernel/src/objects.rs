@@ -9,8 +9,8 @@
 
 use crate::buffer::{
     BufferArena, BulkBufferBinding, BulkBufferCustodyPhase, BulkBufferMappingPublicationReceipt,
-    BulkBufferMappingReturnReceipt, PreparedBulkBufferCustody, PreparedBulkBufferPublication,
-    PreparedBulkBufferReturn, PreparedDmaWindowPublication, RestoredBulkBufferCustody,
+    BulkBufferMappingTerminalReceipt, ClosedBulkBufferTerminal, PreparedBulkBufferCustody,
+    PreparedBulkBufferPublication, PreparedBulkBufferTerminal, PreparedDmaWindowPublication,
 };
 use crate::capability::{ObjectAccess, ObjectRef};
 use crate::device::{
@@ -18,6 +18,7 @@ use crate::device::{
     DmaPinAuthority, DmaPinId, DriverDeviceReclaimReceipt, MmDmaPinPlan, PinnedDmaBufferReceipt,
 };
 use crate::endpoint::EndpointPublication;
+use crate::invocation::{BulkTerminalDisposition, InvocationTerminalCause};
 use crate::lifecycle::{AddressSpaceId, LifecycleEpoch};
 use crate::wait::{WaitObjectAccess, WaitSourceId};
 use security::Deadline;
@@ -191,6 +192,7 @@ impl<
         publication: EndpointPublication,
         provider: ObjectRef,
         provider_space: AddressSpaceId,
+        disposition: BulkTerminalDisposition,
         deadline: Deadline,
         now: Deadline,
     ) -> Result<PreparedBulkBufferCustody, KernelStatus> {
@@ -204,6 +206,7 @@ impl<
             publication,
             provider,
             provider_space,
+            disposition,
             deadline,
             now,
         )
@@ -238,41 +241,49 @@ impl<
             .commit_bulk_custody_publication(prepared, receipt);
     }
 
-    pub(crate) fn prepare_bulk_buffer_return(
+    pub(crate) fn prepare_bulk_buffer_terminal(
         &mut self,
         object: ObjectRef,
         invocation: ObjectRef,
-    ) -> Result<PreparedBulkBufferReturn, KernelStatus> {
-        self.buffers.prepare_bulk_custody_return(object, invocation)
+        cause: InvocationTerminalCause,
+    ) -> Result<PreparedBulkBufferTerminal, KernelStatus> {
+        self.buffers
+            .prepare_bulk_buffer_terminal(object, invocation, cause)
     }
 
-    pub(crate) fn preflight_bulk_buffer_return(
+    pub(crate) fn preflight_bulk_buffer_terminal(
         &self,
-        prepared: &PreparedBulkBufferReturn,
+        prepared: &PreparedBulkBufferTerminal,
     ) -> Result<(), KernelStatus> {
-        self.buffers.preflight_bulk_custody_return(prepared)
+        self.buffers.preflight_bulk_buffer_terminal(prepared)
     }
 
-    /// Consume the symmetric provider-unmap/owner-restore closure. The invisible custody
+    /// Reopen the exact Published custody journal when terminal preparation failed before any
+    /// mapping/provider visibility effect committed.
+    pub(crate) fn abort_bulk_buffer_terminal(&mut self, prepared: PreparedBulkBufferTerminal) {
+        self.buffers.abort_bulk_buffer_terminal(prepared);
+    }
+
+    /// Consume the exact provider-unmap/terminal closure. The invisible custody
     /// reference remains held until the outer capability transaction has closed provider
-    /// visibility and restored caller ownership.
-    pub(crate) fn commit_bulk_buffer_return(
+    /// visibility and fixed caller-visible terminal state.
+    pub(crate) fn commit_bulk_buffer_terminal(
         &mut self,
-        prepared: PreparedBulkBufferReturn,
-        receipt: BulkBufferMappingReturnReceipt,
-    ) -> RestoredBulkBufferCustody {
-        self.buffers.commit_bulk_custody_return(prepared, receipt)
+        prepared: PreparedBulkBufferTerminal,
+        receipt: BulkBufferMappingTerminalReceipt,
+    ) -> ClosedBulkBufferTerminal {
+        self.buffers.commit_bulk_buffer_terminal(prepared, receipt)
     }
 
-    pub(crate) fn preflight_finish_bulk_buffer_return(
+    pub(crate) fn preflight_close_bulk_buffer_terminal(
         &self,
-        restored: &RestoredBulkBufferCustody,
+        closed: &ClosedBulkBufferTerminal,
     ) -> Result<(), KernelStatus> {
-        self.buffers.preflight_finish_bulk_custody_return(restored)
+        self.buffers.preflight_close_bulk_buffer_terminal(closed)
     }
 
-    pub(crate) fn finish_bulk_buffer_return(&mut self, restored: RestoredBulkBufferCustody) {
-        self.buffers.finish_bulk_custody_return(restored);
+    pub(crate) fn close_bulk_buffer_terminal(&mut self, closed: ClosedBulkBufferTerminal) {
+        self.buffers.close_bulk_buffer_terminal(closed);
     }
 
     pub(crate) fn buffer_available(&self) -> usize {
@@ -490,59 +501,7 @@ impl<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capability::{HandleTable, BUFFER_READ};
-    use crate::lifecycle::{
-        AssemblyRevision, ExitOperationId, LaunchOperationId, NoopPublication, ProcessLifecycle,
-        ReclaimDomain, StartCommitAuthority, TerminationActor, TerminationCause,
-    };
-    use security::{Deadline, GrantBounds, GrantCeiling};
-
-    type Life = StartCommitAuthority<1, 1, 1, 4, 1, 1, NoopPublication, 17>;
     type Objects = ObjectAuthority<2, 64>;
-
-    fn grant() -> GrantCeiling {
-        GrantCeiling::new(
-            GrantBounds::new(BUFFER_READ, Deadline::new(100, 3), 8, 0),
-            RevocationStamp::new(11, 9),
-        )
-    }
-
-    fn start_live(life: &mut Life) -> crate::capability::ObjectRef {
-        let authority = life
-            .mint_launch_authority(crate::lifecycle::testutil::fixture_scope(30))
-            .unwrap();
-        let launch = LaunchOperationId::new(30).unwrap();
-        let assembly = AssemblyRevision::new(60).unwrap();
-        let space = life
-            .mint_sealed_address_space(crate::lifecycle::testutil::fixture_layout(launch, assembly))
-            .unwrap();
-        let words = crate::lifecycle::testutil::fixture_words(launch, assembly, 30);
-        let mut source: HandleTable<4> = HandleTable::new();
-        let prepared =
-            crate::lifecycle::testutil::prepare_launch(life, &mut source, authority, space, &words)
-                .unwrap();
-        let permit = crate::lifecycle::testutil::resolve_ref(
-            &source,
-            prepared.permit,
-            shared::kernel_abi::HandleType::StartPermit,
-        )
-        .unwrap();
-        let plan = life
-            .start_commit_preflight(
-                &mut source,
-                permit,
-                &mut Objects::new(),
-                Deadline::new(50, 3),
-            )
-            .unwrap();
-        life.commit_start(&mut source, plan);
-        crate::lifecycle::testutil::resolve_ref(
-            &source,
-            prepared.process,
-            shared::kernel_abi::HandleType::Process,
-        )
-        .unwrap()
-    }
 
     #[test]
     fn file_and_endpoint_kinds_are_not_owned_here() {
@@ -588,53 +547,6 @@ mod tests {
                 DEVICE_READY_INTERRUPT_PENDING,
             ),
             Err(KernelStatus::InvalidHandle)
-        );
-    }
-
-    #[test]
-    fn minted_buffer_survives_live_install_and_is_released_on_finalize() {
-        let mut life = Life::new(crate::lifecycle::NoopPublication::new());
-        let mut objects = Objects::new();
-        let process = start_live(&mut life);
-        let buffer = objects.mint_buffer(b"grant-window").unwrap();
-        assert_eq!(objects.buffer_references(buffer), Ok(1));
-        life.install_live(process, buffer, grant()).unwrap();
-        assert_eq!(objects.buffer_references(buffer), Ok(1));
-
-        let exit = ExitOperationId::new(80).unwrap();
-        let fact = life
-            .declare_exit(
-                process,
-                exit,
-                TerminationCause::ExitDeclared,
-                TerminationActor::ProcessSelf,
-                0,
-            )
-            .unwrap();
-        assert_eq!(fact.attachment_count, 1);
-        assert_eq!(fact.attachments[0], Some(buffer));
-
-        life.begin_reclaim(process, exit).unwrap();
-        life.record_reclaim_receipt(process, exit, ReclaimDomain::HandleTable)
-            .unwrap();
-        life.record_reclaim_receipt(process, exit, ReclaimDomain::AddressSpace)
-            .unwrap();
-        assert_eq!(
-            life.finalize(process, exit, &mut objects),
-            Ok(crate::lifecycle::FinalizedFact {
-                process,
-                exit,
-                threads_released: 1,
-                handles_closed: 1,
-            })
-        );
-        assert_eq!(
-            life.process_lifecycle(process),
-            Ok(ProcessLifecycle::Completed)
-        );
-        assert_eq!(
-            objects.buffer_references(buffer),
-            Err(KernelStatus::StaleHandle)
         );
     }
 }

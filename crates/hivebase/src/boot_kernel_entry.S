@@ -38,10 +38,15 @@ _enter_formal_boot_kernel:
     # HFENCE.GVMA and recorded this decision hart active+resident. Publish hgatp only now.
     ld      t1, 0x148(t0)
     csrw    hgatp, t1
-    csrw    hvip, zero
+    # Clear only the formal VS timer injection bit; preserve unrelated pending interrupts.
+    csrr    t1, hvip
+    li      t2, 0x40
+    not     t2, t2
+    and     t1, t1, t2
+    csrw    hvip, t1
     li      t1, 0x180
     csrw    hstatus, t1
-    li      t1, 0x100           # SPP=1, SIE=SPIE=0: exact first entry into VS.
+    li      t1, 0x120           # SPP=1, SIE=0, SPIE=1: sret re-enables HS STIP delivery.
     csrw    sstatus, t1
     ld      t1, 0x100(t0)
     csrw    sepc, t1
@@ -154,7 +159,7 @@ _formal_boot_kernel_fail:
 _restore_formal_boot_kernel:
     li      t1, 0x180
     csrw    hstatus, t1
-    li      t1, 0x100
+    li      t1, 0x120           # SPP=1, SIE=0, SPIE=1: return to VS with HS STIP enabled.
     csrw    sstatus, t1
     ld      t1, 0x100(t0)
     csrw    sepc, t1

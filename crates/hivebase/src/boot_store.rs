@@ -32,8 +32,7 @@ use shared::boot_slot::{
     TrustedBootRoster, BOOT_SLOT_BUNDLE_OFFSET, BOOT_SLOT_HEADER_BLOCK_BYTES,
 };
 use shared::machine_generation::{
-    canonical_machine_policy_digest, MachineBootRange as BootBlockRange, MachineGenerationManifest,
-    MachineGenerationManifestError,
+    MachineBootRange as BootBlockRange, MachineGenerationManifest, MachineGenerationManifestError,
 };
 
 const BOOT_CONTROL_COMMIT_DIGEST_DOMAIN: &[u8] = b"SOS.boot-control-commit.v1\0";
@@ -81,18 +80,19 @@ pub struct BootMachinePolicy<'keys> {
 }
 
 impl<'keys> BootMachinePolicy<'keys> {
-    #[allow(clippy::too_many_arguments)]
-    fn new(
-        machine_policy_epoch: u64,
-        block_resource_digest: [u8; 32],
-        logical_block_bytes: u32,
-        control_pages: [BootBlockRange; 2],
-        slots: [BootBlockRange; 2],
-        kernel_bootstrap_profile: KernelBootstrapPlacementProfile,
-        kernel_device_aperture: KernelDeviceApertureProfile,
-        candidate_attempt_ceiling: u32,
-        trusted_keys: &'keys [TrustedBootKey],
+    fn from_validated_manifest<'roots>(
+        manifest: MachineGenerationManifest<'keys, 'roots>,
     ) -> Result<Self, BootStoreError> {
+        let machine_policy_epoch = manifest.machine_policy_epoch();
+        let block_resource_digest = manifest.block_resource_digest();
+        let logical_block_bytes = manifest.logical_block_bytes();
+        let control_pages = manifest.control_pages();
+        let slots = manifest.slots();
+        let kernel_bootstrap_profile = manifest.kernel_bootstrap_profile();
+        let kernel_device_aperture = manifest.kernel_device_aperture();
+        let candidate_attempt_ceiling = manifest.candidate_attempt_ceiling();
+        let trusted_keys = manifest.trusted_keys();
+        let policy_digest = manifest.policy_digest();
         if machine_policy_epoch == 0
             || digest_is_zero(&block_resource_digest)
             || candidate_attempt_ceiling == 0
@@ -133,17 +133,6 @@ impl<'keys> BootMachinePolicy<'keys> {
                 }
             }
         }
-        let policy_digest = canonical_machine_policy_digest(
-            machine_policy_epoch,
-            block_resource_digest,
-            logical_block_bytes,
-            control_pages,
-            slots,
-            kernel_bootstrap_profile,
-            kernel_device_aperture,
-            candidate_attempt_ceiling,
-            trusted_keys,
-        );
         Ok(Self {
             machine_policy_epoch,
             block_resource_digest,
@@ -159,8 +148,8 @@ impl<'keys> BootMachinePolicy<'keys> {
     }
 
     /// The sole production constructor: validate one D125 embedded manifest before policy exists.
-    pub(crate) fn from_manifest(
-        manifest: MachineGenerationManifest<'keys>,
+    pub(crate) fn from_manifest<'roots>(
+        manifest: MachineGenerationManifest<'keys, 'roots>,
     ) -> Result<Self, BootStoreError> {
         manifest.validate().map_err(|error| match error {
             MachineGenerationManifestError::ResourceDigestMismatch => BootStoreError::InvalidPolicy,
@@ -168,17 +157,7 @@ impl<'keys> BootMachinePolicy<'keys> {
                 BootStoreError::InvalidTrustRoster
             }
         })?;
-        Self::new(
-            manifest.machine_policy_epoch(),
-            manifest.block_resource_digest(),
-            manifest.logical_block_bytes(),
-            manifest.control_pages(),
-            manifest.slots(),
-            manifest.kernel_bootstrap_profile(),
-            manifest.kernel_device_aperture(),
-            manifest.candidate_attempt_ceiling(),
-            manifest.trusted_keys(),
-        )
+        Self::from_validated_manifest(manifest)
     }
 
     pub const fn machine_policy_epoch(self) -> u64 {
@@ -1947,11 +1926,31 @@ const fn digest_is_zero(digest: &[u8; 32]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shared::boot_policy::{BootServiceSetPolicyProfile, MachineBootRootProfile};
+    use shared::platform_resource::{
+        canonical_platform_resource_digest, PlatformResourceDigestInput, PlatformResourceDigestKind,
+    };
 
     fn keys() -> [TrustedBootKey; 2] {
         [
-            TrustedBootKey::new([1; 32], [0x11; 32]).unwrap(),
-            TrustedBootKey::new([2; 32], [0x22; 32]).unwrap(),
+            TrustedBootKey::new(
+                [1; 32],
+                [
+                    0xd0, 0x4a, 0xb2, 0x32, 0x74, 0x2b, 0xb4, 0xab, 0x3a, 0x13, 0x68, 0xbd, 0x46,
+                    0x15, 0xe4, 0xe6, 0xd0, 0x22, 0x4a, 0xb7, 0x1a, 0x01, 0x6b, 0xaf, 0x85, 0x20,
+                    0xa3, 0x32, 0xc9, 0x77, 0x87, 0x37,
+                ],
+            )
+            .unwrap(),
+            TrustedBootKey::new(
+                [2; 32],
+                [
+                    0xa0, 0x9a, 0xa5, 0xf4, 0x7a, 0x67, 0x59, 0x80, 0x2f, 0xf9, 0x55, 0xf8, 0xdc,
+                    0x2d, 0x2a, 0x14, 0xa5, 0xc9, 0x9d, 0x23, 0xbe, 0x97, 0xf8, 0x64, 0x12, 0x7f,
+                    0xf9, 0x38, 0x34, 0x55, 0xa4, 0xf0,
+                ],
+            )
+            .unwrap(),
         ]
     }
 
@@ -1981,11 +1980,61 @@ mod tests {
         KernelDeviceApertureProfile::new(0x2000_0000, 0x2020_0000).unwrap()
     }
 
+    fn root(
+        role: u64,
+        dependency: u16,
+        pm_genesis: bool,
+        memory_handoff_recipient: bool,
+        seed: u8,
+    ) -> MachineBootRootProfile<'static> {
+        MachineBootRootProfile {
+            root_role_id: role,
+            direct_dependency_mask: dependency,
+            pm_genesis,
+            memory_handoff_recipient,
+            root_image_plan_digest: [seed; 32],
+            execution_context_digest: [seed.wrapping_add(1); 32],
+            initial_handle_plan_digest: [seed.wrapping_add(2); 32],
+            root_image_bytes_digest: [seed.wrapping_add(3); 32],
+            package_revision_digest: [seed.wrapping_add(4); 32],
+            ready_contract_digest: [seed.wrapping_add(5); 32],
+            entry_contract: shared::startup_abi::EntryContractId::new([seed; 16]).unwrap(),
+            execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer,
+            kernel_abi_revision: 1,
+            trap_abi_class: shared::kernel_abi::TrapAbiClass::ScriptOsNative,
+            startup_abi_revision: 1,
+            loader_policy_revision: 1,
+            system_workspace_id: 1,
+            workspace_generation: 1,
+            identity_policy_revision: 1,
+            charge_policy_revision: 1,
+            grant_policy_revision: 1,
+            initial_handle_count: 0,
+            launch_timeout_ticks: 1,
+            initial_handles: &[],
+            driver_dma_windows: &[],
+            bulk_buffer_windows: &[],
+        }
+    }
+
+    fn machine_resource() -> PlatformResourceDigestInput {
+        PlatformResourceDigestInput::new(
+            PlatformResourceDigestKind::VirtioMmioTransport,
+            7,
+            0x1000_0000,
+            0x1000,
+            None,
+        )
+    }
+
     fn policy<'a>(keys: &'a [TrustedBootKey]) -> BootMachinePolicy<'a> {
         let (control, slots) = ranges();
-        BootMachinePolicy::new(
+        let roots = [root(1, 0, true, false, 1), root(2, 1, false, true, 7)];
+        let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
+        let manifest = MachineGenerationManifest::new(
             7,
-            [3; 32],
+            machine_resource(),
+            canonical_platform_resource_digest(machine_resource()),
             512,
             control,
             slots,
@@ -1993,8 +2042,10 @@ mod tests {
             device_aperture(),
             3,
             keys,
+            profile,
         )
-        .unwrap()
+        .unwrap();
+        BootMachinePolicy::from_manifest(manifest).unwrap()
     }
 
     fn slot_identity(slot: u8, sequence: u64, digest: [u8; 32]) -> BootSlotIdentity {
@@ -2142,9 +2193,12 @@ mod tests {
         assert_eq!(machine_policy.policy_digest(), same.policy_digest());
         let reordered = [keys[1], keys[0]];
         let (control, slots) = ranges();
-        let reordered = BootMachinePolicy::new(
+        let roots = [root(1, 0, true, false, 1), root(2, 1, false, true, 7)];
+        let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
+        let reordered_manifest = MachineGenerationManifest::new(
             7,
-            [3; 32],
+            machine_resource(),
+            canonical_platform_resource_digest(machine_resource()),
             512,
             control,
             slots,
@@ -2152,8 +2206,10 @@ mod tests {
             device_aperture(),
             3,
             &reordered,
+            profile,
         )
         .unwrap();
+        let reordered = BootMachinePolicy::from_manifest(reordered_manifest).unwrap();
         assert_ne!(machine_policy.policy_digest(), reordered.policy_digest());
     }
 
@@ -2290,56 +2346,55 @@ mod tests {
     }
 
     #[test]
-    fn policy_rejects_overlap_wrong_geometry_and_unbounded_slots() {
+    fn machine_manifest_rejects_overlap_wrong_geometry_and_unbounded_slots() {
         let keys = keys();
         let (control, slots) = ranges();
-        let overlap = [control[0], BootBlockRange::new(12, 8).unwrap()];
-        assert_eq!(
-            BootMachinePolicy::new(
-                7,
-                [3; 32],
-                512,
-                overlap,
-                slots,
-                kernel_profile(),
-                device_aperture(),
-                3,
-                &keys,
-            )
-            .unwrap_err(),
-            BootStoreError::ProtectedRangeOverlap
-        );
-        assert_eq!(
-            BootMachinePolicy::new(
-                7,
-                [3; 32],
-                768,
-                control,
-                slots,
-                kernel_profile(),
-                device_aperture(),
-                3,
-                &keys,
-            )
-            .unwrap_err(),
-            BootStoreError::InvalidPolicy
-        );
+        let roots = [root(1, 0, true, false, 1), root(2, 1, false, true, 7)];
+        let profile = BootServiceSetPolicyProfile::new(&roots).unwrap();
+        let resource = machine_resource();
+        assert!(MachineGenerationManifest::new(
+            7,
+            resource,
+            canonical_platform_resource_digest(resource),
+            512,
+            [control[0], BootBlockRange::new(12, 8).unwrap()],
+            slots,
+            kernel_profile(),
+            device_aperture(),
+            3,
+            &keys,
+            profile,
+        )
+        .is_none());
+        assert!(MachineGenerationManifest::new(
+            7,
+            resource,
+            canonical_platform_resource_digest(resource),
+            768,
+            control,
+            slots,
+            kernel_profile(),
+            device_aperture(),
+            3,
+            &keys,
+            profile,
+        )
+        .is_none());
         let overlapping_slot = [slots[0], BootBlockRange::new(6000, 4096).unwrap()];
-        assert_eq!(
-            BootMachinePolicy::new(
-                7,
-                [3; 32],
-                512,
-                control,
-                overlapping_slot,
-                kernel_profile(),
-                device_aperture(),
-                3,
-                &keys,
-            )
-            .unwrap_err(),
-            BootStoreError::ProtectedRangeOverlap
-        );
+        assert!(MachineGenerationManifest::new(
+            7,
+            resource,
+            canonical_platform_resource_digest(resource),
+            512,
+            control,
+            overlapping_slot,
+            kernel_profile(),
+            device_aperture(),
+            3,
+            &keys,
+            profile,
+        )
+        .is_none());
     }
 
     #[test]

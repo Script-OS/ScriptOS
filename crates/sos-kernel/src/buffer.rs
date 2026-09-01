@@ -10,6 +10,7 @@ use crate::{
     capability::{map_grant_use_error, HandleTable, ObjectAccess, ObjectRef, BUFFER_READ},
     device::{DmaPinId, PinnedDmaBufferReceipt},
     endpoint::EndpointPublication,
+    invocation::{BulkTerminalDisposition, InvocationTerminalCause},
     lifecycle::{
         AddressSpaceId, BootGenerationId, MappingRecord, PageShareMode, ProcessHandleTableAccess,
         ProcessPublicationAccess, StartCommitAuthority, StartFact,
@@ -242,17 +243,50 @@ struct BulkCustodyOperation {
     sequence: u64,
     invocation: ObjectRef,
     mode: PageShareMode,
+    disposition: BulkTerminalDisposition,
     deadline: Deadline,
     revocation: RevocationStamp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BulkTerminalAction {
+    RestoreOwner,
+    RevokeOwner,
+}
+
+fn bulk_terminal_action(
+    disposition: BulkTerminalDisposition,
+    cause: InvocationTerminalCause,
+) -> Result<BulkTerminalAction, KernelStatus> {
+    match disposition {
+        BulkTerminalDisposition::NoBulk => Err(KernelStatus::OperationDenied),
+        BulkTerminalDisposition::ReturnOnAnyTerminal => Ok(BulkTerminalAction::RestoreOwner),
+        BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke => Ok(match cause {
+            InvocationTerminalCause::ProviderReply => BulkTerminalAction::RestoreOwner,
+            InvocationTerminalCause::Cancel
+            | InvocationTerminalCause::Deadline
+            | InvocationTerminalCause::ProviderDeath
+            | InvocationTerminalCause::OneWay
+            | InvocationTerminalCause::TransportFailure => BulkTerminalAction::RevokeOwner,
+        }),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BulkCustodyState {
-    CallerOwned { next_sequence: u64 },
+    CallerOwned {
+        next_sequence: u64,
+    },
     Prepared(BulkCustodyOperation),
     Published(BulkCustodyOperation),
-    Returning(BulkCustodyOperation),
-    Restored(BulkCustodyOperation),
+    Terminating {
+        action: BulkTerminalAction,
+        operation: BulkCustodyOperation,
+    },
+    TerminalClosed {
+        action: BulkTerminalAction,
+        operation: BulkCustodyOperation,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -260,8 +294,8 @@ pub(crate) enum BulkBufferCustodyPhase {
     CallerOwned,
     Prepared,
     Published,
-    Returning,
-    Restored,
+    Terminating,
+    TerminalClosed,
     Revoked,
 }
 
@@ -302,6 +336,44 @@ impl PreparedBulkBufferCustody {
 
     pub(crate) const fn mode(&self) -> PageShareMode {
         self.operation.mode
+    }
+}
+
+/// Pre-effect reservation of the exact terminal action selected from the sealed disposition and
+/// trusted terminal cause. It must be consumed by the mapping commit or explicitly aborted back
+/// to the same Published journal before the outer authority gate returns an ordinary error.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "prepared bulk Buffer terminal must close its provider mapping"]
+pub(crate) struct PreparedBulkBufferTerminal {
+    buffer: ObjectRef,
+    binding: BulkBufferBinding,
+    operation: BulkCustodyOperation,
+    action: BulkTerminalAction,
+}
+
+impl PreparedBulkBufferTerminal {
+    pub(crate) const fn buffer(&self) -> ObjectRef {
+        self.buffer
+    }
+
+    pub(crate) const fn binding(&self) -> BulkBufferBinding {
+        self.binding
+    }
+
+    pub(crate) const fn invocation(&self) -> ObjectRef {
+        self.operation.invocation
+    }
+
+    pub(crate) const fn operation_sequence(&self) -> u64 {
+        self.operation.sequence
+    }
+
+    pub(crate) const fn mode(&self) -> PageShareMode {
+        self.operation.mode
+    }
+
+    pub(crate) const fn action(&self) -> BulkTerminalAction {
+        self.action
     }
 }
 
@@ -369,42 +441,14 @@ impl BulkBufferMappingPublicationReceipt {
     }
 }
 
+/// Provider mapping 已撤销并 shootdown，owner side access 已按 terminal action 固定后的
+/// move-only fact。
 #[derive(Debug, PartialEq, Eq)]
-#[must_use = "prepared bulk Buffer return must close its provider mapping"]
-pub(crate) struct PreparedBulkBufferReturn {
-    buffer: ObjectRef,
-    binding: BulkBufferBinding,
-    operation: BulkCustodyOperation,
-}
-
-impl PreparedBulkBufferReturn {
-    pub(crate) const fn buffer(&self) -> ObjectRef {
-        self.buffer
-    }
-
-    pub(crate) const fn binding(&self) -> BulkBufferBinding {
-        self.binding
-    }
-
-    pub(crate) const fn invocation(&self) -> ObjectRef {
-        self.operation.invocation
-    }
-
-    pub(crate) const fn operation_sequence(&self) -> u64 {
-        self.operation.sequence
-    }
-
-    pub(crate) const fn mode(&self) -> PageShareMode {
-        self.operation.mode
-    }
-}
-
-/// Provider mapping 已撤销并 shootdown、owner mapping 已按原 ceiling 恢复后的 move-only fact。
-#[derive(Debug, PartialEq, Eq)]
-#[must_use = "a bulk Buffer return receipt must be consumed exactly once"]
-pub(crate) struct BulkBufferMappingReturnReceipt {
+#[must_use = "a bulk Buffer terminal receipt must be consumed exactly once"]
+pub(crate) struct BulkBufferMappingTerminalReceipt {
     buffer: ObjectRef,
     operation: BulkCustodyOperation,
+    action: BulkTerminalAction,
     owner_mapping: crate::lifecycle::MappingId,
     owner_mapping_generation: u32,
     provider_reservation: VirtualLayoutReservationId,
@@ -414,9 +458,9 @@ pub(crate) struct BulkBufferMappingReturnReceipt {
     resident_set_digest: [u8; 32],
 }
 
-impl BulkBufferMappingReturnReceipt {
+impl BulkBufferMappingTerminalReceipt {
     pub(crate) fn from_lifecycle_mapping_closure(
-        prepared: &PreparedBulkBufferReturn,
+        prepared: &PreparedBulkBufferTerminal,
         page_count: u32,
         resident_set_digest: [u8; 32],
     ) -> Self {
@@ -425,10 +469,14 @@ impl BulkBufferMappingReturnReceipt {
         Self {
             buffer: prepared.buffer,
             operation: prepared.operation,
+            action: prepared.action,
             owner_mapping: prepared.binding.owner_mapping.id,
             owner_mapping_generation: prepared.binding.owner_mapping.generation,
             provider_reservation: prepared.binding.provider_reservation,
-            owner_access: prepared.binding.owner_restored_access(),
+            owner_access: match prepared.action {
+                BulkTerminalAction::RestoreOwner => prepared.binding.owner_restored_access(),
+                BulkTerminalAction::RevokeOwner => BulkBufferMappingAccess::Unmapped,
+            },
             provider_access: BulkBufferMappingAccess::Unmapped,
             page_count,
             resident_set_digest,
@@ -437,7 +485,7 @@ impl BulkBufferMappingReturnReceipt {
 
     /// Host-only state-machine witness; see the publication receipt above.
     #[cfg(test)]
-    fn for_test_after_mapping_closure(prepared: &PreparedBulkBufferReturn) -> Self {
+    fn for_test_after_mapping_closure(prepared: &PreparedBulkBufferTerminal) -> Self {
         Self::from_lifecycle_mapping_closure(
             prepared,
             (prepared.binding.length / vm::PAGE_SIZE) as u32,
@@ -449,10 +497,11 @@ impl BulkBufferMappingReturnReceipt {
 /// Mapping closure 已完成、provider 已不可见，但 outer IPC gate 尚未发布返回 handle 或解除
 /// owner 写冻结。持有的内部 reference 防止这条 crash-recovery 缝隙提前销毁 Buffer generation。
 #[derive(Debug, PartialEq, Eq)]
-#[must_use = "restored bulk Buffer custody must finish after handle publication"]
-pub(crate) struct RestoredBulkBufferCustody {
+#[must_use = "closed bulk Buffer terminal must finish after handle publication"]
+pub(crate) struct ClosedBulkBufferTerminal {
     buffer: ObjectRef,
     operation: BulkCustodyOperation,
+    action: BulkTerminalAction,
 }
 
 #[derive(Clone, Copy)]
@@ -865,8 +914,8 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                 BulkCustodyState::CallerOwned { .. } => BulkBufferCustodyPhase::CallerOwned,
                 BulkCustodyState::Prepared(_) => BulkBufferCustodyPhase::Prepared,
                 BulkCustodyState::Published(_) => BulkBufferCustodyPhase::Published,
-                BulkCustodyState::Returning(_) => BulkBufferCustodyPhase::Returning,
-                BulkCustodyState::Restored(_) => BulkBufferCustodyPhase::Restored,
+                BulkCustodyState::Terminating { .. } => BulkBufferCustodyPhase::Terminating,
+                BulkCustodyState::TerminalClosed { .. } => BulkBufferCustodyPhase::TerminalClosed,
             }),
             BufferSlot::Live { .. } => Err(KernelStatus::WrongHandleType),
             BufferSlot::DmaReserved { .. }
@@ -925,7 +974,7 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             .ok_or(KernelStatus::StalePermit)
     }
 
-    /// Locate the unique published/returning bulk Buffer owned by one exact Invocation without
+    /// Locate the unique published/terminalizing bulk Buffer owned by one exact Invocation without
     /// exposing arena slots to IPC. M1 admits at most one; a second match is authority-state
     /// corruption and must fail closed before terminal or PTE effects.
     pub(crate) fn bulk_buffer_for_invocation(
@@ -947,8 +996,8 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             };
             let operation = match custody {
                 BulkCustodyState::Published(operation)
-                | BulkCustodyState::Returning(operation)
-                | BulkCustodyState::Restored(operation)
+                | BulkCustodyState::Terminating { operation, .. }
+                | BulkCustodyState::TerminalClosed { operation, .. }
                     if operation.invocation == invocation =>
                 {
                     operation
@@ -956,8 +1005,8 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                 BulkCustodyState::CallerOwned { .. }
                 | BulkCustodyState::Prepared(_)
                 | BulkCustodyState::Published(_)
-                | BulkCustodyState::Returning(_)
-                | BulkCustodyState::Restored(_) => continue,
+                | BulkCustodyState::Terminating { .. }
+                | BulkCustodyState::TerminalClosed { .. } => continue,
             };
             debug_assert_eq!(operation.invocation, invocation);
             let object = ObjectRef::new(HandleType::Buffer, slot as u32, generation)
@@ -1021,6 +1070,7 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         publication: EndpointPublication,
         provider: ObjectRef,
         provider_space: AddressSpaceId,
+        disposition: BulkTerminalDisposition,
         deadline: Deadline,
         now: Deadline,
     ) -> Result<PreparedBulkBufferCustody, KernelStatus> {
@@ -1053,6 +1103,12 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             return Err(KernelStatus::OperationDenied);
         }
         let mode = binding.mode();
+        if disposition == BulkTerminalDisposition::NoBulk
+            || (disposition == BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke
+                && mode != PageShareMode::WriteTransferred)
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
         if caller != binding.owner
             || caller_space != binding.owner_space
             || endpoint != binding.endpoint
@@ -1066,6 +1122,7 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         if let BulkCustodyState::Prepared(operation) = custody {
             if operation.invocation == invocation
                 && operation.mode == mode
+                && operation.disposition == disposition
                 && operation.deadline == deadline
                 && operation.revocation == revocation
             {
@@ -1087,6 +1144,7 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             sequence: next_sequence,
             invocation,
             mode,
+            disposition,
             deadline,
             revocation,
         };
@@ -1233,11 +1291,12 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
 
     /// Enter the only legal post-publication cleanup path. Exact retry reconstructs the token;
     /// stale invocation identity cannot cancel another operation after slot reuse.
-    pub(crate) fn prepare_bulk_custody_return(
+    pub(crate) fn prepare_bulk_buffer_terminal(
         &mut self,
         object: ObjectRef,
         invocation: ObjectRef,
-    ) -> Result<PreparedBulkBufferReturn, KernelStatus> {
+        cause: InvocationTerminalCause,
+    ) -> Result<PreparedBulkBufferTerminal, KernelStatus> {
         let slot = self.locate(object)?;
         match &mut self.slots[slot] {
             BufferSlot::Live {
@@ -1248,19 +1307,25 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                     BulkCustodyState::Published(operation)
                         if operation.invocation == invocation =>
                     {
-                        *custody = BulkCustodyState::Returning(operation);
+                        let action = bulk_terminal_action(operation.disposition, cause)?;
+                        *custody = BulkCustodyState::Terminating { action, operation };
                         operation
                     }
-                    BulkCustodyState::Returning(operation)
-                        if operation.invocation == invocation =>
+                    BulkCustodyState::Terminating {
+                        action: current_action,
+                        operation,
+                    } if operation.invocation == invocation
+                        && current_action
+                            == bulk_terminal_action(operation.disposition, cause)? =>
                     {
                         operation
                     }
                     _ => return Err(KernelStatus::WrongState),
                 };
-                Ok(PreparedBulkBufferReturn {
+                Ok(PreparedBulkBufferTerminal {
                     buffer: object,
                     binding: *binding,
+                    action: bulk_terminal_action(operation.disposition, cause)?,
                     operation,
                 })
             }
@@ -1269,9 +1334,63 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         }
     }
 
-    pub(crate) fn preflight_bulk_custody_return(
+    #[cfg(test)]
+    pub(crate) fn prepare_bulk_buffer_terminal_for_test(
+        &mut self,
+        object: ObjectRef,
+        invocation: ObjectRef,
+        action: BulkTerminalAction,
+    ) -> Result<PreparedBulkBufferTerminal, KernelStatus> {
+        self.prepare_bulk_buffer_terminal_with_action(object, invocation, action)
+    }
+
+    fn prepare_bulk_buffer_terminal_with_action(
+        &mut self,
+        object: ObjectRef,
+        invocation: ObjectRef,
+        action: BulkTerminalAction,
+    ) -> Result<PreparedBulkBufferTerminal, KernelStatus> {
+        let slot = self.locate(object)?;
+        match &mut self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { binding, custody },
+                ..
+            } => {
+                if action == BulkTerminalAction::RevokeOwner
+                    && !matches!(binding.mode(), PageShareMode::WriteTransferred)
+                {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                let operation = match *custody {
+                    BulkCustodyState::Published(operation)
+                        if operation.invocation == invocation =>
+                    {
+                        *custody = BulkCustodyState::Terminating { action, operation };
+                        operation
+                    }
+                    BulkCustodyState::Terminating {
+                        action: current_action,
+                        operation,
+                    } if current_action == action && operation.invocation == invocation => {
+                        operation
+                    }
+                    _ => return Err(KernelStatus::WrongState),
+                };
+                Ok(PreparedBulkBufferTerminal {
+                    buffer: object,
+                    binding: *binding,
+                    operation,
+                    action,
+                })
+            }
+            BufferSlot::Live { .. } => Err(KernelStatus::WrongHandleType),
+            _ => unreachable!("located Buffer must remain live"),
+        }
+    }
+
+    pub(crate) fn preflight_bulk_buffer_terminal(
         &self,
-        prepared: &PreparedBulkBufferReturn,
+        prepared: &PreparedBulkBufferTerminal,
     ) -> Result<(), KernelStatus> {
         let slot = self.locate(prepared.buffer)?;
         match self.slots[slot] {
@@ -1279,7 +1398,11 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                 contents: BufferContents::Bulk { binding, custody },
                 ..
             } if binding == prepared.binding
-                && custody == BulkCustodyState::Returning(prepared.operation) =>
+                && custody
+                    == BulkCustodyState::Terminating {
+                        action: prepared.action,
+                        operation: prepared.operation,
+                    } =>
             {
                 Ok(())
             }
@@ -1292,19 +1415,44 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         }
     }
 
-    /// Provider mapping is already gone and the exact owner view is restored. Keep the internal
-    /// reference until the outer IPC gate has closed the provider handle and published the return.
-    pub(crate) fn commit_bulk_custody_return(
+    /// Terminal selection prepared but no mapping/PTE effect committed yet. Restore the exact
+    /// Published journal so a later trusted terminal cause can re-select the owner action.
+    pub(crate) fn abort_bulk_buffer_terminal(&mut self, prepared: PreparedBulkBufferTerminal) {
+        let slot = self
+            .locate(prepared.buffer)
+            .expect("prepared bulk terminal Buffer must remain live until abort");
+        match &mut self.slots[slot] {
+            BufferSlot::Live {
+                contents: BufferContents::Bulk { binding, custody },
+                ..
+            } if *binding == prepared.binding
+                && *custody
+                    == BulkCustodyState::Terminating {
+                        action: prepared.action,
+                        operation: prepared.operation,
+                    } =>
+            {
+                *custody = BulkCustodyState::Published(prepared.operation);
+            }
+            _ => panic!("prepared bulk terminal drifted before pre-effect abort"),
+        }
+    }
+
+    /// Provider mapping is already gone and the exact terminal mapping result is fixed. Keep the
+    /// internal reference until the outer IPC gate has closed the provider handle and published
+    /// the terminal visibility result.
+    pub(crate) fn commit_bulk_buffer_terminal(
         &mut self,
-        prepared: PreparedBulkBufferReturn,
-        receipt: BulkBufferMappingReturnReceipt,
-    ) -> RestoredBulkBufferCustody {
+        prepared: PreparedBulkBufferTerminal,
+        receipt: BulkBufferMappingTerminalReceipt,
+    ) -> ClosedBulkBufferTerminal {
         let slot = self
             .locate(prepared.buffer)
             .expect("preflighted bulk Buffer must remain live");
         let expected_mapping = prepared.binding.owner_mapping;
         assert_eq!(receipt.buffer, prepared.buffer);
         assert_eq!(receipt.operation, prepared.operation);
+        assert_eq!(receipt.action, prepared.action);
         assert_eq!(receipt.owner_mapping, expected_mapping.id);
         assert_eq!(
             receipt.owner_mapping_generation,
@@ -1314,10 +1462,11 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             receipt.provider_reservation,
             prepared.binding.provider_reservation
         );
-        assert_eq!(
-            receipt.owner_access,
-            prepared.binding.owner_restored_access()
-        );
+        let expected_owner_access = match prepared.action {
+            BulkTerminalAction::RestoreOwner => prepared.binding.owner_restored_access(),
+            BulkTerminalAction::RevokeOwner => BulkBufferMappingAccess::Unmapped,
+        };
+        assert_eq!(receipt.owner_access, expected_owner_access);
         assert_eq!(receipt.provider_access, BulkBufferMappingAccess::Unmapped);
         assert_eq!(
             receipt.page_count as u64 * vm::PAGE_SIZE,
@@ -1329,33 +1478,43 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
                 contents: BufferContents::Bulk { binding, custody },
                 ..
             } if *binding == prepared.binding
-                && *custody == BulkCustodyState::Returning(prepared.operation) =>
+                && *custody
+                    == BulkCustodyState::Terminating {
+                        action: prepared.action,
+                        operation: prepared.operation,
+                    } =>
             {
-                *custody = BulkCustodyState::Restored(prepared.operation);
+                *custody = BulkCustodyState::TerminalClosed {
+                    action: prepared.action,
+                    operation: prepared.operation,
+                };
             }
-            _ => panic!("preflighted bulk return drifted inside one mutation gate"),
+            _ => panic!("preflighted bulk terminal drifted inside one mutation gate"),
         }
-        RestoredBulkBufferCustody {
+        ClosedBulkBufferTerminal {
             buffer: prepared.buffer,
             operation: prepared.operation,
+            action: prepared.action,
         }
     }
 
-    pub(crate) fn preflight_finish_bulk_custody_return(
+    pub(crate) fn preflight_close_bulk_buffer_terminal(
         &self,
-        restored: &RestoredBulkBufferCustody,
+        closed: &ClosedBulkBufferTerminal,
     ) -> Result<(), KernelStatus> {
-        let slot = self.locate(restored.buffer)?;
+        let slot = self.locate(closed.buffer)?;
         match self.slots[slot] {
             BufferSlot::Live {
                 contents:
                     BufferContents::Bulk {
-                        custody: BulkCustodyState::Restored(operation),
+                        custody: BulkCustodyState::TerminalClosed { action, operation },
                         ..
                     },
                 references,
                 ..
-            } if operation == restored.operation && references != 0 => Ok(()),
+            } if action == closed.action && operation == closed.operation && references != 0 => {
+                Ok(())
+            }
             BufferSlot::Live {
                 contents: BufferContents::Bulk { .. },
                 ..
@@ -1366,25 +1525,34 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
     }
 
     /// Final local step, called only after the generic capability transaction has published the
-    /// returned handle or removed the borrowed provider handle. This releases the invisible
-    /// custody reference and advances the operation high-water without wrapping.
-    pub(crate) fn finish_bulk_custody_return(&mut self, restored: RestoredBulkBufferCustody) {
+    /// terminal visibility result or removed the borrowed provider handle. This releases the
+    /// invisible custody reference and advances the operation high-water without wrapping.
+    pub(crate) fn close_bulk_buffer_terminal(&mut self, closed: ClosedBulkBufferTerminal) {
         let slot = self
-            .locate(restored.buffer)
-            .expect("preflighted restored Buffer must remain live");
+            .locate(closed.buffer)
+            .expect("preflighted terminal-closed Buffer must remain live");
         match &mut self.slots[slot] {
             BufferSlot::Live {
                 contents: BufferContents::Bulk { custody, .. },
+                terminal_revoked,
                 ..
-            } if *custody == BulkCustodyState::Restored(restored.operation) => {
+            } if *custody
+                == BulkCustodyState::TerminalClosed {
+                    action: closed.action,
+                    operation: closed.operation,
+                } =>
+            {
                 *custody = BulkCustodyState::CallerOwned {
-                    next_sequence: restored.operation.sequence + 1,
+                    next_sequence: closed.operation.sequence + 1,
                 };
+                if closed.action == BulkTerminalAction::RevokeOwner {
+                    *terminal_revoked = true;
+                }
             }
-            _ => panic!("preflighted restored Buffer drifted before final publication"),
+            _ => panic!("preflighted terminal-closed Buffer drifted before final publication"),
         }
-        self.release_reference(restored.buffer)
-            .expect("restored custody holds one exact internal reference");
+        self.release_reference(closed.buffer)
+            .expect("terminal-closed bulk custody holds one exact internal reference");
     }
 
     /// Mapping mutation crossed a point whose teardown cannot yet be proved. New grants and new
@@ -1404,8 +1572,8 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             } => match custody {
                 BulkCustodyState::Prepared(operation)
                 | BulkCustodyState::Published(operation)
-                | BulkCustodyState::Returning(operation)
-                | BulkCustodyState::Restored(operation)
+                | BulkCustodyState::Terminating { operation, .. }
+                | BulkCustodyState::TerminalClosed { operation, .. }
                     if operation.invocation == invocation =>
                 {
                     *terminal_revoked = true;
@@ -1593,8 +1761,8 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
             BufferSlot::Live {
                 contents: BufferContents::Bulk {
                     custody: BulkCustodyState::Published(_)
-                        | BulkCustodyState::Returning(_)
-                        | BulkCustodyState::Restored(_),
+                        | BulkCustodyState::Terminating { .. }
+                        | BulkCustodyState::TerminalClosed { .. },
                     ..
                 },
                 terminal_revoked: false,
@@ -1603,7 +1771,7 @@ impl<const N: usize, const BYTES: usize> BufferArena<N, BYTES> {
         ) {
             // A raw mapping outlives handle resolution. Revoking only the grant epoch here would
             // falsely report closure while provider PTE/TLB access remains live. The caller must
-            // enter the exact custody return/quarantine composite instead.
+            // enter the exact custody terminal/quarantine composite instead.
             return Err(KernelStatus::WrongState);
         }
         let (revocation, terminal_revoked) = match &mut self.slots[slot] {
@@ -1858,6 +2026,7 @@ impl<const N: usize, const BYTES: usize> Default for BufferArena<N, BYTES> {
 mod tests {
     use super::*;
     use crate::capability::{dispatch_cap_invoke, HandleTable, BUFFER_READ};
+    use crate::invocation::{BulkTerminalDisposition, InvocationTerminalCause};
     use crate::lifecycle::{
         AssemblyRevision, LaunchOperationId, NoopPublication, StartCommitAuthority,
     };
@@ -1874,6 +2043,10 @@ mod tests {
     const WRITE: Rights = Rights::from_bits(2);
     type Life = StartCommitAuthority<1, 1, 1, 4, 1, 1, NoopPublication, 17>;
     type Objects = ObjectAuthority<2, { PROCESS_CONTROL_BUFFER_MAX_BYTES as usize }>;
+    const RETURN_ANY: BulkTerminalDisposition = BulkTerminalDisposition::ReturnOnAnyTerminal;
+    const RESTORE_ON_REPLY: BulkTerminalDisposition =
+        BulkTerminalDisposition::RestoreOnProviderReplyElseRevoke;
+    const REPLY_CAUSE: InvocationTerminalCause = InvocationTerminalCause::ProviderReply;
 
     fn grant(rights: Rights, stamp: RevocationStamp) -> GrantCeiling {
         GrantCeiling::new(
@@ -2080,6 +2253,15 @@ mod tests {
         object: ObjectRef,
         fixture: BulkFixture,
     ) -> PreparedBulkBufferCustody {
+        prepare_bulk_with_disposition(arena, object, fixture, RETURN_ANY)
+    }
+
+    fn prepare_bulk_with_disposition(
+        arena: &mut Arena,
+        object: ObjectRef,
+        fixture: BulkFixture,
+        disposition: BulkTerminalDisposition,
+    ) -> PreparedBulkBufferCustody {
         arena
             .prepare_bulk_custody(
                 object,
@@ -2091,6 +2273,7 @@ mod tests {
                 fixture.publication,
                 fixture.provider,
                 fixture.provider_space,
+                disposition,
                 fixture.deadline,
                 fixture.now,
             )
@@ -2348,6 +2531,7 @@ mod tests {
                     fixture.publication,
                     wrong_provider,
                     fixture.provider_space,
+                    RETURN_ANY,
                     fixture.deadline,
                     fixture.now,
                 )
@@ -2439,23 +2623,24 @@ mod tests {
         );
         assert_eq!(
             arena
-                .prepare_bulk_custody_return(
+                .prepare_bulk_buffer_terminal(
                     object,
                     ObjectRef::new(HandleType::Invocation, 99, 1).unwrap(),
+                    REPLY_CAUSE,
                 )
                 .err(),
             Some(KernelStatus::WrongState)
         );
 
         let returning = arena
-            .prepare_bulk_custody_return(object, fixture.invocation)
+            .prepare_bulk_buffer_terminal(object, fixture.invocation, REPLY_CAUSE)
             .unwrap();
         let recovered = arena
-            .prepare_bulk_custody_return(object, fixture.invocation)
+            .prepare_bulk_buffer_terminal(object, fixture.invocation, REPLY_CAUSE)
             .unwrap();
         assert_eq!(
             arena.bulk_custody_phase(object),
-            Ok(BulkBufferCustodyPhase::Returning)
+            Ok(BulkBufferCustodyPhase::Terminating)
         );
         assert_eq!(
             arena.describe_local_bulk_window(object, fixture.provider, fixture.provider_space),
@@ -2463,21 +2648,19 @@ mod tests {
         );
         assert_eq!(returning.buffer, object);
         assert_eq!(returning.binding, binding);
-        arena.preflight_bulk_custody_return(&returning).unwrap();
-        let returned = BulkBufferMappingReturnReceipt::for_test_after_mapping_closure(&returning);
-        let restored = arena.commit_bulk_custody_return(returning, returned);
+        arena.preflight_bulk_buffer_terminal(&returning).unwrap();
+        let receipt = BulkBufferMappingTerminalReceipt::for_test_after_mapping_closure(&returning);
+        let closed = arena.commit_bulk_buffer_terminal(returning, receipt);
         assert_eq!(
             arena.bulk_custody_phase(object),
-            Ok(BulkBufferCustodyPhase::Restored)
+            Ok(BulkBufferCustodyPhase::TerminalClosed)
         );
         assert_eq!(
-            arena.preflight_bulk_custody_return(&recovered),
+            arena.preflight_bulk_buffer_terminal(&recovered),
             Err(KernelStatus::StalePermit)
         );
-        arena
-            .preflight_finish_bulk_custody_return(&restored)
-            .unwrap();
-        arena.finish_bulk_custody_return(restored);
+        arena.preflight_close_bulk_buffer_terminal(&closed).unwrap();
+        arena.close_bulk_buffer_terminal(closed);
         assert_eq!(arena.reference_count(object), Ok(1));
         assert_eq!(
             arena.bulk_custody_phase(object),
@@ -2488,6 +2671,176 @@ mod tests {
             Ok(None)
         );
         assert_eq!(arena.buffer_len(object), Err(KernelStatus::WrongHandleType));
+    }
+
+    #[test]
+    fn revoke_terminal_rejects_read_borrowed_before_any_terminal_effect() {
+        let (binding, fixture) = bulk_binding(PageShareMode::ReadBorrowed);
+        let mut arena = Arena::new();
+        let object = arena.create_bulk(binding).unwrap();
+        let prepared = prepare_bulk(&mut arena, object, fixture);
+        arena
+            .preflight_bulk_custody_publication(&prepared, fixture.now)
+            .unwrap();
+        let publication =
+            BulkBufferMappingPublicationReceipt::for_test_after_mapping_closure(&prepared);
+        arena.commit_bulk_custody_publication(prepared, publication);
+        let before_revocation = arena.current_revocation(object).unwrap();
+        let published_references = arena.reference_count(object).unwrap();
+        assert_eq!(
+            arena.prepare_bulk_buffer_terminal_for_test(
+                object,
+                fixture.invocation,
+                BulkTerminalAction::RevokeOwner,
+            ),
+            Err(KernelStatus::OperationDenied)
+        );
+        assert_eq!(
+            arena.bulk_custody_phase(object),
+            Ok(BulkBufferCustodyPhase::Published)
+        );
+        assert_eq!(arena.reference_count(object), Ok(published_references));
+        assert_eq!(arena.current_revocation(object), Ok(before_revocation));
+        assert_eq!(
+            arena.bulk_buffer_for_invocation(fixture.invocation),
+            Ok(Some(object))
+        );
+        let observation = arena
+            .describe_local_bulk_window(object, fixture.provider, fixture.provider_space)
+            .unwrap();
+        assert_eq!(observation.gva(), binding.provider_mapping().base);
+        assert_eq!(observation.length(), binding.length());
+        assert_eq!(observation.access(), BUFFER_RIGHT_READ);
+    }
+
+    #[test]
+    fn production_terminal_selector_uses_disposition_and_cause() {
+        let (binding, fixture) = bulk_binding(PageShareMode::WriteTransferred);
+        let mut arena = Arena::new();
+        let object = arena.create_bulk(binding).unwrap();
+        let prepared = prepare_bulk_with_disposition(&mut arena, object, fixture, RETURN_ANY);
+        arena
+            .preflight_bulk_custody_publication(&prepared, fixture.now)
+            .unwrap();
+        let publication =
+            BulkBufferMappingPublicationReceipt::for_test_after_mapping_closure(&prepared);
+        arena.commit_bulk_custody_publication(prepared, publication);
+
+        let restore = arena
+            .prepare_bulk_buffer_terminal(object, fixture.invocation, REPLY_CAUSE)
+            .unwrap();
+        assert_eq!(restore.action(), BulkTerminalAction::RestoreOwner);
+        assert_eq!(
+            arena.prepare_bulk_buffer_terminal_for_test(
+                object,
+                fixture.invocation,
+                BulkTerminalAction::RevokeOwner,
+            ),
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(
+            arena.bulk_custody_phase(object),
+            Ok(BulkBufferCustodyPhase::Terminating)
+        );
+        let receipt = BulkBufferMappingTerminalReceipt::for_test_after_mapping_closure(&restore);
+        let closed = arena.commit_bulk_buffer_terminal(restore, receipt);
+        arena.preflight_close_bulk_buffer_terminal(&closed).unwrap();
+        arena.close_bulk_buffer_terminal(closed);
+        assert_eq!(
+            arena.bulk_custody_phase(object),
+            Ok(BulkBufferCustodyPhase::CallerOwned)
+        );
+
+        let prepared = prepare_bulk_with_disposition(&mut arena, object, fixture, RESTORE_ON_REPLY);
+        arena
+            .preflight_bulk_custody_publication(&prepared, fixture.now)
+            .unwrap();
+        let publication =
+            BulkBufferMappingPublicationReceipt::for_test_after_mapping_closure(&prepared);
+        arena.commit_bulk_custody_publication(prepared, publication);
+
+        let revoke = arena
+            .prepare_bulk_buffer_terminal(
+                object,
+                fixture.invocation,
+                InvocationTerminalCause::Cancel,
+            )
+            .unwrap();
+        assert_eq!(revoke.action(), BulkTerminalAction::RevokeOwner);
+        assert_eq!(
+            arena.prepare_bulk_buffer_terminal(object, fixture.invocation, REPLY_CAUSE),
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(
+            arena.prepare_bulk_buffer_terminal_for_test(
+                object,
+                fixture.invocation,
+                BulkTerminalAction::RestoreOwner,
+            ),
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(
+            arena.bulk_custody_phase(object),
+            Ok(BulkBufferCustodyPhase::Terminating)
+        );
+        let receipt = BulkBufferMappingTerminalReceipt::for_test_after_mapping_closure(&revoke);
+        let closed = arena.commit_bulk_buffer_terminal(revoke, receipt);
+        arena.preflight_close_bulk_buffer_terminal(&closed).unwrap();
+        arena.close_bulk_buffer_terminal(closed);
+        assert_eq!(
+            arena.bulk_custody_phase(object),
+            Ok(BulkBufferCustodyPhase::Revoked)
+        );
+    }
+
+    #[test]
+    fn abort_terminal_prepare_restores_published_and_allows_cause_reselection() {
+        let (binding, fixture) = bulk_binding(PageShareMode::WriteTransferred);
+        let mut arena = Arena::new();
+        let object = arena.create_bulk(binding).unwrap();
+        let prepared = prepare_bulk_with_disposition(&mut arena, object, fixture, RESTORE_ON_REPLY);
+        arena
+            .preflight_bulk_custody_publication(&prepared, fixture.now)
+            .unwrap();
+        let publication =
+            BulkBufferMappingPublicationReceipt::for_test_after_mapping_closure(&prepared);
+        arena.commit_bulk_custody_publication(prepared, publication);
+
+        let published_references = arena.reference_count(object).unwrap();
+        let published_revocation = arena.current_revocation(object).unwrap();
+        let restore = arena
+            .prepare_bulk_buffer_terminal(object, fixture.invocation, REPLY_CAUSE)
+            .unwrap();
+        assert_eq!(restore.action(), BulkTerminalAction::RestoreOwner);
+        let published_sequence = restore.operation_sequence();
+        arena.abort_bulk_buffer_terminal(restore);
+
+        assert_eq!(
+            arena.bulk_custody_phase(object),
+            Ok(BulkBufferCustodyPhase::Published)
+        );
+        assert_eq!(arena.reference_count(object), Ok(published_references));
+        assert_eq!(arena.current_revocation(object), Ok(published_revocation));
+        assert_eq!(
+            arena.bulk_buffer_for_invocation(fixture.invocation),
+            Ok(Some(object))
+        );
+        let observation = arena
+            .describe_local_bulk_window(object, fixture.provider, fixture.provider_space)
+            .unwrap();
+        assert_eq!(observation.gva(), binding.provider_mapping().base);
+        assert_eq!(observation.length(), binding.length());
+        assert_eq!(observation.access(), BUFFER_RIGHT_READ | BUFFER_RIGHT_WRITE);
+
+        let revoke = arena
+            .prepare_bulk_buffer_terminal(
+                object,
+                fixture.invocation,
+                InvocationTerminalCause::Deadline,
+            )
+            .unwrap();
+        assert_eq!(revoke.action(), BulkTerminalAction::RevokeOwner);
+        assert_eq!(revoke.operation_sequence(), published_sequence);
     }
 
     #[test]
@@ -2534,6 +2887,7 @@ mod tests {
                     fixture.publication,
                     fixture.provider,
                     fixture.provider_space,
+                    RETURN_ANY,
                     fixture.deadline,
                     fixture.now,
                 )
@@ -2543,15 +2897,17 @@ mod tests {
 
         // Terminal revocation prevents new use but exact D90/provider-death cleanup remains live.
         let returning = arena
-            .prepare_bulk_custody_return(object, fixture.invocation)
+            .prepare_bulk_buffer_terminal(
+                object,
+                fixture.invocation,
+                InvocationTerminalCause::ProviderDeath,
+            )
             .unwrap();
-        arena.preflight_bulk_custody_return(&returning).unwrap();
-        let returned = BulkBufferMappingReturnReceipt::for_test_after_mapping_closure(&returning);
-        let restored = arena.commit_bulk_custody_return(returning, returned);
-        arena
-            .preflight_finish_bulk_custody_return(&restored)
-            .unwrap();
-        arena.finish_bulk_custody_return(restored);
+        arena.preflight_bulk_buffer_terminal(&returning).unwrap();
+        let receipt = BulkBufferMappingTerminalReceipt::for_test_after_mapping_closure(&returning);
+        let closed = arena.commit_bulk_buffer_terminal(returning, receipt);
+        arena.preflight_close_bulk_buffer_terminal(&closed).unwrap();
+        arena.close_bulk_buffer_terminal(closed);
         assert_eq!(arena.reference_count(object), Ok(1));
         assert_eq!(
             arena.bulk_custody_phase(object),
