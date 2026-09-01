@@ -963,11 +963,9 @@ host kernel 在 16MiB test-thread stack 下 816/816；formal ScriptOS RV64 custo
 `.Lpcrel_*` 不改当前函数，`formal_resumable_idle_entry` / `formal_terminal_entry` /
 `formal_kernel_idle_entry` / `formal_restore_leaf` / `*_end` 为栈域终点。限值就是 ELF 里的
 24KiB token ceiling。当前 gated 叶子（Wait 八叶、ordinary capability 分叶、MM Receive、
-MM Start、Ready 四叶、Yield、ordinary terminal 两栈域）均低于该限。未纳入本门的剩余栈债：
-`formal_handle_mm_capability_reply` 全 DFS 曾为 29,728 bytes（prepare_reply → attachment
-reservation → release → destroy_source）；`formal_runtime_dispatch_rust` 经 PM capability
-StartCommit / post-MM root / unpublished detach 为 71,312 bytes。后者不得用本门的叶子白名单
-冒充已闭合。B3d 外部签名 raw/QEMU 与 B3e 失败恢复仍未完成。
+MM Start、Ready 四叶、Yield、ordinary terminal 两栈域、MM Reply）均低于该限。未纳入本门的剩余栈债：
+PM StartCommit / post-MM unpublished detach 拆后全 DFS 仍约 53,216 bytes，不得用叶子白名单
+或 walker 漏边冒充已闭合。B3d 外部签名 raw/QEMU 与 B3e 失败恢复仍未完成。
 
 **Progress（2026-09-01，S1 MM Reply 24KiB call-depth）**：`formal_handle_mm_capability_reply`
 已纳入 `verify-formal-abi.sh` ROOT 列表。live prepare 把 descriptor/attachment reservation 与
@@ -976,9 +974,28 @@ unpublished abort 拆成 `#[inline(never)]` sibling（`prepare_reply_stage_resul
 把 zero-ref `destroy_source` 从 Invocation state tail 提到 `destroy_zero_ref_expect_empty`
 sibling，不再叠在 10,400-byte prepare 或 joint-readiness frame 上。未新增 scratch，未提高
 24KiB LIMIT。conservative DFS 由 29,728 降到 21,680 bytes；最热子链仍是 stage attachments →
-`prepare_handle_reservations` → `IpcObjectRouter::release` → `WaitCore::destroy_source`。host
-kernel 816/816；formal ScriptOS RV64 custom-target kernel 已重建。未闭合：PM StartCommit /
-unpublished detach 约 71KiB、B3d 外部签名 raw/QEMU、B3e 失败恢复。
+`prepare_handle_reservations` → `IpcObjectRouter::release` → `WaitCore::destroy_source`。
+
+**Progress（2026-09-01，PM StartCommit / unpublished-detach 栈切片）**：PM capability 的
+StartCommit 已从 Clock/Close 分类器拆出独立 `#[inline(never)] -> !` 叶
+`formal_handle_pm_post_mm_start_commit`（MM StartCommit 仍走既有 dispatch，不当作求和
+root）。unpublished detach 的 `[Option<ResidentPageId>; RESIDENT_PAGES]` 双向日志改为
+1024-bit slot bitmap + reverse `previous_page`，identity 检查（process generation、
+lifecycle epoch、permit、layout seal）保持原样；reclaim attachment 改为 in-place
+canonical visit，不再按值复制整份 `ResidentDetachFact`。post-MM 入口拆成 abort-plan
+sibling 与 live finish sibling，失败才在 coordinator 上提交 unpublished detach。
+
+exact RV64 release 测量（walker `depth = .stack_sizes + max(jal)`，与 artifact 门同规则）：
+before 整条 dispatch 扇出为 71,312 bytes
+（`formal_handle_pm_capability` 736 + `dispatch_formal_start_commit` 800 +
+`start_production_post_mm_root` 32,016 + `preflight_boot_unpublished_detach` 30,944 +
+`for_each_reclaim_target_attachment` 5,520）。after 专用 post-MM 叶 frame 128 bytes；
+unpublished identity/bitmap 前向扫描约 2–4KiB，`commit_boot_unpublished_detach` 由
+14,960 降到 4,448，单页 commit 为 10,976-byte sibling。真实 DFS 最热链现为 live finish
+19,440 + `publish_terminal_readiness` 13,584，整叶约 53,216 bytes，仍高于 24,576。
+macOS awk 对超长 Rust v0 符号会漏边，artifact walker 会把该叶显示为 224 bytes；因此**没有**
+把它加入 ROOT 名单，不能把 walker 漏边写成 StartCommit 已闭合。B3d 外部签名 raw/QEMU
+与 B3e ordinary-failure 恢复均不是本切片。
 
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
