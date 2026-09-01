@@ -1448,6 +1448,14 @@ impl FrozenViewProvider for TestReclaimViewProvider {
     }
 }
 
+struct UnpublishedResidentPageCommit {
+    reclaim: AddressSpaceReclaimIdentity,
+    seed: PreparedAddressSpaceReclaimVmSeed,
+    slot: usize,
+    target_harts: u64,
+    vm_leaf_digest: [u8; 32],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AddressSpaceReclaimIdentity {
     teardown_key: crate::fault::ResidentTeardownKey,
@@ -18424,6 +18432,26 @@ impl<
         prepared: PreparedBootUnpublishedDetach,
         resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
     ) {
+        let expected_pages = prepared.unique_page_count;
+        let expected_attachments = prepared.leaf_count;
+        let bound = self.begin_unpublished_resident_detach(prepared);
+        let (detached_count, detached_attachments, resident_detach_digest) =
+            Self::commit_unpublished_resident_pages(resident, &bound);
+        assert_eq!(detached_count, expected_pages);
+        assert_eq!(detached_attachments, expected_attachments);
+        self.finish_unpublished_resident_detach(
+            bound,
+            detached_count,
+            detached_attachments,
+            resident_detach_digest,
+        );
+    }
+
+    #[inline(never)]
+    fn begin_unpublished_resident_detach(
+        &mut self,
+        prepared: PreparedBootUnpublishedDetach,
+    ) -> UnpublishedResidentPageCommit {
         let slot = self
             .locate_address_space(prepared.address_space)
             .expect("unpublished detach preflight fixed AddressSpace generation");
@@ -18487,19 +18515,35 @@ impl<
         assert_eq!(vm_detached.root(), prepared.root);
         assert_eq!(vm_detached.asid(), prepared.asid);
         assert_eq!(vm_detached.leaf_count(), prepared.vm_leaf_count);
+        UnpublishedResidentPageCommit {
+            reclaim,
+            seed: prepared.seed,
+            slot,
+            target_harts,
+            vm_leaf_digest,
+        }
+    }
 
+    #[inline(never)]
+    fn commit_unpublished_resident_pages<
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        bound: &UnpublishedResidentPageCommit,
+    ) -> (u32, u32, [u8; 32]) {
         let mut detached_count = 0u32;
         let mut detached_attachments = 0u32;
-        let mut detached_hasher = begin_detached_resident_digest(&reclaim);
+        let mut detached_hasher = begin_detached_resident_digest(&bound.reclaim);
         let mut cursor = None;
         while let Some(page) = resident
-            .next_reclaim_target_page(&prepared.seed, cursor)
+            .next_reclaim_target_page(&bound.seed, cursor)
             .expect("unpublished detach resident cursor must remain exact")
         {
             let detached = Self::commit_one_unpublished_resident_page(
                 resident,
-                &prepared.seed,
-                &reclaim,
+                &bound.seed,
+                &bound.reclaim,
                 &mut detached_hasher,
                 page,
             );
@@ -18511,23 +18555,32 @@ impl<
                 .expect("unpublished detach attachment count must stay bounded");
             cursor = Some(page);
         }
-        assert_eq!(detached_count, prepared.unique_page_count);
-        assert_eq!(detached_attachments, prepared.leaf_count);
         let resident_detach_digest = *detached_hasher.finalize().as_bytes();
         assert_ne!(resident_detach_digest, [0; 32]);
+        (detached_count, detached_attachments, resident_detach_digest)
+    }
+
+    #[inline(never)]
+    fn finish_unpublished_resident_detach(
+        &mut self,
+        bound: UnpublishedResidentPageCommit,
+        detached_count: u32,
+        detached_attachments: u32,
+        resident_detach_digest: [u8; 32],
+    ) {
         let scrubbed_digest = detached_scrubbed_seed_digest(
-            &reclaim,
-            target_harts,
-            vm_leaf_digest,
+            &bound.reclaim,
+            bound.target_harts,
+            bound.vm_leaf_digest,
             resident_detach_digest,
             detached_count,
             detached_attachments,
         );
         assert_ne!(scrubbed_digest, [0; 32]);
-        self.address_spaces[slot] = AddressSpaceSlot::DetachedAwaitingScrub {
-            reclaim,
-            target_harts,
-            vm_leaf_digest,
+        self.address_spaces[bound.slot] = AddressSpaceSlot::DetachedAwaitingScrub {
+            reclaim: bound.reclaim,
+            target_harts: bound.target_harts,
+            vm_leaf_digest: bound.vm_leaf_digest,
             resident_detach_digest,
             detached_page_count: detached_count,
             detached_attachment_count: detached_attachments,
@@ -18550,16 +18603,29 @@ impl<
         hasher: &mut blake3::Hasher,
         page: vm::ResidentPageId,
     ) -> u32 {
-        let (page_plan, prepared_fact) = resident
+        let (page_plan, _) = resident
             .prepare_reclaim_target_detach(seed, page)
             .expect("unpublished detach resident preflight must remain exact");
+        Self::commit_hashed_unpublished_page(resident, reclaim, hasher, page_plan)
+    }
+
+    #[inline(never)]
+    fn commit_hashed_unpublished_page<
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        reclaim: &AddressSpaceReclaimIdentity,
+        hasher: &mut blake3::Hasher,
+        page_plan: crate::fault::PreparedResidentDetach<RESIDENT_ATTACHMENTS>,
+    ) -> u32 {
         let fact = resident
             .commit_address_space_detach(page_plan)
             .expect("unpublished BootRoot detach preflight fixed scrub-only disposition");
-        assert_eq!(prepared_fact, fact);
-        hash_detached_resident_fact(hasher, reclaim, fact);
-        u32::try_from(fact.detached_attachment_count())
-            .expect("unpublished detach attachment count must fit u32")
+        let detached = u32::try_from(fact.detached_attachment_count())
+            .expect("unpublished detach attachment count must fit u32");
+        hash_detached_resident_fact(hasher, reclaim, &fact);
+        detached
     }
 
     /// D90：AddressSpace arena 槽归还（`DraftBound/Frozen -> Reclaimed`）。
@@ -20138,7 +20204,7 @@ impl<
                         .expect("D130 detached attachment capacity must fit u32"),
                 )
                 .expect("D130 detached attachment count must stay bounded");
-            hash_detached_resident_fact(&mut detached_hasher, &reclaim, detached);
+            hash_detached_resident_fact(&mut detached_hasher, &reclaim, &detached);
             cursor = Some(detached.page());
         }
         assert_eq!(
@@ -21635,7 +21701,7 @@ fn address_space_closure_digest(
 fn hash_detached_resident_fact<const ATTACHMENTS: usize>(
     hasher: &mut blake3::Hasher,
     reclaim: &AddressSpaceReclaimIdentity,
-    fact: ResidentDetachFact<ATTACHMENTS>,
+    fact: &ResidentDetachFact<ATTACHMENTS>,
 ) {
     let teardown = fact.teardown_key();
     assert_eq!(
@@ -21694,7 +21760,7 @@ fn hash_detached_resident_fact<const ATTACHMENTS: usize>(
                 .expect("D130 remaining attachment capacity must fit u32"),
         },
     );
-    for attachment in fact.detached_attachments().into_iter().flatten() {
+    fact.for_each_detached_attachment(|attachment| {
         hash_reclaim_attachment(
             hasher,
             ResidentReclaimAttachmentObservation {
@@ -21706,7 +21772,7 @@ fn hash_detached_resident_fact<const ATTACHMENTS: usize>(
                 charge_owner: attachment.charge_owner,
             },
         );
-    }
+    });
 }
 
 /// 槽归还：generation 耗尽进 `Retired`，否则 `Reclaimed`（可再次 Building）。
@@ -24880,6 +24946,39 @@ mod tests {
         assert!(!body.contains("commit_freeze_waiters"));
         assert!(!body.contains("freeze_thread("));
         assert!(!body.contains("freeze_process_threads("));
+    }
+
+    #[test]
+    fn unpublished_detach_keeps_page_commit_off_the_bind_frame() {
+        let source = include_str!("lifecycle.rs");
+        let start = source
+            .find("pub(crate) fn commit_boot_unpublished_detach<")
+            .expect("unpublished detach coordinator");
+        let bind = source
+            .find("fn begin_unpublished_resident_detach(")
+            .expect("bind sibling");
+        let pages = source
+            .find("fn commit_unpublished_resident_pages<")
+            .expect("page-loop sibling");
+        let one = source
+            .find("fn commit_one_unpublished_resident_page<")
+            .expect("per-page sibling");
+        assert!(start < bind && bind < pages && pages < one);
+        let coordinator = &source[start..bind];
+        assert!(coordinator.contains("self.begin_unpublished_resident_detach("));
+        assert!(coordinator.contains("Self::commit_unpublished_resident_pages("));
+        assert!(coordinator.contains("self.finish_unpublished_resident_detach("));
+        assert!(!coordinator.contains("commit_address_space_detach("));
+        assert!(!coordinator.contains("commit_one_unpublished_resident_page("));
+        let page_loop = &source[pages..one];
+        assert!(page_loop.contains("Self::commit_one_unpublished_resident_page("));
+        assert!(!page_loop.contains("commit_address_space_detach("));
+        let per_page = &source[one..one + 1800];
+        assert!(per_page.contains("commit_hashed_unpublished_page("));
+        assert!(!per_page.contains("assert_eq!(prepared_fact"));
+        assert!(source.contains("fn commit_hashed_unpublished_page<"));
+        assert!(source.contains("commit_address_space_detach("));
+        assert!(source.contains("hash_detached_resident_fact("));
     }
 
     #[test]

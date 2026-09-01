@@ -2370,22 +2370,8 @@ fn commit_post_mm_start_failure<
     permit: ObjectRef,
     error: BootRootStartError,
 ) -> BootRootStartFailure<WAIT_THREADS> {
-    let admission = match preflight_post_mm_abort_plan(
-        ledger,
-        lifecycle,
-        endpoints,
-        publication_permits,
-        fault,
-        resident,
-        coordinator,
-        permit,
-    ) {
-        Ok(admission) => admission,
-        Err(error) => return error.into(),
-    };
     commit_terminal_failure(
         ledger,
-        admission.ledger_plan,
         lifecycle,
         endpoints,
         publication_permits,
@@ -2394,10 +2380,8 @@ fn commit_post_mm_start_failure<
         devices,
         fault,
         resident,
-        admission.detach,
-        admission.table_abort,
-        admission.start_failure,
-        &admission.publication_records[..admission.publication_record_count],
+        coordinator,
+        permit,
         error,
     )
 }
@@ -2768,6 +2752,7 @@ fn commit_abandonment<
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[inline(never)]
 fn commit_terminal_failure<
     const PROCESSES: usize,
     const THREADS: usize,
@@ -2789,7 +2774,6 @@ fn commit_terminal_failure<
     const RESIDENT_ATTACHMENTS: usize,
 >(
     ledger: &mut BootGenerationLedger,
-    ledger_plan: PreparedBootRootStart,
     lifecycle: &mut StartCommitAuthority<
         PROCESSES,
         THREADS,
@@ -2814,19 +2798,42 @@ fn commit_terminal_failure<
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
     resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
-    detach: crate::lifecycle::PreparedBootUnpublishedDetach,
-    table_abort: PreparedBootRootHandleAbort,
-    start_failure: PreparedBootStartFailure,
-    publication_records: &[Option<BootPublicationPermitRecord>],
+    coordinator: ObjectRef,
+    permit: ObjectRef,
     error: BootRootStartError,
 ) -> BootRootStartFailure<WAIT_THREADS> {
+    let admission = match preflight_post_mm_abort_plan(
+        ledger,
+        lifecycle,
+        endpoints,
+        publication_permits,
+        fault,
+        resident,
+        coordinator,
+        permit,
+    ) {
+        Ok(admission) => admission,
+        Err(error) => return error.into(),
+    };
+    let PreparedPostMmAbortPlan {
+        ledger_plan,
+        table_abort,
+        start_failure,
+        detach,
+        publication_records,
+        publication_record_count,
+    } = admission;
     if reject_pending_boot_device_publication(table_abort.initial_objects(), devices).is_err() {
         return BootRootStartFailure::from(BootRootStartError::DeviceReconciliationRequired);
     }
     lifecycle.commit_boot_unpublished_detach(detach, resident);
     let lease = ledger.take_root_view_lease(ledger_plan.root_start());
     fault.rollback_unpublished_views(lease);
-    for record in publication_records.iter().flatten().copied() {
+    for record in publication_records[..publication_record_count]
+        .iter()
+        .flatten()
+        .copied()
+    {
         publication_permits.commit_abort_prepared(record.permit, record.generation);
     }
     let mut router = BootObjectRouter::new(endpoints, handoff, machine_facets, devices);

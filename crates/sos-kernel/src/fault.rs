@@ -1412,6 +1412,15 @@ impl<const ATTACHMENTS: usize> ResidentDetachFact<ATTACHMENTS> {
         .1
     }
 
+    pub(crate) fn for_each_detached_attachment(&self, mut visit: impl FnMut(ResidentAttachment)) {
+        let space = self.teardown_key.address_space();
+        for attachment in self.attachments_before_detach.iter().flatten() {
+            if attachment.address_space == space {
+                visit(*attachment);
+            }
+        }
+    }
+
     fn filter_attachments(
         attachments: &[Option<ResidentAttachment>; ATTACHMENTS],
         address_space: AddressSpaceId,
@@ -3670,6 +3679,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         )
     }
 
+    #[inline(never)]
     fn prepare_address_space_detach_with_mutation(
         &self,
         page: vm::ResidentPageId,
@@ -3772,6 +3782,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         )
     }
 
+    #[inline(never)]
     fn validate_prepared_address_space_detach_with_mutation(
         &self,
         prepared: &PreparedResidentDetach<ATTACHMENTS>,
@@ -3871,20 +3882,21 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
         Ok(())
     }
 
+    #[inline(never)]
     pub(crate) fn commit_address_space_detach(
         &mut self,
         prepared: PreparedResidentDetach<ATTACHMENTS>,
     ) -> Result<ResidentDetachFact<ATTACHMENTS>, KernelStatus> {
-        if prepared.fact.disposition() != ResidentDetachDispositionKind::RequiresScrub {
+        if prepared.fact.disposition() != ResidentDetachDispositionKind::RequiresScrub
+            || prepared.fact.remaining_attachment_count() != 0
+        {
             return Err(KernelStatus::OperationDenied);
         }
-        match self.commit_address_space_detach_with_mutation(prepared, ResidentLocalMutation::Idle)
-        {
-            ResidentDetachOutcome::RequiresScrub(fact) => Ok(fact),
-            ResidentDetachOutcome::RetainedSharedCandidate(_) => {
-                unreachable!("generic resident detach is scrub-only")
-            }
-        }
+        self.validate_prepared_address_space_detach(&prepared)
+            .expect("address-space detach commit requires an exact prepared token");
+        let fact = prepared.fact;
+        self.pages[prepared.page_slot] = ResidentPageSlot::Detached { fact };
+        Ok(fact)
     }
 
     fn commit_address_space_detach_with_mutation(
@@ -4587,6 +4599,7 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
     /// Effect-free seed-bound detach helper for one exact resident page. This keeps teardown-key
     /// derivation private to resident authority and lets the outer D130 transaction stay on
     /// canonical page ids rather than raw teardown material.
+    #[inline(never)]
     pub(crate) fn prepare_reclaim_target_detach(
         &self,
         seed: &PreparedAddressSpaceReclaimVmSeed,
