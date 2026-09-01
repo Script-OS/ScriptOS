@@ -323,8 +323,12 @@ predicate 成立，只能以副作用调用猜状态或再次阻塞；因此 lev
 
 `sos-kernel::wait::WaitCore` 已经实现一个固定容量的机制内核，并已接入 production
 Thread bind/freeze/unbind 生命周期。formal C3 的PM permit阻塞、MM Endpoint timed WaitOne、idle/timer恢复和
-MM Ready唤醒PM已经接入production trap/scheduler；尚未接通的是普通post-MM child的通用Wait/Ready-thread
-选择与完整D90 Waiting终结。因此已完成的首条路径不能被写成“通用scheduler已经完成”。WaitCore内部只保存
+MM Ready唤醒PM已经接入production trap/scheduler；ordinary Invocation/Device WaitOne、post-MM child permit
+wait、current-relative Ready-thread选择与无候选时的resumable idle也已经接入受限formal C3路径。仍未闭合的是
+普通WaitMany、D90对Waiting的完整终结，以及PM/MM prepared wait在首个WaitCore mutation以前对原current
+execution、HandleTable snapshot、capability/revocation、WaitSource和generation的最终全等重验。因此这些路径
+不能被写成“通用scheduler已经完成”，也不能仅凭单个formal handler frame宣称32KiB Thread stack安全。
+WaitCore内部只保存
 generational `WaitSourceId`、每 Thread 一个 `WaitEntry` 和有界 registration pool；
 `prepare_wait` 先做全量校验、第一次 poll 与 registration 容量预检，再把 entry 置为
 `Registering`，`commit_wait` 二次 poll 后才允许进入 `Waiting`。任何 source ready、

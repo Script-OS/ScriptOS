@@ -739,6 +739,39 @@ core terminal commit 6,192 bytes、Invocation joint commit 3,008 bytes、termina
 Thread stack余量。formal ABI/ELF/debt门已通过，全脚本仍只在缺失外部
 `SCRIPTOS_C3_BOOT_SIGNING_KEY=PKCS8.der`处停止；这些手工已知链不替代其余S1 leaf的最终自动call-depth gate。
 
+**Decision（2026-09-01，S1f Wait先拆语义叶、再闭合原token）**：当前约950行的formal Wait handler把
+zero-spec sleep、PM对MM permit的pre-Ready特例、ordinary Invocation/Device、MM pre-Ready/active Endpoint、
+PM post-MM child permit与PM pre-Ready block permit的prepared/commit aggregate压在同一frame。S1f-A只按
+`(FormalCurrentRoute, WaitOperation, HandleType/exact boot handle)`拆成八个独立`#[inline(never)] -> !` leaf，
+删除无意义的ABI request重包装；`OrdinaryTerminalOnly`和`MmStartFailedPm`不得先进入active scheduler preflight。
+这一切片不增加Wait scratch，因为WaitCore与Thread publication已经是WaitId、registration、result和saved frame的
+唯一跨trap owner。拆分后必须分别测量preflight失败/Immediate、Waiting后切到Ready Thread、Waiting后进入
+resumable idle三类exact RV64调用链；任一路径仍越过24KiB时，才允许给该单一路径增加仅
+`Empty -> Writing -> Empty`的same-trap scratch，且必须在`commit_wait -> Waiting`以前清空。
+
+S1f-B随后闭合与栈优化无关的安全边界：现有PM/MM prepared wait必须保存并在首个WaitCore mutation以前重验
+原current Process/Thread/frame/stack/satp、硬件trap、HandleTable snapshot、resolved capability/object/revocation、
+exact WaitSource及active generation/root provenance。production preflight采用direct-output、commit采用in-place，
+通用by-value入口最多保留为薄wrapper；`prepare_wait_control`以后不得再出现普通错误。Immediate只消费exact result
+并写当前frame；Waiting以后只允许“frame block -> Running→Waiting(exact WaitId) -> AddressSpace/hardware ->
+selected target Running或resumable idle”的不可失败机械尾段。S1f-A的frame下降不能代签S1f-B，也不能用当前
+single-vHart下漂移难以发生为由删除这道最终授权重验。
+
+**Decision（2026-09-01，S1g BootRootReady按事务域拆叶）**：Ready classifier只允许exact Live
+`Ordinary`、`Pm`、`MmArmed`和`MmActive`，分别尾调ordinary Ready、PM Ready、MM首次Ready与committed-MM
+lost-success replay四个`#[inline(never)] -> !` leaf；`OrdinaryTerminalOnly`与`MmStartFailedPm`只能走既定terminal
+operation，不能进入Ready。先删除handler中的ABI request重包装并取得四条真实RV64 call-depth；不得因旧总leaf
+12,336-byte单frame或多个by-value aggregate尚未测量，就预先新造Ready scratch。若ordinary/PM链仍超限，它们可
+共享一块仅`Empty -> Writing -> Empty`的same-trap `FormalBootRootReadyScratch`，只原位持有既有
+`PreparedBootRootReadyWait`与future-wake proof；MM首次Ready属于import/handoff/MemoryControl/PM恢复的另一事务域，
+不得复用该scratch，先消除深层未使用root aggregate再决定是否需要独立槽。
+
+MM首次Ready还保留一项独立正确性债务：权威契约允许window close后的exact-idempotent scrub/revoke暂时失败并由
+同一MM重试，当前formal leaf却把`dispatch_formal_mm_boot_root_ready`全部错误升级为fail-stop。S1g栈切片不得顺手
+扩大范围；后续typed failure-classification只允许pre-import暂时失败或`WindowClosedAwaitingScrub`返回确定错误并
+保持StartedNotReady，Candidate/identity/invariant漂移仍fail-stop，进入gateway import/materializer retire/handoff/
+Ready最终不可逆尾段后则不再存在普通错误。
+
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
 `Empty -> Writing -> Armed` scratch；汇编在第一次D90 mutation以前切到既有kernel idle stack，Rust
