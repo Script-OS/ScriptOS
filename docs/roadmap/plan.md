@@ -725,6 +725,20 @@ commit侧leaf 304 bytes、production wrapper 496 bytes、core commit 4,048 bytes
 全脚本仍只在外部缺失`SCRIPTOS_C3_BOOT_SIGNING_KEY=PKCS8.der`处停止；完整自动call-depth gate仍与其余S1
 leaf一并保留，不能由本切片的手工已知链代签整个formal runtime。
 
+**Progress（2026-09-01，S1e active MM Reply scratch）**：active MM Reply现已使用第四块独立的
+`FormalMmReplyScratch`，既有prepared Reply token、可选future-wake proof与`ReplyCommit`从producer起
+direct-out，并在同一trap内原位abort/commit；通用by-value入口只保留为薄wrapper。首个mutation以前重新绑定
+current execution、硬件trap事实、provider/caller HandleTable snapshot、Reply capability/revocation、Endpoint、
+Invocation readiness及MM delegated-result proof；任一可恢复失败都先撤销未发布result staging再清槽。成功顺序
+固定为“result/request preterminal commit -> terminal与one-shot Reply消费 -> 当前MM trap frame -> future wakes ->
+postcheck -> scratch Empty -> restore”。host kernel现为801/801。exact RV64 release测得Reply leaf 256 bytes、
+production preflight 4,048 bytes、core prepare最大10,400 bytes、Invocation terminal-readiness preflight 2,640 bytes、
+Wait readiness preflight 3,376 bytes，最宽已知preflight链为20,720 bytes；commit侧production wrapper 192 bytes、
+core terminal commit 6,192 bytes、Invocation joint commit 3,008 bytes、terminal-state tail 3,424 bytes，连同leaf的
+已知链为13,072 bytes。两者均低于24KiB token ceiling，并分别保留12,048 bytes与19,696 bytes的32KiB
+Thread stack余量。formal ABI/ELF/debt门已通过，全脚本仍只在缺失外部
+`SCRIPTOS_C3_BOOT_SIGNING_KEY=PKCS8.der`处停止；这些手工已知链不替代其余S1 leaf的最终自动call-depth gate。
+
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
 `Empty -> Writing -> Armed` scratch；汇编在第一次D90 mutation以前切到既有kernel idle stack，Rust

@@ -612,6 +612,26 @@ publication，接着发布Invocation audit状态并签发caller Invocation handl
 execution、硬件trap事实和HandleTable投影，清回`Empty`后才允许restore。这样被唤醒的其他Thread不可能先于
 当前调用的ABI结果落入frame而观察到Start成功，同时scratch也不会跨越trap返回。
 
+active MM提交Reply时使用第四块独立的`FormalMmReplyScratch`，不得与Receive、Start或terminal scratch复用。
+它仍只有`Empty -> Writing -> Empty`，并只原位持有既有`PreparedFormalActiveMmReply`、可选的
+`PreparedFormalFutureWakeBatch`与`ReplyCommit`；不得为了裁剪未使用字段另造compact Reply结果、持久phase、
+journal或第二份IPC authority。Reply core的prepare、abort和terminal commit必须提供direct-output/in-place入口，
+而通用by-value API只能保留为host/非formal调用的薄wrapper；formal production路径不得把完整prepared token或
+commit result重新搬回栈上。
+
+Reply preflight可以暂存尚未发布的result attachment，但它们在commit前仍是可由同一IPC authority完整abort的
+不可见reservation。future-wake预演、current execution与硬件trap事实、provider/caller HandleTable snapshot、
+Reply capability/revocation、Endpoint authority、Invocation binding/readiness以及MM delegated-result proof中的exact
+source object、mapping与generation事实，必须在首个mutation以前基于scratch中的原token复核；任一可恢复失败都先
+原位abort result staging，再清回`Empty`并返回结构化错误。`AlreadyCompleted`仍是一次经过认证的one-shot Reply
+消费，其wake集合必须为空，不能绕过Reply handle与binding重查。
+
+成功线性化顺序固定为“result attachment/request BorrowScope preterminal commit -> Invocation terminal与ReplyHandle
+一次性消费 -> 当前MM Thread trap frame写入terminal transport status -> 预演future wakes原位发布 -> current
+execution/硬件trap/HandleTable后置断言 -> scratch Empty -> restore”。从preterminal commit开始不得再调用任何
+可能返回普通错误的入口；实际`ReplyCommit.wakes`必须与预演全等。先写当前trap frame、后发布其他Thread Ready，
+保证被唤醒caller不能在provider当前系统调用结果尚未落入frame时观察到Reply已经完成。
+
 `WakeBatch`不是IPC提交后的尽力通知。formal scheduler接入ordinary SYSTEM root时，凡是可能令
 WaitCore终结Waiting项的IPC动作，都必须在首个不可逆effect以前取得短生命、不可伪造的future-readiness
 计划：该计划绑定source的旧/新sequence与readiness、exact WaitId/generation、owner Thread、匹配spec和
