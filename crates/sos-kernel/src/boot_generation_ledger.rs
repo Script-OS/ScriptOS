@@ -4945,7 +4945,14 @@ impl BootGenerationLedger {
         memory_control_fact: ActiveMemoryControlFact,
     ) -> Result<BootGenerationHealth, BootGenerationLedgerError> {
         self.require_phase(BootGenerationPhase::Active)?;
-        self.validate_mm_handoff_ready_facts(fact, memory_control_fact)
+        let blueprint = self
+            .blueprint
+            .as_ref()
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        let generation = self
+            .generation
+            .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        self.validate_mm_handoff_ready_facts(blueprint, generation, fact, memory_control_fact)
             .map_err(|_| BootGenerationLedgerError::InvalidReadyReceipt)?;
         Ok(self.health().expect("committed MM handoff is Active"))
     }
@@ -5343,10 +5350,24 @@ impl BootGenerationLedger {
     fn validate_published_health_consistency(&self) -> Result<(), BootGenerationLedgerError> {
         let blueprint = self
             .blueprint
+            .as_ref()
             .ok_or(BootGenerationLedgerError::WrongPhase)?;
         let generation = self
             .generation
             .ok_or(BootGenerationLedgerError::WrongPhase)?;
+        self.validate_published_health_header(blueprint)?;
+        self.validate_published_root_consistency(blueprint, generation)?;
+        self.validate_published_pm_consistency(blueprint, generation)?;
+        self.validate_retained_mm_consistency(blueprint)?;
+        self.validate_published_mm_exact_consistency(blueprint, generation)?;
+        self.validate_published_first_cause(blueprint, generation)
+    }
+
+    #[inline(never)]
+    fn validate_published_health_header(
+        &self,
+        blueprint: &BootGenerationBlueprint,
+    ) -> Result<(), BootGenerationLedgerError> {
         if !matches!(
             self.phase,
             BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
@@ -5387,20 +5408,15 @@ impl BootGenerationLedger {
             {
                 return Err(BootGenerationLedgerError::InvalidFailureFact);
             }
-        }
-        let first_cause = match self.phase {
-            BootGenerationPhase::Active => None,
-            BootGenerationPhase::Unhealthy => {
-                let Some((first_index, first_reason)) = self.unhealthy else {
-                    return Err(BootGenerationLedgerError::InvalidFailureFact);
-                };
-                if first_index as usize >= root_count {
-                    return Err(BootGenerationLedgerError::InvalidFailureFact);
-                }
-                Some((first_index as usize, first_reason))
+        } else {
+            let Some((first_index, _)) = self.unhealthy else {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
+            };
+            if first_index as usize >= root_count {
+                return Err(BootGenerationLedgerError::InvalidFailureFact);
             }
-            _ => unreachable!("published phase was checked above"),
-        };
+        }
+
         let pm_start_failed_special = self.phase == BootGenerationPhase::Unhealthy
             && self.unhealthy
                 == Some((
@@ -5427,6 +5443,29 @@ impl BootGenerationLedger {
                 return Err(BootGenerationLedgerError::InvalidFailureFact);
             }
         }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn validate_published_root_consistency(
+        &self,
+        blueprint: &BootGenerationBlueprint,
+        generation: BootGenerationId,
+    ) -> Result<(), BootGenerationLedgerError> {
+        let source_lease = self
+            .source_lease
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        let root_count = blueprint.root_count as usize;
+        let canonical_mask = all_roots_mask(blueprint.root_count);
+        let pm_start_failed_special = self.phase == BootGenerationPhase::Unhealthy
+            && self.unhealthy
+                == Some((
+                    blueprint.pm_root_index,
+                    BootGenerationUnhealthyReason::RootStartFailed,
+                ))
+            && self.started_mask == 0
+            && self.ready_mask == 0
+            && self.pm_handoff.is_none();
 
         for index in 0..MAX_BOOT_ROOTS {
             let root = self.roots[index];
@@ -5577,60 +5616,13 @@ impl BootGenerationLedger {
                 }
             }
         }
-
-        self.validate_published_pm_consistency(blueprint, generation)?;
-        self.validate_retained_mm_consistency(blueprint, generation)?;
-
-        let Some((first_index, first_reason)) = first_cause else {
-            return Ok(());
-        };
-        let first_root = self.root_termination_facts[first_index]
-            .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
-        match first_reason {
-            BootGenerationUnhealthyReason::RootStartFailed => {
-                if first_root.cause != TerminationCause::StartFailed {
-                    return Err(BootGenerationLedgerError::InvalidFailureFact);
-                }
-            }
-            BootGenerationUnhealthyReason::RootReadyFailed => {
-                let receipt = self.ready_failure_facts[first_index]
-                    .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
-                if first_root.cause != TerminationCause::InitializationFailed
-                    || receipt.root_index as usize != first_index
-                    || receipt.process != first_root.process
-                    || receipt.generation != generation
-                    || receipt.start_commit_sequence != self.start_sequences[first_index]
-                {
-                    return Err(BootGenerationLedgerError::InvalidFailureFact);
-                }
-            }
-            BootGenerationUnhealthyReason::RootLost => {
-                if first_index == blueprint.pm_root_index as usize
-                    || matches!(
-                        first_root.cause,
-                        TerminationCause::StartFailed | TerminationCause::InitializationFailed
-                    )
-                {
-                    return Err(BootGenerationLedgerError::InvalidFailureFact);
-                }
-            }
-            BootGenerationUnhealthyReason::PmLost => {
-                if first_index != blueprint.pm_root_index as usize
-                    || matches!(
-                        first_root.cause,
-                        TerminationCause::StartFailed | TerminationCause::InitializationFailed
-                    )
-                {
-                    return Err(BootGenerationLedgerError::InvalidFailureFact);
-                }
-            }
-        }
         Ok(())
     }
 
+    #[inline(never)]
     fn validate_published_pm_consistency(
         &self,
-        blueprint: BootGenerationBlueprint,
+        blueprint: &BootGenerationBlueprint,
         generation: BootGenerationId,
     ) -> Result<(), BootGenerationLedgerError> {
         let pm_index = blueprint.pm_root_index as usize;
@@ -5697,10 +5689,10 @@ impl BootGenerationLedger {
         Ok(())
     }
 
+    #[inline(never)]
     fn validate_retained_mm_consistency(
         &self,
-        blueprint: BootGenerationBlueprint,
-        generation: BootGenerationId,
+        blueprint: &BootGenerationBlueprint,
     ) -> Result<(), BootGenerationLedgerError> {
         let mm_index = blueprint.mm_root_index as usize;
         let mm_bit = 1u16 << blueprint.mm_root_index;
@@ -5729,16 +5721,29 @@ impl BootGenerationLedger {
             {
                 return Err(BootGenerationLedgerError::InvalidFailureFact);
             }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn validate_published_mm_exact_consistency(
+        &self,
+        blueprint: &BootGenerationBlueprint,
+        generation: BootGenerationId,
+    ) -> Result<(), BootGenerationLedgerError> {
+        let index = blueprint.mm_root_index as usize;
+        let bit = 1u16 << blueprint.mm_root_index;
+        if self.started_mask & bit == 0 || self.ready_mask & bit == 0 {
             return Ok(());
         }
-
         let fact = self
             .mm_handoff_fact
             .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
         let memory_control = self
             .mm_memory_control_fact
             .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
-        self.validate_mm_handoff_ready_facts(fact, memory_control)?;
+        self.validate_mm_handoff_ready_facts(blueprint, generation, fact, memory_control)?;
+        let termination = self.root_termination_facts[index];
         if termination.is_some_and(|fact| {
             matches!(
                 fact.cause,
@@ -5753,17 +5758,14 @@ impl BootGenerationLedger {
         Ok(())
     }
 
+    #[inline(never)]
     fn validate_mm_handoff_ready_facts(
         &self,
+        blueprint: &BootGenerationBlueprint,
+        generation: BootGenerationId,
         fact: BootMemoryHandoffCommitFact,
         memory_control: ActiveMemoryControlFact,
     ) -> Result<(), BootGenerationLedgerError> {
-        let blueprint = self
-            .blueprint
-            .ok_or(BootGenerationLedgerError::WrongPhase)?;
-        let generation = self
-            .generation
-            .ok_or(BootGenerationLedgerError::WrongPhase)?;
         let root_index = blueprint.mm_root_index;
         let index = root_index as usize;
         let root = self.roots[index].ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
@@ -5809,6 +5811,72 @@ impl BootGenerationLedger {
             || self.ready_contract_digests[index] != root_blueprint.ready_contract_digest
         {
             return Err(BootGenerationLedgerError::InvalidFailureFact);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn validate_published_first_cause(
+        &self,
+        blueprint: &BootGenerationBlueprint,
+        generation: BootGenerationId,
+    ) -> Result<(), BootGenerationLedgerError> {
+        let first_cause = match self.phase {
+            BootGenerationPhase::Active => None,
+            BootGenerationPhase::Unhealthy => {
+                let Some((first_index, first_reason)) = self.unhealthy else {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                };
+                if first_index as usize >= blueprint.root_count as usize {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+                Some((first_index as usize, first_reason))
+            }
+            _ => return Err(BootGenerationLedgerError::WrongPhase),
+        };
+        let Some((first_index, first_reason)) = first_cause else {
+            return Ok(());
+        };
+        let first_root = self.root_termination_facts[first_index]
+            .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+        match first_reason {
+            BootGenerationUnhealthyReason::RootStartFailed => {
+                if first_root.cause != TerminationCause::StartFailed {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+            }
+            BootGenerationUnhealthyReason::RootReadyFailed => {
+                let receipt = self.ready_failure_facts[first_index]
+                    .ok_or(BootGenerationLedgerError::InvalidFailureFact)?;
+                if first_root.cause != TerminationCause::InitializationFailed
+                    || receipt.root_index as usize != first_index
+                    || receipt.process != first_root.process
+                    || receipt.generation != generation
+                    || receipt.start_commit_sequence != self.start_sequences[first_index]
+                {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+            }
+            BootGenerationUnhealthyReason::RootLost => {
+                if first_index == blueprint.pm_root_index as usize
+                    || matches!(
+                        first_root.cause,
+                        TerminationCause::StartFailed | TerminationCause::InitializationFailed
+                    )
+                {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+            }
+            BootGenerationUnhealthyReason::PmLost => {
+                if first_index != blueprint.pm_root_index as usize
+                    || matches!(
+                        first_root.cause,
+                        TerminationCause::StartFailed | TerminationCause::InitializationFailed
+                    )
+                {
+                    return Err(BootGenerationLedgerError::InvalidFailureFact);
+                }
+            }
         }
         Ok(())
     }
@@ -8227,6 +8295,39 @@ mod runtime_gate_tests {
             auth.commit_boot_start_failure(failure, KernelStatus::ProcessExiting as u64);
         let commit = ledger.commit_root_start_failed(plan, termination, waits);
         (termination, commit)
+    }
+
+    #[test]
+    fn published_health_validation_is_a_borrowed_leaf_coordinator() {
+        let source = include_str!("boot_generation_ledger.rs");
+        let start = source
+            .find("fn validate_published_health_consistency(")
+            .unwrap();
+        let end = source[start..]
+            .find("fn validate_published_health_header(")
+            .map(|offset| start + offset)
+            .unwrap();
+        let coordinator = &source[start..end];
+        assert!(coordinator.contains(".blueprint\n            .as_ref()"));
+        for leaf in [
+            "validate_published_health_header",
+            "validate_published_root_consistency",
+            "validate_published_pm_consistency",
+            "validate_retained_mm_consistency",
+            "validate_published_mm_exact_consistency",
+            "validate_published_first_cause",
+        ] {
+            assert!(coordinator.contains(leaf));
+        }
+        assert!(!coordinator.contains("for index in"));
+        assert!(!coordinator.contains("boot_mm_handoff_digest"));
+
+        let exact = source.find("fn validate_mm_handoff_ready_facts(").unwrap();
+        let first_cause = source[exact..]
+            .find("fn validate_published_first_cause(")
+            .map(|offset| exact + offset)
+            .unwrap();
+        assert!(!source[exact..first_cause].contains("self\n            .blueprint"));
     }
 
     #[test]

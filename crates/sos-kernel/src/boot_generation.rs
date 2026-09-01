@@ -542,7 +542,7 @@ impl BootInitialHandleGrantApproval<'_> {
 }
 
 impl BootGenerationBlueprint {
-    pub fn root(self, index: usize) -> Option<BootRootBlueprint> {
+    pub fn root(&self, index: usize) -> Option<BootRootBlueprint> {
         self.roots.get(index).copied().flatten()
     }
 
@@ -3762,6 +3762,12 @@ mod tests {
     fn receipt(bytes: &[u8]) -> BootBundleAuthenticityReceipt {
         BootBundleAuthenticityReceipt::new(1, 2, 3, 9, bytes.len() as u64, bundle_digest(bytes))
             .unwrap()
+    }
+
+    #[test]
+    fn blueprint_root_accessor_borrows_the_generation_blueprint() {
+        let _: fn(&BootGenerationBlueprint, usize) -> Option<BootRootBlueprint> =
+            BootGenerationBlueprint::root;
     }
 
     #[test]
