@@ -1,0 +1,7 @@
+UNKNOWN	fixture_root	10
+CALL	fixture_root	fixture_callback
+UNKNOWN	fixture_root	20
+UNKNOWN	fixture_root	24
+UNKNOWN	fixture_root	26
+UNKNOWN	fixture_root	2a
+CALL	fixture_callback	fixture_callback

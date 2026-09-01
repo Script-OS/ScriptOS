@@ -750,19 +750,98 @@ do
     fi
 done
 
-# Conservative direct-call depth for the S1 leaves that were split to stay inside the
-# 24KiB token ceiling / 8KiB reserve. Depth is stack(f) + max(depth(g)) over annotated
-# jal/jalr callees, stopping at stack-domain boundaries. A single .stack_sizes frame is
-# not enough: MM first-Ready and Wait leaves keep their large work in callees.
-# Graph records are tab-separated; the walker must count the first CALL (awk SUBSEP
-# concat of an uninitialized ncall[caller] is "" not 0).
-if ! awk -f "$SCRIPT_DIR/formal-call-depth.awk" \
-    "$SCRIPT_DIR/formal-call-depth-long-v0.in" \
-    | cmp -s - "$SCRIPT_DIR/formal-call-depth-long-v0.out"
+# Conservative call depth for the S1 leaves that were split to stay inside the
+# 24KiB token ceiling / 8KiB reserve. Depth is stack(f) + max(depth(g)) over direct
+# and exact-mapped indirect callees, stopping at stack-domain boundaries. Reachable
+# recursion and unresolved indirect transfers fail closed.
+verify_formal_call_depth_fixture() {
+    formal_fixture_name=$1
+    formal_fixture_expected_status=$2
+    formal_fixture_input="$SCRIPT_DIR/formal-call-depth-$formal_fixture_name.in"
+    formal_fixture_expected="$SCRIPT_DIR/formal-call-depth-$formal_fixture_name.out"
+    formal_fixture_actual="$FORMAL_ARTIFACT_DIR/formal-call-depth-$formal_fixture_name.out"
+    if awk -f "$SCRIPT_DIR/formal-call-depth.awk" \
+        "$formal_fixture_input" > "$formal_fixture_actual"
+    then
+        formal_fixture_status=0
+    else
+        formal_fixture_status=$?
+    fi
+    if [ "$formal_fixture_status" -ne "$formal_fixture_expected_status" ] \
+        || ! cmp -s "$formal_fixture_actual" "$formal_fixture_expected"
+    then
+        echo "formal call-depth fixture failed: $formal_fixture_name" >&2
+        cat "$formal_fixture_actual" >&2
+        exit 1
+    fi
+}
+
+verify_formal_call_depth_fixture long-v0 0
+verify_formal_call_depth_fixture cycles 1
+verify_formal_call_depth_fixture unknown 1
+verify_formal_call_depth_fixture mapped 0
+verify_formal_call_depth_fixture bounded 0
+if ! awk -f "$SCRIPT_DIR/formal-call-graph.awk" \
+    "$SCRIPT_DIR/formal-call-graph.in" \
+    | cmp -s - "$SCRIPT_DIR/formal-call-graph.out"
 then
-    echo "formal call-depth walker dropped a long v0 CALL edge" >&2
-    awk -f "$SCRIPT_DIR/formal-call-depth.awk" \
-        "$SCRIPT_DIR/formal-call-depth-long-v0.in" >&2 || true
+    echo "formal call-graph extractor accepted an unresolved jalr or lost a call edge" >&2
+    exit 1
+fi
+
+# The formal closed world has one variable-size BLAKE3 domain: the authenticated
+# boot bundle and its object sub-slices. The parser caps that domain at 64 MiB;
+# runtime digest callsites hash fixed records or one 4 KiB page. RV64 has scalar
+# BLAKE3 (SIMD degree 1), so a 64 MiB input has at most 17 simultaneously active
+# compress_subtree_wide frames (2^16 chunks down through the one-chunk leaf).
+FORMAL_BOOT_BUNDLE_MAX_BYTES=$((64 * 1024 * 1024))
+if ! rg -q '^pub const MAX_BOOT_BUNDLE_BYTES: usize = 64 \* 1024 \* 1024;$' \
+        "$REPO_ROOT/crates/shared/src/boot_bundle.rs"
+then
+    echo "formal BLAKE3 recursion proof no longer matches the boot-bundle ceiling" >&2
+    exit 1
+fi
+formal_blake3_chunks=$(((FORMAL_BOOT_BUNDLE_MAX_BYTES + 1023) / 1024))
+FORMAL_BLAKE3_MAX_ACTIVE_FRAMES=1
+while [ "$formal_blake3_chunks" -gt 1 ]; do
+    formal_blake3_chunks=$(((formal_blake3_chunks + 1) / 2))
+    FORMAL_BLAKE3_MAX_ACTIVE_FRAMES=$((FORMAL_BLAKE3_MAX_ACTIVE_FRAMES + 1))
+done
+FORMAL_BLAKE3_RECURSION_SYMBOL=$(printf '%s\n' "$FORMAL_KERNEL_SYMBOLS" | awk '
+    $4 == "FUNC" && $NF ~ /6blake321compress_subtree_wide.*10SerialJoin/ {
+        if (!seen[$NF]++) {
+            count++
+            symbol = $NF
+        }
+    }
+    END {
+        if (count == 1) print symbol
+    }
+')
+if [ -z "$FORMAL_BLAKE3_RECURSION_SYMBOL" ]; then
+    echo "formal ELF does not contain one unique serial BLAKE3 recursion symbol" >&2
+    exit 1
+fi
+if ! rg -q '^pub const MAX_BOOT_ROOTS: usize = 16;$' \
+    "$REPO_ROOT/crates/shared/src/boot_bundle.rs"
+then
+    echo "formal boot dependency recursion proof no longer matches MAX_BOOT_ROOTS" >&2
+    exit 1
+fi
+FORMAL_BOOT_ROOT_VISIT_MAX_ACTIVE_FRAMES=16
+FORMAL_BOOT_ROOT_VISIT_SYMBOL=$(printf '%s\n' "$FORMAL_KERNEL_SYMBOLS" | awk '
+    $4 == "FUNC" && $NF ~ /6shared11boot_bundle10visit_root$/ {
+        if (!seen[$NF]++) {
+            count++
+            symbol = $NF
+        }
+    }
+    END {
+        if (count == 1) print symbol
+    }
+')
+if [ -z "$FORMAL_BOOT_ROOT_VISIT_SYMBOL" ]; then
+    echo "formal ELF does not contain one unique boot dependency visitor" >&2
     exit 1
 fi
 FORMAL_CALL_DEPTH_GRAPH="$FORMAL_ARTIFACT_DIR/formal-call-depth.in"
@@ -783,6 +862,10 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
     printf 'SIZE\t%s\t0\n' __scriptos_uaccess_fault_check
     printf 'SIZE\t%s\t0\n' _uaccess_fault_trap
     printf 'SIZE\t%s\t0\n' uaccess_fatal_hook
+    printf 'RECURSION_BOUND\t%s\t%s\n' \
+        "$FORMAL_BLAKE3_RECURSION_SYMBOL" "$FORMAL_BLAKE3_MAX_ACTIVE_FRAMES"
+    printf 'RECURSION_BOUND\t%s\t%s\n' \
+        "$FORMAL_BOOT_ROOT_VISIT_SYMBOL" "$FORMAL_BOOT_ROOT_VISIT_MAX_ACTIVE_FRAMES"
     printf '%s\n' "$FORMAL_STACK_SIZES" | awk '
         $1 ~ /^[0-9]+$/ && NF >= 2 {
             bytes = $1
@@ -798,29 +881,7 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
     printf '%s\n' "$FORMAL_KERNEL_SYMBOLS" | awk '
         $4 == "FUNC" && $NF != "" { printf "FUNC\t%s\t%s\t%d\n", $NF, $2, $3+0 }
     '
-    awk '
-        /^[0-9a-fA-F]+ </ {
-            s = index($0, "<")
-            e = index($0, ">")
-            if (s && e > s) {
-                name = substr($0, s + 1, e - s - 1)
-                if (name !~ /^\.L/) current = name
-            }
-            next
-        }
-        current != "" && /jal/ {
-            line = $0
-            while ((s = index(line, "<")) > 0) {
-                rest = substr(line, s + 1)
-                e = index(rest, ">")
-                if (e == 0) break
-                sym = substr(rest, 1, e - 1)
-                if (sym != "" && sym != current && sym !~ /^\.L/) \
-                    printf "CALL\t%s\t%s\n", current, sym
-                line = substr(rest, e + 1)
-            }
-        }
-    ' "$FORMAL_KERNEL_OBJDUMP"
+    awk -f "$SCRIPT_DIR/formal-call-graph.awk" "$FORMAL_KERNEL_OBJDUMP"
     for formal_call_depth_root in \
         formal_handle_wait \
         formal_handle_active_sleep_wait \
@@ -857,57 +918,63 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
     done
 } > "$FORMAL_CALL_DEPTH_GRAPH"
 
-# StartCommit is still over the 24KiB ceiling, so it is not a ROOT. Probe it with a
-# raised LIMIT and fail only if the leaf looks frame-only while it has a sized jal.
-FORMAL_START_COMMIT_GRAPH="$FORMAL_ARTIFACT_DIR/formal-start-commit.in"
-FORMAL_START_COMMIT_REPORT="$FORMAL_ARTIFACT_DIR/formal-start-commit.out"
-awk 'BEGIN { FS = "\t" } $1 != "ROOT" && $1 != "LIMIT"' \
-    "$FORMAL_CALL_DEPTH_GRAPH" > "$FORMAL_START_COMMIT_GRAPH"
-printf 'LIMIT\t1048576\n' >> "$FORMAL_START_COMMIT_GRAPH"
-printf 'ROOT\t%s\n' formal_handle_pm_post_mm_start_commit >> "$FORMAL_START_COMMIT_GRAPH"
-if ! awk -v print_path=1 -f "$SCRIPT_DIR/formal-call-depth.awk" \
-    "$FORMAL_START_COMMIT_GRAPH" > "$FORMAL_START_COMMIT_REPORT"
-then
-    echo "formal StartCommit honest DFS failed:" >&2
-    cat "$FORMAL_START_COMMIT_REPORT" >&2
-    exit 1
-fi
-formal_start_commit_depth=$(awk '
-    $1 ~ /^(OK|FAIL)$/ && $2 == "formal_handle_pm_post_mm_start_commit" { print $3; exit }
-' "$FORMAL_START_COMMIT_REPORT")
-awk -v depth="$formal_start_commit_depth" '
-    BEGIN { FS = "\t" }
-    $1 == "SIZE" && $2 ~ /[0-9]formal_handle_pm_post_mm_start_commit$/ {
-        frame = $3 + 0
-        leaf = $2
-    }
-    $1 == "CALL" && $2 ~ /[0-9]formal_handle_pm_post_mm_start_commit$/ {
-        if ($3 != "" && $3 !~ /^\.L/) ncall++
-    }
-    END {
-        if (leaf == "" || frame <= 0) {
-            print "formal StartCommit leaf is missing a .stack_sizes frame" > "/dev/stderr"
-            exit 1
-        }
-        if (ncall <= 0) {
-            print "formal StartCommit leaf has no annotated jal callee" > "/dev/stderr"
-            exit 1
-        }
-        if (depth + 0 <= frame) {
-            printf "formal StartCommit DFS %s equals frame %d with %d jal callees\n", \
-                depth, frame, ncall > "/dev/stderr"
-            exit 1
-        }
-    }
-' "$FORMAL_CALL_DEPTH_GRAPH"
-echo "formal StartCommit honest DFS (not gated):"
-cat "$FORMAL_START_COMMIT_REPORT"
+# Both StartCommit routes are real boot paths but are not yet within the 24KiB
+# ceiling. Keep them as explicit BLOCKED probes so the enforced roots can still be
+# checked while an oversized/cyclic/unknown path can never be reported as green.
+FORMAL_BLOCKED_STACK_PROBES=0
+probe_blocked_formal_call_depth_root() {
+    formal_probe_root=$1
+    formal_probe_label=$2
+    formal_probe_limit=$3
+    formal_probe_frame_report=$4
+    formal_probe_graph="$FORMAL_ARTIFACT_DIR/$formal_probe_root.in"
+    formal_probe_report="$FORMAL_ARTIFACT_DIR/$formal_probe_root.out"
+    awk 'BEGIN { FS = "\t" } $1 != "ROOT" && $1 != "LIMIT"' \
+        "$FORMAL_CALL_DEPTH_GRAPH" > "$formal_probe_graph"
+    printf 'LIMIT\t%s\n' "$formal_probe_limit" >> "$formal_probe_graph"
+    printf 'ROOT\t%s\n' "$formal_probe_root" >> "$formal_probe_graph"
+    if awk -v print_path=1 -v report_oversized_frames="$formal_probe_frame_report" \
+        -f "$SCRIPT_DIR/formal-call-depth.awk" \
+        "$formal_probe_graph" > "$formal_probe_report"
+    then
+        echo "formal $formal_probe_label is now within its stack ceiling; promote it to the enforced ROOT set" >&2
+        cat "$formal_probe_report" >&2
+        exit 1
+    fi
+    if ! rg -q "^FAIL $formal_probe_root (recursive-cycle|unresolved-indirect|missing-size|[0-9]+)" \
+        "$formal_probe_report"
+    then
+        echo "formal $formal_probe_label produced an invalid blocked-probe report" >&2
+        cat "$formal_probe_report" >&2
+        exit 1
+    fi
+    FORMAL_BLOCKED_STACK_PROBES=$((FORMAL_BLOCKED_STACK_PROBES + 1))
+    echo "BLOCKED formal $formal_probe_label stack probe (not in enforced ROOT set):" >&2
+    cat "$formal_probe_report" >&2
+}
 
+probe_blocked_formal_call_depth_root \
+    formal_handle_pm_post_mm_start_commit "post-MM StartCommit" \
+    "$FORMAL_IPC_TOKEN_LIMIT_BYTES" 0
+probe_blocked_formal_call_depth_root \
+    formal_handle_pm_start_commit "MM-root StartCommit" \
+    "$FORMAL_IPC_TOKEN_LIMIT_BYTES" 0
+probe_blocked_formal_call_depth_root \
+    formal_bootstrap_root_active "bootstrap root-active" \
+    "$FORMAL_KERNEL_STACK_BYTES" 1
+
+FORMAL_ENFORCED_CALL_DEPTH_FAILED=0
 if ! awk -f "$SCRIPT_DIR/formal-call-depth.awk" "$FORMAL_CALL_DEPTH_GRAPH" \
     > "$FORMAL_CALL_DEPTH_REPORT"
 then
+    FORMAL_ENFORCED_CALL_DEPTH_FAILED=1
     echo "formal S1 call-depth gate failed:" >&2
     cat "$FORMAL_CALL_DEPTH_REPORT" >&2
+fi
+if [ "$FORMAL_BLOCKED_STACK_PROBES" -ne 0 ] \
+    || [ "$FORMAL_ENFORCED_CALL_DEPTH_FAILED" -ne 0 ]
+then
+    echo "formal stack verification BLOCKED: $FORMAL_BLOCKED_STACK_PROBES known probes and $FORMAL_ENFORCED_CALL_DEPTH_FAILED enforced gate failure" >&2
     exit 1
 fi
 
@@ -2307,4 +2374,4 @@ if [ "$FORMAL_RAW_IMAGE_ACTUAL_BYTES" -ne "$FORMAL_RAW_IMAGE_BYTES" ]; then
     exit 1
 fi
 
-echo "formal ABI host/cross/ELF/debt verification passed"
+echo "formal ABI host/cross/ELF/debt enforced gates passed; $FORMAL_BLOCKED_STACK_PROBES known stack probes remain BLOCKED"

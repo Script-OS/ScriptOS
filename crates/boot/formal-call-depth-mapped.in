@@ -1,0 +1,11 @@
+LIMIT	1024
+SIZE	mapped_root	32
+SIZE	mapped_callback	96
+SIZE	callback_child	128
+FUNC	mapped_root	10	4
+FUNC	mapped_callback	20	4
+FUNC	callback_child	30	4
+UNKNOWN	mapped_root	12
+ICALL	mapped_root	12	mapped_callback
+CALL	mapped_callback	callback_child
+ROOT	mapped_root

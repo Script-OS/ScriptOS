@@ -1,0 +1,12 @@
+LIMIT	1024
+SIZE	self_cycle	16
+FUNC	self_cycle	10	4
+CALL	self_cycle	self_cycle
+ROOT	self_cycle
+SIZE	mutual_a	32
+SIZE	mutual_b	64
+FUNC	mutual_a	20	4
+FUNC	mutual_b	30	4
+CALL	mutual_a	mutual_b
+CALL	mutual_b	mutual_a
+ROOT	mutual_a
