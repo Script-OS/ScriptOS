@@ -5502,12 +5502,23 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
 
         match self.import_window.phase() {
             BootImportWindowPhase::Armed => {
+                self.assert_import_window_close_unmaps_available();
                 let prepared = self
                     .import_window
-                    .prepare_close(presented_handoff, start, lifecycle, resident)
+                    .prepare_close(
+                        presented_handoff,
+                        start,
+                        lifecycle,
+                        resident,
+                        &mut self.prepared_page_unmaps,
+                    )
                     .map_err(BootMaterializerError::AuthorityRejected)?;
-                self.import_window
-                    .commit_close(prepared, lifecycle, resident);
+                self.import_window.commit_close(
+                    prepared,
+                    lifecycle,
+                    resident,
+                    &mut self.prepared_page_unmaps,
+                );
             }
             BootImportWindowPhase::Closing | BootImportWindowPhase::Closed => {}
             _ => return Err(BootMaterializerError::WrongPhase),
@@ -5816,6 +5827,27 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         found.ok_or(BootMaterializerError::WrongTransaction)
     }
 
+    /// The only materializer path that initializes `prepared_page_unmaps` also marks the same
+    /// canonical page prefix `PublishedRollbackPrepared`. Import-window close is admitted only
+    /// while that prefix is absent, so its direct-output slots cannot alias a live rollback token.
+    fn assert_import_window_close_unmaps_available(&self) {
+        assert!(self.reserved_page_count <= PAGES);
+        assert!(!matches!(
+            self.phase,
+            BootMaterializerPhase::PublishedRollbackPrepared
+                | BootMaterializerPhase::PublishedRollbackDetached
+        ));
+        assert!(self.page_phases[..self.reserved_page_count]
+            .iter()
+            .all(|phase| {
+                !matches!(
+                    phase,
+                    BootPageJournalPhase::PublishedRollbackPrepared
+                        | BootPageJournalPhase::Detached
+                )
+            }));
+    }
+
     /// MM has committed the exact imported snapshot, so the boot materializer must stop being a
     /// second policy/registry owner. This is the infallible half of the same mutation gate: all
     /// typed journal views and their logical initialized prefixes are erased before `Retired`
@@ -5899,7 +5931,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         self.root_initial_sp_offsets.fill(None);
         self.root_entropy_quality.fill(None);
         self.root_import_windows.fill(None);
-        self.import_window = BootImportWindowAuthority::new();
+        self.import_window.reset_after_mm_import();
         self.import_window_projection = None;
         self.import_build_cursor = BootImportBuildCursor::Inactive;
         self.rejected_import_backing = None;
@@ -8003,12 +8035,17 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
     ) -> Result<bool, BootMaterializerError> {
         match self.import_window.phase() {
             BootImportWindowPhase::Sealed => {
+                self.assert_import_window_close_unmaps_available();
                 let prepared = self
                     .import_window
-                    .prepare_prestart_close(lifecycle, resident)
+                    .prepare_prestart_close(lifecycle, resident, &mut self.prepared_page_unmaps)
                     .map_err(BootMaterializerError::AuthorityRejected)?;
-                self.import_window
-                    .commit_close(prepared, lifecycle, resident);
+                self.import_window.commit_close(
+                    prepared,
+                    lifecycle,
+                    resident,
+                    &mut self.prepared_page_unmaps,
+                );
             }
             BootImportWindowPhase::Closing | BootImportWindowPhase::Closed => {}
             _ => return Err(BootMaterializerError::WrongPhase),

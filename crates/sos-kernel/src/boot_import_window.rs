@@ -242,12 +242,10 @@ pub(crate) struct BootImportWindowDescription {
 }
 
 #[must_use = "a prepared import-window close must be committed inside the same mutation gate"]
-pub(crate) struct PreparedBootImportWindowCommit<const PAGES: usize> {
+pub(crate) struct PreparedBootImportWindowCommit {
     lifecycle: PreparedBootImportWindowClose,
     retry_phase: BootImportWindowPhase,
     page_count: usize,
-    unmaps: [MaybeUninit<vm::PreparedPageUnmap>; PAGES],
-    resident_retirements: [MaybeUninit<PreparedBootTransportRetire>; PAGES],
 }
 
 #[must_use = "a prepared pre-seal import-window abort must be committed immediately"]
@@ -965,9 +963,10 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
             VM_POOL,
         >,
         resident: &ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
-    ) -> Result<PreparedBootImportWindowCommit<PAGES>, KernelStatus> {
+        prepared_page_unmaps: &mut [MaybeUninit<vm::PreparedPageUnmap>],
+    ) -> Result<PreparedBootImportWindowCommit, KernelStatus> {
         self.describe(handoff, start)?;
-        self.prepare_close_current(lifecycle, resident)
+        self.prepare_close_current(lifecycle, resident, prepared_page_unmaps)
     }
 
     /// MM 尚未 StartCommit 时的 authorized teardown gate。它只接受已进入
@@ -997,11 +996,12 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
             VM_POOL,
         >,
         resident: &ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
-    ) -> Result<PreparedBootImportWindowCommit<PAGES>, KernelStatus> {
+        prepared_page_unmaps: &mut [MaybeUninit<vm::PreparedPageUnmap>],
+    ) -> Result<PreparedBootImportWindowCommit, KernelStatus> {
         if self.phase != BootImportWindowPhase::Sealed {
             return Err(KernelStatus::OperationDenied);
         }
-        self.prepare_close_current(lifecycle, resident)
+        self.prepare_close_current(lifecycle, resident, prepared_page_unmaps)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1029,22 +1029,30 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
             VM_POOL,
         >,
         resident: &ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
-    ) -> Result<PreparedBootImportWindowCommit<PAGES>, KernelStatus> {
+        prepared_page_unmaps: &mut [MaybeUninit<vm::PreparedPageUnmap>],
+    ) -> Result<PreparedBootImportWindowCommit, KernelStatus> {
         let seed = self.seed.ok_or(KernelStatus::StalePermit)?;
         let projection = self.projection.ok_or(KernelStatus::StalePermit)?;
+        assert!(self.page_count <= PAGES);
+        if prepared_page_unmaps.len() < self.page_count {
+            return Err(KernelStatus::ResourceExhausted);
+        }
         let lifecycle_gate =
             lifecycle.prepare_boot_import_window_close(seed.mm_address_space, projection)?;
-        let mut plan = PreparedBootImportWindowCommit {
+        let plan = PreparedBootImportWindowCommit {
             lifecycle: lifecycle_gate,
             retry_phase: self.phase,
             page_count: self.page_count,
-            unmaps: [const { MaybeUninit::uninit() }; PAGES],
-            resident_retirements: [const { MaybeUninit::uninit() }; PAGES],
         };
         let mut prepared_count = 0usize;
         for index in 0..self.page_count {
             let Some(fact) = self.facts[index] else {
-                abort_unmap_prefix(lifecycle, &mut plan.unmaps, prepared_count);
+                abort_close_prefix(
+                    lifecycle,
+                    prepared_page_unmaps,
+                    &mut self.retirements,
+                    prepared_count,
+                );
                 return Err(KernelStatus::StalePermit);
             };
             let gva = seed.gva + index as u64 * vm::PAGE_SIZE;
@@ -1056,7 +1064,12 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
             ) {
                 Ok(retire) => retire,
                 Err(status) => {
-                    abort_unmap_prefix(lifecycle, &mut plan.unmaps, prepared_count);
+                    abort_close_prefix(
+                        lifecycle,
+                        prepared_page_unmaps,
+                        &mut self.retirements,
+                        prepared_count,
+                    );
                     return Err(status);
                 }
             };
@@ -1067,16 +1080,26 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
             ) {
                 Ok(unmap) => unmap,
                 Err(status) => {
-                    abort_unmap_prefix(lifecycle, &mut plan.unmaps, prepared_count);
+                    abort_close_prefix(
+                        lifecycle,
+                        prepared_page_unmaps,
+                        &mut self.retirements,
+                        prepared_count,
+                    );
                     return Err(status);
                 }
             };
-            plan.resident_retirements[index].write(retire);
-            plan.unmaps[index].write(unmap);
+            prepared_page_unmaps[index].write(unmap);
+            self.retirements[index].write(retire);
             prepared_count += 1;
         }
         if prepared_count != self.page_count {
-            abort_unmap_prefix(lifecycle, &mut plan.unmaps, prepared_count);
+            abort_close_prefix(
+                lifecycle,
+                prepared_page_unmaps,
+                &mut self.retirements,
+                prepared_count,
+            );
             return Err(KernelStatus::InvalidDescriptor);
         }
         for phase in self.page_phases.iter_mut().take(self.page_count) {
@@ -1098,7 +1121,7 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
         const VM_POOL: usize,
     >(
         &mut self,
-        mut prepared: PreparedBootImportWindowCommit<PAGES>,
+        prepared: PreparedBootImportWindowCommit,
         lifecycle: &mut StartCommitAuthority<
             PROCESSES,
             THREADS,
@@ -1109,10 +1132,17 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
             PUB,
             VM_POOL,
         >,
+        prepared_page_unmaps: &mut [MaybeUninit<vm::PreparedPageUnmap>],
     ) {
         assert_eq!(self.phase, BootImportWindowPhase::ClosePrepared);
         assert_eq!(prepared.page_count, self.page_count);
-        abort_unmap_prefix(lifecycle, &mut prepared.unmaps, prepared.page_count);
+        assert!(prepared_page_unmaps.len() >= prepared.page_count);
+        abort_close_prefix(
+            lifecycle,
+            prepared_page_unmaps,
+            &mut self.retirements,
+            prepared.page_count,
+        );
         for phase in self.page_phases.iter_mut().take(self.page_count) {
             *phase = BootImportWindowPagePhase::Live;
         }
@@ -1134,7 +1164,7 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
         const ATTACHMENTS: usize,
     >(
         &mut self,
-        prepared: PreparedBootImportWindowCommit<PAGES>,
+        prepared: PreparedBootImportWindowCommit,
         lifecycle: &mut StartCommitAuthority<
             PROCESSES,
             THREADS,
@@ -1146,18 +1176,22 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
             VM_POOL,
         >,
         resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+        prepared_page_unmaps: &mut [MaybeUninit<vm::PreparedPageUnmap>],
     ) {
         assert_eq!(self.phase, BootImportWindowPhase::ClosePrepared);
         assert_eq!(prepared.page_count, self.page_count);
+        assert!(prepared_page_unmaps.len() >= prepared.page_count);
         for index in 0..prepared.page_count {
             // PTE V clear + exact resident-hart fence precede any scrub/recycle request.
-            let unmap = unsafe { prepared.unmaps[index].assume_init_read() };
+            let unmap = unsafe { prepared_page_unmaps[index].assume_init_read() };
+            prepared_page_unmaps[index] = MaybeUninit::uninit();
             let closed = lifecycle.commit_boot_import_window_page_unmap(
                 &prepared.lifecycle,
                 index as u32,
                 unmap,
             );
-            let retire = unsafe { prepared.resident_retirements[index].assume_init_read() };
+            let retire = unsafe { self.retirements[index].assume_init_ref() };
+            assert_eq!(retire.page(), closed.page());
             assert_eq!(
                 closed.page(),
                 self.facts[index]
@@ -1165,13 +1199,13 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
                     .page()
                     .resident_id()
             );
-            self.retirements[index].write(retire);
             self.closed_pages[index].write(closed);
         }
         lifecycle.commit_boot_import_window_close(prepared.lifecycle);
         for index in 0..prepared.page_count {
             // The PTE closure above is the first effect; resident transport truth now advances
             // monotonically to Detached and cannot be reopened if scrub later fails.
+            // SAFETY: Closing retains the retirement token until its exact scrub/recycle commit.
             let retire = unsafe { self.retirements[index].assume_init_ref() };
             resident.commit_boot_transport_detach(*retire);
         }
@@ -1249,6 +1283,48 @@ impl<const PAGES: usize> BootImportWindowAuthority<PAGES> {
         }
     }
 
+    /// MM has consumed the imported generation. Clear this authority in place only after every
+    /// page has been recycled; a live or merely Closing window can never be reopened by reset.
+    pub(crate) fn reset_after_mm_import(&mut self) {
+        assert_eq!(self.phase, BootImportWindowPhase::Closed);
+        assert_eq!(self.reserved_count, self.page_count);
+        assert_eq!(self.live_count, self.page_count);
+        assert!(self.page_count <= PAGES);
+        assert!(self.page_phases[..self.page_count]
+            .iter()
+            .all(|phase| *phase == BootImportWindowPagePhase::Recycled));
+        assert!(self.facts.iter().all(Option::is_none));
+
+        self.page_phases.fill(BootImportWindowPagePhase::Empty);
+        self.facts.fill(None);
+        for slot in &mut self.reserved {
+            *slot = MaybeUninit::uninit();
+        }
+        for slot in &mut self.leaf_reservations {
+            *slot = MaybeUninit::uninit();
+        }
+        for slot in &mut self.materializing {
+            *slot = MaybeUninit::uninit();
+        }
+        for slot in &mut self.prepared_maps {
+            *slot = MaybeUninit::uninit();
+        }
+        for slot in &mut self.retirements {
+            *slot = MaybeUninit::uninit();
+        }
+        for slot in &mut self.closed_pages {
+            *slot = MaybeUninit::uninit();
+        }
+        self.phase = BootImportWindowPhase::Vacant;
+        self.seed = None;
+        self.binding_digest = [0; 32];
+        self.projection = None;
+        self.armed = None;
+        self.page_count = 0;
+        self.reserved_count = 0;
+        self.live_count = 0;
+    }
+
     pub(crate) fn page_needs_scrub(&self, index: usize) -> bool {
         index < self.page_count && self.page_phases[index] == BootImportWindowPagePhase::Closing
     }
@@ -1299,7 +1375,7 @@ impl<const PAGES: usize> Default for BootImportWindowAuthority<PAGES> {
     }
 }
 
-fn abort_unmap_prefix<
+fn abort_close_prefix<
     const PAGES: usize,
     const PROCESSES: usize,
     const THREADS: usize,
@@ -1320,12 +1396,19 @@ fn abort_unmap_prefix<
         PUB,
         VM_POOL,
     >,
-    unmaps: &mut [MaybeUninit<vm::PreparedPageUnmap>; PAGES],
+    unmaps: &mut [MaybeUninit<vm::PreparedPageUnmap>],
+    retirements: &mut [MaybeUninit<PreparedBootTransportRetire>; PAGES],
     count: usize,
 ) {
-    for unmap in unmaps[..count].iter_mut().rev() {
-        // SAFETY: caller passes only the initialized canonical prefix.
-        lifecycle.abort_boot_import_window_page_unmap(unsafe { unmap.assume_init_read() });
+    assert!(count <= unmaps.len());
+    assert!(count <= PAGES);
+    for index in (0..count).rev() {
+        // SAFETY: caller passes only the initialized canonical prefix in both output slots.
+        let unmap = unsafe { unmaps[index].assume_init_read() };
+        unmaps[index] = MaybeUninit::uninit();
+        lifecycle.abort_boot_import_window_page_unmap(unmap);
+        unsafe { retirements[index].assume_init_drop() };
+        retirements[index] = MaybeUninit::uninit();
     }
 }
 
@@ -1468,6 +1551,7 @@ mod tests {
         )
         .unwrap();
         window.begin(seed).unwrap();
+        assert_eq!(window.begin(seed), Err(KernelStatus::AlreadyCompleted));
         let mut backing_operations = [0u64; 2];
         for index in 0..2 {
             let request = window
@@ -1637,20 +1721,54 @@ mod tests {
             Err(KernelStatus::StalePermit)
         );
 
+        let mut prepared_page_unmaps =
+            [const { MaybeUninit::<vm::PreparedPageUnmap>::uninit() }; 2];
         let abandoned_close = window
-            .prepare_close(handoff, start, &mut lifecycle, &resident)
+            .prepare_close(
+                handoff,
+                start,
+                &mut lifecycle,
+                &resident,
+                &mut prepared_page_unmaps,
+            )
             .unwrap();
         assert_eq!(window.phase(), BootImportWindowPhase::ClosePrepared);
-        window.abort_prepared_close(abandoned_close, &mut lifecycle);
+        window.abort_prepared_close(abandoned_close, &mut lifecycle, &mut prepared_page_unmaps);
         assert_eq!(window.phase(), BootImportWindowPhase::Armed);
         assert!(lifecycle
             .verify_boot_import_window_open(address_space, projection)
             .is_ok());
+        let second_fact = window.facts[1]
+            .take()
+            .expect("fixture has second page fact");
+        assert!(matches!(
+            window.prepare_close(
+                handoff,
+                start,
+                &mut lifecycle,
+                &resident,
+                &mut prepared_page_unmaps,
+            ),
+            Err(KernelStatus::StalePermit)
+        ));
+        assert_eq!(window.phase(), BootImportWindowPhase::Armed);
+        window.facts[1] = Some(second_fact);
         let close = window
-            .prepare_close(handoff, start, &mut lifecycle, &resident)
+            .prepare_close(
+                handoff,
+                start,
+                &mut lifecycle,
+                &resident,
+                &mut prepared_page_unmaps,
+            )
             .unwrap();
         let closures = lifecycle.test_translation_closures();
-        window.commit_close(close, &mut lifecycle, &mut resident);
+        window.commit_close(
+            close,
+            &mut lifecycle,
+            &mut resident,
+            &mut prepared_page_unmaps,
+        );
         assert_eq!(lifecycle.test_translation_closures(), closures + 2);
         assert_eq!(window.phase(), BootImportWindowPhase::Closing);
         assert_eq!(
@@ -1689,9 +1807,20 @@ mod tests {
             .unwrap();
         window.commit_recycle_page(recycle, &mut resident);
         assert_eq!(window.phase(), BootImportWindowPhase::Closed);
+        window.reset_after_mm_import();
+        assert_eq!(window.phase(), BootImportWindowPhase::Vacant);
+        assert_eq!(window.page_count(), 0);
+        assert_eq!(window.binding_digest(), [0; 32]);
+        assert_eq!(window.scrub_request(0), Err(KernelStatus::OperationDenied));
         assert_eq!(
             window.describe(handoff, start),
             Err(KernelStatus::StalePermit)
         );
+        let stale_scrubbed =
+            ScrubbedResidentReceipt::from_hivebase(request0.page(), backing_operations[0]).unwrap();
+        assert!(matches!(
+            window.prepare_recycle_page(0, stale_scrubbed, &resident),
+            Err((KernelStatus::OperationDenied, _))
+        ));
     }
 }
