@@ -41,8 +41,9 @@ use crate::{
     },
     boot_machine_facets::BootMachineFacetAuthority,
     boot_materializer::{
-        validate_blueprint_admission, validate_production_resident_budget, BootMaterializerError,
-        BootMaterializerRollbackReceipt, BootMaterializerStartError, BootMemoryImportGateway,
+        validate_blueprint_admission, validate_production_resident_budget,
+        BootMaterializerCommitOutcome, BootMaterializerError, BootMaterializerRollbackReceipt,
+        BootMaterializerStartError, BootMemoryImportGateway, BootMemoryImportPrepareOutcome,
         BootMonotonicError, BootMonotonicSource, BootPublishedRollbackOutcome, BootResidentGateway,
         BootRootMaterializer, PreparedBootMemoryImport,
     },
@@ -1051,7 +1052,7 @@ impl ProductionBootGenerationState {
     /// a caller-selected gateway: doing so would create a second apparent owner for the resident
     /// backing transition.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn commit_production_mm_ready<
+    pub(crate) fn commit_production_mm_ready_outcome<
         const PROCESSES: usize,
         const THREADS: usize,
         const PERMITS: usize,
@@ -1081,7 +1082,8 @@ impl ProductionBootGenerationState {
         waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
         process: ObjectRef,
         ready_contract_digest: [u8; 32],
-    ) -> Result<BootGenerationWaitCommit<BootGenerationHealth, WAIT_THREADS>, KernelStatus> {
+        output: &mut MaybeUninit<BootGenerationWaitCommit<BootGenerationHealth, WAIT_THREADS>>,
+    ) -> Result<BootMaterializerCommitOutcome, KernelStatus> {
         if !self.initialized {
             return Err(KernelStatus::WrongState);
         }
@@ -1101,8 +1103,8 @@ impl ProductionBootGenerationState {
         // moved or copied; the joint gate borrows the sole materializer and resident adapter.
         let materializer = unsafe { self.materializer.assume_init_mut() };
         let resident_gateway = unsafe { self.resident_gateway.assume_init_mut() };
-        materializer
-            .commit_boot_memory_handoff_and_mm_ready(
+        let outcome = materializer
+            .commit_boot_memory_handoff_and_mm_ready_outcome(
                 ledger,
                 &mut self.handoff,
                 memory_control,
@@ -1114,15 +1116,17 @@ impl ProductionBootGenerationState {
                 waits,
                 presented_handoff,
                 ready_contract_digest,
+                output,
             )
-            .map_err(materializer_status)
+            .map_err(materializer_status)?;
+        Ok(outcome)
     }
 
     /// Test-only fault-injection seam.  It is deliberately private to this module's tests so the
     /// production call graph above cannot be supplied a generic resident-gateway authority.
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn commit_production_mm_ready_with_gateway<
+    pub(crate) fn commit_production_mm_ready_with_gateway_outcome<
         const PROCESSES: usize,
         const THREADS: usize,
         const PERMITS: usize,
@@ -1154,7 +1158,8 @@ impl ProductionBootGenerationState {
         resident_gateway: &mut R,
         process: ObjectRef,
         ready_contract_digest: [u8; 32],
-    ) -> Result<BootGenerationWaitCommit<BootGenerationHealth, WAIT_THREADS>, KernelStatus> {
+        output: &mut MaybeUninit<BootGenerationWaitCommit<BootGenerationHealth, WAIT_THREADS>>,
+    ) -> Result<BootMaterializerCommitOutcome, KernelStatus> {
         if !self.initialized {
             return Err(KernelStatus::WrongState);
         }
@@ -1171,8 +1176,8 @@ impl ProductionBootGenerationState {
         let pages = resident.authority_mut()?;
         let mut import_gateway = ProductionBootMemoryImportGateway;
         let materializer = unsafe { self.materializer.assume_init_mut() };
-        materializer
-            .commit_boot_memory_handoff_and_mm_ready(
+        let outcome = materializer
+            .commit_boot_memory_handoff_and_mm_ready_outcome(
                 ledger,
                 &mut self.handoff,
                 memory_control,
@@ -1184,8 +1189,10 @@ impl ProductionBootGenerationState {
                 waits,
                 presented_handoff,
                 ready_contract_digest,
+                output,
             )
-            .map_err(materializer_status)
+            .map_err(materializer_status)?;
+        Ok(outcome)
     }
 
     /// First MM Ready accepts exactly the sealed five-handle live set.  Snapshot generations are
@@ -2472,7 +2479,7 @@ impl BootMemoryImportGateway for ProductionBootMemoryImportGateway {
     fn prepare_import(
         &mut self,
         request: crate::boot_materializer::BootMemoryImportCommitRequest,
-    ) -> Result<PreparedBootMemoryImport, KernelStatus> {
+    ) -> Result<BootMemoryImportPrepareOutcome, KernelStatus> {
         let fact = request.fact();
         if fact.generation().raw() == 0
             || fact.transfer_digest() == [0; 32]
@@ -2485,7 +2492,9 @@ impl BootMemoryImportGateway for ProductionBootMemoryImportGateway {
         {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        Ok(PreparedBootMemoryImport::from_trusted_gateway(request))
+        Ok(BootMemoryImportPrepareOutcome::Complete(
+            PreparedBootMemoryImport::from_trusted_gateway(request),
+        ))
     }
 
     fn commit_import(&mut self, prepared: PreparedBootMemoryImport) {

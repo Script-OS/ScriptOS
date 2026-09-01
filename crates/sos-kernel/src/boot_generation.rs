@@ -2339,10 +2339,11 @@ mod tests {
         boot_machine_facets::BootMachineFacetAuthority,
         boot_materializer::{
             BootBackingRequest, BootContentRequest, BootImportWindowWriteRequest,
-            BootMaterializerError, BootMemoryImportCommitRequest, BootMemoryImportGateway,
+            BootMaterializerCommitOutcome, BootMaterializerError, BootMaterializerRetryStage,
+            BootMemoryImportCommitRequest, BootMemoryImportGateway, BootMemoryImportPrepareOutcome,
             BootMemoryObjectSource, BootMonotonicError, BootMonotonicSource,
-            BootPublishedRollbackOutcome, BootResidentGateway, BootRootMaterializer,
-            PreparedBootMemoryImport,
+            BootPublishedRollbackOutcome, BootResidentGateway, BootResidentScrubOutcome,
+            BootRootMaterializer, PreparedBootMemoryImport,
         },
         boot_memory_handoff::{BootMemoryHandoffAuthority, BootMemoryHandoffPhase},
         boot_private_handoff::{
@@ -5368,6 +5369,7 @@ mod tests {
         import_window_bytes: Vec<u8>,
         duplicate_gpa: bool,
         fail_scrub_on_call: Option<usize>,
+        retry_scrub_on_call: Option<usize>,
     }
 
     impl FixtureBootResidentGateway {
@@ -5383,6 +5385,7 @@ mod tests {
                 import_window_bytes: Vec::new(),
                 duplicate_gpa: false,
                 fail_scrub_on_call: None,
+                retry_scrub_on_call: None,
             }
         }
 
@@ -5513,14 +5516,23 @@ mod tests {
         fn scrub_backing(
             &mut self,
             request: ResidentScrubRequest,
-        ) -> Result<ScrubbedResidentReceipt, KernelStatus> {
+        ) -> Result<BootResidentScrubOutcome, KernelStatus> {
             self.scrub_calls += 1;
+            if self.retry_scrub_on_call == Some(self.scrub_calls) {
+                self.retry_scrub_on_call = None;
+                return Ok(BootResidentScrubOutcome::Retry(
+                    crate::boot_materializer::BootResidentScrubRetry::from_uncertain_transport(
+                        request,
+                    ),
+                ));
+            }
             if self.fail_scrub_on_call == Some(self.scrub_calls) {
                 self.fail_scrub_on_call = None;
                 return Err(KernelStatus::ProviderDead);
             }
             ScrubbedResidentReceipt::from_hivebase(request.page(), request.backing_operation())
                 .ok_or(KernelStatus::InvalidDescriptor)
+                .map(BootResidentScrubOutcome::Complete)
         }
 
         fn acquire_import_window_backing(
@@ -5640,10 +5652,12 @@ mod tests {
         fn prepare_import(
             &mut self,
             request: BootMemoryImportCommitRequest,
-        ) -> Result<PreparedBootMemoryImport, KernelStatus> {
+        ) -> Result<BootMemoryImportPrepareOutcome, KernelStatus> {
             self.prepare_calls += 1;
             if self.fail_prepare {
-                return Err(KernelStatus::ResourceExhausted);
+                return Ok(BootMemoryImportPrepareOutcome::unavailable_before_staging(
+                    request,
+                ));
             }
             let fact = request.fact();
             if fact.generation().raw() == 0
@@ -5675,7 +5689,9 @@ mod tests {
                 return Err(KernelStatus::AlreadyCompleted);
             }
             self.staged = Some(identity);
-            Ok(PreparedBootMemoryImport::from_trusted_gateway(request))
+            Ok(BootMemoryImportPrepareOutcome::Complete(
+                PreparedBootMemoryImport::from_trusted_gateway(request),
+            ))
         }
 
         fn commit_import(&mut self, prepared: PreparedBootMemoryImport) {
@@ -6560,7 +6576,7 @@ mod tests {
         let health_before_wrong_mm_ready = ledger.health().unwrap();
         let mut wrong_digest_import = FixtureBootMemoryImportGateway::new();
         assert_eq!(
-            materializer.commit_boot_memory_handoff_and_mm_ready(
+            materializer.commit_boot_memory_handoff_and_mm_ready_outcome(
                 &mut ledger,
                 &mut handoff,
                 &mut memory_control,
@@ -6572,6 +6588,7 @@ mod tests {
                 endpoint_authority.wait_core_mut(),
                 handoff_object,
                 [0x74; 32],
+                &mut MaybeUninit::uninit(),
             ),
             Err(BootMaterializerError::LedgerRejected(
                 BootGenerationLedgerError::InvalidReadyReceipt
@@ -6586,7 +6603,7 @@ mod tests {
 
         let mut failed_import = FixtureBootMemoryImportGateway::failing();
         assert_eq!(
-            materializer.commit_boot_memory_handoff_and_mm_ready(
+            materializer.commit_boot_memory_handoff_and_mm_ready_outcome(
                 &mut ledger,
                 &mut handoff,
                 &mut memory_control,
@@ -6598,10 +6615,12 @@ mod tests {
                 endpoint_authority.wait_core_mut(),
                 handoff_object,
                 [0x73; 32],
+                &mut MaybeUninit::uninit(),
             ),
-            Err(BootMaterializerError::AuthorityRejected(
-                KernelStatus::ResourceExhausted
-            ))
+            Ok(BootMaterializerCommitOutcome::Retry {
+                stage: BootMaterializerRetryStage::ImportPrepare,
+                status: KernelStatus::ResourceExhausted,
+            })
         );
         assert_eq!(failed_import.prepare_calls, 1);
         assert_eq!(failed_import.commit_calls, 0);
@@ -6625,9 +6644,9 @@ mod tests {
         );
 
         let mut import_gateway = FixtureBootMemoryImportGateway::new();
-        gateway.fail_scrub_on_call = Some(gateway.scrub_calls + 1);
+        gateway.retry_scrub_on_call = Some(gateway.scrub_calls + 1);
         assert_eq!(
-            materializer.commit_boot_memory_handoff_and_mm_ready(
+            materializer.commit_boot_memory_handoff_and_mm_ready_outcome(
                 &mut ledger,
                 &mut handoff,
                 &mut memory_control,
@@ -6639,10 +6658,12 @@ mod tests {
                 endpoint_authority.wait_core_mut(),
                 handoff_object,
                 [0x73; 32],
+                &mut MaybeUninit::uninit(),
             ),
-            Err(BootMaterializerError::AuthorityRejected(
-                KernelStatus::ProviderDead
-            ))
+            Ok(BootMaterializerCommitOutcome::Retry {
+                stage: BootMaterializerRetryStage::ResidentScrub,
+                status: KernelStatus::WouldBlock,
+            })
         );
         assert_eq!(
             materializer.import_window_phase(),
@@ -6656,8 +6677,9 @@ mod tests {
         assert_eq!(ledger.health().unwrap().ready_mask, 0b01);
         assert_eq!(ledger.mm_memory_control_digest(), [0; 32]);
 
-        let health = materializer
-            .commit_boot_memory_handoff_and_mm_ready(
+        let mut commit_output = MaybeUninit::uninit();
+        let health_outcome = materializer
+            .commit_boot_memory_handoff_and_mm_ready_outcome(
                 &mut ledger,
                 &mut handoff,
                 &mut memory_control,
@@ -6669,8 +6691,11 @@ mod tests {
                 endpoint_authority.wait_core_mut(),
                 handoff_object,
                 [0x73; 32],
+                &mut commit_output,
             )
             .unwrap();
+        assert_eq!(health_outcome, BootMaterializerCommitOutcome::Committed);
+        let health = unsafe { commit_output.assume_init_ref() };
         assert!(health.wakes().as_slice().is_empty());
         assert_eq!(health.value().started_mask, 0b11);
         assert_eq!(health.value().ready_mask, 0b11);
@@ -6790,7 +6815,7 @@ mod tests {
             Err(BootMaterializerError::WrongPhase)
         );
         assert_eq!(
-            materializer.commit_boot_memory_handoff_and_mm_ready(
+            materializer.commit_boot_memory_handoff_and_mm_ready_outcome(
                 &mut ledger,
                 &mut handoff,
                 &mut memory_control,
@@ -6802,6 +6827,7 @@ mod tests {
                 endpoint_authority.wait_core_mut(),
                 handoff_object,
                 [0x73; 32],
+                &mut MaybeUninit::uninit(),
             ),
             Err(BootMaterializerError::WrongPhase)
         );
@@ -7047,7 +7073,7 @@ mod tests {
 
         let mut import_gateway = FixtureBootMemoryImportGateway::new();
         let _ = materializer
-            .commit_boot_memory_handoff_and_mm_ready(
+            .commit_boot_memory_handoff_and_mm_ready_outcome(
                 &mut ledger,
                 &mut handoff,
                 &mut memory_control,
@@ -7059,6 +7085,7 @@ mod tests {
                 endpoint_authority.wait_core_mut(),
                 handoff_object,
                 [0x73; 32],
+                &mut MaybeUninit::uninit(),
             )
             .unwrap();
         assert_eq!(ledger.mm_initialization_diagnostic(), Some(latest));
@@ -7200,8 +7227,9 @@ mod tests {
         assert_eq!(handoff.phase(), BootMemoryHandoffPhase::Armed);
         assert_eq!(memory_control.phase(), MemoryControlPhase::Prepared);
         let mut import_gateway = FixtureBootMemoryImportGateway::new();
-        let mm_ready = materializer
-            .commit_boot_memory_handoff_and_mm_ready(
+        let mut commit_output = MaybeUninit::uninit();
+        let mm_ready_outcome = materializer
+            .commit_boot_memory_handoff_and_mm_ready_outcome(
                 &mut ledger,
                 &mut handoff,
                 &mut memory_control,
@@ -7213,8 +7241,11 @@ mod tests {
                 endpoint_authority.wait_core_mut(),
                 handoff_object,
                 [0x73; 32],
+                &mut commit_output,
             )
             .unwrap();
+        assert_eq!(mm_ready_outcome, BootMaterializerCommitOutcome::Committed);
+        let mm_ready = unsafe { commit_output.assume_init_ref() };
         assert!(mm_ready.wakes().as_slice().is_empty());
         assert_eq!(materializer.initial_handle_object(2, 0), None);
         assert_eq!(ledger.health().unwrap().started_mask, 0b011);
@@ -7750,8 +7781,9 @@ mod tests {
             )
             .unwrap();
         assert!(mm_started.wakes().as_slice().is_empty());
-        let mm_ready = materializer
-            .commit_boot_memory_handoff_and_mm_ready(
+        let mut commit_output = MaybeUninit::uninit();
+        let mm_ready_outcome = materializer
+            .commit_boot_memory_handoff_and_mm_ready_outcome(
                 &mut ledger,
                 &mut handoff,
                 &mut memory_control,
@@ -7763,8 +7795,11 @@ mod tests {
                 endpoint_authority.wait_core_mut(),
                 handoff_object,
                 [0x73; 32],
+                &mut commit_output,
             )
             .unwrap();
+        assert_eq!(mm_ready_outcome, BootMaterializerCommitOutcome::Committed);
+        let mm_ready = unsafe { commit_output.assume_init_ref() };
         assert!(mm_ready.wakes().as_slice().is_empty());
 
         let (transport, calls) = FixtureBootDeviceGateway::new();
@@ -8101,8 +8136,9 @@ mod tests {
             .unwrap();
         assert!(mm_started.wakes().as_slice().is_empty());
         let mut import_gateway = FixtureBootMemoryImportGateway::new();
-        let mm_ready = materializer
-            .commit_boot_memory_handoff_and_mm_ready(
+        let mut commit_output = MaybeUninit::uninit();
+        let mm_ready_outcome = materializer
+            .commit_boot_memory_handoff_and_mm_ready_outcome(
                 &mut ledger,
                 &mut handoff,
                 &mut memory_control,
@@ -8114,8 +8150,11 @@ mod tests {
                 endpoint_authority.wait_core_mut(),
                 handoff_object,
                 [0x73; 32],
+                &mut commit_output,
             )
             .unwrap();
+        assert_eq!(mm_ready_outcome, BootMaterializerCommitOutcome::Committed);
+        let mm_ready = unsafe { commit_output.assume_init_ref() };
         assert!(mm_ready.wakes().as_slice().is_empty());
         assert_eq!(ledger.health().unwrap().started_mask, 0b011);
 
@@ -8402,8 +8441,9 @@ mod tests {
                 Deadline::new(1_001, 9),
             )
             .unwrap();
-        let mm_ready = materializer
-            .commit_boot_memory_handoff_and_mm_ready(
+        let mut commit_output = MaybeUninit::uninit();
+        let mm_ready_outcome = materializer
+            .commit_boot_memory_handoff_and_mm_ready_outcome(
                 &mut ledger,
                 &mut handoff,
                 &mut memory_control,
@@ -8415,8 +8455,11 @@ mod tests {
                 endpoint_authority.wait_core_mut(),
                 handoff_object,
                 [0x73; 32],
+                &mut commit_output,
             )
             .unwrap();
+        assert_eq!(mm_ready_outcome, BootMaterializerCommitOutcome::Committed);
+        let mm_ready = unsafe { commit_output.assume_init_ref() };
         assert!(mm_ready.wakes().as_slice().is_empty());
 
         let service_permit_raw = RawHandle::new(2, 1, HandleType::StartPermit).unwrap();
@@ -14790,7 +14833,7 @@ mod tests {
             Err(KernelStatus::WrongState)
         );
         assert_eq!(
-            boot.commit_production_mm_ready_with_gateway(
+            boot.commit_production_mm_ready_with_gateway_outcome(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -14799,11 +14842,12 @@ mod tests {
                 &mut FixtureBootResidentGateway::new(),
                 pm_process,
                 [0x73; 32],
+                &mut MaybeUninit::uninit(),
             ),
             Err(KernelStatus::OperationDenied)
         );
         assert_eq!(
-            boot.commit_production_mm_ready_with_gateway(
+            boot.commit_production_mm_ready_with_gateway_outcome(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -14812,12 +14856,14 @@ mod tests {
                 &mut FixtureBootResidentGateway::new(),
                 mm_process,
                 [0; 32],
+                &mut MaybeUninit::uninit(),
             ),
             Err(KernelStatus::InvalidDescriptor)
         );
 
-        let health = boot
-            .commit_production_mm_ready_with_gateway(
+        let mut commit_output = MaybeUninit::uninit();
+        let health_outcome = boot
+            .commit_production_mm_ready_with_gateway_outcome(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -14826,8 +14872,11 @@ mod tests {
                 &mut FixtureBootResidentGateway::new(),
                 mm_process,
                 [0x73; 32],
+                &mut commit_output,
             )
             .expect("Armed MM must first-commit Ready through the production import adapter");
+        assert_eq!(health_outcome, BootMaterializerCommitOutcome::Committed);
+        let health = unsafe { commit_output.assume_init_ref() };
         assert!(health.wakes().as_slice().is_empty());
         assert_eq!(health.value().started_mask, 0b11);
         assert_eq!(health.value().ready_mask, 0b11);
@@ -14872,7 +14921,7 @@ mod tests {
             Err(KernelStatus::OperationDenied)
         );
         assert_eq!(
-            boot.commit_production_mm_ready_with_gateway(
+            boot.commit_production_mm_ready_with_gateway_outcome(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -14881,6 +14930,7 @@ mod tests {
                 &mut FixtureBootResidentGateway::new(),
                 mm_process,
                 [0x73; 32],
+                &mut MaybeUninit::uninit(),
             ),
             Err(KernelStatus::WrongState)
         );
@@ -14985,8 +15035,9 @@ mod tests {
             .preflight_exact_waiting_registration(wait, source, START_PERMIT_READY_MASK)
             .unwrap();
 
-        let mm_ready = boot
-            .commit_production_mm_ready_with_gateway(
+        let mut commit_output = MaybeUninit::uninit();
+        let mm_ready_outcome = boot
+            .commit_production_mm_ready_with_gateway_outcome(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -14995,8 +15046,11 @@ mod tests {
                 &mut FixtureBootResidentGateway::new(),
                 mm_process,
                 [0x73; 32],
+                &mut commit_output,
             )
             .unwrap();
+        assert_eq!(mm_ready_outcome, BootMaterializerCommitOutcome::Committed);
+        let mm_ready = unsafe { commit_output.assume_init_ref() };
         assert_eq!(mm_ready.value().started_mask, 0b011);
         assert_eq!(mm_ready.value().ready_mask, 0b011);
         assert_eq!(mm_ready.wakes().as_slice(), &[wait]);
@@ -15141,8 +15195,9 @@ mod tests {
         );
         assert!(device_owner.is_armed());
 
-        let mm_ready = boot
-            .commit_production_mm_ready_with_gateway(
+        let mut commit_output = MaybeUninit::uninit();
+        let mm_ready_outcome = boot
+            .commit_production_mm_ready_with_gateway_outcome(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -15151,8 +15206,11 @@ mod tests {
                 &mut FixtureBootResidentGateway::new(),
                 mm_process,
                 [0x73; 32],
+                &mut commit_output,
             )
             .unwrap();
+        assert_eq!(mm_ready_outcome, BootMaterializerCommitOutcome::Committed);
+        let mm_ready = unsafe { commit_output.assume_init_ref() };
         assert_eq!(mm_ready.value().ready_mask, 0b011);
         assert!(mm_ready.wakes().as_slice().is_empty());
         assert_eq!(boot.initial_handle_object(2, 0), None);
@@ -15354,7 +15412,7 @@ mod tests {
             )
             .unwrap();
         let _ = boot
-            .commit_production_mm_ready_with_gateway(
+            .commit_production_mm_ready_with_gateway_outcome(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -15363,6 +15421,7 @@ mod tests {
                 &mut FixtureBootResidentGateway::new(),
                 mm_process,
                 [0x73; 32],
+                &mut MaybeUninit::uninit(),
             )
             .unwrap();
         let _ = boot
@@ -15547,7 +15606,7 @@ mod tests {
             )
             .unwrap();
         let _ = boot
-            .commit_production_mm_ready_with_gateway(
+            .commit_production_mm_ready_with_gateway_outcome(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -15556,6 +15615,7 @@ mod tests {
                 &mut FixtureBootResidentGateway::new(),
                 mm_process,
                 [0x73; 32],
+                &mut MaybeUninit::uninit(),
             )
             .unwrap();
         let _ = boot
@@ -15779,7 +15839,7 @@ mod tests {
             )
             .unwrap();
         let _ = boot
-            .commit_production_mm_ready_with_gateway(
+            .commit_production_mm_ready_with_gateway_outcome(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -15788,6 +15848,7 @@ mod tests {
                 &mut FixtureBootResidentGateway::new(),
                 mm_process,
                 [0x73; 32],
+                &mut MaybeUninit::uninit(),
             )
             .unwrap();
         let _ = boot
@@ -16158,8 +16219,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(mm_started.value().process, mm_process);
-        let mm_ready = boot
-            .commit_production_mm_ready_with_gateway(
+        let mut commit_output = MaybeUninit::uninit();
+        let mm_ready_outcome = boot
+            .commit_production_mm_ready_with_gateway_outcome(
                 &mut ledger,
                 lifecycle.as_mut(),
                 &mut resident,
@@ -16168,8 +16230,11 @@ mod tests {
                 &mut FixtureBootResidentGateway::new(),
                 mm_process,
                 [0x73; 32],
+                &mut commit_output,
             )
             .unwrap();
+        assert_eq!(mm_ready_outcome, BootMaterializerCommitOutcome::Committed);
+        let mm_ready = unsafe { commit_output.assume_init_ref() };
         assert_eq!(mm_ready.value().ready_mask, 0b011);
         let driver_started = boot
             .start_production_post_mm_root(

@@ -8143,6 +8143,7 @@ unsafe fn formal_handle_boot_root_ready(
                 runtime,
                 publication,
                 execution,
+                trapped_frame,
                 continuation,
                 ready_contract_digest,
             )
@@ -8265,6 +8266,7 @@ unsafe fn formal_handle_mm_first_boot_root_ready(
     runtime: *mut FormalRuntime,
     publication: *mut FormalPublicationState,
     execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
     continuation: PreparedFormalTrapContinuation,
     ready_contract_digest: [u8; 32],
 ) -> ! {
@@ -8287,19 +8289,37 @@ unsafe fn formal_handle_mm_first_boot_root_ready(
     if wake.pm_wait() != publication_plan.pm_wait() || wake.pm_start() != target.pm_start {
         formal_runtime_stop();
     }
-    let wakes = unsafe {
+    let mut commit = MaybeUninit::uninit();
+    match unsafe {
         FormalRuntime::dispatch_formal_mm_boot_root_ready(
             runtime,
             execution,
             wake,
             ready_contract_digest,
+            &mut commit,
         )
+    } {
+        Ok(()) => {}
+        Err(crate::production_runtime::FormalMmReadyDispatchError::Retry { status, .. }) => {
+            // A typed retry is the only recoverable first-MM result. The PM wait/publication
+            // plans above were effect-free; do not take its result, publish readiness, or switch
+            // address spaces. The same MM owns the retry and advances this ecall exactly once.
+            return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                formal_trap_failure(status),
+            );
+        }
+        Err(crate::production_runtime::FormalMmReadyDispatchError::Fatal(_)) => {
+            formal_runtime_stop()
+        }
     }
-    .unwrap_or_else(|_| formal_runtime_stop());
-    if wakes.as_slice() != [publication_plan.pm_wait()] {
+    let commit = unsafe { commit.assume_init_ref() };
+    if commit.wakes().as_slice() != [publication_plan.pm_wait()] {
         formal_runtime_stop();
     }
-    drop(wakes);
     let wait_result = unsafe {
         FormalRuntime::take_formal_mm_ready_wait_result(runtime, publication_plan.pm_wait())
     }
@@ -9362,7 +9382,7 @@ mod tests {
         let wait = first.find("preflight_formal_mm_ready_wait").unwrap();
         let dispatch = first.find("dispatch_formal_mm_boot_root_ready").unwrap();
         let wake_check = first
-            .find("if wakes.as_slice() != [publication_plan.pm_wait()]")
+            .find("if commit.wakes().as_slice() != [publication_plan.pm_wait()]")
             .unwrap();
         let take = first.find("take_formal_mm_ready_wait_result").unwrap();
         let reply = first.find("commit_formal_trap_reply(").unwrap();
@@ -9378,6 +9398,7 @@ mod tests {
         assert!(switch < wait);
         assert!(wait < dispatch);
         assert!(dispatch < wake_check);
+        assert!(!first[dispatch..take].contains("validate_formal_current_committed_mm_trap"));
         assert!(wake_check < take);
         assert!(take < reply);
         assert!(reply < mm_ready);
@@ -9387,7 +9408,20 @@ mod tests {
         assert!(address_switch < pm_running);
         assert!(pm_running < postcheck);
         assert!(postcheck < restore);
-        assert!(!first.contains("return_formal_reply"));
+        let retry = first.find("FormalMmReadyDispatchError::Retry").unwrap();
+        let retry_reply = first[retry..].find("return_formal_reply").unwrap() + retry;
+        assert!(dispatch < retry);
+        assert!(retry < retry_reply);
+        assert!(retry_reply < take);
+        let retry_branch = &first[retry..take];
+        for forbidden in [
+            "take_formal_mm_ready_wait_result",
+            "commit_formal_mm_ready_mm_ready",
+            "commit_formal_mm_ready_pm_ready",
+            "commit_formal_address_space_switch",
+        ] {
+            assert!(!retry_branch.contains(forbidden), "{forbidden}");
+        }
         assert!(!first.contains("FORMAL_TERMINAL_SCRATCH"));
 
         let replay = &source[replay_start..dispatcher];

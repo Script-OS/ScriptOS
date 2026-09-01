@@ -26,6 +26,7 @@ use crate::{
     },
     boot_materializer::{
         BootBackingRequest, BootContentRequest, BootImportWindowWriteRequest, BootResidentGateway,
+        BootResidentScrubOutcome,
     },
     boot_private_handoff::BootInventoryBoundReceipt,
     fault::{
@@ -55,7 +56,13 @@ pub(crate) trait BootResidentExchangeTransport {
     fn exchange_in_place(
         &mut self,
         page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
-    ) -> Result<(), KernelStatus>;
+    ) -> Result<(), BootResidentTransportFailure>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BootResidentTransportFailure {
+    Uncertain,
+    Fatal(KernelStatus),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -86,14 +93,12 @@ impl BootResidentExchangeTransport for ProductionBootResidentExchangeTransport {
     fn exchange_in_place(
         &mut self,
         page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
-    ) -> Result<(), KernelStatus> {
+    ) -> Result<(), BootResidentTransportFailure> {
         let mailbox = BOOT_PRIVATE_CONTROL_WINDOW_BASE as *mut u64;
         for (index, bytes) in page.chunks_exact(8).enumerate() {
-            let word = u64::from_le_bytes(
-                bytes
-                    .try_into()
-                    .map_err(|_| KernelStatus::InvalidDescriptor)?,
-            );
+            let word = u64::from_le_bytes(bytes.try_into().map_err(|_| {
+                BootResidentTransportFailure::Fatal(KernelStatus::InvalidDescriptor)
+            })?);
             // SAFETY: the current decision hart owns the SoS half of this alternating mailbox.
             unsafe { mailbox.add(index).write_volatile(word) };
         }
@@ -123,7 +128,9 @@ impl BootResidentExchangeTransport for ProductionBootResidentExchangeTransport {
             );
         }
         if [a0, a1, a2, a3, a4, a5] != [0; 6] {
-            return Err(KernelStatus::ProviderDead);
+            return Err(BootResidentTransportFailure::Fatal(
+                KernelStatus::ProviderDead,
+            ));
         }
         for (index, bytes) in page.chunks_exact_mut(8).enumerate() {
             // SAFETY: synchronous return transfers the complete mailbox response back to this
@@ -147,8 +154,10 @@ impl BootResidentExchangeTransport for ProductionBootResidentExchangeTransport {
     fn exchange_in_place(
         &mut self,
         _page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
-    ) -> Result<(), KernelStatus> {
-        Err(KernelStatus::ProviderDead)
+    ) -> Result<(), BootResidentTransportFailure> {
+        Err(BootResidentTransportFailure::Fatal(
+            KernelStatus::ProviderDead,
+        ))
     }
 }
 
@@ -202,9 +211,26 @@ enum RequestSlot {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WireExchangeFailure {
-    Uncertain(KernelStatus),
+    Uncertain,
     AuthenticatedRejected(KernelStatus),
+    Fatal(KernelStatus),
     Quarantine,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClassifiedReleaseFailure {
+    Retry,
+    Fatal(KernelStatus),
+}
+
+const fn wire_exchange_status(failure: WireExchangeFailure) -> KernelStatus {
+    match failure {
+        WireExchangeFailure::Uncertain => KernelStatus::WouldBlock,
+        WireExchangeFailure::AuthenticatedRejected(status) | WireExchangeFailure::Fatal(status) => {
+            status
+        }
+        WireExchangeFailure::Quarantine => KernelStatus::ProviderDead,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,14 +340,17 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
         }
     }
 
-    fn exchange_request(
+    fn exchange_request_classified(
         &mut self,
         mut request: BootResidentGatewayParts,
-    ) -> Result<BootResidentGatewayParts, KernelStatus> {
-        self.preflight_request_transition(request)?;
+    ) -> Result<BootResidentGatewayParts, WireExchangeFailure> {
+        self.preflight_request_transition(request)
+            .map_err(WireExchangeFailure::Fatal)?;
         match self.request_slot {
             RequestSlot::Empty => {
-                request.operation_id = self.allocate_operation()?;
+                request.operation_id = self
+                    .allocate_operation()
+                    .map_err(WireExchangeFailure::Fatal)?;
                 self.request_slot = RequestSlot::PendingUncertain(request);
             }
             RequestSlot::PendingUncertain(pending) => {
@@ -332,9 +361,11 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
                 status,
             } => {
                 if same_logical_request(rejected, request) {
-                    return Err(status);
+                    return Err(WireExchangeFailure::AuthenticatedRejected(status));
                 }
-                request.operation_id = self.allocate_operation()?;
+                request.operation_id = self
+                    .allocate_operation()
+                    .map_err(WireExchangeFailure::Fatal)?;
                 self.request_slot = RequestSlot::PendingUncertain(request);
             }
         }
@@ -343,16 +374,25 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
                 self.request_slot = RequestSlot::Empty;
                 Ok(response)
             }
-            Err(WireExchangeFailure::Uncertain(status)) => Err(status),
+            Err(WireExchangeFailure::Uncertain) => Err(WireExchangeFailure::Uncertain),
             Err(WireExchangeFailure::AuthenticatedRejected(status)) => {
                 self.request_slot = RequestSlot::AuthenticatedRejected { request, status };
-                Err(status)
+                Err(WireExchangeFailure::AuthenticatedRejected(status))
             }
+            Err(WireExchangeFailure::Fatal(status)) => Err(WireExchangeFailure::Fatal(status)),
             Err(WireExchangeFailure::Quarantine) => {
                 self.quarantined = true;
-                Err(KernelStatus::ProviderDead)
+                Err(WireExchangeFailure::Quarantine)
             }
         }
+    }
+
+    fn exchange_request(
+        &mut self,
+        request: BootResidentGatewayParts,
+    ) -> Result<BootResidentGatewayParts, KernelStatus> {
+        self.exchange_request_classified(request)
+            .map_err(wire_exchange_status)
     }
 
     fn preflight_request_transition(
@@ -410,12 +450,12 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
         let request_digest = request_page.message_digest();
         self.transport
             .exchange_in_place(&mut self.work_page)
-            .map_err(|status| {
-                if status == KernelStatus::ProviderDead {
-                    WireExchangeFailure::Quarantine
-                } else {
-                    WireExchangeFailure::Uncertain(status)
-                }
+            .map_err(|failure| match failure {
+                BootResidentTransportFailure::Uncertain => WireExchangeFailure::Uncertain,
+                // A transport-level fatal result means the wire outcome is not retryable. Keep
+                // the request slot behind the sticky quarantine barrier so a later caller cannot
+                // reinterpret its pending state as exact-idempotent retry authority.
+                BootResidentTransportFailure::Fatal(_status) => WireExchangeFailure::Quarantine,
             })?;
         let response = BootResidentGatewayPage::parse_digest_verified(&self.work_page)
             .map_err(|_| WireExchangeFailure::Quarantine)?
@@ -735,19 +775,22 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
         self.import_or_quarantine(receipt)
     }
 
-    fn release_page(
+    fn release_page_classified(
         &mut self,
         page: vm::ResidentPageId,
         backing_operation: u64,
         expected_operation: ResidentGatewayOperation,
         expected_identity: ExpectedReleaseIdentity,
-    ) -> Result<(), KernelStatus> {
+    ) -> Result<(), ClassifiedReleaseFailure> {
         let index = page.slot_for_authority() as usize;
-        let record = *self.records.get(index).ok_or(KernelStatus::StalePermit)?;
+        let record = *self
+            .records
+            .get(index)
+            .ok_or(ClassifiedReleaseFailure::Fatal(KernelStatus::StalePermit))?;
         if record.resident_generation != page.generation_for_authority()
             || record.acquire_operation != backing_operation
         {
-            return Err(KernelStatus::StalePermit);
+            return Err(ClassifiedReleaseFailure::Fatal(KernelStatus::StalePermit));
         }
         if !release_identity_matches(
             record.identity,
@@ -755,7 +798,7 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
             self.generation,
             self.source_lease_epoch,
         ) {
-            return Err(KernelStatus::StalePermit);
+            return Err(ClassifiedReleaseFailure::Fatal(KernelStatus::StalePermit));
         }
         let (live_phase, terminal_phase) = match expected_operation {
             ResidentGatewayOperation::AbortAcquire => (
@@ -766,25 +809,58 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGatewayAd
                 CorrelationPhase::ContentLive,
                 CorrelationPhase::TerminalScrub,
             ),
-            _ => return Err(KernelStatus::InvalidDescriptor),
+            _ => {
+                return Err(ClassifiedReleaseFailure::Fatal(
+                    KernelStatus::InvalidDescriptor,
+                ))
+            }
         };
         if record.phase == terminal_phase {
             return Ok(());
         }
         if record.phase != live_phase {
-            return Err(KernelStatus::WrongState);
+            return Err(ClassifiedReleaseFailure::Fatal(KernelStatus::WrongState));
         }
         let page_kind = match record.identity {
             CorrelationIdentity::Semantic { .. } => ResidentGatewayPageKind::Semantic,
             CorrelationIdentity::Transport { .. } => ResidentGatewayPageKind::Transport,
-            CorrelationIdentity::Empty => return Err(KernelStatus::StalePermit),
+            CorrelationIdentity::Empty => {
+                return Err(ClassifiedReleaseFailure::Fatal(KernelStatus::StalePermit))
+            }
         };
         let mut request = self.base_request(expected_operation, page_kind);
         request.target_operation = backing_operation;
         set_release_identity(&mut request, page, record.identity);
-        self.exchange_request(request)?;
+        self.exchange_request_classified(request)
+            .map_err(|failure| match failure {
+                WireExchangeFailure::Uncertain => ClassifiedReleaseFailure::Retry,
+                WireExchangeFailure::AuthenticatedRejected(status)
+                | WireExchangeFailure::Fatal(status) => ClassifiedReleaseFailure::Fatal(status),
+                WireExchangeFailure::Quarantine => {
+                    ClassifiedReleaseFailure::Fatal(KernelStatus::ProviderDead)
+                }
+            })?;
         self.records[index].phase = terminal_phase;
         Ok(())
+    }
+
+    fn release_page(
+        &mut self,
+        page: vm::ResidentPageId,
+        backing_operation: u64,
+        expected_operation: ResidentGatewayOperation,
+        expected_identity: ExpectedReleaseIdentity,
+    ) -> Result<(), KernelStatus> {
+        self.release_page_classified(
+            page,
+            backing_operation,
+            expected_operation,
+            expected_identity,
+        )
+        .map_err(|failure| match failure {
+            ClassifiedReleaseFailure::Retry => KernelStatus::WouldBlock,
+            ClassifiedReleaseFailure::Fatal(status) => status,
+        })
     }
 
     fn publish_acquire(
@@ -922,17 +998,24 @@ impl<T: BootResidentExchangeTransport, const SLOTS: usize> BootResidentGateway
     fn scrub_backing(
         &mut self,
         request: ResidentScrubRequest,
-    ) -> Result<ScrubbedResidentReceipt, KernelStatus> {
-        self.release_page(
+    ) -> Result<BootResidentScrubOutcome, KernelStatus> {
+        match self.release_page_classified(
             request.page(),
             request.backing_operation(),
             ResidentGatewayOperation::Scrub,
             ExpectedReleaseIdentity::Journaled,
-        )?;
-        self.import_or_quarantine(ScrubbedResidentReceipt::from_hivebase(
-            request.page(),
-            request.backing_operation(),
-        ))
+        ) {
+            Ok(()) => self
+                .import_or_quarantine(ScrubbedResidentReceipt::from_hivebase(
+                    request.page(),
+                    request.backing_operation(),
+                ))
+                .map(BootResidentScrubOutcome::Complete),
+            Err(ClassifiedReleaseFailure::Retry) => Ok(BootResidentScrubOutcome::Retry(
+                crate::boot_materializer::BootResidentScrubRetry::from_uncertain_transport(request),
+            )),
+            Err(ClassifiedReleaseFailure::Fatal(status)) => Err(status),
+        }
     }
 
     fn acquire_import_window_backing(
@@ -1212,15 +1295,19 @@ mod tests {
         fn exchange_in_place(
             &mut self,
             page: &mut [u8; BOOT_RESIDENT_GATEWAY_PAGE_BYTES],
-        ) -> Result<(), KernelStatus> {
+        ) -> Result<(), BootResidentTransportFailure> {
             let request = BootResidentGatewayPage::parse_digest_verified(page)
-                .map_err(|_| KernelStatus::InvalidDescriptor)?
+                .map_err(|_| BootResidentTransportFailure::Fatal(KernelStatus::InvalidDescriptor))?
                 .page();
             self.operations[self.operation_count] = Some(request.parts().operation);
             self.operation_ids[self.operation_count] = request.parts().operation_id;
             self.operation_count += 1;
             if let Some(status) = self.transport_status {
-                return Err(status);
+                return Err(if status == KernelStatus::WouldBlock {
+                    BootResidentTransportFailure::Uncertain
+                } else {
+                    BootResidentTransportFailure::Fatal(status)
+                });
             }
 
             let mut response = request.parts();
@@ -1234,9 +1321,13 @@ mod tests {
             if response.status != ResidentGatewayStatus::Success {
                 response.failure_reason = 1;
                 return BootResidentGatewayPage::new(response)
-                    .map_err(|_| KernelStatus::InvalidDescriptor)?
+                    .map_err(|_| {
+                        BootResidentTransportFailure::Fatal(KernelStatus::InvalidDescriptor)
+                    })?
                     .encode_into(page)
-                    .map_err(|_| KernelStatus::InvalidDescriptor);
+                    .map_err(|_| {
+                        BootResidentTransportFailure::Fatal(KernelStatus::InvalidDescriptor)
+                    });
             }
             match response.operation {
                 ResidentGatewayOperation::Acquire => {
@@ -1264,12 +1355,14 @@ mod tests {
             }
             response.receipt_digest = [1; 32];
             response.receipt_digest = boot_resident_gateway_success_receipt_digest(response)
-                .ok_or(KernelStatus::InvalidDescriptor)?
+                .ok_or(BootResidentTransportFailure::Fatal(
+                    KernelStatus::InvalidDescriptor,
+                ))?
                 .bytes();
             BootResidentGatewayPage::new(response)
-                .map_err(|_| KernelStatus::InvalidDescriptor)?
+                .map_err(|_| BootResidentTransportFailure::Fatal(KernelStatus::InvalidDescriptor))?
                 .encode_into(page)
-                .map_err(|_| KernelStatus::InvalidDescriptor)
+                .map_err(|_| BootResidentTransportFailure::Fatal(KernelStatus::InvalidDescriptor))
         }
     }
 
@@ -1550,6 +1643,44 @@ mod tests {
     }
 
     #[test]
+    fn scrub_transport_uncertainty_returns_exact_retry_then_completes() {
+        let generation = BootGenerationId::new(3).unwrap();
+        let transport = FixtureTransport::new();
+        let mut adapter =
+            BootResidentGatewayAdapter::<FixtureTransport, 1>::for_test(transport, generation, 9);
+        let (identity, page) = semantic_identity(1);
+        let workspace = WorkspaceId::new(4).unwrap();
+        let backing = adapter.acquire_semantic(identity, page, workspace).unwrap();
+        let request = ResidentScrubRequest::new(page, backing.operation()).unwrap();
+        adapter.records[0].phase = CorrelationPhase::ContentLive;
+        adapter.transport.transport_status = Some(KernelStatus::WouldBlock);
+
+        let retry = adapter.scrub_backing(request).unwrap();
+        assert_eq!(
+            retry,
+            BootResidentScrubOutcome::Retry(
+                crate::boot_materializer::BootResidentScrubRetry::from_uncertain_transport(request,),
+            )
+        );
+        assert_eq!(adapter.records[0].phase, CorrelationPhase::ContentLive);
+        assert_eq!(adapter.transport.operation_count, 2);
+        assert!(matches!(
+            adapter.request_slot,
+            RequestSlot::PendingUncertain(pending) if pending.operation_id == 2
+        ));
+
+        adapter.transport.transport_status = None;
+        let complete = adapter.scrub_backing(request).unwrap();
+        assert_eq!(complete.page(), page);
+        assert_eq!(complete.backing_operation(), backing.operation());
+        assert_eq!(adapter.records[0].phase, CorrelationPhase::TerminalScrub);
+        assert_eq!(&adapter.transport.operation_ids[..3], &[1, 2, 2]);
+        let replay = adapter.scrub_backing(request).unwrap();
+        assert_eq!(replay.page(), page);
+        assert_eq!(adapter.transport.operation_count, 3);
+    }
+
+    #[test]
     fn completed_first_page_is_recoverable_while_second_page_cleanup_is_pending() {
         let generation = BootGenerationId::new(3).unwrap();
         let mut adapter = BootResidentGatewayAdapter::<FixtureTransport, 2>::for_test(
@@ -1802,6 +1933,34 @@ mod tests {
         assert_eq!(recovered.operation_id, 1);
         assert_eq!(&adapter.transport.operation_ids[..2], &[1, 1]);
         assert_eq!(adapter.request_slot, RequestSlot::Empty);
+    }
+
+    #[test]
+    fn transport_fatal_quarantines_before_an_exact_retry_can_be_sent() {
+        let generation = BootGenerationId::new(3).unwrap();
+        let mut transport = FixtureTransport::new();
+        transport.transport_status = Some(KernelStatus::ResourceExhausted);
+        let mut adapter =
+            BootResidentGatewayAdapter::<FixtureTransport, 1>::for_test(transport, generation, 9);
+        let mut request = adapter.base_request(
+            ResidentGatewayOperation::Seal,
+            ResidentGatewayPageKind::Transport,
+        );
+        request.binding_digest = [0x66; 32];
+        request.page_count = 1;
+        request.transfer_digest = [0x67; 32];
+
+        assert_eq!(
+            adapter.exchange_request(request),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert!(adapter.quarantined);
+        assert_eq!(adapter.transport.operation_count, 1);
+        assert_eq!(
+            adapter.exchange_request(request),
+            Err(KernelStatus::ProviderDead)
+        );
+        assert_eq!(adapter.transport.operation_count, 1);
     }
 
     #[test]

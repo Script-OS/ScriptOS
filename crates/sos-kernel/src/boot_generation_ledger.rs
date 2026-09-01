@@ -989,7 +989,7 @@ impl<const THREADS: usize> PreparedBootRootTerminationWithWait<THREADS> {
 /// Armed handoff、MM private import 与 generation Ready 的短生命 joint plan。
 /// 它不拥有 registry；只把 handoff authority 的 exact fact 固定到当前 ledger transition。
 #[must_use = "MM handoff readiness must commit after registry ownership transfer"]
-pub(crate) struct PreparedBootMmReady {
+pub(crate) struct PreparedBootMmReady<const THREADS: usize> {
     transition_sequence: u64,
     root_index: u32,
     fact: BootMemoryHandoffCommitFact,
@@ -997,6 +997,7 @@ pub(crate) struct PreparedBootMmReady {
     memory_control_fact: ActiveMemoryControlFact,
     memory_control_digest: [u8; 32],
     readiness: BootPermitReadinessPlan,
+    waits: PreparedReadinessBatch<THREADS, MAX_BOOT_ROOTS>,
 }
 
 #[must_use = "published root-closure preflight must be consumed by the same runtime gate"]
@@ -4900,7 +4901,7 @@ impl BootGenerationLedger {
 
     /// MM private staging 前的 ledger preflight。调用方不能直接提交 StartFact/digest；
     /// 唯一身份输入来自 handoff authority 的短生命 plan。
-    pub(crate) fn preflight_mm_handoff_ready<
+    pub(crate) unsafe fn preflight_mm_handoff_ready_into<
         const THREADS: usize,
         const SOURCES: usize,
         const REGISTRATIONS: usize,
@@ -4909,7 +4910,8 @@ impl BootGenerationLedger {
         handoff: &PreparedBootMemoryHandoffCommit,
         memory_control: &PreparedMemoryControlActivation,
         waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
-    ) -> Result<PreparedBootMmReady, BootGenerationLedgerError> {
+        output: *mut PreparedBootMmReady<THREADS>,
+    ) -> Result<(), BootGenerationLedgerError> {
         self.require_phase(BootGenerationPhase::Active)?;
         if self.mm_handoff_fact.is_some()
             || !digest_is_zero(&self.mm_handoff_digest)
@@ -4984,30 +4986,51 @@ impl BootGenerationLedger {
             return Err(BootGenerationLedgerError::InvalidReadyReceipt);
         }
         let readiness = self.preflight_newly_eligible_permits(root_index, waits)?;
-        Ok(PreparedBootMmReady {
-            transition_sequence: self.transition_sequence,
-            root_index,
-            fact,
-            handoff_digest,
-            memory_control_fact,
-            memory_control_digest,
-            readiness,
-        })
+        let mut events = [(
+            WaitSourceId {
+                slot: u32::MAX,
+                generation: 0,
+            },
+            0u32,
+            false,
+        ); MAX_BOOT_ROOTS];
+        let mut event_count = 0;
+        for publish in readiness.publishes.into_iter().flatten() {
+            events[event_count] = (publish.source, publish.readiness, false);
+            event_count += 1;
+        }
+        waits
+            .preflight_publish_readiness_batch_into::<MAX_BOOT_ROOTS>(
+                &events[..event_count],
+                core::ptr::addr_of_mut!((*output).waits),
+            )
+            .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?;
+        core::ptr::addr_of_mut!((*output).transition_sequence).write(self.transition_sequence);
+        core::ptr::addr_of_mut!((*output).root_index).write(root_index);
+        core::ptr::addr_of_mut!((*output).fact).write(fact);
+        core::ptr::addr_of_mut!((*output).handoff_digest).write(handoff_digest);
+        core::ptr::addr_of_mut!((*output).memory_control_fact).write(memory_control_fact);
+        core::ptr::addr_of_mut!((*output).memory_control_digest).write(memory_control_digest);
+        core::ptr::addr_of_mut!((*output).readiness).write(readiness);
+        Ok(())
     }
 
     /// MM registry 已成为 sole owner、materializer 已 Retired、handoff 已 Committed 后的
     /// 不可失败 ledger 半段。Ready bit 是最后一个 externally observable mutation。
-    pub(crate) fn commit_mm_handoff_ready<
+    pub(crate) fn commit_mm_handoff_ready_into<
         const THREADS: usize,
         const SOURCES: usize,
         const REGISTRATIONS: usize,
     >(
         &mut self,
-        plan: PreparedBootMmReady,
+        plan: &mut PreparedBootMmReady<THREADS>,
         fact: BootMemoryHandoffCommitFact,
         memory_control_fact: ActiveMemoryControlFact,
         waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
-    ) -> BootGenerationWaitCommit<BootGenerationHealth, THREADS> {
+        output: &mut core::mem::MaybeUninit<
+            BootGenerationWaitCommit<BootGenerationHealth, THREADS>,
+        >,
+    ) {
         assert_eq!(self.phase, BootGenerationPhase::Active);
         assert_eq!(self.transition_sequence, plan.transition_sequence);
         assert_eq!(fact, plan.fact);
@@ -5019,19 +5042,28 @@ impl BootGenerationLedger {
         let bit = 1u16 << plan.root_index;
         assert_ne!(self.started_mask & bit, 0);
         assert_eq!(self.ready_mask & bit, 0);
+        assert_eq!(plan.readiness.transition_sequence, self.transition_sequence);
         self.mm_handoff_fact = Some(fact);
         self.mm_handoff_digest = plan.handoff_digest;
         self.mm_memory_control_fact = Some(memory_control_fact);
         self.mm_memory_control_digest = plan.memory_control_digest;
         self.ready_contract_digests[plan.root_index as usize] = fact.ready_contract_digest();
         self.ready_mask |= bit;
-        assert_eq!(plan.readiness.transition_sequence, self.transition_sequence);
-        let wakes = commit_permit_readiness(waits, plan.readiness);
         self.bump_transition();
-        BootGenerationWaitCommit::new(
-            self.health().expect("MM handoff keeps generation Active"),
-            wakes,
-        )
+        waits.commit_publish_readiness_batch_in_place(&mut plan.waits);
+        // SAFETY: the caller-owned slot is uninitialized and is written exactly once in this
+        // infallible tail. The prepared WaitCore token above owns the exact wake projection, so
+        // only its already-initialized WakeBatch is copied into the final output field.
+        let output = output.as_mut_ptr();
+        unsafe {
+            core::ptr::addr_of_mut!((*output).wakes).write(*plan.waits.wakes());
+            core::ptr::addr_of_mut!((*output).value).write(BootGenerationHealth {
+                generation: fact.generation(),
+                started_mask: self.started_mask,
+                ready_mask: self.ready_mask,
+                unhealthy: self.unhealthy,
+            });
+        }
     }
 
     /// Lost-result recovery observes only the exact committed fact; it never re-enters the

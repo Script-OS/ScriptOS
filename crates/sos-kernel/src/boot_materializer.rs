@@ -59,7 +59,9 @@ use crate::{
     boot_machine_facets::{
         BootMachineFacetAuthority, BootMachineFacetBinding, PreparedBootMachineFacetActivation,
     },
-    boot_memory_handoff::{BootMemoryHandoffAuthority, BootObjectRouter},
+    boot_memory_handoff::{
+        BootMemoryHandoffAuthority, BootObjectRouter, PreparedBootMemoryHandoffCommit,
+    },
     boot_start::{terminate_boot_pm_ready_failed_from_materializer, BootPmTerminationError},
     capability::{HandleTableSnapshotId, ObjectAccess, ObjectRef, PreparedBootInitialHandle},
     device::{BootDeviceReservationSpec, DeviceAuthority},
@@ -92,6 +94,7 @@ use crate::{
     },
     memory_control::{
         MemoryControlAuthority, MemoryControlBulkProfileBinding, MemoryControlDmaProfileBinding,
+        PreparedMemoryControlActivation,
     },
     vm,
     wait::{ThreadKey, WaitCore, WakeBatch},
@@ -321,7 +324,7 @@ pub(crate) trait BootResidentGateway {
     fn scrub_backing(
         &mut self,
         request: ResidentScrubRequest,
-    ) -> Result<ScrubbedResidentReceipt, KernelStatus>;
+    ) -> Result<BootResidentScrubOutcome, KernelStatus>;
 
     fn acquire_import_window_backing(
         &mut self,
@@ -979,8 +982,21 @@ impl BootMemoryImportCommitRequest {
 /// 与 HiveBase scrub 的可重试阶段跨调用保存它。它不进入 ABI、不授予任何对象访问权，也不能
 /// 由 MM payload 构造；最终只能回到同一个 trusted gateway 做不可失败的 publish。
 #[must_use = "a prepared MM import must be committed or retired with its boot generation"]
+#[derive(Debug)]
 pub(crate) struct PreparedBootMemoryImport {
     request: BootMemoryImportCommitRequest,
+}
+
+#[derive(Debug)]
+pub(crate) struct BootMemoryImportPrepareRetry {
+    request: BootMemoryImportCommitRequest,
+    status: KernelStatus,
+}
+
+#[derive(Debug)]
+pub(crate) enum BootMemoryImportPrepareOutcome {
+    Complete(PreparedBootMemoryImport),
+    Retry(BootMemoryImportPrepareRetry),
 }
 
 impl PreparedBootMemoryImport {
@@ -993,15 +1009,117 @@ impl PreparedBootMemoryImport {
     }
 }
 
+impl BootMemoryImportPrepareOutcome {
+    pub(crate) fn unavailable_before_staging(request: BootMemoryImportCommitRequest) -> Self {
+        Self::Retry(BootMemoryImportPrepareRetry {
+            request,
+            status: KernelStatus::ResourceExhausted,
+        })
+    }
+}
+
 /// SYSTEM MM private import adapter。`PreparedImport` 必须 move-only；prepare Err 必须已经
 /// 撤销任何私有 staging，prepare Ok 后 commit 必须不可失败。
 pub(crate) trait BootMemoryImportGateway {
     fn prepare_import(
         &mut self,
         request: BootMemoryImportCommitRequest,
-    ) -> Result<PreparedBootMemoryImport, KernelStatus>;
+    ) -> Result<BootMemoryImportPrepareOutcome, KernelStatus>;
 
     fn commit_import(&mut self, prepared: PreparedBootMemoryImport);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BootResidentScrubOutcome {
+    Complete(ScrubbedResidentReceipt),
+    Retry(BootResidentScrubRetry),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BootResidentScrubRetry {
+    request: ResidentScrubRequest,
+    status: KernelStatus,
+}
+
+impl BootResidentScrubRetry {
+    pub(crate) const fn from_uncertain_transport(request: ResidentScrubRequest) -> Self {
+        Self {
+            request,
+            status: KernelStatus::WouldBlock,
+        }
+    }
+
+    pub(crate) const fn request(&self) -> ResidentScrubRequest {
+        self.request
+    }
+
+    pub(crate) const fn status(&self) -> KernelStatus {
+        self.status
+    }
+}
+
+impl BootResidentScrubOutcome {
+    #[cfg(test)]
+    pub(crate) const fn page(&self) -> vm::ResidentPageId {
+        match self {
+            Self::Complete(receipt) => receipt.page(),
+            Self::Retry(_) => panic!("retry has no scrub receipt"),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn backing_operation(&self) -> u64 {
+        match self {
+            Self::Complete(receipt) => receipt.backing_operation(),
+            Self::Retry(_) => panic!("retry has no scrub receipt"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BootMaterializerRetryStage {
+    ImportPrepare,
+    ResidentScrub,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BootMaterializerCommitOutcome {
+    Committed,
+    Retry {
+        stage: BootMaterializerRetryStage,
+        status: KernelStatus,
+    },
+}
+
+struct PreparedMmReadyClosedPlans {
+    handoff: PreparedBootMemoryHandoffCommit,
+    memory_control: PreparedMemoryControlActivation,
+}
+
+struct PreparedMmReadyAdmission {
+    handoff: PreparedBootMemoryHandoffCommit,
+    memory_control: PreparedMemoryControlActivation,
+    request: BootMemoryImportCommitRequest,
+    start: StartFact,
+    presented_handoff: ObjectRef,
+}
+
+enum MmReadyPrecloseOutcome {
+    Closed(PreparedMmReadyClosedPlans),
+    Retry(BootMaterializerCommitOutcome),
+}
+
+fn require_scrub_complete(
+    outcome: BootResidentScrubOutcome,
+) -> Result<ScrubbedResidentReceipt, BootMaterializerError> {
+    // Non-Ready rollback paths deliberately collapse a retry into the current operation's
+    // failure. Only the MM Ready composite projects this typed outcome into a caller retry.
+    match outcome {
+        BootResidentScrubOutcome::Complete(receipt) => Ok(receipt),
+        BootResidentScrubOutcome::Retry(retry) => {
+            Err(BootMaterializerError::AuthorityRejected(retry.status()))
+        }
+    }
 }
 
 /// Single-generation owner of the pre-handoff MemoryObject namespace.
@@ -5418,7 +5536,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
     /// after that point. Only a fully recycled `Closed` window may enter the final infallible import,
     /// materializer-retirement, handoff-consumption and Ready publication gate.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn commit_boot_memory_handoff_and_mm_ready<
+    pub(crate) fn commit_boot_memory_handoff_and_mm_ready_outcome<
         G: BootMemoryImportGateway,
         R: BootResidentGateway,
         const PROCESSES: usize,
@@ -5456,13 +5574,52 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         waits: &mut WaitCore<WAIT_THREADS, WAIT_SOURCES, WAIT_REGISTRATIONS>,
         presented_handoff: ObjectRef,
         ready_contract_digest: [u8; 32],
-    ) -> Result<BootGenerationWaitCommit<BootGenerationHealth, WAIT_THREADS>, BootMaterializerError>
-    {
+        output: &mut MaybeUninit<BootGenerationWaitCommit<BootGenerationHealth, WAIT_THREADS>>,
+    ) -> Result<BootMaterializerCommitOutcome, BootMaterializerError> {
+        let admission = self.prepare_mm_ready_admission(
+            handoff,
+            memory_control,
+            caller,
+            presented_handoff,
+            ready_contract_digest,
+        )?;
+        self.preflight_mm_ready_ledger_admission(ledger, &admission, waits)?;
+        match self.prepare_mm_ready_until_closed(
+            admission,
+            gateway,
+            lifecycle,
+            resident_gateway,
+            resident,
+        )? {
+            MmReadyPrecloseOutcome::Retry(outcome) => Ok(outcome),
+            MmReadyPrecloseOutcome::Closed(plans) => self.commit_mm_ready_after_closed(
+                ledger,
+                handoff,
+                memory_control,
+                gateway,
+                plans,
+                waits,
+                output,
+            ),
+        }
+    }
+
+    /// Effect-free MM admission before any external staging. The returned plans and request are
+    /// stack-only; no WaitCore token is retained because the close/scrub progress may retry.
+    #[inline(never)]
+    fn prepare_mm_ready_admission(
+        &self,
+        handoff: &mut BootMemoryHandoffAuthority,
+        memory_control: &mut MemoryControlAuthority,
+        caller: PreparedBootRootReady,
+        presented_handoff: ObjectRef,
+        ready_contract_digest: [u8; 32],
+    ) -> Result<PreparedMmReadyAdmission, BootMaterializerError> {
         let start = caller.into_start_fact();
         let (_roots, registry, transfer_digest) =
             self.preflight_mm_transfer(start, presented_handoff)?;
         let memory_control_object = self.mm_memory_control_object()?;
-        let handoff_plan = handoff
+        let handoff = handoff
             .preflight_import_commit(
                 presented_handoff,
                 start,
@@ -5470,15 +5627,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 ready_contract_digest,
             )
             .map_err(BootMaterializerError::AuthorityRejected)?;
-        let memory_control_plan = memory_control
+        let memory_control = memory_control
             .preflight_activate(memory_control_object, start, registry.registry_digest())
             .map_err(BootMaterializerError::AuthorityRejected)?;
-        let ledger_plan = ledger
-            .preflight_mm_handoff_ready(&handoff_plan, &memory_control_plan, waits)
-            .map_err(BootMaterializerError::LedgerRejected)?;
-        let handoff_fact = handoff_plan.fact();
         let request = BootMemoryImportCommitRequest {
-            fact: handoff_fact,
+            fact: handoff.fact(),
             root_count: self.blueprint.root_count,
             object_count: registry.object_count(),
             resident_page_count: u32::try_from(self.reserved_page_count)
@@ -5486,14 +5639,110 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             bulk_buffer_window_count: u32::try_from(self.bulk_window_count)
                 .map_err(|_| BootMaterializerError::CapacityExceeded)?,
         };
+        Ok(PreparedMmReadyAdmission {
+            handoff,
+            memory_control,
+            request,
+            start,
+            presented_handoff,
+        })
+    }
+
+    /// Prove the eventual ledger/WaitCore transition before external MM staging. The proof is
+    /// deliberately destroyed on success because progress through close/scrub may retry; the
+    /// Closed finalization sibling rebuilds the exact token immediately before commit.
+    #[inline(never)]
+    fn preflight_mm_ready_ledger_admission<
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &self,
+        ledger: &BootGenerationLedger,
+        admission: &PreparedMmReadyAdmission,
+        waits: &WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    ) -> Result<(), BootMaterializerError> {
+        let mut output =
+            MaybeUninit::<crate::boot_generation_ledger::PreparedBootMmReady<THREADS>>::uninit();
+        unsafe {
+            ledger.preflight_mm_handoff_ready_into(
+                &admission.handoff,
+                &admission.memory_control,
+                waits,
+                output.as_mut_ptr(),
+            )
+        }
+        .map_err(BootMaterializerError::LedgerRejected)?;
+        // SAFETY: direct-output preflight initialized the token; it is intentionally consumed
+        // without commit because the later close/scrub progress can return a typed retry.
+        unsafe { core::ptr::drop_in_place(output.as_mut_ptr()) };
+        Ok(())
+    }
+
+    /// Resumable MM Ready admission. This sibling leaf owns only the pre-close digest, gateway
+    /// and scrub/recycle state; the exact WaitCore batch is deliberately created by the Closed
+    /// sibling after this frame returns.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_mm_ready_until_closed<
+        G: BootMemoryImportGateway,
+        R: BootResidentGateway,
+        const PROCESSES: usize,
+        const THREADS: usize,
+        const PERMITS: usize,
+        const HANDLES: usize,
+        const ADDRESS_SPACES: usize,
+        const AUTHORITIES: usize,
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+        const VM_POOL: usize,
+        const RESIDENTS: usize,
+        const ATTACHMENTS: usize,
+    >(
+        &mut self,
+        admission: PreparedMmReadyAdmission,
+        gateway: &mut G,
+        lifecycle: &mut StartCommitAuthority<
+            PROCESSES,
+            THREADS,
+            PERMITS,
+            HANDLES,
+            ADDRESS_SPACES,
+            AUTHORITIES,
+            PUB,
+            VM_POOL,
+        >,
+        resident_gateway: &mut R,
+        resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
+    ) -> Result<MmReadyPrecloseOutcome, BootMaterializerError> {
+        let PreparedMmReadyAdmission {
+            handoff: handoff_plan,
+            memory_control: memory_control_plan,
+            request,
+            start,
+            presented_handoff,
+        } = admission;
         if let Some(prepared) = self.prepared_mm_import.as_ref() {
             if prepared.request() != request {
                 return Err(BootMaterializerError::WrongTransaction);
             }
         } else {
-            let prepared = gateway
+            let prepared = match gateway
                 .prepare_import(request)
-                .map_err(BootMaterializerError::AuthorityRejected)?;
+                .map_err(BootMaterializerError::AuthorityRejected)?
+            {
+                BootMemoryImportPrepareOutcome::Complete(prepared) => prepared,
+                BootMemoryImportPrepareOutcome::Retry(retry) => {
+                    if retry.request != request {
+                        return Err(BootMaterializerError::WrongTransaction);
+                    }
+                    return Ok(MmReadyPrecloseOutcome::Retry(
+                        BootMaterializerCommitOutcome::Retry {
+                            stage: BootMaterializerRetryStage::ImportPrepare,
+                            status: retry.status,
+                        },
+                    ));
+                }
+            };
             if prepared.request() != request {
                 return Err(BootMaterializerError::WrongTransaction);
             }
@@ -5533,9 +5782,23 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     .import_window
                     .scrub_request(index)
                     .map_err(BootMaterializerError::AuthorityRejected)?;
-                let scrubbed = resident_gateway
+                let scrubbed = match resident_gateway
                     .scrub_backing(request)
-                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                    .map_err(BootMaterializerError::AuthorityRejected)?
+                {
+                    BootResidentScrubOutcome::Complete(scrubbed) => scrubbed,
+                    BootResidentScrubOutcome::Retry(retry) => {
+                        if retry.request() != request {
+                            return Err(BootMaterializerError::WrongTransaction);
+                        }
+                        return Ok(MmReadyPrecloseOutcome::Retry(
+                            BootMaterializerCommitOutcome::Retry {
+                                stage: BootMaterializerRetryStage::ResidentScrub,
+                                status: retry.status(),
+                            },
+                        ));
+                    }
+                };
                 let prepared = self
                     .import_window
                     .prepare_recycle_page(index, scrubbed, resident)
@@ -5547,22 +5810,96 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             return Err(BootMaterializerError::WrongPhase);
         }
 
-        // No fallible operation is permitted below this line. MM first adopts both halves of the
-        // registry: the user-service import and MemoryControl's runtime-only Endpoint bindings.
-        // Only then may the materializer erase its shadow copy; handoff/ledger Ready remain the
-        // externally visible linearization tail.
+        Ok(MmReadyPrecloseOutcome::Closed(PreparedMmReadyClosedPlans {
+            handoff: handoff_plan,
+            memory_control: memory_control_plan,
+        }))
+    }
+
+    /// Closed-only MM Ready finalization. The WaitCore batch is born and consumed within this
+    /// sibling frame, immediately before the existing infallible commit leaf.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn commit_mm_ready_after_closed<
+        G: BootMemoryImportGateway,
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        ledger: &mut BootGenerationLedger,
+        handoff: &mut BootMemoryHandoffAuthority,
+        memory_control: &mut MemoryControlAuthority,
+        gateway: &mut G,
+        plans: PreparedMmReadyClosedPlans,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+        output: &mut MaybeUninit<BootGenerationWaitCommit<BootGenerationHealth, THREADS>>,
+    ) -> Result<BootMaterializerCommitOutcome, BootMaterializerError> {
+        let mut ledger_plan = MaybeUninit::uninit();
+        unsafe {
+            ledger.preflight_mm_handoff_ready_into(
+                &plans.handoff,
+                &plans.memory_control,
+                waits,
+                ledger_plan.as_mut_ptr(),
+            )
+        }
+        .map_err(BootMaterializerError::LedgerRejected)?;
+        // SAFETY: the direct-output preflight initialized every field exactly once and returned
+        // success; no fallible operation can occur before the final leaf consumes this token.
+        let ledger_plan = unsafe { ledger_plan.assume_init_mut() };
         let prepared_import = self
             .prepared_mm_import
             .take()
             .expect("Ready preflight retains the exact MM import plan");
-        // The ownership fact is the first irreversible effect.  Nothing that can still return
-        // normally is permitted after this point: retire the boot-only policy shadow before
-        // consuming the handoff, then activate the runtime-only MemoryControl and publish Ready.
+        self.commit_mm_ready_tail(
+            gateway,
+            prepared_import,
+            handoff,
+            plans.handoff,
+            memory_control,
+            plans.memory_control,
+            ledger,
+            ledger_plan,
+            waits,
+            output,
+        );
+        Ok(BootMaterializerCommitOutcome::Committed)
+    }
+
+    /// The closed-window commit leaf. All identity, phase and WaitCore/publication proofs are
+    /// complete at entry; this exact tail therefore has no fallible surface or recovery branch.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn commit_mm_ready_tail<
+        G: BootMemoryImportGateway,
+        const THREADS: usize,
+        const SOURCES: usize,
+        const REGISTRATIONS: usize,
+    >(
+        &mut self,
+        gateway: &mut G,
+        prepared_import: PreparedBootMemoryImport,
+        handoff: &mut BootMemoryHandoffAuthority,
+        handoff_plan: PreparedBootMemoryHandoffCommit,
+        memory_control: &mut MemoryControlAuthority,
+        memory_control_plan: PreparedMemoryControlActivation,
+        ledger: &mut BootGenerationLedger,
+        ledger_plan: &mut crate::boot_generation_ledger::PreparedBootMmReady<THREADS>,
+        waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+        output: &mut MaybeUninit<BootGenerationWaitCommit<BootGenerationHealth, THREADS>>,
+    ) {
         gateway.commit_import(prepared_import);
         self.commit_retire_after_mm_import();
         let committed = handoff.commit_import(handoff_plan);
         let active_memory_control = memory_control.commit_activate(memory_control_plan);
-        Ok(ledger.commit_mm_handoff_ready(ledger_plan, committed, active_memory_control, waits))
+        ledger.commit_mm_handoff_ready_into(
+            ledger_plan,
+            committed,
+            active_memory_control,
+            waits,
+            output,
+        );
     }
 
     fn preflight_mm_transfer(
@@ -7090,9 +7427,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     .next_resident_scrub_request(draft.process(), exit, resident)
                     .map_err(BootMaterializerError::AuthorityRejected)?
                 {
-                    let receipt = gateway
-                        .scrub_backing(request)
-                        .map_err(BootMaterializerError::AuthorityRejected)?;
+                    let receipt = require_scrub_complete(
+                        gateway
+                            .scrub_backing(request)
+                            .map_err(BootMaterializerError::AuthorityRejected)?,
+                    )?;
                     lifecycle
                         .commit_resident_scrub(draft.process(), exit, resident, receipt)
                         .map_err(|(status, _)| BootMaterializerError::AuthorityRejected(status))?;
@@ -7536,9 +7875,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     .next_resident_scrub_request(process, exit, resident)
                     .map_err(BootMaterializerError::AuthorityRejected)?
                 {
-                    let receipt = gateway
-                        .scrub_backing(request)
-                        .map_err(BootMaterializerError::AuthorityRejected)?;
+                    let receipt = require_scrub_complete(
+                        gateway
+                            .scrub_backing(request)
+                            .map_err(BootMaterializerError::AuthorityRejected)?,
+                    )?;
                     lifecycle
                         .commit_resident_scrub(process, exit, resident, receipt)
                         .map_err(|(status, _)| BootMaterializerError::AuthorityRejected(status))?;
@@ -7897,7 +8238,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     ResidentScrubRequest::new(fact.page().resident_id(), fact.backing_operation())
                         .expect("published resident fact retains non-zero backing operation"),
                 ) {
-                    Ok(scrub) => scrub,
+                    Ok(scrub) => require_scrub_complete(scrub)?,
                     Err(status) => {
                         return Err(BootMaterializerError::AuthorityRejected(status));
                     }
@@ -8059,9 +8400,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     .import_window
                     .scrub_request(index)
                     .map_err(BootMaterializerError::AuthorityRejected)?;
-                let scrubbed = gateway
-                    .scrub_backing(request)
-                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                let scrubbed = require_scrub_complete(
+                    gateway
+                        .scrub_backing(request)
+                        .map_err(BootMaterializerError::AuthorityRejected)?,
+                )?;
                 let prepared = self
                     .import_window
                     .prepare_recycle_page(index, scrubbed, resident)
@@ -8126,11 +8469,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                 .building_tail_scrub_request()
                 .map_err(BootMaterializerError::AuthorityRejected)?
             {
-                Some(request) => Some(
+                Some(request) => Some(require_scrub_complete(
                     gateway
                         .scrub_backing(request)
                         .map_err(BootMaterializerError::AuthorityRejected)?,
-                ),
+                )?),
                 None => None,
             };
             let consumed_scrub = scrubbed.is_some();
@@ -8172,9 +8515,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                     .import_window
                     .scrub_request(index)
                     .map_err(BootMaterializerError::AuthorityRejected)?;
-                let scrubbed = gateway
-                    .scrub_backing(request)
-                    .map_err(BootMaterializerError::AuthorityRejected)?;
+                let scrubbed = require_scrub_complete(
+                    gateway
+                        .scrub_backing(request)
+                        .map_err(BootMaterializerError::AuthorityRejected)?,
+                )?;
                 let prepared = self
                     .import_window
                     .prepare_recycle_page(index, scrubbed, resident)
@@ -8306,7 +8651,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                         ResidentScrubRequest::new(page.page(), page.backing_operation())
                             .expect("materializing page retains non-zero backing operation"),
                     ) {
-                        Ok(receipt) => receipt,
+                        Ok(receipt) => require_scrub_complete(receipt)?,
                         Err(status) => {
                             self.phase = BootMaterializerPhase::MaterializationFailed;
                             return Err(BootMaterializerError::AuthorityRejected(status));
@@ -8329,7 +8674,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
                         )
                         .expect("live resident fact retains non-zero backing operation"),
                     ) {
-                        Ok(receipt) => receipt,
+                        Ok(receipt) => require_scrub_complete(receipt)?,
                         Err(status) => {
                             self.phase = BootMaterializerPhase::MaterializationFailed;
                             return Err(BootMaterializerError::AuthorityRejected(status));

@@ -64,6 +64,23 @@ use crate::{
 };
 
 #[cfg(target_arch = "riscv64")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FormalMmReadyDispatchError {
+    Fatal(KernelStatus),
+    Retry {
+        stage: crate::boot_materializer::BootMaterializerRetryStage,
+        status: KernelStatus,
+    },
+}
+
+#[cfg(target_arch = "riscv64")]
+impl From<KernelStatus> for FormalMmReadyDispatchError {
+    fn from(status: KernelStatus) -> Self {
+        Self::Fatal(status)
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
 use crate::boot_generation_ledger::BootRootStartPlan;
 #[cfg(target_arch = "riscv64")]
 use crate::buffer::{snapshot_control_buffer, ControlBufferSnapshotSource};
@@ -7470,16 +7487,18 @@ where
         execution: &FormalFirstVuExecution,
         wake: PreparedFormalMmReadyWake,
         ready_contract_digest: [u8; 32],
-    ) -> Result<WakeBatch<PRODUCTION_THREAD_SLOTS>, KernelStatus> {
-        let start = unsafe { Self::validate_formal_current_mm_trap(target) }
-            .or_else(|_| unsafe { Self::validate_formal_current_committed_mm_trap(target) })?;
+        output: &mut MaybeUninit<
+            BootGenerationWaitCommit<BootGenerationHealth, PRODUCTION_THREAD_SLOTS>,
+        >,
+    ) -> Result<(), FormalMmReadyDispatchError> {
+        let start = unsafe { Self::validate_formal_current_mm_trap(target) }?;
         if start.process() != execution.process()
             || start.thread() != execution.thread()
             || start.address_space_satp() != execution.address_space_satp()
             || start.frame() != execution.frame()
             || start.kernel_stack_top() != execution.kernel_stack_top()
         {
-            return Err(KernelStatus::StalePermit);
+            return Err(FormalMmReadyDispatchError::Fatal(KernelStatus::StalePermit));
         }
         let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
         let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
@@ -7488,7 +7507,7 @@ where
         let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         if wake.pm_start() != lifecycle.start_fact(wake.pm_start().process)? {
-            return Err(KernelStatus::StalePermit);
+            return Err(FormalMmReadyDispatchError::Fatal(KernelStatus::StalePermit));
         }
         boot.preflight_formal_c3_current_mm_canonical_handles(lifecycle, start.process())?;
         waits.preflight_exact_waiting_registration(
@@ -7496,7 +7515,7 @@ where
             wake.source,
             START_PERMIT_READY_MASK,
         )?;
-        boot.commit_production_mm_ready(
+        boot.commit_production_mm_ready_outcome(
             ledger,
             lifecycle,
             resident,
@@ -7504,8 +7523,15 @@ where
             waits,
             start.process(),
             ready_contract_digest,
+            output,
         )
-        .map(|commit| commit.into_parts().1)
+        .map_err(FormalMmReadyDispatchError::Fatal)
+        .and_then(|outcome| match outcome {
+            crate::boot_materializer::BootMaterializerCommitOutcome::Committed => Ok(()),
+            crate::boot_materializer::BootMaterializerCommitOutcome::Retry { stage, status } => {
+                Err(FormalMmReadyDispatchError::Retry { stage, status })
+            }
+        })
     }
 
     #[cfg(target_arch = "riscv64")]
@@ -8727,6 +8753,49 @@ pub(crate) fn replay_published_d90_completion(
 #[cfg(test)]
 mod tests {
     extern crate std;
+
+    #[test]
+    fn formal_mm_dispatch_keeps_caller_owned_commit_slot() {
+        let source = include_str!("production_runtime.rs");
+        let start = source
+            .find("pub(crate) unsafe fn dispatch_formal_mm_boot_root_ready(")
+            .expect("formal MM dispatch must remain source-visible");
+        let end = source[start..]
+            .find("    pub(crate) unsafe fn observe_formal_committed_mm_boot_root_ready(")
+            .expect("formal MM dispatch must have a bounded body");
+        let body = &source[start..start + end];
+        assert!(!body.contains("let mut output = MaybeUninit::uninit()"));
+        assert!(body.contains("            output,\n"));
+
+        let materializer = include_str!("boot_materializer.rs");
+        let leaf_start = materializer
+            .find("fn commit_mm_ready_tail<")
+            .expect("MM Ready final leaf must remain source-visible");
+        let leaf_end = materializer[leaf_start..]
+            .find("\n    fn preflight_mm_transfer(")
+            .map(|offset| leaf_start + offset)
+            .expect("MM Ready final leaf must have a bounded body");
+        let leaf = &materializer[leaf_start..leaf_end];
+        assert!(!leaf.contains("Result<"));
+        assert!(!leaf.contains("?"));
+        assert!(!leaf.contains("health()"));
+        assert!(!leaf.contains("lookup"));
+
+        let ledger = include_str!("boot_generation_ledger.rs");
+        let ledger_start = ledger
+            .find("pub(crate) fn commit_mm_handoff_ready_into<")
+            .expect("MM Ready ledger commit must remain source-visible");
+        let ledger_end = ledger[ledger_start..]
+            .find("\n    /// Lost-result recovery")
+            .map(|offset| ledger_start + offset)
+            .expect("MM Ready ledger commit must have a bounded body");
+        let ledger_commit = &ledger[ledger_start..ledger_end];
+        assert!(ledger_commit.contains("commit_publish_readiness_batch_in_place"));
+        assert!(!ledger_commit.contains("publish_readiness("));
+        assert!(!ledger_commit.contains("publish_terminal_readiness("));
+        assert!(!leaf.contains("publish_readiness("));
+        assert!(!leaf.contains("publish_terminal_readiness("));
+    }
 
     use std::boxed::Box;
 
