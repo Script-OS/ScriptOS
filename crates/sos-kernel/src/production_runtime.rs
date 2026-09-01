@@ -5352,11 +5352,12 @@ where
     /// Every identity and route fact is copied from kernel-owned lifecycle/Endpoint state before
     /// `live_tables_mut` creates the one distinct caller/provider table transaction.
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn preflight_formal_ordinary_mm_invoke_start(
+    pub(crate) unsafe fn preflight_formal_ordinary_mm_invoke_start_into(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         request: CapInvokeRequest,
-    ) -> Result<PreparedFormalOrdinaryMmInvokeStart, KernelStatus> {
+        output: *mut PreparedFormalOrdinaryMmInvokeStart,
+    ) -> Result<(), KernelStatus> {
         let (current, is_mm) = unsafe { Self::validate_formal_current_active_root_trap(target) }?;
         if is_mm
             || current.process() != execution.process()
@@ -5432,21 +5433,23 @@ where
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
         let mut peer = InvocationPeerTable::Distinct(provider_table);
-        let prepared = ipc.prepare_invoke_start(
-            caller_table,
-            &mut peer,
-            objects,
-            ledger,
-            &identities,
-            dispatch,
-            now,
-        )?;
-        Ok(PreparedFormalOrdinaryMmInvokeStart {
-            prepared,
-            caller_start,
-            provider_start,
-            identities,
-        })
+        let prepared_slot = core::ptr::addr_of_mut!((*output).prepared);
+        unsafe {
+            ipc.prepare_invoke_start_into(
+                caller_table,
+                &mut peer,
+                objects,
+                ledger,
+                &identities,
+                dispatch,
+                now,
+                prepared_slot,
+            )?;
+            core::ptr::addr_of_mut!((*output).caller_start).write(caller_start);
+            core::ptr::addr_of_mut!((*output).provider_start).write(provider_start);
+            core::ptr::addr_of_mut!((*output).identities).write(identities);
+        }
+        Ok(())
     }
 
     /// Roll back an invisible Start after the publication layer rejects its future wake batch.
@@ -5489,6 +5492,15 @@ where
         ipc.abort_invoke_start(caller_table, &mut peer, objects, prepared.prepared);
     }
 
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn abort_formal_ordinary_mm_invoke_start_in_place(
+        target: *mut Self,
+        prepared: *mut PreparedFormalOrdinaryMmInvokeStart,
+    ) {
+        let prepared = unsafe { core::ptr::read(prepared) };
+        unsafe { Self::abort_formal_ordinary_mm_invoke_start(target, prepared) };
+    }
+
     /// Commit the exact prepared Start. Every recheck is an assertion because the invisible core
     /// transaction has already passed its final recoverable outer preflight.
     #[cfg(target_arch = "riscv64")]
@@ -5526,6 +5538,47 @@ where
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
         let mut peer = InvocationPeerTable::Distinct(provider_table);
         ipc.commit_prepared_invoke_start(caller_table, &mut peer, prepared.prepared)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn revalidate_formal_ordinary_mm_invoke_start(
+        target: *mut Self,
+        prepared: &PreparedFormalOrdinaryMmInvokeStart,
+    ) -> Result<(), KernelStatus> {
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        if lifecycle.start_fact(prepared.caller_start.process) != Ok(prepared.caller_start)
+            || lifecycle.start_fact(prepared.provider_start.process) != Ok(prepared.provider_start)
+            || lifecycle.sealed_caller(prepared.caller_start.process)
+                != Ok(prepared.identities.caller)
+            || lifecycle.sealed_caller(prepared.provider_start.process)
+                != Ok(prepared.identities.provider)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (caller_table, provider_table) = lifecycle
+            .live_tables_mut(
+                prepared.caller_start.process,
+                prepared.provider_start.process,
+            )
+            .map_err(|_| KernelStatus::StalePermit)?;
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let mut peer = InvocationPeerTable::Distinct(provider_table);
+        ipc.revalidate_prepared_invoke_start(caller_table, &mut peer, &prepared.prepared)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_ordinary_mm_invoke_start_in_place(
+        target: *mut Self,
+        prepared: *mut PreparedFormalOrdinaryMmInvokeStart,
+        output: *mut InvokeStartResult<PRODUCTION_THREAD_SLOTS>,
+    ) {
+        let prepared = unsafe { core::ptr::read(prepared) };
+        let result = unsafe { Self::commit_formal_ordinary_mm_invoke_start(target, prepared) };
+        unsafe { core::ptr::write(output, result) };
     }
 
     #[cfg(target_arch = "riscv64")]

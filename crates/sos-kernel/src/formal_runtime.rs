@@ -26,7 +26,7 @@ use shared::kernel_abi::{ExecutionClass, HandleType, KernelStatus, TrapResultWor
 
 use crate::{
     capability::{HandleTable, ObjectRef, MAX_HANDLES_PER_PROCESS},
-    ipc_core::PreparedBoundedReceive,
+    ipc_core::{InvokeStartResult, PreparedBoundedReceive},
     lifecycle::{
         CurrentExecutionProjection, CurrentHartExecutionProjection, CurrentUserRangePermit,
         InitialThreadPublication, PreparedProcessThreadFreeze, ProcessHandleTableAccess,
@@ -536,6 +536,88 @@ const _: () = {
     assert!(core::mem::align_of::<FormalTerminalScratch>() == 16);
     assert!(core::mem::offset_of!(FormalTerminalScratch, state) == 0);
     assert!(!core::mem::needs_drop::<FormalTerminalScratch>());
+};
+
+/// Operation-local storage for the ordinary MM InvokeStart route. It keeps the prepared start,
+/// future wake batch and compact result in one same-trap linear container so the leaf does not
+/// retain the large aggregate on its stack.
+#[cfg(any(test, target_arch = "riscv64"))]
+#[repr(C, align(16))]
+struct FormalMmStartScratch {
+    state: AtomicU8,
+    _state_padding: [u8; 15],
+    prepared: MaybeUninit<crate::production_runtime::PreparedFormalOrdinaryMmInvokeStart>,
+    future_wakes: MaybeUninit<PreparedFormalFutureWakeBatch>,
+    result: MaybeUninit<InvokeStartResult<PRODUCTION_THREAD_SLOTS>>,
+}
+
+const MM_START_SCRATCH_EMPTY: u8 = 0;
+const MM_START_SCRATCH_WRITING: u8 = 1;
+
+#[cfg(any(test, target_arch = "riscv64"))]
+impl FormalMmStartScratch {
+    unsafe fn init_in_place(target: *mut Self) {
+        unsafe {
+            core::ptr::addr_of_mut!((*target).state).write(AtomicU8::new(MM_START_SCRATCH_EMPTY));
+            core::ptr::addr_of_mut!((*target)._state_padding).write([0; 15]);
+        }
+    }
+
+    #[cfg(any(test, target_arch = "riscv64"))]
+    unsafe fn claim_writing(target: *mut Self) {
+        if unsafe { &*core::ptr::addr_of!((*target).state) }
+            .compare_exchange(
+                MM_START_SCRATCH_EMPTY,
+                MM_START_SCRATCH_WRITING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            #[cfg(target_arch = "riscv64")]
+            formal_runtime_stop();
+            #[cfg(not(target_arch = "riscv64"))]
+            panic!("formal MM Start scratch reentry");
+        }
+    }
+
+    #[cfg(any(test, target_arch = "riscv64"))]
+    unsafe fn empty(target: *mut Self) {
+        if unsafe { &*core::ptr::addr_of!((*target).state) }
+            .compare_exchange(
+                MM_START_SCRATCH_WRITING,
+                MM_START_SCRATCH_EMPTY,
+                Ordering::Release,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            #[cfg(target_arch = "riscv64")]
+            formal_runtime_stop();
+            #[cfg(not(target_arch = "riscv64"))]
+            panic!("formal MM Start scratch lifecycle");
+        }
+    }
+
+    #[cfg(test)]
+    fn state_for_test(&self) -> u8 {
+        self.state.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+const _: () = {
+    assert!(core::mem::offset_of!(FormalMmStartScratch, state) == 0);
+    assert!(core::mem::align_of::<FormalMmStartScratch>() == 16);
+    assert!(core::mem::size_of::<FormalMmStartScratch>() % 16 == 0);
+    assert!(!core::mem::needs_drop::<
+        crate::production_runtime::PreparedFormalOrdinaryMmInvokeStart,
+    >());
+    assert!(!core::mem::needs_drop::<PreparedFormalFutureWakeBatch>());
+    assert!(!core::mem::needs_drop::<
+        InvokeStartResult<PRODUCTION_THREAD_SLOTS>,
+    >());
+    assert!(!core::mem::needs_drop::<FormalMmStartScratch>());
 };
 
 /// Operation-local storage for the active-MM Receive route.  It is same-trap scratch only: no
@@ -3721,6 +3803,8 @@ struct FormalRuntimeStorage {
     runtime: FormalRuntime,
     terminal_scratch: FormalTerminalScratch,
     #[cfg(any(test, target_arch = "riscv64"))]
+    mm_start_scratch: FormalMmStartScratch,
+    #[cfg(any(test, target_arch = "riscv64"))]
     mm_receive_scratch: FormalMmReceiveScratch,
     kernel_idle_stack: KernelStack,
 }
@@ -3740,6 +3824,11 @@ impl FormalRuntimeStorage {
 
             FormalTerminalScratch::init_in_place(core::ptr::addr_of_mut!(
                 (*target).terminal_scratch
+            ));
+
+            #[cfg(any(test, target_arch = "riscv64"))]
+            FormalMmStartScratch::init_in_place(core::ptr::addr_of_mut!(
+                (*target).mm_start_scratch
             ));
 
             #[cfg(any(test, target_arch = "riscv64"))]
@@ -3787,6 +3876,16 @@ pub const FORMAL_TERMINAL_SCRATCH_BYTES: usize = core::mem::size_of::<FormalTerm
 pub const FORMAL_TERMINAL_SCRATCH_ALIGN: usize = core::mem::align_of::<FormalTerminalScratch>();
 pub const FORMAL_TERMINAL_SCRATCH_ARMED_STATE: u8 = TERMINAL_SCRATCH_ARMED;
 #[cfg(any(test, target_arch = "riscv64"))]
+pub const FORMAL_MM_START_SCRATCH_OFFSET: usize =
+    core::mem::offset_of!(FormalRuntimeStorage, mm_start_scratch);
+#[cfg(any(test, target_arch = "riscv64"))]
+pub const FORMAL_MM_START_SCRATCH_STATE_OFFSET: usize =
+    FORMAL_MM_START_SCRATCH_OFFSET + core::mem::offset_of!(FormalMmStartScratch, state);
+#[cfg(any(test, target_arch = "riscv64"))]
+pub const FORMAL_MM_START_SCRATCH_BYTES: usize = core::mem::size_of::<FormalMmStartScratch>();
+#[cfg(any(test, target_arch = "riscv64"))]
+pub const FORMAL_MM_START_SCRATCH_ALIGN: usize = core::mem::align_of::<FormalMmStartScratch>();
+#[cfg(any(test, target_arch = "riscv64"))]
 pub const FORMAL_MM_RECEIVE_SCRATCH_OFFSET: usize =
     core::mem::offset_of!(FormalRuntimeStorage, mm_receive_scratch);
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -3801,6 +3900,12 @@ const _: () = {
     assert!(FORMAL_TERMINAL_SCRATCH_ALIGN == 16);
     assert!(FORMAL_TERMINAL_SCRATCH_BYTES % FORMAL_TERMINAL_SCRATCH_ALIGN == 0);
     assert!(FORMAL_TERMINAL_SCRATCH_BYTES <= FORMAL_IPC_LIVE_TOKEN_LIMIT_BYTES);
+    #[cfg(any(test, target_arch = "riscv64"))]
+    {
+        assert!(FORMAL_MM_START_SCRATCH_STATE_OFFSET == FORMAL_MM_START_SCRATCH_OFFSET);
+        assert!(FORMAL_MM_START_SCRATCH_ALIGN == 16);
+        assert!(FORMAL_MM_START_SCRATCH_BYTES % FORMAL_MM_START_SCRATCH_ALIGN == 0);
+    }
     #[cfg(any(test, target_arch = "riscv64"))]
     {
         assert!(FORMAL_MM_RECEIVE_SCRATCH_STATE_OFFSET == FORMAL_MM_RECEIVE_SCRATCH_OFFSET);
@@ -3827,6 +3932,19 @@ fn formal_terminal_scratch_ptr() -> *mut FormalTerminalScratch {
         .cast::<u8>()
         .wrapping_add(FORMAL_TERMINAL_SCRATCH_OFFSET)
         .cast::<FormalTerminalScratch>()
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(always)]
+fn formal_mm_start_scratch_ptr() -> *mut FormalMmStartScratch {
+    FORMAL_RUNTIME_STORAGE
+        .0
+        .get()
+        .cast::<FormalRuntimeStorage>()
+        .wrapping_add(0)
+        .cast::<u8>()
+        .wrapping_add(FORMAL_MM_START_SCRATCH_OFFSET)
+        .cast::<FormalMmStartScratch>()
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -6156,37 +6274,78 @@ unsafe fn formal_handle_ordinary_mm_invoke_start(
     continuation: PreparedFormalTrapContinuation,
     request: shared::kernel_abi::CapInvokeRequest,
 ) -> ! {
-    let prepared = match unsafe {
-        FormalRuntime::preflight_formal_ordinary_mm_invoke_start(runtime, execution, request)
+    let scratch = formal_mm_start_scratch_ptr();
+    unsafe { FormalMmStartScratch::claim_writing(scratch) };
+    let prepared_slot = unsafe {
+        core::ptr::addr_of_mut!((*scratch).prepared)
+            .cast::<crate::production_runtime::PreparedFormalOrdinaryMmInvokeStart>()
+    };
+    if let Err(status) = unsafe {
+        FormalRuntime::preflight_formal_ordinary_mm_invoke_start_into(
+            runtime,
+            execution,
+            request,
+            prepared_slot,
+        )
     } {
-        Ok(prepared) => prepared,
-        Err(status) => {
-            return_formal_reply(
-                runtime,
-                execution,
-                trapped_frame,
-                continuation,
-                formal_trap_failure(status),
-            );
-        }
+        unsafe { FormalMmStartScratch::empty(scratch) };
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        );
+    }
+    let future_slot = unsafe {
+        core::ptr::addr_of_mut!((*scratch).future_wakes).cast::<PreparedFormalFutureWakeBatch>()
     };
-    let future = match unsafe { &*publication }
-        .preflight_formal_future_wake_batch(prepared.wait_preview())
-    {
-        Ok(future) => future,
-        Err(status) => {
-            unsafe { FormalRuntime::abort_formal_ordinary_mm_invoke_start(runtime, prepared) };
-            return_formal_reply(
-                runtime,
-                execution,
-                trapped_frame,
-                continuation,
-                formal_trap_failure(status),
-            )
-        }
+    if let Err(status) = unsafe { &*publication }.preflight_formal_future_wake_batch_into(
+        unsafe { &*prepared_slot }.wait_preview(),
+        future_slot,
+    ) {
+        unsafe {
+            FormalRuntime::abort_formal_ordinary_mm_invoke_start_in_place(runtime, prepared_slot)
+        };
+        unsafe { FormalMmStartScratch::empty(scratch) };
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        );
+    }
+    if let Err(status) = unsafe {
+        FormalRuntime::revalidate_formal_ordinary_mm_invoke_start(runtime, unsafe {
+            &*prepared_slot
+        })
+    } {
+        unsafe {
+            FormalRuntime::abort_formal_ordinary_mm_invoke_start_in_place(runtime, prepared_slot)
+        };
+        unsafe { FormalMmStartScratch::empty(scratch) };
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        );
+    }
+    let result_slot = unsafe {
+        core::ptr::addr_of_mut!((*scratch).result)
+            .cast::<crate::ipc_core::InvokeStartResult<PRODUCTION_THREAD_SLOTS>>()
     };
-    let started =
-        unsafe { FormalRuntime::commit_formal_ordinary_mm_invoke_start(runtime, prepared) };
+    unsafe {
+        FormalRuntime::commit_formal_ordinary_mm_invoke_start_in_place(
+            runtime,
+            prepared_slot,
+            result_slot,
+        );
+    }
+    let started = unsafe { &*result_slot };
+    let future = unsafe { &*future_slot };
     if started.wakes != *future.wakes() {
         formal_runtime_stop();
     }
@@ -6199,7 +6358,8 @@ unsafe fn formal_handle_ordinary_mm_invoke_start(
         },
     );
     let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
-    unsafe { &mut *publication }.commit_formal_future_wake_batch(waits, future);
+    unsafe { &mut *publication }
+        .commit_formal_future_wake_batch_in_place(waits, unsafe { &mut *future_slot });
     let after = unsafe { FormalRuntime::validate_formal_current_execution(runtime, execution) }
         .unwrap_or_else(|_| formal_runtime_stop());
     if after.process() != execution.process()
@@ -6214,6 +6374,7 @@ unsafe fn formal_handle_ordinary_mm_invoke_start(
     {
         formal_runtime_stop();
     }
+    unsafe { FormalMmStartScratch::empty(scratch) };
     unsafe { formal_restore_leaf() }
 }
 
@@ -10638,24 +10799,43 @@ mod tests {
             .expect("MM Start leaf must end before TakeResult leaf");
         let leaf = &source[leaf_start..leaf_end];
         let preflight = leaf
-            .find("preflight_formal_ordinary_mm_invoke_start")
-            .expect("MM Start leaf must preflight");
+            .find("preflight_formal_ordinary_mm_invoke_start_into")
+            .expect("MM Start leaf must preflight into scratch");
         let abort = leaf
-            .find("abort_formal_ordinary_mm_invoke_start")
+            .find("abort_formal_ordinary_mm_invoke_start_in_place")
             .expect("MM Start leaf must abort on wake preflight failure");
         let future = leaf
-            .find("preflight_formal_future_wake_batch")
+            .find("preflight_formal_future_wake_batch_into")
             .expect("MM Start leaf must preflight future wakes");
         let commit = leaf
-            .find("commit_formal_ordinary_mm_invoke_start")
-            .expect("MM Start leaf must commit the invocation start");
+            .find("revalidate_formal_ordinary_mm_invoke_start")
+            .expect("MM Start leaf must revalidate before the commit tail");
+        let commit_in_place = leaf
+            .find("commit_formal_ordinary_mm_invoke_start_in_place")
+            .expect("MM Start leaf must commit the invocation start in place");
+        let trap_reply = leaf
+            .find("commit_formal_trap_reply(")
+            .expect("MM Start leaf must publish the trap reply");
         let wake_commit = leaf
-            .find("commit_formal_future_wake_batch")
+            .find("commit_formal_future_wake_batch_in_place")
             .expect("MM Start leaf must commit future wakes");
+        let empty = leaf[wake_commit..]
+            .find("FormalMmStartScratch::empty(scratch)")
+            .map(|offset| wake_commit + offset)
+            .expect("MM Start leaf must clear scratch before restore");
+        let restore = leaf[empty..]
+            .find("formal_restore_leaf()")
+            .map(|offset| empty + offset)
+            .expect("MM Start leaf must restore after clearing scratch");
         assert!(preflight < future);
         assert!(future < abort);
+        assert!(abort < commit);
         assert!(future < commit);
-        assert!(commit < wake_commit);
+        assert!(commit < commit_in_place);
+        assert!(commit_in_place < trap_reply);
+        assert!(trap_reply < wake_commit);
+        assert!(wake_commit < empty);
+        assert!(empty < restore);
     }
 
     #[test]
@@ -11740,16 +11920,58 @@ mod tests {
         }
 
         unsafe { FormalMmReceiveScratch::claim_writing(pointer) };
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                FormalMmReceiveScratch::claim_writing(pointer)
-            }))
-            .is_err()
-        );
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let reentry = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            FormalMmReceiveScratch::claim_writing(pointer)
+        }))
+        .is_err();
+        std::panic::set_hook(hook);
+        assert!(reentry);
         unsafe { FormalMmReceiveScratch::empty(pointer) };
         assert_eq!(
             unsafe { &*pointer }.state_for_test(),
             MM_RECEIVE_SCRATCH_EMPTY
+        );
+        drop(unsafe { scratch.assume_init() });
+    }
+
+    #[test]
+    fn formal_mm_start_scratch_returns_empty_after_operation_shapes() {
+        let mut scratch = Box::<FormalMmStartScratch>::new_uninit();
+        let pointer = scratch.as_mut_ptr();
+        unsafe { FormalMmStartScratch::init_in_place(pointer) };
+        assert_eq!(
+            unsafe { &*pointer }.state_for_test(),
+            MM_START_SCRATCH_EMPTY
+        );
+
+        for _ in 0..3 {
+            unsafe { FormalMmStartScratch::claim_writing(pointer) };
+            assert_eq!(
+                unsafe { &*pointer }.state_for_test(),
+                MM_START_SCRATCH_WRITING
+            );
+            unsafe { FormalMmStartScratch::empty(pointer) };
+            assert_eq!(
+                unsafe { &*pointer }.state_for_test(),
+                MM_START_SCRATCH_EMPTY
+            );
+        }
+
+        unsafe { FormalMmStartScratch::claim_writing(pointer) };
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let reentry = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            FormalMmStartScratch::claim_writing(pointer)
+        }))
+        .is_err();
+        std::panic::set_hook(hook);
+        assert!(reentry);
+        unsafe { FormalMmStartScratch::empty(pointer) };
+        assert_eq!(
+            unsafe { &*pointer }.state_for_test(),
+            MM_START_SCRATCH_EMPTY
         );
         drop(unsafe { scratch.assume_init() });
     }

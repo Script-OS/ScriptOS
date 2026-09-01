@@ -1105,6 +1105,42 @@ impl<
         request: InvokeStartRequest,
         now: Deadline,
     ) -> Result<PreparedInvokeStart<THREADS>, KernelStatus> {
+        let mut output = core::mem::MaybeUninit::uninit();
+        unsafe {
+            self.prepare_invoke_start_into(
+                caller_table,
+                provider_table,
+                external_objects,
+                policy,
+                identities,
+                request,
+                now,
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
+    /// Direct-output form for a caller-owned operation scratch. The invisible Invocation stays
+    /// the rollback owner until every field of `output` has been initialized.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn prepare_invoke_start_into<
+        P: InterfacePolicyAccess,
+        O: ObjectAccess,
+        I: CallerIdentityAccess,
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        policy: &P,
+        identities: &I,
+        request: InvokeStartRequest,
+        now: Deadline,
+        output: *mut PreparedInvokeStart<THREADS>,
+    ) -> Result<(), KernelStatus> {
         if request.descriptor != RawHandle::INVALID || request.request.attachment_count != 0 {
             return Err(KernelStatus::UnsupportedOperation);
         }
@@ -1177,18 +1213,21 @@ impl<
             InvocationPeerTable::SameProcess => None,
             InvocationPeerTable::Distinct(provider) => Some(provider.snapshot_id()),
         };
-        Ok(PreparedInvokeStart {
-            caller,
-            endpoint_enqueue,
-            endpoint_handle: request.endpoint,
-            endpoint_capability,
-            endpoint_revocation,
-            route,
-            caller_table_snapshot: caller_table.snapshot_id(),
-            distinct_peer_table_snapshot,
-            request: canonical_request,
-            context,
-        })
+        unsafe {
+            core::ptr::addr_of_mut!((*output).caller).write(caller);
+            core::ptr::addr_of_mut!((*output).endpoint_enqueue).write(endpoint_enqueue);
+            core::ptr::addr_of_mut!((*output).endpoint_handle).write(request.endpoint);
+            core::ptr::addr_of_mut!((*output).endpoint_capability).write(endpoint_capability);
+            core::ptr::addr_of_mut!((*output).endpoint_revocation).write(endpoint_revocation);
+            core::ptr::addr_of_mut!((*output).route).write(route);
+            core::ptr::addr_of_mut!((*output).caller_table_snapshot)
+                .write(caller_table.snapshot_id());
+            core::ptr::addr_of_mut!((*output).distinct_peer_table_snapshot)
+                .write(distinct_peer_table_snapshot);
+            core::ptr::addr_of_mut!((*output).request).write(canonical_request);
+            core::ptr::addr_of_mut!((*output).context).write(context);
+        }
+        Ok(())
     }
 
     /// Roll back the invisible Invocation create after a future outer/copyout preflight fails.
@@ -1201,14 +1240,31 @@ impl<
         caller_table: &mut HandleTable<CALLER_HANDLES>,
         provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
         external_objects: &mut O,
-        prepared: PreparedInvokeStart<THREADS>,
+        mut prepared: PreparedInvokeStart<THREADS>,
     ) {
-        self.abort_caller_invocation(
-            caller_table,
-            provider_table,
-            external_objects,
-            prepared.caller,
-        );
+        unsafe {
+            self.abort_invoke_start_in_place(
+                caller_table,
+                provider_table,
+                external_objects,
+                &mut prepared,
+            )
+        }
+    }
+
+    pub(crate) unsafe fn abort_invoke_start_in_place<
+        O: ObjectAccess,
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        prepared: *mut PreparedInvokeStart<THREADS>,
+    ) {
+        let caller = unsafe { core::ptr::read(core::ptr::addr_of!((*prepared).caller)) };
+        self.abort_caller_invocation(caller_table, provider_table, external_objects, caller);
     }
 
     /// Commit the exact future endpoint readiness, FIFO/audit visibility, and final caller handle.
@@ -1220,115 +1276,54 @@ impl<
         &mut self,
         caller_table: &mut HandleTable<CALLER_HANDLES>,
         provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
-        prepared: PreparedInvokeStart<THREADS>,
+        mut prepared: PreparedInvokeStart<THREADS>,
     ) -> InvokeStartResult<THREADS> {
-        assert_eq!(caller_table.snapshot_id(), prepared.caller_table_snapshot);
-        match (prepared.distinct_peer_table_snapshot, &*provider_table) {
-            (None, InvocationPeerTable::SameProcess) => {}
-            (Some(expected), InvocationPeerTable::Distinct(provider)) => {
-                assert_eq!(provider.snapshot_id(), expected)
-            }
-            (None, InvocationPeerTable::Distinct(_))
-            | (Some(_), InvocationPeerTable::SameProcess) => {
-                panic!("prepared InvokeStart peer-table topology must remain exact")
-            }
+        let mut output = core::mem::MaybeUninit::uninit();
+        unsafe {
+            self.commit_prepared_invoke_start_in_place(
+                caller_table,
+                provider_table,
+                &mut prepared,
+                output.as_mut_ptr(),
+            );
+            output.assume_init()
         }
-        assert!(caller_table.available() != 0);
-        assert_eq!(
-            *caller_table
-                .resolve(
-                    prepared.endpoint_handle,
-                    HandleType::Endpoint,
-                    ENDPOINT_INVOKE,
-                )
-                .expect("prepared InvokeStart endpoint handle must remain exact"),
-            prepared.endpoint_capability
-        );
-        assert_eq!(
-            self.endpoints
-                .current_revocation(prepared.endpoint_capability.object)
-                .expect("prepared InvokeStart endpoint must remain live"),
-            prepared.endpoint_revocation
-        );
-        assert_eq!(
-            EndpointAuthority::new(self.endpoints, self.waits)
-                .route(prepared.endpoint_capability.object)
-                .expect("prepared InvokeStart route must remain published"),
-            prepared.route
-        );
-        assert_eq!(prepared.caller.mode(), InvokeMode::Start);
-        assert_eq!(
-            prepared.caller.endpoint(),
-            prepared.endpoint_capability.object
-        );
-        assert_eq!(
-            prepared.caller.endpoint_epoch(),
-            prepared.route.endpoint_epoch
-        );
-        assert_eq!(prepared.caller.provider(), prepared.route.provider);
-        assert_eq!(prepared.caller.publication(), prepared.route.publication);
-        assert_eq!(
-            prepared.caller.bulk_terminal_disposition(),
-            BulkTerminalDisposition::NoBulk
-        );
-        let invocation = prepared.caller.invocation();
-        {
-            let authority = InvocationAuthority::new(self.invocations, self.waits);
-            assert_eq!(
-                authority
-                    .current_revocation(invocation)
-                    .expect("prepared InvokeStart invocation must remain live"),
-                prepared.caller.invocation_revocation
-            );
-            assert_eq!(authority.call_id(invocation), Ok(prepared.caller.call()));
-            assert_eq!(authority.request(invocation), Ok(prepared.request));
-            assert_eq!(authority.call_context(invocation), Ok(prepared.context));
-            assert_eq!(authority.expects_reply(invocation), Ok(true));
-            assert_eq!(authority.is_pending(invocation), Ok(true));
-            assert_eq!(authority.reference_count(invocation), Ok(3));
-            assert_eq!(
-                authority.bulk_terminal_disposition(invocation),
-                Ok(BulkTerminalDisposition::NoBulk)
-            );
-            let binding = authority
-                .reply_binding(invocation)
-                .expect("prepared direct Start must retain its reply binding");
-            assert_eq!(binding.call, prepared.caller.call());
-            assert_eq!(binding.caller, prepared.caller.caller());
-            assert_eq!(binding.authority.provider, prepared.route.provider);
-            assert_eq!(
-                binding.authority.endpoint,
-                prepared.endpoint_capability.object
-            );
-            assert_eq!(
-                binding.authority.endpoint_epoch,
-                prepared.route.endpoint_epoch
-            );
-            assert_eq!(binding.deadline, prepared.caller.deadline());
-            assert_eq!(prepared.context.delegation.depth, 0);
-            assert_eq!(prepared.context.delegation.parent_call, None);
-            authority
-                .preflight_publish_dispatched(invocation)
-                .expect("prepared InvokeStart audit capsule must remain reserved");
-        }
+    }
 
-        let expected_wakes = *prepared.endpoint_enqueue.wakes();
-        let invocation_grant = prepared_invocation_handle_grant(&prepared.caller);
+    pub(crate) unsafe fn commit_prepared_invoke_start_in_place<
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        prepared: *mut PreparedInvokeStart<THREADS>,
+        output: *mut InvokeStartResult<THREADS>,
+    ) {
+        let prepared_ref = unsafe { &*prepared };
+        self.revalidate_prepared_invoke_start(caller_table, provider_table, prepared_ref)
+            .expect("prepared InvokeStart must remain exact at the commit boundary");
+        let invocation = prepared_ref.caller.invocation();
+        let expected_wakes = *prepared_ref.endpoint_enqueue.wakes();
+        let invocation_grant = prepared_invocation_handle_grant(&prepared_ref.caller);
+        let caller = unsafe { core::ptr::read(core::ptr::addr_of!((*prepared).caller)) };
+        let endpoint_enqueue =
+            unsafe { core::ptr::read(core::ptr::addr_of!((*prepared).endpoint_enqueue)) };
         let (committed, call, wakes) = self.commit_caller_invocation_with_readiness(
             caller_table,
             provider_table,
-            prepared.caller,
-            prepared.endpoint_enqueue,
+            caller,
+            endpoint_enqueue,
         );
         assert_eq!(wakes, expected_wakes);
         assert_eq!(committed, invocation);
         let invocation_handle = caller_table
             .issue(committed, invocation_grant)
             .expect("prepared InvokeStart fixed one encodable caller handle slot");
-        InvokeStartResult {
-            invocation: invocation_handle,
-            call,
-            wakes,
+        unsafe {
+            core::ptr::addr_of_mut!((*output).invocation).write(invocation_handle);
+            core::ptr::addr_of_mut!((*output).call).write(call);
+            core::ptr::addr_of_mut!((*output).wakes).write(wakes);
         }
     }
 
@@ -1359,6 +1354,98 @@ impl<
             call,
             wakes,
         }
+    }
+
+    pub(crate) fn revalidate_prepared_invoke_start<
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &HandleTable<CALLER_HANDLES>,
+        provider_table: &InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        prepared: &PreparedInvokeStart<THREADS>,
+    ) -> Result<(), KernelStatus> {
+        if caller_table.snapshot_id() != prepared.caller_table_snapshot {
+            return Err(KernelStatus::StalePermit);
+        }
+        match (prepared.distinct_peer_table_snapshot, &*provider_table) {
+            (None, InvocationPeerTable::SameProcess) => {}
+            (Some(expected), InvocationPeerTable::Distinct(provider)) => {
+                if provider.snapshot_id() != expected {
+                    return Err(KernelStatus::StalePermit);
+                }
+            }
+            (None, InvocationPeerTable::Distinct(_))
+            | (Some(_), InvocationPeerTable::SameProcess) => {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        if caller_table.available() == 0 {
+            return Err(KernelStatus::HandleTableFull);
+        }
+        let endpoint_capability = match caller_table.resolve(
+            prepared.endpoint_handle,
+            HandleType::Endpoint,
+            ENDPOINT_INVOKE,
+        ) {
+            Ok(capability) => *capability,
+            Err(_) => return Err(KernelStatus::StalePermit),
+        };
+        if endpoint_capability != prepared.endpoint_capability {
+            return Err(KernelStatus::StalePermit);
+        }
+        if self
+            .endpoints
+            .current_revocation(prepared.endpoint_capability.object)
+            != Ok(prepared.endpoint_revocation)
+            || EndpointAuthority::new(self.endpoints, self.waits)
+                .route(prepared.endpoint_capability.object)
+                != Ok(prepared.route)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        if prepared.caller.mode() != InvokeMode::Start
+            || prepared.caller.endpoint() != prepared.endpoint_capability.object
+            || prepared.caller.endpoint_epoch() != prepared.route.endpoint_epoch
+            || prepared.caller.provider() != prepared.route.provider
+            || prepared.caller.publication() != prepared.route.publication
+            || prepared.caller.bulk_terminal_disposition() != BulkTerminalDisposition::NoBulk
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let invocation = prepared.caller.invocation();
+        let authority = InvocationAuthority::new(self.invocations, self.waits);
+        if authority.current_revocation(invocation) != Ok(prepared.caller.invocation_revocation)
+            || authority.call_id(invocation) != Ok(prepared.caller.call())
+            || authority.request(invocation) != Ok(prepared.request)
+            || authority.call_context(invocation) != Ok(prepared.context)
+            || authority.expects_reply(invocation) != Ok(true)
+            || authority.is_pending(invocation) != Ok(true)
+            || authority.reference_count(invocation) != Ok(3)
+            || authority.bulk_terminal_disposition(invocation)
+                != Ok(BulkTerminalDisposition::NoBulk)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let binding = match authority.reply_binding(invocation) {
+            Ok(binding) => binding,
+            Err(_) => return Err(KernelStatus::StalePermit),
+        };
+        if binding.call != prepared.caller.call()
+            || binding.caller != prepared.caller.caller()
+            || binding.authority.provider != prepared.route.provider
+            || binding.authority.endpoint != prepared.endpoint_capability.object
+            || binding.authority.endpoint_epoch != prepared.route.endpoint_epoch
+            || binding.deadline != prepared.caller.deadline()
+            || prepared.context.delegation.depth != 0
+            || prepared.context.delegation.parent_call.is_some()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        authority
+            .preflight_publish_dispatched(invocation)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        Ok(())
     }
 
     /// slow-path Send。入队成功只表示事件进入有界 FIFO（背压为 `ResourceExhausted`，
