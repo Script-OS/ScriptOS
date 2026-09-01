@@ -2295,7 +2295,7 @@ fn finish_post_mm_start<
     machine_facets: &mut BootMachineFacetAuthority,
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
-    resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    _resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
     device_operations: &mut DeviceGatewayOperationAuthority,
     device_gateway: &mut DeviceGatewaySession<T>,
     coordinator: ObjectRef,
