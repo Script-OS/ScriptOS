@@ -2027,6 +2027,15 @@ pin、发布 exact D90 StartFailed fact，再把 generation 置 Unhealthy 并一
 返回的 WakeBatch 必须在释放 scheduler gate 前交付。这个 composite 是事务协调代码，不拥有 ledger、
 lifecycle、Endpoint、facet 或内存状态。
 
+这里的“随后”是同一个 StartCommit gate 内的线性顺序，不允许把 readiness plan 带出 lifecycle commit，等
+Process/Thread 已经发布以后再补 terminal wake。PM、MM 与 post-MM root 都必须在 auxiliary publication half
+中消费 exact Endpoint/machine-facet prepared token、写入 ledger started/StartCommit sequence、提交
+StartPermit terminal snapshot 与 WakeBatch，然后 lifecycle 才能执行外层 Process Live / initial Thread Ready。
+auxiliary half 不得重新调用可失败的 Endpoint/facet preflight。每个 root 的 Endpoint provider 与 machine facet
+都来自同一 canonical InitialHandle 序列，因此实现只能保留一组至多
+`MAX_INITIAL_HANDLE_ENTRIES`（当前32项）的root-local publication token；把两类各扩成一组32项，或误用整代
+`MAX_BOOT_INITIAL_HANDLES`（当前512项），都既破坏栈预算，也掩盖了同一handle不可能同时属于两类producer的事实。
+
 M1 的 production primitive 必须把这条边界表达成 kernel-private
 `BootMemoryImportGateway`，而不是增加一个可由 VU 构造或序列化的 ABI receipt/handle。
 gateway 的 prepared receipt 是实现关联的 move-only 类型：普通调用方既不知道其布局，也不能

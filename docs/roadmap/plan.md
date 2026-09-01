@@ -1072,6 +1072,55 @@ abort sibling 约 288 + 480 + 2,192 + 13,200，低于 live。MM Reply **21968**
 （abort unpublished-detach），**没有**加入 ROOT。B3d 外部签名 raw/QEMU 与
 B3e ordinary-failure 恢复不是本切片。host kernel 828/828。
 
+**Audit correction（2026-09-02，Reply/StartCommit 原子性与栈证明）**：此前“formal
+custom-target/ELF 门已过、只缺外部 signing key”的结论不成立。旧 call-depth extractor 只记录带符号调用，
+walker 又把 self edge 当作零深度，因而会同时漏掉自递归、互递归、函数指针/vtable 与本地 jump table。门现已
+改为对可达无符号 `jal/c.j/jalr/c.jr/c.jalr`、未知间接调用和任何未获证明的递归 fail closed；`ICALL`只允许
+绑定exact callsite与唯一callee，`RECURSION_BOUND`只允许由独立输入上限证明的direct self recursion，多节点
+SCC继续拒绝。boot bundle的BLAKE3 serial recursion由`MAX_BOOT_BUNDLE_BYTES=64MiB`推出最多17个active
+frames；root依赖visitor由`MAX_BOOT_ROOTS=16`约束。默认`verify-formal-abi.sh`现在先执行24KiB runtime roots、
+两个StartCommit blocked probe和64KiB `formal_bootstrap_root_active`，任一超限/递归/UNKNOWN都在签名与QEMU门
+以前非零退出，不能再把“外部key缺失”写成唯一阻塞。
+
+同一审计修正了两个真实事务裂口。Reply prepare过去在撤销未发布result attachment以前记录provider/caller
+HandleTable snapshot；deadline-won或`AlreadyCompleted`带Move时，cleanup推进表generation，外层formal token
+随后必然把合法结果误判为`StalePermit`。现在两张snapshot只在Move恢复、Delegate释放和caller reservation清理
+完成后写入，active-MM deadline/AlreadyCompleted两条production-shaped测试锁定outer+inner revalidate、零pending与
+Move恢复。post-MM StartCommit过去把ledger StartPermit terminal readiness带出lifecycle composite，在Process
+Live/Thread Ready之后另行提交；endpoint/facet又在auxiliary内重新做可失败preflight。现在三类boot root都保存
+exact publication token，并在lifecycle auxiliary内按“initial views/typed producer → ledger started + terminal
+readiness/WakeBatch → Process Live → initial Thread Ready”提交；fresh StartCommit先拒绝已经terminal的WaitSource，
+replay保持零变异。真实waiter、terminal snapshot与endpoint/facet/ledger/table快照测试已覆盖这条线性顺序。
+
+栈侧只做有测量依据的收束，没有新增scratch或放宽阈值。root-local endpoint abort从错误的整代512槽收回到
+checked 32槽；Endpoint publication与machine-facet activation按同一canonical InitialHandle序列共用一组32槽。
+MM拆成2,080-byte入口、3,632-byte effect-free admission与11,024-byte finish；对应joint lifecycle commit
+specialization为3,840 bytes。PM start frame为19,840 bytes；post-MM finish为14,048 bytes、joint commit为3,520
+bytes。host kernel **832/832**、fmt/check/diff全绿，但这组单frame数字不是call-depth验收。新ELF中post-MM与
+MM-root两个probe都先在`StartCommitAuthority::current_formal_execution`的无符号间接跳转处得到`UNKNOWN`，所以
+尚无可签字的≤24,576 numeric DFS；不得把它们加入enforced ROOT或宣称StartCommit栈门闭合。
+
+64KiB bootstrap门是另一项独立P0：当前`formal_bootstrap_root_active`先在
+`initialize_runtime_storage`遇到`UNKNOWN`，并可达`BootGenerationLedger::begin` 75,888、
+`BootRootMaterializer::init_from_transaction` 115,408、`verify_boot_root_plans` 69,920、
+`boot_to_pm_active` 82,896、`ProductionRuntimeAuthority::init_in_place` 162,560与
+`begin_production_generation` 163,312-byte单frame。下一步不是继续拆StartCommit的已收束局部，而是先为final
+ELF建立exact local-jump/callee分类；当前既有enforced runtime roots也在
+`current_formal_execution`、`validate_formal_current_started_root_trap`等exact callsite遇到`UNKNOWN`而整体红灯，
+此前记录的各叶numeric OK只能视为旧extractor历史数据。取得numeric hottest path后，只拆真实超限链。
+bootstrap大frame作为独立
+BOOT P0逐项direct-output/in-place化。在这两个blocked probe与bootstrap root都进入enforced ROOT以前，C3不得
+记为formal stack gate complete；这不阻止与其无依赖的Package Store/Assembler/VFS host机制并行推进。
+
+**Split P0（不混入本切片，Device StartCommit local tail）**：对post-MM driver的对抗性复核还发现一个既有
+窗口：`activate_boot_reserved_device`可能已经让HiveBase lease与本地Device slot进入Live，随后
+`arm_interrupt_wait_source`才调用`WaitCore::create_source`；若此时source容量耗尽，当前路径返回普通
+`AuthorityRejected`并可能进入StartFailed cleanup，而不是保留同一Device reconciliation owner。这违反“外部lease
+成功以后本地publication half不可失败”的既定契约。独立修复必须在首个HS effect以前为exact Device预留/准备
+WaitSource，或把任何post-lease本地拒绝统一留在同一reconciliation owner中；不得靠扩大WaitCore、把错误改成
+`AlreadyCompleted`或释放live Device来掩盖。验收要注入最后一个WaitSource容量失败，证明HS调用数为零；并注入
+lease-success后的重入，证明operation/resolution/Device object/StartPermit全等且不会terminalize generation。
+
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
 `Empty -> Writing -> Armed` scratch；汇编在第一次D90 mutation以前切到既有kernel idle stack，Rust

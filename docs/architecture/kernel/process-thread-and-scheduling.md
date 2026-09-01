@@ -155,6 +155,19 @@ cause、解码 ABI words，然后立即进入 `#[inline(never)] -> !` 的 route/
 callee chain 都要在 release ELF 中有独立栈证据。单个函数的 `.stack_sizes` 只能证明该 frame，不能被
 写成整条调用深度已经安全；任何共同 dispatcher 自身超过 32KiB 都是所有 formal trap 的 P0 阻塞。
 
+这里的“实际可达”不能再按“反汇编中恰好带符号的 `jal`”解释。release artifact 门必须同时读取
+`.stack_sizes`、完整直接调用边、递归边与所有无符号直接/间接跳转。可达的无符号 `jal`、`c.j`、
+`jalr`、`c.jr`、`c.jalr` 在没有 artifact-specific 证明前一律是 `UNKNOWN`，门必须失败；只有能绑定
+exact callsite 与唯一 callee 的间接调用才能登记为 `ICALL`。本地 jump table 也不能因为“看起来不是
+函数调用”而静默忽略：要么从最终 ELF 证明每个 target 都落在同一函数范围并登记为 local jump，要么
+继续保持红灯。直接自递归默认拒绝；只有递归深度由独立、受认证的输入上限推出时，才能登记
+`RECURSION_BOUND`，并把 `frame_size * max_active_frames` 纳入深度。多函数递归环没有这种快捷许可。
+
+24KiB 是 32KiB Thread/idle stack 的 runtime token call-depth ceiling，64KiB 则只约束从
+`formal_bootstrap_root_active` 开始的完整 bootstrap 栈域。两个门必须分别从真实 root 计算，不能用单函数
+frame、fan-out classifier 或手工相加代签。任何已知超限、递归或 `UNKNOWN` root 都要让默认验证命令在
+签名/QEMU等外部门以前非零退出；“其它已纳入 root 的路径通过”不能被写成 formal stack gate 全绿。
+
 Process/Thread reservations 和 current `{Thread, frame, satp, kernel-stack-top}`
 投影与表共处一块不移动的 formal publication storage。formal bootstrap 已在该 storage/runtime
 对 trap 可见前把 D126 execution record 的 nonzero decision vHart 导入为 ABI v1 单位

@@ -626,6 +626,13 @@ source object、mapping与generation事实，必须在首个mutation以前基于
 原位abort result staging，再清回`Empty`并返回结构化错误。`AlreadyCompleted`仍是一次经过认证的one-shot Reply
 消费，其wake集合必须为空，不能绕过Reply handle与binding重查。
 
+provider/caller HandleTable snapshot 的取值点必须晚于上述 abort/cleanup。deadline 已先赢得或
+`AlreadyCompleted` 的 Reply 仍可能暂存一组未发布 result attachment；撤销 Move escrow、释放 Delegate retain、
+清除 caller reservation 都会推进相应 HandleTable snapshot。`PreparedReplyAttempt` 只能在这批清理全部完成后
+写入两张表的最终 snapshot，formal active-MM 外层 token 也必须保存同一时点的值。先记录 snapshot、再做清理会
+让合法的 terminal-lost Reply 在外层重验时稳定得到 `StalePermit`；禁止把这种错误解释成调用者竞争或通过跳过
+内层 revalidate 规避。
+
 成功线性化顺序固定为“result attachment/request BorrowScope preterminal commit -> Invocation terminal与ReplyHandle
 一次性消费 -> 当前MM Thread trap frame写入terminal transport status -> 预演future wakes原位发布 -> current
 execution/硬件trap/HandleTable后置断言 -> scratch Empty -> restore”。从preterminal commit开始不得再调用任何
