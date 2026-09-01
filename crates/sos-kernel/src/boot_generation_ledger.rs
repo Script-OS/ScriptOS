@@ -1733,7 +1733,7 @@ impl BootGenerationLedger {
         if process.kind != HandleType::Process || process.generation == 0 {
             return Err(KernelStatus::WrongHandleType);
         }
-        let blueprint = self.blueprint.ok_or(KernelStatus::StalePermit)?;
+        let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
         if blueprint.root_count == 0
             || blueprint.root_count > MAX_BOOT_ROOTS as u32
             || blueprint.mm_root_index >= blueprint.root_count
@@ -1744,9 +1744,11 @@ impl BootGenerationLedger {
             .roots
             .iter()
             .take(blueprint.root_count as usize)
-            .position(|root| root.is_some_and(|root| root.process == process))
+            .position(|root| root.as_ref().is_some_and(|root| root.process == process))
             .ok_or(KernelStatus::OperationDenied)?;
-        let root = self.roots[root_index].ok_or(KernelStatus::StalePermit)?;
+        let root = self.roots[root_index]
+            .as_ref()
+            .ok_or(KernelStatus::StalePermit)?;
         let root_blueprint = blueprint
             .root(root_index)
             .ok_or(KernelStatus::StalePermit)?;
@@ -1904,12 +1906,14 @@ impl BootGenerationLedger {
     ) -> Result<(BootRootBlueprint, BootRootMaterializationReceipt), KernelStatus> {
         let root_index =
             self.validate_started_root_runtime_facts_inner(&start, generation, require_pre_ready)?;
-        let blueprint = self.blueprint.ok_or(KernelStatus::StalePermit)?;
+        let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
         let root_blueprint = blueprint
             .root(root_index)
             .ok_or(KernelStatus::StalePermit)?;
-        let root = self.roots[root_index].ok_or(KernelStatus::StalePermit)?;
-        Ok((root_blueprint, root))
+        let root = self.roots[root_index]
+            .as_ref()
+            .ok_or(KernelStatus::StalePermit)?;
+        Ok((root_blueprint, *root))
     }
 
     fn validate_started_root_runtime_facts_inner(
@@ -1923,7 +1927,10 @@ impl BootGenerationLedger {
             .roots
             .iter()
             .take(blueprint.root_count as usize)
-            .position(|root| root.is_some_and(|root| root.process == start.process))
+            .position(|root| {
+                root.as_ref()
+                    .is_some_and(|root| root.process == start.process)
+            })
             .ok_or(KernelStatus::OperationDenied)?;
         let root = self.roots[root_index]
             .as_ref()
@@ -4506,11 +4513,11 @@ impl BootGenerationLedger {
         let root = self
             .roots
             .get(index)
-            .copied()
-            .flatten()
+            .and_then(Option::as_ref)
             .ok_or(BootGenerationLedgerError::InvalidReadyReceipt)?;
         let blueprint = self
             .blueprint
+            .as_ref()
             .ok_or(BootGenerationLedgerError::WrongPhase)?;
         if index >= blueprint.root_count as usize
             || receipt.root_index == blueprint.mm_root_index
@@ -4709,12 +4716,16 @@ impl BootGenerationLedger {
         }
         let blueprint = self
             .blueprint
+            .as_ref()
             .ok_or(BootGenerationLedgerError::WrongPhase)?;
         let root_index = self
             .roots
             .iter()
             .take(blueprint.root_count as usize)
-            .position(|root| root.is_some_and(|root| root.process == fact.process))
+            .position(|root| {
+                root.as_ref()
+                    .is_some_and(|root| root.process == fact.process)
+            })
             .ok_or(BootGenerationLedgerError::InvalidReadyReceipt)? as u32;
         if root_index == blueprint.mm_root_index {
             return Err(BootGenerationLedgerError::InvalidReadyReceipt);
@@ -4877,10 +4888,12 @@ impl BootGenerationLedger {
         if Some(fact.generation()) != self.generation {
             return Err(BootGenerationLedgerError::WrongGeneration);
         }
-        let blueprint = self.blueprint.expect("active phase has blueprint");
+        let blueprint = self.blueprint.as_ref().expect("active phase has blueprint");
         let root_index = blueprint.mm_root_index;
         let index = root_index as usize;
-        let root = self.roots[index].ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
+        let root = self.roots[index]
+            .as_ref()
+            .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
         let root_blueprint = blueprint
             .root(index)
             .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
@@ -6068,7 +6081,7 @@ impl BootGenerationLedger {
             return Err(KernelStatus::WrongHandleType);
         }
         let generation = self.generation.ok_or(KernelStatus::WrongState)?;
-        let blueprint = self.blueprint.ok_or(KernelStatus::StalePermit)?;
+        let blueprint = self.blueprint.as_ref().ok_or(KernelStatus::StalePermit)?;
         if blueprint.root_count == 0
             || blueprint.root_count > MAX_BOOT_ROOTS as u32
             || blueprint.pm_root_index >= blueprint.root_count
@@ -6080,9 +6093,11 @@ impl BootGenerationLedger {
             .roots
             .iter()
             .take(blueprint.root_count as usize)
-            .position(|root| root.is_some_and(|root| root.process == process))
+            .position(|root| root.as_ref().is_some_and(|root| root.process == process))
             .ok_or(KernelStatus::OperationDenied)?;
-        let root = self.roots[root_index].ok_or(KernelStatus::StalePermit)?;
+        let root = self.roots[root_index]
+            .as_ref()
+            .ok_or(KernelStatus::StalePermit)?;
         if root.generation() != generation
             || root.root_index() as usize != root_index
             || root.process() != process
@@ -7008,11 +7023,13 @@ impl BootGenerationLedger {
         if generation != self.generation.expect("phase has generation") {
             return Err(BootGenerationLedgerError::WrongGeneration);
         }
-        let blueprint = self.blueprint.expect("phase has blueprint");
+        let blueprint = self.blueprint.as_ref().expect("phase has blueprint");
         let root_blueprint = blueprint
             .root(root_index as usize)
             .ok_or(BootGenerationLedgerError::InvalidRootReceipt)?;
-        let root = self.roots[root_index as usize].expect("materialized root exists");
+        let root = self.roots[root_index as usize]
+            .as_ref()
+            .expect("materialized root exists");
         let permit_wait_source = if root_index == blueprint.pm_root_index {
             None
         } else {
