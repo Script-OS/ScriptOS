@@ -1035,6 +1035,27 @@ walker 已能看见第一条 jal，**仍然没有**把该叶加入 ROOT。未新
 24KiB LIMIT。`commit_permit_readiness` 的 Result-returning ordinary publish 仍是
 PM/root 失败路径债务。B3d / B3e 恢复不是本切片。
 
+**Progress（2026-09-01，S1 ordinary MM Start 24KiB call-depth）**：walker 诚实化之后
+`formal_handle_ordinary_mm_invoke_start` **28272** 与 classifier
+`formal_handle_ordinary_capability` **28368** 是 FAIL，因为第一条 jal 就是
+preflight，abort 尾部把 `WaitCore::destroy_source` **13200** 叠在 live prepare
+上；先前“OK”只是漏边。两叶仍留在 ROOT 名单。live Start prepare 现把 unpublished
+abort 与 generic attachment `release`→`destroy_source` 拆成 `#[inline(never)]`
+sibling（`prepare_invoke_start_live_into` / `prepare_caller_invocation_live` /
+`abort_created_caller_invocation` / `prepare_caller_stage_request_attachments`），
+zero-ref 仍复用既有 `destroy_zero_ref_expect_empty`，未新增 scratch，未提高
+24KiB LIMIT。
+
+exact RV64 release conservative DFS：MM Start **22176**（leaf 288 + production
+preflight 1,792 + thin `prepare_invoke_start_into` 80 + live_into 7,088 +
+caller live 4,080 + create closure 2,784 + enqueue 2,672 + readiness
+preflight 3,376 + memcpy 16）；classifier **22272** = 96 + 该 Start 链。
+最热路径已是 live enqueue/readiness，不再经过 abort/`destroy_source`。
+abort sibling 约 288 + 480 + 2,192 + 13,200，低于 live。MM Reply **21968**
+仍 OK。`formal_handle_pm_post_mm_start_commit` 诚实 DFS 仍约 **37648**
+（abort unpublished-detach），**没有**加入 ROOT。B3d 外部签名 raw/QEMU 与
+B3e ordinary-failure 恢复不是本切片。host kernel 828/828。
+
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
 `Empty -> Writing -> Armed` scratch；汇编在第一次D90 mutation以前切到既有kernel idle stack，Rust
