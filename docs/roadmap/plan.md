@@ -849,6 +849,22 @@ MM first仍为81,968 bytes，原因仍是39,248-byte materializer commit嵌套39
 外部`SCRIPTOS_C3_BOOT_SIGNING_KEY=PKCS8.der`处停止。下一步继续完成ordinary/PM direct-output/in-place与
 committed-MM窄replay composite；它们用于消除剩余by-value事务边界和重复observation，不是创建scratch的理由。
 
+**Progress（2026-09-01，S1g-B2 ordinary/PM Ready原位提交）**：ordinary Ready的ledger preflight现在把
+`PreparedReadinessBatch`直接写入调用者最终`PreparedBootRootReadyWait`槽位，ledger与WaitCore commit均消费
+同一原位proof；保留的by-value API只是一层`MaybeUninit`适配，不再成为formal热路径。formal ordinary leaf以
+两个局部最终槽分别持有Ready proof与future-wake proof，并在任何ledger/WaitCore mutation以前比较预测wake；
+之后唯一机械顺序仍是ledger/WaitCore commit -> trap reply -> future wake publication -> restore。PM继续先重验
+exact current PM execution与sealed initial HandleTable snapshot，再使用同一ledger原位primitive；非空wake同样
+在首个mutation以前拒绝，没有绕回generic MM dispatcher，也没有新增scratch、authority、phase或兼容路径。
+
+RV64 release中ordinary leaf由12,368降至7,760 bytes，ordinary production preflight为672 bytes，ledger
+preflight由4,400降至1,216 bytes，WaitCore direct-output preflight为1,296 bytes，ledger/WaitCore原位commit
+分别为144/128 bytes；按真实直接调用目标计算的ordinary最宽保守链为10,944 bytes。PM leaf为496 bytes，PM
+composite为4,768 bytes，其最宽保守链为7,776 bytes，二者均不需要Ready scratch。host kernel 811/811，
+formal host/cross/ELF/debt门全部通过；全脚本仍只在缺失外部签名密钥处停止。下一独立切片是committed-MM
+lost-success窄observation composite；MM首次Ready的81,968-byte commit/retire红链与Wait最终授权重验均不得
+混入本切片结论。
+
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
 `Empty -> Writing -> Armed` scratch；汇编在第一次D90 mutation以前切到既有kernel idle stack，Rust
