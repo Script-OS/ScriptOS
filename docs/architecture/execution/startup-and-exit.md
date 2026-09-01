@@ -1943,7 +1943,8 @@ Ready bit；sealed policy禁止kernel Ready以前的请求。Ready线性化后�
 identity、transfer/ready/import-operation facts并返回kernel-private move-only plan；它不写另一个VU
 地址空间，也不声称密码学证明MM内部Rust container。关闭分成安全的两个线性化点：先effect-free准备
 整窗unmap/retire，随后不可失败地清除全部PTE并完成exact fence，进入不可重开的
-`WindowClosedAwaitingScrub`；HiveBase此后才按exact backing operation scrub/revoke。gateway失败时MM保持
+`Closing`（语义上即window closed、awaiting scrub）；这里不另设`WindowClosedAwaitingScrub`状态或第二份
+journal。HiveBase此后才按exact backing operation scrub/revoke。gateway失败时MM保持
 StartedNotReady、私有candidate registry保留并按同一identity重试，绝不能为了恢复读取而重开window。
 全部`ScrubbedResidentReceipt`预检通过后统一推进resident generation。最终mutation gate才将SYSTEM MM
 私有registry变成唯一策略owner、`BootRootMaterializer`永久退役、handoff consumed、BootGeneration记录
@@ -1951,6 +1952,25 @@ handoff digest/sequence，最后发布MM Ready。`ScrubbedResidentReceipt`表示
 预取；仅有scrub receipt或仅有PTE closure fact都不能回收backing。syscall成功结果即使尚未被MM观察，也不存在“Ready但无
 registry”的窗口；M1 中 MM 在提交后死亡会直接使 generation unhealthy，不尝试从 kernel shadow
 registry 恢复。威胁模型是 trusted/fail-stop MM，不把这条边界描述成 Byzantine MM 证明。
+
+import window 的 1024 个resident-page ceiling是C2/C3 closed-world codec与machine profile的一部分，不是
+为当前样例调节的栈预算。现有C3 fixture只使用少量页面，不能据此把上限压到256或512；以缩小协议能力来
+掩盖Rust按值搬运，既没有修复所有权模型，也会无依据地收窄后续root graph。close事务必须保持whole-window
+effect-free preflight先于首个PTE mutation，但prepared token本身只保存close lifecycle gate、来源phase和
+initialized prefix长度等小型元数据。每页`PreparedPageUnmap`直接写入materializer已有
+`prepared_page_unmaps`槽，每页resident retire proof直接写入import-window authority已有`retirements`槽；
+禁止在返回值、局部变量或新scratch中再复制两组按profile ceiling展开的数组。
+
+close preflight中途失败时，唯一abort路径按exact initialized prefix逆序撤销page-unmap reservation，并清空
+上述既有槽；全部preflight成功后才把page phase推进到`ClosePrepared`。`commit_close`从同一槽原位消费证明，
+完成整窗PTE clear、exact fence与resident detach后进入既有`Closing`。这不是新authority、恢复phase或旁路，
+也不允许把whole-window preflight拆成逐页“preflight后立即commit”：后者会在后续页拒绝时留下半关闭且尚未
+进入canonical `Closing`的window。
+
+materializer retirement同样不得用`self.import_window = BootImportWindowAuthority::new()`在栈上构造完整
+profile-sized authority再赋值。import-window authority提供只在`Closed`且所有retire/closed-page前缀已消费后
+可调用的字段级原位reset，逐字段清空并回到`Vacant`；materializer随后才清除其余shadow journal并进入
+`Retired`。原位reset不产生新代事实，不保留旧token，也不能成为重开已关闭window的接口。
 
 materializer 退役不得同时销毁其余尚未启动 root 的唯一启动身份。这里不新增常驻
 `BootControl` authority，也不把 lifecycle draft 复制进 SYSTEM MM：source 仍受保护时形成的
@@ -2386,6 +2406,19 @@ kernel只取一次WaitResult，要求Success、spec 0、CommitEligible且非Term
 handoff已Committed时的MM重复声明只走零唤醒observer，不重开window、不访问已retire materializer，也不重演
 gateway、MemoryControl或ledger effect。该闭环证明formal生产call graph可以从MM返回PM；在post-MM root
 StartCommit、通用Ready-thread选择及外部key-backed QEMU完成前，仍不得宣称NORMAL端到端启动可用。
+
+这里的返回错误不能靠`KernelStatus`事后猜测是否安全。production composite必须在发生错误的具体stage形成
+typed outcome：首个PTE mutation以前，只有明确保证零effect的gateway prepare暂时不可用可以回复同一MM并
+保留exact Candidate；进入`Closing`后，只有exact backing scrub/recycle尚未完成可以回复同一MM并保留已关闭
+window、已完成页前缀和同一prepared import。identity、Candidate digest、handoff、MemoryControl、ledger、
+HandleTable或phase漂移属于不变量破坏，必须fail-stop，不能映射成可重试业务错误。重试只接受同一current MM与
+同一ready-contract digest，不能清空Candidate、替换prepared import或重开window。
+
+全部页面进入`Closed`以后，最终尾段必须下沉为private `#[inline(never)]`的无`Result` commit leaf：依次执行
+gateway import、materializer原位retire、handoff commit、MemoryControl activate和ledger/WaitCore MM Ready。
+调用该leaf以前，PM wait/publication、所有receipt identity及最终`WakeBatch`已经完成预检；进入以后不得再有
+lookup、状态分类、`?`、普通返回或可能失败的调度选择。formal trap层对上述两个typed retry outcome给当前MM写
+确定错误并恢复同一MM；对其它错误fail-stop；成功才继续唯一的MM回复、PM wake和AddressSpace切换机械尾段。
 
 SYSTEM MM 的 StartCommit 是 PM-first 之后第一个 non-PM root composite。其 ledger preflight
 必须先证明 generation 仍为 Active、coordinator 是 exact Live PM、MM 尚未 Started，且 MM 的

@@ -883,6 +883,27 @@ RV64 replay leaf由496降至112 bytes，窄composite由624降至480 bytes，comm
 在缺失外部签名密钥处停止。MM first的81,968-byte红链保持原样，下一步必须单独拆解其不可失败
 materializer-retire/Ready commit tail，不能把重放快路径当作首次Ready的实现或恢复旁路。
 
+**Decision（2026-09-01，S1g-C MM首次Ready原位关闭与错误域）**：保留
+`MM_BOOT_IMPORT_MAX_RESIDENT_PAGES=1024`及其closed-world codec/machine profile；当前少页fixture不是缩容
+依据，禁止用256/512上限掩盖按值聚合。`PreparedBootImportWindowCommit`收缩为小型close元数据，每页
+`PreparedPageUnmap`直接写入materializer已有`prepared_page_unmaps`，resident retire proof直接写入
+import-window authority已有`retirements`；失败只按exact initialized prefix撤销/清空。whole-window preflight
+仍必须全部完成后才提交首个PTE clear，不能改成逐页preflight/commit。`Closing`本身就是window permanently
+closed/awaiting scrub，不新增`WindowClosedAwaitingScrub` phase、scratch、journal或authority。
+
+retire不得再以`BootImportWindowAuthority::new()`构造完整临时值，改为只在`Closed`且既有token前缀已消费时
+字段级原位reset。Closed后的gateway import -> materializer retire -> handoff commit -> MemoryControl activate ->
+ledger/WaitCore Ready收进private `#[inline(never)]`无`Result`叶；所有可失败preflight与PM wake/publication证明
+必须在调用前完成。错误分类按产生stage形成typed outcome，不按宽泛`KernelStatus`事后猜测：首个PTE mutation
+前仅明确零effect的gateway prepare暂时失败可回复重试；`Closing`后仅exact scrub/recycle未完成可回复重试并
+保留同一Candidate、prepared import和已关闭window；identity/digest/authority/phase漂移一律fail-stop。formal
+trap对retry只回复并恢复同一MM，成功才进入MM reply、PM wake和AddressSpace switch尾段。
+
+实施拆为两个可独立验收的切片：S1g-C1只做close proof direct-output、prefix abort、import-window原位reset和
+RV64 stack重新测量；S1g-C2再做无`Result`最终commit leaf与typed retry reply。C1不得顺手改变错误语义，C2不得
+重新扩大codec/profile、引入新恢复实体或混入Wait最终授权重验、D130、Package Store、PM teardown。两片均需
+host kernel、formal host/cross/ELF/debt与exact RV64 call-depth绿色；外部C3 signing key缺失继续作为环境门单列。
+
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
 `Empty -> Writing -> Armed` scratch；汇编在第一次D90 mutation以前切到既有kernel idle stack，Rust
