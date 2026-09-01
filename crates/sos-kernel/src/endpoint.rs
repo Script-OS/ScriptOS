@@ -662,6 +662,13 @@ impl<const PREFIX: usize> PreparedEndpointReceive<PREFIX> {
     /// Retain the exact snapshot while narrowing the transaction to the classified FIFO prefix.
     /// No endpoint state is reread or mutated here.
     pub(crate) fn select_count(mut self, count: usize) -> Result<Self, KernelStatus> {
+        self.select_count_in_place(count)?;
+        Ok(self)
+    }
+
+    /// Narrow an already initialized prefix proof without moving the proof aggregate.  Formal
+    /// Receive uses this while the enclosing transaction lives in operation-local scratch.
+    pub(crate) fn select_count_in_place(&mut self, count: usize) -> Result<(), KernelStatus> {
         if count == 0 || count > self.count {
             return Err(KernelStatus::InvalidDescriptor);
         }
@@ -671,7 +678,7 @@ impl<const PREFIX: usize> PreparedEndpointReceive<PREFIX> {
         } else {
             ENDPOINT_REQUEST_AVAILABLE
         };
-        Ok(self)
+        Ok(())
     }
 }
 
@@ -1179,7 +1186,17 @@ impl<
         &mut self,
         prepared: PreparedEndpointReceive<PREFIX>,
     ) {
-        self.assert_receive_prefix_snapshot(&prepared);
+        self.commit_receive_prefix_after_readiness_in_place(&prepared);
+    }
+
+    /// In-place queue-only tail for callers whose outer transaction keeps the complete Receive
+    /// proof in operation-local scratch.  The proof remains in its final slot and is only
+    /// borrowed while the queue mutation is applied.
+    pub(crate) fn commit_receive_prefix_after_readiness_in_place<const PREFIX: usize>(
+        &mut self,
+        prepared: &PreparedEndpointReceive<PREFIX>,
+    ) {
+        self.assert_receive_prefix_snapshot(prepared);
         let live = *self
             .locate_published(prepared.endpoint)
             .expect("Receive prefix endpoint must remain published");
@@ -1203,24 +1220,38 @@ impl<
 
     /// Fail-stop fence used immediately before a joint Receive publication. Every identity and
     /// FIFO observation carried by the move-only prefix token must still be exact.
+    pub(crate) fn revalidate_receive_prefix_snapshot<const PREFIX: usize>(
+        &self,
+        prepared: &PreparedEndpointReceive<PREFIX>,
+    ) -> Result<(), KernelStatus> {
+        let live = self
+            .locate_published(prepared.endpoint)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        if live.provider != prepared.provider
+            || live.endpoint_epoch != prepared.endpoint_epoch
+            || live.wait_source != prepared.wait_source
+            || live.queue_head != prepared.queue_head
+            || live.queue_len != prepared.queue_len
+            || live.queue_capacity != prepared.queue_capacity
+            || prepared.count > live.queue_len
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        for (index, expected) in prepared.entries().iter().copied().enumerate() {
+            let slot = (live.queue_head + index) % QUEUE;
+            if live.queue[slot] != expected {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn assert_receive_prefix_snapshot<const PREFIX: usize>(
         &self,
         prepared: &PreparedEndpointReceive<PREFIX>,
     ) {
-        let live = *self
-            .locate_published(prepared.endpoint)
-            .expect("Receive prefix endpoint must remain published");
-        assert_eq!(live.provider, prepared.provider);
-        assert_eq!(live.endpoint_epoch, prepared.endpoint_epoch);
-        assert_eq!(live.wait_source, prepared.wait_source);
-        assert_eq!(live.queue_head, prepared.queue_head);
-        assert_eq!(live.queue_len, prepared.queue_len);
-        assert_eq!(live.queue_capacity, prepared.queue_capacity);
-        assert!(prepared.count <= live.queue_len);
-        for (index, expected) in prepared.entries().iter().copied().enumerate() {
-            let slot = (live.queue_head + index) % QUEUE;
-            assert_eq!(live.queue[slot], expected);
-        }
+        self.revalidate_receive_prefix_snapshot(prepared)
+            .expect("Receive prefix snapshot must remain exact");
     }
 
     pub fn validate_reply_authority(

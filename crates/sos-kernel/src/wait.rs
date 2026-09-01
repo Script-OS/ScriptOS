@@ -1385,7 +1385,22 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
         &self,
         events: &[(WaitSourceId, u32, bool)],
     ) -> Result<PreparedReadinessBatch<THREADS, EVENTS>, KernelStatus> {
-        self.preflight_wait_event_batch_inner(
+        let mut output = core::mem::MaybeUninit::uninit();
+        unsafe {
+            self.preflight_publish_readiness_batch_into(events, output.as_mut_ptr())?;
+            Ok(output.assume_init())
+        }
+    }
+
+    /// Direct-output readiness preflight for callers that keep the complete transaction in
+    /// operation-local scratch.  The event iterator is bounded by the caller's const generic;
+    /// the resulting proof is initialized in its final slot.
+    pub(crate) unsafe fn preflight_publish_readiness_batch_into<const EVENTS: usize>(
+        &self,
+        events: &[(WaitSourceId, u32, bool)],
+        output: *mut PreparedReadinessBatch<THREADS, EVENTS>,
+    ) -> Result<(), KernelStatus> {
+        self.preflight_wait_event_batch_inner_into(
             events.iter().copied().map(|(source, readiness, terminal)| {
                 WaitEvent::PublishReadiness {
                     source,
@@ -1394,6 +1409,7 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
                 }
             }),
             &[],
+            output,
         )
     }
 
@@ -1751,7 +1767,18 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
         &mut self,
         prepared: PreparedReadinessBatch<THREADS, EVENTS>,
     ) -> WakeBatch<THREADS> {
-        self.commit_wait_event_batch(prepared)
+        let mut prepared = prepared;
+        self.commit_publish_readiness_batch_in_place(&mut prepared);
+        *prepared.wakes()
+    }
+
+    /// In-place readiness commit for an outer transaction whose proof is owned by scratch.  The
+    /// caller retains the exact WakeBatch projection after this method returns.
+    pub(crate) fn commit_publish_readiness_batch_in_place<const EVENTS: usize>(
+        &mut self,
+        prepared: &mut PreparedReadinessBatch<THREADS, EVENTS>,
+    ) {
+        self.commit_wait_event_batch_in_place(prepared)
     }
 
     /// Typed providers use this inside their joint mutation gate to bind an external monotonic

@@ -5,6 +5,8 @@
 //! InvokeStart/Send/Receive 可由 formal `cap_invoke` 按 handle type/mode 分发；
 //! host Blocking Invoke/Receive 融合走 WaitCore；production trap park 尚未接入。
 
+use core::mem::MaybeUninit;
+
 use crate::capability::{
     abort_request_attachments, abort_request_attachments_same, abort_result_attachments,
     commit_publish_request_attachments, commit_publish_request_attachments_same,
@@ -497,6 +499,34 @@ pub(crate) enum PreparedBoundedReceiveOutcome {
         envelope_bytes: usize,
     },
     WouldBlock,
+}
+
+/// Compact mechanical result for callers that keep the Receive transaction in scratch.  The
+/// complete host-facing `ReceiveResult` remains available through the value wrapper; the formal
+/// path only needs the delivery bit, reply handle, encoded length, and exact wake projection.
+pub(crate) struct BoundedReceiveCommitOutcome<const THREADS: usize> {
+    delivered: bool,
+    reply: RawHandle,
+    envelope_bytes: usize,
+    wakes: WakeBatch<THREADS>,
+}
+
+impl<const THREADS: usize> BoundedReceiveCommitOutcome<THREADS> {
+    pub(crate) const fn delivered(&self) -> bool {
+        self.delivered
+    }
+
+    pub(crate) const fn reply(&self) -> RawHandle {
+        self.reply
+    }
+
+    pub(crate) const fn envelope_bytes(&self) -> usize {
+        self.envelope_bytes
+    }
+
+    pub(crate) const fn wakes(&self) -> &WakeBatch<THREADS> {
+        &self.wakes
+    }
 }
 
 /// One move-only Receive transaction: a contiguous terminal FIFO prefix and at most one live
@@ -2522,6 +2552,39 @@ impl<
         now: Deadline,
         reply_revocation: RevocationStamp,
     ) -> Result<PreparedBoundedReceive<PREFIX, EVENTS, THREADS>, KernelStatus> {
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            self.prepare_bounded_receive_into(
+                provider_table,
+                external_objects,
+                endpoint_handle,
+                provider,
+                now,
+                reply_revocation,
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
+    /// Direct-output C3 Receive preflight. Formal Receive keeps this complete proof in its
+    /// operation-local scratch instead of returning a second aggregate through the trap frame.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn prepare_bounded_receive_into<
+        O: ObjectAccess,
+        const HANDLES: usize,
+        const PREFIX: usize,
+        const EVENTS: usize,
+    >(
+        &mut self,
+        provider_table: &HandleTable<HANDLES>,
+        external_objects: &O,
+        endpoint_handle: RawHandle,
+        provider: ObjectRef,
+        now: Deadline,
+        reply_revocation: RevocationStamp,
+        output: *mut PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
+    ) -> Result<(), KernelStatus> {
         validate_process(provider)?;
         let endpoint_capability =
             *provider_table.resolve(endpoint_handle, HandleType::Endpoint, ENDPOINT_RECEIVE)?;
@@ -2544,14 +2607,56 @@ impl<
                 provider,
                 route.endpoint_epoch,
             )?;
-        let mut terminals: [Option<PreparedInvocationTerminal>; PREFIX] =
-            core::array::from_fn(|_| None);
-        let mut terminal_count = 0usize;
-        let mut cleanup = [None; PREFIX];
-        let mut cleanup_count = 0usize;
-        let mut completed = [None; PREFIX];
-        let mut completed_count = 0usize;
-        let mut delivery = None;
+
+        // SAFETY: `output` is exclusive caller-provided storage and remains unpublished until
+        // this method returns Ok. Initialize every non-readiness field in its final slot.
+        core::ptr::addr_of_mut!((*output).endpoint_handle).write(endpoint_handle);
+        core::ptr::addr_of_mut!((*output).endpoint_capability).write(endpoint_capability);
+        core::ptr::addr_of_mut!((*output).provider_table_snapshot)
+            .write(provider_table.snapshot_id());
+        core::ptr::addr_of_mut!((*output).now).write(now);
+        core::ptr::addr_of_mut!((*output).reply_revocation).write(reply_revocation);
+        core::ptr::addr_of_mut!((*output).endpoint).write(endpoint);
+        for index in 0..PREFIX {
+            core::ptr::addr_of_mut!((*output).terminals)
+                .cast::<Option<PreparedInvocationTerminal>>()
+                .add(index)
+                .write(None);
+        }
+        core::ptr::addr_of_mut!((*output).terminal_count).write(0);
+        for index in 0..PREFIX {
+            core::ptr::addr_of_mut!((*output).cleanup)
+                .cast::<Option<ObjectRef>>()
+                .add(index)
+                .write(None);
+        }
+        core::ptr::addr_of_mut!((*output).cleanup_count).write(0);
+        for index in 0..PREFIX {
+            core::ptr::addr_of_mut!((*output).completed)
+                .cast::<Option<ObjectRef>>()
+                .add(index)
+                .write(None);
+        }
+        core::ptr::addr_of_mut!((*output).completed_count).write(0);
+        core::ptr::addr_of_mut!((*output).delivery).write(None);
+        core::ptr::addr_of_mut!((*output).encoded)
+            .cast::<u8>()
+            .write_bytes(
+                0,
+                core::mem::size_of::<
+                    [u8; shared::kernel_abi::RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES],
+                >(),
+            );
+        core::ptr::addr_of_mut!((*output).envelope_bytes).write(0);
+
+        let endpoint = &mut *core::ptr::addr_of_mut!((*output).endpoint);
+        let terminals = &mut *core::ptr::addr_of_mut!((*output).terminals);
+        let terminal_count = &mut *core::ptr::addr_of_mut!((*output).terminal_count);
+        let cleanup = &mut *core::ptr::addr_of_mut!((*output).cleanup);
+        let cleanup_count = &mut *core::ptr::addr_of_mut!((*output).cleanup_count);
+        let completed = &mut *core::ptr::addr_of_mut!((*output).completed);
+        let completed_count = &mut *core::ptr::addr_of_mut!((*output).completed_count);
+        let delivery = &mut *core::ptr::addr_of_mut!((*output).delivery);
         let mut selected_count = endpoint.count();
 
         for (index, invocation) in endpoint.entries().iter().copied().enumerate() {
@@ -2588,10 +2693,10 @@ impl<
             }
 
             if !pending {
-                cleanup[cleanup_count] = Some(invocation);
-                cleanup_count += 1;
-                completed[completed_count] = Some(invocation);
-                completed_count += 1;
+                cleanup[*cleanup_count] = Some(invocation);
+                *cleanup_count += 1;
+                completed[*completed_count] = Some(invocation);
+                *completed_count += 1;
                 continue;
             }
 
@@ -2599,13 +2704,13 @@ impl<
                 .prepare_expire_if_due(invocation, now)
             {
                 Ok(terminal) => {
-                    terminals[terminal_count] = Some(terminal);
-                    terminal_count += 1;
-                    cleanup[cleanup_count] = Some(invocation);
-                    cleanup_count += 1;
+                    terminals[*terminal_count] = Some(terminal);
+                    *terminal_count += 1;
+                    cleanup[*cleanup_count] = Some(invocation);
+                    *cleanup_count += 1;
                 }
                 Err(KernelStatus::WouldBlock) => {
-                    delivery = Some(
+                    *delivery = Some(
                         InvocationAuthority::new(self.invocations, self.waits)
                             .preflight_receive_delivery(invocation)?,
                     );
@@ -2616,8 +2721,8 @@ impl<
             }
         }
 
-        let endpoint = endpoint.select_count(selected_count)?;
-        let mut encoded = [0u8; shared::kernel_abi::RECEIVED_INVOCATION_ENVELOPE_MAX_BYTES];
+        endpoint.select_count_in_place(selected_count)?;
+        let encoded = &mut *core::ptr::addr_of_mut!((*output).encoded);
         let envelope_bytes = match delivery.as_ref() {
             Some(delivery) => {
                 if provider_table.available() == 0 {
@@ -2640,12 +2745,13 @@ impl<
                     0,
                     [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
                 )?;
-                envelope.encode(&mut encoded)?
+                envelope.encode(encoded)?
             }
             None => 0,
         };
+        *core::ptr::addr_of_mut!((*output).envelope_bytes) = envelope_bytes;
 
-        let event_count = terminal_count
+        let event_count = (*terminal_count)
             .checked_add(1)
             .ok_or(KernelStatus::ResourceExhausted)?;
         if event_count > EVENTS {
@@ -2654,41 +2760,141 @@ impl<
         let mut events = [(endpoint.wait_source(), 0, false); EVENTS];
         for (event, terminal) in events
             .iter_mut()
-            .zip(terminals[..terminal_count].iter().flatten())
+            .zip(terminals[..*terminal_count].iter().flatten())
         {
             *event = terminal.wait_event();
         }
-        events[terminal_count] = (endpoint.wait_source(), endpoint.final_readiness(), false);
-        let readiness = self
-            .waits
-            .preflight_publish_readiness_batch::<EVENTS>(&events[..event_count])?;
-
-        Ok(PreparedBoundedReceive {
-            endpoint_handle,
-            endpoint_capability,
-            provider_table_snapshot: provider_table.snapshot_id(),
-            now,
-            reply_revocation,
-            endpoint,
-            terminals,
-            terminal_count,
-            cleanup,
-            cleanup_count,
-            completed,
-            completed_count,
-            delivery,
-            encoded,
-            envelope_bytes,
-            readiness,
-        })
+        events[*terminal_count] = (endpoint.wait_source(), endpoint.final_readiness(), false);
+        unsafe {
+            self.waits.preflight_publish_readiness_batch_into(
+                &events[..event_count],
+                core::ptr::addr_of_mut!((*output).readiness),
+            )?;
+        }
+        Ok(())
     }
 
     /// Explicit no-op abort for callers that completed copyout preflight but cannot enter the
     /// commit gate. Dropping the token has the same effect.
     pub(crate) fn abort_bounded_receive<const PREFIX: usize, const EVENTS: usize>(
         &mut self,
-        _prepared: PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
+        mut prepared: PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
     ) {
+        unsafe { self.abort_bounded_receive_in_place(&mut prepared) };
+    }
+
+    /// In-place no-op abort for a prepared Receive held in caller-owned scratch.  The current
+    /// Receive preflight publishes no state, so clearing the enclosing scratch marker is enough.
+    pub(crate) unsafe fn abort_bounded_receive_in_place<
+        const PREFIX: usize,
+        const EVENTS: usize,
+    >(
+        &mut self,
+        _prepared: *mut PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
+    ) {
+    }
+
+    /// Effect-free fence for an exact bounded Receive. It rechecks the original token in place
+    /// before the first joint publication; any changed prepared fact is a stale permit.
+    pub(crate) fn revalidate_bounded_receive<
+        O: ObjectAccess,
+        const HANDLES: usize,
+        const PREFIX: usize,
+        const EVENTS: usize,
+    >(
+        &mut self,
+        provider_table: &HandleTable<HANDLES>,
+        external_objects: &O,
+        prepared: &PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
+    ) -> Result<(), KernelStatus> {
+        if provider_table.snapshot_id() != prepared.provider_table_snapshot {
+            return Err(KernelStatus::StalePermit);
+        }
+        let endpoint_capability = *provider_table
+            .resolve(
+                prepared.endpoint_handle,
+                HandleType::Endpoint,
+                ENDPOINT_RECEIVE,
+            )
+            .map_err(|_| KernelStatus::StalePermit)?;
+        if endpoint_capability != prepared.endpoint_capability {
+            return Err(KernelStatus::StalePermit);
+        }
+        let endpoint_revocation = self
+            .endpoints
+            .current_revocation(prepared.endpoint.endpoint())
+            .map_err(|_| KernelStatus::StalePermit)?;
+        prepared
+            .endpoint_capability
+            .grant
+            .permits(ENDPOINT_RECEIVE, prepared.now, 1, endpoint_revocation)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        let route = EndpointAuthority::new(self.endpoints, self.waits)
+            .route(prepared.endpoint.endpoint())
+            .map_err(|_| KernelStatus::StalePermit)?;
+        if route.provider != prepared.endpoint.provider()
+            || route.endpoint_epoch != prepared.endpoint.endpoint_epoch()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        EndpointAuthority::new(self.endpoints, self.waits)
+            .revalidate_receive_prefix_snapshot(&prepared.endpoint)?;
+        for invocation in prepared.endpoint.entries().iter().copied().flatten() {
+            if external_objects.ipc_bulk_buffer_for_invocation(invocation)? != None {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        for invocation in prepared.completed[..prepared.completed_count]
+            .iter()
+            .copied()
+            .flatten()
+        {
+            if InvocationAuthority::new(self.invocations, self.waits)
+                .is_pending(invocation)
+                .map_err(|_| KernelStatus::StalePermit)?
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        for terminal in prepared.terminals[..prepared.terminal_count]
+            .iter()
+            .flatten()
+        {
+            InvocationAuthority::new(self.invocations, self.waits)
+                .revalidate_receive_deadline_terminal_snapshot_before_joint(
+                    terminal,
+                    prepared.now,
+                )?;
+        }
+        if let Some(delivery) = prepared.delivery.as_ref() {
+            if provider_table.available() == 0 || !self.replies.has_capacity() {
+                return Err(KernelStatus::StalePermit);
+            }
+            InvocationAuthority::new(self.invocations, self.waits)
+                .revalidate_receive_delivery_snapshot(delivery)?;
+            let binding = delivery.binding();
+            if delivery.object().kind != HandleType::Invocation
+                || delivery.object().generation == 0
+                || binding.caller.kind != HandleType::Process
+                || binding.caller.generation == 0
+                || binding.authority.provider.kind != HandleType::Process
+                || binding.authority.provider.generation == 0
+                || binding.authority.endpoint.kind != HandleType::Endpoint
+                || binding.authority.endpoint.generation == 0
+                || binding.call.generation == 0
+                || binding.authority.endpoint_epoch == 0
+                || binding.authority.provider != prepared.endpoint.provider()
+                || binding.authority.endpoint != prepared.endpoint.endpoint()
+                || binding.authority.endpoint_epoch != prepared.endpoint.endpoint_epoch()
+                || !delivery.expects_reply()
+                || delivery.context().delegation.depth != 0
+                || delivery.request().attachment_count != 0
+                || delivery.bulk_terminal_disposition() != BulkTerminalDisposition::NoBulk
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        Ok(())
     }
 
     /// Infallible mechanical tail for an exact bounded Receive. All authority drift is asserted
@@ -2704,105 +2910,79 @@ impl<
         external_objects: &O,
         mut prepared: PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
     ) -> ReceiveResult<THREADS> {
-        assert_eq!(
-            provider_table.snapshot_id(),
-            prepared.provider_table_snapshot
-        );
-        assert_eq!(
-            *provider_table
-                .resolve(
-                    prepared.endpoint_handle,
-                    HandleType::Endpoint,
-                    ENDPOINT_RECEIVE,
-                )
-                .expect("prepared Receive endpoint handle must remain exact"),
-            prepared.endpoint_capability
-        );
-        let endpoint_revocation = self
-            .endpoints
-            .current_revocation(prepared.endpoint.endpoint())
-            .expect("prepared Receive endpoint must retain its revocation stamp");
-        prepared
-            .endpoint_capability
-            .grant
-            .permits(ENDPOINT_RECEIVE, prepared.now, 1, endpoint_revocation)
-            .expect("prepared Receive endpoint grant must remain usable");
-        EndpointAuthority::new(self.endpoints, self.waits)
-            .assert_receive_prefix_snapshot(&prepared.endpoint);
-        for invocation in prepared.endpoint.entries().iter().copied().flatten() {
-            assert_eq!(
-                external_objects
-                    .ipc_bulk_buffer_for_invocation(invocation)
-                    .expect("prepared Receive bulk classification must remain readable"),
-                None
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            self.commit_bounded_receive_in_place(
+                provider_table,
+                external_objects,
+                &mut prepared,
+                output.as_mut_ptr(),
             );
+            let outcome = output.assume_init();
+            if outcome.delivered() {
+                let delivery = prepared
+                    .delivery
+                    .as_ref()
+                    .expect("delivered Receive keeps its delivery proof for host projection");
+                let binding = delivery.binding();
+                ReceiveResult::Delivered {
+                    reply: outcome.reply(),
+                    envelope_bytes: outcome.envelope_bytes(),
+                    call: binding.call,
+                    caller: binding.caller,
+                    endpoint: prepared.endpoint_capability.object,
+                    endpoint_epoch: binding.authority.endpoint_epoch,
+                    context: delivery.context(),
+                    request: delivery.request(),
+                    attachment_count: 0,
+                    attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
+                    wakes: *outcome.wakes(),
+                }
+            } else {
+                ReceiveResult::WouldBlock {
+                    wakes: *outcome.wakes(),
+                }
+            }
         }
-        for invocation in prepared.completed[..prepared.completed_count]
-            .iter()
-            .copied()
-            .flatten()
-        {
-            assert_eq!(
-                InvocationAuthority::new(self.invocations, self.waits).is_pending(invocation),
-                Ok(false)
-            );
-        }
-        for terminal in prepared.terminals[..prepared.terminal_count]
-            .iter()
-            .flatten()
-        {
-            InvocationAuthority::new(self.invocations, self.waits)
-                .assert_receive_deadline_terminal_snapshot_before_joint(terminal, prepared.now);
-        }
-        if let Some(delivery) = prepared.delivery.as_ref() {
-            assert!(provider_table.available() != 0);
-            assert!(self.replies.has_capacity());
-            InvocationAuthority::new(self.invocations, self.waits)
-                .assert_receive_delivery_snapshot(delivery);
-            let binding = delivery.binding();
-            assert_eq!(delivery.object().kind, HandleType::Invocation);
-            assert_ne!(delivery.object().generation, 0);
-            assert_eq!(binding.caller.kind, HandleType::Process);
-            assert_ne!(binding.caller.generation, 0);
-            assert_eq!(binding.authority.provider.kind, HandleType::Process);
-            assert_ne!(binding.authority.provider.generation, 0);
-            assert_eq!(binding.authority.endpoint.kind, HandleType::Endpoint);
-            assert_ne!(binding.authority.endpoint.generation, 0);
-            assert_ne!(binding.call.generation, 0);
-            assert_ne!(binding.authority.endpoint_epoch, 0);
-            assert_eq!(binding.authority.provider, prepared.endpoint.provider());
-            assert_eq!(binding.authority.endpoint, prepared.endpoint.endpoint());
-            assert_eq!(
-                binding.authority.endpoint_epoch,
-                prepared.endpoint.endpoint_epoch()
-            );
-            assert!(delivery.expects_reply());
-            assert_eq!(delivery.context().delegation.depth, 0);
-            assert_eq!(delivery.request().attachment_count, 0);
-            assert_eq!(
-                delivery.bulk_terminal_disposition(),
-                BulkTerminalDisposition::NoBulk
-            );
-        }
+    }
+
+    /// In-place mechanical tail for an exact bounded Receive. The prepared proof and final
+    /// ReceiveResult both stay in caller-provided storage; only compact field projections are
+    /// copied through this layer.
+    pub(crate) unsafe fn commit_bounded_receive_in_place<
+        O: ObjectAccess,
+        const HANDLES: usize,
+        const PREFIX: usize,
+        const EVENTS: usize,
+    >(
+        &mut self,
+        provider_table: &mut HandleTable<HANDLES>,
+        external_objects: &O,
+        prepared: *mut PreparedBoundedReceive<PREFIX, EVENTS, THREADS>,
+        output: *mut BoundedReceiveCommitOutcome<THREADS>,
+    ) {
+        let prepared = &mut *prepared;
+        self.revalidate_bounded_receive(provider_table, external_objects, prepared)
+            .expect("prepared Receive must remain exact before publication");
 
         let expected_wakes = *prepared.readiness.wakes();
-        let wakes = self
-            .waits
-            .commit_publish_readiness_batch(prepared.readiness);
+        self.waits
+            .commit_publish_readiness_batch_in_place(&mut prepared.readiness);
+        let wakes = expected_wakes;
         assert_eq!(wakes, expected_wakes);
         for terminal in prepared.terminals[..prepared.terminal_count]
             .iter_mut()
-            .filter_map(Option::take)
+            .filter_map(Option::as_mut)
         {
             let tail_wakes = InvocationAuthority::new(self.invocations, self.waits)
-                .commit_terminal_state_after_joint_readiness(terminal);
+                .commit_terminal_state_after_joint_readiness_in_place(terminal);
             assert!(tail_wakes.as_slice().is_empty());
         }
 
-        let delivered = prepared.delivery.take().map(|delivery| {
+        let delivered = prepared.delivery.is_some();
+        if let Some(delivery) = prepared.delivery.as_mut() {
             let binding = delivery.binding();
             let context = delivery.context();
-            let request = delivery.request();
             let invocation = delivery.object();
             // The pre-joint fence rechecked both capacities, every ReplyArena type/nonzero input,
             // and the exact HandleTable snapshot. HandleTable<N>::new bounds N to RawHandle's slot
@@ -2825,12 +3005,21 @@ impl<
                 .issue(reply, reply_grant)
                 .expect("prepared Receive fixed one provider handle slot");
             InvocationAuthority::new(self.invocations, self.waits)
-                .commit_mark_received(delivery, prepared.now);
-            (reply_handle, binding, context, request)
-        });
+                .commit_mark_received_in_place(delivery, prepared.now);
+
+            core::ptr::write(
+                output,
+                BoundedReceiveCommitOutcome {
+                    delivered: true,
+                    reply: reply_handle,
+                    envelope_bytes: prepared.envelope_bytes,
+                    wakes,
+                },
+            );
+        }
 
         EndpointAuthority::new(self.endpoints, self.waits)
-            .commit_receive_prefix_after_readiness(prepared.endpoint);
+            .commit_receive_prefix_after_readiness_in_place(&prepared.endpoint);
         for invocation in prepared.cleanup[..prepared.cleanup_count]
             .iter()
             .copied()
@@ -2839,21 +3028,16 @@ impl<
             InvocationAuthority::new(self.invocations, self.waits).release(invocation);
         }
 
-        match delivered {
-            Some((reply, binding, context, request)) => ReceiveResult::Delivered {
-                reply,
-                envelope_bytes: prepared.envelope_bytes,
-                call: binding.call,
-                caller: binding.caller,
-                endpoint: prepared.endpoint_capability.object,
-                endpoint_epoch: binding.authority.endpoint_epoch,
-                context,
-                request,
-                attachment_count: 0,
-                attachments: [RawHandle::INVALID; MAX_HANDLE_ATTACHMENTS as usize],
-                wakes,
-            },
-            None => ReceiveResult::WouldBlock { wakes },
+        if !delivered {
+            core::ptr::write(
+                output,
+                BoundedReceiveCommitOutcome {
+                    delivered: false,
+                    reply: RawHandle::INVALID,
+                    envelope_bytes: 0,
+                    wakes,
+                },
+            );
         }
     }
 

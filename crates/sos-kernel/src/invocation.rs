@@ -1414,26 +1414,45 @@ impl<
         prepared: PreparedInvocationDelivery,
         now: Deadline,
     ) {
+        let mut prepared = prepared;
+        self.commit_mark_received_in_place(&mut prepared, now);
+    }
+
+    /// In-place delivery marker used by the bounded formal Receive path.  The delivery proof is
+    /// retained in its operation-local slot while the audit capsule is updated.
+    pub(crate) fn commit_mark_received_in_place(
+        &mut self,
+        prepared: &mut PreparedInvocationDelivery,
+        now: Deadline,
+    ) {
         self.assert_receive_delivery_snapshot(&prepared);
         let mut audit = prepared.audit;
         audit.received_at = Some(now);
         self.arena.audit_slots[prepared.live.audit_slot] = InvocationAuditSlot::Dispatched(audit);
     }
 
-    pub(crate) fn assert_receive_delivery_snapshot(&self, prepared: &PreparedInvocationDelivery) {
+    pub(crate) fn revalidate_receive_delivery_snapshot(
+        &self,
+        prepared: &PreparedInvocationDelivery,
+    ) -> Result<(), KernelStatus> {
         let live = *self
             .locate(prepared.object)
-            .expect("prepared Receive invocation must remain live");
-        assert!(live == prepared.live);
+            .map_err(|_| KernelStatus::StalePermit)?;
+        if live != prepared.live {
+            return Err(KernelStatus::StalePermit);
+        }
         match self.arena.audit_slots[live.audit_slot] {
-            InvocationAuditSlot::Dispatched(audit) if audit == prepared.audit => {}
+            InvocationAuditSlot::Dispatched(audit) if audit == prepared.audit => Ok(()),
             InvocationAuditSlot::Vacant
             | InvocationAuditSlot::Reserved(_)
             | InvocationAuditSlot::Dispatched(_)
-            | InvocationAuditSlot::Terminal(_) => {
-                unreachable!("prepared Receive audit capsule changed inside authority gate")
-            }
+            | InvocationAuditSlot::Terminal(_) => Err(KernelStatus::StalePermit),
         }
+    }
+
+    pub(crate) fn assert_receive_delivery_snapshot(&self, prepared: &PreparedInvocationDelivery) {
+        self.revalidate_receive_delivery_snapshot(prepared)
+            .expect("prepared Receive delivery snapshot must remain exact");
     }
 
     /// Drains the oldest completed trace without exposing or discarding active
@@ -1916,15 +1935,43 @@ impl<
         &self,
         prepared: &PreparedInvocationTerminal,
     ) {
+        self.revalidate_terminal_snapshot_before_joint(prepared)
+            .expect("prepared Invocation terminal snapshot must remain exact");
+    }
+
+    pub(crate) fn revalidate_terminal_snapshot_before_joint(
+        &self,
+        prepared: &PreparedInvocationTerminal,
+    ) -> Result<(), KernelStatus> {
         self.preflight_terminal(prepared.object, prepared.result)
-            .expect("prepared Invocation terminal preconditions must remain exact");
-        self.assert_terminal_object_snapshot(prepared);
-        assert_eq!(
-            self.waits
-                .source_snapshot(prepared.wait_source)
-                .expect("prepared terminal source must remain live before joint readiness"),
-            (prepared.source_sequence, prepared.source_readiness)
-        );
+            .map_err(|_| KernelStatus::StalePermit)?;
+        let live = *self
+            .locate(prepared.object)
+            .map_err(|_| KernelStatus::StalePermit)?;
+        if live != prepared.live
+            || self.arena.charge_slots[live.charge_slot] != prepared.charge
+            || live
+                .parent
+                .and_then(|parent| self.arena.slots.get(parent.slot as usize).copied())
+                != prepared.parent_slot
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let InvocationAuditSlot::Dispatched(audit) = self.arena.audit_slots[live.audit_slot] else {
+            return Err(KernelStatus::StalePermit);
+        };
+        if audit != prepared.audit || live.audit_binding != audit.draft.binding {
+            return Err(KernelStatus::StalePermit);
+        }
+        if self
+            .waits
+            .source_snapshot(prepared.wait_source)
+            .map_err(|_| KernelStatus::StalePermit)?
+            != (prepared.source_sequence, prepared.source_readiness)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
     }
 
     /// Bounded Receive only wins Deadline terminals. Bind the authority-minted cause, result and
@@ -1934,13 +1981,23 @@ impl<
         prepared: &PreparedInvocationTerminal,
         now: Deadline,
     ) {
-        self.assert_terminal_snapshot_before_joint(prepared);
-        assert_eq!(prepared.cause, InvocationTerminalCause::Deadline);
-        assert_eq!(prepared.now, now);
-        assert_eq!(
-            deadline_result(prepared.live.deadline, now),
-            Some(prepared.result)
-        );
+        self.revalidate_receive_deadline_terminal_snapshot_before_joint(prepared, now)
+            .expect("prepared Receive deadline terminal snapshot must remain exact");
+    }
+
+    pub(crate) fn revalidate_receive_deadline_terminal_snapshot_before_joint(
+        &self,
+        prepared: &PreparedInvocationTerminal,
+        now: Deadline,
+    ) -> Result<(), KernelStatus> {
+        self.revalidate_terminal_snapshot_before_joint(prepared)?;
+        if prepared.cause != InvocationTerminalCause::Deadline
+            || prepared.now != now
+            || deadline_result(prepared.live.deadline, now) != Some(prepared.result)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
     }
 
     /// Infallible half of the split terminal transaction. The caller must keep InvocationArena,
@@ -1985,6 +2042,16 @@ impl<
     pub(crate) fn commit_terminal_state_after_joint_readiness(
         &mut self,
         prepared: PreparedInvocationTerminal,
+    ) -> WakeBatch<THREADS> {
+        let mut prepared = prepared;
+        self.commit_terminal_state_after_joint_readiness_in_place(&mut prepared)
+    }
+
+    /// In-place terminal tail for an outer bounded transaction.  The terminal proof stays in its
+    /// caller-owned slot, avoiding a by-value aggregate move on the formal Receive stack.
+    pub(crate) fn commit_terminal_state_after_joint_readiness_in_place(
+        &mut self,
+        prepared: &mut PreparedInvocationTerminal,
     ) -> WakeBatch<THREADS> {
         let expected_sequence = prepared
             .source_sequence

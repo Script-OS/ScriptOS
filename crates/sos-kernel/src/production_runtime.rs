@@ -667,6 +667,14 @@ pub(crate) struct PreparedFormalActiveMmReceive {
 
 #[cfg(any(test, target_arch = "riscv64"))]
 impl PreparedFormalActiveMmReceive {
+    /// Return the exact inner Receive proof slot without moving its bounded aggregate.  The
+    /// formal trap owns this slot through its operation-local scratch.
+    pub(crate) unsafe fn prepared_slot(
+        output: *mut Self,
+    ) -> *mut PreparedBoundedReceive<4, 5, PRODUCTION_THREAD_SLOTS> {
+        core::ptr::addr_of_mut!((*output).prepared)
+    }
+
     pub(crate) const fn local_va(&self) -> u64 {
         self.local_va
     }
@@ -5942,11 +5950,12 @@ where
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn preflight_formal_active_mm_receive(
+    pub(crate) unsafe fn preflight_formal_active_mm_receive_into(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         request: CapInvokeRequest,
-    ) -> Result<PreparedFormalActiveMmReceive, KernelStatus> {
+        output: *mut PreparedFormalActiveMmReceive,
+    ) -> Result<(), KernelStatus> {
         let (current, generation, current_identity) =
             unsafe { validate_formal_current_active_mm_service_trap(target, execution) }?;
         let (local_va, capacity) = validate_formal_active_mm_receive_request(request)?;
@@ -5970,15 +5979,18 @@ where
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        let prepared = ipc.prepare_bounded_receive::<_, MAX_HANDLES_PER_PROCESS, 4, 5>(
+        let prepared = PreparedFormalActiveMmReceive::prepared_slot(output);
+        ipc.prepare_bounded_receive_into::<_, MAX_HANDLES_PER_PROCESS, 4, 5>(
             table,
             objects,
             request.target,
             current.process(),
             now,
             reply_revocation,
+            prepared,
         )?;
-        let encoded_len = match prepared.encoded_envelope() {
+        let prepared_ref = unsafe { &*prepared };
+        let encoded_len = match prepared_ref.encoded_envelope() {
             Some(encoded) => {
                 let envelope = ReceivedInvocationEnvelope::decode(encoded)?;
                 let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
@@ -5991,45 +6003,51 @@ where
                     envelope,
                 )?;
                 if encoded.len() > capacity {
-                    ipc.abort_bounded_receive(prepared);
+                    unsafe { ipc.abort_bounded_receive_in_place(prepared) };
                     return Err(KernelStatus::InvalidUserBuffer);
                 }
                 encoded.len()
             }
             None => 0,
         };
-        Ok(PreparedFormalActiveMmReceive {
-            current_process: current.process(),
-            current_execution_thread: current.thread(),
-            current_address_space: current_start.address_space,
-            current_address_space_satp: current.address_space_satp(),
-            current_lifecycle_epoch: current_start.lifecycle_epoch,
-            current_frame: current.frame(),
-            current_kernel_stack_top: current.kernel_stack_top(),
-            generation,
-            current_table_snapshot,
-            canonical_mm_endpoint: endpoint_capability.object,
-            route,
-            endpoint_handle: request.target,
-            reply_revocation,
-            now,
-            local_va,
-            encoded_len,
-            prepared,
-        })
+        unsafe {
+            core::ptr::addr_of_mut!((*output).current_process).write(current.process());
+            core::ptr::addr_of_mut!((*output).current_execution_thread).write(current.thread());
+            core::ptr::addr_of_mut!((*output).current_address_space)
+                .write(current_start.address_space);
+            core::ptr::addr_of_mut!((*output).current_address_space_satp)
+                .write(current.address_space_satp());
+            core::ptr::addr_of_mut!((*output).current_lifecycle_epoch)
+                .write(current_start.lifecycle_epoch);
+            core::ptr::addr_of_mut!((*output).current_frame).write(current.frame());
+            core::ptr::addr_of_mut!((*output).current_kernel_stack_top)
+                .write(current.kernel_stack_top());
+            core::ptr::addr_of_mut!((*output).generation).write(generation);
+            core::ptr::addr_of_mut!((*output).current_table_snapshot).write(current_table_snapshot);
+            core::ptr::addr_of_mut!((*output).canonical_mm_endpoint)
+                .write(endpoint_capability.object);
+            core::ptr::addr_of_mut!((*output).route).write(route);
+            core::ptr::addr_of_mut!((*output).endpoint_handle).write(request.target);
+            core::ptr::addr_of_mut!((*output).reply_revocation).write(reply_revocation);
+            core::ptr::addr_of_mut!((*output).now).write(now);
+            core::ptr::addr_of_mut!((*output).local_va).write(local_va);
+            core::ptr::addr_of_mut!((*output).encoded_len).write(encoded_len);
+        }
+        Ok(())
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn abort_formal_active_mm_receive(
+    pub(crate) unsafe fn abort_formal_active_mm_receive_in_place(
         target: *mut Self,
-        prepared: PreparedFormalActiveMmReceive,
+        prepared: *mut PreparedFormalActiveMmReceive,
     ) {
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        ipc.abort_bounded_receive(prepared.prepared);
+        let prepared = PreparedFormalActiveMmReceive::prepared_slot(prepared);
+        unsafe { ipc.abort_bounded_receive_in_place(prepared) };
     }
 
     #[cfg(target_arch = "riscv64")]
@@ -6080,30 +6098,23 @@ where
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        let revalidated = ipc.prepare_bounded_receive::<_, MAX_HANDLES_PER_PROCESS, 4, 5>(
+        ipc.revalidate_bounded_receive::<_, MAX_HANDLES_PER_PROCESS, 4, 5>(
             table,
             objects,
-            prepared.endpoint_handle,
-            prepared.current_process,
-            prepared.now,
-            prepared.reply_revocation,
+            &prepared.prepared,
         )?;
-        let same_outcome = revalidated.outcome() == prepared.prepared.outcome();
-        let same_envelope = revalidated.encoded_envelope() == prepared.prepared.encoded_envelope();
-        ipc.abort_bounded_receive(revalidated);
-        if !same_outcome || !same_envelope {
-            return Err(KernelStatus::StalePermit);
-        }
         Ok(())
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn commit_formal_active_mm_receive(
+    pub(crate) unsafe fn commit_formal_active_mm_receive_in_place(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         table: &mut HandleTable<MAX_HANDLES_PER_PROCESS>,
-        prepared: PreparedFormalActiveMmReceive,
-    ) -> crate::ipc_core::ReceiveResult<PRODUCTION_THREAD_SLOTS> {
+        prepared: *mut PreparedFormalActiveMmReceive,
+        output: *mut crate::ipc_core::BoundedReceiveCommitOutcome<PRODUCTION_THREAD_SLOTS>,
+    ) {
+        let prepared = unsafe { &mut *prepared };
         if execution.process() != prepared.current_process
             || execution.thread() != prepared.current_execution_thread
             || execution.address_space_satp() != prepared.current_address_space_satp
@@ -6118,21 +6129,24 @@ where
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        let committed = ipc.commit_bounded_receive(table, objects, prepared.prepared);
-        match &committed {
-            crate::ipc_core::ReceiveResult::Delivered { envelope_bytes, .. } => {
-                if *envelope_bytes != prepared.encoded_len {
-                    production_boot_fatal();
-                }
+        unsafe {
+            ipc.commit_bounded_receive_in_place(
+                table,
+                objects,
+                PreparedFormalActiveMmReceive::prepared_slot(
+                    prepared as *mut PreparedFormalActiveMmReceive,
+                ),
+                output,
+            )
+        };
+        let committed = unsafe { &*output };
+        if committed.delivered() {
+            if committed.envelope_bytes() != prepared.encoded_len {
+                production_boot_fatal();
             }
-            crate::ipc_core::ReceiveResult::WouldBlock { .. } => {
-                if prepared.encoded_len != 0 {
-                    production_boot_fatal();
-                }
-            }
-            crate::ipc_core::ReceiveResult::Failed { .. } => production_boot_fatal(),
+        } else if prepared.encoded_len != 0 {
+            production_boot_fatal();
         }
-        committed
     }
 
     #[cfg(target_arch = "riscv64")]
