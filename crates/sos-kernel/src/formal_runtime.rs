@@ -5982,402 +5982,509 @@ unsafe fn formal_handle_ordinary_capability(
     current_route: FormalCurrentRoute,
     request: shared::kernel_abi::CapInvokeRequest,
 ) -> ! {
-    let pm_current = matches!(
-        current_route,
-        FormalCurrentRoute::Pm | FormalCurrentRoute::MmStartFailedPm
-    );
-    let mm_current = matches!(
-        current_route,
-        FormalCurrentRoute::MmArmed | FormalCurrentRoute::MmActive
-    );
-    let mm_armed = matches!(current_route, FormalCurrentRoute::MmArmed);
     let ordinary_current = matches!(
         current_route,
         FormalCurrentRoute::Ordinary | FormalCurrentRoute::OrdinaryTerminalOnly
     );
-    let decoded: Result<_, KernelStatus> =
-        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request));
-    let result = match decoded {
-        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
-            if ordinary_current
-                && request.control.operation()
-                    == shared::kernel_abi::PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER
-                && request
-                    .target
-                    .decode()
-                    .is_some_and(|parts| parts.kind == HandleType::Process) =>
-        {
-            let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
-            let expected_target = match unsafe {
-                FormalRuntime::rebind_formal_current_driver_root(runtime, execution)
-            } {
-                Ok((_, _, expected_target, _)) => expected_target,
-                Err(status) => {
-                    return_formal_reply(
-                        runtime,
-                        execution,
-                        trapped_frame,
-                        continuation,
-                        formal_trap_failure(status),
-                    );
-                }
-            };
-            match ProductionRuntimeAuthority::prepare_formal_snapshot_control_buffer_source(
-                lifecycle,
+    if !ordinary_current {
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(KernelStatus::UnsupportedOperation),
+        );
+    }
+    match (
+        request.control.operation(),
+        request.target.decode().map(|parts| parts.kind),
+    ) {
+        (
+            shared::kernel_abi::PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER,
+            Some(HandleType::Process),
+        ) => unsafe {
+            formal_handle_ordinary_snapshot_control_buffer(
+                runtime,
+                publication,
                 execution,
-                expected_target,
+                trapped_frame,
+                continuation,
                 request,
-            ) {
-                Err(status) => formal_trap_failure(status),
-                Ok(source) => {
-                    let publication = unsafe { &mut *publication };
-                    let table = publication
-                        .exact_current_handles_mut(execution)
-                        .unwrap_or_else(|_| formal_runtime_stop());
-                    unsafe {
-                        FormalRuntime::dispatch_formal_snapshot_control_buffer(
-                            runtime, execution, table, request, source,
-                        )
-                    }
-                }
-            }
-        }
-        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
-            if ordinary_current
-                && matches!(
-                    request.control.operation(),
-                    shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
-                        | shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
-                        | shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW
-                ) =>
-        {
-            let prepared = match unsafe {
-                FormalRuntime::preflight_formal_ordinary_mm_invoke_start(
-                    runtime, execution, request,
-                )
-            } {
-                Ok(prepared) => prepared,
-                Err(status) => return_formal_reply(
+            )
+        },
+        (
+            shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT
+            | shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW
+            | shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW,
+            Some(HandleType::Endpoint),
+        ) => unsafe {
+            formal_handle_ordinary_mm_invoke_start(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                continuation,
+                request,
+            )
+        },
+        (shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT, Some(HandleType::Invocation)) => unsafe {
+            formal_handle_ordinary_invocation_take_result(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                continuation,
+                request,
+            )
+        },
+        (shared::kernel_abi::META_OPERATION_CLOSE, Some(HandleType::Invocation)) => unsafe {
+            formal_handle_ordinary_invocation_close(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                continuation,
+                request,
+            )
+        },
+        (shared::kernel_abi::META_OPERATION_CLOSE, Some(HandleType::Buffer)) => unsafe {
+            formal_handle_ordinary_buffer_close(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                continuation,
+                request,
+            )
+        },
+        (shared::kernel_abi::CLOCK_OPERATION_NOW, Some(HandleType::Clock)) => unsafe {
+            formal_handle_ordinary_clock_now(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                continuation,
+                request,
+            )
+        },
+        (
+            shared::kernel_abi::PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT,
+            Some(HandleType::Process),
+        ) => unsafe {
+            formal_handle_ordinary_describe_boot_context(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                continuation,
+                request,
+            )
+        },
+        (_, Some(HandleType::Device)) => unsafe {
+            formal_handle_ordinary_device_request(
+                runtime,
+                publication,
+                execution,
+                trapped_frame,
+                continuation,
+                request,
+            )
+        },
+        _ => return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(KernelStatus::UnsupportedOperation),
+        ),
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_ordinary_snapshot_control_buffer(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+    let expected_target =
+        match unsafe { FormalRuntime::rebind_formal_current_driver_root(runtime, execution) } {
+            Ok((_, _, expected_target, _)) => expected_target,
+            Err(status) => {
+                return_formal_reply(
                     runtime,
                     execution,
                     trapped_frame,
                     continuation,
                     formal_trap_failure(status),
-                ),
-            };
-            let future = match unsafe { &*publication }
-                .preflight_formal_future_wake_batch(prepared.wait_preview())
-            {
-                Ok(future) => future,
-                Err(status) => {
-                    unsafe {
-                        FormalRuntime::abort_formal_ordinary_mm_invoke_start(runtime, prepared)
-                    };
-                    return_formal_reply(
-                        runtime,
-                        execution,
-                        trapped_frame,
-                        continuation,
-                        formal_trap_failure(status),
-                    )
-                }
-            };
-            let started =
-                unsafe { FormalRuntime::commit_formal_ordinary_mm_invoke_start(runtime, prepared) };
-            if started.wakes != *future.wakes() {
-                formal_runtime_stop();
+                );
             }
-            let current_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
-            commit_formal_trap_reply(
-                current_frame,
+        };
+    let result = match ProductionRuntimeAuthority::prepare_formal_snapshot_control_buffer_source(
+        lifecycle,
+        execution,
+        expected_target,
+        request,
+    ) {
+        Err(status) => formal_trap_failure(status),
+        Ok(source) => {
+            let publication = unsafe { &mut *publication };
+            let table = publication
+                .exact_current_handles_mut(execution)
+                .unwrap_or_else(|_| formal_runtime_stop());
+            unsafe {
+                FormalRuntime::dispatch_formal_snapshot_control_buffer(
+                    runtime, execution, table, request, source,
+                )
+            }
+        }
+    };
+    return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_ordinary_mm_invoke_start(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let prepared = match unsafe {
+        FormalRuntime::preflight_formal_ordinary_mm_invoke_start(runtime, execution, request)
+    } {
+        Ok(prepared) => prepared,
+        Err(status) => {
+            return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
                 continuation,
-                TrapResultWords {
-                    words: [KernelStatus::Success as u64, started.invocation.raw(), 0, 0],
-                },
+                formal_trap_failure(status),
             );
-            let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
-            unsafe { &mut *publication }.commit_formal_future_wake_batch(waits, future);
-            let after =
-                unsafe { FormalRuntime::validate_formal_current_execution(runtime, execution) }
+        }
+    };
+    let future = match unsafe { &*publication }
+        .preflight_formal_future_wake_batch(prepared.wait_preview())
+    {
+        Ok(future) => future,
+        Err(status) => {
+            unsafe { FormalRuntime::abort_formal_ordinary_mm_invoke_start(runtime, prepared) };
+            return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                formal_trap_failure(status),
+            )
+        }
+    };
+    let started =
+        unsafe { FormalRuntime::commit_formal_ordinary_mm_invoke_start(runtime, prepared) };
+    if started.wakes != *future.wakes() {
+        formal_runtime_stop();
+    }
+    let current_frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+    commit_formal_trap_reply(
+        current_frame,
+        continuation,
+        TrapResultWords {
+            words: [KernelStatus::Success as u64, started.invocation.raw(), 0, 0],
+        },
+    );
+    let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
+    unsafe { &mut *publication }.commit_formal_future_wake_batch(waits, future);
+    let after = unsafe { FormalRuntime::validate_formal_current_execution(runtime, execution) }
+        .unwrap_or_else(|_| formal_runtime_stop());
+    if after.process() != execution.process()
+        || after.thread() != execution.thread()
+        || after.address_space_satp() != execution.address_space_satp()
+        || after.frame() != execution.frame()
+        || after.kernel_stack_top() != execution.kernel_stack_top()
+        || !formal_trap_hardware_matches(&after, trapped_frame)
+        || unsafe { &*publication }
+            .exact_current_handles(&after)
+            .is_err()
+    {
+        formal_runtime_stop();
+    }
+    unsafe { formal_restore_leaf() }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_ordinary_invocation_take_result(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let prepared = match unsafe {
+        FormalRuntime::preflight_formal_ordinary_invocation_take_result(runtime, execution, request)
+    } {
+        Ok(prepared) => prepared,
+        Err(status) => {
+            return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                formal_trap_failure(status),
+            );
+        }
+    };
+    let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
+    let permit = match lifecycle.prepare_current_user_range(
+        prepared.local_va(),
+        prepared.encoded_len(),
+        crate::lifecycle::CurrentUserAccess::Write,
+    ) {
+        Ok(permit) => permit,
+        Err(status) => {
+            unsafe {
+                FormalRuntime::abort_formal_ordinary_invocation_take_result(runtime, prepared)
+            };
+            return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                formal_trap_failure(status),
+            )
+        }
+    };
+    if let Err(status) = prepared.validate_write_permit(execution, &permit) {
+        unsafe { FormalRuntime::abort_formal_ordinary_invocation_take_result(runtime, prepared) };
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        );
+    }
+    if let Err(status) = write_formal_invocation_take_result_precommit(&permit, prepared.encoded())
+    {
+        unsafe { FormalRuntime::abort_formal_ordinary_invocation_take_result(runtime, prepared) };
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        );
+    }
+    let publication = unsafe { &mut *publication };
+    let table = match publication.exact_current_handles_mut(execution) {
+        Ok(table) => table,
+        Err(status) => {
+            unsafe {
+                FormalRuntime::abort_formal_ordinary_invocation_take_result(runtime, prepared)
+            };
+            return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                formal_trap_failure(status),
+            )
+        }
+    };
+    if let Err(status) = unsafe {
+        FormalRuntime::revalidate_formal_ordinary_invocation_take_result(
+            runtime, execution, table, &prepared,
+        )
+    } {
+        unsafe { FormalRuntime::abort_formal_ordinary_invocation_take_result(runtime, prepared) };
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        );
+    }
+    let (_encoded, encoded_len) = unsafe {
+        FormalRuntime::commit_formal_ordinary_invocation_take_result(
+            runtime, execution, table, prepared,
+        )
+    };
+    crate::uaccess::copy_to_current_user_part(
+        &permit,
+        0,
+        &INVOCATION_RESULT_ENVELOPE_REVISION.to_le_bytes(),
+    )
+    .unwrap_or_else(|_| formal_runtime_stop());
+    return_formal_reply(
+        runtime,
+        execution,
+        trapped_frame,
+        continuation,
+        TrapResultWords {
+            words: [KernelStatus::Success as u64, encoded_len as u64, 0, 0],
+        },
+    )
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_ordinary_invocation_close(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let prepared = match unsafe {
+        FormalRuntime::preflight_formal_ordinary_invocation_close(runtime, execution, request)
+    } {
+        Ok(prepared) => prepared,
+        Err(status) => {
+            return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                formal_trap_failure(status),
+            );
+        }
+    };
+    let publication = unsafe { &mut *publication };
+    let table = match publication.exact_current_handles_mut(execution) {
+        Ok(table) => table,
+        Err(status) => {
+            unsafe { FormalRuntime::abort_formal_ordinary_invocation_close(runtime, prepared) };
+            return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                formal_trap_failure(status),
+            )
+        }
+    };
+    if let Err(status) = unsafe {
+        FormalRuntime::revalidate_formal_ordinary_invocation_close(
+            runtime, execution, table, &prepared,
+        )
+    } {
+        unsafe { FormalRuntime::abort_formal_ordinary_invocation_close(runtime, prepared) };
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        );
+    }
+    unsafe {
+        FormalRuntime::commit_formal_ordinary_invocation_close(runtime, execution, table, prepared)
+    };
+    return_formal_reply(
+        runtime,
+        execution,
+        trapped_frame,
+        continuation,
+        TrapResultWords {
+            words: [KernelStatus::Success as u64, 0, 0, 0],
+        },
+    )
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_ordinary_buffer_close(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let result =
+        match unsafe { FormalRuntime::rebind_formal_current_driver_root(runtime, execution) } {
+            Ok(_) => {
+                let publication = unsafe { &mut *publication };
+                let table = publication
+                    .exact_current_handles_mut(execution)
                     .unwrap_or_else(|_| formal_runtime_stop());
-            if after.process() != execution.process()
-                || after.thread() != execution.thread()
-                || after.address_space_satp() != execution.address_space_satp()
-                || after.frame() != execution.frame()
-                || after.kernel_stack_top() != execution.kernel_stack_top()
-                || !formal_trap_hardware_matches(&after, trapped_frame)
-                || unsafe { &*publication }
-                    .exact_current_handles(&after)
-                    .is_err()
-            {
-                formal_runtime_stop();
-            }
-            unsafe { formal_restore_leaf() }
-        }
-        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
-            if ordinary_current
-                && request.control.operation()
-                    == shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT
-                && request
-                    .target
-                    .decode()
-                    .is_some_and(|parts| parts.kind == HandleType::Invocation) =>
-        {
-            let prepared = match unsafe {
-                FormalRuntime::preflight_formal_ordinary_invocation_take_result(
-                    runtime, execution, request,
-                )
-            } {
-                Ok(prepared) => prepared,
-                Err(status) => return_formal_reply(
-                    runtime,
-                    execution,
-                    trapped_frame,
-                    continuation,
-                    formal_trap_failure(status),
-                ),
-            };
-            let lifecycle = unsafe { &*FormalRuntime::lifecycle_ptr(runtime) };
-            let permit = match lifecycle.prepare_current_user_range(
-                prepared.local_va(),
-                prepared.encoded_len(),
-                crate::lifecycle::CurrentUserAccess::Write,
-            ) {
-                Ok(permit) => permit,
-                Err(status) => {
-                    unsafe {
-                        FormalRuntime::abort_formal_ordinary_invocation_take_result(
-                            runtime, prepared,
-                        )
-                    };
-                    return_formal_reply(
-                        runtime,
-                        execution,
-                        trapped_frame,
-                        continuation,
-                        formal_trap_failure(status),
-                    )
-                }
-            };
-            if let Err(status) = prepared.validate_write_permit(execution, &permit) {
                 unsafe {
-                    FormalRuntime::abort_formal_ordinary_invocation_take_result(runtime, prepared)
-                };
-                return_formal_reply(
-                    runtime,
-                    execution,
-                    trapped_frame,
-                    continuation,
-                    formal_trap_failure(status),
-                );
-            }
-            if let Err(status) =
-                write_formal_invocation_take_result_precommit(&permit, prepared.encoded())
-            {
-                unsafe {
-                    FormalRuntime::abort_formal_ordinary_invocation_take_result(runtime, prepared)
-                };
-                return_formal_reply(
-                    runtime,
-                    execution,
-                    trapped_frame,
-                    continuation,
-                    formal_trap_failure(status),
-                );
-            }
-            let publication = unsafe { &mut *publication };
-            let table = match publication.exact_current_handles_mut(execution) {
-                Ok(table) => table,
-                Err(status) => {
-                    unsafe {
-                        FormalRuntime::abort_formal_ordinary_invocation_take_result(
-                            runtime, prepared,
-                        )
-                    };
-                    return_formal_reply(
-                        runtime,
-                        execution,
-                        trapped_frame,
-                        continuation,
-                        formal_trap_failure(status),
-                    )
+                    FormalRuntime::dispatch_formal_buffer_close(runtime, execution, table, request)
                 }
-            };
-            if let Err(status) = unsafe {
-                FormalRuntime::revalidate_formal_ordinary_invocation_take_result(
-                    runtime, execution, table, &prepared,
-                )
-            } {
-                unsafe {
-                    FormalRuntime::abort_formal_ordinary_invocation_take_result(runtime, prepared)
-                };
-                return_formal_reply(
-                    runtime,
-                    execution,
-                    trapped_frame,
-                    continuation,
-                    formal_trap_failure(status),
-                );
+                .unwrap_or_else(formal_trap_failure)
             }
-            let (_encoded, encoded_len) = unsafe {
-                FormalRuntime::commit_formal_ordinary_invocation_take_result(
-                    runtime, execution, table, prepared,
-                )
-            };
-            crate::uaccess::copy_to_current_user_part(
-                &permit,
-                0,
-                &INVOCATION_RESULT_ENVELOPE_REVISION.to_le_bytes(),
-            )
-            .unwrap_or_else(|_| formal_runtime_stop());
-            return_formal_reply(
-                runtime,
-                execution,
-                trapped_frame,
-                continuation,
-                TrapResultWords {
-                    words: [KernelStatus::Success as u64, encoded_len as u64, 0, 0],
-                },
-            )
-        }
-        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
-            if ordinary_current
-                && request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE
-                && request
-                    .target
-                    .decode()
-                    .is_some_and(|parts| parts.kind == HandleType::Invocation) =>
-        {
-            let prepared = match unsafe {
-                FormalRuntime::preflight_formal_ordinary_invocation_close(
-                    runtime, execution, request,
-                )
-            } {
-                Ok(prepared) => prepared,
-                Err(status) => return_formal_reply(
-                    runtime,
-                    execution,
-                    trapped_frame,
-                    continuation,
-                    formal_trap_failure(status),
-                ),
-            };
-            let publication = unsafe { &mut *publication };
-            let table = match publication.exact_current_handles_mut(execution) {
-                Ok(table) => table,
-                Err(status) => {
-                    unsafe {
-                        FormalRuntime::abort_formal_ordinary_invocation_close(runtime, prepared)
-                    };
-                    return_formal_reply(
-                        runtime,
-                        execution,
-                        trapped_frame,
-                        continuation,
-                        formal_trap_failure(status),
-                    )
-                }
-            };
-            if let Err(status) = unsafe {
-                FormalRuntime::revalidate_formal_ordinary_invocation_close(
-                    runtime, execution, table, &prepared,
-                )
-            } {
-                unsafe { FormalRuntime::abort_formal_ordinary_invocation_close(runtime, prepared) };
-                return_formal_reply(
-                    runtime,
-                    execution,
-                    trapped_frame,
-                    continuation,
-                    formal_trap_failure(status),
-                );
-            }
-            unsafe {
-                FormalRuntime::commit_formal_ordinary_invocation_close(
-                    runtime, execution, table, prepared,
-                )
-            };
-            return_formal_reply(
-                runtime,
-                execution,
-                trapped_frame,
-                continuation,
-                TrapResultWords {
-                    words: [KernelStatus::Success as u64, 0, 0, 0],
-                },
-            )
-        }
-        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
-            if ordinary_current
-                && request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE
-                && request
-                    .target
-                    .decode()
-                    .is_some_and(|parts| parts.kind == HandleType::Buffer) =>
-        {
-            match unsafe { FormalRuntime::rebind_formal_current_driver_root(runtime, execution) } {
-                Ok(_) => {
-                    let publication = unsafe { &mut *publication };
-                    let table = publication
-                        .exact_current_handles_mut(execution)
-                        .unwrap_or_else(|_| formal_runtime_stop());
-                    unsafe {
-                        FormalRuntime::dispatch_formal_buffer_close(
-                            runtime, execution, table, request,
-                        )
-                    }
-                    .unwrap_or_else(formal_trap_failure)
-                }
-                Err(status) => formal_trap_failure(status),
-            }
-        }
-        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
-            if ordinary_current
-                && request.control.operation() == shared::kernel_abi::CLOCK_OPERATION_NOW =>
-        {
-            let publication = unsafe { &*publication };
-            let table = publication
-                .exact_current_handles(execution)
-                .unwrap_or_else(|_| formal_runtime_stop());
-            unsafe {
-                FormalRuntime::dispatch_formal_ordinary_clock_now(
-                    runtime, execution, table, request,
-                )
-            }
-        }
-        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
-            if ordinary_current
-                && request.control.operation()
-                    == shared::kernel_abi::PROCESS_OPERATION_DESCRIBE_BOOT_CONTEXT =>
-        {
-            let publication = unsafe { &*publication };
-            let table = publication
-                .exact_current_handles(execution)
-                .unwrap_or_else(|_| formal_runtime_stop());
-            unsafe {
-                FormalRuntime::dispatch_formal_ordinary_describe_boot_context(
-                    runtime, execution, table, request,
-                )
-            }
-        }
-        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
-            if ordinary_current
-                && request
-                    .target
-                    .decode()
-                    .is_some_and(|parts| parts.kind == HandleType::Device) =>
-        {
-            let publication = unsafe { &*publication };
-            let table = publication
-                .exact_current_handles(execution)
-                .unwrap_or_else(|_| formal_runtime_stop());
-            unsafe {
-                FormalRuntime::dispatch_formal_driver_device_request(
-                    runtime, execution, table, request,
-                )
-            }
-        }
-        _ => formal_trap_failure(KernelStatus::UnsupportedOperation),
+            Err(status) => formal_trap_failure(status),
+        };
+    return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_ordinary_clock_now(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let publication = unsafe { &*publication };
+    let table = publication
+        .exact_current_handles(execution)
+        .unwrap_or_else(|_| formal_runtime_stop());
+    let result = unsafe {
+        FormalRuntime::dispatch_formal_ordinary_clock_now(runtime, execution, table, request)
+    };
+    return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_ordinary_describe_boot_context(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let publication = unsafe { &*publication };
+    let table = publication
+        .exact_current_handles(execution)
+        .unwrap_or_else(|_| formal_runtime_stop());
+    let result = unsafe {
+        FormalRuntime::dispatch_formal_ordinary_describe_boot_context(
+            runtime, execution, table, request,
+        )
+    };
+    return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_ordinary_device_request(
+    runtime: *mut FormalRuntime,
+    publication: *mut FormalPublicationState,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let publication = unsafe { &*publication };
+    let table = publication
+        .exact_current_handles(execution)
+        .unwrap_or_else(|_| formal_runtime_stop());
+    let result = unsafe {
+        FormalRuntime::dispatch_formal_driver_device_request(runtime, execution, table, request)
     };
     return_formal_reply(runtime, execution, trapped_frame, continuation, result)
 }
@@ -10405,80 +10512,251 @@ mod tests {
     }
 
     #[test]
-    fn formal_ordinary_invocation_take_result_route_commits_before_final_revision() {
+    fn formal_ordinary_capability_selector_routes_only_to_split_leaf_handlers() {
         let source = include_str!("formal_runtime.rs");
-        let capability = source
+        let selector_start = source
             .find("unsafe fn formal_handle_ordinary_capability(")
             .expect("ordinary capability handler must exist");
-        let take_arm = source[capability..]
-            .find("== shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT")
-            .map(|offset| capability + offset)
-            .expect("formal dispatcher must route ordinary TakeResult");
-        let close_arm = source[take_arm..]
-            .find("== shared::kernel_abi::META_OPERATION_CLOSE")
-            .map(|offset| take_arm + offset)
-            .expect("TakeResult route must precede typed Invocation close");
-        let route = &source[take_arm..close_arm];
-        assert!(route.contains("preflight_formal_ordinary_invocation_take_result"));
-        assert!(route.contains("prepare_current_user_range("));
-        assert!(route.contains("prepared.validate_write_permit"));
-        assert!(route.contains("write_formal_invocation_take_result_precommit"));
-        assert!(route.contains("exact_current_handles_mut(execution)"));
-        assert!(route.contains("revalidate_formal_ordinary_invocation_take_result"));
-        assert!(route.contains("commit_formal_ordinary_invocation_take_result"));
-        assert!(route.contains("INVOCATION_RESULT_ENVELOPE_REVISION"));
-        let commit = route
+        let selector_end = source[selector_start..]
+            .find("unsafe fn formal_handle_ordinary_snapshot_control_buffer(")
+            .map(|offset| selector_start + offset)
+            .expect("selector must end before the first split leaf");
+        let selector = &source[selector_start..selector_end];
+        assert!(selector.contains("if !ordinary_current"));
+        assert!(selector.contains("request.target.decode().map(|parts| parts.kind)"));
+        assert!(selector.contains("formal_handle_ordinary_snapshot_control_buffer("));
+        assert!(selector.contains("formal_handle_ordinary_mm_invoke_start("));
+        assert!(selector.contains("formal_handle_ordinary_invocation_take_result("));
+        assert!(selector.contains("formal_handle_ordinary_invocation_close("));
+        assert!(selector.contains("formal_handle_ordinary_buffer_close("));
+        assert!(selector.contains("formal_handle_ordinary_clock_now("));
+        assert!(selector.contains("formal_handle_ordinary_describe_boot_context("));
+        assert!(selector.contains("formal_handle_ordinary_device_request("));
+        assert!(selector.contains("MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW"));
+        assert!(!selector.contains("preflight_formal_ordinary_invocation_take_result"));
+        assert!(!selector.contains("dispatch_formal_snapshot_control_buffer("));
+        let snapshot = selector
+            .find("formal_handle_ordinary_snapshot_control_buffer(")
+            .expect("selector must route snapshot first");
+        let mm_start = selector
+            .find("formal_handle_ordinary_mm_invoke_start(")
+            .expect("selector must route MM Start");
+        let take_result = selector
+            .find("formal_handle_ordinary_invocation_take_result(")
+            .expect("selector must route TakeResult");
+        let invocation_close = selector
+            .find("formal_handle_ordinary_invocation_close(")
+            .expect("selector must route Invocation close");
+        let buffer_close = selector
+            .find("formal_handle_ordinary_buffer_close(")
+            .expect("selector must route Buffer close");
+        let clock_now = selector
+            .find("formal_handle_ordinary_clock_now(")
+            .expect("selector must route ClockNow");
+        let describe_boot = selector
+            .find("formal_handle_ordinary_describe_boot_context(")
+            .expect("selector must route DescribeBootContext");
+        let device = selector
+            .find("formal_handle_ordinary_device_request(")
+            .expect("selector must route Device fallback");
+        assert!(snapshot < mm_start);
+        assert!(mm_start < take_result);
+        assert!(take_result < invocation_close);
+        assert!(invocation_close < buffer_close);
+        assert!(buffer_close < clock_now);
+        assert!(clock_now < describe_boot);
+        assert!(describe_boot < device);
+        assert!(!selector.contains("MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT"));
+        assert!(!selector.contains("MM_SYSTEM_MEMORY_OPERATION_RELEASE_BULK_BUFFER_WINDOW"));
+        assert!(!selector.contains("MM_SYSTEM_MEMORY_OPERATION_RELEASE_PINNED_DMA_WINDOW"));
+    }
+
+    #[test]
+    fn formal_ordinary_snapshot_leaf_rebinds_prepares_then_dispatches_with_exact_table() {
+        let source = include_str!("formal_runtime.rs");
+        let leaf_start = source
+            .find("unsafe fn formal_handle_ordinary_snapshot_control_buffer(")
+            .expect("snapshot leaf must exist");
+        let leaf_end = source[leaf_start..]
+            .find("unsafe fn formal_handle_ordinary_mm_invoke_start(")
+            .map(|offset| leaf_start + offset)
+            .expect("snapshot leaf must end before MM Start leaf");
+        let leaf = &source[leaf_start..leaf_end];
+        let rebind = leaf
+            .find("rebind_formal_current_driver_root")
+            .expect("snapshot leaf must rebind exact current root");
+        let prepare = leaf
+            .find("prepare_formal_snapshot_control_buffer_source")
+            .expect("snapshot leaf must prepare the generic control-buffer source");
+        let table = leaf
+            .find("exact_current_handles_mut(execution)")
+            .expect("snapshot leaf must project exact current handles");
+        let dispatch = leaf
+            .find("dispatch_formal_snapshot_control_buffer(")
+            .expect("snapshot leaf must dispatch the generic snapshot helper");
+        assert!(rebind < prepare);
+        assert!(prepare < table);
+        assert!(table < dispatch);
+        assert!(!leaf.contains("dispatch_cap_invoke("));
+        assert!(!leaf.contains("crate::proc::"));
+    }
+
+    #[test]
+    fn formal_ordinary_mm_start_selector_and_leaf_remain_exact() {
+        let source = include_str!("formal_runtime.rs");
+        let selector_start = source
+            .find("unsafe fn formal_handle_ordinary_capability(")
+            .expect("ordinary capability handler must exist");
+        let selector_end = source[selector_start..]
+            .find("unsafe fn formal_handle_ordinary_snapshot_control_buffer(")
+            .map(|offset| selector_start + offset)
+            .expect("selector must end before the first split leaf");
+        let selector = &source[selector_start..selector_end];
+        assert!(selector
+            .contains("shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT"));
+        assert!(selector.contains(
+            "shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW"
+        ));
+        assert!(selector.contains(
+            "shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW"
+        ));
+        assert!(selector.contains("Some(HandleType::Endpoint)"));
+        assert!(
+            selector.contains("(shared::kernel_abi::CLOCK_OPERATION_NOW, Some(HandleType::Clock))")
+        );
+        assert!(selector.contains("Some(HandleType::Process)"));
+        assert!(!selector.contains("MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT"));
+        assert!(!selector.contains("MM_SYSTEM_MEMORY_OPERATION_RELEASE_BULK_BUFFER_WINDOW"));
+        assert!(!selector.contains("MM_SYSTEM_MEMORY_OPERATION_RELEASE_PINNED_DMA_WINDOW"));
+
+        let leaf_start = source
+            .find("unsafe fn formal_handle_ordinary_mm_invoke_start(")
+            .expect("MM Start leaf must exist");
+        let leaf_end = source[leaf_start..]
+            .find("unsafe fn formal_handle_ordinary_invocation_take_result(")
+            .map(|offset| leaf_start + offset)
+            .expect("MM Start leaf must end before TakeResult leaf");
+        let leaf = &source[leaf_start..leaf_end];
+        let preflight = leaf
+            .find("preflight_formal_ordinary_mm_invoke_start")
+            .expect("MM Start leaf must preflight");
+        let abort = leaf
+            .find("abort_formal_ordinary_mm_invoke_start")
+            .expect("MM Start leaf must abort on wake preflight failure");
+        let future = leaf
+            .find("preflight_formal_future_wake_batch")
+            .expect("MM Start leaf must preflight future wakes");
+        let commit = leaf
+            .find("commit_formal_ordinary_mm_invoke_start")
+            .expect("MM Start leaf must commit the invocation start");
+        let wake_commit = leaf
+            .find("commit_formal_future_wake_batch")
+            .expect("MM Start leaf must commit future wakes");
+        assert!(preflight < future);
+        assert!(future < abort);
+        assert!(future < commit);
+        assert!(commit < wake_commit);
+    }
+
+    #[test]
+    fn formal_ordinary_invocation_take_result_leaf_commits_before_final_revision() {
+        let source = include_str!("formal_runtime.rs");
+        let leaf_start = source
+            .find("unsafe fn formal_handle_ordinary_invocation_take_result(")
+            .expect("TakeResult leaf must exist");
+        let leaf_end = source[leaf_start..]
+            .find("unsafe fn formal_handle_ordinary_invocation_close(")
+            .map(|offset| leaf_start + offset)
+            .expect("TakeResult leaf must end before Invocation close leaf");
+        let leaf = &source[leaf_start..leaf_end];
+        let permit = leaf
+            .find("prepare_current_user_range(")
+            .expect("TakeResult leaf must prepare a write permit");
+        let precommit = leaf
+            .find("write_formal_invocation_take_result_precommit")
+            .expect("TakeResult leaf must write the precommit envelope");
+        let table = leaf
+            .find("exact_current_handles_mut(execution)")
+            .expect("TakeResult leaf must project exact current handles");
+        let revalidate = leaf
+            .find("revalidate_formal_ordinary_invocation_take_result")
+            .expect("TakeResult leaf must revalidate before commit");
+        let commit = leaf
             .find("commit_formal_ordinary_invocation_take_result")
-            .expect("TakeResult route must commit before publishing final revision");
-        let final_revision = route
+            .expect("TakeResult leaf must commit before final revision");
+        let final_revision = leaf
             .find("INVOCATION_RESULT_ENVELOPE_REVISION")
-            .expect("TakeResult route must publish the final revision word");
+            .expect("TakeResult leaf must publish the final revision word");
+        assert!(permit < precommit);
+        assert!(precommit < table);
+        assert!(table < revalidate);
+        assert!(revalidate < commit);
         assert!(commit < final_revision);
-        assert!(!route.contains("dispatch_cap_invoke("));
+        assert!(!leaf.contains("dispatch_cap_invoke("));
     }
 
     #[test]
-    fn formal_ordinary_mm_start_route_accepts_only_exact_op1_op4_or_op5() {
+    fn formal_ordinary_invocation_close_leaf_stays_typed_and_skips_generic_close() {
         let source = include_str!("formal_runtime.rs");
-        let start_arm = source
-            .find(
-                "matches!(\n                    request.control.operation(),\n                    shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT\n                        | shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_BULK_BUFFER_WINDOW\n                        | shared::memory_service::MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW",
-            )
-            .expect("ordinary Start route must explicitly guard exact op1|op4|op5");
-        let take_arm = source[start_arm..]
-            .find("== shared::kernel_abi::INVOCATION_OPERATION_TAKE_RESULT")
-            .map(|offset| start_arm + offset)
-            .expect("ordinary Start route must end before TakeResult");
-        let route = &source[start_arm..take_arm];
-        assert!(route.contains("preflight_formal_ordinary_mm_invoke_start"));
-        assert!(route.contains("commit_formal_ordinary_mm_invoke_start"));
-        assert!(!route.contains("MM_SYSTEM_MEMORY_OPERATION_RELEASE_DEVICE_LAYOUT"));
-        assert!(route.contains("MM_SYSTEM_MEMORY_OPERATION_ACQUIRE_PINNED_DMA_WINDOW"));
+        let leaf_start = source
+            .find("unsafe fn formal_handle_ordinary_invocation_close(")
+            .expect("Invocation close leaf must exist");
+        let leaf_end = source[leaf_start..]
+            .find("unsafe fn formal_handle_ordinary_buffer_close(")
+            .map(|offset| leaf_start + offset)
+            .expect("Invocation close leaf must end before Buffer close leaf");
+        let leaf = &source[leaf_start..leaf_end];
+        let preflight = leaf
+            .find("preflight_formal_ordinary_invocation_close")
+            .expect("Invocation close leaf must preflight");
+        let table = leaf
+            .find("exact_current_handles_mut(execution)")
+            .expect("Invocation close leaf must project exact current handles");
+        let revalidate = leaf
+            .find("revalidate_formal_ordinary_invocation_close")
+            .expect("Invocation close leaf must revalidate");
+        let commit = leaf
+            .find("commit_formal_ordinary_invocation_close")
+            .expect("Invocation close leaf must commit");
+        assert!(preflight < table);
+        assert!(table < revalidate);
+        assert!(revalidate < commit);
+        assert!(!leaf.contains("dispatch_cap_invoke("));
+        assert!(!leaf.contains("HandleTable::close"));
     }
 
     #[test]
-    fn formal_ordinary_invocation_close_route_stays_typed_and_skips_generic_close() {
+    fn formal_ordinary_buffer_close_and_device_leaves_remain_exact() {
         let source = include_str!("formal_runtime.rs");
-        let capability = source
-            .find("unsafe fn formal_handle_ordinary_capability(")
-            .expect("ordinary capability handler must exist");
-        let close_arm = source[capability..]
-            .find(
-                "request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE\n                && request\n                    .target\n                    .decode()\n                    .is_some_and(|parts| parts.kind == HandleType::Invocation)",
-            )
-            .map(|offset| capability + offset)
-            .expect("formal dispatcher must special-case ordinary Invocation close");
-        let next_arm = source[close_arm..]
-            .find("== shared::kernel_abi::CLOCK_OPERATION_NOW")
-            .map(|offset| close_arm + offset)
-            .expect("typed close route must end before ordinary clock path");
-        let route = &source[close_arm..next_arm];
-        assert!(route.contains("preflight_formal_ordinary_invocation_close"));
-        assert!(route.contains("exact_current_handles_mut(execution)"));
-        assert!(route.contains("revalidate_formal_ordinary_invocation_close"));
-        assert!(route.contains("commit_formal_ordinary_invocation_close"));
-        assert!(!route.contains("dispatch_cap_invoke("));
-        assert!(!route.contains("HandleTable::close"));
+
+        let buffer_start = source
+            .find("unsafe fn formal_handle_ordinary_buffer_close(")
+            .expect("Buffer close leaf must exist");
+        let buffer_end = source[buffer_start..]
+            .find("unsafe fn formal_handle_ordinary_clock_now(")
+            .map(|offset| buffer_start + offset)
+            .expect("Buffer close leaf must end before ClockNow leaf");
+        let buffer_leaf = &source[buffer_start..buffer_end];
+        let close_rebind = buffer_leaf
+            .find("rebind_formal_current_driver_root")
+            .expect("Buffer close leaf must rebind exact current root");
+        let close_dispatch = buffer_leaf
+            .find("dispatch_formal_buffer_close")
+            .expect("Buffer close leaf must dispatch the generic buffer close helper");
+        assert!(close_rebind < close_dispatch);
+        assert!(!buffer_leaf.contains("crate::proc::"));
+
+        let device_start = source
+            .find("unsafe fn formal_handle_ordinary_device_request(")
+            .expect("Device leaf must exist");
+        let device_end = source[device_start..]
+            .find("unsafe fn formal_handle_pm_capability(")
+            .map(|offset| device_start + offset)
+            .expect("Device leaf must end before PM capability handler");
+        let device_leaf = &source[device_start..device_end];
+        assert!(device_leaf.contains("dispatch_formal_driver_device_request("));
+        assert!(!device_leaf.contains("dispatch_cap_invoke("));
+        assert!(!device_leaf.contains("crate::proc::"));
     }
 
     #[test]
@@ -10713,73 +10991,55 @@ mod tests {
     }
 
     #[test]
-    fn formal_ordinary_driver_snapshot_close_and_device_routes_are_explicit_and_exact() {
+    fn formal_ordinary_capability_split_leaves_are_inline_never_and_divergent() {
         let source = include_str!("formal_runtime.rs");
-        let ordinary_snapshot = source
-            .rfind("request.control.operation()\n                    == shared::kernel_abi::PROCESS_OPERATION_SNAPSHOT_CONTROL_BUFFER")
-            .expect("formal dispatcher must route ordinary driver snapshot");
-        let ordinary_start = source[ordinary_snapshot..]
-            .find("MM_SYSTEM_MEMORY_OPERATION_RESERVE_DEVICE_LAYOUT")
-            .map(|offset| ordinary_snapshot + offset)
-            .expect("ordinary driver snapshot must precede ordinary Start");
-        let snapshot_route = &source[ordinary_snapshot..ordinary_start];
-        let snapshot_rebind = snapshot_route
-            .find("rebind_formal_current_driver_root")
-            .expect("ordinary driver snapshot must rebind exact current root");
-        let snapshot_prepare = snapshot_route
-            .find("prepare_formal_snapshot_control_buffer_source")
-            .expect("ordinary driver snapshot must prepare one generic control-buffer source");
-        let snapshot_table = snapshot_route
-            .rfind("exact_current_handles_mut(execution)")
-            .expect("ordinary driver snapshot must project exact current handles");
-        let snapshot_dispatch = snapshot_route
-            .find("dispatch_formal_snapshot_control_buffer(")
-            .expect("ordinary driver snapshot must dispatch the generic control-buffer route");
-        assert!(snapshot_rebind < snapshot_prepare);
-        assert!(snapshot_prepare < snapshot_table);
-        assert!(snapshot_table < snapshot_dispatch);
-        assert!(!snapshot_route.contains("dispatch_cap_invoke("));
-        assert!(!snapshot_route.contains("crate::proc::"));
-
-        let invocation_close = source
-            .find("preflight_formal_ordinary_invocation_close")
-            .expect("formal dispatcher must route ordinary Invocation close");
-        let buffer_close = source[invocation_close..]
-            .find("parts.kind == HandleType::Buffer")
-            .map(|offset| invocation_close + offset)
-            .expect("formal dispatcher must route ordinary typed Buffer close");
-        let ordinary_clock = source[buffer_close..]
-            .find("request.control.operation() == shared::kernel_abi::CLOCK_OPERATION_NOW")
-            .map(|offset| buffer_close + offset)
-            .expect("typed Buffer close must precede ordinary clock route");
-        let close_route_start = source[..buffer_close]
-            .rfind("Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))")
-            .expect("typed Buffer close must remain an explicit CapInvoke arm");
-        let close_route = &source[close_route_start..ordinary_clock];
-        let close_rebind = close_route
-            .find("rebind_formal_current_driver_root")
-            .expect("typed Buffer close must rebind exact current root");
-        let close_dispatch = close_route
-            .find("dispatch_formal_buffer_close")
-            .expect("typed Buffer close must reuse the generic close helper");
-        assert!(close_rebind < close_dispatch);
-        assert!(!close_route.contains("crate::proc::"));
-
-        let device_route_start = source[ordinary_clock..]
-            .find("parts.kind == HandleType::Device")
-            .map(|offset| ordinary_clock + offset)
-            .expect("formal dispatcher must route ordinary Device requests explicitly");
-        let pm_clock = source[device_route_start..]
-            .find("request.target == shared::system_boot::pm_boot_clock_handle()")
-            .map(|offset| device_route_start + offset)
-            .expect("ordinary Device route must remain before PM clock");
-        let device_arm_start = source[..device_route_start]
-            .rfind("Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))")
-            .expect("ordinary Device route must remain an explicit CapInvoke arm");
-        let device_route = &source[device_arm_start..pm_clock];
-        assert!(device_route.contains("dispatch_formal_driver_device_request("));
-        assert!(!device_route.contains("dispatch_cap_invoke("));
-        assert!(!device_route.contains("crate::proc::"));
+        for (leaf, needle) in [
+            (
+                "formal_handle_ordinary_snapshot_control_buffer",
+                "#[inline(never)]\nunsafe fn formal_handle_ordinary_snapshot_control_buffer(",
+            ),
+            (
+                "formal_handle_ordinary_mm_invoke_start",
+                "#[inline(never)]\nunsafe fn formal_handle_ordinary_mm_invoke_start(",
+            ),
+            (
+                "formal_handle_ordinary_invocation_take_result",
+                "#[inline(never)]\nunsafe fn formal_handle_ordinary_invocation_take_result(",
+            ),
+            (
+                "formal_handle_ordinary_invocation_close",
+                "#[inline(never)]\nunsafe fn formal_handle_ordinary_invocation_close(",
+            ),
+            (
+                "formal_handle_ordinary_buffer_close",
+                "#[inline(never)]\nunsafe fn formal_handle_ordinary_buffer_close(",
+            ),
+            (
+                "formal_handle_ordinary_clock_now",
+                "#[inline(never)]\nunsafe fn formal_handle_ordinary_clock_now(",
+            ),
+            (
+                "formal_handle_ordinary_describe_boot_context",
+                "#[inline(never)]\nunsafe fn formal_handle_ordinary_describe_boot_context(",
+            ),
+            (
+                "formal_handle_ordinary_device_request",
+                "#[inline(never)]\nunsafe fn formal_handle_ordinary_device_request(",
+            ),
+        ] {
+            let start = source
+                .find(needle)
+                .unwrap_or_else(|| panic!("{leaf} must be an inline(never) split leaf"));
+            let signature_end = source[start..]
+                .find('{')
+                .map(|offset| start + offset + 1)
+                .unwrap_or_else(|| panic!("{leaf} must retain a function body"));
+            let signature = &source[start..signature_end];
+            assert!(
+                signature.contains(") -> ! {"),
+                "{leaf} must remain a divergent leaf helper"
+            );
+        }
     }
 
     #[test]
