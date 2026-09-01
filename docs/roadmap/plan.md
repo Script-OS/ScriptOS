@@ -997,6 +997,25 @@ macOS awk 对超长 Rust v0 符号会漏边，artifact walker 会把该叶显示
 把它加入 ROOT 名单，不能把 walker 漏边写成 StartCommit 已闭合。B3d 外部签名 raw/QEMU
 与 B3e ordinary-failure 恢复均不是本切片。
 
+**Progress（2026-09-01，S1 call-depth walker 首条 CALL）**：artifact walker 把
+`formal_handle_pm_post_mm_start_commit` 显示成 224 的原因不是 llvm-objdump 截断（`--wide`
+对本 LLVM 无效，反汇编最长行约 770 且带闭合 `>`），也不是 BSD awk 记录长度（macOS
+awk 20200816 可吃 200KiB 字段）。真正的洞是 `formal-call-depth.awk` 用
+`caller SUBSEP ncall[caller]` 做边键：未初始化的 `ncall[caller]` 在字符串拼接里是 `""`
+而不是 `"0"`，于是**每条函数的第一条 jal** 存进 `caller SUBSEP ""`，DFS 按 `i=0,1,…`
+去取 `SUBSEP 0` 时永远拿不到。StartCommit 的第一条边是长 v0
+`dispatch_formal_post_mm_start_commit`，第二条是 `return_formal_reply`（96），叶 frame
+128，所以看起来像 224。图记录改为 TAB 分隔；`ncall[caller]+0` 后第一条边可检索。
+当前 ELF 诚实 DFS：StartCommit **53216**（最热链 dispatch →
+`start_production_post_mm_root` → `start_post_mm_root` → `finish_post_mm_start` →
+`commit_boot_start_with` → … → `publish_terminal_readiness`），仍高于 24,576，**没有**
+加入 ROOT。MM Reply 由漏边时的 21,680 变为 **22,128**，仍 OK。Wait 八叶、TakeResult/
+Close/Receive、Ready 四叶、Yield、ordinary terminal 仍 OK。ordinary capability **28368**
+与 MM Start **28272** 现在 FAIL：它们的第一条 jal 就是 preflight，abort 尾部叠着
+`destroy_source` 13,200-byte frame；先前“OK”只是漏了这条边。本切片不拆这两叶、不提高
+LIMIT、不把 StartCommit 写成已闭合。回归：`formal-call-depth-long-v0.in` 要求长 v0
+caller 的第一条热边计入 50100，而不是只剩 196 的冷边。B3d/B3e 仍未完成。
+
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
 `Empty -> Writing -> Armed` scratch；汇编在第一次D90 mutation以前切到既有kernel idle stack，Rust
