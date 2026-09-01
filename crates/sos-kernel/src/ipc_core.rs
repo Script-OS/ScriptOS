@@ -1235,19 +1235,20 @@ impl<
             }
         }
 
-        let caller = self.prepare_caller_invocation_live::<_, _, _, _, _, false>(
-            caller_table,
-            provider_table,
-            external_objects,
-            policy,
-            identities,
-            &request,
-            now,
-            ENDPOINT_INVOKE,
-            InvokeMode::Start,
-            true,
-            created,
-        )?;
+        let caller = self
+            .prepare_caller_invocation_live::<_, _, _, CALLER_HANDLES, PROVIDER_HANDLES, false>(
+                caller_table,
+                provider_table,
+                external_objects,
+                policy,
+                identities,
+                &request,
+                now,
+                ENDPOINT_INVOKE,
+                InvokeMode::Start,
+                true,
+                created,
+            )?;
         if caller.bulk_terminal_disposition() != BulkTerminalDisposition::NoBulk {
             *created = Some(CreatedCallerAbort::from_prepared(&caller));
             return Err(KernelStatus::UnsupportedOperation);
@@ -2203,19 +2204,20 @@ impl<
         expects_reply: bool,
     ) -> Result<PreparedCallerInvocation, KernelStatus> {
         let mut created = None;
-        match self.prepare_caller_invocation_live::<_, _, _, _, _, true>(
-            caller_table,
-            provider_table,
-            external_objects,
-            policy,
-            identities,
-            request,
-            now,
-            required_right,
-            mode,
-            expects_reply,
-            &mut created,
-        ) {
+        match self
+            .prepare_caller_invocation_live::<_, _, _, CALLER_HANDLES, PROVIDER_HANDLES, true>(
+                caller_table,
+                provider_table,
+                external_objects,
+                policy,
+                identities,
+                request,
+                now,
+                required_right,
+                mode,
+                expects_reply,
+                &mut created,
+            ) {
             Ok(prepared) => Ok(prepared),
             Err(status) => {
                 if let Some(token) = created {
@@ -6358,7 +6360,9 @@ mod tests {
         assert!(!coordinator.contains("abort_unpublished_create("));
         assert!(!coordinator.contains("destroy_source("));
         let live = &source[live_start..abort_start];
-        assert!(live.contains("prepare_caller_invocation_live::<_, _, _, _, _, false>("));
+        assert!(live.contains(
+            "prepare_caller_invocation_live::<_, _, _, CALLER_HANDLES, PROVIDER_HANDLES, false>("
+        ));
         assert!(!live.contains("abort_created_caller_invocation("));
         assert!(!live.contains("abort_unpublished_create("));
         assert!(!live.contains("destroy_source("));
