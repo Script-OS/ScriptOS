@@ -32,8 +32,8 @@ use crate::invocation::{
     InvocationAuthority, InvocationBinding, InvocationBudgetSet, InvocationChargeDomain,
     InvocationGrantDigest, InvocationPolicyAuthorization, InvocationPolicyDecision,
     InvocationRequest, InvocationResult, PolicySetDigest, PreparedInvocationDelivery,
-    PreparedInvocationTerminal, PreparedInvocationTerminalReadiness, INVOCATION_CANCEL,
-    INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL, INVOCATION_WAIT,
+    PreparedInvocationTerminal, PreparedInvocationTerminalReadiness, ReplyAuthority,
+    INVOCATION_CANCEL, INVOCATION_TAKE_RESULT, INVOCATION_TERMINAL, INVOCATION_WAIT,
 };
 use crate::lifecycle::CallerIdentityAccess;
 use crate::reply::{ReplyArena, REPLY_DELEGATE, REPLY_USE};
@@ -3061,9 +3061,12 @@ impl<
             .iter_mut()
             .filter_map(Option::as_mut)
         {
-            let tail_wakes = InvocationAuthority::new(self.invocations, self.waits)
+            let destroy_slot = InvocationAuthority::new(self.invocations, self.waits)
                 .commit_terminal_state_after_joint_readiness_in_place(terminal);
-            assert!(tail_wakes.as_slice().is_empty());
+            if let Some(slot) = destroy_slot {
+                InvocationAuthority::new(self.invocations, self.waits)
+                    .destroy_zero_ref_expect_empty(slot);
+            }
         }
 
         let delivered = prepared.delivery.is_some();
@@ -3520,7 +3523,10 @@ impl<
         }
     }
 
-    pub(crate) unsafe fn prepare_reply_attempt_into<
+    /// Descriptor parse plus invisible result reservation. Keep this off the
+    /// terminal-preflight frame: retain rollback may `release` → `destroy_source`.
+    #[inline(never)]
+    fn prepare_reply_stage_result_attachments<
         O: ObjectAccess,
         const PROVIDER_HANDLES: usize,
         const CALLER_HANDLES: usize,
@@ -3531,25 +3537,8 @@ impl<
         external_objects: &mut O,
         reply_handle: RawHandle,
         reply_request: ReplyRequest,
-        output: *mut PreparedReplyAttempt<THREADS>,
-    ) -> Result<(), KernelStatus> {
-        validate_process(reply_request.provider)?;
-        let capability = *provider_table.resolve(reply_handle, HandleType::Reply, REPLY_USE)?;
-        let reply_revocation = self.replies.current_revocation(capability.object)?;
-        capability
-            .grant
-            .permits(REPLY_USE, reply_request.now, 1, reply_revocation)
-            .map_err(map_grant_use_error)?;
-        let (invocation, binding) = self
-            .replies
-            .binding_for_use(capability.object, reply_request.provider)?;
-        EndpointAuthority::new(self.endpoints, self.waits).validate_reply_authority(
-            binding.authority.endpoint,
-            reply_request.provider,
-            binding.authority.endpoint_epoch,
-        )?;
-        let request = InvocationAuthority::new(self.invocations, self.waits).request(invocation)?;
-
+        invocation: ObjectRef,
+    ) -> Result<usize, KernelStatus> {
         let parsed = if reply_request.descriptor == RawHandle::INVALID {
             if reply_request.attachment_count != 0 {
                 return Err(KernelStatus::InvalidDescriptor);
@@ -3591,53 +3580,83 @@ impl<
             result_attachments,
             external_objects,
         )?;
-        if !result_attachments.is_empty() {
-            let mut objects = IpcObjectRouter {
-                endpoints: self.endpoints,
-                invocations: self.invocations,
-                replies: self.replies,
-                waits: self.waits,
-                external: external_objects,
-            };
-            prepare_result_attachments(
-                provider_table,
-                caller_table,
-                result_attachments,
-                invocation,
-                &mut objects,
-                reply_request.now,
-            )?;
+        if result_attachments.is_empty() {
+            return Ok(0);
         }
+        let mut objects = IpcObjectRouter {
+            endpoints: self.endpoints,
+            invocations: self.invocations,
+            replies: self.replies,
+            waits: self.waits,
+            external: external_objects,
+        };
+        prepare_result_attachments(
+            provider_table,
+            caller_table,
+            result_attachments,
+            invocation,
+            &mut objects,
+            reply_request.now,
+        )?;
+        Ok(result_attachments.len())
+    }
 
+    /// Unpublished result teardown. Sibling of live terminal preflight so
+    /// `release` → `destroy_source` is not nested under that frame.
+    #[inline(never)]
+    fn abort_reply_unpublished_result_attachments<
+        O: ObjectAccess,
+        const PROVIDER_HANDLES: usize,
+        const CALLER_HANDLES: usize,
+    >(
+        &mut self,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        external_objects: &mut O,
+        invocation: ObjectRef,
+    ) {
+        let mut objects = IpcObjectRouter {
+            endpoints: self.endpoints,
+            invocations: self.invocations,
+            replies: self.replies,
+            waits: self.waits,
+            external: external_objects,
+        };
+        abort_result_attachments(provider_table, caller_table, invocation, &mut objects)
+            .expect("failed Reply prepare must restore unpublished result staging");
+    }
+
+    /// Terminal/readiness/publish preflight only. Does not abort result staging.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn prepare_reply_terminal_into<
+        const PROVIDER_HANDLES: usize,
+        const CALLER_HANDLES: usize,
+    >(
+        &mut self,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        reply_handle: RawHandle,
+        capability: Capability,
+        reply_revocation: RevocationStamp,
+        invocation: ObjectRef,
+        authority: ReplyAuthority,
+        reply_request: ReplyRequest,
+        request_attachment_count: u8,
+        staged: usize,
+        output: *mut PreparedReplyAttempt<THREADS>,
+    ) -> Result<usize, KernelStatus> {
         let terminal = match InvocationAuthority::new(self.invocations, self.waits).prepare_reply(
             invocation,
-            binding.authority,
+            authority,
             reply_request.now,
             reply_request.provider_status,
             reply_request.inline,
-            result_attachments.len() as u8,
+            staged as u8,
         ) {
             Ok(terminal) => Some(terminal),
             Err(KernelStatus::AlreadyCompleted) => None,
-            Err(error) => {
-                if !result_attachments.is_empty() {
-                    let mut objects = IpcObjectRouter {
-                        endpoints: self.endpoints,
-                        invocations: self.invocations,
-                        replies: self.replies,
-                        waits: self.waits,
-                        external: external_objects,
-                    };
-                    abort_result_attachments(
-                        provider_table,
-                        caller_table,
-                        invocation,
-                        &mut objects,
-                    )
-                    .expect("failed Reply terminal preflight must restore result staging");
-                }
-                return Err(error);
-            }
+            Err(error) => return Err(error),
         };
         let invocation_status = terminal
             .as_ref()
@@ -3645,92 +3664,22 @@ impl<
                 prepared.result().transport
             });
         let terminal_readiness = match terminal.as_ref() {
-            Some(terminal) => match InvocationAuthority::new(self.invocations, self.waits)
-                .preflight_terminal_readiness(terminal)
-            {
-                Ok(readiness) => Some(readiness),
-                Err(error) => {
-                    if !result_attachments.is_empty() {
-                        let mut objects = IpcObjectRouter {
-                            endpoints: self.endpoints,
-                            invocations: self.invocations,
-                            replies: self.replies,
-                            waits: self.waits,
-                            external: external_objects,
-                        };
-                        abort_result_attachments(
-                            provider_table,
-                            caller_table,
-                            invocation,
-                            &mut objects,
-                        )
-                        .expect("failed Reply readiness preflight must restore result staging");
-                    }
-                    return Err(error);
-                }
-            },
+            Some(terminal) => Some(
+                InvocationAuthority::new(self.invocations, self.waits)
+                    .preflight_terminal_readiness(terminal)?,
+            ),
             None => None,
         };
-        let result_publish_count = if invocation_status == KernelStatus::Success
-            && !result_attachments.is_empty()
-        {
-            match preflight_publish_result_attachments(provider_table, caller_table, invocation) {
-                Ok(count) => count,
-                Err(error) => {
-                    let mut objects = IpcObjectRouter {
-                        endpoints: self.endpoints,
-                        invocations: self.invocations,
-                        replies: self.replies,
-                        waits: self.waits,
-                        external: external_objects,
-                    };
-                    abort_result_attachments(
-                        provider_table,
-                        caller_table,
-                        invocation,
-                        &mut objects,
-                    )
-                    .expect("result publication preflight failure must restore staging");
-                    return Err(error);
-                }
-            }
+        let result_publish_count = if invocation_status == KernelStatus::Success && staged != 0 {
+            preflight_publish_result_attachments(provider_table, caller_table, invocation)?
         } else {
-            if !result_attachments.is_empty() {
-                let mut objects = IpcObjectRouter {
-                    endpoints: self.endpoints,
-                    invocations: self.invocations,
-                    replies: self.replies,
-                    waits: self.waits,
-                    external: external_objects,
-                };
-                abort_result_attachments(provider_table, caller_table, invocation, &mut objects)
-                    .expect("non-success Reply must restore unpublished result staging");
-            }
             0
         };
-        let request_release = if terminal.is_some() && request.attachment_count != 0 {
-            match preflight_release_request_attachments(provider_table, invocation) {
-                Ok(release) => Some(release),
-                Err(error) => {
-                    if result_publish_count != 0 {
-                        let mut objects = IpcObjectRouter {
-                            endpoints: self.endpoints,
-                            invocations: self.invocations,
-                            replies: self.replies,
-                            waits: self.waits,
-                            external: external_objects,
-                        };
-                        abort_result_attachments(
-                            provider_table,
-                            caller_table,
-                            invocation,
-                            &mut objects,
-                        )
-                        .expect("request cleanup preflight failure must restore result staging");
-                    }
-                    return Err(error);
-                }
-            }
+        let request_release = if terminal.is_some() && request_attachment_count != 0 {
+            Some(preflight_release_request_attachments(
+                provider_table,
+                invocation,
+            )?)
         } else {
             None
         };
@@ -3750,7 +3699,85 @@ impl<
         core::ptr::addr_of_mut!((*output).request_release).write(request_release);
         core::ptr::addr_of_mut!((*output).result_publish_count).write(result_publish_count);
         core::ptr::addr_of_mut!((*output).preterminal_committed).write(false);
-        Ok(())
+        Ok(result_publish_count)
+    }
+
+    pub(crate) unsafe fn prepare_reply_attempt_into<
+        O: ObjectAccess,
+        const PROVIDER_HANDLES: usize,
+        const CALLER_HANDLES: usize,
+    >(
+        &mut self,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        external_objects: &mut O,
+        reply_handle: RawHandle,
+        reply_request: ReplyRequest,
+        output: *mut PreparedReplyAttempt<THREADS>,
+    ) -> Result<(), KernelStatus> {
+        validate_process(reply_request.provider)?;
+        let capability = *provider_table.resolve(reply_handle, HandleType::Reply, REPLY_USE)?;
+        let reply_revocation = self.replies.current_revocation(capability.object)?;
+        capability
+            .grant
+            .permits(REPLY_USE, reply_request.now, 1, reply_revocation)
+            .map_err(map_grant_use_error)?;
+        let (invocation, binding) = self
+            .replies
+            .binding_for_use(capability.object, reply_request.provider)?;
+        EndpointAuthority::new(self.endpoints, self.waits).validate_reply_authority(
+            binding.authority.endpoint,
+            reply_request.provider,
+            binding.authority.endpoint_epoch,
+        )?;
+        let request_attachment_count = InvocationAuthority::new(self.invocations, self.waits)
+            .request(invocation)?
+            .attachment_count;
+
+        let staged = self.prepare_reply_stage_result_attachments(
+            provider_table,
+            caller_table,
+            external_objects,
+            reply_handle,
+            reply_request,
+            invocation,
+        )?;
+        match self.prepare_reply_terminal_into(
+            provider_table,
+            caller_table,
+            reply_handle,
+            capability,
+            reply_revocation,
+            invocation,
+            binding.authority,
+            reply_request,
+            request_attachment_count,
+            staged,
+            output,
+        ) {
+            Ok(result_publish_count) => {
+                if staged != 0 && result_publish_count == 0 {
+                    self.abort_reply_unpublished_result_attachments(
+                        provider_table,
+                        caller_table,
+                        external_objects,
+                        invocation,
+                    );
+                }
+                Ok(())
+            }
+            Err(error) => {
+                if staged != 0 {
+                    self.abort_reply_unpublished_result_attachments(
+                        provider_table,
+                        caller_table,
+                        external_objects,
+                        invocation,
+                    );
+                }
+                Err(error)
+            }
+        }
     }
 
     pub(crate) fn revalidate_reply_attempt<
@@ -3976,8 +4003,13 @@ impl<
         let result_published = prepared.result_publish_count != 0;
         let wakes = match (prepared.terminal.take(), prepared.terminal_readiness.take()) {
             (Some(terminal), Some(readiness)) => {
-                InvocationAuthority::new(self.invocations, self.waits)
-                    .commit_terminal_with_readiness(terminal, readiness)
+                let (wakes, destroy_slot) = InvocationAuthority::new(self.invocations, self.waits)
+                    .commit_terminal_with_readiness_keep_source(terminal, readiness);
+                if let Some(slot) = destroy_slot {
+                    InvocationAuthority::new(self.invocations, self.waits)
+                        .destroy_zero_ref_expect_empty(slot);
+                }
+                wakes
             }
             (None, None) => WakeBatch::new(),
             _ => unreachable!("Reply terminal and readiness proofs must be paired"),

@@ -829,6 +829,7 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         formal_handle_ordinary_device_request \
         formal_handle_ordinary_buffer_close \
         formal_handle_mm_capability_receive \
+        formal_handle_mm_capability_reply \
         formal_handle_ordinary_boot_root_ready \
         formal_handle_pm_boot_root_ready \
         formal_handle_mm_first_boot_root_ready \

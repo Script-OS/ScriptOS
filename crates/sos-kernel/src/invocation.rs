@@ -2021,6 +2021,22 @@ impl<
         prepared: PreparedInvocationTerminal,
         readiness: PreparedInvocationTerminalReadiness<THREADS>,
     ) -> WakeBatch<THREADS> {
+        let (wakes, destroy_slot) =
+            self.commit_terminal_with_readiness_keep_source(prepared, readiness);
+        if let Some(slot) = destroy_slot {
+            self.destroy_zero_ref_expect_empty(slot);
+        }
+        wakes
+    }
+
+    /// Joint readiness plus Invocation/audit/accounting. Zero-ref source teardown is returned
+    /// so `destroy_source` can run as a sibling of the live Reply/Receive commit frame.
+    #[inline(never)]
+    pub(crate) fn commit_terminal_with_readiness_keep_source(
+        &mut self,
+        prepared: PreparedInvocationTerminal,
+        readiness: PreparedInvocationTerminalReadiness<THREADS>,
+    ) -> (WakeBatch<THREADS>, Option<usize>) {
         self.assert_terminal_snapshot_before_joint(&prepared);
         assert_eq!(readiness.invocation, prepared.object);
         assert_eq!(readiness.wait_source, prepared.wait_source);
@@ -2031,9 +2047,8 @@ impl<
             .waits
             .commit_publish_readiness_batch(readiness.readiness);
         assert_eq!(wakes, expected_wakes);
-        let tail_wakes = self.commit_terminal_state_after_joint_readiness(prepared);
-        assert!(tail_wakes.as_slice().is_empty());
-        wakes
+        let destroy_slot = self.commit_terminal_state_after_joint_readiness(prepared);
+        (wakes, destroy_slot)
     }
 
     /// Commit only the Invocation/audit/accounting half of a terminal transition. The exact
@@ -2042,17 +2057,18 @@ impl<
     pub(crate) fn commit_terminal_state_after_joint_readiness(
         &mut self,
         prepared: PreparedInvocationTerminal,
-    ) -> WakeBatch<THREADS> {
+    ) -> Option<usize> {
         let mut prepared = prepared;
         self.commit_terminal_state_after_joint_readiness_in_place(&mut prepared)
     }
 
     /// In-place terminal tail for an outer bounded transaction.  The terminal proof stays in its
     /// caller-owned slot, avoiding a by-value aggregate move on the formal Receive stack.
+    /// Returns the arena slot whose wait source must be destroyed after this frame returns.
     pub(crate) fn commit_terminal_state_after_joint_readiness_in_place(
         &mut self,
         prepared: &mut PreparedInvocationTerminal,
-    ) -> WakeBatch<THREADS> {
+    ) -> Option<usize> {
         let expected_sequence = prepared
             .source_sequence
             .checked_add(1)
@@ -2110,15 +2126,21 @@ impl<
             });
         self.commit_charge_release(live);
         self.commit_parent_release(live);
-
-        let mut wakes = WakeBatch::new();
         if terminal.references == 0 {
-            wakes.extend(
-                self.destroy_zero_ref(slot)
-                    .expect("terminal preflight fixed zero-reference source destruction"),
-            );
+            Some(slot)
+        } else {
+            None
         }
-        wakes
+    }
+
+    /// Zero-ref Invocation teardown. Sibling of live terminal/Reply commit so
+    /// `WaitCore::destroy_source` is not nested under those frames.
+    #[inline(never)]
+    pub(crate) fn destroy_zero_ref_expect_empty(&mut self, slot: usize) {
+        let wakes = self
+            .destroy_zero_ref(slot)
+            .expect("terminal preflight fixed zero-reference source destruction");
+        assert!(wakes.as_slice().is_empty());
     }
 
     fn assert_terminal_object_snapshot(&self, prepared: &PreparedInvocationTerminal) {
