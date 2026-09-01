@@ -580,11 +580,13 @@ bytes。单token或源码`size_of`门不能代签真实调用栈。
 
 因此formal MM Receive使用独立的kernel-private `FormalMmReceiveScratch`，由同一
 `FormalRuntimeStorage`持有，但不复用ordinary terminal scratch。它只有
-`Empty -> Preparing -> Prepared -> Committing -> Empty`：IPC preflight必须以`*_into`直接写入scratch中
+`Empty -> Writing -> Empty`：IPC preflight必须以`*_into`直接写入scratch中
 唯一`PreparedFormalActiveMmReceive`，future-wake proof与机械commit staging也原位保存；revalidate逐字段
 复查原token的Endpoint/FIFO/Invocation/reply/attachment/readiness snapshot，禁止再次prepare一份完整token。
 任何precommit `KernelStatus`先调用同一IPC authority的in-place abort、清回`Empty`，再向当前MM返回结构化
-错误；`Committing`以后只允许不可失败IPC/future-wake提交，完成并清槽以后才写trap reply。受控uaccess
+错误；首个IPC mutation以后只允许不可失败IPC/future-wake提交，完成copyout最终发布并清槽以后才交接trap
+reply。`Writing`只表示该single-vHart trap独占槽位，字段是否已经初始化由同一条结构化控制流证明，不增加
+可跨trap观察的prepared/committing phase。受控uaccess
 permit仍保留在当前窄调用栈并维持真实lifetime，不能被转成scratch中的伪`'static` authority。
 
 这个operation scratch只是single-vHart、单次trap内的aggregate驻址，不是第二份IPC authority、长期journal、
@@ -594,6 +596,21 @@ permit仍保留在当前窄调用栈并维持真实lifetime，不能被转成scr
 最终ELF必须分别核算scratch驻址后的source-stack call depth和scratch BSS尺寸。全局arena的64-unit容量不构成
 分配65-event token的许可；未来机器若需要更大queue，必须先给出重新核算过的stack/scratch profile并绑定
 generation admission，不能运行时截断prefix或把部分清扫暴露为成功/`WouldBlock`。
+
+ordinary SYSTEM root向MM Endpoint执行direct Start时使用第三块独立的
+`FormalMmStartScratch`，同样只允许`Empty -> Writing -> Empty`，不得与Receive或terminal scratch合并。
+它只保存exact `PreparedFormalOrdinaryMmInvokeStart`、future-wake proof以及既有`InvokeStartResult`的原位输出；
+这些值不是新authority、journal、恢复记录或用户可见对象，也不为省略未使用的`CallId`另造compact结果类型。
+Start preflight取得的unpublished Invocation、audit slot、WaitSource与queue reference在commit前都不可见；任一
+后续可恢复失败必须由同一IPC authority原位abort该Invocation，随后清空scratch再返回错误。
+
+Start的最后可恢复门必须复核current execution、caller/provider HandleTable snapshot、Endpoint handle与
+revocation、published route、canonical request/context、reply binding、audit reservation和future-wake preview；
+这组检查返回`KernelStatus`，不能留到commit中的断言来代替。其后first mutation固定为Endpoint readiness/FIFO
+publication，接着发布Invocation audit状态并签发caller Invocation handle；从这里开始不得再有普通错误出口。
+成功尾段先把Invocation handle结果写入当前Thread的trap frame，再按预演原位发布future wakes，最后复核current
+execution、硬件trap事实和HandleTable投影，清回`Empty`后才允许restore。这样被唤醒的其他Thread不可能先于
+当前调用的ABI结果落入frame而观察到Start成功，同时scratch也不会跨越trap返回。
 
 `WakeBatch`不是IPC提交后的尽力通知。formal scheduler接入ordinary SYSTEM root时，凡是可能令
 WaitCore终结Waiting项的IPC动作，都必须在首个不可逆effect以前取得短生命、不可伪造的future-readiness
