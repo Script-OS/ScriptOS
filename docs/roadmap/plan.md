@@ -779,6 +779,26 @@ S1f-A2出口：当前完整published-health仍由target resume preflight在`Wait
 activation观察到的generation做selected target局部root/lifecycle/AS重绑定。观察值不是authority，不能跨WFI
 缓存；Active与Unhealthy都必须保留，不能通过删掉Unhealthy cleanup恢复路径来降栈。
 
+**Progress（2026-09-01，S1f-A2-2 resumable-idle健康线性化）**：每次resumable-idle arm与timer/
+external trap现在都在`formal_boot_now`、`WaitCore::expire_due`、Device publication preflight/commit和任何
+scheduler/AS mutation以前完成一次完整published-health校验；同一interrupt-disabled、single-owner activation
+只携带观察到的`BootGenerationId`标量，spurious timer、external WouldBlock或重新进入WFI都会丢弃该观察值并在
+下一次entry重新校验。wakeup选定target以后只重验generation/policy/phase与exact root/lifecycle/AS身份，不再把
+全局拓扑扫描嵌套进prepared wake域；局部重绑定覆盖Process/Thread/AddressSpace、execution context/issuer、
+launch operation、final layout seal、lifecycle epoch、ABI revision、start-commit sequence及尚未终结事实，
+`initial_grant_digest`仍只是审计事实，不伪装成可与resident receipt比较的authority。Active、Unhealthy以及
+canonical pre-Ready started root均保留，观察标量不得缓存、序列化或跨WFI使用。
+
+exact RV64 release测得health coordinator/header/root/PM/MM-exact/MM-handoff叶分别为64/96/2,368/1,392/
+864/1,600 bytes；`formal_resumable_idle_arm_rust`、`formal_resume_wait`和timer trap外层frame分别为1,232、
+9,664和832 bytes。去掉恢复域中的重复全局扫描后，arm→expiry resume最大已知直接链为10,896 bytes，timer
+trap→resume为10,496 bytes；external事务叶为14,384 + 10,144 = 24,528 bytes，仍低于24KiB prepared-token
+ceiling 48 bytes，连同832-byte trap外层的物理链为25,360 bytes，低于32KiB idle stack并保留7,408 bytes。
+external WouldBlock经`formal_resumable_idle_entry`重新设置`sp`，属于新的stack domain，禁止把旧frame与新arm
+相加。host kernel为811/811；formal host/cross/ELF/debt门通过，全脚本仍只在缺失外部
+`SCRIPTOS_C3_BOOT_SIGNING_KEY=PKCS8.der`处停止。S1f-A2由此闭合，但48-byte事务叶余量必须由后续自动
+call-depth门锁住，任何新prepared aggregate都不得进入该leaf。
+
 S1f-B随后闭合与栈优化无关的安全边界：现有PM/MM prepared wait必须保存并在首个WaitCore mutation以前重验
 原current Process/Thread/frame/stack/satp、硬件trap、HandleTable snapshot、resolved capability/object/revocation、
 exact WaitSource及active generation/root provenance。production preflight采用direct-output、commit采用in-place，
