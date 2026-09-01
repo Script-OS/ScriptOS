@@ -1786,14 +1786,17 @@ impl ProductionBootGenerationState {
     /// intentionally Retired here, so this validates the live canonical table and the two
     /// remaining authority facts directly rather than attempting to reconstruct an initial
     /// snapshot whose vacant-slot generations may legitimately have advanced.
-    fn preflight_formal_c3_committed_mm_canonical_handles<const HANDLES: usize>(
+    pub(crate) fn preflight_formal_c3_committed_mm_canonical_handles<const HANDLES: usize>(
         &self,
         memory_control: &MemoryControlAuthority,
         current_start: StartFact,
         table: &HandleTable<HANDLES>,
     ) -> Result<(), KernelStatus> {
-        if !self.initialized || table.has_unpublished_staging() {
+        if !self.initialized {
             return Err(KernelStatus::WrongState);
+        }
+        if table.has_unpublished_staging() {
+            return Err(KernelStatus::OperationDenied);
         }
         let selectors = [
             (
@@ -1824,7 +1827,15 @@ impl ProductionBootGenerationState {
         ];
         let mut objects = [None; 5];
         for (index, (raw, kind, rights)) in selectors.into_iter().enumerate() {
-            let capability = table.resolve(raw, kind, Rights::from_bits(rights))?;
+            let capability = table
+                .resolve(raw, kind, Rights::from_bits(rights))
+                .map_err(|status| match status {
+                    KernelStatus::InvalidHandle
+                    | KernelStatus::StaleHandle
+                    | KernelStatus::WrongHandleType
+                    | KernelStatus::OperationDenied => KernelStatus::OperationDenied,
+                    status => status,
+                })?;
             if capability.grant.bounds.rights != Rights::from_bits(rights) {
                 return Err(KernelStatus::OperationDenied);
             }

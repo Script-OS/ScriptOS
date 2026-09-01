@@ -8374,8 +8374,7 @@ unsafe fn formal_handle_mm_replay_boot_root_ready(
             ready_contract_digest,
         )
     } {
-        Ok(wakes) if wakes.as_slice().is_empty() => formal_trap_failure(KernelStatus::Success),
-        Ok(_) => formal_runtime_stop(),
+        Ok(_) => formal_trap_failure(KernelStatus::Success),
         Err(status) => formal_trap_failure(status),
     };
     return_formal_reply(runtime, execution, trapped_frame, continuation, result)
@@ -9396,15 +9395,41 @@ mod tests {
         let observe = replay
             .find("observe_formal_committed_mm_boot_root_ready")
             .unwrap();
-        let empty = replay.find("wakes.as_slice().is_empty()").unwrap();
         let reply = replay.find("return_formal_reply").unwrap();
         assert!(handles < observe);
-        assert!(observe < empty);
-        assert!(empty < reply);
+        assert!(observe < reply);
+        assert!(!replay.contains("wakes.as_slice()"));
+        assert!(!replay.contains("WakeBatch::new"));
         assert!(!replay.contains("preflight_formal_mm_ready_target"));
         assert!(!replay.contains("preflight_formal_mm_ready_wait"));
         assert!(!replay.contains("dispatch_formal_mm_boot_root_ready"));
+        assert!(!replay.contains("validate_formal_c3_committed_mm_current"));
+        assert!(!replay.contains("dispatch_production_boot_root_ready"));
         assert!(!replay.contains("commit_formal_address_space_switch"));
+
+        let production = include_str!("production_runtime.rs");
+        let observe_start = production
+            .find("pub(crate) unsafe fn observe_formal_committed_mm_boot_root_ready(")
+            .unwrap();
+        let observe_end = production[observe_start..]
+            .find("pub(crate) unsafe fn take_formal_mm_ready_wait_result(")
+            .map(|offset| observe_start + offset)
+            .unwrap();
+        let observe = &production[observe_start..observe_end];
+        assert!(observe.contains("validate_formal_current_committed_mm_trap"));
+        assert!(observe.contains("preflight_formal_c3_committed_mm_canonical_handles"));
+        assert_eq!(observe.matches("observe_committed_mm_ready(").count(), 1);
+        for forbidden in [
+            "dispatch_production_boot_root_ready",
+            "validate_formal_c3_committed_mm_current",
+            "resident",
+            "waits",
+            "materializer",
+            "scrub",
+            "gateway",
+        ] {
+            assert!(!observe.contains(forbidden), "{forbidden}");
+        }
     }
 
     #[test]

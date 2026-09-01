@@ -77,7 +77,6 @@ use crate::lifecycle::CurrentUserRangePermit;
 #[cfg(target_arch = "riscv64")]
 use crate::{
     boot_memory_handoff::BootMemoryHandoffPhase,
-    dispatch_production_boot_root_ready,
     endpoint::{ENDPOINT_RECEIVE, ENDPOINT_WAIT_RECEIVE},
     lifecycle::FORMAL_EXIT_OPERATION,
     memory_control::MemoryControlPhase,
@@ -7515,35 +7514,26 @@ where
         execution: &FormalFirstVuExecution,
         table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
         ready_contract_digest: [u8; 32],
-    ) -> Result<WakeBatch<PRODUCTION_THREAD_SLOTS>, KernelStatus> {
-        let start = unsafe { Self::validate_formal_current_committed_mm_trap(target) }?;
-        if start.process() != execution.process() || start.thread() != execution.thread() {
+    ) -> Result<BootGenerationHealth, KernelStatus> {
+        if ready_contract_digest == [0; 32] {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let current = unsafe { Self::validate_formal_current_committed_mm_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
             return Err(KernelStatus::StalePermit);
         }
-        let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
-        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
-        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
-        let resident = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
-        let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
-        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-        boot.validate_formal_c3_committed_mm_current(
-            ledger,
-            memory_control,
-            lifecycle.start_fact(start.process())?,
-            table,
-        )?;
-        dispatch_production_boot_root_ready(
-            boot,
-            ledger,
-            lifecycle,
-            resident,
-            memory_control,
-            waits,
-            lifecycle.start_fact(start.process())?,
-            table,
-            start.process(),
-            ready_contract_digest,
-        )
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let start = lifecycle.start_fact(current.process())?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let boot = unsafe { &*core::ptr::addr_of!((*target).boot) };
+        let memory_control = unsafe { &*core::ptr::addr_of!((*target).memory_control) };
+        boot.preflight_formal_c3_committed_mm_canonical_handles(memory_control, start, table)?;
+        boot.observe_committed_mm_ready(ledger, memory_control, start, table, ready_contract_digest)
     }
 
     #[cfg(target_arch = "riscv64")]
