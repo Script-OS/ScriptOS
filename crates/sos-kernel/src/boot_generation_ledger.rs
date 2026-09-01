@@ -1806,6 +1806,49 @@ impl BootGenerationLedger {
         self.started_root_runtime_facts_inner(start, generation, false)
     }
 
+    /// Effect-free full published-health admission for one interrupt-disabled idle activation.
+    /// The returned generation is an observed scalar, not an authority and not a value that may
+    /// be cached across WFI.  Active and Unhealthy both retain the complete topology check because
+    /// a terminal-only ordinary root may be the next canonical waiter selected for D90 progress.
+    pub(crate) fn preflight_published_health(&self) -> Result<BootGenerationId, KernelStatus> {
+        if !matches!(
+            self.phase,
+            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
+        ) {
+            return Err(KernelStatus::WrongState);
+        }
+        let generation = self.generation.ok_or(KernelStatus::WrongState)?;
+        if self.policy_generation != Some(generation) {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.validate_published_health_consistency()
+            .map_err(|_| KernelStatus::StalePermit)?;
+        Ok(generation)
+    }
+
+    /// Local started-root rebind after `preflight_published_health` completed in the same
+    /// interrupt-disabled, single-owner idle activation.  It deliberately does not repeat the
+    /// global topology scan: generation, policy and phase are rechecked before the existing exact
+    /// root/start/termination identity helper is used.
+    pub(crate) fn started_root_runtime_facts_after_health_preflight(
+        &self,
+        observed_generation: BootGenerationId,
+        start: StartFact,
+    ) -> Result<(BootRootBlueprint, BootRootMaterializationReceipt), KernelStatus> {
+        if !matches!(
+            self.phase,
+            BootGenerationPhase::Active | BootGenerationPhase::Unhealthy
+        ) {
+            return Err(KernelStatus::WrongState);
+        }
+        if self.generation != Some(observed_generation)
+            || self.policy_generation != Some(observed_generation)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        self.started_root_runtime_facts_inner(start, observed_generation, false)
+    }
+
     /// Resolve an exact started BootRoot for a terminal-only route. Unlike the ordinary runtime
     /// views this admits an already-Unhealthy generation, while retaining the same full identity
     /// and absent-termination checks in the shared helper below.
@@ -1898,8 +1941,14 @@ impl BootGenerationLedger {
             || root.role() != root_blueprint.role
             || root.process() != start.process
             || root.thread() != start.thread
+            || root.launch_operation() != start.launch
+            || root.final_layout_digest() != start.initial_layout_seal_digest
+            || root.prepared_lifecycle_epoch() != start.lifecycle_epoch
             || root.address_space() != start.address_space
             || root.expected_context() != start.context
+            || start.abi_revision != KERNEL_ABI_REVISION
+            || start.start_commit_sequence == 0
+            || self.start_sequences[root_index] != start.start_commit_sequence
             || start.context.process != start.process
             || start.context.subject
                 != (ExecutionSubject::BootRoot {
@@ -8380,6 +8429,97 @@ mod runtime_gate_tests {
         assert_eq!(
             ledger.active_started_root_runtime_facts(start),
             Err(KernelStatus::UnsupportedOperation)
+        );
+    }
+
+    #[test]
+    fn idle_health_preflight_and_local_rebind_admit_active_and_unhealthy() {
+        for phase in [BootGenerationPhase::Active, BootGenerationPhase::Unhealthy] {
+            let (mut ledger, _process, _source, _waits, _termination) =
+                root_termination_fixture(phase);
+            ledger.policy_generation = ledger.generation;
+            let start = fixture_started_root_fact(&ledger, 1);
+            let observed = ledger.preflight_published_health().unwrap();
+            let (blueprint, receipt) = ledger
+                .started_root_runtime_facts_after_health_preflight(observed, start)
+                .unwrap();
+            assert_eq!(blueprint.root_index, 1);
+            assert_eq!(receipt.process(), start.process);
+            assert_eq!(receipt.thread(), start.thread);
+        }
+    }
+
+    #[test]
+    fn idle_health_preflight_rejects_torn_topology() {
+        let (mut torn, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        torn.policy_generation = torn.generation;
+        torn.root_view_identities[1]
+            .as_mut()
+            .expect("fixture publishes every root identity")
+            .digest = [0; 32];
+        assert_eq!(
+            torn.preflight_published_health(),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn idle_health_local_rebind_rejects_identity_generation_phase_and_termination_drift() {
+        let (mut ledger, _process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        ledger.policy_generation = ledger.generation;
+        let observed = ledger.preflight_published_health().unwrap();
+        let canonical = fixture_started_root_fact(&ledger, 1);
+        let rejects = |start| {
+            assert_eq!(
+                ledger.started_root_runtime_facts_after_health_preflight(observed, start),
+                Err(KernelStatus::StalePermit)
+            );
+        };
+
+        let mut drifted = canonical;
+        drifted.thread = ObjectRef::new(HandleType::Thread, 99, 1).unwrap();
+        rejects(drifted);
+        let mut drifted = canonical;
+        drifted.launch = crate::lifecycle::LaunchOperationId::new(999).unwrap();
+        rejects(drifted);
+        let mut drifted = canonical;
+        drifted.initial_layout_seal_digest[0] ^= 1;
+        rejects(drifted);
+        let mut drifted = canonical;
+        drifted.abi_revision = KERNEL_ABI_REVISION.wrapping_add(1);
+        rejects(drifted);
+        let mut drifted = canonical;
+        drifted.start_commit_sequence = 0;
+        rejects(drifted);
+        let mut drifted = canonical;
+        drifted.start_commit_sequence += 1;
+        rejects(drifted);
+
+        assert_eq!(
+            ledger.started_root_runtime_facts_after_health_preflight(
+                BootGenerationId::new(observed.raw() + 1).unwrap(),
+                canonical,
+            ),
+            Err(KernelStatus::StalePermit)
+        );
+
+        ledger.phase = BootGenerationPhase::RootsMaterialized;
+        assert_eq!(
+            ledger.started_root_runtime_facts_after_health_preflight(observed, canonical),
+            Err(KernelStatus::WrongState)
+        );
+
+        let (mut ledger, _process, _source, _waits, termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        ledger.policy_generation = ledger.generation;
+        let observed = ledger.preflight_published_health().unwrap();
+        let canonical = fixture_started_root_fact(&ledger, 1);
+        ledger.root_termination_facts[1] = Some(termination);
+        assert_eq!(
+            ledger.started_root_runtime_facts_after_health_preflight(observed, canonical),
+            Err(KernelStatus::StalePermit)
         );
     }
 

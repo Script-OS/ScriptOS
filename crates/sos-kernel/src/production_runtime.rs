@@ -8177,14 +8177,26 @@ where
         lifecycle.preflight_address_space_switch(None, Some(space), virtual_hart)
     }
 
-    /// Resume the exact waiter selected by the formal publication gate.  This is deliberately
-    /// root-generic: the saved publication identity may be the pre-Ready MM or any Active root,
-    /// and the idle interrupt contributes no process/thread identity.  Ledger facts only prove
-    /// that the saved StartFact belongs to the current Active generation; they do not select a
-    /// waiter or substitute for the publication tuple.
+    /// Full published-health admission for one interrupt-disabled resumable-idle activation.
+    /// The returned generation is an observed scalar, never an authority or a value that may be
+    /// cached across WFI.
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn preflight_formal_resumable_wait_resume(
+    pub(crate) unsafe fn preflight_formal_resumable_idle_generation(
         target: *mut Self,
+    ) -> Result<BootGenerationId, KernelStatus> {
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        ledger.preflight_published_health()
+    }
+
+    /// Resume the exact waiter selected by the formal publication gate after the complete
+    /// published topology was checked in the same interrupt-disabled, single-owner idle
+    /// activation.  The saved publication identity may be the pre-Ready MM or any Active or
+    /// terminal-only Unhealthy root.  This local rebind deliberately does not rescan global
+    /// health; it rechecks the observed generation and exact lifecycle/root/AS identity only.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_resumable_wait_resume_after_idle_generation(
+        target: *mut Self,
+        observed_generation: BootGenerationId,
         process: ObjectRef,
         thread: ObjectRef,
         address_space_satp: usize,
@@ -8199,10 +8211,8 @@ where
             return Err(KernelStatus::StalePermit);
         }
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-        // The resumable idle edge is shared by the pre-Ready MM bootstrap waiter and a
-        // later Active-root waiter.  The publication tuple selects the waiter; ledger facts
-        // only classify which exact root lifecycle state owns it.
-        let receipt = Self::validate_formal_terminal_published_started_root(ledger, start)?;
+        let (_, receipt) =
+            ledger.started_root_runtime_facts_after_health_preflight(observed_generation, start)?;
         if receipt.process() != process
             || receipt.thread() != thread
             || receipt.address_space() != start.address_space

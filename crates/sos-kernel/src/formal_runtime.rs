@@ -4364,6 +4364,7 @@ fn formal_checked_sbi_time(expiry: u64) {
 unsafe fn formal_resume_wait(
     runtime: *mut FormalRuntime,
     publication: *mut FormalPublicationState,
+    observed_generation: crate::lifecycle::BootGenerationId,
     wakes: WakeBatch<PRODUCTION_THREAD_SLOTS>,
 ) -> ! {
     let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
@@ -4383,14 +4384,16 @@ unsafe fn formal_resume_wait(
         let prepared = (&*publication)
             .preflight_formal_resumable_resume_target(target, &wake_prepared)
             .unwrap_or_else(|_| formal_runtime_stop());
-        let address_space = FormalRuntime::preflight_formal_resumable_wait_resume(
-            runtime,
-            prepared.target.process,
-            prepared.target.thread,
-            prepared.target.address_space_satp,
-            prepared.target.virtual_hart,
-        )
-        .unwrap_or_else(|_| formal_runtime_stop());
+        let address_space =
+            FormalRuntime::preflight_formal_resumable_wait_resume_after_idle_generation(
+                runtime,
+                observed_generation,
+                prepared.target.process,
+                prepared.target.thread,
+                prepared.target.address_space_satp,
+                prepared.target.virtual_hart,
+            )
+            .unwrap_or_else(|_| formal_runtime_stop());
         (&mut *publication).commit_formal_wake_batch(waits, wake_prepared);
         FormalRuntime::commit_formal_address_space_switch(runtime, address_space, |target_satp| {
             let target_satp = target_satp.unwrap_or_else(|| formal_runtime_stop());
@@ -4496,6 +4499,7 @@ unsafe fn formal_handle_active_external_interrupt(
 unsafe fn formal_handle_idle_external_interrupt(
     runtime: *mut FormalRuntime,
     publication: *mut FormalPublicationState,
+    observed_generation: crate::lifecycle::BootGenerationId,
 ) -> ! {
     let (prepared, future) = unsafe { preflight_formal_external_interrupt(runtime, publication) };
     let target =
@@ -4506,8 +4510,9 @@ unsafe fn formal_handle_idle_external_interrupt(
                 .preflight_formal_resumable_resume_target_after_future_wake(target, &future)
                 .unwrap_or_else(|_| formal_runtime_stop());
             let address_space = unsafe {
-                FormalRuntime::preflight_formal_resumable_wait_resume(
+                FormalRuntime::preflight_formal_resumable_wait_resume_after_idle_generation(
                     runtime,
+                    observed_generation,
                     resume.target.process,
                     resume.target.thread,
                     resume.target.address_space_satp,
@@ -4604,8 +4609,11 @@ pub extern "C" fn formal_resumable_idle_trap_rust() -> ! {
     {
         formal_runtime_stop();
     }
+    let observed_generation =
+        unsafe { FormalRuntime::preflight_formal_resumable_idle_generation(runtime) }
+            .unwrap_or_else(|_| formal_runtime_stop());
     if cause == (interrupt_bit | 9) {
-        unsafe { formal_handle_idle_external_interrupt(runtime, publication) }
+        unsafe { formal_handle_idle_external_interrupt(runtime, publication, observed_generation) }
     }
     let now = unsafe { FormalRuntime::formal_boot_now(runtime) }
         .unwrap_or_else(|_| formal_runtime_stop());
@@ -4616,7 +4624,7 @@ pub extern "C" fn formal_resumable_idle_trap_rust() -> ! {
         // path so it reprograms the exact next deadline and returns to WFI.
         unsafe { formal_resumable_idle_entry() }
     }
-    unsafe { formal_resume_wait(runtime, publication, wakes) }
+    unsafe { formal_resume_wait(runtime, publication, observed_generation, wakes) }
 }
 
 /// Arm the next exact WaitCore deadline while already on the derived idle stack.  Both an
@@ -4651,13 +4659,16 @@ pub extern "C" fn formal_resumable_idle_arm_rust() -> usize {
     {
         formal_runtime_stop();
     }
+    let observed_generation =
+        unsafe { FormalRuntime::preflight_formal_resumable_idle_generation(runtime) }
+            .unwrap_or_else(|_| formal_runtime_stop());
     let now = unsafe { FormalRuntime::formal_boot_now(runtime) }
         .unwrap_or_else(|_| formal_runtime_stop());
     let waits = unsafe { &mut *FormalRuntime::waits_ptr(runtime) };
     let wakes = waits.expire_due(now);
     if !wakes.as_slice().is_empty() {
         formal_checked_sbi_time(u64::MAX);
-        unsafe { formal_resume_wait(runtime, publication, wakes) }
+        unsafe { formal_resume_wait(runtime, publication, observed_generation, wakes) }
     }
     let deadline = waits
         .next_deadline()
@@ -4676,7 +4687,7 @@ pub extern "C" fn formal_resumable_idle_arm_rust() -> usize {
     let wakes = waits.expire_due(after);
     if !wakes.as_slice().is_empty() {
         formal_checked_sbi_time(u64::MAX);
-        unsafe { formal_resume_wait(runtime, publication, wakes) }
+        unsafe { formal_resume_wait(runtime, publication, observed_generation, wakes) }
     }
     unsafe { formal_resumable_idle_sie_mask(runtime) as usize }
 }
@@ -8942,11 +8953,63 @@ mod tests {
         let resume_preflight = idle
             .find("preflight_formal_resumable_resume_target_after_future_wake")
             .unwrap();
-        let address_space_preflight = idle.find("preflight_formal_resumable_wait_resume").unwrap();
+        let address_space_preflight = idle
+            .find("preflight_formal_resumable_wait_resume_after_idle_generation")
+            .unwrap();
         let first_commit = idle.find("commit_formal_external_interrupt").unwrap();
         assert!(target_preflight < resume_preflight);
         assert!(resume_preflight < address_space_preflight);
         assert!(address_space_preflight < first_commit);
+    }
+
+    #[test]
+    fn resumable_idle_health_preflight_precedes_time_and_effects_without_resume_rescan() {
+        let source = include_str!("formal_runtime.rs");
+
+        let arm_start = source
+            .find("pub extern \"C\" fn formal_resumable_idle_arm_rust()")
+            .unwrap();
+        let arm_end = arm_start
+            + source[arm_start..]
+                .find("\n}\n\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]")
+                .unwrap();
+        let arm = &source[arm_start..arm_end];
+        let arm_health = arm
+            .find("preflight_formal_resumable_idle_generation")
+            .unwrap();
+        assert!(arm.find("read_sstatus()").unwrap() < arm_health);
+        assert!(arm_health < arm.find("formal_boot_now").unwrap());
+        assert!(arm_health < arm.find("expire_due").unwrap());
+
+        let trap_start = source
+            .find("pub extern \"C\" fn formal_resumable_idle_trap_rust()")
+            .unwrap();
+        let trap_end = trap_start
+            + source[trap_start..]
+                .find("\n}\n\n/// Arm the next exact WaitCore deadline")
+                .unwrap();
+        let trap = &source[trap_start..trap_end];
+        let trap_health = trap
+            .find("preflight_formal_resumable_idle_generation")
+            .unwrap();
+        assert!(trap.find("write_sie(0)").unwrap() < trap_health);
+        assert!(trap.find("read_sscratch()").unwrap() < trap_health);
+        assert!(trap.find("read_satp()").unwrap() < trap_health);
+        assert!(trap_health < trap.find("formal_handle_idle_external_interrupt").unwrap());
+        assert!(trap_health < trap.find("formal_boot_now").unwrap());
+        assert!(trap_health < trap.find("expire_due").unwrap());
+
+        let resume_start = source.find("unsafe fn formal_resume_wait(").unwrap();
+        let resume_end = resume_start
+            + source[resume_start..]
+                .find("\n}\n\n#[cfg(target_arch = \"riscv64\")]\nunsafe fn preflight_formal_external_interrupt")
+                .unwrap();
+        let resume = &source[resume_start..resume_end];
+        let local_rebind = resume
+            .find("preflight_formal_resumable_wait_resume_after_idle_generation")
+            .unwrap();
+        assert!(local_rebind < resume.find("commit_formal_wake_batch").unwrap());
+        assert!(!resume.contains("preflight_formal_resumable_idle_generation"));
     }
 
     #[test]
