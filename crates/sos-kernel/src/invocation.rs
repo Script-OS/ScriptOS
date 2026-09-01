@@ -2133,13 +2133,13 @@ impl<
         }
     }
 
-    /// Zero-ref Invocation teardown. Sibling of live terminal/Reply commit so
+    /// Zero-ref Invocation teardown. Sibling of live terminal/Reply/Start frames so
     /// `WaitCore::destroy_source` is not nested under those frames.
     #[inline(never)]
     pub(crate) fn destroy_zero_ref_expect_empty(&mut self, slot: usize) {
         let wakes = self
             .destroy_zero_ref(slot)
-            .expect("terminal preflight fixed zero-reference source destruction");
+            .expect("zero-reference source destruction must remain exact");
         assert!(wakes.as_slice().is_empty());
     }
 
@@ -2203,38 +2203,51 @@ impl<
 
     /// InvokeStart/Send 的 Endpoint queue 尚未发布时使用。只允许回滚刚创建、仍
     /// Pending、且从未暴露 WaitSource 的对象。Invoke 此时 references=2，Send 为 1。
+    /// `destroy_source` runs as a sibling of the unpublished state tail.
     pub(crate) fn abort_unpublished_create(
         &mut self,
         object: ObjectRef,
     ) -> Result<(), KernelStatus> {
+        let live = self.preflight_abort_unpublished_create(object)?;
+        let wakes = self.waits.destroy_source(live.wait_source)?;
+        debug_assert!(wakes.as_slice().is_empty());
+        self.commit_abort_unpublished_create(object, live);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn preflight_abort_unpublished_create(
+        &self,
+        object: ObjectRef,
+    ) -> Result<LiveInvocation, KernelStatus> {
         let live = *self.locate(object)?;
         let unpublished_refs = if live.expects_reply { 2 } else { 1 };
         if live.state != InvocationState::Pending || live.references != unpublished_refs {
             return Err(KernelStatus::OperationDenied);
         }
-        let slot = object.slot as usize;
-        let audit_slot = live.audit_slot;
         if !matches!(
-            self.arena.audit_slots[audit_slot],
+            self.arena.audit_slots[live.audit_slot],
             InvocationAuditSlot::Reserved(draft) if draft.context.call == live.call
         ) {
             return Err(KernelStatus::OperationDenied);
         }
         self.preflight_charge_release(live)?;
         self.preflight_parent_release(live)?;
-        let wakes = self.waits.destroy_source(live.wait_source)?;
-        debug_assert!(wakes.as_slice().is_empty());
-        self.arena.audit_slots[audit_slot] = InvocationAuditSlot::Vacant;
+        Ok(live)
+    }
+
+    #[inline(never)]
+    fn commit_abort_unpublished_create(&mut self, object: ObjectRef, live: LiveInvocation) {
+        self.arena.audit_slots[live.audit_slot] = InvocationAuditSlot::Vacant;
         self.commit_charge_release(live);
         self.commit_parent_release(live);
-        self.arena.slots[slot] = if live.generation == u32::MAX {
+        self.arena.slots[object.slot as usize] = if live.generation == u32::MAX {
             InvocationSlot::Retired
         } else {
             InvocationSlot::Vacant {
                 next_generation: live.generation + 1,
             }
         };
-        Ok(())
     }
 
     fn locate(&self, object: ObjectRef) -> Result<&LiveInvocation, KernelStatus> {
@@ -2320,10 +2333,7 @@ impl<
         let slot = object.slot as usize;
         self.arena.slots[slot] = InvocationSlot::Live(released);
         if released.references == 0 {
-            let wakes = self
-                .destroy_zero_ref(slot)
-                .expect("exact zero-ref invocation must own a live wait source");
-            debug_assert!(wakes.as_slice().is_empty());
+            self.destroy_zero_ref_expect_empty(slot);
         }
     }
 }

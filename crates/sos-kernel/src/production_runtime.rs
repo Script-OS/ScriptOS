@@ -5582,7 +5582,10 @@ where
     }
 
     /// Roll back an invisible Start after a later effect-free publication gate rejects it.
+    /// Sibling of live MM Start prepare so unpublished `destroy_source` is not nested
+    /// under that frame.
     #[cfg(target_arch = "riscv64")]
+    #[inline(never)]
     pub(crate) unsafe fn abort_formal_ordinary_mm_invoke_start_in_place(
         target: *mut Self,
         prepared: *mut PreparedFormalOrdinaryMmInvokeStart,

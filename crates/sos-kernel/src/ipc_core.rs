@@ -314,6 +314,23 @@ impl PreparedCallerInvocation {
     }
 }
 
+/// Invisible create that still owns unpublished Invocation/queue refs. Attachment
+/// teardown and `destroy_source` run as siblings of the live Start prepare frame.
+#[derive(Clone, Copy)]
+struct CreatedCallerAbort {
+    invocation: ObjectRef,
+    attachment_count: usize,
+}
+
+impl CreatedCallerAbort {
+    const fn from_prepared(prepared: &PreparedCallerInvocation) -> Self {
+        Self {
+            invocation: prepared.invocation,
+            attachment_count: prepared.attachment_count,
+        }
+    }
+}
+
 /// Direct, zero-attachment InvokeStart prepared through the existing caller-invocation and
 /// endpoint-enqueue mechanisms. Same-process routing carries no peer snapshot because there is
 /// only one HandleTable authority; a distinct peer is bound to its exact table digest. The core
@@ -1122,7 +1139,8 @@ impl<
     }
 
     /// Direct-output form for a caller-owned operation scratch. The invisible Invocation stays
-    /// the rollback owner until every field of `output` has been initialized.
+    /// the rollback owner until every field of `output` has been initialized. Abort/generic
+    /// destroy run as siblings of the live prepare frame.
     #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn prepare_invoke_start_into<
         P: InterfacePolicyAccess,
@@ -1139,6 +1157,54 @@ impl<
         identities: &I,
         request: InvokeStartRequest,
         now: Deadline,
+        output: *mut PreparedInvokeStart<THREADS>,
+    ) -> Result<(), KernelStatus> {
+        let mut created = None;
+        match self.prepare_invoke_start_live_into(
+            caller_table,
+            provider_table,
+            external_objects,
+            policy,
+            identities,
+            request,
+            now,
+            &mut created,
+            output,
+        ) {
+            Ok(()) => Ok(()),
+            Err(status) => {
+                if let Some(token) = created {
+                    self.abort_created_caller_invocation(
+                        caller_table,
+                        provider_table,
+                        external_objects,
+                        token,
+                    );
+                }
+                Err(status)
+            }
+        }
+    }
+
+    /// Live zero-attachment Start prepare. Does not abort the invisible create.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn prepare_invoke_start_live_into<
+        P: InterfacePolicyAccess,
+        O: ObjectAccess,
+        I: CallerIdentityAccess,
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        policy: &P,
+        identities: &I,
+        request: InvokeStartRequest,
+        now: Deadline,
+        created: &mut Option<CreatedCallerAbort>,
         output: *mut PreparedInvokeStart<THREADS>,
     ) -> Result<(), KernelStatus> {
         if request.descriptor != RawHandle::INVALID || request.request.attachment_count != 0 {
@@ -1169,7 +1235,7 @@ impl<
             }
         }
 
-        let caller = self.prepare_caller_invocation(
+        let caller = self.prepare_caller_invocation_live::<_, _, _, _, _, false>(
             caller_table,
             provider_table,
             external_objects,
@@ -1180,20 +1246,16 @@ impl<
             ENDPOINT_INVOKE,
             InvokeMode::Start,
             true,
+            created,
         )?;
         if caller.bulk_terminal_disposition() != BulkTerminalDisposition::NoBulk {
-            self.abort_caller_invocation(caller_table, provider_table, external_objects, caller);
+            *created = Some(CreatedCallerAbort::from_prepared(&caller));
             return Err(KernelStatus::UnsupportedOperation);
         }
         let endpoint_enqueue = match self.preflight_caller_invocation_enqueue(&caller) {
             Ok(prepared) => prepared,
             Err(error) => {
-                self.abort_caller_invocation(
-                    caller_table,
-                    provider_table,
-                    external_objects,
-                    caller,
-                );
+                *created = Some(CreatedCallerAbort::from_prepared(&caller));
                 return Err(error);
             }
         };
@@ -1227,6 +1289,7 @@ impl<
             core::ptr::addr_of_mut!((*output).request).write(canonical_request);
             core::ptr::addr_of_mut!((*output).context).write(context);
         }
+        *created = None;
         Ok(())
     }
 
@@ -1252,6 +1315,7 @@ impl<
         }
     }
 
+    #[inline(never)]
     pub(crate) unsafe fn abort_invoke_start_in_place<
         O: ObjectAccess,
         const CALLER_HANDLES: usize,
@@ -1263,8 +1327,11 @@ impl<
         external_objects: &mut O,
         prepared: *mut PreparedInvokeStart<THREADS>,
     ) {
-        let caller = unsafe { core::ptr::read(core::ptr::addr_of!((*prepared).caller)) };
-        self.abort_caller_invocation(caller_table, provider_table, external_objects, caller);
+        let token = CreatedCallerAbort {
+            invocation: unsafe { (*prepared).caller.invocation },
+            attachment_count: unsafe { (*prepared).caller.attachment_count },
+        };
+        self.abort_created_caller_invocation(caller_table, provider_table, external_objects, token);
     }
 
     /// Commit the exact future endpoint readiness, FIFO/audit visibility, and final caller handle.
@@ -2135,6 +2202,59 @@ impl<
         mode: InvokeMode,
         expects_reply: bool,
     ) -> Result<PreparedCallerInvocation, KernelStatus> {
+        let mut created = None;
+        match self.prepare_caller_invocation_live::<_, _, _, _, _, true>(
+            caller_table,
+            provider_table,
+            external_objects,
+            policy,
+            identities,
+            request,
+            now,
+            required_right,
+            mode,
+            expects_reply,
+            &mut created,
+        ) {
+            Ok(prepared) => Ok(prepared),
+            Err(status) => {
+                if let Some(token) = created {
+                    self.abort_created_caller_invocation(
+                        caller_table,
+                        provider_table,
+                        external_objects,
+                        token,
+                    );
+                }
+                Err(status)
+            }
+        }
+    }
+
+    /// Live caller-invocation prepare. Does not abort a post-create failure.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_caller_invocation_live<
+        P: InterfacePolicyAccess,
+        O: ObjectAccess,
+        I: CallerIdentityAccess,
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+        const STAGE_ATTACHMENTS: bool,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        policy: &P,
+        identities: &I,
+        request: &InvokeStartRequest,
+        now: Deadline,
+        required_right: Rights,
+        mode: InvokeMode,
+        expects_reply: bool,
+        created: &mut Option<CreatedCallerAbort>,
+    ) -> Result<PreparedCallerInvocation, KernelStatus> {
         if !matches!(
             (required_right, mode, expects_reply),
             (right, InvokeMode::Start, true) if right == ENDPOINT_INVOKE
@@ -2356,43 +2476,25 @@ impl<
                 .expect("fresh Invocation has capacity for its prepublication queue reference");
             invocation
         };
+        *created = Some(CreatedCallerAbort {
+            invocation,
+            attachment_count: 0,
+        });
 
-        if !attachments.is_empty() {
-            let prepare = {
-                let mut objects = IpcObjectRouter {
-                    endpoints: self.endpoints,
-                    invocations: self.invocations,
-                    replies: self.replies,
-                    waits: self.waits,
-                    external: external_objects,
-                };
-                match provider_table {
-                    InvocationPeerTable::SameProcess => prepare_request_attachments_same(
-                        caller_table,
-                        attachments,
-                        invocation,
-                        &mut objects,
-                        now,
-                    ),
-                    InvocationPeerTable::Distinct(provider) => prepare_request_attachments(
-                        caller_table,
-                        *provider,
-                        attachments,
-                        invocation,
-                        &mut objects,
-                        now,
-                    ),
-                }
-            };
-            if let Err(error) = prepare {
-                let mut invocation_authority =
-                    InvocationAuthority::new(self.invocations, self.waits);
-                invocation_authority.release(invocation);
-                invocation_authority
-                    .abort_unpublished_create(invocation)
-                    .expect("failed attachment prepare must leave invocation unpublished");
-                return Err(error);
+        if STAGE_ATTACHMENTS && !attachments.is_empty() {
+            self.prepare_caller_stage_request_attachments(
+                caller_table,
+                provider_table,
+                external_objects,
+                attachments,
+                invocation,
+                now,
+            )?;
+            if let Some(token) = created.as_mut() {
+                token.attachment_count = attachments.len();
             }
+        } else if !attachments.is_empty() {
+            return Err(KernelStatus::UnsupportedOperation);
         }
 
         let visibility_preflight = (|| {
@@ -2419,36 +2521,7 @@ impl<
         })();
         let attachment_count = match visibility_preflight {
             Ok(count) => count,
-            Err(error) => {
-                if !attachments.is_empty() {
-                    let mut objects = IpcObjectRouter {
-                        endpoints: self.endpoints,
-                        invocations: self.invocations,
-                        replies: self.replies,
-                        waits: self.waits,
-                        external: external_objects,
-                    };
-                    match provider_table {
-                        InvocationPeerTable::SameProcess => {
-                            abort_request_attachments_same(caller_table, invocation, &mut objects)
-                        }
-                        InvocationPeerTable::Distinct(provider) => abort_request_attachments(
-                            caller_table,
-                            *provider,
-                            invocation,
-                            &mut objects,
-                        ),
-                    }
-                    .expect("failed enqueue must rollback prepared request attachments");
-                }
-                let mut invocation_authority =
-                    InvocationAuthority::new(self.invocations, self.waits);
-                invocation_authority.release(invocation);
-                invocation_authority
-                    .abort_unpublished_create(invocation)
-                    .expect("failed unpublished invoke must be rollbackable");
-                return Err(error);
-            }
+            Err(error) => return Err(error),
         };
         let invocation_authority = InvocationAuthority::new(self.invocations, self.waits);
         let call = invocation_authority
@@ -2565,35 +2638,120 @@ impl<
         external_objects: &mut O,
         prepared: PreparedCallerInvocation,
     ) {
-        if prepared.attachment_count != 0 {
-            let mut objects = IpcObjectRouter {
-                endpoints: self.endpoints,
-                invocations: self.invocations,
-                replies: self.replies,
-                waits: self.waits,
-                external: external_objects,
-            };
-            let aborted = match provider_table {
-                InvocationPeerTable::SameProcess => {
-                    abort_request_attachments_same(caller_table, prepared.invocation, &mut objects)
-                }
-                InvocationPeerTable::Distinct(provider) => abort_request_attachments(
-                    caller_table,
-                    *provider,
-                    prepared.invocation,
-                    &mut objects,
-                ),
+        self.abort_created_caller_invocation(
+            caller_table,
+            provider_table,
+            external_objects,
+            CreatedCallerAbort::from_prepared(&prepared),
+        );
+    }
+
+    /// Descriptor parse plus invisible request reservation. Keep this off the
+    /// live Start create/visibility frame: retain rollback may `release` →
+    /// `destroy_source`.
+    #[inline(never)]
+    fn prepare_caller_stage_request_attachments<
+        O: ObjectAccess,
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        attachments: &[TransferRequest],
+        invocation: ObjectRef,
+        now: Deadline,
+    ) -> Result<(), KernelStatus> {
+        let mut objects = IpcObjectRouter {
+            endpoints: self.endpoints,
+            invocations: self.invocations,
+            replies: self.replies,
+            waits: self.waits,
+            external: external_objects,
+        };
+        match provider_table {
+            InvocationPeerTable::SameProcess => prepare_request_attachments_same(
+                caller_table,
+                attachments,
+                invocation,
+                &mut objects,
+                now,
+            ),
+            InvocationPeerTable::Distinct(provider) => prepare_request_attachments(
+                caller_table,
+                *provider,
+                attachments,
+                invocation,
+                &mut objects,
+                now,
+            ),
+        }
+        .map(|_| ())
+    }
+
+    /// Unpublished request teardown. Sibling of live Start prepare so
+    /// `release` → `destroy_source` is not nested under that frame.
+    #[inline(never)]
+    fn abort_created_request_attachments<
+        O: ObjectAccess,
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        invocation: ObjectRef,
+        attachment_count: usize,
+    ) {
+        let mut objects = IpcObjectRouter {
+            endpoints: self.endpoints,
+            invocations: self.invocations,
+            replies: self.replies,
+            waits: self.waits,
+            external: external_objects,
+        };
+        let aborted = match provider_table {
+            InvocationPeerTable::SameProcess => {
+                abort_request_attachments_same(caller_table, invocation, &mut objects)
             }
-            .expect("prepared invocation must retain its exact invisible attachment set");
-            assert_eq!(
-                aborted, prepared.attachment_count,
-                "IPC abort must restore the complete attachment set"
+            InvocationPeerTable::Distinct(provider) => {
+                abort_request_attachments(caller_table, *provider, invocation, &mut objects)
+            }
+        }
+        .expect("prepared invocation must retain its exact invisible attachment set");
+        assert_eq!(
+            aborted, attachment_count,
+            "IPC abort must restore the complete attachment set"
+        );
+    }
+
+    #[inline(never)]
+    fn abort_created_caller_invocation<
+        O: ObjectAccess,
+        const CALLER_HANDLES: usize,
+        const PROVIDER_HANDLES: usize,
+    >(
+        &mut self,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        provider_table: &mut InvocationPeerTable<'_, PROVIDER_HANDLES>,
+        external_objects: &mut O,
+        token: CreatedCallerAbort,
+    ) {
+        if token.attachment_count != 0 {
+            self.abort_created_request_attachments(
+                caller_table,
+                provider_table,
+                external_objects,
+                token.invocation,
+                token.attachment_count,
             );
         }
         let mut invocation_authority = InvocationAuthority::new(self.invocations, self.waits);
-        invocation_authority.release(prepared.invocation);
+        invocation_authority.release(token.invocation);
         invocation_authority
-            .abort_unpublished_create(prepared.invocation)
+            .abort_unpublished_create(token.invocation)
             .expect("prepared invocation must remain unpublished until commit");
     }
 
@@ -6179,6 +6337,34 @@ mod tests {
         assert!(commit.contains("let mut output = MaybeUninit::uninit();"));
         assert!(commit.contains("self.commit_reply_terminal_in_place("));
         assert!(commit.contains("output.assume_init()"));
+    }
+
+    #[test]
+    fn invoke_start_prepare_keeps_abort_and_generic_destroy_off_the_live_frame() {
+        let source = include_str!("ipc_core.rs");
+        let into_start = source
+            .find("    pub(crate) unsafe fn prepare_invoke_start_into<")
+            .expect("prepare_invoke_start_into coordinator must exist");
+        let live_start = source
+            .find("    unsafe fn prepare_invoke_start_live_into<")
+            .expect("live Start prepare sibling must exist");
+        let abort_start = source
+            .find("    pub(crate) fn abort_invoke_start<")
+            .expect("abort_invoke_start wrapper must exist");
+        let coordinator = &source[into_start..live_start];
+        assert!(coordinator.contains("self.prepare_invoke_start_live_into("));
+        assert!(coordinator.contains("self.abort_created_caller_invocation("));
+        assert!(coordinator.contains("#[inline(never)]"));
+        assert!(!coordinator.contains("abort_unpublished_create("));
+        assert!(!coordinator.contains("destroy_source("));
+        let live = &source[live_start..abort_start];
+        assert!(live.contains("prepare_caller_invocation_live::<_, _, _, _, _, false>("));
+        assert!(!live.contains("abort_created_caller_invocation("));
+        assert!(!live.contains("abort_unpublished_create("));
+        assert!(!live.contains("destroy_source("));
+        assert!(source.contains("fn prepare_caller_stage_request_attachments<"));
+        assert!(source.contains("fn abort_created_request_attachments<"));
+        assert!(source.contains("fn abort_created_caller_invocation<"));
     }
 
     #[test]
