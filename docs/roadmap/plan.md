@@ -921,6 +921,31 @@ preflight。host kernel在既有测试线程16MiB stack配置下811/811；默认
 受磁盘压力未重复执行会构建全部roots的完整formal脚本。下一步仍按C2裁决拆出无`Result`最终commit leaf并
 把retry/fail-stop在产生stage类型化；同时要把MM-first exact route-depth纳入正式artifact门，不能依赖人工加法。
 
+**Progress（2026-09-01，S1g-C2 typed MM Ready原子闭合）**：
+production resident transport现在显式区分`Uncertain`与`Fatal`；只有exact scrub exchange的前者可以形成
+`ResidentScrub/WouldBlock` retry，且`PendingUncertain`以同一operation id重发。gateway prepare在零staging
+条件下只形成`ImportPrepare/ResourceExhausted` retry。authenticated reject、provider death、malformed wire、
+identity/correlation/phase漂移均不可由formal按status猜成retry；fatal transport进入sticky quarantine。
+formal first-MM路径删除了committed validator fallback，retry只回复并恢复同一MM，不取PM wait result、不发布
+PM、不切换AddressSpace；成功后才读取caller-owned commit output并继续唯一PM wake/switch。committed-MM仍只走
+零唤醒observer。
+
+MM Ready的ledger/Wait proof已经改为ordinary Ready同形的direct-output
+`PreparedReadinessBatch`，最终ledger leaf只原位调用`commit_publish_readiness_batch_in_place`，普通
+`publish_readiness`/`publish_terminal_readiness`不再位于该call graph。为同时保持gateway staging前零effect
+拒绝和24KiB栈门，复合事务采用四个`#[inline(never)]` sibling：transfer admission；一次构造后丢弃的
+staging前ledger/Wait admission；可恢复close/scrub progress；`Closed`后重新构造并唯一消费exact proof的
+finalization。第一份proof不跨retry、不进入authority或journal；第二份proof紧接gateway import -> materializer
+retire -> handoff commit -> MemoryControl activate -> ledger/Wait Ready无`Result`尾段。这个顺序已经由错误
+ready-contract保持gateway `prepare_calls=0`的host断言锁定。
+
+最终RV64 release `.stack_sizes`显示公共formal/dispatch/production/orchestrator前缀为7,056 bytes；transfer
+admission链为17,680 bytes，staging前ledger/Wait admission为16,272 bytes，Closed后final preflight为17,184
+bytes，最终commit为13,936 bytes；close/scrub的gateway直达链也低于这些硬门。全部低于24KiB token ceiling并
+为32KiB Thread stack保留至少8KiB。host kernel为814/814，formal custom-target kernel/ELF、fmt、diff和
+architecture-debt门通过；完整root/signing脚本仍受外部key与磁盘预算约束，不由该checkpoint代签。S1g-C2至此
+闭合，但它不代表post-MM exact-six、外部key-backed QEMU或NORMAL用户闭环已经完成。
+
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
 `Empty -> Writing -> Armed` scratch；汇编在第一次D90 mutation以前切到既有kernel idle stack，Rust

@@ -2420,6 +2420,39 @@ gateway import、materializer原位retire、handoff commit、MemoryControl activ
 lookup、状态分类、`?`、普通返回或可能失败的调度选择。formal trap层对上述两个typed retry outcome给当前MM写
 确定错误并恢复同一MM；对其它错误fail-stop；成功才继续唯一的MM回复、PM wake和AddressSpace切换机械尾段。
 
+生产实现把这条契约拆成四个同级、短生命的物理栈域，而不是把一个大prepared aggregate留在整个
+close/scrub过程。第一段只读生成`PreparedMmReadyAdmission`：从当前MM `StartFact`、registry、handoff和
+MemoryControl authority导出两个move-only plan及exact import request。第二段在任何gateway staging以前，
+用direct-output临时构造完整ledger/WaitCore Ready proof；该proof成功后原位销毁而不提交，只表示“此刻允许
+开始外部staging”，因此错误ready-contract、generation、root identity或WaitSource形状必须保持
+`gateway.prepare_import`零调用。第三段才允许prepare import、整窗close与逐页scrub/recycle。第四段在
+`Closed`后重新从当前ledger/WaitCore direct-output构造唯一可消费proof，并立即进入最终commit leaf。
+前一份proof不是authority、receipt或恢复状态，不能跨retry保留；后一份proof才绑定最终source sequence和
+exact `WakeBatch`。这叫双重只读门、单次提交，不是双轨事务。
+
+MM Ready的可恢复结果只有两个由产生点定型的variant，trap层不得按宽泛status allowlist重新分类：
+`ImportPrepare`只表示外部staging尚未发生时的固定`ResourceExhausted`，`ResidentScrub`只表示已经进入
+`Closing`后exact backing exchange结果不确定的固定`WouldBlock`。scrub transport只有显式`Uncertain`可以
+形成后一variant；provider death、authenticated rejection、malformed response、correlation/identity漂移及
+本地状态错误全部进入fatal或sticky quarantine。`PendingUncertain`必须保存完整逻辑request并以同一
+operation id重发；terminal scrub成功以后，相同request只在本地返回同一完成事实，不再次上wire。retry期间
+prepared import、Candidate、已经关闭的window和已完成页前缀均原位保留，formal只给同一MM回复一次并恢复
+同一execution；它不得读取PM wait result、发布PM、切换AddressSpace或借用committed-MM observer路径。
+
+ledger的MM Ready plan持有与ordinary Ready同型的move-only `PreparedReadinessBatch`。预检必须按canonical
+root-index顺序生成全部source events，并直接写入调用方最终token槽；commit只允许
+`commit_publish_readiness_batch_in_place`，不得调用普通`publish_readiness`或
+`publish_terminal_readiness`重新lookup/预检。caller-owned `BootGenerationWaitCommit`同样逐字段原位写入，
+其中wakes只能来自已消费batch的投影，health只能来自该次ledger transition的直接字段。lost-success重放只
+观察已经提交的handoff、MemoryControl和ready facts，不重新进入materializer、gateway或WaitCore publication。
+
+上述四个栈域必须保留`#[inline(never)]`边界并由最终RV64 release ELF的`.stack_sizes`复核，不能用host布局或
+单函数大小代签。当前formal route公共前缀为7,056 bytes；transfer admission、staging前ledger/Wait admission、
+close/scrub、Closed后最终preflight和最终commit分别处于互斥的sibling call chain。已知最宽链低于24KiB
+prepared-token ceiling，并在32KiB Thread stack中保留至少8KiB非token余量。后续只要修改这些helper、
+`PreparedBootMmReady`、WaitCore batch布局或相关const profile，就必须重建同一artifact并重新计算完整直达链；
+禁止把四段重新内联为单栈帧、提高stack上限或新增持久scratch来掩盖回归。
+
 SYSTEM MM 的 StartCommit 是 PM-first 之后第一个 non-PM root composite。其 ledger preflight
 必须先证明 generation 仍为 Active、coordinator 是 exact Live PM、MM 尚未 Started，且 MM 的
 direct `StartAfter` mask 已完全包含于 typed Ready mask；不满足依赖是无副作用、可稍后重试的
