@@ -1865,19 +1865,34 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
         source: WaitSourceId,
         readiness: u32,
     ) -> Result<WakeBatch<THREADS>, KernelStatus> {
-        if readiness == 0 {
-            return Err(KernelStatus::InvalidDescriptor);
-        }
-        let source_slot = self.locate_source(source)?;
+        self.preflight_publish_terminal_readiness(source, readiness)?;
+        let mut wakes = WakeBatch::new();
+        self.commit_publish_terminal_readiness_in_place(source, readiness, &mut wakes);
+        Ok(wakes)
+    }
+
+    /// Infallible terminal publish after [`Self::preflight_publish_terminal_readiness`].
+    /// Does not copy the registration table; wakes are appended into the caller-owned batch.
+    #[inline(never)]
+    pub(crate) fn commit_publish_terminal_readiness_in_place(
+        &mut self,
+        source: WaitSourceId,
+        readiness: u32,
+        wakes: &mut WakeBatch<THREADS>,
+    ) {
+        debug_assert_ne!(readiness, 0);
+        let source_slot = self
+            .locate_source(source)
+            .expect("terminal readiness preflight kept the source live");
         match self.sources[source_slot] {
             SourceSlot::Live {
                 readiness: found,
                 sequence: u64::MAX,
                 ..
-            } if found == readiness => return Ok(WakeBatch::new()),
+            } if found == readiness => return,
             SourceSlot::Live {
                 sequence: u64::MAX, ..
-            } => return Err(KernelStatus::StalePermit),
+            } => unreachable!("terminal readiness preflight rejected a mismatched snapshot"),
             SourceSlot::Live { .. } => {}
             SourceSlot::Vacant { .. } | SourceSlot::Retired => unreachable!(),
         }
@@ -1887,9 +1902,8 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
             sequence: u64::MAX,
         };
 
-        let registrations = self.registrations;
-        let mut wakes = WakeBatch::new();
-        for registration in registrations {
+        for index in 0..REGISTRATIONS {
+            let registration = self.registrations[index];
             if !registration.active || registration.source != source {
                 continue;
             }
@@ -1906,11 +1920,11 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
                 )
                 .is_ok()
                 && was_waiting
+                && !wakes.as_slice().contains(&registration.wait)
             {
                 wakes.push(registration.wait);
             }
         }
-        Ok(wakes)
     }
 
     pub(crate) fn preflight_publish_terminal_readiness(
@@ -4667,5 +4681,20 @@ mod tests {
             !observe_arm[..observe_arm.find("WaitEvent::PublishReadiness").unwrap()]
                 .contains("self.sources[slot] = ")
         );
+    }
+
+    #[test]
+    fn terminal_publish_in_place_does_not_copy_the_registration_table() {
+        let source = include_str!("wait.rs");
+        let start = source
+            .find("pub(crate) fn commit_publish_terminal_readiness_in_place(")
+            .expect("in-place terminal publish must remain source-visible");
+        let end = source[start..]
+            .find("pub(crate) fn preflight_publish_terminal_readiness(")
+            .map(|offset| start + offset)
+            .expect("in-place terminal publish must have a bounded body");
+        let tail = &source[start..end];
+        assert!(!tail.contains("let registrations = self.registrations"));
+        assert!(tail.contains("for index in 0..REGISTRATIONS"));
     }
 }

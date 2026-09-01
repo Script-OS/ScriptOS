@@ -750,7 +750,7 @@ enum RootViewLeaseAccess {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct BootPermitReadinessPlan {
+pub(crate) struct BootPermitReadinessPlan {
     transition_sequence: u64,
     publishes: [Option<BootPermitReadinessPublish>; MAX_BOOT_ROOTS],
 }
@@ -1137,6 +1137,10 @@ impl PreparedPmStartFailedNormalization {
 impl PreparedBootRootStart {
     pub(crate) const fn root_start(&self) -> BootRootStartPlan {
         self.root_start
+    }
+
+    pub(crate) const fn success_readiness(&self) -> BootPermitReadinessPlan {
+        self.success_readiness
     }
 }
 
@@ -3928,7 +3932,11 @@ impl BootGenerationLedger {
         self.commit_root_started_without_wait(plan, fact);
     }
 
-    fn commit_root_started_without_wait(&mut self, plan: BootRootStartPlan, fact: StartFact) {
+    pub(crate) fn commit_root_started_without_wait(
+        &mut self,
+        plan: BootRootStartPlan,
+        fact: StartFact,
+    ) {
         assert_eq!(plan.generation, self.generation.expect("active generation"));
         assert_eq!(plan.transition_sequence, self.transition_sequence);
         assert!(matches_start_fact(plan, fact));
@@ -7572,7 +7580,7 @@ fn destroy_unpublished_sources<
     }
 }
 
-fn commit_permit_readiness<
+pub(crate) fn commit_permit_readiness<
     const THREADS: usize,
     const SOURCES: usize,
     const REGISTRATIONS: usize,
@@ -7582,16 +7590,46 @@ fn commit_permit_readiness<
 ) -> WakeBatch<THREADS> {
     let mut wakes = WakeBatch::new();
     for publish in plan.publishes.into_iter().flatten() {
-        let batch = if publish.readiness == START_PERMIT_READY_TERMINAL {
+        if publish.readiness == START_PERMIT_READY_TERMINAL {
             waits
-                .publish_terminal_readiness(publish.source, publish.readiness)
-                .expect("terminal readiness preflight and commit share one exclusive wait gate")
+                .preflight_publish_terminal_readiness(publish.source, publish.readiness)
+                .expect("terminal readiness preflight and commit share one exclusive wait gate");
+            waits.commit_publish_terminal_readiness_in_place(
+                publish.source,
+                publish.readiness,
+                &mut wakes,
+            );
         } else {
-            waits
+            let batch = waits
                 .publish_readiness(publish.source, publish.readiness)
-                .expect("readiness preflight and commit share one exclusive wait gate")
-        };
-        wakes.extend(batch);
+                .expect("readiness preflight and commit share one exclusive wait gate");
+            wakes.extend(batch);
+        }
+    }
+    wakes
+}
+
+/// StartCommit success only publishes StartPermit terminal. Isolated from ordinary
+/// `publish_readiness` so that path is not live on the post-MM finish sibling.
+pub(crate) fn commit_terminal_permit_readiness<
+    const THREADS: usize,
+    const SOURCES: usize,
+    const REGISTRATIONS: usize,
+>(
+    waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    plan: BootPermitReadinessPlan,
+) -> WakeBatch<THREADS> {
+    let mut wakes = WakeBatch::new();
+    for publish in plan.publishes.into_iter().flatten() {
+        assert_eq!(publish.readiness, START_PERMIT_READY_TERMINAL);
+        waits
+            .preflight_publish_terminal_readiness(publish.source, publish.readiness)
+            .expect("terminal readiness preflight and commit share one exclusive wait gate");
+        waits.commit_publish_terminal_readiness_in_place(
+            publish.source,
+            publish.readiness,
+            &mut wakes,
+        );
     }
     wakes
 }

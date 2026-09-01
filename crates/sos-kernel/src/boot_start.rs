@@ -14,11 +14,12 @@ use shared::{
 
 use crate::{
     boot_generation_ledger::{
-        BootGenerationHealth, BootGenerationLedger, BootGenerationLedgerError,
-        BootGenerationWaitCommit, BootRootStartPlan, DeviceGatewayOperationAuthority,
-        PreparedBootRootAbandon, PreparedBootRootStart, PreparedBootRootTermination,
+        commit_terminal_permit_readiness, BootGenerationHealth, BootGenerationLedger,
+        BootGenerationLedgerError, BootGenerationWaitCommit, BootPermitReadinessPlan,
+        BootRootStartPlan, DeviceGatewayOperationAuthority, PreparedBootRootAbandon,
+        PreparedBootRootStart, PreparedBootRootTermination,
     },
-    boot_machine_facets::{BootMachineFacetAuthority, PreparedBootMachineFacetActivation},
+    boot_machine_facets::BootMachineFacetAuthority,
     boot_memory_handoff::{
         BootMemoryHandoffAuthority, BootObjectRouter, PreparedBootMemoryHandoffAbort,
     },
@@ -26,8 +27,8 @@ use crate::{
     device::DeviceAuthority,
     device_gateway::{activate_boot_reserved_device, DeviceGatewaySession, DeviceGatewayTransport},
     endpoint::{
-        BootPublicationPermitRecord, EndpointAuthority, PreparedBootEndpointPublication,
-        PreparedProviderClosingBatch, ProviderClosingBatchDisposition, PublicationPermitArena,
+        BootPublicationPermitRecord, EndpointAuthority, PreparedProviderClosingBatch,
+        ProviderClosingBatchDisposition, PublicationPermitArena,
     },
     fault::{FaultDispatchAuthority, FaultOrigin, ResidentPageAuthority},
     lifecycle::{
@@ -2110,7 +2111,7 @@ fn preflight_post_mm_abort_plan<
     resident: &ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
     coordinator: ObjectRef,
     permit: ObjectRef,
-) -> Result<PreparedPostMmAbortPlan<PUBLICATION_PERMITS>, BootRootStartFailure<WAIT_THREADS>> {
+) -> Result<PreparedPostMmAbortPlan<PUBLICATION_PERMITS>, BootRootStartError> {
     let ledger_plan = ledger
         .preflight_permit_start_with_wait(coordinator, permit, endpoints.wait_core_mut())
         .map_err(BootRootStartError::LedgerRejected)?;
@@ -2197,7 +2198,7 @@ pub(crate) fn start_post_mm_root<
     (BootGenerationWaitCommit<StartFact, WAIT_THREADS>, bool),
     BootRootStartFailure<WAIT_THREADS>,
 > {
-    let admission = preflight_post_mm_abort_plan(
+    if let Err(error) = admit_post_mm_start(
         ledger,
         lifecycle,
         endpoints,
@@ -2206,9 +2207,10 @@ pub(crate) fn start_post_mm_root<
         resident,
         coordinator,
         permit,
-    )?;
+    ) {
+        return Err(error.into());
+    }
     match finish_post_mm_start(
-        &admission,
         ledger,
         lifecycle,
         endpoints,
@@ -2217,19 +2219,21 @@ pub(crate) fn start_post_mm_root<
         machine_facets,
         devices,
         fault,
-        resident,
         device_operations,
         device_gateway,
         coordinator,
+        permit,
         now,
     ) {
-        Ok(started) => Ok(started),
+        Ok((fact, device_started, readiness)) => {
+            let wakes = commit_post_mm_start_readiness(endpoints.wait_core_mut(), readiness);
+            Ok((BootGenerationWaitCommit::new(fact, wakes), device_started))
+        }
         Err(BootRootStartError::DeviceReconciliationRequired) => {
             Err(BootRootStartError::DeviceReconciliationRequired.into())
         }
-        Err(error) => Err(commit_terminal_failure(
+        Err(error) => Err(commit_post_mm_start_failure(
             ledger,
-            admission.ledger_plan,
             lifecycle,
             endpoints,
             publication_permits,
@@ -2238,10 +2242,8 @@ pub(crate) fn start_post_mm_root<
             devices,
             fault,
             resident,
-            admission.detach,
-            admission.table_abort,
-            admission.start_failure,
-            &admission.publication_records[..admission.publication_record_count],
+            coordinator,
+            permit,
             error,
         )),
     }
@@ -2249,7 +2251,77 @@ pub(crate) fn start_post_mm_root<
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 #[inline(never)]
-fn finish_post_mm_start<
+fn admit_post_mm_start<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+    const PUBLICATION_PERMITS: usize,
+    const RESIDENT_PAGES: usize,
+    const RESIDENT_ATTACHMENTS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+    fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    resident: &ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    coordinator: ObjectRef,
+    permit: ObjectRef,
+) -> Result<(), BootRootStartError> {
+    preflight_post_mm_abort_plan(
+        ledger,
+        lifecycle,
+        endpoints,
+        publication_permits,
+        fault,
+        resident,
+        coordinator,
+        permit,
+    )
+    .map(|_| ())
+}
+
+#[inline(never)]
+fn commit_post_mm_start_readiness<
+    const THREADS: usize,
+    const SOURCES: usize,
+    const REGISTRATIONS: usize,
+>(
+    waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
+    plan: BootPermitReadinessPlan,
+) -> WakeBatch<THREADS> {
+    commit_terminal_permit_readiness(waits, plan)
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[inline(never)]
+fn commit_post_mm_start_failure<
     const PROCESSES: usize,
     const THREADS: usize,
     const PERMITS: usize,
@@ -2268,9 +2340,7 @@ fn finish_post_mm_start<
     const DEVICE_ATTACHMENTS: usize,
     const RESIDENT_PAGES: usize,
     const RESIDENT_ATTACHMENTS: usize,
-    T: DeviceGatewayTransport,
 >(
-    admission: &PreparedPostMmAbortPlan<PUBLICATION_PERMITS>,
     ledger: &mut BootGenerationLedger,
     lifecycle: &mut StartCommitAuthority<
         PROCESSES,
@@ -2295,16 +2365,101 @@ fn finish_post_mm_start<
     machine_facets: &mut BootMachineFacetAuthority,
     devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
     fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
-    _resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    coordinator: ObjectRef,
+    permit: ObjectRef,
+    error: BootRootStartError,
+) -> BootRootStartFailure<WAIT_THREADS> {
+    let admission = match preflight_post_mm_abort_plan(
+        ledger,
+        lifecycle,
+        endpoints,
+        publication_permits,
+        fault,
+        resident,
+        coordinator,
+        permit,
+    ) {
+        Ok(admission) => admission,
+        Err(error) => return error.into(),
+    };
+    commit_terminal_failure(
+        ledger,
+        admission.ledger_plan,
+        lifecycle,
+        endpoints,
+        publication_permits,
+        handoff,
+        machine_facets,
+        devices,
+        fault,
+        resident,
+        admission.detach,
+        admission.table_abort,
+        admission.start_failure,
+        &admission.publication_records[..admission.publication_record_count],
+        error,
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[inline(never)]
+fn finish_post_mm_start<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+    const PUBLICATION_PERMITS: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
+    T: DeviceGatewayTransport,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+    handoff: &mut BootMemoryHandoffAuthority,
+    machine_facets: &mut BootMachineFacetAuthority,
+    devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
     device_operations: &mut DeviceGatewayOperationAuthority,
     device_gateway: &mut DeviceGatewaySession<T>,
     coordinator: ObjectRef,
+    permit: ObjectRef,
     now: Deadline,
-) -> Result<(BootGenerationWaitCommit<StartFact, WAIT_THREADS>, bool), BootRootStartError> {
-    let ledger_plan = admission.ledger_plan;
-    let publication_records = admission.publication_records;
-    let publication_record_count = admission.publication_record_count;
+) -> Result<(StartFact, bool, BootPermitReadinessPlan), BootRootStartError> {
+    let ledger_plan = ledger
+        .preflight_permit_start_with_wait(coordinator, permit, endpoints.wait_core())
+        .map_err(BootRootStartError::LedgerRejected)?;
     let root = ledger_plan.root_start();
+    let (publication_records, publication_record_count) = publication_permits
+        .prepared_boot_provider_records(root.process(), root.context())
+        .map_err(BootRootStartError::AuthorityRejected)?;
     let lease = ledger
         .preflight_root_view_lease(root)
         .map_err(BootRootStartError::LedgerRejected)?;
@@ -2439,37 +2594,28 @@ fn finish_post_mm_start<
         }
     }
 
-    let mut endpoint_plans: [Option<PreparedBootEndpointPublication>; MAX_INITIAL_HANDLE_ENTRIES] =
-        [const { None }; MAX_INITIAL_HANDLE_ENTRIES];
-    for (index, record) in publication_records[..publication_record_count]
+    for record in publication_records[..publication_record_count]
         .iter()
         .flatten()
         .copied()
-        .enumerate()
     {
-        endpoint_plans[index] = match endpoints.preflight_boot_publication(
+        if let Err(status) = endpoints.preflight_boot_publication(
             publication_permits,
             record.permit,
             record.endpoint,
             provider,
             context,
         ) {
-            Ok(plan) => Some(plan),
-            Err(status) => {
-                return Err(BootRootStartError::AuthorityRejected(status));
-            }
-        };
+            return Err(BootRootStartError::AuthorityRejected(status));
+        }
     }
 
-    let mut facet_plans: [Option<PreparedBootMachineFacetActivation>; MAX_INITIAL_HANDLE_ENTRIES] =
-        [const { None }; MAX_INITIAL_HANDLE_ENTRIES];
-    for (index, object) in machine_objects[..machine_object_count]
+    for object in machine_objects[..machine_object_count]
         .iter()
         .flatten()
         .copied()
-        .enumerate()
     {
-        facet_plans[index] = match machine_facets.preflight_activate(
+        if let Err(status) = machine_facets.preflight_activate(
             object,
             root.generation(),
             root.role(),
@@ -2477,11 +2623,8 @@ fn finish_post_mm_start<
             lifecycle_plan.lifecycle_epoch(),
             lifecycle_plan.initial_handle_table(),
         ) {
-            Ok(plan) => Some(plan),
-            Err(status) => {
-                return Err(BootRootStartError::AuthorityRejected(status));
-            }
-        };
+            return Err(BootRootStartError::AuthorityRejected(status));
+        }
     }
 
     if let Some(device) = boot_device {
@@ -2503,8 +2646,8 @@ fn finish_post_mm_start<
         }
     }
 
-    let mut committed_wakes = None;
     let initial_handle_table = lifecycle_plan.initial_handle_table();
+    let success_readiness = ledger_plan.success_readiness();
     let fact = lifecycle.commit_boot_start_with(
         lifecycle_plan,
         BootStartPublicationEffects {
@@ -2517,34 +2660,43 @@ fn finish_post_mm_start<
             if let Some(device) = boot_device {
                 devices.commit_boot_process_publication(device, fact, initial_handle_table);
             }
-            for plan in endpoint_plans[..publication_record_count]
-                .iter_mut()
-                .map(Option::take)
+            for record in publication_records[..publication_record_count]
+                .iter()
                 .flatten()
+                .copied()
             {
+                let plan = endpoints
+                    .preflight_boot_publication(
+                        publication_permits,
+                        record.permit,
+                        record.endpoint,
+                        provider,
+                        context,
+                    )
+                    .expect("boot endpoint publication preflight remains committable");
                 endpoints.commit_boot_publication(publication_permits, plan);
             }
-            for plan in facet_plans[..machine_object_count]
-                .iter_mut()
-                .map(Option::take)
+            for object in machine_objects[..machine_object_count]
+                .iter()
                 .flatten()
+                .copied()
             {
+                let plan = machine_facets
+                    .preflight_activate(
+                        object,
+                        root.generation(),
+                        root.role(),
+                        provider,
+                        fact.lifecycle_epoch,
+                        initial_handle_table,
+                    )
+                    .expect("boot machine facet preflight remains committable");
                 machine_facets.commit_activate(plan, fact);
             }
-            committed_wakes = Some(ledger.commit_root_started_with_wait(
-                ledger_plan,
-                fact,
-                endpoints.wait_core_mut(),
-            ));
+            ledger.commit_root_started_without_wait(ledger_plan.root_start(), fact);
         },
     );
-    Ok((
-        BootGenerationWaitCommit::new(
-            fact,
-            committed_wakes.expect("boot root ledger commit must run before Process publication"),
-        ),
-        boot_device.is_some(),
-    ))
+    Ok((fact, boot_device.is_some(), success_readiness))
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -2813,5 +2965,49 @@ mod ordinary_d90_tests {
             commit + formal + address_space + super::ORDINARY_D90_SCHEDULER_TOKEN_BYTES,
         );
         assert!(super::ORDINARY_D90_COMMIT_PHASE_BYTES <= 24 * 1024);
+    }
+}
+
+#[cfg(test)]
+mod post_mm_start_stack_tests {
+    #[test]
+    fn finish_does_not_nest_terminal_publish() {
+        let source = include_str!("boot_start.rs");
+        let start = source
+            .find("fn finish_post_mm_start<")
+            .expect("post-MM finish must remain source-visible");
+        let end = source[start..]
+            .find("\nfn commit_abandonment<")
+            .map(|offset| start + offset)
+            .expect("post-MM finish must have a bounded body");
+        let body = &source[start..end];
+        assert!(!body.contains("publish_terminal_readiness("));
+        assert!(!body.contains("commit_publish_terminal_readiness_in_place"));
+        assert!(!body.contains("commit_root_started_with_wait"));
+        assert!(!body.contains("commit_permit_readiness("));
+        assert!(!body.contains("commit_terminal_permit_readiness("));
+        assert!(body.contains("commit_root_started_without_wait"));
+        assert!(!body.contains("[Option<PreparedBootEndpointPublication>"));
+        assert!(!body.contains("[Option<PreparedBootMachineFacetActivation>"));
+    }
+
+    #[test]
+    fn coordinator_keeps_abort_and_finish_as_siblings() {
+        let source = include_str!("boot_start.rs");
+        let start = source
+            .find("pub(crate) fn start_post_mm_root<")
+            .expect("post-MM coordinator must remain source-visible");
+        let end = source[start..]
+            .find("\nfn admit_post_mm_start<")
+            .map(|offset| start + offset)
+            .expect("post-MM coordinator must have a bounded body");
+        let body = &source[start..end];
+        assert!(body.contains("admit_post_mm_start("));
+        assert!(body.contains("finish_post_mm_start("));
+        assert!(body.contains("commit_post_mm_start_readiness("));
+        assert!(body.contains("commit_post_mm_start_failure("));
+        assert!(!body.contains("preflight_post_mm_abort_plan("));
+        assert!(!body.contains("PreparedPostMmAbortPlan"));
+        assert!(!body.contains("publish_terminal_readiness("));
     }
 }
