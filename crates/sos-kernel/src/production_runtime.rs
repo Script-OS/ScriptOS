@@ -10215,6 +10215,35 @@ mod tests {
         }
     }
 
+    fn move_result_attachment(source: RawHandle) -> HandleAttachment {
+        HandleAttachment {
+            handle: source,
+            rights: Rights::from_bits(1).bits(),
+            deadline_ticks: 100,
+            operation_budget_ceiling: 16,
+            deadline_epoch: 1,
+            transfer_mode: TransferMode::Move as u8,
+            delegation_depth: 1,
+            reserved: 0,
+        }
+    }
+
+    fn revalidate_active_mm_reply_outer_fixture(
+        ipc: &mut IpcAuthority<'_, 2, 2, 6, 4, 2, 10, 8>,
+        provider_table: &SmallTable,
+        caller_table: &SmallTable,
+        outer_provider_snapshot: HandleTableSnapshotId,
+        outer_caller_snapshot: HandleTableSnapshotId,
+        prepared: &PreparedReplyAttempt<2>,
+    ) -> Result<(), KernelStatus> {
+        if provider_table.snapshot_id() != outer_provider_snapshot
+            || caller_table.snapshot_id() != outer_caller_snapshot
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        ipc.revalidate_reply_attempt(provider_table, caller_table, prepared)
+    }
+
     fn dummy_bulk_binding(
         owner: ObjectRef,
         provider: ObjectRef,
@@ -12769,6 +12798,280 @@ mod tests {
         ipc.commit_invocation_close(&mut caller_table, &mut NoExternalObjects, close);
         assert!(matches!(
             caller_table.resolve(started.invocation, HandleType::Invocation, Rights::NONE),
+            Err(KernelStatus::StaleHandle)
+        ));
+    }
+
+    #[test]
+    fn formal_active_mm_deadline_reply_outer_snapshot_follows_move_cleanup() {
+        let mut endpoints = SmallEndpoints::new();
+        let mut invocations = SmallInvocations::new();
+        let mut replies = SmallReplies::new();
+        let mut waits = SmallWaits::new();
+        let mut caller_table = SmallTable::new();
+        let mut provider_table = SmallTable::new();
+        let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live_small(&mut life, 30);
+        let provider = start_live_small(&mut life, 31);
+        let (_endpoint, caller_endpoint, provider_endpoint) = setup_mm_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let descriptor_object = object(HandleType::Buffer, 141);
+        let moved_object = object(HandleType::File, 142);
+        let revocation = RevocationStamp::new(50, 1);
+        let descriptor = provider_table
+            .issue(
+                descriptor_object,
+                small_grant(BUFFER_READ, Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let moved = provider_table
+            .issue(
+                moved_object,
+                small_grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let mut objects = ReplyBulkObjects::new(
+            descriptor_object,
+            moved_object,
+            move_result_attachment(moved),
+        );
+        let spec = MmDeviceLayoutSpec::new(2, 12, true).unwrap().to_word();
+        let started = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            ipc.invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &MmPolicy,
+                &life,
+                invoke_request(caller, caller_endpoint, 141, spec),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        };
+        let reply = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let prepared = ipc
+                .prepare_bounded_receive::<_, 12, 4, 5>(
+                    &provider_table,
+                    &objects,
+                    provider_endpoint,
+                    provider,
+                    Deadline::new(2, 1),
+                    RevocationStamp::new(40, 141),
+                )
+                .unwrap();
+            match ipc.commit_bounded_receive(&mut provider_table, &objects, prepared) {
+                crate::ipc_core::ReceiveResult::Delivered { reply, .. } => reply,
+                other => panic!("deadline fixture must deliver the invocation: {other:?}"),
+            }
+        };
+
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let mut prepared = ipc
+            .prepare_reply_attempt(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                crate::ipc_core::ReplyRequest {
+                    provider,
+                    now: Deadline::new(100, 1),
+                    provider_status: 0,
+                    inline: [0; 2],
+                    descriptor,
+                    attachment_count: 1,
+                },
+            )
+            .unwrap();
+        let outer_provider_snapshot = provider_table.snapshot_id();
+        let outer_caller_snapshot = caller_table.snapshot_id();
+        assert_eq!(caller_table.pending(), 0);
+        assert!(provider_table
+            .resolve(moved, HandleType::File, Rights::from_bits(1))
+            .is_ok());
+        assert_eq!(
+            revalidate_active_mm_reply_outer_fixture(
+                &mut ipc,
+                &provider_table,
+                &caller_table,
+                outer_provider_snapshot,
+                outer_caller_snapshot,
+                &prepared,
+            ),
+            Ok(())
+        );
+        ipc.commit_reply_preterminal(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            &mut prepared,
+        );
+        let committed = ipc.commit_reply_terminal(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            prepared,
+        );
+        assert_eq!(committed.invocation_status, KernelStatus::DeadlineExceeded);
+        assert_eq!(caller_table.pending(), 0);
+        assert!(provider_table
+            .resolve(moved, HandleType::File, Rights::from_bits(1))
+            .is_ok());
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation)
+                .unwrap()
+                .transport,
+            KernelStatus::DeadlineExceeded
+        );
+    }
+
+    #[test]
+    fn formal_active_mm_already_completed_reply_outer_snapshot_follows_move_cleanup() {
+        let mut endpoints = SmallEndpoints::new();
+        let mut invocations = SmallInvocations::new();
+        let mut replies = SmallReplies::new();
+        let mut waits = SmallWaits::new();
+        let mut caller_table = SmallTable::new();
+        let mut provider_table = SmallTable::new();
+        let mut life = SmallLife::new(crate::lifecycle::NoopPublication::new());
+        let caller = start_live_small(&mut life, 30);
+        let provider = start_live_small(&mut life, 31);
+        let (_endpoint, caller_endpoint, provider_endpoint) = setup_mm_endpoint(
+            &mut endpoints,
+            &mut waits,
+            &mut caller_table,
+            &mut provider_table,
+            provider,
+            &life,
+        );
+        let descriptor_object = object(HandleType::Buffer, 143);
+        let moved_object = object(HandleType::File, 144);
+        let revocation = RevocationStamp::new(50, 1);
+        let descriptor = provider_table
+            .issue(
+                descriptor_object,
+                small_grant(BUFFER_READ, Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let moved = provider_table
+            .issue(
+                moved_object,
+                small_grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let mut objects = ReplyBulkObjects::new(
+            descriptor_object,
+            moved_object,
+            move_result_attachment(moved),
+        );
+        let spec = MmDeviceLayoutSpec::new(2, 12, true).unwrap().to_word();
+        let started = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            ipc.invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &MmPolicy,
+                &life,
+                invoke_request(caller, caller_endpoint, 143, spec),
+                Deadline::new(1, 1),
+            )
+            .unwrap()
+        };
+        let reply = {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let prepared = ipc
+                .prepare_bounded_receive::<_, 12, 4, 5>(
+                    &provider_table,
+                    &objects,
+                    provider_endpoint,
+                    provider,
+                    Deadline::new(2, 1),
+                    RevocationStamp::new(40, 143),
+                )
+                .unwrap();
+            match ipc.commit_bounded_receive(&mut provider_table, &objects, prepared) {
+                crate::ipc_core::ReceiveResult::Delivered { reply, .. } => reply,
+                other => panic!("already-completed fixture must deliver the invocation: {other:?}"),
+            }
+        };
+        {
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            ipc.cancel(
+                &caller_table,
+                &mut provider_table,
+                &mut objects,
+                started.invocation,
+                Deadline::new(3, 1),
+            )
+            .unwrap();
+        }
+
+        let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+        let mut prepared = ipc
+            .prepare_reply_attempt(
+                &mut provider_table,
+                &mut caller_table,
+                &mut objects,
+                reply,
+                crate::ipc_core::ReplyRequest {
+                    provider,
+                    now: Deadline::new(4, 1),
+                    provider_status: 0,
+                    inline: [0; 2],
+                    descriptor,
+                    attachment_count: 1,
+                },
+            )
+            .unwrap();
+        let outer_provider_snapshot = provider_table.snapshot_id();
+        let outer_caller_snapshot = caller_table.snapshot_id();
+        assert_eq!(caller_table.pending(), 0);
+        assert!(provider_table
+            .resolve(moved, HandleType::File, Rights::from_bits(1))
+            .is_ok());
+        assert_eq!(
+            revalidate_active_mm_reply_outer_fixture(
+                &mut ipc,
+                &provider_table,
+                &caller_table,
+                outer_provider_snapshot,
+                outer_caller_snapshot,
+                &prepared,
+            ),
+            Ok(())
+        );
+        ipc.commit_reply_preterminal(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            &mut prepared,
+        );
+        let committed = ipc.commit_reply_terminal(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            prepared,
+        );
+        assert_eq!(committed.invocation_status, KernelStatus::AlreadyCompleted);
+        assert_eq!(caller_table.pending(), 0);
+        assert!(provider_table
+            .resolve(moved, HandleType::File, Rights::from_bits(1))
+            .is_ok());
+        assert!(matches!(
+            provider_table.resolve(reply, HandleType::Reply, crate::reply::REPLY_USE),
             Err(KernelStatus::StaleHandle)
         ));
     }

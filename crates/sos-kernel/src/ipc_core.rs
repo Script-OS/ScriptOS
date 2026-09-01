@@ -3850,9 +3850,6 @@ impl<
         core::ptr::addr_of_mut!((*output).provider).write(reply_request.provider);
         core::ptr::addr_of_mut!((*output).invocation).write(invocation);
         core::ptr::addr_of_mut!((*output).now).write(reply_request.now);
-        core::ptr::addr_of_mut!((*output).provider_table_snapshot)
-            .write(provider_table.snapshot_id());
-        core::ptr::addr_of_mut!((*output).caller_table_snapshot).write(caller_table.snapshot_id());
         core::ptr::addr_of_mut!((*output).invocation_status).write(invocation_status);
         core::ptr::addr_of_mut!((*output).terminal).write(terminal);
         core::ptr::addr_of_mut!((*output).terminal_readiness).write(terminal_readiness);
@@ -3924,6 +3921,10 @@ impl<
                         invocation,
                     );
                 }
+                core::ptr::addr_of_mut!((*output).provider_table_snapshot)
+                    .write(provider_table.snapshot_id());
+                core::ptr::addr_of_mut!((*output).caller_table_snapshot)
+                    .write(caller_table.snapshot_id());
                 Ok(())
             }
             Err(error) => {
@@ -9777,8 +9778,8 @@ mod tests {
         else {
             panic!("inline request must be delivered")
         };
-        let committed = ipc
-            .reply(
+        let mut prepared = ipc
+            .prepare_reply_attempt(
                 &mut provider_table,
                 &mut caller_table,
                 &mut objects,
@@ -9793,6 +9794,28 @@ mod tests {
                 },
             )
             .unwrap();
+        let provider_snapshot = provider_table.snapshot_id();
+        let caller_snapshot = caller_table.snapshot_id();
+        assert_eq!(prepared.provider_table_snapshot, provider_snapshot);
+        assert_eq!(prepared.caller_table_snapshot, caller_snapshot);
+        assert_eq!(prepared.invocation_status, KernelStatus::DeadlineExceeded);
+        assert_eq!(prepared.result_publish_count, 0);
+        assert_eq!(
+            ipc.revalidate_reply_attempt(&provider_table, &caller_table, &prepared),
+            Ok(())
+        );
+        ipc.commit_reply_preterminal(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            &mut prepared,
+        );
+        let committed = ipc.commit_reply_terminal(
+            &mut provider_table,
+            &mut caller_table,
+            &mut objects,
+            prepared,
+        );
         assert_eq!(committed.invocation_status, KernelStatus::DeadlineExceeded);
         assert_eq!(caller_table.pending(), 0);
         assert!(provider_table
@@ -12024,7 +12047,6 @@ mod tests {
         let mut waits = Core::new();
         let mut caller_table = Table::new();
         let mut provider_table = Table::new();
-        let mut objects = NoExternalObjects;
         let mut life = Life::new(crate::lifecycle::NoopPublication::new());
         let caller = start_live(&mut life, 30);
         let provider = start_live(&mut life, 31);
@@ -12036,6 +12058,26 @@ mod tests {
             provider,
             &life,
         );
+        let revocation = RevocationStamp::new(50, 1);
+        let buffer_object = object(HandleType::Buffer, 129);
+        let descriptor = provider_table
+            .issue(
+                buffer_object,
+                grant(
+                    crate::capability::BUFFER_READ,
+                    Deadline::new(200, 1),
+                    revocation,
+                ),
+            )
+            .unwrap();
+        let moved = provider_table
+            .issue(
+                object(HandleType::File, 130),
+                grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+            )
+            .unwrap();
+        let records = [attachment(moved, TransferMode::Move)];
+        let mut objects = AttachmentObjects::new(buffer_object, &[], &records);
         let mut ipc = IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
         let started = ipc
             .invoke_start(
@@ -12080,15 +12122,22 @@ mod tests {
                     now: Deadline::new(4, 1),
                     provider_status: 0,
                     inline: [0; 2],
-                    descriptor: RawHandle::INVALID,
-                    attachment_count: 0,
+                    descriptor,
+                    attachment_count: 1,
                 },
             )
             .unwrap();
         assert!(!prepared.terminal_won());
         assert_eq!(prepared.invocation_status, KernelStatus::AlreadyCompleted);
+        assert_eq!(prepared.result_publish_count, 0);
+        assert_eq!(caller_table.pending(), 0);
+        assert!(provider_table
+            .resolve(moved, HandleType::File, Rights::from_bits(1))
+            .is_ok());
         let provider_snapshot = provider_table.snapshot_id();
         let caller_snapshot = caller_table.snapshot_id();
+        assert_eq!(prepared.provider_table_snapshot, provider_snapshot);
+        assert_eq!(prepared.caller_table_snapshot, caller_snapshot);
         assert_eq!(
             ipc.revalidate_reply_attempt(&provider_table, &caller_table, &prepared),
             Ok(())
