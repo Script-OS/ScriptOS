@@ -865,6 +865,24 @@ formal host/cross/ELF/debt门全部通过；全脚本仍只在缺失外部签名
 lost-success窄observation composite；MM首次Ready的81,968-byte commit/retire红链与Wait最终授权重验均不得
 混入本切片结论。
 
+**Progress（2026-09-01，S1g-B3 committed-MM Ready窄重放）**：`MmActive` formal leaf现在只从
+authority-owned publication取得当前table，再进入一个只读composite。composite重新从lifecycle派生完整
+current Process/Thread/AddressSpace SATP/frame/kernel-stack与`StartFact`，要求Active generation仍是exact
+PM+MM started/ready健康形状，随后校验当前MM table只有canonical ProcessSelf、BootMemoryHandoff、
+MemoryControl、Clock与SystemMemory Endpoint五个live attachment、固定selector/type/exact rights且没有
+unpublished staging，最后只调用一次committed handoff + Active MemoryControl + ledger联合observation。它不再
+先用handoff内digest观察、再经generic Ready dispatcher用调用digest重复观察，也完全不借用WaitCore、resident、
+gateway、scrub或retired materializer；成功只返回既有health，formal reply不构造第二个`WakeBatch`。
+
+错误域同时收口为：零digest是`InvalidDescriptor`；generation/handoff/MemoryControl阶段不成立是`WrongState`；
+canonical selector、handle类型、rights、重复/额外attachment或unpublished staging是`OperationDenied`；execution、
+StartFact、authority fact或digest漂移是`StalePermit`。committed-MM不得比较完整initial HandleTable snapshot：首次
+Ready以前合法关闭临时control Buffer会推进vacant-slot generation，重放只能重验仍存活的canonical五对象。
+RV64 replay leaf由496降至112 bytes，窄composite由624降至480 bytes，committed current validator为1,632 bytes，
+最宽保守直接链由约15,392降至3,184 bytes。host kernel 811/811，formal host/cross/ELF/debt门绿色；全脚本仍只
+在缺失外部签名密钥处停止。MM first的81,968-byte红链保持原样，下一步必须单独拆解其不可失败
+materializer-retire/Ready commit tail，不能把重放快路径当作首次Ready的实现或恢复旁路。
+
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
 `Empty -> Writing -> Armed` scratch；汇编在第一次D90 mutation以前切到既有kernel idle stack，Rust
