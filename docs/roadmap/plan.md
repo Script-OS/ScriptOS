@@ -958,6 +958,17 @@ fail-stop。Immediate 只消费 exact result；Waiting 仍走既有
 host kernel 在 16MiB test-thread stack 下 816/816；formal ScriptOS RV64 custom-target kernel check、fmt、diff
 与 architecture-debt 门通过。该切片不代签自动 call-depth 门、B3d 外部签名 raw/QEMU 或 B3e ordinary terminal。
 
+**Progress（2026-09-01，S1 自动 call-depth artifact 门）**：`verify-formal-abi.sh` 现在对 S1 叶子做
+保守直接调用链测量：`depth(f) = .stack_sizes(f) + max(depth(g))`，jal/jalr 注解为边，
+`.Lpcrel_*` 不改当前函数，`formal_resumable_idle_entry` / `formal_terminal_entry` /
+`formal_kernel_idle_entry` / `formal_restore_leaf` / `*_end` 为栈域终点。限值就是 ELF 里的
+24KiB token ceiling。当前 gated 叶子（Wait 八叶、ordinary capability 分叶、MM Receive、
+MM Start、Ready 四叶、Yield、ordinary terminal 两栈域）均低于该限。未纳入本门的剩余栈债：
+`formal_handle_mm_capability_reply` 全 DFS 为 29,728 bytes（prepare_reply → attachment
+reservation → release → destroy_source）；`formal_runtime_dispatch_rust` 经 PM capability
+StartCommit / post-MM root / unpublished detach 为 71,312 bytes。二者不得用本门的叶子白名单
+冒充已闭合。B3d 外部签名 raw/QEMU 与 B3e 失败恢复仍未完成。
+
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
 `Empty -> Writing -> Armed` scratch；汇编在第一次D90 mutation以前切到既有kernel idle stack，Rust
