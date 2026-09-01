@@ -904,6 +904,23 @@ RV64 stack重新测量；S1g-C2再做无`Result`最终commit leaf与typed retry 
 重新扩大codec/profile、引入新恢复实体或混入Wait最终授权重验、D130、Package Store、PM teardown。两片均需
 host kernel、formal host/cross/ELF/debt与exact RV64 call-depth绿色；外部C3 signing key缺失继续作为环境门单列。
 
+**Progress（2026-09-01，S1g-C1 MM import-window原位关闭）**：
+`PreparedBootImportWindowCommit`已经只保留close lifecycle gate、retry phase和page count；整窗page-unmap proof
+直接写入materializer既有`prepared_page_unmaps`，resident retire proof直接写入import-window authority既有
+`retirements`。任一中途失败或显式abort都只逆序消费exact initialized prefix并把两组槽恢复为未初始化；成功
+则在全部preflight完成后一次进入`ClosePrepared`。`commit_close`原位消费unmap，但detach只借用复制retire
+proof，后者继续由`Closing`持有并只在exact page recycle时唯一消费，避免“detach先读空、recycle再读”的
+未初始化槽。`Closed`以后authority以字段级reset清空seed/digest/projection/armed/counts、page facts和全部
+token arrays，不再构造一个profile-sized `new()`临时值。
+
+RV64 formal release实测materializer commit由39,248降到15,200 bytes，retire由39,728降到224 bytes，close为
+368 bytes，formal MM-first leaf仍为1,392 bytes。按当前真实嵌套保守相加，最宽链约24,224 bytes，低于24KiB
+ceiling但只剩352 bytes，因此C1只是原位所有权和栈红链checkpoint，不能代签C2或允许继续向该链添加普通
+preflight。host kernel在既有测试线程16MiB stack配置下811/811；默认host test stack在HEAD基线同一失败物化
+回滚用例也会溢出，已做基线对照，不归因于本切片。formal custom-target kernel/ELF与architecture-debt门通过；
+受磁盘压力未重复执行会构建全部roots的完整formal脚本。下一步仍按C2裁决拆出无`Result`最终commit leaf并
+把retry/fail-stop在产生stage类型化；同时要把MM-first exact route-depth纳入正式artifact门，不能依赖人工加法。
+
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
 `Empty -> Writing -> Armed` scratch；汇编在第一次D90 mutation以前切到既有kernel idle stack，Rust
