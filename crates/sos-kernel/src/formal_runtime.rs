@@ -116,6 +116,8 @@ enum ThreadState {
     Reserved = 1,
     Ready = 2,
     Running = 3,
+    /// WaitCore-backed wait. Formal B3e treats this as production `WaitingWaitCore`;
+    /// this table has no legacy IPC wait.
     Waiting = 4,
     Frozen = 5,
     Exited = 6,
@@ -9259,6 +9261,29 @@ mod tests {
             tail.find("commit_formal_address_space_switch").unwrap()
                 < tail.find("commit_frozen_current_clear").unwrap()
         );
+        let future = source
+            .find("pub(crate) fn commit_formal_terminal_future_wakes_in_place(")
+            .unwrap();
+        let future_end = source[future..]
+            .find("pub(crate) fn commit_formal_terminal_successor(")
+            .map(|offset| future + offset)
+            .unwrap();
+        let future_tail = &source[future..future_end];
+        assert!(future_tail.contains("observe_terminal_snapshot"));
+        assert!(future_tail.contains("commit_take_result"));
+        assert!(!future_tail.contains("preflight_take_result"));
+        assert!(!future_tail.contains("Result<"));
+        let batch = source
+            .find("pub(crate) fn commit_formal_future_wake_batch_in_place(")
+            .unwrap();
+        let batch_end = source[batch..]
+            .find("fn commit_formal_wake_batch(")
+            .map(|offset| batch + offset)
+            .unwrap();
+        let batch_tail = &source[batch..batch_end];
+        assert!(batch_tail.contains("observe_terminal_snapshot"));
+        assert!(batch_tail.contains("commit_take_result"));
+        assert!(!batch_tail.contains("preflight_take_result"));
         assert!(tail.ends_with("formal_kernel_idle_entry()\n    }"));
         let clear_start = source.find("fn commit_frozen_current_clear(").unwrap();
         let clear_end = clear_start

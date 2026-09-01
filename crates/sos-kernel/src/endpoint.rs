@@ -736,6 +736,51 @@ impl<const ENDPOINTS: usize> PreparedProviderClosingBatch<ENDPOINTS> {
         self.newly_closing_count
     }
 
+    /// Fresh items occupy `0..newly_closing_count`. AlreadyClosing observations occupy
+    /// `0..matched_endpoint_count` and retain the WaitSourceId from first observation.
+    fn stored_item_count(&self) -> Result<usize, KernelStatus> {
+        if self.newly_closing_count > ENDPOINTS
+            || self.matched_endpoint_count > ENDPOINTS
+            || self.matched_endpoint_count < self.newly_closing_count
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let stored = match self.disposition {
+            ProviderClosingBatchDisposition::NoEndpoints => {
+                if self.newly_closing_count != 0 || self.matched_endpoint_count != 0 {
+                    return Err(KernelStatus::StalePermit);
+                }
+                0
+            }
+            ProviderClosingBatchDisposition::Fresh => {
+                if self.newly_closing_count != self.matched_endpoint_count {
+                    return Err(KernelStatus::StalePermit);
+                }
+                self.newly_closing_count
+            }
+            ProviderClosingBatchDisposition::AlreadyClosing => {
+                if self.newly_closing_count != 0 || self.matched_endpoint_count == 0 {
+                    return Err(KernelStatus::StalePermit);
+                }
+                self.matched_endpoint_count
+            }
+        };
+        if !self.items[..stored].iter().all(Option::is_some)
+            || !self.items[stored..].iter().all(Option::is_none)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(stored)
+    }
+
+    #[cfg(test)]
+    fn retained_wait_source(&self, index: usize) -> Option<WaitSourceId> {
+        let stored = self.stored_item_count().ok()?;
+        (index < stored)
+            .then(|| self.items[index].map(|item| item.wait_source))
+            .flatten()
+    }
+
     /// Canonical slot order is inherited from `items`; the event is a pure projection of each
     /// prepared endpoint's exact WaitSource and is therefore not stored a second time.
     pub(crate) fn destroy_events(&self) -> impl ExactSizeIterator<Item = WaitEvent> + '_ {
@@ -1423,6 +1468,7 @@ impl<
         validate_ref(provider, HandleType::Process)?;
         core::ptr::addr_of_mut!((*output).items).write([None; ENDPOINTS]);
         let mut newly_closing_count = 0;
+        let mut already_closing_count = 0;
         let mut matched_endpoint_count = 0;
         let mut saw_open = false;
         let mut saw_terminal = false;
@@ -1440,8 +1486,16 @@ impl<
                     if live.source_live {
                         return Err(KernelStatus::WrongState);
                     }
-                    self.waits
-                        .preflight_observe_source_destroyed(live.wait_source)?;
+                    let endpoint =
+                        ObjectRef::new(HandleType::Endpoint, slot as u32, live.generation)
+                            .expect("live endpoint slot must reconstruct its exact ObjectRef");
+                    let prepared = self.prepare_already_closing_observation(endpoint, provider)?;
+                    if already_closing_count >= ENDPOINTS {
+                        return Err(KernelStatus::ResourceExhausted);
+                    }
+                    core::ptr::addr_of_mut!((*output).items[already_closing_count])
+                        .write(Some(prepared));
+                    already_closing_count += 1;
                     saw_terminal = true;
                 }
                 EndpointState::Unpublished | EndpointState::Published { .. } => {
@@ -1492,19 +1546,10 @@ impl<
         prepared: &PreparedProviderClosingBatch<ENDPOINTS>,
     ) -> Result<(), KernelStatus> {
         validate_ref(prepared.provider, HandleType::Process)?;
-        if prepared.newly_closing_count > ENDPOINTS
-            || prepared.matched_endpoint_count < prepared.newly_closing_count
-            || !prepared.items[..prepared.newly_closing_count]
-                .iter()
-                .all(Option::is_some)
-            || !prepared.items[prepared.newly_closing_count..]
-                .iter()
-                .all(Option::is_none)
-        {
-            return Err(KernelStatus::StalePermit);
-        }
+        let stored = prepared.stored_item_count()?;
         let mut matched_endpoint_count = 0;
         let mut newly_closing_count = 0;
+        let mut already_closing_count = 0;
         let mut saw_open = false;
         let mut saw_terminal = false;
         for (slot, state) in self.arena.slots.iter().enumerate() {
@@ -1520,8 +1565,29 @@ impl<
                     if live.source_live {
                         return Err(KernelStatus::StalePermit);
                     }
+                    let endpoint =
+                        ObjectRef::new(HandleType::Endpoint, slot as u32, live.generation)
+                            .ok_or(KernelStatus::StalePermit)?;
+                    if already_closing_count >= stored {
+                        return Err(KernelStatus::StalePermit);
+                    }
+                    let saved =
+                        prepared.items[already_closing_count].ok_or(KernelStatus::StalePermit)?;
+                    if saved.endpoint != endpoint
+                        || saved.provider != prepared.provider
+                        || saved.state_before != live.state
+                        || saved.endpoint_epoch_before != live.endpoint_epoch
+                        || saved.endpoint_epoch_after != live.endpoint_epoch
+                        || saved.source_live_before
+                        || saved.references_before != live.references
+                        || saved.references_after != live.references
+                        || saved.wait_source != live.wait_source
+                    {
+                        return Err(KernelStatus::StalePermit);
+                    }
                     self.waits
-                        .preflight_observe_source_destroyed(live.wait_source)?;
+                        .preflight_observe_source_destroyed(saved.wait_source)?;
+                    already_closing_count += 1;
                     saw_terminal = true;
                 }
                 EndpointState::Unpublished | EndpointState::Published { .. } => {
@@ -1544,6 +1610,12 @@ impl<
         }
         if matched_endpoint_count != prepared.matched_endpoint_count
             || newly_closing_count != prepared.newly_closing_count
+            || already_closing_count
+                != if prepared.disposition == ProviderClosingBatchDisposition::AlreadyClosing {
+                    stored
+                } else {
+                    0
+                }
             || (if matched_endpoint_count == 0 {
                 prepared.disposition != ProviderClosingBatchDisposition::NoEndpoints
             } else if saw_open {
@@ -1746,6 +1818,36 @@ impl<
             source_live_before: live.source_live,
             references_before: live.references,
             references_after,
+        })
+    }
+
+    fn prepare_already_closing_observation(
+        &self,
+        endpoint: ObjectRef,
+        provider: ObjectRef,
+    ) -> Result<PreparedProviderClosing, KernelStatus> {
+        let live = self.locate(endpoint)?;
+        if live.provider != provider {
+            return Err(KernelStatus::OperationDenied);
+        }
+        if !matches!(live.state, EndpointState::Closing | EndpointState::Dead) {
+            return Err(KernelStatus::WrongState);
+        }
+        if live.source_live {
+            return Err(KernelStatus::WrongState);
+        }
+        self.waits
+            .preflight_observe_source_destroyed(live.wait_source)?;
+        Ok(PreparedProviderClosing {
+            endpoint,
+            provider,
+            state_before: live.state,
+            wait_source: live.wait_source,
+            endpoint_epoch_before: live.endpoint_epoch,
+            endpoint_epoch_after: live.endpoint_epoch,
+            source_live_before: false,
+            references_before: live.references,
+            references_after: live.references,
         })
     }
 
@@ -2617,6 +2719,7 @@ mod tests {
             .publish_fixture(endpoint, provider, publication())
             .unwrap();
         authority.begin_provider_death(endpoint, provider).unwrap();
+        let source = authority.locate(endpoint).unwrap().wait_source;
         let closing = authority.preflight_begin_provider_death(provider).unwrap();
         assert_eq!(
             closing.disposition(),
@@ -2624,6 +2727,7 @@ mod tests {
         );
         assert_eq!(closing.matched_endpoint_count(), 1);
         assert_eq!(closing.newly_closing_count(), 0);
+        assert_eq!(closing.retained_wait_source(0), Some(source));
         assert!(closing.destroy_events().next().is_none());
         assert_eq!(authority.revalidate_begin_provider_death(&closing), Ok(()));
 
@@ -2639,13 +2743,121 @@ mod tests {
         ));
         assert_eq!(
             authority.revalidate_begin_provider_death(&closing),
-            Err(KernelStatus::InvalidHandle)
+            Err(KernelStatus::StalePermit)
         );
         let EndpointSlot::Live(found) = authority.arena.slots[slot] else {
             panic!("malformed replay preflight must not mutate the endpoint")
         };
         assert_eq!(found.state, EndpointState::Closing);
         assert_eq!(found.wait_source.generation, 0);
+        assert_eq!(closing.retained_wait_source(0), Some(source));
+    }
+
+    #[test]
+    fn already_closing_rejects_missing_destroy_without_mutation() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
+        authority
+            .publish_fixture(endpoint, provider, publication())
+            .unwrap();
+        let source = authority.locate(endpoint).unwrap().wait_source;
+        let source_before = authority.waits.source_snapshot(source).unwrap();
+        let prepared = authority.preflight_begin_provider_death(provider).unwrap();
+        authority.commit_begin_provider_death_state_only(prepared);
+        let live_before = *authority.locate(endpoint).unwrap();
+        assert!(!live_before.source_live);
+        assert_eq!(authority.waits.source_snapshot(source), Ok(source_before));
+        assert!(matches!(
+            authority.preflight_begin_provider_death(provider),
+            Err(KernelStatus::WrongState)
+        ));
+        let live_after = *authority.locate(endpoint).unwrap();
+        assert_eq!(live_after.generation, live_before.generation);
+        assert_eq!(live_after.wait_source, source);
+        assert_eq!(live_after.state, EndpointState::Closing);
+        assert_eq!(live_after.source_live, live_before.source_live);
+        assert_eq!(authority.waits.source_snapshot(source), Ok(source_before));
+
+        assert!(authority
+            .waits
+            .destroy_source(source)
+            .unwrap()
+            .as_slice()
+            .is_empty());
+        let closing = authority.preflight_begin_provider_death(provider).unwrap();
+        assert_eq!(
+            closing.disposition(),
+            ProviderClosingBatchDisposition::AlreadyClosing
+        );
+        assert_eq!(closing.retained_wait_source(0), Some(source));
+        authority.waits.force_live_source(source);
+        let resurrected = authority.waits.source_snapshot(source).unwrap();
+        assert_eq!(
+            authority.revalidate_begin_provider_death(&closing),
+            Err(KernelStatus::WrongState)
+        );
+        assert_eq!(authority.waits.source_snapshot(source), Ok(resurrected));
+        let live = *authority.locate(endpoint).unwrap();
+        assert_eq!(live.state, EndpointState::Closing);
+        assert_eq!(live.wait_source, source);
+        assert!(!live.source_live);
+    }
+
+    #[test]
+    fn already_closing_retained_id_survives_source_aba_and_rejects_replacement_proof() {
+        let mut arena = Arena::new();
+        let mut waits = Core::new();
+        let provider = object(HandleType::Process, 1);
+        let mut authority = EndpointAuthority::new(&mut arena, &mut waits);
+        let endpoint = authority.create_unpublished(provider, 2).unwrap();
+        authority
+            .publish_fixture(endpoint, provider, publication())
+            .unwrap();
+        authority.begin_provider_death(endpoint, provider).unwrap();
+        let retained = authority.locate(endpoint).unwrap().wait_source;
+        let closing = authority.preflight_begin_provider_death(provider).unwrap();
+        assert_eq!(closing.retained_wait_source(0), Some(retained));
+        assert_eq!(authority.revalidate_begin_provider_death(&closing), Ok(()));
+
+        let replacement = authority.waits.create_source().unwrap();
+        assert_eq!(replacement.slot, retained.slot);
+        assert_eq!(replacement.generation, retained.generation + 1);
+        let replacement_before = authority.waits.source_snapshot(replacement).unwrap();
+        assert_eq!(authority.revalidate_begin_provider_death(&closing), Ok(()));
+        assert_eq!(
+            authority.waits.source_snapshot(replacement),
+            Ok(replacement_before)
+        );
+        assert_eq!(
+            authority.waits.source_snapshot(retained),
+            Err(KernelStatus::StaleHandle)
+        );
+        assert_eq!(authority.locate(endpoint).unwrap().wait_source, retained);
+
+        let slot = endpoint.slot as usize;
+        let EndpointSlot::Live(mut live) = authority.arena.slots[slot] else {
+            panic!("closing endpoint must remain live")
+        };
+        live.wait_source = replacement;
+        authority.arena.slots[slot] = EndpointSlot::Live(live);
+        assert_eq!(
+            authority.revalidate_begin_provider_death(&closing),
+            Err(KernelStatus::StalePermit)
+        );
+        assert_eq!(
+            authority.waits.source_snapshot(replacement),
+            Ok(replacement_before)
+        );
+        let EndpointSlot::Live(found) = authority.arena.slots[slot] else {
+            panic!("replacement proof must not mutate the endpoint")
+        };
+        assert_eq!(found.wait_source, replacement);
+        assert_eq!(found.state, EndpointState::Closing);
+        assert!(!found.source_live);
+        assert_eq!(closing.retained_wait_source(0), Some(retained));
     }
 
     #[test]

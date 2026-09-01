@@ -8004,6 +8004,10 @@ mod runtime_gate_tests {
         fault.commit_initial_views(token)
     }
 
+    /// Ordinary-termination B3e fixture. View identities/leases go through the production
+    /// adoption commit; receipts use the materializer constructor. Remaining published
+    /// topology (source lease, PM handoff digest, WaitCore StartPermit sources) is fully
+    /// isomorphic. A hand-empty phase/mask/termination tuple is not evidence.
     fn root_termination_fixture(
         phase: BootGenerationPhase,
     ) -> (
@@ -8084,16 +8088,14 @@ mod runtime_gate_tests {
         let mut ledger = BootGenerationLedger::new();
         ledger.generation = Some(generation);
         ledger.blueprint = Some(blueprint);
-        ledger.phase = phase;
-        if phase == BootGenerationPhase::Unhealthy {
-            ledger.unhealthy = Some((2, BootGenerationUnhealthyReason::RootStartFailed));
-        }
         ledger.roots = receipts;
         ledger.source_lease = Some(
             shared::boot_bundle::BootBundleSourceLeaseReceipt::new(1, 1, 1, 1, [0xA5; 32]).unwrap(),
         );
+        ledger.phase = BootGenerationPhase::InventoryBound;
         let mut fault = BootFault::armed_for_test();
-        let mut view_leases = [None, None, None];
+        let mut identities = [None; MAX_BOOT_ROOTS];
+        let mut leases = [const { None }; MAX_BOOT_ROOTS];
         for index in 0..3usize {
             let root = ledger.roots[index].unwrap();
             let address_space = AddressSpaceId::new(index as u32, 1).unwrap();
@@ -8102,14 +8104,18 @@ mod runtime_gate_tests {
             let mut receipt = root;
             receipt.address_space = address_space;
             ledger.roots[index] = Some(receipt);
-            ledger.root_view_identities[index] = Some(RootViewLeaseAdoptionIdentity {
+            identities[index] = Some(RootViewLeaseAdoptionIdentity {
                 address_space,
                 pager_mode: lease.pager_mode(),
                 digest: lease.digest(),
                 count: lease.count(),
             });
-            view_leases[index] = Some(lease);
+            leases[index] = Some(lease);
         }
+        let adoption = ledger
+            .preflight_root_view_lease_adoption(generation, identities)
+            .expect("fixture identities are production-shaped");
+        ledger.commit_root_view_lease_adoption(adoption, leases);
         ledger.started_mask = (1 << 0) | (1 << 1);
         ledger.start_sequences[0] = 40;
         ledger.start_sequences[1] = 41;
@@ -8136,12 +8142,14 @@ mod runtime_gate_tests {
                 blueprint.pm_root_index,
             ),
         });
-        fault.rollback_unpublished_views(view_leases[0].take().unwrap());
-        fault.rollback_unpublished_views(view_leases[1].take().unwrap());
-        if phase == BootGenerationPhase::Active {
-            ledger.root_view_leases[2] = view_leases[2].take();
-        } else {
-            fault.rollback_unpublished_views(view_leases[2].take().unwrap());
+        fault.rollback_unpublished_views(ledger.root_view_leases[0].take().unwrap());
+        fault.rollback_unpublished_views(ledger.root_view_leases[1].take().unwrap());
+        if phase != BootGenerationPhase::Active {
+            fault.rollback_unpublished_views(ledger.root_view_leases[2].take().unwrap());
+        }
+        ledger.phase = phase;
+        if phase == BootGenerationPhase::Unhealthy {
+            ledger.unhealthy = Some((2, BootGenerationUnhealthyReason::RootStartFailed));
         }
         let mut waits = WaitCore::new();
         let source = waits.create_source().unwrap();
@@ -9273,6 +9281,29 @@ mod runtime_gate_tests {
             ),
             before
         );
+    }
+
+    #[test]
+    fn hand_empty_ledger_is_not_ordinary_termination_evidence() {
+        let mut empty = BootGenerationLedger::new();
+        empty.phase = BootGenerationPhase::Active;
+        empty.generation = Some(BootGenerationId::new(91).unwrap());
+        empty.started_mask = 1 << 1;
+        assert!(empty.validate_published_health_consistency().is_err());
+        let process = ObjectRef::new(HandleType::Process, 11, 1).unwrap();
+        assert!(empty.preflight_root_loss_state(process).is_err());
+
+        let (ledger, process, _source, _waits, _termination) =
+            root_termination_fixture(BootGenerationPhase::Active);
+        assert!(ledger.validate_published_health_consistency().is_ok());
+        assert!(ledger.preflight_root_loss_state(process).is_ok());
+        assert!(ledger.root_view_identities[..3].iter().all(Option::is_some));
+        assert!(ledger.root_view_identities[3..].iter().all(Option::is_none));
+        assert!(ledger.source_lease.is_some());
+        assert!(ledger.pm_handoff.is_some());
+        assert!(ledger.start_permit_wait_sources[1].is_some());
+        assert!(ledger.start_permit_wait_sources[2].is_some());
+        assert!(ledger.start_permit_wait_sources[0].is_none());
     }
 
     #[test]

@@ -858,6 +858,17 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn force_live_source(&mut self, source: WaitSourceId) {
+        let slot = source.slot as usize;
+        assert!(source.generation != 0 && slot < SOURCES);
+        self.sources[slot] = SourceSlot::Live {
+            generation: source.generation,
+            readiness: 0,
+            sequence: 0,
+        };
+    }
+
     pub fn create_source(&mut self) -> Result<WaitSourceId, KernelStatus> {
         let slot = self
             .sources
@@ -1732,8 +1743,16 @@ impl<const THREADS: usize, const SOURCES: usize, const REGISTRATIONS: usize>
             .flatten()
         {
             let slot = event.event.source().slot as usize;
-            if event.after != event.before {
-                self.sources[slot] = event.after;
+            match event.event {
+                WaitEvent::ObserveTerminalSnapshot { .. } => {
+                    assert_eq!(event.after, event.before);
+                    assert_eq!(self.sources[slot], event.before);
+                }
+                WaitEvent::PublishReadiness { .. } | WaitEvent::DestroySource { .. } => {
+                    if event.after != event.before {
+                        self.sources[slot] = event.after;
+                    }
+                }
             }
         }
         for wake in prepared.entries() {
@@ -4523,6 +4542,130 @@ mod tests {
         assert!(
             size <= 6 * 1024,
             "production freeze token grew to {size} bytes"
+        );
+    }
+
+    #[test]
+    fn exact_d90_wait_batch_rejects_source_aba_without_mutation() {
+        let (mut aba, _, first, _, freeze) = two_spec_freeze_fixture();
+        match &mut aba.sources[first.slot as usize] {
+            SourceSlot::Live { generation, .. } => *generation += 1,
+            _ => panic!("fixture source must remain live"),
+        }
+        assert_freeze_revalidation_rejects_without_mutation(&aba, &freeze);
+        assert!(matches!(
+            aba.preflight_freeze_threads_exact::<4>(&[thread(0, 1)]),
+            Err(KernelStatus::StalePermit)
+        ));
+    }
+
+    #[test]
+    fn prepared_freeze_event_exclusion_set_is_the_complete_threadkey_set() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        let waiting = prepared(
+            core.prepare_wait(
+                thread(1, 2),
+                &[spec(source, 0, 0xb1)],
+                Deadline::new(100, 9),
+                Deadline::new(1, 9),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            core.commit_wait(waiting, Deadline::new(2, 9)),
+            Ok(WaitCommit::Waiting)
+        );
+        let freeze = core
+            .preflight_freeze_threads_exact::<4>(&[thread(0, 1), thread(1, 2)])
+            .unwrap();
+        assert_eq!(freeze.len(), 2);
+        assert!(freeze.contains_thread(thread(0, 1)));
+        assert!(freeze.contains_thread(thread(1, 2)));
+        assert_eq!(freeze.active_wait(thread(0, 1)), None);
+        assert_eq!(freeze.active_wait(thread(1, 2)), Some(waiting));
+        let preview = core
+            .preflight_wait_event_batch_after_prepared_freeze::<1, 4>(
+                &[WaitEvent::PublishReadiness {
+                    source,
+                    readiness: 1,
+                    terminal: true,
+                }],
+                &freeze,
+            )
+            .unwrap();
+        assert_eq!(preview.excluded_thread_count, freeze.len());
+        assert_eq!(preview.excluded_threads[0], thread(0, 1));
+        assert_eq!(preview.excluded_threads[1], thread(1, 2));
+        assert_eq!(
+            core.revalidate_wait_event_batch_after_prepared_freeze(&preview, &freeze),
+            Ok(())
+        );
+
+        let permuted = core
+            .preflight_freeze_threads_exact::<4>(&[thread(1, 2), thread(0, 1)])
+            .unwrap();
+        assert_eq!(
+            core.revalidate_wait_event_batch_after_prepared_freeze(&preview, &permuted),
+            Err(KernelStatus::StalePermit)
+        );
+        let omitted = core
+            .preflight_freeze_threads_exact::<4>(&[thread(1, 2)])
+            .unwrap();
+        assert_eq!(
+            core.revalidate_wait_event_batch_after_prepared_freeze(&preview, &omitted),
+            Err(KernelStatus::StalePermit)
+        );
+    }
+
+    #[test]
+    fn observe_terminal_snapshot_commit_does_not_assign_source_state() {
+        let mut core = core();
+        let source = core.create_source().unwrap();
+        assert!(core
+            .publish_terminal_readiness(source, 7)
+            .unwrap()
+            .as_slice()
+            .is_empty());
+        let preview = core
+            .preflight_wait_event_batch::<1>(&[WaitEvent::ObserveTerminalSnapshot {
+                source,
+                readiness: 7,
+            }])
+            .unwrap();
+        let before = core.sources[source.slot as usize];
+        let source_ptr = core::ptr::addr_of!(core.sources[source.slot as usize]);
+        assert!(core.commit_wait_event_batch(preview).as_slice().is_empty());
+        assert_eq!(core.sources[source.slot as usize], before);
+        assert_eq!(
+            core::ptr::addr_of!(core.sources[source.slot as usize]),
+            source_ptr
+        );
+    }
+
+    #[test]
+    fn wait_event_commit_tail_is_result_free_and_skips_observe_writes() {
+        let source = include_str!("wait.rs");
+        let start = source
+            .find("pub(crate) fn commit_wait_event_batch_in_place<const EVENTS: usize>(")
+            .unwrap();
+        let end = source[start..]
+            .find("pub(crate) fn commit_wait_event_batch<const EVENTS: usize>(")
+            .map(|offset| start + offset)
+            .unwrap();
+        let tail = &source[start..end];
+        assert!(!tail.contains("publish_readiness("));
+        assert!(!tail.contains("publish_terminal_readiness("));
+        assert!(!tail.contains("destroy_source("));
+        assert!(!tail.contains("preflight_take_result("));
+        assert!(!tail.contains("locate_source("));
+        assert!(!tail.contains("locate_wait("));
+        assert!(tail.contains("WaitEvent::ObserveTerminalSnapshot"));
+        let observe = tail.find("WaitEvent::ObserveTerminalSnapshot").unwrap();
+        let observe_arm = &tail[observe..];
+        assert!(
+            !observe_arm[..observe_arm.find("WaitEvent::PublishReadiness").unwrap()]
+                .contains("self.sources[slot] = ")
         );
     }
 }
