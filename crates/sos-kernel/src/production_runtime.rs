@@ -343,6 +343,107 @@ where
     }
 }
 
+/// Process/Thread/frame/stack/satp, generation, StartFact, sealed caller and HandleTable
+/// snapshot captured before WaitCore may publish Registering. Hardware CSRs stay live in
+/// the trap leaf and are rechecked there; this token only stores the execution tuple the
+/// leaf already proved against those CSRs.
+#[cfg(target_arch = "riscv64")]
+#[derive(Clone, Copy)]
+struct FormalWaitTrapIdentity {
+    current_process: ObjectRef,
+    current_execution_thread: ObjectRef,
+    current_address_space_satp: usize,
+    current_frame: usize,
+    current_kernel_stack_top: usize,
+    generation: BootGenerationId,
+    caller_start: StartFact,
+    caller_identity: SealedCaller,
+    current_table_snapshot: HandleTableSnapshotId,
+}
+
+#[cfg(target_arch = "riscv64")]
+impl FormalWaitTrapIdentity {
+    fn capture<PUB>(
+        lifecycle: &ProductionLifeAuthority<PUB>,
+        ledger: &BootGenerationLedger,
+        current: &FormalFirstVuExecution,
+    ) -> Result<Self, KernelStatus>
+    where
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+    {
+        let caller_start = lifecycle.start_fact(current.process())?;
+        let caller_identity = lifecycle.sealed_caller(current.process())?;
+        let generation = ledger.active_runtime_generation()?;
+        let (caller_blueprint, caller_receipt) =
+            ledger.active_started_root_runtime_facts(caller_start)?;
+        if caller_receipt.generation() != generation
+            || caller_receipt.process() != caller_start.process
+            || caller_receipt.thread() != caller_start.thread
+            || caller_receipt.address_space() != caller_start.address_space
+            || caller_receipt.expected_context() != caller_start.context
+            || caller_receipt.prepared_lifecycle_epoch() != caller_start.lifecycle_epoch
+            || caller_receipt.launch_operation() != caller_start.launch
+            || caller_receipt.final_layout_digest() != caller_start.initial_layout_seal_digest
+            || caller_blueprint.role != caller_receipt.role()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let table = lifecycle.process_handle_table(current.process())?;
+        Ok(Self {
+            current_process: current.process(),
+            current_execution_thread: current.thread(),
+            current_address_space_satp: current.address_space_satp(),
+            current_frame: current.frame(),
+            current_kernel_stack_top: current.kernel_stack_top(),
+            generation,
+            caller_start,
+            caller_identity,
+            current_table_snapshot: table.snapshot_id(),
+        })
+    }
+
+    fn revalidate<PUB>(
+        &self,
+        lifecycle: &ProductionLifeAuthority<PUB>,
+        ledger: &BootGenerationLedger,
+    ) -> Result<(), KernelStatus>
+    where
+        PUB: ProcessPublicationAccess + ProcessHandleTableAccess<MAX_HANDLES_PER_PROCESS>,
+    {
+        let current = lifecycle.current_formal_execution()?;
+        if current.process() != self.current_process
+            || current.thread() != self.current_execution_thread
+            || current.address_space_satp() != self.current_address_space_satp
+            || current.frame() != self.current_frame
+            || current.kernel_stack_top() != self.current_kernel_stack_top
+            || lifecycle.start_fact(self.current_process)? != self.caller_start
+            || lifecycle.sealed_caller(self.current_process)? != self.caller_identity
+            || ledger.active_runtime_generation()? != self.generation
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (caller_blueprint, caller_receipt) =
+            ledger.active_started_root_runtime_facts(self.caller_start)?;
+        if caller_receipt.generation() != self.generation
+            || caller_receipt.process() != self.caller_start.process
+            || caller_receipt.thread() != self.caller_start.thread
+            || caller_receipt.address_space() != self.caller_start.address_space
+            || caller_receipt.expected_context() != self.caller_start.context
+            || caller_receipt.prepared_lifecycle_epoch() != self.caller_start.lifecycle_epoch
+            || caller_receipt.launch_operation() != self.caller_start.launch
+            || caller_receipt.final_layout_digest() != self.caller_start.initial_layout_seal_digest
+            || caller_blueprint.role != caller_receipt.role()
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let table = lifecycle.process_handle_table(self.current_process)?;
+        if table.snapshot_id() != self.current_table_snapshot {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(target_arch = "riscv64")]
 pub(crate) struct PreparedFormalBootWaitSwitch {
     address_space: Option<PreparedAddressSpaceSwitch>,
@@ -350,6 +451,11 @@ pub(crate) struct PreparedFormalBootWaitSwitch {
     request: WaitControlRequest,
     now: Deadline,
     target_start: Option<StartFact>,
+    trap: FormalWaitTrapIdentity,
+    waited_handle: RawHandle,
+    waited_object: Option<ObjectRef>,
+    wait_source: Option<WaitSourceId>,
+    waited_revocation: Option<RevocationStamp>,
 }
 
 /// Read-only runtime half of the MM-Ready handoff.  It derives the waiting PM only from the
@@ -439,7 +545,8 @@ pub(crate) enum FormalBootWaitCommit {
 
 /// Read-only identity and VM half of the MM's sole resumable WaitOne.  This is a short-lived
 /// move-only token; the pending wait itself remains owned by WaitCore and the formal Thread's
-/// exact `WaitId` publication.
+/// exact `WaitId` publication. Commit revalidates the saved trap tuple, HandleTable snapshot,
+/// Endpoint capability/revocation and WaitSource before WaitCore may publish Registering.
 #[cfg(target_arch = "riscv64")]
 pub(crate) struct PreparedFormalMmWait {
     pub(crate) address_space: Option<PreparedAddressSpaceSwitch>,
@@ -448,6 +555,11 @@ pub(crate) struct PreparedFormalMmWait {
     pub(crate) now: Deadline,
     pub(crate) deadline: Deadline,
     target_start: Option<StartFact>,
+    trap: FormalWaitTrapIdentity,
+    waited_handle: RawHandle,
+    waited_capability: Capability,
+    wait_source: WaitSourceId,
+    waited_revocation: RevocationStamp,
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -7878,6 +7990,20 @@ where
         execution: &FormalFirstVuExecution,
         request: WaitControlRequest,
     ) -> Result<PreparedFormalMmWait, KernelStatus> {
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            Self::preflight_formal_mm_wait_into(target, execution, request, output.as_mut_ptr())
+        }?;
+        Ok(unsafe { output.assume_init() })
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_mm_wait_into(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: WaitControlRequest,
+        output: *mut PreparedFormalMmWait,
+    ) -> Result<(), KernelStatus> {
         let current = unsafe { Self::validate_formal_current_mm_trap(target) }?;
         if current.process() != execution.process()
             || current.thread() != execution.thread()
@@ -7922,9 +8048,11 @@ where
         validate_formal_mm_wait_deadline(existing_deadline, now, deadline)?;
 
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let trap = FormalWaitTrapIdentity::capture(lifecycle, ledger, &current)?;
         let table = lifecycle.process_handle_table(current.process())?;
         let rights = Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
-        let capability = table.resolve(raw, HandleType::Endpoint, rights)?;
+        let capability = *table.resolve(raw, HandleType::Endpoint, rights)?;
         let endpoint = shared::system_boot::mm_system_memory_endpoint_handle()
             .decode()
             .and_then(|parts| ObjectRef::new(HandleType::Endpoint, parts.slot, parts.generation))
@@ -7933,17 +8061,17 @@ where
             return Err(KernelStatus::StalePermit);
         }
         let endpoint_arena = unsafe { &*core::ptr::addr_of!((*target).endpoints) };
-        endpoint_arena.resolve_wait_source(
+        let wait_source = endpoint_arena.resolve_wait_source(
             capability.object,
             capability.grant.bounds.rights,
             interests,
         )?;
+        let waited_revocation = endpoint_arena.current_revocation(capability.object)?;
 
-        let current_start = lifecycle.start_fact(current.process())?;
         let old_space = ObjectRef::new(
             HandleType::AddressSpace,
-            current_start.address_space.slot,
-            current_start.address_space.generation,
+            trap.caller_start.address_space.slot,
+            trap.caller_start.address_space.generation,
         )
         .ok_or(KernelStatus::StalePermit)?;
         let virtual_hart = lifecycle.current_formal_virtual_hart(&current)?;
@@ -7951,14 +8079,22 @@ where
             lifecycle.preflight_address_space_switch(Some(old_space), None, virtual_hart)?;
         let current_thread = ThreadKey::new(current.thread().slot, current.thread().generation)
             .ok_or(KernelStatus::StalePermit)?;
-        Ok(PreparedFormalMmWait {
-            address_space: Some(address_space),
-            current_thread,
-            request,
-            now,
-            deadline,
-            target_start: None,
-        })
+        unsafe {
+            output.write(PreparedFormalMmWait {
+                address_space: Some(address_space),
+                current_thread,
+                request,
+                now,
+                deadline,
+                target_start: None,
+                trap,
+                waited_handle: raw,
+                waited_capability: capability,
+                wait_source,
+                waited_revocation,
+            });
+        }
+        Ok(())
     }
 
     /// Read-only admission for root-generic active sleep. The request carries no wait source, so
@@ -7971,6 +8107,27 @@ where
         request: WaitControlRequest,
         scheduler_target: Option<(ObjectRef, ObjectRef, usize)>,
     ) -> Result<PreparedFormalBootWaitSwitch, KernelStatus> {
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            Self::preflight_formal_active_sleep_into(
+                target,
+                execution,
+                request,
+                scheduler_target,
+                output.as_mut_ptr(),
+            )
+        }?;
+        Ok(unsafe { output.assume_init() })
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_active_sleep_into(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: WaitControlRequest,
+        scheduler_target: Option<(ObjectRef, ObjectRef, usize)>,
+        output: *mut PreparedFormalBootWaitSwitch,
+    ) -> Result<(), KernelStatus> {
         let (current, _receipt) =
             unsafe { Self::validate_formal_current_started_root_trap(target) }?;
         if current.process() != execution.process()
@@ -7995,6 +8152,8 @@ where
         }
         let now = unsafe { Self::formal_boot_now(target) }?;
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let trap = FormalWaitTrapIdentity::capture(lifecycle, ledger, &current)?;
         let (target_start, address_space) = match scheduler_target {
             Some((target_process, target_thread, target_satp)) => {
                 let (start, address_space) = unsafe {
@@ -8009,11 +8168,10 @@ where
                 (Some(start), Some(address_space))
             }
             None => {
-                let current_start = lifecycle.start_fact(current.process())?;
                 let old_space = ObjectRef::new(
                     HandleType::AddressSpace,
-                    current_start.address_space.slot,
-                    current_start.address_space.generation,
+                    trap.caller_start.address_space.slot,
+                    trap.caller_start.address_space.generation,
                 )
                 .ok_or(KernelStatus::StalePermit)?;
                 let virtual_hart = lifecycle.current_formal_virtual_hart(&current)?;
@@ -8027,13 +8185,21 @@ where
         };
         let current_thread = ThreadKey::new(current.thread().slot, current.thread().generation)
             .ok_or(KernelStatus::StalePermit)?;
-        Ok(PreparedFormalBootWaitSwitch {
-            address_space,
-            current_thread,
-            request,
-            now,
-            target_start,
-        })
+        unsafe {
+            output.write(PreparedFormalBootWaitSwitch {
+                address_space,
+                current_thread,
+                request,
+                now,
+                target_start,
+                trap,
+                waited_handle: RawHandle::INVALID,
+                waited_object: None,
+                wait_source: None,
+                waited_revocation: None,
+            });
+        }
+        Ok(())
     }
 
     /// Read-only post-MM admission for MM's endpoint WaitOne.  Endpoint identity/authentication
@@ -8046,6 +8212,27 @@ where
         request: WaitControlRequest,
         scheduler_target: Option<(ObjectRef, ObjectRef, usize)>,
     ) -> Result<PreparedFormalMmWait, KernelStatus> {
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            Self::preflight_formal_active_mm_wait_into(
+                target,
+                execution,
+                request,
+                scheduler_target,
+                output.as_mut_ptr(),
+            )
+        }?;
+        Ok(unsafe { output.assume_init() })
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_active_mm_wait_into(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: WaitControlRequest,
+        scheduler_target: Option<(ObjectRef, ObjectRef, usize)>,
+        output: *mut PreparedFormalMmWait,
+    ) -> Result<(), KernelStatus> {
         let (current, is_mm) = unsafe { Self::validate_formal_current_active_root_trap(target) }?;
         if !is_mm
             || current.process() != execution.process()
@@ -8094,9 +8281,10 @@ where
             return Err(KernelStatus::WrongState);
         }
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let trap = FormalWaitTrapIdentity::capture(lifecycle, ledger, &current)?;
         let table = lifecycle.process_handle_table(current.process())?;
         let rights = Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
-        let capability = table.resolve(raw, HandleType::Endpoint, rights)?;
+        let capability = *table.resolve(raw, HandleType::Endpoint, rights)?;
         let endpoint = shared::system_boot::mm_system_memory_endpoint_handle()
             .decode()
             .and_then(|parts| ObjectRef::new(HandleType::Endpoint, parts.slot, parts.generation))
@@ -8110,6 +8298,7 @@ where
             capability.grant.bounds.rights,
             interests,
         )?;
+        let waited_revocation = endpoint_arena.current_revocation(capability.object)?;
         let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
         waits.source_snapshot(source)?;
         let (target_start, address_space) = match scheduler_target {
@@ -8126,11 +8315,10 @@ where
                 (Some(start), Some(address_space))
             }
             None => {
-                let current_start = lifecycle.start_fact(current.process())?;
                 let old_space = ObjectRef::new(
                     HandleType::AddressSpace,
-                    current_start.address_space.slot,
-                    current_start.address_space.generation,
+                    trap.caller_start.address_space.slot,
+                    trap.caller_start.address_space.generation,
                 )
                 .ok_or(KernelStatus::StalePermit)?;
                 let virtual_hart = lifecycle.current_formal_virtual_hart(&current)?;
@@ -8144,14 +8332,22 @@ where
         };
         let current_thread = ThreadKey::new(current.thread().slot, current.thread().generation)
             .ok_or(KernelStatus::StalePermit)?;
-        Ok(PreparedFormalMmWait {
-            address_space,
-            current_thread,
-            request,
-            now,
-            deadline,
-            target_start,
-        })
+        unsafe {
+            output.write(PreparedFormalMmWait {
+                address_space,
+                current_thread,
+                request,
+                now,
+                deadline,
+                target_start,
+                trap,
+                waited_handle: raw,
+                waited_capability: capability,
+                wait_source: source,
+                waited_revocation,
+            });
+        }
+        Ok(())
     }
 
     /// Commit the already-preflighted MM WaitOne through the full Endpoint+Invocation+Reply+
@@ -8162,6 +8358,15 @@ where
         target: *mut Self,
         prepared: PreparedFormalMmWait,
     ) -> Result<FormalMmWaitCommit, KernelStatus> {
+        let mut prepared = MaybeUninit::new(prepared);
+        unsafe { Self::commit_formal_mm_wait_in_place(target, prepared.as_mut_ptr()) }
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_mm_wait_in_place(
+        target: *mut Self,
+        prepared: *mut PreparedFormalMmWait,
+    ) -> Result<FormalMmWaitCommit, KernelStatus> {
         let PreparedFormalMmWait {
             address_space,
             current_thread,
@@ -8169,17 +8374,59 @@ where
             now,
             deadline,
             target_start,
-        } = prepared;
+            trap,
+            waited_handle,
+            waited_capability,
+            wait_source,
+            waited_revocation,
+        } = unsafe { core::ptr::read(prepared) };
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
-        let table =
-            lifecycle.process_handle_table(lifecycle.current_formal_execution()?.process())?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        trap.revalidate(lifecycle, ledger)?;
+        let table = lifecycle.process_handle_table(trap.current_process)?;
+        if table.snapshot_id() != trap.current_table_snapshot {
+            return Err(KernelStatus::StalePermit);
+        }
+        let (raw, interests, _) = match request.arguments {
+            WaitArguments::One {
+                target,
+                interests,
+                expected,
+            } if request.control.operation() == WaitOperation::WaitOne
+                && request.control.spec_count() == 0 =>
+            {
+                (target, interests, expected)
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        };
+        if raw != waited_handle {
+            return Err(KernelStatus::StalePermit);
+        }
+        let rights = Rights::from_bits(ENDPOINT_RECEIVE.bits() | ENDPOINT_WAIT_RECEIVE.bits());
+        let live_capability = *table.resolve(waited_handle, HandleType::Endpoint, rights)?;
+        if live_capability != waited_capability {
+            return Err(KernelStatus::StalePermit);
+        }
+        let endpoint_arena = unsafe { &*core::ptr::addr_of!((*target).endpoints) };
+        let live_source = endpoint_arena.resolve_wait_source(
+            waited_capability.object,
+            waited_capability.grant.bounds.rights,
+            interests,
+        )?;
+        let live_revocation = endpoint_arena.current_revocation(waited_capability.object)?;
+        if live_source != wait_source || live_revocation != waited_revocation {
+            return Err(KernelStatus::StalePermit);
+        }
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let objects = unsafe { &*core::ptr::addr_of!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        let start = ipc.prepare_wait_control(table, objects, current_thread, request, now)?;
+        let start = match ipc.prepare_wait_control(table, objects, current_thread, request, now) {
+            Ok(start) => start,
+            Err(_) => production_boot_fatal(),
+        };
         let wait = match start {
             WaitStart::Immediate(result) => {
                 return Ok(FormalMmWaitCommit::Immediate(formal_wait_result(result)));
@@ -8307,6 +8554,25 @@ where
         execution: &FormalFirstVuExecution,
         request: WaitControlRequest,
     ) -> Result<PreparedFormalBootWaitSwitch, KernelStatus> {
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            Self::preflight_formal_block_wait_switch_into(
+                target,
+                execution,
+                request,
+                output.as_mut_ptr(),
+            )
+        }?;
+        Ok(unsafe { output.assume_init() })
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_block_wait_switch_into(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: WaitControlRequest,
+        output: *mut PreparedFormalBootWaitSwitch,
+    ) -> Result<(), KernelStatus> {
         let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
         let (raw, interests) = match request.arguments {
             WaitArguments::One {
@@ -8320,7 +8586,9 @@ where
         };
         if current.process() != execution.process()
             || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
             || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
             || interests != START_PERMIT_READY_MASK
             || raw
                 != shared::system_boot::pm_child_start_permit(
@@ -8351,6 +8619,7 @@ where
             Rights::NONE,
         )?;
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let trap = FormalWaitTrapIdentity::capture(lifecycle, ledger, &current)?;
         let block = ledger.active_root_plan_for_permit(current.process(), permit)?;
         let health = ledger.health().ok_or(KernelStatus::WrongState)?;
         let expected_started = (1u16 << shared::system_boot::C3_PM_ROOT_INDEX)
@@ -8366,6 +8635,9 @@ where
         {
             return Err(KernelStatus::OperationDenied);
         }
+        let wait_source = ledger.resolve_start_permit_wait_source(permit, interests)?;
+        let waited_revocation =
+            lifecycle.boot_lifecycle_current_revocation(current.process(), permit)?;
         let mm_receipt = ledger
             .root_materialization_receipt(shared::system_boot::C3_MM_ROOT_INDEX as usize)
             .map_err(|_| KernelStatus::StalePermit)?;
@@ -8378,11 +8650,10 @@ where
             return Err(KernelStatus::StalePermit);
         }
         let virtual_hart = lifecycle.current_formal_virtual_hart(&current)?;
-        let current_start = lifecycle.start_fact(current.process())?;
         let old_space = ObjectRef::new(
             HandleType::AddressSpace,
-            current_start.address_space.slot,
-            current_start.address_space.generation,
+            trap.caller_start.address_space.slot,
+            trap.caller_start.address_space.generation,
         )
         .ok_or(KernelStatus::StalePermit)?;
         let target_space = ObjectRef::new(
@@ -8399,13 +8670,21 @@ where
         let current_thread = ThreadKey::new(current.thread().slot, current.thread().generation)
             .ok_or(KernelStatus::StalePermit)?;
         let now = unsafe { Self::formal_boot_now(target) }?;
-        Ok(PreparedFormalBootWaitSwitch {
-            address_space: Some(address_space),
-            current_thread,
-            request,
-            now,
-            target_start: Some(target_start),
-        })
+        unsafe {
+            output.write(PreparedFormalBootWaitSwitch {
+                address_space: Some(address_space),
+                current_thread,
+                request,
+                now,
+                target_start: Some(target_start),
+                trap,
+                waited_handle: raw,
+                waited_object: Some(permit),
+                wait_source: Some(wait_source),
+                waited_revocation: Some(waited_revocation),
+            });
+        }
+        Ok(())
     }
 
     /// Read-only post-MM admission for a PM-owned ordinary-child StartPermit WaitOne.  The
@@ -8418,6 +8697,27 @@ where
         request: WaitControlRequest,
         scheduler_target: Option<(ObjectRef, ObjectRef, usize)>,
     ) -> Result<PreparedFormalBootWaitSwitch, KernelStatus> {
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            Self::preflight_formal_active_pm_wait_into(
+                target,
+                execution,
+                request,
+                scheduler_target,
+                output.as_mut_ptr(),
+            )
+        }?;
+        Ok(unsafe { output.assume_init() })
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn preflight_formal_active_pm_wait_into(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: WaitControlRequest,
+        scheduler_target: Option<(ObjectRef, ObjectRef, usize)>,
+        output: *mut PreparedFormalBootWaitSwitch,
+    ) -> Result<(), KernelStatus> {
         let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
         if current.process() != execution.process()
             || current.thread() != execution.thread()
@@ -8454,14 +8754,14 @@ where
             Rights::NONE,
         )?;
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let trap = FormalWaitTrapIdentity::capture(lifecycle, ledger, &current)?;
         let plan = ledger.active_root_plan_for_permit(current.process(), permit)?;
         if plan.root_index() == shared::system_boot::C3_PM_ROOT_INDEX
             || plan.root_index() == shared::system_boot::C3_MM_ROOT_INDEX
         {
             return Err(KernelStatus::OperationDenied);
         }
-        let generation = ledger.active_runtime_generation()?;
-        if plan.generation() != generation {
+        if plan.generation() != trap.generation {
             return Err(KernelStatus::StalePermit);
         }
         let health = ledger.health().ok_or(KernelStatus::WrongState)?;
@@ -8484,6 +8784,8 @@ where
             return Err(KernelStatus::WrongState);
         }
         let source = ledger.resolve_start_permit_wait_source(permit, interests)?;
+        let waited_revocation =
+            lifecycle.boot_lifecycle_current_revocation(current.process(), permit)?;
         let waits = unsafe { &*core::ptr::addr_of!((*target).waits) };
         waits.source_snapshot(source)?;
         let (target_start, address_space) = match scheduler_target {
@@ -8500,11 +8802,10 @@ where
                 (Some(start), Some(address_space))
             }
             None => {
-                let current_start = lifecycle.start_fact(current.process())?;
                 let old_space = ObjectRef::new(
                     HandleType::AddressSpace,
-                    current_start.address_space.slot,
-                    current_start.address_space.generation,
+                    trap.caller_start.address_space.slot,
+                    trap.caller_start.address_space.generation,
                 )
                 .ok_or(KernelStatus::StalePermit)?;
                 let virtual_hart = lifecycle.current_formal_virtual_hart(&current)?;
@@ -8518,13 +8819,21 @@ where
         };
         let current_thread = ThreadKey::new(current.thread().slot, current.thread().generation)
             .ok_or(KernelStatus::StalePermit)?;
-        Ok(PreparedFormalBootWaitSwitch {
-            address_space,
-            current_thread,
-            request,
-            now,
-            target_start,
-        })
+        unsafe {
+            output.write(PreparedFormalBootWaitSwitch {
+                address_space,
+                current_thread,
+                request,
+                now,
+                target_start,
+                trap,
+                waited_handle: raw,
+                waited_object: Some(permit),
+                wait_source: Some(source),
+                waited_revocation: Some(waited_revocation),
+            });
+        }
+        Ok(())
     }
 
     #[cfg(target_arch = "riscv64")]
@@ -8532,26 +8841,82 @@ where
         target: *mut Self,
         prepared: PreparedFormalBootWaitSwitch,
     ) -> Result<FormalBootWaitCommit, KernelStatus> {
+        let mut prepared = MaybeUninit::new(prepared);
+        unsafe { Self::commit_formal_block_wait_in_place(target, prepared.as_mut_ptr()) }
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn commit_formal_block_wait_in_place(
+        target: *mut Self,
+        prepared: *mut PreparedFormalBootWaitSwitch,
+    ) -> Result<FormalBootWaitCommit, KernelStatus> {
         let PreparedFormalBootWaitSwitch {
             address_space,
             current_thread,
             request,
             now,
             target_start,
-        } = prepared;
+            trap,
+            waited_handle,
+            waited_object,
+            wait_source,
+            waited_revocation,
+        } = unsafe { core::ptr::read(prepared) };
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
         let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-        let owner = lifecycle
-            .current_formal_execution()
-            .map(|execution| execution.process())?;
+        trap.revalidate(lifecycle, ledger)?;
+        let owner = trap.current_process;
         let table = lifecycle.process_handle_table(owner)?;
+        if table.snapshot_id() != trap.current_table_snapshot {
+            return Err(KernelStatus::StalePermit);
+        }
+        match request.arguments {
+            WaitArguments::Many {
+                spec_count: 0,
+                spec_buffer,
+            } if request.control.operation() == WaitOperation::WaitMany
+                && request.control.spec_count() == 0
+                && spec_buffer == RawHandle::INVALID
+                && waited_handle == RawHandle::INVALID
+                && waited_object.is_none()
+                && wait_source.is_none()
+                && waited_revocation.is_none() => {}
+            WaitArguments::One {
+                target, interests, ..
+            } if request.control.operation() == WaitOperation::WaitOne
+                && request.control.spec_count() == 0
+                && target == waited_handle =>
+            {
+                let live_object = lifecycle.resolve_process_handle_object(
+                    owner,
+                    waited_handle,
+                    HandleType::StartPermit,
+                    Rights::NONE,
+                )?;
+                if Some(live_object) != waited_object {
+                    return Err(KernelStatus::StalePermit);
+                }
+                let live_source =
+                    ledger.resolve_start_permit_wait_source(live_object, interests)?;
+                let live_revocation =
+                    lifecycle.boot_lifecycle_current_revocation(owner, live_object)?;
+                if Some(live_source) != wait_source || Some(live_revocation) != waited_revocation {
+                    return Err(KernelStatus::StalePermit);
+                }
+            }
+            _ => return Err(KernelStatus::StalePermit),
+        }
         let adapter = FormalBootPermitWaitObjects {
             lifecycle,
             ledger,
             owner,
         };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-        let start = prepare_wait_control(table, &adapter, waits, current_thread, request, now)?;
+        let start = match prepare_wait_control(table, &adapter, waits, current_thread, request, now)
+        {
+            Ok(start) => start,
+            Err(_) => production_boot_fatal(),
+        };
         let wait = match start {
             WaitStart::Immediate(result) => {
                 return Ok(FormalBootWaitCommit::Immediate(formal_wait_result(result)));

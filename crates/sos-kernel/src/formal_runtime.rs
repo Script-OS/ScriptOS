@@ -4774,6 +4774,11 @@ fn commit_formal_trap_block(frame: &mut NativeTrapFrame, prepared: PreparedForma
 }
 
 #[cfg(target_arch = "riscv64")]
+unsafe fn abort_prepared_wait<T>(prepared: *mut T) {
+    unsafe { core::ptr::drop_in_place(prepared) };
+}
+
+#[cfg(target_arch = "riscv64")]
 fn formal_trap_hardware_matches(
     execution: &crate::lifecycle::FormalFirstVuExecution,
     frame: &NativeTrapFrame,
@@ -7161,19 +7166,25 @@ unsafe fn formal_handle_active_sleep_wait(
     } else {
         None
     };
-    let prepared = match unsafe {
-        FormalRuntime::preflight_formal_active_sleep(runtime, execution, request, scheduler_target)
+    let mut prepared = MaybeUninit::uninit();
+    if let Err(status) = unsafe {
+        FormalRuntime::preflight_formal_active_sleep_into(
+            runtime,
+            execution,
+            request,
+            scheduler_target,
+            prepared.as_mut_ptr(),
+        )
     } {
-        Ok(prepared) => prepared,
-        Err(status) => return_formal_reply(
+        return_formal_reply(
             runtime,
             execution,
             trapped_frame,
             continuation,
             formal_trap_failure(status),
-        ),
-    };
-    let prepared_target_start = prepared.target_start();
+        );
+    }
+    let prepared_target_start = unsafe { &*prepared.as_ptr() }.target_start();
     let publication_plan = match (&target, prepared_target_start) {
         (Some(target), Some(target_start)) => Some(
             match unsafe { &*publication }.preflight_formal_active_wait_switch(
@@ -7183,25 +7194,43 @@ unsafe fn formal_handle_active_sleep_wait(
                 target.address_space_satp(),
             ) {
                 Ok(plan) => plan,
-                Err(status) => return_formal_reply(
-                    runtime,
-                    execution,
-                    trapped_frame,
-                    continuation,
-                    formal_trap_failure(status),
-                ),
+                Err(status) => {
+                    unsafe { abort_prepared_wait(prepared.as_mut_ptr()) };
+                    return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    )
+                }
             },
         ),
         (None, _) => None,
-        (Some(_), None) => return_formal_reply(
+        (Some(_), None) => {
+            unsafe { abort_prepared_wait(prepared.as_mut_ptr()) };
+            return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                formal_trap_failure(KernelStatus::StalePermit),
+            )
+        }
+    };
+    if !formal_trap_hardware_matches(execution, trapped_frame) {
+        unsafe { abort_prepared_wait(prepared.as_mut_ptr()) };
+        return_formal_reply(
             runtime,
             execution,
             trapped_frame,
             continuation,
             formal_trap_failure(KernelStatus::StalePermit),
-        ),
-    };
-    let commit = match unsafe { FormalRuntime::commit_formal_block_wait(runtime, prepared) } {
+        );
+    }
+    let commit = match unsafe {
+        FormalRuntime::commit_formal_block_wait_in_place(runtime, prepared.as_mut_ptr())
+    } {
         Err(status) => return_formal_reply(
             runtime,
             execution,
@@ -7652,18 +7681,34 @@ unsafe fn formal_handle_mm_pre_ready_wait(
                 formal_trap_failure(status),
             ),
         };
-    let prepared =
-        match unsafe { FormalRuntime::preflight_formal_mm_wait(runtime, execution, request) } {
-            Ok(prepared) => prepared,
-            Err(status) => return_formal_reply(
-                runtime,
-                execution,
-                trapped_frame,
-                continuation,
-                formal_trap_failure(status),
-            ),
-        };
-    match unsafe { FormalRuntime::commit_formal_mm_wait(runtime, prepared) } {
+    let mut prepared = MaybeUninit::uninit();
+    if let Err(status) = unsafe {
+        FormalRuntime::preflight_formal_mm_wait_into(
+            runtime,
+            execution,
+            request,
+            prepared.as_mut_ptr(),
+        )
+    } {
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        );
+    }
+    if !formal_trap_hardware_matches(execution, trapped_frame) {
+        unsafe { abort_prepared_wait(prepared.as_mut_ptr()) };
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(KernelStatus::StalePermit),
+        );
+    }
+    match unsafe { FormalRuntime::commit_formal_mm_wait_in_place(runtime, prepared.as_mut_ptr()) } {
         Err(status) => return_formal_reply(
             runtime,
             execution,
@@ -7741,24 +7786,25 @@ unsafe fn formal_handle_mm_active_wait(
     } else {
         None
     };
-    let prepared = match unsafe {
-        FormalRuntime::preflight_formal_active_mm_wait(
+    let mut prepared = MaybeUninit::uninit();
+    if let Err(status) = unsafe {
+        FormalRuntime::preflight_formal_active_mm_wait_into(
             runtime,
             execution,
             request,
             scheduler_target,
+            prepared.as_mut_ptr(),
         )
     } {
-        Ok(prepared) => prepared,
-        Err(status) => return_formal_reply(
+        return_formal_reply(
             runtime,
             execution,
             trapped_frame,
             continuation,
             formal_trap_failure(status),
-        ),
-    };
-    let prepared_target_start = prepared.target_start();
+        );
+    }
+    let prepared_target_start = unsafe { &*prepared.as_ptr() }.target_start();
     let publication_plan = match (&target, prepared_target_start) {
         (Some(target), Some(target_start)) => Some(
             match unsafe { &*publication }.preflight_formal_active_wait_switch(
@@ -7768,25 +7814,43 @@ unsafe fn formal_handle_mm_active_wait(
                 target.address_space_satp(),
             ) {
                 Ok(plan) => plan,
-                Err(status) => return_formal_reply(
-                    runtime,
-                    execution,
-                    trapped_frame,
-                    continuation,
-                    formal_trap_failure(status),
-                ),
+                Err(status) => {
+                    unsafe { abort_prepared_wait(prepared.as_mut_ptr()) };
+                    return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    )
+                }
             },
         ),
         (None, _) => None,
-        (Some(_), None) => return_formal_reply(
+        (Some(_), None) => {
+            unsafe { abort_prepared_wait(prepared.as_mut_ptr()) };
+            return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                formal_trap_failure(KernelStatus::StalePermit),
+            )
+        }
+    };
+    if !formal_trap_hardware_matches(execution, trapped_frame) {
+        unsafe { abort_prepared_wait(prepared.as_mut_ptr()) };
+        return_formal_reply(
             runtime,
             execution,
             trapped_frame,
             continuation,
             formal_trap_failure(KernelStatus::StalePermit),
-        ),
-    };
-    let commit = match unsafe { FormalRuntime::commit_formal_mm_wait(runtime, prepared) } {
+        );
+    }
+    let commit = match unsafe {
+        FormalRuntime::commit_formal_mm_wait_in_place(runtime, prepared.as_mut_ptr())
+    } {
         Err(status) => return_formal_reply(
             runtime,
             execution,
@@ -7906,24 +7970,25 @@ unsafe fn formal_handle_pm_active_child_wait(
     } else {
         None
     };
-    let prepared = match unsafe {
-        FormalRuntime::preflight_formal_active_pm_wait(
+    let mut prepared = MaybeUninit::uninit();
+    if let Err(status) = unsafe {
+        FormalRuntime::preflight_formal_active_pm_wait_into(
             runtime,
             execution,
             request,
             scheduler_target,
+            prepared.as_mut_ptr(),
         )
     } {
-        Ok(prepared) => prepared,
-        Err(status) => return_formal_reply(
+        return_formal_reply(
             runtime,
             execution,
             trapped_frame,
             continuation,
             formal_trap_failure(status),
-        ),
-    };
-    let prepared_target_start = prepared.target_start();
+        );
+    }
+    let prepared_target_start = unsafe { &*prepared.as_ptr() }.target_start();
     let publication_plan = match (&target, prepared_target_start) {
         (Some(target), Some(target_start)) => Some(
             match unsafe { &*publication }.preflight_formal_active_wait_switch(
@@ -7933,25 +7998,43 @@ unsafe fn formal_handle_pm_active_child_wait(
                 target.address_space_satp(),
             ) {
                 Ok(plan) => plan,
-                Err(status) => return_formal_reply(
-                    runtime,
-                    execution,
-                    trapped_frame,
-                    continuation,
-                    formal_trap_failure(status),
-                ),
+                Err(status) => {
+                    unsafe { abort_prepared_wait(prepared.as_mut_ptr()) };
+                    return_formal_reply(
+                        runtime,
+                        execution,
+                        trapped_frame,
+                        continuation,
+                        formal_trap_failure(status),
+                    )
+                }
             },
         ),
         (None, _) => None,
-        (Some(_), None) => return_formal_reply(
+        (Some(_), None) => {
+            unsafe { abort_prepared_wait(prepared.as_mut_ptr()) };
+            return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                formal_trap_failure(KernelStatus::StalePermit),
+            )
+        }
+    };
+    if !formal_trap_hardware_matches(execution, trapped_frame) {
+        unsafe { abort_prepared_wait(prepared.as_mut_ptr()) };
+        return_formal_reply(
             runtime,
             execution,
             trapped_frame,
             continuation,
             formal_trap_failure(KernelStatus::StalePermit),
-        ),
-    };
-    let commit = match unsafe { FormalRuntime::commit_formal_block_wait(runtime, prepared) } {
+        );
+    }
+    let commit = match unsafe {
+        FormalRuntime::commit_formal_block_wait_in_place(runtime, prepared.as_mut_ptr())
+    } {
         Err(status) => return_formal_reply(
             runtime,
             execution,
@@ -8026,37 +8109,57 @@ unsafe fn formal_handle_pm_bootstrap_block_wait(
     continuation: PreparedFormalTrapContinuation,
     request: shared::kernel_abi::WaitControlRequest,
 ) -> ! {
-    let prepared =
-        unsafe { FormalRuntime::preflight_formal_block_wait_switch(runtime, execution, request) };
-    let prepared = match prepared {
-        Ok(prepared) => prepared,
-        Err(status) => return_formal_reply(
+    let mut prepared = MaybeUninit::uninit();
+    if let Err(status) = unsafe {
+        FormalRuntime::preflight_formal_block_wait_switch_into(
+            runtime,
+            execution,
+            request,
+            prepared.as_mut_ptr(),
+        )
+    } {
+        return_formal_reply(
             runtime,
             execution,
             trapped_frame,
             continuation,
             formal_trap_failure(status),
-        ),
-    };
-    let prepared_target_start = prepared
+        );
+    }
+    let prepared_target_start = unsafe { &*prepared.as_ptr() }
         .target_start()
         .unwrap_or_else(|| formal_runtime_stop());
     let publication_plan = unsafe { &*publication }.preflight_formal_wait_switch(
         execution,
         prepared_target_start,
-        prepared.target_satp(),
+        unsafe { &*prepared.as_ptr() }.target_satp(),
     );
     let publication_plan = match publication_plan {
         Ok(plan) => plan,
-        Err(status) => return_formal_reply(
+        Err(status) => {
+            unsafe { abort_prepared_wait(prepared.as_mut_ptr()) };
+            return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                formal_trap_failure(status),
+            )
+        }
+    };
+    if !formal_trap_hardware_matches(execution, trapped_frame) {
+        unsafe { abort_prepared_wait(prepared.as_mut_ptr()) };
+        return_formal_reply(
             runtime,
             execution,
             trapped_frame,
             continuation,
-            formal_trap_failure(status),
-        ),
-    };
-    match unsafe { FormalRuntime::commit_formal_block_wait(runtime, prepared) } {
+            formal_trap_failure(KernelStatus::StalePermit),
+        );
+    }
+    match unsafe {
+        FormalRuntime::commit_formal_block_wait_in_place(runtime, prepared.as_mut_ptr())
+    } {
         Ok(crate::production_runtime::FormalBootWaitCommit::Immediate(result)) => {
             return_formal_reply(runtime, execution, trapped_frame, continuation, result)
         }
@@ -11318,8 +11421,9 @@ mod tests {
         for required in [
             "preflight_formal_next_ready_target",
             "preflight_formal_resumable_deschedule",
-            "preflight_formal_active_sleep",
-            "commit_formal_block_wait",
+            "preflight_formal_active_sleep_into",
+            "commit_formal_block_wait_in_place",
+            "formal_trap_hardware_matches",
             "commit_formal_active_wait",
             "commit_formal_resumable_wait_deschedule",
         ] {
@@ -11350,7 +11454,11 @@ mod tests {
             (
                 "formal_handle_active_sleep_wait",
                 "formal_handle_pm_mm_permit_wait",
-                &["preflight_formal_active_sleep", "commit_formal_block_wait"],
+                &[
+                    "preflight_formal_active_sleep_into",
+                    "commit_formal_block_wait_in_place",
+                    "formal_trap_hardware_matches",
+                ],
                 &[
                     "preflight_formal_active_pm_wait",
                     "preflight_formal_active_mm_wait",
@@ -11383,21 +11491,30 @@ mod tests {
             (
                 "formal_handle_mm_pre_ready_wait",
                 "formal_handle_mm_active_wait",
-                &["preflight_formal_mm_wait", "commit_formal_mm_wait"],
+                &[
+                    "preflight_formal_mm_wait_into",
+                    "commit_formal_mm_wait_in_place",
+                    "formal_trap_hardware_matches",
+                ],
                 &["preflight_formal_active_mm_wait"],
             ),
             (
                 "formal_handle_mm_active_wait",
                 "formal_handle_pm_active_child_wait",
-                &["preflight_formal_active_mm_wait", "commit_formal_mm_wait"],
+                &[
+                    "preflight_formal_active_mm_wait_into",
+                    "commit_formal_mm_wait_in_place",
+                    "formal_trap_hardware_matches",
+                ],
                 &["preflight_formal_active_pm_wait"],
             ),
             (
                 "formal_handle_pm_active_child_wait",
                 "formal_handle_pm_bootstrap_block_wait",
                 &[
-                    "preflight_formal_active_pm_wait",
-                    "commit_formal_block_wait",
+                    "preflight_formal_active_pm_wait_into",
+                    "commit_formal_block_wait_in_place",
+                    "formal_trap_hardware_matches",
                 ],
                 &["preflight_formal_block_wait_switch"],
             ),
@@ -11405,9 +11522,10 @@ mod tests {
                 "formal_handle_pm_bootstrap_block_wait",
                 "formal_handle_boot_root_ready",
                 &[
-                    "preflight_formal_block_wait_switch",
+                    "preflight_formal_block_wait_switch_into",
                     "preflight_formal_wait_switch",
-                    "commit_formal_block_wait",
+                    "commit_formal_block_wait_in_place",
+                    "formal_trap_hardware_matches",
                 ],
                 &["preflight_formal_active_pm_wait"],
             ),
@@ -11437,11 +11555,12 @@ mod tests {
             "formal_handle_boot_root_ready",
         );
         let wait = bootstrap
-            .find("preflight_formal_block_wait_switch")
+            .find("preflight_formal_block_wait_switch_into")
             .unwrap();
         let publication = bootstrap.find("preflight_formal_wait_switch").unwrap();
-        let commit = bootstrap.find("commit_formal_block_wait").unwrap();
-        assert!(wait < publication && publication < commit);
+        let hardware = bootstrap.find("formal_trap_hardware_matches").unwrap();
+        let commit = bootstrap.find("commit_formal_block_wait_in_place").unwrap();
+        assert!(wait < publication && publication < hardware && hardware < commit);
     }
 
     #[test]
@@ -11510,6 +11629,87 @@ mod tests {
         assert!(wait_source < mutation);
         assert!(!route[..mutation].contains("prepare_wait_control("));
         assert!(!route[..mutation].contains("commit_wait("));
+    }
+
+    #[test]
+    fn formal_mm_wait_revalidates_all_authority_before_waitcore_mutation() {
+        let source = include_str!("production_runtime.rs");
+        assert!(source.contains("struct FormalWaitTrapIdentity"));
+        assert!(source.contains("waited_capability: Capability"));
+        assert!(source.contains("wait_source: WaitSourceId"));
+        let commit = source
+            .find("pub(crate) unsafe fn commit_formal_mm_wait_in_place(")
+            .expect("MM wait must commit in place");
+        let end = source[commit..]
+            .find("pub(crate) unsafe fn preflight_formal_mm_wait_resume(")
+            .map(|offset| commit + offset)
+            .expect("MM wait commit must end before resume preflight");
+        let route = &source[commit..end];
+        let trap = route
+            .find("trap.revalidate(lifecycle, ledger)")
+            .expect("MM wait must revalidate the saved trap identity");
+        let table = route
+            .find("table.snapshot_id() != trap.current_table_snapshot")
+            .expect("MM wait must revalidate the HandleTable snapshot");
+        let capability = route
+            .find("live_capability != waited_capability")
+            .expect("MM wait must revalidate the Endpoint capability");
+        let source_id = route
+            .find("live_source != wait_source")
+            .expect("MM wait must revalidate the exact WaitSource");
+        let revocation = route
+            .find("live_revocation != waited_revocation")
+            .expect("MM wait must revalidate Endpoint revocation");
+        let prepare = route
+            .find("ipc.prepare_wait_control(")
+            .expect("WaitCore prepare remains the first mutation");
+        assert!(trap < table);
+        assert!(table < capability);
+        assert!(capability < source_id);
+        assert!(source_id < revocation);
+        assert!(revocation < prepare);
+        assert!(route[prepare..].contains("production_boot_fatal()"));
+        assert!(!route[..prepare].contains("prepare_wait_control("));
+        assert!(!route[..prepare].contains("commit_wait("));
+    }
+
+    #[test]
+    fn formal_boot_wait_revalidates_all_authority_before_waitcore_mutation() {
+        let source = include_str!("production_runtime.rs");
+        let commit = source
+            .find("pub(crate) unsafe fn commit_formal_block_wait_in_place(")
+            .expect("PM/sleep wait must commit in place");
+        let end = source[commit..]
+            .find("pub(crate) unsafe fn commit_formal_address_space_switch(")
+            .map(|offset| commit + offset)
+            .expect("boot wait commit must end before AddressSpace switch");
+        let route = &source[commit..end];
+        let trap = route
+            .find("trap.revalidate(lifecycle, ledger)")
+            .expect("boot wait must revalidate the saved trap identity");
+        let table = route
+            .find("table.snapshot_id() != trap.current_table_snapshot")
+            .expect("boot wait must revalidate the HandleTable snapshot");
+        let permit = route
+            .find("Some(live_object) != waited_object")
+            .expect("permit wait must revalidate the StartPermit object");
+        let source_id = route
+            .find("Some(live_source) != wait_source")
+            .expect("permit wait must revalidate the exact WaitSource");
+        let revocation = route
+            .find("Some(live_revocation) != waited_revocation")
+            .expect("permit wait must revalidate StartPermit revocation");
+        let prepare = route
+            .find("prepare_wait_control(table, &adapter, waits, current_thread, request, now)")
+            .expect("WaitCore prepare remains the first mutation");
+        assert!(trap < table);
+        assert!(table < permit);
+        assert!(permit < source_id);
+        assert!(source_id < revocation);
+        assert!(revocation < prepare);
+        assert!(route[prepare..].contains("production_boot_fatal()"));
+        assert!(!route[..prepare].contains("prepare_wait_control("));
+        assert!(!route[..prepare].contains("commit_wait("));
     }
 
     #[test]
