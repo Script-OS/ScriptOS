@@ -539,7 +539,7 @@ const _: () = {
 };
 
 /// Operation-local storage for the ordinary MM InvokeStart route. It keeps the prepared start,
-/// future wake batch and compact result in one same-trap linear container so the leaf does not
+/// future wake batch and existing commit result in one same-trap linear container so the leaf does not
 /// retain the large aggregate on its stack.
 #[cfg(any(test, target_arch = "riscv64"))]
 #[repr(C, align(16))]
@@ -6316,6 +6316,31 @@ unsafe fn formal_handle_ordinary_mm_invoke_start(
             formal_trap_failure(status),
         );
     }
+    let current = unsafe { FormalRuntime::validate_formal_current_execution(runtime, execution) };
+    let current_is_exact = current.as_ref().is_ok_and(|current| {
+        current.process() == execution.process()
+            && current.thread() == execution.thread()
+            && current.address_space_satp() == execution.address_space_satp()
+            && current.frame() == execution.frame()
+            && current.kernel_stack_top() == execution.kernel_stack_top()
+            && formal_trap_hardware_matches(current, trapped_frame)
+            && unsafe { &*publication }
+                .exact_current_handles(current)
+                .is_ok()
+    });
+    if !current_is_exact {
+        unsafe {
+            FormalRuntime::abort_formal_ordinary_mm_invoke_start_in_place(runtime, prepared_slot)
+        };
+        unsafe { FormalMmStartScratch::empty(scratch) };
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(KernelStatus::StalePermit),
+        );
+    }
     if let Err(status) = unsafe {
         FormalRuntime::revalidate_formal_ordinary_mm_invoke_start(runtime, unsafe {
             &*prepared_slot
@@ -10807,6 +10832,9 @@ mod tests {
         let future = leaf
             .find("preflight_formal_future_wake_batch_into")
             .expect("MM Start leaf must preflight future wakes");
+        let current_gate = leaf
+            .find("validate_formal_current_execution")
+            .expect("MM Start leaf must rebind the current execution before commit");
         let commit = leaf
             .find("revalidate_formal_ordinary_mm_invoke_start")
             .expect("MM Start leaf must revalidate before the commit tail");
@@ -10829,13 +10857,24 @@ mod tests {
             .expect("MM Start leaf must restore after clearing scratch");
         assert!(preflight < future);
         assert!(future < abort);
-        assert!(abort < commit);
-        assert!(future < commit);
+        assert!(abort < current_gate);
+        assert!(current_gate < commit);
         assert!(commit < commit_in_place);
         assert!(commit_in_place < trap_reply);
         assert!(trap_reply < wake_commit);
         assert!(wake_commit < empty);
         assert!(empty < restore);
+        assert_eq!(
+            leaf.matches("abort_formal_ordinary_mm_invoke_start_in_place")
+                .count(),
+            3,
+            "every post-prepare recoverable failure must abort the invisible Start"
+        );
+        assert_eq!(
+            leaf.matches("FormalMmStartScratch::empty(scratch)").count(),
+            5,
+            "every recoverable return and the successful restore must clear scratch"
+        );
     }
 
     #[test]
@@ -11920,14 +11959,12 @@ mod tests {
         }
 
         unsafe { FormalMmReceiveScratch::claim_writing(pointer) };
-        let hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let reentry = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            FormalMmReceiveScratch::claim_writing(pointer)
-        }))
-        .is_err();
-        std::panic::set_hook(hook);
-        assert!(reentry);
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                FormalMmReceiveScratch::claim_writing(pointer)
+            }))
+            .is_err()
+        );
         unsafe { FormalMmReceiveScratch::empty(pointer) };
         assert_eq!(
             unsafe { &*pointer }.state_for_test(),
@@ -11960,14 +11997,12 @@ mod tests {
         }
 
         unsafe { FormalMmStartScratch::claim_writing(pointer) };
-        let hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let reentry = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            FormalMmStartScratch::claim_writing(pointer)
-        }))
-        .is_err();
-        std::panic::set_hook(hook);
-        assert!(reentry);
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                FormalMmStartScratch::claim_writing(pointer)
+            }))
+            .is_err()
+        );
         unsafe { FormalMmStartScratch::empty(pointer) };
         assert_eq!(
             unsafe { &*pointer }.state_for_test(),

@@ -5452,34 +5452,34 @@ where
         Ok(())
     }
 
-    /// Roll back an invisible Start after the publication layer rejects its future wake batch.
-    /// No recoverable observation is allowed here: the same formal trap gate retained every fact.
+    /// Roll back an invisible Start after a later effect-free publication gate rejects it.
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn abort_formal_ordinary_mm_invoke_start(
+    pub(crate) unsafe fn abort_formal_ordinary_mm_invoke_start_in_place(
         target: *mut Self,
-        prepared: PreparedFormalOrdinaryMmInvokeStart,
+        prepared: *mut PreparedFormalOrdinaryMmInvokeStart,
     ) {
+        let prepared_ref = unsafe { &*prepared };
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         assert_eq!(
-            lifecycle.start_fact(prepared.caller_start.process),
-            Ok(prepared.caller_start)
+            lifecycle.start_fact(prepared_ref.caller_start.process),
+            Ok(prepared_ref.caller_start)
         );
         assert_eq!(
-            lifecycle.start_fact(prepared.provider_start.process),
-            Ok(prepared.provider_start)
+            lifecycle.start_fact(prepared_ref.provider_start.process),
+            Ok(prepared_ref.provider_start)
         );
         assert_eq!(
-            lifecycle.sealed_caller(prepared.caller_start.process),
-            Ok(prepared.identities.caller)
+            lifecycle.sealed_caller(prepared_ref.caller_start.process),
+            Ok(prepared_ref.identities.caller)
         );
         assert_eq!(
-            lifecycle.sealed_caller(prepared.provider_start.process),
-            Ok(prepared.identities.provider)
+            lifecycle.sealed_caller(prepared_ref.provider_start.process),
+            Ok(prepared_ref.identities.provider)
         );
         let (caller_table, provider_table) = lifecycle
             .live_tables_mut(
-                prepared.caller_start.process,
-                prepared.provider_start.process,
+                prepared_ref.caller_start.process,
+                prepared_ref.provider_start.process,
             )
             .expect("prepared formal Start must retain both Live HandleTables");
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
@@ -5489,55 +5489,14 @@ where
         let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
         let mut peer = InvocationPeerTable::Distinct(provider_table);
-        ipc.abort_invoke_start(caller_table, &mut peer, objects, prepared.prepared);
-    }
-
-    #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn abort_formal_ordinary_mm_invoke_start_in_place(
-        target: *mut Self,
-        prepared: *mut PreparedFormalOrdinaryMmInvokeStart,
-    ) {
-        let prepared = unsafe { core::ptr::read(prepared) };
-        unsafe { Self::abort_formal_ordinary_mm_invoke_start(target, prepared) };
-    }
-
-    /// Commit the exact prepared Start. Every recheck is an assertion because the invisible core
-    /// transaction has already passed its final recoverable outer preflight.
-    #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn commit_formal_ordinary_mm_invoke_start(
-        target: *mut Self,
-        prepared: PreparedFormalOrdinaryMmInvokeStart,
-    ) -> InvokeStartResult<PRODUCTION_THREAD_SLOTS> {
-        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
-        assert_eq!(
-            lifecycle.start_fact(prepared.caller_start.process),
-            Ok(prepared.caller_start)
-        );
-        assert_eq!(
-            lifecycle.start_fact(prepared.provider_start.process),
-            Ok(prepared.provider_start)
-        );
-        assert_eq!(
-            lifecycle.sealed_caller(prepared.caller_start.process),
-            Ok(prepared.identities.caller)
-        );
-        assert_eq!(
-            lifecycle.sealed_caller(prepared.provider_start.process),
-            Ok(prepared.identities.provider)
-        );
-        let (caller_table, provider_table) = lifecycle
-            .live_tables_mut(
-                prepared.caller_start.process,
-                prepared.provider_start.process,
+        unsafe {
+            ipc.abort_invoke_start_in_place(
+                caller_table,
+                &mut peer,
+                objects,
+                core::ptr::addr_of_mut!((*prepared).prepared),
             )
-            .expect("prepared formal Start must retain both Live HandleTables");
-        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
-        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
-        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
-        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        let mut peer = InvocationPeerTable::Distinct(provider_table);
-        ipc.commit_prepared_invoke_start(caller_table, &mut peer, prepared.prepared)
+        };
     }
 
     #[cfg(target_arch = "riscv64")]
@@ -5576,9 +5535,44 @@ where
         prepared: *mut PreparedFormalOrdinaryMmInvokeStart,
         output: *mut InvokeStartResult<PRODUCTION_THREAD_SLOTS>,
     ) {
-        let prepared = unsafe { core::ptr::read(prepared) };
-        let result = unsafe { Self::commit_formal_ordinary_mm_invoke_start(target, prepared) };
-        unsafe { core::ptr::write(output, result) };
+        let prepared_ref = unsafe { &*prepared };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        assert_eq!(
+            lifecycle.start_fact(prepared_ref.caller_start.process),
+            Ok(prepared_ref.caller_start)
+        );
+        assert_eq!(
+            lifecycle.start_fact(prepared_ref.provider_start.process),
+            Ok(prepared_ref.provider_start)
+        );
+        assert_eq!(
+            lifecycle.sealed_caller(prepared_ref.caller_start.process),
+            Ok(prepared_ref.identities.caller)
+        );
+        assert_eq!(
+            lifecycle.sealed_caller(prepared_ref.provider_start.process),
+            Ok(prepared_ref.identities.provider)
+        );
+        let (caller_table, provider_table) = lifecycle
+            .live_tables_mut(
+                prepared_ref.caller_start.process,
+                prepared_ref.provider_start.process,
+            )
+            .expect("prepared formal Start must retain both Live HandleTables");
+        let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
+        let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
+        let mut peer = InvocationPeerTable::Distinct(provider_table);
+        unsafe {
+            ipc.commit_prepared_invoke_start_in_place(
+                caller_table,
+                &mut peer,
+                core::ptr::addr_of_mut!((*prepared).prepared),
+                output,
+            )
+        };
     }
 
     #[cfg(target_arch = "riscv64")]
