@@ -1138,10 +1138,6 @@ impl PreparedBootRootStart {
     pub(crate) const fn root_start(&self) -> BootRootStartPlan {
         self.root_start
     }
-
-    pub(crate) const fn success_readiness(&self) -> BootPermitReadinessPlan {
-        self.success_readiness
-    }
 }
 
 impl PreparedBootRootAbandon {
@@ -2643,7 +2639,9 @@ impl BootGenerationLedger {
                     }
                 }
             }
-            if let Err(status) = waits.preflight_publish_readiness(source) {
+            if let Err(status) =
+                waits.preflight_publish_terminal_readiness(source, START_PERMIT_READY_TERMINAL)
+            {
                 destroy_unpublished_sources(waits, &mut created);
                 return Err(BootGenerationLedgerError::WaitAuthorityRejected(status));
             }
@@ -2929,8 +2927,13 @@ impl BootGenerationLedger {
             let source = self.start_permit_wait_sources[root_index].ok_or(
                 BootGenerationLedgerError::WaitAuthorityRejected(KernelStatus::OperationDenied),
             )?;
+            // This is a fresh terminal transition, not an observation replay: first reject an
+            // already-terminal source, then bind the exact terminal snapshot consumed by commit.
             waits
                 .preflight_publish_readiness(source)
+                .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?;
+            waits
+                .preflight_publish_terminal_readiness(source, START_PERMIT_READY_TERMINAL)
                 .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?;
             plan.publishes[root_index] = Some(BootPermitReadinessPublish {
                 source,
@@ -3288,8 +3291,13 @@ impl BootGenerationLedger {
         let source = root_start.permit_wait_source.ok_or(
             BootGenerationLedgerError::WaitAuthorityRejected(KernelStatus::OperationDenied),
         )?;
+        // A healthy Active generation cannot start a root whose permit was already terminalized.
+        // The second check fixes the exact terminal value consumed by the infallible commit half.
         waits
             .preflight_publish_readiness(source)
+            .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?;
+        waits
+            .preflight_publish_terminal_readiness(source, START_PERMIT_READY_TERMINAL)
             .map_err(BootGenerationLedgerError::WaitAuthorityRejected)?;
         let mut success_readiness = BootPermitReadinessPlan::empty(self.transition_sequence);
         success_readiness.publishes[root_index as usize] = Some(BootPermitReadinessPublish {
@@ -3987,7 +3995,15 @@ impl BootGenerationLedger {
         self.started_mask |= bit;
         self.start_sequences[root_plan.root_index as usize] = fact.start_commit_sequence;
         self.start_lifecycle_epochs[root_plan.root_index as usize] = Some(fact.lifecycle_epoch);
-        let wakes = commit_permit_readiness(waits, plan.success_readiness);
+        let mut wakes = WakeBatch::new();
+        for publish in plan.success_readiness.publishes.into_iter().flatten() {
+            assert_eq!(publish.readiness, START_PERMIT_READY_TERMINAL);
+            waits.commit_publish_terminal_readiness_in_place(
+                publish.source,
+                publish.readiness,
+                &mut wakes,
+            );
+        }
         self.bump_transition();
         wakes
     }
@@ -7580,38 +7596,7 @@ fn destroy_unpublished_sources<
     }
 }
 
-pub(crate) fn commit_permit_readiness<
-    const THREADS: usize,
-    const SOURCES: usize,
-    const REGISTRATIONS: usize,
->(
-    waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
-    plan: BootPermitReadinessPlan,
-) -> WakeBatch<THREADS> {
-    let mut wakes = WakeBatch::new();
-    for publish in plan.publishes.into_iter().flatten() {
-        if publish.readiness == START_PERMIT_READY_TERMINAL {
-            waits
-                .preflight_publish_terminal_readiness(publish.source, publish.readiness)
-                .expect("terminal readiness preflight and commit share one exclusive wait gate");
-            waits.commit_publish_terminal_readiness_in_place(
-                publish.source,
-                publish.readiness,
-                &mut wakes,
-            );
-        } else {
-            let batch = waits
-                .publish_readiness(publish.source, publish.readiness)
-                .expect("readiness preflight and commit share one exclusive wait gate");
-            wakes.extend(batch);
-        }
-    }
-    wakes
-}
-
-/// StartCommit success only publishes StartPermit terminal. Isolated from ordinary
-/// `publish_readiness` so that path is not live on the post-MM finish sibling.
-pub(crate) fn commit_terminal_permit_readiness<
+fn commit_permit_readiness<
     const THREADS: usize,
     const SOURCES: usize,
     const REGISTRATIONS: usize,
@@ -7622,9 +7607,6 @@ pub(crate) fn commit_terminal_permit_readiness<
     let mut wakes = WakeBatch::new();
     for publish in plan.publishes.into_iter().flatten() {
         assert_eq!(publish.readiness, START_PERMIT_READY_TERMINAL);
-        waits
-            .preflight_publish_terminal_readiness(publish.source, publish.readiness)
-            .expect("terminal readiness preflight and commit share one exclusive wait gate");
         waits.commit_publish_terminal_readiness_in_place(
             publish.source,
             publish.readiness,
@@ -7929,6 +7911,23 @@ mod runtime_gate_tests {
         },
         startup_abi::EntryContractId,
     };
+
+    #[test]
+    fn pm_wait_arm_preflights_the_exact_terminal_snapshot() {
+        let source = include_str!("boot_generation_ledger.rs");
+        let start = source
+            .find("pub(crate) fn arm_pm_start_wait_facets<")
+            .expect("production PM wait arm must remain source-visible");
+        let end = source[start..]
+            .find("\n    /// Effect-free admission for the typed cleanup bridge")
+            .map(|offset| start + offset)
+            .expect("production PM wait arm must retain a bounded body");
+        let body = &source[start..end];
+        assert!(body.contains(
+            ".preflight_publish_terminal_readiness(source, START_PERMIT_READY_TERMINAL)"
+        ));
+        assert!(!body.contains("waits.preflight_publish_readiness(source)"));
+    }
 
     type BootAuth = StartCommitAuthority<4, 4, 4, 4, 4, 4, NoopPublication<4, 4>, 68>;
     type BootFault = FaultDispatchAuthority<4, 4, MAX_LAYOUT_MAPPINGS>;

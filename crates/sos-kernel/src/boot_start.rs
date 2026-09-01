@@ -14,12 +14,11 @@ use shared::{
 
 use crate::{
     boot_generation_ledger::{
-        commit_terminal_permit_readiness, BootGenerationHealth, BootGenerationLedger,
-        BootGenerationLedgerError, BootGenerationWaitCommit, BootPermitReadinessPlan,
-        BootRootStartPlan, DeviceGatewayOperationAuthority, PreparedBootRootAbandon,
-        PreparedBootRootStart, PreparedBootRootTermination,
+        BootGenerationHealth, BootGenerationLedger, BootGenerationLedgerError,
+        BootGenerationWaitCommit, BootRootStartPlan, DeviceGatewayOperationAuthority,
+        PreparedBootRootAbandon, PreparedBootRootStart, PreparedBootRootTermination,
     },
-    boot_machine_facets::BootMachineFacetAuthority,
+    boot_machine_facets::{BootMachineFacetAuthority, PreparedBootMachineFacetActivation},
     boot_memory_handoff::{
         BootMemoryHandoffAuthority, BootObjectRouter, PreparedBootMemoryHandoffAbort,
     },
@@ -27,8 +26,8 @@ use crate::{
     device::DeviceAuthority,
     device_gateway::{activate_boot_reserved_device, DeviceGatewaySession, DeviceGatewayTransport},
     endpoint::{
-        BootPublicationPermitRecord, EndpointAuthority, PreparedProviderClosingBatch,
-        ProviderClosingBatchDisposition, PublicationPermitArena,
+        BootPublicationPermitRecord, EndpointAuthority, PreparedBootEndpointPublication,
+        PreparedProviderClosingBatch, ProviderClosingBatchDisposition, PublicationPermitArena,
     },
     fault::{FaultDispatchAuthority, FaultOrigin, ResidentPageAuthority},
     lifecycle::{
@@ -45,6 +44,12 @@ use crate::{
 /// Endpoint WaitSource per Endpoint slot.  This is a kernel-image bound, not a persistent object
 /// or ABI promise; generation admission already fixes both arenas to `MAX_BOOT_ROOTS` in C3.
 const BOOT_ROOT_D90_WAIT_EVENTS: usize = MAX_BOOT_ROOTS * 2;
+
+/// Endpoint and machine-facet publication tokens share the root's one InitialHandle bound.
+enum PreparedPostMmPublication {
+    Endpoint(PreparedBootEndpointPublication),
+    MachineFacet(PreparedBootMachineFacetActivation),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BootRootStartError {
@@ -2225,10 +2230,7 @@ pub(crate) fn start_post_mm_root<
         permit,
         now,
     ) {
-        Ok((fact, device_started, readiness)) => {
-            let wakes = commit_post_mm_start_readiness(endpoints.wait_core_mut(), readiness);
-            Ok((BootGenerationWaitCommit::new(fact, wakes), device_started))
-        }
+        Ok(committed) => Ok(committed),
         Err(BootRootStartError::DeviceReconciliationRequired) => {
             Err(BootRootStartError::DeviceReconciliationRequired.into())
         }
@@ -2305,18 +2307,6 @@ fn admit_post_mm_start<
         permit,
     )
     .map(|_| ())
-}
-
-#[inline(never)]
-fn commit_post_mm_start_readiness<
-    const THREADS: usize,
-    const SOURCES: usize,
-    const REGISTRATIONS: usize,
->(
-    waits: &mut WaitCore<THREADS, SOURCES, REGISTRATIONS>,
-    plan: BootPermitReadinessPlan,
-) -> WakeBatch<THREADS> {
-    commit_terminal_permit_readiness(waits, plan)
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -2436,7 +2426,7 @@ fn finish_post_mm_start<
     coordinator: ObjectRef,
     permit: ObjectRef,
     now: Deadline,
-) -> Result<(StartFact, bool, BootPermitReadinessPlan), BootRootStartError> {
+) -> Result<(BootGenerationWaitCommit<StartFact, WAIT_THREADS>, bool), BootRootStartError> {
     let ledger_plan = ledger
         .preflight_permit_start_with_wait(coordinator, permit, endpoints.wait_core())
         .map_err(BootRootStartError::LedgerRejected)?;
@@ -2488,9 +2478,7 @@ fn finish_post_mm_start<
 
     let provider = lifecycle_plan.process();
     let context = lifecycle_plan.context();
-    let mut table_provider_endpoints = [None; MAX_INITIAL_HANDLE_ENTRIES];
     let mut table_provider_endpoint_count = 0usize;
-    let mut table_machine_facets = [None; MAX_INITIAL_HANDLE_ENTRIES];
     let mut table_machine_facet_count = 0usize;
     let mut boot_device = None;
     for object in lifecycle_plan.initial_objects().iter().flatten().copied() {
@@ -2503,13 +2491,11 @@ fn finish_post_mm_start<
                     }
                 };
                 if is_provider {
-                    table_provider_endpoints[table_provider_endpoint_count] = Some(object);
                     table_provider_endpoint_count += 1;
                 }
             }
             shared::kernel_abi::HandleType::HiveBaseGateway
             | shared::kernel_abi::HandleType::Clock => {
-                table_machine_facets[table_machine_facet_count] = Some(object);
                 table_machine_facet_count += 1;
             }
             shared::kernel_abi::HandleType::BootMemoryHandoff => {
@@ -2533,7 +2519,8 @@ fn finish_post_mm_start<
             .iter()
             .flatten()
             .all(|record| {
-                table_provider_endpoints[..table_provider_endpoint_count]
+                lifecycle_plan
+                    .initial_objects()
                     .contains(&Some(record.endpoint))
             });
     let mut machine_objects = [None; MAX_INITIAL_HANDLE_ENTRIES];
@@ -2553,9 +2540,7 @@ fn finish_post_mm_start<
         && machine_objects[..machine_object_count]
             .iter()
             .flatten()
-            .all(|object| {
-                table_machine_facets[..table_machine_facet_count].contains(&Some(*object))
-            });
+            .all(|object| lifecycle_plan.initial_objects().contains(&Some(*object)));
     if !publication_set_matches || !machine_set_matches {
         return Err(BootRootStartError::AuthorityRejected(
             KernelStatus::OperationDenied,
@@ -2578,37 +2563,56 @@ fn finish_post_mm_start<
         }
     }
 
-    for record in publication_records[..publication_record_count]
-        .iter()
-        .flatten()
-        .copied()
-    {
-        if let Err(status) = endpoints.preflight_boot_publication(
-            publication_permits,
-            record.permit,
-            record.endpoint,
-            provider,
-            context,
-        ) {
-            return Err(BootRootStartError::AuthorityRejected(status));
+    let mut publication_plans: [Option<PreparedPostMmPublication>; MAX_INITIAL_HANDLE_ENTRIES] =
+        [const { None }; MAX_INITIAL_HANDLE_ENTRIES];
+    let mut publication_plan_count = 0usize;
+    let mut endpoint_plan_count = 0usize;
+    for object in lifecycle_plan.initial_objects().iter().flatten().copied() {
+        if let Some(record) = publication_records[..publication_record_count]
+            .iter()
+            .flatten()
+            .find(|record| record.endpoint == object)
+            .copied()
+        {
+            let plan = endpoints
+                .preflight_boot_publication(
+                    publication_permits,
+                    record.permit,
+                    record.endpoint,
+                    provider,
+                    context,
+                )
+                .map_err(BootRootStartError::AuthorityRejected)?;
+            let slot = publication_plans.get_mut(publication_plan_count).ok_or(
+                BootRootStartError::AuthorityRejected(KernelStatus::ResourceExhausted),
+            )?;
+            *slot = Some(PreparedPostMmPublication::Endpoint(plan));
+            publication_plan_count += 1;
+            endpoint_plan_count += 1;
+            continue;
+        }
+        if machine_objects[..machine_object_count].contains(&Some(object)) {
+            let plan = machine_facets
+                .preflight_activate(
+                    object,
+                    root.generation(),
+                    root.role(),
+                    provider,
+                    lifecycle_plan.lifecycle_epoch(),
+                    lifecycle_plan.initial_handle_table(),
+                )
+                .map_err(BootRootStartError::AuthorityRejected)?;
+            let slot = publication_plans.get_mut(publication_plan_count).ok_or(
+                BootRootStartError::AuthorityRejected(KernelStatus::ResourceExhausted),
+            )?;
+            *slot = Some(PreparedPostMmPublication::MachineFacet(plan));
+            publication_plan_count += 1;
         }
     }
-
-    for object in machine_objects[..machine_object_count]
-        .iter()
-        .flatten()
-        .copied()
-    {
-        if let Err(status) = machine_facets.preflight_activate(
-            object,
-            root.generation(),
-            root.role(),
-            provider,
-            lifecycle_plan.lifecycle_epoch(),
-            lifecycle_plan.initial_handle_table(),
-        ) {
-            return Err(BootRootStartError::AuthorityRejected(status));
-        }
+    if endpoint_plan_count != publication_record_count {
+        return Err(BootRootStartError::AuthorityRejected(
+            KernelStatus::OperationDenied,
+        ));
     }
 
     if let Some(device) = boot_device {
@@ -2631,7 +2635,7 @@ fn finish_post_mm_start<
     }
 
     let initial_handle_table = lifecycle_plan.initial_handle_table();
-    let success_readiness = ledger_plan.success_readiness();
+    let mut committed_wakes = None;
     let fact = lifecycle.commit_boot_start_with(
         lifecycle_plan,
         BootStartPublicationEffects {
@@ -2644,43 +2648,31 @@ fn finish_post_mm_start<
             if let Some(device) = boot_device {
                 devices.commit_boot_process_publication(device, fact, initial_handle_table);
             }
-            for record in publication_records[..publication_record_count]
-                .iter()
-                .flatten()
-                .copied()
+            for plan in publication_plans[..publication_plan_count]
+                .iter_mut()
+                .filter_map(Option::take)
             {
-                let plan = endpoints
-                    .preflight_boot_publication(
-                        publication_permits,
-                        record.permit,
-                        record.endpoint,
-                        provider,
-                        context,
-                    )
-                    .expect("boot endpoint publication preflight remains committable");
-                endpoints.commit_boot_publication(publication_permits, plan);
+                match plan {
+                    PreparedPostMmPublication::Endpoint(plan) => {
+                        endpoints.commit_boot_publication(publication_permits, plan);
+                    }
+                    PreparedPostMmPublication::MachineFacet(plan) => {
+                        machine_facets.commit_activate(plan, fact);
+                    }
+                }
             }
-            for object in machine_objects[..machine_object_count]
-                .iter()
-                .flatten()
-                .copied()
-            {
-                let plan = machine_facets
-                    .preflight_activate(
-                        object,
-                        root.generation(),
-                        root.role(),
-                        provider,
-                        fact.lifecycle_epoch,
-                        initial_handle_table,
-                    )
-                    .expect("boot machine facet preflight remains committable");
-                machine_facets.commit_activate(plan, fact);
-            }
-            ledger.commit_root_started_without_wait(ledger_plan.root_start(), fact);
+            committed_wakes = Some(ledger.commit_root_started_with_wait(
+                ledger_plan,
+                fact,
+                endpoints.wait_core_mut(),
+            ));
         },
     );
-    Ok((fact, boot_device.is_some(), success_readiness))
+    let wakes = committed_wakes.expect("post-MM StartCommit publishes exact permit readiness");
+    Ok((
+        BootGenerationWaitCommit::new(fact, wakes),
+        boot_device.is_some(),
+    ))
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -2978,7 +2970,7 @@ mod ordinary_d90_tests {
 #[cfg(test)]
 mod post_mm_start_stack_tests {
     #[test]
-    fn finish_does_not_nest_terminal_publish() {
+    fn finish_jointly_commits_started_and_terminal_readiness() {
         let source = include_str!("boot_start.rs");
         let start = source
             .find("fn finish_post_mm_start<")
@@ -2990,12 +2982,15 @@ mod post_mm_start_stack_tests {
         let body = &source[start..end];
         assert!(!body.contains("publish_terminal_readiness("));
         assert!(!body.contains("commit_publish_terminal_readiness_in_place"));
-        assert!(!body.contains("commit_root_started_with_wait"));
+        assert!(body.contains("commit_root_started_with_wait"));
         assert!(!body.contains("commit_permit_readiness("));
         assert!(!body.contains("commit_terminal_permit_readiness("));
-        assert!(body.contains("commit_root_started_without_wait"));
+        assert!(!body.contains("commit_root_started_without_wait"));
+        assert!(body.contains("[Option<PreparedPostMmPublication>"));
         assert!(!body.contains("[Option<PreparedBootEndpointPublication>"));
         assert!(!body.contains("[Option<PreparedBootMachineFacetActivation>"));
+        assert!(!body.contains(".expect(\"boot endpoint publication preflight"));
+        assert!(!body.contains(".expect(\"boot machine facet preflight"));
     }
 
     #[test]
@@ -3011,7 +3006,7 @@ mod post_mm_start_stack_tests {
         let body = &source[start..end];
         assert!(body.contains("admit_post_mm_start("));
         assert!(body.contains("finish_post_mm_start("));
-        assert!(body.contains("commit_post_mm_start_readiness("));
+        assert!(!body.contains("commit_post_mm_start_readiness("));
         assert!(body.contains("commit_post_mm_start_failure("));
         assert!(!body.contains("preflight_post_mm_abort_plan("));
         assert!(!body.contains("PreparedPostMmAbortPlan"));

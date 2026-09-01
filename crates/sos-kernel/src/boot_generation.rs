@@ -7251,6 +7251,46 @@ mod tests {
         assert_eq!(ledger.health().unwrap().started_mask, 0b011);
         assert_eq!(ledger.health().unwrap().ready_mask, 0b011);
 
+        let service_source = ledger
+            .resolve_start_permit_wait_source(service_permit, START_PERMIT_READY_TERMINAL)
+            .unwrap();
+        let (service_sequence, service_readiness) = endpoint_authority
+            .wait_core_mut()
+            .source_snapshot(service_source)
+            .unwrap();
+        assert_eq!(service_readiness & START_PERMIT_READY_TERMINAL, 0);
+        let pm_fact = lifecycle.start_fact(pm_process).unwrap();
+        let service_observer =
+            ThreadKey::new(pm_fact.thread.slot, pm_fact.thread.generation).unwrap();
+        endpoint_authority
+            .wait_core_mut()
+            .bind_thread(service_observer)
+            .unwrap();
+        let service_wait = match endpoint_authority
+            .wait_core_mut()
+            .prepare_wait(
+                service_observer,
+                &[WaitSpec {
+                    source: service_source,
+                    interests: START_PERMIT_READY_TERMINAL,
+                    observed_sequence: service_sequence,
+                    user_key: 0xC4,
+                }],
+                Deadline::new(1_100, 9),
+                Deadline::new(1_001, 9),
+            )
+            .unwrap()
+        {
+            WaitStart::Prepared(wait) => wait,
+            WaitStart::Immediate(_) => panic!("an unstarted root is not terminal"),
+        };
+        assert_eq!(
+            endpoint_authority
+                .wait_core_mut()
+                .commit_wait(service_wait, Deadline::new(1_001, 9)),
+            Ok(WaitCommit::Waiting)
+        );
+
         let mut device_operations = ledger.issue_device_gateway_operations().unwrap();
         let (started, device_started) = start_post_mm_root(
             &mut ledger,
@@ -7270,9 +7310,22 @@ mod tests {
         )
         .unwrap();
         assert!(!device_started);
-        assert!(started.wakes().as_slice().is_empty());
+        assert_eq!(started.wakes().as_slice(), &[service_wait]);
         assert_eq!(started.value().process, service_process);
         assert_eq!(ledger.health().unwrap().started_mask, 0b111);
+        let (terminal_sequence, terminal_readiness) = endpoint_authority
+            .wait_core_mut()
+            .source_snapshot(service_source)
+            .unwrap();
+        assert_eq!(terminal_sequence, u64::MAX);
+        assert_eq!(terminal_readiness, START_PERMIT_READY_TERMINAL);
+        let terminal_observation = endpoint_authority
+            .wait_core_mut()
+            .take_result(service_wait)
+            .unwrap();
+        assert_eq!(terminal_observation.status, KernelStatus::Success);
+        assert_eq!(terminal_observation.readiness_sequence, terminal_sequence);
+        assert_eq!(terminal_observation.readiness, START_PERMIT_READY_TERMINAL);
         assert!(endpoint_authority.publication(service_endpoint).is_ok());
         assert_eq!(
             machine_facets.active_start_sequence(service_clock),
@@ -7280,6 +7333,16 @@ mod tests {
         );
         assert_eq!(lifecycle.start_fact(service_process), Ok(*started.value()));
 
+        let repeated_ledger_before = ledger.health().unwrap();
+        let repeated_table_before = lifecycle
+            .initial_handle_table_snapshot(service_process)
+            .unwrap();
+        let repeated_source_before = endpoint_authority
+            .wait_core_mut()
+            .source_snapshot(service_source)
+            .unwrap();
+        let repeated_endpoint_before = endpoint_authority.current_revocation(service_endpoint);
+        let repeated_machine_before = machine_facets.current_revocation(service_clock);
         let repeated = start_post_mm_root(
             &mut ledger,
             &mut lifecycle,
@@ -7304,6 +7367,25 @@ mod tests {
             )
         );
         assert!(repeated.wakes().as_slice().is_empty());
+        assert_eq!(ledger.health().unwrap(), repeated_ledger_before);
+        assert_eq!(
+            lifecycle.initial_handle_table_snapshot(service_process),
+            Ok(repeated_table_before)
+        );
+        assert_eq!(
+            endpoint_authority
+                .wait_core_mut()
+                .source_snapshot(service_source),
+            Ok(repeated_source_before)
+        );
+        assert_eq!(
+            endpoint_authority.current_revocation(service_endpoint),
+            repeated_endpoint_before
+        );
+        assert_eq!(
+            machine_facets.current_revocation(service_clock),
+            repeated_machine_before
+        );
 
         let service_thread = ThreadKey::new(
             started.value().thread.slot,
