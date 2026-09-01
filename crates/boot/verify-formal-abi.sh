@@ -750,6 +750,107 @@ do
     fi
 done
 
+# Conservative direct-call depth for the S1 leaves that were split to stay inside the
+# 24KiB token ceiling / 8KiB reserve. Depth is stack(f) + max(depth(g)) over annotated
+# jal/jalr callees, stopping at stack-domain boundaries. A single .stack_sizes frame is
+# not enough: MM first-Ready and Wait leaves keep their large work in callees.
+FORMAL_CALL_DEPTH_GRAPH="$FORMAL_ARTIFACT_DIR/formal-call-depth.in"
+FORMAL_CALL_DEPTH_REPORT="$FORMAL_ARTIFACT_DIR/formal-call-depth.out"
+FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
+"$OBJDUMP_BIN" -d --no-show-raw-insn --no-print-imm-hex -M no-aliases \
+    "$FORMAL_KERNEL_ELF" > "$FORMAL_KERNEL_OBJDUMP"
+{
+    echo "LIMIT $FORMAL_IPC_TOKEN_LIMIT_BYTES"
+    echo "BOUNDARY formal_resumable_idle_entry"
+    echo "BOUNDARY formal_terminal_entry"
+    echo "BOUNDARY formal_kernel_idle_entry"
+    echo "BOUNDARY formal_restore_leaf"
+    echo "SIZE __scriptos_uaccess_copy 0"
+    echo "SIZE __scriptos_uaccess_load_byte 0"
+    echo "SIZE __scriptos_uaccess_store_byte 0"
+    echo "SIZE __scriptos_uaccess_fault_resume 0"
+    echo "SIZE __scriptos_uaccess_fault_check 0"
+    echo "SIZE _uaccess_fault_trap 0"
+    echo "SIZE uaccess_fatal_hook 0"
+    printf '%s\n' "$FORMAL_STACK_SIZES" | awk '
+        $1 ~ /^[0-9]+$/ && NF >= 2 {
+            bytes = $1
+            $1 = ""
+            sub(/^ +/, "")
+            n = split($0, names, /,/)
+            for (i = 1; i <= n; i++) {
+                gsub(/^ +| +$/, "", names[i])
+                if (names[i] != "") print "SIZE", names[i], bytes
+            }
+        }
+    '
+    printf '%s\n' "$FORMAL_KERNEL_SYMBOLS" | awk '
+        $4 == "FUNC" && $NF != "" { print "FUNC", $NF, $2, $3+0 }
+    '
+    awk '
+        /^[0-9a-fA-F]+ </ {
+            s = index($0, "<")
+            e = index($0, ">")
+            if (s && e > s) {
+                name = substr($0, s + 1, e - s - 1)
+                if (name !~ /^\.L/) current = name
+            }
+            next
+        }
+        current != "" && /jal/ {
+            line = $0
+            while ((s = index(line, "<")) > 0) {
+                rest = substr(line, s + 1)
+                e = index(rest, ">")
+                if (e == 0) break
+                sym = substr(rest, 1, e - 1)
+                if (sym != "" && sym != current && sym !~ /^\.L/) print "CALL", current, sym
+                line = substr(rest, e + 1)
+            }
+        }
+    ' "$FORMAL_KERNEL_OBJDUMP"
+    for formal_call_depth_root in \
+        formal_handle_wait \
+        formal_handle_active_sleep_wait \
+        formal_handle_pm_mm_permit_wait \
+        formal_handle_ordinary_invocation_wait \
+        formal_handle_ordinary_device_wait \
+        formal_handle_mm_pre_ready_wait \
+        formal_handle_mm_active_wait \
+        formal_handle_pm_active_child_wait \
+        formal_handle_pm_bootstrap_block_wait \
+        formal_handle_ordinary_capability \
+        formal_handle_ordinary_mm_invoke_start \
+        formal_handle_ordinary_invocation_take_result \
+        formal_handle_ordinary_invocation_close \
+        formal_handle_ordinary_snapshot_control_buffer \
+        formal_handle_ordinary_clock_now \
+        formal_handle_ordinary_describe_boot_context \
+        formal_handle_ordinary_device_request \
+        formal_handle_ordinary_buffer_close \
+        formal_handle_mm_capability_receive \
+        formal_handle_ordinary_boot_root_ready \
+        formal_handle_pm_boot_root_ready \
+        formal_handle_mm_first_boot_root_ready \
+        formal_handle_mm_replay_boot_root_ready \
+        formal_handle_yield \
+        finish_formal_ordinary_terminal_after_d90 \
+        commit_formal_ordinary_terminal_in_place \
+        formal_handle_ordinary_process_exit \
+        formal_handle_ordinary_ready_failed \
+        formal_handle_ordinary_terminal_fatal
+    do
+        echo "ROOT $formal_call_depth_root"
+    done
+} > "$FORMAL_CALL_DEPTH_GRAPH"
+if ! awk -f "$SCRIPT_DIR/formal-call-depth.awk" "$FORMAL_CALL_DEPTH_GRAPH" \
+    > "$FORMAL_CALL_DEPTH_REPORT"
+then
+    echo "formal S1 call-depth gate failed:" >&2
+    cat "$FORMAL_CALL_DEPTH_REPORT" >&2
+    exit 1
+fi
+
 verify_formal_uaccess_symbol() {
     formal_uaccess_symbol=$1
     formal_uaccess_expected_type=$2
