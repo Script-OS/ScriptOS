@@ -749,6 +749,25 @@ PM post-MM child permit与PM pre-Ready block permit的prepared/commit aggregate�
 resumable idle三类exact RV64调用链；任一路径仍越过24KiB时，才允许给该单一路径增加仅
 `Empty -> Writing -> Empty`的same-trap scratch，且必须在`commit_wait -> Waiting`以前清空。
 
+**Progress（2026-09-01，S1f-A Wait语义叶checkpoint）**：formal Wait入口已收为96-byte的纯
+route/operation/handle classifier，八个`#[inline(never)] -> !`叶分别承载zero-spec sleep、PM等待MM
+permit、ordinary Invocation、ordinary Device、MM pre-Ready、MM active、PM active child与PM bootstrap
+block事务；terminal-only route在任何scheduler/WaitCore preflight以前fail-stop，ABI request的无意义二次包装
+已经删除。exact RV64 release测得各叶frame为2,432、128、5,856、4,112、944、2,432、2,432与
+1,344 bytes；以汇编stack-domain boundary为终点的保守直接调用链最大值依次为18,688、16,384、
+24,352、23,344、17,200、18,688、18,816与18,864 bytes。ordinary Invocation只比24KiB ceiling少
+224 bytes，当前不为此预造scratch；S1f-B的direct-output/in-place原token闭合必须同时降低或至少由自动
+call-depth门锁住该链，禁止把这224-byte偶然余量视为长期预算。
+
+这一测量同时纠正了一个独立stack domain：`commit_wait -> Waiting`后源Thread经
+`formal_resumable_idle_entry`放弃原栈，未来timer/device trap运行在kernel idle stack，因而不能把两段frame
+简单相加；但该idle恢复域本身的已知链仍约46,240 bytes（`formal_resumable_idle_arm_rust` 1,216 +
+`formal_resume_wait` 9,648 + `preflight_formal_resumable_wait_resume` 1,136 +
+`validate_published_health_consistency` 21,744及其约12KiB嵌套一致性/digest尾段），真实越过32KiB idle
+stack。S1f不得在此红门下宣称完成：下一独立切片必须按health/revalidation阶段拆叶或direct-output，不能提高
+stack、复用same-trap Wait scratch或删减身份校验。host测试在显式16MiB host test-thread stack下801/801；
+formal host/cross/ELF/debt门通过，完整脚本仍只在缺失外部`SCRIPTOS_C3_BOOT_SIGNING_KEY=PKCS8.der`处停止。
+
 S1f-B随后闭合与栈优化无关的安全边界：现有PM/MM prepared wait必须保存并在首个WaitCore mutation以前重验
 原current Process/Thread/frame/stack/satp、硬件trap、HandleTable snapshot、resolved capability/object/revocation、
 exact WaitSource及active generation/root provenance。production preflight采用direct-output、commit采用in-place，
