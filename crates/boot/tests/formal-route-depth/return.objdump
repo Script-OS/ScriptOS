@@ -1,0 +1,6 @@
+    1000:       jal ra, 0x1100 <pre_leaf>
+    1004:       jalr zero, 0(ra)
+    1100:       nop
+    1200:       jal ra, 0x1300 <post_leaf>
+    1204:       c.jr ra
+    1300:       nop

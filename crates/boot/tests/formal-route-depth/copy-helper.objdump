@@ -1,0 +1,5 @@
+    1000:       jal ra, 0x1100 <pre_leaf>
+    1008:       jal ra, 0x1700 <formal_terminal_entry>
+    1100:       nop
+    1200:       jal ra, 0x1400 <memcpy>
+    1300:       nop
