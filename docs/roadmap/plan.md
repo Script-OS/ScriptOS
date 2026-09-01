@@ -701,6 +701,17 @@ non-authority same-trap scratch，formal path不再复制第二份`PreparedBound
 thread stack与24KiB token ceiling/8KiB reserve可接受区间。该收口仅覆盖MM Receive这一路；ordinary
 capability、MM Reply、Wait、Ready与B3d签名raw image仍各自保持未完成状态。
 
+**Progress（2026-09-01，S1c ordinary capability classifier）**：ordinary capability现已按
+`(OperationId, HandleType)`拆成八个独立`#[inline(never)] -> !` leaf；classifier release frame由29,376
+bytes降至96 bytes。这里的HandleType不是栈优化附带条件，而是接口域安全边界：Clock Now、Process Snapshot
+与MM Reserve均复用`OperationId(1)`，MM Start必须只接Endpoint、Clock Now只接Clock、Process操作只接
+Process，禁止仅凭operation值把不同接口的调用误路由。exact RV64 release当前测得MM Start leaf 21,120
+bytes、其直接preflight callee 5,136 bytes，保守live path为26,256 bytes，仍超过24KiB token ceiling并侵占
+8KiB reserve；因此classifier与接口域分派已闭合，但ordinary MM Start仍是独立P0，下一步只对该leaf采用
+route-local direct-out/in-place scratch。TakeResult 5,744 bytes、Invocation Close 4,864 bytes、Snapshot
+512 bytes、Buffer Close 368 bytes、Clock/Describe/Device各96 bytes已经脱离union frame；仍须保留最终
+call-depth门，不能仅凭单frame把这些leaf写成整个S1完成。
+
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
 `Empty -> Writing -> Armed` scratch；汇编在第一次D90 mutation以前切到既有kernel idle stack，Rust
