@@ -712,6 +712,19 @@ route-local direct-out/in-place scratch。TakeResult 5,744 bytes、Invocation Cl
 512 bytes、Buffer Close 368 bytes、Clock/Describe/Device各96 bytes已经脱离union frame；仍须保留最终
 call-depth门，不能仅凭单frame把这些leaf写成整个S1完成。
 
+**Progress（2026-09-01，S1d ordinary MM Start scratch）**：ordinary MM Start现已使用独立
+`FormalMmStartScratch`，Start token、future-wake proof与既有`InvokeStartResult`均从producer起direct-out并
+原位abort/commit；production旧by-value formal入口已删除。首个IPC mutation以前重新绑定current execution、
+硬件trap事实、exact caller/provider HandleTable snapshot与拓扑，并由IPC core重查Endpoint route/revocation、
+canonical request/context、reply binding及audit reservation；任一失败先abort unpublished Invocation并清槽。
+成功顺序固定为“IPC Start commit -> 当前trap frame reply -> future-wake publication -> postcheck -> scratch
+Empty -> restore”。host kernel现为799/799。exact RV64 release测得Start leaf 304 bytes、production preflight
+1,792 bytes、core prepare 6,624 bytes、caller prepare 4,080 bytes，已知最宽direct preflight链为12,800 bytes；
+commit侧leaf 304 bytes、production wrapper 496 bytes、core commit 4,048 bytes、Endpoint readiness/FIFO commit
+5,344 bytes，已知链为10,192 bytes，均低于24KiB ceiling并保留至少8KiB余量。formal ABI/ELF/debt门已通过，
+全脚本仍只在外部缺失`SCRIPTOS_C3_BOOT_SIGNING_KEY=PKCS8.der`处停止；完整自动call-depth gate仍与其余S1
+leaf一并保留，不能由本切片的手工已知链代签整个formal runtime。
+
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
 `Empty -> Writing -> Armed` scratch；汇编在第一次D90 mutation以前切到既有kernel idle stack，Rust
