@@ -3506,6 +3506,33 @@ impl<
         reply_handle: RawHandle,
         reply_request: ReplyRequest,
     ) -> Result<PreparedReplyAttempt<THREADS>, KernelStatus> {
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            self.prepare_reply_attempt_into(
+                provider_table,
+                caller_table,
+                external_objects,
+                reply_handle,
+                reply_request,
+                output.as_mut_ptr(),
+            )?;
+            Ok(output.assume_init())
+        }
+    }
+
+    pub(crate) unsafe fn prepare_reply_attempt_into<
+        O: ObjectAccess,
+        const PROVIDER_HANDLES: usize,
+        const CALLER_HANDLES: usize,
+    >(
+        &mut self,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        external_objects: &mut O,
+        reply_handle: RawHandle,
+        reply_request: ReplyRequest,
+        output: *mut PreparedReplyAttempt<THREADS>,
+    ) -> Result<(), KernelStatus> {
         validate_process(reply_request.provider)?;
         let capability = *provider_table.resolve(reply_handle, HandleType::Reply, REPLY_USE)?;
         let reply_revocation = self.replies.current_revocation(capability.object)?;
@@ -3707,23 +3734,23 @@ impl<
         } else {
             None
         };
-        Ok(PreparedReplyAttempt::<THREADS> {
-            reply_handle,
-            reply_capability: capability,
-            reply_object: capability.object,
-            reply_revocation,
-            provider: reply_request.provider,
-            invocation,
-            now: reply_request.now,
-            provider_table_snapshot: provider_table.snapshot_id(),
-            caller_table_snapshot: caller_table.snapshot_id(),
-            invocation_status,
-            terminal,
-            terminal_readiness,
-            request_release,
-            result_publish_count,
-            preterminal_committed: false,
-        })
+        core::ptr::addr_of_mut!((*output).reply_handle).write(reply_handle);
+        core::ptr::addr_of_mut!((*output).reply_capability).write(capability);
+        core::ptr::addr_of_mut!((*output).reply_object).write(capability.object);
+        core::ptr::addr_of_mut!((*output).reply_revocation).write(reply_revocation);
+        core::ptr::addr_of_mut!((*output).provider).write(reply_request.provider);
+        core::ptr::addr_of_mut!((*output).invocation).write(invocation);
+        core::ptr::addr_of_mut!((*output).now).write(reply_request.now);
+        core::ptr::addr_of_mut!((*output).provider_table_snapshot)
+            .write(provider_table.snapshot_id());
+        core::ptr::addr_of_mut!((*output).caller_table_snapshot).write(caller_table.snapshot_id());
+        core::ptr::addr_of_mut!((*output).invocation_status).write(invocation_status);
+        core::ptr::addr_of_mut!((*output).terminal).write(terminal);
+        core::ptr::addr_of_mut!((*output).terminal_readiness).write(terminal_readiness);
+        core::ptr::addr_of_mut!((*output).request_release).write(request_release);
+        core::ptr::addr_of_mut!((*output).result_publish_count).write(result_publish_count);
+        core::ptr::addr_of_mut!((*output).preterminal_committed).write(false);
+        Ok(())
     }
 
     pub(crate) fn revalidate_reply_attempt<
@@ -3816,6 +3843,29 @@ impl<
         external_objects: &mut O,
         prepared: PreparedReplyAttempt<THREADS>,
     ) {
+        let mut prepared = prepared;
+        unsafe {
+            self.abort_reply_attempt_in_place(
+                provider_table,
+                caller_table,
+                external_objects,
+                core::ptr::addr_of_mut!(prepared),
+            )
+        };
+    }
+
+    pub(crate) unsafe fn abort_reply_attempt_in_place<
+        O: ObjectAccess,
+        const PROVIDER_HANDLES: usize,
+        const CALLER_HANDLES: usize,
+    >(
+        &mut self,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        external_objects: &mut O,
+        prepared: *mut PreparedReplyAttempt<THREADS>,
+    ) {
+        let prepared = unsafe { &mut *prepared };
         assert!(!prepared.preterminal_committed);
         if prepared.result_publish_count != 0 {
             let mut objects = IpcObjectRouter {
@@ -3884,8 +3934,35 @@ impl<
         provider_table: &mut HandleTable<PROVIDER_HANDLES>,
         caller_table: &mut HandleTable<CALLER_HANDLES>,
         external_objects: &mut O,
-        mut prepared: PreparedReplyAttempt<THREADS>,
+        prepared: PreparedReplyAttempt<THREADS>,
     ) -> ReplyCommit<THREADS> {
+        let mut prepared = prepared;
+        let mut output = MaybeUninit::uninit();
+        unsafe {
+            self.commit_reply_terminal_in_place(
+                provider_table,
+                caller_table,
+                external_objects,
+                core::ptr::addr_of_mut!(prepared),
+                output.as_mut_ptr(),
+            );
+            output.assume_init()
+        }
+    }
+
+    pub(crate) unsafe fn commit_reply_terminal_in_place<
+        O: ObjectAccess,
+        const PROVIDER_HANDLES: usize,
+        const CALLER_HANDLES: usize,
+    >(
+        &mut self,
+        provider_table: &mut HandleTable<PROVIDER_HANDLES>,
+        caller_table: &mut HandleTable<CALLER_HANDLES>,
+        external_objects: &mut O,
+        prepared: *mut PreparedReplyAttempt<THREADS>,
+        output: *mut ReplyCommit<THREADS>,
+    ) {
+        let prepared = unsafe { &mut *prepared };
         assert!(prepared.preterminal_committed);
         let reply_capability = *provider_table
             .resolve(prepared.reply_handle, HandleType::Reply, REPLY_USE)
@@ -3931,10 +4008,8 @@ impl<
         provider_table
             .close(prepared.reply_handle, self)
             .expect("resolved ReplyHandle must close after one-shot consumption");
-        ReplyCommit {
-            invocation_status: prepared.invocation_status,
-            wakes,
-        }
+        core::ptr::addr_of_mut!((*output).invocation_status).write(prepared.invocation_status);
+        core::ptr::addr_of_mut!((*output).wakes).write(wakes);
     }
 
     pub fn cancel<O: ObjectAccess, const CALLER_HANDLES: usize, const PROVIDER_HANDLES: usize>(
@@ -6034,6 +6109,44 @@ mod tests {
         assert!(core::mem::size_of::<PreparedInvokeStart<2>>() < 16 * 1024);
         assert!(core::mem::size_of::<PreparedTakeResult>() < 16 * 1024);
         assert!(core::mem::size_of::<PreparedInvocationClose>() < 16 * 1024);
+    }
+
+    #[test]
+    fn reply_attempt_wrappers_delegate_to_in_place_seams() {
+        let source = include_str!("ipc_core.rs");
+
+        let prepare_start = source
+            .find("    pub(crate) fn prepare_reply_attempt<")
+            .expect("prepare_reply_attempt wrapper must exist");
+        let prepare_into_start = source
+            .find("    pub(crate) unsafe fn prepare_reply_attempt_into<")
+            .expect("prepare_reply_attempt_into seam must exist");
+        let prepare = &source[prepare_start..prepare_into_start];
+        assert!(prepare.contains("let mut output = MaybeUninit::uninit();"));
+        assert!(prepare.contains("self.prepare_reply_attempt_into("));
+        assert!(prepare.contains("Ok(output.assume_init())"));
+
+        let abort_start = source
+            .find("    pub(crate) fn abort_reply_attempt<")
+            .expect("abort_reply_attempt wrapper must exist");
+        let abort_in_place_start = source
+            .find("    pub(crate) unsafe fn abort_reply_attempt_in_place<")
+            .expect("abort_reply_attempt_in_place seam must exist");
+        let abort = &source[abort_start..abort_in_place_start];
+        assert!(abort.contains("let mut prepared = prepared;"));
+        assert!(abort.contains("self.abort_reply_attempt_in_place("));
+
+        let commit_start = source
+            .find("    pub(crate) fn commit_reply_terminal<")
+            .expect("commit_reply_terminal wrapper must exist");
+        let commit_in_place_start = source
+            .find("    pub(crate) unsafe fn commit_reply_terminal_in_place<")
+            .expect("commit_reply_terminal_in_place seam must exist");
+        let commit = &source[commit_start..commit_in_place_start];
+        assert!(commit.contains("let mut prepared = prepared;"));
+        assert!(commit.contains("let mut output = MaybeUninit::uninit();"));
+        assert!(commit.contains("self.commit_reply_terminal_in_place("));
+        assert!(commit.contains("output.assume_init()"));
     }
 
     #[test]

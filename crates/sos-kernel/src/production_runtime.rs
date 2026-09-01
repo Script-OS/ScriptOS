@@ -6197,11 +6197,12 @@ where
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn preflight_formal_active_mm_reply(
+    pub(crate) unsafe fn preflight_formal_active_mm_reply_into(
         target: *mut Self,
         execution: &FormalFirstVuExecution,
         request: CapInvokeRequest,
-    ) -> Result<PreparedFormalActiveMmReply, KernelStatus> {
+        output: *mut PreparedFormalActiveMmReply,
+    ) -> Result<(), KernelStatus> {
         let (current, generation, current_identity) =
             unsafe { validate_formal_current_active_mm_service_trap(target, execution) }?;
         let (reply_handle, reply) = validate_formal_active_mm_reply_request(request)?;
@@ -6394,54 +6395,62 @@ where
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        let prepared = if let Some(proof) = delegated_result {
+        let prepared_slot = core::ptr::addr_of_mut!((*output).prepared);
+        if let Some(proof) = delegated_result {
             let mut scoped = FormalMmReplyExactResultObjects {
                 inner: objects,
                 exact_source: proof.source_object(),
             };
-            ipc.prepare_reply_attempt(
-                provider_table,
-                caller_table,
-                &mut scoped,
-                reply_handle,
-                reply_request,
-            )?
+            unsafe {
+                ipc.prepare_reply_attempt_into(
+                    provider_table,
+                    caller_table,
+                    &mut scoped,
+                    reply_handle,
+                    reply_request,
+                    prepared_slot,
+                )?
+            };
         } else {
-            ipc.prepare_reply_attempt(
-                provider_table,
-                caller_table,
-                objects,
-                reply_handle,
-                reply_request,
-            )?
-        };
+            unsafe {
+                ipc.prepare_reply_attempt_into(
+                    provider_table,
+                    caller_table,
+                    objects,
+                    reply_handle,
+                    reply_request,
+                    prepared_slot,
+                )?
+            };
+        }
         let current_table_snapshot = provider_table.snapshot_id();
         let caller_table_snapshot = caller_table.snapshot_id();
-        Ok(PreparedFormalActiveMmReply {
-            current_process: current.process(),
-            current_execution_thread: current.thread(),
-            current_address_space_satp: current.address_space_satp(),
-            current_frame: current.frame(),
-            current_kernel_stack_top: current.kernel_stack_top(),
-            generation,
-            current_table_snapshot,
-            caller_table_snapshot,
-            caller_process,
-            reply_handle,
-            operation: live_request.operation,
-            delegated_result,
-            prepared,
-        })
+        core::ptr::addr_of_mut!((*output).current_process).write(current.process());
+        core::ptr::addr_of_mut!((*output).current_execution_thread).write(current.thread());
+        core::ptr::addr_of_mut!((*output).current_address_space_satp)
+            .write(current.address_space_satp());
+        core::ptr::addr_of_mut!((*output).current_frame).write(current.frame());
+        core::ptr::addr_of_mut!((*output).current_kernel_stack_top)
+            .write(current.kernel_stack_top());
+        core::ptr::addr_of_mut!((*output).generation).write(generation);
+        core::ptr::addr_of_mut!((*output).current_table_snapshot).write(current_table_snapshot);
+        core::ptr::addr_of_mut!((*output).caller_table_snapshot).write(caller_table_snapshot);
+        core::ptr::addr_of_mut!((*output).caller_process).write(caller_process);
+        core::ptr::addr_of_mut!((*output).reply_handle).write(reply_handle);
+        core::ptr::addr_of_mut!((*output).operation).write(live_request.operation);
+        core::ptr::addr_of_mut!((*output).delegated_result).write(delegated_result);
+        Ok(())
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn abort_formal_active_mm_reply(
+    pub(crate) unsafe fn abort_formal_active_mm_reply_in_place(
         target: *mut Self,
-        prepared: PreparedFormalActiveMmReply,
+        prepared: *mut PreparedFormalActiveMmReply,
     ) {
+        let prepared_ref = unsafe { &*prepared };
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         let (provider_table, caller_table) = lifecycle
-            .live_tables_mut(prepared.current_process, prepared.caller_process)
+            .live_tables_mut(prepared_ref.current_process, prepared_ref.caller_process)
             .expect("prepared active-MM reply must retain both live tables");
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
@@ -6449,7 +6458,14 @@ where
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        ipc.abort_reply_attempt(provider_table, caller_table, objects, prepared.prepared);
+        unsafe {
+            ipc.abort_reply_attempt_in_place(
+                provider_table,
+                caller_table,
+                objects,
+                core::ptr::addr_of_mut!((*prepared).prepared),
+            )
+        };
     }
 
     #[cfg(target_arch = "riscv64")]
@@ -6604,13 +6620,15 @@ where
     }
 
     #[cfg(target_arch = "riscv64")]
-    pub(crate) unsafe fn commit_formal_active_mm_reply(
+    pub(crate) unsafe fn commit_formal_active_mm_reply_in_place(
         target: *mut Self,
-        prepared: PreparedFormalActiveMmReply,
-    ) -> ReplyCommit<PRODUCTION_THREAD_SLOTS> {
+        prepared: *mut PreparedFormalActiveMmReply,
+        output: *mut ReplyCommit<PRODUCTION_THREAD_SLOTS>,
+    ) {
+        let prepared_ref = unsafe { &*prepared };
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         let (provider_table, caller_table) = lifecycle
-            .live_tables_mut(prepared.current_process, prepared.caller_process)
+            .live_tables_mut(prepared_ref.current_process, prepared_ref.caller_process)
             .expect("prepared active-MM reply must retain both live tables");
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
@@ -6618,9 +6636,19 @@ where
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        let mut prepared = prepared.prepared;
-        ipc.commit_reply_preterminal(provider_table, caller_table, objects, &mut prepared);
-        ipc.commit_reply_terminal(provider_table, caller_table, objects, prepared)
+        let prepared_slot = core::ptr::addr_of_mut!((*prepared).prepared);
+        ipc.commit_reply_preterminal(provider_table, caller_table, objects, unsafe {
+            &mut *prepared_slot
+        });
+        unsafe {
+            ipc.commit_reply_terminal_in_place(
+                provider_table,
+                caller_table,
+                objects,
+                prepared_slot,
+                output,
+            )
+        };
     }
 
     /// Read-only admission for the sole ordinary-root Invocation WaitOne. The current root,
