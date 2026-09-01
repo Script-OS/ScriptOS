@@ -962,10 +962,11 @@ host kernel 在 16MiB test-thread stack 下 816/816；formal ScriptOS RV64 custo
 保守直接调用链测量：`depth(f) = .stack_sizes(f) + max(depth(g))`，jal/jalr 注解为边，
 `.Lpcrel_*` 不改当前函数，`formal_resumable_idle_entry` / `formal_terminal_entry` /
 `formal_kernel_idle_entry` / `formal_restore_leaf` / `*_end` 为栈域终点。限值就是 ELF 里的
-24KiB token ceiling。当前 gated 叶子（Wait 八叶、ordinary capability 分叶、MM Receive、
-MM Start、Ready 四叶、Yield、ordinary terminal 两栈域、MM Reply）均低于该限。未纳入本门的剩余栈债：
-PM StartCommit / post-MM unpublished detach 拆后全 DFS 仍约 53,216 bytes，不得用叶子白名单
-或 walker 漏边冒充已闭合。B3d 外部签名 raw/QEMU 与 B3e 失败恢复仍未完成。
+24KiB token ceiling。诚实 walker 下仍低于该限的 gated 叶子：Wait 八叶、TakeResult/Close/Receive、
+Ready 四叶、Yield、ordinary terminal 两栈域、MM Reply。ordinary capability 与 MM Start 现为
+诚实 FAIL（先前“OK”是漏了第一条 jal）。未纳入本门的剩余栈债：PM StartCommit conservative
+全 DFS 仍约 37,648 bytes（abort sibling 上的 unpublished page detach），不得用叶子白名单
+冒充已闭合。B3d 外部签名 raw/QEMU 与 B3e 失败恢复仍未完成。
 
 **Progress（2026-09-01，S1 MM Reply 24KiB call-depth）**：`formal_handle_mm_capability_reply`
 已纳入 `verify-formal-abi.sh` ROOT 列表。live prepare 把 descriptor/attachment reservation 与
@@ -1006,15 +1007,33 @@ awk 20200816 可吃 200KiB 字段）。真正的洞是 `formal-call-depth.awk` �
 去取 `SUBSEP 0` 时永远拿不到。StartCommit 的第一条边是长 v0
 `dispatch_formal_post_mm_start_commit`，第二条是 `return_formal_reply`（96），叶 frame
 128，所以看起来像 224。图记录改为 TAB 分隔；`ncall[caller]+0` 后第一条边可检索。
-当前 ELF 诚实 DFS：StartCommit **53216**（最热链 dispatch →
-`start_production_post_mm_root` → `start_post_mm_root` → `finish_post_mm_start` →
-`commit_boot_start_with` → … → `publish_terminal_readiness`），仍高于 24,576，**没有**
-加入 ROOT。MM Reply 由漏边时的 21,680 变为 **22,128**，仍 OK。Wait 八叶、TakeResult/
-Close/Receive、Ready 四叶、Yield、ordinary terminal 仍 OK。ordinary capability **28368**
-与 MM Start **28272** 现在 FAIL：它们的第一条 jal 就是 preflight，abort 尾部叠着
-`destroy_source` 13,200-byte frame；先前“OK”只是漏了这条边。本切片不拆这两叶、不提高
-LIMIT、不把 StartCommit 写成已闭合。回归：`formal-call-depth-long-v0.in` 要求长 v0
-caller 的第一条热边计入 50100，而不是只剩 196 的冷边。B3d/B3e 仍未完成。
+漏边修复当时的 ELF：StartCommit 诚实 DFS **53216**（finish 仍嵌套 terminal publish）。
+MM Reply 由漏边时的 21,680 变为 **22,128**，仍 OK。ordinary capability **28368** 与
+MM Start **28272** 现在 FAIL：它们的第一条 jal 就是 preflight，abort 尾部叠着
+`destroy_source` 13,200-byte frame；先前“OK”只是漏了这条边。回归：
+`formal-call-depth-long-v0.in` 要求长 v0 caller 的第一条热边计入 50100，而不是只剩
+196 的冷边。本切片不拆这两叶、不提高 LIMIT。
+
+**Progress（2026-09-01，StartCommit finish / terminal-publish 栈切片）**：post-MM 成功路径把
+`publish_terminal_readiness` 从 `finish_post_mm_start` 拆成 `#[inline(never)]` sibling。
+WaitCore 增加 `preflight_publish_terminal_readiness` + 不复制 registration 表的
+`commit_publish_terminal_readiness_in_place`；StartCommit 成功只走
+`commit_terminal_permit_readiness`，不再把 ordinary `publish_readiness` 留在该 sibling 上。
+finish 不再保存 32 槽 endpoint/facet plan 数组，auxiliary 内逐条 re-preflight 后提交；
+ledger Started 位在 auxiliary 内 `commit_root_started_without_wait`，terminal wake 在
+finish 返回后提交。coordinator 不再持有 abort-plan 聚合：admit sibling 只证明可 abort 并丢弃
+plan，失败再由 `commit_post_mm_start_failure` 重做 abort preflight 并提交 unpublished detach。
+
+exact RV64 release `.stack_sizes`：before 整叶约 53,216（`start_post_mm_root` 10,960 +
+finish 19,440 + `publish_terminal_readiness` 13,584 + `commit_boot_start_with` 3,520）。
+after 公共前缀 128 + 800 + 2,848 + coordinator 2,048；成功 sibling 为 admit 2,272 /
+finish 6,000 + `commit_boot_start_with` 2,688 / wait 16 + 880 + in-place 112。成功路径约
+18–22KiB，低于 24,576。conservative 全 DFS 仍约 37,648，最热链是 abort sibling：
+`commit_post_mm_start_failure` 8,768 + `commit_boot_unpublished_detach` 4,448 +
+`commit_one_unpublished_resident_page` 10,976 + `commit_address_space_detach` 6,320。
+walker 已能看见第一条 jal，**仍然没有**把该叶加入 ROOT。未新增 scratch，未提高
+24KiB LIMIT。`commit_permit_readiness` 的 Result-returning ordinary publish 仍是
+PM/root 失败路径债务。B3d / B3e 恢复不是本切片。
 
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
