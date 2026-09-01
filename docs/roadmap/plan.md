@@ -946,6 +946,18 @@ bytes，最终commit为13,936 bytes；close/scrub的gateway直达链也低于这
 architecture-debt门通过；完整root/signing脚本仍受外部key与磁盘预算约束，不由该checkpoint代签。S1g-C2至此
 闭合，但它不代表post-MM exact-six、外部key-backed QEMU或NORMAL用户闭环已经完成。
 
+**Progress（2026-09-01，S1f-B PM/MM Wait最终授权重验）**：PM/MM/sleep 的 prepared wait 现在保存
+current Process/Thread/frame/stack/satp、generation、StartFact、sealed caller、HandleTable snapshot，
+以及 resolved capability/object/revocation 与 exact WaitSource（zero-spec sleep 为全空）。production
+preflight 改为 direct-output，commit 改为 in-place；通用 by-value 入口只保留为薄 wrapper。commit 在
+首个 WaitCore mutation 以前重验上述身份，随后 `prepare_wait_control`/`commit_wait` 的普通错误改为
+fail-stop。Immediate 只消费 exact result；Waiting 仍走既有
+`frame block -> Running→Waiting(exact WaitId) -> AddressSpace/hardware -> selected target 或 resumable idle`
+不可失败尾段。formal 叶子在 commit 前核对硬件 trap CSR，preflight 成功但未提交的 token 由
+`abort_prepared_wait` 释放。不新增 Wait scratch。ordinary Invocation/Device wait 的既有身份快照保持不变。
+host kernel 在 16MiB test-thread stack 下 816/816；formal ScriptOS RV64 custom-target kernel check、fmt、diff
+与 architecture-debt 门通过。该切片不代签自动 call-depth 门、B3d 外部签名 raw/QEMU 或 B3e ordinary terminal。
+
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
 `Empty -> Writing -> Armed` scratch；汇编在第一次D90 mutation以前切到既有kernel idle stack，Rust

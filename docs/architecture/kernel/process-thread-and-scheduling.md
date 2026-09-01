@@ -435,7 +435,11 @@ current-relative Ready扫描产生，再由lifecycle反查该target的exact Star
 切换；不得从permit所属root、Endpoint provider或WaitSource slot反推target。
 
 active wait必须在WaitCore可能发布`Registering`以前，一次固定current Process/Thread/frame/stack/
-satp/vHart、wait capability/source、independent Ready target、target StartFact与VM switch token。若source在首次
+satp/vHart、wait capability/source、independent Ready target、target StartFact与VM switch token。
+formal PM/MM/sleep 的 prepared wait 把上述 current 五元组、HandleTable snapshot、resolved
+capability/object/revocation 与 exact WaitSource 保存在短生命 token 中，production preflight 只
+direct-output、commit 只 in-place；首个 WaitCore mutation 以前必须原位重验，此后 `prepare_wait_control`
+不得再返回普通错误。zero-spec sleep 没有 WaitSource，仍须重验 trap 身份。若source在首次
 观察时已ready，或在preflight后由`commit_wait`赢得ready race，结果必须是Immediate：只向当前
 frame写canonical result并推进一次`sepc`，Thread仍Running，current五元组、VM active-hart与硬件
 `satp`全部不变；不得因“没有其它Ready target”而拒绝一个已可Immediate完成的wait。只有
