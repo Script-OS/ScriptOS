@@ -768,6 +768,17 @@ stack。S1f不得在此红门下宣称完成：下一独立切片必须按health
 stack、复用same-trap Wait scratch或删减身份校验。host测试在显式16MiB host test-thread stack下801/801；
 formal host/cross/ELF/debt门通过，完整脚本仍只在缺失外部`SCRIPTOS_C3_BOOT_SIGNING_KEY=PKCS8.der`处停止。
 
+**Progress（2026-09-01，S1f-A2-1 published-health借用/分叶）**：`BootGenerationBlueprint::root`
+已经改为借用，`validate_published_health_consistency`从21,744-byte的按值聚合收为64-byte coordinator，
+按header/source/mask、canonical root scan、PM retained handoff、MM retained、MM exact handoff/MemoryControl
+digest与first-cause拆成顺序`#[inline(never)]`只读叶；Active、Unhealthy、PM StartFailed特殊形状及全部
+拒绝条件保持不变。RV64中root scan为2,368 bytes、MM exact为864 bytes、MM handoff/digest叶为1,600
+bytes，既有idle arm与resume链随之降到23,904与22,688 bytes。这关闭了32KiB idle stack硬溢出，但还不是
+S1f-A2出口：当前完整published-health仍由target resume preflight在`WaitCore::expire_due`之后调用；下一步必须
+在每次idle arm/trap、首个WaitCore或Device effect以前完成全局health校验，再以同一次interrupt-disabled
+activation观察到的generation做selected target局部root/lifecycle/AS重绑定。观察值不是authority，不能跨WFI
+缓存；Active与Unhealthy都必须保留，不能通过删掉Unhealthy cleanup恢复路径来降栈。
+
 S1f-B随后闭合与栈优化无关的安全边界：现有PM/MM prepared wait必须保存并在首个WaitCore mutation以前重验
 原current Process/Thread/frame/stack/satp、硬件trap、HandleTable snapshot、resolved capability/object/revocation、
 exact WaitSource及active generation/root provenance。production preflight采用direct-output、commit采用in-place，
@@ -790,6 +801,17 @@ MM首次Ready还保留一项独立正确性债务：权威契约允许window clo
 扩大范围；后续typed failure-classification只允许pre-import暂时失败或`WindowClosedAwaitingScrub`返回确定错误并
 保持StartedNotReady，Candidate/identity/invariant漂移仍fail-stop，进入gateway import/materializer retire/handoff/
 Ready最终不可逆尾段后则不再存在普通错误。
+
+**Progress（2026-09-01，S1g-A Ready事务叶checkpoint）**：Ready入口已经成为零frame的exhaustive
+tail classifier，ordinary、PM、MM first与MM replay四叶frame分别为12,368、496、1,392与496 bytes；
+terminal-only两类route继续fail-stop，原preflight/commit/reply/wake/AddressSpace顺序及MM错误语义未改，
+没有预造scratch。exact RV64保守直接调用链分别为34,784、35,056、81,968与28,224 bytes，因此该
+checkpoint只证明事务域隔离，不能声称Ready stack-safe。ordinary/PM/replay首先应消除ledger blueprint/
+receipt按值复制并采用direct-output/in-place，再测量是否仍需ordinary/PM专用scratch；MM first不得复用该槽，
+其主要红链是`commit_boot_memory_handoff_and_mm_ready` 39,248-byte frame继续嵌套
+`commit_retire_after_mm_import` 39,728-byte frame，必须在保持“import/handoff/MemoryControl/ledger Ready后
+无普通错误”的前提下拆成原位不可失败commit叶。禁止提高32KiB stack、把两个materializer aggregate搬进
+Ready scratch或用classifier零frame掩盖真实调用深度。
 
 ordinary terminal随后采用两个栈域：源Thread栈只做effect-free preflight，并把prepared D90、formal
 publication、AddressSpace、expected wakes与bounded wake staging逐项写入kernel-private
