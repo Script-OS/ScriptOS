@@ -754,24 +754,35 @@ done
 # 24KiB token ceiling / 8KiB reserve. Depth is stack(f) + max(depth(g)) over annotated
 # jal/jalr callees, stopping at stack-domain boundaries. A single .stack_sizes frame is
 # not enough: MM first-Ready and Wait leaves keep their large work in callees.
+# Graph records are tab-separated; the walker must count the first CALL (awk SUBSEP
+# concat of an uninitialized ncall[caller] is "" not 0).
+if ! awk -f "$SCRIPT_DIR/formal-call-depth.awk" \
+    "$SCRIPT_DIR/formal-call-depth-long-v0.in" \
+    | cmp -s - "$SCRIPT_DIR/formal-call-depth-long-v0.out"
+then
+    echo "formal call-depth walker dropped a long v0 CALL edge" >&2
+    awk -f "$SCRIPT_DIR/formal-call-depth.awk" \
+        "$SCRIPT_DIR/formal-call-depth-long-v0.in" >&2 || true
+    exit 1
+fi
 FORMAL_CALL_DEPTH_GRAPH="$FORMAL_ARTIFACT_DIR/formal-call-depth.in"
 FORMAL_CALL_DEPTH_REPORT="$FORMAL_ARTIFACT_DIR/formal-call-depth.out"
 FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
 "$OBJDUMP_BIN" -d --no-show-raw-insn --no-print-imm-hex -M no-aliases \
     "$FORMAL_KERNEL_ELF" > "$FORMAL_KERNEL_OBJDUMP"
 {
-    echo "LIMIT $FORMAL_IPC_TOKEN_LIMIT_BYTES"
-    echo "BOUNDARY formal_resumable_idle_entry"
-    echo "BOUNDARY formal_terminal_entry"
-    echo "BOUNDARY formal_kernel_idle_entry"
-    echo "BOUNDARY formal_restore_leaf"
-    echo "SIZE __scriptos_uaccess_copy 0"
-    echo "SIZE __scriptos_uaccess_load_byte 0"
-    echo "SIZE __scriptos_uaccess_store_byte 0"
-    echo "SIZE __scriptos_uaccess_fault_resume 0"
-    echo "SIZE __scriptos_uaccess_fault_check 0"
-    echo "SIZE _uaccess_fault_trap 0"
-    echo "SIZE uaccess_fatal_hook 0"
+    printf 'LIMIT\t%s\n' "$FORMAL_IPC_TOKEN_LIMIT_BYTES"
+    printf 'BOUNDARY\t%s\n' formal_resumable_idle_entry
+    printf 'BOUNDARY\t%s\n' formal_terminal_entry
+    printf 'BOUNDARY\t%s\n' formal_kernel_idle_entry
+    printf 'BOUNDARY\t%s\n' formal_restore_leaf
+    printf 'SIZE\t%s\t0\n' __scriptos_uaccess_copy
+    printf 'SIZE\t%s\t0\n' __scriptos_uaccess_load_byte
+    printf 'SIZE\t%s\t0\n' __scriptos_uaccess_store_byte
+    printf 'SIZE\t%s\t0\n' __scriptos_uaccess_fault_resume
+    printf 'SIZE\t%s\t0\n' __scriptos_uaccess_fault_check
+    printf 'SIZE\t%s\t0\n' _uaccess_fault_trap
+    printf 'SIZE\t%s\t0\n' uaccess_fatal_hook
     printf '%s\n' "$FORMAL_STACK_SIZES" | awk '
         $1 ~ /^[0-9]+$/ && NF >= 2 {
             bytes = $1
@@ -780,12 +791,12 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
             n = split($0, names, /,/)
             for (i = 1; i <= n; i++) {
                 gsub(/^ +| +$/, "", names[i])
-                if (names[i] != "") print "SIZE", names[i], bytes
+                if (names[i] != "") printf "SIZE\t%s\t%d\n", names[i], bytes
             }
         }
     '
     printf '%s\n' "$FORMAL_KERNEL_SYMBOLS" | awk '
-        $4 == "FUNC" && $NF != "" { print "FUNC", $NF, $2, $3+0 }
+        $4 == "FUNC" && $NF != "" { printf "FUNC\t%s\t%s\t%d\n", $NF, $2, $3+0 }
     '
     awk '
         /^[0-9a-fA-F]+ </ {
@@ -804,7 +815,8 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
                 e = index(rest, ">")
                 if (e == 0) break
                 sym = substr(rest, 1, e - 1)
-                if (sym != "" && sym != current && sym !~ /^\.L/) print "CALL", current, sym
+                if (sym != "" && sym != current && sym !~ /^\.L/) \
+                    printf "CALL\t%s\t%s\n", current, sym
                 line = substr(rest, e + 1)
             }
         }
@@ -841,9 +853,56 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
         formal_handle_ordinary_ready_failed \
         formal_handle_ordinary_terminal_fatal
     do
-        echo "ROOT $formal_call_depth_root"
+        printf 'ROOT\t%s\n' "$formal_call_depth_root"
     done
 } > "$FORMAL_CALL_DEPTH_GRAPH"
+
+# StartCommit is still over the 24KiB ceiling, so it is not a ROOT. Probe it with a
+# raised LIMIT and fail only if the leaf looks frame-only while it has a sized jal.
+FORMAL_START_COMMIT_GRAPH="$FORMAL_ARTIFACT_DIR/formal-start-commit.in"
+FORMAL_START_COMMIT_REPORT="$FORMAL_ARTIFACT_DIR/formal-start-commit.out"
+awk 'BEGIN { FS = "\t" } $1 != "ROOT" && $1 != "LIMIT"' \
+    "$FORMAL_CALL_DEPTH_GRAPH" > "$FORMAL_START_COMMIT_GRAPH"
+printf 'LIMIT\t1048576\n' >> "$FORMAL_START_COMMIT_GRAPH"
+printf 'ROOT\t%s\n' formal_handle_pm_post_mm_start_commit >> "$FORMAL_START_COMMIT_GRAPH"
+if ! awk -v print_path=1 -f "$SCRIPT_DIR/formal-call-depth.awk" \
+    "$FORMAL_START_COMMIT_GRAPH" > "$FORMAL_START_COMMIT_REPORT"
+then
+    echo "formal StartCommit honest DFS failed:" >&2
+    cat "$FORMAL_START_COMMIT_REPORT" >&2
+    exit 1
+fi
+formal_start_commit_depth=$(awk '
+    $1 ~ /^(OK|FAIL)$/ && $2 == "formal_handle_pm_post_mm_start_commit" { print $3; exit }
+' "$FORMAL_START_COMMIT_REPORT")
+awk -v depth="$formal_start_commit_depth" '
+    BEGIN { FS = "\t" }
+    $1 == "SIZE" && $2 ~ /[0-9]formal_handle_pm_post_mm_start_commit$/ {
+        frame = $3 + 0
+        leaf = $2
+    }
+    $1 == "CALL" && $2 ~ /[0-9]formal_handle_pm_post_mm_start_commit$/ {
+        if ($3 != "" && $3 !~ /^\.L/) ncall++
+    }
+    END {
+        if (leaf == "" || frame <= 0) {
+            print "formal StartCommit leaf is missing a .stack_sizes frame" > "/dev/stderr"
+            exit 1
+        }
+        if (ncall <= 0) {
+            print "formal StartCommit leaf has no annotated jal callee" > "/dev/stderr"
+            exit 1
+        }
+        if (depth + 0 <= frame) {
+            printf "formal StartCommit DFS %s equals frame %d with %d jal callees\n", \
+                depth, frame, ncall > "/dev/stderr"
+            exit 1
+        }
+    }
+' "$FORMAL_CALL_DEPTH_GRAPH"
+echo "formal StartCommit honest DFS (not gated):"
+cat "$FORMAL_START_COMMIT_REPORT"
+
 if ! awk -f "$SCRIPT_DIR/formal-call-depth.awk" "$FORMAL_CALL_DEPTH_GRAPH" \
     > "$FORMAL_CALL_DEPTH_REPORT"
 then

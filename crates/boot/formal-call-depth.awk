@@ -1,6 +1,6 @@
 # Conservative direct-call depth: depth(f) = stack(f) + max(depth(g)) over
 # annotated jal/jalr callees, stopping at stack-domain boundaries.
-# Input records:
+# Input is tab-separated so long Rust v0 names are not split:
 #   SIZE <symbol> <bytes>
 #   FUNC <symbol> <hex_addr> <dec_size>
 #   CALL <caller> <callee>
@@ -8,8 +8,10 @@
 #   BOUNDARY <name>
 #   LIMIT <bytes>
 BEGIN {
+    FS = "\t"
     limit = 24576
 }
+/^#/ || NF == 0 { next }
 $1 == "LIMIT" { limit = $2 + 0; next }
 $1 == "SIZE" {
     sym = normalize($2)
@@ -33,9 +35,11 @@ $1 == "CALL" {
     caller = normalize($2)
     target = normalize($3)
     if (caller == "" || target == "" || caller == target) next
-    key = caller SUBSEP ncall[caller]
-    callee[key] = target
-    ncall[caller]++
+    # ncall[caller]+0: a bare ncall[caller] in SUBSEP concat is "" not 0, so the
+    # first CALL is stored under caller SUBSEP "" and never retrieved as i=0.
+    idx = ncall[caller] + 0
+    callee[caller SUBSEP idx] = target
+    ncall[caller] = idx + 1
     next
 }
 $1 == "BOUNDARY" {
@@ -110,6 +114,15 @@ function depth(sym,    d, i, key, c, cd, best, mine, child) {
     hottest[sym] = child
     return d
 }
+function print_hottest(sym,    chain, walk) {
+    chain = sym
+    walk = hottest[sym]
+    while (walk != "") {
+        chain = chain " -> " walk
+        walk = hottest[walk]
+    }
+    printf "  path %s\n", chain
+}
 END {
     failed = 0
     for (i = 0; i < nroot; i++) {
@@ -134,15 +147,7 @@ END {
         status = (d <= limit) ? "OK" : "FAIL"
         if (d > limit) failed = 1
         printf "%s %s %d\n", status, name, d
-        if (d > limit) {
-            chain = sym
-            walk = hottest[sym]
-            while (walk != "") {
-                chain = chain " -> " walk
-                walk = hottest[walk]
-            }
-            printf "  path %s\n", chain
-        }
+        if (d > limit || print_path + 0) print_hottest(sym)
     }
     if (failed) exit 1
 }
