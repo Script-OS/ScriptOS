@@ -963,10 +963,10 @@ host kernel 在 16MiB test-thread stack 下 816/816；formal ScriptOS RV64 custo
 `.Lpcrel_*` 不改当前函数，`formal_resumable_idle_entry` / `formal_terminal_entry` /
 `formal_kernel_idle_entry` / `formal_restore_leaf` / `*_end` 为栈域终点。限值就是 ELF 里的
 24KiB token ceiling。诚实 walker 下仍低于该限的 gated 叶子：Wait 八叶、TakeResult/Close/Receive、
-Ready 四叶、Yield、ordinary terminal 两栈域、MM Reply。ordinary capability 与 MM Start 现为
-诚实 FAIL（先前“OK”是漏了第一条 jal）。未纳入本门的剩余栈债：PM StartCommit conservative
-全 DFS 仍约 37,648 bytes（abort sibling 上的 unpublished page detach），不得用叶子白名单
-冒充已闭合。B3d 外部签名 raw/QEMU 与 B3e 失败恢复仍未完成。
+Ready 四叶、Yield、ordinary terminal 两栈域、MM Reply、ordinary capability、MM Start。
+未纳入本门的剩余栈债：PM StartCommit conservative 全 DFS 仍约 29,184 bytes
+（abort 上 `commit_terminal_failure` admission 与 validate/canonicalize 附件数组），
+不得用叶子白名单冒充已闭合。B3d 外部签名 raw/QEMU 与 B3e 失败恢复仍未完成。
 
 **Progress（2026-09-01，S1 MM Reply 24KiB call-depth）**：`formal_handle_mm_capability_reply`
 已纳入 `verify-formal-abi.sh` ROOT 列表。live prepare 把 descriptor/attachment reservation 与
@@ -1034,6 +1034,22 @@ finish 6,000 + `commit_boot_start_with` 2,688 / wait 16 + 880 + in-place 112。�
 walker 已能看见第一条 jal，**仍然没有**把该叶加入 ROOT。未新增 scratch，未提高
 24KiB LIMIT。`commit_permit_readiness` 的 Result-returning ordinary publish 仍是
 PM/root 失败路径债务。B3d / B3e 恢复不是本切片。
+
+**Progress（2026-09-01，StartCommit abort unpublished-detach 栈切片）**：abort 把
+unpublished page detach 从 `commit_boot_unpublished_detach` 拆成 bind / page-loop /
+per-page / hashed-commit sibling；`commit_address_space_detach` 的 scrub-only 路径只
+validate + 写 `Detached`，不再二次拷附件数组；`commit_post_mm_start_failure` 变成
+32-byte trampoline，preflight 收进 `commit_terminal_failure` 并在 unpublished 前
+destructure admission。hasher 只活在 page-loop sibling。未新增 scratch，未提高
+24KiB LIMIT，**没有**把 `formal_handle_pm_post_mm_start_commit` 加入 ROOT。
+
+exact RV64 诚实 DFS：before 37,648 → after **29,184**。最热链仍是
+`commit_terminal_failure` 6,064（admission）→ unpublished coordinator 976 →
+page-loop 3,936 → `commit_one` 4,208 → hashed-commit 2,864 → thin detach 112 →
+`validate_prepared_address_space_detach_with_mutation` 3,856 →
+`canonicalize_attachment_set` 1,296 → memcpy。下一步应让 validate 不再重建整份
+`ResidentDetachFact` 附件数组，或把 admission 从 unpublished 调用栈上拿掉。
+host kernel 829/829。B3d / B3e 恢复不是本切片。
 
 **Progress（2026-09-01，S1 ordinary MM Start 24KiB call-depth）**：walker 诚实化之后
 `formal_handle_ordinary_mm_invoke_start` **28272** 与 classifier
