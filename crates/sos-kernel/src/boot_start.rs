@@ -2057,7 +2057,91 @@ impl<const THREADS: usize> From<BootRootStartError> for BootRootStartFailure<THR
     }
 }
 
+struct PreparedPostMmAbortPlan<const PUBLICATION_PERMITS: usize> {
+    ledger_plan: PreparedBootRootStart,
+    table_abort: PreparedBootRootHandleAbort,
+    start_failure: PreparedBootStartFailure,
+    detach: crate::lifecycle::PreparedBootUnpublishedDetach,
+    publication_records: [Option<BootPublicationPermitRecord>; PUBLICATION_PERMITS],
+    publication_record_count: usize,
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[inline(never)]
+fn preflight_post_mm_abort_plan<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+    const PUBLICATION_PERMITS: usize,
+    const RESIDENT_PAGES: usize,
+    const RESIDENT_ATTACHMENTS: usize,
+>(
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+    fault: &FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    resident: &ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    coordinator: ObjectRef,
+    permit: ObjectRef,
+) -> Result<PreparedPostMmAbortPlan<PUBLICATION_PERMITS>, BootRootStartFailure<WAIT_THREADS>> {
+    let ledger_plan = ledger
+        .preflight_permit_start_with_wait(coordinator, permit, endpoints.wait_core_mut())
+        .map_err(BootRootStartError::LedgerRejected)?;
+    let root = ledger_plan.root_start();
+    let lease = ledger
+        .preflight_root_view_lease(root)
+        .map_err(BootRootStartError::LedgerRejected)?;
+    let table_abort = lifecycle
+        .prepare_boot_root_handle_abort_from_ledger(root)
+        .map_err(BootRootStartError::AuthorityRejected)?;
+    let start_failure = lifecycle
+        .prepare_boot_start_failure_from_ledger(root, Some(coordinator))
+        .map_err(BootRootStartError::AuthorityRejected)?;
+    let detach = lifecycle
+        .preflight_boot_unpublished_detach(root, lease, fault, resident)
+        .map_err(BootRootStartError::AuthorityRejected)?;
+    let (publication_records, publication_record_count) = publication_permits
+        .prepared_boot_provider_records(root.process(), root.context())
+        .map_err(BootRootStartError::AuthorityRejected)?;
+    Ok(PreparedPostMmAbortPlan {
+        ledger_plan,
+        table_abort,
+        start_failure,
+        detach,
+        publication_records,
+        publication_record_count,
+    })
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[inline(never)]
 pub(crate) fn start_post_mm_root<
     const PROCESSES: usize,
     const THREADS: usize,
@@ -2113,28 +2197,117 @@ pub(crate) fn start_post_mm_root<
     (BootGenerationWaitCommit<StartFact, WAIT_THREADS>, bool),
     BootRootStartFailure<WAIT_THREADS>,
 > {
-    let ledger_plan = ledger
-        .preflight_permit_start_with_wait(coordinator, permit, endpoints.wait_core_mut())
-        .map_err(|error| BootRootStartError::LedgerRejected(error))?;
+    let admission = preflight_post_mm_abort_plan(
+        ledger,
+        lifecycle,
+        endpoints,
+        publication_permits,
+        fault,
+        resident,
+        coordinator,
+        permit,
+    )?;
+    match finish_post_mm_start(
+        &admission,
+        ledger,
+        lifecycle,
+        endpoints,
+        publication_permits,
+        handoff,
+        machine_facets,
+        devices,
+        fault,
+        resident,
+        device_operations,
+        device_gateway,
+        coordinator,
+        now,
+    ) {
+        Ok(started) => Ok(started),
+        Err(BootRootStartError::DeviceReconciliationRequired) => {
+            Err(BootRootStartError::DeviceReconciliationRequired.into())
+        }
+        Err(error) => Err(commit_terminal_failure(
+            ledger,
+            admission.ledger_plan,
+            lifecycle,
+            endpoints,
+            publication_permits,
+            handoff,
+            machine_facets,
+            devices,
+            fault,
+            resident,
+            admission.detach,
+            admission.table_abort,
+            admission.start_failure,
+            &admission.publication_records[..admission.publication_record_count],
+            error,
+        )),
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[inline(never)]
+fn finish_post_mm_start<
+    const PROCESSES: usize,
+    const THREADS: usize,
+    const PERMITS: usize,
+    const HANDLES: usize,
+    const ADDRESS_SPACES: usize,
+    const AUTHORITIES: usize,
+    PUB: ProcessPublicationAccess + ProcessHandleTableAccess<HANDLES>,
+    const VM_POOL: usize,
+    const ENDPOINTS: usize,
+    const QUEUE: usize,
+    const WAIT_THREADS: usize,
+    const WAIT_SOURCES: usize,
+    const WAIT_REGISTRATIONS: usize,
+    const PUBLICATION_PERMITS: usize,
+    const DEVICES: usize,
+    const DEVICE_ATTACHMENTS: usize,
+    const RESIDENT_PAGES: usize,
+    const RESIDENT_ATTACHMENTS: usize,
+    T: DeviceGatewayTransport,
+>(
+    admission: &PreparedPostMmAbortPlan<PUBLICATION_PERMITS>,
+    ledger: &mut BootGenerationLedger,
+    lifecycle: &mut StartCommitAuthority<
+        PROCESSES,
+        THREADS,
+        PERMITS,
+        HANDLES,
+        ADDRESS_SPACES,
+        AUTHORITIES,
+        PUB,
+        VM_POOL,
+    >,
+    endpoints: &mut EndpointAuthority<
+        '_,
+        ENDPOINTS,
+        QUEUE,
+        WAIT_THREADS,
+        WAIT_SOURCES,
+        WAIT_REGISTRATIONS,
+    >,
+    publication_permits: &mut PublicationPermitArena<PUBLICATION_PERMITS>,
+    handoff: &mut BootMemoryHandoffAuthority,
+    machine_facets: &mut BootMachineFacetAuthority,
+    devices: &mut DeviceAuthority<DEVICES, DEVICE_ATTACHMENTS>,
+    fault: &mut FaultDispatchAuthority<THREADS, ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+    resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+    device_operations: &mut DeviceGatewayOperationAuthority,
+    device_gateway: &mut DeviceGatewaySession<T>,
+    coordinator: ObjectRef,
+    now: Deadline,
+) -> Result<(BootGenerationWaitCommit<StartFact, WAIT_THREADS>, bool), BootRootStartError> {
+    let ledger_plan = admission.ledger_plan;
+    let publication_records = admission.publication_records;
+    let publication_record_count = admission.publication_record_count;
     let root = ledger_plan.root_start();
     let lease = ledger
         .preflight_root_view_lease(root)
-        .map_err(|error| BootRootStartError::LedgerRejected(error))?;
-
-    // Both legal terminal outcomes are fixed before any provider publication or lifecycle
-    // mutation. A later preflight rejection therefore cannot strand a PM-owned permit.
-    let table_abort = lifecycle
-        .prepare_boot_root_handle_abort_from_ledger(root)
-        .map_err(|status| BootRootStartError::AuthorityRejected(status))?;
-    let start_failure = lifecycle
-        .prepare_boot_start_failure_from_ledger(root, Some(coordinator))
-        .map_err(|status| BootRootStartError::AuthorityRejected(status))?;
-    let detach = lifecycle
-        .preflight_boot_unpublished_detach(root, lease, fault, resident)
-        .map_err(|status| BootRootStartError::AuthorityRejected(status))?;
-    let (publication_records, publication_record_count) = publication_permits
-        .prepared_boot_provider_records(root.process(), root.context())
-        .map_err(|status| BootRootStartError::AuthorityRejected(status))?;
+        .map_err(BootRootStartError::LedgerRejected)?;
 
     let thread = ThreadKey::new(root.thread().slot, root.thread().generation).ok_or(
         BootRootStartError::AuthorityRejected(KernelStatus::InvalidDescriptor),
@@ -2154,23 +2327,7 @@ pub(crate) fn start_post_mm_root<
     ) {
         Ok(plan) => plan,
         Err(status) => {
-            return Err(commit_terminal_failure(
-                ledger,
-                ledger_plan,
-                lifecycle,
-                endpoints,
-                publication_permits,
-                handoff,
-                machine_facets,
-                devices,
-                fault,
-                resident,
-                detach,
-                table_abort,
-                start_failure,
-                &publication_records[..publication_record_count],
-                BootRootStartError::AuthorityRejected(status),
-            ));
+            return Err(BootRootStartError::AuthorityRejected(status));
         }
     };
 
@@ -2185,23 +2342,7 @@ pub(crate) fn start_post_mm_root<
             Ok(plan) => plan,
             Err(status) => {
                 let error = BootRootStartError::AuthorityRejected(status);
-                return Err(commit_terminal_failure(
-                    ledger,
-                    ledger_plan,
-                    lifecycle,
-                    endpoints,
-                    publication_permits,
-                    handoff,
-                    machine_facets,
-                    devices,
-                    fault,
-                    resident,
-                    detach,
-                    table_abort,
-                    start_failure,
-                    &publication_records[..publication_record_count],
-                    error,
-                ));
+                return Err(error);
             }
         }
     };
@@ -2219,23 +2360,7 @@ pub(crate) fn start_post_mm_root<
                 let is_provider = match endpoints.is_boot_provider(object, provider) {
                     Ok(is_provider) => is_provider,
                     Err(status) => {
-                        return Err(commit_terminal_failure(
-                            ledger,
-                            ledger_plan,
-                            lifecycle,
-                            endpoints,
-                            publication_permits,
-                            handoff,
-                            machine_facets,
-                            devices,
-                            fault,
-                            resident,
-                            detach,
-                            table_abort,
-                            start_failure,
-                            &publication_records[..publication_record_count],
-                            BootRootStartError::AuthorityRejected(status),
-                        ));
+                        return Err(BootRootStartError::AuthorityRejected(status));
                     }
                 };
                 if is_provider {
@@ -2249,42 +2374,14 @@ pub(crate) fn start_post_mm_root<
                 table_machine_facet_count += 1;
             }
             shared::kernel_abi::HandleType::BootMemoryHandoff => {
-                return Err(commit_terminal_failure(
-                    ledger,
-                    ledger_plan,
-                    lifecycle,
-                    endpoints,
-                    publication_permits,
-                    handoff,
-                    machine_facets,
-                    devices,
-                    fault,
-                    resident,
-                    detach,
-                    table_abort,
-                    start_failure,
-                    &publication_records[..publication_record_count],
-                    BootRootStartError::AuthorityRejected(KernelStatus::OperationDenied),
+                return Err(BootRootStartError::AuthorityRejected(
+                    KernelStatus::OperationDenied,
                 ));
             }
             shared::kernel_abi::HandleType::Device => {
                 if boot_device.replace(object).is_some() {
-                    return Err(commit_terminal_failure(
-                        ledger,
-                        ledger_plan,
-                        lifecycle,
-                        endpoints,
-                        publication_permits,
-                        handoff,
-                        machine_facets,
-                        devices,
-                        fault,
-                        resident,
-                        detach,
-                        table_abort,
-                        start_failure,
-                        &publication_records[..publication_record_count],
-                        BootRootStartError::AuthorityRejected(KernelStatus::OperationDenied),
+                    return Err(BootRootStartError::AuthorityRejected(
+                        KernelStatus::OperationDenied,
                     ));
                 }
             }
@@ -2300,31 +2397,17 @@ pub(crate) fn start_post_mm_root<
                 table_provider_endpoints[..table_provider_endpoint_count]
                     .contains(&Some(record.endpoint))
             });
-    let (machine_objects, machine_object_count) = match machine_facets.prepared_root_objects(
+    let mut machine_objects = [None; MAX_INITIAL_HANDLE_ENTRIES];
+    let machine_object_count = match machine_facets.prepared_root_objects_into(
         root.generation(),
         root.role(),
         provider,
         lifecycle_plan.lifecycle_epoch(),
+        &mut machine_objects,
     ) {
         Ok(found) => found,
         Err(status) => {
-            return Err(commit_terminal_failure(
-                ledger,
-                ledger_plan,
-                lifecycle,
-                endpoints,
-                publication_permits,
-                handoff,
-                machine_facets,
-                devices,
-                fault,
-                resident,
-                detach,
-                table_abort,
-                start_failure,
-                &publication_records[..publication_record_count],
-                BootRootStartError::AuthorityRejected(status),
-            ));
+            return Err(BootRootStartError::AuthorityRejected(status));
         }
     };
     let machine_set_matches = machine_object_count == table_machine_facet_count
@@ -2335,22 +2418,8 @@ pub(crate) fn start_post_mm_root<
                 table_machine_facets[..table_machine_facet_count].contains(&Some(*object))
             });
     if !publication_set_matches || !machine_set_matches {
-        return Err(commit_terminal_failure(
-            ledger,
-            ledger_plan,
-            lifecycle,
-            endpoints,
-            publication_permits,
-            handoff,
-            machine_facets,
-            devices,
-            fault,
-            resident,
-            detach,
-            table_abort,
-            start_failure,
-            &publication_records[..publication_record_count],
-            BootRootStartError::AuthorityRejected(KernelStatus::OperationDenied),
+        return Err(BootRootStartError::AuthorityRejected(
+            KernelStatus::OperationDenied,
         ));
     }
 
@@ -2366,23 +2435,7 @@ pub(crate) fn start_post_mm_root<
             root.address_space(),
             lifecycle_plan.initial_handle_table(),
         ) {
-            return Err(commit_terminal_failure(
-                ledger,
-                ledger_plan,
-                lifecycle,
-                endpoints,
-                publication_permits,
-                handoff,
-                machine_facets,
-                devices,
-                fault,
-                resident,
-                detach,
-                table_abort,
-                start_failure,
-                &publication_records[..publication_record_count],
-                BootRootStartError::AuthorityRejected(status),
-            ));
+            return Err(BootRootStartError::AuthorityRejected(status));
         }
     }
 
@@ -2403,23 +2456,7 @@ pub(crate) fn start_post_mm_root<
         ) {
             Ok(plan) => Some(plan),
             Err(status) => {
-                return Err(commit_terminal_failure(
-                    ledger,
-                    ledger_plan,
-                    lifecycle,
-                    endpoints,
-                    publication_permits,
-                    handoff,
-                    machine_facets,
-                    devices,
-                    fault,
-                    resident,
-                    detach,
-                    table_abort,
-                    start_failure,
-                    &publication_records[..publication_record_count],
-                    BootRootStartError::AuthorityRejected(status),
-                ));
+                return Err(BootRootStartError::AuthorityRejected(status));
             }
         };
     }
@@ -2442,23 +2479,7 @@ pub(crate) fn start_post_mm_root<
         ) {
             Ok(plan) => Some(plan),
             Err(status) => {
-                return Err(commit_terminal_failure(
-                    ledger,
-                    ledger_plan,
-                    lifecycle,
-                    endpoints,
-                    publication_permits,
-                    handoff,
-                    machine_facets,
-                    devices,
-                    fault,
-                    resident,
-                    detach,
-                    table_abort,
-                    start_failure,
-                    &publication_records[..publication_record_count],
-                    BootRootStartError::AuthorityRejected(status),
-                ));
+                return Err(BootRootStartError::AuthorityRejected(status));
             }
         };
     }
@@ -2468,50 +2489,16 @@ pub(crate) fn start_post_mm_root<
             activate_boot_reserved_device(device_gateway, device_operations, devices, device)
         {
             if status == KernelStatus::ProviderDead {
-                return Err(BootRootStartFailure::from(
-                    BootRootStartError::DeviceReconciliationRequired,
-                ));
+                return Err(BootRootStartError::DeviceReconciliationRequired);
             }
-            return Err(commit_terminal_failure(
-                ledger,
-                ledger_plan,
-                lifecycle,
-                endpoints,
-                publication_permits,
-                handoff,
-                machine_facets,
-                devices,
-                fault,
-                resident,
-                detach,
-                table_abort,
-                start_failure,
-                &publication_records[..publication_record_count],
-                BootRootStartError::AuthorityRejected(status),
-            ));
+            return Err(BootRootStartError::AuthorityRejected(status));
         }
         // Arm before Process Live so Native cannot observe an unarmed Device handle. This does
         // not open PLIC/IMSIC or the Device trap; it only consumes the generation WaitCore slot.
         match devices.arm_interrupt_wait_source(endpoints.wait_core_mut(), device) {
             Ok(_) | Err(KernelStatus::AlreadyCompleted) => {}
             Err(status) => {
-                return Err(commit_terminal_failure(
-                    ledger,
-                    ledger_plan,
-                    lifecycle,
-                    endpoints,
-                    publication_permits,
-                    handoff,
-                    machine_facets,
-                    devices,
-                    fault,
-                    resident,
-                    detach,
-                    table_abort,
-                    start_failure,
-                    &publication_records[..publication_record_count],
-                    BootRootStartError::AuthorityRejected(status),
-                ));
+                return Err(BootRootStartError::AuthorityRejected(status));
             }
         }
     }

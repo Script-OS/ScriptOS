@@ -2635,7 +2635,8 @@ fn validate_formal_mm_wait_deadline(
 }
 
 #[cfg(target_arch = "riscv64")]
-enum FormalStartPermitRoute {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FormalStartPermitRoute {
     Mm,
     PostMm,
 }
@@ -7703,6 +7704,39 @@ where
         Ok(Deadline::new(ticks as u64, clock_epoch))
     }
 
+    /// Effect-free MM vs post-MM StartPermit classification. This is not StartCommit authority.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) unsafe fn classify_formal_pm_start_commit(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+    ) -> Result<FormalStartPermitRoute, KernelStatus> {
+        let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.frame() != execution.frame()
+            || request.control.operation().0 != START_PERMIT_OPERATION_COMMIT.0
+            || request.control.mode() != shared::kernel_abi::InvokeMode::Blocking
+            || request.control.inline_count() != 0
+            || request.control.attachment_count() != 0
+            || request.inline_words != [0, 0]
+            || request.descriptor != RawHandle::INVALID
+            || request.deadline.clock_epoch == 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let permit = lifecycle.resolve_process_handle_object(
+            current.process(),
+            request.target,
+            HandleType::StartPermit,
+            Rights::NONE,
+        )?;
+        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+        let root = ledger.active_root_plan_for_permit(current.process(), permit)?;
+        Ok(classify_formal_start_permit_route(root))
+    }
+
     /// BootServiceSet-only StartCommit selected by the exact StartPermit in PM's table.
     #[cfg(target_arch = "riscv64")]
     pub(crate) unsafe fn dispatch_formal_start_commit(
@@ -7731,7 +7765,7 @@ where
         if request.deadline.ticks < now.ticks {
             return Err(KernelStatus::DeadlineExceeded);
         }
-        let (permit, route) = {
+        let route = {
             let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
             let permit = lifecycle.resolve_process_handle_object(
                 current.process(),
@@ -7741,7 +7775,63 @@ where
             )?;
             let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
             let root = ledger.active_root_plan_for_permit(current.process(), permit)?;
-            (permit, classify_formal_start_permit_route(root))
+            classify_formal_start_permit_route(root)
+        };
+        match route {
+            FormalStartPermitRoute::Mm => unsafe {
+                Self::dispatch_formal_mm_start_commit(target, execution, request)
+            },
+            FormalStartPermitRoute::PostMm => unsafe {
+                Self::dispatch_formal_post_mm_start_commit(target, execution, request)
+            },
+        }
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    #[inline(never)]
+    pub(crate) unsafe fn dispatch_formal_post_mm_start_commit(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.frame() != execution.frame()
+            || request.control.operation().0 != START_PERMIT_OPERATION_COMMIT.0
+            || request.control.mode() != shared::kernel_abi::InvokeMode::Blocking
+            || request.control.inline_count() != 0
+            || request.control.attachment_count() != 0
+            || request.inline_words != [0, 0]
+            || request.descriptor != RawHandle::INVALID
+            || request.deadline.clock_epoch == 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        if request.deadline.clock_epoch != now.clock_epoch {
+            return Err(KernelStatus::ClockEpochMismatch);
+        }
+        if request.deadline.ticks < now.ticks {
+            return Err(KernelStatus::DeadlineExceeded);
+        }
+        let permit = {
+            let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+            let permit = lifecycle.resolve_process_handle_object(
+                current.process(),
+                request.target,
+                HandleType::StartPermit,
+                Rights::NONE,
+            )?;
+            let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+            let root = ledger.active_root_plan_for_permit(current.process(), permit)?;
+            if !matches!(
+                classify_formal_start_permit_route(root),
+                FormalStartPermitRoute::PostMm
+            ) {
+                return Err(KernelStatus::OperationDenied);
+            }
+            permit
         };
         let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
         let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
@@ -7756,75 +7846,143 @@ where
         let devices = objects.devices_mut();
         let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
         let resident = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
-        let commit = match route {
-            FormalStartPermitRoute::Mm => match boot.start_production_mm(
-                ledger,
-                lifecycle,
-                &mut endpoints,
-                publication_permits,
-                memory_control,
-                devices,
-                fault,
-                resident,
-                permit,
-                now,
-            ) {
-                Ok(commit) => commit,
-                Err(error) => {
-                    if !error.wakes().as_slice().is_empty() {
+        let device_owner = unsafe { &mut *core::ptr::addr_of_mut!((*target).device_generation) };
+        let commit = match boot.start_production_post_mm_root(
+            ledger,
+            lifecycle,
+            &mut endpoints,
+            publication_permits,
+            devices,
+            fault,
+            resident,
+            device_owner,
+            current.process(),
+            permit,
+            now,
+        ) {
+            Ok(commit) => commit,
+            Err(error) => {
+                if !error.wakes().as_slice().is_empty() {
+                    production_boot_fatal();
+                }
+                let health = ledger.health();
+                let post_mm_shape = match (health, formal_known_root_mask(ledger)) {
+                    (Some(health), Ok(known_mask)) => classify_formal_pm_trap_shape(
+                        health,
+                        known_mask,
+                        boot.handoff_phase(),
+                        memory_control.phase(),
+                        boot.pm_current_runtime_open(),
+                        ledger.pending_source_release().is_some(),
+                    ),
+                    _ => Err(KernelStatus::WrongState),
+                };
+                match classify_formal_post_mm_start_failure(
+                    error.error(),
+                    ledger.phase(),
+                    health,
+                    post_mm_shape,
+                ) {
+                    FormalPostMmStartFailureDisposition::Reply(status) => {
+                        return Err(status);
+                    }
+                    FormalPostMmStartFailureDisposition::Fatal => {
                         production_boot_fatal();
                     }
-                    return Err(crate::boot_runtime::materializer_status(error.error()));
                 }
-            },
-            FormalStartPermitRoute::PostMm => {
-                let device_owner =
-                    unsafe { &mut *core::ptr::addr_of_mut!((*target).device_generation) };
-                match boot.start_production_post_mm_root(
-                    ledger,
-                    lifecycle,
-                    &mut endpoints,
-                    publication_permits,
-                    devices,
-                    fault,
-                    resident,
-                    device_owner,
-                    current.process(),
-                    permit,
-                    now,
-                ) {
-                    Ok(commit) => commit,
-                    Err(error) => {
-                        if !error.wakes().as_slice().is_empty() {
-                            production_boot_fatal();
-                        }
-                        let health = ledger.health();
-                        let post_mm_shape = match (health, formal_known_root_mask(ledger)) {
-                            (Some(health), Ok(known_mask)) => classify_formal_pm_trap_shape(
-                                health,
-                                known_mask,
-                                boot.handoff_phase(),
-                                memory_control.phase(),
-                                boot.pm_current_runtime_open(),
-                                ledger.pending_source_release().is_some(),
-                            ),
-                            _ => Err(KernelStatus::WrongState),
-                        };
-                        match classify_formal_post_mm_start_failure(
-                            error.error(),
-                            ledger.phase(),
-                            health,
-                            post_mm_shape,
-                        ) {
-                            FormalPostMmStartFailureDisposition::Reply(status) => {
-                                return Err(status);
-                            }
-                            FormalPostMmStartFailureDisposition::Fatal => {
-                                production_boot_fatal();
-                            }
-                        }
-                    }
+            }
+        };
+        if !commit.wakes().as_slice().is_empty() {
+            production_boot_fatal();
+        }
+        let fact = *commit.value();
+        Ok(TrapResultWords {
+            words: [
+                KernelStatus::Success as u64,
+                fact.lifecycle_epoch.raw(),
+                fact.start_commit_sequence,
+                0,
+            ],
+        })
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    #[inline(never)]
+    unsafe fn dispatch_formal_mm_start_commit(
+        target: *mut Self,
+        execution: &FormalFirstVuExecution,
+        request: CapInvokeRequest,
+    ) -> Result<TrapResultWords, KernelStatus> {
+        let current = unsafe { Self::validate_formal_current_pm_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.frame() != execution.frame()
+            || request.control.operation().0 != START_PERMIT_OPERATION_COMMIT.0
+            || request.control.mode() != shared::kernel_abi::InvokeMode::Blocking
+            || request.control.inline_count() != 0
+            || request.control.attachment_count() != 0
+            || request.inline_words != [0, 0]
+            || request.descriptor != RawHandle::INVALID
+            || request.deadline.clock_epoch == 0
+        {
+            return Err(KernelStatus::InvalidDescriptor);
+        }
+        let now = unsafe { Self::formal_boot_now(target) }?;
+        if request.deadline.clock_epoch != now.clock_epoch {
+            return Err(KernelStatus::ClockEpochMismatch);
+        }
+        if request.deadline.ticks < now.ticks {
+            return Err(KernelStatus::DeadlineExceeded);
+        }
+        let permit = {
+            let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+            let permit = lifecycle.resolve_process_handle_object(
+                current.process(),
+                request.target,
+                HandleType::StartPermit,
+                Rights::NONE,
+            )?;
+            let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
+            let root = ledger.active_root_plan_for_permit(current.process(), permit)?;
+            if !matches!(
+                classify_formal_start_permit_route(root),
+                FormalStartPermitRoute::Mm
+            ) {
+                return Err(KernelStatus::OperationDenied);
+            }
+            permit
+        };
+        let ledger = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot_generation) };
+        let boot = unsafe { &mut *core::ptr::addr_of_mut!((*target).boot) };
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let endpoint_arena = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
+        let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
+        let mut endpoints = EndpointAuthority::new(endpoint_arena, waits);
+        let publication_permits =
+            unsafe { &mut *core::ptr::addr_of_mut!((*target).publication_permits) };
+        let memory_control = unsafe { &mut *core::ptr::addr_of_mut!((*target).memory_control) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let devices = objects.devices_mut();
+        let fault = unsafe { &mut *core::ptr::addr_of_mut!((*target).fault) };
+        let resident = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) };
+        let commit = match boot.start_production_mm(
+            ledger,
+            lifecycle,
+            &mut endpoints,
+            publication_permits,
+            memory_control,
+            devices,
+            fault,
+            resident,
+            permit,
+            now,
+        ) {
+            Ok(commit) => commit,
+            Err(error) => {
+                if !error.wakes().as_slice().is_empty() {
+                    production_boot_fatal();
                 }
+                return Err(crate::boot_runtime::materializer_status(error.error()));
             }
         };
         if !commit.wakes().as_slice().is_empty() {

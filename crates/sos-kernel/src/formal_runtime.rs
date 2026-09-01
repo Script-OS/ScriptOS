@@ -6912,8 +6912,46 @@ unsafe fn formal_handle_pm_capability(
                     .target
                     .decode()
                     .is_some_and(|parts| parts.kind == HandleType::StartPermit) =>
+        unsafe {
+            formal_handle_pm_start_commit(runtime, execution, trapped_frame, continuation, request)
+        },
+        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+            if pm_current
+                && request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE
+                && request
+                    .target
+                    .decode()
+                    .is_some_and(|parts| parts.kind == HandleType::StartPermit) =>
         {
-            match unsafe {
+            unsafe { FormalRuntime::dispatch_formal_permit_close(runtime, execution, request) }
+                .unwrap_or_else(formal_trap_failure)
+        }
+        _ => formal_trap_failure(KernelStatus::UnsupportedOperation),
+    };
+    return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_pm_start_commit(
+    runtime: *mut FormalRuntime,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    match unsafe { FormalRuntime::classify_formal_pm_start_commit(runtime, execution, request) } {
+        Ok(crate::production_runtime::FormalStartPermitRoute::PostMm) => unsafe {
+            formal_handle_pm_post_mm_start_commit(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                request,
+            )
+        },
+        Ok(crate::production_runtime::FormalStartPermitRoute::Mm) => {
+            let result = match unsafe {
                 FormalRuntime::dispatch_formal_start_commit(runtime, execution, request)
             } {
                 Ok(result) => result,
@@ -6934,21 +6972,47 @@ unsafe fn formal_handle_pm_capability(
                     }
                     formal_trap_failure(status)
                 }
+            };
+            return_formal_reply(runtime, execution, trapped_frame, continuation, result)
+        }
+        Err(status) => {
+            if let Ok((after, termination)) =
+                unsafe { FormalRuntime::validate_formal_mm_start_failed_pm_trap(runtime) }
+            {
+                let reply_status =
+                    crate::production_runtime::formal_mm_start_failure_status(termination)
+                        .unwrap_or_else(|_| formal_runtime_stop());
+                return_formal_mm_start_failure_reply(
+                    execution,
+                    after,
+                    trapped_frame,
+                    continuation,
+                    formal_trap_failure(reply_status),
+                );
             }
+            return_formal_reply(
+                runtime,
+                execution,
+                trapped_frame,
+                continuation,
+                formal_trap_failure(status),
+            )
         }
-        Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
-            if pm_current
-                && request.control.operation() == shared::kernel_abi::META_OPERATION_CLOSE
-                && request
-                    .target
-                    .decode()
-                    .is_some_and(|parts| parts.kind == HandleType::StartPermit) =>
-        {
-            unsafe { FormalRuntime::dispatch_formal_permit_close(runtime, execution, request) }
-                .unwrap_or_else(formal_trap_failure)
-        }
-        _ => formal_trap_failure(KernelStatus::UnsupportedOperation),
-    };
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+unsafe fn formal_handle_pm_post_mm_start_commit(
+    runtime: *mut FormalRuntime,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    request: shared::kernel_abi::CapInvokeRequest,
+) -> ! {
+    let result =
+        unsafe { FormalRuntime::dispatch_formal_post_mm_start_commit(runtime, execution, request) }
+            .unwrap_or_else(formal_trap_failure);
     return_formal_reply(runtime, execution, trapped_frame, continuation, result)
 }
 
@@ -12016,6 +12080,29 @@ mod tests {
         assert!(device_leaf.contains("dispatch_formal_driver_device_request("));
         assert!(!device_leaf.contains("dispatch_cap_invoke("));
         assert!(!device_leaf.contains("crate::proc::"));
+    }
+
+    #[test]
+    fn formal_pm_post_mm_start_commit_is_a_dedicated_leaf() {
+        let source = include_str!("formal_runtime.rs");
+        let classifier = source
+            .find("unsafe fn formal_handle_pm_start_commit(")
+            .expect("PM StartCommit classifier must exist");
+        let leaf = source
+            .find("unsafe fn formal_handle_pm_post_mm_start_commit(")
+            .expect("post-MM StartCommit leaf must exist");
+        assert!(classifier < leaf);
+        let classifier_body = &source[classifier..leaf];
+        assert!(classifier_body.contains("formal_handle_pm_post_mm_start_commit("));
+        assert!(!classifier_body.contains("dispatch_formal_post_mm_start_commit("));
+        let leaf_end = source[leaf..]
+            .find("unsafe fn formal_handle_wait(")
+            .map(|offset| leaf + offset)
+            .expect("post-MM StartCommit leaf must end before Wait");
+        let leaf_body = &source[leaf..leaf_end];
+        assert!(leaf_body.contains("dispatch_formal_post_mm_start_commit("));
+        assert!(!leaf_body.contains("start_production_mm("));
+        assert!(!leaf_body.contains("dispatch_formal_start_commit("));
     }
 
     #[test]

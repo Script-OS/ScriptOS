@@ -17913,6 +17913,7 @@ impl<
     /// Effect-free preflight for one BootRoot whose view lease is still unpublished.  This is a
     /// local rollback plan, not a D90 reclaim token: the process remains Prepared, the address
     /// space remains DraftBound, and no root/ASID generation may be released by this path.
+    #[inline(never)]
     pub(crate) fn preflight_boot_unpublished_detach<
         const FAULT_THREADS: usize,
         const FAULT_ADDRESS_SPACES: usize,
@@ -17935,6 +17936,7 @@ impl<
 
     /// Draft-specific unpublished teardown entry.  A launch draft has not yet been copied into
     /// the generation ledger, so it must use its own exact lifecycle identity and seal fact.
+    #[inline(never)]
     pub(crate) fn preflight_boot_unpublished_detach_from_draft<
         const FAULT_THREADS: usize,
         const FAULT_ADDRESS_SPACES: usize,
@@ -17956,6 +17958,7 @@ impl<
         )
     }
 
+    #[inline(never)]
     fn preflight_boot_unpublished_detach_identity<
         const FAULT_THREADS: usize,
         const FAULT_ADDRESS_SPACES: usize,
@@ -18040,14 +18043,18 @@ impl<
         {
             return Err(KernelStatus::OperationDenied);
         }
-        let (asid, root, layout, owner) = match self.address_spaces[space_slot] {
+        let (asid, root, owner) = match self.address_spaces[space_slot] {
             AddressSpaceSlot::DraftBound {
                 generation,
                 asid,
                 root,
-                layout,
                 process,
-            } if generation == plan.address_space().generation => (asid, root, layout, process),
+                ..
+            } if generation == plan.address_space().generation => (asid, root, process),
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        let layout = match &self.address_spaces[space_slot] {
+            AddressSpaceSlot::DraftBound { layout, .. } => layout,
             _ => return Err(KernelStatus::OperationDenied),
         };
         if owner != plan.process()
@@ -18092,92 +18099,26 @@ impl<
                 return Err(KernelStatus::OperationDenied);
             }
         }
-        let mut leaf_digest = blake3::Hasher::new();
-        leaf_digest.update(b"ScriptOS BootUnpublishedDetachLeafSet v1\0");
-        let mut leaf_count = 0u32;
-        let mut vm_leaf_count = 0u32;
-        let mut unique_pages = [None; RESIDENT_PAGES];
-        let mut unique_page_count = 0usize;
-        let mut forward_error = None;
-        self.vm
-            .for_each_4k_leaf_resident(root, &mut |gva, perms, page| {
-                vm_leaf_count = vm_leaf_count.checked_add(1).ok_or(vm::VmError::Overflow)?;
-                if layout.seal.boot_import_window.is_some_and(|window| {
-                    window.mapped_bytes().is_some_and(|bytes| {
-                        window.gva <= gva && gva < window.gva.saturating_add(bytes)
-                    })
-                }) {
-                    return Ok(());
-                }
-                if forward_error.is_some() {
-                    return Ok(());
-                }
-                let checked = (|| {
-                    let record = reclaim_mapping_for_gva(&layout, gva)?;
-                    let view = fault.unpublished_view_observation(lease, record.id)?;
-                    if !boot_unpublished_view_matches_record(view, record)
-                        || perms
-                            != (vm::PagePerms {
-                                read: view.max_perms.read,
-                                write: view.max_perms.write,
-                                execute: view.max_perms.execute,
-                            })
-                    {
-                        return Err(KernelStatus::OperationDenied);
-                    }
-                    let (_, fact) = resident.prepare_address_space_detach(page, teardown_key)?;
-                    let expected = ResidentAttachment {
-                        address_space: plan.address_space(),
-                        mapping: record.id,
-                        mapping_epoch: view.epoch,
-                        gva,
-                        charge_owner: record.charge_owner,
-                    };
-                    if fact.disposition() != ResidentDetachDispositionKind::RequiresScrub
-                        || fact.remaining_attachment_count() != 0
-                        || fact
-                            .detached_attachments()
-                            .into_iter()
-                            .flatten()
-                            .filter(|attachment| *attachment == expected)
-                            .count()
-                            != 1
-                    {
-                        return Err(KernelStatus::OperationDenied);
-                    }
-                    if !unique_pages[..unique_page_count].contains(&Some(page)) {
-                        let Some(slot) = unique_pages.get_mut(unique_page_count) else {
-                            return Err(KernelStatus::ResourceExhausted);
-                        };
-                        *slot = Some(page);
-                        unique_page_count += 1;
-                    }
-                    leaf_digest.update(&gva.to_le_bytes());
-                    leaf_digest.update(&page.slot_for_authority().to_le_bytes());
-                    leaf_digest.update(&page.generation_for_authority().to_le_bytes());
-                    leaf_digest.update(&record.id.raw().to_le_bytes());
-                    leaf_digest.update(&view.epoch.to_le_bytes());
-                    leaf_count = leaf_count
-                        .checked_add(1)
-                        .ok_or(KernelStatus::ResourceExhausted)?;
-                    Ok(())
-                })();
-                if let Err(error) = checked {
-                    forward_error = Some(error);
-                }
-                Ok(())
-            })
-            .map_err(vm_status)?;
-        if let Some(error) = forward_error {
-            return Err(error);
+        if RESIDENT_PAGES > crate::fault::PRODUCTION_RESIDENT_PAGES {
+            return Err(KernelStatus::ResourceExhausted);
         }
-        if leaf_count == 0 {
-            return Err(KernelStatus::OperationDenied);
-        }
-        let leaf_digest = *leaf_digest.finalize().as_bytes();
-        if leaf_digest == [0; 32] {
-            return Err(KernelStatus::OperationDenied);
-        }
+        let mut seen_slots = [0u64; UNPUBLISHED_SEEN_SLOT_WORDS];
+        let (leaf_count, vm_leaf_count, unique_page_count, leaf_digest) = self
+            .hash_unpublished_forward_leaves::<
+                FAULT_THREADS,
+                FAULT_ADDRESS_SPACES,
+                RESIDENT_PAGES,
+                RESIDENT_ATTACHMENTS,
+            >(
+                plan,
+                lease,
+                fault,
+                resident,
+                layout,
+                root,
+                teardown_key,
+                &mut seen_slots,
+            )?;
         for record in layout.mappings.iter().flatten().copied() {
             let (start, end) = initial_mapped_range(&record)?;
             for gva in (start..end).step_by(vm::PAGE_SIZE as usize) {
@@ -18204,116 +18145,29 @@ impl<
             resident_vm_leaf_digest: leaf_digest,
             resident_vm_leaf_count: leaf_count,
         };
-        let unique_page_count =
-            u32::try_from(unique_page_count).map_err(|_| KernelStatus::ResourceExhausted)?;
-        let mut resident_set_hasher = begin_reclaim_resident_set_digest(&seed);
-        let mut hashed_unique_pages = [None; RESIDENT_PAGES];
-        let mut reverse_unique_page_count = 0u32;
-        let mut reverse_count = 0u32;
-        let mut reverse_error = None;
-        resident.for_each_reclaim_target_attachment(&seed, &mut |attachment| {
-            if reverse_error.is_some() {
-                return Ok(());
-            }
-            let checked = (|| {
-                let perms = self
-                    .vm
-                    .query_perms(root, attachment.gva)
-                    .map_err(vm_status)?
-                    .ok_or(KernelStatus::OperationDenied)?;
-                let record = reclaim_mapping_for_gva(&layout, attachment.gva)?;
-                let view = fault.unpublished_view_observation(lease, record.id)?;
-                let page = self
-                    .vm
-                    .query_resident(root, attachment.gva)
-                    .map_err(vm_status)?
-                    .ok_or(KernelStatus::OperationDenied)?;
-                if perms
-                    != (vm::PagePerms {
-                        read: view.max_perms.read,
-                        write: view.max_perms.write,
-                        execute: view.max_perms.execute,
-                    })
-                    || !boot_unpublished_view_matches_record(view, record)
-                    || attachment.address_space != plan.address_space()
-                    || attachment.mapping != record.id
-                    || attachment.mapping_epoch != view.epoch
-                    || attachment.charge_owner != record.charge_owner
-                    || attachment.page != page
-                {
-                    return Err(KernelStatus::OperationDenied);
-                }
-                if !unique_pages[..unique_page_count as usize].contains(&Some(page)) {
-                    return Err(KernelStatus::OperationDenied);
-                }
-                hash_reclaim_attachment(&mut resident_set_hasher, attachment);
-                if !hashed_unique_pages[..reverse_unique_page_count as usize].contains(&Some(page))
-                {
-                    let (_, fact) = resident.prepare_address_space_detach(page, teardown_key)?;
-                    if fact.disposition() != ResidentDetachDispositionKind::RequiresScrub
-                        || fact.remaining_attachment_count() != 0
-                    {
-                        return Err(KernelStatus::OperationDenied);
-                    }
-                    let Some(slot) =
-                        hashed_unique_pages.get_mut(reverse_unique_page_count as usize)
-                    else {
-                        return Err(KernelStatus::ResourceExhausted);
-                    };
-                    *slot = Some(page);
-                    reverse_unique_page_count = reverse_unique_page_count
-                        .checked_add(1)
-                        .ok_or(KernelStatus::ResourceExhausted)?;
-                    hash_reclaim_page(
-                        &mut resident_set_hasher,
-                        ResidentReclaimPageObservation {
-                            page: fact.page(),
-                            object: fact.claims().object,
-                            object_page_index: fact.claims().object_page_index,
-                            resolved: fact.resolved(),
-                            backing_operation: fact.backing_operation(),
-                            hivebase_workspace: fact.hivebase_workspace(),
-                            boot_identity: fact.boot_identity(),
-                            content_operation: fact.content_operation(),
-                            content_digest: fact.content_digest(),
-                            seal_epoch: fact.seal_epoch(),
-                            share: fact.claims().share,
-                            security_class: fact.claims().security_class,
-                            security_scope: fact.claims().security_scope,
-                            workspace: fact.claims().workspace,
-                            source: fact.claims().source,
-                            disposition: fact.disposition(),
-                            detached_attachment_count: u32::try_from(
-                                fact.detached_attachment_count(),
-                            )
-                            .map_err(|_| KernelStatus::ResourceExhausted)?,
-                            remaining_attachment_count: u32::try_from(
-                                fact.remaining_attachment_count(),
-                            )
-                            .map_err(|_| KernelStatus::ResourceExhausted)?,
-                        },
-                    );
-                }
-                reverse_count = reverse_count
-                    .checked_add(1)
-                    .ok_or(KernelStatus::ResourceExhausted)?;
-                Ok(())
-            })();
-            if let Err(error) = checked {
-                reverse_error = Some(error);
-            }
-            Ok(())
-        })?;
-        if let Some(error) = reverse_error {
-            return Err(error);
-        }
+        let (reverse_count, reverse_unique_page_count, resident_set_digest) = self
+            .hash_unpublished_reverse_attachments::<
+                FAULT_THREADS,
+                FAULT_ADDRESS_SPACES,
+                RESIDENT_PAGES,
+                RESIDENT_ATTACHMENTS,
+            >(
+                plan,
+                lease,
+                fault,
+                resident,
+                layout,
+                root,
+                teardown_key,
+                &seed,
+                &seen_slots,
+            )?;
         if reverse_count != leaf_count {
             return Err(KernelStatus::OperationDenied);
         }
         if reverse_unique_page_count != unique_page_count {
             return Err(KernelStatus::OperationDenied);
         }
-        let resident_set_digest = *resident_set_hasher.finalize().as_bytes();
         if resident_set_digest == [0; 32] {
             return Err(KernelStatus::OperationDenied);
         }
@@ -18366,10 +18220,202 @@ impl<
         })
     }
 
+    #[inline(never)]
+    fn hash_unpublished_forward_leaves<
+        const FAULT_THREADS: usize,
+        const FAULT_ADDRESS_SPACES: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &self,
+        plan: BootUnpublishedRootIdentity,
+        lease: &UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>,
+        fault: &FaultDispatchAuthority<FAULT_THREADS, FAULT_ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+        resident: &ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        layout: &SealedLayout,
+        root: vm::TableRef,
+        teardown_key: ResidentTeardownKey,
+        seen_slots: &mut [u64],
+    ) -> Result<(u32, u32, u32, [u8; 32]), KernelStatus> {
+        let mut leaf_digest = blake3::Hasher::new();
+        leaf_digest.update(b"ScriptOS BootUnpublishedDetachLeafSet v1\0");
+        let mut leaf_count = 0u32;
+        let mut vm_leaf_count = 0u32;
+        let mut unique_page_count = 0u32;
+        let mut forward_error = None;
+        self.vm
+            .for_each_4k_leaf_resident(root, &mut |gva, perms, page| {
+                vm_leaf_count = vm_leaf_count.checked_add(1).ok_or(vm::VmError::Overflow)?;
+                if layout.seal.boot_import_window.is_some_and(|window| {
+                    window.mapped_bytes().is_some_and(|bytes| {
+                        window.gva <= gva && gva < window.gva.saturating_add(bytes)
+                    })
+                }) {
+                    return Ok(());
+                }
+                if forward_error.is_some() {
+                    return Ok(());
+                }
+                let checked = (|| {
+                    let record = reclaim_mapping_for_gva(layout, gva)?;
+                    let view = fault.unpublished_view_observation(lease, record.id)?;
+                    if !boot_unpublished_view_matches_record(view, record)
+                        || perms
+                            != (vm::PagePerms {
+                                read: view.max_perms.read,
+                                write: view.max_perms.write,
+                                execute: view.max_perms.execute,
+                            })
+                    {
+                        return Err(KernelStatus::OperationDenied);
+                    }
+                    let expected = ResidentAttachment {
+                        address_space: plan.address_space(),
+                        mapping: record.id,
+                        mapping_epoch: view.epoch,
+                        gva,
+                        charge_owner: record.charge_owner,
+                    };
+                    let observation = resident.observe_reclaim_target_page(teardown_key, page)?;
+                    if observation.disposition != ResidentDetachDispositionKind::RequiresScrub
+                        || observation.remaining_attachment_count != 0
+                    {
+                        return Err(KernelStatus::OperationDenied);
+                    }
+                    resident.reclaim_target_has_exact_attachment(page, teardown_key, expected)?;
+                    mark_unpublished_seen_slot::<RESIDENT_PAGES>(
+                        page,
+                        seen_slots,
+                        &mut unique_page_count,
+                    )?;
+                    leaf_digest.update(&gva.to_le_bytes());
+                    leaf_digest.update(&page.slot_for_authority().to_le_bytes());
+                    leaf_digest.update(&page.generation_for_authority().to_le_bytes());
+                    leaf_digest.update(&record.id.raw().to_le_bytes());
+                    leaf_digest.update(&view.epoch.to_le_bytes());
+                    leaf_count = leaf_count
+                        .checked_add(1)
+                        .ok_or(KernelStatus::ResourceExhausted)?;
+                    Ok(())
+                })();
+                if let Err(error) = checked {
+                    forward_error = Some(error);
+                }
+                Ok(())
+            })
+            .map_err(vm_status)?;
+        if let Some(error) = forward_error {
+            return Err(error);
+        }
+        if leaf_count == 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let leaf_digest = *leaf_digest.finalize().as_bytes();
+        if leaf_digest == [0; 32] {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok((leaf_count, vm_leaf_count, unique_page_count, leaf_digest))
+    }
+
+    #[inline(never)]
+    fn hash_unpublished_reverse_attachments<
+        const FAULT_THREADS: usize,
+        const FAULT_ADDRESS_SPACES: usize,
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        &self,
+        plan: BootUnpublishedRootIdentity,
+        lease: &UnpublishedViewLease<MAX_LAYOUT_MAPPINGS>,
+        fault: &FaultDispatchAuthority<FAULT_THREADS, FAULT_ADDRESS_SPACES, MAX_LAYOUT_MAPPINGS>,
+        resident: &ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        layout: &SealedLayout,
+        root: vm::TableRef,
+        teardown_key: ResidentTeardownKey,
+        seed: &PreparedAddressSpaceReclaimVmSeed,
+        seen_slots: &[u64],
+    ) -> Result<(u32, u32, [u8; 32]), KernelStatus> {
+        let mut resident_set_hasher = begin_reclaim_resident_set_digest(seed);
+        let mut previous_page = None;
+        let mut reverse_unique_page_count = 0u32;
+        let mut reverse_count = 0u32;
+        let mut reverse_error = None;
+        resident.for_each_reclaim_target_attachment(seed, &mut |attachment| {
+            if reverse_error.is_some() {
+                return Ok(());
+            }
+            let checked = (|| {
+                let perms = self
+                    .vm
+                    .query_perms(root, attachment.gva)
+                    .map_err(vm_status)?
+                    .ok_or(KernelStatus::OperationDenied)?;
+                let record = reclaim_mapping_for_gva(layout, attachment.gva)?;
+                let view = fault.unpublished_view_observation(lease, record.id)?;
+                let page = self
+                    .vm
+                    .query_resident(root, attachment.gva)
+                    .map_err(vm_status)?
+                    .ok_or(KernelStatus::OperationDenied)?;
+                if perms
+                    != (vm::PagePerms {
+                        read: view.max_perms.read,
+                        write: view.max_perms.write,
+                        execute: view.max_perms.execute,
+                    })
+                    || !boot_unpublished_view_matches_record(view, record)
+                    || attachment.address_space != plan.address_space()
+                    || attachment.mapping != record.id
+                    || attachment.mapping_epoch != view.epoch
+                    || attachment.charge_owner != record.charge_owner
+                    || attachment.page != page
+                {
+                    return Err(KernelStatus::OperationDenied);
+                }
+                unpublished_slot_was_seen::<RESIDENT_PAGES>(page, seen_slots)?;
+                hash_reclaim_attachment(&mut resident_set_hasher, attachment);
+                if previous_page != Some(page) {
+                    let observation = resident.observe_reclaim_target_page(teardown_key, page)?;
+                    if observation.disposition != ResidentDetachDispositionKind::RequiresScrub
+                        || observation.remaining_attachment_count != 0
+                    {
+                        return Err(KernelStatus::OperationDenied);
+                    }
+                    reverse_unique_page_count = reverse_unique_page_count
+                        .checked_add(1)
+                        .ok_or(KernelStatus::ResourceExhausted)?;
+                    hash_reclaim_page(&mut resident_set_hasher, observation);
+                    previous_page = Some(page);
+                }
+                reverse_count = reverse_count
+                    .checked_add(1)
+                    .ok_or(KernelStatus::ResourceExhausted)?;
+                Ok(())
+            })();
+            if let Err(error) = checked {
+                reverse_error = Some(error);
+            }
+            Ok(())
+        })?;
+        if let Some(error) = reverse_error {
+            return Err(error);
+        }
+        let resident_set_digest = *resident_set_hasher.finalize().as_bytes();
+        if resident_set_digest == [0; 32] {
+            return Err(KernelStatus::OperationDenied);
+        }
+        Ok((
+            reverse_count,
+            reverse_unique_page_count,
+            resident_set_digest,
+        ))
+    }
+
     /// Commit the already-preflighted unpublished BootRoot detach. PTE closure happens first;
     /// resident attachments are then consumed using the same seed-bound mechanical primitive.
     /// The AddressSpace remains in the existing D130 `DetachedAwaitingScrub` state for the later
     /// typed StartFailed/D90 path; this method never mints a D90 receipt or releases the root/ASID.
+    #[inline(never)]
     pub(crate) fn commit_boot_unpublished_detach<
         const RESIDENT_PAGES: usize,
         const RESIDENT_ATTACHMENTS: usize,
@@ -18381,24 +18427,26 @@ impl<
         let slot = self
             .locate_address_space(prepared.address_space)
             .expect("unpublished detach preflight fixed AddressSpace generation");
-        let (generation, asid, root, layout, process) = match self.address_spaces[slot] {
+        let (generation, asid, root, process) = match &self.address_spaces[slot] {
             AddressSpaceSlot::DraftBound {
                 generation,
                 asid,
                 root,
                 layout,
                 process,
-            } => (generation, asid, root, layout, process),
+            } => {
+                assert_eq!(
+                    initial_layout_seal_digest(&layout.seal),
+                    prepared.layout_seal_digest
+                );
+                (*generation, *asid, *root, *process)
+            }
             _ => unreachable!("unpublished detach requires DraftBound AddressSpace"),
         };
         assert_eq!(generation, prepared.address_space.generation);
         assert_eq!(asid, prepared.asid);
         assert_eq!(root, prepared.root);
         assert_eq!(process, prepared.process);
-        assert_eq!(
-            initial_layout_seal_digest(&layout.seal),
-            prepared.layout_seal_digest
-        );
         let teardown_key = ResidentTeardownKey::new(
             prepared.process,
             prepared.exit,
@@ -18448,23 +18496,19 @@ impl<
             .next_reclaim_target_page(&prepared.seed, cursor)
             .expect("unpublished detach resident cursor must remain exact")
         {
-            let (page_plan, prepared_fact) = resident
-                .prepare_reclaim_target_detach(&prepared.seed, page)
-                .expect("unpublished detach resident preflight must remain exact");
-            let fact = resident
-                .commit_address_space_detach(page_plan)
-                .expect("unpublished BootRoot detach preflight fixed scrub-only disposition");
-            assert_eq!(prepared_fact, fact);
+            let detached = Self::commit_one_unpublished_resident_page(
+                resident,
+                &prepared.seed,
+                &reclaim,
+                &mut detached_hasher,
+                page,
+            );
             detached_count = detached_count
                 .checked_add(1)
                 .expect("unpublished detach page count must stay bounded");
             detached_attachments = detached_attachments
-                .checked_add(
-                    u32::try_from(fact.detached_attachment_count())
-                        .expect("unpublished detach attachment count must fit u32"),
-                )
+                .checked_add(detached)
                 .expect("unpublished detach attachment count must stay bounded");
-            hash_detached_resident_fact(&mut detached_hasher, &reclaim, fact);
             cursor = Some(page);
         }
         assert_eq!(detached_count, prepared.unique_page_count);
@@ -18493,6 +18537,29 @@ impl<
             remaining_scrub_page_count: detached_count,
             retained_page_count: 0,
         };
+    }
+
+    #[inline(never)]
+    fn commit_one_unpublished_resident_page<
+        const RESIDENT_PAGES: usize,
+        const RESIDENT_ATTACHMENTS: usize,
+    >(
+        resident: &mut ResidentPageAuthority<RESIDENT_PAGES, RESIDENT_ATTACHMENTS>,
+        seed: &PreparedAddressSpaceReclaimVmSeed,
+        reclaim: &AddressSpaceReclaimIdentity,
+        hasher: &mut blake3::Hasher,
+        page: vm::ResidentPageId,
+    ) -> u32 {
+        let (page_plan, prepared_fact) = resident
+            .prepare_reclaim_target_detach(seed, page)
+            .expect("unpublished detach resident preflight must remain exact");
+        let fact = resident
+            .commit_address_space_detach(page_plan)
+            .expect("unpublished BootRoot detach preflight fixed scrub-only disposition");
+        assert_eq!(prepared_fact, fact);
+        hash_detached_resident_fact(hasher, reclaim, fact);
+        u32::try_from(fact.detached_attachment_count())
+            .expect("unpublished detach attachment count must fit u32")
     }
 
     /// D90：AddressSpace arena 槽归还（`DraftBound/Frozen -> Reclaimed`）。
@@ -21083,6 +21150,47 @@ fn reclaim_mapping_for_gva(layout: &SealedLayout, gva: u64) -> Result<MappingRec
 
 fn boot_unpublished_view_matches_record(view: KernelMappingView, record: MappingRecord) -> bool {
     view.matches_record(record) && view.state == MappingViewState::Active
+}
+
+const UNPUBLISHED_SEEN_SLOT_WORDS: usize = (crate::fault::PRODUCTION_RESIDENT_PAGES + 63) / 64;
+
+fn unpublished_slot_bit<const RESIDENT_PAGES: usize>(
+    page: vm::ResidentPageId,
+) -> Result<(usize, u64), KernelStatus> {
+    let slot = page.slot_for_authority() as usize;
+    if slot >= RESIDENT_PAGES {
+        return Err(KernelStatus::OperationDenied);
+    }
+    Ok((slot / 64, 1u64 << (slot % 64)))
+}
+
+fn mark_unpublished_seen_slot<const RESIDENT_PAGES: usize>(
+    page: vm::ResidentPageId,
+    seen_slots: &mut [u64],
+    unique_page_count: &mut u32,
+) -> Result<(), KernelStatus> {
+    let (word, bit) = unpublished_slot_bit::<RESIDENT_PAGES>(page)?;
+    let Some(slot_word) = seen_slots.get_mut(word) else {
+        return Err(KernelStatus::ResourceExhausted);
+    };
+    if *slot_word & bit == 0 {
+        *slot_word |= bit;
+        *unique_page_count = unique_page_count
+            .checked_add(1)
+            .ok_or(KernelStatus::ResourceExhausted)?;
+    }
+    Ok(())
+}
+
+fn unpublished_slot_was_seen<const RESIDENT_PAGES: usize>(
+    page: vm::ResidentPageId,
+    seen_slots: &[u64],
+) -> Result<(), KernelStatus> {
+    let (word, bit) = unpublished_slot_bit::<RESIDENT_PAGES>(page)?;
+    match seen_slots.get(word) {
+        Some(slot_word) if *slot_word & bit != 0 => Ok(()),
+        _ => Err(KernelStatus::OperationDenied),
+    }
 }
 
 const fn mapping_page_perms(record: &MappingRecord) -> vm::PagePerms {

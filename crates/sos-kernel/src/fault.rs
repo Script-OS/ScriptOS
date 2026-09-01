@@ -4395,10 +4395,17 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             }
             let page = vm::ResidentPageId::new(page_slot as u32, *generation)
                 .ok_or(KernelStatus::OperationDenied)?;
-            let (_, fact) = self.prepare_address_space_detach(page, teardown_key)?;
-            for attachment in fact.detached_attachments().into_iter().flatten() {
+            self.validate_reclaim_target_detach(page, teardown_key)?;
+            let Some(ResidentPageSlot::Live { attachments, .. }) = self.pages.get(page_slot) else {
+                return Err(KernelStatus::StaleHandle);
+            };
+            let (_, canonical) = Self::canonicalize_attachment_set(attachments)?;
+            for attachment in canonical.into_iter().flatten() {
+                if attachment.address_space != address_space {
+                    continue;
+                }
                 visit(ResidentReclaimAttachmentObservation {
-                    page: fact.page(),
+                    page,
                     address_space: attachment.address_space,
                     mapping: attachment.mapping,
                     mapping_epoch: attachment.mapping_epoch,
@@ -4408,6 +4415,137 @@ impl<const PAGES: usize, const ATTACHMENTS: usize> ResidentPageAuthority<PAGES, 
             }
         }
         Ok(())
+    }
+
+    /// Effect-free page facts for one reclaim target. This is not a detach token: it copies
+    /// only the observation fields the outer bijection needs.
+    #[inline(never)]
+    pub(crate) fn observe_reclaim_target_page(
+        &self,
+        teardown_key: ResidentTeardownKey,
+        page: vm::ResidentPageId,
+    ) -> Result<ResidentReclaimPageObservation, KernelStatus> {
+        let page_slot = page.slot_for_authority() as usize;
+        let Some(ResidentPageSlot::Live {
+            generation,
+            claims,
+            resolved,
+            backing_operation,
+            hivebase_workspace,
+            boot_identity,
+            content_operation,
+            content_digest,
+            seal_epoch,
+            mutation,
+            dma_pin_prepared,
+            dma_pin,
+            bulk_custody,
+            private_owner,
+            attachments,
+            ..
+        }) = self.pages.get(page_slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if *generation != page.generation_for_authority() {
+            return Err(KernelStatus::StaleHandle);
+        }
+        if *mutation != ResidentLocalMutation::Idle
+            || dma_pin_prepared.is_some()
+            || dma_pin.is_some()
+            || bulk_custody.is_some()
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let (attachment_count, canonical) = Self::canonicalize_attachment_set(attachments)?;
+        if claims.share == PageShareMode::WriteTransferred && attachment_count != 1 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let detached_attachment_count = canonical
+            .iter()
+            .flatten()
+            .filter(|attachment| attachment.address_space == teardown_key.address_space())
+            .count();
+        if detached_attachment_count == 0 {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let remaining_attachment_count = attachment_count
+            .checked_sub(detached_attachment_count)
+            .ok_or(KernelStatus::OperationDenied)?;
+        let disposition = if remaining_attachment_count == 0 {
+            ResidentDetachDispositionKind::RequiresScrub
+        } else if claims.security_class == MemorySecurityClass::Ordinary
+            && claims.share == PageShareMode::ReadBorrowed
+            && private_owner.is_none()
+        {
+            ResidentDetachDispositionKind::RetainedSharedCandidate
+        } else {
+            return Err(KernelStatus::OperationDenied);
+        };
+        Ok(ResidentReclaimPageObservation {
+            page,
+            object: claims.object,
+            object_page_index: claims.object_page_index,
+            resolved: *resolved,
+            backing_operation: *backing_operation,
+            hivebase_workspace: *hivebase_workspace,
+            boot_identity: *boot_identity,
+            content_operation: *content_operation,
+            content_digest: *content_digest,
+            seal_epoch: *seal_epoch,
+            share: claims.share,
+            security_class: claims.security_class,
+            security_scope: claims.security_scope,
+            workspace: claims.workspace,
+            source: claims.source,
+            disposition,
+            detached_attachment_count: u32::try_from(detached_attachment_count)
+                .map_err(|_| KernelStatus::ResourceExhausted)?,
+            remaining_attachment_count: u32::try_from(remaining_attachment_count)
+                .map_err(|_| KernelStatus::ResourceExhausted)?,
+        })
+    }
+
+    pub(crate) fn reclaim_target_has_exact_attachment(
+        &self,
+        page: vm::ResidentPageId,
+        teardown_key: ResidentTeardownKey,
+        expected: ResidentAttachment,
+    ) -> Result<(), KernelStatus> {
+        if expected.address_space != teardown_key.address_space() {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let page_slot = page.slot_for_authority() as usize;
+        let Some(ResidentPageSlot::Live {
+            generation,
+            attachments,
+            ..
+        }) = self.pages.get(page_slot)
+        else {
+            return Err(KernelStatus::StaleHandle);
+        };
+        if *generation != page.generation_for_authority() {
+            return Err(KernelStatus::StaleHandle);
+        }
+        let matches = attachments
+            .iter()
+            .flatten()
+            .filter(|attachment| **attachment == expected)
+            .count();
+        if matches == 1 {
+            Ok(())
+        } else {
+            Err(KernelStatus::OperationDenied)
+        }
+    }
+
+    fn validate_reclaim_target_detach(
+        &self,
+        page: vm::ResidentPageId,
+        teardown_key: ResidentTeardownKey,
+    ) -> Result<(), KernelStatus> {
+        self.observe_reclaim_target_page(teardown_key, page)
+            .map(|_| ())
     }
 
     /// Return the next live resident page that still carries at least one attachment owned by the

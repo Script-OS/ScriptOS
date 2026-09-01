@@ -869,6 +869,7 @@ pub(crate) struct PreparedPmStartFailedNormalization {
 /// terminalizes every still-unstarted permit. Both halves are preflighted against one WaitCore
 /// sequence domain before the operation crosses its terminal boundary.
 #[must_use = "a prepared root start must commit either success or generation-terminal failure"]
+#[derive(Clone, Copy)]
 pub(crate) struct PreparedBootRootStart {
     root_start: BootRootStartPlan,
     success_readiness: BootPermitReadinessPlan,

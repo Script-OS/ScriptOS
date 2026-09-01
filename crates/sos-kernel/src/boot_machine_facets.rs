@@ -328,6 +328,27 @@ impl BootMachineFacetAuthority {
         lifecycle_epoch: LifecycleEpoch,
     ) -> Result<([Option<ObjectRef>; MAX_BOOT_MACHINE_FACETS], usize), KernelStatus> {
         let mut objects = [None; MAX_BOOT_MACHINE_FACETS];
+        let count = self.prepared_root_objects_into(
+            generation,
+            role,
+            process,
+            lifecycle_epoch,
+            &mut objects,
+        )?;
+        Ok((objects, count))
+    }
+
+    /// Write this root's prepared machine-facet objects into caller storage. A single root's
+    /// initial table is bounded by `MAX_INITIAL_HANDLE_ENTRIES`; the arena itself is larger.
+    #[inline(never)]
+    pub(crate) fn prepared_root_objects_into(
+        &self,
+        generation: BootGenerationId,
+        role: RootRoleId,
+        process: ObjectRef,
+        lifecycle_epoch: LifecycleEpoch,
+        objects: &mut [Option<ObjectRef>],
+    ) -> Result<usize, KernelStatus> {
         let mut count = 0usize;
         for (slot, state) in self.slots.iter().copied().enumerate() {
             let (object_generation, binding, kind) = match state {
@@ -357,13 +378,16 @@ impl BootMachineFacetAuthority {
                 BootMachineFacetKind::HiveBaseGateway { .. } => HandleType::HiveBaseGateway,
                 BootMachineFacetKind::BootMonotonicClock => HandleType::Clock,
             };
-            objects[count] = ObjectRef::new(kind, slot as u32, object_generation);
-            if objects[count].is_none() {
+            let Some(slot_ref) = objects.get_mut(count) else {
+                return Err(KernelStatus::ResourceExhausted);
+            };
+            *slot_ref = ObjectRef::new(kind, slot as u32, object_generation);
+            if slot_ref.is_none() {
                 return Err(KernelStatus::StalePermit);
             }
             count += 1;
         }
-        Ok((objects, count))
+        Ok(count)
     }
 
     /// [`Self::preflight_activate`] 后的不可失败 half. The actual StartFact supplies the

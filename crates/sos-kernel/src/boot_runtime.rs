@@ -1305,6 +1305,7 @@ impl ProductionBootGenerationState {
     /// `device_owner`; a later post-MM Device StartCommit reuses that owner. This is not driver
     /// Ready and does not open Device trap, MMIO, DMA, or interrupt delivery.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(crate) fn start_production_post_mm_root<
         const PROCESSES: usize,
         const THREADS: usize,
