@@ -91,7 +91,7 @@ canonical DependencyRequirements
 
 ordinary requirement按`DependencySlotId`严格递增，至少固定provider identity、version constraint、
 ABI contract、symbol-version set、optional revision pin和requirement flags；exact provider
-PackageRevision/export graph不进入这个preimage。当前SYSTEM root loader policy拒绝runtime import/
+PackageRevision/export graph不进入这个preimage。当前C3 SYSTEM root loader policy拒绝runtime import/
 relocation，因此其canonical requirement set固定为空。closed-world producer使用
 `ScriptOS SYSTEM Root PackageRevision v2\0`并显式编码零requirement count；旧v1公式、
 `--dependency-binding`输入和exact-binding特例全部删除。
@@ -117,7 +117,7 @@ D125 profile 和 `root_input_digest` 固定。这个分界使同一个 exact 包
 复用，又保证代码、接口、dependency requirement或Native运行语义契约任一漂移都得到新revision。
 满足同一requirements的exact provider选择漂移则必须得到新的PackageInstance/AssemblyRevision，不能
 伪装成PackageRevision变化或沿用旧ActionHandle/NativeLoadPlan。纯
-静态链接的PM v1与MM v3都没有运行时PackageRevision dependency；Rust crate dependency已经
+静态链接的PM v1与MM v4.1都没有运行时PackageRevision dependency；Rust crate dependency已经
 成为各自 exact ELF 内容，不伪造成 `/deps` 边。PM 的 package contract固定 entry/Ready vocabulary；
 MM的package contract还通过shared boot-memory stream revision、supported import profile与
 `MM_ENTRY_CONTRACT_ID` 固定其 bootstrap 行为。host producer只能选择canonical `pm-v1.1`或`mm-v4.1`；旧

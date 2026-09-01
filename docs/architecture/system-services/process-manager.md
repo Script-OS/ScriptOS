@@ -93,9 +93,13 @@ bootstrap 只允许首先从 BootServiceSet 提交 PM。boot verifier 可以为�
 `StartedNotReady`。MM 自身完成 staging import 后调用 kernel 联合 commit，原子接管 boot
 MemoryObject/layout/resident accounting 并发布 Ready。PM 不能观察 snapshot bytes、代替 MM
 返回 prepared receipt、先写 Ready bit、要求 kernel 保留 shadow registry，或在 handoff 失败后
-挑选另一进程接管。MM 的一次可恢复初始化失败只使其 StartPermit 保持 pending并更新可信诊断；
-同一 MM 可以重试。MM 真正退出/fault或HiveBase明确放弃本代时才按exact root/generation进入
-unhealthy/受控重启，不在同一BootGeneration替换MM。
+挑选另一进程接管。只有 MM 已完成 StartCommit、materializer 为 `MmStarted`、同一
+`BootMemoryHandoff` 仍为 exact `Armed` 时，首次 Ready 前的初始化报告才是可恢复诊断：MM Process
+保持 Live、Ready bit 保持 pending，同一 MM 可在预算内重试。MM StartCommit 的 admission 后
+recheck/preflight 失败则已经产生 `MmStartFailed + Unhealthy`；此时 PM 已 Live，必须先由 published
+D90/generation coordinator 收束，绝不能解释成上述可重试诊断或进入 unpublished rollback。MM 真正
+退出/fault或 HiveBase 明确放弃本代时同样按 exact root/generation 进入受控重启，不在同一
+BootGeneration 替换 MM。
 
 non-PM root 的 initial grant staging 与 permit→PM pin 由 boot transaction 在同一内部 gate
 完成；PM 不执行、也看不到 staging source。PM InitialHandleTable 发布后才成为这些 permit
@@ -103,6 +107,20 @@ non-PM root 的 initial grant staging 与 permit→PM pin 由 boot transaction �
 自身进入 D90 时，内核先原子 abort 它仍协调的全部未提交 root launch，再发布 PM 的
 TerminationFact；这不等于 PM 批准自己的退出。boot generation policy 随后根据死亡事实
 进入 unhealthy/recovery，不能让孤儿 permit 继续启动半套 root DAG。
+
+这里的先后关系是安全边界：kernel/generation coordinator先验证并提交exact
+`TerminationFact`、资源closure与`Unhealthy`，PM或HiveBase只能在这些不可伪造事实之后执行
+BootServiceSet的受控关机/重启策略。PM自身启动失败、退出或死亡不依赖PM syscall、PM批准或PM自报
+清理完成；此时由kernel-private generation coordinator接管，HiveBase只消费typed terminal fact/receipt。
+
+PM StartCommit失败以后也不能把其余root交给generic materializer rollback。PM的exact `StartFailed`
+已经确定本代首因；generation coordinator必须在首个mutation以前同时证明PM terminal identity、全部
+non-PM BootStaged snapshots、Prepared Endpoint publication permits、typed producer以及每个child
+StartPermit WaitSource。随后才可在一个不可失败尾中逆序abort这些未发布资源、把全部未启动permit发布为
+Terminal并销毁其exact WaitSource。Consumed permit意味着相应publication已经获胜，必须切换到published
+D90 closure；未知Vacant/Retired代际不能被当作幂等成功。进入任何root的final release以前还必须证明其
+HandleTable quiescent且Endpoint/provider、handoff、MemoryControl、machine facet、Device和wait registration
+均已有typed closure，禁止用generic `close_all`补做遗漏。
 
 PM 主动放弃一个尚未启动 root 时只提交 exact StartPermit，不提交 role、root index、generation
 或 producer list。kernel 的 generation-aware Close composite 负责 exact-set producer cleanup、
@@ -134,7 +152,7 @@ BootServiceSet 的 boot handoff seal。PM 负责生命周期槽、死亡事实�
 不能从 PID、root role、镜像路径、环境变量或自己的数据库补齐 ExecutionContext，
 也不能把普通 assembler permit 改造成 generation-root permit。
 
-root 集合不是内核硬编码的“五进程表”。一个可登录、可交互的 machine generation 通常至少列出 SYSTEM MM、bootstrap assembler、最小 block/store、Package Store、Identity Service、Credential Service、Entropy Service，以及 SYSTEM Terminal Provider；不提供登录的 headless/recovery generation 可以按其 exact policy 省略 terminal 或用户身份入口，但不能用硬编码默认 UserId 冒充已认证 normal session。Identity/Credential roots 在 persistent store ready 后恢复；Credential enrollment/rotation 还要等待 Entropy Service `CryptoReady`，不能反向要求 PM/handle/StartCommit 先取得 secure random。Workspace Environment Service 不必进入最小 root 集：assembler 可以用声明 `NoEnvironment` 的普通 EntryContract 启动它，待它恢复 EnvRevision 后再激活需要 env 的 shell/应用。MM 的 pager-critical 工作集和替换实例预算由 BootServiceSet 固定，不能等 MM 已经 fault/死亡后再向它自己申请。普通 shell、应用、可选 provider、用户安装的 driver 和 workspace daemon 禁止进入 BootServiceSet。
+root 集合不是内核硬编码的“五进程表”。这里说的是 C4 interactive generation 的示例：一个可登录、可交互的 machine generation 通常至少列出 SYSTEM MM、bootstrap assembler、最小 block/store、Package Store、Identity Service、Credential Service、Entropy Service，以及 SYSTEM Terminal Provider；不提供登录的 headless/recovery generation 可以按其 exact policy 省略 terminal 或用户身份入口，但不能用硬编码默认 UserId 冒充已认证 normal session。Identity/Credential roots 在 persistent store ready 后恢复；Credential enrollment/rotation 还要等待 Entropy Service `CryptoReady`，不能反向要求 PM/handle/StartCommit 先取得 secure random。Workspace Environment Service 不必进入最小 root 集：assembler 可以用声明 `NoEnvironment` 的普通 EntryContract 启动它，待它恢复 EnvRevision 后再激活需要 env 的 shell/应用。MM 的 pager-critical 工作集和替换实例预算由 BootServiceSet 固定，不能等 MM 已经 fault/死亡后再向它自己申请。普通 shell、应用、可选 provider、用户安装的 driver 和 workspace daemon 禁止进入 BootServiceSet。
 
 PM 的机器启动职责在重查 exact-generation required-root/trusted-presentation Ready facts 并发布
 generation-bound `InteractiveGateReady` 后结束；该 fact 不是新的 BootGeneration phase 或授权。
@@ -146,13 +164,37 @@ StartCommit 拉起 shell；一次认证、admission 或 controller attach 失败
 `StrictGenerationUnhealthy`。这条边界也意味着当前 `normal_boot -> shell` 的 PM 直连路径是
 待删除 POC，不是允许保留的 M1 快捷方式。
 
-当前C3 headless test generation的exact 10-root顺序、role id与direct `StartAfter` DAG由
-[`D125`](../../decisions/D125-machine-generation-manifest.md)固定。它额外包含独立virtio-rng
-driver，使Entropy Service只消费typed approved source而不持有DeviceHandle；Terminal、Environment
-和shell留到C5。这个测试profile验证任意manifest-driven root集，不把十个角色提升为kernel ABI或
-所有production generation的必选常量。
+当前C3 headless generation的exact六根顺序、role id与direct `StartAfter` DAG由
+[`D125`](../../decisions/D125-machine-generation-manifest.md)固定：PM、MM、block、virtio-rng、
+raw-store、Entropy。它让Entropy Service只消费typed approved source而不持有DeviceHandle；C3必须先闭合
+D90 production closure与Entropy静态 service implementation，再把 exact 六根 profile/manifest、
+signed bundle/raw image 接入 `formal-c3`，经 materialize/StartCommit 后发布 `Ready(Unseeded)`，
+随后 source loop 才能从 virtio-rng 获取批次并最终到 `CryptoReady`；不能把当前哨兵算作Ready。C4才用
+新的exact十根generation原子加入Package Store、Identity、Credential与bootstrap assembler，并同时闭合
+首个普通workspace；两代之间不保留可选root或兼容分支。Terminal、
+Environment和shell留到C5。root数量仍由manifest固定，不提升为kernel ABI常量。
 
-M1 只实现单 BootGeneration。PM 启动任一 root 的 terminal transaction失败或 root 真正死亡时，内核发布可信死亡事实，generation进入unhealthy并由HiveBase受控关机/重启；不得由内核根据角色名自行重启，也不允许 PM 临时换 image 自救。SYSTEM MM首次Ready前的可恢复初始化报告不是死亡事实，只保持`MMInitializationPending`并允许同一实例退避重试。预算化原地 replacement、BootRoleLease handoff 和多 generation 切换只有在 pager-critical closure、持久恢复与替换状态都能证明后才启用。BootServiceSet 可以保留这些策略字段作为后续 schema，但 M1 不宣称已经执行它们。
+以上是目标协议，不得用单个typed mechanism或host fixture冒充整代production证据。当前`formal-c3`已经由
+唯一kernel-private coordinator初始化真实`ProductionRuntimeAuthority`，并接通raw-slot generation导入、
+resident/materializer、PM-first StartCommit、First VU，以及PM/MM/ordinary SYSTEM-root的active dispatcher
+主干；PM、MM、block、rng、raw-store与Entropy binary也都已有真实service loop。当前已经闭合的是
+ordinary op1 IPC 的 zero-attachment active-formal 纵切面：Start、Wait、current-MM `Receive`、typed
+`Reply::Commit`、zero-attachment `TakeResult` 与 typed `Close` 都已进入同一 active dispatcher，并用
+kernel-owned caller/provider identity、future wake preflight、短 copyout permit 和 exact table snapshot
+重验收束为一个正式 transport seam。当前尚未闭合的是其后的 op4 result attachment、MM 内部 op6、typed
+Buffer close continuity、exact VirtIO MMIO/DMA/interrupt 路径以及外部签名 key 驱动的 exact-six QEMU
+happy path。因此现阶段只能宣称 C3 的 production call graph 已继续推进到普通 root 与 MM 的首条完整零附件
+IPC 闭环，仍不能宣称六根已经端到端 Ready，更不能据此跳过 B3b2b/B3b2c/B3c/B3d 直接进入 C4。
+
+M1 只实现单 BootGeneration。PM 启动任一 root 的 terminal transaction失败或 root 真正死亡时，内核发布可信死亡事实，generation进入unhealthy并由HiveBase受控关机/重启；不得由内核根据角色名自行重启，也不允许 PM 临时换 image 自救。SYSTEM MM首次Ready前的可恢复初始化报告只存在于 materializer 已为`MmStarted`且 exact `BootMemoryHandoff` 仍为`Armed`的窗口；它不是死亡事实，只保持`MMInitializationPending`并允许同一实例退避重试。`PmStartFailed + Unhealthy`进入上述整代typed normalizer，`MmStartFailed + Unhealthy`由于PM已经Live而进入published D90/generation closeout；两者都不属于可恢复诊断窗口，也都不进入generic unpublished rollback。预算化原地 replacement、BootRoleLease handoff 和多 generation 切换只有在 pager-critical closure、持久恢复与替换状态都能证明后才启用。BootServiceSet 可以保留这些策略字段作为后续 schema，但 M1 不宣称已经执行它们。
+
+PM自身退出也分两个内核入口，而不是由PM选择清理算法：尚无non-PM root StartCommit时，只能使用有界的
+PM-loss/unstarted-root normalizer；一旦MM或ordinary root已经Live，PM的同一`ProcessExitDeclare`必须触发
+kernel-private的`GenerationTeardown` coordinator/barrier；它不新增`BootGenerationPhase`。barrier在内核中
+以既有`Unhealthy`与exact PM termination事实关闭调度准入，先禁止整代任何用户Thread再次Running，再由kernel-owned
+continuation按root/resource做有界D90与typed reclaim；PM不会在退出后继续作为协调进程，也不能把自己的
+用户栈或服务循环当成恢复journal。全部closure receipt完成前只能称为teardown progress，不能称为关机完成、
+generation恢复或永久idle。
 
 ### 2.15.2 bootstrap/runtime role handoff
 
@@ -191,15 +233,15 @@ RestartPolicy 至少包含 `max_attempts`、`window`、`backoff_floor`、`backof
 |---|---|---|---|
 | 普通应用 | 其他 package instances 继续 | 指向死亡进程的调用返回 `ProviderDead` | PM 发布 death fact；assembler 按 AssemblyRevision withdraw/restart |
 | 普通 provider | 已固定但未依赖该 provider 的进程继续 | 新调用和受影响依赖返回 `ProviderDead`/`DependencyUnavailable` | assembler 有界重启或撤出受影响子图 |
-| SYSTEM MM | 已 resident 且 PTE 有效的线程可以继续；旧 FaultPermit 默认失效 | 新 mapping/commitment/permission change/page-in 暂停，pending fault 保持 FaultBlocked | PM 用 wired replacement budget 重启 exact root；按 `docs/architecture/system-services/memory-service.md` §2.19.10 对账并推进 PagerEpoch，失败则 workspace generation unhealthy |
+| SYSTEM MM | 已 resident 且 PTE 有效的线程只保留到整代收口；旧 FaultPermit 默认失效 | 新 mapping/commitment/permission change/page-in 暂停，pending fault 保持 FaultBlocked | M1 立即把当前 BootGeneration 标为 Unhealthy，由 HiveBase 受控重启；wired replacement/PagerEpoch 原代接管属于后续 schema |
 | runtime assembler | 已运行进程、已有 `/app`/`/deps` 和 sealed mappings 继续 | 新 `/bin` lookup、exec、装配、provider reconciliation 返回 `ControlPlaneUnavailable` | bootstrap assembler 经 BootRoleLease 恢复；失败预算耗尽上报 unhealthy |
-| bootstrap assembler | 当前 runtime holder 若健康可继续；既有进程继续 | recovery/handoff 能力退化 | PM 从 BootServiceSet exact image 重启 |
-| Package Store | 已 pinned/sealed 对象和有效 handles 继续 | install、upgrade、GC、cache miss、新 reference/signature 校验返回 `PackageStoreUnavailable` | SYSTEM workspace PM 重启 bootstrap Package Store并重建索引 |
-| SYSTEM Identity Service | 已 StartCommit 的进程保持 sealed UserId，现有资源 handle 按自身 epoch 运行 | 新登录后的 workspace admission、成员变更、用户/组管理和 workspace create 返回 `IdentityUnavailable` | PM 从 BootServiceSet exact image 有界重启；从 SYSTEM-reserved journal恢复，不能按用户名猜测旧 session/membership |
-| SYSTEM Credential Service | 已 StartCommit 的进程不改身份 | 新 verify/enroll/rotate/revoke 与旧 service-generation authentication session 使用返回 `CredentialUnavailable` | PM 从 BootServiceSet exact image 有界重启；旧 endpoint generation session默认失效，verifier只从专用持久记录恢复 |
-| SYSTEM Entropy Service | IPC、进程、内存、VFS、签名校验等确定性本地机制继续 | 旧 endpoint generation 失效；新 secure RandomFill、密钥/token 生成和需要新 nonce state 的操作返回 `EntropyUnavailable` | PM 从 BootServiceSet exact image 有界重启；replacement 必须 fresh seed，否则公开保持 DegradedNoEntropy，禁止恢复旧 DRBG state |
-| block/store root service | 纯计算与已驻留只读页可继续 | 新持久读写、commit、snapshot 返回 `PersistentStoreUnavailable` | PM 有界重启；禁止静默 RAM fallback |
-| SYSTEM Terminal Provider | 非交互计算、文件和匿名 pipe 继续；workspace/scheduler focus fact 仍由 HiveBase 保持 | 新 seat attach、输入、presentation 与 controller 操作 fail closed；旧 terminal endpoints 返回 `ProviderDead`/`SessionLost` | PM 按 exact root role 有界重启；assembler 重建受影响 TerminalSession/shell。初期不承诺跨 provider crash 无损恢复交互会话 |
+| bootstrap assembler | 当前 runtime holder 若健康可继续到整代收口；既有进程不获得新的控制面事实 | recovery/handoff 能力退化 | M1 将当前 BootGeneration 标为 Unhealthy；原代 BootRoleLease replacement 后置 |
+| Package Store | 已 pinned/sealed 对象在整代收口前仍是既有事实 | install、upgrade、GC、cache miss、新 reference/signature 校验返回 `PackageStoreUnavailable` | M1 将当前 BootGeneration 标为 Unhealthy；下一代从raw-store journal/ref恢复，禁止原代热重启 |
+| SYSTEM Identity Service | 已 StartCommit 的进程保持 sealed UserId到整代收口 | 新登录后的 workspace admission、成员变更、用户/组管理和 workspace create 返回 `IdentityUnavailable` | M1 将当前 BootGeneration 标为 Unhealthy；下一代只从SYSTEM-reserved journal恢复，不能按用户名猜测旧 session/membership |
+| SYSTEM Credential Service | 已 StartCommit 的进程不改身份到整代收口 | 新 verify/enroll/rotate/revoke 与旧 service-generation authentication session 使用返回 `CredentialUnavailable` | M1 将当前 BootGeneration 标为 Unhealthy；下一代从专用持久记录恢复，旧endpoint session失效 |
+| SYSTEM Entropy Service | 确定性本地机制只保留到整代收口 | 旧 endpoint generation 失效；新 secure RandomFill、密钥/token 生成和需要新 nonce state 的操作返回 `EntropyUnavailable` | M1 将当前 BootGeneration 标为 Unhealthy；下一代必须fresh seed，禁止恢复旧DRBG state |
+| block/store root service | 纯计算与已驻留只读页只保留到整代收口 | 新持久读写、commit、snapshot 返回 `PersistentStoreUnavailable` | M1 将当前 BootGeneration 标为 Unhealthy；下一代重新mount，禁止原代热重启或RAM fallback |
+| SYSTEM Terminal Provider | 非交互计算、文件和匿名 pipe 只保留到整代收口；focus fact仍由HiveBase保持 | 新 seat attach、输入、presentation 与 controller 操作 fail closed；旧 terminal endpoints 返回 `ProviderDead`/`SessionLost` | 若该provider属于required BootServiceSet，M1将本代标为Unhealthy；普通后启动provider才由assembler按AssemblyRevision恢复 |
 | PM | 不允许旧进程带着不可验证 CAP snapshot 继续 | 整个 workspace generation 失效 | 内核/HiveBase 触发 workspace restart，不做 PM live reconstruction |
 | SoS kernel | 无可信 guest 运行态 | 全部 guest 操作停止 | HiveBase 重启相同 workspace generation |
 | SYSTEM control workspace | 普通 workspace 已固定运行态继续 | 全机 package mutation/cache miss 暂停 | HiveBase 仅重启 SYSTEM control workspace |
@@ -214,10 +256,16 @@ assembler 不能把当前环境权威仅保存在 RAM。它的可恢复状态分
 - persistent `AssemblyHead`：当前已提交 AssemblyRevision 的唯一指针；
 - persistent assembly operation journal：未完成事务和 effects；
 - PM `ProcessSnapshot`：当前 ProcessId、ExecutionContext、PackageInstanceId、NamespaceRevision、initial grant digest、当前 HandleTable/lifecycle attachment epoch 与 lifecycle state；这里的 snapshot 是恢复/审计事实，不是服务访问时的授权替身；
-- PM bounded `DeathJournal`：assembler 不可用期间发生但尚未确认消费的结构化 death facts；
+- PM bounded `DeathJournal`：kernel-minted `CompletionRecord` 的有界接收日志；普通进程只有在 exact记录先写入该日志后，PM才能以同一generational ProcessHandle/ExitOperationId确认kernel tombstone并开放槽复用；
 - provider registry snapshot：由进程存活和 AssemblyRevision 可重建，不能成为独立权威。
 
-PM 在 assembler 不可用时不执行依赖策略，只保留运行事实。DeathJournal 每条记录有单调序号；assembler 恢复时先读取 ProcessSnapshot，再从最后确认序号重放 death facts，然后 reconcile 到 AssemblyHead。只有 assembler 持久确认消费后，PM 才能回收对应记录。DeathJournal 达到容量上限时，PM 必须把 generation 标成 unhealthy；禁止覆盖未消费事实后继续假装环境一致。
+PM 在 assembler 不可用时不执行依赖策略，只保留运行事实。DeathJournal 每条记录携带kernel提供的exact
+Process generation、ExitOperationId与完整CompletionRecord，并有单调序号；PM不得自行合成或只保存digest。
+写入成功后才能调用ProcessHandle上的`AcknowledgeCompletion`，ack丢回复只重试同一pair。assembler恢复时先
+读取ProcessSnapshot，再从最后确认序号重放death facts，然后reconcile到AssemblyHead。只有assembler持久确认
+消费后，PM才可回收对应记录。DeathJournal达到容量上限时，PM不得ack新的Completion，kernel保留对应槽并形成
+背压，同时PM把generation标成unhealthy；禁止覆盖未消费事实后继续假装环境一致。required BootRoot的记录与ack
+由BootGeneration ledger/coordinator闭合，不经过PM为自己确认。
 
 assembler 故障期间，已有 ActionHandle 仍保留其目标 revision 身份，但新的进程 namespace 需要 assembler 构造，因此不得由 PM 直接执行。恢复完成并重新发布 ready epoch 前，新的 lookup/exec 都返回 `ControlPlaneUnavailable`。
 

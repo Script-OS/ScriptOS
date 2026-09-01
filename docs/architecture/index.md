@@ -102,7 +102,8 @@ loader kernel只属于C7前冻结回归资产，不是另一个启动revision或
     [`RandomInterface v1.1`](../interfaces/service-protocols/random-interface-v1.1.md) 收口
     HMAC_DRBG-SHA-256、seed/reseed、conditioned-source catastrophic screen、64KiB/queue/caller quota、
     EntropyEpoch/状态查询、QEMU approved source与VERIFY隔离。Native ABI v5身份链和SystemSecret格式传播
-    已完成；剩余工作是按PLAN闭合generic D90 scrub门并构建仍不可达的Entropy production artifact，
+    已完成；剩余工作可先按PLAN构建仍不可达的Entropy production artifact，但把它纳入
+    generation-ready bundle、materialize或StartCommit以前仍必须闭合generic typed D90 secret scrub/final-closure门，
     不再属于架构数值未决项。
 14. ~~**Start 授权模型**~~ → **已收口（D113）**：StartPrepare target 是 workspace/root scoped LaunchAuthority，输出线性 Move-only StartPermit；内核无 PID/角色表，PM 只能 Move/消费 exact permit。剩余的字段宽度、rights bit 和 operation id 属于 `docs/interfaces/kernel-abi/native-abi-v5.1.md` 的定量实现任务，不再是架构分歧。
 15. **凭据算法与恢复定量规格**：D117–D120 已固定 Identity/Credential 权威、typed authentication/admission、首用户 bootstrap、workspace 创建事务和 group 分阶段模型；IDENTITY-1 实现前仍需由独立安全/接口规格固定 memory-hard password KDF 的算法版本与最低参数、密码/secret buffer 上限、失败窗口与退避、认证会话 lifetime/assurance class和持久 journal 编码。entropy source-health 已由 RandomInterface v1.1 收口，不再由 Credential 私有选择。账户恢复、离线恢复介质和设备根密钥/at-rest encryption 仍是后续架构问题，不能由“verifier 已隔离”推导为已经解决。

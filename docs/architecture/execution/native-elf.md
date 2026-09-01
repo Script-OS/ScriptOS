@@ -101,9 +101,12 @@ zero-file-byte RW+NX `PT_LOAD`；离线producer以唯一absolute marker核验其
 从“第N个可写段”或手填常量猜测DMA profile。marker与section table都是构建证据，运行时只相信签名plan
 及machine profile的交叉验证。root producer分别把 raw ELF 与 exact
 contract生成 canonical PackageRevision/RootImagePlan/RootImageBytes；PM/MM package 不得互换 entry/
-Ready contract，两个driver package也不得互换Device class、DMA direction或Ready contract。当前四个真实
-root ELF及其plan/image/provenance均可由formal verifier重建，但完整十root profile尚未进入signed
-BootGeneration，因此“package可生成”不等于该root已在QEMU生产路径启动。旧
+Ready contract，两个driver package也不得互换Device class、DMA direction或Ready contract。当前
+PM/MM/block/virtio-rng/raw-store五个普通root ELF及其plan/image/provenance均可由formal verifier重建；
+Entropy仍只是固定ReadyFailed、未进入roster的哨兵artifact。C3目标是这六根的exact generation，但必须先
+闭合D90 production closure与Entropy真实Ready/service loop，再形成aggregate、signed bundle与runtime，
+因此“package可生成”不等于该root已在QEMU生产路径启动。Package Store/Identity/Credential/bootstrap
+assembler只在C4的新generation中与前六根原子形成exact十根和首个普通workspace。旧
 `sos-services`、Native probe 或 A/B workspace测试程序不得冒充任一 root。
 
 主 executable 位于当前 PackageInstance 的 `/app` 投影；直接 RuntimeCode dependency 通过 `/deps/<alias>` 投影。`/deps` 只显示 consumer 直接声明并获 export 的内容，传递依赖仍由 assembler 的 exact binding graph 私下提供给 loader。文件树可见性不是执行授权：普通 read grant 不能自行 `mmap(PROT_EXEC)`，只有 ActionHandle 锁定的 load plan 可以请求从 sealed object 建立 RX 映射。
@@ -213,6 +216,13 @@ Native ELF v1 采用最小扩展：
 | `PT_NOTE`/`SHT_NOTE` | 承载必须由 loader 看见的 `.note.scriptos.*` |
 | 普通非 alloc section | 可承载 build/provenance/debug 元数据，但不是启动权威 |
 | OS-specific `PT/SHT/DT` 和 flag 范围 | v1 预留；只有标准 ELF 无法表达真实装载语义时才分配 |
+
+在 `NATIVE-1` 原子定稿专用 OSABI 数值与 `NT_SOS_ABI` 以前，C3 closed-world SYSTEM root 的
+构建载体仍使用被producer明确锁定的 System V OSABI 0；它是pre-v1迁移输入，不是Linux兼容声明，也
+不能据此把这些root计为普通ScriptOS Native应用闭环。linker必须直接产出该canonical header；禁止让
+`SHF_GNU_RETAIN`等工具链副作用把它改成GNU OSABI，也禁止producer为跑绿同时接受0/3，或在签名后
+post-link改写header。`NATIVE-1`分配provisional ScriptOS值时，custom target/linker、package producer、
+malformed corpus、PackageRevision semantic profile和本表必须一次硬切，不保留旧值兼容分支。
 
 一个标准 `PT_NOTE` 至少包含：
 

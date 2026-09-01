@@ -150,13 +150,14 @@ machine image 中的一份隐式副本提供，那么 SoS 虽然可以验证用�
 legacy parser 或 machine-image kernel 旁路。
 
 `KernelImageBytes` 是 ScriptOS 工具链从 Native ELF 生成的 load-ready、position-independent
-page template。ELF、section、symbol、SONAME、relocation 与依赖求解只存在于离线 builder；
-HiveBase 不在启动时解析 ELF，也不把用户态 Native/WASM ABI 当成 kernel bootstrap ABI。
+page template。ELF、section、symbol、SONAME 与依赖求解只存在于离线 builder；唯一保留的
+kernel-internal `R_RISCV_RELATIVE`连续表已经由builder按D126验证并作为sealed image bytes交给
+`_start`，HiveBase不解析或应用它。HiveBase也不把用户态 Native/WASM ABI 当成 kernel bootstrap ABI。
 `KernelBootstrapPlan` 使用独立 `KernelBootstrapAbiRevision`，同时声明 exact kernel ABI、RV64
 execution class、entry、stack、VS bootstrap page-table arena 和逐 mapping 的相对布局/W^X 约束。
 全部 source-bearing kernel mapping、zero-private mapping、stack 与 VS page-table arena 都必须
-由一个 canonical plan 完整覆盖；未引用 tail、运行期 relocation、W+X、segment alias、重叠或
-caller-selected address 一律拒绝。
+由一个 canonical plan 完整覆盖；未引用 tail、非D126 canonical self-relative relocation、W+X、
+segment alias、重叠或caller-selected address一律拒绝。
 
 正式启动顺序固定为：
 
@@ -194,7 +195,7 @@ M1 profile 的实现 ceiling 是 kernel resident 64个2MiB extent、stack 1个�
 决定的4KiB view，未使用tail保持清零且仍由同一lease计费，禁止加入通用free-list。
 
 materialization线性顺序固定为：完整source/kernel pair复核与placement/count preflight；一次性取得
-全部四类extent；整extent清零；逐mapping copy/zero并回读形成content fact；先写完整4KiB leaf与
+全部四类extent；整extent清零；逐mapping copy/zero并回读形成**source-image content fact**；先写完整4KiB leaf与
 中间表、最后发布Sv39x4 root entry；复核entry/SP/guard/private branch为空；最后才发布唯一
 `KernelBootstrapReceipt/ExecutionRecord`。任一步在record发布前失败必须清零并归还全部exact lease；
 record发布后的异常析构不能把仍可能被执行或翻译缓存引用的backing归还，只能隔离到整代失败回收。
@@ -229,11 +230,25 @@ formal entry 和旧 `sos-kernel` regression binary 可以在 C7 前作为两个�
 同一 release image、trap route 或 dispatcher 中出现 runtime switch；旧 binary 只由冻结 Git
 回归 harness 使用并在 C7 原子删除。
 
-formal entry工件已经由独立PIC custom target生成zero-based ET_DYN：入口先核验D126完整机器状态，
+formal entry工件由独立PIC custom target生成zero-based ET_DYN：入口先保存并核验D126机器状态，
 再调用authority-free consumer、构建并提交bootstrap Sv39 root，最后发布kernel-private root fact。
-`packaging::kernel_elf`是唯一ELF-to-page-template producer，拒绝全部运行期relocation/import/fixed
-address/W+X与page alias。当前工件在root fact后fail-closed停住，尚未进入BindGeneration，因此这项
-进展不能被表述为BootServiceSet或source closure已经完成。
+完整production graph会产生Rust vtable与静态指针，因此kernel-only入口允许一张由签名image覆盖的
+canonical `R_RISCV_RELATIVE`表；`_start`从当前PC推导base，在任何Rust/global解引用前先全量验证、
+再不可失败应用。`packaging::kernel_elf`是唯一ELF-to-page-template producer，拒绝symbol/import/
+其它relocation、fixed-address、W+X与page alias；HiveBase仍不解析或应用relocation。普通SYSTEM root
+不继承这项例外。当前Gate 1 host/cross已通过，但上述self-relocation builder/entry/ELF门尚未落地，
+因此formal page-template门仍应保持红色，不能把它表述为BootServiceSet执行或source closure已经完成。
+
+上述source-image fact在HiveBase跳转前产生，规范上只证明未重定位page template；`_start`修改
+`.got/.data`以后不得再把它称为live-memory digest。正式入口必须先在纯汇编中拒绝非零
+`satp/sstatus/sie/stvec/sscratch`，两遍验证/应用后由Rust逐项复核live target，并生成只能沿这条路径
+构造的formal-private线性proof；没有该proof的`BootstrapVsRootReceipt`不得进入formal root publication
+或Gate 1 runtime。现有`kernel_binding_digest + exact group bases`与sealed RELA表已经唯一决定期望结果，
+因此不新增第二份relocation digest、terminal wire字段或持久状态。
+
+当前工具链保留的`.got[0] = _DYNAMIC`只允许作为exact gate验证的inert loader metadata存在：它不是
+relocation target，不能被运行时代码消费或修正；`DT_NEEDED`、`DT_PLTGOT`、PLT/JMPREL、TEXTREL和动态
+loader路径仍全部拒绝。移除这组无用metadata可在独立构建整洁切片完成，不阻塞当前封闭入口。
 
 kernel 不进入面向用户态 SYSTEM roots 的 `BootRootMaterializer`，否则 HiveBase 与 SoS 会同时
 声称拥有同一 backing。HiveBase 保存唯一 `KernelBootstrapReceipt` 和 live boot execution record；

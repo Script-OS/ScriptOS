@@ -36,7 +36,7 @@ exact StartAfter/root closure属于BootGeneration，不进入PackageRevision。�
 当前 target semantic profile 的32-byte id 是 ASCII `SOS.Native.RV64IMAC.lp64.v1` 后跟五个零字节；
 它固定 RV64IMAC、integer LP64 及当前 Native loader/调用约定语义。原始 target JSON、compiler、
 Cargo、flags、linker 和environment不进入上述公式。改变这些构建事实但不改变raw ELF/运行语义时，
-PackageRevision必须保持不变。普通package的canonical DependencyRequirements schema与corpus由
+PackageRevision必须保持不变。普通package的canonical DependencyRequirements schema与corpus由C4
 PKG-1硬切实现；exact provider revision/export始终只进入PackageInstance/AssemblyRevision。
 
 PackageRevision domain从v1升到v2会重建全部root revision、plan/bundle引用及attestation，但下节

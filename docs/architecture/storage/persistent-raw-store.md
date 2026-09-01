@@ -71,9 +71,10 @@ Read/Write/Flush 的成功与失败回复继续 scalar-free。`DescribeNamespace
 ## 4. Store domain 与调用身份
 
 `StoreDomainId` 是格式化时/机器 provisioning 固定的持久非零标识，不是 RawHandle、RootRoleId、PID、
-package hash或workspace quota。C3 root 以 kernel-minted `ReceivedCallerIdentity` 选择 machine-approved
-domain：Package、Identity、Credential、assembler 等 root 即使升级 PackageRevision，仍落在同一持久
-domain；未知 role、User subject、另一 BootGeneration 或 caller drift 全部拒绝。
+package hash或workspace quota。C3 raw-store是mount-only profile：其machine-approved binding集为空，
+`ReceivedCallerIdentity`不能解析出任何domain。这是一个合法的closed-world Ready形状，不需要
+dummy role或future client；任何Receive都在读取业务树或建立mutation stream前返回
+`NotAuthorized`。
 
 raw-store长期service owner必须保存启动时由内核返回的BootGeneration与SYSTEM WorkspaceId，不能从
 StartupData、environment、机器常量、首个caller或业务payload取得这些值。每次Endpoint Receive以后，
@@ -83,12 +84,12 @@ domain resolver只接受Receive信封中的kernel-authenticated origin，并要�
 都在读取业务树、绑定Buffer、建立mutation stream以前返回`NotAuthorized`。
 
 base domain只使用`1..2^63-1`；最高位为1的值从不分配给caller，而是同一base domain在Ref tree中的内部
-object-claim namespace。C3 canonical mapping固定为Package→1、Identity→2、Credential→3、bootstrap
-assembler→4；它和root role不是同一个数值域，映射表、policy revision与exact canonical order进入raw-store
-ReadyContract。resolver同时核对BootRoot/BootServiceSet kind、当前BootGeneration、SYSTEM WorkspaceId和
-RootRoleId，不能因为某次role数值恰好等于domain就直接转换。未来normal workspace必须先由assembler控制面
-提交持久domain admission，再签发raw-store Endpoint client；当前M1不从任意User caller的WorkspaceId临时
-造domain，也不把A/B测试workspace写成启动必要条件。domain 1至4是C3永久保留值，后续admission不得复用。
+object-claim namespace。C4以新的raw-store PackageRevision、ReadyContract和machine profile原子引入
+Package→1、Identity→2、Credential→3、bootstrap assembler→4的exact mapping；它和root role
+不是同一个数值域。resolver同时核对BootRoot/BootServiceSet kind、当前BootGeneration、
+SYSTEM WorkspaceId和RootRoleId，不能因为某次role数值恰好等于domain就直接转换。
+C3不保留domain 1至4的运行时绑定，也不把future binding编进服务二进制；C4及后续
+normal workspace的domain admission必须由当代exact profile明示授权。
 
 业务 payload 不能提交 `StoreDomainId`。未来 normal workspace 接入时，由 assembler/MM 生成的 exact
 Endpoint client与 sealed workspace identity 决定 domain；不得退化为调用方传 workspace number。
@@ -96,6 +97,26 @@ Endpoint client与 sealed workspace identity 决定 domain；不得退化为调�
 每个 domain 同时最多一个 mutation。`StoreOperationId` 在 domain 内严格递增；相同 id + 相同 request
 digest 返回持久 receipt，相同 id + 不同请求拒绝，较小 id 为 stale。M1 每个 domain 只需持久保存最新
 terminal receipt，因为收到更新 id 已证明调用方不再需要更旧结果；不能以进程内缓存代替该持久事实。
+
+`StoreOperationId` 还受全局 generation 上界约束。`0`与`u64::MAX`永远不是canonical operation id，
+anchor generation同样不允许`0/u64::MAX`。对current anchor generation `G`，Fresh admission必须同时证明
+`domain_high_water < operation_id <= G + 1`，其中加一必须checked且结果不能是`u64::MAX`；因此
+`G == u64::MAX - 1`仍允许读取Receipt并把`operation_id <= G`分类为Replay/Stale，但不再允许Fresh。
+任何 durable Receipt 都必须满足
+`operation_id <= receipt.anchor_generation <= current_anchor_generation`。因此 current
+`RawStoreSessionObservation.anchor_generation` 是全部 domain durable operation id 的可信上界；服务
+重启后可以从 `anchor_generation + 1` 安全建立短期、domain-local 的顺序 cursor。它不是持久 lease、
+capability或第二份 Receipt authority。多个 domain 可以并行选择相同候选id，单 domain 仍必须由其
+唯一writer串行；未来若允许同 domain 多writer，必须整体硬切为provider分配的sequence/lease，不能把一次
+read-only observation当作并发reservation。`DescribeCapacity`只属于容量语义，禁止拿来分配operation id。
+
+调用方不得预留大段id或用hash生成child id。新候选只从最近一次可信session/terminal anchor checked加一；
+其它domain在两次本domain mutation之间推进全局anchor时，本domain自然出现的间隔不是预留或伪terminal。
+同一root incarnation对效果未知的mutation仍不得换号；跨BootGeneration只能在mount后按上层canonical
+object/ref/journal事实完成语义恢复，再从新session重新seed。ObjectPut的Begin/Chunk属于易失进度，不消费id，只有durable Commit
+或持久terminal failure才推进high-water。Staging Abort返回`[0,0]`时没有Receipt，同一候选仍可安全复用；
+非零Abort replay表示该id已经durable，调用方必须采用receipt并推进。unknown completion仍只能fail-stop，
+不能靠换id越过不确定效果。
 
 这条“只保留最新”是v1的canonical tree约束，不只是空间优化：Receipt tree中同一base domain恰好最多一项，
 其operation id就是该domain的durable high-water。mutation admission必须从长期owner保存的closed current
@@ -110,6 +131,12 @@ current Receipt root和完整mutation intent，且字段不能由调用方构造
 caller-owned scratch；即使目标domain位于current key range之外，也必须下降到实际首/末叶，不能根据closure
 范围直接伪造插入点。Fresh返回值借用这条私有路径并固定leaf entry index与insert/replace判定；Replay/Stale
 清除已捕获路径。后续author只能消费该路径，不能再次接受caller提供的offset、digest、child index或entry index。
+
+operation id窗口错误属于authenticated client的请求/容量错误，不是store完整性损坏：零值、`u64::MAX`或
+越过`G+1`的请求返回canonical `InvalidRequest`；已经到达最后可表示generation而要求Fresh时返回
+`ResourceExhausted`。这些结果不得让required Raw Store root fail-stop。只有已经从受认证Receipt/tree读出的
+future anchor、同号不同请求、格式/closure漂移等持久事实矛盾才进入integrity failure；客户端参数不能借错误
+映射杀死系统服务。
 路径进入placement前还要形成placement-free shape：只接受按operation区分的terminal语义，核心自行派生
 status/result/next generation；从leaf向root计算replace/insert后的entry count、逐层split bit、authored page
 总数和proposed root level。分裂采用左侧ceil-half、右侧余数的唯一规则；旧root处于level 7且仍需split时
@@ -237,6 +264,12 @@ Ref/Object root为authority。M1 mount最坏读取复杂度为`O(ref_count * tre
 
 ## 5. `SOSRAWST/v1` 最小接口
 
+本节固定wire与durable semantics，但不自动授权caller。C3保留同一不变的codec/
+receipt格式以挂载既有store，其domain binding集为空，因而下述全部业务handler对C3均不可达。
+C4的新raw-store PackageRevision只能在四个domain、bounded staging、machine policy和十根
+BootGeneration同时hard cut后开放这些operation；不存在C3只开放只读子集或保留隐藏
+mutation capacity的兼容profile。
+
 接口只使用 direct non-delegated Start。所有 hash/key 是四个 little-endian descriptor words；所有未用
 word、attachment、reserved bit 必须为零。bulk Buffer 的 local mapping由kernel密封，provider对每次
 调用都在副作用前观察、dispatch前重查、发布前/回复前终查。
@@ -268,7 +301,7 @@ offset加固定observation size也必须checked可表示。
 provider status固定为`Success / InvalidRequest / NotAuthorized / NotFound / Conflict /
 StaleOperation / ResourceExhausted / Cancelled / Unavailable`。它没有`CompletionUnknown`业务回复：一旦
 mutation的设备效果无法证明，root必须fail-stop并保留Open session让下一次mount恢复，不能给client一个看似
-terminal的结果。当前reply schema revision为2；它、两个observation的exact size和全部operation id一起进入
+terminal的结果。当前reply schema revision为2；mutation-id policy revision、两个observation的exact size和全部operation id一起进入
 `ReadyContractDigest`；任一wire语义改变都必须形成新的contract。所有失败回复严格为零inline、零result
 attachment；成功回复按原request operation唯一解释：
 
@@ -351,18 +384,16 @@ sequence必须分别与解析后的observation全等；reserved byte非零、长
 typed decode/commit路径；commit helper再次核对原request本身canonical且reply绑定同一operation，不提供临时
 兼容编码。
 
-当前machine/root contract已固定canonical root index 4、上述十条Endpoint policy、五槽InitialHandlePlan和
-两个不同bulk profile：profile 1把block-read mapping以`WriteTransferred`交给block provider，profile 2把
-block-write mapping以`ReadBorrowed`交给provider；两者都绑定slot 3的exact block client且各为一页。profile
-helper本身不构造Buffer或选择mapping，只有后续root ELF producer证明两个不同的完整`ZeroedPrivate RW+NX`
-mapping后，完整BootServiceSet policy才能接纳它们。ObjectPut staging另占一条provider-private
-`ZeroedPrivate RW+NX` mapping；它不投影到其他地址空间，不属于machine bulk/DMA profile，也不产生第三枚
-Buffer、Endpoint或Device authority。正式producer只接受三个互异的唯一global absolute symbol：
-`__scriptos_raw_store_read_buffer_start`、`__scriptos_raw_store_write_buffer_start`与
-`__scriptos_raw_store_staging_start`；前两者必须分别命中不同的exact一页zero-file-byte load mapping，第三者
-必须命中exact 256页zero-file-byte load mapping。driver DMA marker、映射别名、普通BSS别名和额外文件内容
-全部不能替代。`raw-store-v1.1` Native package及其detached provenance已进入formal ABI门，package chain已经
-联合证明两条bulk mapping与一条staging mapping。正式entry现按以下fail-before-Ready顺序执行受权bootstrap：
+C3 machine/root contract固定canonical root index 4、五槽InitialHandlePlan和两个不同
+bulk profile：profile 1把block-read mapping以`WriteTransferred`交给block provider，profile 2把
+block-write mapping以`ReadBorrowed`交给provider；两者都绑定slot 3的exact block client且各为一页。
+profile helper本身不构造Buffer或选择mapping，只有root ELF producer证明两个不同的
+完整`ZeroedPrivate RW+NX` mapping后，BootServiceSet policy才能接纳它们。C3 producer
+只接受`__scriptos_raw_store_read_buffer_start`与
+`__scriptos_raw_store_write_buffer_start`两个互异的唯一global absolute symbol；两者必须分别
+命中不同的exact一页zero-file-byte load mapping。C3 ELF不存在staging symbol或第六个
+`PT_LOAD`，formal gate固定五个`PT_LOAD`和两条zero-file-byte RW mapping的exact形状。
+正式entry按以下fail-before-Ready顺序执行受权bootstrap：
 
 1. 校验EntryContract并读取BootMonotonic；通过slot 0的exact `ProcessSelf v2.1` handle取得sealed boot
    context，只接受当前raw-store role并把generation/SYSTEM workspace保存进唯一长期owner；
@@ -373,10 +404,9 @@ Buffer、Endpoint或Device authority。正式producer只接受三个互异的唯
 4. 通过slot 3的exact block Endpoint发起无descriptor/attachment的`DescribeNamespace`，只接受typed
    success，并用`RawStoreGeometry`执行块大小、checked容量乘法与16 MiB最小容量门。
 
-两枚Buffer Rust对象保持ELF-local，linker只发布用于offline producer的absolute start/end marker。staging
-则直接由linker保留为exact 1 MiB `NOLOAD`段，不用可能被DCE移除或以`SHF_GNU_RETAIN`改变OSABI的1 MiB
-Rust静态对象；root用RISC-V PC-relative `lla`取得其PIE-relative起址，禁止默认可见extern经GOT装入未重定位
-link address。formal ABI门同时检查System V OSABI、PIE、零重定位、三条映射与package重建。bootstrap之后，
+两枚Buffer Rust对象保持ELF-local，linker只发布用于offline producer的absolute start/end marker。
+formal ABI门同时检查System V OSABI、PIE、零重定位、两条bulk映射与package重建。
+bootstrap之后，
 正式entry以live geometry把每个4 KiB绝对offset checked换算为
 logical LBA与block count，用read Buffer的canonical Borrow descriptor逐页执行block `Read`。每次页面只有在
 Invocation terminal、typed scalar-free Success、TakeResult和Close全部完成、`WriteTransferred` custody回到
@@ -445,11 +475,12 @@ claim和live/charged总量，再把已经证明不会失败的结果提交回唯
 segment scratch，也不会留下half-promoted owner。需要注意，`promote_after_durable`本身仍是authority-free
 机制，它不知道Flush是否真实发生，只有root的第二次Flush typed success控制流提供这个时序事实。
 
-当前entry已经把晋升后的唯一owner装入正式长期服务状态。十条operation的caller→StoreDomain policy、
-domain charge、按需Object/Ref读取、全部mutation、request-bound reply和Receipt replay先在同一个owner内闭合，
-随后`publish_ready_and_serve`线性消费该owner：Ready失败先显式drop并清理owner，再报告typed pre-Ready failure；
-Ready成功则立即进入唯一receive/reply循环。实现没有临时read-only接口、兼容operation set、第二套mount owner，
-也不存在只让Endpoint可收IPC却把mutation永久返回`Unavailable`的半就绪状态。
+C3 entry把晋升后的唯一owner装入长期服务状态时，同时密封空domain
+binding、零长put arena与零长stream table。`publish_ready_and_serve`线性消费该owner：
+Ready失败先显式drop并清理owner，Ready成功则立即进入唯一receive/reply循环；任何caller
+都在resolver边界得到`NotAuthorized`，不会触发只读、mutation或staging路径。C4必须以新
+PackageRevision/ReadyContract把十条operation、四domain和四槽staging一次性装入同一owner；
+不增加第二mount owner、只读过渡profile或双dispatcher。
 
 正式切换只能由完整`RawStoreServiceOwner`线性消费自身进入`publish Ready -> serve`：Ready以前完成owner构造、
 全部字段复核和所有可能失败的初始化；`boot_root_ready`成功以后下一条控制流只能进入这个owner的串行
@@ -476,14 +507,12 @@ Reply没有第二个业务deadline。Reply赢得terminal后结果正常发布；
 后继仍是Reply，不能再执行可能普通失败的检查。其他Reply错误、missing Reply handle、非规范Receive success或
 owner处于空槽都表示运行时边界损坏并退出进程。
 
-当前实现已经固定base/claim domain类型、claim leaf canonical marker、`ReleaseObject` request/reply/transaction/
-receipt编码、C3四项role→domain映射，并使ReadyContract与machine Endpoint policy共同绑定同一十项operation
-顺序。磁盘Receipt按operation验证闭集status、失败零result和成功result形态；运行时Reply提交也复用client
-decode的同一个完整request关系验证器，不能把client无法解码的伪terminal结果发布出去。mount阶段的business
-Ref→同域claim完整关系与按claim重建logical charge已经按上述双遍、有界lookup契约进入正式owner；Object/Ref
-读取、ObjectPut、RefCAS与ObjectRelease也都从该owner的总dispatch进入同一个durable writer或只读发布边界。
-这只证明生产ELF中的服务控制流和formal ABI已经闭合，不等于完整系统已经可用：在正式BootGeneration producer、
-MM首次Ready与test BootGeneration到位以前，仍缺真实QEMU启动、caller矩阵和每个持久故障点的端到端证据。
+当前authority-free核心已经固定base/claim domain类型、claim leaf canonical marker、
+`ReleaseObject` request/reply/transaction/receipt编码、十项operation顺序及磁盘Receipt的
+closed status/result形状。这些格式与mount/recovery证据不等于C3已授权业务caller，也不等于
+C4 runtime-ready。在C4新generation的exact domain binding、staging、production adapter、回复丢失/
+first-publication闭包、signed producer与QEMU fault matrix同时到位以前，Object/Ref业务路径仍是
+不可达实现输入，不得宣称Package Store或normal workspace可用。
 
 ### 5.1 只读操作
 
@@ -594,23 +623,26 @@ Commit进入任何Object/Ref COW前，shared core只接受该typed intent与完�
 恰好提供一张全零payload页；非空对象页数必须等于`ceil(total/4096)`且不超过64。verifier逐页检查unused tail
 全零、复算payload page digest，并只对exact used bytes按顺序计算whole-object BLAKE3；最终ObjectId必须与intent
 逐字相等。成功fact继续借用同一组页，使后续record author不能把已经验证的identity与另一组bytes拼接；它仍
-不授予offset、block Write或generation publication authority。M1生产root必须使用下述staging custody与chunk
+不授予offset、block Write或generation publication authority。C4/M1 business profile必须使用下述staging custody与chunk
 retry表，不能以裸全局BSS或提前写磁盘代替该边界。
 
-M1 staging是长期service owner内部的显式arena，不是磁盘临时对象，也不能因为底层字节位于zero-file-byte
-private mapping就把BSS本身当authority。owner绑定exact mounted store id；Boot policy至多发布16个互异base
-domain，service owner为每个已发布domain固定一枚256 KiB slot，未绑定slot始终为零。其他store的Fresh或Receipt
-即使domain数值相同也不能进入该owner。domain只能占用自己的slot，所以一个不结束的上传最多阻塞自身，不得
-耗尽其他domain的stream capacity。slot metadata与payload arena分别由一个不可复制owner联合管理；RawHandle、
-caller GVA、workspace id和Buffer attachment均不得存入跨调用状态。
+C4/M1 staging是长期service owner内部的显式arena，不是磁盘临时对象，也不能因为底层字节
+位于zero-file-byte private mapping就把BSS本身当authority。owner绑定exact mounted store id；
+当代Boot policy发布多少个互异base domain，service owner就为每个已发布domain固定一枚
+256 KiB slot。domain只能占用自己的slot，一个不结束的上传最多阻塞自身，不得耗尽其他
+domain的stream capacity。slot metadata与payload arena由同一不可复制owner联合管理；
+RawHandle、caller GVA、workspace id和Buffer attachment均不得存入跨调用状态。
 
-当前C3 generation只发布四个boot-sealed base domain：Package、Identity、Credential与bootstrap assembler；
-因此正式raw-store root只保留四枚slot，每枚64页，共256页/1 MiB。通用上限16不意味着当前root预留4 MiB；
-domain集合或slot数变化必须生成新的machine generation。ReadyContract同时绑定每slot 64页和总计256页，
-package producer要求mapping index 5恰为该256页private staging；mapping index 3/4仍只是经MM取得的两枚一页
-bulk Buffer。root只在BootSession第二次Flush与generation promotion完成后，才一次性消费promoted
+C3 exact profile发布零个base domain，因而`RawStoreServiceOwner`的arena与stream table长度
+也恰为零，RootImagePlan不带staging mapping。这不得用一枚隐藏scratch slot、dummy domain
+或编译期future binding替代。C4的新raw-store PackageRevision则一次性发布四个boot-sealed
+base domain：Package、Identity、Credential与bootstrap assembler；新ReadyContract同时绑定
+每slot 64页、总计256页/1 MiB、exact staging mapping和canonical domain order。
+通用上限16不意味着C3或C4可预留未发布的slot。
+
+root只在BootSession第二次Flush与generation promotion完成后，才一次性消费promoted
 generation owner，并把sealed boot context、live geometry、两枚exact block Buffer、受证明的唯一可变页
-slice、arena、stream table、mounted store id及上述canonical domain集合装入同一个不可复制
+slice、本profile的arena/stream table、mounted store id及canonical domain集合装入同一个不可复制
 `RawStoreServiceOwner`。构造会重核raw-store role、Buffer type/非别名、anchor block size与
 committed-capacity上界；任一失败由既有Drop路径清空segment ledger、stream metadata与staging bytes，
 不存在half-installed service state。这个owner暴露的`resolve_domain(ReceivedCallerIdentity)`是正式
@@ -776,8 +808,11 @@ claim count减一，business Ref count不变。Receipt、Ref、Allocation、tran
 two-Flush generation；第二次Flush前不得回复Success。cleaner后续只有在所有generation/base与in-flight authority
 都不再引用该record时，才可另行回收物理页。
 
-Begin/Chunk回复只描述易失进度，不是持久receipt。provider或driver失效后调用方必须以新operation重新
-Begin；只有Commit retry可以跨回复丢失恢复exact terminal结果。
+Begin/Chunk回复只描述当前provider incarnation内的易失进度，不是持久receipt。同一incarnation内仅回复
+丢失时，调用方必须保留并重放exact operation id；不得因结果未知换号。required raw-store root或driver真正
+死亡会使M1 BootGeneration失败，不支持原代热重启。下一BootGeneration完成mount并清除旧易失stream以后，
+上层只能先从selected object/ref/journal事实判定旧语义效果，再用新session的合法候选重新Begin或跳过已经
+durable的步骤；不能把“进程重启了”伪装成旧operation已经terminal。
 
 ### 5.3 Reference CAS
 

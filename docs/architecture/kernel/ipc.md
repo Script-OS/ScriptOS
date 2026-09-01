@@ -288,6 +288,16 @@ fault，并把它们重定向到清 SUM/marker 的失败尾段。错误 PC/cause
 receipt，因为它从未改变长期 authority state；需要跨 gate、跨进程或异步保存的内存必须使用正式
 Buffer/MemoryObject transfer/pin 协议。
 
+formal production 的 HandleTable publication 物理上位于独立的 `FormalPublicationState`，而 lifecycle
+authority 只经 publication trait 投影它。`CurrentUserRangePermit` 存活时不得再次调用
+`lifecycle.live_handles[_mut]` 绕过其整 authority 借用；Receive/TakeResult 若需在 body copy 与revision publish
+之间修改当前 HandleTable，只能在同一个唯一 runtime gate 内使用已经重验 current Process/Thread/SATP 的
+`FormalPublicationState::exact_current_handles_mut` 投影。这个投影只改变 capability table，不授权任何
+AddressSpace/lifecycle mutation。没有uaccess permit的Start/Reply也不得同时保留publication的current-table
+引用再经lifecycle取表：必须先用只读current table解析exact Endpoint/Reply与peer identity，释放该借用，然后
+一次取得`SameProcess`单表或不同slot的`live_tables_mut`双表；同slot异generation必须作为stale拒绝，禁止连续
+两次`live_handles`或把同一表伪装成两个`&mut`。
+
 result attachment 是反向绑定同一 exact Invocation 的独立三段事务，不是
 request BorrowScope 的延长：
 
@@ -310,6 +320,40 @@ request BorrowScope 的延长：
    terminal 后、TakeResult 前被撤销或过期，terminal status/inline fact 不得改写；
    TakeResult 返回独立 delivery status，释放全部 reservation 并一次性消费取回权，
    不允许永久失效的结果反复占用 table slots。
+
+`TakeResult` 的 result-envelope copyout 也是一次发布事务，不能把“没有 result attachment”误解成
+可以先消费结果、再尝试写用户内存。production dispatcher 必须先取得 move-only
+`PreparedTakeResult`：它绑定 exact Invocation capability/revocation、object-level 尚未消费的 terminal
+result、caller HandleTable snapshot、canonical encoded bytes 与 `attachment_count == 0` 的当前切片边界；
+随后用 current AddressSpace 的 `CurrentUserRangePermit` 把 revision 清零并写入 body。只有 body copy
+已经成功，IPC authority 才能不可失败地提交 `result_taken`，再由同一个 permit 发布 canonical revision
+和 trap reply。用户地址、PTE、table 或 Invocation fact 在 prepare 后漂移属于同一 runtime gate 的内核
+不变量破坏；prepare/copy body 之前的普通失败必须保持 result 可再次领取。现有直接返回
+`TakeResultCommit` 的 convenience path 只能供无需用户 copyout 的机制测试/内核调用，active formal
+dispatcher 不得复用它制造“copyout 失败但结果已消费”的半提交。
+
+带 result attachment 的正式路径不得退回“先 delivery/consume、再 copyout”的 convenience API。
+B3b2b 在同一个 `PreparedTakeResult` 事务上增加 result reservation 的只读预览：prepare 先重验
+exact Invocation capability/revocation、terminal result、caller table snapshot 和全部 result reservation，
+再以将来实际发布的 raw handle 编码 revision 0 envelope；此时 handle 仍不可见、`result_taken` 仍未推进。
+current AddressSpace permit 完成 revision 0 与 body copy 后，commit 在同一 gate 内再次预检并按 canonical
+attachment 顺序发布这些 exact raw handle，随后才消费 one-shot result，最后发布 final revision。commit 前的
+copyout、table、grant 或 result 漂移必须保持 result 可再次领取；attachment 已发布后的 final revision fault
+只能 fail-stop，不能回滚、重新签发 handle 或把结果伪装成未领取。零附件与带附件共用这一枚 prepared token，
+不得增加第二套 result-delivery journal、HandleType 或长期 authority。
+
+若第一次 delivery preflight 已确定某个 published child grant 过期、撤销或永久不可交付，prepare 仍是零effect，
+但必须固定一份 `delivery_status != Success`、delivered count为0、全部handle为INVALID的结果信封。用户copyout
+失败仍可abort并保留结果；信封body成功写入后，commit才释放整组result reservations并消费one-shot result。
+这不会改写已经发布的transport/provider status，也不会让永久失败的reservation靠重复TakeResult无限占槽。
+它与“成功preview以后发生table/grant漂移”不同：后者必须在首个delivery effect前abort原token，由下一次
+TakeResult重新分类并生成对应信封。
+
+紧随成功 `TakeResult` 的 `Invocation.Close` 可以保持无 copyout 的短事务，但仍必须先绑定 exact raw
+slot/generation、Invocation object、table snapshot 与“无未领取 attachment-bearing result”事实。preflight
+后的 commit 只允许摘除 handle、释放不可失败的 object reference；若最后观察者仍持有未领取结果，当前
+zero-attachment formal 切片必须在 effect 前拒绝，而不是在泛化 meta Close 中顺带 abandon。完整的
+attachment-bearing abandon 继续由 result-custody/D90 边界实现。
 
 “无人领取”是正式终态，不是泄漏例外。若 caller 在 Reply 之前已关闭所有
 InvocationHandle，成功 Reply 仍会提交 Move，然后立即释放无观察者的 result
@@ -508,10 +552,63 @@ queue ref；Reply 成功、AlreadyCompleted consumption 或最后 ReplyHandle Cl
 release Reply ref。这让每一条结构边都对应一个可审计引用，而不是靠对象“应该还活着”。
 
 Receive 不把已经 Cancel/timeout/provider-terminal 的旧 queue entry 交给 provider。
-它在 bounded FIFO 中清扫 terminal prefix、发布新的 readiness sequence并释放 exact
-queue ref，再尝试第一个 Pending entry。若清扫后才发现 provider handle table 或 reply
-pool 无容量，返回的是 `Failed { status, wakes }`，而不是会丢弃已经生成 WakeBatch 的
-普通无副作用错误。未发生清扫的同类失败仍保持 queue/object/table 逐字不变。
+它在 bounded FIFO 中清扫 terminal prefix、释放 exact queue ref，再尝试第一个
+Pending entry。整个“连续 terminal prefix + 至多一个 Pending head”是一次不可分割的
+Receive 事务，不是若干个可被 provider 观察的 pop：各个由本次调用新赢得 terminal 的
+Invocation source 按 FIFO 顺序各发布一次，已经 terminal 的 entry 不重复发布；Endpoint
+source 只在最终 FIFO 状态上发布一次，readiness 为最终的 empty/nonempty level，sequence
+也只推进一次。这样同一 future-readiness batch 不含重复 source，sequence 表示一次可观察
+的 Endpoint 状态转换，而不是内核为清理不可交付 entry 执行了多少步。当前逐 entry
+dequeue 都推进 Endpoint sequence 的机制实现必须按这一契约替换，不保留兼容语义。
+
+Receive prepare 必须在任何清扫、terminal、Reply reservation、attachment delivery 或
+copyout publication 前完成整个有界事务的可失败检查；commit 按“新 terminal 的
+Invocation source（FIFO 顺序）→最终 Endpoint source”的 canonical event 顺序提交，并
+断言实际 WakeBatch 与预演全等。若清扫后才发现 provider handle table、reply pool 或
+copyout 无容量，整次调用仍为零修改普通错误，不再允许用 `Failed { status, wakes }`
+表示半次 Receive 已经发生。现有该返回形态只属于待删除的旧机制缝，不能进入 active
+formal dispatcher。
+
+事务工作集还受 kernel stack profile 约束。当前 C3 签名机器策略的 MM、block、raw
+Endpoint queue 都是 4 units，rng 是 2 units；B3 formal Receive 因而只接受 generation
+admission 已证明 `resource_units <= 4` 的 Endpoint，并以“最多四个 prefix action + 一个
+最终 Endpoint publication”构造短生命 token。验收对象是同一调用路径同时存活的完整集合，
+不是逐个证明单 token 小于 stack。release artifact已经证明，仅把formal Thread stack提高到32KiB并不
+闭合该路径：`PreparedBoundedReceive<4,5,32>`在prepare临时、wrapper return slot、revalidate重建token与
+commit result之间发生按值重叠，使production preflight达到54,144 bytes、完整MM Receive路径达到58,256
+bytes。单token或源码`size_of`门不能代签真实调用栈。
+
+因此formal MM Receive使用独立的kernel-private `FormalMmReceiveScratch`，由同一
+`FormalRuntimeStorage`持有，但不复用ordinary terminal scratch。它只有
+`Empty -> Preparing -> Prepared -> Committing -> Empty`：IPC preflight必须以`*_into`直接写入scratch中
+唯一`PreparedFormalActiveMmReceive`，future-wake proof与机械commit staging也原位保存；revalidate逐字段
+复查原token的Endpoint/FIFO/Invocation/reply/attachment/readiness snapshot，禁止再次prepare一份完整token。
+任何precommit `KernelStatus`先调用同一IPC authority的in-place abort、清回`Empty`，再向当前MM返回结构化
+错误；`Committing`以后只允许不可失败IPC/future-wake提交，完成并清槽以后才写trap reply。受控uaccess
+permit仍保留在当前窄调用栈并维持真实lifetime，不能被转成scratch中的伪`'static` authority。
+
+这个operation scratch只是single-vHart、单次trap内的aggregate驻址，不是第二份IPC authority、长期journal、
+恢复phase或用户可见资源；普通trap在非`Empty`时fail-stop，`sscratch=1`的exact uaccess fixup仍按专用分支
+返回当前copy。terminal scratch一旦arm只允许切栈后fail-stop commit，而MM Receive必须在首写前恢复并回复，
+所以二者不能做成共享union。formal M1 的32KiB per-Thread stack仍须留下至少8KiB给trap/uaccess/call chain；
+最终ELF必须分别核算scratch驻址后的source-stack call depth和scratch BSS尺寸。全局arena的64-unit容量不构成
+分配65-event token的许可；未来机器若需要更大queue，必须先给出重新核算过的stack/scratch profile并绑定
+generation admission，不能运行时截断prefix或把部分清扫暴露为成功/`WouldBlock`。
+
+`WakeBatch`不是IPC提交后的尽力通知。formal scheduler接入ordinary SYSTEM root时，凡是可能令
+WaitCore终结Waiting项的IPC动作，都必须在首个不可逆effect以前取得短生命、不可伪造的future-readiness
+计划：该计划绑定source的旧/新sequence与readiness、exact WaitId/generation、owner Thread、匹配spec和
+未来`WaitResult`，并按实际提交顺序联合模拟多个source。scheduler先用计划对整批
+`Waiting(Some(WaitId))`、Process/Thread generation、AddressSpace/satp与saved frame做只读预检；IPC随后
+提交并断言实际`WakeBatch`与计划全等，最后才不可失败地消费结果、写frame并发布Ready。命中的
+`Registering`项不进入batch；当前single-vHart formal切片在preview阶段拒绝这种交叠，不能把它隐式
+terminalize后再靠caller碰巧观察Immediate修补。`CapInvokeCommit.wakes`仍是必须消费的机制输出，但不再
+授权外层于提交后才开始可能失败的publication检查。
+
+上述规则覆盖的不只是Reply：`InvokeStart/Send`入队会发布Endpoint readiness，Receive清扫terminal前缀或
+领取Send可能终结caller，Reply、Cancel、expire与provider-terminal也可能产生wakes。它们必须共用同一
+future-readiness/whole-batch publication边界，不能各自增加provider专用ready queue、boot-only poll或
+“先成功、后补唤醒”的例外。
 
 Reply 的 one-shot 属于 Reply object，不仅属于某一个 raw slot。same-process
 Duplicate 可以产生多个收窄 handle，但第一个 exact authorized Reply 赢得 object
@@ -529,6 +626,26 @@ retry重新枚举。随后D90以有界短事务逐份完成该provider的Pending
 并推进Dead。in-flight Reply object保留其own ref，稍后由D90 HandleTable teardown关闭；即使Reply数值
 泄漏也不能越过endpoint epoch或provider ExecutionContext校验完成调用。
 
+这次全量推进使用checked epoch，不允许`saturating_add`：任一open Endpoint的epoch已经是`u64::MAX`时，
+整批在首个Endpoint或WaitSource mutation前以`ResourceExhausted`失败，交给generation recovery，不能让
+死亡后的Endpoint继续复用同一epoch。exact provider集合全部已经是`Closing|Dead`时，begin是零事件的幂等
+观察，不再推进epoch、reference或source generation；同一集合同时出现open与`Closing|Dead`则说明此前发生了
+不被允许的半提交，必须`WrongState` fail closed，禁止从中间位置继续补齐。
+
+prepared provider-closing observation必须保留`NoEndpoints | Fresh | AlreadyClosing`三态以及exact provider；
+不能只用`newly_closing_count == 0`同时表示“从未有provider surface”和“全部已经terminal”。普通IPC的
+exact-idempotent begin可以把`NoEndpoints`与`AlreadyClosing`都返回零新增事件，但D90外层必须用三态与
+lifecycle token绑定的sticky `requires_ipc_reclaim`相互对账：Fresh只接受`false + NoEndpoints`或
+`true + Fresh`。exact replay还必须读取ExitRecord已经绑定的IPC closure状态：closure缺席时只接受
+`false + NoEndpoints`或`true + AlreadyClosing`；closure已提交时要求`requires=true`，并接受
+`AlreadyClosing|NoEndpoints`，因为final reclaim可以销毁最后一个Dead Endpoint槽。该三态只是move-only
+prepared token内的观测，不新增长期arena或第二个IPC状态机。
+
+`AlreadyClosing`还必须逐Endpoint证明其保留的receive `WaitSourceId`已经完成exact destroy。Endpoint先写
+`Closing/source_live=false`而WaitCore仍保留Live source，是first-half与wait提交之间的撕裂，不得被幂等重试
+吸收。唯一可接受观察是well-formed旧ID在WaitCore中返回`StaleHandle`；Live、InvalidHandle或其它结果均
+fail closed。source slot复用到下一generation不会破坏该证明，但replay不得读取或修改replacement source。
+
 Endpoint open->Closing 的枚举是全局 preflight，不是边改边找。特别是，不能先关闭一个 Endpoint、
 再因另一个坏 WaitSource 返回错误。跨阶段以后允许的只是单调 Closing 和一份份完整 terminal；每一份
 Invocation 的 terminal/request-scope/bulk mapping prepare仍必须在该份首个effect前完成，最终
@@ -539,11 +656,20 @@ raw reclaim入口不能表达 IPC 完成。D130同时删除旧`record_reclaim_re
 HandleTable/AddressSpace枚举：HandleTable在actual close旁形成事实，AddressSpace只接受kernel-local
 typed composite产生的receipt；这不改变`IpcReclaimReceipt`必须由IPC authority私有构造并单独消费的边界。
 
+ordinary SYSTEM root从当前VU进入D90时，首次退出事务只负责上述全量`Closing`边，不能把后续有界reclaim
+折叠成“退出trap内清完全部Invocation”。它把Process wait freeze、generation未启动StartPermit的Terminal
+publication和全部Endpoint source destroy收进同一个future wait-event batch：退出Process自己的waiter先由
+freeze排除，外部事件再按root index、Endpoint ObjectRef的canonical顺序模拟。scheduler必须在D90或Endpoint
+出现首个effect前预检整批未来结果及successor/idle切换；commit后逐项产生的WakeBatch与preview不全等即为
+内核不变量破坏。后续每份Pending Invocation仍在独立、可重试的短事务中使用同一batch规则，final receipt
+以前每次progress的wake都必须即时交付，不能延迟合并。
+
 `requires_ipc` 不是“初始表里出现过 Endpoint handle”的近似值。client handle 不承担 provider
-清退责任；Boot StartCommit 必须从同一组合门内已经认证且即将提交的 `EndpointProvider` publication
-集合导出该事实，在 Process Live 后、首 Thread Ready 前把它写入 lifecycle。后续动态 provider
-publication 仍须在发布事务中调用 `require_ipc_reclaim`，先 freeze 的竞态必须失败关闭。这样 D90
-只在进程实际拥有过 provider surface 时要求消费 opaque receipt，同时不会漏掉 boot 初始 provider。
+清退责任；Boot StartCommit 必须从同一组合门内已经认证且即将由该Process持有的`EndpointProvider`集合导出
+该事实，在 Process Live 后、首 Thread Ready 前把它写入 lifecycle。Live Process动态创建provider Endpoint
+时，创建与`require_ipc_reclaim`必须处于同一lifecycle/IPC gate；不得等到publish才补写，否则退出可能观察到
+`false + Fresh`。先 freeze 的竞态必须失败关闭。这样 D90只在进程实际拥有过provider-side IPC资源时要求
+消费opaque receipt，同时不会漏掉boot初始provider或尚未publish但已经归Live Process所有的Endpoint。
 
 SYSTEM MM 在首次 Ready 前报告一次初始化失败时仍是 Live provider；该报告只更新
 `MMInitializationPending` 诊断，不调用 `IpcAuthority::provider_died`，也不关闭 Endpoint、request、
@@ -1097,20 +1223,54 @@ closed；journal发布后则只能按其值完成唯一terminal。
 terminal disposition只决定custody如何关闭，不改变业务effect的幂等性，也不赋予provider额外MemoryObject
 权限。payload、descriptor、runtime wrapper和provider reply都不能临场选择。
 
+`RevokeOwner`不是把Buffer上的`terminal_revoked`置位后就算完成。它必须由同一bulk terminal
+transaction产出三层互相绑定的事实，并按下述顺序线性化：
+
+1. 先撤销全部provider PTE并完成所需的all-hart shootdown；`WriteTransferred`下owner PTE从
+   publication起已经不可见，revoke不得重建它。M1不允许`ReadBorrowed`进入
+   `RestoreOnProviderReplyElseRevoke`，因此不存在“撤销一个仍可由owner读取的窗口”这一含混状态；
+2. 每个resident page从published custody推进为typed `BulkRevoked` custody。该事实至少绑定
+   Buffer/Invocation/operation sequence、layout reservation、canonical page index与整组
+   resident-set digest；provider attachment被删除，owner attachment不恢复。页仍属于原backing
+   operation，在exact HiveBase整页scrub receipt被消费前，不得被fault重新安装、普通page-in采用、
+   DMA pin、D130普通detach或跨security scope复用；
+3. runtime layout slot从`BulkPublished`推进为可恢复的`BulkRevoked` journal，保存原mapping、按
+   canonical page order排列的exact ResidentPageId集合、下一scrub位置、已完成计数和单调cleanup
+   digest。它不是另一个placement authority；SYSTEM MM仍拥有原reservation，只是kernel以这份
+   projection阻止AddressSpace/layout generation提前复用；
+4. outer IPC preterminal随后才撤下provider BorrowScope、关闭result staging；Buffer ledger最后进入
+   `CallerOwned + terminal_revoked`并推进operation high-water。旧handle从此只能close，不能retain、
+   transfer、重新进入custody或解析旧window。即使Buffer对象因最后一枚handle关闭而推进generation，
+   runtime/resident中的旧generation事实仍独立保留到cleanup闭合，不能依赖对象槽继续存活；
+5. SYSTEM MM按journal给出的唯一下一页请求HiveBase scrub。每枚move-only receipt同时匹配page
+   generation与原backing operation；错误、乱序、重复或跨journal receipt均零effect返回。resident
+   recycle与journal cursor/digest推进在同一kernel mutation gate提交，崩溃后从同一下一页精确重试；
+6. 最后一页recycle后，slot只能进入`Released(Bulk)`，不能直接`Vacant`。SYSTEM MM以exact
+   reservation/owner/provider/Buffer identity确认已观察release后，kernel才推进layout generation或在
+   generation耗尽时永久`Retired`。`BulkRevoked`与未确认的`Released(Bulk)`都阻塞两侧AddressSpace
+   D90、同slot新reservation及任何旧VA fault reinstall。
+
+这条revoke journal在D125 schema硬切以前可以先作为不可达机制和host测试存在，但production
+terminal selector不得提前构造`RevokeOwner`。反过来，D125一旦允许
+`RestoreOnProviderReplyElseRevoke`进入PolicySet，Reply/cancel/deadline/provider-death/D90所有可达路径
+必须在同一切片改为读取sealed disposition与typed terminal cause；不允许以旧return fallback、运行时
+开关或“先quarantine以后再补scrub”的方式过渡。
+
 多页提交不是逐页完成上述完整循环。publication 必须先 prepare 全部 owner mutation、provider leaf path
 和 resident custody；commit 固定为“全部 owner 限权/撤销并 shootdown -> 全部 resident attachment 转移 ->
-全部 provider PTE 发布并 shootdown”。return 固定为“全部 provider PTE 撤销 -> 全部 resident attachment
-归还 -> 全部 owner PTE/权限恢复”。因此不会出现第一页已交给 provider、最后一页仍可被 owner 写入的
-跨页中间态。provider MappingRecord 的 `write` 是 SYSTEM MM 为该 generation 封入的 exact access shape：
+全部 provider PTE 发布并 shootdown”。terminal 固定为“全部 provider PTE 撤销 -> 全部 resident attachment
+按 sealed action 推进 -> `RestoreOwner` 才恢复全部 owner PTE/权限，`RevokeOwner` 则保持 owner 不可见并
+发布清理 journal”。因此不会出现第一页已交给 provider、最后一页仍可被 owner 写入的跨页中间态。
+provider MappingRecord 的 `write` 是 SYSTEM MM 为该 generation 封入的 exact access shape：
 ReadBorrowed 必须是 RO，WriteTransferred 则要求 provider 与 owner 原 mapping 都允许写。
 
 这里还有一条独立于 TLB shootdown 的执行可见性约束：多页 owner/provider PTE 不能在任一侧仍可
 执行时顺序提交。outer gate 在首个 PTE effect 前必须取得
 [`address-space-and-memory.md` §2.10.3](address-space-and-memory.md) 定义的双 AddressSpace
 mutation lease。M1 publication 要求 owner 只在 current trap hart active、provider 完全 inactive。
-正常 Reply 的 return 要求 provider 是 current trap hart、owner inactive；caller cancel 则允许 owner 是
+正常 Reply 的 terminal 要求 provider 是 current trap hart、owner inactive；caller cancel 则允许 owner 是
 current trap hart、provider inactive；deadline、provider death、D90 等 kernel terminal cleanup 只有在两侧
-都 inactive 时才能使用 quiescent 入口。三种 return 投影都必须由 scheduler/lifecycle 当前事实派生，不能
+都 inactive 时才能使用 quiescent 入口。三种 terminal 投影都必须由 scheduler/lifecycle 当前事实派生，不能
 来自 descriptor 或调用 payload；当前执行者属于第三个 AddressSpace、或任一 peer 仍在其它 hart active，
 都必须在首个 PTE effect 前返回 `WouldBlock` 并等待同一 scheduler rendezvous。lease
 存续期间禁止两侧调度切入/切出、fault/mapping、device projection 和 D90。只有 provider 全窗口、
@@ -1120,17 +1280,19 @@ lease。这样 provider 即使最终得到多页窗口，也不存在“先观�
 
 一份 Buffer generation 只封一个 exact provider binding 和一个 exact access shape；授权同一 MemoryObject window 给第二个 provider
 必须由 SYSTEM MM 另铸一个受限 Buffer view，不能在 invoke 时从 provider 列表选择。kernel-local journal
-实际细分为 `CallerOwned -> Prepared -> Published -> Returning -> Restored -> CallerOwned`：`Prepared`
-开始持有不可见内部 reference；`Restored` 已完成 provider unmap/shootdown 和 owner mapping 恢复，但必须等
-outer capability transaction 撤下 provider BorrowScope 并解除 owner 冻结后才能释放该reference。revocation、deadline、
+实际细分为 `CallerOwned -> Prepared -> Published -> Terminating(action) -> TerminalClosed(action) -> CallerOwned`：
+`Prepared`开始持有不可见内部 reference；`TerminalClosed(RestoreOwner)` 已完成 provider
+unmap/shootdown 和 owner mapping 恢复，`TerminalClosed(RevokeOwner)`则已完成provider closure与resident
+revoked publication且没有恢复owner。两者都必须等outer capability transaction撤下provider BorrowScope后
+才能释放该reference；Revoke分支同时把Buffer标为terminal revoked。revocation、deadline、
 route 和 mapping identity 等所有普通失败必须发生在 PTE mutation 前；同一 mutation gate 内产生的
 mapping closure receipt 之后，ledger 翻转不得再返回可恢复错误。receipt 只能由 lifecycle/VM 逐页提交
 并完成 exact-hart shootdown 后形成，不能从 wire、Buffer bytes 或任意 nonzero digest 合成。receipt 与
 runtime `BulkPublished` fact 共同绑定 ordered ResidentPageId set、两侧 GVA、实际页数、Buffer/Invocation/
-operation sequence、mode 与 mapping generations；return 必须重算同一 domain 并 constant-time 比较，
-换页或重排一律在首个 return PTE effect 前拒绝。
+operation sequence、mode、terminal action 与 mapping generations；terminal prepare 必须重算同一domain
+并constant-time比较，换页或重排一律在首个terminal PTE effect前拒绝。
 普通 `Buffer.Revoke` 也不能只推进 grant epoch 后宣称 bulk access 已关闭：当 ledger 已到
-`Published/Returning/Restored` 时，该窄入口必须返回 `WrongState`，由 invocation terminal、provider
+`Published/Terminating/TerminalClosed` 时，该窄入口必须返回 `WrongState`，由 invocation terminal、provider
 death、deadline 或 D90 进入同一 mapping cleanup/quarantine composite；只有 `CallerOwned/Prepared`
 尚无 provider PTE effect，才允许单独推进 epoch，且 Prepared publication 会因 stamp 漂移在改 PTE 前失败。
 
@@ -1148,17 +1310,21 @@ DmaWindow、另一provider、另一AddressSpace以及所有非Published custody 
 仍要按transfer id回到live adapter关联，确认Invocation/custody尚未进入terminal closure。terminal事务先
 撤provider PTE并shootdown，随后撤BorrowScope；因此旧GVA即使被缓存也只会fault，不能成为绕过handle
 revocation的旁路。为了保持这个失效模型，`DescribeLocalWindow`只允许有限deadline的Blocking零参数调用，
-不能扩张成“查询任意Buffer mapping”或在Returning阶段继续成功。
+不能扩张成“查询任意Buffer mapping”或在Terminating阶段继续成功。
 
-Reply、cancel、deadline、provider death 和 D90 共享完全相同的
-provider-all -> resident-all -> owner-all mapping return；差异仅在上述受信 execution projection，不能
-为“后台清理”保留一条不检查 active/resident hart 的即时 unmap 旁路。
+Reply、cancel、deadline、provider death 和 D90 共享同一条 action-bound terminal engine：先完成
+provider-all unmap 与 shootdown，再把全部 resident page 推进到本次 sealed action 对应的终态。
+`RestoreOwner` 随后执行 owner-all restore；`RevokeOwner` 则保持 owner 不可见，并把 exact page set 与
+layout projection 留在 `BulkRevoked` 清理 journal 中。受信 execution projection 只证明哪一侧可以安全
+改页表，不能替代 terminal action，也不能为“后台清理”保留一条不检查 active/resident hart 的即时
+unmap 旁路。
 
-Invocation terminal 本身也必须参与这份联合事务，不能在 mapping return 之前先写入 `Terminal`，再把
+Invocation terminal 本身也必须参与这份联合事务，不能在 mapping terminal closure 之前先写入 `Terminal`，再把
 PTE cleanup 当作事后工作。唯一 Invocation authority 先铸造 move-only
-`PreparedInvocationTerminal`：它固定 exact Invocation generation/CallId、最终 transport result、terminal
-时刻，并只读证明 audit、charge、parent、WaitSource readiness 与零引用销毁容量全部可提交；prepare 后
-Invocation 仍为 `Pending`，waiter 不可观察。outer gate 随后完成 bulk return、request BorrowScope 撤销及
+`PreparedInvocationTerminal`：它固定 exact Invocation generation/CallId、最终 transport result、
+terminal cause 与 terminal 时刻，并只读证明 audit、charge、parent、WaitSource readiness 与零引用销毁容量全部可提交；prepare 后
+Invocation 仍为 `Pending`，waiter 不可观察。outer gate 随后按 custody journal 中已密封的
+`BulkTerminalDisposition + terminal cause` 完成 bulk terminal、request BorrowScope 撤销及
 result attachment 的 publish/abort，最后才不可失败地消费该 token，原子写 terminal audit、归还 charge、
 发布 readiness 并解除 continuation。Reply/cancel/deadline/provider death 只能用各自受信入口生成结果，不能
 让调用者直接构造通用 terminal token；SMP 必须由同一 IPC/lifecycle runtime lock 保证 prepare 到 commit
@@ -1166,12 +1332,19 @@ result attachment 的 publish/abort，最后才不可失败地消费该 token，
 
 Reply 的正式 bulk 路径进一步拆成同一 runtime gate 内的三个机械阶段：首先认证 ReplyHandle、一次复制并
 预留 result attachments、铸造 terminal token，同时只读固定 request reservation/BorrowScope cleanup；
-其次在 provider-current execution projection 下提交 provider-all unmap、resident-all return、owner-all
-restore，把 custody 推进到 `Restored`；随后发布或撤销 result staging、撤下 request BorrowScope，把
+其次在 provider-current execution projection 下提交 provider-all unmap，并按 sealed disposition 与
+terminal cause 完成 resident/owner terminal：及时 Reply（包括 provider 明确返回的业务失败）选择
+`RestoreOwner`；若 Reply prepare 发现 deadline 条件已经成立，则 cause 必须是 `Deadline`，
+`RestoreOnProviderReplyElseRevoke` 必须选择 `RevokeOwner`，不能因为入口来自 ReplyHandle 就恢复 owner。
+完成后 custody 推进到对应的 `TerminalClosed(action)`；随后发布或撤销 result staging、撤下 request BorrowScope，把
 custody 关回 `CallerOwned` 并释放双 AddressSpace mutation lease；最后才消费 terminal token与一次性
-ReplyHandle。任何 mapping 前失败都会撤销不可见 result staging并保持 Invocation Pending；已经进入
-`Returning` 的 custody 由同一 exact Invocation 重试，不能退回另一个 Published generation。若 terminal
-prepare 发现另一竞争者已先获胜，只有在 ObjectAuthority 已不再找到该 Invocation 的 published/returning
+ReplyHandle。`PreparedInvocationTerminal`、`Terminating(action)`、VM/resident plan 与 result staging 在
+首个 mapping effect 以前属于同一组可撤销短事务：任一 fallible preflight 失败都必须逆序撤销全部短 reservation，
+把 custody 精确恢复到原 `Published`，并保持 Invocation `Pending`。这个失败不得固定 terminal cause 或 action；
+例如及时 Reply 的 restore preflight 失败后，稍后的 retry 若 deadline 已成立，必须能由新的 `Deadline` token
+选择 `RevokeOwner`。从 mapping commit 的第一个 effect 开始，后续只允许不可失败机械提交；此时
+`Terminating(action)` 才成为 crash/fail-stop 恢复依据，不能退回 `Published` 或改选 action。
+若 terminal prepare 发现另一竞争者已先获胜，只有在 ObjectAuthority 已不再找到该 Invocation 的published/terminating
 bulk generation 时才允许消费迟到的 ReplyHandle。
 
 普通 `IpcAuthority::reply/cancel/expire_provider_due/provider_died` 与 Receive 内部的 deadline/delivery-failure
@@ -1180,12 +1353,12 @@ bulk generation 时才允许消费迟到的 ReplyHandle。
 `UnsupportedOperation`（观察到已 terminal 但 custody 尚未关闭时返回 `WrongState`）。它们不能先终结再把
 cleanup 交给后台。当前已闭合 host-testable provider-current Reply mechanism composite，但尚未接入
 production trap dispatcher。owner-current Cancel 的host-testable mechanism也已复用同一三段事务：caller
-Invocation cancel right只读铸造terminal token，owner-current execution完成mapping return，随后撤
+Invocation cancel right只读铸造terminal token，owner-current execution完成action-bound mapping terminal，随后撤
 provider BorrowScope、关闭custody，最后发布Cancelled readiness；普通Cancel的bulk fail-closed门仍保留给
 尚未接线的production dispatcher。exact due Invocation的host-testable deadline mechanism也在同一
 lifecycle/VM独占借用中私有构造并立即消费`Quiescent`投影；双方VM active set必须为零，双mutation slot随即
 阻止新activation，mapping/capability/custody闭合后才发布DeadlineExceeded。production timer driver仍未接线；
-provider-death/D90现已接入同一return primitive，但production D90 coordinator仍未接线，generic bulk门不得因此解除。
+provider-death/D90现已接入同一terminal primitive，但production D90 coordinator仍未接线，generic bulk门不得因此解除。
 
 provider death 不能被实现为“枚举全部 Invocation，然后假定一次调用同时拿住所有 mapping lease”。同一个
 provider 可以拥有多份 bulk Invocation，而这些 Invocation 会竞争同一 provider AddressSpace mutation slot；
@@ -1204,11 +1377,11 @@ provider 可以拥有多份 bulk Invocation，而这些 Invocation 会竞争同�
    `PreparedInvocationTerminal` 并固定 request-scope cleanup；若存在 bulk，则只在 owner/provider 两侧
    VM active set 都为零时取得 quiescent 双 AddressSpace lease。这里允许 exact provider 或 owner
    AddressSpace 已为 `Frozen`，但 `Current` 投影仍只接受 `Live`；随后仍按 provider-all unmap ->
-   resident-all return -> owner-all restore -> BorrowScope removal -> custody CallerOwned -> terminal
-   readiness 的唯一顺序提交。条件不满足返回 `WouldBlock`，Endpoint 保持 Closing、Invocation 保持
+   resident-all terminal -> action-specific owner restore或revoke journal -> BorrowScope removal ->
+   custody CallerOwned -> terminal readiness 的唯一顺序提交。条件不满足返回 `WouldBlock`，Endpoint 保持 Closing、Invocation 保持
    Pending，协调者等待 scheduler rendezvous 后重试；
 4. 只有 provider 已无 Pending Invocation、ObjectAuthority 对其全部 Invocation 均找不到
-   `Published|Returning|Restored` bulk journal、provider HandleTable 中没有残留 request reservation/
+   `Published|Terminating|TerminalClosed` bulk journal、provider HandleTable 中没有残留 request reservation/
    BorrowScope，且所有 Endpoint 都已 Closing 时，最终短事务才把 retained FIFO references 逐项 release、
    推进 `Closing -> Dead`、释放 death-journal reference并铸造 `IpcReclaimReceipt`；lifecycle 在同一调用
    中把 receipt 记入 exact Process/ExitOperation。任一条件不成立都在最终 drain 的首个 effect 前拒绝，
@@ -1236,6 +1409,41 @@ Buffer attachment，也必须在任何 handle/PTE effect 前返回 `UnsupportedO
 这一 fail-closed 约束同时覆盖直接 Invoke/Send 与 Reply result attachment：`ObjectAccess` 默认拒绝所有
 Buffer，只有真实 Buffer authority 能明确把 immutable control 或受 Device/DMA authority 约束的 DmaWindow
 分类为 generic-transferable；MM-backed bulk 必须精确 abort/拒绝，不能借反向 result Move 绕过 custody。
+
+SYSTEM MM operation 4 的成功 result 是这条默认拒绝规则的窄例外，不是 generic Buffer transfer 的放宽。
+outer runtime 只可铸造一枚短生命、不可序列化的 scoped `ObjectAccess` 投影；它只对白名单中的 exact
+MM-backed Buffer object 通过 `preflight_generic_ipc_transfer`，其余 Buffer 仍返回
+`UnsupportedOperation`，retain/release/revocation/长度与实际 transfer 仍委托唯一 `ObjectAuthority`。
+该投影必须同时绑定且严格区分三组身份：
+
+1. **控制面**：current SYSTEM MM Process、它服务的 SystemMemory Endpoint、active generation 与
+   本次 Reply/Invocation；Reply provider 是 SYSTEM MM；
+2. **owner 面**：调用 operation 4 的 raw-store 或 Entropy Process、它的 request id/profile key、owner
+   AddressSpace/mapping 与 MM table 中唯一的 source handle；
+3. **下游数据面**：`BulkBufferBinding` 中的 Endpoint/publication/epoch/provider 和 provider mapping；这里的
+   provider 是 block 或 rng，不是 SYSTEM MM，不能拿控制面 Reply provider 覆盖或代签。
+
+success reply 只能携带 exact one `DelegateExact` result attachment；wire 中 requested rights/deadline/
+operation budget/delegation depth 必须全零，实际 child grant 只从 MM 已封存的 source grant 与
+`MemoryControlBulkProfileBinding` 派生。source 必须是 MM table 内该 Buffer 的唯一 occupied handle，object
+必须等于 `(generation, owner, request_id)` 解析出的 exact bulk Buffer，custody 必须为 `CallerOwned` 且尚未
+绑定其它 Invocation；source rights、absolute deadline、operation budget 和 depth=1 必须与 mode/profile/
+binding 全等，child 仅作 depth `1 -> 0`，不重新签名或接受 wire 收窄。非Success provider reply 必须是
+零inline、零attachment。任何 identity、route、profile、grant、custody 或 duplicate-source 漂移都在 result
+reservation/terminal effect 前拒绝；Reply 已输给 deadline/cancel/其它 terminal 时，provider source handle
+仍保持可用。这里选 `DelegateExact` 而不是 `Move`，正是为了让 MM 持有的唯一 provisioning source 不因
+caller 无 observer、lost reply 或结果 abandon 而消失。
+
+nonzero result attachment 的 revalidate 只能检查第一次 `PreparedReplyAttempt` 与它已经建立的不可见
+caller reservations，不能再次调用完整 `prepare_reply_attempt`。第一次 prepare 已经 retain exact object、
+占住 caller slots 并把这些 reservation 绑定到 Invocation；第二次 prepare 会重复 staging、误报容量不足或
+创建无法与第一份 token 对账的 retain。正式 revalidate 必须 effect-free 地重验 provider/caller table 的
+post-prepare snapshot、ReplyHandle/binding、原 Invocation terminal 决策与 readiness preview、reservation
+数量/对象/grant/operation identity，以及 outer gate 保存的 exact source/binding；随后只能提交原 token。
+`HandleTableSnapshotId v2` 已以256-bit内容摘要覆盖每个slot的Capability、reservation operation、transfer
+mode、source slot/generation与published phase；双方post-prepare snapshot、Invocation identity和预期count
+已经固定整组staging，不得再把每项object/grant复制成第二份token-local真值。
+零附件路径可以继续用等价的 read-only terminal 复算，但不得因此为带附件路径保留 re-prepare 旁路。
 
 生产组合只能经 `ObjectAuthority` 的窄 custody 门分类并推进这份 journal；不得投影或借出整个
 `BufferArena`。该门对 control Buffer 与 DmaWindow 返回结构化的“非 bulk”结果，outer gate 继续按普通

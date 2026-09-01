@@ -606,11 +606,51 @@ owner，而不是某个wire子协议；MMIO、DMA和interrupt不能各自维持�
 
 physical external interrupt不直接变成VU trap或普通IPC message。HiveBase先在per-generation bounded
 claim ledger记录`PhysicalDeviceId + lease/epoch + source identity/epoch + sequence`，再只向该workspace
-当前active/resident hart集合注入VSEIP。VS external trap通过function 22读取由当前HS trap context派生的
-claim并发布唯一WaitSource；VU不能调用private extension，也不能选择source/PLIC id。function 23只消费
+当前formal generation的exact decision hart注入VSEIP。VS external trap通过function 22读取此前formal
+physical ingress已认证并保存到claim ledger的exact claim并发布唯一WaitSource；VU不能调用private
+extension，也不能选择source/PLIC id。function 23只消费
 exact claim tuple；重复同tuple返回原完成结果，不同tuple拒绝。无法验证device status、PLIC complete、
 route detach或hardware reset时进入Quarantined，相关DMA backing、interrupt source和Device slot均不得
-复用。
+复用。多hart fanout不属于M1；未来若扩展，必须增加per-hart pending/observation事实，不能复用当前
+单decision-hart、单generation-owner journal语义。
+
+D121 Frozen以后也不能在每次SEIP或function 22/23时重新解释DTB。HiveBase在inventory adoption时从同一个
+已验证拓扑中展开一个私有physical interrupt binding：parent controller compatible hash与exact MMIO
+range、decision hart、该hart唯一的S-external context ordinal、device source id、device自身的exact MMIO
+range及该device的
+`resource_digest`。当前QEMU PLIC backend只接受controller自己的`interrupts-extended`中由CPU-local
+interrupt-controller phandle反查到decision hart、且cause恰为9的唯一tuple；缺失、重复、错误hart/cause、
+controller范围不足或source/controller digest漂移都在任何route和硬件写入前拒绝。这个binding不是shared
+ABI、capability或第二个owner，也不进入VU可见handle/claim wire。
+
+`prepare_lease`仍是route物理含义的唯一冻结点：它在签发`route + route_epoch`时把上述binding复制进
+现有`InterruptLeaseState`。此后claim、complete、reply-loss replay与stop只消费route中冻结的副本，不再
+按裸source扫描后回查一份可能出现不同解释的inventory；`resource_digest`负责设备/controller/source的
+稳定身份，`decision hart + S-context ordinal`负责本次HiveBase执行域，`route_epoch + claim_sequence`
+负责事务代际。允许动态重派生会使同一个opaque route在两次重试间指向不同controller/context，因而禁止。
+这个freeze point不是hardware enable提交点；PLIC priority/context/source activation的外部可观察线性点
+必须属于`commit_lease`复合事务，并且在同一HS gate内紧接现有Prepared→Live authority提交。
+
+QEMU PLIC route activation不得拆成“先把lease标成Live，再尝试配置硬件”。`commit_lease`先以冻结binding
+产生短生命`PreparedRouteActivation`，纯读取并核对exact controller/context/source、source enable为零、
+device InterruptStatus为零、PLIC pending无该source以及priority/threshold可按M1 profile配置；任一未知或
+stale状态都保留Prepared lease并使本generation失败，不能回落到无中断driver。所有检查完成后，commit在
+source仍disabled时不可失败地写priority=1、threshold=0，最后以source enable位的RMW作为route对硬件可见的
+线性点，并立即把同一LeaseSlot推进为Live。decision-hart gate内HS nested interrupt保持关闭；enable以后
+authority提交不得再返回普通错误。相同CommitLease丢回复后只从同一Live lease返回原grant，不重配第二次。
+
+M1同一个formal generation在HiveBase中最多保留一个未完成physical claim。HS SEIP处理器在读取claim
+register前要联合预检全部live frozen routes并证明当前没有旧pending；claim返回零或不属于唯一live binding
+都fail closed。非零claim read是不可回退的物理线性点，其后只允许不可失败地关闭该source enable、暂时关闭
+HS SEIE、记录同一个claim并以bit-level RMW设置VSEIP。未完成fn23以前不再次读取PLIC claim；其它设备的
+pending留在controller，避免单一generation owner同时持有两条read/completion journal。
+
+function 23的preflight必须证明同一Delivered claim、source仍disabled、HS external ingress仍关闭，并从
+冻结device MMIO range读取VirtIO InterruptStatus为零。commit先写exact PLIC completion，再不可失败地记录
+`last_completed`、清旧VSEIP并恢复该source enable与HS SEIE。若这时另一个物理中断到达，HS可以记录下一条
+claim并重新设置VSEIP；VS正在完成旧Ack的trap gate仍保持VS interrupt关闭，所以新claim在kernel完成
+Device pending/WaitCore清理以前不可被观察。still-asserted、未知status或身份漂移不得complete/unmask，
+原claim和mask保持可重试；相同fn23丢回复从`last_completed`返回原成功，不重复写controller completion。
 
 M1每个physical lease最多一个interrupt route。`DeviceInterruptRouteId`是private gateway中的opaque
 generational identity，不是PLIC/IMSIC source number；`route_epoch`由HiveBase在lease创建时单调分配，不能
@@ -637,6 +677,36 @@ journal。function 23在backend确认设备状态无未知/仍asserted原因并�
 completion tombstone；回复丢失用同一六元组重试成功，不同tuple拒绝。新硬件claim可以在旧completion
 tombstone存在时到达，但同一kernel generation owner没有结束旧completion journal以前不得读取或完成它。
 
+VSEIP在旧claim完成以前按level持续成立。VS的active restore与resumable idle不得因为route已安装就静态
+打开SEIE，而只能从Device authority的唯一pending fact不可失败地导出：无pending才打开SEIE，有pending就
+关闭SEIE；idle的STIE另由WaitCore deadline决定。普通formal trap entry在进入Rust以前必须显式写`sie=0`，
+Ack trap从function 23返回后也继续在VS interrupt关闭的同一gate内清Device pending、消费exact readiness并
+结束completion journal，最后才安装新的动态mask。若pending存在、没有Ready target且没有有限deadline，禁止
+进入STIE-only的永久WFI；无pending且无deadline时可以只等待下一次external progress。这只是现有事实的
+machine投影，不形成新的scheduler状态或第二份pending真相。
+
+VS侧delivery不得继续沿用“Device先改WaitCore、随后再用可失败函数清transport journal”的顺序。读取
+function 22后，唯一generation owner保留既有`InterruptRead` journal，并在不新建另一种token的情况下
+对`BootGenerationId + claim + InterruptRead journal`做全等预检；Device authority再产生短生命
+`PreparedDeviceInterruptPublication`，全等绑定`Device + WaitSource + route + claim`及
+`Fresh | AlreadyPublished`模式。Fresh还必须固定修改前的`(sequence-1, level=0)`和`pending=None`，
+AlreadyPublished只接受同一claim已经对应`(sequence, InterruptPending)`，并且不得再生成wake。二者都不是
+长期对象或新authority；其中真正可消费的publication token不可复制，owner journal仍是既有恢复真值。
+
+Fresh路径随后直接复用WaitCore的`PreparedReadinessBatch`和FormalPublicationState的
+`PreparedFormalFutureWakeBatch`完成整批预演。所有可失败检查结束后，在同一个不可分mutation gate内先
+固化`claim -> Device pending`和route，再以WaitCore exact readiness batch commit作为VU可见线性点；
+其后只允许不可失败地提交future wake并清除同一个owner read journal，任何不变量漂移只能fail-stop，
+不能返回一个看似可重试的业务错误。禁止先清read journal再补pending/readiness，也禁止先公开readiness
+sequence再补claim→pending绑定。若中断已发布而
+journal清除/回复尚未完成，重试只能进入AlreadyPublished、返回同一claim且产生零个新wake。这样
+Invocation wait与Device wait仍各有自己的短生命token，interrupt delivery也没有长成第二套wait状态机。
+
+active VU收到`interrupt|9`时不产生Native reply、不推进`sepc`、不把current Thread改成Waiting，也不在
+本次trap里强制抢占；它只允许提交上述Device/WaitCore/future-wake事实，current继续保持Running，直到后续
+显式Yield或既定scheduler决策。resumable idle收到external trap时才允许在同一份future-wake preview中选择
+canonical最低Ready slot，预演AddressSpace切换，并在publication提交后恢复目标Thread。
+
 pending claim存在时，普通ack路径不能先把lease推进到Revoking，否则会关闭function 23并把controller claim
 永久卡住；lifecycle路径则必须先在同一个kernel mutation gate发布Terminal并把interrupt facet从Armed推进到
 Closing，再固化exact revoke operation，然后才允许HiveBase `Live -> Revoking`。此时function 23有意关闭，
@@ -644,10 +714,12 @@ Closing，再固化exact revoke operation，然后才允许HiveBase `Live -> Rev
 detach。kernel只有在function 24返回exact Released grant后才能销毁已经没有registration的WaitSource、把facet
 变回Unarmed并发布Device `Revoked`；任一步未知都保留Closing/Revoking和同一transport journal重试。
 
-本阶段的mechanism不等于external interrupt已经可达。实际PLIC/IMSIC claim/mask、按D121 active/resident
-hart集合注入与清除VSEIP、VS external trap循环、route detach/reset以及Device初始handle/trap route必须在
-后续BootGeneration原子切换中一起提交；在此之前function 22–24在production formal dispatcher继续
-`WrongState`，Native Device wait/ack也不开放。
+当前production formal调用图已经接通QEMU PLIC claim/mask、向exact decision hart注入与清除VSEIP、
+function 22/23、VS external trap publication、Native Device wait/ack及function 24的受信revoke尾；这些路径
+仅属于formal boot-kernel artifact，不包括迁移期`hivebase::trap::run_guest`或旧guest rotation。它们通过
+host行为测试和RV64 cross build仍不等于真实external interrupt已经端到端可达：外部签名raw slot、live DTB、
+exact block/rng transport及QEMU PLIC/virtio设备必须由B3d harness共同验证。在该证据出现以前只能称
+production call graph reachable，不能称exact-six QEMU闭环完成。
 
 `PhysicalDeviceLeaseGrant` 只是一次已认证 gateway 往返产生的事实，不因其线级字段可复制
 就自动成为 capability。内核不得提供“从任意 Buffer 解码 grant 后 mint Device”的入口；
@@ -1245,9 +1317,11 @@ admission全部由Entropy Service按[`time-and-entropy.md`](../kernel/time-and-e
 截至2026-08-28，`scriptos-rng`已经以ScriptOS Native custom target构建真实RV64 ET_DYN，专用linker和
 `rng-v1.1` producer共同验证唯一8KiB DMA `PT_LOAD`并生成plan/image/provenance；shared wire、typed runtime
 client/reply、machine handle/Endpoint/Device/DMA policy及partial-completion hostile tests均已落地。它仍只
-是不可达root artifact：完整十root profile尚未原子进入`MachineGenerationManifest`、signed bundle、raw
-image和formal trap route，当前QEMU不能宣称第四root已Ready。禁止为单独演示rng而增加旁路、占位Entropy
-root、物理lease payload或第二套dispatcher。
+是不可达root artifact：C3 exact六根profile尚未在D90 production closure与Entropy真实Ready/service loop
+之后原子进入`MachineGenerationManifest`、signed bundle、raw image和formal trap route，当前QEMU不能
+宣称第四root已Ready。Package Store/Identity/Credential/bootstrap assembler只在C4的新exact十根
+generation中加入，不是C3的占位依赖。禁止为单独演示rng而增加旁路、占位Entropy root、物理lease payload
+或第二套dispatcher。
 
 ## 7. revoke、driver death 与 D90
 

@@ -59,10 +59,70 @@ workspace仍只是不可见的启动域，A/B仍只表示protected boot slots或
 4. host测试拒绝零/未对齐/重复group base、错误revision、未知feature和非零extension；
 5. final ELF/QEMU测试证明错误entry image不能到达private BindGeneration。
 
-当前shared/HiveBase producer、SoS authority-free consumer mechanism及独立formal SoS ELF入口均已完成：consumer从
+formal ABI v1 还把已验证的 decision vHart 收窄为 `1..=63` 的 `u8`，这项检查
+必须在写第一个 PTE 前完成。通用 `KernelBootstrapEntryRegisters` 只表达 machine entry
+字面形状，不因此暗中收紧成 formal VM 位图策略。
+
+`PreparedFormalBootstrap` 是一次性的本地 prepared state，不得 `Copy`。它被
+`commit_page_tables(self, ...)` 消费后，唯一 `BootstrapVsRootReceipt` 必须同时封闭：
+
+- 已提交的 root GPA/`vsatp`、table pages/bytes 与 table digest；
+- 与该次 commit 同源的 `kernel_binding_digest` 与三个 placement group bases；
+- kernel image/private、bootstrap stack 与 bootstrap page-table arena 所在的唯一
+  supervisor L2 branch：exact L2 index、root entry、subtree/table digest 以及
+  `U=0`、W^X 权限边界；
+- 写 PTE 前已经缩窄完成的 formal decision vHart。
+
+root fact 与 formal runtime owner 只能从这份 receipt 取上述事实，不得在消费
+prepared state 前把 digest/base 复制成并行 locals，也不得再从另一份 registers 追加 vHart。
+该 receipt 是 kernel-private non-authoritative typed fact，不新增 capability 或第二个 aggregate digest。
+
+`supervisor_subtree_digest`按canonical DFS只覆盖slot 1可达的page-table结构：domain separator、
+`kernel_binding_digest`、bootstrap root GPA、arena base/bytes、L2 index与exact root entry，随后按
+`(level, GVA prefix, table GPA)`顺序写入每个reachable table的完整512个PTE。验证同时要求所有table
+GPA位于本次arena、无alias/cycle、non-leaf只有`V`与PPN、leaf全部`U=0`且W^X，并与plan中落入slot 1
+的image/private/stack/page-table ranges逐页全等；slot 0、slot 2与slot 3都不能进入该digest。这个digest
+只是现有receipt字段，不授权普通VM遍历或释放external table。
+
+formal runtime只把receipt投影成一次性的`BootstrapSupervisorBranchSeal`并交给`VmCore`采用；adopt
+要求本地pool没有任何allocated root、ASID或hart residency。之后root allocation自动安装exact entry，
+普通VM操作在下降table以前拒绝该slot，D130只验证/跳过，final release只detach entry。subtree owner是
+kernel incarnation，所以不新增per-root refcount；kernel teardown必须先证明所有AddressSpace均已释放。
+M1的page-table arena仍通过slot 1以supervisor RW alias可达，所以adopt、StartCommit、每次VM switch与
+D130/final release preflight都必须从exact arena重新计算同一subtree digest；只有后续把table backing
+可靠收束为只读以后，才能把每次switch降为root-entry equality check。
+
+这条 supervisor branch 不是“把 bootstrap root 整棵复制给进程”。C3 machine generation 固定按
+Sv39 lower-half L2 slot 分区：slot 0（`0x0000_0000..0x4000_0000`）保留机器 aperture，slot 1
+（`0x4000_0000..0x8000_0000`）只容纳三个 kernel placement group 与共享 supervisor subtree，
+slot 2（`0x8000_0000..0xC000_0000`）是全部普通 root 的唯一 `LayoutWindow`，slot 3 从
+`0xC000_0000` 起容纳 D123 source/control、resident scratch 与 DMA control 等 boot-private
+aperture。四者都按左闭右开解释；任何 root、mapping 或随机 padding 跨 slot 即拒绝整个 generation。
+旧 exact-six 的 slot 1 用户窗口必须随 machine-policy digest、六个 root profile 与 generated source
+一次 hard-cut 到 slot 2，不保留旧窗口兼容值。
+
+普通 `AddressSpace` 只借用 receipt 封存的这一个 immutable subtree；root entry 以外的 bootstrap
+分支一律不继承。借用期间 subtree backing 仍由 kernel incarnation
+拥有，普通 map/unmap/protect、MM、fault 与 D130 resident walk 都不能进入；最后一个 AddressSpace
+只断开自己的 root entry，不递归释放 bootstrap page-table arena。这样 `switch_address_space` 写入用户
+`satp` 后，kernel code、runtime private data与kernel stack仍可按原权限执行，但 VU 永远不能读取这些页。
+
+当前shared/HiveBase producer、SoS authority-free consumer mechanism及独立formal SoS ELF入口已经能建立
+bootstrap root：consumer从
 digest-verified `SourcePresented`重算bundle/object/kernel binding，验证machine-policy digest、
 PC/SP/全部v1 entry寄存器、`satp/sstatus/sie/stvec/sscratch`、placement/guard与精确arena容量，再在
-HiveBase-owned zero arena中建立U=0、W^X的identity bootstrap root。formal ELF由PIC custom target
-与重建sysroot生成zero-based ET_DYN，离线builder已证明零relocation并生成page template/plan；入口
+HiveBase-owned zero arena中建立U=0、W^X的identity bootstrap root。supervisor subtree seal、slot 2
+用户窗口hard-cut、`VmCore` external subtree ownership、D130 detach与普通AddressSpace接线仍是Gate 2
+前置实现，不得把bootstrap root本身冒充这些出口。formal ELF由PIC custom target与重建sysroot生成
+zero-based ET_DYN；Gate 1接入完整production graph后已经暴露Rust静态指针表产生的relative relocation，
+因此正式契约采用kernel-only self-relocation：`_start`从当前PC推导base，对sealed、无symbol、
+RW-target-only的canonical `R_RISCV_RELATIVE`表先全量验证再应用；首读table前必须已在assembly拒绝
+非零`satp/sstatus/sie/stvec/sscratch`，Rust在root fact和Gate 1前逐项复核live target并产生私有线性
+proof。linker保留的`.got[0] = _DYNAMIC`只允许作为exact-gated inert metadata，不是隐式relocation。
+当前v1 formal kernel构建必须显式`-z norelro`，producer继续拒绝`PT_GNU_RELRO`；在entry尚未完成
+relocation后`.got` PTE降权以前，不能把未兑现的RELRO声明当作可忽略metadata。
+HiveBase和普通root都不获得
+relocation路径。在entry、builder与最终ELF门完成前，离线builder仍应保持红色，不得声称已生成合规
+page template。入口
 以release fence和`sfence.vma`一次提交`vsatp`，随后发布exact root fact。source/control branch不会
-进入普通AddressSpace。`BindGeneration`、完整BootServiceSet启动与QEMU端到端证据仍是后续项目。
+进入普通AddressSpace。完整BootServiceSet QEMU端到端证据仍是后续项目。

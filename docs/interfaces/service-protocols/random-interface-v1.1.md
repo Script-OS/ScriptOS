@@ -10,8 +10,10 @@
 >
 > 实现状态（2026-08-29）：§10切片1–3已完成。`shared::random_service`提供authority-free canonical
 > request/reply codec，`runtime-native`只提供typed Invoke/ReplyCommit组装；独立`entropy-core`已经闭合
-> HMAC_DRBG、source health与production/VERIFY状态机。当前仍没有SystemSecret mapping、Entropy root或
-> production Endpoint publication，因而不能据此宣称Random服务可达。
+> HMAC_DRBG、source health与production/VERIFY状态机。这里仍只到离线 codec/service-core 层，尚未形成
+> provenance 完整的 root package artifact（PackageRevision、RootImagePlan/Image 与 signed
+> BuildProvenance），更未进入 six-root generation binding 或 QEMU production reachable；当前仍没有
+> production-resident SystemSecret mapping、running Entropy root或production Endpoint publication，因而不能据此宣称Random服务可达。
 
 ## 1. 身份与版本
 
@@ -363,7 +365,11 @@ QEMU M1 policy 固定：
 - Endpoint queue capacity 16；每个 origin 最多一个 outstanding invocation；
 - `RandomFill` 最大64KiB；单次调用最大250ms BootMonotonic window。首次seed不在该调用内串行完成，
   由上述400ms service-owned attempt主动预取；Unseeded/Degraded caller立即得到EntropyUnavailable；
-- operation budget unit固定为4KiB：DescribeState计1，RandomFill计`ceil(length/4096)`即1..16；
+- operation budget unit的语义粒度固定为4KiB，但M1的sealed
+  `InvocationPolicyRuleProfile`只表达每个operation的静态admission cost：DescribeState计1，RandomFill按
+  单次上限保守计16。provider仍独立拒绝0或大于64KiB的length；kernel不能从未类型化的inline word临时
+  改写policy decision。按`ceil(length/4096)`精确计1..16需要后续为policy schema增加经过摘要绑定的typed
+  derivation并整体升版，不能在v1.1里靠runtime特判补入；
   每项invocation的QEMU CPU reservation ceiling为50ms，等待source的时间只消耗deadline不消耗CPU额度；
 - Entropy通过`ProcessSelf::DescribeBootContext`取得BootGeneration/role/workspace，但不需要也不猜测自身
   Process ObjectRef；provider实例隔离由每次RandomFill envelope中的Endpoint ObjectRef/Epoch完成；
@@ -442,10 +448,14 @@ AddressSpace reclaim 与 exact scrub receipt，失败时允许 Process 退出等
    source screen、provisional pair、普通reseed与候选DRBG替换失败原子，Generate只在全部preflight通过后
    产生不可回滚effect；NIST CAVP/PDF KAT、全部hard gate、counter exhaustion、quarantine/recovery、
    provider-lost和dropped receipt已经由host测试覆盖，并在标准RV64与exact ScriptOS target交叉构建。
-4. `scriptos-entropy` artifact、secret mappings、source bulk、InitialHandlePlan、Ready contract与 machine policy；
-   artifact 仍保持不可达。
-5. Package/Identity/Credential/assembler 一并形成完整十 root bundle 后，才允许 formal-c3 原子接线和
-   QEMU NORMAL/VERIFY 故障矩阵。
+4. `scriptos-entropy`静态 service implementation、secret mappings、source bulk、InitialHandlePlan、Ready
+   contract与 machine policy；随后形成 provenance 完整的 root package artifact，但仍不进入运行时。
+5. 先闭合 D90 production closure，再完成 Entropy 的静态 service implementation；随后把
+   PM/MM/block/virtio-rng/raw-store/Entropy 的 exact 六根 profile/manifest、signed bundle/raw image
+   接入 `formal-c3`，再经 materialize/StartCommit 发布 `Ready(Unseeded)`，随后 source loop 才能从
+   virtio-rng 获取批次并最终到 `CryptoReady`；才允许 QEMU NORMAL/VERIFY 故障矩阵。
+6. Package Store/Identity/Credential/bootstrap assembler不进入C3。它们只在C4的新generation中与前六根
+   一次形成exact十根，并同时闭合首个普通workspace；禁止把后四根以占位、可选root或兼容分支提前塞回C3。
 
 参考算法与术语边界：
 

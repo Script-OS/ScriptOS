@@ -875,6 +875,25 @@ attachment，但两个operation不能互换：bulk结果只带profile规定的`B
 `Buffer.Read|Write`，绝不带`BindDma`；provider status、失败零shape和`DelegateExact` lost-reply
 规则相同。
 
+这条 Reply 必须区分控制面与数据面，字段名相同也不得合并解释。current Reply provider 是 SYSTEM MM；
+operation 4 caller/Buffer owner 只允许对应 active boot policy 中的 raw-store 或 Entropy；
+`BulkBufferBinding.provider` 则是 owner 的数据面 Endpoint 实际路由到的 block 或 rng Process。
+因此完整授权同时绑定 `(MM SystemMemory route, owner request/profile, downstream data-plane route)`：
+MM 从当前 Invocation 的 kernel-owned caller identity 解析 owner，不接受 payload 自报 root/workspace/provider；
+以 `(generation, owner, request_id)` 从唯一 `ObjectAuthority` 解析 Buffer，并要求 current MM HandleTable 中只有
+一枚 exact source handle；再用 active `MemoryControl` 的 `(owner_root_index, profile_key)` binding 重验 owner
+mapping、Endpoint/publication/epoch、下游 provider、provider mapping、mode、长度、grant deadline 与 operation
+budget。raw-store 的两个 profile 分别指向 block 的 `WriteTransferred` read window 与 `ReadBorrowed` write
+window；Entropy 的唯一 SystemSecret profile 指向 rng 的 `WriteTransferred` source window。SYSTEM MM 不得
+把自己写入 `BulkBufferBinding.provider`，也不得仅凭 Reply route 证明数据面 route。
+
+成功只返回 `[owner_gva, length] + exact one Buffer`，source descriptor 必须为全零收窄字段的
+`DelegateExact`；source grant 必须精确为 mode 对应的 `Read` 或 `Read|Write`、binding 的 absolute deadline、
+profile operation budget 与 depth 1，交付给 owner 的 child 仅变为 depth 0。source custody 必须仍为
+`CallerOwned` 且未绑定其它 Invocation。失败 provider status 固定零inline、零attachment；任一 duplicate
+source、profile/route/grant/custody 漂移都在 Reply terminal effect 前失败。该例外只通过 IPC outer gate 的
+短生命 exact projection 生效，不改变 generic Buffer transfer 的 fail-closed 默认值。
+
 每个bulk key由同root的`MachineBulkBufferWindowProfile`固定owner完整`ZeroedPrivate` mapping index、
 page count、InitialHandlePlan中的exact Endpoint client target slot、`ReadBorrowed`或`WriteTransferred`、
 Buffer operation budget/deadline。owner mapping必须整页、RW+NX、无source、非stack/TLS/startup/env且被
@@ -964,7 +983,7 @@ generation。
 
 验证后的`BootRootBlueprint`不复制整份machine profile：它只保存profile count与
 `ScriptOS DriverDmaWindowPolicy v1`集合digest，并把它与non-DMA Endpoint bulk profile的count/
-`ScriptOS BulkBufferWindowPolicy v1` digest共同纳入`BootRootInput v5`。non-DMA Endpoint bulk的完整typed profile
+`ScriptOS BulkBufferWindowPolicy v1` digest共同纳入`BootRootInput v6`。non-DMA Endpoint bulk的完整typed profile
 只在source lease仍存活的materialization source中短暂存在；materializer把它与owner root的policy-set
 digest及exact initial Endpoint ObjectRef一次移交现有`MemoryControl` Prepared journal。Ready预检按root
 重建canonical profile集合并复算blueprint digest，提交后journal成为唯一受信运行期策略所有者，随后
@@ -973,11 +992,15 @@ registry、磁盘bundle或普通IPC重新呈示profile bytes，也不要求produ
 `BootRootPolicy`。这既避免blueprint膨胀，也避免建立第二个可漂移的runtime policy store。driver DMA profile
 的后续production接线仍按其独立op5门处理，不能借non-DMA Endpoint bulk journal旁路。
 
-这仍不等于driver生产可达：完整十root `BootServiceSetPolicyProfile`尚缺其余真实root artifact与driver
-client intents，因而上述MM片段尚未进入唯一machine-policy digest、signed bundle和raw image。每个授权driver
+这仍不等于driver生产可达：C3 exact六根`BootServiceSetPolicyProfile`尚未在D90 production closure与
+Entropy真实Ready/service loop之后形成完整aggregate，因而上述MM片段尚未进入唯一machine-policy digest、
+signed bundle和raw image。每个授权driver
 还必须在真实artifact中获得上述client/Device/mapping组合；下一次MemoryControl activation前的projection
 namespace终态reset/handoff也仍需闭合。在这些事实进入真实generation
 以前production router继续fail closed，host test或artifact内存在receive loop不能替代装配证据。
+
+Package Store、Identity、Credential与bootstrap assembler只在C4的新exact十根generation中加入；它们不是
+补齐C3 driver路径的占位依赖，也不能以可选root或兼容分支提前进入C3。
 
 C3存在不可回避的启动依赖：block与virtio-rng driver本身可能先要取得device virtual layout，Entropy
 Service才能通过后者达到`CryptoReady`。因此approved entropy不是SystemMemory Endpoint的启动前置门。
@@ -1038,8 +1061,12 @@ guard/PTE空洞、MM HandleTable容量和Buffer arena容量。随后只允许
 Buffer或handle的半边事实。恢复键为`(BootGeneration, owner Process generation, request id)`，再次调用要用
 当前profile/route/reservation/GVA重建完整binding并与首次事实全等，还要找到唯一MM-local handle及首次
 absolute deadline/budget/depth；缺失、重复、漂移或试图以`now + window`续期均是authority损坏，不得mint替代品。
-joint composite现已由唯一`ProductionRuntimeAuthority`在formal op6 router内短生命联合借用Lifecycle、
-Endpoint/Wait、resident、Buffer和Active MemoryControl；它不再要求或持有第二个runtime policy resolver。
+joint composite现已存在于唯一`ProductionRuntimeAuthority`，并可在op6 transaction内短生命联合借用
+Lifecycle、Endpoint/Wait、resident、Buffer和Active MemoryControl；它不再要求或持有第二个runtime policy
+resolver。这里的“机制存在”不等于active formal dispatcher已经可达：后者必须先完成ordinary client与
+SYSTEM MM provider的同一Invocation/Reply/Wait纵向闭环，再把exact current MM的op6请求接入该composite。
+在这条B3b2调用链闭合以前，legacy `proc` router或host fixture可调用同一helper都不能代签formal runtime
+可达。
 SYSTEM MM的AcquireBulk adapter复用现有Projecting reservation，调用op6成功后不可失败地保存首次MM-local
 Buffer handle，重放直接返回该handle；typed零副作用失败才释放本地placement，非canonical结果保持Projecting
 并fail-stop。这里的“已接线”只表示完整authenticated BootGeneration一旦激活即可到达同一机制，不表示当前

@@ -140,8 +140,22 @@ formal artifact 不复用上述 legacy `Process` 结构。它的 Process 只有
 `Vacant/Reserved/Live/Retired`、generation、Sv39 `satp`、唯一 HandleTable、initial Thread 和
 live-thread count；Thread 只有 generation、Process owner、Native execution class、
 `regs[32]+sepc` frame 与 `Vacant/Reserved/Ready/Running/Waiting/Frozen/Exited/Retired`。没有 PID、
-message queue、watcher、legacy ABI class、WaitResult/FaultWait 占位字段或场景名。每 Thread 仍有独立
-16KiB kernel stack，Process/Thread reservations 和 current `{Thread, frame, satp, kernel-stack-top}`
+message queue、watcher、legacy ABI class、WaitResult/FaultWait 占位字段或场景名。每 Thread 使用独立
+32KiB kernel stack；该数值只属于 formal M1 production 实现，legacy 迁移路径的 16KiB 不构成第二种
+ABI。这里的 32KiB 也不是 D126 的 64KiB kernel bootstrap input stack：前者由 formal
+publication owner 为每个 Thread 和 kernel idle domain 分配，承担每次 trap/调度调用链；后者只由
+HiveBase 在进入 kernel ELF 时提供一次，不能替代任何 runtime stack 证明。最终 ELF 必须同时保留两组
+独立 anchor，并用 release `.stack_sizes` 与 exact call target 检查 runtime 路径，不能因为 64KiB
+bootstrap mapping 存在就放宽 32KiB Thread/idle stack。
+
+formal trap 的共同入口必须是窄 classifier，而不是把 PM、MM、ordinary、Wait 与 Device 的全部
+prepared token 放进同一个 Rust frame。入口只取得唯一 storage、核验 current route 与硬件、分类 trap
+cause、解码 ABI words，然后立即进入 `#[inline(never)] -> !` 的 route/operation handler；handler 之间
+不共享大型 result union，也不按值传递 TrapFrame 或 move-only aggregate。每个 handler 及其实际可达
+callee chain 都要在 release ELF 中有独立栈证据。单个函数的 `.stack_sizes` 只能证明该 frame，不能被
+写成整条调用深度已经安全；任何共同 dispatcher 自身超过 32KiB 都是所有 formal trap 的 P0 阻塞。
+
+Process/Thread reservations 和 current `{Thread, frame, satp, kernel-stack-top}`
 投影与表共处一块不移动的 formal publication storage。formal bootstrap 已在该 storage/runtime
 对 trap 可见前把 D126 execution record 的 nonzero decision vHart 导入为 ABI v1 单位
 VM domain；这个 ceiling 仍不是 Running Thread 的 current-hart projection。formal publication 另提供一份
@@ -157,9 +171,61 @@ publication 对这个强接口固定返回 `None`。
 resident state 和 kernel stacks 都逐字段写入最终 `MaybeUninit`，禁止在 bootstrap stack 上形成 aggregate
 临时。初始化只能 `Empty -> Writing -> Ready` 一次，重入失败；不存在 reset、runtime selector 或 legacy
 state import。当前 `formal-c3` 在 authenticated vsatp/root fact 建立后执行这一步并安装上述
-single-vHart domain，但仍没有 BootGeneration、
-Live Process 或 Running Thread，随即 fail closed。也就是说 publication/scheduler **storage gate 已就绪**，
-raw generation producer、首个 Ready→Running 切换、trap entry 与 interrupt route 尚未开放。
+single-vHart domain；唯一production aggregate随后已完成raw generation、PM/MM StartCommit、首个
+Ready→Running、formal trap、MM timed-wait idle/resume以及MM第一次Ready后恢复PM。该事实只证明PM/MM的
+首条闭世界执行链，不表示普通post-MM root已经能被选择、运行或处理Endpoint/Device interrupt；这些能力仍须
+在同一个publication/scheduler owner上扩展，不能回退到legacy scheduler或另建formal-only队列。
+
+formal production 接线分为两个不可混淆的验收门。第一门是 **PM Active, execution
+closed**：唯一 boot coordinator 真实完成 raw generation、resident materialization、Frozen 和 PM
+StartCommit；ledger 已为 `Active`，PM Process 为 `Live`、initial Thread 为 `Ready`，但 current
+projection 仍为空、VM active-hart mask 仍为零、硬件仍运行在 bootstrap root，随后确定性停机。
+这只证明 production caller 可达，不得描述为 PM 已执行。
+
+该 coordinator 只能通过 formal runtime 的一个尾调用 facade 进入唯一
+`ProductionRuntimeAuthority` composite。Formal entry 必须先复制完整 SBH1 control page，并让 bootstrap
+placement 与 BootServiceSet policy 来自同一个 machine manifest；它不得获得 runtime owner、ledger 或
+`Deadline`。PM StartCommit 的当前时间由 aggregate 从 exact generation `ClockEpoch + rdtime` 内部构造。
+StartCommit 返回错误但 ledger 仍为 `RootsMaterialized` 不是可重试的时钟事件，而是 fail-stop 的内部
+不变量破坏；只有已经写入 `PmStartFailed + Unhealthy` 的失败才进入 typed D90 normalization。
+
+第二门才是 **First VU execution**。唯一 runtime gate 先联合复核 ledger `Active`、exact PM
+`StartFact`、PM role、formal Process `Live`、initial Thread `Ready/Native`、frame/32 KiB stack 与空
+current tuple，并证明PM AddressSpace root仍持有D126 receipt封存的exact supervisor L2 branch。这个
+branch只包含`U=0` kernel image/private、bootstrap stack与page-table subtree；D123 source/control等
+private aperture不在其中，普通user/MM/D130入口也不能修改它。缺少该branch时必须在任何Running或
+硬件CSR mutation前拒绝，不能假设legacy kernel恒等区存在。
+
+通过上述门后，再由`StartCommitAuthority::switch_address_space(None, Some(PM AS), vHart, ...)`
+提交硬件 `satp`、VM ASID/active/resident-hart 账本、scheduler `Running` 和 current
+`{Thread, frame, satp, kernel-stack-top}`。不得在 formal entry 中单独 `csrw satp`再补账。
+这个复合事务可使用一个短生命、crate-private prepared token 锁定全部 effect-free preflight，
+但不增加长期 scheduler 实体。Lifecycle 内部 Thread slot 仍保持表达 schedulable 的 `Ready`；
+真正 `Running` 只属于 formal scheduler publication，不得复制第二套调度状态机。
+
+Native trap transition 必须从 legacy `entry.S` 中抽取为两个互斥 artifact 共用的汇编机制：
+legacy 与 formal 各自保留 `_start`，但共用寄存器 save/restore、`sret`与 idle trampoline。
+current projection 通过 artifact-private hook 或指向权威字段的链接别名取得，不能再复制一组
+formal `CURRENT_*`。Formal trap dispatcher 独立调用 `ProductionRuntimeAuthority` 与正式 ABI
+mechanism，不得引用 `proc.rs`、legacy `trap.rs`、PID/scenario 或旧 syscall。在 timer/idle 门完成前
+保持所有 `sie` cause 关闭；同步 VU ecall 可以通过已安装的 formal `stvec` 进入。
+
+ordinary SYSTEM root 的 terminal transaction 还要跨越两个明确的栈域。源 Thread 栈只允许完成全部
+只读预检、current/hardware/cause 最终核验，并把 D90、formal publication、AddressSpace switch、
+expected wake 与 bounded wake staging 逐项写入同一 kernel-private scratch；scratch 在所有字段就绪前
+只是 `Writing`，不会提交 lifecycle、ledger、Endpoint、WaitCore、VM 或 scheduler effect。全部验证通过后
+才发布为 `Armed`，汇编入口在 `sie=0/SIE=0` 下先把 `sp` 切到既有 32KiB kernel idle stack，再把它推进为
+`Consuming`并开始第一次 D90 mutation。后半必须原位消费 scratch 中的 token，固定按
+`D90/fault freeze -> Endpoint Closing -> Wait/ledger -> Frozen assertion -> future wake ->
+AddressSpace/hardware -> successor Running 或 resumable idle`提交；不能把 aggregate 重新搬回栈，也不能
+在切栈后 lookup、preflight、返回 `Result` 或重新选择 successor。
+
+这个 scratch 只有 `Empty -> Writing -> Armed -> Consuming -> Empty`，属于 single-vHart、interrupt-masked
+事务的短生命搬运槽，不是 authority、journal、恢复相位或第二把锁。`Writing/Armed/Consuming` 中发生任何
+意外 trap、重复 arm 或 identity 漂移都 fail-stop；成功尾段只有在所有 token 已消费、successor/idle
+publication 已写入以后才能回到 `Empty`，随后才允许 `formal_restore_leaf` 或 resumable idle 重新开放
+trap。未来启用多 vHart 时必须把同一规则提升为 per-vHart scratch 或同一 runtime gate，不能共享这个
+M1 单槽。
 
 legacy 纵向路径已经通过完整 QEMU VERIFY 的 preempt/yield、IPC wait/wake、fault/exit 和
 双 workspace 测试生成回归；formal storage/publication 另有 host 对抗测试和 RISC-V/ELF 验证，不能借用
@@ -167,6 +233,33 @@ legacy QEMU 日志声称 formal trap 已运行。系统仍尚未通过“两 Thr
 多 hart 竞争。因此实现状态是 `IMPLEMENTED`，不是目标状态机已经 `VERIFIED`。
 
 单所有权不变量与 guest 调度一致：一个 Thread 任一时刻恰好位于某 hart 的 Running、一个 ready queue、一个 WaitId、ThreadExited 或 FrozenForProcessExit 之一。preempt/yield 必须先把旧 Thread 从 Running 原子移回 Ready，再选择下一项；wake 只能把 exact Waiting Thread 放回 ready queue 一次。跨 hart wake 只更新目标调度队列并经内核 IPI/kick 边界提示目标 hart，不能直接改写另一个 hart 正在运行的寄存器帧。
+
+M1 single-vHart formal实现不新增第二个ready-queue实体：`FormalPublicationState.threads[]`中的
+`ThreadState::Ready`就是唯一bounded Ready集合。由当前Thread发起的调度点按“严格从当前slot后一项开始、
+到末尾后回绕”的稳定顺序扫描其它Ready Thread；存在其它Ready时不得重新选择当前Thread，不存在时才允许
+当前Thread在同一提交门内`Running -> Ready -> Running`并取得成功回复。这个规则使连续Yield形成有界
+round-robin，不需要持久cursor，也不会因PM通常位于低slot而饿死child。idle没有current slot，恢复时从最低
+合法Ready slot开始；第一次恢复后仍回到上述current-relative顺序。未来若profile证明O(ThreadCount)扫描或
+公平性不足，只能在同一publication owner内替换成有界队列，不能让WaitCore、PM或另一个表复制Ready真值。
+
+当前Running Thread随Process D90一同冻结时仍复用同一顺序，而不是退化成idle-origin扫描：scheduler把该
+Thread的原slot只作为本次短事务的只读锚点，排除退出Process的全部Thread后，从锚点后一项开始回绕选择
+首个Ready候选；不得重新选择已经冻结的Thread，也不得因为PM通常位于低slot而优先选择PM。没有合法候选时
+进入可恢复idle，后续IPC、timer或device wake仍从最低合法Ready slot恢复。这个锚点不持久化为第二个cursor。
+
+每次选择都先只读固定source与target的exact Process/Thread generation、state、frame、kernel stack、
+AddressSpace/satp、vHart以及lifecycle AddressSpace-switch token；全部可失败验证在推进syscall frame、改变
+Thread state或写硬件satp以前完成。提交尾段先把调用方reply写入其kernel-owned frame并只推进一次`sepc`，
+再把旧Running变为Ready或Waiting，完成prepared AddressSpace/hardware切换，最后把已选Ready变为Running并
+一次发布current五元组。相同AddressSpace的线程切换可以省略硬件root变化，但不能省略publication身份转换；
+不同AddressSpace必须经同一lifecycle/VM composite，禁止scheduler直接写satp后补账。
+
+WakeBatch不是ready queue。scheduler必须先对整批WaitId做零副作用预检：每项唯一、generation全等、Thread
+确为`Waiting(Some(id))`且WaitCore已有exact terminal result；随后才逐项消费result、写入各自已推进过的saved
+frame并发布`Waiting -> Ready`一次。`Registering`竞态仍由`commit_wait`直接返回，不能出现在WakeBatch中。
+批中任一identity漂移都必须在第一项消费前拒绝；开始消费后的尾段只能不可失败或fail-stop，不能留下“结果已从
+WaitCore删除但Thread仍Waiting”的半状态。选择下一Thread发生在整批交付之后，WaitSource只决定谁获得Ready
+资格，不能指定CPU目标，也不能被PM用来私有调度某个root。
 
 LaunchOperation 在 Prepared 阶段建立初始 Thread 的 PC、stack/TLS mapping attachment 和 execution class；StartCommit 才允许它从 Created 进入 Ready。后续 Thread 默认只能由所属 Process 持有的 process-local ThreadCreate right 创建：调用方先经 MM 建立并 commit stack/TLS，内核再校验 entry 位于当前 executable MappingRecord、stack/TLS 属于同一 live lifecycle epoch、权限满足 W^X/guard 要求，并原子安装 thread attachment。外部 ProcessHandle controller 可以请求 stop/freeze，却不能指定一个 PC 向别人的地址空间注入线程。
 
@@ -229,8 +322,9 @@ predicate 成立，只能以副作用调用猜状态或再次阻塞；因此 lev
 #### WAIT-1 当前实现切片：先固定 lost-wake 和 terminal 边界
 
 `sos-kernel::wait::WaitCore` 已经实现一个固定容量的机制内核，并已接入 production
-Thread bind/freeze/unbind 生命周期；它还没有接入 production trap/scheduler 的
-阻塞与恢复路径。它内部只保存
+Thread bind/freeze/unbind 生命周期。formal C3 的PM permit阻塞、MM Endpoint timed WaitOne、idle/timer恢复和
+MM Ready唤醒PM已经接入production trap/scheduler；尚未接通的是普通post-MM child的通用Wait/Ready-thread
+选择与完整D90 Waiting终结。因此已完成的首条路径不能被写成“通用scheduler已经完成”。WaitCore内部只保存
 generational `WaitSourceId`、每 Thread 一个 `WaitEntry` 和有界 registration pool；
 `prepare_wait` 先做全量校验、第一次 poll 与 registration 容量预检，再把 entry 置为
 `Registering`，`commit_wait` 二次 poll 后才允许进入 `Waiting`。任何 source ready、
@@ -246,6 +340,27 @@ exact slot/generation 时必须先 `bind_thread(ThreadKey)`；之后 prepare 只
 slot 绑定到新 generation 后，旧 ThreadKey/WaitId 只能得到 `StaleHandle`。这条规则
 使 Thread slot ABA 和 WaitId 自身的 generation 成为两层独立校验，而不是依赖调用
 顺序碰巧正确。
+
+跨多个source的prepared wait-event事务必须真正是两阶段提交，而不是“preflight过，所以commit里调用
+`Result::expect`就算不可失败”。preflight要保存每个source的before/after、按输入顺序决定的唯一winner、
+exact WaitId/owner/generation/result和最终WakeBatch；commit先统一断言全部before，随后只机械写after、
+terminalize并detach保存的WaitId，不能重新定位source、遍历业务规则或调用普通publish/destroy入口。
+formal scheduler消费未来wake时同样只允许对保存preview做不可失败exact consume，不能在第一个event mutation
+以后重新`preflight_take_result`。
+
+Terminal exact replay还有一条单独规则：它是`ObserveTerminalSnapshot`，不是幂等publish的别名。观察要求
+source已经处于指定generation、terminal sequence和level，且没有active registration；不满足就说明前一次
+联合事务没有完整线性化，必须fail closed。相反，Fresh Active失败才有权把Live source推进为Terminal。
+当event preview需要先模拟Process freeze时，B3e专用入口必须借用同一
+`PreparedWaitFreezeBatch`来证明排除集合；通用raw ThreadKey接口继续允许“同slot但不同generation不被排除”，
+两者不能互相偷换。
+
+`PreparedWaitFreezeBatch`必须绑定每个pending Wait的完整canonical registration shape，而不只是总数：每个
+`spec_index`只能出现一次，且对应的`WaitSourceId`必须与WaitEntry保存的spec全等。final revalidation必须拒绝
+missing、extra、duplicate、同数量置换和source ABA。publication与freeze proof还要对完整ThreadKey集合双向
+全等；没有pending Wait的Thread同样属于D90集合。正式路径只接受WaitCore等待态，legacy IPC wait不能折叠为
+同一`Waiting`证据。lifecycle publication完成冻结后，formal terminal publication只做exact assert与token阶段
+推进，不再第二次写`Frozen/None`；否则后者会掩盖前一authority的缺失或撕裂。
 
 这里需要注意当前代码中的“terminal CAS”是语义，不是假装已经解决了 SMP：host
 首切片在同一个可变 gate 内串行化全部状态变化；多 hart 接入时必须给这同一个状态机
@@ -274,6 +389,101 @@ Thread 仍在 kernel 调用路径，只保存 DeadlineExceeded/ClockEpochMismatc
 上限固定，确定性 O(ThreadCount) 扫描比新增 timer wheel 更少状态；真实 profile 证明
 扫描成本成为瓶颈后才可在同一 API 后替换数据结构。尚缺的是把最近期限实际编程到
 production timer interrupt，并在 ready-empty 时 WFI，不是再造一套 deadline 语义。
+
+formal C3 的首次 timer/idle 接线必须由 SYSTEM MM 的 pre-Ready Endpoint `WaitOne`
+驱动，并保持与上述通用语义完全相同。实现顺序固定为：先开放 MM 当前执行身份下的
+`BootMemoryHandoff::ImportWindowDescribe`、Clock、`ProcessSelf::SnapshotControlBuffer`
+与 typed `Close(Buffer)` 同步路由；随后才允许 Endpoint wait 进入 `Registering -> Waiting`。
+这个 wait 不能依赖 `deadline = now + 1` 在 trap 开销中“碰巧已经到期”，不能改成 dispatcher
+直接观察空队列后伪造 `DeadlineExceeded`，也不能为了启动方便增加 boot-only poll operation。
+
+真正进入 `Waiting` 时，同一个 scheduler/VM gate 必须先保存已推进一次 `sepc`、尚未写入
+结果的 MM frame，再提交 `MM Running -> Waiting`、`MM AddressSpace -> kernel/idle domain`
+和 current tuple 清空。只有这些事实已经一致，kernel-owned idle context 才可从 WaitCore 的
+`next_deadline` 编程 machine timer；编程前后都要以同一 ClockEpoch 再执行 `expire_due`，封住
+deadline 已经过期或在 timer arm 窗口到期的竞态。timer terminal CAS 返回的 WakeBatch 必须
+恰好包含此前 Waiting 的 MM WaitId；scheduler 取得 kernel-owned result、把它写入已经推进过的
+saved frame，消费 WaitId，将 MM `Waiting -> Ready -> Running`，再以一条预检后的
+`kernel/idle -> MM AddressSpace` 边恢复。超时、Endpoint readiness、provider death 和 D90 仍竞争
+同一个 terminal CAS，任何一方获胜后都不得二次写 frame、二次入队或重新执行 ecall。
+exact WaitId 直接保存在既有 formal Thread publication 中：`Waiting` 必须携带 `Some(WaitId)`，
+`Ready/Running/Frozen` 必须为 `None`。WaitCore仍是deadline、registration和result的唯一owner，Thread
+只保存把scheduler状态与该kernel-owned wait关联起来所必需的generational identity；不得再增加全局
+pending-resume slot、复制frame或建立第二张formal scheduler表。PM等待child StartPermit与MM本次
+Endpoint wait遵守同一规则，因而后续MM Ready唤醒PM无需从slot号或当前phase反推WaitId。
+
+MM第一次Ready已经使用这条通用关系闭合精确恢复：scheduler先从当前MM execution和PM receipt形成
+MM到PM的AddressSpace切换计划，再要求PM publication中的`Waiting(Some(wait))`与WaitCore中canonical
+block-driver StartPermit source的唯一registration全等。handoff/MemoryControl/ledger Ready提交产生的
+`WakeBatch`必须恰为`[wait]`；结果只消费一次。MM frame获得BootRootReady的Success并推进本次ecall，PM frame
+只获得早先WaitOne的结果，不二次推进旧ecall。publication与VM尾段固定为MM Running→Ready、PM
+Waiting→Ready、切换AddressSpace、PM Ready→Running；任一身份或WakeBatch漂移都fail-stop，不能在不可逆
+Ready提交后返回普通可恢复错误。该专用trap证明只解决第一次MM→PM恢复，不构成通用ready-thread选择器；
+post-MM root运行仍必须通过正式scheduler语义闭合，不能继续增加按root硬编码的切换分支。
+
+因此启动期存在两种不可混同的permit/endpoint wait边。第一种是一次性的pre-Ready特例：
+PM在MM已StartCommit但尚未Ready时等待canonical block-driver StartPermit，唯一可运行目标是MM，
+因而可以由受信BootGeneration事实同时证明等待对象与调度目标。这条边只允许该exact
+closed-world形状，不是通用PM wait API。第二种是MM Ready之后的通用active wait：PM等待任一
+已授权普通child StartPermit，或已Ready MM等待自身provider Endpoint时，waited permit/source/endpoint
+只决定调用方是否进入Waiting，不能指定谁下一个运行。调度目标必须独立由上述
+current-relative Ready扫描产生，再由lifecycle反查该target的exact StartFact并预检AddressSpace
+切换；不得从permit所属root、Endpoint provider或WaitSource slot反推target。
+
+active wait必须在WaitCore可能发布`Registering`以前，一次固定current Process/Thread/frame/stack/
+satp/vHart、wait capability/source、independent Ready target、target StartFact与VM switch token。若source在首次
+观察时已ready，或在preflight后由`commit_wait`赢得ready race，结果必须是Immediate：只向当前
+frame写canonical result并推进一次`sepc`，Thread仍Running，current五元组、VM active-hart与硬件
+`satp`全部不变；不得因“没有其它Ready target”而拒绝一个已可Immediate完成的wait。只有
+`commit_wait -> Waiting`才进入不可失败尾段：保存并推进source frame，发布Running→
+Waiting(Some(exact WaitId))，提交prepared VM/硬件切换，最后发布selected target Ready→Running与
+current五元组。当PM(0)在启动block(2)与rng(3)后等raw permit时，Ready集合是`{MM(1),
+block(2), rng(3)}`，必须先选MM；MM随后等endpoint时才从`{block(2), rng(3)}`中选block。
+这个顺序是统一扫描算法的结果，不是两条新的root-specific switch。
+
+`Waiting -> Frozen` 不是可以只改 Thread 枚举值的局部状态转换。D90 必须在同一个联合预检中固定
+Thread 上的 exact `WaitId`、WaitCore registration/result 与退出 operation，再由唯一 terminal CAS
+终结或消费该 wait，最后才允许发布 `Frozen,None`。若 wait identity、source、generation 或 terminal
+结果漂移，整个 freeze 必须零修改拒绝；禁止把字段直接清成 `None`，否则会在 WaitCore 留下失去
+scheduler owner 的 registration/result。当前 formal `freeze_process_threads` 对正在 Waiting 的 Thread
+尚未接入这条联合边界，因此只能由当前闭世界“D90 target 不是 Waiting”保护，不能作为通用 D90 已完成
+的证据。
+
+formal 的 PM-fatal `formal_kernel_idle_entry` 是 D90 成功后的不可恢复终态：它关闭中断并永久
+停靠，不能改造成 scheduler idle。可恢复 idle 可以复用同一块 Rust-derived kernel-owned idle
+stack，但必须有独立 entry/trap 契约，并且只在 current 已清空、AddressSpace 已切到 kernel
+idle root 后编程 timer 或执行 WFI。这样 SBI TIME 的 HS 往返不会覆盖仍需 postcondition 的外层
+VU trap CSR，也不会把 idle-domain 的 `sepc/scause/stval` 写进 MM 的 saved frame。
+具体接线只新增独立的 `formal_resumable_idle_entry`；timer trap仍由唯一
+`stvec=formal_trap_entry`接收，并在最早的`sscratch==0 + SPP=1 + current tuple全零`门处分流到
+idle wake Rust入口。普通VU、uaccess marker与fatal terminal idle的分支保持互斥；不得安装第二个
+VS stvec、第二份trap frame或把S-mode idle寄存器保存进MM的NativeTrapFrame。
+
+RISC-V 虚拟化的位号必须按所属层解释：HiveBase 在 HS 侧接收物理 `sie.STIE`/STIP，并以
+`hvip.VSTIP` bit 6 注入，同时用 `hideleg` bit 6 委派；SoS 处在 VS 侧，看到的是
+`sie.STIE`、`sip.STIP` 与 interrupt cause 5，也就是 bit 5。不得把 legacy 路径对 bit 6 的
+检查复制进新的 VS idle gate。HS 必须先通过 `set_timer(MAX)` 应答 STIP，再以 read-modify-write
+置入 `hvip.VSTIP`；普通 SBI TIME ecall 只推进它自己的同步调用 PC，timer interrupt 不推进 PC。
+
+formal raw-slot 路径不为这条 timer 链新建第二份 HS guest context。唯一 HS 保存/恢复 owner 继续是
+`KernelBootstrapExecutionRecord` 内嵌的 `BootKernelTrapFrame`，唯一入口继续是
+`_boot_kernel_trap_entry`；它已经绑定 decision hart、workspace、exact `hgatp` 和完整 VS register
+image。SBI TIME 与物理 STIP 只能作为该现有 handler 的两个新分支加入：TIME 分支核对 exact EID/FID，
+以 read-modify-write 清除旧 `hvip.VSTIP`、编程新 deadline，并返回 canonical `(error,value)`；STIP
+分支先把 machine timer 置为 `MAX`，再以 read-modify-write 注入 bit 6，随后恢复同一个 VS idle
+context。`formal_trap.rs` 的 bootstrap-fatal vector只覆盖正式 kernel entry 以前的失败，不能承载运行期
+timer；legacy `GuestContext`、`CURRENT_GUESTS`、rotation dispatcher和它们的timer deadline同样不得被
+formal generation引用。这样TIME返回和STIP恢复都保留唯一record ownership，也不会为单workspace
+closed world制造第二套可调度guest状态。
+正式entry还必须在首次进入VS及每次从record trap恢复时保持`HS sie.STIE`与对应
+`sstatus.SIE/SPIE`交付契约；bootstrap阶段先以`stimecmp=MAX`消除早到中断。只增加handler分支却没有
+打开该交付链，不得视为timer机制已接通。
+
+这条首次接线可以只处理“当前无其它可运行 Thread、由 idle 等待最近 deadline”的闭世界事实；
+它不等于已经完成运行中 VU 的时间片抢占、多 hart timer routing 或通用 ready queue。但它必须
+使用正式 idle context 和 machine timer，不能在 trap handler 的当前 Thread kernel stack 上 WFI，
+也不能复用 fatal halt loop。后续抢占扩展只能在同一 WaitCore、scheduler current publication 与
+ASID switch 事务上增加来源，不能再定义第二套 formal-only deadline 状态机。
 
 bind/cancel/unbind 已经接入 production Thread create 与旧 exit freeze，但这不表示
 D90 已完成：当前退出仍缺 TerminationFact、attachment snapshot、receipt 和

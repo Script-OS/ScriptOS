@@ -137,12 +137,17 @@ internal entry固定80 bytes：40-byte separator key、child offset u64、child 
   business Ref，value=`nonzero RawObjectId[32] + nonzero ref_sequence u64`；最高位为1表示对应base domain
   的内部object claim，此时key与value object id必须逐字相同，末尾u64固定为1。它只表示集合成员关系，
   不是业务Ref计数；tombstone/Release删除entry而不是保存零object；
-- Receipt=104 bytes：key=`base StoreDomainId u64 + nonzero operation_id u64 + zero24`；value=
+- Receipt=104 bytes：key=`base StoreDomainId u64 + nonzero/non-max operation_id u64 + zero24`；value=
   `nonzero request_digest[32] + operation_kind u16(ObjectPut=1、RefCAS=2或ObjectRelease=9) + zero u16 + provider_status u32 + result0 u64 +
   result1 u64 + nonzero/non-max anchor_generation u64`。持久provider status只允许Success(0)、NotFound(3)或
   Conflict(4)，其中ObjectPut只允许Success；非Success的两个result必须全零。Success要求
   `result0 == anchor_generation`，ObjectPut的result1只允许New=1/Deduplicated=2，
   RefCAS要求`result1 == result0 == anchor_generation`，ObjectRelease要求page-aligned且不超过committed capacity的domain charge；
+  所有状态还必须满足`operation_id <= anchor_generation`；违反该关系的旧页、单页parser结果、mount tree
+  closure或replay候选一律拒绝，不能把大operation id解释为未来reservation。完整mount还要逐项证明current
+  Receipt tree的每个entry满足`receipt.anchor_generation <= current anchor`，base tree满足`<= base anchor`；
+  current/base共用同一root时采用较旧的base上界。不能只验证selected transaction所在domain而放过其它domain
+  的future receipt；
 
 v1禁止leaf sibling交叉边：root/internal child已经形成唯一Merkle DAG，额外把下一leaf offset/digest写进页
 摘要，会使一次COW点更新递归改变全部前驱leaf，退化为前缀全树重写。范围扫描必须保存root-bound parent
@@ -340,7 +345,12 @@ operation_u16_le || operation_id_u64_le || operation-specific canonical fields)`
 expected_sequence_u64_le || desired_object_id[32]`；ObjectRelease字段为`object_id[32]`。所有id/hash采用线级
 byte顺序，不能对descriptor word的宿主内存表示直接hash。Receipt tree的latest-only规则使current root中
 `(domain, 1)` lower-bound lookup唯一得到该domain high-water；相同operation id只有kind与digest全等才可
-Replay，较小id或同id漂移均为Stale，更大id才是Fresh。该查找结果只是数据fact，不授予Endpoint或block I/O。
+Replay，较小id或同id漂移均为Stale。更大id还必须满足operation id不是`u64::MAX`，且
+`operation_id <= current_anchor_generation + 1`、checked加一结果也不是`u64::MAX`才是Fresh；超过上界
+拒绝，不能仅凭“大于domain high-water”预留未来序列。current anchor为`u64::MAX-1`时仍允许读取树并把
+`operation_id <= G`分类为Replay/Stale，但不得再生成Fresh。每份durable Receipt另要求
+`operation_id <= receipt.anchor_generation <= current_anchor_generation`。该查找结果只是数据fact，
+不授予Endpoint或block I/O。
 Fresh结果不是裸枚举标签；它固定携带store id、anchor generation、committed capacity、current Receipt
 root与canonical mutation intent，并只能由上述root-bound verifier构造。COW author必须线性消费同一代
 admitted owner并重新核对全部字段，不能接受调用方重建的“fresh=true”或仅凭operation id开始分配。

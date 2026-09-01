@@ -54,7 +54,7 @@ state或返回给调用者的随机字节。M1只有一个approved source；首�
 seed后失效进入ReseedRequired。未来多source policy才可以在一项失效时继续使用另一项，不能把低质量输入
 悄悄标成secure。
 
-Entropy Service 自己不能依赖 secure random 才能被 PM/assembler 启动、取得 endpoint、分配内存或注册 provider，否则系统会形成“先有 RNG 才能启动 RNG”的环。它作为 BootServiceSet 中的可降级 root，在 IPC/MM/进程基本机制可用后以 `Unseeded` 启动；PackageRevision 验证、StartCommit 和本地 handle 安装仍走确定性链。只有随后依赖 secure random 的 consumer admission 被它的状态门阻塞。
+Entropy Service 自己不能依赖 secure random 才能被 PM/assembler 启动、取得 endpoint、分配内存或注册 provider，否则系统会形成“先有 RNG 才能启动 RNG”的环。它作为 BootServiceSet 中的可降级 root，在 IPC/MM/进程基本机制可用且该root已经通过typed D90/SystemSecret closure capability/admission gate后，以 `Unseeded` 启动；`Unseeded`是合法StartCommit之后的运行时状态，不是允许离线artifact绕过secret teardown gate先运行。PackageRevision 验证、StartCommit 和本地 handle 安装仍走确定性链。只有随后依赖 secure random 的 consumer admission 被它的状态门阻塞。
 
 ### 2.23.3 对外接口不是 `/dev/random`
 
@@ -125,6 +125,13 @@ scratch供Receive/result/descriptor使用，禁止写入任何secret-bearing byt
 exact invocation custody生存。secret页使用 `Preserve + Wired` 并计入 SYSTEM Entropy Service 的明确配额，不能借“安全关键”
 申请无界wired memory。
 
+三块writable页由Entropy专用linker以
+`__scriptos_entropy_state_start`、`__scriptos_entropy_source_scratch_start`、
+`__scriptos_entropy_control_start`三个PIE相对符号落入互不重叠的独立`PT_LOAD`。host producer只验证
+这些真实ELF mapping并为state/source/stack附加`SystemSecret`分类，不能在RootImagePlan尾部合成Native
+代码无法寻址的匿名mapping。缺任一符号、别名、非一页、带file bytes、W+X、额外writable load或control
+被标为secret均拒绝整个artifact。
+
 source scratch同样属于SystemSecret，但允许一条机器批准的例外：以 `WriteTransferred` custody调用 exact
 `SOSENTSR/v1` provider，先撤 owner mapping，再让driver在invocation内写。scratch在每次Invoke前全页清零，
 归还后由Entropy service ingest并再次全页清零。它不是 general share。RandomFill 的 caller output不是provider state；若生成开始后不能发布success，
@@ -180,14 +187,43 @@ SP 800-90C RBG2(NP)形态设计，不声称NIST/FIPS certification。算法基�
 [SP 800-90B](https://csrc.nist.gov/pubs/sp/800/90/b/final) 与
 [SP 800-90C](https://csrc.nist.gov/pubs/sp/800/90/c/final)。
 
-当前已有源代码/artifact形态的是PM、MM、block、virtio-rng与raw-store五个root；它们已是ABI v5/
-RootImagePlan v3产物，并对每条mapping显式编码`MemorySecurityClass::Ordinary`。这只闭合了格式与普通页
-身份链；带SystemSecret mapping的generation-ready artifact当前仍为零。Entropy、Package、Identity、
-Credential和bootstrap assembler也尚缺，完整十root BootGeneration不可达。Native ABI v5 已
-贯通 WorkspaceGeneration 与 received Endpoint identity并删除v4/v1 decoder，shared RandomInterface
-codec、Native typed wrapper与独立`entropy-core`也已闭合。下一步先完成generic D90的typed逐页
-scrub/recycle gate，再实现保持不可达的Entropy artifact/secret-memory/bulk/Ready contract；最后与
-其余四个缺失root形成完整bundle后才接formal-c3。VERIFY deterministic provider始终是另一
+M1的invocation policy rule是静态sealed记录，不从request inline value派生计费。`DescribeState`的
+`operation_units=1`，`RandomFill`无论实际length都按64KiB上限保守准入`operation_units=16`；这是资源
+保守而非权限放宽，provider仍按typed codec验证exact length和Buffer window。若以后需要按
+`ceil(length/4096)`精确计费，必须给policy schema增加摘要绑定的typed derivation并升版，不能在kernel里
+读取某个业务operation的裸inline word形成Entropy私有旁路。
+
+PM、MM、block、virtio-rng与raw-store五个root已有ABI v5/RootImagePlan v3源代码和普通页artifact。
+`scriptos-entropy`也已有第六个**不可达哨兵artifact**：专用linker从真实ELF导出state/source/control三块
+互不重叠、exact 4KiB、zero-file-byte、RW+NX的`PT_LOAD`，state页的实际静态存储类型是
+`MaybeUninit<ProductionEntropyCore>`；producer把state/source/stack标为`SystemSecret`，control保持
+`Ordinary`，并从canonical五槽handle、direct RNG依赖和QEMU machine facts形成只读
+`EntropyRootArtifact`。formal门同时验证custom target、五个`PT_LOAD`、三个绝对符号、无legacy runtime，
+并静态拒绝哨兵调用`boot_root_ready`。这只证明 offline ELF/producer/service-core 可构建，不表示
+provenance 完整的 root package artifact（PackageRevision、RootImagePlan/Image 与 signed
+BuildProvenance）已形成，更不表示 six-root generation binding 或 QEMU production reachable。
+误启动时它只报告`ReadyFailed(WrongState)`后失败退出，不发布Endpoint、不进入provider loop，也不属于
+generation-ready roster；因此带SystemSecret resident backing的generation-ready root 产物仍为零。
+
+当前C3的目标是exact六根：PM、MM、block、virtio-rng、raw-store与Entropy。
+generic D90逐页scrub/recycle虽已有typed receipt与有界进度，最终
+closure仍存在raw bool/enum代签；`PreparedPublishedD90FinalRelease`、
+`PreparedUnpublishedRollbackFinalRelease`与kernel-minted `AddressSpaceClosureFact`是把Entropy加入
+generation-ready roster以前的硬门。必须先闭合这条 production closure，再完成 Entropy 的静态 service implementation
+（offline ELF/producer/service-core 可编译可测，但不宣称运行时 Ready）；随后才把 exact 六根
+profile/manifest、signed bundle/raw image 一次接入 `formal-c3`，再经 materialize/StartCommit
+发布 `Ready(Unseeded)`，随后 source loop 才能从 virtio-rng 获取批次并最终到 `CryptoReady`。
+现有哨兵不能冒充其中任何一步。
+
+Package Store、Identity、Credential与bootstrap assembler不属于C3。它们只在C4的新generation中与前六根
+原子形成exact十根，并同时闭合首个普通workspace；C3不得为它们预建占位root、可选分支或不可达工件。
+
+当前不把Entropy塞回generic `build-system-root-artifact` host入口：那条路径仍只理解普通root、driver DMA与
+raw-store bulk约束。Entropy保持专用producer + 专用linker + formal ELF admission三件套；等 D90
+production closure、静态 service implementation 与 six-root generation binding 都完成后，再把它接入
+C3 exact 六根的正式 aggregate/provenance 入口；运行时的 `Ready(Unseeded)`、source loop 和
+`CryptoReady` 只会在这条接线之后发生，避免现在制造半套并行语义分支。
+VERIFY deterministic provider始终是另一
 PackageRevision/AssemblyRevision，不进入production binary。需要覆盖无source、常量/重复/跳序、reply丢失、
 source epoch/gap fresh state rebuild、source provider death同一BootGeneration不可恢复且下一
 BootGeneration fresh seed、clone/rollback、请求洪泛、secret snapshot/export拒绝与NORMAL/VERIFY隔离。

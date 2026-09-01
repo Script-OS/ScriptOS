@@ -8,7 +8,11 @@
 > 当前边界（2026-08-30）：§2.6 固定的RootImagePlan v3/SystemSecret与KernelABIRevision 5已经完成
 > closed-world格式硬切。Rust producer/decoder只接受v3，五个已构建root也已用显式
 > `MemorySecurityClass::Ordinary`重建；v1/v2 plan不保留decoder。这个事实只证明格式和当前五份
-> artifact闭合，不代表Entropy的SystemSecret plan、其余五个root或完整十root production bundle已经存在。
+> 普通artifact闭合。另有一份固定ReadyFailed、未进入roster的Entropy SystemSecret哨兵artifact，只证明
+> 专用ELF/plan/machine-policy静态形态。C3的目标是PM/MM/block/virtio-rng/raw-store/Entropy exact六根，
+> 但当前仍须先闭合D90 production closure与Entropy真实Ready/service loop，再形成六根aggregate、signed
+> bundle与runtime；不能把哨兵计为已Ready。Package Store/Identity/Credential/bootstrap assembler只在C4
+> 的新generation中与前六根原子形成exact十根并闭合首个普通workspace。
 
 发布名遵循 [`../versioning.md`](../versioning.md)。header `version = 1` 与 digest domain
 中的 `v1` 都表示 major family 1；本次命名为 v1.1 不改变 bundle bytes。
@@ -166,19 +170,41 @@ StartPermit、`BootGenerationId` 或 inventory binding：resident/handle/object 
 
 ### 2.5 KernelBootstrapPlan object
 
-SoS kernel 的构建输入可以是 ScriptOS Native ELF，但进入 slot 的只能是已经消除运行期
-relocation、symbol lookup 与依赖搜索的 position-independent page template。HiveBase 不解析
-ELF；builder 必须证明所有 source-bearing mapping 在任意获准 group base 下仍保持正确相对引用。
+SoS kernel 的构建输入可以是 ScriptOS Native ELF。进入slot的是position-independent page template；
+HiveBase不解析ELF、不查symbol也不应用relocation。kernel image可保留一张由image digest覆盖、由
+formal `_start`在任何Rust前应用的canonical `R_RISCV_RELATIVE`表；它只修正kernel内部静态指针，
+不解析依赖、不绑定外部symbol，也不授权普通root使用runtime relocation。builder必须证明所有
+source-bearing mapping在任意获准group base下仍保持正确相对引用。
 
 当前canonical offline builder只接受ELF64 little-endian、RISC-V integer `lp64`、zero-based
-`ET_DYN`，entry必须落在唯一RX load segment；拒绝`ET_EXEC`、imports、任意section/dynamic
-relocation、未知ELF flags、W+X、非R load、非power-of-two/page alignment、file/memory越界以及
+`ET_DYN`，entry必须落在唯一RX load segment；拒绝`ET_EXEC`、imports、symbol relocation及除
+`symbol=0, R_RISCV_RELATIVE`以外的任意section/dynamic relocation。允许表必须不超过4096项、24字节
+定长、offset严格递增且8字节对齐，target完整落在RW+NX image mapping，addend指向某个image mapping，
+无重复或溢出；否则拒绝。builder同时拒绝未知ELF flags、W+X、非R load、
+非power-of-two/page alignment、file/memory越界以及
 page-normalized segment overlap。每个`PT_LOAD`归一化成完整4KiB页：R/RX成为`SealedImage`，
 有file bytes的RW成为`PrivateImage`并规范化BSS/tail为零，纯RW NOBITS成为`ZeroedPrivate`；source
 records按mapping顺序无缝打包。stack与page-table arena由显式builder policy追加，不能从ELF猜测。
 ELF必须以唯一global absolute `SOS_BOOTSTRAP_MIN_STACK_BYTES`声明page-aligned nonzero最小stack；
 builder policy只能选择不小于该值的实际stack，不能把调用方偏好覆盖为更小值。该symbol只供离线
 producer消费，不进入page template、bootstrap ABI或运行时symbol lookup。
+
+producer与entry必须解释同一组边界，不能分别相信section name和linker symbol。formal kernel因此必须
+唯一提供`__formal_image_start/end`、`__formal_rela_dyn_start/end`、`__formal_got_start/end`和
+`__formal_data_start/end`；它们分别与zero entry/完整load-image上界、唯一`.rela.dyn`、唯一`.got`和
+唯一`.data`的address/end精确相等。非空表只允许一个raw `SHT_RELA` section，`sh_entsize=24`且
+link/info符合canonical dynamic-symbol表；任何其它或空的`SHT_REL/SHT_RELA/SHT_RELR`、PLT relocation
+section都失败关闭。`.rela.dyn/.got/.data`的section file offset与virtual address还必须落在同一个
+合规`PT_LOAD`，并满足`sh_offset - p_offset == sh_addr - p_vaddr`；只分别证明file range和VA range
+“都在某段内”会形成host验证字节与entry实际读取字节的双视图，禁止进入page template。空RELA表仍
+必须保留同一组exact bounds且start=end，不提供省略symbols的兼容形态。
+
+formal linker保留的`.got[0] = _DYNAMIC`不是canonical self-relocation记录，只允许作为inert loader
+metadata留在page template。producer必须精确核对该槽等于link-time `_DYNAMIC`、没有relocation target
+指向它，并拒绝`DT_NEEDED`、`DT_PLTGOT`、PLT/JMPREL、TEXTREL及任何动态loader消费者。`_start`不得
+修正或读取该槽；除sealed RELA表列出的target以外，builder与运行时都不得隐式修补其它地址字。
+v1 formal link contract固定`-z norelro`，producer拒绝`PT_GNU_RELRO`；只有同时实现relocation后的
+`.got` PTE降权并提升loader policy，才可以重新声明RELRO。
 builder输出后立即以shared decoder交叉验证plan/image长度，CLI用create-new写两个结果，第二个写入
 失败时撤回第一个，禁止静默覆盖已有artifact。
 
@@ -289,7 +315,9 @@ Package Store/assembler 的完整 NativeLoadPlan。
 目标 closed-world root offline producer 固定输出
 `KernelABIRevision=5 + TrapAbiClass=ScriptOsNative + StartupAbiRevision=1 +
 RootLoaderPolicyRevision=1`。它与 kernel producer 共用同一 RV64 `ET_DYN`、zero-based、page-complete、
-无 import/relocation、W^X/page-alias 校验器；root 另外要求唯一 non-executable `PT_GNU_STACK`，并把
+无 import、W^X/page-alias 等结构校验器，但必须选择普通 root 的 `NoRelocations` admission policy；
+只有 formal kernel producer 可以选择上一节封闭定义的 kernel-only canonical self-relative policy。
+root 另外要求唯一 non-executable `PT_GNU_STACK`，并把
 stack 与双 guard 作为独立 placement group 加入 plan。loader policy v1 只接受 `PT_LOAD`、规范
 `PT_PHDR`、非 loader-authority 的只读 `PT_NOTE`、上述 `PT_GNU_STACK`，以及只含唯一
 `HASH/STRTAB/SYMTAB/STRSZ/SYMENT/GNU_HASH/FLAGS_1(PIE)/NULL` 的只读 metadata-only
@@ -405,7 +433,7 @@ NoEnvironment和EntryContractId继续与MachineBootRootProfile exact compare。N
 仅有一个`SOSRANDM` provider，同一root必须恰有一个direct/nondelegated `SOSENTSR` client指向canonical
 rng provider；孤立、缺失或重复的任一侧都整代拒绝。该门随后识别同一Entropy root，不硬编码root
 index/role；VERIFY deterministic provider属于另一test BootGeneration/profile。批准值随后才可
-投影进BootRootBlueprint/BootRootInput v5。只交plan header或在handle/provider graph尚未解析时先批准image
+投影进BootRootBlueprint/BootRootInput v6。只交plan header或在handle/provider graph尚未解析时先批准image
 均不合法。RootImagePlan v1/v2 从未production激活，consumer 不保留旧
 magic/version
 分支。每 root 的 mapping/resident 总量还要在物化前与
@@ -551,7 +579,7 @@ StartAfter ancestry。profile本身
 不匹配或试图批准非`DriverPrivateBounce`都使generation在任何pin/Buffer effect前fail closed。
 
 SoS语义验证成功后不会把完整profile复制进高频Copy的root blueprint。blueprint只保留canonical profile
-count与domain-separated set digest；`BootRootInput v5`再把DMA与non-DMA Endpoint bulk两组count/digest事实和
+count与domain-separated set digest；`BootRootInput v6`再把DMA与non-DMA Endpoint bulk两组count/digest事实和
 root/plan/package/handle digest联合绑定。完整DMA profile仅在source-lease-scoped semantic result中暂存；
 materializer取得全部初始ObjectRef后，必须在释放source以前把profile、set digest与exact初始Device
 ObjectRef移动进MemoryControl Prepared journal。source释放后的pin事务只能从Active MemoryControl读取该

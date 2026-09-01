@@ -12,17 +12,54 @@ family 1；本次命名为 v1.1 不改变寄存器或 bundle bytes。
 `ExecutionClass::NativeRv64Integer` 与 `ScriptOsKernelImageAbiRevision = 1`。输入镜像必须来自
 [`boot-bundle-v1.1.md`](../storage-formats/boot-bundle-v1.1.md) 中全局唯一的
 `KernelBootstrapPlan + KernelImageBytes`，并已经由 HiveBase 完成 copy/zero、digest、W^X、
-G-stage 和 stack/guard 物化。ELF 只是离线 builder 输入；入口不执行 relocation、symbol lookup、
-依赖搜索、镜像复制或固定链接地址修补。
+G-stage 和 stack/guard 物化。ELF 只是离线 builder 输入；HiveBase不解析ELF、不查symbol、不执行
+relocation或依赖搜索。formal kernel允许一个kernel-only的sealed self-relocation前导：`_start`在进入
+任何Rust、建立`gp`或解引用静态指针以前，只消费链接器给出的canonical `Elf64_Rela`连续表，并且只
+接受`symbol=0, type=R_RISCV_RELATIVE`。这不是Native VU loader、动态链接器或第二种bootstrap入口。
 
 formal kernel 的权威构建输入为`targets/scriptos-rv64.json`：RV64IMAC、integer `lp64`、
 medium code model、PIC。当前可复算门固定使用`nightly-2026-07-20 + rust-src`，通过`build-std`
 重新构建PIC `core/compiler_builtins`并使用`panic=immediate-abort`。标准
 `riscv64gc-unknown-none-elf`预编译`core`含绝对`R_RISCV_64`，即使本仓库crate加
-`relocation-model=pic`也不能变成合规输入，因此不得以固定地址`ET_EXEC`、运行期relocation或
-跳过sysroot重建作为fallback。
+`relocation-model=pic`也不能变成合规输入，因此不得以固定地址`ET_EXEC`、symbol relocation、
+import或跳过sysroot重建作为fallback。
 该ELF以global absolute `SOS_BOOTSTRAP_MIN_STACK_BYTES`声明启动路径最小stack，offline builder只可
 选择不小于它的实际mapping；symbol不进入最终page template或运行时ABI。
+
+self-relocation表和离线门必须同时满足：
+
+1. entry count不超过4096，table大小恰为24字节倍数；每项`r_info`只能是symbol 0与RISC-V type 3；
+2. `r_offset`严格递增、无重复、8字节对齐，完整8字节目标只能位于非execute的writable
+   kernel image mapping；禁止写RX、RO、NOBITS外部、stack、page-table arena或boot-private aperture；
+3. `r_addend`按无符号image-relative地址解释，必须指向某个kernel image mapping的memory范围；
+   actual base、target和value的加法都不得溢出；
+4. `_start`从当前PC/zero-entry `_start`推导actual image base，不能相信尚未独立复核的`a1`；先完整
+   扫描并证明全部记录，再从头应用，第一条写之后不得出现普通可恢复失败；
+5. `_start`在读取table以前直接读取并拒绝任一非零`satp/sstatus/sie/stvec/sscratch`；这些检查不能
+   延后到Rust，因为半完成的relocation区间不允许存在可达interrupt或trap入口；
+6. table自身位于sealed R+NX mapping并由`KernelImageBytes` digest覆盖。应用完成后执行release fence，
+   才允许建立`gp`和调用Rust；Rust必须用同一table、actual base和链接器边界逐项复核live target恰为
+   `base + addend`，并铸造只能由这条路径产生的formal-private线性relocation proof；
+7. linker保留的`.got[0] = _DYNAMIC`不是relocation target，而是不可执行、不可读取为指针的inert
+   loader metadata。offline gate必须核对该槽恰等于link-time `_DYNAMIC`，同时拒绝`DT_NEEDED`、
+   `DT_PLTGOT`、PLT/JMPREL、TEXTREL及任何dynamic-loader消费者；运行时不得把它写零、加base或当作
+   canonical RELA之外的第二条隐式relocation。v1也必须以`-z norelro`生成formal kernel，并拒绝
+   `PT_GNU_RELRO`：当前入口没有在relocation后把`.got`的VS PTE降为只读，接受该header会伪造未兑现的
+   安全属性。只有新的loader policy同时定义并实现降权线性化点时才能恢复RELRO；彻底移除这组无用
+   metadata仍属于后续构建整洁项。
+
+HiveBase在跳转以前逐mapping回读得到的`mapping_content_digest`只表示canonical
+**source-image content**：它覆盖尚未应用relocation、但已经copy/zero/seal的page-template字节，不是
+进入后可再次比较的live-memory digest。重定位后的完成事实不复制第二份同义digest；sealed
+`kernel_binding_digest + exact image group base + canonical RELA table`已经唯一决定全部期望值。
+`BootstrapVsRootReceipt`本身不能冒充这项证明，因为HiveBase在跳转前已经把execution record标为
+`Entered`；只有上述Rust逐项复核产生的线性proof与该receipt合并后，formal root publication和Gate 1
+runtime才可继续。HiveBase terminal仍以现有
+`Entered KernelBootstrapExecutionRecord + kernel_binding_digest + root-set operation`闭合source，wire和
+`materialized_operation_digest`不新增重复字段。
+
+空表仍是同一契约的合法特例，不形成zero-relocation兼容分支。普通BootService root与Native VU ELF
+不获得这项kernel入口特权，仍由各自producer拒绝所有未离线完成的runtime relocation。
 
 旧 `crates/sos-kernel` QEMU loader 工件不是本 ABI 的另一个 revision。它只作为 C7 前冻结的 Git
 回归资产存在，不能与本入口共享 release image、trap route、dispatcher 或运行期选择器。
@@ -85,6 +122,11 @@ HiveBase 的 entry assembly 只能接收 execution record 内嵌的 `BootKernelT
 
 ## 3. 建立 SoS bootstrap root
 
+本ABI的bootstrap stack下限固定为`SOS_BOOTSTRAP_MIN_STACK_BYTES = 64KiB`，只覆盖HiveBase进入kernel
+ELF、建立第一份Sv39 root和初始化不移动runtime storage之前的调用链。它与Native ABI中每个formal
+Thread及kernel idle domain使用的32KiB runtime stack是不同mapping、不同owner、不同验收门；bootstrap
+完成以后不能把这64KiB继续当成trap overflow备用栈，也不能用它绕过runtime release stack gate。
+
 formal entry 只能从 plan 中唯一 `BootstrapPageTables` arena 建立第一份 Sv39 root。它必须：
 
 1. 以final GPA同值作为bootstrap GVA，只映射本 kernel plan 的 image/private/zero/stack 可用页，
@@ -92,16 +134,34 @@ formal entry 只能从 plan 中唯一 `BootstrapPageTables` arena 建立第一�
 2. 不映射 stack 两侧 guard；
 3. 把 D123 source aperture 映射为 `R+NX+U=0`，control page 映射为 `RW+NX+U=0`；
 4. 不把 source/control branch 复制进任何普通 `AddressSpace` root；
-5. 写完 PTE 后执行本 hart 的 `sfence.vma`，设置 exact Sv39 `vsatp`，再进入普通 kernel 初始化；
-6. source release 后撤销 source 的 VS leaf 并与 HiveBase G-stage closure 一起完成，再继续使用
+5. 证明 kernel image/private、bootstrap stack与bootstrap page-table arena恰好位于一个与
+   source/control不同的L2 slot，并把该slot的exact root entry、subtree digest和
+   `kernel_binding_digest`封进`BootstrapVsRootReceipt`，作为普通AddressSpace唯一可继承的
+   supervisor branch seal；
+6. 写完 PTE 后执行本 hart 的 `sfence.vma`，设置 exact Sv39 `vsatp`，再进入普通 kernel 初始化；
+7. source release 后撤销 source 的 VS leaf 并与 HiveBase G-stage closure 一起完成，再继续使用
    control page取得 terminal response。
 
 `BootstrapPageTables` 是有界的一次性 arena，不是第二个页表 allocator。kernel 必须把实际使用页、
 root identity 与 seal digest登记进 bootstrap execution fact；未使用页保持清零，普通 runtime
 页表随后只能从 D121/正式内存机制取得 backing。
 
-formal ELF的`_start`先在修改前拒绝所有本应为零的整数寄存器，再把raw `a0..a7`、first PC/SP与
-`satp/sstatus/sie/stvec/sscratch`一次复制进kernel-stack内部snapshot。该snapshot只是Rust调用边界，
+supervisor branch seal只授权普通AddressSpace在自己的L2 root中安装一个exact external subtree entry，
+不授权重编码leaf、复制private aperture或释放subtree backing。C3对此不是模糊的“不相交”要求：
+kernel supervisor固定为L2 slot 1（`0x4000_0000..0x8000_0000`），全部普通root的
+`LayoutWindow`固定为L2 slot 2（`0x8000_0000..0xC000_0000`），D123 private aperture从L2 slot 3
+起始；旧exact-six slot 1用户窗口必须随machine generation原子删除。若placement、entry、窗口或
+digest不完全相同，AddressSpace在任何用户PTE
+写入前失败。这个共享branch是当前M1保持现有`switch_address_space`线性化顺序的必要条件：硬件
+`satp`切换后，Rust/汇编kernel路径仍在同一`U=0`、W^X执行视图中，随后才能不可失败地更新VM
+active/resident-hart账本。KPTI式最小trampoline若以后引入，必须另行重做这条线性化与trap gateway，
+不能在本ABI下隐式假设已经存在。
+
+formal ELF的`_start`先在修改前拒绝所有本应为零的整数寄存器以及非零
+`satp/sstatus/sie/stvec/sscratch`，再把raw `a0..a7`与first PC/SP一次复制进kernel-stack内部snapshot，
+随后按本节两遍规则完成唯一self-relocation，最后才建立`gp`并调用Rust。Rust在任何bootstrap PTE
+写入前再次逐项核对sealed table与全部live target，并以不可伪造的formal-private线性proof把这次
+核验接到root publication和Gate 1 runtime；该snapshot只是Rust调用边界，
 不在线上传输、不占用future extension，也不能替代D126入口寄存器。PTE root提交后，kernel把exact
 root、实际table页数、arena/table digest、三组base与kernel binding写入专属kernel-private fact，最后
 经硬件`fence rw,rw`单写publish marker；entry还必须以signed plan证明整个fact slot位于
@@ -158,7 +218,8 @@ G-stage root和 bootstrap stack/page tables 从始至终由 HiveBase 持有，�
 ## 6. 必须拒绝
 
 - 缺少或重复 kernel pair、错误 ABI/loader revision、非 RV64 execution class；
-- fixed-address `ET_EXEC`、运行期 relocation、未覆盖 source bytes、mapping overlap/alias/W+X；
+- fixed-address `ET_EXEC`、任何非canonical kernel-relative relocation、symbol/import relocation、
+  未覆盖 source bytes、mapping overlap/alias/W+X；
 - entry 不在 RX mapping、SP/guard/page-table arena 非 canonical；
 - 从裸 HPA/GPA、旧 `alloc::pt_alloc`、`KERNEL_GUEST_START` 或 QEMU loader record 构造 entry；
 - 在 VS `satp` 非 Bare、寄存器含未声明值或 execution record 不全等时进入；

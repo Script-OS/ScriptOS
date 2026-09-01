@@ -32,7 +32,18 @@ manifest 至少固定：
 - exact BootServiceSet policy profile：canonical root顺序、generation-local nonzero
   `RootRoleId`、唯一PM genesis、direct `StartAfter` mask、每个root的四类object/package digest、
   SYSTEM ExecutionContext与ABI/loader/grant revisions、有限launch/initial-grant window、唯一MM
-  handoff recipient，以及每条完整InitialHandle intent对应的endpoint/machine-facet profile。
+  handoff recipient、每个root唯一的`LayoutWindow=[start,end)`与nonzero/16-byte-aligned最大stack
+  random padding，以及每条完整InitialHandle intent对应的endpoint/machine-facet profile。
+
+`LayoutWindow`是逐root的BootGeneration policy事实，不是formal kernel常量、QEMU地址惯例或
+materializer调用方参数。它必须与该root的其它machine profile字段一起进入
+`BootServiceSetPolicyDigest`，semantic verifier在受保护source仍被借用时将它规范化进
+source-independent root blueprint，随后`BootRootMaterializer`只能消费该blueprint中的exact窗口。
+不同root可以使用不同窗口；当前C3即使选择同值，也不得把“当前全等”固化成单一全局policy。
+窗口必须位于同一canonical Sv39 user half、页对齐、非空，并能容纳signed RootImagePlan的全部
+mapping/guard；最大stack random padding必须非零且16-byte aligned。任一缺失、漂移、越界或
+无法容纳都在任何AddressSpace/PTE/object mutation前拒绝。SYSTEM MM接管时获得的仍是seal固定的
+同一窗口，不能从machine profile、bundle或运行时服务再选择第二份值。
 
 root policy 是同一 machine-generation manifest 的一部分，不是 signed bundle 自己声明的
 “允许列表”。其 canonical digest 必须进入 machine-policy digest，使host provisioner、HiveBase
@@ -46,7 +57,7 @@ HiveBase 启动时仍须使用 D121 inventory 与 D124 device config 独立复�
 block size、capacity 和所有 protected ranges。构建期通过不替代运行期交叉核对，任一不一致都在任何
 protected I/O 前进入 recovery。
 
-## 单一输入、两个构建输出
+## 单一输入、三个构建消费方
 
 同一份 manifest 必须同时驱动：
 
@@ -56,8 +67,9 @@ protected I/O 前进入 recovery。
 3. signed BootBundle producer对root顺序、依赖、object引用和package digest的构建期对账。producer
    只能序列化manifest已经决定的事实，不能从目录扫描、文件名或运行时服务发现补选root。
 
-各消费方不得各自维护 LBA、kernel windows、policy epoch、key roster 或 resource digest 常量。raw image builder
-可以另外取得待签 bundle 与 signing-key handle，但必须证明该私钥对应 manifest roster 中 exact
+各消费方不得各自维护 LBA、kernel windows、policy epoch、key roster 或 resource digest 常量。raw image
+builder 可以另外取得外部 signing-key handle 和已经由锁定工具链生成的 root/kernel ELF，但不能接受一份
+脱离本次 artifact/profile 对账的外部 bundle 作为正式输入。它必须证明私钥对应 manifest roster 中 exact
 public key/key id；签名私钥不得进入 manifest、仓库、生成的 Rust source、boot image、raw disk
 metadata、日志或测试快照。
 
@@ -84,6 +96,79 @@ artifacts；再把其canonical object/package digests写入唯一typed manifest�
 构建内嵌该policy的formal SoS kernel；最后才组装包含kernel pair与root objects的bundle、签名并
 发布raw image。禁止先构建kernel、再让kernel image digest参与自身policy，或在签名后回填root
 policy字段。
+
+## C3 exact-six generated source 与原子构建闭包（2026-08-31）
+
+C3 的 exact-six root policy 以仓库内固定路径
+`machines/qemu-virt-m1-c3-exact-six-profile.rs` 保存。它是 manifest compiler 从六个完整 root artifact
+确定性生成、供审阅并与 machine generation 同一提交更新的 typed Rust source，不是手写 digest 表、
+临时环境变量指向的任意文件、bundle parser 输出或运行时配置。生成器只能按
+`PM / MM / block / rng / raw-store / Entropy` 顺序接收六个完整 artifact，逐个运行现有 artifact
+semantic/profile verifier，再经 `BootServiceSetPolicyProfile::new` 联合验证；不得接受调用方直接提交
+role、dependency、object digest 或任意 profile 数组。
+
+同一 `BootServiceSet` 的六个 root 必须绑定同一个 exact SYSTEM `WorkspaceGeneration`，即
+`system_workspace_id` 与 `workspace_generation` 全部一致；`identity_policy_revision` 与
+`charge_policy_revision` 仍是逐 root 的受验证策略事实，不因共享 SYSTEM workspace 而被强制合并。
+
+六个 root 在 artifact 生成前即固定全局 object layout：root `i` 的 plan/context/handle/image 分别为
+`4*i + {0,1,2,3}`，因此六个 image object 固定为 `3/7/11/15/19/23`；formal kernel plan/image 固定为
+`24/25`。plan 中的 image object index 是 package artifact 身份的一部分，bundle assembler 不得重写、
+去重或别名化。direct dependency mask 只能从已验证 profile 按低 bit 到高 bit展开；C3 flattened
+dependency table 固定为 `[0, 1, 1, 2, 3]`，不能由调用方另传一张 dependency vector。
+
+`machines/qemu-virt-m1-c3.rs` 必须直接包含上述固定 generated source，并由它构造唯一无参
+`manifest()` 与 `kernel_bootstrap_policy()`；不得保留“调用方传入任意 typed profile”的第二条生产
+构造路径。generated source 不包含 provenance attestation、签名私钥、bundle bytes、formal kernel
+digest 或运行时 receipt。CI/正式构建先重新生成到临时文件并与仓库版本逐字节比较；不一致表示 root
+artifact 与 machine generation 漂移，必须在编译 formal target 之前失败，而不是自动采用未审阅输出。
+
+当前仓库已经落地该门：受审阅的
+`machines/qemu-virt-m1-c3-exact-six-profile.rs` 已存在，`machines/qemu-virt-m1-c3.rs`
+只直接包含它并公开唯一无参 `manifest()` / `kernel_bootstrap_policy()`。
+`c3_profile` emitter 的临时输出必须与固定 source 逐字节相等，外部 profile、manifest
+或运行时选择都不再是 production 构造面。这一 byte-compare 只证明 root
+semantic/machine profile 闭包；detached BuildProvenance 在六个 artifact producer 中独立构造和验证，
+不进入 generated source、machine-policy digest 或 bundle，因此不得把 profile byte-compare
+误写成对 compiler/target/Cargo/codegen/linker 原文或 provenance key 的证明。
+
+formal `ManifestBootRootPolicy` 的 `trust_policy_epoch` 只能从 digest-verified boot private
+handoff 中的 `BootBundleAuthenticityReceipt` 派生，并与唯一machine manifest的
+`machine_policy_epoch` 全等；它不是 detached BuildProvenance 的 trust-policy epoch。两个epoch
+属于不同签名域，不得硬编码测试值、由调用方自报或交叉代用。
+
+正式闭包按下列顺序执行，不能合并或倒置线性点：
+
+1. 构建六个 ScriptOS Native root ELF；
+2. 以固定全局 object index 生成六个完整 root artifact，验证并生成/核对 exact-six typed source；
+3. 由同一 machine source 构建 formal HiveBase 与内嵌 exact BootRootPolicy 的 formal SoS；
+4. 从 formal SoS ELF 生成 kernel plan/image，并用同组六个 root ELF 重建 root artifacts；重建结果必须与
+   已编译的 exact-six profile 全等；
+5. 在一个 host 进程内按 exact `6 roots / 5 dependencies / 26 objects` 构造 `BootBundleSpec`，调用唯一
+   canonical encoder并立即用 shared decoder和现有root/kernel parser回读对账；provenance不进入bundle；
+6. 只有上述所有检查成功后才读取外部 boot signing key、签名slot header并创建raw image临时文件；
+   hard-link publication之前的任一失败不得创建、覆盖或修改最终输出。
+
+raw image的持久发布语义不伪造“全部失败都能证明输出不存在”。临时文件先完整
+`fsync`，再以no-clobber hard link建立最终名称，并对最终输出所在目录执行`fsync`；
+相对路径的空parent按当前目录`.`处理，不得跳过目录持久化。hard link之后首次目录
+sync失败时，只有`unlink(final) + rollback directory fsync`都成功，才能返回“已确定回滚”的
+普通I/O失败；任一回滚步骤失败必须返回typed `PublishIndeterminate`，调用方必须隔离并验证
+exact output path，不得盲目重试或覆盖。
+
+因此正式 `build-c3-raw-image` 不再以外部 bundle path 作为production输入，也不需要partial-bundle、
+root-set wire cache或runtime profile parser。root artifacts 可以在第2步与第4步由同一锁定输入确定性
+重建；profile digest会拒绝中途ELF或policy漂移。formal kernel只在profile固定后构建，其digest仅进入
+随后生成的kernel pair与signed bundle，不反向进入machine-policy digest，整个哈希图保持无环。
+
+当前 `packaging::raw_image` 只向 C3 production 路径提供
+`write_exact_six_c3_raw_image(&C3BootBundleAssembly, ...)`。`C3BootBundleAssembly` 没有公开
+constructor，只能由六个已验证 root artifact、formal kernel artifact 和无参 machine manifest
+在同一 host 进程内构造；旧 `RawImageBuildSpec` / `bundle_path` 入口已删除。raw writer
+在读取 boot signing key 和创建输出前重验 machine-policy digest、bundle digest/header、
+generation、image geometry 和 slot capacity，且拒绝 boot key 与任一 root detached provenance
+signing key 同角色。provenance key-id 只作为 opaque assembly 内部的有界角色隔离事实，
+不写入 bundle、manifest 或 generated source。
 
 ## 默认单 workspace；A/B workspace 只属于测试
 
@@ -118,7 +203,8 @@ ranges、三组kernel bootstrap placement windows、policy epoch、attempt ceili
 没有第二份 LBA/key/resource 常量。
 
 三组placement windows与Device aperture的exact start/end同样进入canonical machine-policy digest。
-新增字段直接把digest domain推进为`SOS.boot-machine-policy.v2\0`，不保留v1兼容计算或运行时选择。
+Device aperture字段曾把digest domain推进为v2；BootServiceSet policy正式进入manifest后再无兼容推进为
+`SOS.boot-machine-policy.v3\0`。不保留v1/v2计算、旧constructor或运行时选择。
 HiveBase placement owner与formal
 SoS entry consumer只能从manifest取得同一typed profile，不能各自保留一份窗口常量；任何窗口变化都
 必须产生新的machine generation、formal boot工件和raw image。该profile仍是编译期machine policy，
@@ -136,32 +222,30 @@ Device lease/backend record。`0x4000_0000`开始的kernel placement第一窗口
 VERIFY/NORMAL strings。默认 `boot` 工件不编译、选择或回退到 C3 trust roster。当前已完成 source、
 host validation、typed target manifest、独立 formal ELF 与同源 raw image builder。
 
-`build-c3-raw-image` 只接受一份已经 canonical 的 bundle、外部 Ed25519 PKCS#8 DER private key、
-新输出路径与显式 block-aligned image size。它先验证 manifest/bundle/key roster/slot capacity，使用
-与 HiveBase 相同的 canonical policy digest，生成并回读验证 slot A 的 signed header/payload，再写入
-唯一初始 control record：record generation 1、slot A 为 last-good、无 candidate/in-flight；第二张
-control page 与 slot B 保持全零 invalid。构建器通过同目录临时文件、file sync、no-clobber hard-link
-与 directory sync 发布，任何已有输出都拒绝覆盖。这里不包含 workspace 数量、identity 或装配图；
-因此该 builder 不会也不能创建 A/B workspace。
+**当前 host 闭包状态（2026-08-31）**：`build-c3-profile-source` 已从同一组六根 ELF
+确定性重建完整 artifacts 并与受审阅 source 逐字节对账；
+`build-c3-raw-image` 随后在同一 host 进程内重建六根、从 formal SoS ELF 形成固定
+`24/25` kernel pair、组装并回读 exact `6/5/26` bundle，最后才读取外部 boot
+signing key 并进入 raw-slot 签名/发布。输出仍使用 no-clobber、file sync、同目录
+publish 和 directory sync，不包含 workspace topology，不会从 A/B boot slot 推导 A/B workspace。
 
-当前仍缺的是生成真实 signed formal SoS `BootBundle` 的 producer，以及使用上述 raw image 的 C3
-QEMU raw-slot 端到端启动证据；production generation 也尚未指定自己的外部 trust input。因此一个
-结构上可解析的测试 bundle 或 `boot-formal-c3` 可链接都不能被描述为可用系统启动。
-
-`packaging`已经提供canonical BootBundle writer纯机制，raw-image builder测试也只经它生成结构输入；
-该writer只编码调用方显式给出的typed roots/dependencies/objects并由shared parser回读，不选择实际
-BootServiceSet、不把fixture变成PackageRevision，也不构成上述C3 producer完成证据。
+formal gate 已把“六根构建→profile byte-compare”放在 machine-bound formal HiveBase/SoS
+构建之前，并在最终调用上述 raw builder。本开发环境没有
+`SCRIPTOS_C3_BOOT_SIGNING_KEY`，因此只完成了 host/cross/focused 机制验证，未实际
+运行外部密钥支持的最终 signed raw-image gate；该边界必须保持显式失败，不得误报全门已绿。
+同时，formal-c3 production runtime 仍未从 raw slot 完成 BootGeneration materialization、
+PM-first/StartCommit 和 QEMU 启动证据；host 构建闭包已实现不等于 generation reachable。
 
 同crate现也提供canonical `KernelBootstrapPlan` writer机制：它保持调用方mapping顺序、填充exact v1
 revision/flags并立即经shared decoder回读；它不解析ELF、不完成relocation、不选择placement，也不把
 任意bytes升级为正式kernel pair。
 
-## C3 headless BootServiceSet profile（2026-08-26 定稿）
+## C3 headless BootServiceSet profile（2026-08-30 修正）
 
-当前仓库的C3 test machine generation固定下面的canonical root顺序和direct `StartAfter` edges。
-数值role id只在该generation中稳定，以`root_index + 1`分配；kernel只消费manifest记录，不包含这张
-角色表或固定root count。依赖是Ready gate；`Entropy`可以以`Unseeded`发布Ready，`Credential`的
-enrollment/rotation另在operation层等待`CryptoReady`，不能把两种状态混成启动环。
+当前仓库的C3 test machine generation固定下面的canonical root顺序和direct
+`StartAfter` edges。数值role id只在该generation中稳定，以`root_index + 1`分配；
+kernel只消费manifest记录，不包含这张角色表或固定root count。依赖是Ready gate；
+`Entropy`可以以`Unseeded`发布Ready。C3只建立machine substrate，不建立normal workspace。
 
 | index | RootRoleId | root | direct StartAfter |
 |---:|---:|---|---|
@@ -171,15 +255,32 @@ enrollment/rotation另在operation层等待`CryptoReady`，不能把两种状态
 | 3 | 4 | virtio-rng driver | SYSTEM MM |
 | 4 | 5 | raw-store | block driver |
 | 5 | 6 | Entropy Service | virtio-rng driver |
-| 6 | 7 | Package Store | raw-store |
-| 7 | 8 | Identity Service | raw-store |
-| 8 | 9 | Credential Service | Identity Service、Entropy Service |
-| 9 | 10 | bootstrap assembler | Package Store、Identity Service |
 
-该profile是headless C3闭包。Terminal Provider、Workspace Environment Service和shell属于C5，
-不得以可选空记录或disabled root塞进C3表。SYSTEM boot workspace仍是machine-local slot 0且不计作
-normal workspace；bootstrap assembler在后续事务中默认只建立一个normal workspace。A/B workspace
-只由专门测试装配图创建，与本表和A/B protected boot slot均无关。
+该exact六根profile是headless C3闭包。raw-store在C3中只做mount/recovery：没有
+authorized client domain，没有ObjectPut stream，也没有provider-private put staging。
+Package Store、Identity、Credential、bootstrap assembler、Terminal Provider、Workspace Environment
+Service和shell都不属于C3；不得用optional record、disabled root、dummy role或预编译
+future binding把它们塞进本表。SYSTEM boot workspace仍是machine-local slot 0且不计作
+normal workspace。
+
+C4是一个新machine generation的无兼容hard cut。它在上述六根之后按exact顺序
+原子加入`Package Store / Identity Service / Credential Service / bootstrap assembler`，
+direct edges分别为`Package<-raw-store`、`Identity<-raw-store`、
+`Credential<-Identity+Entropy`、`assembler<-Package+Identity`，形成exact十根profile。
+新profile同时引入四个protected raw-store domain及其bounded put staging、canonical
+`BootstrapPackageCatalog`的exact digest和第一个normal workspace装配路径。catalog只携带
+bootstrap assembler要评估的PackageRevision/action seed，不携带capability或AssemblyRevision；
+Package Store验证catalog receipt后，assembler才可以生成默认的单normal-workspace装配。
+缺失或错配必须使C4失败，不能从FAT、boot bundle普通应用或RAM store补
+executable source旁路。
+
+C4的D92分界已于2026-08-30按方案B硬裁决：PackageRevision固定self content、runtime semantic
+contracts与canonical requirements，exact provider revision/export只由PackageInstance/AssemblyRevision
+固定。实现前仍必须完成ordinary requirement schema与canonical corpus，不能由局部producer自造codec。
+仍未裁决的独立schema gate是package provenance的roster/epoch形状；若纳入C4，必须作为唯一
+`MachineGenerationManifest`的独立provenance输入，且boot signing key与provenance key不可
+互换；不能把policy page、epoch或future roster半加入C3 root image。在这些门完成前，
+任何Package codec、state core、ELF或root artifact都只是未批准candidate，不计作C4进度。
 
 ## BootServiceSet policy profile 与 SoS exact adapter（2026-08-27）
 
@@ -221,11 +322,13 @@ publication参数。任何部分匹配都不得降级成默认策略。
 
 profile canonical digest 使用独立域 `ScriptOS BootServiceSetPolicy v2\0`，按 root index 和 handle
 record index编码上述全部字段。它最终必须作为同一 `MachineGenerationManifest` 的组成部分进入
-machine-policy digest。目前仓库尚无十个真实 C3 SYSTEM service artifacts，所以
-`machines/qemu-virt-m1-c3.rs` 暂不填写 root object/package digest，也不把测试 Native probe复制成
-十个占位 root。现阶段完成的是可独立验证的 typed profile机制和formal SoS adapter；待真实 root
-artifacts形成后，必须在一个原子切片中把 exact profile并入唯一 machine manifest、更新 machine-policy
-digest、formal kernel、bundle producer与raw image，再宣称 D125 root policy production wiring完成。
+machine-policy digest。当前 exact-six checked source 已经把六个真实 C3 SYSTEM root artifact
+的 object/package/profile 事实并入唯一 machine manifest，不使用 Native probe、dummy root
+或 optional role。host builder 也已具备使用该 manifest 构造并回读 formal kernel pair、exact
+bundle 和 raw image 的唯一路径，focused fixture证据已通过；本环境仍未使用外部boot key
+运行完整exact门。尚未闭合的是 production raw-slot orchestrator 对这份 generation 的
+materialize/StartCommit 以及 QEMU 端到端证据；在那之前 D125 只能记为 host
+generation binding 完成，不能记为 production reachable。
 
 block与virtio-rng driver的Device需求不能等到生成root ELF后再临时补权。当前
 `InitialHandlePlan` 曾直接升级为无兼容decoder的 `SOSIHPL2`，以 `source_kind=Device` 保存symbolic
@@ -283,23 +386,27 @@ exact owner root、完整独占`ZeroedPrivate` mapping、exact Endpoint client/p
 `ReadBorrowed`或`WriteTransferred`方向、page/byte ceiling与grant；它不产生pin、DMA address或Device
 attachment。raw-store root必须具有两条不同mapping/profile，分别服务block Read与Write，不能用一枚RW
 Buffer或DMA profile兼任两个方向。调用wire只携带typed key，不接受GVA、page list、provider或rights自报。
-raw-store还必须具有一条exact provider-private ObjectPut staging mapping；它不跨地址空间投影，所以不生成
-第三条bulk profile或新Handle。当前generation固定四个boot-sealed base domain、每domain 64页，因而
-`RootImagePlan`、ReadyContract与package producer必须共同绑定mapping index 5为exact 256页
-`ZeroedPrivate RW+NX`，不能把通用16-domain上限解释成当前root的物理预留。
+C3 raw-store不得具有provider-private ObjectPut staging mapping；其authorized client domain和
+staging page count均为零，resolver对所有caller恒为未授权。C4必须使用新的raw-store
+PackageRevision、ReadyContract和RootImagePlan原子引入四个boot-sealed base domain及每domain
+64页的bounded staging；届时exact staging mapping与domain order一起进入新machine profile。
+不得在C3中保留隐藏capacity、dummy domain或future role binding。
 PM/MM root不得携带上述profile，driver root必须恰有一个Device publication。mapping实际形态与Endpoint
 client/provider ancestry现由SoS semantic verifier对canonical RootImagePlan和handle plan交叉核验：要求
 完整RW+NX `ZeroedPrivate` mapping、exact page count、非stack/TLS/startup/env、唯一non-delegated
 SystemMemory Invoke client、含`Device.BindDma`的Device，并复用通用Endpoint graph证明provider位于
 StartAfter ancestry。验证结果以profile count + domain-separated set digest进入`BootRootBlueprint`和
-`BootRootInput v5`，完整profile不复制为第二份kernel policy；运行期只能由受信machine resolver重新呈示并
+`BootRootInput v6`，完整profile不复制为第二份kernel policy；运行期只能由受信machine resolver重新呈示并
 复算全等。
-PM、MM、block、rng与raw-store已有五份按当前ABI v5/RootImagePlan v3重建的源代码/artifact形态；
-ABI v4和RootImagePlan v1/v2 decoder已删除，五份plan中的mapping均显式为Ordinary。带SystemSecret
-mapping的generation-ready artifact当前仍为零。同时还要完成Entropy、Package、Identity、Credential和assembler
-五个root artifact，再把十root
-profile、machine-policy digest、formal kernel、signed bundle和raw image一起生成并对账；缺一项时
-production boot仍不可宣称任何post-MM Device root可达。
+PM、MM、block、rng与raw-store已有五份按当前ABI v5/RootImagePlan v3重建的源代码/产物形态；
+ABI v4和RootImagePlan v1/v2 decoder已删除，五份plan中的mapping均显式为Ordinary。Entropy也已
+形成包含SystemSecret state/source/stack、Ordinary control、五槽grant、source bulk profile和signed provenance的
+完整artifact，并有真实`Ready(Unseeded)`/source/reseed/Random provider生产循环。exact六根
+checked profile、machine-policy digest、formal kernel pair、bundle 与 raw image 的 host 生成/对账路径已闭合；
+外部 boot key 支持的完整 formal gate、production materialize/StartCommit 和 QEMU raw-slot
+运行证据仍缺，因此C3 production boot仍不可宣称任何post-MM Device root可达。
+Package、Identity、Credential、assembler只能在后续C4十根
+generation中原子加入。
 
 ## virtio-rng 五槽 producer 与source信任边界（2026-08-28）
 
@@ -325,8 +432,8 @@ machine generation，不允许运行时配置覆盖。
 整批丢弃，reset推进source epoch，不得用partial bytes或固定填充值降级。rng Ready只证明受权source路径，
 不表示Entropy Service达到`CryptoReady`。
 
-这一局部producer仍不单独写入`MachineGenerationManifest`。完整十root profile进入前，formal verifier只
-构建和验收不可达artifact；禁止临时把rng root接入旧runtime、添加占位Entropy root或为测试开放第二条
+这一局部producer仍不单独写入`MachineGenerationManifest`。完整六根C3 profile进入前，formal verifier只
+构建和验收不可达root产物；禁止临时把rng root接入旧runtime、添加占位Entropy root或为测试开放第二条
 Device/IPC route。
 
 ## Entropy root、RandomInterface 与 secret mapping（2026-08-29）
@@ -353,6 +460,16 @@ call/50ms CPU ceiling；每次source call仍沿用前节100ms ceiling，首次se
 service-owned 400ms attempt主动执行，RandomFill不在Unseeded/Degraded状态内串行取两批。改变任一值都重算完整
 machine-policy/ReadyContract digest。
 
+三块provider-private writable区域不能由host producer在ELF之外凭空追加。Entropy专用linker必须分别
+导出`__scriptos_entropy_state_start`、`__scriptos_entropy_source_scratch_start`与
+`__scriptos_entropy_control_start`，并把它们放入三个互不重叠、各恰一页、zero-file-byte、RW+NX的
+独立`PT_LOAD`；Native代码只通过这些PIE相对符号取得地址。artifact producer必须像driver/raw-store
+producer一样从真实ELF符号反查exact mapping，拒绝缺失、重复、别名、错误大小/权限/alignment或额外
+writable `PT_LOAD`，随后只把state/source两页和stack重新分类为`SystemSecret`，control保持
+`Ordinary`。禁止生成没有ELF符号可达性的synthetic mapping。五槽intent、Endpoint/facet publication、
+bulk profile与root policy继续落在既有`shared::system_boot`/machine input及
+`MachineBootRootProfile`中；不得为Entropy再定义一份平行machine-root policy schema。
+
 production source profile固定为machine-owned
 `SourceProfileId::VirtioRngConditionedV1 = 1:u32`。它是exact `SOSENTSR/v1` client、rng
 PackageRevision与machine source policy tuple的确定性语义常量，现有profile/digest覆盖该tuple，不新增
@@ -374,6 +491,12 @@ invocation-local sealed binding于Prepare时封入linear custody journal；publi
 Published后的全部terminal path只读该sealed值。不新增HandleType或Random私有kernel入口；普通block/store policy
 继续显式选择普通return语义，unknown或attachment/access-shape不匹配在Endpoint publication/首个PTE effect
 前拒绝。
+
+terminal action 的选择不早于 Invocation terminal 事务获胜。`PreparedInvocationTerminal` 与 Buffer
+`Terminating(action)` 在首个 mapping effect 前只是同一短事务内的可撤销 reservation；任一 VM、resident、
+execution-view 或 result-staging preflight 失败，都必须把它们联合撤回到 `Invocation::Pending +
+BulkCustody::Published`，不得留下 action 高水位。只有 mapping commit 开始后的不可失败尾段才固定 action；
+因此一次及时 Reply 的失败预检不能阻止后续 deadline 重新选择 `RevokeOwner`。
 
 RootImagePlan直接无兼容推进为v3/magic3，64-byte mapping record不扩长：permissions `u16`低octet的
 bits0..2继续表示RWX且bits3..7为零，高octet编码闭集`MemorySecurityClass`，`0=Ordinary`、
@@ -425,8 +548,8 @@ release/scrub处与MappingRecord及MemoryObject全等重查。
 
 **实现状态（2026-08-30）**：本节class链已经按上述版本一次硬切完成。当前只接受
 RootImagePlan v3、LayoutMappingSet v6、SOSMMI5及列出的新digest domain；不存在旧decoder、隐式
-Ordinary fallback或第二份MappingRecord class字段。该状态不解除Entropy/SystemSecret artifact、
-FaultDispatchAuthority统一view epoch、D130 RetainedShared proof和完整十root generation的后续门。
+Ordinary fallback或第二份MappingRecord class字段。该状态不解除Entropy/SystemSecret production
+loop、D90 typed final closure、唯一runtime aggregate和exact六根C3 generation的后续门。
 
 现有`BootRootPolicy::allows_image_plan(header, startup)`目标接口必须删除，并在既有semantic-verification
 流程中以一次authority-free联合门替代。调用点固定在全部root的RootImagePlan、经
@@ -451,8 +574,9 @@ data、额外ZeroedPrivate或DMA profile。source bulk必须是direct、nondeleg
 `ProcessSelf` control snapshot、
 non-DMA Endpoint bulk、DMA和未来debug/content-export必须在产生Buffer/pin/handle前拒绝SystemSecret；
 默认bulk只接受Ordinary，唯一例外是Entropy联合门批准的exact source scratch。当前D90
-仍缺generic typed AddressSpace reclaim与exact逐页scrub/recycle receipt；该债务清零前Entropy/Credential
-artifact即使能构建也保持不可达，不能增加secret专用reclaim旁路。
+仍缺generic typed AddressSpace reclaim与exact逐页scrub/recycle receipt的全部生产证据；该债务清零前
+Entropy/Credential artifact可以进入受审阅的host profile/bundle，但不得在production runtime
+materialize、StartCommit或发布Endpoint。不能增加secret专用reclaim旁路。
 
 D109还要求先将Native ABI无兼容推进至v5：StartCommit全链保留`WorkspaceGeneration`，
 `ReceivedInvocationEnvelope v2`增加received Endpoint ObjectRef/Epoch。Entropy package只编译ABI v5；

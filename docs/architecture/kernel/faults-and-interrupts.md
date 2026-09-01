@@ -175,9 +175,31 @@ permit 的消费与 lifecycle attachment、handle publish、PTE/Thread 可见性
 
 少数必须读取当前进程普通内存的 copyin/copyout 只允许在显式 fault-safe uaccess 边界进行：不持 address-space/IPC 全局锁、不跨上下文切换、不保存另一个进程的用户 VA 等待以后写入。pageable pointer fault 返回 `InvalidUserBuffer` 或由调用线程在正常 MappingRecord 上先解决，不能让 supervisor fault 递归派发成代表内核访问的普通 pager request。性能 profile 以后如果证明 typed BufferHandle 准备成本过高，可以增加 per-thread call frame/fast page，但它必须是同一 ABI 的优化，不能恢复任意共享内存消息区。
 
+每个实际链接 `uaccess` leaf 的 kernel artifact 都必须在自己的 trap entry 中识别同一个 exact
+`sscratch=1` marker，并只把两个已知用户 load/store PC 的 access/page fault送往公共 fixup。
+不能因为某个启动 root 按策略应当 `BootWired` 就删除这条 fault containment：PTE/ASID漂移属于
+必须安全收束的内核边界，而不是可依赖其永不发生的优化假设。formal artifact 的 entry 在识别
+marker 时必须先恢复原 kernel stack，再进入 fixup；公共 fixup 必须在解释 cause/PC 以前独立证明
+`sstatus.SPP=1`。其它 privilege、其它 marker、其它 PC、其它 trap cause仍进入
+该 artifact 的 invariant-failure路径。公共uaccess汇编不得把意外fault硬编码跳往legacy `_stack_top`
+或legacy panic入口；正常与formal artifact分别提供自己的fatal hook，但共享同一个marker、PC集合、
+清SUM/marker和`InvalidUserBuffer`返回语义。exact fixup通过`SRET`回到kernel-domain resume
+时还必须恢复该artifact进入uaccess前的interrupt-stack不变量：当前单hart trap gate内
+`SIE=0、SPIE=0`，因此resume在把控制权交回Rust前要清除`SRET`自动置位的`SPIE`；
+公共 leaf 在 marker 置位前必须把外层 trap 的 exact `sepc/scause/stval` 保存到当前
+kernel stack 的有界对齐 frame，并让 success、exact-fault 与 invalid 返回共用同一恢复尾。恢复
+三项 CSR 和原 `sp` 以后，Rust wrapper 才能把
+`InvalidUserBuffer`交给业务层。不能把一次可恢复的用户内存fault变成后续formal hardware gate的
+伪不变量失败，也不能用恢复外层CSR掩盖错误 privilege/cause/PC——后者在公共fixup内已经是
+不返回的 artifact fatal。
+
 ### 2.24.7 trap frame、寄存器与执行状态
 
-正式 trap entry 必须先把用户态完整可见状态保存到当前 Thread 的 kernel-owned trap frame，再使用 scratch registers、切换内核栈或调用 Rust；不能像当前 POC 那样在保存 `t1` 前把它当 trap 判别临时寄存器，最后要求所有调用方靠额外 asm clobber 猜内核行为。
+正式 trap entry 的首个可写目标只能是 `sscratch` 给出的当前 Thread kernel stack。
+entry先在栈顶专用 16 bytes 中 spill `t0` 与 user `sp`，清零 `sscratch`，再使用已保存的
+`t0` 完成 `SPP==0`、exact stack-top 和 current frame 核对。只有这些门全部通过后才能写
+kernel-owned trap frame、切换到 Rust 或进入任何生命周期权威。`t1/t2` 在写入 frame 前不得借用；
+`sepc/stval/scause/sie` 也不得当作任意 XLEN 临时槽，因为 WARL/WLRL 会破坏用户寄存器或 fault 地址。
 
 revision 5 的寄存器、结果清零和 preservation 集已在 `docs/interfaces/kernel-abi/native-abi-v5.1.md` 固定；
 实现仍必须把下列 trap-frame 不变量逐项证明并纳入 CORE-1 验证：
@@ -190,6 +212,67 @@ revision 5 的寄存器、结果清零和 preservation 集已在 `docs/interface
 - 返回前清除未定义 result register、padding、临时 buffer 和可能包含内核指针/其他进程数据的状态。
 
 这些规则同时适用于 timer interrupt、page fault、IPC direct handoff 和 nested kernel path。中断可以延迟当前 syscall，但不能观察半安装 handle/PTE 或用另一个 Thread 的 trap frame 返回。架构只要求定义明确的 preserved/clobbered set，不要求永远保存所有未来向量扩展；具体集合由 `KernelABIRevision + ExecutionClass` 固定。
+
+#### 2.24.7.1 formal external interrupt 路径
+
+formal raw-slot artifact 的外部中断只能沿正式入口闭环，不能接入迁移期
+`hivebase::trap::run_guest`、旧 guest rotation 或 VERIFY scenario。HiveBase 先由
+`formal_trap::configure` 建立 HS 边界，进入 kernel 后由 `_boot_kernel_trap_entry` 与
+`boot_kernel_trap_handle` 保持 exact decision hart、HGATP root 和 workspace provenance；
+ScriptOS VS kernel 再使用自己的 formal trap entry 接收 VU trap。任何只修改旧
+`trap.rs`、但没有进入这条调用图的 PLIC/VSEIP 实现，都不构成 production 证据。
+production formal runtime 已按本小节接通 external cause、动态 `sie` 投影、Device/WaitCore
+publication 与 Ack 本地尾；这只证明正式调用图和 host/cross 机制闭合。外部签名 raw slot、live
+DTB、真实 QEMU PLIC/virtio 中断与六根启动是否共同可达，仍只能由 B3d 的独立 QEMU harness
+给出端到端证据，不能从源码存在性推导。
+
+切换后物理 supervisor external interrupt 保留在 HS，不经 `hideleg` 下放；`hideleg` 只让
+VSTIP 与注入态 VSEIP 进入 VS，HS `sie` 只增加 STIE 与 SEIE。物理 SEIP 的 cause 是 interrupt bit 加 9，
+VSEIP 注入后 VS 观察到的 supervisor external interrupt 仍是 interrupt bit 加 9；
+两者不能靠同一个布尔位或同一 dispatcher 分支混写。VSEIP 是在 function 23 完成旧
+physical claim 以前持续成立的 level，而不是一次 edge；因此 VS `sie.SEIE` 不能按“存在
+external route”静态开启。普通 trap entry 必须在进入 Rust 前显式把当前 hart 的 `sie`
+清零；active restore 与 resumable-idle arm 再从 `DeviceAuthority` 的唯一 post-commit
+pending 事实做一个不可失败、无缓存的纯投影：`pending=None` 才能打开 VS SEIE，
+`pending=Some(claim)` 必须保持 VS SEIE 关闭。idle 另按 WaitCore deadline 打开 STIE；
+pending、没有 Ready target 且没有有限 deadline 时不能进入 STIE-only 的无进展 WFI，
+必须 fail-stop。无 pending、无 deadline 时可以只等待下一次 external progress。未知
+interrupt、错误 privilege、错误 hart、错误 HGATP 或未绑定 source 一律 fail closed。
+`hvip` 与底层 pending 状态共享位语义，因此 VSTIP/VSEIP 的设置和清除必须分别做
+bit-level RMW，禁止整字覆盖或在切换 timer 时顺带丢失 external pending。
+
+HS physical ingress 的唯一物理线性点是读取 frozen QEMU PLIC context 的 claim
+register。该读取以前必须完成 controller/context/source、live lease、route epoch、
+generation owner、pending 容量和注入目标的全部预检；读取以后只能不可失败地 mask
+该 source、记录同一个 physical claim，并设置 VSEIP，或者因不变量破坏而 fail-stop，
+不能返回普通可恢复错误。重复 SEIP 在旧 claim 未完成时不得再次读取 claim register，
+也不得生成第二个 sequence 或第二次 wake。PLIC binding、claim/mask 和 VSEIP 注入属于
+HiveBase 私有物理权威，不进入 Native ABI、普通 IPC payload 或 VU 可见 handle。
+
+VS external trap 不重新解释 DTB，也不接收 VU 自报 source。它只通过现有 private Device
+gateway function 22 读取先前 formal physical ingress 已认证并保存到 claim ledger 的 exact claim，随后由唯一
+BootGeneration owner 联合预演 Device WaitSource、read journal、readiness batch、blocked
+future wake 与 scheduler publication。在同一不可分 mutation gate 内必须先固化
+`claim -> Device pending`，再以 WaitCore exact readiness commit 作为对 VU 可见的线性点；
+其后只能不可失败地提交 wake 和 journal 收尾。同一个 claim
+的 trap/reply-loss 重试只能返回 AlreadyPublished，不能重复提高 readiness sequence。
+active VU 的 `interrupt|9` 不是一次 syscall completion：它不推进当前 Thread 的 `sepc`，
+不写 `a0..a3` reply，不把当前 Thread 改成 Waiting，也不强制抢占当前 Running Thread；
+本次 gate 只允许让其它 Thread 变为 Ready，真正切换必须等后续显式 Yield 或既定 scheduler
+决策。只有从 resumable idle 接收 external trap 时，才允许在完成全部预演后选择 canonical
+Ready target，并以正式 AddressSpace switch 恢复它。
+
+VU 只能凭 exact Device handle 和 WaitOne 返回的同一 sequence 请求
+`AcknowledgeInterrupt`。VS 通过 private function 23 完成同一 claim tuple；HiveBase 必须先
+证明设备 interrupt status 已清且原因已知，再提交 PLIC completion，随后才允许重新 enable
+source并清除 physical pending；VS kernel 随后在同一个、仍关闭 VS interrupt 的 Ack trap gate 内
+不可失败地清除 Device pending 与 WaitCore readiness，最后才恢复 VU 可观察执行。该顺序允许
+HS在尾部记录下一个物理 claim，但新 VSEIP 在本地 Ack 尾完成前不能被 VS 观察。
+still-asserted、未知原因、stale sequence、
+route/device/generation 漂移或 completion reply 丢失均保留同一 pending/journal 供 exact
+重试或进入 quarantine，不能伪造成功。Device Ack validator、function 22/23、VS external
+trap 与 PLIC backend 必须原子开放；在此之前它们都保持 fail-closed，不能用 host fixture、
+手工注入 VSEIP 或旧 QEMU harness 代签可达性。
 
 ### 2.24.8 handle close、并发调用与 D90
 
@@ -267,23 +350,39 @@ layout/invalid-bit tests、RISC-V release build及 ELF 常量检查已经通过�
 call 编号由 `global_asm const` 直接取 Rust 常量，不维护第二份手写编号。
 
 CORE-1 同时固定了第一版 RV64 integer trap contract：`TrapFrame = regs[32] +
-sepc`，size `0x108`；每 Thread 当前有 16KiB kernel stack；`satp` 通过独立
-AddressSpace projection 恢复；`sscratch != 0` 只表示 VU frame，进入 kernel 后
-立即清零；返回 mask `0xC6702` 清 `SIE/SPP/VS/FS/SUM/MXR`，再置
-`SPIE=0x20`。按地址猜测 trap 来源的 `trap_from_s` 已删除。完整 QEMU VERIFY
-已经覆盖数千次 timer preemption、阻塞/唤醒、fault/exit 和双 workspace 重启。
-P1 还在既有 QueueFull→yield 点设置互异的 x1–x31 canary 与故意不可作为 kernel
-stack 的用户 `sp=0x202`，恢复后先快照再逐项比较并产生 `GPR31_OK`。这证明当前
-integer frame 经真实调度往返保持，不把它扩大解释为所有 formal operation 均已
-证明各自的 clobber/preserved 契约。
+sepc + scause + stval`，size `0x118`；formal M1 production 每 Thread 使用 32KiB kernel stack，
+legacy 迁移实现暂留 16KiB，二者都不是用户可查询 ABI；`satp` 通过独立
+AddressSpace projection 恢复；VU 运行时 `sscratch` 只能是 exact current kernel-stack top，
+进入 kernel 并完成 16-byte spill 后立即清零；返回 mask `0xC6702` 清
+`SIE/SPP/VS/FS/SUM/MXR`，再置
+`SPIE=0x20`。按地址猜测 trap 来源的 `trap_from_s` 已删除。旧 runtime 的
+QEMU VERIFY 与 `GPR31_OK` canary 只是历史机制证据，不能代签这个新 formal frame。
+正式验收必须对 `x5/x6/x7` 的任意低位、nonzero `stval`、Ready 前/后 fatal、
+foreign/null/misaligned `sscratch`、`SPP=1`、interrupt 以及返回寄存器集分别给出
+formal artifact/QEMU 证据；外部 signing key 未提供时只能记录为未运行，不得把 host/cross
+编译或旧 harness 写成新路径已验证。
+
+fatal 的成功终态还必须区分“进程不再 current”和“CPU 已离开该进程的内核栈”。普通
+SYSTEM root 的 generation-aware terminal edge 在源 Thread 栈完成全部 effect-free preflight 后，
+先把唯一 prepared transaction 发布到 kernel-private scratch，再在第一次 D90/fault/lifecycle mutation
+以前把 CPU 切到 formal runtime storage 内的 kernel-owned idle stack。之后才在该栈上原位提交 D90、
+future wake、kernel-idle 或 successor `satp`、VM active-hart 与 current tuple；不能等 Thread 已经
+`Frozen` 后仍用它的 32KiB 栈运行大型 Rust commit 链。
+
+没有 successor 时，成功尾段清空 scratch 后以 `sscratch=0` 进入 resumable idle，并只按已证明的
+timer/device source重新开放中断；存在 successor 时则从同一 idle stack进入 restore leaf。永久
+interrupts-off terminal idle只属于已经证明整代闭合的 finalizer。停留在 Frozen Thread stack 上
+`spin_loop`、普通 invariant fail-stop 或把 64KiB bootstrap stack借来继续运行，都不能伪装成上述成功
+终态。
 
 剩余的不是重新讨论这些数值，而是完成它们的消费者和压力门：
 
 1. 让新 dispatcher 真正消费 0/1/2，逐项校验保留位，并一次删除旧 0–12；
-2. 将 TrapFrame offset 从“Rust 布局断言 + 汇编字面 offset”改为同一生成源；
-3. 实现真实 handle table、Endpoint、WaitId 与 D90，使 descriptor/attachment/
-   completion 不再只是线级 schema；
-4. 在已经通过的 x1–x31 yield canary 之外，用 kernel synchronous fault、恶意
+2. 保持 TrapFrame/runtime-storage offset 只从 Rust 布局生成，并让最终 ELF 门继续逐条证明
+   `AUIPC+ADDI` 的精确目标；不得退回 GOT `la`、汇编字面 offset 或只看指令外形的检查；
+3. 把已经进入 formal production owner 的 handle table、Endpoint、WaitId 与 D90 沿同一
+   dispatcher 继续接到 MM 与其余 SYSTEM roots；
+4. 在已经通过的 host/cross/ELF 静态门之外，用 kernel synchronous fault、恶意
    descriptor、两 Thread、`-smp 2/4` 和真机/profile 固定其余 preservation 与
    fastpath 门槛。
 

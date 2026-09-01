@@ -115,6 +115,66 @@ kernel teardown才在撤销private branch和G-stage fence后release，失败则q
 4MiB pool与1024个global VS leaf都是共享总额：boot semantic页和temporary import transport页必须按actual
 stream尺寸合并admit，不能分别各自占满1024后才在运行期发现耗尽。
 
+### 2.10.0 普通 AddressSpace 继承一个受封 supervisor branch
+
+普通AddressSpace不能只有`PTE_U=1`的应用leaf。RISC-V写入目标`satp`后，下一条S-mode指令、trap
+入口、kernel runtime private state和当前Thread的kernel stack仍必须可达；否则硬件切换本身就会把
+kernel执行路径切断。legacy页表里存在kernel恒等区不能作为formal机制证据，普通resident mapping也
+不能因为“只有kernel会访问”而继续置`PTE_U`。
+
+M1固定复用formal bootstrap root中已经验证的一个supervisor L2 subtree。C3不允许实现自行挑选
+空洞：D125/D126 machine profile固定slot 1（`0x4000_0000..0x8000_0000`）只放kernel
+image/private、bootstrap stack和bootstrap page-table arena，slot 2
+（`0x8000_0000..0xC000_0000`）只作全部普通root的用户`LayoutWindow`，D123 source/control、resident
+scratch与DMA control从slot 3起始。旧exact-six把用户窗口也放在slot 1，必须先随machine-policy
+digest与全部root profile一次迁移；迁移前禁止安装shared branch或进入Gate 2。
+`BootstrapVsRootReceipt`封闭exact L2 index、root entry、subtree/table digest、
+`kernel_binding_digest`与`U=0`、W^X权限；`VmCore`在创建任何AddressSpace前只接受这份一次性
+kernel-private seal。
+
+此后每个AddressSpace root只安装一个相同的external subtree entry：
+
+1. 用户`LayoutWindow`、初始layout与运行期MM请求都必须避开该L2 slot；普通map/unmap/protect、
+   user-range query、fault与Device mapping在看到这个slot时结构化拒绝；
+2. subtree页表和backing由kernel incarnation拥有，不计入进程的`ResidentPageId`、MemoryObject、
+   user leaf attachment或`InitialLayoutSeal`，也不对VU/MM暴露句柄；
+3. `switch_address_space` preflight必须重查目标root仍持有exact sealed entry。硬件`satp`切换后继续
+   执行同一kernel code，再按现有不可失败尾部更新VM active/resident-hart ledger；
+4. D130只遍历并回收本AddressSpace拥有的user/device leaf。final release在active hart归零后验证并
+   断开supervisor entry，再释放本地root/ASID；不得递归清理或释放共享bootstrap subtree；
+5. bootstrap kernel root与subtree backing活到kernel incarnation终止。任何AddressSpace尚存时，
+   HiveBase和SoS都不得回收或替换它。
+
+实现上不为这份kernel-incarnation级视图增加per-AddressSpace owner或引用计数。formal bootstrap从
+`BootstrapVsRootReceipt`投影一份不可复制的`BootstrapSupervisorBranchSeal`；它只封闭source
+bootstrap root、L2 index、exact non-leaf entry、reachable subtree digest、table-arena边界和
+`kernel_binding_digest`，不是Handle、capability或新authority。`VmCore`只允许采用一次，并且adopt
+preflight必须证明页表池尚无allocated root、ASID binding、leaf attachment与active/resident hart；这样不需要给已存在
+root补写branch，也不存在部分安装回滚。adopt后每次`alloc_root`在发布root identity以前不可失败地写入
+同一entry；未采用seal的普通机制测试仍不能被当作C3 production root证据。
+
+`VmCore`把该slot当作opaque external entry，而不是把bootstrap table页伪造成自己pool中的`TableRef`。
+所有按GVA进入的map/query/protect/unmap、fault与device入口必须先检查L2 index，在调用`child_index`、
+创建中间表或查询leaf attachment以前返回专用reserved-range错误；任何内部walk若在其它slot遇到pool
+外child仍是`Corrupt`。D130的count/hash/retire/clear和整树membership按canonical L2顺序遍历时，在
+该slot只核对entry与seal完全相同后跳过，不读取external child、不生成`ResidentPageId`或leaf owner。
+`free_root`同样先证明AddressSpace inactive、entry exact、live subtree digest仍匹配和本地leaf已闭合，再断开该root entry，完成
+whole-root shootdown，最后只递归释放其余local table页与ASID。seal的owner活到kernel incarnation结束，
+所以这里不需要也不允许“最后一个进程替subtree free backing”的引用计数。
+
+bootstrap arena作为slot 1中的RW+NX leaf alias不是Sv39 recursive mapping：硬件页表下降仍只沿non-leaf
+entry，data alias不会被自动解释为下一层。M1允许kernel-private bootstrap代码继续通过该alias完成
+slot 3 source/control closure，但普通VM API没有取得其裸地址或修改入口；subtree页表页仍由kernel
+incarnation独占且不得进入D130。因为RW alias仍允许受信kernel写这些页，M1在adopt、StartCommit、每次
+`switch_address_space`以及D130/final-release的可失败preflight重新按同一canonical DFS计算live branch
+digest；硬件切换或首个teardown effect以后不再做hash。把bootstrap table backing在source closure后
+改成只读、或把它移出共享branch，是后续独立hardening；完成后才可把热路径重查收缩为exact entry。
+这项hardening会改变seal时点和source-revoke顺序，不与Gate 2最小闭环混做。
+
+这里没有增加第二个页表authority：seal只是一份不可变的kernel执行视图，实际AddressSpace root、ASID、
+user PTE和D130仍由同一个`VmCore`管理。当前不采用KPTI式双页trampoline，因为它会要求把VM硬件切换与
+active ledger改成新的两阶段提交；这项安全硬化可以后置，但必须单独设计，不能偷偷改变本节原子顺序。
+
 ### 2.10.1 页表页、有效 leaf 与 ASID 必须分别计量
 
 这三种资源没有可以互相替代的容量公式：

@@ -32,10 +32,10 @@ Draft
 
 1. **freeze commit**：进程调用内核介导的 `process_exit_declare(status)`。内核从当前执行上下文取得真实 ProcessId，原子停止该进程全部线程，固定 status/cause/时间/当时 grant snapshot，然后通过 D86 的内核保留生命周期通路向 PM 投递不可伪造的 `TerminationFact`。在该提交点之前，禁止回收任何会影响进程继续执行的资源。
 2. **reclaim commit**：PM 把进程置为 `Reclaiming`，根据该进程的资源所有者集合执行注销。每个参与者以同一 ExitOperationId 返回结构化 reclaim receipt；PM 在必要 receipt 齐全前不得宣告完成。
-3. **finalize commit**：PM 持回收结果请求内核最终销毁。内核再次校验进程仍是同一 ProcessId/ExitOperationId 的不可运行实例，销毁 VS 页表根、线程、调度上下文、内核 IPC 队列和进程槽机制状态，产生 `FinalizedFact`。进程槽在此提交点之前禁止复用；之后即使复用 slot，也必须使用新 generation 的 ProcessId，旧事务重试只能命中旧 tombstone/最终结果，不能命中新进程。
-4. **completion publication**：PM 把 TerminationFact、reclaim outcome 和 FinalizedFact 合并记入 ProcessSnapshot/DeathJournal，发布最终 `CompletionRecord`。assembler 消费该事实执行 provider withdraw/rebind/restart，但不参与页、帧或进程槽释放。
+3. **finalize commit**：PM 持回收结果请求内核最终销毁。内核再次校验进程仍是同一 ProcessId/ExitOperationId 的不可运行实例，销毁 VS 页表根、线程、调度上下文和内核 IPC 队列，原子产生 kernel-minted `FinalizedFact + CompletionRecord`，并把 exact 结果保留在该 Process slot 的 tombstone 中。资源关闭与死亡事实发布在这里完成，但槽仍处于 `CompletionPendingAck`，不得分配给下一 generation。
+4. **completion handoff/ack**：普通进程由 PM 读取 exact `CompletionRecord`，先把它写入自身有界 `DeathJournal`，再以同一个 generational `ProcessHandle + ExitOperationId` 调用 `AcknowledgeCompletion`。只有 exact ack 提交后，kernel allocator 才可复用该槽并分配下一 generation；journal 满或 PM 尚未接受时必须形成有界背压，不能提前开放槽。ack 不删除 tombstone：即使下一代已经占槽，旧 exact pair 的读取与 ack 重放仍返回既有结果，且只读、不接触新进程；只有该槽下一份 kernel-minted `CompletionRecord` 原子覆盖单槽 tombstone 后，旧 pair 才返回 stale。这样仍是一槽一份有界状态，而不会让“ack 已提交但回复丢失”与真正错误在并发复用后不可区分。assembler 消费 PM 的死亡事实执行 provider withdraw/rebind/restart，但不参与页、帧或进程槽释放。BootRoot 不由 PM 为自己确认：BootGeneration coordinator 只有在 ledger 已原子记录 exact `TerminationFact + AddressSpaceClosureFact + CompletionRecord` 后才执行同一机械 ack；M1 required SYSTEM root 死亡仍使整代进入 unhealthy，不做同代热重启。
 
-`TerminationFact` 与 `CompletionRecord` 不是两个可竞争的死亡权威：前者是内核对“已不再执行”的不可变事实，后者是 PM 对“资源注销和机制销毁已完成”的聚合结果。外部 wait 语义后续必须明确等待哪个阶段，不能再用单 watcher PID 暗示两者等价。
+`TerminationFact` 与 `CompletionRecord` 不是两个可竞争的死亡权威：前者是内核对“已不再执行”的不可变事实，后者是内核在实际关闭全部机制资源后铸造的聚合结果；PM 只负责有界保存与分发，不得重新签发它。外部 wait 语义后续必须明确等待哪个阶段，不能再用单 watcher PID 暗示两者等价。
 
 ### 2.17.2 事务原子性与并发边界
 
@@ -43,8 +43,9 @@ Draft
 
 - freeze commit 前进程处于 Live，任何可影响它执行的资源都不得被回收；freeze commit 后进程永不恢复为 Live。
 - 已成功回收的资源不在失败时回滚；事务留在 ReclaimPending，对未完步骤幂等前进。
-- 必要 reclaim receipt 不全时不得 finalize；finalize 失败或回复丢失时，用同一 ExitOperationId 重试并取回同一 FinalizedFact。
-- CompletionRecord 只能引用已提交的 TerminationFact/reclaim receipts/FinalizedFact，不能由 PM 根据“大概已清理”自行合成成功。
+- 必要 reclaim receipt 不全时不得 finalize；finalize 失败或回复丢失时，用同一 ExitOperationId 重试并取回同一 `FinalizedFact + CompletionRecord`。在受信 owner 确认前 allocator 必须跳过该槽。
+- `AcknowledgeCompletion` 只接受 kernel 已保存的 exact Process generation/ExitOperationId，不接受调用方提供的完成布尔值、digest 或 raw PID。PM 必须先把同一 CompletionRecord 收入有界 DeathJournal；BootRoot 必须先把同一事实收入 BootGeneration ledger。确认失败或回复不确定只可重试 exact pair，不能换 id 或提前复用槽。
+- CompletionRecord 只能引用已提交的 TerminationFact/reclaim receipts/FinalizedFact，不能由 PM 根据“大概已清理”自行合成成功。kernel tombstone只承担“交付确认前禁止复用”的有界机制义务；确认后的长期 wait/审计观察由 PM DeathJournal 承担，不为此在内核增加无界死亡日志。
 
 资源创建与退出并发是最容易漏回收的窗口。所有 process-scoped 资源都必须使用已有 typed handle/映射机制在进程生命周期表中安装一条 attachment，至少绑定 resource domain/reclaim endpoint、owner/scope、ProcessId 和 lifecycle epoch。内核只保存完成注销所需的机制元数据，不理解资源内容或回收策略。无法用普通 typed handle/映射表达的 process-scoped 对象，也必须通过同一内核机制安装 lifecycle attachment；禁止存在只记在 provider 私有表中、退出时无法枚举的孤立资源。
 
@@ -58,8 +59,8 @@ assembler 可以在 TerminationFact 后立即规划 withdraw/restart，但新 pr
 
 | 层/服务 | 退出事务中持有的权威 | 明确不做 |
 |---|---|---|
-| PM | 进程生命周期状态、ExitOperationId、资源注销协调、receipt 集合、CompletionRecord | 不修改 MM bitmap/页策略，不直接编辑页表，不选择 restart/provider 策略 |
-| SoS 微内核 | 原子停止线程、可信 TerminationFact、handle/mapping lifecycle attachment 线性化、GVA→GPA 映射机制、最终销毁 | 不决定回收/换出策略，不解析资源内容、包或 provider 依赖 |
+| PM | 进程生命周期观察、ExitOperationId、资源注销协调、receipt 集合、有界 DeathJournal、普通进程 Completion ack | 不铸造 TerminationFact/FinalizedFact/CompletionRecord，不修改 MM bitmap/页策略，不直接编辑页表，不选择 restart/provider 策略 |
+| SoS 微内核 | 原子停止线程、可信 TerminationFact、handle/mapping lifecycle attachment 线性化、GVA→GPA 映射机制、最终销毁、kernel-minted CompletionRecord 与 ack 前槽复用门 | 不决定回收/换出策略，不解析资源内容、包或 provider 依赖，不承担确认后的长期死亡日志 |
 | MM | 进程区块/页对象/映射账本、回收序与保留/丢弃策略 | 不直接修改 satp PTE，不自行销毁进程身份 |
 | HiveBase-H | HPA 帧、G 阶段映射、workspace 物理内存/容量账本 | 不理解进程包、argv、endpoint 或应用退出策略 |
 | IPC/driver/FS/其他 provider | 各自 endpoint、buffer、DMA pin/IOMMU domain、lease 和会话引用账本 | 不接受普通进程伪造的“代他人回收”请求 |
@@ -197,15 +198,16 @@ Native ABI v5切片已经删除`BootRootLaunchSpec.workspace_generation`：它�
 `workspace_id + workspace_generation`与BoundExecutionContext逐字段全等比较，所有materializer、ledger、
 handoff与StartFact equality gate同样不得再投影为裸WorkspaceId。
 
-Boot root 的 `root_input_digest` 当前使用 `ScriptOS BootRootInput v5\0`，除四类 signed object、
-package、StartAfter 和 deadline 外还显式绑定 machine-policy-approved EntryContractId。
+Boot root 的 `root_input_digest` 当前使用 `ScriptOS BootRootInput v6\0`，除四类 signed object、
+package、StartAfter 和 deadline 外还显式绑定 machine-policy-approved ReadyContract、
+EntryContractId 以及该root的exact LayoutWindow/stack padding ceiling。
 RootImageBytesDigest 本已间接覆盖 StartupData bytes；显式字段用于 source lease 释放后的审计和
 启动 profile 核对，不产生第二份 authority。
 
 canonical BLAKE3-256 输入不编码 host struct padding：
 
 ```text
-domain                         "ScriptOS BootRootInput v5\0"
+domain                         "ScriptOS BootRootInput v6\0"
 root_index                     u32 LE
 root_role_id                   u64 LE
 direct_dependency_mask         u16 LE
@@ -214,8 +216,12 @@ execution_context_digest       [u8; 32]
 initial_handle_plan_digest     [u8; 32]
 root_image_bytes_digest        [u8; 32]
 package_revision_digest        [u8; 32]
+ready_contract_digest          [u8; 32]
 entry_contract_id              [u8; 16]
 launch_timeout_ticks           u64 LE
+layout_window_start            u64 LE
+layout_window_end              u64 LE
+max_stack_random_padding       u64 LE
 driver_dma_window_count        u32 LE
 driver_dma_window_policy_digest [u8; 32]
 bulk_buffer_window_count       u32 LE
@@ -385,27 +391,67 @@ generation-aware router；generic lifecycle D90 对任何 BootServiceSet issuer 
 直接退出，或者普通 root 死亡不产生 generation unhealthy 事实。这个拒绝是内部权威分流，不是
 要求 PM 审批退出；production router 尚未接线时 BootRoot 退出保持 fail closed。
 
-PM 退出使用一个全代 PM-loss transaction，不循环调用单-root `Close(StartPermit)`。ledger 先从
+在尚只有PM已经StartCommit、所有non-PM root都未启动的早期窗口，PM退出使用一个有界的
+PM-loss/unstarted-root transaction，不循环调用单-root `Close(StartPermit)`。ledger 先从
 resident receipt 证明 exact started PM，并按 canonical root index 列出所有从未 StartCommit 的
-non-PM root。每个仍为 Prepared 的 root 必须同时预检 exact BootStaged table、Endpoint
+non-PM root；出现任一已经started的non-PM root就不再属于该入口，必须转入下述
+`GenerationTeardown`。每个仍为 Prepared 的 root 必须同时预检 exact BootStaged table、Endpoint
 publication-permit set、machine-facet set、PM table 中 `Published + CoordinatorPinned` 的 exact
 permit，以及 D90 StartFailed；已经 Aborted 的 root 只有在 exact Process/context/layout/
 lifecycle 与 StartFailed TerminationFact 全等时才可视为已终态。PM table 中出现当前集合之外的
 Prepared boot permit、任何 Prepared ordinary permit、未覆盖 staging 或重复 observation 都整体
 拒绝。随后还要预检 PM 的 consumed StartPermit/LaunchAuthority/LaunchOperation/StartFact、全部
-WaitCore binding 和自身退出转换。
+WaitCore binding 和自身退出转换。同一 preflight 还必须从 lifecycle 收集 PM 的 exact live
+Thread set，将它与 `FaultDispatchAuthority` 中同一 Process/LifecycleEpoch/AddressSpace/
+`FaultOrigin` 的完整集合、`Published|PagerDead` phase、pending count 和 thread-set digest
+联合核对。PM 的 lifecycle AS 与 fault domain 不得在不同事务中分别冻结。
 
-全部 preflight 成功后，commit 顺序固定为：撤销各 child publication permit；逆序释放其
-BootStaged producer references；提交各 child D90 StartFailed 并解除 PM pin；冻结 PM waits/Thread
-并发布 PM TerminationFact；最后提交 ledger PM-loss。若 generation 原为 Active，PM 是唯一首因，
+全部 preflight 成功后，commit 顺序固定为：撤销各 child unpublished view/PTE/resident
+attachment 并归还 exact lease；撤销其 publication permit；逆序释放 BootStaged typed producer
+references；提交各 child D90 StartFailed 并解除 PM pin；将 PM fault domain 从已预检的
+`Published|PagerDead` 不可失败地置为 `Frozen`；随后冻结 PM waits/Thread/AddressSpace 并发布
+PM TerminationFact；最后提交 ledger PM-loss。若 generation 原为 Active，PM 是唯一首因，
 ledger 写入 `PmLost`、转为 Unhealthy 并向所有未启动 permit 发布 Terminal；若此前已由另一个 root
 失败进入 Unhealthy，则保留原始 `(root_index, reason)` 不变，只另存 exact PM termination audit fact。
 这些步骤必须处于同一个 kernel mutation gate，commit 半段不得再分配、调用 provider 或返回普通
-错误。
+错误。exact replay 只在 ledger、lifecycle `TerminationFact` 与同一 `Frozen` fault domain
+三者全等时幂等成功；若 ledger/lifecycle 已终态而 fault 仍未冻结，必须 fail closed，
+不得用历史 termination 掩盖 split-brain。
+
+早期PM-loss事务不是whole-generation teardown。generation中已经存在Live/Ready的MM或ordinary root时，
+PM的同一个`ProcessExitDeclare`必须进入kernel-private的`GenerationTeardown` coordinator，不能继续把已发布root当成unpublished
+child扫掉，也不能在PM D90后直接进入永久idle。Active中由PM主动退出时，PM是不可变首因；generation已经
+Unhealthy时保留原始`(root_index, reason)`，只追加PM的exact termination fact。两种情况都不重新开放普通
+Active capability。
+
+`GenerationTeardown`不是新的`BootGenerationPhase`、长期receipt或另一套恢复状态机。M1 single-vHart的
+teardown barrier发生在PM trap内：完成全部effect-free准入后，Active generation以PM为首因进入既有
+`Unhealthy`；已经Unhealthy的generation保留首因并追加exact PM termination fact。formal scheduler在同一
+提交中清除current，此后调度准入从“PM termination已经提交”这一既有ledger/lifecycle事实导出，禁止任何
+Ready/Waiting用户Thread再次变为Running，然后切到kernel-owned continuation stack。这个barrier只改变
+generation admission和scheduler可运行性，不新增
+`Quarantined` Thread状态；尚未逐root D90的Thread仍保留原状态，作为后续typed closure的真实输入。第一项
+mutation以后不能回复PM、回到用户态或重新开放`Active`。未来多hart实现必须先做all-hart rendezvous并证明没有
+远端Running publication，不能直接复用single-vHart假设。
+
+barrier后的kernel-owned continuation按canonical root/resource顺序做有界progress：先提交PM自身D90；对每个
+已启动ordinary root提交同一generation-aware D90/Endpoint Closing，对MM先完成MemoryControl revoke再走其
+special D90；对从未StartCommit的root执行typed permit/table/Endpoint/handoff/facet/device cleanup。Pending
+Invocation、bulk、fault detach、D130 scrub与completion ack仍各自按现有短事务推进，不能塞进一次无界commit。
+ledger只保存既有`Active | Unhealthy`相位与existing per-root terminal/closure facts，不持久化prepared move
+token，也不为teardown增加cursor。continuation每次从canonical root/resource顺序重扫并选择首个未闭合事实；
+每次progress的全部可失败预检都在该步首写以前完成，exact retry只接受同一事实。
+
+只有全部root不再可执行、Endpoint均为Dead、WaitCore无generation-local registration、MemoryControl/device/
+fault/AddressSpace/handle typed closure与completion ack全部存在时，teardown才能产生whole-generation terminal
+receipt并进入永久idle或后续power transaction。在此之前的idle必须是kernel-owned teardown continuation，
+不是“系统已关闭”。ordinary root首个B3e terminal edge唤醒PM只提供进入这个coordinator的机会，不证明PM
+已经能够正常运行或generation已经恢复。
 
 已启动的 non-PM BootRoot 退出使用同一原则但不执行 PM child sweep。ledger 只凭 exact Process
 反查 resident root，证明其已经 StartCommit、不是 PM 且尚无 termination fact；Active 时同时
-预检所有未启动 permit 的 Terminal publication，already-Unhealthy 时不重复 readiness。lifecycle
+预检所有未启动 permit 的 Terminal publication；already-Unhealthy 时不重复发布，而是按同一 root-index
+序列逐项观察已经存在的 exact Terminal snapshot。lifecycle
 重查 consumed StartPermit、LaunchAuthority/LaunchOperation、StartFact 与完整 root identity，并将
 该 root 作为 ordinary launch coordinator 做 source-backed child closure；若其表中出现
 BootServiceSet Prepared permit则拒绝，不能偷用 PM-loss 语义。WaitCore freeze和 D90 transition也在
@@ -419,6 +465,97 @@ TerminationFact，最后由 ledger写入该 root 的 termination slot。若这�
 ExitOperation/cause/actor/status重试返回同一 lifecycle+ledger fact且不重复 wake；任一字段不同返回
 AlreadyCompleted。root自己的 Endpoint、machine facet、mapping等 live attachments只进入 D90
 snapshot，仍等待各 typed reclaim receipt，generation-health commit不得冒充资源已经注销。
+
+formal artifact 不能把上述大事务一直留在将被冻结的 source Thread stack。ordinary root terminal
+route先核验 scratch 为`Empty`，再进入`Writing`，把D90 token、formal terminal publication、最终
+AddressSpace switch、expected WakeBatch与bounded future-wake staging逐项写入kernel-private固定槽；这些
+写入只移动prepared proof，不改变任何OS authority。所有current execution、handle、trap cause、hardware、
+source/epoch与successor事实最终全等后，才以release publication把scratch置为`Armed`。汇编continuation再次
+核验唯一槽和state，在`SIE=0/sie=0/sscratch=0`下先切换到既有kernel idle stack，再以acquire/CAS推进
+`Armed -> Consuming`。第一次lifecycle/fault/ledger/Endpoint/WaitCore mutation只能发生在该切栈之后。
+
+`Consuming`尾段只允许按prepared事实原位机械提交。D90 token、future-wake staging、AddressSpace token与
+successor token都不得按值搬回Rust stack；底层若仍以大aggregate by-value参数或返回大commit receipt，必须
+提供同一authority内部的in-place消费入口。尾段不得调用返回`Result`的lookup/preflight、不得重新扫描Ready
+集合，也不得重新读取用户frame。successor已经发布为Running，或resumable idle tuple已经发布后，scratch才
+能回到`Empty`；随后分别进入restore leaf或resumable idle。`Writing/Armed/Consuming`期间的任意重复trap、
+重复arm或错配一律fail-stop，不建立rollback/retry journal。该scratch只服务M1 single-vHart且不持久化，未来
+并行hart必须在同一runtime owner中改为per-vHart槽或等价的唯一mutation gate。
+
+若该root发布过Endpoint，退出线性边还必须在同一个runtime gate中预检其完整provider集合，并把全部
+`Unpublished|Published` Endpoint一次推进到`Closing`。这一步销毁receive WaitSource、推进endpoint epoch、
+拒绝新的route/Invoke/Receive，同时把publication reference转换为death-journal reference并原样保留FIFO；
+它不清空queue，也不终结任意数量的Pending Invocation。退出Process自身的wait freeze、未启动
+StartPermit Terminal以及Endpoint source destroy必须先作为一个canonical wait-event batch联合模拟：先排除
+将被freeze的本Process waiter，再按root index和Endpoint ObjectRef递增顺序处理外部source。formal scheduler
+在任何mutation前对exact未来WakeBatch、排除退出Process后的successor/idle和AddressSpace switch完成全量
+预检；commit后的实际batch必须全等，不能丢弃wake或在D90已发布后再做可恢复检查。
+
+Endpoint `Closing`以后，资源回收继续走同一D90的有界progress，而不是扩大退出trap。协调者令exact
+Process进入`Reclaiming`，后续每次至多终结一份Pending Invocation；带bulk时先取得双方quiescent
+AddressSpace lease并完整关闭mapping/custody，再发布该Invocation terminal及其独立预演过的WakeBatch。只有
+所有Pending、BorrowScope与bulk journal均已关闭，final step才drain retained FIFO、推进Endpoint `Dead`、
+铸造`IpcReclaimReceipt`并允许typed finalize。`Closing`、某次terminal成功或调用方填写的计数都不能代签
+最终IPC closure。
+
+这条首次退出边不得继续扩充旧`PreparedBootRootExit`。lifecycle必须直接复用同时绑定exact ThreadKey集合、
+fault origin/phase/pending计数、thread-set digest、wait freeze与child abort closure的
+`PreparedD90ExitFreeze`，并在生成它以前用ledger resident root重查Process/Thread、consumed StartPermit、
+LaunchAuthority/LaunchOperation、LifecycleEpoch、AddressSpace、InitialLayoutSeal、完整
+`BoundExecutionContext`、BootServiceSet generation/role、ABI revision与非零start sequence。当前ordinary
+child closure最终仍会落到只处理Buffer/Device的generic `ObjectAccess`，不能正确释放IPC object；因此本阶段
+只接受`child_abort_count == 0`，非零必须在任何mutation前`UnsupportedOperation`，以后再以typed IPC router
+独立开放，不能把泄漏隐藏成成功D90。
+
+同一prepared token还必须绑定Process lifecycle中已经存在的sticky `requires_ipc_reclaim`，它不是从当前
+Endpoint数量临时推导的bool；AlreadyPublished token还要绑定ExitRecord中opaque IPC closure是否已经提交。
+Fresh D90只接受`false + NoEndpoints`或`true + Fresh`。exact replay在closure缺席时只接受
+`false + NoEndpoints`或`true + AlreadyClosing`；closure已存在时必须`requires=true`，并接受尚保留Dead槽的
+`AlreadyClosing`或final reclaim后槽已消失的`NoEndpoints`。其它组合说明Start/publication、Endpoint Closing、
+receipt与D90发生了撕裂。动态provider Endpoint创建必须在同一Live lifecycle gate先固定该obligation，client
+Endpoint handle仍不产生provider reclaim责任。
+
+`AlreadyClosing`不是单凭Endpoint记录中的`Closing|Dead + source_live=false`即可成立。Fresh transaction
+会先提交Endpoint metadata Closing，再提交同批`DestroySource`；两步之间的状态只允许作为同一个内核mutation
+gate中的瞬时态，不能成为replay锚点。replay必须用Endpoint保留的exact `WaitSourceId`观察到旧generation已经
+`StaleHandle`；source仍Live、ID畸形或只有metadata变化都必须零修改拒绝。若slot已经复用到N+1，旧ID为stale且
+新source保持不变，仍是合法的销毁证明。这个观察只证明first-half source closure，不代表FIFO、Pending
+Invocation或最终`IpcReclaimReceipt`已经完成。
+
+ledger在这条边只提供state-only termination token：Active首次失败以root-index顺序描述未启动StartPermit的
+Terminal publish；already-Unhealthy和exact replay则描述同序的只读Terminal snapshot观察，绝不重复发布或
+把非终态source修补成终态。任一观察的source sequence/level不等、generation漂移或残留active registration都
+是跨authority撕裂，必须零修改拒绝。ledger本身不preflight或commit WaitCore。外层先用同一个move-only
+`PreparedWaitFreezeBatch`固定D90 exact ThreadKey集合，再用它而不是一份无关raw slice去模拟
+StartPermit与Endpoint事件；formal publication也必须绑定同一集合。提交固定为D90 lifecycle/fault freeze、
+Endpoint metadata Closing、同一canonical WaitEvent batch、ledger termination state。第一项mutation以后不再
+调用任何返回`Result`的查询、preflight或reclaim progress；各commit只返回已预演的事实或以断言处理内核
+不变量破坏。
+
+freeze proof不能只保存某个WaitId的registration数量。每个pending Wait必须同时固定完整、canonical且有界的
+`spec_index -> WaitSourceId`映射；final revalidation要逐项证明没有missing、extra、duplicate、等量置换或source
+generation漂移。lifecycle publication与WaitCore还要对完整ThreadKey集合双向全等，包括没有pending Wait的
+Thread；只核对存在WaitId的交集会漏掉wait-free Thread。正式D90只接受`WaitingWaitCore`，冻结的legacy IPC
+等待态不得伪装成同一个WaitCore registration。lifecycle/Formal publication是Thread冻结的唯一写入者；formal
+terminal token在其后只能assert保存的identity已经是`Frozen + wait=None`并推进自身短生命阶段，不能再次写状态
+来修补遗漏的lifecycle commit。
+
+state-only token 不是只核对 `phase + unhealthy` 的快捷入口。每次准入都必须先验证完整 published
+topology：ledger 保留的 source lease 必须存在，且每个 canonical root receipt 的 source epoch 与它全等；
+每个 root 的 view identity 必须持续绑定同代 role、AddressSpace、`BootWired` pager、digest 与 count；已经
+Started 或已经形成 termination fact 的 root 不再持有 unpublished view lease，尚未 Started 且无 termination
+fact 的 root 必须仍持有 exact lease。除 PM 外，每个 canonical StartPermit wait source 必须存在，PM 与越界
+slot 必须为空；唯一例外是 exact PM-StartFailed normalizer 完成后，全部非 PM source 同时为空，不能接受部分
+清理。PM handoff、MM handoff/MemoryControl 与 started/Ready mask 仍按各自 typed fact 全等验证。缺失这些
+provenance 的测试夹具不是合法 published generation，不能用来证明 D90 admission。
+
+prepared wait-event token已经拥有source before/after、canonical winner、未来Wait结果与最终WakeBatch时，
+commit不得再次调用普通`publish_readiness`、`destroy_source`或`preflight_take_result`。正确的不可失败尾段是
+先统一断言全部before与冻结结果，再直接写各source after、按保存WaitId写Terminal并detach，最后原样返回保存
+WakeBatch；formal随后只以同一preview做exact result consume和Ready publication。多source命中同一Wait时，
+预演中按canonical顺序选出的第一个事件就是唯一winner，commit不得重新计算。完整B3e composite还必须在
+AddressSpace/hardware切换完成后才把successor发布为Running；formal token自身的栈大小门不能冒充所有同时
+存活token的总栈证明。
 
 最后一个未终态 StartPermit observation 因显式 Close、未交付 Move、接收者死亡或
 HandleTable teardown 消失时，同样必须进入上述 terminal abort；通用 object release
@@ -468,8 +605,10 @@ AddressSpace、stack、页表和 code mapping 已不可返还给 assembler；取
 从 Escrowed 恢复 exact raw handle/slot/generation；Delegate release 新增 reference，
 目标 reserved slot 从未可见。abort 以 LaunchOperationId 幂等。StartCommit 之后的普通
 runtime/WASM/root 初始化失败属于 Live 进程的 `InitializationFailed`，只走 D90，不能
-倒退为“从未启动”或返还已经发布的 handles。唯一例外是 SYSTEM MM 首次 Ready 前的可重试
-初始化报告：它保持同一 Live Process 与 Armed handoff，只更新 nonterminal pending 诊断。
+倒退为“从未启动”或返还已经发布的 handles。唯一例外是 SYSTEM MM 已经成功 StartCommit、
+materializer 为 `MmStarted` 且 exact handoff 仍为 `Armed` 时，首次 Ready 前的可重试初始化报告：
+它保持同一 Live Process，只更新 nonterminal pending 诊断。`MmStartFailed` 已经是
+StartFailed/Unhealthy 终态，不属于这一例外。
 
 ### 2.18.4 进程、线程、入口和服务发布是不同状态机
 
@@ -545,7 +684,7 @@ D90 的地址空间回收不调用仍存活的 SYSTEM MM 服务。退出 SYSTEM 
 operation，也不能获得 reclaim receipt。
 
 ```text
-Frozen / DraftBound / TerminalRollback
+Process Reclaiming + AddressSpace Frozen + fault Frozen
   -> DetachPrepared
   -> DetachedAwaitingScrub
   -> Reclaimed + AddressSpaceReclaimReceipt consumed
@@ -572,14 +711,60 @@ GVA 顺序与 ResidentPageId 顺序各扫描一次，仅保留 canonical digest/
 exact read-only leaf 和未漂移 claims。`Frozen` 在这里表示仍由 D90 持有的有效空间，
 不是“仍可运行”；允许它是避免多个共享 owner 同时退出死锁的必要条件。
 `Building|InitialLayoutSealed` 仍由 prepublication teardown 管理，不能借 D130 跨越 authority。
+production target 本身则只能是 exact `Process Reclaiming + AddressSpace Frozen + fault Frozen`，不能把旧
+DraftBound/InitialLayoutSealed/TerminalRollback cleanup helper冒充正式退出或铸造D90 receipt/RetainedShared。
+remaining `Live` owner 的 fault 可以是`Published`或`PagerDead`：PagerDead 已关闭新 fault/view mutation，
+但已经存在的只读映射仍由相同 view/PTE/attachment 事实证明；remaining `Frozen`必须对应fault `Frozen`，
+remaining `DraftBound`必须对应fault `Unpublished`。对 Unpublished 的读取只是相位受限观察，不取得或消费
+BootGenerationLedger中的唯一lease。
 
 这里的 mapping identity 只接受内核实际安装的 `KernelMappingView.epoch`。它与 sealed
 `MappingRecord.generation` 分属不同代际：前者约束当前可 fault/install/revoke 的执行视图，后者只约束
 装配布局记录。initial mapping同样必须先由唯一kernel aggregate注册view并取得非零epoch，再建立
 resident attachment和PTE；不能把layout generation临时冒充mapping epoch。D130在同一个短mutation
-reservation内读取每个remaining owner的exact lifecycle、active view、只读PTE、attachment和
-`MemorySecurityClass`，且不向SYSTEM MM发RPC。缺少view、view为`Reserved`、epoch/class/claims漂移或
-PTE与attachment不成对时一律拒绝`RetainedShared`。
+reservation内读取每个remaining owner的exact lifecycle、current view、只读PTE、attachment和
+`MemorySecurityClass`，且不向SYSTEM MM发RPC。`MappingViewState`描述的是区间如何物化，不是
+逐页resident状态：`Reserved`区间允许通过缺页事务逐页安装PTE，因此不能仅凭view为`Reserved`
+拒绝已经存在的合法共享页。D130必须对当前这一页重新证明exact view、PTE与attachment三方全等；
+缺少view、epoch/class/claims漂移、只有PTE或只有attachment时一律拒绝`RetainedShared`。没有
+resident leaf的空`Reserved`区间不进入remaining-owner集合，也不能凭view本身制造页存在事实。
+proof直接由current view覆盖range并机械计算object-page offset，不要求dynamic view存在初始
+`SealedLayout`副本。实际PTE权限必须是view ceiling的合法子集；retained页额外要求可读且不可写，
+execute位只有在view允许时才能存在。
+
+runtime view 的 prepare/commit 也服从同一个并发模型。fault preflight 产生的 move-only observation token绑定
+完整 candidate view 与当时的 view-set/next-epoch，但它本身不占用 lifecycle slot；lifecycle 随后申请
+View reservation 时，必须用该 token 向 fault authority 重验 current set、slot 与 epoch。若另一个事务
+已经提交，旧 token 在这里结构化失败，不能进入 commit 后靠 assertion 发现 stale。reservation 成功后，
+install/revoke 的本地 commit 不再包含可恢复失败。
+
+AddressSpace/page mutation slot 还必须覆盖已经通过各自authority重验、尚未commit/abort的device PTE
+map/detach、bulk与resident install组合事务。只在 prepare 开头观察一次 `Idle` 不构成互斥：prepared token仍能在稍后改变PTE，
+所以它必须持有 exact AS/page reservation 到线性提交或回滚。这样 View 与 D130 reservation 才真正阻止
+所有可能改变其证明输入的旧事务；任一方向的冲突都只返回 `WouldBlock`，不会在 commit 后产生部分效果。
+
+D130 reservation 的建立分成 discovery、全量 reserve、reserved-state revalidation 与本地不可失败 detach。
+discovery除target VM/resident双向核对外，还要对每个candidate ResidentPageId扫描全部lifecycle-owned root，
+把所有resident PTE与attachment multiset逐项相等；否则remaining owner之外多出的一条PTE会被漏掉。
+全部owner的lifecycle-AS、fault-AS与candidate page mutation lane在第一项marker写入前同时预检，随后按
+lifecycle AS→fault AS→resident page顺序写入同一`(teardown key, reservation digest)`；二次核验失败则
+按exact token与expected counts清理三类marker，PTE/view/attachment均保持不变。cleanup不重新依赖owner
+phase或view决定能否解锁；内部identity/count腐败必须fail-stop。核验成功以后，target whole-root detach和
+resident marker消费不再返回普通错误。retained页继续是Live，scrub页进入Detached；因此本地提交按D130
+marker扫描整组页，旧的“上一页必须已经Detached”cursor只保留给后续scrub阶段。
+
+三类marker关闭不同authority里的同一个写窗口。lifecycle marker阻止DraftBound StartCommit、Prepared
+abort、Live exit以及已有view/device/bulk组合提交；fault marker阻止initial publish、dynamic view
+install/revoke、freeze、pager death与fault-domain release；page marker阻止install、DMA、bulk与其它
+page-local mutation。PagerDead可以在discovery前作为合法Live子相位，但marker持有期间也不得从Published
+漂移到PagerDead，因为owner digest绑定exact fault phase。可失败preflight统一返回`WouldBlock`；同一个
+outer mutation gate中的不可失败commit对marker为空做强断言。普通resident detach入口只允许
+`RequiresScrub`，不能把resident-local `RetainedSharedCandidate`绕过全owner proof直接提交。
+
+当前D130-J代码只形成这个内部protocol-core，尚无production caller。正式接线时，唯一
+`ProductionRuntimeAuthority` mutation gate必须覆盖最后一次reserved validation到
+`DetachPrepared`/PTE closure/resident disposition/`DetachedAwaitingScrub`的整个本地不可失败提交；Rust
+`&mut`借用本身不是多hart并发闭包，也不能替代这个production gate。
 
 这里的“先注册”具体分成三个内核相位，不把半成品暴露为可fault状态。materializer先向唯一
 `FaultDispatchAuthority`提交完整canonical initial view set，取得绑定exact AddressSpace generation、
@@ -594,6 +779,10 @@ boot私有unregister；只能freeze并进入D90。
 这里所有线性消费都遵循同一规则：`Staged -> Unpublished`、Staged abort与Unpublished rollback先核对
 exact token/lease、相位与epoch集合，随后不可失败地完成；不能拿走唯一token/lease后再返回普通错误。
 只有publish需要额外的effect-free preflight，因为它还要跨Thread槽与StartCommit publication边界重查。
+fault侧的`next_thread_generation`是从未观察过的Thread generation下界，不要求与lifecycle下一次
+实际分配值连续相等。未发布root失败时lifecycle可以推进Thread槽而fault从未绑定旧代；后续首发布和
+普通Thread绑定接受`actual generation >= floor`、拒绝更小generation，并在commit中绑定实际值。
+fault operation generation仍独立单调，不能因为跳过Thread generation而回绕或重放旧fault。
 
 线性所有者也固定下来。`BootRootMaterializer`只在页准备期间持有每个root的Staged token；整代页/content/
 PTE prepare闭合后，它在任何attachment/PTE publication以前把token提交为Unpublished lease，并将每个
@@ -619,18 +808,27 @@ ServicePager下绑定同一route，但必须继承首次publish固定的process�
 替换AddressSpace owner，也不能给BootWired补出一条可派发旁路。
 
 materializer把lease移交ledger以后，失败清理也不能为了拿回旧journal而延长materializer生命周期。
-这里复用的是D130的底层detach机械步骤，不是把未启动root伪装成D90：kernel-private短事务先以exact
+这里复用的是D130的底层detach机械步骤，不是把未启动root伪装成D90；而且这条机械尾部只接受“从未
+创建initial-handle producer”或“whole-generation typed normalizer已经把全部producer归一化”的输入。
+kernel-private短事务先以exact
 ledger root identity和lease只读核对`DraftBound|InitialLayoutSealed`、未Started、无published/bound
 Thread、无pending fault，再证明sealed mapping set、VM leaf、resident attachment和unpublished view
 epoch全等。任一检查失败都发生在第一项mutation以前。commit固定先清PTE并完成translation closure，再
 释放exact resident attachment；零引用页在这一步必须进入现有D130 `DetachedAwaitingScrub`，其reclaim
 identity预先绑定kernel-minted LifecycleEpoch对应的ExitOperation、Process和AddressSpace。随后才从ledger
-移出同一lease并调用fault rollback，最后提交typed `StartFailed`、handle abort和其它boot producer closure；
-该termination必须使用同一个ExitOperation。它不释放AddressSpace root/ASID，不把Process提前推进
-`Reclaiming`，也不铸造`AddressSpaceReclaimReceipt`。正式D90进入Reclaiming后从既有scrub cursor继续，不能
-重扫已经为空的VM来猜丢失的resident page；scrub闭合后才释放root/ASID并完成receipt。这样可以共享一个
-detach verifier、恢复状态和mutation gate，但不会把`Unpublished`、`Published`与Process `Reclaiming`三个
-相位混成一条旁路。
+移出同一lease并调用fault rollback，最后提交typed `StartFailed`。这里的handle abort只能验证并消费
+已经quiescent的零对象表，不能充当Endpoint、WaitSource、BootMemoryHandoff、MemoryControl、machine
+facet或Device的清理authority；这些producer必须已经由前置typed normalizer关闭。
+该termination必须使用同一个ExitOperation。它不把未发布fault view伪造成Frozen，也不铸造
+`AddressSpaceReclaimReceipt`。Process进入共同terminal lifecycle的Reclaiming后只从既有scrub cursor继续；
+这个phase不等价于`PublishedD90` kind或receipt。它不能重扫已经为空的VM
+来猜丢失的resident page；scrub闭合后由prepublication closure plan真实释放root/ASID并产生
+`AddressSpaceClosureFact::UnpublishedRollback`。这个fact与已发布路径的`PublishedD90`共享资源关闭字段，但
+Published-retained count必须为零，并额外绑定exact unpublished fault-view lease关闭；如果页由Package Store
+或其它长作用域owner持有，fact以独立`ReleasedBorrow` count/digest证明只撤掉本地attachment并保留外部backing，
+Private/SystemSecret不得进入该分支。BootRoot还绑定ledger root/lease identity，普通launch绑定其
+launch-local lease。这样可以共享detach/
+scrub机械原语和CompletionRecord，却不会把`Unpublished`、`Published`与fault `Frozen`混成一条旁路。
 
 这项短事务不保存新的长期page journal。materializer resident receipt已经证明过expected set；退休以后
 的恢复真值来自lifecycle sealed mapping table、VM leaf ledger、resident authority、fault registry、现有
@@ -671,10 +869,72 @@ counts和规范化 cursor，resident `Detached` slot 保留 exact backing operat
 bounded progress 只擦除下一个 ResidentPageId，并在同一本地提交中消费 receipt、
 更新 accumulator 与推进 page generation，所以重试不会丢失或重复计入 disposition。
 
-`CompletionRecord` 的AddressSpace部分必须保存上述actual reclaim fact/digest，不能再保存由
+`CompletionRecord` 的AddressSpace部分必须保存kernel-minted `AddressSpaceClosureFact`，不能再保存由
 `record_reclaim_receipt(..., AddressSpace)`写入的布尔值。HandleTable同样不需要调用方先报
-“已回收”：IPC/Device等外部typed obligations完成后，finalize对exact table做全量preflight并在
-真实`close_all`旁生成完成事实。`ReclaimDomain`因此整体删除，不保留兼容入口。
+“已回收”：IPC/Device等外部typed obligations完成后，finalize对exact table做全量preflight，并在
+真实`close_all`前后分别固定`HandleTableSnapshotId`，再生成同时绑定Process、Exit、pre/post snapshot与
+actual closed count的`HandleTableClosureFact`；只有post snapshot对应quiescent table时才可提交。IPC
+同样必须留下由opaque reclaim proof核验后铸造、绑定provider与Exit的closure fact；Device直接保留绑定
+driver、Exit与actual device count的typed reclaim receipt。`CompletionRecord`不得把这两域重新压缩成
+bool。AddressSpace closure kind只有`PublishedD90`和`UnpublishedRollback`：前者由私有
+`AddressSpaceReclaimReceipt`立即消费，后者只证明从未发布root的lease/view/backing/root/ASID实际关闭，
+不得伪造Published/fault-Frozen/RetainedShared事实。`ReclaimDomain`因此整体删除，不保留兼容入口。
+
+正式退出不能继续只冻结lifecycle。唯一production aggregate先做effect-free联合preflight，固定exact
+Process/Exit/LifecycleEpoch、lifecycle/fault Thread双向集合、AddressSpace owner、fault
+`Published|PagerDead` phase和pending计数、WaitCore以及child abort计划；随后在同一个不可失败commit中依次
+冻结fault、WaitCore、lifecycle Thread/AddressSpace并发布ExitPending/TerminationFact。exact重复只重读
+同一fact；fresh lifecycle Live却fault已Frozen属于内部不变量破坏。后续bounded progress不由dying
+Process调用，只能经kernel/PM协调入口推进。
+
+这个协调入口不新增`ProcessControlHandle`类型，也不接受raw PID。PM持有的仍是exact generational
+`ProcessHandle`，但只有kernel在boot handoff中授予PM的`CoordinateReclaim` right才能调用
+`ProgressReclaim(exit_operation)`；普通controller最多持有RequestStop/Observe/Wait权，不能代签资源完成。
+kernel从target handle解析Process identity，从退出记录解析AddressSpace/epoch和当前阶段，payload只能携带
+exact ExitOperationId。每次调用至多推进一个有界本地阶段或一个resident scrub operation，返回
+phase/progress-sequence/pending-obligation observation，不返回任何reclaim receipt。重复调用按同一exit/fact
+exact-idempotent；dying Process自身的handle table即使碰巧含有自己的ProcessHandle也没有该right。PM自身
+死亡仍走BootGeneration内核协调器和workspace unhealthy/restart，不要求PM为自己执行最后一次progress。
+
+同一个 `CoordinateReclaim` right 还允许 PM 在读取 kernel tombstone 中的 exact CompletionRecord、并成功写入
+有界 DeathJournal 后调用 `AcknowledgeCompletion(exit_operation)`；这不是新的 handle 类型或完成权威。
+kernel 同时从 target `ProcessHandle` 解析 generation，并把 payload 中唯一的 ExitOperationId 与 tombstone
+逐字段匹配。fresh ack只把该槽从 `CompletionPendingAck` 变为可分配；下一 generation 占槽不消费上一份
+acknowledged tombstone，old exact retry仍只读返回原结果。只有同槽下一份CompletionRecord原子覆盖这一份
+单槽记录后，旧generation/exit才返回stale；任何不匹配pair始终零效果。DeathJournal容量不足时 PM 必须停止
+确认并形成背压，不能要求kernel丢弃旧完成事实。BootRoot的同一动作不从PM的用户态handle路由，而由BootGeneration coordinator在
+ledger完成对应root的termination/closure/completion记录后执行；这样PM退出不会留下一个必须由PM自证的循环。
+
+fault route保留的first-Thread owner只用于首发布provenance。多线程下该Thread可能先独立完成并释放
+FaultWait，不能因此让后续Process D90永久等待；freeze/final release的current Thread集合以lifecycle槽与
+现存FaultWait槽双向全等为准，同时仍把historic owner key和exact process-level owner identity放入摘要。
+
+scrub闭合后的Published final release也必须先全量prepare：`PreparedFaultDomainRelease`固定每个
+Bound/Pending/Terminal thread的exact action，`PreparedPublishedD90FinalRelease`再联合空root、ASID、
+AddressSpace generation outcome、
+WaitCore unbind和D130实际digests/counts。第一项effect后的顺序固定为Wait unbind、fault Thread release、
+fault AddressSpace release、root/ASID release、AddressSpace slot推进、私有receipt原地消费，最后actual
+HandleTable close、Thread/Process publication回收和CompletionRecord发布；中间不得返回普通错误。
+
+Unpublished final release使用不可转换的`PreparedUnpublishedRollbackFinalRelease`。它证明StartFailed/
+TerminationFact、exact unpublished lease/view已经关闭、fault registry中无route/Thread/pending、scrub cursor
+闭合、全部外部borrow已按exact owner/page/attachment释放且root为空；它不含fault-domain release plan，也不能
+调用AddressSpaceReclaimReceipt constructor。两种
+plan只共享empty-root/ASID机械提交。Boot generation整代失败必须由同一production aggregate先联合preflight
+ledger `RootViewsRollbackPending`、canonical root-set/empty-lease事实和全部root closure plan，再在一个不返回
+普通错误的commit里写入各CompletionRecord closure fact并推进ledger；materializer不能把“已回滚”作为普通
+参数交给lifecycle代签。
+
+目标代码所有权对应为两个不可转换的`ProductionRuntimeAuthority`窄composite。published路径只从
+exact Process/Exit解析当前事实，不读PM提供的资源完成位；unpublished路径只从aggregate
+内的`ProductionBootGenerationState`取得私有materializer，不把它或rollback receipt暴露给caller。
+ledger对每个canonical root保存`TerminationFact + AddressSpaceClosureFact`观察对；整代commit在同一
+单hart runtime gate内按root顺序写CompletionRecord，全部成功后才一次推进ledger与retire
+materializer。因gate内没有外部观察点，这个规范化顺序是M1的本地原子commit；不需要也不允许
+为每个root增加持久的半完成phase。当前实现尚缺“首个lifecycle mutation以前一次准备全部ledger
+completion槽”的整代plan：它仍可能在前一root已经发布CompletionRecord后，才由后一root的可失败ledger
+record拒绝。因此上述顺序仍是必须完成的P0契约，不是已经闭合的实现事实；修正方式是把ledger record
+拆成整代effect-free preflight和不返回`Result`的commit half，而不是增加新phase或receipt。
 
 boot materializer dense journal只可为已发布BootRoot提供expected mapping/page-set约束和generation
 rollback计数；它不能代签普通D90 receipt。已StartCommit的BootRoot rollback复用这条composite，
@@ -758,7 +1018,7 @@ ExecutionContext、初始 capability 或 BootServiceSet 角色。formal ABI 机�
 
 - `Started`：StartCommit 已发生；
 - `Ready`：应用/服务显式完成初始化；
-- `Completed`：D90 已完成资源注销、finalize 和 CompletionRecord 发布。
+- `Completed`：D90 已完成资源注销、finalize 和 CompletionRecord 发布；它不隐含Process槽已复用，槽还要等待上一节的受信completion ack。
 
 ### 2.18.5 BootGeneration 物化事务与 PM-first 线性化
 
@@ -833,11 +1093,39 @@ operation digest，并由 HiveBase terminal preflight 与仍 live 的 exact kern
 layout registry 或 resident accounting，也不是第二个内存权威。真正跨越全部 root、持有并
 最终移交这些可写状态的唯一 owner 是 single-generation `BootRootMaterializer`：
 
+该短事务的生命周期也是正式安全不变量。在 ledger 从 `Empty` 进入
+`BlueprintDerived` 之后，任何可恢复的错误都不得丢弃唯一
+`BootGenerationMaterialization`；否则 ledger 已占用且 source Rust borrow 无法重建，会形成
+既不能重试也不能产生 exact rollback receipt 的死状态。production 路径因此必须分成
+两个连续且不可插入第二 authority 的阶段：
+
+1. 先完成 bundle/semantic 验证、production 静态 ceiling、resident budget、key 输入和
+   materializer capacity 的全部 effect-free admission，再以 ledger `begin` 作为本地唯一提交点并
+   把 live transaction 返回给唯一 boot coordinator。`begin`之后不得再发现可预检的静态
+   容量错误。
+2. coordinator 持续持有该 transaction，再执行 exact `BindGeneration` 与本地
+   materializer/resident/gateway 发布。Bind 请求或回执不确定时，HiveBase 必须以同一完整
+   request bytes 返回同一 tombstone response，coordinator 在不 drop transaction、不重铸
+   generation 的前提下重试。本地 authority 发布所需的全部可失败检查必须在
+   `InventoryBound` 入账前完成；入账后只允许不可失败的原地初始化与发布。
+
+第一次可能覆写 SBH1 control mailbox 的 exchange 发生前，coordinator 必须把完整
+`SourcePresented` 4 KiB page 复制到 kernel-private `[u8; 4096]` snapshot。`begin`、
+`BindGeneration` 及后续 terminal correlation 只能从这份 caller-owned snapshot 重新 parse
+digest-verified view，不得跨 exchange 保留指向 live control aperture 的 slice/view。这不是新的
+持久状态；snapshot 与 live materialization transaction 一样由唯一不返回 coordinator 的栈作用域持有。
+
+这是同一 stack-owned coordinator 的分段 API，不新增持久 coordinator 实体、恢复线程或第二份
+source owner。对于已经进入 `SourceReleasePending` 的请求，可恢复事实继续由 ledger 中的
+joint receipt 承担；对于更早的相位，live transaction 本身必须保留到 resident commit 或
+exact local rollback 完成。
+
 ```text
 SemanticVerified
   # 前置：HiveBase exact KernelBootstrapExecutionRecord live，SoS 已独立复核 kernel pair
   -> BlueprintDerived         # SoS 已铸造 local BootGenerationId；尚未物化
   -> InventoryBound           # HiveBase exact Discovered -> Bound receipt 已入账
+  -> RootViewsUnpublished     # 全root Staged token已在首个PTE前转成唯一lease并移交ledger
   -> CapacityReserved          # generation/root/process/thread/AS/permit/page/object/handle 全量
   -> RootReceiptsComplete      # 逐 root 回执齐全；联合 resident 回执尚未提交
   -> SourceReleasePending      # 联合回执已持久化，source borrow 已消费；等待 HiveBase 撤租约
@@ -849,7 +1137,37 @@ SemanticVerified
   -> Active(MM InitializationPending -> retry)*
   -> Active(MM HandoffCommitted + Ready) | Unhealthy(MM process loss/HiveBase cancel)
   -> Active(other root Ready mask) | Unhealthy
+
+rollback side branch:
+  RootViewsUnpublished
+    -> RootViewsRollbackPending # PTE/attachment已关闭、lease已全部消费；本地capacity/scrub/finalize tail未闭合
+    -> InventoryBound            # materializer已Retired且全部本地owner归还；才允许重新物化
 ```
+
+`RootViewsUnpublished`不是“可以启动”的别名，也不是第二份fault registry。它只表示ledger已经接住
+每个root唯一的move-only lease，而root receipt、联合resident receipt与调度可见性仍不存在。
+`RootViewsRollbackPending`同样只是一条关闭态：进入它以后不能再走resident commit、source release、
+freeze、PM handoff或重新消费lease；失败重试只能继续同一个materializer cleanup tail。只有全部lease
+槽为空、materializer本地journal已清空并进入`Retired`、lifecycle capacity与AddressSpace owner均已
+归还，ledger才回到`InventoryBound`。因此不会在旧root仍占资源时开始第二次物化，也不会把外部
+scrub暂时失败误写成已经完成的rollback。
+
+这条 rollback side branch 只属于尚未发生 boot-root start attempt 的纯 prepublication 事务。
+一旦 PM、MM 或其它 root 已进入 `StartCommit`，或者 boot-start composite 已为它提交
+`StartFailed` terminal identity，关闭者就切换为现有 kernel-private BootGeneration failure
+coordinator；不得再把 generation 塞回 `RootViewsUnpublished/RootViewsRollbackPending`，也不得调用
+generic materializer rollback 兜底。这里不新增第三个持久 owner：materializer/ledger journal仍只提供
+expected set、exact lease 与 rollback provenance，HandleTable、Endpoint、WaitCore、handoff、
+MemoryControl、machine facet、Device 和 D130 authority分别提供真实 typed closure。
+
+`PmStartFailed`同样服从该规则。PM自身虽然没有进入Live，但PM start attempt已经产生exact terminal
+identity；其余root仍可能持有BootStaged table、Prepared publication permit、Unpublished Endpoint、
+typed producer与已经发布的StartPermit WaitSource。failure coordinator必须先对整代这些事实做全量
+无副作用预检，再以不可失败尾逆序终结未启动permit/source、销毁endpoint wait source、typed-route
+table abort并归一化producer，随后才允许进入D130 unpublished closure。任一permit为Consumed表示发布
+已经获胜，必须改走published D90；Vacant/Retired或代际漂移没有本次有界事务的exact witness时一律
+fail closed，不能按“已经清过”跳过。`MmStartFailed`包含Live PM、Published Endpoint与started bit，
+只能先走published D90和整代terminal closeout，永远不得回到这条prepublication分支。
 
 `CapacityReserved` 必须按最终随机 placement 真实持有 SYSTEM VU roots 的
 Process/Thread/AddressSpace/
@@ -1388,6 +1706,12 @@ RootImagePlan 约束、最终 MappingRecord、双侧 guard、entry/SP/TLS 和 en
 lifecycle/MM/page/object reservation composite 决定。无 approved entropy 时只能产生并记录
 `DegradedNoEntropy` placement。
 
+每个boot root的允许窗口与最大stack随机padding只来自已经通过machine-policy核验的
+`MachineBootRootProfile`，并在source仍受保护时进入该root的source-independent blueprint。
+production materialization入口不得再接受一份调用方提供的全局`BootLayoutPolicy`；formal-c3、
+QEMU machine文件和host fixture也不得绕过profile另行硬编码窗口。当前root可以恰好使用同一数值，
+但policy和seal仍逐root绑定，以免未来某一root扩大地址窗口时把其它root的安全边界一起扩大。
+
 RootImagePlan 的 `placement_group` 是不可拆的相对布局单元。genesis sealer 先计算每组包含
 内部空洞和 guard 的 checked reservation span、组内最大声明 alignment，再把整组交给
 `layout-core` 选址；每个 mapping 的最终 base 只能由 group reservation base + signed
@@ -1576,15 +1900,16 @@ Native ABI v1 interface与40-byte control-snapshot ceiling，MemoryControl ceili
 最大页数，Clock与provider各为一单位，Endpoint symbolic resource key和queue容量固定为4；host producer
 用canonical writer生成plan bytes与BootObject digest后，在同一次返回中生成按该digest和record index绑定的
 五条machine handle policy。Clock record唯一挂MachineFacet，slot 4唯一挂SystemMemory Endpoint policy，
-其余三条publication为None。这个产物仍是无权威构建输入；只有完整十root profile进入同一machine-policy
-digest、bundle签名并由boot verifier接收后，materializer才能据此铸造句柄。
+其余三条publication为None。这个产物仍是无权威构建输入；只有在D90 production closure与Entropy真实
+Ready/service loop闭合后，C3 exact六根profile进入同一machine-policy digest、bundle签名并由boot verifier
+接收，materializer才能据此铸造句柄。
 
 目标producer、shared/runtime wire、MM artifact、machine handle policy与ReadyContract必须以一个无兼容
 切片推进到`mm-v4.1 + SOSMMPRO/v1 + MemoryControl v3`：SystemMemory policy完整列出Reserve、Release、
 AcquirePinnedDmaWindow与AcquireBulkBufferWindow四项direct Start；旧InterfaceId、operation set、selector、
 decoder、alias和双provider必须同时消失。当前shared/runtime/MM/machine producer已经完成这次closed-world
 切换，BootGeneration语义门也会把bulk profile的owner mapping、exact非SystemMemory Endpoint client、
-provider ancestry与count/digest纳入`BootRootInput v5`。sealed MM import已推进到`SOSMMI5`并携带
+provider ancestry与count/digest纳入`BootRootInput v6`。sealed MM import已推进到`SOSMMI5`并携带
 owner/profile、exact Endpoint client target slot与由InitialHandlePlan派生的provider target projection，
 MM Candidate把它复制进同一active
 registry且不保留source slice。provider runtime reservation ledger与kernel-private op6联合发布机制已经
@@ -1594,7 +1919,9 @@ owner。SYSTEM MM AcquireBulk也已从`Unavailable`切换为Projecting/Reserved�
 authenticated BootGeneration完成materialization、MM Ready和相关roots Start后可达；它不能被解释为尚未
 闭合的完整raw generation/root graph已经production-ready。
 DMA op5在联合
-pin/publish composite接入前仍明确fail closed，完整十root profile和driver client artifacts也尚未进入raw image。
+pin/publish composite接入前仍明确fail closed，C3 exact六根profile和driver client artifacts也尚未进入raw
+image。Package Store/Identity/Credential/bootstrap assembler属于C4的新exact十根generation，不是补齐C3
+driver路径的前置占位。
 
 MM v4 在自己的 BootWired 零页中原地构造有界 private registry：先检查 actual
 root/object/page/bulk-profile count，再把 shared verifier 的 owned canonical records填入四个initialized prefix并封存。
@@ -1782,14 +2109,18 @@ authority 会把投影反查到同一 `StartFact` 与 Live AddressSpace owner/AS
 trap 保存。未来多 hart 调度器必须让 current projection、AddressSpace mutation 与该 permit 共用同一
 显式锁；仅把现有单 hart `UnsafeCell` 换成若干原子字段不能维持这项不变量。
 
-`PmHandoffSealed` 只是成功 gate 内的中间状态，外部不能停在这里。若任一可失败 preflight 拒绝，
-则根本没有 PM RawHandle、endpoint publication、machine activation、StartFact 或 started bit：
-materializer 先 effect-free 准备 PM table、publication permit 与 lifecycle failure 的完整回收，随后
-撤销 publication permit、按 target slot 逆序归还 BootStaged references，把 PM 推进为
+`PmHandoffSealed` 只是成功 gate 内的中间状态，外部不能停在这里。PM StartCommit 首先取得
+effect-free admission，并在仍未创建 generation-local StartPermit WaitSource 时完成 lifecycle、fault、
+Endpoint、machine-facet 与失败回收的全部 preflight。随后 late-arm 在局部数组中创建全部 non-PM
+WaitSource：任一容量/readiness 失败都销毁已建前缀，不写 ledger、不改变 materializer/lifecycle，
+StartCommit 尚未越过终止性边界；成功后才一次发布完整 source 数组并推进 ledger transition。自该点
+起不再允许可恢复错误。若此前某个 authority recheck 已拒绝，则 late-arm 成功后立即撤销 publication
+permit、按 target slot 逆序归还 BootStaged references，把 PM 推进为
 `StartFailed -> ExitPending` 并产生 exact D90 `TerminationFact`，最后从 `RootsMaterialized`
 直接进入 `Unhealthy(PM StartFailed)`。失败路径不得保存一个从未真实发布/固定的
-`BootPmHandoffReceipt`。若 cleanup preflight 本身发现 authority 漂移，保持全部状态不变并按 kernel
-invariant fault 处理，不能局部清账。
+`BootPmHandoffReceipt`。late-arm 之前的 cleanup preflight 若发现 authority 漂移，只有在 late-arm
+成功、能够完整发布 Terminal readiness 时才提交上述 D113 terminal failure；若 late-arm 自身失败，
+保持全部状态不变并允许整代 typed rollback，不能局部清账。
 
 PM 的用户态工件不重新实现这些 ledger 判定。C3 PM v1 只是一个有界、机械的 boot
 coordinator：它从 shared authority-free contract 取得 exact `PM_ENTRY_CONTRACT_ID` 和
@@ -1797,16 +2128,16 @@ coordinator：它从 shared authority-free contract 取得 exact `PM_ENTRY_CONTR
 
 ```text
 slot 0      ProcessSelf, generation 1
-slot 1..9   root index 1..9 的 RootStartPermit, generation 1
-slot 10     root-bound BootMonotonicClock, generation 1
+slot 1..5   root index 1..5 的 RootStartPermit, generation 1
+slot 6      root-bound BootMonotonicClock, generation 1
 ```
 
-这十一槽现在也有对应的无权威构建产物：QEMU C3 machine source保存canonical
+这七槽现在也有对应的无权威构建产物：QEMU C3 machine source保存canonical
 `SOSIHPL3` intents，host producer在一次调用中返回InitialHandlePlan bytes、它的BootObject digest和
-十一条绑定同一digest/record index的machine handle policy。slot 0与slot 1..9的publication都为
-`None`，只有slot 10挂载与SYSTEM MM共用的BootMonotonic `MachineFacet`；所有record使用同一非零
+七条绑定同一digest/record index的machine handle policy。slot 0与slot 1..5的publication都为
+`None`，只有slot 6挂载与SYSTEM MM共用的BootMonotonic `MachineFacet`；所有record使用同一非零
 generation-lifetime deadline window。这个产物只闭合PM signed plan与machine policy的同源性，不表示
-完整十root profile已经进入`MachineGenerationManifest`，也不表示PM production activation已经接通。
+C3 exact六根profile已经进入`MachineGenerationManifest`，也不表示PM production activation已经接通。
 
 成功发布 Ready 后，PM 按 canonical root index 顺序对每个 permit 执行有 deadline 的
 `WaitOne(CommitEligible | Terminal)`。deadline 到期只重新观察，不改变 permit 的 machine-policy
@@ -1865,6 +2196,14 @@ materializer 的 `PmReadyFailurePending` 是仍存活的物理清理 owner，职
 全部 D90 typed reclaim、scrub/recycle 与 shadow journal 擦除后才可进入 `Retired`。外部仍使用同一个
 `BootRootReadyFailed` operation；production router 必须按 sealed PM identity 选择上述专用入口，不能
 让 PM 进入 ordinary service helper。
+
+上述 `PmReadyFailurePending` 与更早的 `PmStartFailed` normalizer都只是同一个BootGeneration failure
+coordinator在不同exact入口下持有的有界清理journal，不授予materializer generic object authority。
+两条入口都必须终结全部未启动child的StartPermit Terminal/WaitSource、先完成Endpoint与typed producer
+closure，并在final release前证明每个HandleTable quiescent；禁止由`ObjectAccess::close_all`在提交途中
+猜测清理。任何root的final-release preflight失败时，整代在首个lifecycle mutation以前零修改；开始提交后
+只允许不可失败地建立可恢复的typed cleanup状态，不能出现“前一root已释放、后一root才发现不满足”的
+半代完成。
 
 SYSTEM MM 的首次 Ready 前初始化失败与 PM/普通 root 的 terminal ReadyFailed 不同。MM StartCommit
 已经证明 PM Ready、handoff `Armed`、materializer 为 registry 唯一 owner，普通 bootstrap roots 仍未
@@ -2015,13 +2354,38 @@ AddressSpace、lifecycle epoch、InitialLayoutSeal digest 与已经登记的 sta
 `commit_boot_memory_handoff_and_mm_ready` 联合所有权移交提交。该限制同样适用于测试以外的
 crate-internal 调用，不能保留第二个 raw receipt producer。
 
-生产`CurrentExecution::BootRootReady`现在只有一条library composite。trap先从当前Process取得Live
-`StartFact`，composite在同一authority借用下重新读取并逐字核对该fact，再由Active BootGeneration中的exact
-root receipt、started bit、未终止事实、role和lifecycle epoch只读分类路由。ordinary root进入上述Ready gate并
-返回唯一`WakeBatch`给trap交付；MM只允许观察已经联合提交的Ready事实，尚未发生首次handoff时明确返回
-`UnsupportedOperation`，不能通过错误码探测、调用方自报role或ordinary fallback绕过MM专用提交。该路由使已经
-到达Live状态的raw-store等普通root具备正式Ready入口，但不替代尚未闭合的BootGeneration producer、resident
-materialization和MM首次Ready composite，也不构成NORMAL启动已经端到端可达的证据。
+生产`CurrentExecution::BootRootReady`仍只有一条library分类入口，但SYSTEM MM的第一次Ready必须由
+formal C3 trap层先提供不可伪造的scheduler/Wait证明。trap从当前Process取得Live `StartFact`，library
+composite在同一authority借用下重新读取并逐字核对该fact，再由Active BootGeneration中的exact root
+receipt、started bit、未终止事实、role和lifecycle epoch只读分类路由。ordinary root进入普通Ready gate并
+返回唯一`WakeBatch`给trap交付；generic/proc入口在MM handoff仍为Armed时保持零副作用
+`OperationDenied`，因为它没有权限指定或猜测应被唤醒的PM。只有formal C3专用包装层可以在同一trap中，从
+PM materialization receipt和Live `StartFact`导出exact PM Process/Thread/AddressSpace，再从PM table中的
+canonical block-driver `StartPermit`导出WaitSource，并要求publication保存的非零`WaitId`在WaitCore中处于
+Waiting、只含这一项spec、exact interest且全局恰有这一条active registration。调用方不能自报PM、WaitId、
+source或root index。
+
+ordinary Ready的`WakeBatch`也是该事务的必须操作输出，不是可以在ledger Ready之后
+尝试交付的附带通知。在改写ready mask、source sequence或WaitResult以前，ledger/WaitCore必须
+产生短生命prepared readiness plan，以将提交的exact source level/sequence预演出去重后的完整
+`WakeBatch`；scheduler必须用该batch预检每个`Waiting(Some(WaitId))`、saved frame、Process/Thread/
+AddressSpace identity及预期terminal result。全部通过后才进入不可失败尾段：提交Ready与
+WaitCore result，断言实际batch与预演全等，向当前root frame写Success并仅推进它本次
+`sepc`，再消费batch result、写入等待者早已推进的frame并发布Waiting→Ready。当前root
+保持Running，WaitSource不指定调度切换。若事前预检失败，Ready必须零修改拒绝；若开始
+提交后发现batch或publication漂移，只能fail-stop，不得返回可恢复错误留下“root已Ready但
+等待者永久Waiting”的裂缝。精确Ready重放不再生成wake，因为首次成功尾段已必然完成交付。
+
+上述只读证明和`MM AddressSpace -> PM AddressSpace`切换计划全部完成后，MM第一次Ready才进入既有
+`commit_boot_memory_handoff_and_mm_ready`：先完成可恢复的import-window关闭、逐页scrub/recycle，再在无可
+恢复错误的尾段依次提交gateway import、retire materializer、`BootMemoryHandoff -> Committed`、
+`MemoryControl -> Active`和ledger MM Ready。该Ready必须产生且只产生包含上述PM `WaitId`的`WakeBatch`；
+kernel只取一次WaitResult，要求Success、spec 0、CommitEligible且非Terminal。MM的ecall frame写Success并把
+`sepc`推进一次；PM已在早先WaitOne阻塞时推进过`sepc`，此处只写入wait结果，不得再次推进。最后按
+`MM Running -> Ready`、`PM Waiting -> Ready`、MM到PM AddressSpace切换、`PM Ready -> Running`恢复PM。
+handoff已Committed时的MM重复声明只走零唤醒observer，不重开window、不访问已retire materializer，也不重演
+gateway、MemoryControl或ledger effect。该闭环证明formal生产call graph可以从MM返回PM；在post-MM root
+StartCommit、通用Ready-thread选择及外部key-backed QEMU完成前，仍不得宣称NORMAL端到端启动可用。
 
 SYSTEM MM 的 StartCommit 是 PM-first 之后第一个 non-PM root composite。其 ledger preflight
 必须先证明 generation 仍为 Active、coordinator 是 exact Live PM、MM 尚未 Started，且 MM 的
@@ -2113,3 +2477,225 @@ PM StartCommit 是第一个公开点，并与 generation `Preparing -> Active`�
 D113 preflight。`Started` 不能替代 `Ready`。任一 required root 启动失败、死亡、Ready
 失败或 PM 死亡都把 M1 generation 单调推进到 `Unhealthy`，撤销未消费 permits 并进入受控
 重启；不原地重签 role、替换镜像或清零失败预算。
+
+### 2.18.6 Boot root 未发布回滚的 typed normalization 边界
+
+`unpublished rollback` 只描述“从未形成 root `StartCommit`/`Live`/Endpoint publication 等
+生产入口事实，并且所有 generation-local producer 已经归一化为可逆终态”的资源集合，
+不等于“Process 还没有进入 Live”。`PmStartFailed` 可以保留一份 exact PM terminal witness，
+但这份 witness 只授权下文的 PM-specific normalizer，不能把任何已发布的 root 重新解释为
+unpublished。进入 materializer 的
+root-view rollback 前，整代 coordinator 必须先对全部 root 做无副作用联合预检，再按 canonical
+root 逆序完成 typed cleanup；普通 `ObjectAccess`、若干非零 digest、table 计数相等或调用者声明
+“已经清理”都不能替代 Endpoint、WaitSource、PublicationPermit、BootMemoryHandoff、
+MemoryControl、machine facet 与 Device authority 的逐项事实。
+
+initial-handle 构造相位与 ledger 的 resident/source 相位不能互相替代。正常顺序中
+`LaunchDraftsPrepared`、`InitialHandleProducersPrepared` 以及刚完成的 `InitialHandlesStaged` 仍可与
+`RootViewsUnpublished` 并存；只有 `InitialHandlesStaged` 之后提交联合 resident receipt，ledger 才进入
+`SourceReleasePending`，HiveBase exact source closure/Frozen acknowledgment 后才进入
+`RootsMaterialized`。normalizer 必须同时核对 materializer 资源相位与 ledger 的 exact lease/source
+事实，不能只凭任一侧的名字推断可回滚。合法资源矩阵固定如下：
+
+- `LaunchDraftsPrepared`：全部 table quiescent；尚无 Endpoint journal、PublicationPermit 或
+  WaitSource；Process/StartPermit 为 Prepared，AddressSpace 为 DraftBound，LaunchAuthority 的
+  staged budget 为零。只有该完整形态才可走 draft-only rollback。
+- `InitialHandleProducersPrepared`：table 仍 quiescent，但 Endpoint 已是 Unpublished、
+  PublicationPermit 为 Prepared、Endpoint 自己的 WaitSource `source_live` 已建立；provider 初始引用与 client
+  retain 引用已经存在，但 `provider_reference_in_handle` 尚未 staged。handoff/MemoryControl 为
+  Minted，machine facet 为 Prepared，Device 为 BootReserved；Process/StartPermit 仍为 Prepared，
+  AddressSpace 为 DraftBound，LaunchAuthority staged budget 为零。generation-local StartPermit
+  wait-facet 数组在此阶段仍必须全为 `None`。必须先由对应 typed authority 归还这些 producer，不能把
+  quiescent table 当作没有外部资源，也不能把 Endpoint-owned source 与 StartPermit source 混为一谈。
+- `InitialHandlesStaged`：每个 root table 是绑定 exact snapshot 的 BootStaged 非 quiescent 状态；
+  Endpoint/permit 仍为 Unpublished/Prepared，provider/client refs 已进入 snapshot；handoff 与
+  MemoryControl 为 Prepared，machine facet 为 Prepared，Device 为绑定同一 snapshot 的
+  BootReserved，LaunchAuthority staged budget 等于本 root 的 handle budget。必须先全量 preflight，
+  再经 `BootObjectRouter` 逆序 abort table 和 producer；mutation 开始后不得再调用可失败操作。
+- `LaunchDraftsFailed` 只有在上述 producer、permit、WaitSource 和 typed reference 已经完整退回、
+  journal 清空且所有 table quiescent 后，才是 materializer rollback 的安全输入。它的 lifecycle
+  仍可能保持 Prepared/DraftBound，随后才由同一回滚事务发布 StartFailed 并完成 D90。
+- `UnpublishedRollbackPending + RootViewsRollbackPending` 只能表示 exact root leases 已消费、
+  detach/fault/table abort/StartFailed 均已完成，只剩有界 scrub 与 final release。该状态不得残留
+  Endpoint permit/reference、WaitSource、typed producer 或 Live root。
+
+`PublicationPermit::Consumed` 明确表示 Endpoint publication 已赢得线性化点，Endpoint 为 Published
+且 WaitSource 仍 live；它不是“abort 已经完成”的幂等标记。Prepared 与 Consumed 混合时，未发布回滚
+必须 fail closed，并把已经发布的 provider/root 交给 published D90 coordinator。Vacant/下一代 slot
+同样不能凭 slot 状态推断本次 abort 成功：若没有同一次 bounded attempt 保存的 exact abort witness，
+必须按 ABA 风险拒绝，不能再次推进 generation 或重复释放。
+
+ledger 允许进入 unpublished root-view rollback 的必要条件还包括 StartPermit wait-facet 的完整缺席证明：
+ledger predicate 必须先观察到 canonical `[0, root_count)` 与越界
+`[root_count, MAX_BOOT_ROOTS)` 两段数组都为 `None`；coordinator/normalizer 还必须在同一
+typed commit 中独立证明 WaitCore 的 exact source 已销毁。late-arm 一旦成功，predicate 立即为
+false；只清空 ledger 数组而未销毁 WaitCore source 同样非法。
+
+`PmStartFailed` 时 PM table 已 quiescent，StartPermit 为 Aborted；`commit_boot_start_failure` 会先把
+Process 槽推进到瞬时 `StartFailed`，再在同一个不可失败提交中写入
+`TerminationCause::StartFailed` 并把可观察 Process 状态固定为 `ExitPending`。PM endpoint permits 与 typed
+refs 已退回，PM lease 已消费；但 PM 从未 Live，started mask 仍为零。非 PM roots 仍保有
+BootStaged tables、Prepared endpoint permits、Unpublished endpoints、Prepared/BootReserved typed
+producers，并且 non-PM StartPermit WaitSources 已经发布。唯一 production rollback aggregate 必须先调用
+PM-specific whole-generation normalizer，不允许 generic ledger-owned rollback 直接解释这个相位。normalizer
+以“`PmStartFailed` 最后写入 + 不可变 exact journal + ledger/lifecycle 的 PM StartFailed 事实”作为
+同一短事务的 bounded witness；它不再读取或 abort PM 的 PublicationPermit，也不为此增加长期
+receipt/phase。它必须先将 ledger root plan 与 materializer draft 的 generation/role/process/thread/
+permit/LaunchAuthority/launch operation/AddressSpace/context/lifecycle epoch/layout seal/initial table snapshot
+全部对齐，并额外证明每个 non-PM table 当前仍是 exact BootStaged，不接受已 quiescent 的
+容错分支。随后对 non-PM Prepared permit、Unpublished Endpoint 完整引用集及其无注册 source、
+typed producer、table abort 与 terminal StartPermit source 做全量 effect-free preflight；首个 mutation 后只能
+逆序 abort permit/table，归还 typed references，销毁 exact sources，清空 journal，最后把 materializer
+推进为 `LaunchDraftsFailed`。任一预检失败必须零修改；direct rollback 仍必须拒绝原始
+`PmStartFailed`。只有该 aggregate 完成转换后，才可复用现有 D130/unpublished final-release 尾部。
+当前代码已经提供上述 materializer normalizer 的production-shaped正向路径，并以 host fixture 验证它到
+D130 尾部的正向闭环；这不是对journal封闭、跨owner provenance与exact PM observable state的完整验收。
+`boot_runtime`/`ProductionRuntimeAuthority` 的 aggregate API 也已经由 formal C3 的唯一
+kernel-private boot coordinator 调用：PM StartCommit 的 terminal failure 会直接进入同一 owner 上的
+normalizer，而不是返回 formal entry、PM syscall 或第二套 dispatcher。该 production caller 已通过
+host、ScriptOS cross build 与 final-ELF 静态门；仍未完成的是外部签名 key 驱动的 QEMU 故障注入，
+因此只能宣称生产调用图已经接通，不能宣称 SYSTEM-root teardown 已经端到端验收。
+
+ledger 对 post-Frozen unpublished rollback 的相位解释必须只有一种：exact PM
+`StartFailed` 已经把 generation 单调转为 `Unhealthy`，且 `started_mask == ready_mask == 0`。
+`SourceReleasePending` 尚在等待 HiveBase 对同一份 joint resident receipt 执行 exact-idempotent Freeze，
+只允许保留并重试同一 release transaction，不是 R2 入口；`RootsMaterialized` 已获得
+Frozen acknowledgment，只允许继续 PM `StartCommit` admission，也不能直接进入 R2。若 PM
+启动失败，必须先由唯一启动事务发布 `PmStartFailed + Unhealthy`，再由上文的
+PM-specific normalizer 对齐 materializer draft 与 ledger 的 generation、bundle、role、
+Process/Thread、AddressSpace、layout seal 和 initial-table snapshot。最终 rollback commit 只接受
+这个 exact `Unhealthy` 形态，并继续保留失败首因；不得把它洗回 `InventoryBound`，也不得为
+`SourceReleasePending`/`RootsMaterialized` 保留 crate-private 直达旁路。
+
+该caller只能是与raw-slot启动原子接入的kernel-private boot coordinator：它持有formal artifact唯一
+runtime mutation gate，并在同一owner内执行`begin -> resident commit -> Bound/Frozen -> PM
+StartCommit`。不得新增PM syscall、用户可见generation rollback ABI、idle-loop authority hook或第二套
+dispatcher。Frozen前的materialization失败在typed cleanup完成后，才允许以exact rollback digest向
+HiveBase提交`CommitRolledBack`并取得`InventoryFailed`回执；如果HiveBase回执不确定，ledger与本地
+receipt必须保留并按同一operation exact-idempotent重试。
+
+Formal entry 在第一次 SBH1 write 前必须用 volatile read 把完整 4 KiB `SourcePresented` page 复制到
+caller-owned array，并结束对 live mailbox 的借用；bootstrap verification、`BindGeneration` 与全部重试
+只能重新解析这份 snapshot。Machine policy、bootstrap placement 与 BootServiceSet policy 还必须来自
+同一次 `machine_generation::manifest()`，禁止分别构造两个“等价”manifest。Bootstrap root fact 发布后，
+formal entry 只允许把 bootstrap receipt、snapshot 与该 manifest 的 root policy 尾调用给唯一 runtime
+aggregate；受保护 source 由 aggregate 从固定 aperture 取得。Formal entry 不得自行逐字段投影 ledger、
+materializer 或 lifecycle owner。
+
+“受保护 source”在 Rust 类型上也必须服从同一线性边界：formal entry 只可在 bootstrap
+prepare→page-table commit 的紧作用域内从固定 source aperture 构造 `&[u8]`；receipt 产生后该引用必须结束。
+Production aggregate 不接收 caller-supplied source 地址或长期 slice，而是从 copied snapshot 取得 exact
+`bundle_bytes`，在固定 aperture 内部创建只覆盖 begin/materialize transaction 的短借用。Transaction 消费
+source 并 drop 后，所有 Rust source references 必须在 `CommitMaterialized` 撤销 lease 前结束；禁止以“之后
+不会再读”为理由让一个普通 slice 跨越外部 buffer lifetime closure。
+
+PM StartCommit 使用的 `Deadline` 不是 coordinator 参数。Production aggregate 必须在 ledger 已是
+`RootsMaterialized` 时，从 exact `InventoryBound` 读取非零 `ClockEpoch`，再在同一调用内读取当前
+`rdtime`；formal entry、VU 与 host production caller都不能注入 ticks/epoch。Bind、source freeze、scrub
+和rollback terminal只有在 provider response 不确定时才使用同一 transaction/receipt exact-idempotent
+重试；错误 correlation 或本地不变量漂移一律 fail-stop。PM StartCommit 本身没有外部 provider：若失败已
+线性化为 `PmStartFailed + Unhealthy`，只走下述 typed normalizer；若返回错误而 ledger 仍停在
+`RootsMaterialized`，说明 admission/capacity 内部不变量被破坏，同样 fail-stop，禁止换一个新时间戳盲重试。
+
+该 terminal 口径的唯一合法入口是：materializer 的 pre-Frozen 本地回滚已交付
+`Retired` cleanup receipt，并已把 ledger 收敛回 `InventoryBound`。
+`CapacityReserved`、`RootReceiptsComplete`、`SourceReleasePending`、`RootsMaterialized`、
+`Unhealthy` 都必须在任何 SBH1 write 前零修改拒绝。尤其是 `PmStartFailed` normalizer
+即使最终让 materializer 进入 `Retired`，ledger 仍是 post-Frozen `Unhealthy`，绝不能伪装成
+`InventoryFailed`。
+
+`BootMaterializerRollbackReceipt` 由 materializer 自身封闭 exact `source_lease_epoch`、
+generation、bundle digest、五类实际释放计数与 rollback digest；转换成 generation
+receipt 时不再接受 caller 填写 epoch/digest。Ledger 在发送前仍独立复核
+`InventoryBound` 与全部 provenance。C3 的唯一 decision-hart coordinator 不返回且尚未开放
+scheduler/trap，因此不新增长期 `RollbackPending` 实体；它在栈上持有这个 opaque receipt，
+transport 不确定时使用同一 receipt 重建字节完全相同的请求，直到 HiveBase 返回原
+tombstone response。如果未来 coordinator 允许 unwind/调度/跨重启，必须先把回执所有权
+收进既有 boot owner，不得从 digest 重建。
+
+同一 coordinator 不得根据 materializer phase 在外部猜测清理算法。Production aggregate
+必须在内部将早期 partial capacity/materialization 的 `abort_prepublication` 与已经进入
+root-view 回滚的有界 progress 统一成 `Progressed | Retired(receipt)`；只有这个 typed selector
+知道当前 journal 归属。Caller 只循环驱动，不得绕过 typed cleanup 直接关闭 inventory。
+
+PM StartCommit的前置条件已经是`RootsMaterialized`，因此`PmStartFailed`发生时HiveBase inventory和
+source release早已在同一terminal事务中成为Frozen。此时normalizer只退役尚未发布的child/materializer
+资源并保留ledger `Unhealthy`；它不得发送`CommitRolledBack`、不得取得`InventoryFailed`、不得清空
+generation。后续只由generation shutdown/restart coordinator消费这个post-Frozen失败终态。
+
+`MmStartFailed` 时 MM table 已 quiescent，MM StartPermit 已进入 Aborted；Process 同样只在
+`commit_boot_start_failure` 内部瞬时经过 `StartFailed`，对 coordinator 可观察的终态是携带 exact
+`TerminationCause::StartFailed` 的 `ExitPending`，其 AddressSpace 必须是 exact
+`DetachedAwaitingScrub`，不得继续暴露 `Frozen` 或兼容两种状态。MM endpoint permits、handoff、MemoryControl、facet 与
+device 已退回并消费 MM lease；与此同时 PM 已 Live，PM
+table 为 Live、PM permit/endpoint permits 为 Consumed、Endpoint 为 Published 且 WaitSource live，PM
+started bit 已置位。该形态只能先走 published PM/generation D90，绝不能进入 unpublished rollback。
+即使 PM D90 已关闭公开资源，也必须由显式 terminal transition 消费 started/ready 与整代 producer
+事实，不能靠 materializer 自行清 bit。
+
+unpublished final release 的 effect-free preflight 必须要求每个 HandleTable 已 quiescent。root
+materialization receipt 保存的 BootStaged snapshot 用于前置 typed abort 的 exact 对账；final-release token
+另行锁定 abort 后的 quiescent snapshot，并在 commit 前复核同一 snapshot，二者不能伪装成同一个表状态。
+同一 prepare 还必须对 exact Process 的全部 Thread 执行 WaitCore unbind preflight，并在 commit 的首个
+mutation 前以同一 WaitCore 重验；只有 `StartFailed` 且从未形成 production binding 的 Thread 可以沿既有
+unbound 语义跳过。整代 rollback 必须先为所有 root 完成 table、WaitCore、AddressSpace 与 completion
+preflight；这个联合门同时必须包含全部 root 的 ledger record 与 lifecycle/ledger exact ack
+admissibility。之后才允许第一个 root 从 `ExitPending` 进入 `Reclaiming`；首个 mutation 之后只能调用
+不返回 `Result` 的 mechanical commit half，不能在后一个 root 才发现活动 waiter、completion 冲突或 ack 不可接受。
+专用 commit 不得再通过 generic `close_all` 猜测并释放剩余 object；任何 occupied/BootStaged slot 都表示
+前置 typed cleanup 未完成，必须在零 mutation 处拒绝。只有满足这组 normalization 不变量后，D130
+scrub、AddressSpace closure、CompletionRecord 与相应 generation teardown 尾部才可继续；已经进入
+`RootsMaterialized/Unhealthy` 的 generation 不得倒退为 prepublication `InventoryFailed`。尤其
+`PmStartFailed` normalizer 与 D130 尾部只退役 materializer/root 资源，不把失败代洗回
+`InventoryBound`；ledger 保持 `Unhealthy`，直到后续 generation shutdown/restart coordinator 消费该终态。
+
+Formal 启动链在进入 First VU 前必须经过一个不可绕过的 **PM Active, execution closed**
+内部闸门。该闸门必须同时证明：ledger 为
+`Active`，仅 PM started bit 为一、ready mask 为零、无 unhealthy；source-release pending 已清空；返回
+`StartFact` 与 lifecycle 的 exact PM fact、PM root receipt、AddressSpace、initial table 和 context 全等；
+PM Process 为 Live、initial Native Thread 仍为 Ready，所有 child roots 未启动；formal current
+thread/context/satp/kernel-stack projection 仍为空，VM active/resident-hart mask 仍为零，硬件 `satp` 仍是
+bootstrap root，`stvec/sscratch/sie` 仍为零。它是同一 production caller 内的前置事实，不是可长期
+停留或对外宣称可用的里程碑；全部检查通过后才可继续提交 First VU。任何一项漂移都在安装 trap、
+写 Running、切换 AddressSpace 或执行 `sret` 以前 fail-stop。
+
+First VU 还有一个明确前置门：普通 VU leaf 的 `PTE_U` 语义不能代签内核在目标
+AddressSpace 中可执行。D126 必须由
+`BootstrapVsRootReceipt`封存kernel image/private、bootstrap stack与page-table arena所在的唯一
+supervisor L2 branch。C3固定kernel为L2 slot 1、普通root `LayoutWindow`为slot 2、D123
+source/control等private aperture从slot 3开始；旧exact-six用户窗口仍在slot 1，所以必须先完成一次
+无兼容machine-generation/profile hard-cut。`VmCore`一次采用这个
+seal，并在每个AddressSpace root安装同一个external subtree entry，同时让所有普通user/MM/fault/device
+mapping与D130 walk拒绝进入该slot。AddressSpace final release只断开entry，不递归释放kernel-owned
+subtree。
+
+采用时点固定在formal runtime storage完成原位初始化以后、BootGeneration第一次
+`address_space_begin`以前：runtime从已经通过relocation proof的bootstrap receipt投影唯一
+`BootstrapSupervisorBranchSeal`，先要求`VmCore`无root/ASID/hart residency，再一次adopt；随后
+BootRootMaterializer仍走原有`address_space_begin -> alloc_root`，但每个新root在取得ASID以前已经带有
+exact supervisor entry。不得在Frozen后扫描并补写六个root，也不得给StartCommit增加caller传入的
+branch参数。StartCommit只重查PM及每个root的entry仍等于adopted seal；First VU execution的
+`switch_address_space`再对目标root做最后一次同值重查。由于M1 bootstrap table arena仍有U=0、RW
+data alias，两处preflight都必须从seal封闭的arena边界重新计算live subtree digest；不得在硬件
+`satp`写入以后补做hash。
+
+只有PM root的exact supervisor entry通过重查后，First VU execution才可在一个不可中断的runtime gate内
+完成`switch_address_space(None, Some(PM AS), decision vHart, ...)`、硬件`satp`、VM
+active/resident-hart、formal Ready→Running/current tuple、`stvec/sscratch/sstatus`与`sret`。现阶段不为
+此门引入KPTI双页trampoline或两阶段VM账本；那会改变“硬件切换后只做不可失败ledger提交”的既有
+线性化点，应作为独立硬化任务。
+
+首个 formal ABI trap 的 terminal 分支必须使用另一条不返回的提交序列：从硬件
+`scause/stval/sepc` 和 exact current execution 选择 synchronous fatal。在任何D90变更以前，
+同一runtime gate必须同时完成formal current/publication clear预检，以及
+`switch_address_space(Some(PM AS), None, ...)`的move-only VM/ASID预检；该准备事实
+可以跨越D90 commit，因为D90只会使PM AddressSpace `Live -> Frozen`，不改变已封存的
+ASID/root/active-hart事实。随后完成PM的generation-aware D90，使 lifecycle Thread/
+AddressSpace与fault domain Frozen，并把ledger固定为`Unhealthy(PmLost)`。D90成功后
+不得再调用任何可失败的预检；只能消费已准备的AddressSpace switch，以同一
+relocated bootstrap receipt给出的kernel-idle `satp`提交hardware/VM hart迁移，
+然后清空formal current tuple。不允许先清current再切VM；否则任何中间失效都会使
+调度事实与硬件`satp`分裂。最后一步不是在 PM kernel stack 上停转，而是跳入现有 formal runtime
+storage 内的 kernel-owned idle stack，保持 `sscratch/sie=0` 并进入 `wfi` 循环。该序列没有
+`sret`。interrupt、`SPP=1`、current/CSR 漂移或 D90/VM 任一步不一致都进入独立 fail-stop，
+不得发布 PM death、清 current 或进入成功 idle 尾段。

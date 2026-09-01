@@ -89,9 +89,11 @@ VU 用 `ecall` 进入 VS kernel：
 CORE-1 已经把历史 `ProcessContext` 拆开。汇编唯一可以读写的执行帧是：
 
 ```text
-TrapFrame (repr(C), align 8, size 0x108)
+TrapFrame (repr(C), align 8, size 0x118)
 ├── regs[0..32)    @ 0x000..0x0ff   # 每槽 u64，regs[n] 对应 xn
-└── sepc           @ 0x100          # u64
+├── sepc           @ 0x100          # u64
+├── scause         @ 0x108          # u64，hardware trap fact
+└── stval          @ 0x110          # u64，hardware trap fact
 ```
 
 `satp`、Process identity、wait state、kernel stack pointer 都不在这个结构中。
@@ -103,23 +105,62 @@ TrapFrame (repr(C), align 8, size 0x108)
 | `CURRENT_ADDRESS_SPACE_SATP` | 当前 Process 的 Sv39 root | Process/AddressSpace |
 | `CURRENT_KERNEL_STACK_TOP` | 当前 Thread 的 kernel stack top | Thread scheduler |
 
-当前每个 Thread 预留 16KiB、16-byte aligned 的 kernel stack。这个数值是 CORE-1
-实现参数，不是应用可查询的 ABI；后续 stack guard、demand growth 和 quota 可以
-改变物理实现，但不能退回用户栈上处理 trap，也不能让两个可并发 Thread 共享一块
-活动 kernel stack。
+kernel stack 的大小是内核实现参数，不是应用可查询的 ABI。M1 formal production 为每个
+Thread 预留 32KiB、16-byte aligned 的独占 stack；尚待 C7 删除的 legacy runtime 可以在迁移期
+继续使用 16KiB，但不能把这个差异暴露成可选择 ABI。32KiB 计入 Thread/workspace resident quota，
+当前最宽 IPC transaction live-set 必须不超过 24KiB，至少给 trap、uaccess 与调用链保留 8KiB。
+后续 stack guard、demand growth 和真实 profile 可以改变物理实现，但不能退回用户栈处理 trap，
+也不能让两个可并发 Thread 共享一块活动 kernel stack。
 
-`sscratch` 同时是执行 domain 标志和用户入口 frame 指针；值 `1` 保留给下面的
-kernel-local uaccess fault marker：
+D126 `SOS_BOOTSTRAP_MIN_STACK_BYTES = 64KiB`是HiveBase交给kernel ELF一次使用的bootstrap input
+mapping，不是上述Thread stack，也不计入24KiB/8KiB runtime分区。release artifact必须分别证明
+64KiB bootstrap anchor与32KiB formal Thread/idle stack anchor；任一方存在都不能代签另一方。formal
+dispatcher及其route handler的`.stack_sizes`还必须按真实call path核算，单个frame或源码中的
+`size_of`常量不能证明整条trap路径符合32KiB。
 
-1. VU 运行时，`sscratch = CURRENT_CTX`；
-2. trap entry 通过 `csrrw t0, sscratch, t0` 取得 frame，并在使用 `t1` 前先保存
-   `x6/t1`，随后保存全部 integer registers 与 `sepc`；
-3. frame 完成后立即写 `sscratch = 0`，再切到 `CURRENT_KERNEL_STACK_TOP`；
-4. kernel domain 中除窄 uaccess 指令外，任何进入 VS `stvec` 的异常或错误重入都看到
-   `sscratch == 0`，直接使用 boot emergency stack 进入 `kernel_panic`，不得按
-   `sepc` 地址、用户寄存器值或脏 `SPP` 猜测来源；
-5. 返回时先恢复 exact `CURRENT_CTX`/AddressSpace，再把 frame 指针写回
-   `sscratch`，最后恢复整数寄存器并 `sret`。
+`sscratch` 是执行 domain 标志和受信入口栈指针；它不再保存 frame 指针。值
+`1` 仍只保留给下面的 kernel-local uaccess fault marker：
+
+1. VU 运行时，`sscratch = CURRENT_KERNEL_STACK_TOP`。U mode 不能写该 CSR，因此
+   entry 的第一个可写目标只能是 scheduler 预先选定的 Thread kernel stack；
+2. entry 以 `csrrw sp, sscratch, sp` 取得 stack top，在其顶部预留的 16 bytes
+   中仅 spill `x5/t0` 和 user `sp`，然后立即写 `sscratch = 0`。这两次 store
+   不访问尚未核对的 frame；
+3. `t0` 获得了可用 scratch 后，必须先证明 `sstatus.SPP == 0`、
+   `spill + 16 == CURRENT_KERNEL_STACK_TOP`，再加载并核对 nonzero/aligned
+   `CURRENT_CTX`。只有全部通过后才能第一次写 `TrapFrame`；
+4. `x6/t1` 与 `x7/t2` 在 frame store 前不得被借用。`sepc/scause/stval`
+   直接读入 frame；严禁把任意 GPR 或 `stval` 轮换进 `sepc`/`stval`/
+   `scause`/`sie`，这些 WARL/WLRL CSR 不是保真的 XLEN 临时槽；
+5. kernel domain 中除窄 uaccess 指令外，任何进入 VS `stvec` 的异常或错误重入都看到
+   `sscratch == 0`，并在触及用户 frame 前 fail-stop；不得按 `sepc`、用户寄存器值
+   或未核对的 `SPP` 猜测来源；
+6. 返回时先恢复 exact `CURRENT_CTX`/AddressSpace，再把 exact
+   `CURRENT_KERNEL_STACK_TOP` 写回 `sscratch`，最后恢复整数寄存器并 `sret`。
+
+这些 scheduler 投影在 formal kernel 中位于一个内联 runtime storage。汇编只能使用由 Rust
+`offset_of!` 经 `global_asm const` 导出的 offset，并以 **direct PC-relative address** 取得
+`storage + offset`；当前 RV64 形态固定为 `lla` 落成的 `AUIPC+ADDI`。禁止使用会在 PIE/ET_DYN
+最终链接中变成 GOT load 的 `la symbol+offset`，也禁止在 GOT 已经取出字段值后再做一次 `ld`。
+最终 ELF 门必须从 `FORMAL_RUNTIME_STORAGE` 与三个 ABS offset witness 动态重算 context、
+current stack top 和 idle stack top 的精确地址，逐条解析全部七个 address-forming sequence；
+只检查“看起来像 `AUIPC+(ADDI|LD)`”不构成证明。
+
+terminal trap 不走第 6 项。同步 fatal fault 一旦完成 generation-aware D90，原
+Thread、AddressSpace 与 fault domain 已经 Frozen；内核必须先切回由同一 bootstrap
+receipt 固定的 kernel-idle `satp`、提交 VM active-hart 迁移并清空 exact current
+publication，随后立即进入独立的 formal kernel-idle 尾段。该尾段把
+`sscratch/sie` 保持为零，切换到现有 formal runtime storage 内、与任何 Process/Thread
+都无所有权关系的 kernel-owned idle stack，再进入 `wfi` 循环；它没有 `sret`，也不能
+复用刚被冻结 Thread 的 kernel stack。invariant breach 的 fail-stop 是另一条终态，
+不能借 kernel-idle 尾段伪造一次成功的 D90/VM/current 提交。
+
+这套顺序有一个不能省略的页表前提：每个可执行AddressSpace root都必须持有D126封存的exact
+supervisor L2 branch，使trap code、formal runtime private data、`CURRENT_CTX`与kernel stack在目标
+`satp`下仍以`U=0`、W^X可达。这个branch不属于用户layout，不包含D123 source/control，也不能由
+`PagePerms`、MM或任意handle安装。`switch_address_space`在写硬件`satp`前重查exact root entry；
+缺失或漂移时零修改拒绝。否则“`sscratch`里有frame指针”仍然只是一个不可解引用的数值，不能算trap
+入口已经建立。
 
 v5 当前唯一可运行的 execution class 是 `NativeRv64Integer`。每次返回都执行：
 
@@ -135,11 +176,23 @@ per-Thread extension save area、dirty-state ownership 和 context-switch probe 
 `sscratch=1` 不表示第二种 trap domain，也不允许普通 kernel fault 恢复。它只在
 fault-safe current-AddressSpace copy helper 的一条已知用户 load/store 指令执行前写入，
 紧接该指令后清零；kernel destination/source 访问发生时 marker 必须已经为 0。SIE 在整个
-窗口保持关闭。trap entry 只在 marker 恰为 1、`scause` 恰为 load/store access fault 或
-load/store page fault、`sepc` 恰为两个汇编 uaccess instruction label 之一时，才把 `sepc`
-改写到同一 leaf helper 的失败尾段。失败尾段先清 SUM 与 `sscratch`，再向上层返回
-`InvalidUserBuffer`。错误 cause、错误 PC、kernel buffer fault、helper 以外的 S-mode trap 或
-marker 漂移仍走确定性 kernel panic；不得以“uaccess 正在进行”为由吞掉任意内核异常。
+窗口保持关闭。该 S-mode 分支必须先从 swap 后的 `sscratch` 恢复原 kernel `sp`，
+且不得访问 `CURRENT_CTX`或伪装成 VU entry。trap entry 只负责识别并恢复 exact marker；公共
+fixup 随后必须先证明 `SPP=1`，再依次证明 `scause` 恰为 load/store access fault 或
+load/store page fault、`sepc` 恰为两个汇编 uaccess instruction label 之一，才可把 `sepc`
+改写到同一 leaf helper 的失败尾段。失败尾段先清 SUM 与 `sscratch`，并恢复进入 helper 前
+kernel-domain 的 `SIE=0/SPIE=0`。公共 leaf 必须在 marker 置位以前把外层 VU ecall 的 exact
+`sepc/scause/stval` 保存到有界、16-byte 对齐的当前 kernel-stack frame，并让 success、exact-fault
+和 invalid 三种返回共用同一恢复尾；只有三项 CSR 与原 `sp` 全部恢复后，Rust 才能解释业务结果。
+这样一次可恢复的用户访存 fault 不会篡改随后用于 trap
+postcondition 的硬件事实。错误 privilege、错误 cause、错误 PC、kernel buffer fault、helper
+以外的 S-mode trap 或 marker 漂移仍走该 artifact 的确定性 fatal hook；不得以“uaccess 正在进行”
+为由吞掉任意内核异常。
+
+formal first-VU 闭世界路径已经为 exact current SYSTEM MM 的
+`ProcessSelf::SnapshotControlBuffer` 开放这条窄分支；其它 S-mode trap 仍 fail-stop。后续
+copyin/copyout 消费者只能复用同一个 permit、marker、SPP/cause/PC 与 outer-CSR 契约，不能再开一条
+formal 专用 fixup 或按“root 是 BootWired”跳过 fault containment。
 
 该协议不切换 `stvec`，不维护可序列化 exception table、全局 active flag、恢复栈或第二套
 pager 状态。permit、SUM、marker 和 fault fixup 都只存活于同一次不可阻塞的 leaf copy；
@@ -618,13 +671,17 @@ AddressSpace 验证完整目标 range 为 U=1、writable、resident、非 Device
 permit。容量不足、映射错误、页非 resident、权限错误或 pin/预检失败均不弹出 FIFO、
 不发布 Reply/attachment handle，也不写部分信封。
 
-成功路径的提交顺序固定为：预留并验证 Reply/attachment table slots与copyout permit →
-弹出 exact FIFO head → 发布 provider-local attachment handles/ReplyHandle并标记 Received →
-从内核 fixed arrays 编码信封 → 以不可失败 copyout 写入已固定窗口 → 返回用户态。copyout
-permit 只跨这一个内核提交点，返回前释放；不能进入 Invocation、handle、恢复 journal 或
-任何跨进程接口。若平台不能保证预检后的写入不可失败，就必须保持 Receive fail closed，
-不能先弹队再尝试普通 uaccess。Blocking Receive 的 wait/wake 只是在同一提交前增加等待，
-不改变该顺序。
+成功路径的提交顺序固定为：以move-only Receive token预留并验证Reply/attachment table slots、
+FIFO prefix与联合readiness preview，并在kernel fixed array中生成exact envelope → 取得exact-length
+copyout permit → 向同一用户窗口先写`revision=0`和其余body → 机械重验current execution、table、
+Endpoint route及live Invocation → 原子提交联合WaitCore readiness、Reply/attachment handle、Received
+事实与exact FIFO pop → 将实际WakeBatch与preview全等核对并发布scheduler wake → 以同一permit写入
+canonical final revision → 返回用户态。final revision之前的copy/重验失败必须abort token，FIFO、
+Reply、audit与wake均保持无effect；commit后的final revision故障是不可恢复的内核不变量破坏，必须
+fail-stop，不能把已交付调用伪装成未接收。copyout permit只跨这一个短提交窗口，返回前释放；不能进入
+Invocation、handle、恢复journal或任何跨进程接口。Blocking Receive的wait/wake只是在同一提交前增加
+等待，不改变该顺序；WouldBlock不取得用户permit，但仍必须提交token内已经预检的terminal-prefix清理和
+readiness wake，不能丢弃effectful cleanup。
 
 请求信封 revision 2 使用 little-endian canonical layout，最大 400 bytes：
 
@@ -720,7 +777,7 @@ Reply.Commit 使用 Invocation 已密封的 deadline参加唯一 terminal 竞争
 deadline。为了保留无附件回复的寄存器 fast path，v5 明确把该 operation 的 `a2.low32` 解释为
 `provider_status:u32`，要求 `a2.high32=0`、`a3=0`，并保留 `a4/a5` 为两个完整 u64 inline
 result。result attachment count 为零时 descriptor 必须 INVALID；非零时 descriptor 必须
-存在、`word_count=0` 且只含 exact count 个 `Move|Delegate` attachment。该重解释只属于
+存在、`word_count=0` 且只含 exact count 个 `Move|Delegate|DelegateExact` attachment。该重解释只属于
 `(HandleType::Reply, OperationId=1)`，其他 target/operation 仍把 `a2/a3` 当
 AbsoluteDeadline。成功或已完成观察都会消费当前 one-shot ReplyHandle；伪造 provider、错误
 Endpoint epoch或缺少 `REPLY_USE` 必须无 effect 保留 handle。

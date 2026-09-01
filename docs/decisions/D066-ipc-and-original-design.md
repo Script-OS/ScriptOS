@@ -118,7 +118,7 @@ exact self PackageRevision。相同bytes、semantic contract与requirements可�
 即使provenance或最终dependency bindings不同；策略仍可按attestation分别信任或拒绝。只有确实改变
 运行语义的工具链事实才以canonical semantic contract id进入PackageRevision，原始命令行本身不进入。
 
-closed-world SYSTEM roots没有ordinary runtime package requirement。它们的exact root revision集合、
+C3 closed-world SYSTEM roots没有ordinary runtime package requirement。它们的exact root revision集合、
 `StartAfter`与generation-local role由BootServiceSet profile和`root_input_digest`固定，不能作为
 “boot特殊所以exact dependency仍进入PackageRevision”的例外。未来root若允许RuntimeCode依赖，必须与
 新的loader policy/BootGeneration schema原子换域，并把exact graph留在boot deployment closure。

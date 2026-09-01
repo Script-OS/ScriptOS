@@ -32,8 +32,15 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
   升级任一项都要重新验证 SRST、timer、delegation、multi-hart、remote fence 和启动
   交接，不能只更新摘要让旧证据继续通过。
 - formal SoS kernel 的构建产物是独立的 position-independent Native RV64 image：工具链先生成
-  kernel ELF用于链接/审计，再由bundle builder消除runtime relocation并输出canonical、page-complete
-  `KernelImageBytes + KernelBootstrapPlan`。HiveBase不解析ELF。该工件不能复用旧固定
+  kernel ELF用于链接/审计，bundle builder只允许canonical、无symbol的`R_RISCV_RELATIVE`记录并输出
+  page-complete `KernelImageBytes + KernelBootstrapPlan`。formal `_start`在任何Rust前以当前PC推导base，
+  先拒绝非零trap/interrupt CSR，再两遍验证/应用这张sealed表；Rust逐项回读live target并生成
+  formal-private线性proof后，才允许发布bootstrap root fact或进入Gate 1 runtime。HiveBase不解析ELF也
+  不执行relocation，其mapping content摘要只命名pre-entry canonical source image。linker保留的
+  `.got[0] = _DYNAMIC`只作为exact-gated inert metadata存在，不能被运行时修正或消费；移除无用dynamic/
+  GOT metadata是独立构建整洁项。当前formal kernel唯一link contract同时固定`-z norelro`并让producer
+  拒绝`PT_GNU_RELRO`，因为v1尚未实现relocation后`.got` PTE降权；以后必须连同真实降权线性化点一起
+  提升loader policy，不能只放宽header。普通SYSTEM root仍必须zero-relocation。该工件不能复用旧固定
   `0x85000000` linker/flat binary，也不能与legacy QEMU binary合成一个runtime-selectable image。
 - BootServiceSet root 同样先由正式 ScriptOS Native RV64 target 生成PIE，再由host-only root
   producer变成canonical `RootImagePlan + RootImageBytes`。kernel与root共用ELF load-segment安全校验，
@@ -41,7 +48,7 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
   `build_root_elf_artifact` 只物化调用方已经选定的package/image/stack事实，不选择
   SYSTEM root roster、workspace、grant或签名；它不对外提供允许手填package digest的
   SYSTEM-root CLI。旧`sos-services` fixed-address/legacy ABI工件不得冒充该输入。
-- 真实 SYSTEM root 的host入口是`cargo run -p packaging --bin build-system-root-artifact --
+- 单个 ordinary SYSTEM root 的开发/审计入口是`cargo run -p packaging --bin build-system-root-artifact --
   --elf <root.elf> --plan <root.plan> --image <root.image> --provenance <root.provenance>
   --root-image-object <bundle-index>
   --stack-bytes <page-multiple> --system-root-contract <pm-v1.1/...>
@@ -56,19 +63,39 @@ plan/image 的工具链闭环；它不能被 machine manifest 当作 PM/MM 等 S
   当前loader policy拒绝runtime import/relocation，旧`--dependency-binding`不再接受，也没有兼容alias。
   StartAfter/exact root closure由BootGeneration固定，不属于package identity；实际构建契约只进入detached、
   signed provenance。当前selector为`pm-v1.1`、`mm-v4.1`与`block-v1.1`；旧`mm-v2.1/mm-v3.1`不会被parser接受。
+  Entropy不经generic `build-system-root-artifact`的contract selector；它的专用complete producer从
+  `scriptos-entropy` ELF中验证三块命名secret/control writable `PT_LOAD`，形成包含
+  PackageRevision、RootImagePlan/Image、ExecutionContext、InitialHandlePlan和signed BuildProvenance的完整
+  artifact。production binary校验EntryContract/BootContext，经SYSTEM MM获得source bulk window，
+  以canonical digest报告`Ready(Unseeded)`后进入source/reseed与Random provider loop。这些仍只是
+  root/service证据；不能因为host exact-six构建闭包已实现，就把Entropy单独写成
+  generation reachable。
   `block-v1.1`额外要求由`crates/runtime-native/driver-linker.ld`声明的唯一8KiB、无file bytes、RW+NX
   `PT_LOAD`，且全局绝对符号`__scriptos_driver_dma_start`必须恰好等于该mapping起点；producer据此导出
   `driver_dma_mapping_index`，拒绝缺失、尺寸漂移或第二个同形mapping。这个符号只服务离线构建，不进入
   StartupData或运行时ABI。`scriptos-pm` 与 `scriptos-mm` 都是 relocation-free、zero-entry
   ET_DYN；MM 的最大 closed-world import stream 直接形成其 BootWired `.bss` capacity，不依赖 heap。
-  PM与MM目前只形成真实 SYSTEM package/root artifacts；block selector/linker admission已经闭合，但真实
-  block binary与package尚未形成。closed-world root roster 未闭合前不进 machine
-  manifest，也不把固定的十个 root、A/B workspace 或某个测试拓扑写成实现前提。
-  三个输出均使用`create_new + sync_all`且写失败会
+  这个单root工具不选择closed-world roster，也不会把固定十根、A/B workspace
+  或测试拓扑写成实现前提。其三个输出均使用`create_new + sync_all`且写失败会
   删除本次已创建的前序输出，不覆盖既有文件。三个任意路径不存在跨文件系统事务，因此这只是
-  no-clobber/failure-atomic builder边界，不是可发布的BootGeneration；后续bundle producer必须
-  同时消费并重验plan/image object digest，并按当前policy验证detached provenance；不能观察到其中
-  一个就授予任何authority。
+  no-clobber/failure-atomic builder边界，不是可发布的BootGeneration；C3 exact-six builder会
+  同时消费并重验plan/image object digest，artifact producer对detached provenance做exact
+  payload/signature自一致验证。这不等于policy-selected trust admission；C4 provenance roster/epoch
+  仍由独立schema gate定义。不能观察到其中一个就授予任何authority。
+- C3 正式 host 构建闭包由两个不可交换的入口组成。
+  `build-c3-profile-source` 从 exact `PM/MM/block/rng/raw-store/Entropy` 六个 ELF、共同 SYSTEM
+  workspace generation 和锁定 build/provenance 输入构造完整 artifacts，产生 typed source；
+  formal gate 只在该输出与`machines/qemu-virt-m1-c3-exact-six-profile.rs`逐字节相等后
+  才编译machine-bound HiveBase/SoS。这一compare只绑定semantic/machine profile，detached
+  BuildProvenance由artifact producer独立验证，不进入generated source或bundle。
+  `build-c3-raw-image` 不接受外部bundle/manifest/profile；它在同一host进程内重建六根、
+  从formal kernel ELF形成object `24/25`、组装并回读exact `6 roots / 5 dependencies /
+  26 objects`，然后才读取外部boot signing key并发布raw image。boot key与六根provenance
+  key-id必须角色分离。相对输出必须同步当前目录；hard-link已建立后若发布与回滚
+  都无法确认持久化，builder返回`PublishIndeterminate`，调用方必须隔离并核验exact输出路径，
+  不得盲目重试。当前环境没有`SCRIPTOS_C3_BOOT_SIGNING_KEY`，因此完整
+  key-backed formal/raw gate未实际执行；formal-c3 production materialize/StartCommit和QEMU
+  raw-slot启动证据也仍属后续runtime切片。
 - `crates/boot/run.sh` 是当前 POC 的 QEMU 装配/运行入口，不是目标 boot authority。正式
   cutover 后，boot image、Package Store、AssemblyRevision 和 StartCommit 必须取代其中的
   QEMU loader、固定地址和模式字节装配。
