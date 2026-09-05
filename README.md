@@ -17,7 +17,6 @@
 | `docs/operations/` | 使用、诊断与恢复 |
 | `docs/platforms/` | riscv64 / QEMU / HiveBase 平台约束 |
 | `docs/roadmap/` | 粗粒度里程碑事实：M1 范围裁决（`milestones/m1.md`，D111）与演进触发条件（`deferred/`） |
-| `docs/archive/` | 历史笔记归档（**本地目录，不入库**，不再维护）；意图/决策吸收账本 [`docs/archive/intent-ledger.md`](docs/archive/intent-ledger.md) 已入库 |
 | `openspec/` | **开发过程管理**（OpenSpec 形式）：实现纪律（`dev/`）、活跃变更与实施计划 backlog（`changes/poc-to-target-cutover/`） |
 | `crates/` | POC 代码目录（Cargo workspace，成员见 `crates/README.md`） |
 

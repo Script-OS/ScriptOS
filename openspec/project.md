@@ -13,7 +13,6 @@
 | `docs/architecture/`、`docs/interfaces/`、`docs/decisions/`、`docs/reference/`、`docs/platforms/`、`docs/operations/`、`docs/roadmap/` | 事实架构、事实接口、ADR、索引、平台约束、使用手册、粗粒度里程碑事实（M1 范围 D111、演进触发条件） | **事实**，面向人类开发者理解项目 |
 | `openspec/dev/` | 实现纪律、构建/工具链、测试、调试、新增服务、接口变更手册 | **开发过程** |
 | `openspec/changes/` | 活跃变更（proposal/design/tasks）与实施计划 backlog | **开发过程** |
-| `docs/archive/` | 历史笔记归档（不再维护）；意图/决策吸收账本 `docs/archive/intent-ledger.md` | 历史素材 |
 
 - 能力需求的**单一权威**是 `docs/architecture` + `docs/interfaces`；`openspec/specs/` 不复制其内容（规则见 [`specs/README.md`](specs/README.md)）。
 - 实施任务的单一权威是 [`changes/poc-to-target-cutover/plan.md`](changes/poc-to-target-cutover/plan.md)（逐字继承原 `docs/PLAN.md`）。
