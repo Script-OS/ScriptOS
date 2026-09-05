@@ -15,7 +15,7 @@
 | [`roadmap/`](roadmap/milestones/m1.md) | 粗粒度里程碑事实：M1 范围裁决（D111）与演进触发条件；不定义架构真相，不含任务账本 |
 | [`decisions/`](decisions/index.md) | ADR：记录决定、理由与取代关系，不复制完整系统语义 |
 | [`reference/`](reference/glossary.md) | 术语、不变量、状态机、对象、错误码与实现状态索引 |
-| [`archive/`](archive/README.md) | 历史笔记归档（不再维护）；原始设计意图/决策的吸收账本见 [`archive/intent-ledger.md`](archive/intent-ledger.md) |
+| [`archive/`](archive/intent-ledger.md) | 历史笔记归档（**本地目录，不入库**；不再维护）；原始设计意图/决策的吸收账本 [`archive/intent-ledger.md`](archive/intent-ledger.md) 已入库，是唯一权威索引 |
 
 ### 开发过程（OpenSpec 管理，位于仓库根 `openspec/`）
 
