@@ -2,7 +2,7 @@
 
 > 状态：**开发者权威补充**。VERIFY 与测试隔离由
 > [`implementation-guidelines.md`](implementation-guidelines.md) §3 规定；任务证据等级
-> T0–T6 与完成状态由 [`roadmap/plan.md`](../roadmap/plan.md) §2 规定。本文件固定判定、
+> T0–T6 与完成状态由 [`plan.md`](../changes/poc-to-target-cutover/plan.md) §2 规定。本文件固定判定、
 > 等价迁移、重试和运行资源纪律。
 
 ## 1. 判定必须证明具体不变量

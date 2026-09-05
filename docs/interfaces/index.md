@@ -21,5 +21,5 @@ wire 纪律：每种格式只有一个 Rust wire source（Native kernel ABI =
 `crates/shared/src/build_provenance.rs`；formal resident wire =
 `crates/shared/src/boot_resident_gateway.rs`）、固定 endian/size/alignment/reserved-bit、host/cross
 layout 测试 —— 见
-[`development/implementation-guidelines.md`](../development/implementation-guidelines.md) §4。
+[`openspec/dev/implementation-guidelines.md`](../../openspec/dev/implementation-guidelines.md) §4。
 架构正文与接口规格冲突时必须停止实现，并在同一次文档更新中消除冲突。

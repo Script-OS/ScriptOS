@@ -194,7 +194,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             // ecall from U（VU syscall，编号见 shared/）
             let cur_thread = proc::current_thread();
             let cur = proc::current_process();
-            // 迁移支架（docs/roadmap/milestones/closed-world-cutover.md C7
+            // 迁移支架（openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md C7
             // 原子切换）：ScriptOsNative 进程的 ecall 一律进入 formal
             // dispatcher（a7=0/1/2；未知值/未知操作/错型 handle 无副作用
             // 结构化失败，不杀进程）。两个世界按进程 ABI class 分流，不按
@@ -494,7 +494,7 @@ fn death_switch(after_thread: usize) -> usize {
 }
 
 // ---------------------------------------------------------------------------
-// 迁移支架（docs/roadmap/milestones/closed-world-cutover.md C7 原子切换）：
+// 迁移支架（openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md C7 原子切换）：
 // formal Native ABI v5.1 生产接线。C7 旧 0-12 dispatcher 原子切换删除时，
 // 本段成为唯一 trap 分发路径，与本段互指的窗口期注释（分流点）随之收口。
 // ---------------------------------------------------------------------------

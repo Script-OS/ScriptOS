@@ -3,7 +3,7 @@
 > 本文件是 **ScriptOS 独有 coreutils（默认二进制应用仓库）** 的仓库规范与框架权威来源，随 `crates/apps` crate **独立演进**（维护规则见 §9）。
 > 本文件只描述「规范、约定、预算、流程」；**命令 backlog 与未来演进计划**见同目录 `ROADMAP.md`；**对 OS 侧 ABI 的新需求**只在 ROADMAP 的「OS 依赖清单」标注、不在本 crate 实现（由 OS 侧单独分析立项）。
 > 本文件为 2026-08-17 文档化阶段（Task M4，D53）所立：全部「现状」条目以当时代码为事实，「计划」条目显式标注（未实现）。
-> 本文件只对 crate 当前实现规范负责。目标执行、shell、stdio 和 env 契约由 `docs/architecture/execution/` 与 `docs/architecture/system-services/` 定义，实施任务由 `docs/roadmap/plan.md` 管理；D52–D55 属于旧 POC 阶段记录，由 Git 与本目录历史事实保存。
+> 本文件只对 crate 当前实现规范负责。目标执行、shell、stdio 和 env 契约由 `docs/architecture/execution/` 与 `docs/architecture/system-services/` 定义，实施任务由 `openspec/changes/poc-to-target-cutover/plan.md` 管理；D52–D55 属于旧 POC 阶段记录，由 Git 与本目录历史事实保存。
 
 ## 1. 定位与非目标
 
@@ -134,4 +134,4 @@ src/bin/<name>.rs  →  apps::cmd / apps::client  →  sos_services（协议常�
 - 本文件随 apps crate **独立演进**；改动仓库规范/预算/清单时同步本文件，并遵守仓库文档纪律（同一类当前实现事实单一权威：POC 注册表 = BIN_APPS、展示分组 = help_grouped、crate 路线图 = ROADMAP.md；系统目标与实施计划仍分别归 architecture/ 与 roadmap/）。
 - 涉及公共契约（打包格式/协议常量）的改动必须遵守「互指 + 双层校验」纪律（run.sh 前置校验 + pm 运行时 PANIC），并同步全部互指处与测试。
 - 需要 OS 侧 ABI 新功能的：在 ROADMAP「OS 依赖清单」标注（需要什么/需求命令/当前阻塞/建议方向），**不在本 crate 实现**；OS 侧立项后本 crate 只消费。
-- 实现类任务（新命令/框架演进项）不直接开工：先在 `docs/roadmap/plan.md` 对应应用或 shell 任务中立项，并完成架构/接口依赖核对。
+- 实现类任务（新命令/框架演进项）不直接开工：先在 `openspec/changes/poc-to-target-cutover/plan.md` 对应应用或 shell 任务中立项，并完成架构/接口依赖核对。

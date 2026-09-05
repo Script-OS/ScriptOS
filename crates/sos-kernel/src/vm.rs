@@ -1,4 +1,4 @@
-//! MM-1：4KiB Sv39 VS 页表 primitive 与页表页池（`docs/roadmap/plan.md` §8）。
+//! MM-1：4KiB Sv39 VS 页表 primitive 与页表页池（`openspec/changes/poc-to-target-cutover/plan.md` §8）。
 //!
 //! 本模块只实现 VS 侧机制：Sv39 三级（L2/L1/L0）遍历、逐 4KiB leaf 的
 //! map/unmap/protect、canonical/overflow 校验、PTE 编码（V/R/W/X/U/A/D）、

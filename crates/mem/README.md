@@ -3,7 +3,7 @@
 本 crate 是 `MEM-HEAP-1` 的迁移实现，不是 [microsoft/mimalloc](https://github.com/microsoft/mimalloc)
 的移植，也不是 ScriptOS 的 SYSTEM MM、页表或物理帧分配器。长期权威契约见
 [`memory-service.md` §2.19.4](../../docs/architecture/system-services/memory-service.md)，实施状态与
-验收门见 [`plan.md` 的 MEM-HEAP-1](../../docs/roadmap/plan.md)。本文件只描述当前代码，不能
+验收门见 [`plan.md` 的 MEM-HEAP-1](../../openspec/changes/poc-to-target-cutover/plan.md)。本文件只描述当前代码，不能
 覆盖权威架构。
 
 ## 当前实现

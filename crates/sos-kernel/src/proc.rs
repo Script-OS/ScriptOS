@@ -146,7 +146,7 @@ pub enum ThreadState {
     Reserved = 9,
 }
 
-/// 迁移支架（docs/roadmap/milestones/closed-world-cutover.md C7 原子切换）：
+/// 迁移支架（openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md C7 原子切换）：
 /// 进程创建时固定的 trap ABI class。旧路径创建的进程恒为 `LegacySyscall`
 /// （a7=1..12 旧表，未知编号走 F1b 死亡转换）；`ScriptOsNative` 进程的
 /// ecall 一律进入 formal dispatcher（a7=0/1/2，未知值/未知操作无副作用
@@ -2190,7 +2190,7 @@ pub fn switch_to_thread(thread: usize) {
 /// **R|X** 映射（非 RWX）：G 阶段对 cache 区无 W（hivebase 只读共享），
 /// R|X 使执行器对映像区的任何误写转 VU store page fault → F1b 单进程死亡
 /// 转换（诊断可见），而非 G 阶段 guest-page fault 杀死整个内核 guest。
-/// 迁移支架（docs/roadmap/milestones/closed-world-cutover.md C7 原子切换）：
+/// 迁移支架（openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md C7 原子切换）：
 /// 旧 trap 入口经本创建原语恒为 `LegacySyscall`；`ScriptOsNative` 进程由
 /// formal 测试装载（不在生产 boot 路径）。二者共用同一条创建实现面，
 /// 不复制第二条 Process/Thread 发布路径。

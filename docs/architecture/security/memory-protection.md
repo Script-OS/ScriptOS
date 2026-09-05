@@ -5,4 +5,4 @@
 > - 4KiB VS 页、W^X、per-AddressSpace 随机布局 → [`system-services/memory-service.md`](../system-services/memory-service.md) §2.19；决策 D93/D95/D115
 > - Native runtime heap 的 page-local sharding、metadata、防递归慢路径与 purge → [`system-services/memory-service.md`](../system-services/memory-service.md) §2.19.4；决策 D122
 > - 共享内存（typed BufferHandle、禁止裸地址 capability、默认禁止跨信任域 SharedMutable）→ [`kernel/ipc.md`](../kernel/ipc.md) §2.16.9
-> - 实现纪律（W+NX 写窗口、seal/RELRO、stack guard）→ [`development/implementation-guidelines.md`](../../development/implementation-guidelines.md) §5
+> - 实现纪律（W+NX 写窗口、seal/RELRO、stack guard）→ [`openspec/dev/implementation-guidelines.md`](../../../openspec/dev/implementation-guidelines.md) §5

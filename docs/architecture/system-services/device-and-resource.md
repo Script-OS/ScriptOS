@@ -5,7 +5,7 @@
 > 映射和撤销事务。IPC 通用 handle/Buffer 语义见
 > [`kernel/ipc.md`](../kernel/ipc.md) §2.16，内存 pin/attachment 语义见
 > [`memory-service.md`](memory-service.md)，实施顺序见
-> [`roadmap/plan.md`](../../roadmap/plan.md) DEV-1/DEV-2。
+> [`openspec/changes/poc-to-target-cutover/plan.md`](../../../openspec/changes/poc-to-target-cutover/plan.md) DEV-1/DEV-2。
 
 ## 1. 正式安全不变量
 

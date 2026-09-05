@@ -11,20 +11,21 @@
 | 目录 | 说明 |
 |---|---|
 | `docs/architecture/` | **权威系统架构**（单一事实来源）：分层、模块边界、不变量、ADR 对应正文（入口 `architecture/index.md`，含章节地图） |
-| `docs/roadmap/` | 实施计划（`roadmap/plan.md`）、里程碑（`roadmap/milestones/`）与演进触发条件（`roadmap/deferred/`） |
-| `docs/development/` | 人类/AI 实现纪律（`implementation-guidelines.md`）、构建/测试/调试手册 |
 | `docs/interfaces/` | 精确 ABI/协议/格式：Native kernel ABI v5.1 在 `interfaces/kernel-abi/native-abi-v5.1.md` |
 | `docs/decisions/` | 架构决策记录（ADR，编号 DNNN） |
 | `docs/reference/` | 术语表、不变量/状态机/对象索引、错误码 |
 | `docs/operations/` | 使用、诊断与恢复 |
 | `docs/platforms/` | riscv64 / QEMU / HiveBase 平台约束 |
+| `docs/roadmap/` | 粗粒度里程碑事实：M1 范围裁决（`milestones/m1.md`，D111）与演进触发条件（`deferred/`） |
+| `docs/archive/` | 历史笔记归档（不再维护；意图/决策吸收账本见 `archive/intent-ledger.md`） |
+| `openspec/` | **开发过程管理**（OpenSpec 形式）：实现纪律（`dev/`）、活跃变更与实施计划 backlog（`changes/poc-to-target-cutover/`） |
 | `crates/` | POC 代码目录（Cargo workspace，成员见 `crates/README.md`） |
 
 ## 阅读顺序
 
 1. [`docs/architecture/index.md`](docs/architecture/index.md)（架构定稿入口与章节地图；ADR 见 [`docs/decisions/index.md`](docs/decisions/index.md)）
-2. [`docs/roadmap/plan.md`](docs/roadmap/plan.md)（如果准备开始实现）
-3. [`docs/development/implementation-guidelines.md`](docs/development/implementation-guidelines.md)（动手前必读）
+2. [`openspec/changes/poc-to-target-cutover/plan.md`](openspec/changes/poc-to-target-cutover/plan.md)（如果准备开始实现）
+3. [`openspec/dev/implementation-guidelines.md`](openspec/dev/implementation-guidelines.md)（动手前必读）
 
 ## 项目速览
 
@@ -40,9 +41,9 @@
 ## 维护规则
 
 - 新架构决策：先更新 `docs/architecture/`（正文 + `docs/decisions/` ADR 表），再动实现。
-- 任务推进：按 `docs/roadmap/plan.md` 的任务规格执行，禁止越界扩展。
+- 任务推进：按 `openspec/changes/poc-to-target-cutover/plan.md` 的任务规格执行，禁止越界扩展。
 - 架构债务：运行 `crates/boot/check-architecture-debt.sh`；现有 POC 命中只许减少，最终以 `--expect-zero` 收敛。
 - Formal ABI/CORE 门：运行 `crates/boot/verify-formal-abi.sh`；它从生产服务外部
   执行 host ABI tests、RISC-V kernel build、ELF 常量与债务检查。
 - 代码与架构冲突时：先把代码视为当前实现事实、把冲突记为迁移债务；如果新证据确实要求改变架构，必须先完成 ADR 与权威正文更新，再修改实现。
-- 文档位置：除本 README 外，架构、计划、契约类文档一律放 `docs/`；本 README 仅保留入口导航。
+- 文档位置：架构、接口、契约类事实文档放 `docs/`；开发过程文档（实现纪律、实施计划、活跃变更）以 OpenSpec 形式放 `openspec/`；本 README 仅保留入口导航。

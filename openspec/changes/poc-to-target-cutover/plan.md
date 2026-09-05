@@ -1,7 +1,7 @@
 # ScriptOS 实施计划
 
 > 状态：**实施任务的单一权威来源**。目标架构与安全不变量由 `docs/architecture/` 对应正文定义，本文件只回答“按什么依赖顺序把当前 POC 迁到目标架构、每一步怎样证明完成”。
-> 具体实现与验证纪律见 `docs/development/implementation-guidelines.md`；任务不得用局部进度绕过其中的一次 cutover、测试隔离和 capability/wire 约束。
+> 具体实现与验证纪律见 `openspec/dev/implementation-guidelines.md`；任务不得用局部进度绕过其中的一次 cutover、测试隔离和 capability/wire 约束。
 >
 > 本计划从 2026-08-20 起取代旧的 Task A–PT 累积式 POC 日志。旧任务、逐次 QEMU 锚点和临时地址核算由 Git 保存，不继续混在当前路线中。一个旧功能“已经跑过”只能作为机制证据，不能证明 D66–D121 已实现。
 
@@ -55,9 +55,9 @@
     OS 配置，且仓库中不存在本计划列出的旧旁路残留。
 
 > 迁移说明（2026-08-21 docs 重组）：本文件自原 `docs/PLAN.md` 迁入（§1.1 与 §15 已拆出，见下方指针）；
-> 正文未改写，章节编号保留。章节号 → 文件映射见 [`architecture/index.md`](../architecture/index.md)。
+> 正文未改写，章节编号保留。章节号 → 文件映射见 [`architecture/index.md`](../../../docs/architecture/index.md)。
 
-> M1 任务归属映射（原 §1.1）已迁至 [`roadmap/milestones/m1.md`](milestones/m1.md)。
+> M1 任务归属映射（原 §1.1）已迁至 [`roadmap/milestones/m1.md`](../../../docs/roadmap/milestones/m1.md)。
 
 ## 2. 任务状态和证据等级
 
@@ -5549,9 +5549,9 @@ MemoryObject window/custodian/scope/live-pin observation并在 mint 与每次 Bi
 - **Goal**：实现 single logical authority、approved source ingest、Unseeded/DegradedNoEntropy/CryptoReady/ReseedRequired、non-idempotent RandomFill 与 Native/WASI adapter；M1 必须把授权 virtio-rng driver 接成首个 approved source并执行有界 source-health policy，使首用户 enrollment/credential rotation 可在 CryptoReady 下完成。无 source 仍允许不需要安全随机的 recovery/base mechanisms 运行，但不得用固定 seed、时钟或 PID 降级 enrollment。
 - **Required gates**：T1–T6；无 source、卡死/常量/重放 source、CryptoReady 前 enrollment 拒绝、reply丢失、source epoch/gap fresh state rebuild、source provider death同一BootGeneration不可恢复且下一BootGeneration fresh seed、clone/rollback不复制流、request flood、VERIFY deterministic provider与NORMAL隔离。
 - **M1 boundary**：实现 service state、受控 virtio-rng source、Native consumer 与 Identity/Credential enrollment；WASI adapter 随 WASM-1 验收，不作为 M1 门。
-- **Architecture**：[`time-and-entropy.md`](../architecture/kernel/time-and-entropy.md) §2.23 / D109；
+- **Architecture**：[`time-and-entropy.md`](../../../docs/architecture/kernel/time-and-entropy.md) §2.23 / D109；
   exact业务wire与定量profile为
-  [`RandomInterface v1.1`](../interfaces/service-protocols/random-interface-v1.1.md)。
+  [`RandomInterface v1.1`](../../../docs/interfaces/service-protocols/random-interface-v1.1.md)。
 - **Decision（2026-08-29，RandomInterface/DRBG/secret-memory 定稿）**：production固定
   HMAC_DRBG-SHA-256/256-bit strength，两个连续4096-byte approved batch完成首seed；64KiB请求，
   65,536次Generate/64MiB/600秒/clock epoch任一先到即hard reseed，queue 16、per-origin 1、QEMU

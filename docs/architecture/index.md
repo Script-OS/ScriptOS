@@ -3,7 +3,7 @@
 > 状态：**权威系统手册入口**。`architecture/` 全目录共同继承原 `docs/ARCHITECTURE.md` 的目标架构权威；本文件只承载项目定位、章节地图、未决问题和维护规则，不重复各章正文。
 > 原设计文档一律视为**历史素材与思路参考**，仅在有明确标注时作为决策依据；本手册与旧文档冲突时，以本手册为准。
 > 2026-08-21 文档重组：原单一 `docs/ARCHITECTURE.md` 已按主题拆分（见下方章节地图），本文件是权威入口；阅读顺序见 `docs/index.md` 与根目录 `README.md`。
-> 人类与 AI 的实现/验证纪律由 `docs/development/implementation-guidelines.md` 规定；它不能修改本文的目标权威，只约束如何安全落地。
+> 人类与 AI 的实现/验证纪律由 `openspec/dev/implementation-guidelines.md` 规定；它不能修改本文的目标权威，只约束如何安全落地。
 > 2026-08-19 至 2026-08-27 已完成一轮早期原始意图与当前架构的人工核对，并基于微内核 IPC 与 mimalloc 内存分配分析继续收束调用安全、进程启动/退出、双轨执行 ABI、用户态 pager、地址空间随机布局、系统托管 workspace env、可信引导、一次性生产切换、身份/凭据/workspace 成员边界、DTB 驱动的平台资源自适应、Native runtime heap、protected boot store、可执行的 kernel bootstrap entry 与 SYSTEM MM runtime control authority；本轮确认的取代关系见 D66–D127。实现现状若与这些目标不变量冲突，属于待迁移债务，不构成事实反向覆盖架构的理由。
 
 ## 1. 项目定位
@@ -59,12 +59,12 @@
 | §4 ADR 摘要 | [`../decisions/index.md`](../decisions/index.md)（只为有独立论证正文的决策建立 `DNNN-*.md`，不创建空 ADR） |
 | §6 演进触发条件 | [`../roadmap/deferred/index.md`](../roadmap/deferred/index.md) |
 | 原 `docs/PLAN.md` §1.1 M1 任务映射 | [`../roadmap/milestones/m1.md`](../roadmap/milestones/m1.md) |
-| 原 `docs/PLAN.md` §15 当前执行窗口 | [`../roadmap/milestones/closed-world-cutover.md`](../roadmap/milestones/closed-world-cutover.md) |
+| 原 `docs/PLAN.md` §15 当前执行窗口 | [`closed-world-cutover.md`](../../openspec/changes/poc-to-target-cutover/milestones/closed-world-cutover.md)（openspec） |
 
-**约定**：`PLAN` 一词指 `roadmap/plan.md`；VU 线级 ABI 定量规格在
+**约定**：`PLAN` 一词指 `openspec/changes/poc-to-target-cutover/plan.md`；VU 线级 ABI 定量规格在
 `interfaces/kernel-abi/native-abi-v5.1.md`（原 `docs/NATIVE-ABI.md`），HiveBase 首次进入 SoS 的机器
 状态在`interfaces/kernel-abi/kernel-bootstrap-abi-v1.1.md`；实现纪律在
-`development/implementation-guidelines.md`。本手册直接写明目标语义、当前实现债务与取代关系，
+`openspec/dev/implementation-guidelines.md`。本手册直接写明目标语义、当前实现债务与取代关系，
 不以外部历史材料补足正文。
 
 平台提供什么资源以及 HiveBase 如何把它们冻结为唯一启动资源事实，见
@@ -125,4 +125,4 @@ loader kernel只属于C7前冻结回归资产，不是另一个启动revision或
 - 接口规格、runtime contract identifier 与持久格式的版本名统一遵循
   [`interfaces/versioning.md`](../interfaces/versioning.md)：`vMAJOR.MINOR` 中 major 表示破坏性
   变化，minor 只允许后向兼容新增；wire 数值字段是否编码 minor 只能由具体规范决定。
-- 文档位置规则（2026-08-13 起）：除根 `README.md` 外，架构、计划、契约、测试规范、性能基线等文档一律置于 `docs/` 下对应目录（`architecture/`、`roadmap/`、`interfaces/`、`development/` 等）；根目录 `README.md` 与 `docs/index.md` 仅保留入口导航。
+- 文档位置规则（2026-08-13 起；2026-09-06 分离修订）：事实文档一律置于 `docs/` 下对应目录（`architecture/`、`interfaces/`、`roadmap/` 粗粒度里程碑事实、`reference/` 等）；开发过程文档（实现纪律、实施计划、执行窗口）以 OpenSpec 形式置于 `openspec/`（`dev/`、`changes/`）；根目录 `README.md` 与 `docs/index.md` 仅保留入口导航。

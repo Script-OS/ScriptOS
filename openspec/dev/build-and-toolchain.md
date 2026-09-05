@@ -129,4 +129,4 @@ event、独立 test AssemblyRevision 和每轮独立 artifact。
   直接规定，不能通过保留旧日志锚点继续约束新实现。
 
 重试、判定和证据保全的权威规则见 [`testing.md`](testing.md)。执行窗口与一次切换里程碑见
-[`roadmap/milestones/closed-world-cutover.md`](../roadmap/milestones/closed-world-cutover.md)。
+[`roadmap/milestones/closed-world-cutover.md`](../changes/poc-to-target-cutover/milestones/closed-world-cutover.md)。

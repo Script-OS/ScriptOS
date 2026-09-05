@@ -2,7 +2,7 @@
 
 > 状态：**已确认**（2026-08-25）。完整规范见
 > [`memory-service.md` §2.19.4](../architecture/system-services/memory-service.md)，实施切片见
-> [`plan.md` 的 MEM-HEAP-1](../roadmap/plan.md)。
+> [`plan.md` 的 MEM-HEAP-1](../../openspec/changes/poc-to-target-cutover/plan.md)。
 
 ## D122：mimalloc 只作为 Native block allocator 的算法输入
 

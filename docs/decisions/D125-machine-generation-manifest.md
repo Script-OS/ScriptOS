@@ -4,7 +4,7 @@
 > [`D123`](D123-boot-store-control-authority.md)，平台资源摘要见
 > [`D121`](D121-dtb-resource-adaptation.md)，production block transport 见
 > [`D124`](D124-modern-virtio-boot-block.md)，实施状态见
-> [`plan.md` 的 BOOT-1](../roadmap/plan.md)。
+> [`plan.md` 的 BOOT-1](../../openspec/changes/poc-to-target-cutover/plan.md)。
 
 ## D125：machine generation 的信任输入只能有一个编译期来源
 

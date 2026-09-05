@@ -1,0 +1,33 @@
+# ScriptOS — OpenSpec 项目上下文
+
+> 本文件是 OpenSpec 工作流读取的项目上下文。**它不承载架构事实**：目标语义、安全不变量与状态机由 `docs/architecture/` 持有，定量 ABI 由 `docs/interfaces/` 持有，决策与取代链由 `docs/decisions/` 持有。冲突时以 `docs/` 为准，不得在本目录再造事实。
+
+## 项目一句话
+
+从零设计的操作系统研究项目：Workspace 为核心抽象、HiveBase 为虚拟化资源底座、极简微内核、一切皆服务/皆包，RISC-V + QEMU 起步，全 Rust。权威定位与章节地图见 [`docs/architecture/index.md`](../docs/architecture/index.md)。
+
+## 文档分离约定（2026-09-06 起）
+
+| 位置 | 内容 | 性质 |
+|---|---|---|
+| `docs/architecture/`、`docs/interfaces/`、`docs/decisions/`、`docs/reference/`、`docs/platforms/`、`docs/operations/`、`docs/roadmap/` | 事实架构、事实接口、ADR、索引、平台约束、使用手册、粗粒度里程碑事实（M1 范围 D111、演进触发条件） | **事实**，面向人类开发者理解项目 |
+| `openspec/dev/` | 实现纪律、构建/工具链、测试、调试、新增服务、接口变更手册 | **开发过程** |
+| `openspec/changes/` | 活跃变更（proposal/design/tasks）与实施计划 backlog | **开发过程** |
+| `docs/archive/` | 历史笔记归档（不再维护）；意图/决策吸收账本 `docs/archive/intent-ledger.md` | 历史素材 |
+
+- 能力需求的**单一权威**是 `docs/architecture` + `docs/interfaces`；`openspec/specs/` 不复制其内容（规则见 [`specs/README.md`](specs/README.md)）。
+- 实施任务的单一权威是 [`changes/poc-to-target-cutover/plan.md`](changes/poc-to-target-cutover/plan.md)（逐字继承原 `docs/PLAN.md`）。
+- 新架构决策流程不变：先更新 `docs/architecture/` 正文 + `docs/decisions/` ADR，再改实现；PLAN 只能引用已确认 ADR/正文拆解任务（`docs/architecture/index.md` §7）。
+
+## 技术栈与工具链
+
+- 全 Rust；目标平台 riscv64（QEMU，H 扩展）；构建入口与 QEMU 运行资源见 [`dev/build-and-toolchain.md`](dev/build-and-toolchain.md)。
+- 测试判定、flake 处理与证据保全见 [`dev/testing.md`](dev/testing.md)。
+- 架构债务门：`crates/boot/check-architecture-debt.sh`；formal ABI 门：`crates/boot/verify-formal-abi.sh`（根 `README.md`「维护规则」）。
+
+## 开发工作流（OpenSpec）
+
+1. **propose**：新 change（proposal/design/tasks）。涉及新机制时，先在 `docs/architecture/` + ADR 落定语义，change 只拆解任务，不得发明架构。
+2. **apply**：按 tasks 实现；实现纪律全量遵守 [`dev/implementation-guidelines.md`](dev/implementation-guidelines.md)；逐任务验收门以 [`changes/poc-to-target-cutover/plan.md`](changes/poc-to-target-cutover/plan.md) §6–§14 的 Required gates 为准。
+3. **archive**：阶段收敛后归档 change；架构性结论回写 `docs/architecture/` 正文与 ADR，普通调试记录留在 Git。
+4. 当前唯一活跃 change：[`changes/poc-to-target-cutover/`](changes/poc-to-target-cutover/proposal.md)。

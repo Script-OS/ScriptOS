@@ -1,9 +1,9 @@
 # ScriptOS coreutils——路线图（crate 内独立演进；本文件 churn 高于规范故独立成文）
 
-> 本文件是 ScriptOS coreutils 的 **crate 内候选路线图**；规范、预算和编写约定见同目录 `COREUTILS.md`。系统级目标与实施顺序仍分别由 `docs/architecture/` 和 `docs/roadmap/plan.md` 决定，本文件不能自行创造 OS 接口。
+> 本文件是 ScriptOS coreutils 的 **crate 内候选路线图**；规范、预算和编写约定见同目录 `COREUTILS.md`。系统级目标与实施顺序仍分别由 `docs/architecture/` 和 `openspec/changes/poc-to-target-cutover/plan.md` 决定，本文件不能自行创造 OS 接口。
 > 2026-08-17：**E1/E2/E3 + wc pilot 已随历史 Task M5（D55）落地**；旧任务证据由 Git 保存，不再伪装成当前 PLAN 中仍存在的任务。
 > 2026-08-18：**Task M6 P0 选批已落地**：touch / pwd / clear / sleep / cmp / blake3sum / find / rm -r / 小文件 cp/mv。
-> 一切实现类条目必须先进入 `docs/roadmap/plan.md` 对应任务并核对目标 ABI，不得从本文件直接开工。
+> 一切实现类条目必须先进入 `openspec/changes/poc-to-target-cutover/plan.md` 对应任务并核对目标 ABI，不得从本文件直接开工。
 
 ## 1. 演进原则
 
@@ -130,4 +130,4 @@
 | ⑨ | kill 原语（强杀挂起进程） | kill/超时兜底 | F1b Deferred ① 已记录「强杀需内核 kill 原语，另立项」；协作式退出假设 | 内核 kill 原语 + pm 失效流程复用（F1b 死亡记录同路径） | 内核 + pm |
 | ⑩ | 熵源 | shred/sort -R | 系统无熵源 | **app 侧可绕开**：blake3 哈希序列作伪随机（lore 依赖已有）——此项为可选项，仅当需要真熵时升级为 OS 依赖 | （可选项）内核/服务 |
 
-**统一声明**：本清单只说明需求；每项实现必须进入 `docs/roadmap/plan.md` 的当前任务体系（VFS/STREAM/SHELL 等），coreutils crate 不承载 OS 机制；coreutils 侧只在正式接口落地后消费。
+**统一声明**：本清单只说明需求；每项实现必须进入 `openspec/changes/poc-to-target-cutover/plan.md` 的当前任务体系（VFS/STREAM/SHELL 等），coreutils crate 不承载 OS 机制；coreutils 侧只在正式接口落地后消费。

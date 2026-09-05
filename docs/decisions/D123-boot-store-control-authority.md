@@ -6,7 +6,7 @@
 > production boot block transport 见 [`D124`](D124-modern-virtio-boot-block.md)，
 > machine-generation provisioning 与默认单 workspace 见
 > [`D125`](D125-machine-generation-manifest.md)，
-> 实施状态见 [`plan.md` 的 BOOT-1](../roadmap/plan.md)。
+> 实施状态见 [`plan.md` 的 BOOT-1](../../openspec/changes/poc-to-target-cutover/plan.md)。
 
 ## D123：boot store 不是普通 block namespace
 
