@@ -215,6 +215,9 @@ pub const PRODUCTION_DEVICE_ATTACHMENTS: usize = 16;
 pub const PRODUCTION_WAIT_SOURCES: usize =
     PRODUCTION_ENDPOINTS + PRODUCTION_INVOCATIONS + MAX_BOOT_ROOTS + PRODUCTION_DEVICES;
 pub const PRODUCTION_WAIT_REGISTRATIONS: usize = PRODUCTION_THREAD_SLOTS * MAX_WAIT_SPECS as usize;
+/// Every exact C3 boot root retains one LaunchAuthority for its lifecycle.  The production
+/// authority pool therefore has one slot per root in the six-root roster.
+pub const PRODUCTION_LAUNCH_AUTHORITIES: usize = shared::system_boot::C3_SYSTEM_ROOT_COUNT as usize;
 
 pub type ProductionWaitCore =
     WaitCore<PRODUCTION_THREAD_SLOTS, PRODUCTION_WAIT_SOURCES, PRODUCTION_WAIT_REGISTRATIONS>;
@@ -247,7 +250,7 @@ pub type ProductionLifeAuthority<PUB> = StartCommitAuthority<
     PRODUCTION_PROCESS_SLOTS,
     MAX_HANDLES_PER_PROCESS,
     PRODUCTION_PROCESS_SLOTS,
-    4,
+    PRODUCTION_LAUNCH_AUTHORITIES,
     PUB,
     { vm::PRODUCTION_VM_POOL_PAGES },
 >;
@@ -9377,6 +9380,110 @@ mod tests {
         crate::lifecycle::NoopPublication,
         34,
     >;
+
+    #[test]
+    fn production_launch_authority_capacity_matches_exact_six_roots() {
+        struct NoopResidentPageLifecycle;
+
+        impl crate::lifecycle::ResidentPageLifecycle for NoopResidentPageLifecycle {
+            fn preflight_release(
+                &self,
+                _site: crate::lifecycle::ResidentReleaseSite,
+            ) -> Result<(), KernelStatus> {
+                Ok(())
+            }
+
+            fn commit_release(&mut self, _site: crate::lifecycle::ResidentReleaseSite) {}
+        }
+
+        assert_eq!(PRODUCTION_LAUNCH_AUTHORITIES, 6);
+        let mut authority: ProductionLifeAuthority<TestPublication> =
+            ProductionLifeAuthority::new(TestPublication::new());
+        let generation = BootGenerationId::new(1).unwrap();
+        let initial_handles = [7, 5, 5, 5, 5, 5];
+        let mut spaces = [None; 6];
+        let mut prepared: [Option<crate::lifecycle::PreparedBootLaunchCapacity>; 6] =
+            core::array::from_fn(|_| None);
+
+        for root_index in 0..6 {
+            let space = authority.address_space_begin().unwrap();
+            let capacity = authority
+                .reserve_boot_root_launch_capacity(
+                    space,
+                    generation,
+                    RootRoleId::new((root_index + 1) as u64).unwrap(),
+                    initial_handles[root_index],
+                )
+                .unwrap();
+            spaces[root_index] = Some(space);
+            prepared[root_index] = Some(capacity);
+        }
+
+        // A seventh root must fail at the authority boundary while its Building AddressSpace
+        // remains independently reclaimable.
+        let seventh_space = authority.address_space_begin().unwrap();
+        assert!(matches!(
+            authority.reserve_boot_root_launch_capacity(
+                seventh_space,
+                generation,
+                RootRoleId::new(7).unwrap(),
+                5,
+            ),
+            Err(KernelStatus::ResourceExhausted)
+        ));
+        authority
+            .abort_building_address_space(seventh_space, &mut NoopResidentPageLifecycle)
+            .unwrap();
+
+        // Aborting one exact capacity returns its authority slot and AddressSpace backing for
+        // reuse, including the generation advancement on both resources.
+        let first_capacity = prepared[0].take().unwrap();
+        let first_launch_authority = first_capacity.authority();
+        authority
+            .abort_boot_root_launch_capacity(first_capacity)
+            .map_err(|(status, _)| status)
+            .unwrap();
+        let first_space = spaces[0].take().unwrap();
+        authority
+            .abort_building_address_space(first_space, &mut NoopResidentPageLifecycle)
+            .unwrap();
+        let recycled_space = authority.address_space_begin().unwrap();
+        let recycled = authority
+            .reserve_boot_root_launch_capacity(
+                recycled_space,
+                generation,
+                RootRoleId::new(1).unwrap(),
+                initial_handles[0],
+            )
+            .unwrap();
+        assert_eq!(recycled_space.slot, first_space.slot);
+        assert_eq!(recycled_space.generation, first_space.generation + 1);
+        assert_eq!(recycled.authority().slot, first_launch_authority.slot);
+        assert_eq!(
+            recycled.authority().generation,
+            first_launch_authority.generation + 1
+        );
+        authority
+            .abort_boot_root_launch_capacity(recycled)
+            .map_err(|(status, _)| status)
+            .unwrap();
+        authority
+            .abort_building_address_space(recycled_space, &mut NoopResidentPageLifecycle)
+            .unwrap();
+
+        for root_index in 1..6 {
+            authority
+                .abort_boot_root_launch_capacity(prepared[root_index].take().unwrap())
+                .map_err(|(status, _)| status)
+                .unwrap();
+            authority
+                .abort_building_address_space(
+                    spaces[root_index].take().unwrap(),
+                    &mut NoopResidentPageLifecycle,
+                )
+                .unwrap();
+        }
+    }
 
     fn ordinary_mm_start_request(
         target: RawHandle,

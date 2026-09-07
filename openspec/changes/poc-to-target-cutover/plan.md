@@ -311,6 +311,16 @@ storage 初始化、SourcePresented 解析成功，`reserve_boot_root_layouts` �
 不能从通用错误推断 resident arena 或 VM pool 容量不足。
 
 
+**LaunchAuthority 容量根因（2026-09-07）**：进一步硬件断点确认前四根 reservation 成功，
+第 5 根 raw-store 已获得 Building AddressSpace，随后 `reserve_root_lifecycle_capacity`
+返回 `AuthorityRejected(ResourceExhausted)`。每根同时占一个 LaunchAuthority，生产类型却固定
+为 4 个槽，与当前 exact-six 不符。修复仅将该容量关联到现有 `C3_SYSTEM_ROOT_COUNT`；
+测试使用真实 production lifecycle 类型覆盖六根同时预留、第七根拒绝以及 abort 后槽位代际复用。
+resident 预算独立复核为 476 个语义页 + 30 个 MM import 页 = 506/1024；import stream 使用
+35 个 memory object/mapping records（不能误用 bundle 的 26 个对象），14972 words、119776 bytes，
+向上页对齐为 `0x1e000`，与 GDB 返回一致。VM/resident 容量未修改。新增测试与全部 kernel host **842/842** 通过；当前完整入口栈门仍在修复，尚未生成本轮 signed raw。
+
+
 
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
