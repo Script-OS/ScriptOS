@@ -224,3 +224,17 @@ call_mm_until_terminal，entropy-core ingest的PendingSeed/连续pair转换，�
 从v1升v2并包含次数，digest变异测试确认次数变化会改变身份；其余ReadyContract保持原值。
 公共重试行为测试、Entropy6项和shared236/kernel878/完整正式门通过，工件身份按原producer重生。
 QEMU回归仍停在更早的首次Invoke未绑定拒绝，不能将它写成Entropy四次请求或CryptoReady运行证明。
+
+## 8. 下一生产接线采用2048条spool，保留真实预算门
+
+推荐并采用C3初始配置2048条/1,343,488 bytes，恰为328页；它为已核对的1345条正常路径留出
+一定暂态余量，并保留前述超预算资源失败语义，不承诺全部四次重试组合成功。当前新认证镜像
+再次核出477 semantic+30 import=507/1024，余517页；诊断及输出保留entropy-attempts工件目录。
+Audit自己的code/rodata、startup、64KiB stack和新增import须从真实artifact计入，实际超限即
+拒绝整代，不能因先选了2048便放宽pool。仅以单code页的布局下界算是872页，尚无Audit真实ELF。
+
+Audit直接Drain到其spool，不增加第二个control buffer或MM bulk window。现有uaccess最多两页
+足够656字节，但range预检仍使用control buffer的480字节上限；采用独立固定656-byte Audit Write
+入口，共用原映射/current/resident检查，保留其他入口及descriptor上限。它不替代typed授权。
+source/admission安装须纳入真实materialization和initial-handle的联合准备/提交，继续核对
+Frozen/Published与未发布rollback顺序，不能先绑定再把外层失败当作可忽略。具体见wire设计§8。

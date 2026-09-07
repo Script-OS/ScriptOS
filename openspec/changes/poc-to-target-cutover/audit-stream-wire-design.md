@@ -225,3 +225,34 @@ sequence/resource overflow，必须在 invocation effect 前 fail closed，不�
 
 持久化、hash-chain、C5 durable checkpoint 和审计递归 self-accounting 仍是独立硬门，
 不由本 Native 6 Drain/Wait wire 自动完成。
+
+## 8. C3 spool配置与现有机制接缝
+
+采用首个C3配置2048条，`2048 * 656 = 1,343,488 bytes = 328`个4KiB页。这是有限工作量
+准入策略，不保证1GiB合法metadata和全部retry组合均能成功启动。当前已核对的formatter 1GiB
+正常路径至首次CryptoReady为1345条；实际producer还须计入Audit自身行为，不用该局部计数
+代签所有输入。C5普通用户负载仍受durable门约束。
+
+spool作为Audit真实ELF中的页对齐、zero-file-byte、RW/NX load mapping，使用专用symbol定位
+并由producer验证exact大小；沿用ZeroedPrivate、BootWired和原materialization owner，不添加
+物理extent owner、MM bulk window或第二个control mapping。Audit可以直接把Drain目标设为
+下一个spool record，不必另加656-byte临时用户缓冲。
+
+当前认证六根仍是477 semantic pages、35个MemoryObject、3个bulk window，import30页，
+联合507/1024。设Audit实际增加`p_A`页、`m_A`个mapping，则新增import words恰为
+`19 + 55*m_A + 27*p_A`，总预算为
+`477 + p_A + ceil((14999 + 19 + 55*m_A + 27*p_A)*8/4096)`。
+仅作布局下界示例：一个code页、328个spool页、1个startup页、16个stack页，`p_A=346,m_A=4`，
+共872页；真实code/rodata必须用构建后的RootImagePlan重算。只有实际联合预算及backing receipt
+通过才可安装2048额度，不把这个下界当成已物化证明。
+
+当前`prepare_current_user_range`沿用control buffer的480-byte上限，尚不能承载656字节。
+接线时保留原480-byte入口及公开descriptor限制，为Audit增加固定656-byte Write预检入口，
+底层共用同一canonical range、current execution、satp、mapping权限和resident检查。最多两页
+的既有permit与uaccess byte loop已足够，不扩容permit、不扩大control buffer ABI，也不暴露
+用户可选任意copy上限。该入口仍只是访存证明，Audit handle/generation/grant授权须先完成。
+
+安装需穿过`commit_production_residents`的真实root物化、initial handle producer/staging与
+resident receipts边界。WaitSource预检要进入外层共同准备，在不可失败提交中安装source与
+admission；不得等其他publication已生效才首次尝试可能失败的source分配。最终安装位置还须
+核对Frozen/Published及未发布rollback边界，在首次Invocation之前生效；本设计不提前安装数值。
