@@ -717,6 +717,24 @@ QEMU 原前缀回归到 raw trap212 Read 准入拒绝、213 快照关闭、214 R
 Start/观察及 Receive 的 current-provider 到期/交付失败 terminal，禁止调用 quiescent-only
 清理或在首个 effect 后继续第二次 Receive prepare。2.2/2.3/2.5 不勾选。
 
+**正式 bulk Start 接线（2026-09-07）**：raw-store→block Read/Write 现在消费单 Borrow Buffer
+专用 Start，Flush 保持无附件；观察重验消费 sealed policy 的 recorded facet。IPC prepare 后在
+同一 trap scratch 原位准备 custody/VM/resident，future wake 与 current execution 全部预检后，
+先交接映射再发布附件/FIFO/Invocation handle，最后释放双 AS lease；失败原位回滚。修复实测
+约 60 KiB 的按值 proof 叠加，Start 最深链降至 23,920 bytes，未改 24 KiB runtime 栈预算。
+Deadline 与 TransportFailure 共用 prepared transport carrier，但保留各自 cause/status 和 deadline
+优先级；lifecycle 已拆 current-provider 与 quiescent/Frozen terminal prepare/abort/revalidate/commit，
+尚未接入正式 Receive。测试覆盖 Borrow release 先于终态、abort/retry、NoBulk lifecycle composite
+和 Frozen projection 重验，完整正式门及补充 host 均为 kernel 857 通过，34 runtime ROOT 通过。
+证据 `bulk-start-wiring/`、`bulk-start-wiring-runtime/`，kernel SHA-256=
+`ec6eab297418accb97ac75033289b55050b690f52de54abd26b2f979ee217dd5`，profile/六根 ELF 未变。
+QEMU raw trap212 的 IPC prepare 成功，但 bulk mapping prepare 返回 InvalidHandle(2)，随后回滚，
+213 关闭快照、214 ReadyFailed(2)。三个只读 diagnostic 子目录定位到 provider 的 Published view
+缺失：MemoryControl v3 op6 已投影 latent MappingRecord，却未将其安装到 FaultDispatchAuthority。
+下一独立切片补该唯一 view 发布/幂等重验，再验证实际 Start；不能在 Invoke 时伪造 view 或绕过
+PublishedViewProvider。真实 bulk 交付、Receive/Reply/cancel、六根/CryptoReady 与恢复仍待闭合，
+2.2/2.3/2.5 不勾选。
+
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，

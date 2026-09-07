@@ -345,8 +345,8 @@ impl CreatedCallerAbort {
     }
 }
 
-/// Direct, zero-attachment InvokeStart prepared through the existing caller-invocation and
-/// endpoint-enqueue mechanisms. Same-process routing carries no peer snapshot because there is
+/// InvokeStart prepared through the existing caller-invocation and endpoint-enqueue mechanisms;
+/// bulk uses a dedicated producer and requires the lifecycle custody gate. Same-process routing carries no peer snapshot because there is
 /// only one HandleTable authority; a distinct peer is bound to its exact table digest. The core
 /// cannot derive Process ownership from a bare table: production's single `live_tables_mut` outer
 /// gate binds that exact peer table to `route.provider`.
@@ -370,6 +370,10 @@ impl<const THREADS: usize> PreparedInvokeStart<THREADS> {
     /// must retain the token until the IPC visibility tail has committed or aborted it.
     pub(crate) const fn caller_ref(&self) -> &PreparedCallerInvocation {
         &self.caller
+    }
+
+    pub(crate) const fn request_ref(&self) -> &InvocationRequest {
+        &self.request
     }
 
     pub(crate) const fn invocation(&self) -> ObjectRef {
@@ -847,24 +851,31 @@ impl<const THREADS: usize> PreparedCancelAttempt<THREADS> {
     }
 }
 
-/// Kernel-timer-selected, exact due Invocation. It is structurally identical to Cancel after
-/// authorization, but its terminal result is derived solely from the Invocation deadline.
-#[must_use = "a prepared deadline terminal must commit inside one IPC authority gate"]
-pub(crate) struct PreparedExpireAttempt<const THREADS: usize> {
+/// Exact deadline or kernel-observed transport-failure terminal. Both producers share the same
+/// request-custody release and readiness publication; the authority-minted terminal retains the
+/// distinct cause and result.
+#[must_use = "a prepared transport terminal must commit inside one IPC authority gate"]
+pub(crate) struct PreparedTransportTerminalAttempt<const THREADS: usize> {
     invocation: ObjectRef,
+    provider_table_snapshot: HandleTableSnapshotId,
+    now: Deadline,
     terminal: PreparedInvocationTerminal,
     terminal_readiness: PreparedInvocationTerminalReadiness<THREADS>,
     request_release: Option<PreparedRequestAttachmentRelease>,
     preterminal_committed: bool,
 }
 
-impl<const THREADS: usize> PreparedExpireAttempt<THREADS> {
+impl<const THREADS: usize> PreparedTransportTerminalAttempt<THREADS> {
     pub(crate) const fn invocation(&self) -> ObjectRef {
         self.invocation
     }
 
     pub(crate) const fn terminal_cause(&self) -> crate::invocation::InvocationTerminalCause {
         self.terminal.cause()
+    }
+
+    pub(crate) const fn result(&self) -> InvocationResult {
+        self.terminal.result()
     }
 
     pub(crate) fn wait_preview(&self) -> &PreparedReadinessBatch<THREADS, 1> {
@@ -5079,15 +5090,17 @@ impl<
         caller_table.close(invocation_handle, &mut objects)
     }
 
-    pub(crate) fn prepare_expire_attempt<const PROVIDER_HANDLES: usize>(
+    fn prepare_transport_terminal_attempt<const PROVIDER_HANDLES: usize>(
         &mut self,
         provider_table: &HandleTable<PROVIDER_HANDLES>,
         invocation: ObjectRef,
         now: Deadline,
-    ) -> Result<PreparedExpireAttempt<THREADS>, KernelStatus> {
+        terminal: PreparedInvocationTerminal,
+    ) -> Result<PreparedTransportTerminalAttempt<THREADS>, KernelStatus> {
+        if terminal.object() != invocation {
+            return Err(KernelStatus::StalePermit);
+        }
         let request = InvocationAuthority::new(self.invocations, self.waits).request(invocation)?;
-        let terminal = InvocationAuthority::new(self.invocations, self.waits)
-            .prepare_expire_if_due(invocation, now)?;
         let terminal_readiness = InvocationAuthority::new(self.invocations, self.waits)
             .preflight_terminal_readiness(&terminal)?;
         let request_release = if request.attachment_count != 0 {
@@ -5098,8 +5111,10 @@ impl<
         } else {
             None
         };
-        Ok(PreparedExpireAttempt::<THREADS> {
+        Ok(PreparedTransportTerminalAttempt::<THREADS> {
             invocation,
+            provider_table_snapshot: provider_table.snapshot_id(),
+            now,
             terminal,
             terminal_readiness,
             request_release,
@@ -5107,13 +5122,84 @@ impl<
         })
     }
 
-    pub(crate) fn commit_expire_preterminal<O: ObjectAccess, const PROVIDER_HANDLES: usize>(
+    pub(crate) fn prepare_expire_attempt<const PROVIDER_HANDLES: usize>(
+        &mut self,
+        provider_table: &HandleTable<PROVIDER_HANDLES>,
+        invocation: ObjectRef,
+        now: Deadline,
+    ) -> Result<PreparedTransportTerminalAttempt<THREADS>, KernelStatus> {
+        let terminal = InvocationAuthority::new(self.invocations, self.waits)
+            .prepare_expire_if_due(invocation, now)?;
+        self.prepare_transport_terminal_attempt(provider_table, invocation, now, terminal)
+    }
+
+    /// Prepare a transport failure unless the same clock sample proves the Invocation deadline;
+    /// the deadline terminal wins exactly as it does in Reply and Receive.
+    pub(crate) fn prepare_transport_failure_attempt<const PROVIDER_HANDLES: usize>(
+        &mut self,
+        provider_table: &HandleTable<PROVIDER_HANDLES>,
+        invocation: ObjectRef,
+        status: KernelStatus,
+        now: Deadline,
+    ) -> Result<PreparedTransportTerminalAttempt<THREADS>, KernelStatus> {
+        let authority = InvocationAuthority::new(self.invocations, self.waits);
+        let terminal = match authority.prepare_expire_if_due(invocation, now) {
+            Ok(deadline) => deadline,
+            Err(KernelStatus::WouldBlock) => {
+                authority.prepare_transport_failure(invocation, status, now)?
+            }
+            Err(error) => return Err(error),
+        };
+        self.prepare_transport_terminal_attempt(provider_table, invocation, now, terminal)
+    }
+
+    pub(crate) fn abort_transport_terminal_attempt(
+        &mut self,
+        _prepared: PreparedTransportTerminalAttempt<THREADS>,
+    ) {
+    }
+
+    pub(crate) fn revalidate_transport_terminal_attempt<const PROVIDER_HANDLES: usize>(
+        &mut self,
+        provider_table: &HandleTable<PROVIDER_HANDLES>,
+        prepared: &PreparedTransportTerminalAttempt<THREADS>,
+    ) -> Result<(), KernelStatus> {
+        if prepared.preterminal_committed
+            || provider_table.snapshot_id() != prepared.provider_table_snapshot
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let authority = InvocationAuthority::new(self.invocations, self.waits);
+        match prepared.terminal.cause() {
+            crate::invocation::InvocationTerminalCause::Deadline => authority
+                .revalidate_receive_deadline_terminal_snapshot_before_joint(
+                    &prepared.terminal,
+                    prepared.now,
+                ),
+            crate::invocation::InvocationTerminalCause::TransportFailure => authority
+                .revalidate_transport_failure_terminal_snapshot_before_joint(
+                    &prepared.terminal,
+                    prepared.terminal.result().transport,
+                    prepared.now,
+                ),
+            _ => Err(KernelStatus::StalePermit),
+        }
+    }
+
+    pub(crate) fn commit_transport_terminal_preterminal<
+        O: ObjectAccess,
+        const PROVIDER_HANDLES: usize,
+    >(
         &mut self,
         provider_table: &mut HandleTable<PROVIDER_HANDLES>,
         external_objects: &mut O,
-        prepared: &mut PreparedExpireAttempt<THREADS>,
+        prepared: &mut PreparedTransportTerminalAttempt<THREADS>,
     ) {
         assert!(!prepared.preterminal_committed);
+        assert_eq!(
+            provider_table.snapshot_id(),
+            prepared.provider_table_snapshot
+        );
         if let Some(release) = prepared.request_release.take() {
             debug_assert_eq!(release.invocation(), prepared.invocation);
             let mut objects = IpcObjectRouter {
@@ -5128,9 +5214,9 @@ impl<
         prepared.preterminal_committed = true;
     }
 
-    pub(crate) fn commit_expire_terminal(
+    pub(crate) fn commit_transport_terminal(
         &mut self,
-        prepared: PreparedExpireAttempt<THREADS>,
+        prepared: PreparedTransportTerminalAttempt<THREADS>,
     ) -> WakeBatch<THREADS> {
         assert!(prepared.preterminal_committed);
         debug_assert_eq!(prepared.terminal.object(), prepared.invocation);
@@ -5171,8 +5257,12 @@ impl<
         for invocation in invocations[..count].iter().flatten() {
             match self.prepare_expire_attempt(provider_table, *invocation, now) {
                 Ok(mut prepared) => {
-                    self.commit_expire_preterminal(provider_table, external_objects, &mut prepared);
-                    let found_wakes = self.commit_expire_terminal(prepared);
+                    self.commit_transport_terminal_preterminal(
+                        provider_table,
+                        external_objects,
+                        &mut prepared,
+                    );
+                    let found_wakes = self.commit_transport_terminal(prepared);
                     wakes.extend(found_wakes);
                     expired += 1;
                 }
@@ -9733,6 +9823,93 @@ mod tests {
         assert_eq!(taken.result, InvocationResult::provider(9, [10, 11], 0));
         ipc.close_invocation_handle(&mut caller_table, &mut objects, started.invocation)
             .unwrap();
+
+        // Reuse the same lifecycle authorities for a failed queued request. Neither producer
+        // may consult a mapping view when there is no bulk attachment.
+        let started = ipc
+            .invoke_start(
+                &mut caller_table,
+                &mut provider_table,
+                &mut objects,
+                &Policy,
+                &life,
+                invoke_request(caller, caller_endpoint, 62),
+                Deadline::new(5, 1),
+            )
+            .unwrap();
+        let invocation = caller_table
+            .resolve(started.invocation, HandleType::Invocation, INVOCATION_WAIT)
+            .unwrap()
+            .object;
+        let prepared = life
+            .prepare_transport_failure_with_bulk_terminal_current_provider(
+                &mut ipc,
+                &provider_table,
+                &mut objects,
+                &RejectPublishedViews,
+                &mut resident_pages,
+                invocation,
+                KernelStatus::StaleHandle,
+                Deadline::new(6, 1),
+            )
+            .unwrap();
+        assert_eq!(
+            prepared.transport_attempt().terminal_cause(),
+            crate::invocation::InvocationTerminalCause::TransportFailure
+        );
+        life.revalidate_transport_with_bulk_terminal(
+            &mut ipc,
+            &provider_table,
+            &objects,
+            &prepared,
+        )
+        .unwrap();
+        life.abort_transport_with_bulk_terminal(
+            &mut ipc,
+            &mut objects,
+            &mut resident_pages,
+            prepared,
+        );
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation),
+            Err(KernelStatus::WouldBlock)
+        );
+
+        let prepared = life
+            .prepare_expire_with_bulk_terminal_quiescent(
+                &mut ipc,
+                &provider_table,
+                &mut objects,
+                &RejectPublishedViews,
+                &mut resident_pages,
+                invocation,
+                Deadline::new(100, 1),
+            )
+            .unwrap();
+        assert_eq!(
+            prepared.transport_attempt().terminal_cause(),
+            crate::invocation::InvocationTerminalCause::Deadline
+        );
+        life.revalidate_transport_with_bulk_terminal(
+            &mut ipc,
+            &provider_table,
+            &objects,
+            &prepared,
+        )
+        .unwrap();
+        let _ = life.commit_transport_with_bulk_terminal(
+            &mut ipc,
+            &mut provider_table,
+            &mut objects,
+            &mut resident_pages,
+            prepared,
+        );
+        assert_eq!(
+            ipc.invocation_result(&caller_table, started.invocation)
+                .unwrap()
+                .transport,
+            KernelStatus::DeadlineExceeded
+        );
     }
 
     #[test]
@@ -9799,14 +9976,14 @@ mod tests {
             ipc.invocation_result(&caller_table, started.invocation),
             Err(KernelStatus::WouldBlock)
         );
-        ipc.commit_expire_preterminal(&mut provider_table, &mut objects, &mut expired);
+        ipc.commit_transport_terminal_preterminal(&mut provider_table, &mut objects, &mut expired);
         assert_eq!(provider_table.pending(), 0);
         assert_eq!(objects.releases, 1);
         assert_eq!(
             ipc.invocation_result(&caller_table, started.invocation),
             Err(KernelStatus::WouldBlock)
         );
-        ipc.commit_expire_terminal(expired);
+        ipc.commit_transport_terminal(expired);
         assert_eq!(
             caller_table.resolve(moved, HandleType::File, Rights::from_bits(1)),
             Err(KernelStatus::StaleHandle)
@@ -9823,6 +10000,139 @@ mod tests {
             Ok(ReceiveResult::WouldBlock { .. })
         ));
         caller_table.close(started.invocation, &mut ipc).unwrap();
+    }
+
+    #[test]
+    fn transport_terminal_prepare_abort_preserves_borrow_and_exact_failure_cause() {
+        for (now, cause, status) in [
+            (
+                Deadline::new(2, 1),
+                crate::invocation::InvocationTerminalCause::TransportFailure,
+                KernelStatus::StaleHandle,
+            ),
+            (
+                Deadline::new(100, 1),
+                crate::invocation::InvocationTerminalCause::Deadline,
+                KernelStatus::DeadlineExceeded,
+            ),
+        ] {
+            let mut endpoints = Endpoints::new();
+            let mut invocations = Invocations::new();
+            let mut replies = Replies::new();
+            let mut waits = Core::new();
+            let mut caller_table = Table::new();
+            let mut provider_table = Table::new();
+            let mut life = Life::new(crate::lifecycle::NoopPublication::new());
+            let caller = start_live(&mut life, 30);
+            let provider = start_live(&mut life, 31);
+            let (_, caller_endpoint, _) = setup_endpoint(
+                &mut endpoints,
+                &mut waits,
+                &mut caller_table,
+                &mut provider_table,
+                provider,
+                &life,
+            );
+            let revocation = RevocationStamp::new(50, 1);
+            let buffer_object = object(HandleType::Buffer, 70);
+            let descriptor = caller_table
+                .issue(
+                    buffer_object,
+                    grant(
+                        crate::capability::BUFFER_READ,
+                        Deadline::new(200, 1),
+                        revocation,
+                    ),
+                )
+                .unwrap();
+            let borrowed = caller_table
+                .issue(
+                    object(HandleType::File, 71),
+                    grant(Rights::from_bits(1), Deadline::new(200, 1), revocation),
+                )
+                .unwrap();
+            let records = [attachment(borrowed, TransferMode::Borrow)];
+            let mut objects = AttachmentObjects::new(buffer_object, &[0xBEEF], &records);
+            let mut ipc =
+                IpcAuthority::new(&mut endpoints, &mut invocations, &mut replies, &mut waits);
+            let started = ipc
+                .invoke_start(
+                    &mut caller_table,
+                    &mut provider_table,
+                    &mut objects,
+                    &AttachmentPolicy,
+                    &life,
+                    attached_invoke_request(caller, caller_endpoint, 42, descriptor, 1),
+                    Deadline::new(1, 1),
+                )
+                .unwrap();
+            let invocation = caller_table
+                .resolve(started.invocation, HandleType::Invocation, INVOCATION_WAIT)
+                .unwrap()
+                .object;
+            let prepared = ipc
+                .prepare_transport_failure_attempt(
+                    &provider_table,
+                    invocation,
+                    KernelStatus::StaleHandle,
+                    now,
+                )
+                .unwrap();
+            assert_eq!(prepared.terminal_cause(), cause);
+            assert_eq!(
+                prepared.result(),
+                InvocationResult {
+                    transport: status,
+                    provider_status: 0,
+                    inline: [0; 2],
+                    attachment_count: 0
+                }
+            );
+            ipc.revalidate_transport_terminal_attempt(&provider_table, &prepared)
+                .unwrap();
+            ipc.abort_transport_terminal_attempt(prepared);
+            assert_eq!(objects.releases, 0);
+            assert_eq!(provider_table.pending(), 1);
+            assert_eq!(
+                ipc.invocation_result(&caller_table, started.invocation),
+                Err(KernelStatus::WouldBlock)
+            );
+
+            let mut prepared = ipc
+                .prepare_transport_failure_attempt(
+                    &provider_table,
+                    invocation,
+                    KernelStatus::StaleHandle,
+                    now,
+                )
+                .unwrap();
+            ipc.revalidate_transport_terminal_attempt(&provider_table, &prepared)
+                .unwrap();
+            ipc.commit_transport_terminal_preterminal(
+                &mut provider_table,
+                &mut objects,
+                &mut prepared,
+            );
+            assert_eq!(provider_table.pending(), 0);
+            assert_eq!(objects.releases, 1);
+            assert!(caller_table
+                .resolve(borrowed, HandleType::File, Rights::from_bits(1))
+                .is_ok());
+            assert_eq!(
+                ipc.invocation_result(&caller_table, started.invocation),
+                Err(KernelStatus::WouldBlock)
+            );
+            ipc.commit_transport_terminal(prepared);
+            assert_eq!(
+                ipc.invocation_result(&caller_table, started.invocation),
+                Ok(InvocationResult {
+                    transport: status,
+                    provider_status: 0,
+                    inline: [0; 2],
+                    attachment_count: 0
+                })
+            );
+        }
     }
 
     #[test]

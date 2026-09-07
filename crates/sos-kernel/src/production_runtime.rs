@@ -1080,6 +1080,8 @@ impl CallerIdentityAccess for FormalOrdinaryInvokeIdentities {
 #[cfg(any(test, target_arch = "riscv64"))]
 pub(crate) struct PreparedFormalOrdinaryInvokeStart {
     prepared: PreparedInvokeStart<PRODUCTION_THREAD_SLOTS>,
+    bulk: core::mem::MaybeUninit<crate::lifecycle::PreparedBulkInvocationPublication>,
+    has_bulk: bool,
     caller_start: StartFact,
     provider_start: StartFact,
     identities: FormalOrdinaryInvokeIdentities,
@@ -1169,9 +1171,13 @@ fn validate_formal_ordinary_invoke_start_request(
             }
         }
         shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => {
-            if request.control.operation()
-                != shared::block_service::BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE
-            {
+            if !matches!(
+                request.control.operation(),
+                shared::block_service::BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE
+                    | shared::block_service::BLOCK_SERVICE_OPERATION_READ
+                    | shared::block_service::BLOCK_SERVICE_OPERATION_WRITE
+                    | shared::block_service::BLOCK_SERVICE_OPERATION_FLUSH
+            ) {
                 return Err(KernelStatus::UnsupportedOperation);
             }
         }
@@ -1187,19 +1193,44 @@ fn validate_formal_ordinary_invoke_start_request(
                 )
         }
         shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => {
-            request.control.inline_count() == 0 && request.inline_words == [0, 0]
+            if formal_block_operation_carries_bulk(request.control.operation()) {
+                request.control.inline_count() == 2
+                    && request.inline_words[1] != 0
+                    && request.inline_words[1] <= u64::from(u32::MAX)
+            } else {
+                request.control.inline_count() == 0 && request.inline_words == [0, 0]
+            }
         }
         _ => false,
     };
+    let bulk = provider_root_index == shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
+        && formal_block_operation_carries_bulk(request.control.operation());
+    let valid_descriptor = if bulk {
+        request.control.attachment_count() == 1
+            && request
+                .descriptor
+                .decode()
+                .is_some_and(|parts| parts.kind == HandleType::Buffer)
+    } else {
+        request.control.attachment_count() == 0 && request.descriptor == RawHandle::INVALID
+    };
     if !valid_inline
-        || request.control.attachment_count() != 0
-        || request.descriptor != RawHandle::INVALID
+        || !valid_descriptor
         || request.deadline.clock_epoch == 0
         || !request.deadline.is_well_formed()
     {
         return Err(KernelStatus::InvalidDescriptor);
     }
     Ok((expected_target, provider_root_index))
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+fn formal_block_operation_carries_bulk(operation: shared::kernel_abi::OperationId) -> bool {
+    matches!(
+        operation,
+        shared::block_service::BLOCK_SERVICE_OPERATION_READ
+            | shared::block_service::BLOCK_SERVICE_OPERATION_WRITE
+    )
 }
 
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -1331,17 +1362,20 @@ fn validate_formal_ordinary_invocation_request(
     let (_, _, expected_revision, _) = formal_provider_endpoint_contract(provider_root_index)
         .ok_or(KernelStatus::OperationDenied)?;
     if !expects_reply
-        || bulk_terminal_disposition != BulkTerminalDisposition::NoBulk
         || !request.is_well_formed()
         || request.expected_interface_revision != expected_revision
-        || request.descriptor_word_count != 0
-        || request.attachment_count != 0
     {
         return Err(KernelStatus::StalePermit);
     }
     let valid_request = match provider_root_index {
         shared::system_boot::C3_MM_ROOT_INDEX => {
-            formal_ordinary_root_allows_memory_operation(caller_root_index, request.operation)
+            bulk_terminal_disposition == BulkTerminalDisposition::NoBulk
+                && request.descriptor_word_count == 0
+                && request.attachment_count == 0
+                && formal_ordinary_root_allows_memory_operation(
+                    caller_root_index,
+                    request.operation,
+                )
                 && request.inline_count == 2
                 && formal_ordinary_mm_inline_words_are_canonical(
                     caller_root_index,
@@ -1350,9 +1384,24 @@ fn validate_formal_ordinary_invocation_request(
                 )
         }
         shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX => {
-            request.operation == shared::block_service::BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE
-                && request.inline_count == 0
-                && request.inline == [0, 0]
+            if formal_block_operation_carries_bulk(request.operation) {
+                bulk_terminal_disposition == BulkTerminalDisposition::ReturnOnAnyTerminal
+                    && request.inline_count == 2
+                    && request.inline[1] != 0
+                    && request.inline[1] <= u64::from(u32::MAX)
+                    && request.descriptor_word_count == 1
+                    && request.attachment_count == 1
+            } else {
+                matches!(
+                    request.operation,
+                    shared::block_service::BLOCK_SERVICE_OPERATION_DESCRIBE_NAMESPACE
+                        | shared::block_service::BLOCK_SERVICE_OPERATION_FLUSH
+                ) && bulk_terminal_disposition == BulkTerminalDisposition::NoBulk
+                    && request.inline_count == 0
+                    && request.inline == [0, 0]
+                    && request.descriptor_word_count == 0
+                    && request.attachment_count == 0
+            }
         }
         _ => false,
     };
@@ -2773,18 +2822,29 @@ fn validate_formal_ordinary_invocation_wait_policy(
     request: InvocationRequest,
     bulk_terminal_disposition: BulkTerminalDisposition,
 ) -> Result<(), KernelStatus> {
-    let authorization = policy
-        .authorize(
+    // The source attachment has already been authenticated by Start and may have been revoked
+    // by terminal cleanup. The live Invocation's audit digest was matched to this exact route;
+    // consult that sealed rule instead of synthesizing a TransferRequest for a dead handle.
+    let authorization = if bulk_terminal_disposition == BulkTerminalDisposition::NoBulk {
+        policy.authorize(
             route.publication,
             request,
             &[],
             InvokeMode::Start,
             InvocationCallKind::Own,
         )
-        .map_err(|status| match status {
-            KernelStatus::UnsupportedOperation => KernelStatus::StalePermit,
-            other => other,
-        })?;
+    } else {
+        policy.authorize_recorded(
+            route.publication,
+            request,
+            InvokeMode::Start,
+            InvocationCallKind::Own,
+        )
+    }
+    .map_err(|status| match status {
+        KernelStatus::UnsupportedOperation => KernelStatus::StalePermit,
+        other => other,
+    })?;
     if authorization.policy_set_digest != route.policy_set_digest
         || authorization.decision.bulk_terminal_disposition != bulk_terminal_disposition
     {
@@ -5960,7 +6020,7 @@ where
             caller: current.process(),
             endpoint: expected_target,
             request: invocation_request_from_cap(request, interface_revision),
-            descriptor: RawHandle::INVALID,
+            descriptor: request.descriptor,
             deadline: Deadline::new(request.deadline.ticks, request.deadline.clock_epoch),
             invocation_revocation: minted_revocation(now),
         };
@@ -5978,20 +6038,98 @@ where
         let mut peer = InvocationPeerTable::Distinct(provider_table);
         let prepared_slot = core::ptr::addr_of_mut!((*output).prepared);
         unsafe {
-            ipc.prepare_invoke_start_into(
-                caller_table,
-                &mut peer,
-                objects,
-                ledger,
-                &identities,
-                dispatch,
-                now,
-                prepared_slot,
-            )?;
+            if provider_root_index == shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX
+                && formal_block_operation_carries_bulk(request.control.operation())
+            {
+                ipc.prepare_invoke_start_bulk_into(
+                    caller_table,
+                    &mut peer,
+                    objects,
+                    ledger,
+                    &identities,
+                    dispatch,
+                    now,
+                    prepared_slot,
+                )?;
+            } else {
+                ipc.prepare_invoke_start_into(
+                    caller_table,
+                    &mut peer,
+                    objects,
+                    ledger,
+                    &identities,
+                    dispatch,
+                    now,
+                    prepared_slot,
+                )?;
+            }
+            core::ptr::addr_of_mut!((*output).bulk).write(core::mem::MaybeUninit::uninit());
+            core::ptr::addr_of_mut!((*output).has_bulk).write(false);
             core::ptr::addr_of_mut!((*output).caller_start).write(caller_start);
             core::ptr::addr_of_mut!((*output).provider_start).write(provider_start);
             core::ptr::addr_of_mut!((*output).identities).write(identities);
         }
+        Ok(())
+    }
+
+    /// Sibling of IPC prepare: the same scratch now owns the complete invisible Start. Keeping
+    /// mapping prepare separate also lets its failure unwind through the original abort leaf
+    /// without retaining the IPC parser's frame.
+    #[cfg(target_arch = "riscv64")]
+    #[inline(never)]
+    pub(crate) unsafe fn prepare_formal_ordinary_invoke_bulk_publication_in_place(
+        target: *mut Self,
+        prepared: *mut PreparedFormalOrdinaryInvokeStart,
+    ) -> Result<(), KernelStatus> {
+        let prepared = unsafe { &mut *prepared };
+        if prepared.prepared.caller_ref().bulk_terminal_disposition()
+            == BulkTerminalDisposition::NoBulk
+        {
+            return Ok(());
+        }
+        if prepared.has_bulk {
+            return Err(KernelStatus::WrongState);
+        }
+        let request = *prepared.prepared.request_ref();
+        validate_formal_ordinary_invocation_request(
+            shared::system_boot::C3_RAW_STORE_ROOT_INDEX,
+            shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX,
+            request,
+            true,
+            prepared.prepared.caller_ref().bulk_terminal_disposition(),
+        )?;
+        let required_rights = match request.operation {
+            shared::block_service::BLOCK_SERVICE_OPERATION_READ => BUFFER_READ_WRITE,
+            shared::block_service::BLOCK_SERVICE_OPERATION_WRITE => BUFFER_READ,
+            _ => return Err(KernelStatus::OperationDenied),
+        };
+        if prepared.prepared.caller_ref().attachments().count() != 1
+            || prepared
+                .prepared
+                .caller_ref()
+                .attachments()
+                .any(|(_, mode, rights)| {
+                    mode != shared::kernel_abi::TransferMode::Borrow || rights != required_rights
+                })
+        {
+            return Err(KernelStatus::OperationDenied);
+        }
+        let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
+        let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+        let views = unsafe { &*core::ptr::addr_of!((*target).fault) };
+        let resident =
+            unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) }.authority_mut()?;
+        let has_bulk = lifecycle.prepare_bulk_invocation_publication_into(
+            prepared.prepared.caller_ref(),
+            objects,
+            views,
+            resident,
+            prepared.bulk.as_mut_ptr(),
+        )?;
+        if !has_bulk {
+            return Err(KernelStatus::StalePermit);
+        }
+        prepared.has_bulk = true;
         Ok(())
     }
 
@@ -6004,7 +6142,7 @@ where
         target: *mut Self,
         prepared: *mut PreparedFormalOrdinaryInvokeStart,
     ) {
-        let prepared_ref = unsafe { &*prepared };
+        let prepared_ref = unsafe { &mut *prepared };
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         assert_eq!(
             lifecycle.start_fact(prepared_ref.caller_start.process),
@@ -6022,6 +6160,18 @@ where
             lifecycle.sealed_caller(prepared_ref.provider_start.process),
             Ok(prepared_ref.identities.provider)
         );
+        if prepared_ref.has_bulk {
+            prepared_ref.has_bulk = false;
+            let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+            let resident = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) }
+                .authority_mut()
+                .expect("prepared bulk Start retains resident authority");
+            lifecycle.abort_bulk_invocation_publication_in_place(
+                prepared_ref.bulk.as_mut_ptr(),
+                objects,
+                resident,
+            );
+        }
         let (caller_table, provider_table) = lifecycle
             .live_tables_mut(
                 prepared_ref.caller_start.process,
@@ -6072,7 +6222,19 @@ where
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
         let mut peer = InvocationPeerTable::Distinct(provider_table);
-        ipc.revalidate_prepared_invoke_start(caller_table, &mut peer, &prepared.prepared)
+        if prepared.prepared.caller_ref().bulk_terminal_disposition()
+            == BulkTerminalDisposition::NoBulk
+        {
+            if prepared.has_bulk {
+                return Err(KernelStatus::StalePermit);
+            }
+            ipc.revalidate_prepared_invoke_start(caller_table, &mut peer, &prepared.prepared)
+        } else {
+            if !prepared.has_bulk {
+                return Err(KernelStatus::StalePermit);
+            }
+            ipc.revalidate_prepared_bulk_invoke_start(caller_table, &mut peer, &prepared.prepared)
+        }
     }
 
     #[cfg(target_arch = "riscv64")]
@@ -6081,7 +6243,9 @@ where
         prepared: *mut PreparedFormalOrdinaryInvokeStart,
         output: *mut InvokeStartResult<PRODUCTION_THREAD_SLOTS>,
     ) {
-        let prepared_ref = unsafe { &*prepared };
+        unsafe { Self::revalidate_formal_ordinary_invoke_start(target, &*prepared) }
+            .expect("formal Start must remain exact before bulk or IPC publication");
+        let prepared_ref = unsafe { &mut *prepared };
         let lifecycle = unsafe { &mut *core::ptr::addr_of_mut!((*target).lifecycle) };
         assert_eq!(
             lifecycle.start_fact(prepared_ref.caller_start.process),
@@ -6099,6 +6263,20 @@ where
             lifecycle.sealed_caller(prepared_ref.provider_start.process),
             Ok(prepared_ref.identities.provider)
         );
+        let bulk_lease = if prepared_ref.has_bulk {
+            prepared_ref.has_bulk = false;
+            let objects = unsafe { &mut *core::ptr::addr_of_mut!((*target).objects) };
+            let resident = unsafe { &mut *core::ptr::addr_of_mut!((*target).resident) }
+                .authority_mut()
+                .expect("prepared bulk Start retains resident authority");
+            Some(lifecycle.commit_bulk_invocation_publication_in_place(
+                prepared_ref.bulk.as_mut_ptr(),
+                objects,
+                resident,
+            ))
+        } else {
+            None
+        };
         let (caller_table, provider_table) = lifecycle
             .live_tables_mut(
                 prepared_ref.caller_start.process,
@@ -6112,13 +6290,25 @@ where
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
         let mut peer = InvocationPeerTable::Distinct(provider_table);
         unsafe {
-            ipc.commit_prepared_invoke_start_in_place(
-                caller_table,
-                &mut peer,
-                core::ptr::addr_of_mut!((*prepared).prepared),
-                output,
-            )
+            if bulk_lease.is_some() {
+                ipc.commit_prepared_bulk_invoke_start_in_place(
+                    caller_table,
+                    &mut peer,
+                    core::ptr::addr_of_mut!((*prepared).prepared),
+                    output,
+                );
+            } else {
+                ipc.commit_prepared_invoke_start_in_place(
+                    caller_table,
+                    &mut peer,
+                    core::ptr::addr_of_mut!((*prepared).prepared),
+                    output,
+                );
+            }
         };
+        if let Some(lease) = bulk_lease {
+            lifecycle.release_bulk_address_space_mutation(lease);
+        }
     }
 
     #[cfg(target_arch = "riscv64")]
@@ -10537,7 +10727,7 @@ mod tests {
                     0,
                 ),
             ),
-            Err(KernelStatus::UnsupportedOperation)
+            Ok((target, shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX))
         );
         for malformed in [
             request(
@@ -10559,6 +10749,102 @@ mod tests {
                     malformed,
                 ),
                 Err(KernelStatus::InvalidDescriptor)
+            );
+        }
+    }
+
+    #[test]
+    fn formal_block_bulk_start_and_observation_require_the_same_wire_shape() {
+        let caller = shared::system_boot::C3_RAW_STORE_ROOT_INDEX;
+        let provider = shared::system_boot::C3_BLOCK_DRIVER_ROOT_INDEX;
+        let target = shared::system_boot::raw_store_block_endpoint_handle();
+        let (_, _, revision, _) = formal_provider_endpoint_contract(provider).unwrap();
+        for operation in [
+            shared::block_service::BLOCK_SERVICE_OPERATION_READ,
+            shared::block_service::BLOCK_SERVICE_OPERATION_WRITE,
+        ] {
+            let request = CapInvokeRequest {
+                target,
+                control: shared::kernel_abi::CapInvokeControl::new(
+                    operation,
+                    InvokeMode::Start,
+                    2,
+                    1,
+                )
+                .unwrap(),
+                deadline: AbsoluteDeadline::new(500, 7),
+                inline_words: [123, 1],
+                descriptor: RawHandle::new(9, 1, HandleType::Buffer).unwrap(),
+            };
+            assert_eq!(
+                validate_formal_ordinary_invoke_start_request(caller, request),
+                Ok((target, provider))
+            );
+            let mut recorded = crate::ipc_core::invocation_request_from_cap(request, revision);
+            // The descriptor parser, not the trap inline envelope, produces this count.
+            recorded.descriptor_word_count = 1;
+            assert_eq!(
+                validate_formal_ordinary_invocation_request(
+                    caller,
+                    provider,
+                    recorded,
+                    true,
+                    BulkTerminalDisposition::ReturnOnAnyTerminal
+                ),
+                Ok(())
+            );
+            assert_eq!(
+                validate_formal_ordinary_invocation_request(
+                    caller,
+                    provider,
+                    recorded,
+                    true,
+                    BulkTerminalDisposition::NoBulk
+                ),
+                Err(KernelStatus::StalePermit)
+            );
+            for (count, descriptor) in [
+                (0, request.descriptor),
+                (u64::from(u32::MAX) + 1, request.descriptor),
+                (1, RawHandle::INVALID),
+                (1, RawHandle::new(9, 1, HandleType::File).unwrap()),
+            ] {
+                assert_eq!(
+                    validate_formal_ordinary_invoke_start_request(
+                        caller,
+                        CapInvokeRequest {
+                            inline_words: [123, count],
+                            descriptor,
+                            ..request
+                        }
+                    ),
+                    Err(KernelStatus::InvalidDescriptor)
+                );
+            }
+            for words in [0, 2] {
+                assert_eq!(
+                    validate_formal_ordinary_invocation_request(
+                        caller,
+                        provider,
+                        InvocationRequest {
+                            descriptor_word_count: words,
+                            ..recorded
+                        },
+                        true,
+                        BulkTerminalDisposition::ReturnOnAnyTerminal
+                    ),
+                    Err(KernelStatus::StalePermit)
+                );
+            }
+            assert_eq!(
+                validate_formal_ordinary_invocation_request(
+                    shared::system_boot::C3_ENTROPY_ROOT_INDEX,
+                    provider,
+                    recorded,
+                    true,
+                    BulkTerminalDisposition::ReturnOnAnyTerminal
+                ),
+                Err(KernelStatus::OperationDenied)
             );
         }
     }

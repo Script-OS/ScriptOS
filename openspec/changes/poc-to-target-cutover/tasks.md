@@ -31,8 +31,11 @@ Bulk I/O 接线前提已补：ordinary Buffer 本地窗口查询复用既有 cus
 prepare/abort/revalidate/commit，供页表修改前联合预检唤醒；正式门 kernel 852、34 runtime ROOT
 与原 HS/SoS 预算通过，QEMU 前缀仍回归至单附件 Read 的 UnsupportedOperation 边界。
 单 Borrow Buffer 的 PreparedInvokeStart 专用机制与 sealed policy 观察重验 facet 已完成，
-完整正式门 kernel 855、34 runtime ROOT/原预算通过，QEMU 原前缀回归；正式调用面尚未消费它们。
-完整 bulk Start/Receive/terminal/cancel 与观察重验仍待接入，2.2 不勾选。
+完整正式门 kernel 855、34 runtime ROOT/原预算通过，QEMU 原前缀回归。
+正式 Start/观察现已消费上述机制；bulk proof 原位化后 Start 23,920 bytes，kernel 857 和完整正式门通过。
+QEMU IPC prepare 成功，provider Published mapping view 缺失导致 bulk prepare 返回 InvalidHandle(2) 并回滚。
+下一独立切片补 MemoryControl op6 的 latent provider view 发布与幂等重验；current-provider transport
+terminal 准备接缝已完成，正式 Receive/Reply/cancel 与真实 bulk 交付仍待闭合，2.2 不勾选。
 
 ## 2. C3 启动、运行与失败闭包
 

@@ -1679,13 +1679,25 @@ impl<
         status: KernelStatus,
         now: Deadline,
     ) -> Result<WakeBatch<THREADS>, KernelStatus> {
+        let prepared = self.prepare_transport_failure(object, status, now)?;
+        Ok(self.commit_terminal(prepared))
+    }
+
+    /// Effect-free transport terminal used by Receive/lifecycle composites that must first
+    /// return request custody and close an optional bulk mapping.
+    pub(crate) fn prepare_transport_failure(
+        &self,
+        object: ObjectRef,
+        status: KernelStatus,
+        now: Deadline,
+    ) -> Result<PreparedInvocationTerminal, KernelStatus> {
         if matches!(
             status,
             KernelStatus::Success | KernelStatus::WouldBlock | KernelStatus::AlreadyCompleted
         ) {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        self.terminal(
+        self.prepare_terminal(
             object,
             InvocationResult::transport(status),
             now,
@@ -2016,6 +2028,26 @@ impl<
         if prepared.cause != InvocationTerminalCause::Deadline
             || prepared.now != now
             || deadline_result(prepared.live.deadline, now) != Some(prepared.result)
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
+
+    /// Bind a prepared transport failure to its exact kernel-observed status and clock sample.
+    pub(crate) fn revalidate_transport_failure_terminal_snapshot_before_joint(
+        &self,
+        prepared: &PreparedInvocationTerminal,
+        status: KernelStatus,
+        now: Deadline,
+    ) -> Result<(), KernelStatus> {
+        self.revalidate_terminal_snapshot_before_joint(prepared)?;
+        if matches!(
+            status,
+            KernelStatus::Success | KernelStatus::WouldBlock | KernelStatus::AlreadyCompleted
+        ) || prepared.cause != InvocationTerminalCause::TransportFailure
+            || prepared.now != now
+            || prepared.result != InvocationResult::transport(status)
         {
             return Err(KernelStatus::StalePermit);
         }

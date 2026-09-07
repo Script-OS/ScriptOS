@@ -570,7 +570,7 @@ const _: () = {
     >());
 };
 
-/// Operation-local storage for the ordinary MM InvokeStart route. It keeps the prepared start,
+/// Operation-local storage for the ordinary InvokeStart route. It keeps the prepared IPC/bulk start,
 /// future wake batch and existing commit result in one same-trap linear container so the leaf does not
 /// retain the large aggregate on its stack.
 #[cfg(any(test, target_arch = "riscv64"))]
@@ -6662,6 +6662,24 @@ unsafe fn formal_handle_ordinary_invoke_start(
             formal_trap_failure(status),
         );
     }
+    if let Err(status) = unsafe {
+        FormalRuntime::prepare_formal_ordinary_invoke_bulk_publication_in_place(
+            runtime,
+            prepared_slot,
+        )
+    } {
+        unsafe {
+            FormalRuntime::abort_formal_ordinary_invoke_start_in_place(runtime, prepared_slot);
+            FormalMmStartScratch::empty(scratch);
+        }
+        return_formal_reply(
+            runtime,
+            execution,
+            trapped_frame,
+            continuation,
+            formal_trap_failure(status),
+        );
+    }
     let future_slot = unsafe {
         core::ptr::addr_of_mut!((*scratch).future_wakes).cast::<PreparedFormalFutureWakeBatch>()
     };
@@ -9186,15 +9204,20 @@ mod tests {
     }
 
     #[test]
-    fn formal_ordinary_mm_start_combined_stack_budget_is_bounded() {
-        let combined = core::mem::size_of::<
+    fn formal_ordinary_start_proofs_remain_in_same_trap_storage() {
+        // These proofs live in FormalRuntimeStorage, not on the trap stack. The formal ELF
+        // verifier measures the real Start call chain against its unchanged 24 KiB limit.
+        assert!(!core::mem::needs_drop::<
             crate::production_runtime::PreparedFormalOrdinaryInvokeStart,
-        >() + core::mem::size_of::<PreparedFormalFutureWakeBatch>()
-            + core::mem::size_of::<shared::kernel_abi::CapInvokeRequest>()
-            + core::mem::size_of::<crate::ipc_core::InvokeStartRequest>();
+        >());
+        assert!(!core::mem::needs_drop::<
+            crate::lifecycle::PreparedBulkInvocationPublication,
+        >());
         assert!(
-            combined <= 12 * 1024,
-            "formal Start prepared transaction uses {combined} bytes; 12 KiB gate exceeded"
+            core::mem::size_of::<FormalMmStartScratch>()
+                >= core::mem::size_of::<crate::production_runtime::PreparedFormalOrdinaryInvokeStart>(
+                ) + core::mem::size_of::<PreparedFormalFutureWakeBatch>()
+                    + core::mem::size_of::<InvokeStartResult<PRODUCTION_THREAD_SLOTS>>()
         );
     }
 
@@ -12201,7 +12224,10 @@ mod tests {
             .expect("ordinary Start leaf must preflight into scratch");
         let abort = leaf
             .find("abort_formal_ordinary_invoke_start_in_place")
-            .expect("ordinary Start leaf must abort on wake preflight failure");
+            .expect("ordinary Start leaf must abort on bulk preflight failure");
+        let bulk = leaf
+            .find("prepare_formal_ordinary_invoke_bulk_publication_in_place")
+            .expect("ordinary Start must prepare bulk before future wake validation");
         let future = leaf
             .find("preflight_formal_future_wake_batch_into")
             .expect("ordinary Start leaf must preflight future wakes");
@@ -12228,9 +12254,10 @@ mod tests {
             .find("formal_restore_leaf()")
             .map(|offset| empty + offset)
             .expect("MM Start leaf must restore after clearing scratch");
-        assert!(preflight < future);
-        assert!(future < abort);
-        assert!(abort < current_gate);
+        assert!(preflight < bulk);
+        assert!(bulk < abort);
+        assert!(abort < future);
+        assert!(future < current_gate);
         assert!(current_gate < commit);
         assert!(commit < commit_in_place);
         assert!(commit_in_place < trap_reply);
@@ -12240,12 +12267,12 @@ mod tests {
         assert_eq!(
             leaf.matches("abort_formal_ordinary_invoke_start_in_place")
                 .count(),
-            3,
+            4,
             "every post-prepare recoverable failure must abort the invisible Start"
         );
         assert_eq!(
             leaf.matches("FormalMmStartScratch::empty(scratch)").count(),
-            5,
+            6,
             "every recoverable return and the successful restore must clear scratch"
         );
     }
