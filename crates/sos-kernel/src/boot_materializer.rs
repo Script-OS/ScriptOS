@@ -1145,7 +1145,7 @@ struct PreparedMmReadyAdmission {
 }
 
 enum MmReadyPrecloseOutcome {
-    Closed(PreparedMmReadyClosedPlans),
+    Closed,
     Retry(BootMaterializerCommitOutcome),
 }
 
@@ -5747,19 +5747,22 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         )?;
         self.preflight_mm_ready_ledger_admission(ledger, &admission, waits)?;
         match self.prepare_mm_ready_until_closed(
-            admission,
+            &admission,
             gateway,
             lifecycle,
             resident_gateway,
             resident,
         )? {
             MmReadyPrecloseOutcome::Retry(outcome) => Ok(outcome),
-            MmReadyPrecloseOutcome::Closed(plans) => self.commit_mm_ready_after_closed(
+            MmReadyPrecloseOutcome::Closed => self.commit_mm_ready_after_closed(
                 ledger,
                 handoff,
                 memory_control,
                 gateway,
-                plans,
+                PreparedMmReadyClosedPlans {
+                    handoff: admission.handoff,
+                    memory_control: admission.memory_control,
+                },
                 waits,
                 output,
             ),
@@ -5861,7 +5864,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         const ATTACHMENTS: usize,
     >(
         &mut self,
-        admission: PreparedMmReadyAdmission,
+        admission: &PreparedMmReadyAdmission,
         gateway: &mut G,
         lifecycle: &mut StartCommitAuthority<
             PROCESSES,
@@ -5876,13 +5879,11 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
         resident_gateway: &mut R,
         resident: &mut ResidentPageAuthority<RESIDENTS, ATTACHMENTS>,
     ) -> Result<MmReadyPrecloseOutcome, BootMaterializerError> {
-        let PreparedMmReadyAdmission {
-            handoff: handoff_plan,
-            memory_control: memory_control_plan,
-            request,
-            start,
-            presented_handoff,
-        } = admission;
+        // Close/scrub needs only these observations. Keep the original activation plans in
+        // the caller until Closed, rather than moving them through this progress frame.
+        let request = admission.request;
+        let start = admission.start;
+        let presented_handoff = admission.presented_handoff;
         if let Some(prepared) = self.prepared_mm_import.as_ref() {
             if prepared.request() != request {
                 return Err(BootMaterializerError::WrongTransaction);
@@ -5972,10 +5973,7 @@ impl<const OBJECTS: usize, const PAGES: usize, const IMPORT_PAGES: usize>
             return Err(BootMaterializerError::WrongPhase);
         }
 
-        Ok(MmReadyPrecloseOutcome::Closed(PreparedMmReadyClosedPlans {
-            handoff: handoff_plan,
-            memory_control: memory_control_plan,
-        }))
+        Ok(MmReadyPrecloseOutcome::Closed)
     }
 
     /// Closed-only MM Ready finalization. The WaitCore batch is born and consumed within this
