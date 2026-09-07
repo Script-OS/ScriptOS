@@ -424,15 +424,16 @@ fn first_hop_context(
 fn delegated_context(
     call: CallId,
     event: AuditEventId,
-    parent: LiveInvocation,
+    parent_call: CallId,
+    parent: CallContext,
     binding: InvocationBinding,
     delegation_limit: u8,
 ) -> CallContext {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"ScriptOS DelegationChain delegated v3\0");
-    hasher.update(&parent.context.delegation.digest);
-    hasher.update(&parent.call.slot.to_le_bytes());
-    hasher.update(&parent.call.generation.to_le_bytes());
+    hasher.update(&parent.delegation.digest);
+    hasher.update(&parent_call.slot.to_le_bytes());
+    hasher.update(&parent_call.generation.to_le_bytes());
     hash_sealed_caller(&mut hasher, binding.caller);
     hasher.update(&call.slot.to_le_bytes());
     hasher.update(&call.generation.to_le_bytes());
@@ -442,19 +443,19 @@ fn delegated_context(
     let digest = *hasher.finalize().as_bytes();
     CallContext {
         call,
-        origin: parent.context.origin,
+        origin: parent.origin,
         current_sender: binding.caller,
         caller_table: binding.caller_table,
         invocation_grant: binding.invocation_grant,
         delegation: DelegationChain {
-            depth: parent.context.delegation.depth + 1,
-            parent_call: Some(parent.call),
+            depth: parent.delegation.depth + 1,
+            parent_call: Some(parent_call),
             digest,
         },
-        charge_owner: parent.context.charge_owner,
+        charge_owner: parent.charge_owner,
         budget: binding.policy.reservation,
         delegation_limit,
-        audit_trace: parent.context.audit_trace,
+        audit_trace: parent.audit_trace,
         deadline: binding.deadline,
         revocation: binding.revocation,
     }
@@ -1041,11 +1042,11 @@ impl<
         &self,
         parent: ObjectRef,
         binding: InvocationBinding,
-    ) -> Result<(LiveInvocation, u8), KernelStatus> {
+    ) -> Result<(CallId, CallContext, u8), KernelStatus> {
         if !binding.expects_reply || binding.audit.mode != InvokeMode::Start {
             return Err(KernelStatus::InvalidDescriptor);
         }
-        let parent_live = *self.locate(parent)?;
+        let parent_live = self.locate(parent)?;
         if parent_live.state != InvocationState::Pending || !parent_live.expects_reply {
             return Err(KernelStatus::AlreadyCompleted);
         }
@@ -1130,7 +1131,7 @@ impl<
         if cursor.is_some() {
             return Err(KernelStatus::ReentrantCall);
         }
-        Ok((parent_live, delegation_limit))
+        Ok((parent_live.call, parent_live.context, delegation_limit))
     }
 
     fn commit_parent_reservation(&mut self, parent: ObjectRef, reservation: InvocationBudgetSet) {
@@ -1232,7 +1233,7 @@ impl<
             .position(|slot| matches!(slot, InvocationAuditSlot::Vacant))
             .ok_or(KernelStatus::AuditUnavailable)?;
         let charge_owner = delegation
-            .map(|(_, (parent, _))| parent.context.charge_owner)
+            .map(|(_, (_, context, _))| context.charge_owner)
             .unwrap_or(binding.caller);
         let charge_key = InvocationChargeKey::new(charge_owner, binding.charge_domain);
         let charge_plan = self.preflight_charge_reservation(charge_key, binding.policy)?;
@@ -1259,7 +1260,9 @@ impl<
             .checked_add(1)
             .unwrap_or(0);
         let context = match delegation {
-            Some((_, (parent, limit))) => delegated_context(call, event, parent, binding, limit),
+            Some((_, (parent_call, parent_context, limit))) => {
+                delegated_context(call, event, parent_call, parent_context, binding, limit)
+            }
             None => first_hop_context(
                 call,
                 AuditTraceId {
