@@ -105,14 +105,16 @@ InitialHandlePlan4 / canonical七根；typed AuditStream Drain/Wait、真实328�
 runtime ROOT全部满足24,576-byte门，完整入口59,712/65,536 bytes；新增实际签名镜像的kernel
 root语义检查通过。真实物化为829 semantic + 49 import = 878/1024页，未扩大resident pool。
 
-冻结工件`target/c3-test-generation-20260907/audit-seven-v9/`及对应runtime/milestones/source-proof2目录记录当前证据。
+当前冻结工件为`target/c3-test-generation-20260907/audit-seven-v10/`；v9的milestones/source-proof2仍保留两批和CryptoReady证据。
 v3已验证PM/MM/Audit/block/rng Ready、七根StartCommit、6次656-byte Drain成功与空源Wait。
 Entropy的MM请求期限、source grant寿命和误用provider-only Describe已修正，ReadyContract为v3；
 共同启动期限采用有限30秒、machine epoch4。v7已真实提交Entropy Ready、创建第一笔FillBatch，
 双目标WaitMany成功阻塞并切换执行。v9补齐RNG provider分类和source附件预算后，RNG两批
 Reply的epoch/sequence为1/1、1/2，Entropy两次TakeResult/Close成功并进入CryptoReady；同一冻结
 镜像低干扰运行还观察RawStore Ready和301条Audit记录。完整逐trap运行仍暴露短Invocation grant
-使延迟终局读取失败，整代收尾未闭合。
+使延迟终局读取失败。v10已补齐最后observer的结果放弃、附件释放及local Close proof，
+普通成功TakeResult/Close与RawStore Ready回归通过；provider退出注入后，PM在Unhealthy入口
+先停机，尚未验证Entropy的Unhealthy Close返回。整代收尾与终局读取授权仍未闭合。
 下一步独立闭合终局授权寿命、copy失败/source留存、精确容量耗尽
 first-failure与D90/PM teardown。2.2/2.7/2.8仍不勾选；历史六根证据不代签七根目标。
 
@@ -6949,3 +6951,40 @@ Entropy TakeResult却因原Invocation grant到期返回DeadlineExceeded8，269 C
 270退出，271下一Audit trap触发Unhealthy guard停机。此结果不撤销低干扰正常运行的成功事实，
 也不能被成功结果掩盖；终局读取/清理授权寿命作为下一独立切片。2.2/2.3/2.4/2.7/2.8仍不勾选，
 故障copyout/source保留、容量first-failure、D90及PM整代teardown尚未闭合。
+
+
+### 2026-09-08 最后Invocation observer释放与Unhealthy Close checkpoint
+
+formal split Close改用当前本地slot、完整StartFact与terminal current-root proof，不再依赖存活的
+provider/Endpoint policy。最后observer先预检并释放精确published result reservations，一次性放弃
+未领取结果后关闭handle；非最后observer不消费结果，Pending Close不取消调用。Unhealthy仅新增
+canonical Invocation Close的入口/回复边，其余ordinary操作仍被拒绝。
+
+真实Move result夹具覆盖Close-before-Reply与Reply-before-Close，缺失reservation、prepare/drop、
+table漂移及过期/撤销grant下释放保持既有检查。shared240/kernel887与完整正式门通过，37个runtime
+ROOT未扩预算；Close从24,144降至18,096 bytes，ordinary cap为24,032，SoS59,712/HS122,896。
+实际resident仍为829+49=878/1024页。OpenSpec strict通过。
+
+冻结`audit-seven-v10/sha256.txt`：
+
+- kernel `5613f1743ec1db6559c3a7d3c013f167dd1952bda1921b69373422fd0855f229`；
+- profile `92640565eea80c0b0bfe576079bc6f5b447247dc2c7132afc62025748300671e`；
+- raw `34953c5f240fe6bcf5d3fcb6387f1d10ce86c087f59193f7ee84665717e9012c`；
+- provisioned `89c4254145704c907d38f14a33dde8798f5c7d51a539958621a9a095c4cfc418`。
+
+`audit-seven-v10-runtime/trace.live`实测MM Take201/Close202、source Take250/Close251和
+Take302/Close303均成功，RawStore Ready在8168提交。8184是supervisor idle timer，触及observer
+的VU-only cause过滤边界；不是guest fatal，也不作为Unhealthy证据。
+
+负向夹具按原始日志分别留存，未把未到达的Close写成成功：
+
+- `audit-seven-v10-provider-death-close`在注入前、Drain6后Audit trap停机，未到mount/CryptoReady；
+- `audit-seven-v10-provider-death-close2`在首批RNG Reply前注入真实ProcessExitDeclare，进入退出
+  入口后RawStore先调度，其普通调用被Unhealthy guard拒绝；
+- `audit-seven-v10-provider-death-close3`显式注入先调度的RawStore/Audit退出，三次实际terminal
+  入口通过到后续调度；随后PM的ecall `0xa14440a0`被Unhealthy入口拒绝，Entropy未获执行Close。
+
+该夹具只改guest ecall请求，不改内核或ledger；额外root退出属于负向场景，不代表正常收尾。
+PM Unhealthy入口属于2.4独立闭环，不能继续通过observer跳过它取得虚假成功。当前仅证明Close
+机制、正式栈门与正常Close回归；Unhealthy Close返回和D90完整资源释放证据仍待2.4接通后补齐。
+2.2/2.3/2.4/2.7/2.8均不勾选。

@@ -4987,6 +4987,28 @@ fn return_formal_reply(
     unsafe { formal_restore_leaf() }
 }
 
+/// Local Invocation release may finish after its provider made the generation Unhealthy. Keep
+/// that reply scoped to the existing terminal current-root proof, not the ordinary-use validator.
+#[cfg(target_arch = "riscv64")]
+fn return_formal_ordinary_close_reply(
+    runtime: *mut FormalRuntime,
+    execution: &FormalFirstVuExecution,
+    trapped_frame: &NativeTrapFrame,
+    continuation: PreparedFormalTrapContinuation,
+    result: TrapResultWords,
+) -> ! {
+    unsafe {
+        FormalRuntime::validate_formal_current_terminal_root_trap_against(runtime, execution)
+    }
+    .unwrap_or_else(|_| formal_runtime_stop());
+    if !formal_trap_hardware_matches(execution, trapped_frame) {
+        formal_runtime_stop();
+    }
+    let frame = unsafe { &mut *(execution.frame() as *mut NativeTrapFrame) };
+    commit_formal_trap_reply(frame, continuation, result);
+    unsafe { formal_restore_leaf() }
+}
+
 #[cfg(target_arch = "riscv64")]
 fn write_formal_invocation_take_result_precommit(
     permit: &CurrentUserRangePermit<'_>,
@@ -7208,7 +7230,7 @@ unsafe fn formal_handle_ordinary_invocation_close(
     } {
         Ok(prepared) => prepared,
         Err(status) => {
-            return_formal_reply(
+            return_formal_ordinary_close_reply(
                 runtime,
                 execution,
                 trapped_frame,
@@ -7222,7 +7244,7 @@ unsafe fn formal_handle_ordinary_invocation_close(
         Ok(table) => table,
         Err(status) => {
             unsafe { FormalRuntime::abort_formal_ordinary_invocation_close(runtime, prepared) };
-            return_formal_reply(
+            return_formal_ordinary_close_reply(
                 runtime,
                 execution,
                 trapped_frame,
@@ -7237,7 +7259,7 @@ unsafe fn formal_handle_ordinary_invocation_close(
         )
     } {
         unsafe { FormalRuntime::abort_formal_ordinary_invocation_close(runtime, prepared) };
-        return_formal_reply(
+        return_formal_ordinary_close_reply(
             runtime,
             execution,
             trapped_frame,
@@ -7248,7 +7270,7 @@ unsafe fn formal_handle_ordinary_invocation_close(
     unsafe {
         FormalRuntime::commit_formal_ordinary_invocation_close(runtime, execution, table, prepared)
     };
-    return_formal_reply(
+    return_formal_ordinary_close_reply(
         runtime,
         execution,
         trapped_frame,
@@ -9441,6 +9463,12 @@ pub extern "C" fn formal_runtime_dispatch_rust() -> ! {
                     ..
                 }
             ))
+        )
+        && !matches!(
+            decoded,
+            Ok(shared::kernel_abi::DecodedKernelRequest::CapInvoke(request))
+                if crate::production_runtime::validate_formal_invocation_close_request(request)
+                    .is_ok()
         )
     {
         formal_runtime_stop();

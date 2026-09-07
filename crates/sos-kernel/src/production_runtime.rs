@@ -882,8 +882,30 @@ impl PreparedFormalOrdinaryInvocationTakeResult {
 #[must_use = "a prepared ordinary Invocation close must be committed or explicitly aborted"]
 #[cfg(any(test, target_arch = "riscv64"))]
 pub(crate) struct PreparedFormalOrdinaryInvocationClose {
-    observation: PreparedFormalOrdinaryInvocationObservation,
+    current: FormalFirstVuExecution,
+    caller_start: StartFact,
+    current_table_snapshot: crate::capability::HandleTableSnapshotId,
     prepared: PreparedInvocationClose,
+}
+
+#[cfg(any(test, target_arch = "riscv64"))]
+impl PreparedFormalOrdinaryInvocationClose {
+    fn validate_current_table(
+        &self,
+        execution: &FormalFirstVuExecution,
+        table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
+    ) -> Result<(), KernelStatus> {
+        if execution.process() != self.current.process()
+            || execution.thread() != self.current.thread()
+            || execution.address_space_satp() != self.current.address_space_satp()
+            || execution.frame() != self.current.frame()
+            || execution.kernel_stack_top() != self.current.kernel_stack_top()
+            || table.snapshot_id() != self.current_table_snapshot
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        Ok(())
+    }
 }
 
 #[must_use = "a prepared active-provider receive must be committed or explicitly aborted"]
@@ -1768,10 +1790,22 @@ fn validate_formal_ordinary_invocation_close_request(
 ) -> Result<RawHandle, KernelStatus> {
     let _ = formal_ordinary_root_memory_endpoint_handle(root_index)
         .ok_or(KernelStatus::OperationDenied)?;
+    validate_formal_invocation_close_request(request)
+}
+
+/// Shared canonical shape for the ordinary Close leaf and Unhealthy local-cleanup admission.
+#[cfg(any(test, target_arch = "riscv64"))]
+pub(crate) fn validate_formal_invocation_close_request(
+    request: CapInvokeRequest,
+) -> Result<RawHandle, KernelStatus> {
     if request.control.operation() != shared::kernel_abi::META_OPERATION_CLOSE {
         return Err(KernelStatus::UnsupportedOperation);
     }
-    if request.control.mode() != InvokeMode::Blocking
+    if !request
+        .target
+        .decode()
+        .is_some_and(|parts| parts.kind == HandleType::Invocation)
+        || request.control.mode() != InvokeMode::Blocking
         || request.control.inline_count() != 0
         || request.control.attachment_count() != 0
         || request.descriptor != RawHandle::INVALID
@@ -7122,32 +7156,34 @@ where
         execution: &FormalFirstVuExecution,
         request: CapInvokeRequest,
     ) -> Result<PreparedFormalOrdinaryInvocationClose, KernelStatus> {
-        let mut observation =
-            core::mem::MaybeUninit::<PreparedFormalOrdinaryInvocationObservation>::uninit();
-        let caller_root_index = unsafe {
-            Self::preflight_formal_ordinary_invocation_observation_into(
-                target,
-                execution,
-                request.target,
-                Rights::NONE,
-                observation.as_mut_ptr(),
-            )
-        }?;
-        let observation = unsafe { observation.assume_init() };
-        validate_formal_ordinary_invocation_close_request(caller_root_index, request)?;
-        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
-        let table = lifecycle.process_handle_table(observation.current_process)?;
-        if table.snapshot_id() != observation.current_table_snapshot {
+        // Close releases a local observation; neither a live provider nor its invocation policy
+        // grants that authority. The terminal current-root proof also covers Unhealthy cleanup.
+        let (current, receipt) =
+            unsafe { Self::validate_formal_current_terminal_root_trap(target) }?;
+        if current.process() != execution.process()
+            || current.thread() != execution.thread()
+            || current.address_space_satp() != execution.address_space_satp()
+            || current.frame() != execution.frame()
+            || current.kernel_stack_top() != execution.kernel_stack_top()
+        {
             return Err(KernelStatus::StalePermit);
         }
+        let handle =
+            validate_formal_ordinary_invocation_close_request(receipt.root_index(), request)?;
+        let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
+        let caller_start = lifecycle.start_fact(current.process())?;
+        let table = lifecycle.process_handle_table(current.process())?;
+        let current_table_snapshot = table.snapshot_id();
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        let prepared = ipc.prepare_invocation_close(table, observation.waited_handle)?;
+        let prepared = ipc.prepare_invocation_close(table, handle)?;
         Ok(PreparedFormalOrdinaryInvocationClose {
-            observation,
+            current,
+            caller_start,
+            current_table_snapshot,
             prepared,
         })
     }
@@ -7172,83 +7208,20 @@ where
         table: &HandleTable<MAX_HANDLES_PER_PROCESS>,
         prepared: &PreparedFormalOrdinaryInvocationClose,
     ) -> Result<(), KernelStatus> {
-        let observation = &prepared.observation;
-        observation.validate_current_table(execution, table)?;
-        if *table.resolve(
-            observation.waited_handle,
-            HandleType::Invocation,
-            Rights::NONE,
-        )? != observation.waited_capability
-        {
-            return Err(KernelStatus::StalePermit);
-        }
-        let ledger = unsafe { &*core::ptr::addr_of!((*target).boot_generation) };
-        if ledger.active_runtime_generation()? != observation.generation {
-            return Err(KernelStatus::StalePermit);
-        }
+        prepared.validate_current_table(execution, table)?;
+        unsafe {
+            Self::validate_formal_current_terminal_root_trap_against(target, &prepared.current)
+        }?;
         let lifecycle = unsafe { &*core::ptr::addr_of!((*target).lifecycle) };
-        if lifecycle.start_fact(observation.current_process)? != observation.caller_start
-            || lifecycle.sealed_caller(observation.current_process)? != observation.context.origin
-        {
+        if lifecycle.start_fact(prepared.current.process())? != prepared.caller_start {
             return Err(KernelStatus::StalePermit);
         }
-        let provider_handle = observation.validate_provider_snapshot(lifecycle, ledger)?;
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
         let invocations = unsafe { &mut *core::ptr::addr_of_mut!((*target).invocations) };
         let replies = unsafe { &mut *core::ptr::addr_of_mut!((*target).replies) };
         let waits = unsafe { &mut *core::ptr::addr_of_mut!((*target).waits) };
-        let live_route = EndpointAuthority::new(endpoints, waits)
-            .route(observation.canonical_provider_endpoint)?;
-        validate_formal_provider_endpoint_route(
-            observation.provider_root_index,
-            provider_handle,
-            live_route,
-            observation.provider_identity.process,
-            observation.provider_identity,
-        )?;
-        let invocation_authority = InvocationAuthority::new(invocations, waits);
-        let live_reply = invocation_authority.reply_binding(observation.waited_invocation)?;
-        let live_context = invocation_authority.call_context(observation.waited_invocation)?;
-        let live_audit = invocation_authority.audit_binding(observation.waited_invocation)?;
-        let live_request = invocation_authority.request(observation.waited_invocation)?;
-        let live_expects_reply =
-            invocation_authority.expects_reply(observation.waited_invocation)?;
-        let live_bulk =
-            invocation_authority.bulk_terminal_disposition(observation.waited_invocation)?;
-        if live_route != observation.route
-            || live_reply != observation.reply
-            || live_context != observation.context
-            || live_audit != observation.audit
-            || live_request != observation.immutable_request
-            || live_expects_reply != observation.expects_reply
-            || live_bulk != observation.bulk_terminal_disposition
-        {
-            return Err(KernelStatus::StalePermit);
-        }
-        validate_formal_ordinary_invocation_wait_provenance(
-            observation.caller_root_index,
-            observation.provider_root_index,
-            observation.context.origin,
-            live_route,
-            observation.audit.provider_identity,
-            observation.canonical_provider_endpoint,
-            live_reply,
-            live_context,
-            live_audit,
-            live_request,
-            live_expects_reply,
-            live_bulk,
-        )?;
-        validate_formal_ordinary_invocation_wait_policy(
-            ledger,
-            live_route,
-            live_request,
-            live_bulk,
-        )?;
         let mut ipc = IpcAuthority::new(endpoints, invocations, replies, waits);
-        let revalidated = ipc.prepare_invocation_close(table, observation.waited_handle)?;
-        ipc.abort_invocation_close(revalidated);
-        Ok(())
+        ipc.revalidate_invocation_close(table, &prepared.prepared)
     }
 
     #[cfg(target_arch = "riscv64")]
@@ -7259,7 +7232,6 @@ where
         prepared: PreparedFormalOrdinaryInvocationClose,
     ) {
         prepared
-            .observation
             .validate_current_table(execution, table)
             .unwrap_or_else(|_| production_boot_fatal());
         let endpoints = unsafe { &mut *core::ptr::addr_of_mut!((*target).endpoints) };
@@ -13968,6 +13940,16 @@ mod tests {
             Err(KernelStatus::UnsupportedOperation)
         );
         for invalid in [
+            close_request(
+                RawHandle::new(1, 1, HandleType::Buffer).unwrap(),
+                shared::kernel_abi::META_OPERATION_CLOSE,
+                InvokeMode::Blocking,
+                0,
+                0,
+                RawHandle::INVALID,
+                AbsoluteDeadline::new(0, 0),
+                [0, 0],
+            ),
             close_request(
                 target,
                 shared::kernel_abi::META_OPERATION_CLOSE,

@@ -416,3 +416,23 @@ Invocation的operation deadline继续唯一约束Reply/terminal竞争；延迟Ca
 terminal，不能事后改成Cancelled。独立有限cleanup grant是候选方案，但具体grace的来源与边界
 仍需下一切片验证，当前不引入新profile参数、不延长调用时限，也不删TakeResult的授权检查。
 本节明确下一实施次序及尚未落实的边界；正常链路通过不代表终局清理债务已关闭。
+
+
+## 23. Unhealthy只增加本地Invocation Close的返回边
+
+§22的Close释放权以当前进程exact local slot/generation为准；provider失效本身会使本代Unhealthy，
+因此只移除Close内部的provider依赖仍不可达。采用在ordinary terminal-only入口额外接受canonical
+Invocation Close，使用现有terminal current-root proof返回其成功/结构化错误；不复用Active-only
+普通调用的返回门。Wait、Cancel、TakeResult、Audit Drain和新Invoke均不随之开放。
+
+Close proof保留当前execution、完整StartFact与当前table snapshot；ledger的terminal事实重验仍
+覆盖完整published topology、generation/role/issuer/start sequence及当前root未终止。底层同时重验
+精确capability、observer数量、terminal结果与result reservation快照；最后observer按已有release
+机制放弃未领取附件后消费结果，再关闭本地handle。prepare/drop不产生effect，Pending Close不取消
+Invocation，非最后observer不消费结果。此边只允许当前存活root释放自己的观察权，不等于PM整代
+teardown或barrier后继续运行；2.4仍需单独闭合。
+
+本节实现与完整正式门已通过。v10真实退出注入确认：RNG死亡后，先调度的其他ordinary root
+会被Unhealthy guard挡住；夹具显式终止RawStore/Audit后，PM的Unhealthy入口仍先停机。保留
+该实际失败边界，不通过调度/ledger篡改跳过PM以冒充Close成功。Unhealthy Close的运行期返回
+证据随2.4补齐；当前host/ELF和正常Close通过不代签整代收尾。

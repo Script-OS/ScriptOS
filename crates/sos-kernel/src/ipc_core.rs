@@ -11,15 +11,16 @@ use crate::capability::{
     abort_request_attachments, abort_request_attachments_same, abort_result_attachments,
     commit_publish_request_attachments, commit_publish_request_attachments_same,
     commit_publish_result_attachments, commit_release_request_attachments,
-    commit_request_attachment_delivery, commit_result_attachment_delivery, dispatch_cap_invoke,
-    preflight_borrowed_request_attachment, preflight_publish_request_attachments,
-    preflight_publish_request_attachments_same, preflight_publish_result_attachments,
-    preflight_release_request_attachments, preflight_result_attachment_delivery,
+    commit_release_result_attachments, commit_request_attachment_delivery,
+    commit_result_attachment_delivery, dispatch_cap_invoke, preflight_borrowed_request_attachment,
+    preflight_publish_request_attachments, preflight_publish_request_attachments_same,
+    preflight_publish_result_attachments, preflight_release_request_attachments,
+    preflight_release_result_attachments, preflight_result_attachment_delivery,
     prepare_request_attachments, prepare_request_attachments_same, prepare_result_attachments,
     preview_request_attachment_delivery, preview_result_attachment_delivery,
     read_invocation_descriptor, release_request_attachments, release_result_attachments,
     Capability, HandleTable, HandleTableSnapshotId, ObjectAccess, ObjectRef,
-    PreparedRequestAttachmentRelease, TransferRequest,
+    PreparedRequestAttachmentRelease, PreparedResultAttachmentRelease, TransferRequest,
 };
 use crate::endpoint::{
     EndpointArena, EndpointAuthority, EndpointPublication, EndpointRoute, PreparedEndpointEnqueue,
@@ -414,8 +415,8 @@ impl PreparedTakeResult {
 
 /// Exact Invocation-handle close proof. `observer_count` is local to the current HandleTable. The
 /// active-formal outer policy closes the world to Invocation attachment transfer/cross-table
-/// migration; under that policy, the last current-table observer is admitted only while Pending or
-/// after the terminal result has already been taken. This token never consumes a result.
+/// migration. The last observer also carries the effect-free cleanup proof for an available
+/// terminal result; dropping this token consumes neither the result nor its attachments.
 #[must_use = "a prepared Invocation close must be committed or explicitly aborted"]
 pub(crate) struct PreparedInvocationClose {
     invocation_handle: RawHandle,
@@ -425,6 +426,7 @@ pub(crate) struct PreparedInvocationClose {
     pending: bool,
     terminal_result: Option<InvocationResult>,
     result_available: bool,
+    abandoned_result_attachments: Option<PreparedResultAttachmentRelease>,
 }
 
 /// Send 入队成功只表示事件进入有界 FIFO，不表示 provider 已 Receive。
@@ -5145,9 +5147,9 @@ impl<
     }
 
     /// Prepare an Invocation-only close. Close is observation release, not capability use, so an
-    /// expired/revoked grant remains closeable. The narrow path never abandons a result: the last
-    /// current-table observer with any unclaimed terminal result is rejected without effect. The
-    /// active-formal outer policy must keep Invocation observations in this single table.
+    /// expired/revoked grant remains closeable. The active-formal outer policy must keep Invocation
+    /// observations in this single table, so its last observer can atomically abandon an unclaimed
+    /// terminal result and release the exact published result reservations.
     pub(crate) fn prepare_invocation_close<const HANDLES: usize>(
         &mut self,
         caller_table: &HandleTable<HANDLES>,
@@ -5166,9 +5168,20 @@ impl<
                 authority.result_is_available(capability.object)?,
             )
         };
-        if observer_count == 1 && result_available {
-            return Err(KernelStatus::OperationDenied);
-        }
+        let abandoned_result_attachments = if observer_count == 1 && result_available {
+            let attachments =
+                preflight_release_result_attachments(caller_table, capability.object)?;
+            if attachments.count()
+                != terminal_result
+                    .expect("available result must be terminal")
+                    .attachment_count as usize
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+            Some(attachments)
+        } else {
+            None
+        };
         Ok(PreparedInvocationClose {
             invocation_handle,
             capability,
@@ -5177,10 +5190,53 @@ impl<
             pending,
             terminal_result,
             result_available,
+            abandoned_result_attachments,
         })
     }
 
     pub(crate) fn abort_invocation_close(&mut self, _prepared: PreparedInvocationClose) {}
+
+    /// Revalidate the exact read-only Close proof before any scheduler or table mutation.
+    pub(crate) fn revalidate_invocation_close<const HANDLES: usize>(
+        &mut self,
+        caller_table: &HandleTable<HANDLES>,
+        prepared: &PreparedInvocationClose,
+    ) -> Result<(), KernelStatus> {
+        if caller_table.snapshot_id() != prepared.caller_table_snapshot
+            || *caller_table.resolve(
+                prepared.invocation_handle,
+                HandleType::Invocation,
+                Rights::NONE,
+            )? != prepared.capability
+            || caller_table.object_handle_count(prepared.capability.object)
+                != prepared.observer_count
+        {
+            return Err(KernelStatus::StalePermit);
+        }
+        let authority = InvocationAuthority::new(self.invocations, self.waits);
+        if authority.is_pending(prepared.capability.object)? != prepared.pending {
+            return Err(KernelStatus::StalePermit);
+        }
+        if prepared.pending {
+            if prepared.terminal_result.is_some()
+                || prepared.result_available
+                || prepared.abandoned_result_attachments.is_some()
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        } else {
+            let terminal_result = prepared.terminal_result.ok_or(KernelStatus::StalePermit)?;
+            if authority.result(prepared.capability.object)? != terminal_result
+                || authority.result_is_available(prepared.capability.object)?
+                    != prepared.result_available
+                || prepared.abandoned_result_attachments.is_some()
+                    != (prepared.observer_count == 1 && prepared.result_available)
+            {
+                return Err(KernelStatus::StalePermit);
+            }
+        }
+        Ok(())
+    }
 
     /// Mechanically remove the exact Invocation observation after a read-only full snapshot fence.
     pub(crate) fn commit_invocation_close<O: ObjectAccess, const HANDLES: usize>(
@@ -5189,42 +5245,21 @@ impl<
         external_objects: &mut O,
         prepared: PreparedInvocationClose,
     ) {
-        assert_eq!(caller_table.snapshot_id(), prepared.caller_table_snapshot);
-        assert_eq!(
-            *caller_table
-                .resolve(
-                    prepared.invocation_handle,
-                    HandleType::Invocation,
-                    Rights::NONE,
-                )
-                .expect("prepared Invocation close handle must remain exact"),
-            prepared.capability
-        );
-        assert_eq!(
-            caller_table.object_handle_count(prepared.capability.object),
-            prepared.observer_count
-        );
-        let authority = InvocationAuthority::new(self.invocations, self.waits);
-        assert_eq!(
-            authority.is_pending(prepared.capability.object),
-            Ok(prepared.pending)
-        );
-        if prepared.pending {
-            assert_eq!(prepared.terminal_result, None);
-            assert!(!prepared.result_available);
-        } else {
-            assert_eq!(
-                authority.result(prepared.capability.object),
-                Ok(prepared
-                    .terminal_result
-                    .expect("terminal close snapshot must carry its immutable result"))
-            );
-            assert_eq!(
-                authority.result_is_available(prepared.capability.object),
-                Ok(prepared.result_available)
-            );
+        self.revalidate_invocation_close(caller_table, &prepared)
+            .expect("prepared Invocation close must remain exact at commit");
+        if let Some(attachments) = prepared.abandoned_result_attachments {
+            let mut objects = IpcObjectRouter {
+                endpoints: self.endpoints,
+                invocations: self.invocations,
+                replies: self.replies,
+                waits: self.waits,
+                external: external_objects,
+            };
+            commit_release_result_attachments(caller_table, attachments, &mut objects);
+            InvocationAuthority::new(self.invocations, self.waits)
+                .commit_result_taken(prepared.capability.object)
+                .expect("last observer must abandon its exact available terminal result");
         }
-        assert!(prepared.observer_count != 1 || !prepared.result_available);
         let mut objects = IpcObjectRouter {
             endpoints: self.endpoints,
             invocations: self.invocations,
@@ -7689,10 +7724,29 @@ mod tests {
             )
             .unwrap();
         terminalize_for_core_seam(&mut ipc, &caller_table, started.invocation, 0);
-        assert!(matches!(
-            ipc.prepare_invocation_close(&caller_table, started.invocation),
-            Err(KernelStatus::OperationDenied)
-        ));
+        let close = ipc
+            .prepare_invocation_close(&caller_table, started.invocation)
+            .unwrap();
+        ipc.abort_invocation_close(close);
+
+        let close = ipc
+            .prepare_invocation_close(&caller_table, started.invocation)
+            .unwrap();
+        caller_table
+            .issue(
+                object(HandleType::Directory, 90),
+                grant(
+                    Rights::NONE,
+                    Deadline::new(100, 1),
+                    RevocationStamp::new(90, 1),
+                ),
+            )
+            .unwrap();
+        assert_eq!(
+            ipc.revalidate_invocation_close(&caller_table, &close),
+            Err(KernelStatus::StalePermit)
+        );
+        ipc.abort_invocation_close(close);
 
         let prepared = ipc
             .prepare_take_result(&caller_table, started.invocation, Deadline::new(4, 1))
@@ -8491,7 +8545,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_invocation_close_never_consumes_unclaimed_shared_results() {
+    fn prepared_invocation_close_abandons_only_the_last_observers_result() {
         let mut endpoints = Endpoints::new();
         let mut waits = Core::new();
         let mut invocations = Invocations::with_audit_capacity_for_test(64, &mut waits);
@@ -8542,10 +8596,10 @@ mod tests {
             .prepare_take_result(&caller_table, duplicate, Deadline::new(4, 1))
             .unwrap();
         ipc.abort_take_result(take);
-        assert!(matches!(
-            ipc.prepare_invocation_close(&caller_table, duplicate),
-            Err(KernelStatus::OperationDenied)
-        ));
+        let close = ipc
+            .prepare_invocation_close(&caller_table, duplicate)
+            .unwrap();
+        ipc.commit_invocation_close(&mut caller_table, &mut NoExternalObjects, close);
 
         let attached = ipc
             .invoke_start(
@@ -8560,10 +8614,12 @@ mod tests {
             .unwrap();
         let attached_object =
             terminalize_for_core_seam(&mut ipc, &caller_table, attached.invocation, 1);
+        let table_before = caller_table.snapshot_id();
         assert!(matches!(
             ipc.prepare_invocation_close(&caller_table, attached.invocation),
-            Err(KernelStatus::OperationDenied)
+            Err(KernelStatus::StalePermit)
         ));
+        assert_eq!(caller_table.snapshot_id(), table_before);
         assert_eq!(
             InvocationAuthority::new(&mut *ipc.invocations, &mut *ipc.waits)
                 .result_is_available(attached_object),
@@ -11007,6 +11063,11 @@ mod tests {
 
     #[test]
     fn successful_result_is_abandoned_when_caller_closed_its_last_observer() {
+        successful_result_abandonment_case(true);
+        successful_result_abandonment_case(false);
+    }
+
+    fn successful_result_abandonment_case(close_before_reply: bool) {
         let mut endpoints = Endpoints::new();
         let mut waits = Core::new();
         let mut invocations = Invocations::with_audit_capacity_for_test(64, &mut waits);
@@ -11069,8 +11130,10 @@ mod tests {
         else {
             panic!("inline request must be delivered")
         };
-        ipc.close_invocation_handle(&mut caller_table, &mut objects, started.invocation)
-            .unwrap();
+        if close_before_reply {
+            ipc.close_invocation_handle(&mut caller_table, &mut objects, started.invocation)
+                .unwrap();
+        }
         ipc.reply(
             &mut provider_table,
             &mut caller_table,
@@ -11086,6 +11149,15 @@ mod tests {
             },
         )
         .unwrap();
+        if !close_before_reply {
+            assert_eq!(caller_table.pending(), 1);
+            let releases_before_close = objects.releases;
+            let close = ipc
+                .prepare_invocation_close(&caller_table, started.invocation)
+                .unwrap();
+            ipc.commit_invocation_close(&mut caller_table, &mut objects, close);
+            assert_eq!(objects.releases, releases_before_close + 1);
+        }
         assert_eq!(caller_table.pending(), 0);
         assert_eq!(objects.releases, 1);
         assert_eq!(

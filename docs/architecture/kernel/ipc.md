@@ -349,11 +349,17 @@ copyout、table、grant 或 result 漂移必须保持 result 可再次领取；a
 它与“成功preview以后发生table/grant漂移”不同：后者必须在首个delivery effect前abort原token，由下一次
 TakeResult重新分类并生成对应信封。
 
-紧随成功 `TakeResult` 的 `Invocation.Close` 可以保持无 copyout 的短事务，但仍必须先绑定 exact raw
-slot/generation、Invocation object、table snapshot 与“无未领取 attachment-bearing result”事实。preflight
-后的 commit 只允许摘除 handle、释放不可失败的 object reference；若最后观察者仍持有未领取结果，当前
-zero-attachment formal 切片必须在 effect 前拒绝，而不是在泛化 meta Close 中顺带 abandon。完整的
-attachment-bearing abandon 继续由 result-custody/D90 边界实现。
+`Invocation.Close` 是无 copyout 的本地观察权释放事务。prepare 绑定 exact raw slot/generation、
+Invocation object、table snapshot、observer 数量及 terminal/result 状态；最后 observer 还须预检
+全部已发布 result reservations，数量必须与 immutable result 一致。重验通过后，commit 先释放
+未领取附件并一次性消费结果，再摘除 handle、释放 object reference。prepare/drop 无副作用，
+非最后 observer 不消费结果，Pending Close 不取消 Invocation。当前 formal 闭世界不允许 Invocation
+观察 handle 跨表迁移，因此当前表的 observer 数量就是这条释放路径的边界。
+
+Close 不使用 grant，不要求 provider 仍存活。ordinary SYSTEM root 在 Unhealthy 下仍可通过
+canonical Invocation Close 释放自己的 local slot；入口与回复使用现有 terminal current-root proof，
+重验完整 StartFact、published topology 和 hardware frame。此例外不开放 Wait、Cancel、TakeResult、
+Audit Drain 或新 Invoke，也不替代 D90 和 PM whole-generation teardown。
 
 “无人领取”是正式终态，不是泄漏例外。若 caller 在 Reply 之前已关闭所有
 InvocationHandle，成功 Reply 仍会提交 Move，然后立即释放无观察者的 result

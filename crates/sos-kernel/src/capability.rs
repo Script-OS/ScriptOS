@@ -134,6 +134,21 @@ pub(crate) struct PreparedRequestAttachmentRelease {
     expected_released: usize,
 }
 
+/// Effect-free snapshot of the published result reservations abandoned with the last
+/// Invocation observation. Result attachments cannot be Borrowed, so this token covers only the
+/// exact reserved slots owned by the Invocation operation.
+#[must_use = "prepared result attachment cleanup must commit in the Invocation close gate"]
+pub(crate) struct PreparedResultAttachmentRelease {
+    invocation: ObjectRef,
+    expected_released: usize,
+}
+
+impl PreparedResultAttachmentRelease {
+    pub(crate) const fn count(&self) -> usize {
+        self.expected_released
+    }
+}
+
 impl PreparedRequestAttachmentRelease {
     pub(crate) const fn invocation(&self) -> ObjectRef {
         self.invocation
@@ -3160,6 +3175,47 @@ pub(crate) fn release_result_attachments<O: ObjectAccess, const T: usize>(
     objects: &mut O,
 ) -> Result<usize, KernelStatus> {
     release_undelivered_invocation_attachments(target, invocation, objects)
+}
+
+pub(crate) fn preflight_release_result_attachments<const T: usize>(
+    target: &HandleTable<T>,
+    invocation: ObjectRef,
+) -> Result<PreparedResultAttachmentRelease, KernelStatus> {
+    validate_invocation_operation(invocation)?;
+    let mut expected_released = 0usize;
+    for state in &target.slots {
+        if let Slot::Reserved {
+            operation,
+            published,
+            ..
+        } = state
+        {
+            if *operation != invocation {
+                continue;
+            }
+            if !published {
+                return Err(KernelStatus::StalePermit);
+            }
+            expected_released = expected_released
+                .checked_add(1)
+                .ok_or(KernelStatus::ResourceExhausted)?;
+        }
+    }
+    Ok(PreparedResultAttachmentRelease {
+        invocation,
+        expected_released,
+    })
+}
+
+pub(crate) fn commit_release_result_attachments<O: ObjectAccess, const T: usize>(
+    target: &mut HandleTable<T>,
+    prepared: PreparedResultAttachmentRelease,
+    objects: &mut O,
+) -> usize {
+    let released = release_result_attachments(target, prepared.invocation, objects)
+        .expect("result attachment release preflight fixed the exact Invocation reservations");
+    assert_eq!(released, prepared.expected_released);
+    released
 }
 
 fn validate_invocation_operation(operation: ObjectRef) -> Result<(), KernelStatus> {
