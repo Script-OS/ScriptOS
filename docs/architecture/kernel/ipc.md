@@ -439,6 +439,11 @@ Reply、Cancel、per-provider deadline expiration 与 provider death 都在赢�
 Endpoint/Invocation/Reply 路由回现有 arenas，其余 Buffer/File/device kind 交给外部
 production composite authority，避免 IPC 模块反向拥有所有对象。
 
+Cancel通过grant检查后，仍须由Invocation authority按同一operation deadline仲裁：
+`now >= deadline`生成Deadline终局，只有deadline之前才生成Cancelled。grant在截止tick当刻
+仍允许使用，不代表操作尚未到期。Cancel入口复用同一prepared terminal、request cleanup和
+joint wake事务；prepare/drop不改变Pending，已提交的Reply/Deadline/Cancel终局不再改写。
+
 这证明 host-testable composite path 已经能够传 request attachment，并以 result
 Move/Delegate/DelegateExact + one-shot TakeResult 完成反向所有权交付；它还不是 VU production
 IPC。Process-local table、Live SealedCaller、formal trap 和 D90 lifecycle 已经存在；

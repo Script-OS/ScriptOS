@@ -101,11 +101,11 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 已采用独立Audit root、C3七根/C4十一根、有界易失启动spool及C5前durable门。
 取舍集中在[临时决策记录](decision-review-2026-09-08.md)。当前代码已切为 Native6 /
 InitialHandlePlan4 / canonical七根；typed AuditStream Drain/Wait、真实328页spool、StartCommit
-联合启用和未发布回滚已接入。完整host/cross/ELF/debt/signed raw门通过：kernel887项，37个
+联合启用和未发布回滚已接入。完整host/cross/ELF/debt/signed raw门通过：kernel888项，37个
 runtime ROOT全部满足24,576-byte门，完整入口59,712/65,536 bytes；新增实际签名镜像的kernel
 root语义检查通过。真实物化为829 semantic + 49 import = 878/1024页，未扩大resident pool。
 
-当前冻结工件为`target/c3-test-generation-20260907/audit-seven-v10/`；v9的milestones/source-proof2仍保留两批和CryptoReady证据。
+当前冻结工件为`target/c3-test-generation-20260907/audit-seven-v11/`及source-proof；v9/v10历史成功和负向记录全部保留。
 v3已验证PM/MM/Audit/block/rng Ready、七根StartCommit、6次656-byte Drain成功与空源Wait。
 Entropy的MM请求期限、source grant寿命和误用provider-only Describe已修正，ReadyContract为v3；
 共同启动期限采用有限30秒、machine epoch4。v7已真实提交Entropy Ready、创建第一笔FillBatch，
@@ -114,7 +114,9 @@ Reply的epoch/sequence为1/1、1/2，Entropy两次TakeResult/Close成功并进�
 镜像低干扰运行还观察RawStore Ready和301条Audit记录。完整逐trap运行仍暴露短Invocation grant
 使延迟终局读取失败。v10已补齐最后observer的结果放弃、附件释放及local Close proof，
 普通成功TakeResult/Close与RawStore Ready回归通过；provider退出注入后，PM在Unhealthy入口
-先停机，尚未验证Entropy的Unhealthy Close返回。整代收尾与终局读取授权仍未闭合。
+先停机，尚未验证Entropy的Unhealthy Close返回。v11修正精确deadline当刻Cancel的到期仲裁，
+两批Reply/TakeResult/Close、CryptoReady与301条Drain/RawStore Ready回归通过。整代收尾与
+终局读取授权仍未闭合。
 下一步独立闭合终局授权寿命、copy失败/source留存、精确容量耗尽
 first-failure与D90/PM teardown。2.2/2.7/2.8仍不勾选；历史六根证据不代签七根目标。
 
@@ -6988,3 +6990,32 @@ Take302/Close303均成功，RawStore Ready在8168提交。8184是supervisor idle
 PM Unhealthy入口属于2.4独立闭环，不能继续通过observer跳过它取得虚假成功。当前仅证明Close
 机制、正式栈门与正常Close回归；Unhealthy Close返回和D90完整资源释放证据仍待2.4接通后补齐。
 2.2/2.3/2.4/2.7/2.8均不勾选。
+
+
+### 2026-09-08 Cancel精确deadline仲裁checkpoint
+
+Invocation authority的Cancel prepare复用既有deadline_result；now等于operation deadline时，
+grant虽仍有效，终局已按Deadline处理，不能提交Cancelled。IPC split revalidate接受同一私有
+prepare产生的Cancel/Deadline cause，bulk层原本已按token cause选取清理，无新增路径或token。
+
+13项定向Cancel测试与完整正式门通过：kernel888，37 runtime ROOT仍≤24,576 bytes，Cancel
+21,968、Close18,096、ordinary cap24,032；SoS59,712/HS122,896。authority新测试覆盖精确/晚于
+deadline及epoch mismatch、prepare/drop零effect和终局不可变；真实IPC fixture同时覆盖正常Cancel
+和精确deadline，包括snapshot漂移拒绝、split preterminal/terminal与队列引用释放。第一次新增
+fixture超过原4对象容量已拆成独立单对象case，未扩大生产容量或测试policy。
+
+冻结`audit-seven-v11/sha256.txt`：
+
+- kernel `b6e80f921507249b25d4047569c725bb60edd1324ec70fb84648a5fc25f55206`；
+- profile `92640565eea80c0b0bfe576079bc6f5b447247dc2c7132afc62025748300671e`；
+- raw `1570a01bffcf079e08e27e764c6fac82ee64c840e4d700000d84f28f306102ca`；
+- provisioned `cc5fde5729cade5ae115828c5663f6e834a1b2300d121d5af756d40245b21a3c`。
+
+`audit-seven-v11-source-proof/trace.live`和`observations.json`实测六次RNG窗口Describe成功、两批
+Reply(epoch/sequence1/1、1/2)、Entropy两次48-byte TakeResult与Close成功；CryptoReady在Drain7，
+RawStore Ready在Drain301。全部目标到达后停止observer，未读熵或密钥内容。resident诊断仍为
+829+49=878/1024页，boot prefix与签名输入一致。此为正常路径回归，不声称实际Cancel trap恰好
+命中deadline；精确tick仲裁由authority/真实IPC测试验证。
+
+2.2/2.3/2.4/2.7/2.8保持未完成。v10注入暴露的PM Unhealthy入口、Invocation观察授权寿命、
+copyout/source保留与容量first-failure仍是独立后续切片；不以本次正常启动通过代签故障闭包。

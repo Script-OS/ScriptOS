@@ -436,3 +436,21 @@ teardown或barrier后继续运行；2.4仍需单独闭合。
 会被Unhealthy guard挡住；夹具显式终止RawStore/Audit后，PM的Unhealthy入口仍先停机。保留
 该实际失败边界，不通过调度/ledger篡改跳过PM以冒充Close成功。Unhealthy Close的运行期返回
 证据随2.4补齐；当前host/ELF和正常Close通过不代签整代收尾。
+
+
+## 24. Cancel在operation deadline当刻按到期处理
+
+GrantCeiling::permits允许requested time等于grant deadline；Invocation的deadline_result则在
+now >= operation deadline时到期。因此现有IPC入口在精确deadline当刻就能进入prepare_cancel，
+错误产生Cancelled；这不是只有扩展终局读取寿命后才会出现的假设问题。
+
+采用在Invocation authority的prepare_cancel复用既有deadline_result：到期或epoch失配生成已有
+Deadline terminal/cause，否则生成Cancelled/Cancel。IPC的split Cancel重验接受这两种由同一私有
+prepare产生的cause，继续使用原request custody、joint wait preflight与不可失败terminal提交。
+不新增expiry路径或token，不延长grant，不改写已经提交的terminal；晚于grant的请求仍在授权
+检查处拒绝。此切片先关闭已可达的边界错误，终局读取授权寿命另行审查。
+
+
+§24已完成：13项定向测试、kernel888与完整正式门通过；v11正常两批source/CryptoReady和
+RawStore Ready/301条Drain回归通过。精确tick仲裁由host authority/真实IPC测试证明，未冒充
+实际Cancel trap命中deadline的运行证据。

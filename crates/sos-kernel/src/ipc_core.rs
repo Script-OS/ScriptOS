@@ -4766,7 +4766,13 @@ impl<
             .grant
             .permits(INVOCATION_CANCEL, prepared.now, 1, revocation)
             .map_err(map_grant_use_error)?;
-        if prepared.terminal.cause() != crate::invocation::InvocationTerminalCause::Cancel {
+        // An authorized Cancel at the operation deadline must publish the same Deadline
+        // terminal as Reply/expiry. Both causes use this exact request-cleanup transaction.
+        if !matches!(
+            prepared.terminal.cause(),
+            crate::invocation::InvocationTerminalCause::Cancel
+                | crate::invocation::InvocationTerminalCause::Deadline
+        ) {
             return Err(KernelStatus::StalePermit);
         }
         InvocationAuthority::new(self.invocations, self.waits)
@@ -9631,6 +9637,11 @@ mod tests {
 
     #[test]
     fn receive_discards_cancelled_queue_entry_and_releases_its_reference() {
+        cancelled_queue_cleanup_case(2, KernelStatus::Cancelled);
+        cancelled_queue_cleanup_case(100, KernelStatus::DeadlineExceeded);
+    }
+
+    fn cancelled_queue_cleanup_case(cancel_ticks: u64, expected: KernelStatus) {
         let mut endpoints = Endpoints::new();
         let mut waits = Core::new();
         let mut invocations = Invocations::with_audit_capacity_for_test(64, &mut waits);
@@ -9667,7 +9678,7 @@ mod tests {
                 &caller_table,
                 &provider_table,
                 started.invocation,
-                Deadline::new(2, 1),
+                Deadline::new(cancel_ticks, 1),
                 aborted.as_mut_ptr(),
             )
             .unwrap();
@@ -9696,7 +9707,7 @@ mod tests {
                 &caller_table,
                 &provider_table,
                 started.invocation,
-                Deadline::new(2, 1),
+                Deadline::new(cancel_ticks, 1),
             )
             .unwrap();
         ipc.revalidate_cancel_attempt(&caller_table, &provider_table, &cancel)
@@ -9719,7 +9730,7 @@ mod tests {
                 &mut objects,
                 provider_endpoint,
                 provider,
-                Deadline::new(3, 1),
+                Deadline::new(cancel_ticks + 1, 1),
                 RevocationStamp::new(40, 3),
             ),
             Ok(ReceiveResult::WouldBlock { .. })
@@ -9728,7 +9739,7 @@ mod tests {
             ipc.invocation_result(&caller_table, started.invocation)
                 .unwrap()
                 .transport,
-            KernelStatus::Cancelled
+            expected
         );
         caller_table.close(started.invocation, &mut ipc).unwrap();
     }

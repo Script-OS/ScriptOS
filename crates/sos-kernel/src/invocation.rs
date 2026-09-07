@@ -2369,7 +2369,7 @@ impl<
     }
 
     /// 权限检查在 HandleTable dispatcher 完成；这里提交 exact Invocation generation
-    /// 的唯一 Cancelled terminal transition。
+    /// 的唯一 terminal transition；已到期时按 Deadline 仲裁。
     pub(crate) fn cancel(
         &mut self,
         object: ObjectRef,
@@ -2384,12 +2384,15 @@ impl<
         object: ObjectRef,
         now: Deadline,
     ) -> Result<PreparedInvocationTerminal, KernelStatus> {
-        self.prepare_terminal(
-            object,
-            InvocationResult::transport(KernelStatus::Cancelled),
-            now,
-            InvocationTerminalCause::Cancel,
-        )
+        let deadline_result = deadline_result(self.locate(object)?.deadline, now);
+        let result =
+            deadline_result.unwrap_or_else(|| InvocationResult::transport(KernelStatus::Cancelled));
+        let cause = if deadline_result.is_some() {
+            InvocationTerminalCause::Deadline
+        } else {
+            InvocationTerminalCause::Cancel
+        };
+        self.prepare_terminal(object, result, now, cause)
     }
 
     /// Send 被 exact provider Receive 领取后，入队对象在同一 gate 内进入 Success
@@ -4742,6 +4745,43 @@ mod tests {
         authority.release(cancelled);
         authority.release(expired);
         authority.release(dead);
+    }
+
+    #[test]
+    fn cancel_at_or_after_operation_deadline_uses_deadline_terminal() {
+        for (now, expected) in [
+            (Deadline::new(30, 5), KernelStatus::DeadlineExceeded),
+            (Deadline::new(31, 5), KernelStatus::DeadlineExceeded),
+            (Deadline::new(20, 6), KernelStatus::ClockEpochMismatch),
+        ] {
+            let mut waits = Core::new();
+            let mut arena = Arena::with_audit_capacity_for_test(64, &mut waits);
+            let caller = object(HandleType::Process, 1);
+            let provider = object(HandleType::Process, 2);
+            let endpoint = object(HandleType::Endpoint, 3);
+            let mut authority = InvocationAuthority::new(&mut arena, &mut waits);
+            let invocation = authority
+                .create(
+                    binding(caller, provider, endpoint, 1, Deadline::new(30, 5)),
+                    Deadline::new(1, 5),
+                )
+                .unwrap();
+            authority
+                .publish_dispatched(invocation, Deadline::new(1, 5))
+                .unwrap();
+
+            let prepared = authority.prepare_cancel(invocation, now).unwrap();
+            drop(prepared);
+            assert_eq!(authority.is_pending(invocation), Ok(true));
+            let prepared = authority.prepare_cancel(invocation, now).unwrap();
+            authority.commit_terminal(prepared);
+            assert_eq!(authority.result(invocation).unwrap().transport, expected);
+            assert_eq!(
+                authority.cancel(invocation, now),
+                Err(KernelStatus::AlreadyCompleted)
+            );
+            authority.release(invocation);
+        }
     }
 
     #[test]
