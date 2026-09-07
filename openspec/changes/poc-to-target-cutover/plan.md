@@ -98,7 +98,8 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 ### 2.1 当前执行快照（2026-09-07 核对，代码基线 36a8a03）
 
 本节给出开工依据；§2.3 的带日期记录只证明当时的 checkpoint。后来的审计若撤销旧证据，
-必须更新本节，不能要求接手者从日志末尾猜当前结论。本次是文档对账，没有重跑完整 ELF/QEMU 门。
+必须更新本节，不能要求接手者从日志末尾猜当前结论。文档对账后已在合入 main 的基线上
+运行一轮正式 host/cross/ELF 验证；栈门仍失败，尚未进入 signed raw/QEMU。
 
 | 范围 | 当前事实 | 尚缺的完成证据 |
 |---|---|---|
@@ -109,6 +110,23 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 | 独立 P0：Device StartCommit | 存在 HS lease 已 Live 后才创建本地 WaitSource 的失败窗口 | 按下方 Split P0 关闭首个 HS effect 后的可失败 publication；不与栈优化混改 |
 | B3d | stage-only harness 已存在；没有可签字的外部 key-backed signed raw/QEMU 证据 | 栈与相应启动安全门先通过，再取得合法外部 signing key，构建、回读认证 raw image，运行 exact-six happy path；key 不是唯一阻塞 |
 | B3e 与 PM teardown | ordinary terminal 有 host 语义 checkpoint；PM 已有的 loss coordinator 只覆盖早期窗口 | B3e 的 dispatcher/scratch/跨栈不可失败尾段与 artifact 门；随后闭合已启动 MM/ordinary roots 时的 PM whole-generation teardown，再证明故障恢复 |
+
+**1.1 当前实现证据（2026-09-07，`dbd808e` 后的直接分支分类切片）**：
+`formal-call-graph.awk` 已改为从实际指令地址判断 local branch 与 exact callee，
+不再按 `<symbol>` 注释放行；跨函数条件分支也进入调用图。PC-relative callee 只接受相邻、
+寄存器一致的 AUIPC/JALR，且拒绝其他分支直接进入 JALR 绕过 AUIPC。跳入非入口、未知间接转移
+和未证明递归继续拒绝。新增 extractor 正反 fixture 与五组既有 walker fixture 通过。
+`PATH=/Users/lordcasser/.cargo/bin:$PATH bash crates/boot/verify-formal-abi.sh` 第一次运行：
+host tests（含 kernel 832 项）、固定 nightly-2026-07-20 的 RV64 构建、真实 Entropy ELF producer
+通过；在签名/QEMU 前以 exit 1 停于三项 blocked probe 与 runtime UNKNOWN。最终 extractor
+补入 AUIPC 中段入口反例后重跑 fixtures，并重新提取同一 ELF 的图；未重跑无关 host tests。
+工件为 `target/scriptos-rv64/release/sos-kernel-formal-c3`，SHA-256 为
+`0183257bdafb10a78765085caba887c7591408cd1f6fea422bfc065d29fd07fb`；本机本轮日志、反汇编、
+分类结果与 stack-size 记录保存在 `/tmp/scriptos-c3-callgraph-review/`。债务不增加门通过。
+
+1.1 尚未完成：真实 LLVM jump-table 间接转移仍为 UNKNOWN，未得到完整 numeric hottest path。
+下一步待用户选择：正式 kernel 固定 `-C jump-tables=no` 并更新构建契约，或保留跳表并实现
+完整的边界与目标证明。此选择尚未改变代码生成；不能按跳表符号名白名单消除 UNKNOWN。
 
 下一步先执行 tasks.md 的调用图证明切片。bootstrap 大 frame、两个 StartCommit 超限链、
 Device local tail、ordinary D90 和 PM 整代 teardown 分别 review；不得把它们合成一个扩大范围的修复。

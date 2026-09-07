@@ -1,15 +1,36 @@
 0000000000000010 <fixture_root>:
       10:      jalr ra, 0(t0)
       14:      jalr zero, 0(ra)
-      18:      jalr ra, 24(ra) <fixture_callback>
-      1c:      jal zero, 8(zero) <fixture_root+0xc>
+      18:      jal ra, 0x80 <deliberately_wrong_annotation>
+      1c:      jal zero, 0x20 <fixture_root+0xc>
       20:      c.jr a1
       22:      c.jr ra
       24:      c.jalr a2
-      26:      jal ra, 16
-      2a:      c.j 4
-      2c:      c.j 4 <fixture_root+0x20>
-      2e:      jal zero, -30(zero) <fixture_root>
-0000000000000030 <fixture_callback>:
-      30:      jalr ra, -32(ra) <fixture_callback>
-      34:      jalr zero, 0(ra)
+      26:      jal ra, 0x99
+      2a:      c.j 0x2c
+000000000000002c <.Llocal>:
+      2c:      c.j 0x10 <.Lmisleading>
+      2e:      jal zero, 0x80
+      32:      beq a0, zero, 0x80
+      36:      jal ra, 0x2c <fixture_root+0x1c>
+      3a:      auipc ra, 0
+      3e:      jalr ra, 70(ra) <.Lmisleading>
+      42:      auipc t0, 0
+      46:      jalr ra, 62(ra) <fixture_callback>
+      4a:      auipc ra, 0
+      4e:      addi ra, zero, 0
+      52:      jalr ra, 54(ra) <fixture_callback>
+      56:      c.j 0x81 <fixture_callback+0x1>
+      58:      auipc t0, 0
+      5c:      jalr zero, -60(t0)
+      60:      jal ra, 0x10
+      64:      c.bnez a0, 0x2c
+      66:      c.jr a0 <fixture_callback>
+      68:      jal zero, 0x84 <fixture_callback+0x4>
+      6c:      c.j 0x76
+      70:      c.j 0x72
+      72:      auipc ra, 0
+      76:      jalr ra, 14(ra) <fixture_callback>
+0000000000000080 <fixture_callback>:
+      80:      jal ra, 0x80
+      84:      jalr zero, 0(ra)

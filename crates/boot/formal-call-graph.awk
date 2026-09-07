@@ -1,52 +1,95 @@
-# Extract conservative call-graph records from LLVM's RV64 no-alias disassembly.
-# Direct symbol+offset jumps stay inside the current frame. Any symbol-free direct
-# jump, or indirect jump other than the canonical return, is unresolved until an
-# artifact-specific proof classifies it as a local jump or binds an exact callee.
+# Extract conservative edges from LLVM RV64 no-alias disassembly. Resolve PCs
+# against actual instruction/label addresses, never against decorative <symbol>
+# comments. Only exact local non-linking branches stay inside the current frame.
+# AUIPC + JALR is accepted only as an adjacent, register-matched PC-relative pair.
+# Other indirect transfers remain UNKNOWN (including compiler jump tables).
+BEGIN { count = 0 }
+function hex(text,    i, digit, value) {
+    sub(/^0x/, "", text)
+    value = 0
+    for (i = 1; i <= length(text); i++) {
+        digit = index("0123456789abcdef", tolower(substr(text, i, 1))) - 1
+        if (digit < 0) return -1
+        value = value * 16 + digit
+    }
+    return value
+}
 /^[0-9a-fA-F]+ </ {
     s = index($0, "<")
     e = index($0, ">")
     if (s && e > s) {
         name = substr($0, s + 1, e - s - 1)
-        if (name !~ /^\.L/) current = name
+        if (name !~ /^\.L/) {
+            current = name
+            label[hex($1)] = name
+        }
     }
     next
 }
-current != "" && /[[:space:]](jalr?|c\.j|c\.jr|c\.jalr)[[:space:]]/ {
-    line = $0
+current != "" && /^[[:space:]]*[0-9a-fA-F]+:/ {
     site = $1
     sub(/:$/, "", site)
-    has_symbol = 0
-    while ((s = index(line, "<")) > 0) {
-        rest = substr(line, s + 1)
-        e = index(rest, ">")
-        if (e == 0) break
-        sym = substr(rest, 1, e - 1)
-        has_symbol = 1
-        local_offset = (index(sym, current "+0x") == 1)
-        local_same_nolink = (sym == current && \
-            ($0 ~ /[[:space:]]jal[[:space:]]+zero,/ \
-             || $0 ~ /[[:space:]]jalr[[:space:]]+zero,/ \
-             || $0 ~ /[[:space:]]c\.j[[:space:]]/))
-        if (sym != "" && sym !~ /^\.L/ && !local_offset && !local_same_nolink) {
-            printf "CALL\t%s\t%s\n", current, sym
+    pc = hex(site)
+    owner[pc] = current
+    op = $2
+    args = $0
+    sub(/^[^:]+:[[:space:]]*[^[:space:]]+[[:space:]]*/, "", args)
+    sub(/[[:space:]]*<.*$/, "", args)
+    gsub(/[[:space:]]/, "", args)
+    n = split(args, operand, /,/)
+    transfer = 0
+    pair = 0
+    linked = 0
+    target = -1
+    if (op == "jal" || op == "c.j" || op ~ /^(beq|bne|blt|bge|bltu|bgeu|c.beqz|c.bnez)$/) {
+        transfer = 1
+        linked = (op == "jal" && operand[1] != "zero")
+        # LLVM prints a resolved absolute PC, even with --no-print-imm-hex.
+        if (operand[n] ~ /^0x[0-9a-fA-F]+$/) target = hex(operand[n])
+    } else if (op == "jalr" || op == "c.jr" || op == "c.jalr") {
+        if (!((op == "jalr" && args == "zero,0(ra)") || (op == "c.jr" && args == "ra"))) {
+            transfer = 1
+            linked = (op == "c.jalr" || (op == "jalr" && operand[1] != "zero"))
+            if (op == "jalr" && previous_owner == current && previous_op == "auipc" \
+                && previous_pc + 4 == pc && operand[2] ~ /^-?[0-9]+\([a-z0-9]+\)$/) {
+                split(operand[2], indirect, /[()]/)
+                if (indirect[2] == previous_reg) {
+                    target = previous_pc + previous_imm * 4096 + indirect[1]
+                    target -= target % 2
+                    pair = 1
+                }
+            }
         }
-        line = substr(rest, e + 1)
     }
-    if ($0 ~ /[[:space:]]jalr[[:space:]]/ && has_symbol == 0 \
-        && $0 !~ /jalr[[:space:]]+zero,[[:space:]]*0\(ra\)/) {
-        printf "UNKNOWN\t%s\t%s\n", current, site
+    if (transfer) {
+        caller[count] = current
+        callsite[count] = site
+        destination[count] = target
+        link[count] = linked
+        paired[count] = pair
+        if (target >= 0) incoming[target] = 1
+        count++
     }
-    if ($0 ~ /[[:space:]]jal[[:space:]]/ && has_symbol == 0) {
-        printf "UNKNOWN\t%s\t%s\n", current, site
-    }
-    if ($0 ~ /[[:space:]]c\.j[[:space:]]/ && has_symbol == 0) {
-        printf "UNKNOWN\t%s\t%s\n", current, site
-    }
-    if ($0 ~ /[[:space:]]c\.jalr[[:space:]]/ && has_symbol == 0) {
-        printf "UNKNOWN\t%s\t%s\n", current, site
-    }
-    if ($0 ~ /[[:space:]]c\.jr[[:space:]]/ && has_symbol == 0 \
-        && $0 !~ /c\.jr[[:space:]]+ra([[:space:]]|$)/) {
-        printf "UNKNOWN\t%s\t%s\n", current, site
+    previous_owner = current
+    previous_pc = pc
+    previous_op = op
+    previous_reg = operand[1]
+    previous_imm = operand[2] + 0
+    if (op == "auipc" && previous_imm >= 524288) previous_imm -= 1048576
+}
+END {
+    for (i = 0; i < count; i++) {
+        target = destination[i]
+        current = caller[i]
+        # A branch into JALR could bypass AUIPC and supply another base.
+        if (paired[i] && hex(callsite[i]) in incoming) target = -1
+        if (target >= 0 && target in owner) {
+            if (!link[i] && owner[target] == current) continue
+            if (target in label) {
+                printf "CALL\t%s\t%s\n", current, label[target]
+                continue
+            }
+        }
+        printf "UNKNOWN\t%s\t%s\n", current, callsite[i]
     }
 }

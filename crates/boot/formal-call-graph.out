@@ -3,5 +3,15 @@ CALL	fixture_root	fixture_callback
 UNKNOWN	fixture_root	20
 UNKNOWN	fixture_root	24
 UNKNOWN	fixture_root	26
-UNKNOWN	fixture_root	2a
+CALL	fixture_root	fixture_callback
+CALL	fixture_root	fixture_callback
+UNKNOWN	fixture_root	36
+CALL	fixture_root	fixture_callback
+UNKNOWN	fixture_root	46
+UNKNOWN	fixture_root	52
+UNKNOWN	fixture_root	56
+CALL	fixture_root	fixture_root
+UNKNOWN	fixture_root	66
+UNKNOWN	fixture_root	68
+UNKNOWN	fixture_root	76
 CALL	fixture_callback	fixture_callback
