@@ -380,6 +380,27 @@ PM `start_pm` 入参（`+0x120d2`）取得 224,689,680 ticks/epoch 1，差值为
 下一参数切片仍保持一次 seal snapshot 和签名 deadline 语义，并验证最后一个 root 的实际 admission。
 
 
+**C3 launch 窗口修正（2026-09-07）**：机器策略 epoch 从 2 增至 3，六根共用的
+`launch_timeout_ticks` 从 1,000,000 改为 100,000,000（10MHz 下 10 秒）。这是从同一次 seal snapshot
+到所有 root admission 的有限启动窗口，独立于 MM 单次调用预算；没有刷新 deadline 或改 launch authority。
+canonical profile 由现有六根 ELF producer 重新生成，diff 只有六个 timeout 字段。
+完整 formal host/cross/ELF/debt/signed raw **exit 0**，kernel **842/842**，`_start` 仍为 **59,664 bytes**。
+证据 `target/c3-test-generation-20260907/launch-window/`：
+- SoS ELF SHA-256 `7b72da1e64f31b53c9f2afc4b7cf33e8bf3a2e2216620d3995a99f9e3d9e918d`；
+- boot ELF SHA-256 `1e2aa847d09a81c0de49e1b973b8616391f85bd7ba918211712098a245eef9f5`；
+- signed raw SHA-256 `62340b19d700ca21687f825d497d2651eac1005d0a801e8d6f2076bb55464838`。
+真实 QEMU 的 PM `start_pm` 已成功返回；first-VU wrapper 入口的 ledger 为 `Active`（10）、
+`started_mask=1/ready_mask=0`。随后 `ProductionRuntimeAuthority::enter_formal_first_vu` 返回
+`StalePermit`（17），尚未调用 lifecycle 的 first-VU 函数，停在 kernel `+0x43e9a`。
+证据目录 `launch-window-pm-result/`、`launch-window-vu-gate/`、`launch-window-vu-admission/`。
+后续条件断点将拒绝收敛到 `+0x4319c`：live `initial_handle_table_snapshot` 与 materialization receipt
+的 32 字节 table snapshot 比较不等（memcmp 返回 `0x6d`）；此前 root identity/context/lifecycle 检查通过。
+`HandleTable::snapshot_id()` 将 BootStaged 与 Occupied 分开哈希，下一切片须对齐 StartCommit publication
+前后 snapshot 的既定语义，不能删除身份检查或直接重签任意 live table。证据见 `launch-window-stale-permit/`。
+本次证明已越过 PM launch 过期停点；10 秒窗口对最后一根 admission 的充分性仍待后续六根运行验证。
+2.2 保持未完成，不能把 PM StartCommit 成功写成 PM VU、MM Ready 或 CryptoReady 成功。
+
+
 
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 

@@ -95,11 +95,13 @@ mod exact_six_profile {
     include!("qemu-virt-m1-c3-exact-six-profile.rs");
 }
 
-pub const MACHINE_POLICY_EPOCH: u64 = 2;
+pub const MACHINE_POLICY_EPOCH: u64 = 3;
 pub const LOGICAL_BLOCK_BYTES: u32 = 512;
 pub const CANDIDATE_ATTEMPT_CEILING: u32 = 3;
-/// One machine-selected launch timeout shared by every C3 SYSTEM root.
-pub const SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS: u64 = 1_000_000;
+/// A finite ten-second window from the common launch seal through all six root admissions.
+/// This covers Frozen and the PM/MM startup handshake; individual StartCommit calls never
+/// refresh it. It is independent of MM's per-invocation execution budget.
+pub const SYSTEM_ROOT_LAUNCH_TIMEOUT_TICKS: u64 = 10 * BOOT_MONOTONIC_TICKS_PER_SECOND;
 /// Per-root virtual-layout policy shared by every current C3 SYSTEM root.
 pub const C3_LAYOUT_WINDOW_START: u64 = 0x0000_8000_0000;
 pub const C3_LAYOUT_WINDOW_END: u64 = 0x0000_C000_0000;

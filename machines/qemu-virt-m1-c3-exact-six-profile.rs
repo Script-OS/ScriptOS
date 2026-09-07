@@ -565,7 +565,7 @@ static C3_ROOTS: [shared::boot_policy::MachineBootRootProfile<'static>; 6] = [
         ready_contract_digest: [0x05, 0xe1, 0xda, 0xdc, 0x76, 0xe9, 0x5a, 0xc3, 0xad, 0x77, 0x7c, 0x3b, 0xaf, 0xda, 0x44, 0xe5, 0x72, 0x36, 0x78, 0x43, 0xb1, 0xa0, 0xe5, 0x13, 0x0f, 0x20, 0x7b, 0x53, 0x43, 0x1c, 0x2b, 0x54],
         entry_contract: match shared::startup_abi::EntryContractId::new([0x53, 0x4f, 0x53, 0x2e, 0x50, 0x4d, 0x2e, 0x42, 0x4f, 0x4f, 0x54, 0x2e, 0x76, 0x31, 0x21, 0x21]) { Some(value) => value, None => panic!("generated nonzero entry contract"), },
         execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer, kernel_abi_revision: 5, trap_abi_class: shared::kernel_abi::TrapAbiClass::ScriptOsNative, startup_abi_revision: 1, loader_policy_revision: 1,
-        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 2, initial_handle_count: 7, launch_timeout_ticks: 1000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
+        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 2, initial_handle_count: 7, launch_timeout_ticks: 100000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
         initial_handles: &C3_ROOT_0_HANDLES, driver_dma_windows: &C3_ROOT_0_DMA, bulk_buffer_windows: &C3_ROOT_0_BULK,
     },
     shared::boot_policy::MachineBootRootProfile {
@@ -579,7 +579,7 @@ static C3_ROOTS: [shared::boot_policy::MachineBootRootProfile<'static>; 6] = [
         ready_contract_digest: [0xa4, 0xfe, 0x90, 0xb9, 0x91, 0xcf, 0xad, 0x18, 0xb1, 0x00, 0xbf, 0x19, 0x7c, 0x8e, 0x44, 0xbe, 0x21, 0x33, 0x93, 0xac, 0x01, 0x9a, 0x12, 0x0e, 0x9d, 0x2f, 0x26, 0x56, 0x1c, 0x20, 0xd1, 0xd0],
         entry_contract: match shared::startup_abi::EntryContractId::new([0x53, 0x4f, 0x53, 0x2e, 0x4d, 0x4d, 0x2e, 0x42, 0x4f, 0x4f, 0x54, 0x2e, 0x76, 0x34, 0x21, 0x21]) { Some(value) => value, None => panic!("generated nonzero entry contract"), },
         execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer, kernel_abi_revision: 5, trap_abi_class: shared::kernel_abi::TrapAbiClass::ScriptOsNative, startup_abi_revision: 1, loader_policy_revision: 1,
-        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 4, initial_handle_count: 5, launch_timeout_ticks: 1000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
+        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 4, initial_handle_count: 5, launch_timeout_ticks: 100000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
         initial_handles: &C3_ROOT_1_HANDLES, driver_dma_windows: &C3_ROOT_1_DMA, bulk_buffer_windows: &C3_ROOT_1_BULK,
     },
     shared::boot_policy::MachineBootRootProfile {
@@ -593,7 +593,7 @@ static C3_ROOTS: [shared::boot_policy::MachineBootRootProfile<'static>; 6] = [
         ready_contract_digest: [0x06, 0xb2, 0x62, 0xd7, 0x4a, 0xfa, 0xf4, 0xde, 0x04, 0x03, 0xc6, 0xc6, 0xda, 0x5d, 0x72, 0xea, 0x16, 0x1a, 0x4f, 0x21, 0xb5, 0xd9, 0x12, 0xbb, 0xea, 0xa8, 0x6c, 0xc5, 0xd0, 0xd6, 0x2f, 0x12],
         entry_contract: match shared::startup_abi::EntryContractId::new([0x53, 0x4f, 0x53, 0x2e, 0x42, 0x4c, 0x4b, 0x2e, 0x42, 0x4f, 0x4f, 0x54, 0x2e, 0x76, 0x31, 0x21]) { Some(value) => value, None => panic!("generated nonzero entry contract"), },
         execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer, kernel_abi_revision: 5, trap_abi_class: shared::kernel_abi::TrapAbiClass::ScriptOsNative, startup_abi_revision: 1, loader_policy_revision: 1,
-        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 2, initial_handle_count: 5, launch_timeout_ticks: 1000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
+        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 2, initial_handle_count: 5, launch_timeout_ticks: 100000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
         initial_handles: &C3_ROOT_2_HANDLES, driver_dma_windows: &C3_ROOT_2_DMA, bulk_buffer_windows: &C3_ROOT_2_BULK,
     },
     shared::boot_policy::MachineBootRootProfile {
@@ -607,7 +607,7 @@ static C3_ROOTS: [shared::boot_policy::MachineBootRootProfile<'static>; 6] = [
         ready_contract_digest: [0x5e, 0xf4, 0x8c, 0xdf, 0x72, 0x99, 0xe9, 0x6e, 0x3a, 0x52, 0x10, 0x23, 0x54, 0x20, 0xcc, 0x85, 0x05, 0xfd, 0x49, 0x2b, 0x74, 0x34, 0x65, 0xc9, 0x7a, 0x2f, 0xc6, 0x8f, 0xb5, 0x84, 0xeb, 0x8e],
         entry_contract: match shared::startup_abi::EntryContractId::new([0x53, 0x4f, 0x53, 0x2e, 0x52, 0x4e, 0x47, 0x2e, 0x42, 0x4f, 0x4f, 0x54, 0x2e, 0x76, 0x31, 0x21]) { Some(value) => value, None => panic!("generated nonzero entry contract"), },
         execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer, kernel_abi_revision: 5, trap_abi_class: shared::kernel_abi::TrapAbiClass::ScriptOsNative, startup_abi_revision: 1, loader_policy_revision: 1,
-        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 2, initial_handle_count: 5, launch_timeout_ticks: 1000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
+        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 2, initial_handle_count: 5, launch_timeout_ticks: 100000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
         initial_handles: &C3_ROOT_3_HANDLES, driver_dma_windows: &C3_ROOT_3_DMA, bulk_buffer_windows: &C3_ROOT_3_BULK,
     },
     shared::boot_policy::MachineBootRootProfile {
@@ -621,7 +621,7 @@ static C3_ROOTS: [shared::boot_policy::MachineBootRootProfile<'static>; 6] = [
         ready_contract_digest: [0xa2, 0x6b, 0xeb, 0xba, 0xac, 0xc9, 0x21, 0xc1, 0x5a, 0x05, 0xb3, 0xaa, 0x5d, 0xdf, 0xed, 0x73, 0x68, 0xe3, 0xd2, 0x4d, 0x11, 0x3b, 0x6a, 0xfb, 0xe3, 0xb9, 0xa0, 0x1e, 0x13, 0xc0, 0x6b, 0x49],
         entry_contract: match shared::startup_abi::EntryContractId::new([0x53, 0x4f, 0x53, 0x2e, 0x52, 0x41, 0x57, 0x2e, 0x42, 0x4f, 0x4f, 0x54, 0x2e, 0x76, 0x31, 0x21]) { Some(value) => value, None => panic!("generated nonzero entry contract"), },
         execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer, kernel_abi_revision: 5, trap_abi_class: shared::kernel_abi::TrapAbiClass::ScriptOsNative, startup_abi_revision: 1, loader_policy_revision: 1,
-        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 2, initial_handle_count: 5, launch_timeout_ticks: 1000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
+        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 2, initial_handle_count: 5, launch_timeout_ticks: 100000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
         initial_handles: &C3_ROOT_4_HANDLES, driver_dma_windows: &C3_ROOT_4_DMA, bulk_buffer_windows: &C3_ROOT_4_BULK,
     },
     shared::boot_policy::MachineBootRootProfile {
@@ -635,7 +635,7 @@ static C3_ROOTS: [shared::boot_policy::MachineBootRootProfile<'static>; 6] = [
         ready_contract_digest: [0x49, 0xcc, 0x4a, 0xb3, 0x13, 0x2d, 0x77, 0xc7, 0x10, 0x5e, 0x13, 0xdb, 0xb7, 0xef, 0xf9, 0xbc, 0x35, 0x54, 0x7d, 0x9c, 0x68, 0xa1, 0x55, 0x09, 0x54, 0x70, 0xb1, 0xdc, 0x23, 0xe8, 0x5f, 0xe9],
         entry_contract: match shared::startup_abi::EntryContractId::new([0x53, 0x4f, 0x53, 0x2e, 0x45, 0x4e, 0x54, 0x2e, 0x42, 0x4f, 0x4f, 0x54, 0x2e, 0x76, 0x31, 0x21]) { Some(value) => value, None => panic!("generated nonzero entry contract"), },
         execution_class: shared::kernel_abi::ExecutionClass::NativeRv64Integer, kernel_abi_revision: 5, trap_abi_class: shared::kernel_abi::TrapAbiClass::ScriptOsNative, startup_abi_revision: 1, loader_policy_revision: 1,
-        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 1, initial_handle_count: 5, launch_timeout_ticks: 1000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
+        system_workspace_id: 1, workspace_generation: 1, identity_policy_revision: 1, charge_policy_revision: 1, grant_policy_revision: 1, initial_handle_count: 5, launch_timeout_ticks: 100000000, layout_window_start: 2147483648, layout_window_end: 3221225472, max_stack_random_padding: 256,
         initial_handles: &C3_ROOT_5_HANDLES, driver_dma_windows: &C3_ROOT_5_DMA, bulk_buffer_windows: &C3_ROOT_5_BULK,
     },
 ];
