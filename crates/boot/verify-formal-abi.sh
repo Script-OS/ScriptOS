@@ -888,6 +888,8 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
     '
     awk -f "$SCRIPT_DIR/formal-call-graph.awk" "$FORMAL_CALL_GRAPH_FUNCTIONS" "$FORMAL_KERNEL_OBJDUMP"
     for formal_call_depth_root in \
+        formal_handle_pm_post_mm_start_commit \
+        formal_handle_pm_start_commit \
         formal_handle_wait \
         formal_handle_active_sleep_wait \
         formal_handle_pm_mm_permit_wait \
@@ -923,48 +925,6 @@ FORMAL_KERNEL_OBJDUMP="$FORMAL_ARTIFACT_DIR/formal-kernel.objdump"
     done
 } > "$FORMAL_CALL_DEPTH_GRAPH"
 
-# Both StartCommit routes are real boot paths but are not yet within the 24KiB
-# ceiling. Keep them as explicit BLOCKED probes so the enforced roots can still be
-# checked while an oversized/cyclic/unknown path can never be reported as green.
-FORMAL_BLOCKED_STACK_PROBES=0
-probe_blocked_formal_call_depth_root() {
-    formal_probe_root=$1
-    formal_probe_label=$2
-    formal_probe_limit=$3
-    formal_probe_frame_report=$4
-    formal_probe_graph="$FORMAL_ARTIFACT_DIR/$formal_probe_root.in"
-    formal_probe_report="$FORMAL_ARTIFACT_DIR/$formal_probe_root.out"
-    awk 'BEGIN { FS = "\t" } $1 != "ROOT" && $1 != "LIMIT"' \
-        "$FORMAL_CALL_DEPTH_GRAPH" > "$formal_probe_graph"
-    printf 'LIMIT\t%s\n' "$formal_probe_limit" >> "$formal_probe_graph"
-    printf 'ROOT\t%s\n' "$formal_probe_root" >> "$formal_probe_graph"
-    if awk -v print_path=1 -v report_oversized_frames="$formal_probe_frame_report" \
-        -f "$SCRIPT_DIR/formal-call-depth.awk" \
-        "$formal_probe_graph" > "$formal_probe_report"
-    then
-        echo "formal $formal_probe_label is now within its stack ceiling; promote it to the enforced ROOT set" >&2
-        cat "$formal_probe_report" >&2
-        exit 1
-    fi
-    if ! rg -q "^FAIL $formal_probe_root (recursive-cycle|unresolved-indirect|missing-size|[0-9]+)" \
-        "$formal_probe_report"
-    then
-        echo "formal $formal_probe_label produced an invalid blocked-probe report" >&2
-        cat "$formal_probe_report" >&2
-        exit 1
-    fi
-    FORMAL_BLOCKED_STACK_PROBES=$((FORMAL_BLOCKED_STACK_PROBES + 1))
-    echo "BLOCKED formal $formal_probe_label stack probe (not in enforced ROOT set):" >&2
-    cat "$formal_probe_report" >&2
-}
-
-probe_blocked_formal_call_depth_root \
-    formal_handle_pm_post_mm_start_commit "post-MM StartCommit" \
-    "$FORMAL_IPC_TOKEN_LIMIT_BYTES" 0
-probe_blocked_formal_call_depth_root \
-    formal_handle_pm_start_commit "MM-root StartCommit" \
-    "$FORMAL_IPC_TOKEN_LIMIT_BYTES" 0
-
 FORMAL_ENFORCED_CALL_DEPTH_FAILED=0
 # Bootstrap is an enforced root in its own D126 stack domain. Reuse the exact ELF
 # graph and boundary/recursion evidence, but never apply its 64KiB budget to traps.
@@ -987,12 +947,10 @@ if ! awk -f "$SCRIPT_DIR/formal-call-depth.awk" "$FORMAL_CALL_DEPTH_GRAPH" \
 then
     FORMAL_ENFORCED_CALL_DEPTH_FAILED=1
     echo "formal S1 call-depth gate failed:" >&2
-    cat "$FORMAL_CALL_DEPTH_REPORT" >&2
 fi
-if [ "$FORMAL_BLOCKED_STACK_PROBES" -ne 0 ] \
-    || [ "$FORMAL_ENFORCED_CALL_DEPTH_FAILED" -ne 0 ]
-then
-    echo "formal stack verification BLOCKED: $FORMAL_BLOCKED_STACK_PROBES known probes and $FORMAL_ENFORCED_CALL_DEPTH_FAILED enforced gate failure" >&2
+cat "$FORMAL_CALL_DEPTH_REPORT"
+if [ "$FORMAL_ENFORCED_CALL_DEPTH_FAILED" -ne 0 ]; then
+    echo "formal stack verification failed: an enforced root exceeds its budget or lacks a complete proof" >&2
     exit 1
 fi
 
@@ -2325,6 +2283,7 @@ rustfmt --edition 2021 --check \
     crates/virtio-block-core/src/lib.rs
 ./crates/boot/check-architecture-debt.sh
 git diff --check
+echo "formal ABI host/cross/ELF/debt enforced gates passed"
 
 # The checked profile source above is generated output and is verified by exact byte comparison,
 # not rewritten by rustfmt. The final raw-image process rebuilds all six roots plus kernel objects
@@ -2392,4 +2351,4 @@ if [ "$FORMAL_RAW_IMAGE_ACTUAL_BYTES" -ne "$FORMAL_RAW_IMAGE_BYTES" ]; then
     exit 1
 fi
 
-echo "formal ABI host/cross/ELF/debt enforced gates passed; $FORMAL_BLOCKED_STACK_PROBES known stack probes remain BLOCKED"
+echo "formal ABI host/cross/ELF/debt and signed raw-image gates passed"

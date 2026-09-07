@@ -9,13 +9,14 @@
 
 ## 1. C3 栈与调用图证明（ABI-5 / BOOT-1 / LIFE-1）
 
-2026-09-07：1.1／1.2 已完成。全部 33 个 root/probe 均为 numeric；bootstrap
-完整深度 62,592 bytes，已进入独立 64KiB enforced ROOT。27 个 runtime root 在预算内，
-其余 3 个 runtime root 与两个 StartCommit probe 仍超限；下一步执行 1.3。
+2026-09-07：1.1–1.3 已完成。32 个 runtime ROOT 全部不超过 24,576 bytes，
+两个 StartCommit 已进入 enforced ROOT；bootstrap 为独立 64KiB ROOT，深度 62,592 bytes。
+正式 host/cross/ELF/debt 门通过，无 BLOCKED/UNKNOWN；signed raw-image 阶段仍缺外部 boot key。
+下一步执行独立的 2.1，不以栈门通过代替 C3 运行与恢复出口。
 
 - [x] 1.1 关闭 final ELF 的 exact local-jump/callee 分类缺口，重新取得 runtime roots、两个 StartCommit probe 和 bootstrap root 的保守 numeric call-depth；继续拒绝无证明的间接调用和递归。验证：现有 walker 正反 fixtures、真实 RV64 ELF，记录 hottest path；数值超限留给后续对应切片，不以分类完成宣称栈门全绿。
 - [x] 1.2 在 1.1 的实测路径上逐项收束 bootstrap 大 frame，使 formal_bootstrap_root_active 的完整 bootstrap 栈域不超过 D126 的 64KiB，并进入 enforced ROOT。每条超限链独立提交；验证：真实 ELF call-depth、原有 host 语义门，无新增内存权威或放宽阈值。
-- [ ] 1.3 在 1.1 的实测路径上收束 runtime 与两个 StartCommit probe，使所有 source-stack 路径满足 24KiB 预算、32KiB stack 保留 8KiB 余量；两个 probe 进入 enforced ROOT。验证：默认 formal 栈门没有 BLOCKED/UNKNOWN，生命周期/Reply/Wait 发布原子性回归保持通过。
+- [x] 1.3 在 1.1 的实测路径上收束 runtime 与两个 StartCommit probe，使所有 source-stack 路径满足 24KiB 预算、32KiB stack 保留 8KiB 余量；两个 probe 进入 enforced ROOT。验证：默认 formal 栈门没有 BLOCKED/UNKNOWN，生命周期/Reply/Wait 发布原子性回归保持通过。
 
 ## 2. C3 启动、运行与失败闭包
 

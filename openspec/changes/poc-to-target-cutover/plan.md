@@ -106,13 +106,13 @@ consumer 出现时实施。每一 checkpoint 仍必须保持旧生产路径未�
 |---|---|---|
 | C1/C2 | 已达到各自 mechanism phase exit；仍保留长期任务 ACTIVE/IMPLEMENTED 状态 | C3 production binding、后续故障门、C7 删除；不重新开 C1/C2 主线 |
 | C3 工件 | 六个 Native root source/artifact producer、exact-six checked profile、无参 machine manifest、6/5/26 bundle/raw builder 已存在；Entropy 已有真实 provider loop | 不能用工件存在代替 signed raw image、实际 materialize/StartCommit 或 QEMU CryptoReady |
-| C3 正式入口 | 唯一 formal runtime owner 已包含 PM/MM/ordinary root、MM bootstrap/Ready、wait/idle、IPC 与 Device/interrupt 接线；B3a/B3b/B3c 已有相应 host/cross checkpoint | 当前 final-ELF stack/call-depth 门未通过，不能据旧构建记录宣称这些入口已安全运行 |
-| 首个 P0：调用图与栈 | 1.1／1.2 已完成：bootstrap 完整路径 62,592 bytes，已进入独立 64KiB enforced ROOT；30 个 runtime root 与两个 StartCommit probe 均有 numeric depth，27 个 runtime root 在预算内，无 UNKNOWN | 继续 1.3：3 个 runtime root 与两个 StartCommit probe 仍超 24KiB 路径预算；保留 32KiB stack 的 8KiB 余量，两个 probe 尚未进入 enforced ROOT |
+| C3 正式入口 | 唯一 formal runtime owner 已包含 PM/MM/ordinary root、MM bootstrap/Ready、wait/idle、IPC 与 Device/interrupt 接线；当前 host/cross/ELF/debt 与栈门通过 | Device local tail、D90 dispatcher/跨栈尾段、PM 整代 teardown 及 signed raw/QEMU 运行与恢复证据仍未闭合 |
+| 首个 P0：调用图与栈 | 1.1–1.3 已完成：bootstrap 62,592 bytes；两个 StartCommit 已进入 enforced ROOT，32 个 runtime ROOT 全部 ≤24,576 bytes；无 BLOCKED/UNKNOWN | 后续代码变更继续重建同一 ELF 栈门，保持 32KiB source stack 的 8KiB 余量；栈闭合不等于 C3 出口 |
 | 独立 P0：Device StartCommit | 存在 HS lease 已 Live 后才创建本地 WaitSource 的失败窗口 | 按下方 Split P0 关闭首个 HS effect 后的可失败 publication；不与栈优化混改 |
 | B3d | stage-only harness 已存在；没有可签字的外部 key-backed signed raw/QEMU 证据 | 栈与相应启动安全门先通过，再取得合法外部 signing key，构建、回读认证 raw image，运行 exact-six happy path；key 不是唯一阻塞 |
 | B3e 与 PM teardown | ordinary terminal 有 host 语义 checkpoint；PM 已有的 loss coordinator 只覆盖早期窗口 | B3e 的 dispatcher/scratch/跨栈不可失败尾段与 artifact 门；随后闭合已启动 MM/ordinary roots 时的 PM whole-generation teardown，再证明故障恢复 |
 
-**1.1／1.2 当前实现证据（2026-09-07）**：正式 kernel 固定 `-C jump-tables=no`，
+**1.1／1.2 历史 checkpoint（2026-09-07；当前状态见下方 1.3）**：正式 kernel 固定 `-C jump-tables=no`，
 core/compiler_builtins 同步重建；exact ELF extractor、uaccess frame 和 BLAKE3/root-DAG
 递归证明沿用 1.1 的已核实规则。1.2 将 source/transaction、materializer 和 runtime arenas
 逐项写入既有 formal owner 的最终槽；transaction 结束或拒绝后擦除 source storage。
@@ -128,7 +128,7 @@ stack domain 的 enforced ROOT；当前最热链为 `boot_to_pm_active →
 progress_failed_production_materialization → rollback_published_pages_step →
 close_import_window_before_layout_seal → abort_building → prepare_unmap_resident_4k`。
 全部 33 个 root/probe 仍为 numeric，无 missing-size、unresolved-indirect 或未证明递归。
-27 个 runtime ROOT 低于 24,576 bytes；1.3 的剩余超限如下。
+该 checkpoint 有 27 个 runtime ROOT 低于 24,576 bytes；进入 1.3 时的超限基线如下。
 
 | root / probe | 保守 bytes | 预算 bytes | hottest path 入口 |
 |---|---:|---:|---|
@@ -148,8 +148,44 @@ fmt、diff 与架构债务不增加门通过。此 checkpoint 的 ELF SHA-256 �
 函数范围、disassembly、hottest paths 与重算脚本保存于本机
 `/tmp/scriptos-c3-stack-review/iteration9/`，重算与最终门一致。
 
-下一步执行 1.3，按实测 runtime/StartCommit 热链消除仍存的 aggregate 复制与嵌套 lifetime。
-Device local tail、ordinary D90 和 PM 整代 teardown 保持各自独立切片，不提高栈阈值。
+**1.3 当前实现证据（2026-09-07）**：完成 runtime/StartCommit 的逐项收束，两个
+StartCommit 已进入正式脚本的 enforced ROOT，删除临时 BLOCKED probe 分支。32 个 runtime
+ROOT 与独立 bootstrap ROOT 全部为 numeric OK；预算、UNKNOWN/间接调用拒绝规则和
+BLAKE3 17-frame 保守递归证明均未放宽。
+
+| enforced root | 当前 bytes | 预算 bytes |
+|---|---:|---:|
+| `formal_handle_pm_post_mm_start_commit` | 23600 | 24576 |
+| `formal_handle_pm_start_commit`（包含 MM/post-MM 两条分派） | 24496 | 24576 |
+| `formal_handle_ordinary_capability` | 23552 | 24576 |
+| `formal_handle_ordinary_mm_invoke_start` | 22384 | 24576 |
+| `formal_handle_mm_first_boot_root_ready`（runtime 最大值） | 24576 | 24576 |
+| `formal_bootstrap_root_active` | 62592 | 65536 |
+
+实现保留完整 exact token、检查顺序和失败分支：canonical resident receipt 用原 4096-byte
+哈希字节流分段输入；IPC 直接写最终 invocation/enqueue 槽，只携带实际需要的 parent context；
+MM Ready admission 借用最终槽，关闭 import window 后才移动原计划。MM/post-MM StartCommit
+使用同一 `FormalRuntimeStorage` 中独立且可擦除的 operation scratch，publication/abort/success
+原计划逐字段写入，dispatch 每次返回前清空整槽，拒绝重入；它不是 authority、journal 或新 phase。
+该 owner 的 ELF storage 从 5,849,088 增至 5,861,376 bytes（按其对齐增加 12,288 bytes）。
+Resident 反向遍历保留 canonical indices，detach 直接写单页计划并借用提交后 fact；摘要在调用方
+最终槽初始化，布局与回收收尾借用原数据。启动预检、snapshot 校验与后续提交分别退栈后再调用。
+未对完整 machine-facet/Device 身份凭据做字段删减，也未混入 Device local-tail 修复。
+
+代码 checkpoint 为 `3ec16f0` 至 `7930c73`。完整复验日志
+`/tmp/scriptos-c3-runtime-formal2.log`：kernel release **835/835**、其余 host suites、真实六根
+producer/profile、RV64 build、ELF/uaccess、extractor/walker 正反 fixtures 与架构债务不增加门
+全部通过。生成 profile 仅更新 raw-store 的三个派生身份摘要；加载镜像字节与其余五根不变，
+由现有 canonical generator 重建，并再次通过 exact byte comparison，未旁路生成工件门。
+正式 kernel image 为 **7,110,656 bytes**。脚本在完成 host/cross/ELF/debt 后因未配置
+`SCRIPTOS_C3_BOOT_SIGNING_KEY` 以 **exit 2** 停在 signed raw-image 门；这不是栈失败，
+没有 signed raw 或 QEMU 证据，不勾选 2.2。
+
+最终 ELF SHA-256：`4f5b9cde23259a82e5effca2fe99854c19196913d7dff726f18cc87aa51cea34`。
+ELF、生成 profile、完整 graph、function ranges、disassembly、固定 walker/extractor 与重算脚本
+保存在本机 `/tmp/scriptos-c3-runtime-review/iteration18/`；复算与正式门一致。
+下一步执行独立 **2.1 Device StartCommit local tail**；然后按前置推进 B3d、ordinary D90 和
+PM 整代 teardown。外部 key 只阻塞依赖它的 signed raw/QEMU 切片，不阻塞独立 host/ELF 工作。
 B3d happy-path 通过也不等于 C3 出口：D90 final closure、root failure 与恢复仍须满足阶段门。
 
 后续路径仍是 C3 → C4 → C5 → C6 → C7/M1。2026-09-07 用户已裁决：C4 保留 exact 十根，
